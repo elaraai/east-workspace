@@ -1,6 +1,6 @@
 ---
 name: east-py-datascience
-description: "Data science and machine learning platform functions for the East language (TypeScript types plus directly callable Python implementations). Use when an East program needs (1) optimization: MADS (derivative-free), Optuna (Bayesian), SimAnneal / ALNS (combinatorial), Scipy, coordinate descent (Optimization), Google OR-Tools (constraint programming, vehicle routing, LP/MIP, graphs); (2) machine learning: XGBoost, LightGBM, NGBoost, Gaussian processes, Torch MLP, Lightning, or neural networks as data with NeuralNet (trained by torch, run by torch or east-c); (3) Bayesian and hierarchical models with PyMC; (4) causal inference with DoWhy, EconML DML and ALE, or one declarative experiment with Causal.experiment (naive vs adjusted effect, overlap, robustness, an honesty verdict); (5) discrete event simulation of an economic ontology (Simulation); (6) Sklearn preprocessing, metrics and splits, MAPIE conformal intervals, SHAP explanations; (7) calling the east_py_datascience functions from python or an East.function body."
+description: "Data science and machine learning platform functions for the East language (TypeScript types plus directly callable Python implementations). Use when an East program needs (1) optimization: MADS (derivative-free), Optuna (Bayesian), SimAnneal / ALNS (combinatorial), Scipy, coordinate descent (Optimization), Google OR-Tools (constraint programming, vehicle routing, LP/MIP, graphs); (2) machine learning: XGBoost, LightGBM, NGBoost, Gaussian processes, and neural networks as data with NeuralNet (trained by torch, run by torch or east-c); (3) Bayesian and hierarchical models with PyMC; (4) causal inference with DoWhy, EconML DML and ALE, or one declarative experiment with Causal.experiment (naive vs adjusted effect, overlap, robustness, an honesty verdict); (5) discrete event simulation of an economic ontology (Simulation); (6) Sklearn preprocessing, metrics and splits, MAPIE conformal intervals, SHAP explanations; (7) calling the east_py_datascience functions from python or an East.function body."
 ---
 
 # East Data Science
@@ -93,24 +93,12 @@ Task → What do you need?
     │            own UBJSON model, so one trained on either runtime predicts on the other
     ├─ LightGBM → train .trainRegressor(), .trainClassifier() · predict .predict(), .predictClass(), .predictProba()
     ├─ NGBoost (probabilistic boosting) → .trainRegressor() · .predict(), .predictDist()
-    ├─ Torch (MLP) → train .mlpTrain(), .mlpTrainMulti() · predict .mlpPredict(), .mlpPredictMulti() · embeddings
-    │                .mlpEncode(), .mlpDecode()
     ├─ NeuralNet — a network as East data (NetType: inputs, params, modules, nodes in dependency order, outputs;
     │   the operations of docs/neural-networks.md: gather/embedding_bag/segment ops, linear/einsum/conv1d/norms,
     │   element-wise, axis reductions, attention with none/causal/segments/key_sets masks, rotary, dropout, call, loop)
     │   → .init(net, seed) weights · .train(net, weights, batches, validation, config) torch, GPU or CPU ·
     │     .run(net, weights, batch, outputs, config) on the python runtime or natively on east-c (CPU) — for a
-    │     transformer over ragged grouped sequences, a conditioned U-Net, any architecture the fixed ones below cannot state
-    ├─ Lightning (PyTorch Lightning)
-    │   ├─ .train(X, y, config, masks, group_weights, conditions) · .predict(model, X, masks, conditions)
-    │   ├─ Embeddings (autoencoders) → .encode(), .decode(), .decodeConditional()
-    │   ├─ Generation (sequential models) → .generateSequence(model, prefix, condition: Option, config{n_steps,
-    │   │   temperature (0 = argmax), return_probs}) — the generated steps, not the prefix
-    │   ├─ Architectures → mlp · autoencoder · conv1d (temporal) · sequential (LSTM/GRU, temporal) · transformer (temporal)
-    │   ├─ Output modes → regression (MSE) · binary (BCE; per-position pos_weights, masks) ·
-    │   │                 multi_head (N CE heads; per-head class_weights, masks)
-    │   └─ condition_dim for conditional generation in the temporal architectures; early stopping, gradient clipping,
-    │       epoch callbacks, group_weights
+    │     transformer over ragged grouped sequences, a conditioned U-Net, any architecture a fixed one cannot state
     ├─ GP (Gaussian process regression) → .train() · .predict(), .predictStd()
     ├─ MAPIE (conformal prediction)
     │   ├─ Regression → .trainConformalRegressor(), .trainCQR() · classification → .trainConformalClassifier()
@@ -147,7 +135,7 @@ Task → What do you need?
     └─ Shap (explainability)
         ├─ Create → .treeExplainerCreate() (XGBoost only), .kernelExplainerCreate() (any model)
         ├─ Compute → .computeValues(), .featureImportance()
-        └─ KernelExplainer takes XGBoost, LightGBM, NGBoost, GP, Torch, RegressorChain and MAPIE models
+        └─ KernelExplainer takes XGBoost, LightGBM, NGBoost, GP, RegressorChain and MAPIE models
 ```
 
 ## Data and Types
@@ -198,7 +186,7 @@ The platform functions are exported from `east_py_datascience` as **plain
 callables over East values** — no IR, no compile — and, the same objects,
 callable inside an `East.function` body, where the call is the `Platform`
 node with the declared signature. A project's own `@East.platform_function`
-imports and calls them (the preferred way to use lightning / torch / xgboost
+imports and calls them (the preferred way to use xgboost / torch
 / sklearn from project python); a python East body calls them the same way and
 compiles against the package's `platform` list:
 
