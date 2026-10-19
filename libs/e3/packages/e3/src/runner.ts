@@ -33,9 +33,12 @@ export type EastNodePlatform =
   | '@elaraai/east-node-std'
   | '@elaraai/east-node-io';
 
-/** Stock platforms shipped by `@elaraai/east-c-cli` runner. */
+/** Stock platforms shipped by `@elaraai/east-c-cli` runner. `east-c-datascience`
+ *  is east-py-datascience's families on the C runtime (OR-Tools, XGBoost): a
+ *  build of east-c configured with them, which the published runner carries. */
 export type EastCPlatform =
-  | 'east-c-std';
+  | 'east-c-std'
+  | 'east-c-datascience';
 
 /**
  * A platform argument: a stock literal, or an explicit user-defined name.
@@ -151,7 +154,7 @@ export const STANDARD_PLATFORM_BY_RUNNER = {
 export const STOCK_PLATFORM_FAMILIES: ReadonlyArray<ReadonlyArray<string>> = [
   [STANDARD_PLATFORM_BY_RUNNER.east_py, STANDARD_PLATFORM_BY_RUNNER.east_node, STANDARD_PLATFORM_BY_RUNNER.east_c],
   ['east-py-io', '@elaraai/east-node-io'],
-  ['east-py-datascience'],
+  ['east-py-datascience', 'east-c-datascience'],
 ];
 
 /**
