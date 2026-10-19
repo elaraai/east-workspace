@@ -1,6 +1,6 @@
 ---
 name: east-py-datascience
-description: "Data science and machine learning platform functions for the East language (TypeScript types plus directly callable Python implementations). Use when an East program needs (1) optimization: MADS (derivative-free), Optuna (Bayesian), SimAnneal / ALNS (combinatorial), Scipy, coordinate descent (Optimization), Google OR-Tools (constraint programming, vehicle routing, LP/MIP, graphs); (2) machine learning: XGBoost, LightGBM, NGBoost, Gaussian processes, Torch MLP, Lightning; (3) Bayesian and hierarchical models with PyMC; (4) causal inference with DoWhy, EconML DML and ALE, or one declarative experiment with Causal.experiment (naive vs adjusted effect, overlap, robustness, an honesty verdict); (5) discrete event simulation of an economic ontology (Simulation); (6) Sklearn preprocessing, metrics and splits, MAPIE conformal intervals, SHAP explanations; (7) calling the east_py_datascience functions (xgboost_train_regressor, mads_optimize, …) from python or inside an East.function body."
+description: "Data science and machine learning platform functions for the East language (TypeScript types plus directly callable Python implementations). Use when an East program needs (1) optimization: MADS (derivative-free), Optuna (Bayesian), SimAnneal / ALNS (combinatorial), Scipy, coordinate descent (Optimization), Google OR-Tools (constraint programming, vehicle routing, LP/MIP, graphs); (2) machine learning: XGBoost, LightGBM, NGBoost, Gaussian processes, Torch MLP, Lightning, or neural networks as data with NeuralNet (trained by torch, run by torch or east-c); (3) Bayesian and hierarchical models with PyMC; (4) causal inference with DoWhy, EconML DML and ALE, or one declarative experiment with Causal.experiment (naive vs adjusted effect, overlap, robustness, an honesty verdict); (5) discrete event simulation of an economic ontology (Simulation); (6) Sklearn preprocessing, metrics and splits, MAPIE conformal intervals, SHAP explanations; (7) calling the east_py_datascience functions from python or an East.function body."
 ---
 
 # East Data Science
@@ -10,9 +10,10 @@ ML models, Bayesian and causal inference, simulation, preprocessing and
 explainability. This is the platform's **Reason** layer — a model earns its
 place by improving a decision (a forecast or optimisation that feeds a
 `decision`), so wire its outputs toward one. The functions run on the python
-runtime, and the Google OR-Tools and XGBoost families on the C runtime too
-(`east-c-datascience`, the same names, types and results): an e3 task needs a
-python runner, or an east-c runner for those two families (see Related skills).
+runtime, and the Google OR-Tools and XGBoost families and `NeuralNet`'s
+`init`/`run` on the C runtime too (`east-c-datascience`, the same names, types
+and results): an e3 task needs a python runner, or an east-c runner for those
+(see Related skills).
 
 ## Before writing code — search the example index
 
@@ -94,6 +95,12 @@ Task → What do you need?
     ├─ NGBoost (probabilistic boosting) → .trainRegressor() · .predict(), .predictDist()
     ├─ Torch (MLP) → train .mlpTrain(), .mlpTrainMulti() · predict .mlpPredict(), .mlpPredictMulti() · embeddings
     │                .mlpEncode(), .mlpDecode()
+    ├─ NeuralNet — a network as East data (NetType: inputs, params, modules, nodes in dependency order, outputs;
+    │   the operations of docs/neural-networks.md: gather/embedding_bag/segment ops, linear/einsum/conv1d/norms,
+    │   element-wise, axis reductions, attention with none/causal/segments/key_sets masks, rotary, dropout, call, loop)
+    │   → .init(net, seed) weights · .train(net, weights, batches, validation, config) torch, GPU or CPU ·
+    │     .run(net, weights, batch, outputs, config) on the python runtime or natively on east-c (CPU) — for a
+    │     transformer over ragged grouped sequences, a conditioned U-Net, any architecture the fixed ones below cannot state
     ├─ Lightning (PyTorch Lightning)
     │   ├─ .train(X, y, config, masks, group_weights, conditions) · .predict(model, X, masks, conditions)
     │   ├─ Embeddings (autoencoders) → .encode(), .decode(), .decodeConditional()
@@ -263,10 +270,12 @@ For the East-value API (eager methods, `coerce_to`, `to_numpy` / `to_torch`,
   call in an `e3.task` with a python runner (`{ runner: { runtime: 'east-py',
   platforms: ['east-py-datascience'] } }` — the typed runner resolves east-py
   from the project's `.venv`, no `uv run` wrapper needed). The GoogleOr and
-  XGBoost families also run on the C runtime (`{ runner: { runtime: 'east-c',
-  platforms: ['east-c-std', 'east-c-datascience'] } }`, an east-c built with
-  them): a task moves by changing its runner and nothing else. Nothing runs on
-  the Node runtime.
+  XGBoost families and `NeuralNet.init`/`NeuralNet.run` also run on the C
+  runtime (`{ runner: { runtime: 'east-c', platforms: ['east-c-std',
+  'east-c-datascience'] } }`, an east-c built with them): a task moves by
+  changing its runner and nothing else — train a network with
+  `NeuralNet.train` on a python task, run it with `NeuralNet.run` on an east-c
+  one. Nothing runs on the Node runtime.
 - **east** — the language for objective functions, configs and results.
 - **east-py** — the python runtime: East values as plain python data, eager
   methods, and the `@East.platform_function` on-ramp the direct calls live in.
