@@ -7,7 +7,7 @@ import { STOCK_PLATFORMS_BY_RUNNER, canonicalPythonName } from '@elaraai/e3';
 import type { RunnerValue } from '@elaraai/e3-types';
 
 /** Stock runtime images available to rack agents. */
-export type RackTier = 'node' | 'py' | 'py-datascience' | 'c';
+export type RackTier = 'node' | 'py' | 'py-datascience' | 'c' | 'c-datascience';
 /**
  * A stable reason an execution stays on the local host. An `environment:`
  * reason says why the environment the task or call declares cannot go to a
@@ -71,7 +71,7 @@ export function rackTierFor(runner: RunnerValue, asks: RackTierAsks = {}): { tie
   }
   switch (runner.type) {
     case 'east_node': return { tier: 'node' };
-    case 'east_c': return { tier: 'c' };
+    case 'east_c': return { tier: runner.value.platforms.includes('east-c-datascience') ? 'c-datascience' : 'c' };
     case 'east_py': {
       const datascience = asks.gpu === true || runner.value.platforms.includes('east-py-datascience')
         || (asks.installs ?? []).some((name) => DATASCIENCE_IMAGE_DISTRIBUTIONS.includes(canonicalPythonName(name)));
