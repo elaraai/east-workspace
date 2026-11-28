@@ -43,16 +43,26 @@ export interface RecordSliceTileTotals {
     readonly ms: bigint;
 }
 
+/** Most record Slices whose standalone totals cells are retained per store across mounts. */
+const MAX_KEPT_SLICES = 64;
+
 /** What each store's record Slices' totals keep, by Slice key: the cells read at each record's revision. */
 const KEPT = new WeakMap<UIStoreInterface, Map<string, RecordSliceKeptCells>>();
 
-/** The cells a Slice's totals keep in the active store, made once a Slice. */
+/** The cells a Slice's totals keep in the active store, made once a Slice (LRU-bounded). */
 function keptOf(slice: Bind): RecordSliceKeptCells {
     const store = getStore();
     let byKey = KEPT.get(store);
     if (byKey === undefined) { byKey = new Map(); KEPT.set(store, byKey); }
     let kept = byKey.get(slice.key);
-    if (kept === undefined) { kept = new RecordSliceKeptCells(); byKey.set(slice.key, kept); }
+    if (kept !== undefined) {
+        byKey.delete(slice.key);
+        byKey.set(slice.key, kept);
+        return kept;
+    }
+    kept = new RecordSliceKeptCells();
+    byKey.set(slice.key, kept);
+    while (byKey.size > MAX_KEPT_SLICES) byKey.delete(byKey.keys().next().value!);
     return kept;
 }
 
