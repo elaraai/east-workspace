@@ -150,4 +150,13 @@ export class RecordSliceKeptCells {
             kept.asked.length = 0;
         }
     }
+
+    /**
+     * Drop cached places matching `drop`, freeing entries for evicted periods or keys.
+     *
+     * @param drop - Predicate receiving each cached place key (`at`)
+     */
+    prune(drop: (at: string) => boolean): void {
+        for (const at of [...this.kept.keys()]) if (drop(at)) this.kept.delete(at);
+    }
 }
