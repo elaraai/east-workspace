@@ -9,8 +9,9 @@
  * ({@link totalsUnits}), read over the whole years around the horizon and
  * summed over the sources ({@link sourcesTotals}). A pan, or a horizon that
  * widens within its years, reads nothing, as a source keeps what it read for
- * its record's revision; and no event is counted, as e3 keeps each period's
- * totals.
+ * its record's revision; one that widens past them while its read is on its
+ * way never gives that read up, and the rows the two share are read once
+ * (#1808); and no event is counted, as e3 keeps each period's totals.
  *
  * @packageDocumentation
  */

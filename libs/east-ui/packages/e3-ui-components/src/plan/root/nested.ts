@@ -30,10 +30,12 @@
  * still counted, what that read wants not known until they are; once they are,
  * each the read still wants a part of — so a view that moves on before it lands
  * never has it given up and asked once more; one the counted read wants no
- * part of is given up (#1797, the one rule every reader of a schedule's events
- * asks by, `shared/schedule/asked-batches.ts`). A run a landed request holds
- * whole is read from it by a read of other parts over its rows, and one it
- * holds a part of is asked of e3 whole (`platform/paged/batches.ts`). What it
+ * part of is let go (#1797, the one rule every reader of a record Slice's cells
+ * asks by, east-ui-components' `recordSliceBatchesAsked`). A read of other
+ * parts over rows a request on its way, or a landed one, holds — a change of
+ * period's, whose tiles widen a run — reads them through it, asked in the very
+ * pass the request is let go, and asks e3 for the rest alone
+ * (`platform/paged/batches.ts`). What it
  * holds is kept at the record's revision: a pan or a scroll within what it holds reads
  * nothing, and a commit reads what is wanted again, the last standing in until
  * it lands. Of the runs a view has left it keeps the most recently wanted
@@ -82,12 +84,11 @@ import { levelRuns, summaryRun, tileNext, type RecordTile } from "@elaraai/east-
 import { nestedPathCases, nestedPathValue, nestedSpanName } from "@elaraai/e3-types";
 import { Plan, PlanNestedShadingType, SCHEDULE_EVENT_CAP, type PlanNestedType } from "@elaraai/e3-ui/internal";
 import { useSliceReactivity, useTrackedEvaluation } from "@elaraai/east-ui-components";
-import { windowedSourceOf } from "@elaraai/east-ui-components/internal";
+import { recordSliceBatchesAsked, windowedSourceOf } from "@elaraai/east-ui-components/internal";
 import { indexedBindingOf, type IndexedBindingRead } from "../../platform/indexed-paged.js";
 import { keyReaderOf } from "../../platform/key-text.js";
 import { useRecordDrafts, type PreviewedRow, type RecordDraftsSession } from "../../shared/records/drafts.js";
 import type { EditSession } from "@elaraai/east-ui-components";
-import { scheduleBatchesAsked } from "../../shared/schedule/asked-batches.js";
 import { SCHEDULE_CELL_BLOCK, dividingTiles, wantedBlocks, type ScheduleCellBucket, type ScheduleCellTravel } from "../../shared/schedule/cells.js";
 import { scheduleSpansKept } from "../../shared/schedule/kept-spans.js";
 import { pinnedRows, type PlanParentSubtotal, type PlanParentSubtotals, type PlanRootValue, type PlanRowIndex, type PlanRowValue } from "../model.js";
@@ -821,16 +822,17 @@ class NestedCellsReader {
     }
 
     /**
-     * Every part counted, by the one rule every reader of a schedule's events
-     * asks by (`shared/schedule/asked-batches.ts`): each batch in flight holding
-     * one asked again, and the parts in none counted in one more request.
+     * Every part counted, by the one rule every reader of a record Slice's cells
+     * asks by (east-ui-components' `recordSliceBatchesAsked`): each batch in
+     * flight holding one asked again, and the parts in none counted in one more
+     * request.
      *
      * @returns Whether every part is counted; `false` while a count is in flight
      */
     private counted(binding: IndexedBindingRead, index: string, parts: readonly Part[]): boolean {
         const held = this.held!;
         const found = held.found;
-        return scheduleBatchesAsked(parts, (part) => part.text, (part) => found.has(part.text), held.counting, (batch) => {
+        return recordSliceBatchesAsked(parts, (part) => part.text, (part) => found.has(part.text), held.counting, (batch) => {
             const answer = binding.batches.seekAll(index, batch.map((part) => part.query));
             if (answer.type !== "some") return false;
             batch.forEach((part, i) => found.set(part.text, answer.value[i]!));
@@ -859,7 +861,7 @@ class NestedCellsReader {
             read.set(part.text, []);
             return false;
         }).sort((a, b) => Number(found.get(a.text)!.row - found.get(b.text)!.row));
-        return scheduleBatchesAsked(counted, (part) => part.text, (part) => read.has(part.text), held.reading, (batch) => {
+        return recordSliceBatchesAsked(counted, (part) => part.text, (part) => read.has(part.text), held.reading, (batch) => {
             const runs = binding.batches.runsAll(index, batch.map((part) => found.get(part.text)!));
             if (runs.type !== "some") return false;
             let at = 0;

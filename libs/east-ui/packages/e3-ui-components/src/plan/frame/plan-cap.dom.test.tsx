@@ -100,6 +100,25 @@ const BACKLOG_PAGE = [["0", "4"]];
 /** The runs of the jobs' interval index read: a window's events, its runs' entries read in one request. */
 const windowRuns = () => h.requests("runs", JOBS).filter(through(BY_TIME));
 
+/** Every row index asked by each `runs` request matching `of` since `from`: decoded from the request's `{ runs }`. */
+const rowsAsked = (from: number, of: (request: E3Request) => boolean): number[][] => h.requests().slice(from).filter(of).map((request) => {
+    const runs = (JSON.parse(new TextDecoder().decode(request.body)) as { runs: number[][] }).runs;
+    return runs.flatMap(([row, count]) => Array.from({ length: count! }, (_x, i) => row! + i));
+});
+
+/** The rows asked of e3 more than once across the `runs` requests matching `of` since `from`. */
+const rowsAskedAgain = (from: number, of: (request: E3Request) => boolean): number[] => {
+    const seen = new Set<number>();
+    const again: number[] = [];
+    for (const rows of rowsAsked(from, of)) {
+        for (const row of rows) {
+            if (seen.has(row)) again.push(row);
+            else seen.add(row);
+        }
+    }
+    return again;
+};
+
 /** Whether any event of a window was read through the interval index: a run of it, or a page beyond the backlog's. */
 const windowRead = () => windowRuns().length > 0 || intervalPages().length > BACKLOG_PAGE.length;
 
@@ -188,15 +207,19 @@ afterEach(() => {
  * source over their interval index and their summary, each press's busy share
  * by month.
  */
-const summaryPlan = { fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
+const summaryPlanOf = (
+    sliceKey: string,
+    max = TWO_WEEKS,
+    resolution: "day" | "week" | "month" | "quarter" = "day",
+) => ({ fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
     const presses = $.const(Data.bind(ex.planWindowPresses));
     const jobs = $.const(Record.bind(ex.planWindowJobs, ["patch"]));
     const jobEntries = $.const(Data.bindPaged(ex.planWindowJobs));
-    const slice = $.const(Slice.bindRecords("plan.cap.summary.dom", {
+    const slice = $.const(Slice.bindRecords(sliceKey, {
         job: { source: Data.bindPaged(ex.planWindowJobs, { indexes: ["plan_window_jobs_by_time", "plan_window_jobs_by_press_month"] }), fields: { start: { label: "Dates" } }, range: "start" },
     }));
     return Plan({
-        axis: Plan.axis({ window: { min: FIRST, max: TWO_WEEKS }, resolution: "day", resolutions: ["day", "week", "month", "quarter"], now: NOW }),
+        axis: Plan.axis({ window: { min: FIRST, max }, resolution, resolutions: ["day", "week", "month", "quarter"], now: NOW }),
         slice: { slice },
         // The presses are the canvas's rows, read whole (#1541).
         data: presses.read(),
@@ -210,7 +233,12 @@ const summaryPlan = { fn: East.function([], UIComponentType, (_$) => Reactive.Ro
             }),
         },
     });
-}))) };
+}))) });
+
+const summaryPlan = summaryPlanOf("plan.cap.summary.dom");
+
+/** The summary Plan opening directly on quarters (20 quarters from `FIRST`), so pressing months narrows its summary runs. */
+const quarterSummaryPlan = summaryPlanOf("plan.cap.summary.quarter.dom", new Date("2031-10-01T00:00:00Z"), "quarter");
 
 /** The same, the `job` source over the jobs' interval index alone: no summary to shade them. */
 const intervalPlan = { fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
@@ -468,6 +496,122 @@ describe("a kind counted past the cap, through its source of the rail (#1039)", 
         expect(periodShown(c)).toBe("MONTH");
         expect(notice(c)).toBeNull();
         expect(eventsDrawn(c)).toHaveLength(0);
+    });
+
+    /**
+     * 10,001 proofs in October 2026 (past the cap), plus a 72-hour October 2028 job on every second press: outside a
+     * month's read range and inside a quarter's, so quarters widen half the presses' summary runs while leaving the
+     * other half's unchanged (#1808).
+     */
+    async function bookProofsAndLater() {
+        await bookProofs();
+        const withLater = new Map(await readJobs());
+        const sample = withLater.get("W-0001")!;
+        const laterStart = new Date("2028-10-10T08:00:00Z");
+        const laterEnd = new Date("2028-10-13T08:00:00Z");
+        for (let i = 0; i < PRESSES; i += 2) {
+            withLater.set(`L-${String(i).padStart(3, "0")}`, {
+                ...sample, title: `Later ${i}`, press: some(`P-${1001 + i}`), start: some(laterStart), end: some(laterEnd),
+            });
+        }
+        await h.patch(ex.planWindowJobs, withLater);
+    }
+
+    test("quarters pressed while months' summary read is on its way gives none of it up and asks e3 for no row twice (#1808)", async () => {
+        await bookProofsAndLater();
+        const summaryRuns = (request: E3Request) => request.kind === "runs" && through(SUMMARY)(request);
+        const summaryFinds = (request: E3Request) => request.kind === "find" && through(SUMMARY)(request);
+        const timeFinds = (request: E3Request) => request.kind === "find" && through(BY_TIME)(request);
+        const givenUp = (from: number) => h.requests().slice(from).filter((request) => summaryRuns(request) && request.signal.aborted);
+        const cellLabels = (root: HTMLElement) => [...root.querySelectorAll<HTMLElement>("[data-plan-row] [data-cell]")].map((cell) => named(cell));
+
+        // Months' summary read on its way → press quarters while the new interval count and summary searches are held.
+        const from = h.requests().length;
+        const monthEntries = h.e3.hold(summaryRuns);
+        const widened = await h.mount(summaryPlan, { storageKey: "plan-cap-1808-widen" });
+        await monthEntries.holding;
+        await settle();
+        const quarterCount = h.e3.hold(timeFinds);
+        const quarterFind = h.e3.hold(summaryFinds);
+        await zoomTo(widened.container, "quarter");
+        await quarterCount.holding;
+        await settle();
+        expect(givenUp(from)).toEqual([]);
+        expect(monthEntries.held).toBe(1);
+        await act(async () => { quarterCount.release(); });
+        await quarterFind.holding;
+        await settle();
+        expect(givenUp(from)).toEqual([]);
+        expect(monthEntries.held).toBe(1);
+        await act(async () => { quarterFind.release(); });
+        await settle();
+        expect(givenUp(from)).toEqual([]);
+        await act(async () => { monthEntries.release(); });
+        await settle();
+        await waitFor(() => expect(cellLabels(widened.container).some((label) => label?.includes("Q4 2028"))).toBe(true), { timeout: 10_000 });
+        await settle();
+        expect(givenUp(from)).toEqual([]);
+        const widenedAsked = rowsAsked(from, summaryRuns);
+        expect(widenedAsked).toHaveLength(2);
+        expect(widenedAsked[0]!.length).toBe(PRESSES);
+        expect(widenedAsked[1]!.length).toBe(PRESSES / 2);
+        expect(rowsAskedAgain(from, summaryRuns)).toEqual([]);
+        const drawnAtQuarter = cellLabels(widened.container);
+        // Even press P-1001 keeps its 72-hour October 2028 job in Q4 2028 (3% of the quarter); odd press P-1002 has none there.
+        const p1001Q42028 = [...rowOf(widened.container, "P-1001").querySelectorAll<HTMLElement>("[data-cell]")].find((cell) => named(cell)?.includes("Q4 2028"));
+        const p1002Q42028 = [...rowOf(widened.container, "P-1002").querySelectorAll<HTMLElement>("[data-cell]")].find((cell) => named(cell)?.includes("Q4 2028"));
+        expect(named(p1001Q42028 ?? null)).toMatch(/\b3% booked/);
+        expect(named(p1002Q42028 ?? null)).toMatch(/\b0% booked/);
+        widened.unmount();
+
+        // A fresh mount (its own Slice key) with nothing held renders the exact same quarter shading.
+        const fresh = await h.mount(summaryPlanOf("plan.cap.summary.fresh.dom"), { storageKey: "plan-cap-1808-fresh" });
+        await waitFor(() => expect(periodShown(fresh.container)).toBe("MONTH"), { timeout: 10_000 });
+        await settle();
+        await zoomTo(fresh.container, "quarter");
+        await waitFor(() => expect(cellLabels(fresh.container)).toEqual(drawnAtQuarter), { timeout: 10_000 });
+        fresh.unmount();
+    });
+
+    test("months pressed while quarters' summary read is on its way gives none of it up and reads its rows wholly through it (#1808)", async () => {
+        await bookProofsAndLater();
+        const summaryRuns = (request: E3Request) => request.kind === "runs" && through(SUMMARY)(request);
+        const summaryFinds = (request: E3Request) => request.kind === "find" && through(SUMMARY)(request);
+        const timeFinds = (request: E3Request) => request.kind === "find" && through(BY_TIME)(request);
+        const givenUp = (from: number) => h.requests().slice(from).filter((request) => summaryRuns(request) && request.signal.aborted);
+
+        // Quarters' summary read on its way → press months: months' rows are all inside quarters' read, so e3 is asked
+        // for nothing more and quarters' read is never given up.
+        const from = h.requests().length;
+        const quarterEntries = h.e3.hold(summaryRuns);
+        const narrowed = await h.mount(quarterSummaryPlan, { storageKey: "plan-cap-1808-narrow" });
+        await quarterEntries.holding;
+        await settle();
+        const monthCount = h.e3.hold(timeFinds);
+        const monthFind = h.e3.hold(summaryFinds);
+        await zoomTo(narrowed.container, "month");
+        await monthCount.holding;
+        await settle();
+        expect(givenUp(from)).toEqual([]);
+        expect(quarterEntries.held).toBe(1);
+        await act(async () => { monthCount.release(); });
+        await monthFind.holding;
+        await settle();
+        expect(givenUp(from)).toEqual([]);
+        expect(quarterEntries.held).toBe(1);
+        await act(async () => { monthFind.release(); });
+        await settle();
+        expect(givenUp(from)).toEqual([]);
+        await act(async () => { quarterEntries.release(); });
+        await settle();
+        await waitFor(() => {
+            const oct = [...rowOf(narrowed.container, "P-1001").querySelectorAll<HTMLElement>("[data-cell]")].find((cell) => named(cell)?.startsWith("Oct"));
+            expect(named(oct ?? null)).toMatch(/\b3% booked/);
+        }, { timeout: 10_000 });
+        expect(givenUp(from)).toEqual([]);
+        expect(rowsAsked(from, summaryRuns)).toHaveLength(1);
+        expect(rowsAskedAgain(from, summaryRuns)).toEqual([]);
+        narrowed.unmount();
     });
 
     test("with no summary, the rows are hatched and one plain line says there are too many to show; a pan that leaves the proofs behind reads the events of the range and draws them", async () => {

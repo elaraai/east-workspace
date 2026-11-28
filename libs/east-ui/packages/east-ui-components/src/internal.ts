@@ -150,7 +150,10 @@ export {
     recordSliceOnPrinter, recordSlicePosition, recordSliceKeySearch, recordSliceBasePage, recordSliceBaseWithinAt, recordSliceBasePlace,
 } from "./platform/slice/record.js";
 // The cells a reader keeps of an index for its record's revision — a builder's shading's, a horizon's — and the record's
-// totals a tile, which a horizon's bars read (#1732), and a Plan's group rows read under a narrowing each (#1716).
+// totals a tile, which a horizon's bars read (#1732), and a Plan's group rows read under a narrowing each (#1716); and the
+// one rule every reader of a record Slice's cells asks them by, a batch at a time, a read on its way never given up while
+// the next is counted (#1797, #1808): the kept cells', a schedule's event kinds' and a Plan's nested rows'.
+export { recordSliceBatchesAsked } from "./platform/slice/asked-batches.js";
 export { RecordSliceKeptCells } from "./platform/slice/kept-cells.js";
 export { recordSliceTotals, recordSliceTotalsOf, type RecordSliceTileTotals } from "./platform/slice/record-totals.js";
 // The UI store, tracked reads, what it keeps under a key read as a type — nothing, where an earlier release kept it under
