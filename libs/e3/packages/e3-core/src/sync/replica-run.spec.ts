@@ -371,14 +371,16 @@ describe('a replica\'s run', { concurrency: false }, () => {
     await run.cancel();
   });
 
-  it('writes again what a write that failed left, and answers', async (t) => {
+  it('writes again what writes that failed left, an output\'s own among them, and answers', async (t) => {
     const r = await rig(t, chain());
-    let failing = true;
+    // The first two writes fail, whichever output makes them: an ask's own
+    // write, or the one its task's early send made, which it waited on
+    let failing = 2;
     const flaky: ReplicaRunOrigin = {
       ...r.side,
       write: async (objects) => {
-        if (failing) {
-          failing = false;
+        if (failing > 0) {
+          failing--;
           throw new Error('the hub hiccuped');
         }
         await r.side.write(objects);

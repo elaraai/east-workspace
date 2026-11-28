@@ -422,8 +422,9 @@ class Run implements ReplicaRun {
    * Hands the origin every object an output reaches that it lacks. An object
    * another output is writing, or wrote, is waited for, not sent again: an
    * origin through a hub refuses a second write of an object whose first it
-   * has taken in while the second was in flight. One whose write failed is
-   * written again, by this output.
+   * has taken in while the second was in flight. One whose write failed,
+   * this output's own or another's, is written again by this output: three
+   * tries in all before the output fails.
    */
   private async sendOutput(root: string): Promise<void> {
     const { readObject, readHead } = gcObjectReaders(this.store, this.options.repo);
@@ -443,9 +444,7 @@ class Run implements ReplicaRun {
       writing.catch(() => {
         for (const hash of mine) if (this.writes.get(hash) === writing) this.writes.delete(hash);
       });
-      const [own, ...others] = await Promise.allSettled([writing, ...theirs]);
-      if (own!.status === 'rejected') throw own!.reason;
-      const failed = others.find((each): each is PromiseRejectedResult => each.status === 'rejected');
+      const failed = (await Promise.allSettled([writing, ...theirs])).find((each): each is PromiseRejectedResult => each.status === 'rejected');
       if (failed === undefined) return;
       if (attempt === 3) throw failed.reason;
     }
