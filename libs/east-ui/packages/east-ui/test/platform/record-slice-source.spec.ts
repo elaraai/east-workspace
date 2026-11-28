@@ -691,6 +691,26 @@ test("a run a read still in flight asks waits on it: a read wanting it asks that
     assert.equal(source.batches.length, 1, "its cells were found once");
 });
 
+test("a read widening one run of a read still in flight while sharing another never lets the shorter run overwrite the widened one (#1808)", () => {
+    // First read: `[10, 3]` and `[40, 4]`. Second read widens the first run to `[10, 5]` while still wanting `[40, 4]`
+    // from the first read: when both land, the first read's `[10, 3]` must not overwrite the second read's `[10, 5]`.
+    const ranges = new Map<string, Range>([
+        ["m|p1", { row: 10n, count: 3n }], ["m|p2", { row: 40n, count: 4n }],
+        ["q|p1", { row: 10n, count: 5n }], ["q|p2", { row: 40n, count: 4n }],
+    ]);
+    const source = cellSource(ranges);
+    const engine = new RecordSliceSource(source.reader);
+    const month = { id: "m", queries: [search("m", "p1"), search("m", "p2")] };
+    const quarter = { id: "q", queries: [search("q", "p1"), search("q", "p2")] };
+    unwrap(engine.cellRuns("jobs_by_press_month", [month, quarter]));
+    source.pending(true);
+    assert.deepEqual(engine.cellEntries("jobs_by_press_month", [month]), none);
+    assert.deepEqual(engine.cellEntries("jobs_by_press_month", [quarter]), none);
+    source.pending(false);
+    const read = unwrap(engine.cellEntries("jobs_by_press_month", [quarter]));
+    assert.deepEqual(read.get("q"), [10n, 11n, 12n, 13n, 14n, 40n, 41n, 42n, 43n]);
+});
+
 test("past its bound of batches in flight, the oldest is let go: a cell waiting on it is asked again (#1039)", () => {
     const ranges = new Map(Array.from({ length: 40 }, (_, i): [string, Range] => [`w${i}|k1`, { row: BigInt(10 * i), count: 1n }]));
     const source = cellSource(ranges);

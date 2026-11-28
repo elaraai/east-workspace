@@ -28,6 +28,8 @@ import {
     totalsCellQueries, totalsIndexFor, totalsRun, type RecordSliceBindType, type RecordSliceCell, type RecordSliceEntry, type RecordSliceWhereType,
     type RecordTile,
 } from "@elaraai/east-ui/internal";
+import { getStore } from "../state-runtime.js";
+import type { UIStoreInterface } from "../state-store.js";
 import { RecordSliceKeptCells } from "./kept-cells.js";
 
 type Bind = Pick<ValueTypeOf<RecordSliceBindType>, "key" | "config">;
@@ -41,13 +43,16 @@ export interface RecordSliceTileTotals {
     readonly ms: bigint;
 }
 
-/** What each record Slice's totals keep, by the Slice's key: the cells read at its record's revision. */
-const KEPT = new Map<string, RecordSliceKeptCells>();
+/** What each store's record Slices' totals keep, by Slice key: the cells read at each record's revision. */
+const KEPT = new WeakMap<UIStoreInterface, Map<string, RecordSliceKeptCells>>();
 
-/** The cells a Slice's totals keep, made once a Slice. */
+/** The cells a Slice's totals keep in the active store, made once a Slice. */
 function keptOf(slice: Bind): RecordSliceKeptCells {
-    let kept = KEPT.get(slice.key);
-    if (kept === undefined) { kept = new RecordSliceKeptCells(); KEPT.set(slice.key, kept); }
+    const store = getStore();
+    let byKey = KEPT.get(store);
+    if (byKey === undefined) { byKey = new Map(); KEPT.set(store, byKey); }
+    let kept = byKey.get(slice.key);
+    if (kept === undefined) { kept = new RecordSliceKeptCells(); byKey.set(slice.key, kept); }
     return kept;
 }
 

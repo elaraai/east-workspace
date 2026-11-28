@@ -24,10 +24,10 @@ import * as windows from "@elaraai/e3-ui/examples/plan/plan-windows";
 import * as optimise from "@elaraai/e3-ui/examples/plan/optimise-windows";
 import * as records from "@elaraai/e3-ui/examples/plan/plan-records";
 import * as sheet from "@elaraai/e3-ui/examples/sheet/sheet-records";
-import type { E3Record } from "../../e3-web.test-utils.js";
+import type { E3Record, E3Request } from "../../e3-web.test-utils.js";
 import type { Example } from "../../e3-web-mount.test-utils.js";
 import { boundFrame, frameScrolls } from "../../sheet/frame.test-utils.js";
-import { horizonLaidOut, planHarness, settle } from "./harness.test-utils.js";
+import { act, horizonLaidOut, planHarness, settle, zoomTo } from "./harness.test-utils.js";
 import { instants, optionSpans, spans, touched, type HorizonPeriod, type Span } from "./horizon.test-utils.js";
 
 const h = planHarness({
@@ -218,5 +218,45 @@ describe("the Plan examples' horizons over their sources' totals (#1732)", () =>
         expect(bars().map((bar) => Number(bar.getAttribute("data-count")))).toEqual(touched(windowJobs(), WINDOWS_FORTNIGHT, "week"));
         const read = h.requests("find", pathText(windows.planWindowJobs.path as TreePath)).filter((request) => request.query.get("index")?.endsWith("_totals") === true);
         expect(read.map((request) => request.query.get("index"))).toEqual(["plan_window_jobs_week_totals"]);
+    });
+
+    test("a period pressed while the horizon's totals read is on its way widens its years without giving that read up or asking its rows again (#1808)", async () => {
+        // 3,000px over twenty months keeps a day above 4px, so pressing months widens the horizon's whole years from
+        // [2026, 2027) to [2026, 2029) over the same day-totals index.
+        horizonLaidOut()(3000);
+        const JOBS = pathText(windows.planWindowJobs.path as TreePath);
+        const DAY_TOTALS = "plan_window_jobs_day_totals";
+        const totalsRuns = (request: E3Request) => request.kind === "runs" && request.dataset === JOBS && request.query.get("index") === DAY_TOTALS;
+        const totalsFinds = (request: E3Request) => request.kind === "find" && request.dataset === JOBS && request.query.get("index") === DAY_TOTALS;
+        const givenUp = (from: number) => h.requests().slice(from).filter((request) => totalsRuns(request) && request.signal.aborted);
+
+        const from = h.requests().length;
+        const entries = h.e3.hold(totalsRuns);
+        const { container: c } = await h.mount(windows.planWindows);
+        await entries.holding;
+        await settle();
+
+        // Months pressed while the day-totals read is on its way, its widened search held as it is counted: the read on
+        // its way is asked again as it was, never given up.
+        const counts = h.e3.hold(totalsFinds);
+        await zoomTo(c, "month");
+        await counts.holding;
+        await settle();
+        expect(givenUp(from)).toEqual([]);
+        expect(entries.held).toBe(1);
+
+        // Counted, the widened years select the same rows: read through the read on its way, asking e3 nothing more.
+        await act(async () => { counts.release(); });
+        await settle();
+        expect(givenUp(from)).toEqual([]);
+        await act(async () => { entries.release(); });
+        await settle();
+
+        const bars = () => [...c.querySelectorAll<HTMLElement>("[data-slot='horizon'] [data-brush-bars=''] > [data-brush-bar]")];
+        await waitFor(() => expect(bars().length).toBeGreaterThan(0), { timeout: 10_000 });
+        expect(givenUp(from)).toEqual([]);
+        expect(h.requests().slice(from).filter(totalsFinds)).toHaveLength(2);
+        expect(h.requests().slice(from).filter(totalsRuns)).toHaveLength(1);
+        expect(bars().map((bar) => Number(bar.getAttribute("data-count")))).toEqual(touched(windowJobs(), WINDOWS_FORTNIGHT, "day"));
     });
 });

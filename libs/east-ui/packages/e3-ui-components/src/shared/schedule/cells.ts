@@ -86,21 +86,26 @@
  * # A read on its way
  *
  * A series read's entries are asked a batch at a time, by the one rule every
- * reader of a schedule's events asks by (`asked-batches.ts`, #1797): while the
- * next read's searches are still counted, every batch on its way is asked again
- * as it was — what that read wants is not known until they are — and once they
- * are, each batch a read still wants a cell of, the cells no batch holds going
- * in one more. A view that moves on before its read lands — a step, a change of
- * period — so never has that read given up while the next is counted: given
- * up, as a request nothing reads is, it was asked again whole once the next
- * read's searches were. Each cell's entries are kept from when their batch
- * lands until a read takes them in; a batch the counted read wants no cell of
- * is given up. Cells named apart may still be read from the same runs: a series
- * in time order searches a tile at a time, so a change of period names every
- * cell anew over the runs a read on its way asks. Such a run is read through
- * that read, as it was, by the record slice source while it is on its way, and
- * from it by the paging runtime once it has landed
- * (`platform/paged/batches.ts`).
+ * reader of a record Slice's cells asks by (east-ui-components'
+ * `recordSliceBatchesAsked`, #1797): while the next read's searches are still
+ * counted, every batch on its way is asked again as it was — what that read
+ * wants is not known until they are — and once they are, each batch a read
+ * still wants a cell of, the cells no batch holds going in one more. A view
+ * that moves on before its read lands — a step, a change of period — so never
+ * has that read given up while the next is counted: given up, as a request
+ * nothing reads is, it was asked again whole once the next read's searches
+ * were. Each cell's entries are kept from when their batch lands until a read
+ * takes them in; a batch the counted read wants no cell of is let go. Cells
+ * named apart may still be read from the same rows: a change of period names
+ * every cell anew over rows a read on its way asks — the same runs, or runs a
+ * coarser period's tiles widen. The batch asked in their place goes out in the
+ * very pass that lets those go, and reads the rows they share through them: a
+ * run the same as one a read on its way asks by the record slice source, and
+ * one a read on its way or a landed read holds a part of by the paging
+ * runtime, which asks e3 only for the rest (`platform/paged/batches.ts`). A
+ * kind's summaries past the cap are read by the same rule, through the cells
+ * the reader keeps of them, asked while their searches are counted too
+ * (#1808): a change of period gives none of their reads up.
  *
  * # A view of no row
  *
@@ -324,13 +329,13 @@ import {
 import { SCHEDULE_EVENT_CAP, ScheduleCellReadType, ScheduleDraftsType, ScheduleResourceRefType } from "@elaraai/e3-ui/internal";
 import { useTrackedEvaluation } from "@elaraai/east-ui-components";
 import {
-    RecordSliceKeptCells, readBeforeSaves, recordSliceCellEntries, recordSliceCellRuns, recordSliceRevision, recordSliceRows, recordSliceWithin,
+    RecordSliceKeptCells, readBeforeSaves, recordSliceBatchesAsked, recordSliceCellEntries, recordSliceCellRuns, recordSliceRevision, recordSliceRows,
+    recordSliceWithin,
 } from "@elaraai/east-ui-components/internal";
 import { isPagedReadError } from "../../platform/paged-read-error.js";
 import type { TimeResolution } from "../time/scale.js";
 import { coarserThan } from "../time/zoom.js";
 import { sameView, viewState, type ReadView, type ViewState } from "../view-read.js";
-import { scheduleBatchesAsked } from "./asked-batches.js";
 import { holdCellRows, releaseCellRows } from "./cell-rows.js";
 import { DraftedStanding } from "./drafted-rows.js";
 import { scheduleSpansKept } from "./kept-spans.js";
@@ -1687,7 +1692,10 @@ export function setScheduleCellsFiledProbe(fn: (() => void) | undefined): void {
  * the series keys it has asked its kinds for.
  */
 class CellsReader {
-    /** The cells each kind's summary read holds, by the kind's slot and index: their entries by their searches' text, at a revision. */
+    /**
+     * The cells each kind's summary read holds, by the kind's slot and index: their entries by their searches' text, at a
+     * revision, and its reads of them on their way (#1808).
+     */
     private readonly kept = new RecordSliceKeptCells();
     /**
      * The tiles the series reads hold (#1433), by the source the kinds read through and the slots their events land on —
@@ -2139,7 +2147,7 @@ class CellsReader {
             byIndex.set(series.name, asked);
         }
         const { batches, landed } = asked;
-        const complete = scheduleBatchesAsked(cells, (one) => one.name, (one) => landed.has(one.name), batches, (batch) => {
+        const complete = recordSliceBatchesAsked(cells, (one) => one.name, (one) => landed.has(one.name), batches, (batch) => {
             const got = recordSliceCellEntries(part, series.name, batch.map((one) => one.cell));
             if (got.type !== "some") return false;
             for (const one of batch) landed.set(one.name, got.value.get(one.cell.id) ?? []);
@@ -2339,15 +2347,20 @@ class CellsReader {
                 if (readByCells(kind, paged)) {
                     if (kind.hidden) {
                         // Hidden: it draws nothing, so no cell of it is read — and given none, nothing reads its range.
+                        this.kept.forget(`${kind.key}\u0000`);
                         read = { mode: "shade", notice: undefined, paged: false };
                     } else {
                         // The paged rows' blocks of the slots it lands on. Under a view of no row with no read standing
                         // (#1795) none of its events is read — and its cells are never asked over no block, which would
                         // let go of every tile held: the rows a view shows next draw from them.
                         const blocks = blocksOfPaged();
-                        if (blocks === READING) read = READING;
-                        else if (noRow && this.stood === undefined) read = { mode: "none" };
-                        else {
+                        if (blocks === READING) {
+                            if (kind.part !== undefined) this.kept.keep(`${kind.key}\u0000`, kind.part);
+                            read = READING;
+                        } else if (noRow && this.stood === undefined) {
+                            this.kept.forget(`${kind.key}\u0000`);
+                            read = { mode: "none" };
+                        } else {
                             read = this.cellsKind(kind, kind.part!, kind.part!.read().where,
                                 blocks.filter((block) => kind.takes.some((slot) => stringEqual(slot, block.slot))), paged?.unassigned === true, range, buckets,
                                 resolution, drafts, totals, zoomShades === true);
@@ -2447,14 +2460,28 @@ class CellsReader {
         totals: Totals, blocksOf: (kind: ScheduleCellKind) => ScheduleCellBlock[] | typeof READING,
     ): KindRead | typeof READING {
         const within = scheduleWithinCap(kind.count, range.from, range.to);
-        if (within.type !== "some") return READING;
+        if (within.type !== "some") {
+            // While the new range is counted, any summary read already on its way stays asked (#1808): unread, its
+            // request would be given up before the next period's shading can take its rows from it.
+            if (kind.part !== undefined) this.kept.keep(`${kind.key}\u0000`, kind.part);
+            return READING;
+        }
         // Within the cap: a kind read a window at a time is given its window's rows; one read whole, or hidden, is left
         // to its host.
-        if (within.value) return kind.stored === undefined || kind.hidden ? { mode: "window" } : this.windowKind(kind, range);
+        if (within.value) {
+            this.kept.forget(`${kind.key}\u0000`);
+            return kind.stored === undefined || kind.hidden ? { mode: "window" } : this.windowKind(kind, range);
+        }
         // Past the cap: none of its events is read or drawn.
-        if (kind.hidden) return { mode: "shade", notice: undefined, paged: false };
+        if (kind.hidden) {
+            this.kept.forget(`${kind.key}\u0000`);
+            return { mode: "shade", notice: undefined, paged: false };
+        }
         const blocks = blocksOf(kind);
-        if (blocks === READING) return READING;
+        if (blocks === READING) {
+            if (kind.part !== undefined) this.kept.keep(`${kind.key}\u0000`, kind.part);
+            return READING;
+        }
         const where = kind.part === undefined ? new Map() : kind.part.read().where;
         return this.overBudget(kind, where, blocks, range, buckets, resolution, totals, this.eventsOf(kind, range), false);
     }
@@ -2584,7 +2611,10 @@ class CellsReader {
         const counted = reading.map((plan) => this.seriesCounts(spansHeld, part, plan.series, plan.groups, plan.runs));
         // The spans of an index no group is read through now are let go.
         for (const name of [...spansHeld.keys()]) if (!plans.has(name)) spansHeld.delete(name);
-        if (counted.some((one) => one === READING)) return READING;
+        if (counted.some((one) => one === READING)) {
+            this.kept.keep(`${kind.key}\u0000`, part);
+            return READING;
+        }
         const counts = counted as SeriesCounted[];
         // The cap holds the groups meeting the rows in view, through every index together; those read ahead are read too,
         // in their order, while what is read stays within it (#1768). Past it in view: its summary's shading.
@@ -2594,6 +2624,7 @@ class CellsReader {
             const inView = weighed.reduce((sum, group) => (group.ahead ? sum : sum + group.count), 0);
             return this.overBudget(kind, where, blocks, range, buckets, resolution, totals, inView, true);
         }
+        this.kept.forget(`${kind.key}\u0000`);
         // Each index's groups taken in read, asked together; the resources of those the cap leaves wait on a read.
         const unread = new Set<string>();
         const reads: (SeriesEntries | typeof READING)[] = [];
@@ -2715,9 +2746,13 @@ class CellsReader {
                 const shaded = child === undefined
                     ? this.summaryCells(kind, part, where, summary, blocks, range, totals)
                     : this.childCells(kind, child, part, where, summary, blocks, range, totals);
-                if (shaded !== undefined) return shaded === READING ? READING : { mode: "shade", notice: undefined, paged };
+                if (shaded !== undefined) {
+                    this.kept.forget(`${kind.key}\u0000`, `${kind.key}\u0000${summary.name}`);
+                    return shaded === READING ? READING : { mode: "shade", notice: undefined, paged };
+                }
             }
         }
+        this.kept.forget(`${kind.key}\u0000`);
         let events = counted;
         if (windowed) {
             // Its count over the range it reads: the count its window's read asks first.
@@ -2799,6 +2834,9 @@ class CellsReader {
     /**
      * A summary's cells over some blocks, folded into each resource's totals
      * by tile; `undefined` when they take more than one batch of searches.
+     * Their entries are asked of the cells the reader keeps while their
+     * searches are counted too, which asks its reads on their way again — so a
+     * change of period gives none of them up (#1808).
      */
     private summaryCells(
         kind: ScheduleCellKind, part: ScheduleCellPart, where: Where, summary: Index, blocks: readonly ScheduleCellBlock[], range: { from: Date; to: Date },
@@ -2807,9 +2845,8 @@ class CellsReader {
         const { cells, searches } = this.summarySearches(kind, where, summary, blocks, range);
         if (searches > MAX_RECORD_SLICE_BATCH) return undefined;
         const runs = recordSliceCellRuns(part, summary.name, cells.map((c) => c.cell));
-        if (runs.type !== "some") return READING;
         const read = this.kept.entries(`${kind.key}\u0000${summary.name}`, part, summary.name, cells.map((c) => c.cell));
-        if (read.type !== "some") return READING;
+        if (runs.type !== "some" || read.type !== "some") return READING;
         cells.forEach(({ cell, block, keys }, n) => {
             const series = kind.shadeKey(block.slot);
             let held = totals.get(series);
@@ -2848,6 +2885,8 @@ class CellsReader {
      * its key chosen of the field and its resource's key. A row its narrowing
      * leaves out, or whose key or resource the fields cannot hold, shades at
      * nothing. `undefined` when they take more than one batch of searches.
+     * Their entries are asked while their searches are counted too, as
+     * {@link CellsReader.summaryCells} asks a summary's (#1808).
      */
     private childCells(
         kind: ScheduleCellKind, child: NonNullable<ScheduleCellKind["child"]>, part: ScheduleCellPart, where: Where, summary: Index,
@@ -2861,9 +2900,8 @@ class CellsReader {
         for (const row of nothing) if (!held.byKey.has(row)) held.byKey.set(row, new Map());
         if (cells.length === 0) return true;
         const runs = recordSliceCellRuns(part, summary.name, cells.map((c) => c.cell));
-        if (runs.type !== "some") return READING;
         const read = this.kept.entries(`${kind.key}\u0000${summary.name}`, part, summary.name, cells.map((c) => c.cell));
-        if (read.type !== "some") return READING;
+        if (runs.type !== "some" || read.type !== "some") return READING;
         cells.forEach(({ cell, rows }, n) => {
             const found = runs.value.get(cell.id) as RecordSliceCellRuns;
             const entries = read.value[n]!;
