@@ -442,3 +442,56 @@ test("a page's scope is no choice of the viewer's (#1621): a scoped source is na
     expect(activeCount(screen.getByRole("dialog"))).toBe("0 active");
     expect(f.lanes.read().where.get("dock")).toEqual(variant("values", ['"D-1"']));
 });
+
+test("a live field button names what is chosen — single value, first + count for several, prefix, and holds steady while its popover is open (#1819)", async () => {
+    const f = fixture();
+    show(f.product);
+    const chip = () => document.querySelector<HTMLElement>('[data-record-slice-source="lanes"][data-record-slice-field="area"]')!;
+    expect(chip().textContent).toBe("Area");
+    const user = userEvent.setup();
+    // While the popover is open, picking values does not resize or rename the trigger under the dialog.
+    await user.click(chip());
+    await user.click(await screen.findByRole("button", { name: "North 3" }));
+    expect(chip().textContent).toBe("Area");
+    // Once closed, the button names the chosen value.
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(chip().textContent).toBe("Area: North");
+    expect(chip().title).toBe("Area: North");
+    // Several chosen values show the first plus the remaining count, keeping the full list on title / aria-label.
+    act(() => { f.lanes.choose("area", ['"North"', '"South"']); });
+    expect(chip().textContent).toBe("Area: North +1");
+    expect(chip().title).toBe("Area: North, South");
+    expect(chip().getAttribute("aria-label")).toBe("Area: North, South");
+    // A prefix choice names the prefix with an ellipsis; clearing restores the bare field label.
+    act(() => { f.lanes.prefix("area", "No"); });
+    expect(chip().textContent).toBe("Area: No…");
+    act(() => { f.lanes.clear("area"); });
+    expect(chip().textContent).toBe("Area");
+});
+
+test("a folded summary chip names what is chosen once its popover closes, and holds steady while open (#1819)", async () => {
+    const f = fixture();
+    function SummaryChips() {
+        const items = useRecordSlicesToolbarItems(f.product, { nouns: NOUNS });
+        // Form 1 folds the first field (area) into its own summary chip (`show: "chips"`).
+        return <>{items[0]!.forms[1]}</>;
+    }
+    render(<ChakraProvider value={system}><SummaryChips /></ChakraProvider>);
+    const folded = () => document.querySelector<HTMLElement>('[data-slice-fold="field:lanes.area"]')!;
+    expect(folded().textContent).toBe("Area");
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: /^Filters:/ }));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Area" }));
+    await user.click(within(dialog).getByRole("button", { name: "North 3" }));
+    // Frozen while the Filters popover stays open.
+    expect(folded().textContent).toBe("Area");
+    await user.click(within(dialog).getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(folded().textContent).toBe("Area: North");
+    expect(folded().title).toBe("Area: North");
+    act(() => { f.lanes.choose("area", ['"North"', '"South"']); });
+    expect(folded().textContent).toBe("Area: North +1");
+    expect(folded().title).toBe("Area: North, South");
+});

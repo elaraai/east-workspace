@@ -80,3 +80,24 @@ export function recordChoiceLabel(field: Field, choice: Choice | undefined, word
             : `${show(choice.value.from)} – ${show(choice.value.to)}`;
     return `${field.label}${field.set ? " includes" : ":"} ${detail}`;
 }
+
+/**
+ * Concise rail button label for one field's active narrowing (#1819): names
+ * the field and what is chosen (`Hall: Hall 23`, `Site: North +1`, `Hall: Hall 2…`,
+ * `Due: Oct 1 – Oct 15`), or just the field label while unset.
+ */
+export function recordChoiceChipLabel(field: Field, choice: Choice | undefined, words: Formatters): string {
+    if (choice === undefined) return field.label;
+    const show = (text: string) => recordValueLabel(field, text, words);
+    let detail: string;
+    if (choice.type === "values") {
+        const first = choice.value[0];
+        if (first === undefined) return field.label;
+        detail = choice.value.length === 1 ? show(first) : `${show(first)} +${choice.value.length - 1}`;
+    } else if (choice.type === "prefix") {
+        detail = `${choice.value}…`;
+    } else {
+        detail = `${show(choice.value.from)} – ${show(choice.value.to)}`;
+    }
+    return `${field.label}${field.set ? " includes" : ":"} ${detail}`;
+}

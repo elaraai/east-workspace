@@ -4,7 +4,7 @@
  */
 
 /** Record narrowing controls on the existing Slice popover and toolbar ladder. */
-import { Fragment, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Box, Button, Skeleton, useSlotRecipe } from "@chakra-ui/react";
 import { faCalendar, faFilter, faMagnifyingGlass, faUsers } from "@fortawesome/free-solid-svg-icons";
 import type { IconName, IconPrefix, IconProp } from "@fortawesome/fontawesome-svg-core";
@@ -20,14 +20,16 @@ import { narrowedCount } from "../../collections/library/count.js";
 import type { ToolbarItem } from "../../toolbar/index.js";
 import { enableRecordSlicePersistence } from "../../platform/slice/record.js";
 import type { SlicePersistMode } from "../../platform/slice/index.js";
+import { usePressWait } from "../../pointer/press-wait.js";
 import { SliceEditPopover } from "../edit/index.js";
+import { SliceRailHold } from "../rail/hold.js";
 import { useSliceRailItems, type SliceRailDescriptor } from "../rail/toolbar.js";
 import { SUMMARY_RANK } from "../../toolbar/rail/index.js";
 import { useSliceReactivity, useSlicesReactivity } from "../use-slice-reactivity.js";
 import { useSliceDensity } from "../density.js";
 import { useSlotStyles } from "../../theme/slot-styles.js";
 import { PRESETS, presetAnchor, presetWindow } from "../range/presets.js";
-import { printRecordChoice, readRecordChoice, recordChoiceLabel, recordChoiceSummary, recordValueLabel } from "./value.js";
+import { printRecordChoice, readRecordChoice, recordChoiceChipLabel, recordChoiceLabel, recordChoiceSummary, recordValueLabel } from "./value.js";
 
 type Bind = ValueTypeOf<RecordSliceBindType>;
 type Product = ValueTypeOf<RecordSlicesBindType>;
@@ -414,9 +416,45 @@ function FieldChip({ slice, field, source }: { slice: Bind; field: Field; source
     const [open, setOpen] = useState(false);
     const words = useFormatters();
     const choice = slice.read().where.get(field.fieldId);
-    const label = recordChoiceLabel(field, choice, words);
+    const live = {
+        label: recordChoiceChipLabel(field, choice, words),
+        title: recordChoiceLabel(field, choice, words),
+        active: choice !== undefined,
+    };
+    // Hold the rail and freeze the chip's displayed words while its popover is open so picking values never resizes or shifts the open dialog (#1673, #1819).
+    const holdRail = useContext(SliceRailHold);
+    const holding = useRef(holdRail);
+    const holds = useRef(false);
+    const letGo = useRef<() => void>(() => undefined);
+    const afterPress = usePressWait();
+    const [frozen, setFrozen] = useState<typeof live | null>(null);
+    useLayoutEffect(() => { holding.current = holdRail; });
+    useLayoutEffect(() => {
+        if (open) {
+            letGo.current();
+            if (!holds.current) {
+                holds.current = true;
+                holding.current(true);
+            }
+            setFrozen((was) => was ?? live);
+            return;
+        }
+        if (!holds.current) return;
+        letGo.current = afterPress(() => {
+            holds.current = false;
+            setFrozen(null);
+            holding.current(false);
+        });
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- freeze the chip as it stood when the popover opened, not as edits change it
+    }, [open]);
+    useLayoutEffect(() => () => {
+        letGo.current();
+        if (holds.current) holding.current(false);
+    }, []);
+    const shown = frozen ?? live;
     return <SliceEditPopover open={open} onOpenChange={setOpen} label={field.label} trigger={
-        <SliceFieldChip label={field.label} aria-label={label} active={choice !== undefined} caret data-record-slice-field={field.fieldId} data-record-slice-source={source} />
+        <SliceFieldChip label={shown.label} title={shown.title} aria-label={shown.title} active={shown.active} caret
+            data-chip-cut={shown.active ? "" : undefined} data-record-slice-field={field.fieldId} data-record-slice-source={source} />
     }>{open && <RecordSliceFieldEditor slice={slice} field={field} source={source} />}</SliceEditPopover>;
 }
 
@@ -434,7 +472,7 @@ function fieldDescriptor(slice: Bind, field: Field, kind: string, words: Formatt
     const search = searchesField(slice, field);
     return { kind, label: field.label, icon: range ? faCalendar : search ? faMagnifyingGlass : faFilter,
         text: recordChoiceLabel(field, choice, words), active: choice !== undefined, rank: range ? 2 : search ? 1 : 3,
-        ...(choice === undefined ? {} : { choice: recordChoiceSummary(field, choice, words) }),
+        ...(choice === undefined ? {} : { chipLabel: recordChoiceChipLabel(field, choice, words), choice: recordChoiceSummary(field, choice, words) }),
         ...(attributes === undefined ? {} : { attributes }) };
 }
 
