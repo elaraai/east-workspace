@@ -143,3 +143,34 @@ test("exclusive date ranges display and edit the last included day ('To 29/11' /
     await user.keyboard("01");
     expect(apply.disabled).toBe(true);
 });
+
+test("date range fields drop seconds — minute granularity with Include time, day-only for sub-minute exclusive endpoints (#1819)", () => {
+    const print = printFor(DateTimeType);
+    const onApply = vi.fn();
+    render(editor({
+        kind: "datetime", label: "Dates", exclusive: true, onApply,
+        from: print(new Date("2026-11-02T08:30:00.000Z")),
+        to: print(new Date("2026-11-29T17:45:00.000Z")),
+    }));
+    const start = screen.getByRole("group", { name: "Dates from" });
+    const to = screen.getByRole("group", { name: "Dates to" });
+    expect(within(start).getByRole("spinbutton", { name: /hour/i })).toBeTruthy();
+    expect(within(start).getByRole("spinbutton", { name: /minute/i })).toBeTruthy();
+    expect(within(start).queryByRole("spinbutton", { name: /second/i })).toBeNull();
+    expect(within(to).getByRole("spinbutton", { name: /hour/i })).toBeTruthy();
+    expect(within(to).getByRole("spinbutton", { name: /minute/i })).toBeTruthy();
+    expect(within(to).queryByRole("spinbutton", { name: /second/i })).toBeNull();
+    // Toggling Include time off rounds to whole UTC days while keeping Nov 29 included.
+    fireEvent.click(screen.getByRole("button", { name: "Include time" }));
+    expect(within(start).queryByRole("spinbutton", { name: /hour/i })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    expect(onApply).toHaveBeenLastCalledWith(print(new Date("2026-11-02T00:00:00.000Z")), print(new Date("2026-11-30T00:00:00.000Z")));
+    cleanup();
+    // A half-open single-day preset whose exclusive end adds 1ms stays day-only (no spurious 00:00 time fields).
+    render(editor({
+        kind: "datetime", label: "Dates", exclusive: true, onApply,
+        from: print(new Date("2020-10-03T00:00:00.000Z")),
+        to: print(new Date("2020-10-03T00:00:00.001Z")),
+    }));
+    expect(within(screen.getByRole("group", { name: "Dates from" })).queryByRole("spinbutton", { name: /hour/i })).toBeNull();
+});

@@ -22,7 +22,7 @@ const floatEqual = compareFor(FloatType);
 type Period = "day" | "week" | "month" | "custom";
 const PERIODS = [{ id: "day", label: "1 day" }, { id: "week", label: "1 week" }, { id: "month", label: "1 month" }, { id: "custom", label: "Custom" }] as const;
 const calendarDate = (d: Date) => new CalendarDateTime(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate(), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds(), d.getUTCMilliseconds());
-const hasTime = (text: string) => { const d = READ.datetime(text); return d.success && (d.value.getUTCHours() !== 0 || d.value.getUTCMinutes() !== 0 || d.value.getUTCSeconds() !== 0 || d.value.getUTCMilliseconds() !== 0); };
+const hasTime = (text: string) => { const d = READ.datetime(text); return d.success && (d.value.getUTCHours() !== 0 || d.value.getUTCMinutes() !== 0); };
 function periodEnd(from: string, period: Period, exclusive: boolean): string | undefined {
     const start = READ.datetime(from);
     if (!start.success || period === "custom") return undefined;
@@ -74,7 +74,7 @@ function BoundInput({ kind, value, label, time, onChange, onCompleteChange }: { 
     useEffect(() => { if (kind !== "datetime") onCompleteChange(true); }, [kind, onCompleteChange]);
     if (kind === "datetime") {
         return <Box css={dateStyles.shell}><CompoundDateField size="sm" aria-label={label}
-            {...(date === undefined ? {} : { value: date })} granularity={time ? "second" : "day"} hourCycle={24} onCompleteChange={onCompleteChange}
+            {...(date === undefined ? {} : { value: date })} granularity={time ? "minute" : "day"} hourCycle={24} onCompleteChange={onCompleteChange}
             onChange={next => onChange(next === null ? "" : PRINT.datetime(next.toDate("UTC")))}>
             <CompoundDateInput>{({ segment }) => <CompoundDateSegment segment={segment} />}</CompoundDateInput>
         </CompoundDateField></Box>;
