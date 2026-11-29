@@ -41,6 +41,27 @@ async function choicesOf(page: Page, field: Locator): Promise<Record<string, { x
     })));
 }
 
+/** Where a Select field's trigger stands: its middle, in client px, to the hundredth. */
+async function triggerOf(page: Page, field: Locator): Promise<{ x: number; y: number }> {
+    await field.scrollIntoViewIfNeeded();
+    await settled(page);
+    return field.locator("[data-scope=select][data-part=trigger]").evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        return { x: Math.round((r.left + r.width / 2) * 100) / 100, y: Math.round((r.top + r.height / 2) * 100) / 100 };
+    });
+}
+
+/** Pick an option from an open Select by pointer, never scrolling the host under the field. */
+async function pickOption(page: Page, name: string, phone: boolean): Promise<void> {
+    const option = page.getByRole("option", { name });
+    await expect(option).toBeVisible();
+    const at = await option.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        return { x: Math.round((r.left + r.width / 2) * 100) / 100, y: Math.round((r.top + r.height / 2) * 100) / 100 };
+    });
+    await pressAt(page, at, phone);
+}
+
 /**
  * How far a view's head reaches past the last of its parts that holds anything, its padding and its rule aside: the
  * row it keeps for a chip while there is none, or nothing.
@@ -76,13 +97,14 @@ test.describe("A draft's chip arriving moves nothing under it (#1584)", () => {
         await expect(chip).toHaveCount(0);
         // The row it keeps for the chip, empty: the bakery's states take edits.
         expect(await slackOf(pane.locator("[data-flowchart-inspector='state'] > :first-child"))).toBeGreaterThan(0);
-        const stood = await choicesOf(page, portion);
-        expect(Object.keys(stood)).toEqual(["Whole loaf", "Sliced", "By weight"]);
-        await pressAt(page, stood["Sliced"], false);
+        const stood = await triggerOf(page, portion);
+        await pressAt(page, stood, false);
+        await pickOption(page, "Sliced", false);
         await expect(chip).toHaveText("Pending");
-        expect(await choicesOf(page, portion)).toEqual(stood);
-        await pressAt(page, stood["By weight"], false);
-        await expect(portion.locator("[data-part=item]", { hasText: "By weight" }).locator("input")).toBeChecked();
+        expect(await triggerOf(page, portion)).toEqual(stood);
+        await pressAt(page, stood, false);
+        await pickOption(page, "By weight", false);
+        await expect(portion.locator("[data-scope=select][data-part=value-text]")).toHaveText("By weight");
     });
 
     for (const phone of [false, true]) {
@@ -109,13 +131,14 @@ test.describe("A draft's chip arriving moves nothing under it (#1584)", () => {
             const finish = details.locator("[data-field='finish']");
             const chip = details.locator("[data-state='pending']");
             await expect(chip).toHaveCount(0);
-            const stood = await choicesOf(page, finish);
-            expect(Object.keys(stood).sort()).toEqual(["Bare", "Paint", "Stain"]);
-            await pressAt(page, stood["Stain"], phone);
+            const stood = await triggerOf(page, finish);
+            await pressAt(page, stood, phone);
+            await pickOption(page, "Stain", phone);
             await expect(chip).toBeVisible();
-            expect(await choicesOf(page, finish)).toEqual(stood);
-            await pressAt(page, stood["Bare"], phone);
-            await expect(finish.locator("[data-part=item]", { hasText: "Bare" }).locator("input")).toBeChecked();
+            expect(await triggerOf(page, finish)).toEqual(stood);
+            await pressAt(page, stood, phone);
+            await pickOption(page, "Bare", phone);
+            await expect(finish.locator("[data-scope=select][data-part=value-text]")).toHaveText("Bare");
         });
     }
 
