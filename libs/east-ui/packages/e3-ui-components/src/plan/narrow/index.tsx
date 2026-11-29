@@ -132,6 +132,22 @@ interface RowSection {
     rows: PlanRowValue[];
 }
 
+/** Whether a data row is a direct member of its group (or a top-level row): what a group's header and the Rows tab
+ *  count, never a child row standing beneath a member (e.g., a Setup row beneath a press, #1710, #1813). */
+function isRowMember(row: PlanRowValue, index: PlanRowIndex): boolean {
+    if (row.parent.type === "none") return true;
+    const parent = index.byKey.get(row.parent.value);
+    return parent === undefined || parent.kind.type === "group";
+}
+
+/** How many leading cards of `rows` to show for a card budget of `limit`, keeping a member's contiguous descendant rows
+ *  attached so a page cutoff never strands child rows past a `0 more` count (#1813). */
+function sliceToWholeMembers(rows: readonly PlanRowValue[], limit: number, index: PlanRowIndex): number {
+    let count = Math.min(limit, rows.length);
+    while (count > 0 && count < rows.length && !isRowMember(rows[count]!, index)) count++;
+    return count;
+}
+
 export interface PlanNarrowProps {
     styles: Styles;
     index: PlanRowIndex;
@@ -314,7 +330,7 @@ export function PlanNarrow({
         if (other.length > 0) {
             out.push({
                 key: "other",
-                header: { scope: OTHER_SCOPE, label: words.m.otherRows(), meta: membersMeta(other.length, false), value: undefined, tone: undefined },
+                header: { scope: OTHER_SCOPE, label: words.m.otherRows(), meta: membersMeta(ungrouped.length, false), value: undefined, tone: undefined },
                 rows: other,
             });
         }
@@ -330,16 +346,17 @@ export function PlanNarrow({
     const previous = pageEnd.current;
     const end = previous?.scope === scope ? sectionRows.findIndex((row) => row.key === previous.key) : -1;
     const rowLimit = Math.max(reveal.rows, end >= 0 ? end + 1 + Math.max(0, reveal.rows - previous!.requested) : 0);
+    const shownCount = useMemo(() => sliceToWholeMembers(sectionRows, rowLimit, index), [sectionRows, rowLimit, index]);
     useLayoutEffect(() => {
         if (activeTab === "rows") pageEnd.current = {
-            scope, key: sectionRows[Math.min(rowLimit, sectionRows.length) - 1]?.key, requested: reveal.rows,
+            scope, key: sectionRows[shownCount - 1]?.key, requested: reveal.rows,
         };
-    }, [activeTab, scope, sectionRows, rowLimit, reveal.rows]);
+    }, [activeTab, scope, sectionRows, shownCount, reveal.rows]);
 
     // The rows the cards draw (#1438): the group cards shown, one page of the Rows tab across its sections, or the
     // measures shown — whatever the desktop's folds, which a card does not follow.
     const groupsShown = useMemo(() => groupCards.slice(0, reveal.groups).map((card) => card.row), [groupCards, reveal.groups]);
-    const rowsShown = useMemo(() => sectionRows.slice(0, rowLimit), [sectionRows, rowLimit]);
+    const rowsShown = useMemo(() => sectionRows.slice(0, shownCount), [sectionRows, shownCount]);
     const measuresShown = useMemo(() => chartRows.slice(0, reveal.measures), [chartRows, reveal.measures]);
     const shownRows = activeTab === "groups" ? groupsShown : activeTab === "rows" ? rowsShown : measuresShown;
     useLayoutEffect(() => { onShown?.(shownRows); }, [onShown, shownRows]);
@@ -522,12 +539,15 @@ export function PlanNarrow({
             </>
         );
     } else if (activeTab === "rows") {
-        const total = sections.reduce((n, s) => n + s.rows.length, 0);
+        const total = sectionRows.length;
+        const totalMembers = sectionRows.reduce((n, row) => n + (isRowMember(row, index) ? 1 : 0), 0);
+        const shownMembers = rowsShown.reduce((n, row) => n + (isRowMember(row, index) ? 1 : 0), 0);
         const members = scopeGroup !== undefined ? derived.groupMembers.get(scopeGroup.key) : undefined;
         const scopeValue = scopeGroup !== undefined && scopeGroup.gutter.value.type === "some" ? scopeGroup.gutter.value.value : undefined;
         // ONE page across every section: a section prints its header once it
-        // has a card to show, and the load-more counts what is left overall.
-        let budget = rowLimit;
+        // has a card to show, and the load-more counts remaining direct members
+        // (matching each group's header and the Rows tab, never child rows beneath a member, #1813).
+        let budget = shownCount;
         const body: ReactNode[] = [];
         for (const s of sections) {
             if (budget <= 0) break;
@@ -551,23 +571,22 @@ export function PlanNarrow({
             }
             for (const row of shown) body.push(renderRowCard(row, false));
         }
-        const shownRows = rowLimit - Math.max(0, budget);
-        // What is left to show (#1398, ruled 27 Oct 2026, "Exact where it can be"). Over a paged source not read whole it
-        // is never what has loaded: the rows read and not shown yet, and every one the source holds past them, its run not
-        // read after the rows (`beyond`) — where the list is the source's rows one after another, as the Rows tab counts
-        // them; `…` while the source has not counted itself, and where the rows listed are a group's or the groups' that
-        // run on past the windows read. Else the rows not shown yet, which are all there are.
+        // What is left to show (#1398, ruled 27 Oct 2026, "Exact where it can be"; #1813). Over a paged source not read
+        // whole it is never what has loaded: the members read and not shown yet, and every one the source holds past them,
+        // its run not read after the rows (`beyond`) — where the list is the source's rows one after another, as the Rows
+        // tab counts them; `…` while the source has not counted itself, and where the rows listed are a group's or the
+        // groups' that run on past the windows read. Else the direct members not shown yet, which are all there are.
         const unreadLeft = paging !== undefined && partial === true
             && (scope === null || (scopeGroup !== undefined && countPartial(scopeGroup)));
         const beyond = paging?.beyond;
-        const rest: number | "pending" = !unreadLeft ? total - shownRows
-            : scope === null && !hasGroups && beyond !== undefined ? Math.max(0, total - shownRows) + beyond : "pending";
+        const rest: number | "pending" = !unreadLeft ? totalMembers - shownMembers
+            : scope === null && !hasGroups && beyond !== undefined ? Math.max(0, totalMembers - shownMembers) + beyond : "pending";
         // Past the rows read, the source's tail stands where the next of them go — its placeholder cards, asking for the
         // window past the run as they come into view — and a tap past them asks for it at once.
-        const pastRead = unreadLeft && shownRows >= total;
+        const pastRead = unreadLeft && shownCount >= total;
         const moreRows = rest === "pending" || rest > 0
             ? more("rows", words.m.moreRows(rest === "pending" ? { n: 2, count: "…" } : { n: rest, count: words.number(rest) }),
-                () => { if (unreadLeft && shownRows + PAGE_ROWS > total) paging?.onLoadMore(); })
+                () => { if (unreadLeft && shownCount + PAGE_ROWS > total) paging?.onLoadMore(); })
             : null;
         list = (
             <>

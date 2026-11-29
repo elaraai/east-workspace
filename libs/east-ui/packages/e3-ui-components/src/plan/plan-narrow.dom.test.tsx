@@ -782,4 +782,58 @@ describe("Plan narrow layout (§10 / #570)", () => {
             hold.release();
         }
     });
+
+    test("the 'more' button inside an opened hall counts direct group members as the hall's header does, never child rows beneath a machine, and never splits a machine from its child row (#1813)", () => {
+        const groupKind = variant("group", { summary: variant("none", null) });
+        const rows: PlanWireRow[] = [
+            // Hall 1: 10 bays + 10 presses (each with a Setup child row beneath it) = 20 members, 30 cards.
+            planRow("hall1", groupKind, { gutter: gutter("Hall 1") }),
+            ...Array.from({ length: 10 }, (_, i) => planRow(`b${i}`, spanKind([]), { parent: "hall1", gutter: gutter(`Bay ${i}`) })),
+            ...Array.from({ length: 10 }, (_, i) => [
+                planRow(`p${i}`, spanKind([]), { parent: "hall1", gutter: gutter(`Press ${i}`) }),
+                planRow(`p${i}-setup`, spanKind([]), { parent: `p${i}`, gutter: gutter("Setup") }),
+            ]).flat(),
+            // Hall 2: 7 bays + 1 press with a Setup child row = 8 members, 9 cards (boundary at PAGE_ROWS = 8).
+            planRow("hall2", groupKind, { gutter: gutter("Hall 2") }),
+            ...Array.from({ length: 7 }, (_, i) => planRow(`h2b${i}`, spanKind([]), { parent: "hall2", gutter: gutter(`Bay 2.${i}`) })),
+            planRow("h2p0", spanKind([]), { parent: "hall2", gutter: gutter("Press 2.0") }),
+            planRow("h2p0-setup", spanKind([]), { parent: "h2p0", gutter: gutter("Setup") }),
+            // A third group so Groups is the landing index.
+            planRow("hall3", groupKind, { gutter: gutter("Hall 3") }),
+            planRow("h3b0", spanKind([]), { parent: "hall3", gutter: gutter("Bay 3.0") }),
+        ];
+        const { container } = renderPlan(planRoot(rows), "plan-1813-more-count");
+        expect(container.querySelector("[data-plan-tab='groups']")!.hasAttribute("data-selected")).toBe(true);
+
+        // Open Hall 1: header says 20 rows; page 1 shows 8 bays → 12 more rows (never 22).
+        fireEvent.click(container.querySelector(rowSel("hall1", "data-plan-groupcard"))!);
+        expect(container.querySelector("[data-slot='narrowScope']")!.textContent).toContain("20 rows");
+        expect(container.querySelectorAll("[data-plan-card]")).toHaveLength(8);
+        expect(container.querySelector("[data-plan-more='rows']")!.textContent).toBe("12 more rows");
+
+        // Next page shows 10 bays + 3 presses + 3 Setup rows (16 cards, 13 members) → 7 more rows (never 14).
+        fireEvent.click(container.querySelector("[data-plan-more='rows']")!);
+        expect(container.querySelectorAll("[data-plan-card]")).toHaveLength(16);
+        expect(container.querySelector("[data-plan-more='rows']")!.textContent).toBe("7 more rows");
+
+        // Next page shows 10 bays + 7 presses + 7 Setup rows (24 cards, 17 members) → 3 more rows (never 6).
+        fireEvent.click(container.querySelector("[data-plan-more='rows']")!);
+        expect(container.querySelectorAll("[data-plan-card]")).toHaveLength(24);
+        expect(container.querySelector("[data-plan-more='rows']")!.textContent).toBe("3 more rows");
+
+        // Final page reveals every remaining press and its Setup row; the button disappears.
+        fireEvent.click(container.querySelector("[data-plan-more='rows']")!);
+        expect(container.querySelectorAll("[data-plan-card]")).toHaveLength(30);
+        expect(container.querySelector("[data-plan-more='rows']")).toBeNull();
+
+        // Boundary hall (fresh mount so reveal starts at PAGE_ROWS = 8): 7 bays + 1 press + 1 Setup row = 8 members, 9 cards.
+        // The press's Setup row stays attached instead of being stranded past the 8-card cutoff.
+        cleanup();
+        const boundary = renderPlan(planRoot(rows), "plan-1813-more-boundary");
+        fireEvent.click(boundary.container.querySelector(rowSel("hall2", "data-plan-groupcard"))!);
+        expect(boundary.container.querySelector("[data-slot='narrowScope']")!.textContent).toContain("8 rows");
+        expect(boundary.container.querySelectorAll("[data-plan-card]")).toHaveLength(9);
+        expect(boundary.container.querySelector(rowSel("h2p0-setup", "data-plan-card"))).not.toBeNull();
+        expect(boundary.container.querySelector("[data-plan-more='rows']")).toBeNull();
+    });
 });
