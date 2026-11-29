@@ -109,7 +109,7 @@ import type { PlanEvent } from "./plan-state.js";
 import type { PlanPart } from "./messages.js";
 import {
     bodyItemKey, canvasRowsOf, derivePlan, entriesAreGroups, focusGatheredKeys, focusRoleCounts, indexRows, linkedRowKeys, pinnedRows, pxOf,
-    rowHeight, rowItemKey, rowKeyOf, rowKeyWords, visibleRows,
+    rowHeight, rowItemKey, rowKeyOf, rowKeyWords, spansWindows, visibleRows,
     type PlanBand, type PlanBodyItem, type PlanRootValue, type PlanRowIndex, type PlanRowValue, type VisibleRow,
 } from "./model.js";
 import { bandElements } from "./use-plan-paging.js";
@@ -1404,6 +1404,16 @@ export function usePlanCanvas({
                 bands.push({ key: row.key, series: row.id.value.series, path: row.id.value.path });
             }
         }
+        // Keep the sticky parent group's counts live while scrolled beneath its band (#1818):
+        // cache hit when already scrolled past at the same zoom/filters, fetched on zoom/filter/reload.
+        const topItem = shown !== undefined ? body.items[shown.startIndex] : undefined;
+        if (topItem?.kind === "row" && topItem.row.gathered === undefined && topItem.row.row.parent.type === "some") {
+            const parent = indexRef.current?.byKey.get(topItem.row.row.parent.value);
+            if (parent !== undefined && parent.kind.type === "group" && parent.kind.value.summary.type === "none"
+                && !bands.some((b) => stringEqual(b.key, parent.key))) {
+                bands.unshift({ key: parent.key, series: parent.id.value.series, path: parent.id.value.path });
+            }
+        }
         cellSpans.set(shownCellSpan(inView, notRead, cellSpans.get(), pagingOrigin, pagingNarrowing));
         bandSpans.set(bands);
         // And the rows whose nested series the reader reads around them (#1438): a view showing none stays as it was.
@@ -1449,10 +1459,12 @@ export function usePlanCanvas({
             up = row.parent;
         }
         return (
-            <PlanStickyParent parent={parent} path={path} styles={styles} gridTemplate={gridTemplate}
+            <PlanStickyParent key={parent.key} parent={parent} path={path} styles={styles} gridTemplate={gridTemplate}
+                memberCount={derived.groupMembers.get(parent.key)}
+                partial={partial === true && spansWindows(parent)}
                 onGo={() => controller.focusItem(rowItemKey(parent.key), "start")} />
         );
-    }, [body.items, index, itemIndex, styles, gridTemplate, controller]);
+    }, [body.items, index, itemIndex, styles, gridTemplate, derived, partial, controller]);
     // After EVERY commit: what the canvas now shows. A jump keeps the viewport
     // until its landed target has been on screen for a commit — the one in
     // which the frame scrolled to it — so the reports that commit's render made

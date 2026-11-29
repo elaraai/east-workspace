@@ -569,24 +569,30 @@ describe("the sticky parent (#823)", () => {
             // At the top, the first row is hall 1's own band: nothing to pin.
             expect(sticky(container)).toBeNull();
             // Ten presses into the cell: its band and hall 1's have scrolled
-            // off. The strip names the cell, after the path down to it.
+            // off. The strip names the cell after the path down to it, and keeps
+            // the band's meta count (#1818).
             scrollFrame(container, INSIDE_H1A);
             const strip = sticky(container)!;
             expect(strip.getAttribute("data-plan-sticky")).toBe(rowKey("H1a"));
-            expect([...strip.querySelectorAll("span")].map((x) => x.textContent)).toEqual(["H1", "H1a"]);
+            expect([...strip.querySelectorAll("[data-plan-sticky-path]")].map((x) => x.textContent)).toEqual(["H1"]);
+            expect(strip.querySelector("[data-plan-gutter='label']")?.textContent).toBe("H1a");
+            expect(strip.querySelector("[data-plan-gutter='meta']")?.textContent).toBe("40 rows");
             expect(strip.getAttribute("aria-hidden")).toBe("true");
-            // Hall 2's own band at the top: nothing to pin; inside it, hall 2.
+            // Hall 2's own band at the top: nothing to pin; inside it, hall 2 with its count.
             scrollFrame(container, H2_TOP);
             expect(sticky(container)).toBeNull();
             scrollFrame(container, H2_TOP + 26 + 3 * 32);
             expect(sticky(container)!.getAttribute("data-plan-sticky")).toBe(rowKey("H2"));
+            expect(sticky(container)!.querySelector("[data-plan-gutter='meta']")?.textContent).toBe("10 rows");
             // A click on the strip goes to its parent's row: the cell's band is
             // at the top of the view — and hall 1, off the top above it, pins.
             scrollFrame(container, INSIDE_H1A);
             fireEvent.click(sticky(container)!);
             await waitFor(() => expect(frameOf(container).scrollTop).toBe(26));
             expect(sticky(container)!.getAttribute("data-plan-sticky")).toBe(rowKey("H1"));
-            expect([...sticky(container)!.querySelectorAll("span")].map((x) => x.textContent)).toEqual(["H1"]);
+            expect(sticky(container)!.querySelectorAll("[data-plan-sticky-path]")).toHaveLength(0);
+            expect(sticky(container)!.querySelector("[data-plan-gutter='label']")?.textContent).toBe("H1");
+            expect(sticky(container)!.querySelector("[data-plan-gutter='meta']")?.textContent).toBe("1 row");
         });
     }
 });

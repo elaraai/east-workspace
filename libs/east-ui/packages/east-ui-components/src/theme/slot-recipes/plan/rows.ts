@@ -840,6 +840,8 @@ export const rowsBase = {
         borderBottomColor: "border.subtle",
         cursor: "pointer",
         "&:hover": { background: "{colors.brandTint}" },
+        "& > [data-plan-band-plot]": { gridColumn: 2, gridRow: 1 },
+        "& [data-plan-sticky-heading]": { display: "inline-flex", alignItems: "center", gap: "6px", minWidth: 0, overflow: "hidden" },
     },
     // An ancestor above the parent, on a deep tree — muted, then a separator.
     stickyPath: {

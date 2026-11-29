@@ -29,7 +29,7 @@
 import { memo, useState, type ReactNode } from "react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faCaretDown } from "@fortawesome/free-solid-svg-icons";
-import { type ValueTypeOf } from "@elaraai/east";
+import { StringType, equalFor, type ValueTypeOf } from "@elaraai/east";
 import { Plan } from "@elaraai/e3-ui/internal";
 import { PlaceholderShape, useSlotClass } from "@elaraai/east-ui-components/internal";
 import { NowLine } from "../../shared/time/now-line.js";
@@ -42,9 +42,11 @@ import { GridSeparators, INDENT_PX } from "./RowShell.js";
 import { PlanPartBoundary } from "./PartBoundary.js";
 import { RowDiagnostic } from "./RowDiagnostic.js";
 import { PlanStatusIcon } from "./StatusIcon.js";
-import { usePlanWords } from "../words.js";
+import { usePlanWords, type PlanWords } from "../words.js";
 import { rowItemKey, type PlanRowDiagnostic, type PlanRowValue } from "../model.js";
 import type { PlanGridRow } from "../root/grid.js";
+
+const stringEqual = equalFor(StringType);
 
 type HeatCellsValue = ValueTypeOf<typeof Plan.Types.HeatCells>;
 type Styles = Record<string, Record<string, unknown>>;
@@ -101,7 +103,48 @@ export function BandPlot({ styles, children }: { styles: Styles; children?: Reac
  * @param props.scale - The columns they were read for
  * @param props.styles - The Plan's slot styles
  */
-const BandCounts = memo(function BandCounts({ counts, scale, styles }: { counts: PlanBandCounts; scale: PlanScale; styles: Styles }) {
+/**
+ * A group band's meta text (#820, #1398): its declared meta when given, else
+ * its derived direct-member count (or a placeholder while a paged top-level
+ * section is still loading). Shared between {@link GroupRow} and
+ * {@link PlanStickyParent} (#1818).
+ */
+export function groupMetaOf(
+    row: PlanRowValue,
+    memberCount: number | undefined,
+    partial: boolean | undefined,
+    words: PlanWords,
+): ReactNode {
+    if (row.gutter.meta.type === "some") return row.gutter.meta.value;
+    if (memberCount === undefined || memberCount <= 0) return undefined;
+    return partial === true
+        ? <PlaceholderShape kind="aggregate" index={memberCount} />
+        : words.m.groupMeta({ n: memberCount, count: words.number(memberCount) });
+}
+
+/**
+ * The band counts a group band draws (#1716, #1818): reads directly from the
+ * canvas's shared band-counts store (zero extra queries or layout reads) and
+ * retains the last-drawn cells hidden during a zoom until the new period lands.
+ */
+export function useGroupBandCounts(key: string, active: boolean): {
+    readonly drawn: { readonly counts: PlanBandCounts; readonly scale: PlanScale } | undefined;
+    readonly fresh: boolean;
+} {
+    const counts = usePlanBandCounts(key);
+    const scale = usePlanScale();
+    const counting = active && counts !== undefined && counts.columns.length > 0 ? counts : undefined;
+    const fresh = counting !== undefined && counting.period === scale.resolution;
+    const [drawn, setDrawn] = useState<{ readonly key: string; readonly counts: PlanBandCounts; readonly scale: PlanScale } | undefined>(undefined);
+    const current = drawn !== undefined && stringEqual(drawn.key, key) ? drawn : undefined;
+    if (counting === undefined ? drawn !== undefined
+        : fresh && (current === undefined || current.counts !== counting || current.scale !== scale)) {
+        setDrawn(counting === undefined ? undefined : { key, counts: counting, scale });
+    }
+    return { drawn: current, fresh };
+}
+
+export const BandCounts = memo(function BandCounts({ counts, scale, styles }: { counts: PlanBandCounts; scale: PlanScale; styles: Styles }) {
     const words = usePlanWords();
     const slot = useSlotClass();
     const notCounted = counts.uncounted.map((one) => words.m.bandNotCounted({ names: one.names, why: one.why, fields: one.fields }));
@@ -168,29 +211,13 @@ export function GroupRow({ row, kind, styles, gridTemplate, height, depth, colla
     const slot = useSlotClass();
     // A declared meta line wins; otherwise the derived member count stands in — a short bar while it covers only the
     // windows that have landed, never a count the read has not finished (#1398, CL13).
-    const meta = row.gutter.meta.type === "some"
-        ? row.gutter.meta.value
-        : (memberCount !== undefined && memberCount > 0
-            ? (partial === true
-                ? <PlaceholderShape kind="aggregate" index={memberCount} />
-                : words.m.groupMeta({ n: memberCount, count: words.number(memberCount) }))
-            : undefined);
+    const meta = groupMetaOf(row, memberCount, partial, words);
     const value = row.gutter.value.type === "some" ? row.gutter.value.value : undefined;
     const statusTone = row.status.type === "some" ? row.status.value.type : undefined;
     const summary = collapsed && diagnostic === undefined ? groupStrip(kind, strip) : undefined;
     // The events beneath it, counted where it declares no summary of its own (#1716), open or collapsed — those read at the
-    // period its columns take. Counts of another period, a zoom's until the new period's land, are not drawn: the band
-    // keeps the cells it drew, hidden, on the columns they were drawn on, so the zoom neither lays them out again on the
-    // new columns nor takes them off, and the new period's replace them as they land.
-    const counts = usePlanBandCounts(row.key);
-    const scale = usePlanScale();
-    const counting = kind.summary.type === "none" && diagnostic === undefined && counts !== undefined && counts.columns.length > 0 ? counts : undefined;
-    const fresh = counting !== undefined && counting.period === scale.resolution;
-    const [drawn, setDrawn] = useState<{ readonly counts: PlanBandCounts; readonly scale: PlanScale } | undefined>(undefined);
-    // What it draws follows the counts read for its columns, and goes with them; another period's leave it standing.
-    if (counting === undefined ? drawn !== undefined : fresh && (drawn === undefined || drawn.counts !== counting || drawn.scale !== scale)) {
-        setDrawn(counting === undefined ? undefined : { counts: counting, scale });
-    }
+    // period its columns take.
+    const { drawn, fresh } = useGroupBandCounts(row.key, kind.summary.type === "none" && diagnostic === undefined);
 
     return (
         <div

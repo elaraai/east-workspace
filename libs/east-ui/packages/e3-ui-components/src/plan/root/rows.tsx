@@ -23,11 +23,13 @@ import { faCaretDown } from "@fortawesome/free-solid-svg-icons";
 import { EastChakraComponent } from "@elaraai/east-ui-components";
 import { useSlotClass } from "@elaraai/east-ui-components/internal";
 import { PlanBodyRow } from "../rows/BodyRow.js";
-import { BandPlot } from "../rows/GroupRow.js";
+import { BandCounts, BandPlot, groupMetaOf, useGroupBandCounts } from "../rows/GroupRow.js";
 import { PlanPartBoundary } from "../rows/PartBoundary.js";
 import { planRowRole } from "../rows/row-facts.js";
-import type { PlanRowDrop } from "../rows/RowShell.js";
+import { GridSeparators, type PlanRowDrop } from "../rows/RowShell.js";
+import { PlanStatusIcon } from "../rows/StatusIcon.js";
 import type { PlanDraftMark } from "../use-plan-editing.js";
+import { usePlanGeometry } from "../context.js";
 import { usePlanItemNav } from "../controller/react.js";
 import { usePlanWords } from "../words.js";
 import { usePlanGridRow } from "./grid.js";
@@ -149,31 +151,80 @@ export function renderPlanRow(v: VisibleRow, ctx: PlanRowContext): ReactNode {
 }
 
 /**
- * The sticky parent (#823) — pinned under a bounded frame's header while the
- * rows in view belong to a parent whose own row has scrolled off: the
- * parent's name — for a deep tree, the path of its ancestors down to it — in
- * the group band's look. A click takes the reader to the parent's row. Not a
- * row of the grid: a reader already hears each row's level, and ← walks to
- * the parent.
+ * The sticky parent (#823, #1818) — pinned under a bounded frame's header
+ * while the rows in view belong to a parent whose own row has scrolled off:
+ * the parent's name — for a deep tree, the path of its ancestors down to it —
+ * in the group band's look. For a group parent, keeps its meta ("100
+ * machines"), status/value, and event counts read directly from the canvas's
+ * shared band-counts store (zero extra queries or layout reads). A click takes
+ * the reader to the parent's row. Not a row of the grid: a reader already
+ * hears each row's level, and ← walks to the parent.
  */
-export function PlanStickyParent({ parent, path, styles, gridTemplate, onGo }: {
+export function PlanStickyParent({ parent, path, styles, gridTemplate, memberCount, partial, onGo }: {
     parent: PlanRowValue;
     /** The parent's ancestors, outermost first. */
     path: readonly PlanRowValue[];
     styles: Styles;
     gridTemplate: string;
+    /** Direct-member count for a group parent, matching {@link GroupRow}. */
+    memberCount?: number | undefined;
+    /** Whether the derived member count is still partial on a loading paged canvas. */
+    partial?: boolean | undefined;
     /** Go to the parent's row. */
     onGo: () => void;
 }) {
+    const geometry = usePlanGeometry();
+    const words = usePlanWords();
     const slot = useSlotClass();
+    const isGroup = parent.kind.type === "group";
+    const { drawn, fresh } = useGroupBandCounts(parent.key, isGroup && parent.kind.value.summary.type === "none");
+    if (!isGroup) {
+        return (
+            <div className={slot(styles.stickyParent)} style={{ gridTemplateColumns: gridTemplate }}
+                data-plan-sticky={parent.key} aria-hidden="true" onClick={onGo}>
+                <div className={slot(styles.groupName)} data-across="">
+                    {path.map((a) => <span key={a.key} className={slot(styles.stickyPath)} data-plan-sticky-path="">{a.gutter.label}</span>)}
+                    <span data-plan-gutter="label">{parent.gutter.label}</span>
+                </div>
+            </div>
+        );
+    }
+    const meta = groupMetaOf(parent, memberCount, partial, words);
+    const value = parent.gutter.value.type === "some" ? parent.gutter.value.value : undefined;
+    const statusTone = parent.status.type === "some" ? parent.status.value.type : undefined;
     return (
         <div className={slot(styles.stickyParent)} style={{ gridTemplateColumns: gridTemplate }}
             data-plan-sticky={parent.key} aria-hidden="true" onClick={onGo}>
-            {/* A heading across the whole row (#1680's review): its path, then its name. */}
-            <div className={slot(styles.groupName)} data-across="">
-                {path.map((a) => <span key={a.key} className={slot(styles.stickyPath)}>{a.gutter.label}</span>)}
-                <span>{parent.gutter.label}</span>
+            <div className={slot(styles.groupName)}>
+                <span className={slot(styles.caret)}>
+                    <FontAwesomeIcon icon={faCaretDown} />
+                </span>
+                <span data-plan-gutter="title">
+                    {path.length > 0 ? (
+                        <span data-plan-sticky-heading="">
+                            {path.map((a) => <span key={a.key} className={slot(styles.stickyPath)} data-plan-sticky-path="">{a.gutter.label}</span>)}
+                            <span className={slot(styles.gutterLabel)} data-plan-gutter="label">{parent.gutter.label}</span>
+                        </span>
+                    ) : (
+                        <span className={slot(styles.gutterLabel)} data-plan-gutter="label">{parent.gutter.label}</span>
+                    )}
+                    {meta !== undefined && <span className={slot(styles.groupMeta)} data-plan-gutter="meta">{meta}</span>}
+                </span>
+                <span className={slot(styles.gutterSlot)} data-plan-gutter="slot">
+                    <PlanStatusIcon tone={statusTone} styles={styles} />
+                    {value !== undefined && <span className={slot(styles.gutterValue)} data-plan-gutter="value">{value}</span>}
+                </span>
             </div>
+            <BandPlot styles={styles}>
+                {drawn !== undefined && (
+                    <PlanPartBoundary part={{ kind: "group", label: parent.gutter.label }} resetKey={drawn.counts} styles={styles}>
+                        <GridSeparators styles={styles} height={geometry.group - geometry.rule} />
+                        <div hidden={!fresh} data-plan-band-counts="">
+                            <BandCounts counts={drawn.counts} scale={drawn.scale} styles={styles} />
+                        </div>
+                    </PlanPartBoundary>
+                )}
+            </BandPlot>
         </div>
     );
 }

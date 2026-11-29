@@ -201,7 +201,9 @@ function tipOf(el: Element): { key: string; text: string } | undefined {
     const link = el.getAttribute("data-link");
     if (link !== null) return { key: `link|${link}`, text };
     const count = el.getAttribute("data-plan-band-count");
-    const band = count === null ? null : el.closest("[data-plan-group]")?.getAttribute("data-plan-group");
+    const band = count === null ? null
+        : (el.closest("[data-plan-group]")?.getAttribute("data-plan-group")
+            ?? el.closest("[data-plan-sticky]")?.getAttribute("data-plan-sticky"));
     if (count !== null) return band === null || band === undefined ? undefined : { key: `${band}|count|${count}`, text };
     const holder = el.closest("[data-plan-row],[data-plan-card]");
     const row = holder?.getAttribute("data-plan-row") ?? holder?.getAttribute("data-plan-card");

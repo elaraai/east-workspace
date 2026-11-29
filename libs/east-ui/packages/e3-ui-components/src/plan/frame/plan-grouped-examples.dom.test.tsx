@@ -392,4 +392,50 @@ describe("a group's own row counts the events beneath it, on e3 (#1716)", () => 
         const sent = searchesOf(h.requests("find").filter(bandTotals));
         expect(new Set(sent).size).toBe(sent.length);
     });
+
+    test("planSeriesAll: scrolled inside a hall, its sticky header keeps its meta and event counts with zero extra queries, and updates on zoom (#1818)", async () => {
+        const { container: c } = await h.mount(ex.planSeriesAll);
+        await settle();
+        const main = slot(c, "main") ?? c;
+        const hall = entry("floors", "H-101");
+        const hallKey = rowKeyOf(hall);
+        await waitFor(() => expect(countsOf(main, hall).length).toBeGreaterThan(0), { timeout: 10_000 });
+        const hallBand = main.querySelector<HTMLElement>(`[data-plan-group=${JSON.stringify(hallKey)}]`)!;
+        const restLabel = hallBand.querySelector("[data-plan-gutter='label']")?.textContent;
+        const restMeta = hallBand.querySelector("[data-plan-gutter='meta']")?.textContent;
+        const restCounts = countsOf(main, hall);
+        expect(restMeta).toBeTruthy();
+
+        const requestsBefore = h.requests("find").filter(bandTotals).length;
+        const frame = c.querySelector<HTMLElement>('[data-virtual-rows="bounded"]')!;
+        // Scroll down past the halls-as-rows section and Hall 101's own group band, landing on Hall 101's child rows.
+        const hallTop = Number(hallBand.closest<HTMLElement>("[data-index]")!.dataset["index"]!);
+        const scrollToHallChild = () => {
+            const items = [...main.querySelectorAll<HTMLElement>("[data-virtual-extent] [data-index]")];
+            let px = 0;
+            for (const wrapper of items) {
+                const idx = Number(wrapper.dataset["index"]!);
+                if (idx > hallTop) break;
+                const sized = wrapper.querySelector("[data-plan-h], [data-plan-px]")!;
+                px += Number(sized.getAttribute("data-plan-h") ?? sized.getAttribute("data-plan-px"));
+            }
+            return px + 4;
+        };
+        await act(async () => { frame.scrollTo({ top: scrollToHallChild() }); });
+        await settle();
+        const sticky = () => main.querySelector<HTMLElement>("[data-plan-sticky]");
+        await waitFor(() => expect(sticky()?.getAttribute("data-plan-sticky")).toBe(hallKey));
+        expect(sticky()!.querySelector("[data-plan-gutter='label']")?.textContent).toBe(restLabel);
+        expect(sticky()!.querySelector("[data-plan-gutter='meta']")?.textContent).toBe(restMeta);
+        const stickyCounts = () => [...sticky()!.querySelectorAll<HTMLElement>("[data-plan-band-count]")].map((cell) => {
+            const label = cell.getAttribute("aria-label") ?? "";
+            return { bucket: label.slice(0, label.indexOf(": ")), shown: cell.textContent ?? "", label };
+        });
+        expect(stickyCounts()).toEqual(restCounts);
+        // Zero extra band-total requests while scrolling inside the already-counted hall.
+        expect(h.requests("find").filter(bandTotals).length).toBe(requestsBefore);
+        // Zoomed to the week while still scrolled under Hall 101: the sticky header updates to weekly counts too.
+        await zoomTo(c, "week");
+        await waitFor(() => expectCounts(stickyCounts(), beneathHall("H-101"), "week"), { timeout: 10_000 });
+    });
 });
