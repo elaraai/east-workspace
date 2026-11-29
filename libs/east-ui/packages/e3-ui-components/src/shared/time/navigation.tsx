@@ -151,10 +151,6 @@ export function TimeNavigator({ date, period, sunday, onChange, now: givenNow, c
     // An arrow with nowhere to go is disabled, and says why (#1740): only a host that steps its own dates knows.
     const earlier = step !== undefined && !step.back ? { disabled: true, title: "No earlier dates" } : {};
     const later = step !== undefined && !step.forward ? { disabled: true, title: "No later dates" } : {};
-    const arrows = <>
-        <Button size="xs" variant="ghost" aria-label={`Previous ${stepped}`} {...earlier} onClick={() => move(-1)}><FontAwesomeIcon icon={faChevronLeft} /></Button>
-        <Button size="xs" variant="ghost" aria-label={`Next ${stepped}`} {...later} onClick={() => move(1)}><FontAwesomeIcon icon={faChevronRight} /></Button>
-    </>;
     const weekNumber = (d: Date) => `W${format.number(isoWeekUTC(new Date(d.getTime() + 3 * DAY)))}`;
     const weekLabel = (d: Date) => `${weekNumber(d)} · ${format.range(d, new Date(d.getTime() + 6 * DAY))}`;
     const fullLabel = rangeLabel ?? (period === "hour" ? format.dateTime(new Date(date)) : period === "day" ? format.weekdayDate(current) : period === "week" ? weekLabel(start) : period === "year" ? format.year(current) : format.monthYear(current));
@@ -167,12 +163,11 @@ export function TimeNavigator({ date, period, sunday, onChange, now: givenNow, c
     const browse = (step: number) => setMonth(shiftCalendar(new Date(month), panel === "year" || panel === "month" ? "year" : "month", step * (panel === "year" ? 12 : 1)).getTime());
     const heading = panel === "year" ? `${format.year(new Date(Date.UTC(yearBase, 0, 1)))}–${format.year(new Date(Date.UTC(yearBase + 11, 0, 1)))}` : panel === "month" ? format.year(new Date(month)) : format.monthYear(new Date(month));
     // In the toolbar's row, the trigger and the arrows beside it stand as tall as every control there (`sm`, 28px, ruled
-    // 23 Oct 2026); the popover's own buttons keep its density.
+    // 23 Oct 2026); the popover's own buttons keep its density, with only its header arrows to browse the calendar (#1819).
     const picker = <SliceEditPopover open={open} onOpenChange={changeOpen} label={label}
         trigger={<Button size="sm" variant="ghost" css={styles.trigger} aria-label={label} title={fullLabel} data-time-trigger="">
             {compact && controls !== undefined ? <FontAwesomeIcon icon={faCalendarWeek} data-time-icon="" /> : <><Box as="span" css={styles.label} data-time-label="">{compact || shortLabel ? shortText : fullLabel}</Box><FontAwesomeIcon icon={faCaretDown} /></>}
         </Button>}
-        footLeft={<Box css={styles.footer}>{arrows}</Box>}
         footActions={<Button size="xs" variant="solid" onClick={() => { choose(today.getTime()); onToday?.(); }}>Today</Button>}>
         <Box css={styles.body} data-time-picker={scope} data-time-panel={panel}>
             {panel !== "range" && <Box css={styles.header}>

@@ -40,16 +40,27 @@ describe("Shared time navigation", () => {
         ["day", 7, "7 days", Date.UTC(2028, 1, 7), Date.UTC(2028, 0, 24)],
         ["week", 4, "4 weeks", Date.UTC(2028, 1, 28), Date.UTC(2028, 0, 3)],
         ["month", 3, "3 months", Date.UTC(2028, 3, 30), Date.UTC(2027, 9, 31)],
-    ] as const)("an arrow steps its stride of %ss, and is named for what it steps — in the row and in the popup (#1740)", async (period, stride, named, next, previous) => {
+    ] as const)("an arrow steps its stride of %ss, and is named for what it steps (#1740)", async (period, stride, named, next, previous) => {
         const { container, onChange } = mount({ period, stride });
         expect([...container.querySelectorAll('button')].map(button => button.getAttribute('aria-label'))).toEqual([`Previous ${named}`, "Choose date", `Next ${named}`]);
         await press(within(container).getByRole("button", { name: `Next ${named}` }));
         await press(within(container).getByRole("button", { name: `Previous ${named}` }));
         expect(onChange.mock.calls).toEqual([[next], [previous]]);
-        // The popup's own arrows step the same stride: a row that has given up its arrows keeps them there.
+    });
+    test("the dates popover has only one pair of navigation arrows — the calendar header's, never a second pair in the footer (#1819)", async () => {
+        const arrowsIn = (dialog: HTMLElement) => [...dialog.querySelectorAll<HTMLButtonElement>("button")]
+            .map(b => b.getAttribute("aria-label"))
+            .filter((name): name is string => name !== null && /^(Previous|Next) /.test(name));
+        const { container } = mount({ period: "day", stride: 7, rangeEditor: <div>Shared range controls</div> });
         await open(container);
-        await press(within(popup()).getByRole("button", { name: `Next ${named}` }));
-        expect(onChange.mock.lastCall).toEqual([next]);
+        // Day panel: only Previous month / Next month beside the heading, no footer stride arrows.
+        expect(arrowsIn(popup())).toEqual(["Previous month", "Next month"]);
+        // Month panel: only Previous year / Next year beside the year heading.
+        await press(within(popup()).getByRole("button", { name: "Choose month" }));
+        expect(arrowsIn(popup())).toEqual(["Previous year", "Next year"]);
+        // Range panel: no duplicate arrows at all.
+        await press(within(popup()).getByRole("radio", { name: "Range" }));
+        expect(arrowsIn(popup())).toEqual([]);
     });
     test("the short label stands between the arrows: a row short of room gives up its words before its arrows (#1740)", () => {
         const { container } = mount({ period: "week", shortLabel: true, end: Date.UTC(2028, 2, 26, 23), rangeLabel: "The range" });
