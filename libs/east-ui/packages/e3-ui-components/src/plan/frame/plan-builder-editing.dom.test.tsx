@@ -564,39 +564,12 @@ describe("one history across kinds (PB44)", () => {
         expect(await now()).toEqual({ customer: "Alder & Finch Ltd", stop: "service", shift: true });
         await press(historyButton(container, REDO));
         expect(await now()).toEqual({ customer: "Alder & Finch Ltd", stop: "service", shift: false });
-        // Discard asks first: Cancel leaves every draft and its undo history intact; confirming drops every kind's drafts.
+        // Discard: every kind's drafts, none of them ever written.
         await press(historyButton(container, DISCARD));
-        const asked = document.querySelector<HTMLElement>("[data-confirm-dialog]")!;
-        expect(asked).not.toBeNull();
-        expect(asked.textContent).toContain(editingMessages.discardAskTitle({ n: 3, count: "3" }));
-        await press(asked.querySelector("[data-confirm-cancel]")!);
-        expect(document.querySelector("[data-confirm-dialog]")).toBeNull();
-        expect(await now()).toEqual({ customer: "Alder & Finch Ltd", stop: "service", shift: false });
-        expect(pending(container)).toBe("3 pending");
-        expect(historyButton(container, UNDO).disabled).toBe(false);
-        await press(historyButton(container, DISCARD));
-        await press(document.querySelector("[data-confirm-accept]")!);
         expect(await now()).toEqual({ customer: "Alder & Finch", stop: "plate_change", shift: true });
         expect(pending(container)).toBe("0 pending");
         expect([historyButton(container, UNDO).disabled, historyButton(container, REDO).disabled]).toEqual([true, true]);
         expect(await kinds()).toEqual(deployed);
-    });
-
-    test("Discard's confirm dialog says singular for one change and keeps undo working after Cancel (#1815)", async () => {
-        const { container } = await h.mount(ex.planPrintWorks);
-        await settle();
-        await select(bar(container, "J-1001")!);
-        await typeInto(container, "customer", "Alder & Finch Ltd");
-        expect(pending(container)).toBe("1 pending");
-        await press(historyButton(container, DISCARD));
-        const asked = document.querySelector<HTMLElement>("[data-confirm-dialog]")!;
-        expect(asked.textContent).toContain(editingMessages.discardAskTitle({ n: 1, count: "1" }));
-        await press(asked.querySelector("[data-confirm-cancel]")!);
-        expect(customer(container)).toBe("Alder & Finch Ltd");
-        expect(pending(container)).toBe("1 pending");
-        await press(historyButton(container, UNDO));
-        expect(customer(container)).toBe("Alder & Finch");
-        expect(pending(container)).toBe("0 pending");
     });
 
     test("⌘Z undoes and ⇧⌘Z or ⌘Y redoes from anywhere in the frame — a pane's tab, the canvas — never while typing in the inspector's field", async () => {

@@ -308,7 +308,6 @@ describe("the day's sessions, through the Timeline (#1325)", () => {
         await press(card(c, "3101")!); await key(c, "Delete");
         await press(card(c, "3102")!); await key(c, "Delete");
         await press(toolbar(c).getByRole("button", { name: editingMessages.discard() }));
-        await press(document.querySelector("[data-confirm-accept]")!);
         expect([card(c, "3101") !== null, card(c, "3102") !== null]).toEqual([true, true]);
         await press(card(c, "3101")!); await key(c, "Delete");
         await press(card(c, "3102")!); await key(c, "Delete");

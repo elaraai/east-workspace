@@ -178,8 +178,6 @@ describe("a record whose rows' keys are built from them", () => {
         await type(c, "R-2", "code", "R-5");
         expect(ids(c)).toEqual(["OLD", "R-1", "R-5"]);
         await press(c, editingMessages.discard());
-        await act(async () => { fireEvent.click(document.querySelector("[data-confirm-accept]")!); });
-        await settle();
         expect([status(c), ids(c)]).toEqual(["Discarded 1 change", ["OLD", "R-1", "R-2"]]);
     });
 

@@ -427,20 +427,13 @@ export async function bannerAction(c: HTMLElement, kind: string, action: "apply"
     await settle();
 }
 
-/** Press a history bar button, as a pointer does — confirming Discard when its dialog asks. */
+/** Press a history bar button, as a pointer does. */
 export async function history(canvas: RenderResult, name: string): Promise<void> {
     const button = historyButton(canvas, name);
     await act(async () => {
         fireEvent.mouseDown(button, { button: 0 });
         fireEvent.click(button);
     });
-    const accept = document.querySelector<HTMLButtonElement>("[data-confirm-accept]");
-    if (accept !== null) {
-        await act(async () => {
-            fireEvent.mouseDown(accept, { button: 0 });
-            fireEvent.click(accept);
-        });
-    }
     await settle();
 }
 

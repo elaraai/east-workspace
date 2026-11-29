@@ -233,7 +233,6 @@ describe("the rows a Record ticks (east-workspace#1737)", () => {
         // Discard drops the drafts, and the ticks with them.
         await click(boxOf(c, "P-03")!);
         await press(discard(c));
-        await press(document.querySelector("[data-confirm-accept]")!);
         expect(rows(c).map((row) => row.getAttribute("data-row-id"))).toEqual(["P-01", "P-02", "P-03"]);
         // Details deletes its row, a ticked one too, and lets its tick go.
         await click(boxOf(c, "P-01")!);

@@ -83,14 +83,13 @@ test("the bar speaks the words its collection hands it, and each action is the c
     expect(ui.onAction.mock.calls.map(([action]) => action)).toEqual(["undo", "apply"]);
 });
 
-test("a button run out under the focus keeps it, aria-disabled and refusing, until the focus moves on: Discard confirmed leaves the focus on Discard, never on the page", async () => {
+test("a button run out under the focus keeps it, aria-disabled and refusing, until the focus moves on: Discard pressed from the keyboard leaves the focus on Discard, never on the page", () => {
     const ui = setup();
     ui.session.record([{ id: "a", before: version(1n), after: version(4n) }], "resize", "Resize a");
     ui.refresh();
     const discard = ui.getByRole("button", { name: "⟦Discard" }) as HTMLButtonElement;
     act(() => { discard.focus(); });
-    await act(async () => { fireEvent.click(discard); });
-    await act(async () => { fireEvent.click(document.querySelector<HTMLElement>("[data-confirm-accept]")!); });
+    fireEvent.click(discard);
     // The collection discards: nothing is left to discard, and Discard keeps the focus, refusing another press.
     act(() => { ui.session.discard(); });
     ui.refresh();
@@ -100,36 +99,6 @@ test("a button run out under the focus keeps it, aria-disabled and refusing, unt
     // The focus moved on, it is disabled, out of the tab order.
     act(() => { discard.blur(); });
     expect([discard.disabled, discard.getAttribute("aria-disabled")]).toEqual([true, null]);
-});
-
-test("desktop Discard asks first in a confirm dialog (#1815): Cancel keeps drafts and undo history intact, confirming discards, and the title pluralizes cleanly", async () => {
-    expect(editingMessages.discardAskTitle({ n: 1, count: "1" })).toBe("Discard 1 change?");
-    expect(editingMessages.discardAskTitle({ n: 3, count: "3" })).toBe("Discard 3 changes?");
-    const ui = setup();
-    ui.session.record([{ id: "a", before: version(1n), after: version(4n) }], "resize", "Resize a");
-    ui.refresh();
-    const discard = ui.getByRole("button", { name: "⟦Discard" }) as HTMLButtonElement;
-    await act(async () => { fireEvent.click(discard); });
-    expect(ui.onAction).not.toHaveBeenCalled();
-    const dialog = document.querySelector<HTMLElement>('[role="alertdialog"]');
-    expect(dialog).not.toBeNull();
-    expect(dialog!.textContent).toContain("⟦Discard 1 change?");
-    expect(dialog!.textContent).toContain(`⟦${editingMessages.discardAskBody()}`);
-    // Cancel leaves every edit and undo step untouched, and closes the dialog.
-    const cancel = dialog!.querySelector<HTMLButtonElement>("[data-confirm-cancel]")!;
-    await act(async () => { fireEvent.click(cancel); });
-    expect(ui.onAction).not.toHaveBeenCalled();
-    expect([ui.session.canUndo, ui.session.pending]).toEqual([true, 1]);
-    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
-    // Two distinct entries changed: plural title, and confirming calls discard.
-    ui.session.record([{ id: "b", before: { draft: undefined, wire: undefined, place: none }, after: { draft: liftDraft(Draft, { id: "b", end: 2n }), wire: "b to 2", place: start } }], "insert", "Add b");
-    ui.refresh();
-    await act(async () => { fireEvent.click(discard); });
-    const second = document.querySelector<HTMLElement>('[role="alertdialog"]');
-    expect(second!.textContent).toContain("⟦Discard 2 changes?");
-    await act(async () => { fireEvent.click(second!.querySelector<HTMLElement>("[data-confirm-accept]")!); });
-    expect(ui.onAction.mock.calls.map(([action]) => action)).toEqual(["discard"]);
-    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
 });
 
 test("locked while a run of the optimiser is out (#1409, R2): each action aria-disabled and refused, none disabled, the issues still reachable", () => {

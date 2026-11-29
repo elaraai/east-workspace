@@ -66,9 +66,9 @@ export interface EditingMessages {
     discardTip: () => string;
     /** A phone's history row, before its buttons: the drafts' count — `3 changes`, or `No changes`. */
     historyChanges: (p: { n: number; count: string }) => string;
-    /** Discard's question, its head: what it cannot do. */
+    /** Discard's question on a phone, its head: what it cannot do. */
     discardAskHead: () => string;
-    /** Its title — `Discard 3 changes?`. */
+    /** Its title — `Discard 3 draft changes?`. */
     discardAskTitle: (p: { n: number; count: string }) => string;
     /** What it does. */
     discardAskBody: () => string;
@@ -251,7 +251,7 @@ export const editingMessages: EditingMessages = {
     discardTip: () => "Discard changes",
     historyChanges: ({ n, count }) => (n === 0 ? "No changes" : `${count} ${plural(n, "change", "changes")}`),
     discardAskHead: () => "Can't be undone",
-    discardAskTitle: ({ n, count }) => `Discard ${count} ${plural(n, "change", "changes")}?`,
+    discardAskTitle: ({ n, count }) => `Discard ${count} draft ${plural(n, "change", "changes")}?`,
     discardAskBody: () => "The drafts and their history go. Everything stays as it was when this session started.",
     discardAskCancel: () => "Cancel",
     discardAskConfirm: () => "Discard changes",

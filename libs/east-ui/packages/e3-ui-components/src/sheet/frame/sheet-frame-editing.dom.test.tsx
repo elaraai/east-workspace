@@ -442,7 +442,6 @@ test("each week keeps its own drafts across a switch of the entry, and a remount
     expect(tasks(again.container)[0]).toBe("Assemble the ash wardrobes");
     expect(drafted(again.container)).toBe(1);
     await press(toolbar(again.container).getByRole("button", { name: "Discard" }));
-    await press(document.querySelector("[data-confirm-accept]")!);
     expect(tasks(again.container)[0]).toBe("Assemble the wardrobes");
     expect(drafted(again.container)).toBe(0);
 });

@@ -97,8 +97,6 @@ describe("the Roster publishing a day at a time (#1550)", () => {
         expect(refusal()[1]).toBe(false);
         await release();
         await press(history(c, editingMessages.discard()));
-        const accept = document.querySelector("[data-confirm-accept]");
-        if (accept !== null) await press(accept);
         const deployed = await commits(ex.rosterDays);
         await press(history(c, "Publish week"));
         expect(h.requests("mutate").map(r => r.record)).toEqual([ex.rosterDays.name]);
