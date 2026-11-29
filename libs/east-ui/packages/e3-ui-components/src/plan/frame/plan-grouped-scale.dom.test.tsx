@@ -1401,4 +1401,44 @@ describe("a Plan over grouped rows at a page's size (#1710)", () => {
             restore();
         }
     }, 1_800_000);
+
+    test("Search Records finds a hall by its name, names its line by Name · Key, and a pick lands on the hall (#1812)", async () => {
+        const restore = emulateWindowScroll();
+        const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        try {
+            const { container, unmount } = await h.mount(page, { storageKey: "plan-hall-name-search" });
+            await waitFor(() => expect(container.querySelectorAll("[data-plan-row]").length).toBeGreaterThan(0), { timeout: 600_000 });
+            await settle();
+            const searchInput = () => slot(container, "toolbar")!.querySelector<HTMLInputElement>("[data-toolbar-item='seek'] [data-part='dataset-key-search'] input")!;
+            const searchLines = () => {
+                const list = document.getElementById(searchInput().getAttribute("aria-controls") ?? "");
+                return list === null ? [] : [...list.querySelectorAll('[role="option"]')].map((option) => option.textContent ?? "");
+            };
+            const typeIn = async (typed: string) => {
+                await act(async () => { searchInput().focus(); fireEvent.input(searchInput(), { target: { value: typed } }); });
+                await settle();
+            };
+
+            // Hall 05 is H03 (`HALLS - 3 = 5` at HALLS = 8): typing its name lists "Hall 05 · H03", and picking it lands on Hall 05.
+            const target = `Hall ${pad(HALLS - 3, 2)}`;
+            const targetKey = hallKey(3);
+            if (!NESTED) {
+                await typeIn(targetKey);
+                await waitFor(() => expect(searchLines()).toEqual([`${target} · ${targetKey}`]), { timeout: 10_000 });
+            }
+            await typeIn(target);
+            await waitFor(() => expect(searchLines()).toEqual([`${target} · ${targetKey}`]), { timeout: 10_000 });
+            fireEvent.keyDown(searchInput(), { key: "Enter" });
+            await settle();
+            await waitFor(() => expect(mounted(container)).toContainEqual(expect.stringContaining(`P${pad(3, 2)}0000`)), { timeout: 5_000 });
+            unmount();
+
+            // Nothing failed to read on the way.
+            const failed = errors.mock.calls.map((call) => call.map(String).join(" ")).filter((line) => line.startsWith("[Plan]") || line.startsWith("Data.bindPaged"));
+            expect(failed).toEqual([]);
+        } finally {
+            errors.mockRestore();
+            restore();
+        }
+    }, 1_800_000);
 });
