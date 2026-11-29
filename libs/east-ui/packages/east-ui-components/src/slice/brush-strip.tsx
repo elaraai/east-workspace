@@ -21,7 +21,7 @@
  *   in the ink outside the window and in the brand inside it: the same bars
  *   again on a layer clipped to the window, so an edge can split a bar;
  * - the now line, 1px of `brand.solid`, the track's full height;
- * - the handles: an outlined tab on each edge, in a zone 12 wide (24 on a
+ * - the handles: an outlined tab on each edge, in a zone 20 wide (24 on a
  *   coarse pointer); while the window is narrower than its two zones, each
  *   zone sits beside its edge — outside it, or against the track's end just
  *   inside it, pushing the other along beside it — its tab drawn over it, so

@@ -48,8 +48,8 @@ export interface BrushDrag {
     win: BrushWindowPx | undefined;
 }
 
-/** Half-width of the edge-resize hot zone (px either side of a bound): a zone 12 wide, a press within 6 of an edge (#1438). */
-export const BRUSH_HANDLE_PX = 6;
+/** Half-width of the edge-resize hot zone (px either side of a bound): a zone 20 wide, a press within 10 of an edge (#1438, #1819). */
+export const BRUSH_HANDLE_PX = 10;
 
 /** The same on a coarse pointer: a zone 24 wide, a press within 12 of an edge (#1438). */
 export const BRUSH_HANDLE_COARSE_PX = 12;

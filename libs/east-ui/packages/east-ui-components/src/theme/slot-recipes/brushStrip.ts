@@ -25,9 +25,9 @@
  *   under the handles.
  * - **window** — the window's own stop between the handles: it carries the
  *   move cursor and its focus ring, `focusInset`, and draws nothing else.
- * - **zone** — an edge's invisible resize zone, 12 wide (24 on a coarse
+ * - **zone** — an edge's invisible resize zone, 20 wide (24 on a coarse
  *   pointer), centred on its edge, in lockstep with `brush-math`'s
- *   `BRUSH_HANDLE_PX`; a narrow window's sits beside its edge (`data-side`,
+ *   `BRUSH_HANDLE_PX` (#1819); a narrow window's sits beside its edge (`data-side`,
  *   `brushZones`, placed where it lies): outside it, or against the track's
  *   end just inside, the other edge's pushed along beside it; a wider
  *   window's edge at an end of the track has its zone just inside it
@@ -115,7 +115,7 @@ export const brushStripSlotRecipe = defineSlotRecipe({
             position: "absolute",
             top: "0",
             bottom: "0",
-            width: "12px",
+            width: "20px",
             transform: "translateX(-50%)",
             cursor: "ew-resize",
             // Over the window, which the start's zone comes before: a press on a tab, its cursor and its hover are its
