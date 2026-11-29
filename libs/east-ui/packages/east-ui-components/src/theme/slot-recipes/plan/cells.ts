@@ -345,8 +345,9 @@ export const cellsBase: Record<(typeof cellsSlots)[number], SystemStyleObject> =
             animation: "elara-pulse 1.6s ease-in-out infinite",
             "@media (prefers-reduced-motion: reduce)": { animation: "none" },
         },
-        // A tile that moves (#825) is picked up where it sits.
+        // A tile that moves (#825) is picked up where it sits; a locked one takes no move (#1815).
         "&[data-draggable]": { cursor: "grab" },
+        "&[data-locked]": { cursor: "default" },
         // A tile the cell folds is out of it, counted in its `+n` (#1267).
         "&[data-folded]": { display: "none" },
         // A lone tile in a cell with no room for it (#1710): a mark across the whole day's room at its own height, in
@@ -544,9 +545,9 @@ export const cellsBase: Record<(typeof cellsSlots)[number], SystemStyleObject> =
         ...planElementOverlap(CONFIRMED),
         // A chip that moves (#825) is picked up anywhere but its ends.
         "&[data-draggable]": { cursor: "grab" },
-        // Locked (#1541, U9): 6px either side, so the least chip the canvas draws (`--plan-chip-min-w`, 22px) holds
-        // its 8px lock whole. Before the strip's rule, which sets its own.
-        "&[data-locked]": { paddingInline: `calc(6px - ${STATE_EDGE})` },
+        // Locked (#1541, U9, #1815): 6px either side, so the least chip the canvas draws (`--plan-chip-min-w`, 22px) holds
+        // its 8px lock whole, and a default cursor so it reads as immovable. Before the strip's rule, which sets its own.
+        "&[data-locked]": { paddingInline: `calc(6px - ${STATE_EDGE})`, cursor: "default" },
         // ── R1 GEOMETRY SHRINKS (#591) ──
         // The mark already owns a position and a width on the axis, so it
         // keeps both and drops to 7px. Ink goes `transparent` rather than

@@ -175,6 +175,7 @@ function EventChip({ ev, styles, rowKey, rowId, ctx, bucket, lane, move, folded,
             title={optimised?.provenance}
             data-folded={folded ? "" : undefined}
             data-locked={ev.locked ? "" : undefined}
+            data-plan-note={ev.locked ? words.m.lockedTip() : undefined}
             data-pulse={ev.animation.type === "some" && ev.animation.value.type === "pulse" ? "" : undefined}
             // A tile fills its slot across (#1735); stretched down, its lane's room, 2px inside its rules — never in a
             // strip, where it is the `tile[data-ctx]` 7px mark (#591).

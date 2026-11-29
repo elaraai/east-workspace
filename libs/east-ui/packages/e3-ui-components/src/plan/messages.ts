@@ -532,6 +532,8 @@ export interface PlanMessages extends EditingMessages, TimeMessages, PagedLoadin
     movedTimes: (p: { n: number; count: string }) => string;
     /** What an element's name says of one held where it is (#1541, U9), which its lock says by look — `locked`. */
     lockedWord: () => string;
+    /** What hovering a locked element says (#1815): why it does not move. */
+    lockedTip: () => string;
     /** A run bar's accessible name; `status` its status's own words (#1541), which its ring says by colour; `locked` the lock's word, on a locked one. */
     runName: (p: { label: string; span: string; state: string; quantity: string | undefined; moved: string | undefined; status: string | undefined; locked: string | undefined }) => string;
     /** A run bar's hover tooltip (#1818) — its title, its machine/resource, and when it runs: `Brochure run · Press 100 · Nov 2, 2026 · 06:15–14:30`. */
@@ -917,6 +919,7 @@ export const planMessages: PlanMessages = {
     span: ({ from, to }) => `${from} – ${to}`,
     movedTimes: ({ n, count }) => `moved ${count} ${plural(n, "time", "times")}`,
     lockedWord: () => "locked",
+    lockedTip: () => "Locked: can't be moved, changed or deleted",
     runName: ({ label, span, state, quantity, moved, status, locked }) => listed([label, span, state, quantity, moved, status, locked]),
     runTooltip: ({ label, where, when }) => [label, where, when].filter((p) => p !== "").join(" · "),
     decisionName: ({ at, applied }) => `Decision, ${at}, ${applied ? "applied" : "pending"}`,

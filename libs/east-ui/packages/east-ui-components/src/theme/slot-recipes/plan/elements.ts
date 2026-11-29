@@ -177,10 +177,11 @@ export const elementsBase = {
             maskImage: "linear-gradient(to right, black 84%, transparent 99%)",
         },
         ...grab,
-        // Locked (#1541, U9): `--plan-bar-pad-locked-w` (4px) either side, giving way below twice that so a narrow
-        // locked run keeps its real duration width too (#1816). Before the strip's rule, which sets its own.
+        // Locked (#1541, U9, #1815): `--plan-bar-pad-locked-w` (4px) either side, giving way below twice that so a narrow
+        // locked run keeps its real duration width too (#1816), and a default cursor so it reads as immovable. Before the strip's rule, which sets its own.
         "&[data-locked]": {
             paddingInline: `max(0px, calc(min(var(--plan-bar-pad-locked-w), max(var(--plan-bar-min-w), var(--bar-w, 100%)) / 2) - ${STATE_EDGE}))`,
+            cursor: "default",
         },
         // Narrow run (`< 2 × barPadWidth`, #1816): drops text and lock cleanly via container queries while expanding a
         // transparent pointer hit halo into free space beside it (clamped by the row to half the gap to any neighbour)
@@ -343,6 +344,7 @@ export const elementsBase = {
         // An event's decision mark its drafts changed (#1196): the tint's ring round its own.
         "&[data-draft]": { boxShadow: `${DIAMOND_EDGE}, ${PLAN_DRAFT_HALO}` },
         ...grab,
+        "&[data-locked]": { cursor: "default" },
         ...planElementSelected,
         ...planElementFocus,
         // A conflict not yet chosen, or a number outside its field's bounds: the warn ring round its own brand edge, which
@@ -659,6 +661,7 @@ export const elementsBase = {
         "&[data-tone][data-ring][data-draft]": { boxShadow: `${PLAN_STATUS_OPEN_RING}, ${PLAN_DRAFT_HALO}` },
         "&[data-tone][data-ring][data-overlap]": { boxShadow: `${PLAN_STATUS_OPEN_RING}, ${PLAN_OVERLAP_RING}` },
         ...grab,
+        "&[data-locked]": { cursor: "default" },
         ...planElementSelected,
         ...planElementFocus,
         ...planElementConflict,
@@ -698,6 +701,7 @@ export const elementsBase = {
         ...planStatusTones,
         "&[data-tone]": { borderBottomColor: PLAN_STATUS_COLOR },
         ...grab,
+        "&[data-locked]": { cursor: "default" },
         ...planElementSelected,
         ...planElementFocus,
         ...planElementConflict,
@@ -740,6 +744,7 @@ export const elementsBase = {
         "&[data-draft]": { boxShadow: PLAN_DRAFT_HALO },
         "&[data-overlap]": { boxShadow: PLAN_OVERLAP_RING },
         ...grab,
+        "&[data-locked]": { cursor: "default" },
         ...planElementSelected,
         ...planElementFocus,
         ...planElementConflict,

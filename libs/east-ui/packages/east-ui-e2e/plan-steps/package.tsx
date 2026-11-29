@@ -190,6 +190,7 @@ const planLab = ui("plan_lab", [], East.function([], UIComponentType, (_$) => (
                     },
                 }, {
                     state: "state", entries: stepEntries, source: "step",
+                    locked: (step) => step.state.hasTag("actual"),
                     fields: { hall: Schedule.field.readonly({ label: "Hall" }) },
                 })}
                 inspector

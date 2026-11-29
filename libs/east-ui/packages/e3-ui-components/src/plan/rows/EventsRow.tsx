@@ -118,6 +118,7 @@ function MarkGlyph({ mark, x, rowKey, rowId, styles, ctx, move }: {
         ...handle,
         "data-dragging": carried ? "" : undefined,
         "data-locked": mark.locked ? "" : undefined,
+        "data-plan-note": mark.locked ? words.m.lockedTip() : undefined,
         "data-selected": select.selected ? "" : undefined,
         "data-overlap": overlap ? "" : undefined,
         "data-draft": drafted ? "" : undefined,

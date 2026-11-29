@@ -205,6 +205,7 @@ function RunBar({ run, left, width, runoff, hit, rowKey, rowId, styles, ctx, mov
             data-runoff={runoff ? "" : undefined}
             data-locked={run.locked ? "" : undefined}
             data-narrow={hit.narrow ? "" : undefined}
+            data-plan-note={run.locked ? words.m.lockedTip() : undefined}
             data-run={run.key}
             data-plan-frac={left.toFixed(4)}
             // Focusable: Enter opens its popover (#816), and the

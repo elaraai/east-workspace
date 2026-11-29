@@ -17,12 +17,13 @@
  */
 
 import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
-import { act, cleanup, fireEvent } from "@testing-library/react";
+import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { equalFor, some, variant } from "@elaraai/east";
 import { Plan } from "@elaraai/e3-ui/internal";
-import { initializeStore } from "@elaraai/east-ui-components/internal";
+import { initializeStore, planSlotRecipe } from "@elaraai/east-ui-components/internal";
 import { UIStore } from "@elaraai/east-ui-components";
 import { announced, layOut } from "@elaraai/east-ui-components/testing";
+import { planMessages } from "./messages.js";
 import { rowSel } from "./plan.test-utils.js";
 import {
     MARKS, canvasHarness, history, historyButton, mountCanvas, releaseCanvases, type PressValue,
@@ -205,6 +206,17 @@ describe("an item its map locks (#1541, U9)", () => {
             expect([key, el.hasAttribute("data-locked"), el.querySelector("[data-plan-lock]") !== null, el.hasAttribute("data-draggable"), el.querySelector("[data-plan-edge]")])
                 .toEqual([key, true, true, false, null]);
             expect(el.getAttribute("aria-label")).toMatch(/, locked$/);
+            expect(el.getAttribute("data-plan-note")).toBe(planMessages.lockedTip());
+        }
+        // Hovering a locked bar explains in the canvas tooltip that it cannot move (#1815), and locked elements draw a default cursor.
+        const lockedBar = elementOf(c, "jobs", "m1", "j1")!;
+        fireEvent.pointerOver(lockedBar);
+        await waitFor(() => expect(document.querySelector('[data-plan-overlay="tooltip"]')?.textContent).toBe(planMessages.lockedTip()));
+        fireEvent.pointerOut(lockedBar);
+        await waitFor(() => expect(document.querySelector('[data-plan-overlay="tooltip"]')).toBeNull());
+        const base = planSlotRecipe.base as Record<string, Record<string, Record<string, unknown>>>;
+        for (const name of ["bar", "cardChip", "tile", "milestoneDot", "diamond", "exceptionTri", "markIcon"]) {
+            expect(base[name]!["&[data-locked]"]?.cursor).toBe("default");
         }
         // Dragged a week on, each stays; Space picks none of them up.
         await dragTo(elementOf(c, "jobs", "m1", "j1")!, { x: xAt(28), y: y("jobs", "m1") }, { x: xAt(29), y: y("jobs", "m1") });
@@ -215,9 +227,10 @@ describe("an item its map locks (#1541, U9)", () => {
         await keyOn({ key: "ArrowRight" });
         await keyOn({ key: " " });
         expect(gestures(canvas)).toEqual([]);
-        // J2, which no map locks, has no lock and moves a week on.
+        // J2, which no map locks, has no lock, no locked tooltip note, and moves a week on.
         const free = elementOf(c, "jobs", "m1", "j2")!;
-        expect([free.hasAttribute("data-locked"), free.querySelector("[data-plan-lock]"), free.hasAttribute("data-draggable")]).toEqual([false, null, true]);
+        expect([free.hasAttribute("data-locked"), free.querySelector("[data-plan-lock]"), free.hasAttribute("data-draggable"), free.hasAttribute("data-plan-note")])
+            .toEqual([false, null, true, false]);
         await dragTo(free, { x: xAt(32), y: y("jobs", "m1") }, { x: xAt(33), y: y("jobs", "m1") });
         expect(gestures(canvas)).toEqual([["move", "Move J2"]]);
     });

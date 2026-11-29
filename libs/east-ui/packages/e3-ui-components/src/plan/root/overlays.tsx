@@ -82,9 +82,10 @@ export const PLAN_LINK_SELECTOR = "[data-link-key]";
 export const PLAN_TIP_SELECTOR =
     "[data-port][aria-label],[data-marker][aria-label],[data-link][aria-label],[data-plan-control][aria-label],[data-plan-band-count][aria-label]";
 /** The elements whose label (`data-plan-label`) a tooltip says while it is
- *  hidden or ellipsized: a bar, a chip and a rollup band (#1264), a tile
- *  (#1266), and a heat or table cell's number (#1269). */
-export const PLAN_LABELLED_SELECTOR = "[data-run],[data-chip],[data-event],[data-plan-band],[data-cell]";
+ *  hidden or ellipsized, or whose `data-plan-note` explains why it cannot be
+ *  edited (such as a locked event, #1815): a bar, a chip, a tile, a mark, a
+ *  rollup band (#1264, #1266), and a heat or table cell's number (#1269). */
+export const PLAN_LABELLED_SELECTOR = "[data-run],[data-chip],[data-event],[data-mark],[data-plan-band],[data-cell]";
 
 /** Hover intent before a card or tooltip opens — long enough to skip pass-through. */
 const OPEN_DELAY_MS = 150;
@@ -280,7 +281,7 @@ function labelTipOf(el: Element): { key: string; text: string } | undefined {
     if (row === null || row === undefined) return undefined;
     // A band has no key of its own: its place among its row's bands names it. A cell, its instant.
     const cell = el.getAttribute("data-cell");
-    const id = el.getAttribute("data-run") ?? el.getAttribute("data-chip") ?? el.getAttribute("data-event")
+    const id = el.getAttribute("data-run") ?? el.getAttribute("data-chip") ?? el.getAttribute("data-event") ?? el.getAttribute("data-mark")
         ?? (cell !== null ? `cell${cell}` : `band${[...(el.parentElement?.querySelectorAll(":scope > [data-plan-band]") ?? [])].indexOf(el)}`);
     return { key: `${row}|label|${id}`, text: note === null ? text : cut ? `${text} — ${note}` : note };
 }

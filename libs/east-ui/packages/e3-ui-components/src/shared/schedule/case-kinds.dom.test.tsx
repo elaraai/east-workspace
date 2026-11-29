@@ -216,6 +216,33 @@ describe("the kinds of one record's cases (#1769)", () => {
         }])[0]!;
         expect(switched.type).toBe("none");
     });
+
+    test("shared `locked` on Schedule.events.kinds locks matching rows of every case, while a case's own `locked` overrides it (#1815)", async () => {
+        const lockedKinds = East.function([], ArrayType(Schedule.Types.PlanKind), ($) => {
+            const handle = $.let(Record.bind(steps));
+            const kinds = Schedule.events.kinds(handle, "kind", {
+                setup: {
+                    name: "Setup", icon: "wrench", draw: "marks", title: (_step, _key, setup) => East.str`${setup.plates} plates`,
+                    start: "start", end: "end", resource: { field: "on", of: { press: "presses" } },
+                    locked: () => false,
+                },
+                run: {
+                    name: "Run", icon: "print", title: (_step, _key, run) => run.title, start: "start", end: "end",
+                    resource: { field: "on", of: { press: "presses" } },
+                },
+            }, {
+                state: "state",
+                locked: (step) => step.state.hasTag("confirmed"),
+            });
+            return [kinds.setup.buildPlan("setup"), kinds.run.buildPlan("run")];
+        });
+        await h.install({ fn: lockedKinds });
+        const [setup, run] = lockedKinds.toIR().compile(getRegisteredPlatformImplementations())();
+        const setupRead = setup!.planItems(...OCT_5, NO_DRAFTS, variant("window", null));
+        const runRead = run!.planItems(...OCT_5, NO_DRAFTS, variant("window", null));
+        if (setupRead.type !== "some" || runRead.type !== "some") throw new Error("expected kinds read");
+        expect([setupRead.value.map((i) => i.locked), runRead.value.map((i) => i.locked)]).toEqual([[false], [true]]);
+    });
 });
 
 const NO_JOINED: readonly EditHistoryJoined<ScheduleEntryRef>[] = [];

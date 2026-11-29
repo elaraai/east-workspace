@@ -202,6 +202,8 @@ export interface ScheduleKindsShared<K extends EastType, R extends StructType> e
     lane?: ScheduleLaneField<R>;
     /** Whether two events of a kind on one resource at once are a conflict. */
     overlaps?: ScheduleOverlapsLiteral;
+    /** The app's own lock on an event, where a kind gives none of its own: `true` holds it where it is. */
+    locked?: (row: ExprType<R>, key: ExprType<K>) => SubtypeExprOrValue<BooleanType>;
 }
 
 /** The record's own options, given in `shared` alone: its session holds them for every kind of it. */
@@ -312,7 +314,7 @@ export function scheduleEventKinds<
             ...config,
             fields: mergedFields,
             title: handed(config["title"]),
-            locked: handed(config["locked"]),
+            locked: config["locked"] !== undefined ? handed(config["locked"]) : shared?.locked,
             ...(backlog === undefined ? {} : { backlog: { duration: handed(backlog.duration), ...(backlog.due === undefined ? {} : { due: handed(backlog.due) }) } }),
         };
         // A key left undefined is no option given.

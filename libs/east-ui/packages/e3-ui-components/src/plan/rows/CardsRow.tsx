@@ -97,6 +97,7 @@ function CardChip({ chip, left, width, rowKey, rowId, styles, ctx, move }: {
             // Its label hides sooner beside an icon (#1264).
             data-icon={icon !== undefined ? "" : undefined}
             data-locked={chip.locked ? "" : undefined}
+            data-plan-note={chip.locked ? words.m.lockedTip() : undefined}
             data-overlap={overlap ? "" : undefined}
             data-draft={drafted ? "" : undefined}
             data-conflict={conflict ? "" : undefined}
