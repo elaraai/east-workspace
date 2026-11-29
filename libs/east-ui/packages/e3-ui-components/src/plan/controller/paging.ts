@@ -453,15 +453,19 @@ export interface PagingDriver {
     landedAt(at: number): boolean;
     /** Settle again with the current inputs. */
     refresh(): void;
-    /** What the rows draw at changed (a collapse, the grain, a chart toggle,
-     *  an expand focus, the density): measure every window each block has
-     *  seen again, from its skeleton, and settle (#823). What they draw at
-     *  rest may have moved with it — Collapse all or Expand all left standing
-     *  (#1777), under which every window still to land arrives — so each
-     *  block's rate is seeded again from the window that seeded it, at its
-     *  height at rest now: a screen of folded windows not read yet is a
-     *  screen's worth of them, read at once. */
-    remeasure(): void;
+    /**
+     * Remeasure every window each block has seen from its skeleton and settle
+     * (#823) when what the rows draw at changed (a collapse, the grain, a
+     * chart toggle, an expand focus, the density). What they draw at rest may
+     * have moved with it — Collapse all or Expand all left standing (#1777),
+     * under which every window still to land arrives — so each block's rate is
+     * seeded again from the window that seeded it, at its height at rest now.
+     *
+     * @param focus - Optional anchored group's block and window to keep
+     *   resident and pinned until committed so bulk Collapse all / Expand all
+     *   keeps the viewer's place (#1817)
+     */
+    remeasure(focus?: PlanRowOrigin): void;
     /** What a skeleton is taken with changed (the axis kind, which decides
      *  which rows are diagnostics): resident windows take theirs again. */
     reskeleton(): void;
@@ -1487,7 +1491,7 @@ export function createPagingDriver(options: PagingDriverOptions): PagingDriver {
         refresh() {
             settle();
         },
-        remeasure() {
+        remeasure(focus) {
             for (const lane of lanes.values()) {
                 for (const [w, held] of lane.skeletons) {
                     lane.ledger = observeWindow(lane.ledger, w, {
@@ -1499,6 +1503,27 @@ export function createPagingDriver(options: PagingDriverOptions): PagingDriver {
                 // of them and reads them together, where windows described open were read one a landing.
                 const seeded = lane.ledger.seed === undefined ? undefined : lane.skeletons.get(lane.ledger.seed);
                 if (seeded !== undefined) lane.ledger = reseed(lane.ledger, options.restHeightOf(seeded.sk));
+            }
+            if (focus !== undefined) {
+                // Keep the anchored group's window centered and pinned until the canvas scrolls to it and commits
+                // (#1817): on Expand all from folded halls the pre-fold viewport center can sit many windows away and
+                // would otherwise evict the anchor hall before React renders.
+                const target = lanes.get(focus.block);
+                if (target !== undefined && focus.w >= 0 && focus.w < target.ledger.windows) {
+                    isScrolling = false;
+                    for (const [b, lane] of lanes) {
+                        if (b !== focus.block) {
+                            lane.residency = unpinAll(lane.residency);
+                            continue;
+                        }
+                        lane.viewportWindow = focus.w;
+                        lane.viewportAt = focus.w * windowEntries;
+                        lane.residency = pinTarget(lane.residency, focus.w, false);
+                    }
+                    focusBlock = focus.block;
+                    pinsSettled = false;
+                    settledSeq = undefined;
+                }
             }
             settle();
         },

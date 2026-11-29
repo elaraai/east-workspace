@@ -1713,6 +1713,7 @@ export function VirtualRows(props: VirtualRowsProps): ReactNode {
         const served = servedRef.current;
         if (served !== null && served.key === key && served.nonce === scrollNonce
             && served.scroller === virtualizer.scrollElement) return;
+        virtualizer.getTotalSize();  // this render's measurements (fresh after a constant-count re-measure)
         const target = offsetFor(index, scrollAlign);
         if (target === undefined) return;
         servedRef.current = { key, nonce: scrollNonce, scroller: virtualizer.scrollElement };

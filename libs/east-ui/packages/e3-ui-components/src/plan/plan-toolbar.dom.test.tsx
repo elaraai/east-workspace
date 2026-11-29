@@ -31,20 +31,25 @@
 
 import { describe, test, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
 import { useMemo } from "react";
-import { render, cleanup, fireEvent, screen, within } from "@testing-library/react";
+import { render, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ChakraProvider, useSlotRecipe } from "@chakra-ui/react";
-import { IntegerType, StringType, StructType, printFor, toEastTypeValue, variant, some, none } from "@elaraai/east";
-import { Editing, Slice } from "@elaraai/east-ui/internal";
+import { DictType, East, IntegerType, StringType, StructType, printFor, toEastTypeValue, variant, some, none, type ValueTypeOf } from "@elaraai/east";
+import e3 from "@elaraai/e3";
+import { Editing, Reactive, Slice, UIComponentType } from "@elaraai/east-ui/internal";
 import {
     system, formatters, EditSession, editingMessages, Toolbar, type HistoryBarProps,
 } from "@elaraai/east-ui-components";
 import { markOf } from "@elaraai/east-ui-components/testing";
-import { Data } from "@elaraai/e3-ui/internal";
+import { Data, Plan } from "@elaraai/e3-ui/internal";
 import * as records from "@elaraai/e3-ui/examples/plan/plan-records";
 import * as planEvents from "@elaraai/e3-ui/examples/plan/plan-events";
 import { act, settle } from "../e3-web-mount.test-utils.js";
+import { boundFrame, frameScrolls } from "../sheet/frame.test-utils.js";
 import { entry, planHarness, rowAt, slot, zoomTo } from "./frame/harness.test-utils.js";
+import { PLAN_GEOMETRY } from "./geometry.js";
+import { rowKeyOf } from "./model.js";
+import { emulateWindowScroll, scrollStopped } from "./window-scroll.test-utils.js";
 import { usePlanToolbarItems } from "./shell/Toolbar.js";
 import type { PlanChrome } from "./root/chrome.js";
 import { NOTHING_OVER } from "./root/fallback.js";
@@ -61,7 +66,35 @@ import type { PlanEvent } from "./plan-state.js";
 import { rowKey } from "./plan.test-utils.js";
 import { RAIL_MODULES, bindRail } from "./rail.test-utils.js";
 
-const h = planHarness({ ...RAIL_MODULES, "plan/plan-events": planEvents });
+// ── Grouped halls fixture for Collapse all / Expand all scroll anchoring (#1817) ──
+
+const ANCHOR_HALLS = 45;
+const ANCHOR_HALL_START = 10;
+const ANCHOR_PRESSES = 12;
+const AnchorPress = StructType({ name: StringType });
+const AnchorHall = StructType({ name: StringType, presses: DictType(StringType, AnchorPress) });
+const AnchorHalls = DictType(StringType, AnchorHall);
+
+function makeAnchorHalls(halls: number, presses: number): ValueTypeOf<typeof AnchorHalls> {
+    const out = new Map<string, ValueTypeOf<typeof AnchorHall>>();
+    for (let i = 0; i < halls; i++) {
+        const n = ANCHOR_HALL_START + i;
+        const ps = new Map<string, ValueTypeOf<typeof AnchorPress>>();
+        for (let p = 0; p < presses; p++) {
+            const pid = `P${n}-${String(p).padStart(2, "0")}`;
+            ps.set(pid, { name: `Press ${n}.${p + 1}` });
+        }
+        out.set(`H${n}`, { name: `Hall ${n}`, presses: ps });
+    }
+    return out as ValueTypeOf<typeof AnchorHalls>;
+}
+
+const foldAnchorHalls = e3.record("fold_anchor_halls", AnchorHalls, {
+    initial: makeAnchorHalls(ANCHOR_HALLS, ANCHOR_PRESSES),
+    indexes: (index) => ({ fold_anchor_halls_by_name: index.on(["name"]) }),
+});
+
+const h = planHarness({ ...RAIL_MODULES, "plan/plan-events": planEvents, "plan/fold-anchor": { foldAnchorHalls } });
 
 // jsdom lacks ResizeObserver; the toolbar observes its row and items through it.
 /** The observers the page made, to deliver the row's width change through. */
@@ -739,5 +772,175 @@ describe("Expand all shows only when everything is folded (#1817, agreed 29 Nov 
         await act(async () => { fireEvent.click(firstGroup); });
         await settle();
         expect(fold().getAttribute("aria-label")).toBe("Expand all");
+    });
+});
+
+describe("Collapse all and Expand all keep the viewer's place (#1817)", () => {
+    const groupPx = PLAN_GEOMETRY.default.group;
+    const rowPx = PLAN_GEOMETRY.default.row;
+    const expandedHallPx = groupPx + ANCHOR_PRESSES * rowPx;
+    const hall22Index = 22 - ANCHOR_HALL_START; // Hall 22 is the 13th hall (index 12)
+    const hall22Key = rowKeyOf(entry("halls", "H22"));
+    const hall22CollapsedY = hall22Index * groupPx;
+    const hall22ExpandedY = hall22Index * expandedHallPx;
+    const hallSeries = () => [Plan.series.group(AnchorHall, {
+        key: "halls", title: "Halls", label: (hall) => hall.name,
+        children: Plan.children("presses", [Plan.series.resources(AnchorPress, { key: "presses", title: "Presses", label: (press) => press.name })]),
+    })];
+    const anchorAxis = () => Plan.axis({ window: { min: W27, max: W39 }, resolution: "week" });
+
+    const pagedFoldPlan = (key: string, boundedHeight?: string) => ({
+        fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
+            const slice = $.let(Slice.bindRecords(key, {
+                rows: {
+                    source: Data.bindPaged(foldAnchorHalls, { indexes: ["fold_anchor_halls_by_name"] }),
+                    fields: { name: { label: "Hall" } },
+                },
+            }));
+            return Plan({
+                axis: anchorAxis(),
+                slice: { slice },
+                paging: { entries: 1 },
+                ...(boundedHeight !== undefined ? { style: { height: boundedHeight } } : {}),
+                series: hallSeries(),
+            });
+        }))),
+    });
+
+    const inlineFoldPlan = (presses: number) => {
+        const inlineData = makeAnchorHalls(ANCHOR_HALLS, presses);
+        return {
+            fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
+                const data = $.const(inlineData, AnchorHalls);
+                return Plan({
+                    axis: anchorAxis(),
+                    data,
+                    series: hallSeries(),
+                });
+            }))),
+        };
+    };
+
+    test("unbounded paged grouped Plan: Collapse all from inside Hall 22 keeps Hall 22 first in view, and Expand all keeps Hall 22 first in view", async () => {
+        const restore = emulateWindowScroll();
+        try {
+            const { container } = await h.mount(pagedFoldPlan("plan.toolbar.anchor.paged"), { storageKey: "plan-anchor-paged" });
+            await waitFor(() => expect(container.querySelectorAll("[data-plan-group]").length).toBeGreaterThan(0));
+            await scrollStopped();
+            await settle();
+
+            // Scroll into the middle of Hall 22's presses (press 4 of Hall 22).
+            const insideHall22 = hall22ExpandedY + groupPx + 4 * rowPx;
+            act(() => { window.scrollTo({ top: insideHall22 }); });
+            await scrollStopped();
+            await settle();
+            await waitFor(() => expect(container.querySelector(rowAt(entry("presses", "H22", "P22-04")))).not.toBeNull());
+
+            const fold = () => slot(container, "toolbar")!.querySelector<HTMLElement>("[data-plan-fold-all]")!;
+            expect(fold().getAttribute("aria-label")).toBe("Collapse all");
+
+            // Collapse all: Hall 22 must stay the first hall in view (at Hall 22's collapsed top, not Halls 24+).
+            await act(async () => { fireEvent.click(fold()); });
+            await scrollStopped();
+            await settle();
+            expect(fold().getAttribute("aria-label")).toBe("Expand all");
+            expect(container.querySelector(`[data-plan-group=${JSON.stringify(hall22Key)}]`)).not.toBeNull();
+            expect(window.scrollY).toBe(hall22CollapsedY);
+
+            // Expand all: Hall 22 must remain the first hall in view (not jump back to Hall 10).
+            await act(async () => { fireEvent.click(fold()); });
+            await scrollStopped();
+            await settle();
+            expect(fold().getAttribute("aria-label")).toBe("Collapse all");
+            await waitFor(() => expect(container.querySelector(`[data-plan-group=${JSON.stringify(hall22Key)}]`)).not.toBeNull());
+            expect(container.querySelector(rowAt(entry("presses", "H22", "P22-00")))).not.toBeNull();
+            expect(window.scrollY).toBe(hall22ExpandedY);
+
+            // Collapse all, scroll to Hall 30 while folded, then Expand all: Hall 30 becomes the anchor.
+            const hall30Index = 30 - ANCHOR_HALL_START;
+            const hall30Key = rowKeyOf(entry("halls", "H30"));
+            await act(async () => { fireEvent.click(fold()); });
+            await scrollStopped();
+            await settle();
+            act(() => { window.scrollTo({ top: hall30Index * groupPx }); });
+            await scrollStopped();
+            await settle();
+            await waitFor(() => expect(container.querySelector(`[data-plan-group=${JSON.stringify(hall30Key)}]`)).not.toBeNull());
+
+            await act(async () => { fireEvent.click(fold()); });
+            await scrollStopped();
+            await settle();
+            await waitFor(() => expect(container.querySelector(`[data-plan-group=${JSON.stringify(hall30Key)}]`)).not.toBeNull());
+            expect(container.querySelector(rowAt(entry("presses", "H30", "P30-00")))).not.toBeNull();
+            expect(window.scrollY).toBe(hall30Index * expandedHallPx);
+        } finally {
+            restore();
+        }
+    });
+
+    test("bounded paged grouped Plan: Collapse all and Expand all keep Hall 22 at the top of the frame", async () => {
+        const undoFrame = boundFrame(400);
+        const undoScroll = frameScrolls();
+        try {
+            const { container } = await h.mount(pagedFoldPlan("plan.toolbar.anchor.bounded", "400px"), { storageKey: "plan-anchor-bounded" });
+            await waitFor(() => expect(container.querySelectorAll("[data-plan-group]").length).toBeGreaterThan(0));
+            await scrollStopped();
+            await settle();
+
+            const scroller = () => container.querySelector<HTMLElement>('[data-virtual-rows="bounded"]')!;
+            const insideHall22 = hall22ExpandedY + groupPx + 4 * rowPx;
+            act(() => { scroller().scrollTo({ top: insideHall22 }); });
+            await scrollStopped();
+            await settle();
+            await waitFor(() => expect(container.querySelector(rowAt(entry("presses", "H22", "P22-04")))).not.toBeNull());
+
+            const fold = () => slot(container, "toolbar")!.querySelector<HTMLElement>("[data-plan-fold-all]")!;
+            await act(async () => { fireEvent.click(fold()); });
+            await scrollStopped();
+            await settle();
+            expect(fold().getAttribute("aria-label")).toBe("Expand all");
+            expect(container.querySelector(`[data-plan-group=${JSON.stringify(hall22Key)}]`)).not.toBeNull();
+            expect(scroller().scrollTop).toBe(hall22CollapsedY);
+
+            await act(async () => { fireEvent.click(fold()); });
+            await scrollStopped();
+            await settle();
+            expect(fold().getAttribute("aria-label")).toBe("Collapse all");
+            await waitFor(() => expect(container.querySelector(`[data-plan-group=${JSON.stringify(hall22Key)}]`)).not.toBeNull());
+            expect(container.querySelector(rowAt(entry("presses", "H22", "P22-00")))).not.toBeNull();
+            expect(scroller().scrollTop).toBe(hall22ExpandedY);
+        } finally {
+            undoScroll();
+            undoFrame();
+        }
+    });
+
+    test("unbounded inline grouped Plans (crossing 400 rows and below 400 rows): Collapse all and Expand all keep Hall 22 first in view", async () => {
+        for (const [label, presses] of [["at scale (585 rows)", ANCHOR_PRESSES], ["below scale (315 rows)", 6]] as const) {
+            const restore = emulateWindowScroll();
+            try {
+                const { container, unmount } = await h.mount(inlineFoldPlan(presses), { storageKey: `plan-anchor-inline-${presses}` });
+                await settle();
+                const hallPx = groupPx + presses * rowPx;
+                const expandedY = hall22Index * hallPx;
+                act(() => { window.scrollTo({ top: expandedY + groupPx + 2 * rowPx }); });
+                await scrollStopped();
+                await settle();
+
+                const fold = () => slot(container, "toolbar")!.querySelector<HTMLElement>("[data-plan-fold-all]")!;
+                await act(async () => { fireEvent.click(fold()); });
+                await scrollStopped();
+                await settle();
+                expect(window.scrollY, `${label}: after Collapse all`).toBe(hall22CollapsedY);
+
+                await act(async () => { fireEvent.click(fold()); });
+                await scrollStopped();
+                await settle();
+                expect(window.scrollY, `${label}: after Expand all`).toBe(expandedY);
+                unmount();
+            } finally {
+                restore();
+            }
+        }
     });
 });

@@ -93,6 +93,7 @@ import {
 } from "@elaraai/east-ui-components";
 import {
     parseCssSize, DensityProvider, VirtualRows, VIRTUALIZE_UNBOUNDED_AT, getStore, kept as keptState, keptJson, recordSliceNoun,
+    type RowsViewport,
 } from "@elaraai/east-ui-components/internal";
 import {
     PlanScaleContext, PlanDispatchContext, PlanCursorContext, PlanResolversContext, PlanGeometryContext,
@@ -285,6 +286,28 @@ const keptGutter = (stored: unknown): number | null => (typeof stored === "numbe
 
 /** The gutter's width as the CSS variable the rows' template and its rule read. */
 const GUTTER_STYLE = (width: number): CSSProperties => ({ [PLAN_GUTTER_VAR]: `${width}px` } as CSSProperties);
+
+/** Whether a vertical scroll container is the window itself. */
+function isWindowTarget(target: HTMLElement | Window): target is Window {
+    return (target as Window).window === target;
+}
+
+/** The nearest ancestor scrolling `el` vertically, or its window when none does. */
+function verticalScrollerOf(el: HTMLElement): HTMLElement | Window {
+    const doc = el.ownerDocument;
+    const win = doc.defaultView ?? window;
+    for (let p = el.parentElement; p !== null && p !== doc.body && p !== doc.documentElement; p = p.parentElement) {
+        const overflowY = win.getComputedStyle(p).overflowY;
+        if (overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay") return p;
+    }
+    return win;
+}
+
+/** How far the scrolling viewport's top lies below `items`'s top edge. */
+function offsetIntoRows(scroller: HTMLElement | Window, items: HTMLElement): number {
+    const top = isWindowTarget(scroller) ? 0 : scroller.getBoundingClientRect().top + scroller.clientTop;
+    return top - items.getBoundingClientRect().top;
+}
 
 /**
  * Whether the canvas draws an item now: its element mounted in the body.
@@ -1785,6 +1808,84 @@ export function usePlanCanvas({
     // (`root/grid.ts`). The count is the total once a paged source has
     // counted itself.
     const gridRef = useRef<HTMLElement | null>(null);
+    // Where VirtualRows scrolls the canvas vertically, when it watches one (#856).
+    const viewportRef = useRef<RowsViewport | null>(null);
+    const onViewport = useCallback((vp: RowsViewport | null) => { viewportRef.current = vp; }, []);
+    // Resolve the outermost root group/row currently first in view before bulk Collapse all / Expand all (#1817).
+    const readFoldAnchorRef = useRef<() => RowKey | undefined>(() => undefined);
+    readFoldAnchorRef.current = () => {
+        if (narrow || body.items.length === 0) return undefined;
+        let rawOffset: number;
+        let viewHeight: number;
+        if (frameFills) {
+            const el = scrollElRef.current;
+            if (el === null) return undefined;
+            rawOffset = el.scrollTop;
+            viewHeight = Math.max(0, el.clientHeight - (headerRef.current?.offsetHeight ?? 0));
+        } else {
+            const gridEl = gridRef.current;
+            if (gridEl === null) return undefined;
+            const scroller = viewportRef.current?.scroller ?? verticalScrollerOf(gridEl);
+            rawOffset = offsetIntoRows(scroller, gridEl);
+            viewHeight = isWindowTarget(scroller) ? scroller.innerHeight : scroller.clientHeight;
+        }
+        // Still at (or above) the rows' top: item 0 stays first in view without scrolling any page header away.
+        if (rawOffset <= 0) return undefined;
+        let y = 0;
+        let firstIndex = -1;
+        for (let i = 0; i < body.items.length; i++) {
+            const h = body.heights[i] ?? 0;
+            if (y + h > rawOffset) {
+                firstIndex = i;
+                break;
+            }
+            y += h;
+        }
+        if (firstIndex < 0) return undefined;
+        let scanY = y;
+        let hitRow: PlanRowValue | undefined;
+        const limitY = viewHeight > 0 ? rawOffset + viewHeight : Infinity;
+        for (let i = firstIndex; i < body.items.length && scanY < limitY; i++) {
+            const item = body.items[i];
+            if (item?.kind === "row") {
+                hitRow = item.row.row;
+                break;
+            }
+            scanY += body.heights[i] ?? 0;
+        }
+        if (hitRow === undefined) return undefined;
+        let root = hitRow;
+        let steps = 0;
+        while (root.parent.type === "some" && steps < index.byKey.size) {
+            const parent = index.byKey.get(root.parent.value);
+            if (parent === undefined) break;
+            root = parent;
+            steps += 1;
+        }
+        return root.key;
+    };
+    useLayoutEffect(() => {
+        controller.setFoldAnchorReader(() => readFoldAnchorRef.current());
+        return () => controller.setFoldAnchorReader(undefined);
+    }, [controller]);
+    // Unbounded inline canvases below VIRTUALIZE_UNBOUNDED_AT render every row in flow without a virtualizer, so
+    // VirtualRows ignores `scrollToIndex`; serve start-aligned navigation targets (bulk Collapse/Expand all, #1817)
+    // against the scrolling ancestor directly before paint.
+    const unvirtualizedNavSeq = useRef<number | undefined>(undefined);
+    useLayoutEffect(() => {
+        const unvirtualized = !narrow && !frameFills && !paged && body.items.length < VIRTUALIZE_UNBOUNDED_AT;
+        if (!unvirtualized || scroll.owner !== "nav" || target.align !== "start") return;
+        if (target.toIndex === undefined || target.nonce === undefined || unvirtualizedNavSeq.current === target.nonce) return;
+        const gridEl = gridRef.current;
+        if (gridEl === null) return;
+        unvirtualizedNavSeq.current = target.nonce;
+        let offset = 0;
+        for (let i = 0; i < target.toIndex && i < body.heights.length; i++) offset += body.heights[i] ?? 0;
+        const scroller = viewportRef.current?.scroller ?? verticalScrollerOf(gridEl);
+        const now = isWindowTarget(scroller) ? scroller.scrollY : scroller.scrollTop;
+        const top = Math.max(0, now - offsetIntoRows(scroller, gridEl) + offset);
+        if (Math.abs(top - now) >= 1) scroller.scrollTo({ top });
+    }, [narrow, frameFills, paged, body.items.length, body.heights, scroll.owner, target.align, target.toIndex, target.nonce]);
     const [positions] = useState(createRowPositions);
     // A row leaving the grid with the focus in it hands it over as it goes, its element still on the page (`leave`,
     // `root/grid.ts`, #1398, CL10): the canvas's surface keeps it — never the page's body, not for a moment — and a row a
@@ -2663,6 +2764,7 @@ export function usePlanCanvas({
                     // every row and still reports which are on screen.
                     virtualizeUnboundedAt={VIRTUALIZE_UNBOUNDED_AT}
                     scrollElRef={scrollElRef}
+                    onViewport={onViewport}
                     header={header}
                     sticky={stickyParent}
                     // R1 ribbons — the K8 vocabulary over the gathered

@@ -54,7 +54,7 @@ export function emulateWindowScroll(): () => void {
     // A document tall enough to scroll through the canvas (jsdom reports 0).
     Object.defineProperty(html, "scrollHeight", { configurable: true, get: () => 100_000_000 });
     Element.prototype.getBoundingClientRect = function (this: Element) {
-        if (this.hasAttribute("data-virtual-extent")) {
+        if (this.hasAttribute("data-virtual-extent") || this.getAttribute("role") === "treegrid") {
             return { x: 0, y: -y, top: -y, left: 0, right: 1024, bottom: -y, width: 1024, height: 0, toJSON: () => ({}) } as DOMRect;
         }
         return saved.rect.call(this);

@@ -107,7 +107,7 @@ import {
     NOT_PERSISTED, sameAnchor, sameKey, sameList, sameOwnWindow, sameToggle,
     type PlanAnchor, type PlanOwnWindow, type PlanPersisted,
 } from "../persisted.js";
-import { createPagingDriver, type PlanPagingSnapshot, type PlanRowPlace } from "./paging.js";
+import { createPagingDriver, type PlanPagingSnapshot, type PlanRowOrigin, type PlanRowPlace } from "./paging.js";
 import { createSeekDriver, firstAtOrAfter, planRowKeys, type PlanSeekSnapshot } from "./seek.js";
 import { STRING_KEYS, type KindKeys } from "../../shared/schedule/kind-keys.js";
 import { currentScale, runPlanEffects } from "./effects.js";
@@ -285,6 +285,15 @@ export interface PlanController {
      * arrives so, but one the user toggles, until the other is asked for.
      */
     setGroupsCollapsed(collapsed: boolean): void;
+    /**
+     * Register a live reader that returns the root group or row currently first
+     * in view so bulk Collapse all and Expand all keep the viewer's place
+     * (#1817).
+     *
+     * @param reader - Returns the topmost visible root key, or `undefined` when
+     *   at the top of the canvas or nothing is in view
+     */
+    setFoldAnchorReader(reader: (() => RowKey | undefined) | undefined): void;
     /**
      * Select events from outside the canvas (#1198) — the overlaps chip's
      * first pair, a peer the inspector's banner names: the selection replaced
@@ -609,6 +618,8 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
     let edgeFrom: string | undefined;
     let announce: PlanAnnouncement | null = null;
     let words: PlanWords = PLAN_WORDS;
+    // Live reader returning the root group/row currently first in view before bulk folding (#1817).
+    let readFoldAnchor: (() => RowKey | undefined) | undefined;
     // The snapshot of the paged source's data the canvas last showed (#821, #1199).
     let pagingSnapshot: string | undefined;
     // What storage holds — compared before every write, so nothing is written
@@ -738,7 +749,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
      *  follow, exactly as the rows would move inline (#823). A seed moves
      *  nothing here: a window measures an unseeded declared collapse as the
      *  collapse its seed will be. */
-    function syncHeights(): void {
+    function syncHeights(focus?: PlanRowOrigin): void {
         if (value === undefined || value.rows.type === "inline") return;
         const expand = store.ui.focus?.kind === "expand" ? store.ui.focus.key : undefined;
         const dense = denseOf(value);
@@ -748,7 +759,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         measuredUnder = {
             grain: store.ui.grain, overrides: store.overrides, standing: store.standing, charts: store.ui.chartsExpanded, expand, dense,
         };
-        if (m !== undefined) paging.remeasure();
+        if (m !== undefined) paging.remeasure(focus);
     }
 
     /** Whether the window holding source element `row` has landed in a block. */
@@ -1266,10 +1277,23 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
                 // Changing a fold never reads the rest of the record.
                 const keys = [...new Set([...groupKeysOf(rows()), ...store.overrides.keys(), ...store.seeded])];
                 if (keys.length === 0) return;
+                // Anchor on the first group/row in view before folding so
+                // Collapse all and Expand all keep the viewer's place (#1817).
+                const anchorKey = readFoldAnchor?.();
+                const anchorOrigin = anchorKey === undefined
+                    ? undefined
+                    : paging.getSnapshot().origin.get(anchorKey) ?? paging.seenAt(anchorKey);
                 step({ t: "groups.set", keys, collapsed });
                 persistToggles();
-                syncHeights();
+                syncHeights(anchorOrigin);
+                if (anchorKey !== undefined) {
+                    navSeq += 1;
+                    scroll = { ...scroll, owner: "nav", nav: { key: rowItemKey(anchorKey), align: "start", seq: navSeq } };
+                }
             });
+        },
+        setFoldAnchorReader(reader) {
+            readFoldAnchor = reader;
         },
         selectEvents(keys, row) {
             batch(() => {
