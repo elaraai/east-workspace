@@ -234,6 +234,17 @@ app.route('/api/repos/:repo/workspaces/:ws/dataflow', createExecutionRoutes(stor
 }));
 ```
 
+A host's own middleware may read a request's body before the route does, to
+check what the request asks for, say: through Hono (`c.req.arrayBuffer()`), or
+from a clone of the raw request (`c.req.raw.clone()`). A route whose body is a
+BEAST2 value reads it through Hono, which keeps a body once it is read, so it
+decodes the bytes the middleware read; a host's own routes decode theirs the
+same way with `decodeBody`, or with e3-types' `decodeBeast2Body` over bytes
+they read themselves. The routes that stream a body as it arrives read the raw
+request — a dataset's set and its batch reads, a bundle's import, and the
+parts of a dataset upload — so a middleware ahead of them reads a clone of the
+body, if any of it.
+
 A host whose requests have a time limit, which an upgrade step may outlast,
 leaves the steps to a job of its own. Given `applyUpgrades: false`, the gate
 applies none: it answers every request to a repository that owes them `503`

@@ -5,18 +5,33 @@
 
 import { decodeBeast2For } from '@elaraai/east';
 import type { EastType, ValueTypeOf } from '@elaraai/east';
-import { beast2Error, beast2Success, decodeBeast2Request } from '@elaraai/e3-types';
+import { beast2Error, beast2Success, decodeBeast2Body } from '@elaraai/e3-types';
 import type { Context } from 'hono';
 import type { Error } from './types.js';
 
 /**
- * Decode BEAST2 request body from Hono context.
+ * Decodes a route's BEAST2 body as a value of a type, reading the body through
+ * Hono, which keeps a body once it is read: a host's middleware that read it
+ * ahead of the route, through Hono (`c.req.arrayBuffer()`) or from a clone of
+ * the raw request, leaves the route its copy.
+ *
+ * @param c - The route's context, whose request's `Content-Type` must be
+ *   BEAST2's
+ * @param type - The type of the body's value
+ * @returns The decoded value
+ *
+ * @throws {Error} When the content type is another, or the body does not decode
+ *
+ * @example
+ * ```ts
+ * const body = await decodeBody(c, WorkspaceCreateRequestType);
+ * ```
  */
-export function decodeBody<T extends EastType>(
+export async function decodeBody<T extends EastType>(
   c: Context,
   type: T
 ): Promise<ValueTypeOf<T>> {
-  return decodeBeast2Request(c.req.raw, type);
+  return decodeBeast2Body(c.req.header('content-type') ?? null, new Uint8Array(await c.req.arrayBuffer()), type);
 }
 
 /**
