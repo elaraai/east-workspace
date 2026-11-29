@@ -21,7 +21,7 @@
  * @packageDocumentation
  */
 
-import { ArrayType, East, IntegerType, SetType, StringType, variant } from "@elaraai/east";
+import { ArrayType, East, FloatType, IntegerType, SetType, StringType, variant } from "@elaraai/east";
 import { Reactive, Slice, UIComponentType } from "@elaraai/east-ui";
 import { Data, Plan, Record, Schedule, ui } from "@elaraai/e3-ui";
 import e3 from "@elaraai/e3";
@@ -108,7 +108,7 @@ const steps = e3.record("lab_steps", LabSteps, {
 });
 
 /** A new step's key: under `COPY`, past every `COPY` step known taken, so Duplicate makes one on any step (#1815). */
-const newStepKey = East.function([SetType(LabStepId)], LabStepId, (_$, taken) => {
+export const newStepKey = East.function([SetType(LabStepId)], LabStepId, (_$, taken) => {
     const next = taken.reduce((_$2, highest, key) => key.match({
         job: (_$3, job) => job.order.equal("COPY").ifElse(
             () => job.n.greater(highest).ifElse(() => job.n, () => highest),
@@ -118,6 +118,18 @@ const newStepKey = East.function([SetType(LabStepId)], LabStepId, (_$, taken) =>
         drop: () => highest,
     }), 0n).add(1n);
     return variant("job", { order: "COPY", n: next });
+});
+
+/** A delivery's title: whole pallet counts print as integers (`11 pallets`, `1 pallet`), fractional ones keep their decimals (#1815). */
+export const formatPallets = East.function([FloatType], StringType, ($, pallets) => {
+    const rem = $.let(pallets.remainder(1));
+    const whole = East.equal(rem, 0).or(() => East.equal(rem, -0));
+    const count = whole.ifElse(
+        () => East.print(pallets.toInteger()),
+        () => East.print(pallets),
+    );
+    const unit = East.equal(pallets, 1).ifElse(() => "pallet", () => "pallets");
+    return East.str`${count} ${unit}`;
 });
 
 /**
@@ -181,7 +193,8 @@ const planLab = ui("plan_lab", [], East.function([], UIComponentType, (_$) => (
                         },
                     },
                     setup: {
-                        name: "Setup", icon: "wrench", draw: "marks", title: (_step, _key, setup) => East.str`Setup, ${setup.plates} plates`,
+                        name: "Setup", icon: "wrench", draw: "marks",
+                        title: (_step, _key, setup) => East.str`Setup, ${setup.plates} ${East.equal(setup.plates, 1n).ifElse(() => "plate", () => "plates")}`,
                         start: "start", end: "end", resource: { field: "on", of: { press: "press" } },
                         fields: {
                             plates: Schedule.field.number({ label: "Plates", min: 1n, step: 1n }),
@@ -195,7 +208,7 @@ const planLab = ui("plan_lab", [], East.function([], UIComponentType, (_$) => (
                         },
                     },
                     delivery: {
-                        name: "Delivery", icon: "truck", draw: "buckets", title: (_step, _key, delivery) => East.str`${delivery.pallets} pallets`,
+                        name: "Delivery", icon: "truck", draw: "buckets", title: (_step, _key, delivery) => formatPallets(delivery.pallets),
                         start: "start", end: "end", resource: { field: "on", of: { bay: "bay" } },
                         fields: {
                             pallets: Schedule.field.number({ label: "Pallets", unit: "pallets", min: 1.0, step: 1.0 }),
