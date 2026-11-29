@@ -16,9 +16,14 @@ import { ErrorType, ResponseType } from './api.js';
 import { BEAST2_CONTENT_TYPE } from './constants.js';
 
 /**
- * Decodes a request's BEAST2 body as a value of a type.
+ * Decodes a request's BEAST2 body, read already, as a value of a type: what a
+ * host that reads the body its own way decodes it with, as a Hono route does
+ * through Hono's body cache, which keeps the copy a middleware ahead of the
+ * route read.
  *
- * @param request - The request, whose `Content-Type` must be BEAST2's
+ * @param contentType - The request's `Content-Type`, which must be BEAST2's;
+ *   `null` when it names none
+ * @param body - The body's bytes
  * @param type - The type of the body's value
  * @returns The decoded value
  *
@@ -26,15 +31,39 @@ import { BEAST2_CONTENT_TYPE } from './constants.js';
  *
  * @example
  * ```ts
- * const body = await decodeBeast2Request(c.req.raw, WorkspaceCreateRequestType);
+ * const contentType = c.req.header('content-type') ?? null;
+ * const body = decodeBeast2Body(contentType, new Uint8Array(await c.req.arrayBuffer()), WorkspaceCreateRequestType);
  * ```
  */
-export async function decodeBeast2Request<T extends EastType>(request: Request, type: T): Promise<ValueTypeOf<T>> {
-  const contentType = request.headers.get('content-type');
+export function decodeBeast2Body<T extends EastType>(contentType: string | null, body: Uint8Array, type: T): ValueTypeOf<T> {
   if (contentType !== BEAST2_CONTENT_TYPE) {
     throw new Error(`Expected Content-Type: ${BEAST2_CONTENT_TYPE}, got ${contentType ?? 'none'}`);
   }
-  return decodeBeast2For(type)(new Uint8Array(await request.arrayBuffer()));
+  return decodeBeast2For(type)(body);
+}
+
+/**
+ * Decodes a request's BEAST2 body as a value of a type, reading the body from
+ * the request: for a host with a plain `Request`, such as a Lambda handler or
+ * a page's worker. A Hono route reads its body through Hono instead
+ * ({@link decodeBeast2Body}): a raw request whose body a middleware read
+ * through Hono has none left to read.
+ *
+ * @param request - The request, whose `Content-Type` must be BEAST2's and
+ *   whose body is unread
+ * @param type - The type of the body's value
+ * @returns The decoded value
+ *
+ * @throws {Error} When the content type is another, the body does not decode,
+ *   or it was read already
+ *
+ * @example
+ * ```ts
+ * const body = await decodeBeast2Request(request, WorkspaceCreateRequestType);
+ * ```
+ */
+export async function decodeBeast2Request<T extends EastType>(request: Request, type: T): Promise<ValueTypeOf<T>> {
+  return decodeBeast2Body(request.headers.get('content-type'), new Uint8Array(await request.arrayBuffer()), type);
 }
 
 /** What an answer carries beside its envelope. */
