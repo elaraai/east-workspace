@@ -122,6 +122,13 @@ describe('decodeBody behind a host\'s middleware', () => {
     assert.equal((await post(app, new Uint8Array(65), BEAST2_CONTENT_TYPE)).status, 413);
   });
 
+  it('decodes the body a middleware read through Hono ahead of the rack\'s body limit, which still refuses a body too large', async () => {
+    const app = routeBehind(HOST_READS['a middleware that reads it through Hono']!, rackBodyLimit(64));
+    assert(sameInteger(await decoded(await post(app, encodeBeast2For(IntegerType)(42n), BEAST2_CONTENT_TYPE)), 42n));
+    const tooLarge = await post(app, new Uint8Array(65), BEAST2_CONTENT_TYPE);
+    assert.deepEqual([tooLarge.status, await tooLarge.json()], [413, { error: { code: 'too-large', message: 'Rack request body too large' } }]);
+  });
+
   it('refuses another content type without reading the body, a body that never ends unless it is read', async () => {
     const unread = unreadBody();
     const request = new Request('http://e3.test/v1', { method: 'POST', headers: { 'content-type': 'text/plain' }, body: unread.stream, duplex: 'half' } as RequestInit);

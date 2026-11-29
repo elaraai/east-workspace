@@ -5,9 +5,11 @@
 
 import { afterEach, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { Server } from 'node:http';
 import { createAdaptorServer } from '@hono/node-server';
+import { Hono, type MiddlewareHandler } from 'hono';
 import { BooleanType, decodeBeast2For, encodeBeast2For, none, some, variant, type EastType, type ValueTypeOf } from '@elaraai/east';
 import { BEAST2_CONTENT_TYPE } from '@elaraai/e3-types';
 import { uuidv7 } from '@elaraai/e3-core';
@@ -75,7 +77,11 @@ it('omits negative source clock observations and timings on unauthenticated requ
   assert.equal(refused.headers.get('x-e3-rack-queue-ms'), null);
 });
 
-async function fixture(options: RackRouteOptions = {}) {
+/**
+ * The routes over in-memory stores, served on a loopback listener; behind a
+ * host's middleware, when one is given, as a host mounts them.
+ */
+async function fixture(options: RackRouteOptions = {}, host?: MiddlewareHandler) {
   let time = Date.now();
   const now = () => time;
   const identities = new InMemoryMachineIdentityStore();
@@ -106,10 +112,11 @@ async function fixture(options: RackRouteOptions = {}) {
     readEnvManifest: async () => null, presignEnvLayer: unsupported,
   };
   const dispatch = new StoreRackDispatch(leases, registry, { now, coordinator, endings: { stopped: attempts.stopped, writes: bridge } });
-  const app = createRackRoutes(identities, registry, leases, bridge, attempts, {
+  const routes = createRackRoutes(identities, registry, leases, bridge, attempts, {
     now, coordinator, leaseWindowMs: 15, pollIntervalMs: 5,
     onLeaseSignal: (signal) => { calls.push(signal.kind); }, ...options,
   });
+  const app = host === undefined ? routes : new Hono().use('*', host).route('/', routes);
   const server = createAdaptorServer({ fetch: app.fetch });
   assert(server instanceof Server);
   server.listen(0, '127.0.0.1');
@@ -187,6 +194,22 @@ it('enrolls once, authenticates machines only, rotates credentials and revokes i
   assert.equal((await f.heartbeat()).status, 401);
   await f.registry.deleteRack(enrolled.rackId);
   assert.equal((await f.heartbeat(undefined, beat.rotatedToken.value)).status, 401);
+});
+
+it('serves a host that mounts the routes behind a middleware that reads the body through Hono, and bounds the body it read in the limit\'s words', async () => {
+  const hostReads: MiddlewareHandler = async (c, next) => { await c.req.arrayBuffer(); await next(); };
+  const f = await fixture({}, hostReads);
+  // The enrolment and its first heartbeat decode behind the host's read
+  const enrolled = await f.enroll();
+  assert.equal((await f.registry.getRack(enrolled.rackId))!.label, 'test rack');
+  await f.refusal(await f.raw('enroll', RackEnrollRequestType, enrolled.request), 401, 'unauthorized');
+  // An enrolment past its 64 KiB bound is refused as it is with no middleware:
+  // a label of random bytes, which BEAST2's encoding cannot make smaller
+  const large = { enrollmentToken: 'e3rk_enroll_x', hostInfo: { label: randomBytes(72 * 1024).toString('base64'), tiers: ['node'], capacity: 1n, agentVersion: '0.5.0+e3.1.0.85' } };
+  assert.ok(encodeBeast2For(RackEnrollRequestType)(large).byteLength > 64 * 1024);
+  const refused = await f.refusal(await f.raw('enroll', RackEnrollRequestType, large, ''), 413, 'too-large');
+  const bare = await fixture();
+  assert.equal(refused, await bare.refusal(await bare.raw('enroll', RackEnrollRequestType, large, ''), 413, 'too-large'));
 });
 
 it('claims one attempt, scopes reads, flushes logs and verifies the whole output before completing', async () => {
