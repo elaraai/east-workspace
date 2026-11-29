@@ -105,8 +105,9 @@ export interface PlanGeometry {
     /** An exception mark's triangle, its point to its base. */
     markTriangle: number;
     // ── Widths (#1258) — a key ending `Width` is written `--plan-…-w` ──
-    /** The narrowest a span bar draws, its padding and its look's ring
-     *  inside it: a run shorter than this draws this wide from its start. */
+    /** The narrowest a span bar draws, so even a brief run stays visible (#1816):
+     *  a run shorter than this draws this wide from its start; longer runs draw
+     *  at their true duration width, their padding giving way below twice full padding. */
     barMinWidth: number;
     /** The narrowest a cards chip draws, its padding and ring inside it. */
     chipMinWidth: number;
@@ -174,11 +175,12 @@ const DEFAULT: PlanGeometry = {
     narrowStrip: 24,
     failedBandMin: 64,
     markTriangle: 9,
-    // A bar's padding is 7 each side and its look's dashed ring 1.5 (17); a
-    // chip's 9 and 1.5 (21). A tile's padding gives way to its slot, down to
-    // its two 1.5px rings (3) — first to its icon, and a `+n`'s to its count,
-    // a glyph of the bar label's face each figure.
-    barMinWidth: 18, chipMinWidth: 22, tileMinWidth: 20, tileLeastWidth: 3, tileIconWidth: 10, tileGlyphWidth: 7,
+    // A bar draws at its real duration down to 4px (leaving 1px of fill inside a
+    // proposal's two 1.5px borders, #1816), its padding giving way below 14px; a
+    // chip's padding is 9 and its dashed ring 1.5 (21). A tile's padding gives
+    // way to its slot, down to its two 1.5px rings (3) — first to its icon, and
+    // a `+n`'s to its count, a glyph of the bar label's face each figure.
+    barMinWidth: 4, chipMinWidth: 22, tileMinWidth: 20, tileLeastWidth: 3, tileIconWidth: 10, tileGlyphWidth: 7,
     markDotWidth: 10, markDiamondWidth: 11, markTriangleWidth: 10, markIconWidth: 12,
     // A bar's label: Chivo Mono at the bar's 11px draws every glyph 7 across (measured in the showcase, #1680's review).
     barPadWidth: 7, barPadLockedWidth: 4, barGapWidth: 4, lockWidth: 8, barGlyphWidth: 7,

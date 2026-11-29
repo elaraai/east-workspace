@@ -220,8 +220,15 @@ test.describe("A locked event on the Plan, and a card that makes one (#1541)", (
             }
             if (!/, locked$/.test(bar.name)) bad.push(`${bar.name}: its name does not say it is locked`);
             if (bar.cursor === "grab" || bar.ends !== 0) bad.push(`${bar.name}: a ${bar.cursor} cursor and ${bar.ends} end handles — it is picked up by neither`);
+            const room = bar.inside.right - bar.inside.left;
+            // Short runs draw at their real duration width (#1816): a locked bar narrower inside its padding than its
+            // 8px lock drops the lock cleanly rather than clipping it or inflating the bar.
+            if (room < LOCK - 0.5) {
+                if (bar.lock !== null) bad.push(`${bar.name}: draws a lock in ${room.toFixed(1)}px of interior room`);
+                continue;
+            }
             if (bar.lock === null) {
-                bad.push(`${bar.name}: draws no lock, ${bar.box.right - bar.box.left}px wide`);
+                bad.push(`${bar.name}: draws no lock, ${bar.box.right - bar.box.left}px wide (${room.toFixed(1)}px inside)`);
                 continue;
             }
             const [width, height] = [bar.lock.right - bar.lock.left, bar.lock.bottom - bar.lock.top];

@@ -31,14 +31,15 @@
  * (`useSlotClass`, #1780): a bar mounting works no style out.
  */
 
-import { useMemo } from "react";
+import { useMemo, type CSSProperties } from "react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faLock } from "@fortawesome/free-solid-svg-icons";
 import { variant, type ValueTypeOf } from "@elaraai/east";
 import { Plan } from "@elaraai/e3-ui/internal";
 import { getSomeorUndefined } from "@elaraai/east-ui-components";
 import { useSlotClass } from "@elaraai/east-ui-components/internal";
-import { usePlanDispatch, usePlanResolvers, usePlanScale, type PlanElementRefValue } from "../context.js";
+import { usePlanDispatch, usePlanGeometry, usePlanResolvers, usePlanScale, type PlanElementRefValue } from "../context.js";
+import { usePlanPlotWidth } from "../root/plot-width.js";
 import { decisionName, runName } from "../a11y.js";
 import { statusAttributes } from "../../shared/status.js";
 import { quantityText } from "../quantity.js";
@@ -86,9 +87,74 @@ export interface SpanRowProps {
     move?: PlanRowMove | undefined;
 }
 
+/** Horizontal hit-halo expansion for one bar on a span row (#1816). */
+export interface RunBarHitZone {
+    readonly narrow: boolean;
+    readonly hitL: number;
+    readonly hitR: number;
+}
+
+/**
+ * Compute narrow-bar hit-halo expansion from the laid-out plot width (#1816).
+ *
+ * A run narrower than `hitMinWidth` (`2 * barPadWidth`) sets `narrow: true` and expands a
+ * transparent pointer hit area into free space on either side, clamped to half the gap to
+ * its nearest drawn neighbour and to the plot edges `[0, plotWidth]` so adjacent or
+ * overlapping runs never steal each other's pointer hits.
+ *
+ * @param bars - Runs on the row, with window-fraction `left` and `width`
+ * @param plotWidth - Laid-out plot width from the single ruler-track observer (`undefined` while unmeasured)
+ * @param barMinWidth - Minimum drawn bar width in px (`geometry.barMinWidth`)
+ * @param hitMinWidth - Target minimum horizontal pointer hit width in px (`2 * geometry.barPadWidth`)
+ * @returns One hit zone per bar, in the input order
+ */
+export function runBarHitZones(
+    bars: readonly { readonly left: number; readonly width: number }[],
+    plotWidth: number | undefined,
+    barMinWidth: number,
+    hitMinWidth: number,
+): readonly RunBarHitZone[] {
+    if (plotWidth === undefined || plotWidth <= 0 || bars.length === 0) {
+        return bars.map(() => ({ narrow: false, hitL: 0, hitR: 0 }));
+    }
+    const boxes = bars.map((b, i) => {
+        const x0 = b.left * plotWidth;
+        const vis = Math.max(barMinWidth, b.width * plotWidth);
+        return { i, x0, x1: x0 + vis, vis };
+    });
+    const order = [...boxes].sort((a, b) => a.x0 - b.x0 || a.x1 - b.x1);
+    const maxRightBefore = new Array<number>(order.length);
+    let maxRight = -Infinity;
+    for (let k = 0; k < order.length; k++) {
+        maxRightBefore[k] = maxRight;
+        if (order[k]!.x1 > maxRight) maxRight = order[k]!.x1;
+    }
+    const out = new Array<RunBarHitZone>(bars.length);
+    for (let k = 0; k < order.length; k++) {
+        const cur = order[k]!;
+        if (cur.vis >= hitMinWidth) {
+            out[cur.i] = { narrow: false, hitL: 0, hitR: 0 };
+            continue;
+        }
+        const want = (hitMinWidth - cur.vis) / 2;
+        const prevRight = maxRightBefore[k]!;
+        const gapL = cur.x0 - prevRight;
+        const nextX0 = k + 1 < order.length ? order[k + 1]!.x0 : Infinity;
+        const gapR = nextX0 - cur.x1;
+        const coveredRight = prevRight > cur.x1;
+        // Clamp to half the gap to any neighbour and keep inside the plot's `[0, plotWidth]` bounds.
+        const maxLeft = Math.min(cur.x0, gapL / 2);
+        const maxRightRoom = coveredRight ? 0 : Math.min(plotWidth - cur.x1, gapR / 2);
+        const hitL = Math.max(0, Math.min(want, maxLeft));
+        const hitR = Math.max(0, Math.min(want, maxRightRoom));
+        out[cur.i] = { narrow: true, hitL: Math.round(hitL * 100) / 100, hitR: Math.round(hitR * 100) / 100 };
+    }
+    return out;
+}
+
 /** One run bar — a button that moves, with its end handles, where its row takes moves (#825). */
-function RunBar({ run, left, width, runoff, rowKey, rowId, styles, ctx, move }: {
-    run: RunValue; left: number; width: number; runoff: boolean;
+function RunBar({ run, left, width, runoff, hit, rowKey, rowId, styles, ctx, move }: {
+    run: RunValue; left: number; width: number; runoff: boolean; hit: RunBarHitZone;
     rowKey: string; rowId: PlanRowId; styles: Styles; ctx: boolean | undefined;
     move: PlanRowMove | undefined;
 }) {
@@ -138,6 +204,7 @@ function RunBar({ run, left, width, runoff, rowKey, rowId, styles, ctx, move }: 
             title={optimised?.provenance}
             data-runoff={runoff ? "" : undefined}
             data-locked={run.locked ? "" : undefined}
+            data-narrow={hit.narrow ? "" : undefined}
             data-run={run.key}
             data-plan-frac={left.toFixed(4)}
             // Focusable: Enter opens its popover (#816), and the
@@ -145,7 +212,13 @@ function RunBar({ run, left, width, runoff, rowKey, rowId, styles, ctx, move }: 
             tabIndex={-1}
             role="button"
             aria-label={runName(run, scale, words)}
-            style={{ left: `${left * 100}%`, width: `${width * 100}%` }}
+            style={{
+                left: `${left * 100}%`,
+                width: `${width * 100}%`,
+                "--bar-w": `${width * 100}%`,
+                ...(hit.hitL > 0 ? { "--bar-hit-l": `${hit.hitL}px` } : {}),
+                ...(hit.hitR > 0 ? { "--bar-hit-r": `${hit.hitR}px` } : {}),
+            } as CSSProperties}
             {...handle}
             // Carried by the keyboard (#825) — dimmed as a dragged origin is.
             data-dragging={carried ? "" : undefined}
@@ -170,6 +243,8 @@ function RunBar({ run, left, width, runoff, rowKey, rowId, styles, ctx, move }: 
 export function SpanRow({ rowKey, rowId, kind, bands: rollBands, styles, ctx, move }: SpanRowProps) {
     const ctxAttr = ctx === true ? "" : undefined;
     const scale = usePlanScale();
+    const geometry = usePlanGeometry();
+    const plotWidth = usePlanPlotWidth(ctx !== true);
     const dispatch = usePlanDispatch();
     const words = usePlanWords();
     const slot = useSlotClass();
@@ -194,11 +269,15 @@ export function SpanRow({ rowKey, rowId, kind, bands: rollBands, styles, ctx, mo
         if (!Number.isFinite(f0) || !Number.isFinite(f1)) return null;
         return { run, left, width: Math.max(0, right - left), runoff: !outside && f1 > 1 };
     }).filter((b): b is NonNullable<typeof b> => b !== null), [kind.runs, scale]);
+    const hits = useMemo(
+        () => runBarHitZones(bars, plotWidth, geometry.barMinWidth, 2 * geometry.barPadWidth),
+        [bars, plotWidth, geometry.barMinWidth, geometry.barPadWidth],
+    );
 
     return (
         <>
-            {bars.map(({ run, left, width, runoff }) => (
-                <RunBar key={run.key} run={run} left={left} width={width} runoff={runoff}
+            {bars.map(({ run, left, width, runoff }, i) => (
+                <RunBar key={run.key} run={run} left={left} width={width} runoff={runoff} hit={hits[i]!}
                     rowKey={rowKey} rowId={rowId} styles={styles} ctx={ctx} move={move} />
             ))}
             {rollBands.map((band, i) => {

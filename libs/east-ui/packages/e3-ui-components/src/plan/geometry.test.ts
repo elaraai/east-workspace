@@ -42,8 +42,8 @@ describe("the Plan geometry table (#817)", () => {
         expect(style["--plan-strip-mark-h"]).toBe("7px");
         expect(style["--plan-heat-inset-h"]).toBe("3px");
         expect(planGeometryStyle(PLAN_GEOMETRY.dense)["--plan-row-h"]).toBe("24px");
-        // A width — its key ends `Width` — is written `-w` (#1258).
-        expect(style["--plan-bar-min-w"]).toBe("18px");
+        // A width — its key ends `Width` — is written `-w` (#1258); a bar shrinks to its real duration down to 4px (#1816).
+        expect(style["--plan-bar-min-w"]).toBe("4px");
         expect(style["--plan-mark-dot-w"]).toBe("10px");
         expect(style["--plan-mark-triangle-h"]).toBe("9px");
         expect([planGeometryVar("chipMinWidth"), planGeometryVar("markTriangle")]).toEqual(["--plan-chip-min-w", "--plan-mark-triangle-h"]);
@@ -124,15 +124,28 @@ describe("the Plan geometry table (#817)", () => {
         expect([slot("markIcon").width, slot("markIcon").height]).toEqual([v("markIconWidth"), v("markIconWidth")]);
     });
 
-    test("a bar's label is laid out from the table as the recipe draws it: its padding, a locked bar's, the gap after its lock, the lock, and two glyphs before it shows (#1680's review)", () => {
+    test("a bar's label is laid out from the table as the recipe draws it: its padding gives way below twice its width so short runs draw at real width, keeping state edges invariant and expanding the hit halo on narrow bars (#1680's review, #1816)", () => {
         const g = PLAN_GEOMETRY.default;
         const bar = slot("bar");
-        // The padding gives up a state's border (`--state-edge`), so the border and the padding are the table's width in
-        // every state, and a label the layout fits at rest fits a proposal's dashed bar too.
-        const lessEdge = (px: number) => `calc(${px}px - var(--state-edge, 0px))`;
-        expect(bar.padding).toBe(`0 ${lessEdge(g.barPadWidth)}`);
+        // The padding gives way to half the drawn bar width below twice the full padding, and gives up a state's border
+        // (`--state-edge`), so short runs draw at their real width down to `--plan-bar-min-w` while keeping the interior
+        // room invariant across resting/drafted/proposed states.
+        const padFor = (key: "barPadWidth" | "barPadLockedWidth") =>
+            `max(0px, calc(min(${v(key)}, max(${v("barMinWidth")}, var(--bar-w, 100%)) / 2) - var(--state-edge, 0px)))`;
+        expect(bar.paddingBlock).toBe(0);
+        expect(bar.paddingInline).toBe(padFor("barPadWidth"));
         expect(bar.columnGap).toBe(`${g.barGapWidth}px`);
-        expect((bar["&[data-locked]"] as Record<string, unknown>).paddingInline).toBe(lessEdge(g.barPadLockedWidth));
+        expect((bar["&[data-locked]"] as Record<string, unknown>).paddingInline).toBe(padFor("barPadLockedWidth"));
+        // A narrow bar keeps its visual box at its true width while its transparent `::before` halo stays pointer-hittable
+        // inside its own row and hides resize edges that would cover it.
+        const narrow = bar["&[data-narrow]"] as Record<string, unknown>;
+        expect(narrow.overflow).toBe("visible");
+        expect(narrow["&::before"]).toMatchObject({
+            left: "calc(-1 * var(--bar-hit-l, 0px))",
+            right: "calc(-1 * var(--bar-hit-r, 0px))",
+            height: `max(100%, calc(${v("row")} - ${v("rule")}))`,
+        });
+        expect((slot("moveEdge")["[data-narrow] > &"] as Record<string, unknown>)).toEqual({ display: "none" });
         expect(slot("lock").fontSize).toBe(`${g.lockWidth}px`);
         expect(Object.keys(slot("barLabel")["[data-locked] > &"] as Record<string, unknown>))
             .toEqual([`@container (width < calc(${g.lockWidth}px + ${g.barGapWidth}px + 2ch))`]);

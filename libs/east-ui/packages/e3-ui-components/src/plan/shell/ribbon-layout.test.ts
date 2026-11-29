@@ -131,7 +131,7 @@ describe("the labels a links focus's links stand back from (#1680's review)", ()
     test("each bar's label and the bar's padding round it, laid out from the model; none where the bar cannot show its label", () => {
         const a = labelled("a", [
             { key: "long", label: "RUN · J-4642", from: at("2026-07-06"), to: at("2026-08-03") },
-            // One day: its bar draws 18 wide, 4 inside its padding — under the two glyphs its label shows from.
+            // One day: its bar draws at its real ~11.9px width — under its padding and two glyphs.
             { key: "tiny", label: "X", from: at("2026-08-10"), to: at("2026-08-11") },
             { key: "lock", label: "AB", from: at("2026-08-17"), to: at("2026-09-07"), locked: true },
         ]);
@@ -496,10 +496,24 @@ describe("where a link's end meets its row (#1192)", () => {
         const mid = (top: number, h: number) => top + (h - G.rule) / 2;
         const around = (top: number, h: number, size: number) => ({ top: mid(top, h) - size / 2, bottom: mid(top, h) + size / 2 });
 
-        test("a run shorter than its padding draws the narrowest bar from its start — a link leaves the end it shows", () => {
+        test("a very short run clamps to barMinWidth while a short run wider than it draws at its real duration width (#1816)", () => {
             const from = layoutRibbons(input({ links: [link("bars", "tiny", "chips", "c")], body, element })).ribbons[0]!.from;
             const x = xOf(hour("2026-07-08T06:00"));
+            expect(G.barMinWidth).toBe(4);
             expect(from).toEqual({ leftX: x, rightX: x + G.barMinWidth, ...around(0, 32, G.bar), row: { top: 0, bottom: 32 } });
+            // A 12h run (~6px on 84 days / 1000px) draws at its real width, never inflated to 18px.
+            const halfDay = rowOfKind("bars", variant("span", {
+                runs: [runOf("half", hour("2026-07-08T06:00"), hour("2026-07-08T18:00"))],
+                decisions: [], ports: [], rollup: none,
+            }));
+            const halfIndex = indexRows([halfDay, chips]);
+            const halfBody = ribbonBody([rowItem(halfDay), rowItem(chips)], [32, 32], G);
+            const halfFrom = layoutRibbons(input({
+                links: [link("bars", "half", "chips", "c")], body: halfBody,
+                element: (row, key) => { const r = halfIndex.byKey.get(row); return r !== undefined ? linkedElement(r, key, scale) : undefined; },
+            })).ribbons[0]!.from;
+            expect(halfFrom.rightX - halfFrom.leftX).toBeCloseTo(xOf(hour("2026-07-08T18:00")) - xOf(hour("2026-07-08T06:00")), 4);
+            expect(halfFrom.rightX - halfFrom.leftX).toBeLessThan(8);
         });
 
         test("a chip in from its ends by the cell inset, at least the narrowest chip, at the chip's height", () => {

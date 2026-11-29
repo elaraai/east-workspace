@@ -18,7 +18,7 @@
  */
 
 import { describe, test, expect, afterEach, vi } from "vitest";
-import { render, screen, cleanup, fireEvent } from "@testing-library/react";
+import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { ChakraProvider } from "@chakra-ui/react";
 import { variant, some, none } from "@elaraai/east";
 import { system } from "@elaraai/east-ui-components";
@@ -193,6 +193,64 @@ describe("Plan span rows (§4·K1)", () => {
         // The band sums values, never captions — sheets with sheets, hours
         // with hours — each total through its first member's format.
         expect(screen.getByText("×3 · 208.3 k sheets · 12 h")).toBeTruthy();
+    });
+
+    test("short runs draw at their real duration width with narrow hit-halo attributes, while staying clickable and keyboard-reachable (#1816)", async () => {
+        const day0 = new Date("2026-10-05T00:00:00Z");
+        const day28 = new Date("2026-11-02T00:00:00Z");
+        const hr = (d: number, h: number) => new Date(day0.getTime() + (d * 24 + h) * 3_600_000);
+        const dayAxis = variant("time", {
+            window: some({ min: day0, max: day28 }),
+            resolution: variant("day", null), resolutions: [], now: none, format: none,
+        });
+        // 28 days across 980px plot → 35px/day: 1h ≈ 1.46px (clamps to 4px), 4h ≈ 5.83px, 15h ≈ 21.88px.
+        const savedRect = Element.prototype.getBoundingClientRect;
+        Element.prototype.getBoundingClientRect = function (this: Element) {
+            if (this.matches("[data-plan-ruler-track]")) {
+                return { x: 0, y: 0, left: 0, top: 0, right: 980, bottom: 28, width: 980, height: 28, toJSON: () => ({}) } as DOMRect;
+            }
+            return savedRect.call(this);
+        };
+        const clicked: string[] = [];
+        try {
+            const { container } = renderPlan(planRoot([
+                planRow("p1", spanKind([
+                    run("r1h", hr(2, 6), hr(2, 7), variant("actual", null)),
+                    run("r4h", hr(5, 6), hr(5, 10), variant("confirmed", null)),
+                    run("r15h", hr(9, 6), hr(9, 21), variant("confirmed", null)),
+                ])),
+            ], {
+                axis: dayAxis,
+                onElementClick: (ref: { type: string; value: { run?: string } }) => {
+                    if (ref.type === "run" && ref.value.run !== undefined) clicked.push(ref.value.run);
+                },
+            }), "plan-1816-real-width");
+            const bar1h = container.querySelector<HTMLElement>('[data-run="r1h"]')!;
+            const bar4h = container.querySelector<HTMLElement>('[data-run="r4h"]')!;
+            const bar15h = container.querySelector<HTMLElement>('[data-run="r15h"]')!;
+            // Real proportional widths via `--bar-w` and `width`: 4h is ~4x narrower than 15h.
+            const pct = (el: HTMLElement) => Number.parseFloat(el.style.width);
+            expect(bar1h.style.getPropertyValue("--bar-w")).toBe(bar1h.style.width);
+            expect(bar4h.style.getPropertyValue("--bar-w")).toBe(bar4h.style.width);
+            expect(pct(bar15h) / pct(bar4h)).toBeCloseTo(15 / 4, 2);
+            // Narrow runs (< 14px) wear `data-narrow` with horizontal hit-halo expansion; 15h (~22px) does not.
+            expect([bar1h.hasAttribute("data-narrow"), bar4h.hasAttribute("data-narrow"), bar15h.hasAttribute("data-narrow")]).toEqual([true, true, false]);
+            expect(Number.parseFloat(bar1h.style.getPropertyValue("--bar-hit-l"))).toBe(5);
+            expect(Number.parseFloat(bar1h.style.getPropertyValue("--bar-hit-r"))).toBe(5);
+            expect(Number.parseFloat(bar4h.style.getPropertyValue("--bar-hit-l"))).toBeCloseTo((14 - (4 / 24) * 35) / 2, 1);
+            // Pointer-hittable (clicks fire handler) and keyboard-reachable (ArrowRight walks every run including 1h & 4h).
+            fireEvent.click(bar1h);
+            fireEvent.click(bar4h);
+            await waitFor(() => expect(clicked).toEqual(["r1h", "r4h"]));
+            bar1h.focus();
+            expect(document.activeElement).toBe(bar1h);
+            fireEvent.keyDown(bar1h, { key: "ArrowRight" });
+            expect(document.activeElement).toBe(bar4h);
+            fireEvent.keyDown(bar4h, { key: "ArrowRight" });
+            expect(document.activeElement).toBe(bar15h);
+        } finally {
+            Element.prototype.getBoundingClientRect = savedRect;
+        }
     });
 });
 

@@ -142,8 +142,11 @@ export const elementsBase = {
         alignContent: "flex-start",
         columnGap: "4px",
         rowGap: 0,
-        // Less the border its state draws, which stands in it (`states.ts`).
-        padding: `0 calc(7px - ${STATE_EDGE})`,
+        // Full padding (`--plan-bar-pad-w`, 7px) where the bar is wide enough; below twice that, padding gives way to
+        // half the drawn bar width so short runs draw at their real width down to `--plan-bar-min-w` (#1816). The
+        // state's border (`--state-edge`) stands in the padding (`states.ts`).
+        paddingBlock: 0,
+        paddingInline: `max(0px, calc(min(var(--plan-bar-pad-w), max(var(--plan-bar-min-w), var(--bar-w, 100%)) / 2) - ${STATE_EDGE}))`,
         fontFamily: "mono",
         fontSize: "11px",
         fontWeight: "semibold",
@@ -174,9 +177,26 @@ export const elementsBase = {
             maskImage: "linear-gradient(to right, black 84%, transparent 99%)",
         },
         ...grab,
-        // Locked (#1541, U9): 4px either side, so the least bar the canvas draws (`--plan-bar-min-w`, 18px) holds its
-        // 8px lock whole. Before the strip's rule, which sets its own.
-        "&[data-locked]": { paddingInline: `calc(4px - ${STATE_EDGE})` },
+        // Locked (#1541, U9): `--plan-bar-pad-locked-w` (4px) either side, giving way below twice that so a narrow
+        // locked run keeps its real duration width too (#1816). Before the strip's rule, which sets its own.
+        "&[data-locked]": {
+            paddingInline: `max(0px, calc(min(var(--plan-bar-pad-locked-w), max(var(--plan-bar-min-w), var(--bar-w, 100%)) / 2) - ${STATE_EDGE}))`,
+        },
+        // Narrow run (`< 2 × barPadWidth`, #1816): drops text and lock cleanly via container queries while expanding a
+        // transparent pointer hit halo into free space beside it (clamped by the row to half the gap to any neighbour)
+        // without inflating the bar's visual width.
+        "&[data-narrow]": {
+            overflow: "visible",
+            "&::before": {
+                content: '""',
+                position: "absolute",
+                top: "50%",
+                transform: "translateY(-50%)",
+                height: "max(100%, calc(var(--plan-row-h) - var(--plan-rule-h)))",
+                left: "calc(-1 * var(--bar-hit-l, 0px))",
+                right: "calc(-1 * var(--bar-hit-r, 0px))",
+            },
+        },
         // ── R1 GEOMETRY SHRINKS (#591) ──
         // The mark already owns a position and a width on the axis, so it
         // keeps both and drops to 7px. Ink goes `transparent` rather than
@@ -190,6 +210,7 @@ export const elementsBase = {
             gap: 0,
             transition: "height 380ms cubic-bezier(0.16, 1, 0.3, 1), padding 380ms cubic-bezier(0.16, 1, 0.3, 1)",
             "@media (prefers-reduced-motion: reduce)": { transition: "none" },
+            "&::before": { display: "none" },
         },
         ...planElementSelected,
         ...planElementFocus,
@@ -785,6 +806,10 @@ export const elementsBase = {
     // A run's or a chip's end handle — the element's first / last 6px, where
     // a press drags that end. A hairline grip shows on the element's hover;
     // a touch gets a wider target.
-    moveEdge: timeResizeEdge("x", "data-plan-edge"),
+    moveEdge: {
+        ...timeResizeEdge("x", "data-plan-edge"),
+        // On a narrow bar (`data-narrow`, #1816), two 6px resize edges would cover the whole bar and steal clicks/moves.
+        "[data-narrow] > &": { display: "none" },
+    },
     ...moveGhostBase,
 } satisfies Record<(typeof elementsSlots)[number], SystemStyleObject>;
