@@ -36,7 +36,7 @@ export const BOOKED_FILL = "{colors.brand.solid}";
 
 /** The slots this part styles. */
 export const cellsSlots = [
-    "heatCell", "heatLabel", "weightBar", "segmentTrack", "segmentPart", "cell", "cellTiles",
+    "heatCell", "heatLabel", "weightBar", "weightFill", "weightLabel", "segmentTrack", "segmentPart", "cell", "cellTiles",
     "tile", "tileLabel", "tileMore", "markerIcon", "cardChip", "cardChipIcon", "cardChipLabel", "tableCellText", "tableCellGroup", "tableCellPart", "tableCellDot",
     "tableCellInput", "tableCellField", "tableCellFieldInput", "tableCellRefusal", "tableCellPopover",
 ] as const;
@@ -137,20 +137,63 @@ export const cellsBase: Record<(typeof cellsSlots)[number], SystemStyleObject> =
         "&:not([data-level])": { color: "fg.subtle" },
         "&[data-ctx]": { display: "none" },
     },
-    // The Matrix `.wbar`: a single left-anchored bar (no track) at the
-    // span-bar height; planned buckets render pale.
+    // A weight summary cell (#1818): a full-column utilization track at the
+    // weight height with its booked share filled (`weightFill`) and its percent
+    // centred over it (`weightLabel`), whole or not drawn when narrow.
     weightBar: {
         position: "absolute",
         top: "50%",
         transform: "translateY(-50%)",
         height: "var(--plan-weight-h)",
         borderRadius: "2px",
-        background: BOOKED_FILL,
+        background: "bg.subtle",
+        boxShadow: "inset 0 0 0 1px {colors.border.subtle}",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        overflow: "hidden",
+        ...wholeOrNone,
         zIndex: 2,
-        "&[data-planned]": {
-            background: "color-mix(in srgb, {colors.brand.solid} 45%, {colors.bg.surface})",
+        "&[data-ctx]": {
+            height: "var(--plan-strip-mark-h)",
+            borderRadius: "1px",
+            boxShadow: "none",
+            transition: "height 380ms cubic-bezier(0.16, 1, 0.3, 1)",
+            "@media (prefers-reduced-motion: reduce)": { transition: "none" },
         },
         ...planElementFocus,
+    },
+    // The booked share inside the track: brand solid, or pale when planned.
+    weightFill: {
+        position: "absolute",
+        top: 0,
+        bottom: 0,
+        left: 0,
+        background: BOOKED_FILL,
+        pointerEvents: "none",
+        "[data-planned] > &": {
+            background: "color-mix(in srgb, {colors.brand.solid} 45%, {colors.bg.surface})",
+        },
+    },
+    // The share's percentage over the track: 10.5px mono on a 14px line (3px
+    // above and below inside the 20px track) with a surface knockout so it keeps
+    // >= 4.5:1 contrast across both the filled and unfilled halves.
+    weightLabel: {
+        position: "relative",
+        zIndex: 1,
+        flex: "none",
+        paddingInline: "4px",
+        borderRadius: "2px",
+        background: "color-mix(in srgb, {colors.bg.surface} 86%, transparent)",
+        fontFamily: "mono",
+        fontSize: "10.5px",
+        lineHeight: "14px",
+        fontWeight: "semibold",
+        fontVariantNumeric: "tabular-nums",
+        whiteSpace: "nowrap",
+        color: "fg",
+        pointerEvents: "none",
+        "&[data-ctx]": { display: "none" },
     },
     segmentTrack: {
         position: "absolute",

@@ -38,7 +38,7 @@ import { usePlanDispatch, usePlanResolvers, usePlanScale, type PlanElementRefVal
 import { instantKey, type PlanInstantValue } from "../instant.js";
 import type { PlanBucket } from "../scale.js";
 import { maxOf, minOf } from "../reductions.js";
-import { cellName, heatValueText, segmentsText, weightValueText } from "../a11y.js";
+import { cellName, heatValueText, segmentsText } from "../a11y.js";
 import type { PlanRowId } from "../model.js";
 import { usePlanWords } from "../words.js";
 import { getSomeorUndefined } from "@elaraai/east-ui-components";
@@ -171,8 +171,8 @@ export function HeatCells({ rowKey, rowId, cells, styles, ctx, onCellClick }: He
     }
 
     if (cells.type === "weight") {
-        // The Matrix `.wbar`: a single left-anchored bar, its width the
-        // booked fraction of the cell — no background track.
+        // Full-column utilization track with its booked share filled and its
+        // percentage printed on top (#1818) — single track + fill + label span.
         const format = getSomeorUndefined(cells.value.format);
         return (
             <>
@@ -180,14 +180,18 @@ export function HeatCells({ rowKey, rowId, cells, styles, ctx, onCellClick }: He
                     const b = scale.renderBucketOf(c.at);
                     if (b === undefined) return null;
                     const frac = Math.max(0, Math.min(1, c.fraction));
-                    const words = weightValueText(c.fraction, c.planned, w, format);
+                    const percent = format !== undefined ? w.value(frac, format) : w.percent(frac);
+                    const words = w.m.weightValue({ percent, planned: c.planned });
                     return (
-                        <div key={i} className={slot(styles.weightBar)}
+                        <div key={i} className={slot(styles.weightBar)} data-ctx={ctxAttr}
                             data-plan-bucket={b.index}
                             {...cellAttrs(c.at, b, words)}
                             data-planned={c.planned ? "" : undefined}
-                            style={{ left: `calc(${b.x0 * 100}% + 4px)`, width: `calc((${(b.x1 - b.x0) * 100}% - 8px) * ${frac})` }}
+                            style={{ left: `calc(${b.x0 * 100}% + 4px)`, width: `calc(${(b.x1 - b.x0) * 100}% - 8px)` }}
                             onClick={clickCell(c.at)}>
+                            <div className={slot(styles.weightFill)} data-weight-fill="" style={{ width: `${frac * 100}%` }} aria-hidden="true" />
+                            <span className={slot(styles.weightLabel)} data-ctx={ctxAttr} data-weight-label="" data-plan-label=""
+                                aria-hidden={element ? undefined : "true"}>{percent}</span>
                             {cellWords(b, words)}
                         </div>
                     );

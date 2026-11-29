@@ -84,6 +84,9 @@ describe("the Plan geometry table (#817)", () => {
         expect(slot("tile").height).toBe(v("tile"));
         expect(slot("cardChip").height).toBe(v("chip"));
         expect(slot("weightBar").height).toBe(v("weight"));
+        expect(slot("weightBar").background).toBe("bg.subtle");
+        expect(slot("weightFill").left).toBe(0);
+        expect(slot("weightLabel").fontSize).toBe("10.5px");
         expect(slot("segmentTrack").height).toBe(v("segment"));
         expect(slot("brushRow").height).toBe(v("brush"));
         expect(slot("horizonLens").height).toBe(v("lens"));
