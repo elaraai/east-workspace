@@ -362,11 +362,11 @@ export interface PlanMessages extends EditingMessages, TimeMessages, PagedLoadin
     // ── The horizon, the ruler, the axis in words ──────────────────────────
     /** The horizon strip's caption — `HORIZON · 26 WK`. */
     horizon: (p: { n: number; count: string; unit: PlanHorizonUnit }) => string;
-    /** The horizon strip's meta line (#1438) — `max 1,559 items / mo`: its largest bucket's count, and the period its buckets are. */
+    /** The horizon strip's meta line (#1438, #1818) — `max 1,559 events / mo`: its largest bucket's count, and the period its buckets are. */
     horizonMax: (p: { n: number; count: string; unit: PlanHorizonBucket }) => string;
     /** The horizon strip's meta line where nothing is in the horizon (#1438). */
     horizonNoData: () => string;
-    /** A horizon bucket's count, after its period in its tooltip (#1438) — `1,284 items`. */
+    /** A horizon bucket's count, after its period in its tooltip (#1438, #1818) — `1,284 events`. */
     horizonCount: (p: { n: number; count: string }) => string;
     /** The horizon brush's start handle, as a reader hears it (#1438). */
     horizonStart: () => string;
@@ -832,9 +832,9 @@ export const planMessages: PlanMessages = {
     inspectorLinks: ({ n, count }) => `${count} ${plural(n, "link", "links")}`,
 
     horizon: ({ count, unit }) => `HORIZON · ${count} ${HORIZON_UNIT[unit]}`,
-    horizonMax: ({ n, count, unit }) => `max ${count} ${plural(n, "item", "items")} / ${HORIZON_PER[unit]}`,
+    horizonMax: ({ n, count, unit }) => `max ${count} ${plural(n, "event", "events")} / ${HORIZON_PER[unit]}`,
     horizonNoData: () => "no data",
-    horizonCount: ({ n, count }) => `${count} ${plural(n, "item", "items")}`,
+    horizonCount: ({ n, count }) => `${count} ${plural(n, "event", "events")}`,
     horizonStart: () => "Window start",
     horizonWindow: () => "Window",
     horizonEnd: () => "Window end",

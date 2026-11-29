@@ -215,7 +215,11 @@ describe("the grouped example on e3 (#1710)", () => {
         const bars = () => [...band().querySelectorAll<HTMLElement>("[data-brush-bars=''] > [data-brush-bar]")];
         await waitFor(() => expect(bars().length).toBeGreaterThan(0), { timeout: 10_000 });
         // Each month from the horizon's first to the last start's, and every kind's events that touch it.
-        expect(bars().map((bar) => Number(bar.getAttribute("data-count")))).toEqual(touched(EVENTS, WINDOW));
+        const expected = touched(EVENTS, WINDOW);
+        expect(bars().map((bar) => Number(bar.getAttribute("data-count")))).toEqual(expected);
+        // The caption and meta share the monthly unit and say "events" (#1818), never "D" beside "items / mo".
+        expect(band().querySelector("[data-plan-horizon-caption]")?.textContent).toBe(`HORIZON · ${expected.length} MO`);
+        expect(band().querySelector("[data-plan-horizon-meta]")?.textContent).toMatch(/^max [\d,]+ events \/ mo$/);
         // Each kind's month totals in one request, one range over the whole years — never its interval index counted month
         // by month, nor an event read.
         const totalsRead = () => KINDS.map(({ record, totals }) =>
@@ -245,7 +249,10 @@ describe("the grouped example on e3 (#1710)", () => {
         await settle();
         const bars = () => [...c.querySelectorAll<HTMLElement>("[data-slot='horizon'] [data-brush-bars=''] > [data-brush-bar]")];
         await waitFor(() => expect(bars().length).toBeGreaterThan(0), { timeout: 10_000 });
-        expect(bars().map((bar) => Number(bar.getAttribute("data-count")))).toEqual(touched(EVENTS, WINDOW, "quarter"));
+        const expected = touched(EVENTS, WINDOW, "quarter");
+        expect(bars().map((bar) => Number(bar.getAttribute("data-count")))).toEqual(expected);
+        expect(c.querySelector("[data-plan-horizon-caption]")?.textContent).toBe(`HORIZON · ${expected.length} Q`);
+        expect(c.querySelector("[data-plan-horizon-meta]")?.textContent).toMatch(/^max [\d,]+ events \/ q$/);
         for (const { record, totals } of KINDS) {
             const read = h.requests("find", pathText(record.path as TreePath)).filter((request) => horizonTotals(request, totals));
             expect(read.map((request) => request.query.get("index"))).toEqual([`${totals}_quarter_totals`]);

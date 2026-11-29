@@ -27,7 +27,7 @@
  * horizon, summed over the sources, nothing counted
  * (`shared/time/horizon-totals.ts`). Either way a bar each period of the
  * finest there are counts at that keeps a bar its least width, or the coarsest
- * of them (`horizonUnit`). The largest is under the caption, `max 1,559 items
+ * of them (`horizonUnit`). The largest is under the caption, `max 1,559 events
  * / mo`, or `no data`; while the counts are first read the strip says it reads
  * them, and where a source's do not serve its narrowing, or there are counts
  * at no period, it draws no bars.
@@ -69,7 +69,7 @@ import type { PlanHorizonUnit } from "../messages.js";
 import { windowPartsDomain, type PlanWindowDomain, type PlanWindowPart } from "../root/window.js";
 import type { PlanNestedSpan, PlanNestedSpanRead, SPAN_READING } from "../root/nested.js";
 import { usePlanWords, type PlanWords } from "../words.js";
-import { HORIZON_BUCKET_UNITS, horizonTotalsDensity, horizonUnit, type HorizonDensity } from "./horizon-density.js";
+import { HORIZON_BUCKET_UNITS, horizonPeriodCount, horizonTotalsDensity, horizonUnit, type HorizonDensity } from "./horizon-density.js";
 
 type Styles = Record<string, Record<string, unknown>>;
 
@@ -296,12 +296,6 @@ export function HorizonBrush({ styles, gridTemplate, parts, stated, span: dataSp
         snapped.current = { ...window, min: a, max: b };
         return window;
     };
-    // The caption spans the whole brushable horizon, not the applied window
-    // — `HORIZON · 26 WK` over a 12-week window; on a number axis the count
-    // is in steps — and counts its PERIODS.
-    const unit: PlanHorizonUnit = scale.kind === "time" ? (scale.resolution ?? "week") : "step";
-    const periods = extent.periods;
-    const caption = words.m.horizon({ n: periods, count: words.number(periods), unit });
     // Its bars, a bar a period at its own count: over the rows' nested series, what the series shown hold in it (#1438) —
     // the last read standing, at the period it was read by, while one again is in flight; over the sources holding the
     // window, the totals of them all (#1732). The strip says so while they are first read.
@@ -311,6 +305,15 @@ export function HorizonBrush({ styles, gridTemplate, parts, stated, span: dataSp
             : totalsUnit === undefined || totals?.state !== "read" ? undefined : horizonTotalsDensity(extent.lo, extent.hi, totalsUnit, totals.tiles);
     const buckets = density === undefined ? undefined : densityBuckets(density, words);
     const counting = own ? nested === READING : totals?.state === "pending";
+    // The caption spans the whole brushable horizon, not the applied window —
+    // `HORIZON · 26 WK` over a 12-week window; on a number axis the count is in
+    // steps. When the strip draws density bars (or knows their period while they
+    // load), the caption shares their unit (#1818) so `HORIZON · 60 MO` sits
+    // beside `max 171,466 events / mo` rather than mixing days with months.
+    const captionUnit = density !== undefined ? density.unit : totalsUnit;
+    const unit: PlanHorizonUnit = captionUnit ?? (scale.kind === "time" ? (scale.resolution ?? "week") : "step");
+    const periods = captionUnit !== undefined ? horizonPeriodCount(extent.lo, extent.hi, captionUnit) : extent.periods;
+    const caption = words.m.horizon({ n: periods, count: words.number(periods), unit });
     // A key moves the window a period of the resolution; a handle says its instant — the end handle, on a time axis, the
     // last day inside the window, as the date navigator names it (`max − 1 ms`, its time too at the hour's resolution):
     // the window ends exclusively, so its end's own instant is the next day's start.

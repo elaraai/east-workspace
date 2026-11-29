@@ -103,6 +103,21 @@ function densityOf(unit: HorizonBucketUnit, buckets: readonly HorizonDensityBuck
 }
 
 /**
+ * How many whole periods of `unit` span `[lo, hi)` (#1818): expressed in the
+ * same unit as the horizon's density bars so the caption (`HORIZON · 60 MO`)
+ * agrees with the meta line beside it (`max 171,466 events / mo`) without
+ * overcounting partial edge periods added by finer-resolution snapping.
+ *
+ * @param lo - The horizon's start, ms
+ * @param hi - Its end
+ * @param unit - The period unit
+ * @returns The count of periods spanning `[lo, hi)`
+ */
+export function horizonPeriodCount(lo: number, hi: number, unit: HorizonBucketUnit): number {
+    return hi > lo ? Math.max(1, Math.round((hi - lo) / USUAL_MS[unit])) : 0;
+}
+
+/**
  * The horizon's buckets over a period's counts (#1438, #1732) — the record's
  * totals its sources list, or a nested series index's span at the period: a
  * bucket a period of the counts' own, each clipped to the horizon, counting

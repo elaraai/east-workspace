@@ -193,10 +193,12 @@ describe("the works on a Plan (#1438)", () => {
             await settle();
         }
         const band = () => container.querySelector<HTMLElement>("[data-slot='horizon']")!;
+        const captionText = () => band().querySelector("[data-plan-horizon-caption]")?.textContent;
         const meta = () => band().querySelector("[data-plan-horizon-meta]")?.textContent;
         // Every bar on the layer under the window's, in order: a month the load is in, at its count.
         const bars = () => [...band().querySelectorAll<HTMLElement>("[data-brush-bars=''] > [data-brush-bar]")];
-        await waitFor(() => expect(meta()).toBe(`max ${max} items / mo`));
+        await waitFor(() => expect(meta()).toBe(`max ${max} events / mo`));
+        expect(captionText()).toBe(`HORIZON · ${expected.length} MO`);
         expect(bars().map((b) => Number(b.getAttribute("data-count")))).toEqual(expected.map(([, n]) => n));
         // Its count is its height: the largest month's bar the tallest.
         const heights = bars().map((b) => parseFloat(b.style.height));
@@ -205,19 +207,20 @@ describe("the works on a Plan (#1438)", () => {
         const top = expected.findIndex(([, n]) => n === max);
         const track = band().querySelector<HTMLElement>("[data-brush-track]")!;
         fireEvent.pointerMove(track, { clientX: parseFloat(getComputedStyle(bars()[top]!).left) + 1, pointerType: "mouse" });
-        await waitFor(() => expect(document.querySelector("[data-brush-tip]")?.textContent).toBe(`${periodText(new Date(expected[top]![0]), "month")} · ${max} items`));
+        await waitFor(() => expect(document.querySelector("[data-brush-tip]")?.textContent).toBe(`${periodText(new Date(expected[top]![0]), "month")} · ${max} events`));
         fireEvent.pointerLeave(track, { pointerType: "mouse" });
         // 300px keeps no 4px a month: a quarter a bar, at the quarter's own count as e3 keeps it — a load is a value at
         // an instant, in one month alone, so each quarter's is its three months' too.
         horizonWidth(300);
         await width(900);
-        await waitFor(() => expect(meta()).toMatch(/^max \d+ items \/ q$/));
+        await waitFor(() => expect(meta()).toMatch(/^max \d+ events \/ q$/));
         const quarters = new Map<number, number>();
         for (const [month, n] of expected) {
             const at = new Date(month);
             const quarter = Date.UTC(at.getUTCFullYear(), Math.floor(at.getUTCMonth() / 3) * 3, 1);
             quarters.set(quarter, (quarters.get(quarter) ?? 0) + n);
         }
+        expect(captionText()).toBe(`HORIZON · ${quarters.size} Q`);
         expect(bars().map((b) => Number(b.getAttribute("data-count")))).toEqual([...quarters].sort(([a], [b]) => a - b).map(([, n]) => n));
     });
 
@@ -258,7 +261,7 @@ describe("the works on a Plan (#1438)", () => {
         const band = () => container.querySelector<HTMLElement>("[data-slot='horizon']")!;
         const bars = () => [...band().querySelectorAll<HTMLElement>("[data-brush-bars=''] > [data-brush-bar]")];
         const max = quarters.reduce((m, [, n]) => Math.max(m, n), 0);
-        await waitFor(() => expect(band().querySelector("[data-plan-horizon-meta]")?.textContent).toBe(`max ${max} items / q`));
+        await waitFor(() => expect(band().querySelector("[data-plan-horizon-meta]")?.textContent).toBe(`max ${max} events / q`));
         expect(bars().map((b) => Number(b.getAttribute("data-count")))).toEqual(quarters.map(([, n]) => n));
         // The quarter's counts are read from e3 at the quarter: the span's searches name it.
         const periodsRead = new Set(h.requests().filter((request) => request.kind === "find" && through(SPAN)(request))
