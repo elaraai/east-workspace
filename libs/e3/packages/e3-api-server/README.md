@@ -237,12 +237,12 @@ app.route('/api/repos/:repo/workspaces/:ws/dataflow', createExecutionRoutes(stor
 A host's own middleware may read a request's body before the route does, to
 check what the request asks for, say: as bytes through Hono
 (`c.req.arrayBuffer()` or `c.req.blob()`), or from a clone of the raw request
-(`c.req.raw.clone()`). A route whose body is a BEAST2 value reads it through
-Hono, which keeps a body once it is read, so it decodes the bytes the
+(`c.req.raw.clone()`). A route that decodes its BEAST2 body whole reads it
+through Hono, which keeps a body once it is read, so it decodes the bytes the
 middleware read. A middleware that reads a BEAST2 body as text
 (`c.req.text()`, `c.req.json()`) leaves Hono only the text, which it hands on
-re-encoded, and the route refuses those bytes as no BEAST2. A body of another
-content type, or none, is refused before any of it is read. A host's own
+re-encoded, and the route refuses those bytes as no BEAST2. Such a route
+refuses a body of another content type, or none, before any of it is read. A host's own
 routes decode theirs the same way with `decodeBody`, or with e3-types'
 `decodeBeast2Body`, given the content type and a function that reads the
 bytes, which it calls only for a BEAST2 body. Hono keeps the bytes it read
