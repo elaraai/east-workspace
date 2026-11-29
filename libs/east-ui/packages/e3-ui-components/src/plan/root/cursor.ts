@@ -38,9 +38,39 @@ interface Standing {
     at: number | undefined;
 }
 
+/** Horizontal clearance (px) between the pointer's ruler chip and the NOW chip before NOW yields (#1818). */
+const NOW_CLEARANCE_PX = 4;
+
+/** Fallback track-fraction threshold when rects are unmeasured (e.g. unstubbed jsdom). */
+const NOW_OVERLAP_FRAC = 0.06;
+
 /** A hairline's place, as its style says it: a fraction of its plot's width. */
 function placeOf(frac: number): string {
     return `${frac * 100}%`;
+}
+
+/**
+ * Keep the ruler's NOW chip clear of the pointer's readout chip (#1818): when
+ * the two meet horizontally, NOW yields (`data-yielded`) rather than reading
+ * as "NOV NOW", and returns as soon as the pointer moves clear or leaves.
+ */
+function syncNowYield(chip: HTMLElement | null, frac: number | undefined, nowFrac: number | undefined): void {
+    const nowChip = chip?.parentElement?.querySelector<HTMLElement>("[data-plan-nowchip]") ?? null;
+    if (nowChip === null) return;
+    if (chip === null || frac === undefined || nowFrac === undefined || chip.style.display === "none") {
+        if (nowChip.hasAttribute("data-yielded")) nowChip.removeAttribute("data-yielded");
+        return;
+    }
+    const chipRect = chip.getBoundingClientRect();
+    const nowRect = nowChip.getBoundingClientRect();
+    const overlaps = chipRect.width > 0 && nowRect.width > 0
+        ? chipRect.right + NOW_CLEARANCE_PX > nowRect.left && chipRect.left - NOW_CLEARANCE_PX < nowRect.right
+        : Math.abs(frac - nowFrac) <= NOW_OVERLAP_FRAC;
+    if (overlaps) {
+        if (!nowChip.hasAttribute("data-yielded")) nowChip.setAttribute("data-yielded", "");
+    } else if (nowChip.hasAttribute("data-yielded")) {
+        nowChip.removeAttribute("data-yielded");
+    }
 }
 
 /**
@@ -94,6 +124,7 @@ export function usePlanCursorController(
                         // to name — the hairline still tracks, the readout hides.
                         chip.style.display = "none";
                     }
+                    syncNowYield(chip, bi >= 0 ? frac : undefined, scale.nowFrac);
                 }
                 hover(bi);
             },
@@ -101,7 +132,10 @@ export function usePlanCursorController(
                 standing.at = undefined;
                 bodyRef.current?.removeAttribute("data-plan-cursor");
                 const chip = chipRef.current;
-                if (chip !== null) chip.style.display = "none";
+                if (chip !== null) {
+                    chip.style.display = "none";
+                    syncNowYield(chip, undefined, scale?.nowFrac);
+                }
                 hover(-1);
             },
             line,

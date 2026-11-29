@@ -89,6 +89,11 @@ describe("the Plan geometry table (#817)", () => {
         expect(slot("horizonLens").height).toBe(v("lens"));
         expect(slot("ruler").height).toBe(v("ruler"));
         expect(slot("narrowRuler").height).toBe(v("ruler"));
+        // Two-band time ruler keeps period names at the top, day headers at the bottom, and seam chips compact (#1818).
+        expect(slot("rulerTick")["[data-slot='ruler'][data-time] [data-plan-ruler='units'] > &"]).toMatchObject({ alignItems: "flex-start" });
+        expect(slot("rulerTick")["[data-slot='ruler'][data-time] [data-plan-ruler='ticks'] > &"]).toMatchObject({ alignItems: "flex-end" });
+        expect(slot("cursorChip").lineHeight).toBe("11px");
+        expect(slot("nowChip")["&[data-yielded]"]).toEqual({ visibility: "hidden" });
         // The footer is the frame's, every builder's 28px rail (east-workspace#1748): the Plan draws none of its own, and
         // its table holds no height for one.
         expect((planSlotRecipe.base as Record<string, unknown>).footer).toBeUndefined();

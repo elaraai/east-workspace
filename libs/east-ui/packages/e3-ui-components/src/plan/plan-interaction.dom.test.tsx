@@ -187,6 +187,50 @@ describe("Plan hover cursor is DOM chrome (#609)", () => {
         expect(chip.style.display).toBe("none");
     });
 
+    test("the NOW chip yields when the pointer's ruler chip meets it, and returns when the pointer moves clear or leaves (#1818)", () => {
+        const { container } = renderPlan(planRoot([planRow("m1", spanKind([]))]), "plan-1818-now-yield");
+        const plot = container.querySelector(rowSel("m1"))!.children[1] as HTMLElement;
+        stubRect(plot);
+        const chip = container.querySelector("[data-plan-cursorchip]") as HTMLElement;
+        const nowChip = container.querySelector("[data-plan-nowchip]") as HTMLElement;
+        expect(nowChip).not.toBeNull();
+        expect(nowChip.hasAttribute("data-yielded")).toBe(false);
+
+        // Stub realistic chip boxes along the 1000px track: NOW sits around x=524 (504..544).
+        const box = (left: number, width: number) => ({
+            left, right: left + width, top: 22, bottom: 35, width, height: 13, x: left, y: 22, toJSON: () => ({}),
+        }) as DOMRect;
+        Object.defineProperty(nowChip, "getBoundingClientRect", { value: () => box(504, 40), configurable: true });
+        Object.defineProperty(chip, "getBoundingClientRect", {
+            value: () => {
+                const pct = parseFloat(chip.style.left) || 0;
+                const center = (pct / 100) * 1000;
+                return box(center - 20, 40);
+            },
+            configurable: true,
+        });
+
+        // Far from NOW: both chips stand clear.
+        fireEvent.pointerMove(plot, { clientX: 150 });
+        expect(chip.style.display).not.toBe("none");
+        expect(nowChip.hasAttribute("data-yielded")).toBe(false);
+
+        // Meeting NOW (within 4px clearance): NOW yields so they never collide as "NOV NOW".
+        fireEvent.pointerMove(plot, { clientX: 520 });
+        expect(chip.style.display).not.toBe("none");
+        expect(nowChip.hasAttribute("data-yielded")).toBe(true);
+
+        // Moving clear again restores NOW immediately.
+        fireEvent.pointerMove(plot, { clientX: 800 });
+        expect(nowChip.hasAttribute("data-yielded")).toBe(false);
+
+        // Leaving while overlapping also restores NOW.
+        fireEvent.pointerMove(plot, { clientX: 520 });
+        expect(nowChip.hasAttribute("data-yielded")).toBe(true);
+        fireEvent.pointerLeave(plot);
+        expect(nowChip.hasAttribute("data-yielded")).toBe(false);
+    });
+
     test("a move writes the hairlines and the chip, and nothing on the body: its attribute once, no variable (#1796)", () => {
         const { container } = renderPlan(planRoot([
             planRow("m1", spanKind([])),

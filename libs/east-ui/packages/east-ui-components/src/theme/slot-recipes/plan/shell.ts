@@ -153,6 +153,24 @@ export const shellBase = {
     },
     rulerTrack: { position: "relative", minWidth: 0, overflow: "clip" },
     ...timeRulerBase,
+    // Two-band time ruler (#1818): keep period names at the top of the upper band and day/tick headers
+    // (MON, WED) at the bottom of the lower band so chips centred on the seam never cover either row.
+    rulerTick: {
+        ...timeRulerBase.rulerTick,
+        boxSizing: "border-box",
+        "[data-slot='ruler'][data-time] [data-plan-ruler='units'] > &": {
+            alignItems: "flex-start",
+            paddingTop: "3px",
+        },
+        "[data-slot='ruler'][data-time] [data-plan-ruler='ticks'] > &": {
+            alignItems: "flex-end",
+            paddingBottom: "3px",
+        },
+    },
+    rulerLabel: {
+        ...timeRulerBase.rulerLabel,
+        "[data-slot='ruler'][data-time] &": { lineHeight: "12px" },
+    },
     // The focus band (`Plan links.html`, #1258) — a band between the header
     // and the body, 32 tall on the band paper: `← All rows` as a link at its
     // start, the focus's caption at its end. The ruler NEVER moves for it.
@@ -350,9 +368,10 @@ export const shellBase = {
     cursorChip: {
         position: "absolute",
         top: "50%",
-        transform: "translateX(-50%)",
+        transform: "translate(-50%, -50%)",
         fontFamily: "mono",
         fontSize: "9.5px",
+        lineHeight: "11px",
         fontWeight: "semibold",
         color: "bg.surface",
         background: "fg.default",
