@@ -139,11 +139,13 @@ describe("the Plan geometry table (#817)", () => {
         expect(Object.keys(slot("barLabel")).filter((k) => k.startsWith("@container"))).toEqual(["@container (width < 2ch)"]);
     });
 
-    test("a standalone +n chip draws solid from theme tokens while a +n beside tiles stays faint (#1814)", () => {
+    test("a standalone +n chip draws solid from theme tokens while a +n beside tiles stays faint, and wears the selection ring when holding a selected event (#1814)", () => {
         const more = slot("tileMore");
         expect({ background: more.background, color: more.color }).toEqual({ background: "bg.surface", color: "fg.muted" });
         expect(more["&[data-alone]"]).toMatchObject({ background: "fg.subtle", color: "bg.surface" });
         expect(more["&[data-no-room]"]).toMatchObject({ insetInline: 0, paddingInline: 0 });
+        expect(more["&[data-selected]"]).toEqual({ outline: "1.5px solid", outlineColor: "brand.solid", outlineOffset: "0.5px" });
+        expect(more["&[data-no-room][data-selected]"]).toEqual({ outlineOffset: "-1.5px" });
     });
 
     test("density is geometry — the recipe carries no density variant", () => {

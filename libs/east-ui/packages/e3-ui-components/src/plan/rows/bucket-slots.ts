@@ -30,9 +30,9 @@
  * mark across it, so a cell that holds tiles never reads as an empty one.
  *
  * The tile the cell keeps — selected, its popover open, or just picked from the
- * chip's menu — never folds: it takes a slot first and the run from the first
- * fills the rest, in order; on a day of one slot it stands alone, and the chip
- * waits.
+ * chip's menu — takes a slot first beside the chip on days with more than one
+ * slot, the run from the first filling the rest in order; on a day of one slot
+ * the `+n` chip stays drawn so picking one event never hides the rest (#1814).
  *
  * @packageDocumentation
  */
@@ -120,13 +120,12 @@ export function bucketSlots(
     let k = count === 1 ? 1 : count === 2 ? 2 : 4;
     while (k > 1 && !stands(k)) k = k === 4 ? 2 : 1;
     if (count <= k) return { kind: "slots", k, tiles: Array.from({ length: count }, (_, i) => ({ index: i, ...place(k, i) })), more: undefined };
-    const keep = kept !== undefined && kept >= 0 && kept < count ? kept : undefined;
-    // One slot: the kept tile stands alone, its chip waiting; else the chip counts every tile — across the day, as one
-    // with no room draws it, where the slot is narrower than that count.
+    // One slot: the chip stays drawn, counting every tile — never swapped for one picked tile, which would hide the
+    // rest (#1814) — across the day, as one with no room draws it, where the slot is narrower than that count.
     if (k === 1) {
-        if (keep !== undefined) return { kind: "slots", k, tiles: [{ index: keep, ...place(1, 0) }], more: undefined };
         return width(1) - BUCKET_SLOT_GAP >= chip(count) ? { kind: "slots", k, tiles: [], more: { ...place(1, 0), count } } : { kind: "count", count };
     }
+    const keep = kept !== undefined && kept >= 0 && kept < count ? kept : undefined;
     // The kept tile first, then the run from the first, into every slot but the last; in order.
     const shown: number[] = keep !== undefined ? [keep] : [];
     for (let i = 0; i < count && shown.length < k - 1; i++) if (i !== keep) shown.push(i);

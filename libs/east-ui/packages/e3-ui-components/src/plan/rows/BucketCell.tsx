@@ -12,10 +12,14 @@
  * selects the tile, as its click does (#1197), and opens its popover where the
  * root declares one (#816).
  *
- * The cell keeps a tile in a slot — the selected one, the one whose popover is
- * open, or the one just picked — so the tile is there to act on, its ring
- * drawn and its popover anchored to it; on a day of one slot it stands alone
- * while the chip waits. A focused tile that folds hands the focus to the chip.
+ * On days with more than one slot, the cell keeps a tile in a slot — the
+ * selected one, the one whose popover is open, or the one just picked — so the
+ * tile is there to act on beside `+n`, its ring drawn and its popover anchored
+ * to it; on a day of one slot (or with no room), the `+n` chip stays drawn so
+ * picking one event never hides the rest (#1814), wearing the selection ring
+ * (`data-selected`) while any folded event in the cell is selected, with the
+ * picked tile's popover anchored to the chip. A focused tile that folds hands
+ * the focus to the chip.
  *
  * Where the tiles stand is arithmetic on the day's pitch, never a measure of
  * what they hold: the row places the cell and measures the pitch
@@ -133,20 +137,28 @@ export function BucketCell(props: BucketCellProps) {
     const chipRef = useRef<HTMLButtonElement | null>(null);
 
     // ── The tile the cell keeps (see the module docs) ──
-    // Only this cell's own fact: a selection or a popover elsewhere renders nothing here.
+    // Only this cell's own facts: a selection or a popover elsewhere renders nothing here.
     const controller = useContext(PlanControllerContext);
-    const held = useSyncExternalStore(controller?.subscribe ?? noSubscribe, () => {
+    const selectedMask = useSyncExternalStore(controller?.subscribe ?? noSubscribe, () => {
+        if (controller === null) return "";
+        const elements = controller.getSnapshot().store.ui.elements;
+        if (elements.length === 0) return "";
+        let mask = "";
+        for (let i = 0; i < tiles.length; i++) {
+            if (elements.includes(tiles[i]!.key)) mask += mask === "" ? String(i) : `,${i}`;
+        }
+        return mask;
+    });
+    const popoverKey = useSyncExternalStore(controller?.subscribe ?? noSubscribe, () => {
         if (controller === null) return undefined;
-        const snap = controller.getSnapshot();
-        const selected = tiles.find((tile) => snap.store.ui.elements.includes(tile.key));
-        if (selected !== undefined) return selected.key;
-        const open = snap.overlay.popover?.ref;
+        const open = controller.getSnapshot().overlay.popover?.ref;
         return open !== undefined && open.type === "event" && rowKeyOf(open.value.row) === rowKey
             ? tiles.find((tile) => tile.key === open.value.event)?.key
             : undefined;
     });
     const [picked, setPicked] = useState<string | undefined>(undefined);
-    const keptKey = held ?? picked;
+    const selectedIndices = selectedMask === "" ? [] : selectedMask.split(",").map(Number);
+    const keptKey = selectedIndices.length > 0 ? tiles[selectedIndices[0]!]?.key : (popoverKey ?? picked);
     const keptIndex = keptKey === undefined ? -1 : tiles.findIndex((tile) => tile.key === keptKey);
 
     // ── Where each tile stands ──
@@ -178,6 +190,7 @@ export function BucketCell(props: BucketCellProps) {
     }
     const noRoom = more !== undefined && more.place === undefined;
     const alone = more !== undefined && shown.size === 0;
+    const chipSelected = more !== undefined && selectedIndices.some((i) => !shown.has(i));
     const folded = more === undefined ? [] : tiles.filter((_, i) => !shown.has(i));
 
     // A focused tile that folds hands the focus to the chip, which holds it now.
@@ -188,20 +201,21 @@ export function BucketCell(props: BucketCellProps) {
         chipRef.current?.focus({ preventScroll: true });
     });
 
-    // ── A pick: the tile kept in a slot, then focused and clicked as a viewer would ──
+    // ── A pick: click the tile as a viewer would; promote it to a slot where the day has room beside +n ──
     // The menu hands focus back to its chip in a microtask after the pick; the
-    // tile's focus and click come a frame later, so the popover it opens
-    // anchors to it and keeps the focus there. The selection or the open
-    // popover keeps it from then on — each in the store by the time the click
-    // returns — and the cell answers before that frame paints: a tile nothing
-    // keeps, a series' whose click selects its row, folds again at once, so it
-    // never shows alone for a frame.
+    // focus and click come a frame later so a promoted tile (k >= 2) anchors
+    // its popover and keeps focus, while a tile that stays folded (k === 1 or
+    // no-room, #1814) keeps focus on the `+n` chip and anchors its popover
+    // there. The selection or open popover keeps it from then on — each in the
+    // store by the time the click returns — and the cell answers before that
+    // frame paints.
     const pick = useCallback((key: string) => {
         setPicked(key);
         requestAnimationFrame(() => {
             const tile = [...(boxRef.current?.querySelectorAll<HTMLElement>(":scope > [data-event]") ?? [])]
                 .find((el) => el.getAttribute("data-event") === key);
-            tile?.focus({ preventScroll: true });
+            if (tile !== undefined && !tile.hasAttribute("data-folded")) tile.focus({ preventScroll: true });
+            else chipRef.current?.focus({ preventScroll: true });
             tile?.click();
             flushSync(() => setPicked(undefined));
         });
@@ -224,6 +238,7 @@ export function BucketCell(props: BucketCellProps) {
                             <button ref={chipRef} type="button" className={slot(styles.tileMore)} data-tile-more=""
                                 data-alone={alone ? "" : undefined}
                                 data-no-room={noRoom ? "" : undefined}
+                                data-selected={chipSelected ? "" : undefined}
                                 style={more.place}
                                 // In the row's walk where the tiles it folds would be (#819).
                                 data-plan-frac={frac.toFixed(4)} tabIndex={-1}

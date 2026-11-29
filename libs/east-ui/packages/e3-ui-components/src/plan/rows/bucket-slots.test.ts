@@ -92,10 +92,11 @@ describe("a bucket cell's slots (#1735)", () => {
     test("narrow days keep the floor: quarters under 20 give way to halves, halves to the whole day, the +n taking the rest", () => {
         // At B 90 a quarter is 23 less 5, under the floor: halves of 45, one tile and a +2.
         expect(places(90, 3)).toEqual({ tiles: [[0, 2, 40]], more: [47, 40, 2] });
+        expect(places(90, 3, 2)).toEqual({ tiles: [[2, 2, 40]], more: [47, 40, 2] });
         expect(places(90, 2)).toEqual({ tiles: [[0, 2, 40], [1, 47, 40]], more: undefined });
-        // At B 40 a half is 15: the whole day, the +2 alone — or the kept tile alone, its chip waiting.
+        // At B 40 a half is 15: the whole day, the +2 alone — kept or not, the chip stays drawn so the other event is never hidden (#1814).
         expect(places(40, 2)).toEqual({ tiles: [], more: [2, 35, 2] });
-        expect(places(40, 2, 1)).toEqual({ tiles: [[1, 2, 35]], more: undefined });
+        expect(places(40, 2, 1)).toEqual({ tiles: [], more: [2, 35, 2] });
         // At the floor exactly, quarters stand: B 100's quarter is 25, a tile 20.
         expect(places(100, 4)).toEqual({ tiles: [[0, 2, 20], [1, 27, 20], [2, 52, 20], [3, 77, 20]], more: undefined });
     });
@@ -112,8 +113,8 @@ describe("a bucket cell's slots (#1735)", () => {
         // At B 50 a half's tile is 20, the floor: two glyphs of 7 in it, never three.
         expect(places(50, 10)).toEqual({ tiles: [[0, 2, 20]], more: [27, 20, 9] });
         expect(places(50, 11)).toEqual({ tiles: [], more: [2, 45, 11] });
-        // The tile the cell keeps stands alone there, its chip waiting, as on any day of one slot.
-        expect(places(50, 11, 4)).toEqual({ tiles: [[4, 2, 45]], more: undefined });
+        // Kept or not, a day of one slot keeps its chip drawn (#1814).
+        expect(places(50, 11, 4)).toEqual({ tiles: [], more: [2, 45, 11] });
     });
 
     test("quarters hold the count they leave their chip, or give way to halves: at B 132 a quarter holds +100, and not +1,000", () => {
@@ -132,8 +133,8 @@ describe("a bucket cell's slots (#1735)", () => {
         expect(bucketSlots(25, 12, undefined, FLOOR, LEAST, CHIP)).toEqual({ kind: "count", count: 12 });
         // Two tiles on a day of 8: a slot of 3, no room for +2.
         expect(bucketSlots(8, 2, undefined, FLOOR, LEAST, CHIP)).toEqual({ kind: "count", count: 2 });
-        // The tile the cell keeps still stands alone in the slot.
-        expect(places(25, 12, 3)).toEqual({ tiles: [[3, 2, 20]], more: undefined });
+        // Kept or not, a day of one slot keeps its chip drawn (#1814).
+        expect(bucketSlots(25, 12, 3, FLOOR, LEAST, CHIP)).toEqual({ kind: "count", count: 12 });
     });
 
     test("a cell with no tiles has no slots", () => {

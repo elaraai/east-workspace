@@ -688,6 +688,7 @@ test.describe("Plan bucket tiles (#1735) @desktop", () => {
         const cell = entry.locator(VAN1_CELL);
         const chip = cell.locator("[data-tile-more]");
         await expect(chip).toHaveText("+2");
+        await expect(chip).toHaveAttribute("data-alone", "");
         // Its two events, neither drawn: two events, none more than another (#1680's review).
         await expect(chip).toHaveAttribute("aria-label", "2 events, Week of Aug 24, 2026");
         await chip.click();

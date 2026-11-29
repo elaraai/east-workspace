@@ -420,8 +420,14 @@ export const cellsBase: Record<(typeof cellsSlots)[number], SystemStyleObject> =
         ...coarseHitArea(),
         // The halo (its `::before`, drawn on a coarse pointer alone) beneath the tiles.
         "&::before": { zIndex: -1 },
+        // Selected (holding a selected folded event, #1814) and focused, its ring inside the 2px its cell leaves it
+        // (#1735), which clips; across the whole day (`data-no-room`), inset so the cell's clip never cuts its ends.
+        ...planElementSelected,
+        "&[data-selected]": { outline: "1.5px solid", outlineColor: "brand.solid", outlineOffset: "0.5px" },
+        "&[data-no-room][data-selected]": { outlineOffset: "-1.5px" },
         ...planElementFocus,
         _focusVisible: { outline: "2px solid", outlineColor: "border.focus", outlineOffset: 0 },
+        "&[data-no-room]:focus-visible": { outlineOffset: "-2px" },
     },
     // Corner status icon of a marked cell (the Planner marker, verbatim).
     markerIcon: {

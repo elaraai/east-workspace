@@ -342,21 +342,24 @@ describe("a bucket cell's tiles in its slots (#1735)", () => {
         expect(watched.at(-1)).toBe(tileOf(container, "d"));
     });
 
-    test("on a day of one slot, a kept tile stands alone while the chip waits; let go, it folds and hands the focus to the chip", async () => {
+    test("on a day of one slot, a pick from +n keeps the chip drawn, opens the picked tile's popover hung from it, and keeps focus on the chip (#1814)", async () => {
         pitched(40);
-        const { container } = renderPlan("plan-1267-alone");
-        expect(cellOf(container).chip).toEqual(["+3", "3 events, Week of Jul 6, 2026"]);
+        const { container } = renderPlan("plan-1814-alone-pick");
+        expect(cellOf(container)).toEqual({ shown: [], folded: ["a", "b", "c"], chip: ["+3", "3 events, Week of Jul 6, 2026"] });
+        const chip = chipOf(container);
         await openMenu(container);
         await pick(/^ALPHA/);
-        await waitFor(() => expect(cellOf(container)).toEqual({ shown: ["a"], folded: ["b", "c"], chip: null }));
-        expect(placesOf(container, "1:0")).toEqual([["a", "2px", "35px"]]);
-        await waitFor(() => expect(document.activeElement).toBe(tileOf(container, "a")));
+        // The popover opens for ALPHA, hung from the +3 chip; the chip stays drawn so the other events are never hidden.
         expect(await screen.findByText("POP · a")).toBeTruthy();
-        // Esc closes the popover and hands the focus back to ALPHA, which the cell no longer keeps: it folds, and
-        // the chip, back, takes the focus.
-        fireEvent.keyDown(tileOf(container, "a"), { key: "Escape" });
-        await waitFor(() => expect(cellOf(container).chip).toEqual(["+3", "3 events, Week of Jul 6, 2026"]));
-        expect(document.activeElement).toBe(chipOf(container));
+        expect(cellOf(container)).toEqual({ shown: [], folded: ["a", "b", "c"], chip: ["+3", "3 events, Week of Jul 6, 2026"] });
+        expect(tileOf(container, "a").hasAttribute("data-folded")).toBe(true);
+        expect(watched.at(-1)).toBe(chip);
+        await waitFor(() => expect(document.activeElement).toBe(chip));
+        // Esc closes the popover, keeping the +3 chip drawn and focused.
+        fireEvent.keyDown(chip, { key: "Escape" });
+        await waitFor(() => expect(screen.queryByText("POP · a")).toBeNull());
+        expect(cellOf(container).chip).toEqual(["+3", "3 events, Week of Jul 6, 2026"]);
+        expect(document.activeElement).toBe(chip);
     });
 });
 
@@ -373,8 +376,8 @@ const standIn = (key: string): BucketCellTile => ({
     draw: (folded, place) => <div key={key} data-event={key} data-folded={folded ? "" : undefined} style={place} tabIndex={-1} role="button" />,
 });
 
-describe("a bucket cell keeps a selected event's tile in a slot (#1267)", () => {
-    test("a tile the canvas has selected — an event kind's — never folds: it takes its slot first", () => {
+describe("a bucket cell keeps a selected event's tile in a slot (#1267, #1814)", () => {
+    test("a tile the canvas has selected — an event kind's — takes its slot first beside +n when the cell has more than one slot", () => {
         const { container } = render(
             <ChakraProvider value={system}>
                 <PlanControllerContext.Provider value={selecting(["b"])}>
@@ -384,8 +387,46 @@ describe("a bucket cell keeps a selected event's tile in a slot (#1267)", () => 
                 </PlanControllerContext.Provider>
             </ChakraProvider>,
         );
-        // Halves at B 90: B in the one slot beside the chip, A and C in it.
+        // Halves at B 90: B in the one slot beside the chip, A and C in it; B is drawn so the chip is not ringed.
         expect([...container.querySelectorAll("[data-event]:not([data-folded])")].map((el) => el.getAttribute("data-event"))).toEqual(["b"]);
-        expect(container.querySelector("[data-tile-more]")?.textContent).toBe("+2");
+        const chip = container.querySelector("[data-tile-more]")!;
+        expect(chip.textContent).toBe("+2");
+        expect([chip.hasAttribute("data-alone"), chip.hasAttribute("data-selected")]).toEqual([false, false]);
+    });
+
+    test("on a day of one slot (or with no room), selecting an event keeps the +n chip drawn and puts the selection ring on the chip (#1814)", () => {
+        for (const pitch of [40, 7]) {
+            const { container } = render(
+                <ChakraProvider value={system}>
+                    <PlanControllerContext.Provider value={selecting(["b"])}>
+                        <BucketCell styles={{}} rowKey="van" cellKey="1:0" place={{}} over={undefined}
+                            tiles={["a", "b", "c"].map(standIn)} marker={null} folds pitch={pitch} frac={0} bucket="Week of Jul 6, 2026"
+                            lane={undefined} words={PLAN_WORDS} onClick={() => undefined} />
+                    </PlanControllerContext.Provider>
+                </ChakraProvider>,
+            );
+            // None of the three tiles replaces the chip; the +3 stays solid and wears the selection ring.
+            expect([...container.querySelectorAll("[data-event]:not([data-folded])")]).toEqual([]);
+            const chip = container.querySelector("[data-tile-more]")!;
+            expect(chip.textContent).toBe("+3");
+            expect([chip.hasAttribute("data-alone"), chip.hasAttribute("data-selected")]).toEqual([true, true]);
+            cleanup();
+        }
+    });
+
+    test("multi-selecting a folded event beside a shown selected tile also rings the +n chip (#1814)", () => {
+        const { container } = render(
+            <ChakraProvider value={system}>
+                <PlanControllerContext.Provider value={selecting(["b", "c"])}>
+                    <BucketCell styles={{}} rowKey="van" cellKey="1:0" place={{}} over={undefined}
+                        tiles={["a", "b", "c"].map(standIn)} marker={null} folds pitch={90} frac={0} bucket="Week of Jul 6, 2026"
+                        lane={undefined} words={PLAN_WORDS} onClick={() => undefined} />
+                </PlanControllerContext.Provider>
+            </ChakraProvider>,
+        );
+        expect([...container.querySelectorAll("[data-event]:not([data-folded])")].map((el) => el.getAttribute("data-event"))).toEqual(["b"]);
+        const chip = container.querySelector("[data-tile-more]")!;
+        expect(chip.textContent).toBe("+2");
+        expect(chip.hasAttribute("data-selected")).toBe(true);
     });
 });
