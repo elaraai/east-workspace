@@ -1071,7 +1071,10 @@ for (const phone of [false, true]) {
                 expect(await paneFaults(pane)).toEqual([]);
             });
             await test.step("a stain chosen in its place: the choice tinted, and the shade alone in its block", async () => {
-                const stain = pane.locator("[data-field='finish'] [data-part=item]", { hasText: "Stain" });
+                const trigger = pane.locator("[data-field='finish'] [data-scope=select][data-part=trigger]");
+                if (phone) await trigger.tap();
+                else await trigger.click();
+                const stain = page.getByRole("option", { name: "Stain" });
                 if (phone) await stain.tap();
                 else await stain.click();
                 await settled(page);

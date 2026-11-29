@@ -1200,9 +1200,12 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
 
     // The inspector's form: the fields a gesture does not write, in the hints' order. A builder over the app's own
     // records draws its roles in its own sections, so its form leaves out the fields they name too — each a field of the
-    // row: a title only a copy holds is none of its fields (#1725).
-    const formOver = (omitted: readonly (string | undefined)[]) => Fields.specs(rowType, keyFieldHints(config.fields ?? {}, keyField) as never,
-        [...new Set(omitted.filter((name): name is string => name !== undefined && Object.hasOwn(fields, name)))] as never);
+    // row: a title only a copy holds is none of its fields (#1725). A kind of one case (#1769) omits its fixed
+    // discriminator selector and every sibling case, surfacing only the active case's own fields directly in the form.
+    const forCase = <S extends { readonly path: readonly string[] }>(items: S[]): S[] => kindCase === undefined ? items
+        : items.filter((item) => item.path[0] !== kindCase.field || (item.path.length > 1 && item.path[1] === kindCase.tag));
+    const formOver = (omitted: readonly (string | undefined)[]) => forCase(Fields.specs(rowType, keyFieldHints(config.fields ?? {}, keyField) as never,
+        [...new Set(omitted.filter((name): name is string => name !== undefined && Object.hasOwn(fields, name)))] as never));
     const formSpecs = formOver([titleField, ...placed, config.status?.field]);
 
     // ── The East the seams share ─────────────────────────────────────────
@@ -1341,7 +1344,8 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
         return result;
     });
     // A setter for every field, at any depth: an inspector edit writes one (`field`), its value as bytes at the field's type.
-    const setters = fieldSetters(rowType);
+    // A kind of one case (#1769) never rewrites its own discriminator or sibling cases — only its active case's fields.
+    const setters = forCase(fieldSetters(rowType));
     /**
      * The fields of the row a kind's source holds its page's scope of (#1621), as the source's type names them
      * (`scoped`): what an event made on the page takes from the scope. A field the builder's gesture writes keeps the

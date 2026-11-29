@@ -165,6 +165,7 @@ export const fieldFormSlotRecipe = defineSlotRecipe({
             minHeight: fieldHeights.md,
             _coarse: { minHeight: "44px" },
             "& [role=radiogroup] > *": { flexWrap: "wrap", rowGap: "{spacing.1}" },
+            "& [data-scope=radio-group][data-part=item-text]": { whiteSpace: "nowrap" },
         },
         /* Read only: the choice made, where the radios would be, on the same line. */
         lineValue: {
@@ -203,6 +204,9 @@ export const fieldFormSlotRecipe = defineSlotRecipe({
             flex: "1 1 0",
             minWidth: 0,
             "& input": { textOverflow: "ellipsis" },
+            // Horizontal radios wrap cleanly onto a second row instead of splitting multi-word labels mid-label.
+            "& [role=radiogroup] > *": { flexWrap: "wrap", rowGap: "{spacing.2}" },
+            "& [data-scope=radio-group][data-part=item-text]": { whiteSpace: "nowrap" },
         },
         side: {
             display: "flex",

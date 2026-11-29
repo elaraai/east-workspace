@@ -28,7 +28,7 @@ import {
     type SubtypeExprOrValue, type VariantType,
 } from "@elaraai/east";
 import type { UIComponentType } from "@elaraai/east-ui";
-import type { EditingReadinessType, FieldHints } from "@elaraai/east-ui/internal";
+import { fieldSelect, type EditingReadinessType, type FieldHint, type FieldHints } from "@elaraai/east-ui/internal";
 import type { PlanDrawLiteral } from "../plan/types.js";
 import { caseValueOf, variantCasesIn } from "../utils/cases.js";
 import type { KindRowKeys } from "../utils/record-kind.js";
@@ -114,6 +114,8 @@ export interface ScheduleCaseKindBase<K extends EastType, R extends StructType, 
     overlaps?: ScheduleOverlapsLiteral;
     /** The app's own lock on one event, of the row, its key and the case's value: `true` holds it where it is. */
     locked?: ScheduleCaseAccessor<K, R, V, BooleanType>;
+    /** Hints for the inspector's form over this case's own value — a struct case's a hint per field. */
+    fields?: V extends NullType ? never : FieldHint<V>;
     /** The kind's own inspector for one event: an East function over the event's row and a writer of the edited row. */
     inspector?: SubtypeExprOrValue<FunctionType<[R, FunctionType<[R], NullType>], UIComponentType>>;
 }
@@ -200,7 +202,7 @@ export interface ScheduleKindsShared<K extends EastType, R extends StructType> e
 }
 
 /** The record's own options, given in `shared` alone: its session holds them for every kind of it. */
-const RECORD_OPTIONS = ["entries", "source", "ready", "fields", "keyField", "newKey", "rowKey", "window", "backlogWindow"] as const;
+const RECORD_OPTIONS = ["entries", "source", "ready", "keyField", "newKey", "rowKey", "window", "backlogWindow"] as const;
 
 /** A kind's accessor of the row and its key, handed the case's value after them. */
 type Accessor = (row: ExprType<EastType>, key: ExprType<EastType>, value: ExprType<EastType>) => unknown;
@@ -218,7 +220,7 @@ type Accessor = (row: ExprType<EastType>, key: ExprType<EastType>, value: ExprTy
  * @param shared - What the kinds share: the record's own options, and any of the kinds' own they take alike
  * @returns Each kind, by its case: what a Plan's `events` takes, by slot
  * @throws {Error} Naming the option: a `field` that is no variant field of the rows, or an Option; no case given, or a
- *   case that is none of the field's; a record option (`entries`, `source`, `ready`, `fields`, `keyField`, `newKey`,
+ *   case that is none of the field's; a record option (`entries`, `source`, `ready`, `keyField`, `newKey`,
  *   `rowKey`, `window`, `backlogWindow`) given by a case rather than in `shared`; and whatever `Schedule.events` refuses
  *   of a kind's options
  * @example
@@ -289,9 +291,22 @@ export function scheduleEventKinds<
         const handed = (fn: unknown): unknown => typeof fn !== "function" ? fn
             : (rowExpr: ExprType<EastType>, key: ExprType<EastType>) => (fn as Accessor)(rowExpr, key, caseValueOf(rowExpr, field, tag));
         const backlog = config["backlog"] as { duration: unknown; due?: unknown } | undefined;
+        const sharedFields = shared?.fields as Readonly<Record<string, unknown>> | undefined;
+        const caseFields = config["fields"];
+        const mergedFields: Readonly<Record<string, unknown>> | undefined = caseFields === undefined ? sharedFields : (() => {
+            const existing = sharedFields?.[field] as { readonly labels?: Readonly<Record<string, string | undefined>>; readonly cases?: Readonly<Record<string, unknown>> } | undefined;
+            return {
+                ...sharedFields,
+                [field]: fieldSelect({
+                    ...(existing?.labels === undefined ? {} : { labels: existing.labels }),
+                    cases: { ...existing?.cases, [tag]: caseFields },
+                }),
+            };
+        })();
         const kind: Record<string, unknown> = {
             ...shared,
             ...config,
+            fields: mergedFields,
             title: handed(config["title"]),
             locked: handed(config["locked"]),
             ...(backlog === undefined ? {} : { backlog: { duration: handed(backlog.duration), ...(backlog.due === undefined ? {} : { due: handed(backlog.due) }) } }),
