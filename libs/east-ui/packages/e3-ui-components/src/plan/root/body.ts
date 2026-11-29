@@ -275,7 +275,10 @@ export function usePlanScrollTarget(
             // A pinned row is not in the body: it never scrolls away.
             return { toIndex: navIndex, align: scroll.nav?.align ?? "auto", nonce: scroll.nav?.seq, firstSkipped };
         case "search":
-            return { toIndex: searchIndex, align: "center", nonce: scroll.searchSeq, firstSkipped };
+            // To the top of the view (#1812), as focus and sticky parent jumps align: centering a group row pulls the
+            // preceding group's tail rows into the top half of the viewport, whose event cells can push the view over
+            // the cap and trigger a coarser-period fallback.
+            return { toIndex: searchIndex, align: "start", nonce: scroll.searchSeq, firstSkipped };
     }
 }
 
