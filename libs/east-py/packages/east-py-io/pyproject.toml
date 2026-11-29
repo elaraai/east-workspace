@@ -4,7 +4,9 @@ version = "1.0.118"
 description = "I/O platform functions for East programming language (Python)"
 readme = "README.md"
 requires-python = ">=3.12"
-license = { text = "BSL-1.1" }
+# BSL-1.1, but for the copy of access-parser the package carries, which is
+# Apache-2.0 (THIRD_PARTY_NOTICES.md); both licences ship as licence files
+license = { text = "BSL-1.1; east_py_io/third_party/access_parser: Apache-2.0" }
 authors = [
     {name = "Elara AI", email = "info@elara.ai"}
 ]
@@ -34,7 +36,7 @@ postgres = ["asyncpg>=0.30.0"]
 mysql = ["aiomysql>=0.2.0"]
 # The Access reader is carried in the package (east_py_io/third_party/access_parser):
 # access-parser's releases after 0.0.4 have no wheel (#1661). These are what it
-# imports, each at a release with a wheel.
+# imports, at releases with a wheel, the versions the copy was tested at.
 access = ["construct>=2.10.69", "tabulate>=0.9.0"]
 redis = ["redis>=5.2.0"]
 mongodb = ["motor>=3.6.0"]
@@ -101,7 +103,7 @@ requires = ["setuptools>=69.0.0"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-license-files = []
+license-files = ["LICENSE.md", "THIRD_PARTY_NOTICES.md", "east_py_io/third_party/access_parser/LICENSE"]
 
 [tool.setuptools.packages.find]
 include = ["east_py_io*"]

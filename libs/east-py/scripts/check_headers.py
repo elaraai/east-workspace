@@ -24,12 +24,17 @@ PACKAGES = [
 ]
 
 
-def is_third_party(py_file: Path, pkg_path: Path) -> bool:
-    """Whether a file is another project's: under a package's
-    ``third_party/<project>/``, under that project's licence (east-py-io's
-    access-parser), which no header of ours is added to."""
-    parts = py_file.relative_to(pkg_path).parts
-    return "third_party" in parts and parts.index("third_party") < len(parts) - 2
+# Another project's code, carried as its release has it, under that project's
+# licence: no header of ours is added to it. Each is named, as ruff's and
+# mypy's exclusions name it (packages/east-py-io/pyproject.toml).
+CARRIED = [
+    "packages/east-py-io/east_py_io/third_party/access_parser",
+]
+
+
+def is_carried(py_file: Path, root: Path) -> bool:
+    """Whether a file is in one of the CARRIED directories."""
+    return any(py_file.is_relative_to(root / carried) for carried in CARRIED)
 
 
 def has_header(content: str) -> bool:
@@ -66,7 +71,7 @@ def main() -> int:
         if not pkg_path.exists():
             continue
         for py_file in pkg_path.rglob("*.py"):
-            if "__pycache__" in str(py_file) or is_third_party(py_file, pkg_path):
+            if "__pycache__" in str(py_file) or is_carried(py_file, root):
                 continue
             content = py_file.read_text()
             if not content.strip():
