@@ -225,10 +225,11 @@ export async function watchCommand(
         rackOpened = true;
         if (await rackEnabled(repoPath, options)) {
           rack = await openRack({ repoPath, workspace, storage, budget, label: `e3 watch ${workspace} (pid ${process.pid})`,
-            rackOnly: options.rackOnly, signal, onPlacement: printRackPlacement, onEnvironment: printRackEnvironment, log: console.log });
+            rackOnly: options.rackOnly, signal, onPlacement: printRackPlacement, onEnvironment: printRackEnvironment, log: console.log, run: {} });
           console.log(`Rack: ${rack.describe(formatSize)}`);
         }
       } else await rack?.refreshSlots();
+      let handedBack = 0;
       const handle = await orchestrator.start(storage, repoPath, workspace, {
         runner: rack?.runner ?? runner,
         width: budget.cores + (rack?.rackSlots ?? 0),
@@ -248,12 +249,18 @@ export async function watchCommand(
         onTaskWaiting: (name, inputs) => {
           console.log(`  [WAIT] ${name}: ${describeUnset(inputs)}`);
         },
+        onTaskHandedBack: (name, reason) => {
+          handedBack++;
+          console.log(`  [BACK] ${name}: its runner handed it back (${reason})`);
+        },
       });
 
       const result = await orchestrator.wait(handle);
 
       if (result.success) {
-        const waiting = result.waiting > 0 ? `, ${result.waiting} waiting on an input that is not set` : '';
+        const waiting = result.waiting === 0 ? ''
+          : handedBack > 0 ? `, ${result.waiting} waiting, ${handedBack} of them handed back by their runner`
+            : `, ${result.waiting} waiting on an input that is not set`;
         console.log(`[${timestamp()}] Dataflow complete (${result.executed} executed, ${result.cached} cached${waiting})`);
       } else {
         console.log(`[${timestamp()}] Dataflow failed (${result.failed} failed)`);
@@ -266,8 +273,13 @@ export async function watchCommand(
         console.log(`  ${formatError(err)}`);
       }
     } finally {
-      // Each run's rack work is summed up on its own, however the run ended.
-      if (rack !== undefined) await printRackSummary(rack);
+      // Each run's rack work is summed up on its own, however the run ended,
+      // and the rack's run it was granted ends with it: the watch then waits
+      // holding no rack's slot
+      if (rack !== undefined) {
+        await rack.endRun();
+        await printRackSummary(rack);
+      }
     }
   }
 
