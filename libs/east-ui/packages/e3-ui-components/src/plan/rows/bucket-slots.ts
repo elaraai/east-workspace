@@ -8,11 +8,13 @@
  * a measure of what the tiles hold.
  *
  * A day's rule is its last pixel, so its room is its pitch less one. One tile
- * takes the day, two take halves, three or four take quarters: tile `i` of `k`
- * stands at `2 + i·B/k` from the day's start, `B/k − 5` wide — `B/k` rounded to a
- * whole pixel first — so a tile is 2px inside every rule and five from the next,
- * as from a tile across a rule. Five or more show three tiles and a `+n` in the
- * last quarter, counting the rest.
+ * takes the day, two take halves, three or four take quarters: each slot takes
+ * `floor(B/k)` of the day and its tile is `floor(B/k) − 5` wide, with any
+ * remainder pixels (`B − k·floor(B/k)`) distributed symmetrically across the
+ * gaps between slots — so every tile in the cell shares one width, every gap is
+ * at least 5px, and the first and last slots stand an exact 2px inside both
+ * rules (never clipping a 2px selection or focus outline on an odd pitch). Five
+ * or more show three tiles and a `+n` in the last quarter, counting the rest.
  *
  * Narrow days keep the floor (ruled 23 Nov 2026): slots narrower than a tile's
  * floor give way to fewer — quarters to halves, halves to the whole day — the
@@ -93,8 +95,15 @@ export type BucketSlots =
  */
 export function bucketSlots(pitch: number, count: number, kept: number | undefined, floor: number, least: number): BucketSlots {
     if (count === 0) return { kind: "slots", k: 1, tiles: [], more: undefined };
-    const width = (k: number) => Math.round(pitch / k);
-    const place = (k: number, slot: number) => ({ slot, left: PLAN_CELL_INSET + slot * width(k), width: width(k) - BUCKET_SLOT_GAP });
+    const whole = Math.floor(pitch);
+    // Floor so k slots never exceed the day's room; distribute any remainder across the k - 1 inner gaps so the
+    // outer slots always stand an exact PLAN_CELL_INSET (2px) inside both rules, keeping the 2px selection/focus ring unclipped.
+    const width = (k: number) => Math.floor(whole / k);
+    const place = (k: number, slot: number) => {
+        const step = width(k);
+        const extra = k === 1 ? 0 : Math.round((slot * (whole - k * step)) / (k - 1));
+        return { slot, left: PLAN_CELL_INSET + slot * step + extra, width: step - BUCKET_SLOT_GAP };
+    };
     // No room for one tile across the whole day.
     if (width(1) - BUCKET_SLOT_GAP < least) return count === 1 ? { kind: "mark" } : { kind: "count", count };
     let k = count === 1 ? 1 : count === 2 ? 2 : 4;
