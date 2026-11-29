@@ -496,19 +496,23 @@ export function readBandCounts(
     const columns = plans.map((plan, b) => {
         const shades = plan.sources.map((_source, s) => {
             const tilesRead = read[b]![s];
-            return tilesRead === undefined ? undefined : shadesOf(asNumbers(tilesRead), buckets, false);
+            if (tilesRead === undefined) return undefined;
+            const byAt = new Map<number, number>();
+            for (const shade of shadesOf(asNumbers(tilesRead), buckets, false)) {
+                if (shade.value.type === "some") byAt.set(shade.at.getTime(), shade.value.value);
+            }
+            return byAt;
         });
         const out: PlanBandColumn[] = [];
-        buckets.forEach((bucket, k) => {
+        for (const bucket of buckets) {
             const shares: { names: string; count: number }[] = [];
             plan.sources.forEach((source, s) => {
-                const value = shades[s]?.[k]?.value;
-                const count = value?.type === "some" ? value.value : 0;
+                const count = shades[s]?.get(bucket.start) ?? 0;
                 if (count > 0) shares.push({ names: source.names.join(", "), count });
             });
             const total = shares.reduce((sum, share) => sum + share.count, 0);
             if (total > 0) out.push({ at: new Date(bucket.start), total, shares });
-        });
+        }
         return out;
     });
     // One scale a level: the largest column of any row of the same series held.

@@ -1260,15 +1260,18 @@ export interface ScheduleCellTotals {
  * One resource's shading over the buckets (#1039): the totals of the summary
  * tiles inside each bucket added up — a tile that divides the bucket lies
  * wholly inside it — as the share of the bucket booked, at most all of it,
- * or how many events touch it.
+ * or how many events touch it. For a count-shaded kind (`booked` false),
+ * empty buckets (`count === 0`) are omitted so columns with nothing in them
+ * draw nothing (#1816).
  *
  * @param totals - The resource's totals, by tile start in ms
  * @param buckets - The buckets
  * @param booked - Whether its rows book their buckets: the share booked; else how many
- * @returns Its shading, a bucket each
+ * @returns Its shading: a bucket each when `booked`, or each non-empty bucket otherwise
  */
 export function shadesOf(totals: ReadonlyMap<number, ScheduleCellTotals> | undefined, buckets: readonly ScheduleCellBucket[], booked: boolean): ScheduleCellShade[] {
-    return buckets.map(({ start, end }) => {
+    const out: ScheduleCellShade[] = [];
+    for (const { start, end } of buckets) {
         let count = 0;
         let ms = 0;
         for (const [at, t] of totals ?? []) {
@@ -1276,8 +1279,10 @@ export function shadesOf(totals: ReadonlyMap<number, ScheduleCellTotals> | undef
             count += t.count;
             ms += t.ms;
         }
-        return { at: new Date(start), value: some(booked ? Math.min(1, ms / (end - start)) : count) };
-    });
+        if (booked) out.push({ at: new Date(start), value: some(Math.min(1, ms / (end - start))) });
+        else if (count > 0) out.push({ at: new Date(start), value: some(count) });
+    }
+    return out;
 }
 
 /** The no-data hatch over the buckets: the notice's, a resource's row that shows nothing at this resolution. */

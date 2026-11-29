@@ -367,13 +367,16 @@ describe("a resource's shading from its summary's totals (#1039)", () => {
         expect(shadesOf(over, [november], true)).toEqual([{ at: day("2026-11-01"), value: some(1) }]);
     });
 
-    test("how many events touch each bucket, for a kind drawn as tiles or marks; a resource with no totals at nothing", () => {
-        const totals = new Map([[day("2026-10-05").getTime(), { count: 7, ms: 9 * HOUR }], [day("2026-10-12").getTime(), { count: 2, ms: 0 }]]);
+    test("how many events touch each bucket, for a kind drawn as tiles or marks; empty buckets are omitted so columns with nothing draw nothing (#1816)", () => {
+        const totals = new Map([
+            [day("2026-10-05").getTime(), { count: 7, ms: 9 * HOUR }],
+            [day("2026-10-12").getTime(), { count: 2, ms: 0 }],
+            [day("2026-11-05").getTime(), { count: 0, ms: 0 }],
+        ]);
         expect(shadesOf(totals, [october, november], false)).toEqual([
             { at: day("2026-10-01"), value: some(9) },
-            { at: day("2026-11-01"), value: some(0) },
         ]);
-        expect(shadesOf(undefined, [october], false)).toEqual([{ at: day("2026-10-01"), value: some(0) }]);
+        expect(shadesOf(undefined, [october, november], false)).toEqual([]);
     });
 });
 

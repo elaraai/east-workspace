@@ -1348,6 +1348,11 @@ describe("a Plan over grouped rows at a page's size (#1710)", () => {
             expect(rows.length).toBeGreaterThan(0);
             for (const row of rows) expect([row.task, row.counted, row.hatched, row.marks]).toEqual([row.task, own(row.task), false, 0]);
             expect(rows.some((row) => row.counted === 0)).toBe(true);
+            // Empty columns draw nothing (#1816): tasks with no jobs draw zero cells, and no count tile prints "0".
+            for (const row of rows) if (row.counted === 0) expect(row.cells).toBe(0);
+            const heatLabels = [...counted.container.querySelectorAll<HTMLElement>("[data-plan-heat-label]")].map((label) => (label.textContent ?? "").trim());
+            expect(heatLabels.length).toBeGreaterThan(0);
+            expect(heatLabels).not.toContain("0");
             // Read through the summary led by the task, a search a task; the presses' summary counts no task's jobs.
             expect(findsOf(TASK_SUMMARY, from).length).toBeGreaterThan(0);
             expect(findsOf(SUMMARY, from)).toEqual([]);

@@ -190,6 +190,10 @@ describe("the grouped example on e3 (#1710)", () => {
         const folder = () => [...main.querySelectorAll<HTMLElement>(`${rowAt(entry("folders", "H-101", "F-101-1"))} [data-cell]`)];
         await waitFor(() => expect(folder().length).toBeGreaterThan(0), { timeout: 10_000 });
         expect(folder().some((cell) => /% booked/.test(cell.getAttribute("aria-label") ?? ""))).toBe(true);
+        // Empty columns on count-shaded rows (bays, guillotines) draw nothing (#1816): no count tile prints "0".
+        const heatLabels = [...main.querySelectorAll<HTMLElement>("[data-plan-row] [data-plan-heat-label]")].map((label) => (label.textContent ?? "").trim());
+        expect(heatLabels.length).toBeGreaterThan(0);
+        expect(heatLabels).not.toContain("0");
         expect(drawn()).toBe(0);
         await settle();
         expect(searched()).toEqual(atMonth);

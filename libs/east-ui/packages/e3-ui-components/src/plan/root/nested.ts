@@ -566,10 +566,15 @@ interface Totals {
 /**
  * One row's shading over the buckets: the totals of the summary tiles inside
  * each bucket — a tile that divides the bucket lies wholly inside it — as the
- * share booked, how many items touch it, or their values folded.
+ * share booked, how many items touch it, or their values folded. For a count
+ * shade, empty buckets (`count === 0`) are omitted so columns with nothing in
+ * them draw nothing (#1816).
+ *
+ * @internal
  */
-function shadesOf(tiles: ReadonlyMap<number, Totals>, buckets: readonly ScheduleCellBucket[], shade: Use["shade"]): Shade[] {
-    return buckets.map(({ start, end }): Shade => {
+export function nestedShadesOf(tiles: ReadonlyMap<number, Totals>, buckets: readonly ScheduleCellBucket[], shade: Use["shade"]): Shade[] {
+    const out: Shade[] = [];
+    for (const { start, end } of buckets) {
         let count = 0;
         let ms = 0;
         let sum = 0;
@@ -588,13 +593,23 @@ function shadesOf(tiles: ReadonlyMap<number, Totals>, buckets: readonly Schedule
                 if (at > lastAt) { lastAt = at; last = t.values.last; }
             }
         }
-        if (shade.type === "booked") return { at: new Date(start), value: some(Math.min(1, ms / (end - start))) };
-        if (shade.type === "count") return { at: new Date(start), value: some(count) };
-        if (count === 0) return { at: new Date(start), value: none };
+        if (shade.type === "booked") {
+            out.push({ at: new Date(start), value: some(Math.min(1, ms / (end - start))) });
+            continue;
+        }
+        if (shade.type === "count") {
+            if (count > 0) out.push({ at: new Date(start), value: some(count) });
+            continue;
+        }
+        if (count === 0) {
+            out.push({ at: new Date(start), value: none });
+            continue;
+        }
         const fold = shade.value.type;
         const value = fold === "count" ? count : fold === "sum" ? sum : fold === "mean" ? sum / count : fold === "min" ? min : fold === "max" ? max : last;
-        return { at: new Date(start), value: value === undefined || !Number.isFinite(value) ? none : some(value) };
-    });
+        out.push({ at: new Date(start), value: value === undefined || !Number.isFinite(value) ? none : some(value) });
+    }
+    return out;
 }
 
 /** The no-data hatch over the buckets: a row past the cap that no totals shade at this resolution. */
@@ -948,7 +963,7 @@ class NestedCellsReader {
         const shading = new SortedMap<string, SortedMap<string, Shade[]>>([], compareString);
         for (const [key, rows] of shades) {
             const use = series.get(key)!;
-            shading.set(key, new SortedMap([...rows].map(([path, tiles]) => [path, shadesOf(tiles, buckets, use.shade)] as const), compareString));
+            shading.set(key, new SortedMap([...rows].map(([path, tiles]) => [path, nestedShadesOf(tiles, buckets, use.shade)] as const), compareString));
         }
         // A place past the cap no totals shade at this resolution: its rows hatched, and the notice — the rows laid out, and the pinned.
         const shown = [...pinnedRows(args.index), ...args.visible];
