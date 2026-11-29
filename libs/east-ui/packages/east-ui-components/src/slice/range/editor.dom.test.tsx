@@ -86,7 +86,7 @@ test.each([true, false])("date drafts offer a start and calendar duration withou
     const view = render(editor(props));
     const start = screen.getByRole("group", { name: "Due from" });
     expect(within(start).queryByRole("spinbutton", { name: /hour/i })).toBeNull();
-    expect(screen.queryByRole("group", { name: "Due until" })).toBeNull();
+    expect(screen.queryByRole("group", { name: "Due to" })).toBeNull();
     expect(onApply).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "1 month" }));
     // A late domain read must not overwrite a duration the user has chosen.
@@ -100,7 +100,46 @@ test.each([true, false])("date drafts offer a start and calendar duration withou
     fireEvent.click(screen.getByRole("button", { name: "Apply" }));
     expect(onApply).toHaveBeenLastCalledWith(props.defaultFrom, print(new Date(end)));
     fireEvent.click(screen.getByRole("button", { name: "Custom" }));
-    expect(screen.getByRole("group", { name: exclusive ? "Due until" : "Due to" })).toBeTruthy();
+    expect(screen.getByRole("group", { name: "Due to" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Include time" }));
     expect(within(start).getByRole("spinbutton", { name: /hour/i })).toBeTruthy();
+});
+
+test("exclusive date ranges display and edit the last included day ('To 29/11' / 'Through …') while keeping the stored exclusive end timestamp (#1819)", async () => {
+    const print = printFor(DateTimeType);
+    const onApply = vi.fn();
+    render(editor({
+        kind: "datetime", label: "Dates", exclusive: true, onApply,
+        from: print(new Date("2026-11-02T00:00:00.000Z")),
+        to: print(new Date("2026-11-30T00:00:00.000Z")),
+    }));
+    // Label and hint name the last included day (Nov 29), never "Until (exclusive)" / Nov 30.
+    expect(screen.getByText("To")).toBeTruthy();
+    expect(screen.queryByText(/Until \(exclusive\)/i)).toBeNull();
+    expect(screen.queryByText(/excluded/i)).toBeNull();
+    expect(screen.getByText(/^Through /)).toBeTruthy();
+    expect(screen.getByText(/Nov 29, 2026/)).toBeTruthy();
+    const to = screen.getByRole("group", { name: "Dates to" });
+    expect(within(to).getByRole("spinbutton", { name: /day/i }).getAttribute("aria-valuenow")).toBe("29");
+    expect(within(to).getByRole("spinbutton", { name: /month/i }).getAttribute("aria-valuenow")).toBe("11");
+    // Applying without editing keeps the exact stored exclusive end timestamp.
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+    expect(onApply).toHaveBeenLastCalledWith(print(new Date("2026-11-02T00:00:00.000Z")), print(new Date("2026-11-30T00:00:00.000Z")));
+    // Editing the included end day to 25/11 stores the exclusive midnight of 26/11.
+    await user.click(within(to).getByRole("spinbutton", { name: /day/i }));
+    await user.keyboard("25");
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+    expect(onApply).toHaveBeenLastCalledWith(print(new Date("2026-11-02T00:00:00.000Z")), print(new Date("2026-11-26T00:00:00.000Z")));
+    // Same-day Start = To (02/11) is valid and stores [02/11, 03/11).
+    await user.click(within(to).getByRole("spinbutton", { name: /day/i }));
+    await user.keyboard("02");
+    const apply = screen.getByRole("button", { name: "Apply" }) as HTMLButtonElement;
+    expect(apply.disabled).toBe(false);
+    await user.click(apply);
+    expect(onApply).toHaveBeenLastCalledWith(print(new Date("2026-11-02T00:00:00.000Z")), print(new Date("2026-11-03T00:00:00.000Z")));
+    // Setting To before Start (01/11) disables Apply.
+    await user.click(within(to).getByRole("spinbutton", { name: /day/i }));
+    await user.keyboard("01");
+    expect(apply.disabled).toBe(true);
 });
