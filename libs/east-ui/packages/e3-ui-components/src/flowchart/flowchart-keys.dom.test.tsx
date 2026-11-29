@@ -680,11 +680,10 @@ test("the bakery's new step starts as a whole loaf, never Sliced at 0, under the
     await settle();
     await addStateNamed(c, "1", "Shape");
     expect(node(c, "41")?.hasAttribute("data-selected")).toBe(true);
-    // The portion's choice made, by its words, and the block of the chosen case's fields: a whole loaf has none.
-    const choices = () => [...field(c, "portion").querySelectorAll<HTMLElement>("[data-field-choice=radio] [data-scope=radio-group][data-part=item]")];
-    const chosen = () => choices().find((item) => item.matches("[data-state=checked]"))?.textContent ?? null;
+    // The portion's choice made (a data-bearing variant renders as a Select), by its words, and the block of the chosen case's fields: a whole loaf has none.
+    const chosen = () => field(c, "portion").querySelector("[data-scope=select][data-part=value-text]")?.textContent ?? null;
     expect([chosen(), panel(c).querySelector("[data-field-block='portion']")]).toEqual(["Whole loaf", null]);
-    await gesture(() => { fireEvent.click(choices().find((item) => item.textContent === "Sliced")!.querySelector("input")!); });
+    await choose(c, "portion", "Sliced");
     expect([chosen(), within(field(c, "portion.sliced")).getByRole<HTMLInputElement>("spinbutton").value]).toEqual(["Sliced", "1"]);
     expect(await save()).toEqual([ex.bakerySteps.name]);
     const shaped = [...(await h.read(ex.bakerySteps))].find(([key]) => equalFor(IntegerType)(key, 41n));

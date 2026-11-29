@@ -47,10 +47,15 @@ const stepKinds = East.function([], ArrayType(Schedule.Types.PlanKind), ($) => {
         setup: {
             name: "Setup", icon: "wrench", draw: "marks", title: (_step, _key, setup) => East.str`${setup.plates} plates`,
             start: "start", end: "end", resource: { field: "on", of: { press: "presses" } },
+            fields: { plates: Schedule.field.number({ label: "Plates", min: 1n }) },
         },
         run: {
             name: "Run", icon: "print", title: (_step, _key, run) => run.title, start: "start", end: "end",
             resource: { field: "on", of: { press: "presses" } },
+            fields: {
+                title: Schedule.field.text({ label: "Title" }),
+                sheets: Schedule.field.number({ label: "Sheets", unit: "sheets", min: 0 }),
+            },
             templates: [
                 { key: "proof", name: "Proof run", duration: variant("hours", 1), values: { state: variant("confirmed", null), kind: variant("run", { title: "Proof", sheets: 100 }) } },
                 { key: "astray", name: "A setup", duration: variant("hours", 1), values: { state: variant("confirmed", null), kind: variant("setup", { plates: 2n }) } },
@@ -59,6 +64,7 @@ const stepKinds = East.function([], ArrayType(Schedule.Types.PlanKind), ($) => {
         shift: {
             name: "Shift", icon: "users", draw: "cards", title: (_step, _key, shift) => East.str`Crew of ${shift.people}`,
             start: "start", end: "end", resource: { field: "on", of: { crew: "crews" } },
+            fields: { people: Schedule.field.number({ label: "Crew size", min: 1n }) },
         },
     }, { state: "state" });
     return [kinds.setup.buildPlan("setup"), kinds.run.buildPlan("run"), kinds.shift.buildPlan("shift")];
@@ -187,6 +193,28 @@ describe("the kinds of one record's cases (#1769)", () => {
         // What a series index files a press's events under: its case of `on`; none for a crew.
         expect([keyTextEqual(run.seriesKey(some({ kind: "presses", key: "pa" })), some(printOn(variant("press", "pa")))),
             keyTextEqual(run.seriesKey(some({ kind: "crews", key: "c1" })), none)]).toEqual([true, true]);
+    });
+
+    test("each case's inspector form omits the fixed discriminator and sibling cases, exposing and writing only its active case's fields", async () => {
+        const [setup, run, shift] = await builtKinds();
+        // Plan's inspector filters out `roles.state` at render time; the kind's own specs omit the discriminator (`kind`) and every sibling case.
+        const paths = (kind: PlanKind) => kind.fields.filter((spec) => spec.path[0] !== "state").map((spec) => [spec.path.join("."), spec.label]);
+        expect(paths(setup)).toEqual([["kind.setup.plates", "Plates"]]);
+        expect(paths(run)).toEqual([["kind.run.title", "Title"], ["kind.run.sheets", "Sheets"]]);
+        expect(paths(shift)).toEqual([["kind.shift.people", "Crew size"]]);
+        // Editing an active case's field succeeds; attempting to rewrite the discriminator itself is refused.
+        const stored = await h.read(steps);
+        const k2Row = stored.get("k2")!;
+        const k2 = encodeStep(k2Row);
+        const edited = run.write([{
+            id: "k2", entry: k2, gesture: variant("field", { path: ["kind", "run", "title"], value: encodeBeast2For(StringType)("Revised run") }),
+        }])[0]!;
+        expect(edited.type).toBe("some");
+        if (edited.type === "some") expect(decodeStep(edited.value).kind).toEqual(variant("run", { title: "Revised run", sheets: k2Row.kind.type === "run" ? k2Row.kind.value.sheets : 0 }));
+        const switched = run.write([{
+            id: "k2", entry: k2, gesture: variant("field", { path: ["kind"], value: encodeBeast2For(Step.fields.kind)(variant("setup", { plates: 3n })) }),
+        }])[0]!;
+        expect(switched.type).toBe("none");
     });
 });
 

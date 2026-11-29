@@ -935,14 +935,14 @@ describe("FieldForm — a variant whose cases hold data, a block under its choic
         const block = (key: string) => utils.container.querySelector<HTMLElement>(`[data-field-block="${key}"]`);
         return { ...utils, edits, field, block };
     }
-    const radios = (el: HTMLElement) => within(el).getAllByRole("radio") as HTMLInputElement[];
-    const labelsOf = (el: HTMLElement) => [...el.querySelectorAll("[data-scope=radio-group][data-part=item-text]")].map((t) => t.textContent);
     const keysIn = (el: Element) => [...el.querySelectorAll("[data-field]")].map((f) => f.getAttribute("data-field"));
 
-    test("the case held has its fields in a block right under its choice; another chosen starts its value, each field at its start, and the block follows; an empty case is the choice alone", async () => {
+    test("the case held has its fields in a block right under its select choice; another chosen starts its value, each field at its start, and the block follows; an empty case is the choice alone", async () => {
         const { container, edits, field, block } = mountPiece(STAINED);
-        expect(labelsOf(field("finish"))).toEqual(["Bare", "Stain", "Paint"]);
-        expect(radios(field("finish")).map((r) => r.checked)).toEqual([false, true, false]);
+        // Data-bearing variants render as a full-width Select (not radios), with the active case's fields in a block below.
+        expect(field("finish").querySelector("[data-field-choice=radio]")).toBeNull();
+        expect(chosenOf(field, "finish")).toBe("Stain");
+        expect(await open(field("finish"))).toEqual(["Bare", "Stain", "Paint"]);
         expect(field("finish").nextElementSibling).toBe(block("finish"));
         expect(keysIn(block("finish")!)).toEqual(["finish.stain"]);
         expect(field("finish.stain").querySelector("label")!.textContent).toBe("Shade");
@@ -950,24 +950,24 @@ describe("FieldForm — a variant whose cases hold data, a block under its choic
         expect(keysIn(container)).toEqual(["finish", "finish.stain", "bench", "spare", "slot", "name"]);
 
         // A paint: its coats at their least, its colour empty, its gloss East's first case — matt, empty, no block.
-        await act(async () => { fireEvent.click(radios(field("finish"))[2]!); });
-        await settle();
+        await choose("Paint");
         expectEdit(edits, "finish", equalFor(Finish), variant("paint", { colour: "", coats: 2n, gloss: variant("matt", null) }));
         expect(keysIn(block("finish")!)).toEqual(["finish.paint.coats", "finish.paint.colour", "finish.paint.gloss"]);
-        expect(labelsOf(field("finish.paint.gloss"))).toEqual(["Matt", "Sheen"]);
+        expect(field("finish.paint.gloss").querySelector("[data-field-choice=radio]")).toBeNull();
+        expect(chosenOf(field, "finish.paint.gloss")).toBe("Matt");
         expect(block("finish.paint.gloss")).toBeNull();
 
         // A sheen: a block of its own inside the paint's.
         edits.length = 0;
-        await act(async () => { fireEvent.click(radios(field("finish.paint.gloss"))[1]!); });
-        await settle();
+        expect(await open(field("finish.paint.gloss"))).toEqual(["Matt", "Sheen"]);
+        await choose("Sheen");
         expectEdit(edits, "finish.paint.gloss", equalFor(Gloss), variant("sheen", 0));
         expect(block("finish")!.contains(block("finish.paint.gloss"))).toBe(true);
         expect(keysIn(block("finish.paint.gloss")!)).toEqual(["finish.paint.gloss.sheen"]);
 
         edits.length = 0;
-        await act(async () => { fireEvent.click(radios(field("finish"))[0]!); });
-        await settle();
+        await open(field("finish"));
+        await choose("Bare");
         expectEdit(edits, "finish", equalFor(Finish), variant("bare", null));
         expect(container.querySelector("[data-field-block]")).toBeNull();
         expect(keysIn(container)).toEqual(["finish", "bench", "spare", "slot", "name"]);
@@ -995,8 +995,8 @@ describe("FieldForm — a variant whose cases hold data, a block under its choic
         const { container, field } = mountPiece({ ...PAINTED, finish: variant("paint", { colour: "Sage", coats: 2n, gloss: variant("matt", null) }) }, { baseline: PAINTED });
         const tinted = () => [...container.querySelectorAll("[data-field][data-dirty]")].map((el) => el.getAttribute("data-field"));
         expect(tinted()).toEqual(["finish.paint.colour"]);
-        await act(async () => { fireEvent.click(radios(field("finish"))[1]!); });
-        await settle();
+        await open(field("finish"));
+        await choose("Stain");
         expect(tinted()).toEqual(["finish", "finish.stain"]);
     });
 

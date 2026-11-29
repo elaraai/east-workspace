@@ -20,7 +20,7 @@
  * | `number` | `IntegerInput` or `FloatInput`, by the field's type: moved by its step within its bounds, and never clamped to them; its unit and bounds in the help line; a value they don't hold said once, in the tone its host says it in (`breaches`) — the help line, or where the field prints its value the bound in their words, on a line of its own in it (`fieldBreaches`, #1585) |
  * | `checkbox` | `Checkbox` |
  * | `datetime` | `DateTimeInput` |
- * | `select` | `RadioGroup` of the variant's cases while it has up to four, Not set first for an Option (#1473); `Select` past four; a case holding data, its fields in a block under the choice |
+ * | `select` | `RadioGroup` of the variant's empty cases while it has up to four, Not set first for an Option (#1473); `Select` past four or whenever a case holds data, with the active case's fields in a block under the choice |
  * | `reference` | `Select` of the host's choices for its keyed set, Unassigned first for an Option — a String field's in the order the host gives them, any other field's in its keys' order at its type, never their text's (#1584); a key held as its text — a String as itself, any other key as East prints it, read back at the field's type — and a choice that reads as none of the field's values, chosen, saying so under the field |
  * | `tags` | `TagsInput`, its options suggested; a Set field's values held once, in East's order; a tag typed is one on Enter, or as the keyboard leaves its box |
  * | `checklist` | a `StringInput` adding an item on Enter, the items done of all in the help line, and a `Checkbox` per item, labelled with its text, each with its remove |
@@ -1166,9 +1166,10 @@ const FieldRow = memo(function FieldRow({
         : control.type === "FloatInput" ? <EastChakraFloatInput value={control.value} onText={live ? undefined : typedText} clampOnBlur={false} />
             : <EastChakraComponent value={control} storageKey={`fieldForm.${key}.control`} />;
 
-    // A choice of up to four cases is a radio group, each in view, chosen at once; past four, the select above.
+    // A choice of up to four empty cases is a radio group, each in view, chosen at once;
+    // past four, or whenever any case holds data (whose block draws underneath), the full-width select above.
     const radio = ((): RadioGroupValue | undefined => {
-        if (printed || own !== undefined || editor.type !== "select" || editor.value.length > RADIO_MAX) return undefined;
+        if (printed || own !== undefined || editor.type !== "select" || under !== undefined || editor.value.length > RADIO_MAX) return undefined;
         return {
             ...RADIO,
             value: held !== undefined ? (held as variant).type as string : spec.optional ? NONE_CHOICE : "",
