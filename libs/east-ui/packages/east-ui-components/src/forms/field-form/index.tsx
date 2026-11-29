@@ -24,7 +24,7 @@
  * | `reference` | `Select` of the host's choices for its keyed set, Unassigned first for an Option — a String field's in the order the host gives them, any other field's in its keys' order at its type, never their text's (#1584); a key held as its text — a String as itself, any other key as East prints it, read back at the field's type — and a choice that reads as none of the field's values, chosen, saying so under the field |
  * | `tags` | `TagsInput`, its options suggested; a Set field's values held once, in East's order; a tag typed is one on Enter, or as the keyboard leaves its box |
  * | `checklist` | a `StringInput` adding an item on Enter, the items done of all in the help line, and a `Checkbox` per item, labelled with its text, each with its remove |
- * | `readonly` | the value printed, in a read-only `StringInput` |
+ * | `readonly` | the value printed, as plain text |
  *
  * What is typed — a text, a number, a date — is one edit when the focus
  * leaves the field, or on Enter, as typing in a cell is; Esc puts it back. A
@@ -1038,11 +1038,15 @@ const FieldRow = memo(function FieldRow({
         if (value !== undefined) emit(variant(next, startAt(value, [...spec.path, next], under ?? NO_SPECS)));
     };
 
-    // A value printed for a person: read only, or under the host's own control.
+    // A value printed for a person: read only (as plain text, #1815), or under the host's own control.
     const printedText = printed || own !== undefined ? printOf(inner, held, editor, options, words) : undefined;
+    const plainText = own !== undefined ? undefined
+        : printed ? (printedText as string)
+            : editor.type === "checklist" && readOnly ? m.checklistCount({ done: words.number(done), total: words.number(items.length) })
+                : undefined;
     const control = ((): Control => {
         const printedValue = (text: string): Control => variant("StringInput", { ...STRING_INPUT, value: text, style: INPUT_STYLE });
-        if (printed || own !== undefined) return printedValue(printedText as string);
+        if (printed || own !== undefined || plainText !== undefined) return printedValue(plainText ?? (printedText as string));
         // No value — an empty Option, or a draft's field not given — in an input that cannot show none: Set gives it one.
         if (held === undefined && editor.type !== "text" && editor.type !== "select" && editor.type !== "reference") {
             return variant("StringInput", { ...STRING_INPUT, placeholder: some(m.notSet()), disabled: some(true), style: INPUT_STYLE });
@@ -1161,12 +1165,14 @@ const FieldRow = memo(function FieldRow({
                 });
         }
     })();
-    // Its input: a number's drawn here, its box telling the field its text as each change lands — but in a live form,
-    // whose host reads the box itself — and keeping a number its bounds don't hold as the keyboard leaves it, for the
-    // field to say: a stored one the keyboard only passes through is no edit. Any other through the dispatcher.
-    const input = control.type === "IntegerInput" ? <EastChakraIntegerInput value={control.value} onText={live ? undefined : typedText} clampOnBlur={false} />
-        : control.type === "FloatInput" ? <EastChakraFloatInput value={control.value} onText={live ? undefined : typedText} clampOnBlur={false} />
-            : <EastChakraComponent value={control} storageKey={`fieldForm.${key}.control`} />;
+    // Its input: plain text for read-only fields (#1815); a number's drawn here, its box telling the field its text as
+    // each change lands — but in a live form, whose host reads the box itself — and keeping a number its bounds don't
+    // hold as the keyboard leaves it, for the field to say: a stored one the keyboard only passes through is no edit.
+    // Any other through the dispatcher.
+    const input = plainText !== undefined ? <Box as="span" css={styles.value} data-field-value="">{plainText}</Box>
+        : control.type === "IntegerInput" ? <EastChakraIntegerInput value={control.value} onText={live ? undefined : typedText} clampOnBlur={false} />
+            : control.type === "FloatInput" ? <EastChakraFloatInput value={control.value} onText={live ? undefined : typedText} clampOnBlur={false} />
+                : <EastChakraComponent value={control} storageKey={`fieldForm.${key}.control`} />;
 
     // A choice of up to four empty cases is a radio group, each in view, chosen at once;
     // past four, or whenever any case holds data (whose block draws underneath), the full-width select above.
@@ -1227,7 +1233,7 @@ const FieldRow = memo(function FieldRow({
     // the rest. A reference's choices are the host's, as long as its names are.
     const chosen = !printed && own === undefined && held !== undefined && (editor.type === "select" || editor.type === "reference")
         ? printOf(inner, held, editor, options, words) : undefined;
-    const whole = own !== undefined ? undefined : printedText ?? chosen ?? (editor.type === "text" ? (held ?? "") as string : undefined);
+    const whole = own !== undefined ? undefined : plainText ?? chosen ?? (editor.type === "text" ? (held ?? "") as string : undefined);
     // Beside an input that cannot show none: Set while it holds no value, and an Option's Clear while it does.
     const side = own !== undefined || printed || readOnly || editor.type === "text" || editor.type === "select" || editor.type === "reference" ? undefined
         : held === undefined ? "set" : spec.optional ? "clear" : undefined;

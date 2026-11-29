@@ -415,10 +415,10 @@ describe("a published day", () => {
         const section = details(c).querySelector<HTMLElement>("[data-allocation-bin-section]")!;
         expect(section.querySelector("[data-allocation-stepper]")).toBeNull();
         expect(within(section).queryAllByRole("radio")).toHaveLength(0);
-        /** A field as the form draws it: its editor, whether its box is read only, and what it prints. */
+        /** A field as the form draws it: its editor, whether it renders as plain text with no input, and what it prints. */
         const field = (name: string) => {
             const el = section.querySelector<HTMLElement>(`[data-field="${name}"]`)!;
-            return [el.getAttribute("data-editor"), el.querySelector("input")?.readOnly, el.querySelector("input")?.value];
+            return [el.getAttribute("data-editor"), el.querySelector("input") === null, el.querySelector("[data-field-value]")?.textContent];
         };
         expect(field("lane")).toEqual(["readonly", true, "B-1"]);
         expect(field("at")).toEqual(["readonly", true, formatters().dateTime(new Date(Date.UTC(2027, 4, 4, 6, 15)))]);

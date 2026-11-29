@@ -210,8 +210,10 @@ describe("FieldForm — each field the shared Field around the shared input its 
         // A number's help line: the author's, then its bounds and unit.
         expect(field("crew").querySelector("[data-part=helper-text]")!.textContent).toBe("On the job at once · 1–20 people");
         expect(field("length").querySelector("[data-part=helper-text]")!.textContent).toBe("in m · step 0.5");
-        // Anything else is printed, as East prints it.
-        expect((within(field("stock")).getByRole("textbox") as HTMLInputElement).value).toBe(printFor(DictType(StringType, IntegerType))(JOB.stock));
+        // Anything else is printed as plain text, not an input box (#1815).
+        expect(within(field("stock")).queryByRole("textbox")).toBeNull();
+        expect(field("stock").querySelector("input")).toBeNull();
+        expect(field("stock").querySelector("[data-field-value]")!.textContent).toBe(printFor(DictType(StringType, IntegerType))(JOB.stock));
     });
 
     test("each control is named by its Field's label, as the shared Ark inputs are; the label holds no key, no word for the people a builder is for", () => {
@@ -220,7 +222,8 @@ describe("FieldForm — each field the shared Field around the shared input its 
         expect(field("crew").querySelector("[data-field-key]")).toBeNull();
         expect(namesOf(field("task"), "textbox")).toEqual(["Task"]);
         expect(namesOf(field("site.room"), "textbox")).toEqual(["Room"]);
-        expect(namesOf(field("stock"), "textbox")).toEqual(["Stock"]);
+        expect(field("stock").querySelector("label")!.textContent).toBe("Stock");
+        expect(within(field("stock")).queryByRole("textbox")).toBeNull();
         expect(namesOf(field("crew"), "spinbutton")).toEqual(["Crew"]);
         expect(namesOf(field("length"), "spinbutton")).toEqual(["Length"]);
         expect(namesOf(field("status"), "combobox")).toEqual(["Status"]);
@@ -414,13 +417,12 @@ describe("FieldForm — each field the shared Field around the shared input its 
         expect(edits).toEqual([]);
     });
 
-    test("read-only, every value is printed; tags and a checklist keep their shape without their controls; no Set or Clear", () => {
+    test("read-only, every value is printed as plain text; tags and a checklist keep their shape without their controls; no Set or Clear", () => {
         const { field, container } = mount({ readOnly: true });
         const words = formatters(LOCALE);
         const printed = (key: string) => {
-            const input = within(field(key)).getByRole("textbox") as HTMLInputElement;
-            expect(input.readOnly).toBe(true);
-            return input.value;
+            expect(within(field(key)).queryByRole("textbox")).toBeNull();
+            return field(key).querySelector("[data-field-value]")!.textContent;
         };
         expect(printed("task")).toBe("Hang doors");
         expect(printed("crew")).toBe("4");
@@ -665,7 +667,8 @@ describe("FieldForm — a choice of up to four cases is a radio group, past four
         expect(radios(field("severity")).map((r) => r.checked)).toEqual([false, false]);
         cleanup();
         const { field: printed } = mountAlert({ changes: "", severity: variant("high", null), priority: none, status: variant("done", null) }, true);
-        expect((within(printed("severity")).getByRole("textbox") as HTMLInputElement).value).toBe("High");
+        expect(within(printed("severity")).queryByRole("textbox")).toBeNull();
+        expect(printed("severity").querySelector("[data-field-value]")!.textContent).toBe("High");
         expect(printed("severity").querySelector("[data-scope=radio-group]")).toBeNull();
     });
 });
@@ -1002,7 +1005,10 @@ describe("FieldForm — a variant whose cases hold data, a block under its choic
 
     test("read only, the choice prints its case's words and the block its fields", () => {
         const { container, field } = mountPiece({ ...PAINTED, finish: variant("paint", { colour: "Teal", coats: 3n, gloss: variant("sheen", 0.4) }) }, { readOnly: true });
-        const printed = (key: string) => (within(field(key)).getByRole("textbox") as HTMLInputElement).value;
+        const printed = (key: string) => {
+            expect(within(field(key)).queryByRole("textbox")).toBeNull();
+            return field(key).querySelector("[data-field-value]")!.textContent;
+        };
         expect(["finish", "finish.paint.colour", "finish.paint.coats", "finish.paint.gloss", "finish.paint.gloss.sheen"].map(printed))
             .toEqual(["Paint", "Teal", "3", "Sheen", formatters(LOCALE).number(0.4)]);
         expect(container.querySelector("[data-scope=radio-group]")).toBeNull();
@@ -1027,7 +1033,10 @@ describe("FieldForm — a variant whose cases hold data, a block under its choic
         expectEdit(edits, "slot", equalFor(DateTimeType), AFTERNOON);
         cleanup();
         const { field: printed } = mountPiece(STAINED, { readOnly: true });
-        expect(["bench", "spare", "slot"].map((key) => (within(printed(key)).getByRole("textbox") as HTMLInputElement).value)).toEqual(["Bench 9", "—", "Morning"]);
+        expect(["bench", "spare", "slot"].map((key) => {
+            expect(within(printed(key)).queryByRole("textbox")).toBeNull();
+            return printed(key).querySelector("[data-field-value]")!.textContent;
+        })).toEqual(["Bench 9", "—", "Morning"]);
     });
 });
 
