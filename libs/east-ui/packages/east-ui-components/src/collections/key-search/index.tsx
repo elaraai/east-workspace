@@ -148,6 +148,11 @@ export interface DatasetKeySearchProps {
      *  or a step shows, and `''` when the clear button empties it: a host that
      *  keeps the search (#1120). */
     onInputChange?: ((text: string) => void) | undefined;
+    /** Told when a pick lands (`true`) versus when text is typed, cleared,
+     *  stepped or reverted to what was typed (`false`): what lets a folded
+     *  toolbar icon drop its active highlight once a pick has landed and its
+     *  popover is closed (#1812). */
+    onPickChange?: ((picked: boolean) => void) | undefined;
     /**
      * Moves when the source moved to another snapshot (#1199): a query the box
      * holds is asked again (`onFind(query, true)`), its text kept, so its
@@ -183,7 +188,7 @@ function phoneWords(label: string): { key: string; note: string } {
  * @returns the search combobox with its match count, range navigation and
  *   clear affordance
  */
-export const DatasetKeySearch = memo(function DatasetKeySearch({ keyType, onFind, onListRange, onJump, onClear, onInputChange, requery, relist, label, browseQuery, noMatchesText, phone }: DatasetKeySearchProps) {
+export const DatasetKeySearch = memo(function DatasetKeySearch({ keyType, onFind, onListRange, onJump, onClear, onInputChange, onPickChange, requery, relist, label, browseQuery, noMatchesText, phone }: DatasetKeySearchProps) {
     // The combobox's recipe made once for the theme (#1398, CL9): the box is drawn again with its builder's toolbar.
     const styles = useSlotStyles('combobox', { size: 'xs' });
     const phoneStyles = useSlotStyles('keySearchPhone');
@@ -234,8 +239,9 @@ export const DatasetKeySearch = memo(function DatasetKeySearch({ keyType, onFind
         const text = typedRef.current;
         setShown({ value: text, seq: ++shownSeqRef.current });
         setTyped(text !== '');
+        onPickChange?.(false);
         onInputChange?.(text);
-    }, [onInputChange]);
+    }, [onInputChange, onPickChange]);
 
     /** Whether a row holds the match the box shows: the text its host gives it now, read through the list. */
     const holdsAt = useCallback(async (row: number, text: string): Promise<boolean> => {
@@ -351,6 +357,7 @@ export const DatasetKeySearch = memo(function DatasetKeySearch({ keyType, onFind
 
     const handleInput = useCallback((text: string) => {
         clearTimeout(debounceRef.current);
+        onPickChange?.(false);
         onInputChange?.(text);
         setTyped(text !== '');
         // What is typed is the box's text now: a match still being read is not shown over it.
@@ -385,7 +392,7 @@ export const DatasetKeySearch = memo(function DatasetKeySearch({ keyType, onFind
         setHint(null);
         setLoading(true);
         debounceRef.current = setTimeout(() => runFind(parsed.query), FIND_DEBOUNCE_MS);
-    }, [keyType, runFind, resetQueryState, onClear, onInputChange, open, browseQuery]);
+    }, [keyType, runFind, resetQueryState, onClear, onInputChange, onPickChange, open, browseQuery]);
 
     const handleOpen = useCallback((next: boolean) => {
         setOpen(next);
@@ -405,8 +412,9 @@ export const DatasetKeySearch = memo(function DatasetKeySearch({ keyType, onFind
         setShown(undefined);
         setResetSeq((s) => s + 1);
         onClear?.();
+        onPickChange?.(false);
         onInputChange?.('');
-    }, [resetQueryState, onClear, onInputChange]);
+    }, [resetQueryState, onClear, onInputChange, onPickChange]);
 
     /** Shows the match a pick or a step jumped to in the box: its row's text, read through the list when the popup holds none. */
     const showMatch = useCallback((row: number) => {
@@ -435,9 +443,10 @@ export const DatasetKeySearch = memo(function DatasetKeySearch({ keyType, onFind
     const commit = useCallback((row: number, how: KeySearchJump) => {
         onJump(row, how);
         placedRef.current = true;
+        onPickChange?.(how === 'pick');
         if (range !== null) setActiveIdx(row - range.row);
         showMatch(row);
-    }, [onJump, range, showMatch]);
+    }, [onJump, onPickChange, range, showMatch]);
 
     const step = useCallback((delta: number) => {
         if (range === null || !range.found) return;

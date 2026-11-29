@@ -288,3 +288,100 @@ test("the final form shares the search popover with host controls and preserves 
     const input = screen.getByPlaceholderText("Find a job");
     await waitFor(() => expect(document.activeElement).toBe(input));
 });
+
+test("the folded icon is highlighted while an unpicked query stands, drops to neutral once a pick has landed and the popover is closed, and still keeps foldsLast (#1812)", async () => {
+    const source = search();
+    const view = mount(154, source);
+    expect(view.form()).toBe("1");
+    const icon = () => view.container.querySelector<HTMLElement>('[data-key-search="icon"]')!;
+    const neutralClass = icon().className;
+    expect(icon().hasAttribute("data-active")).toBe(false);
+
+    // Open popover and type without picking, then close: an unpicked query stands, so the icon lights up (brand tone).
+    await act(async () => { fireEvent.click(icon()); });
+    const popover = () => document.querySelector<HTMLElement>('[data-key-search="popover"]')!;
+    await waitFor(() => expect(popover()).not.toBeNull());
+    const input = popover().querySelector<HTMLInputElement>("input")!;
+    await userEvent.type(input, "key");
+    await waitFor(() => expect(screen.getByText("key-100")).toBeTruthy());
+    // Close the popover without picking.
+    await act(async () => { fireEvent.click(icon()); });
+    await waitFor(() => expect(icon().getAttribute("data-state")).toBe("closed"));
+    expect(icon().className).not.toBe(neutralClass);
+    expect(icon().hasAttribute("data-active")).toBe(true);
+
+    // Re-open, pick a match, then close: once a pick has landed and the popover is closed, the icon returns to neutral.
+    await act(async () => { fireEvent.click(icon()); });
+    await waitFor(() => expect(icon().getAttribute("data-state")).toBe("open"));
+    await act(async () => { fireEvent.keyDown(input, { key: "Enter" }); });
+    await waitFor(() => expect(source.jumps).toEqual([100]));
+    await act(async () => { fireEvent.click(icon()); });
+    await waitFor(() => expect(icon().getAttribute("data-state")).toBe("closed"));
+    expect(icon().className).toBe(neutralClass);
+    expect(icon().hasAttribute("data-active")).toBe(false);
+
+    // foldsLast still holds while the picked match stands: widening the row keeps it folded to its icon (26 Oct 2026 rule).
+    view.resize(510);
+    expect(view.form()).toBe("1");
+
+    // Re-opening and typing a new query without picking lights the icon again once closed.
+    await act(async () => { fireEvent.click(icon()); });
+    await waitFor(() => expect(icon().getAttribute("data-state")).toBe("open"));
+    await userEvent.clear(input);
+    await userEvent.type(input, "other");
+    await waitFor(() => expect(within(popover()).getByText("3 matches")).toBeTruthy());
+    await act(async () => { fireEvent.click(icon()); });
+    await waitFor(() => expect(icon().getAttribute("data-state")).toBe("closed"));
+    expect(icon().className).not.toBe(neutralClass);
+    expect(icon().hasAttribute("data-active")).toBe(true);
+});
+
+test("a pick landed in the wide box folds to a neutral icon when narrowed while keeping foldsLast (#1812)", async () => {
+    const source = search();
+    const view = mount(510, source);
+    expect(view.form()).toBe("0");
+    const input = screen.getByPlaceholderText("Find a job") as HTMLInputElement;
+    await userEvent.type(input, "key");
+    await waitFor(() => expect(screen.getByText("key-100")).toBeTruthy());
+    fireEvent.click(screen.getByText("key-100"));
+    await waitFor(() => expect(source.jumps).toEqual([100]));
+    // Close the suggestions list and narrow past the folded-peer width: the box folds to its icon.
+    await act(async () => { fireEvent.keyDown(input, { key: "Escape" }); });
+    view.resize(309);
+    await waitFor(() => expect(view.form()).toBe("1"));
+    const icon = view.container.querySelector<HTMLElement>('[data-key-search="icon"]')!;
+    expect(icon.hasAttribute("data-active")).toBe(false);
+    // Widening back keeps it folded (foldsLast still active until cleared).
+    view.resize(510);
+    expect(view.form()).toBe("1");
+});
+
+test("picking before the match text resolves asynchronously still leaves the closed folded icon neutral (#1812)", async () => {
+    let resolveList!: (labels: string[]) => void;
+    const delayed = {
+        ...search(),
+        listRange: () => new Promise<string[]>((resolve) => { resolveList = resolve; }),
+    };
+    const view = mount(154, delayed);
+    const icon = () => view.container.querySelector<HTMLElement>('[data-key-search="icon"]')!;
+    const neutralClass = icon().className;
+
+    await act(async () => { fireEvent.click(icon()); });
+    const input = await waitFor(() => {
+        const el = document.querySelector<HTMLInputElement>('[data-key-search="popover"] input');
+        if (el === null) throw new Error("no popover");
+        return el;
+    });
+    await userEvent.type(input, "key");
+    await waitFor(() => expect(screen.getByText("3 matches")).toBeTruthy());
+    // Press Enter while listRange is still in flight: jump fires now, showMatch resolves later.
+    await act(async () => { fireEvent.keyDown(input, { key: "Enter" }); });
+    await waitFor(() => expect(delayed.jumps).toEqual([100]));
+    await act(async () => { fireEvent.click(icon()); });
+    await waitFor(() => expect(icon().getAttribute("data-state")).toBe("closed"));
+    // Resolve showMatch's async listRange read after the popover closed: icon must stay neutral.
+    await act(async () => { resolveList(["key-100"]); });
+    await waitFor(() => expect(input.value).toBe("key-100"));
+    expect(icon().className).toBe(neutralClass);
+    expect(icon().hasAttribute("data-active")).toBe(false);
+});
