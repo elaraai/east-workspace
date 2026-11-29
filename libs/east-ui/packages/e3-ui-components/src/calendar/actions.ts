@@ -9,10 +9,11 @@ import type { Origin } from "@elaraai/east-ui-components";
 import type { ScheduleChange, ScheduleEditing } from "../shared/schedule/editing.js";
 import { scheduleCellId } from "../shared/schedule/cells.js";
 import { durationMinutes } from "../shared/schedule/due.js";
+import { asTimeInstant, requireTimeInstant } from "../shared/schedule/instant.js";
 import { fieldChange } from "../shared/schedule/records.js";
 import { keyRefusedText, lowerWord } from "../shared/schedule/words.js";
 import {
-    QUARTER, resourceKey, type CalendarItem, type CalendarKind, type CalendarRef, type CalendarResource, type CalendarRow, type CalendarTemplate, type CalendarValue,
+    QUARTER, itemEnd, itemStart, resourceKey, type CalendarItem, type CalendarKind, type CalendarRef, type CalendarResource, type CalendarRow, type CalendarTemplate, type CalendarValue,
 } from "./model.js";
 
 const compareDate = compareFor(DateTimeType);
@@ -42,13 +43,15 @@ export interface CalendarCommands {
 export function initialPlacement(source: CalendarSource, day: Date): CalendarPlacement {
     const template = "template" in source ? source.template : undefined;
     const item = "item" in source ? source.item : undefined;
-    const start = item?.start.type === "some" ? item.start.value : new Date(day);
-    if (item?.start.type !== "some") {
+    const existingStart = item !== undefined ? itemStart(item) : undefined;
+    const existingEnd = item !== undefined ? itemEnd(item) : undefined;
+    const start = existingStart ?? new Date(day);
+    if (existingStart === undefined) {
         const at = template?.at.type === "some" ? template.at.value : { hour: 9n, minute: 0n };
         start.setUTCHours(Number(at.hour), Number(at.minute), 0, 0);
     }
     const minutes = template === undefined ? Number(item?.minutes ?? 60n) : durationMinutes(template.duration);
-    return { start, end: item?.end.type === "some" ? item.end.value : new Date(start.getTime() + Math.max(15, minutes) * 60_000), resource: item?.resource ?? none };
+    return { start, end: existingEnd ?? new Date(start.getTime() + Math.max(15, minutes) * 60_000), resource: item?.resource ?? none };
 }
 
 /**
@@ -143,7 +146,9 @@ export function calendarCommands(value: CalendarValue, editing: ScheduleEditing,
             const creating = "template" in source;
             const id = creating ? keyFor(source.kind.key, source.template.key, checkOnly) : source.item.key;
             if (id === undefined) return keyRefused() ?? "This record's key type needs an application-provided new key";
-            const gesture = creating ? variant("create", { template: source.template.key, ...at }) : variant("place", at);
+            const gesture = creating
+                ? variant("create", { template: source.template.key, start: asTimeInstant(at.start), end: asTimeInstant(at.end), resource: at.resource })
+                : variant("place", { start: asTimeInstant(at.start), end: asTimeInstant(at.end), resource: at.resource });
             const refused = checkedWrite(source.kind, id, gesture); if (refused !== undefined) return refused;
             const changes: ScheduleChange[] = [{ kind: source.kind.key, id, gesture }];
             if (checkOnly) return keyRefused(changes);
@@ -155,11 +160,14 @@ export function calendarCommands(value: CalendarValue, editing: ScheduleEditing,
             const changes: ScheduleChange[] = [];
             for (const item of items) {
                 const kind = kindOf(item);
-                if (kind === undefined || item.start.type !== "some" || item.end.type !== "some") return "This event is not scheduled";
-                const at = { start: new Date(item.start.value.getTime() + delta), end: new Date(item.end.value.getTime() + delta), resource: resource ?? item.resource };
-                const refused = validate({ kind, item }, at) ?? checkedWrite(kind, item.key, variant("place", at));
+                const start0 = itemStart(item);
+                const end0 = itemEnd(item);
+                if (kind === undefined || start0 === undefined || end0 === undefined) return "This event is not scheduled";
+                const at = { start: new Date(start0.getTime() + delta), end: new Date(end0.getTime() + delta), resource: resource ?? item.resource };
+                const gesture = variant("place", { start: asTimeInstant(at.start), end: asTimeInstant(at.end), resource: at.resource });
+                const refused = validate({ kind, item }, at) ?? checkedWrite(kind, item.key, gesture);
                 if (refused !== undefined) return refused;
-                changes.push({ kind: item.kind, id: item.key, gesture: variant("place", at) });
+                changes.push({ kind: item.kind, id: item.key, gesture });
             }
             if (checkOnly) return keyRefused(changes);
             record(changes, "move", `Move ${items.length} events`);
@@ -189,17 +197,25 @@ export function calendarCommands(value: CalendarValue, editing: ScheduleEditing,
                 // its record is still being asked for its largest.
                 if (id === undefined) return keyRefused() ?? "This event cannot be duplicated yet";
                 if (!editing.available(kind.key)) return `${kind.name} is not ready to edit`;
-                if (item.start.type === "some" && item.end.type === "some") {
-                    const at = { start: item.end.value, end: new Date(2 * item.end.value.getTime() - item.start.value.getTime()), resource: item.resource };
-                    const refusal = validate({ kind, item }, at);
+                const start0 = itemStart(item);
+                const end0 = itemEnd(item);
+                const copyPlace = start0 !== undefined && end0 !== undefined
+                    ? { start: end0, end: new Date(2 * end0.getTime() - start0.getTime()), resource: item.resource }
+                    : undefined;
+                if (copyPlace !== undefined) {
+                    const refusal = validate({ kind, item }, copyPlace);
                     if (refusal !== undefined) return refusal;
-                    if (kind.write([{ id, entry: read.row, gesture: variant("place", at) }])[0]?.type !== "some") return "This copy cannot use that placement";
+                    const gesture = variant("place", { start: asTimeInstant(copyPlace.start), end: asTimeInstant(copyPlace.end), resource: copyPlace.resource });
+                    if (kind.write([{ id, entry: read.row, gesture }])[0]?.type !== "some") return "This copy cannot use that placement";
                 }
                 minted.add(id);
                 changes.push({ kind: item.kind, id, row: read.row, created: true });
-                if (item.start.type === "some" && item.end.type === "some") changes.push({ kind: item.kind, id, gesture: variant("place", {
-                    start: item.end.value, end: new Date(2 * item.end.value.getTime() - item.start.value.getTime()), resource: item.resource,
-                }) });
+                if (copyPlace !== undefined) {
+                    changes.push({
+                        kind: item.kind, id,
+                        gesture: variant("place", { start: asTimeInstant(copyPlace.start), end: asTimeInstant(copyPlace.end), resource: copyPlace.resource }),
+                    });
+                }
                 if (kind.schedule.status.type === "some" && kind.status[0] !== undefined) {
                     const rowType = fromEastTypeValue(kind.editing.entryType) as StructType;
                     const field = kind.schedule.status.value;
@@ -262,7 +278,7 @@ export function firstResource(value: CalendarValue, kind: CalendarKind, at: Pick
     const busy = new Set<string>();
     for (const item of items) {
         if (item.resource.type === "some" && item.start.type === "some" && item.end.type === "some"
-            && compareDate(item.start.value, at.end) < 0 && compareDate(item.end.value, at.start) > 0) busy.add(resourceKey(item.resource.value));
+            && compareDate(requireTimeInstant(item.start.value), at.end) < 0 && compareDate(requireTimeInstant(item.end.value), at.start) > 0) busy.add(resourceKey(item.resource.value));
     }
     const free = resources.find(resource => known(resource) && !busy.has(resourceKey(resource)));
     const selected = free ?? resources[0];

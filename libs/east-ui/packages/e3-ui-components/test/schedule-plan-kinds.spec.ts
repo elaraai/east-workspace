@@ -17,13 +17,14 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import {
-    ArrayType, BlobType, DateTimeType, DictType, East, FunctionType, NullType, OptionType, SortedMap, StringType, compareFor, decodeBeast2For,
+    ArrayType, BlobType, DictType, East, FunctionType, NullType, OptionType, SortedMap, StringType, compareFor, decodeBeast2For,
     encodeBeast2For, equalFor, none, some, variant, type ValueTypeOf,
 } from "@elaraai/east";
 import { EventStateType, Format, UIComponentType } from "@elaraai/east-ui";
 import { EditingDraftFieldType, Text, TickFormatType } from "@elaraai/east-ui/internal";
 import { Record, Schedule } from "@elaraai/e3-ui/internal";
 import * as sx from "@elaraai/e3-ui/examples/schedule/schedule";
+import { asTimeInstant } from "../src/shared/schedule/instant.js";
 import { e3Spec } from "./fixtures/e3.js";
 
 const h = e3Spec({ "schedule/schedule": sx });
@@ -135,15 +136,17 @@ async function built(program: typeof jobProgram): Promise<PlanKind> {
 }
 
 const NO_DRAFTS = new SortedMap<string, Uint8Array>([], compareFor(StringType));
+/** What a kind no reader of its cells names reads from: its window (#1771). */
+const OVER_WINDOW = variant("window", null);
 const DAY = ["2026-10-05T00:00:00Z", "2026-10-06T00:00:00Z"] as const;
 /** The range a canvas reads, which a kind read whole takes no notice of. */
-const RANGE = [at(DAY[0]), at(DAY[1])] as const;
+const RANGE = [asTimeInstant(at(DAY[0])), asTimeInstant(at(DAY[1]))] as const;
 const itemEqual = equalFor(Schedule.Types.PlanItem);
 const rolesEqual = equalFor(Schedule.Types.PlanRoles);
 
 /** A kind's events on 5 October, as Plan draws them. */
 function onTheFifth(kind: PlanKind): PlanItem[] {
-    const read = kind.planItems(at(DAY[0]), at(DAY[1]), NO_DRAFTS, none);
+    const read = kind.planItems(...RANGE, NO_DRAFTS, OVER_WINDOW);
     if (read.type !== "some") assert.fail("expected the window read");
     return read.value;
 }
@@ -164,8 +167,8 @@ describe("Schedule.events — Plan's options (PB5)", () => {
         const [run] = onTheFifth(await built(jobProgram));
         assert.ok(itemEqual(run!, {
             kind: "job", key: "j1", title: "Brochure run",
-            start: some(at("2026-10-05T06:00:00Z")), end: some(at("2026-10-05T12:00:00Z")),
-            resource: some({ kind: "presses", key: "pa" }), status: none, minutes: 360n, due: none,
+            start: some(asTimeInstant(at("2026-10-05T06:00:00Z"))), end: some(asTimeInstant(at("2026-10-05T12:00:00Z"))),
+            resource: some({ kind: "presses", key: "pa" }), status: none, minutes: 360n, length: 0, due: none,
             state: variant("proposed", variant("added", null)),
             quantity: some({ value: 40000, unit: some("sheets"), format: some(SHEETS_FORMAT), text: none }),
             lane: none,
@@ -177,7 +180,7 @@ describe("Schedule.events — Plan's options (PB5)", () => {
         const lockedKind = await built(lockedJobProgram);
         // The brochure run is proposed: locked by its row. The catalogue run, in the backlog, by its key.
         assert.deepEqual(onTheFifth(lockedKind).map((i) => [i.key, i.locked]), [["j1", true]]);
-        const waiting = lockedKind.planUnscheduled(...RANGE, NO_DRAFTS, none);
+        const waiting = lockedKind.planUnscheduled(...RANGE, NO_DRAFTS, OVER_WINDOW);
         if (waiting.type !== "some") assert.fail("expected the backlog");
         assert.deepEqual(waiting.value.map((i) => [i.key, i.locked]), [["j2", true]]);
         // Read by its key, the same; and with a draft in place the rule reads the drafted row: confirmed, it is locked no more.
@@ -187,7 +190,7 @@ describe("Schedule.events — Plan's options (PB5)", () => {
         assert.equal(read.value.item.locked, true);
         const encodeDraft = encodeBeast2For(EditingDraftFieldType(sx.SchedulePrintJob));
         const confirmed = new SortedMap<string, Uint8Array>([["j1", encodeDraft(variant("value", { ...j1, state: variant("confirmed", null) }))]], compareFor(StringType));
-        const drafted = lockedKind.planItems(at(DAY[0]), at(DAY[1]), confirmed, none);
+        const drafted = lockedKind.planItems(...RANGE, confirmed, OVER_WINDOW);
         if (drafted.type !== "some") assert.fail("expected the window read");
         assert.deepEqual(drafted.value.map((i) => [i.key, i.locked]), [["j1", false]]);
         // No rule: none locked, in the window or the backlog.
@@ -211,7 +214,7 @@ describe("Schedule.events — Plan's options (PB5)", () => {
     });
 
     test("draws its backlog the same way, each row sized by its duration", async () => {
-        const read = (await built(jobProgram)).planUnscheduled(...RANGE, NO_DRAFTS, none);
+        const read = (await built(jobProgram)).planUnscheduled(...RANGE, NO_DRAFTS, OVER_WINDOW);
         if (read.type !== "some") assert.fail("expected the backlog");
         assert.deepEqual(read.value.map((i) => i.key), ["j2"]);
         const [waiting] = read.value;
@@ -300,8 +303,8 @@ describe("Schedule.events — an instant kind (`at`)", () => {
         assert.equal(stopKind.backlog, false);
         const [plates] = onTheFifth(stopKind);
         assert.deepEqual([plates!.key, plates!.minutes], ["s1", 0n]);
-        assert.ok(equalFor(OptionType(DateTimeType))(plates!.start, some(at("2026-10-05T12:00:00Z"))));
-        assert.ok(equalFor(OptionType(DateTimeType))(plates!.end, some(at("2026-10-05T12:00:00Z"))));
+        assert.ok(equalFor(OptionType(Schedule.Types.Instant))(plates!.start, some(asTimeInstant(at("2026-10-05T12:00:00Z")))));
+        assert.ok(equalFor(OptionType(Schedule.Types.Instant))(plates!.end, some(asTimeInstant(at("2026-10-05T12:00:00Z")))));
     });
 
     test("a placement writes `at`, a move to the backlog is refused, and a template creates an event of no length", async () => {
@@ -310,14 +313,14 @@ describe("Schedule.events — an instant kind (`at`)", () => {
         const stop = (await h.read(sx.schedulePrintStops)).get("s1")!;
         const s1 = encodeBeast2For(sx.SchedulePrintStop)(stop);
         const [moved] = stopKind.write([{ id: "s1", entry: s1, gesture: variant("place", {
-            start: at("2026-10-05T15:00:00Z"), end: at("2026-10-05T15:00:00Z"), resource: some({ kind: "presses", key: "pc" }),
+            start: asTimeInstant(at("2026-10-05T15:00:00Z")), end: asTimeInstant(at("2026-10-05T15:00:00Z")), resource: some({ kind: "presses", key: "pc" }),
         }) }]);
         if (moved!.type !== "some") assert.fail("expected the stop placed");
         assert.ok(equalFor(sx.SchedulePrintStop)(decode(moved!.value), { ...stop, at: at("2026-10-05T15:00:00Z"), press: "pc" }));
         const [unplaced] = stopKind.write([{ id: "s1", entry: s1, gesture: variant("unplace", null) }]);
         assert.equal(unplaced!.type, "none");
         const [created] = stopKind.write([{ id: "s9", entry: new Uint8Array(), gesture: variant("create", {
-            template: "plates", start: at("2026-10-06T07:00:00Z"), end: at("2026-10-06T07:00:00Z"), resource: some({ kind: "presses", key: "pb" }),
+            template: "plates", start: asTimeInstant(at("2026-10-06T07:00:00Z")), end: asTimeInstant(at("2026-10-06T07:00:00Z")), resource: some({ kind: "presses", key: "pb" }),
         }) }]);
         if (created!.type !== "some") assert.fail("expected the plate change created");
         assert.ok(equalFor(sx.SchedulePrintStop)(decode(created!.value), { title: "Plate change", at: at("2026-10-06T07:00:00Z"), press: "pb", kind: variant("plate_change", null) }));
@@ -387,11 +390,11 @@ describe("Schedule.events — the Calendar's kind with Plan's options present (P
             assert.ok(equalFor(fields[f])(plain[f] as never, withPlan[f] as never), `the kind's ${f}`);
         }
         const items = equalFor(OptionType(ArrayType(Schedule.Types.Item)));
-        assert.ok(items(plain.items(at(DAY[0]), at(DAY[1]), NO_DRAFTS, none), withPlan.items(at(DAY[0]), at(DAY[1]), NO_DRAFTS, none)));
-        assert.ok(items(plain.unscheduled(...RANGE, NO_DRAFTS, none), withPlan.unscheduled(...RANGE, NO_DRAFTS, none)));
+        assert.ok(items(plain.items(...RANGE, NO_DRAFTS, OVER_WINDOW), withPlan.items(...RANGE, NO_DRAFTS, OVER_WINDOW)));
+        assert.ok(items(plain.unscheduled(...RANGE, NO_DRAFTS, OVER_WINDOW), withPlan.unscheduled(...RANGE, NO_DRAFTS, OVER_WINDOW)));
         const j1 = encodeBeast2For(sx.SchedulePrintJob)((await h.read(sx.schedulePrintJobs)).get("j1")!);
         const request = [{ id: "j1", entry: j1, gesture: variant("place", {
-            start: at("2026-10-05T08:00:00Z"), end: at("2026-10-05T14:00:00Z"), resource: some({ kind: "presses", key: "pb" }),
+            start: asTimeInstant(at("2026-10-05T08:00:00Z")), end: asTimeInstant(at("2026-10-05T14:00:00Z")), resource: some({ kind: "presses", key: "pb" }),
         }) }];
         assert.ok(equalFor(ArrayType(OptionType(BlobType)))(plain.write(request as never), withPlan.write(request as never)));
         assert.equal(plain.editing.sourceId, withPlan.editing.sourceId);

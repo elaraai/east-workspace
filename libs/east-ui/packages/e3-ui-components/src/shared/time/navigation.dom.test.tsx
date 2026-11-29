@@ -36,6 +36,67 @@ describe("Shared time navigation", () => {
         await press(within(container).getByRole("button", { name: `Next ${period}` }));
         expect(onChange.mock.calls).toEqual([[expected]]);
     });
+    test.each([
+        ["day", 7, "7 days", Date.UTC(2028, 1, 7), Date.UTC(2028, 0, 24)],
+        ["week", 4, "4 weeks", Date.UTC(2028, 1, 28), Date.UTC(2028, 0, 3)],
+        ["month", 3, "3 months", Date.UTC(2028, 3, 30), Date.UTC(2027, 9, 31)],
+    ] as const)("an arrow steps its stride of %ss, and is named for what it steps (#1740)", async (period, stride, named, next, previous) => {
+        const { container, onChange } = mount({ period, stride });
+        expect([...container.querySelectorAll('button')].map(button => button.getAttribute('aria-label'))).toEqual([`Previous ${named}`, "Choose date", `Next ${named}`]);
+        await press(within(container).getByRole("button", { name: `Next ${named}` }));
+        await press(within(container).getByRole("button", { name: `Previous ${named}` }));
+        expect(onChange.mock.calls).toEqual([[next], [previous]]);
+    });
+    test("the dates popover has only one pair of navigation arrows — the calendar header's, never a second pair in the footer (#1819)", async () => {
+        const arrowsIn = (dialog: HTMLElement) => [...dialog.querySelectorAll<HTMLButtonElement>("button")]
+            .map(b => b.getAttribute("aria-label"))
+            .filter((name): name is string => name !== null && /^(Previous|Next) /.test(name));
+        const { container } = mount({ period: "day", stride: 7, rangeEditor: <div>Shared range controls</div> });
+        await open(container);
+        // Day panel: only Previous month / Next month beside the heading, no footer stride arrows.
+        expect(arrowsIn(popup())).toEqual(["Previous month", "Next month"]);
+        // Month panel: only Previous year / Next year beside the year heading.
+        await press(within(popup()).getByRole("button", { name: "Choose month" }));
+        expect(arrowsIn(popup())).toEqual(["Previous year", "Next year"]);
+        // Range panel: no duplicate arrows at all.
+        await press(within(popup()).getByRole("radio", { name: "Range" }));
+        expect(arrowsIn(popup())).toEqual([]);
+    });
+    test("the short label stands between the arrows: a row short of room gives up its words before its arrows (#1740)", () => {
+        const { container } = mount({ period: "week", shortLabel: true, end: Date.UTC(2028, 2, 26, 23), rangeLabel: "The range" });
+        expect([...container.querySelectorAll('button')].map(button => button.getAttribute('aria-label'))).toEqual(["Previous week", "Choose date", "Next week"]);
+        expect(container.querySelector("[data-time-label]")!.textContent).toBe("Jan – Mar 2028");
+        expect(container.querySelector("[data-time-trigger]")!.getAttribute("title")).toBe("The range");
+    });
+    test("the popup opens again on the panel chosen last — Days, Weeks or Range — while its period is chosen by them (#1740)", async () => {
+        const panel = () => popup().querySelector("[data-time-picker]")!.getAttribute("data-time-panel");
+        const reopen = async (container: HTMLElement) => { await userEvent.setup().keyboard('{Escape}'); await closed(); await open(container); };
+        const days = mount({ rangeEditor: <div>Shared range controls</div> });
+        await open(days.container);
+        expect(panel()).toBe("day");
+        await press(within(popup()).getByRole("radio", { name: "Weeks" }));
+        await reopen(days.container);
+        expect(panel()).toBe("week");
+        // A week chosen closes the popup; it opens on its weeks again.
+        await press(popup().querySelector(`[data-time-week="${Date.UTC(2028, 0, 24)}"]`)!);
+        await closed();
+        await open(days.container);
+        expect(panel()).toBe("week");
+        await press(within(popup()).getByRole("radio", { name: "Range" }));
+        await reopen(days.container);
+        expect(panel()).toBe("range");
+        expect(within(popup()).getByText("Shared range controls")).toBeTruthy();
+        await userEvent.setup().keyboard('{Escape}'); await closed();
+        days.unmount();
+        // A month's navigator opens on its months whatever was chosen: its grid is its period's.
+        const months = mount({ period: "month", rangeEditor: <div>Shared range controls</div> });
+        await open(months.container);
+        expect(panel()).toBe("month");
+        await press(within(popup()).getByRole("radio", { name: "Range" }));
+        expect(panel()).toBe("range");
+        await reopen(months.container);
+        expect(panel()).toBe("month");
+    });
     test("date trigger sits between the arrows, and popup Today chooses UTC today and closes", async () => {
         const { container, onChange } = mount();
         expect([...container.querySelectorAll('button')].map(button => button.getAttribute('aria-label') ?? button.textContent)).toEqual(["Previous day", "Choose date", "Next day"]);
@@ -107,7 +168,7 @@ describe("Shared time navigation", () => {
     });
     test.each([
         ["day", Date.UTC(2028, 1, 27, 23), "Jan 31 – Feb 27", "Jan 31"],
-        ["week", Date.UTC(2028, 2, 26, 23), "W5 – W12", "W5"],
+        ["week", Date.UTC(2028, 2, 26, 23), "Jan – Mar 2028", "W5 · Jan 2028"],
         ["month", Date.UTC(2029, 0, 30), "Jan 2028 – Jan 2029", "Jan 2028"],
         ["quarter", Date.UTC(2028, 5, 30), "Jan – Jun 2028", "Jan 2028"],
         ["year", Date.UTC(2037, 11, 31), "2028 – 2037", "2028"],
@@ -123,18 +184,38 @@ describe("Shared time navigation", () => {
         expect(label({ end: JAN31 + 3_600_000 })).toEqual([one, "The range"]);
         expect(label({})).toEqual([one, "The range"]);
     });
-    test("compact navigation keeps Today and only requests the currently browsed weeks", async () => {
+    test("the compact week label carries its month and year — same month, across months and across a year — worded through the app's formatters (#1820)", () => {
+        const label = (date: number, end: number, locale = "en-US") => {
+            const { container, unmount } = mount({ period: "week", shortLabel: true, date, end }, locale);
+            const text = container.querySelector("[data-time-label]")!.textContent;
+            unmount();
+            return text;
+        };
+        // Four weeks in November 2026: Mon Nov 2 through Sun Nov 29.
+        expect(label(Date.UTC(2026, 10, 2), Date.UTC(2026, 10, 29, 23, 59))).toBe("Nov 2026");
+        // Crossing a year: Mon Dec 28, 2026 through Sun Jan 24, 2027.
+        expect(label(Date.UTC(2026, 11, 28), Date.UTC(2027, 0, 24, 23, 59))).toBe("Dec 2026 – Jan 2027");
+        // Uses the app's locale for month names.
+        expect(label(Date.UTC(2026, 11, 28), Date.UTC(2027, 0, 24, 23, 59), "de-DE")).toContain("Dez.");
+    });
+    test("compact navigation keeps step arrows and Today in the popover, and only requests the currently browsed weeks", async () => {
         const onWeeks = vi.fn<(dates: readonly Date[]) => void>();
         const { container, onChange, unmount } = mount({ compact: true, initialPanel: "week", onWeeks });
         expect(onWeeks).not.toHaveBeenCalled();
+        // Toolbar hides its own step arrows when compact; the popover footer keeps them reachable.
+        expect(within(container).queryByRole("button", { name: "Next day" })).toBeNull();
         await open(container);
         expect(onWeeks.mock.lastCall![0].length).toBeLessThanOrEqual(6);
         const before = onWeeks.mock.lastCall![0][0]!.getTime();
         await press(within(popup()).getByRole("button", { name: "Next month" }));
         expect(onWeeks.mock.lastCall![0][0]!.getTime()).toBeGreaterThan(before);
         expect(onChange).not.toHaveBeenCalled();
+        await press(within(popup()).getByRole("button", { name: "Next day" }));
+        expect(onChange.mock.calls).toEqual([[Date.UTC(2028, 1, 1)]]);
+        await closed();
+        await open(container);
         await press(within(popup()).getByRole("button", { name: "Today" }));
-        expect(onChange.mock.calls).toEqual([[Date.UTC(2028, 2, 16)]]);
+        expect(onChange.mock.calls).toEqual([[Date.UTC(2028, 1, 1)], [Date.UTC(2028, 2, 16)]]);
         expect(onWeeks.mock.lastCall![0]).toEqual([]); await closed();
         await open(container); unmount(); expect(onWeeks.mock.lastCall![0]).toEqual([]);
     });

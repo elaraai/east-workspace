@@ -11,8 +11,8 @@
 
 import { describe, test, expect } from "vitest";
 import {
-    BRUSH_HANDLE_COARSE_PX, brushBars, brushBucketAt, brushCursor, brushDragWindow, brushEndZones, brushHitTest, brushHorizon, brushKey, brushRelease, brushZones,
-    type BrushDrag,
+    BRUSH_HANDLE_COARSE_PX, brushBars, brushBucketAt, brushCursor, brushDragWindow, brushEndZones, brushHeld, brushHitTest, brushHorizon, brushKey, brushKeyHeld,
+    brushRelease, brushZones, type BrushDrag,
 } from "./brush-math.js";
 
 const WIDTH = 400;
@@ -34,15 +34,15 @@ describe("brushHitTest — resolves the gesture at pointer-down (#192)", () => {
         expect(brushHitTest(300, WIN, WIDTH)).toBe("draw");
     });
 
-    test("edge hot zones win over the interior: 12px, centred on each edge, a press within 6 of it (#1438)", () => {
+    test("edge hot zones win over the interior: 20px, centred on each edge, a press within 10 of it (#1438, #1819)", () => {
         expect(brushHitTest(100, WIN, WIDTH)).toBe("resize-lo");
-        expect(brushHitTest(94, WIN, WIDTH)).toBe("resize-lo");   // outside edge
-        expect(brushHitTest(106, WIN, WIDTH)).toBe("resize-lo");  // inside edge
+        expect(brushHitTest(90, WIN, WIDTH)).toBe("resize-lo");   // outside edge
+        expect(brushHitTest(110, WIN, WIDTH)).toBe("resize-lo");  // inside edge
         expect(brushHitTest(200, WIN, WIDTH)).toBe("resize-hi");
-        expect(brushHitTest(206, WIN, WIDTH)).toBe("resize-hi");
-        expect(brushHitTest(194, WIN, WIDTH)).toBe("resize-hi");
-        expect(brushHitTest(107, WIN, WIDTH)).toBe("move");
-        expect(brushHitTest(93, WIN, WIDTH)).toBe("draw");
+        expect(brushHitTest(210, WIN, WIDTH)).toBe("resize-hi");
+        expect(brushHitTest(190, WIN, WIDTH)).toBe("resize-hi");
+        expect(brushHitTest(111, WIN, WIDTH)).toBe("move");
+        expect(brushHitTest(89, WIN, WIDTH)).toBe("draw");
     });
 
     test("a coarse pointer's zones are 24px: a press within 12 of an edge (#1438)", () => {
@@ -53,16 +53,16 @@ describe("brushHitTest — resolves the gesture at pointer-down (#192)", () => {
         expect(brushHitTest(213, WIN, WIDTH, BRUSH_HANDLE_COARSE_PX)).toBe("draw");
     });
 
-    test("a window under 24px wide sets each zone outside its edge, and a press inside it moves it (#1438)", () => {
+    test("a window under 40px wide sets each zone outside its edge, and a press inside it moves it (#1438, #1819)", () => {
         const narrow = { lo: 100, hi: 110 };
         expect(brushHitTest(100, narrow, WIDTH)).toBe("resize-lo");
-        expect(brushHitTest(88, narrow, WIDTH)).toBe("resize-lo");
-        expect(brushHitTest(87, narrow, WIDTH)).toBe("draw");
+        expect(brushHitTest(80, narrow, WIDTH)).toBe("resize-lo");
+        expect(brushHitTest(79, narrow, WIDTH)).toBe("draw");
         expect(brushHitTest(101, narrow, WIDTH)).toBe("move");
         expect(brushHitTest(109, narrow, WIDTH)).toBe("move");
         expect(brushHitTest(110, narrow, WIDTH)).toBe("resize-hi");
-        expect(brushHitTest(122, narrow, WIDTH)).toBe("resize-hi");
-        expect(brushHitTest(123, narrow, WIDTH)).toBe("draw");
+        expect(brushHitTest(130, narrow, WIDTH)).toBe("resize-hi");
+        expect(brushHitTest(131, narrow, WIDTH)).toBe("draw");
         // A coarse pointer's, under 48px wide, the same with its 24px zones.
         const touch = { lo: 100, hi: 140 };
         expect(brushHitTest(76, touch, WIDTH, BRUSH_HANDLE_COARSE_PX)).toBe("resize-lo");
@@ -74,56 +74,56 @@ describe("brushHitTest — resolves the gesture at pointer-down (#192)", () => {
     test("a narrow window against the track's end sets that edge's zone just inside it, pushing the other edge's along beside it: nothing past the track (#1438, #1440)", () => {
         // 10px wide, 4px from the start: no room for its start's zone outside.
         const start = { lo: 4, hi: 14 };
-        expect(brushZones(start, WIDTH)).toEqual({ lo: { from: 4, to: 16, side: "in" }, hi: { from: 16, to: 28, side: "out" } });
+        expect(brushZones(start, WIDTH)).toEqual({ lo: { from: 4, to: 24, side: "in" }, hi: { from: 24, to: 44, side: "out" } });
         expect(brushHitTest(4, start, WIDTH)).toBe("resize-lo");
-        expect(brushHitTest(13, start, WIDTH)).toBe("resize-lo");
-        expect(brushHitTest(20, start, WIDTH)).toBe("resize-hi");
-        expect(brushHitTest(28, start, WIDTH)).toBe("resize-hi");
+        expect(brushHitTest(20, start, WIDTH)).toBe("resize-lo");
+        expect(brushHitTest(30, start, WIDTH)).toBe("resize-hi");
+        expect(brushHitTest(44, start, WIDTH)).toBe("resize-hi");
         expect(brushHitTest(2, start, WIDTH)).toBe("draw");
-        expect(brushHitTest(29, start, WIDTH)).toBe("draw");
+        expect(brushHitTest(45, start, WIDTH)).toBe("draw");
         // 10px wide, 4px from the end: its end's zone inside, its start's outside.
         const end = { lo: 386, hi: 396 };
-        expect(brushZones(end, WIDTH)).toEqual({ lo: { from: 372, to: 384, side: "out" }, hi: { from: 384, to: 396, side: "in" } });
-        expect(brushHitTest(380, end, WIDTH)).toBe("resize-lo");
-        expect(brushHitTest(387, end, WIDTH)).toBe("resize-hi");
+        expect(brushZones(end, WIDTH)).toEqual({ lo: { from: 356, to: 376, side: "out" }, hi: { from: 376, to: 396, side: "in" } });
+        expect(brushHitTest(366, end, WIDTH)).toBe("resize-lo");
+        expect(brushHitTest(380, end, WIDTH)).toBe("resize-hi");
         expect(brushHitTest(396, end, WIDTH)).toBe("resize-hi");
         expect(brushHitTest(398, end, WIDTH)).toBe("draw");
         // With room on both sides, both outside.
-        expect(brushZones({ lo: 100, hi: 110 }, WIDTH)).toEqual({ lo: { from: 88, to: 100, side: "out" }, hi: { from: 110, to: 122, side: "out" } });
+        expect(brushZones({ lo: 100, hi: 110 }, WIDTH)).toEqual({ lo: { from: 80, to: 100, side: "out" }, hi: { from: 110, to: 130, side: "out" } });
     });
 
     test("a window narrower than a tab at the track's end keeps its two zones side by side, each grabbing its own edge (#1440)", () => {
         // A decade's first week on a 400px track: 1px from the start.
         const first = { lo: 0, hi: 1 };
-        expect(brushZones(first, WIDTH)).toEqual({ lo: { from: 0, to: 12, side: "in" }, hi: { from: 12, to: 24, side: "out" } });
-        expect(brushHitTest(5, first, WIDTH)).toBe("resize-lo");
-        expect(brushHitTest(18, first, WIDTH)).toBe("resize-hi");
+        expect(brushZones(first, WIDTH)).toEqual({ lo: { from: 0, to: 20, side: "in" }, hi: { from: 20, to: 40, side: "out" } });
+        expect(brushHitTest(10, first, WIDTH)).toBe("resize-lo");
+        expect(brushHitTest(30, first, WIDTH)).toBe("resize-hi");
         // And its last: 1px at the end.
         const last = { lo: 399, hi: 400 };
-        expect(brushZones(last, WIDTH)).toEqual({ lo: { from: 376, to: 388, side: "out" }, hi: { from: 388, to: 400, side: "in" } });
-        expect(brushHitTest(380, last, WIDTH)).toBe("resize-lo");
-        expect(brushHitTest(395, last, WIDTH)).toBe("resize-hi");
+        expect(brushZones(last, WIDTH)).toEqual({ lo: { from: 360, to: 380, side: "out" }, hi: { from: 380, to: 400, side: "in" } });
+        expect(brushHitTest(370, last, WIDTH)).toBe("resize-lo");
+        expect(brushHitTest(390, last, WIDTH)).toBe("resize-hi");
     });
 
     test("a wider window's edge at an end of the track has its zone just inside it, nothing past the track; an edge with room either side keeps its zone centred (#1680's review)", () => {
         // The whole track: each zone just inside its end.
         const whole = { lo: 0, hi: WIDTH };
-        expect(brushEndZones(whole, WIDTH)).toEqual({ lo: { from: 0, to: 12, side: "in" }, hi: { from: 388, to: 400, side: "in" } });
+        expect(brushEndZones(whole, WIDTH)).toEqual({ lo: { from: 0, to: 20, side: "in" }, hi: { from: 380, to: 400, side: "in" } });
         expect(brushHitTest(0, whole, WIDTH)).toBe("resize-lo");
-        expect(brushHitTest(12, whole, WIDTH)).toBe("resize-lo");
-        expect(brushHitTest(13, whole, WIDTH)).toBe("move");
-        expect(brushHitTest(387, whole, WIDTH)).toBe("move");
-        expect(brushHitTest(388, whole, WIDTH)).toBe("resize-hi");
+        expect(brushHitTest(20, whole, WIDTH)).toBe("resize-lo");
+        expect(brushHitTest(21, whole, WIDTH)).toBe("move");
+        expect(brushHitTest(379, whole, WIDTH)).toBe("move");
+        expect(brushHitTest(380, whole, WIDTH)).toBe("resize-hi");
         expect(brushHitTest(400, whole, WIDTH)).toBe("resize-hi");
         // 4px from the start: its zone centred would pass it, so it lies just inside the edge; the end's, with room, centred.
         const near = { lo: 4, hi: 200 };
-        expect(brushEndZones(near, WIDTH)).toEqual({ lo: { from: 4, to: 16, side: "in" } });
-        expect(brushHitTest(16, near, WIDTH)).toBe("resize-lo");
-        expect(brushHitTest(17, near, WIDTH)).toBe("move");
-        expect(brushHitTest(194, near, WIDTH)).toBe("resize-hi");
-        expect(brushHitTest(206, near, WIDTH)).toBe("resize-hi");
-        // 6px from each end: room for each zone centred on its edge.
-        const room = { lo: 6, hi: 394 };
+        expect(brushEndZones(near, WIDTH)).toEqual({ lo: { from: 4, to: 24, side: "in" } });
+        expect(brushHitTest(24, near, WIDTH)).toBe("resize-lo");
+        expect(brushHitTest(25, near, WIDTH)).toBe("move");
+        expect(brushHitTest(190, near, WIDTH)).toBe("resize-hi");
+        expect(brushHitTest(210, near, WIDTH)).toBe("resize-hi");
+        // 10px from each end: room for each zone centred on its edge.
+        const room = { lo: 10, hi: 390 };
         expect(brushEndZones(room, WIDTH)).toEqual({});
         expect(brushHitTest(0, room, WIDTH)).toBe("resize-lo");
         expect(brushHitTest(400, room, WIDTH)).toBe("resize-hi");
@@ -195,6 +195,22 @@ describe("brushDragWindow — the in-flight window (#192)", () => {
     });
 });
 
+describe("brushHeld / brushKeyHeld — the edge a gesture holds in place (#1710)", () => {
+    test("a resize holds the edge it does not drag — the other, once dragged past it; a draw the edge it started at; a move neither", () => {
+        expect(brushHeld(drag({ mode: "resize-hi", win: WIN, start: 200, current: 320 }))).toBe("lo");
+        expect(brushHeld(drag({ mode: "resize-hi", win: WIN, start: 200, current: 40 }))).toBe("hi");
+        expect(brushHeld(drag({ mode: "resize-lo", win: WIN, start: 100, current: 130 }))).toBe("hi");
+        expect(brushHeld(drag({ mode: "resize-lo", win: WIN, start: 100, current: 250 }))).toBe("lo");
+        expect(brushHeld(drag({ start: 50, current: 120 }))).toBe("lo");
+        expect(brushHeld(drag({ start: 120, current: 50 }))).toBe("hi");
+        expect(brushHeld(drag({ mode: "move", win: WIN, start: 150, current: 190 }))).toBeUndefined();
+    });
+
+    test("a key on a handle holds the other handle's edge; on the window, neither", () => {
+        expect([brushKeyHeld("lo"), brushKeyHeld("hi"), brushKeyHeld("window")]).toEqual(["hi", "lo", undefined]);
+    });
+});
+
 describe("brushRelease — click vs drag, clear vs commit vs noop (#192)", () => {
     test("a real draw commits its window", () => {
         expect(brushRelease(drag({ start: 50, current: 120 })))
@@ -220,6 +236,18 @@ describe("brushRelease — click vs drag, clear vs commit vs noop (#192)", () =>
     test("a resize collapsing the window below the threshold clears", () => {
         expect(brushRelease(drag({ mode: "resize-lo", win: WIN, start: 100, current: 198 })))
             .toEqual({ kind: "clear" });
+    });
+
+    test("with minWindowPx = 0 (snapped multi-year horizon), narrowing or sliding a thin window commits instead of clearing", () => {
+        // Resizing a wide window down to 2px (~4.5 days on a 5-year 800px track) commits.
+        expect(brushRelease(drag({ mode: "resize-hi", win: { lo: 100, hi: 260 }, start: 260, current: 102 }), 5, 0))
+            .toEqual({ kind: "commit", lo: 100, hi: 102 });
+        // Sliding an already-narrow 2px window along the track commits instead of clearing.
+        expect(brushRelease(drag({ mode: "move", win: { lo: 100, hi: 102 }, start: 101, current: 201 }), 5, 0))
+            .toEqual({ kind: "commit", lo: 200, hi: 202 });
+        // Click semantics are unchanged: sub-threshold click on empty track clears; on a handle is noop.
+        expect(brushRelease(drag({ start: 50, current: 52 }), 5, 0)).toEqual({ kind: "clear" });
+        expect(brushRelease(drag({ mode: "resize-hi", win: WIN, start: 200, current: 201 }), 5, 0)).toEqual({ kind: "noop" });
     });
 });
 
@@ -318,6 +346,17 @@ describe("brushBars — the histogram's bars on whole pixels (#1438)", () => {
         // A first bucket the horizon clips to 5px of its slot: its slot less the 2px gap, at the track's start.
         const clipped = brushBars([{ from: 0, to: 0.05, count: 5 }, { from: 0.05, to: 0.55, count: 5 }, { from: 0.55, to: 1, count: 5 }], 100, 28);
         expect(clipped.map((b) => [b.x, b.width])).toEqual([[0, 3], [5, 48], [55, 43]]);
+    });
+
+    test("with no bucket between the two ends, an end the horizon clips to a sliver sets no bar's width: the wider end's slot does (#1732)", () => {
+        // Four weeks from 5 October on 280px, by the month: October's 27 days, and the 1st of November.
+        const month = brushBars([{ from: 0, to: 27 / 28, count: 46 }, { from: 27 / 28, to: 1, count: 0 }], 280, 28);
+        expect(month.map((b) => [b.x, b.width])).toEqual([[0, 268]]);
+        // Both counted: the sliver's bar keeps inside its own slot.
+        const both = brushBars([{ from: 0, to: 27 / 28, count: 46 }, { from: 27 / 28, to: 1, count: 3 }], 280, 28);
+        expect(both.map((b) => [b.x, b.width])).toEqual([[0, 268], [270, 8]]);
+        // One bucket alone: its slot, less the gap.
+        expect(brushBars([{ from: 0, to: 1, count: 16 }], 320, 28).map((b) => [b.x, b.width])).toEqual([[0, 318]]);
     });
 
     test("no bars on a track with no width, or with nothing counted", () => {

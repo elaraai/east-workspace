@@ -50,11 +50,14 @@
  * @packageDocumentation
  */
 import { useCallback, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
-import { DateTimeType, SetType, SortedMap, SortedSet, StringType, compareFor, equalFor, none, some } from "@elaraai/east";
+import { DateTimeType, SetType, SortedMap, SortedSet, StringType, compareFor, equalFor, some } from "@elaraai/east";
 import { useTrackedEvaluation } from "@elaraai/east-ui-components";
-import { scheduleWithinCap, type ScheduleCellResources, type ScheduleCellSpan, type ScheduleCellsRead } from "../shared/schedule/cells.js";
+import {
+    SCHEDULE_READ_WINDOW, schedulePeriodFailure, scheduleWithinCap, type ScheduleCellResources, type ScheduleCellSpan, type ScheduleCellsRead,
+} from "../shared/schedule/cells.js";
 import { viewOfPeriod } from "../shared/view-read.js";
 import { EMPTY_SCHEDULE_DRAFTS, type ScheduleEditing, type ScheduleEventDraftsValue } from "../shared/schedule/editing.js";
+import { asTimeInstant, timeRange } from "../shared/schedule/instant.js";
 import { useReadAhead } from "../shared/schedule/use-read-ahead.js";
 import { calendarCellSpan, calendarCellsPaged, useCalendarCells, type CalendarBucket } from "./cells.js";
 import { calendarAhead, chronological, resourceKey, type CalendarItem, type CalendarRange, type CalendarRow, type CalendarValue, type CalendarView } from "./model.js";
@@ -148,7 +151,7 @@ export function setCalendarReadAheadProbe(fn: ((next: CalendarRange) => void) | 
 }
 
 /** The whole of time: what a kind whose backlog follows no window is asked its backlog over — it takes no notice of it. */
-const EVER = { from: new Date(-8_640_000_000_000_000), to: new Date(8_640_000_000_000_000) };
+const EVER = timeRange(new Date(-8_640_000_000_000_000), new Date(8_640_000_000_000_000));
 
 /** Why a read failed, in its own words: an Error's message, never its `Error: ` prefix. */
 function reasonOf(error: unknown): string {
@@ -189,20 +192,23 @@ export function useCalendarData(value: CalendarValue, range: CalendarRange, edit
         let loading = false;
         let saved: Date | undefined;
         const capped = new Set<string>();
+        const from = asTimeInstant(range.from);
+        const to = asTimeInstant(range.to);
         for (const kind of value.events) {
             // A kind the reader gives cells is read from them — past the cap, none: its drafts alone draw, where they place
             // their events (#1424). Every kind's drafts are the reader's: a kind read by its cells, or over the window's
             // rows alone, without those of events its narrowing does not hold.
             const held = cells.reads.get(kind.key);
             const changes = cells.drafts.get(kind.key) ?? EMPTY_SCHEDULE_DRAFTS;
-            const given = held === undefined ? none : some(held);
+            // What the reader read of it, or — a kind it names not — its window (#1771).
+            const given = held ?? SCHEDULE_READ_WINDOW;
             if (held === undefined) {
                 // A kind read a window at a time is the reader's to read (#1599): until it gives the kind cells, the
                 // window waits on it, and nothing reads the kind's window apart from it.
                 if (kind.entries.type === "some") { loading = true; continue; }
                 // A kind read whole is read here once its count over the window says it is within the cap: past it, the
                 // window waits on the reader, which gives it no cells.
-                const within = scheduleWithinCap(kind.count, range.from, range.to);
+                const within = scheduleWithinCap(kind.count, from, to);
                 if (within.type !== "some" || !within.value) { loading = true; continue; }
             } else if (cells.capped.has(kind.key)) {
                 capped.add(kind.key);
@@ -211,7 +217,7 @@ export function useCalendarData(value: CalendarValue, range: CalendarRange, edit
                 loading = true;
                 continue;
             }
-            const scheduled = kind.items(range.from, range.to, changes, given);
+            const scheduled = kind.items(from, to, changes, given);
             if (scheduled.type === "some") { for (const item of scheduled.value) items.push(item); } else loading = true;
             const history = kind.history();
             const latest = history.type === "some" ? history.value[0]?.at : undefined;
@@ -226,7 +232,7 @@ export function useCalendarData(value: CalendarValue, range: CalendarRange, edit
         let loading = false;
         for (const kind of value.events) {
             if (!kind.backlog || windowed.has(kind.key)) continue;
-            const unscheduled = kind.unscheduled(EVER.from, EVER.to, drafts?.get(kind.key) ?? EMPTY_SCHEDULE_DRAFTS, none);
+            const unscheduled = kind.unscheduled(EVER.from, EVER.to, drafts?.get(kind.key) ?? EMPTY_SCHEDULE_DRAFTS, SCHEDULE_READ_WINDOW);
             if (unscheduled.type === "some") { for (const item of unscheduled.value) items.push(item); } else loading = true;
         }
         return { items, loading };
@@ -245,11 +251,13 @@ export function useCalendarData(value: CalendarValue, range: CalendarRange, edit
     // Asked with no drafts: what it works out is never drawn, and they read nothing a step waits on (#1594).
     const readNext = useCallback((next: CalendarRange) => {
         readAheadProbe?.(next);
+        const nextFrom = asTimeInstant(next.from);
+        const nextTo = asTimeInstant(next.to);
         for (const kind of value.events) {
             // A kind read by its series index's cells is never read over a window (#1424). Every other is counted there
             // first, and read only within the cap.
             if (byCells.has(kind.key)) continue;
-            kind.items(next.from, next.to, EMPTY_SCHEDULE_DRAFTS, none);
+            kind.items(nextFrom, nextTo, EMPTY_SCHEDULE_DRAFTS, SCHEDULE_READ_WINDOW);
         }
     }, [value.events, byCells]);
     useReadAhead(result.ok && !result.value.loading, ahead, readNext);
@@ -264,9 +272,10 @@ export function useCalendarData(value: CalendarValue, range: CalendarRange, edit
     const windowReading = cells.windowed.size > 0 && (cells.view === "rereading" || cells.view === "filtering");
     const loading = result.ok && (result.value.loading || windowReading);
     const filtering = cells.view === "filtering";
-    // Why the period could not be read: the window's own read, or the reader's of a kind's window. A read of the paged
-    // kind's blocks that failed is said where those rows are, never as the period's.
-    const error = result.ok ? (cells.error?.window === true ? cells.error.reason : undefined) : reasonOf(result.error);
+    // Why the period could not be read: the window's own read, or the reader's of a kind — its window, its count, or its
+    // cells over the paged resources (#1710), which nothing else says: their rows would wait on cells no read brings. A
+    // read of the paged resources' own rows that failed is said where those rows are, never as the period's.
+    const error = result.ok ? schedulePeriodFailure(cells)?.reason : reasonOf(result.error);
     const heldApart = useRef<readonly CalendarItem[] | undefined>(undefined);
     if (apartResult.ok && !apartResult.value.loading) heldApart.current = apartResult.value.items;
     const apartItems = heldApart.current;

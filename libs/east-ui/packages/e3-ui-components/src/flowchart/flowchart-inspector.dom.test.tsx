@@ -160,6 +160,8 @@ const labels = (c: HTMLElement, form: "roles" | "fields") => [...panel(c).queryS
 const field = (c: HTMLElement, key: string): HTMLElement => panel(c).querySelector<HTMLElement>(`[data-field="${key}"]`)!;
 /** A field's text box. */
 const box = (c: HTMLElement, key: string): HTMLInputElement => within(field(c, key)).getByRole("textbox") as HTMLInputElement;
+/** A read-only field's printed text (#1815). */
+const printed = (c: HTMLElement, key: string): string | null => field(c, key).querySelector("[data-field-value]")?.textContent ?? null;
 /** A gesture's button in Details. */
 const action = (c: HTMLElement, name: "duplicate" | "delete"): HTMLButtonElement | null => panel(c).querySelector(`[data-inspector-action="${name}"]`);
 /** The transitions Details lists, by their keys. */
@@ -317,7 +319,7 @@ describe("Details: a state (R16, R9)", () => {
         expect([head(c), chip(c)]).toEqual([["State · CH*", "Sort chutes (class)"], null]);
         expect([editors(c, "roles"), editors(c, "fields")]).toEqual([["key:readonly", "label:text", "lane:reference"], ["slots:number", "flow:text"]]);
         expect(labels(c, "roles")).toEqual([m.inspectorField({ field: "key" }), m.inspectorField({ field: "label" }), "Lane"]);
-        expect([box(c, "key").value, box(c, "label").value, box(c, "flow").value]).toEqual(["CH*", "Sort chutes (class)", "Parcels"]);
+        expect([printed(c, "key"), box(c, "label").value, box(c, "flow").value]).toEqual(["CH*", "Sort chutes (class)", "Parcels"]);
         expect(within(field(c, "slots")).getByRole("spinbutton").getAttribute("aria-valuenow")).toBe("14");
         expect(field(c, "lane").querySelector("[data-scope=select][data-part=trigger]")!.textContent).toContain("Sort");
         // IND's transitions in their groups, each with its kind, its decision and its evidence's volume (R37).
@@ -448,7 +450,7 @@ describe("Details: a transition (R16)", () => {
         expect([editors(c, "roles"), editors(c, "fields")]).toEqual([["from:reference", "to:reference", "decision:reference"], ["kind:select", "flow:text"]]);
         expect(labels(c, "roles")).toEqual([m.inspectorField({ field: "from" }), m.inspectorField({ field: "to" }), "Decision"]);
         const evidence = panel(c).querySelector<HTMLElement>("[data-inspector-evidence]")!;
-        expect([...evidence.querySelectorAll("[data-field]")].map((el) => [el.getAttribute("data-field"), el.getAttribute("data-editor"), el.querySelector("input")?.value]))
+        expect([...evidence.querySelectorAll("[data-field]")].map((el) => [el.getAttribute("data-field"), el.getAttribute("data-editor"), el.querySelector("[data-field-value]")?.textContent ?? null]))
             .toEqual([
                 ["volume", "readonly", "17,350 parcels"],
                 ["count", "readonly", "386"],
@@ -502,7 +504,7 @@ describe("Details: a decision, a lane, several states (R16, R9)", () => {
         expect(showing(c)).toBe("decision");
         expect(head(c)).toEqual(["Decision · R", "route"]);
         expect([editors(c, "roles"), editors(c, "fields")]).toEqual([["key:readonly"], ["name:text", "owner:text"]]);
-        expect([box(c, "key").value, box(c, "owner").value]).toEqual(["route", "sort-planner"]);
+        expect([printed(c, "key"), box(c, "owner").value]).toEqual(["route", "sort-planner"]);
         expect([linksTitle(c), links(c)]).toEqual([m.inspectorSection({ section: "governs", n: 1, count: "1", name: "Transition" }), ["l4"]]);
         await retype(c, "owner", "night-supervisor");
         expect(pending(c)).toBe(pendingOf(1));
@@ -793,7 +795,7 @@ describe("read only (R13)", () => {
         }
         await click(node(c, "CH*")!);
         expect([editors(c, "roles"), editors(c, "fields")]).toEqual([["key:readonly", "label:readonly", "lane:readonly"], ["slots:readonly", "flow:readonly"]]);
-        expect(box(c, "lane").value).toBe("Sort");
+        expect(printed(c, "lane")).toBe("Sort");
     });
 
     test("with `readOnly`, over records that write, the same", async () => {

@@ -483,26 +483,41 @@ describe("a cut label says itself in the tooltip (#1264, #1266)", () => {
     /** Long enough for both delays (150ms) to pass, and the layer to render. */
     const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 250)); });
 
-    test("a bar's hidden or ellipsized label shows whole on hover, and goes when the pointer leaves; a label drawn whole says nothing", async () => {
-        const { container } = renderPlan(planRoot([planRow("m1", spanKind([run("j4642", 1, 4), run("c7", 5, 6), run("w1", 7, 9)]))]), "plan-1264-bar");
+    test("a run bar's tooltip says its title, its machine, and its start and end date and time — whether its label is cut or whole (#1818)", async () => {
+        const at = (iso: string) => t(new Date(iso));
+        const timedRun = (key: string, label: string, start: string, end: string) => ({
+            key, start: at(start), end: at(end), label,
+            quantity: none, state: variant("actual", null), status: none, moved: none, icon: none,
+        });
+        const row = {
+            ...planRow("p100", spanKind([
+                timedRun("j4642", "Brochure run", "2026-07-06T06:15:00Z", "2026-07-06T14:30:00Z"),
+                timedRun("c7", "Catalogue", "2026-07-06T22:00:00Z", "2026-07-08T06:00:00Z"),
+                timedRun("w1", "Whole bar", "2026-07-13T08:00:00Z", "2026-07-13T16:00:00Z"),
+            ])),
+            gutter: { label: "Press 100", id: false, sub: none, value: none, meta: none, stacked: false, swatches: [] },
+        } as unknown as PlanWireRow;
+        const { container } = renderPlan(planRoot([row]), "plan-1818-run-tip");
         const label = (key: string) => container.querySelector<HTMLElement>(`[data-run="${key}"] [data-plan-label]`)!;
         hide(label("j4642"));
         ellipsize(label("c7"));
         const user = userEvent.setup();
-        for (const [key, text] of [["j4642", "J4642"], ["c7", "C7"]] as const) {
+        const cases = [
+            ["j4642", "Brochure run · Press 100 · Jul 6, 2026 · 06:15–14:30"],
+            ["c7", "Catalogue · Press 100 · Jul 6, 2026, 22:00 – Jul 8, 2026, 06:00"],
+            // Drawn whole: a run still says when and where on hover.
+            ["w1", "Whole bar · Press 100 · Jul 13, 2026 · 08:00–16:00"],
+        ] as const;
+        for (const [key, text] of cases) {
             const bar = container.querySelector<HTMLElement>(`[data-run="${key}"]`)!;
             await user.hover(bar);
             await waitFor(() => expect(tooltip()?.textContent, key).toBe(text));
             await user.unhover(bar);
             await waitFor(() => expect(tooltip(), key).toBeNull());
         }
-        // Drawn whole: its hover says nothing.
-        await user.hover(container.querySelector<HTMLElement>('[data-run="w1"]')!);
-        await settle();
-        expect(tooltip()).toBeNull();
     });
 
-    test("a hover card open on the element says more: the tooltip gives way — and where the resolver opens none, the tooltip says the label", async () => {
+    test("a hover card open on the element says more: the tooltip gives way — and where the resolver opens none, the tooltip says the run's details", async () => {
         const hov = recording("HOV");
         const hover = (ref: PlanElementRefValue) => (ref.type === "run" && ref.value.run === "j4642" ? hov.fn(ref) : none);
         const { container } = renderPlan(planRoot([planRow("m1", spanKind([run("j4642", 1, 4), run("c7", 5, 6)]))], { hover }), "plan-1264-card");
@@ -515,7 +530,7 @@ describe("a cut label says itself in the tooltip (#1264, #1266)", () => {
         await user.unhover(container.querySelector<HTMLElement>('[data-run="j4642"]')!);
         await waitFor(() => expect(screen.queryByText("HOV · run:m1/j4642")).toBeNull());
         await user.hover(container.querySelector<HTMLElement>('[data-run="c7"]')!);
-        await waitFor(() => expect(tooltip()?.textContent).toBe("C7"));
+        await waitFor(() => expect(tooltip()?.textContent).toBe("C7 · m1 · Aug 3, 2026, 00:00 – Aug 10, 2026, 00:00"));
     });
 
     test("a chip's label and a rollup band's caption say themselves the same way", async () => {

@@ -100,8 +100,16 @@ describe("the print works' rows (PB12–PB16)", () => {
         // marks at the press's own level stood between the press and its utilisation, as though the utilisation were its.
         const beneath = String(Number(level(press)) + 1);
         expect([level(marks), level(util)]).toEqual([beneath, beneath]);
-        // Folded, the press draws alone: its marks fold with its utilisation.
-        fireEvent.click(container.querySelector(rowAt(press))!.querySelector("[role='rowheader']")!);
+        // Clicking the press's name selects the press without folding its rows (#1817).
+        fireEvent.click(container.querySelector(rowAt(press))!.querySelector("[data-plan-gutter='label']")!);
+        await settle();
+        expect(container.querySelector(rowAt(press))!.hasAttribute("data-selected")).toBe(true);
+        expect(container.querySelector(rowAt(press))!.getAttribute("aria-expanded")).toBe("true");
+        expect(slot(container, "end")!.querySelector("[data-plan-inspector]")?.getAttribute("data-plan-inspector")).toBe("row");
+        expect(slot(container, "end")!.textContent).toContain("Press A1");
+        expect([container.querySelector(rowAt(marks)), container.querySelector(rowAt(util))].every((n) => n !== null)).toBe(true);
+        // Only clicking the arrow folds it — folded, the press draws alone: its marks fold with its utilisation.
+        fireEvent.click(container.querySelector(rowAt(press))!.querySelector("[data-plan-caret]")!);
         await settle();
         expect(container.querySelector(rowAt(press))!.getAttribute("aria-expanded")).toBe("false");
         expect([container.querySelector(rowAt(marks)), container.querySelector(rowAt(util))]).toEqual([null, null]);

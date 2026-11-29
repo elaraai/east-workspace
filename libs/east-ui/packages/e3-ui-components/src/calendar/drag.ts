@@ -13,7 +13,7 @@ import { moveSpan, resizeSpan } from "../shared/time/drag.js";
 import { timeScale } from "../shared/time/scale.js";
 import { lowerWord } from "../shared/schedule/words.js";
 import { calendarLibraryId } from "./library.js";
-import { DAY, QUARTER, dayStart, eventKey, parseEventKey, parseResourceKey, parseTimeKey, resourceKey, timeKey, type CalendarItem, type CalendarValue } from "./model.js";
+import { DAY, QUARTER, dayStart, eventKey, itemEnd, itemStart, parseEventKey, parseResourceKey, parseTimeKey, resourceKey, timeKey, type CalendarItem, type CalendarValue } from "./model.js";
 
 /** Two drops, as East orders them: a drag's verdicts are kept by the drop each was asked of. */
 const compareDrop = compareFor(DragEventType);
@@ -53,7 +53,8 @@ export function useCalendarDrag(args: DragArgs): CalendarDrag {
     const enabled = commands !== undefined && !narrow;
     const grabbed = useRef<{ id: string; offset: number } | undefined>(undefined);
     const grab = useCallback((item: CalendarItem, instant: Date) => {
-        grabbed.current = { id: eventKey(item), offset: item.start.type === "some" ? instant.getTime() - item.start.value.getTime() : 0 };
+        const start = itemStart(item);
+        grabbed.current = { id: eventKey(item), offset: start !== undefined ? instant.getTime() - start.getTime() : 0 };
     }, []);
     const sources = args.templates;
     // The locale's date and time, which the caption says where a drag lands in, as the Calendar prints every date.
@@ -161,10 +162,12 @@ function calendarDrag({ value, key, commands, items, backlog, served, selection,
         }
         const coord = event.type === "move" ? event.value.from : event.value.event;
         const item = coord.event.type === "some" ? sourceItem(coord.event.value) : undefined;
-        if (item === undefined || item.start.type !== "some" || item.end.type !== "some") return "This event is no longer available";
+        const start = item !== undefined ? itemStart(item) : undefined;
+        const end = item !== undefined ? itemEnd(item) : undefined;
+        if (item === undefined || start === undefined || end === undefined) return "This event is no longer available";
         const kind = value.events.find(kind => kind.key === item.kind)!;
-        const scale = timeScale({ window: { min: dayStart(item.start.value), max: new Date(dayStart(item.start.value).getTime() + DAY) }, resolution: "hour" })!;
-        const span = { start: item.start.value, end: item.end.value };
+        const scale = timeScale({ window: { min: dayStart(start), max: new Date(dayStart(start).getTime() + DAY) }, resolution: "hour" })!;
+        const span = { start, end };
         if (event.type === "resize") {
             const target = at(event.value.event); if (target === undefined) return "Choose a time";
             const edge = event.value.edge.type;
@@ -173,7 +176,7 @@ function calendarDrag({ value, key, commands, items, backlog, served, selection,
         }
         const target = at(event.value.to); if (target === undefined) return "Choose a time";
         const moving = selection.some(selected => eventKey(selected) === eventKey(item)) ? selection : [item];
-        const next = moveSpan(scale, span, (target.start.getTime() - item.start.value.getTime()) / QUARTER, true);
+        const next = moveSpan(scale, span, (target.start.getTime() - start.getTime()) / QUARTER, true);
         return commands.move(moving, next.start.getTime() - span.start.getTime(), moving.length === 1 && event.value.to.row !== "" ? target.resource : undefined, checkOnly);
     };
     return { surface: key, enabled, run, grab,
@@ -184,7 +187,7 @@ function calendarDrag({ value, key, commands, items, backlog, served, selection,
             const source = payload?.kind === "item" ? sources.get(payload.from.key) : undefined;
             if (source !== undefined) return initialPlacement(source, day).start;
             const item = payload !== undefined ? sourceItem(payload.kind === "item" ? payload.from.key : payload.from.event) : undefined;
-            const time = item?.start.type === "some" ? item.start.value : undefined;
+            const time = item !== undefined ? itemStart(item) : undefined;
             const result = new Date(day); result.setUTCHours(time?.getUTCHours() ?? 9, time?.getUTCMinutes() ?? 0, 0, 0); return result;
         },
         preview: (coord, payload) => {
@@ -199,13 +202,15 @@ function calendarDrag({ value, key, commands, items, backlog, served, selection,
                 return { ...target, end: new Date(target.start.getTime() + initial.end.getTime() - initial.start.getTime()) };
             }
             const item = sourceItem(payload.from.event);
-            if (item?.start.type !== "some" || item.end.type !== "some") return undefined;
+            const start = item !== undefined ? itemStart(item) : undefined;
+            const end = item !== undefined ? itemEnd(item) : undefined;
+            if (item === undefined || start === undefined || end === undefined) return undefined;
             if (payload.kind === "edge") {
-                const scale = timeScale({ window: { min: dayStart(item.start.value), max: new Date(dayStart(item.start.value).getTime() + DAY) }, resolution: "hour" })!;
-                const span = { start: item.start.value, end: item.end.value };
+                const scale = timeScale({ window: { min: dayStart(start), max: new Date(dayStart(start).getTime() + DAY) }, resolution: "hour" })!;
+                const span = { start, end };
                 return { ...resizeSpan(scale, span, payload.edge, (target.start.getTime() - span[payload.edge].getTime()) / QUARTER, true), resource: item.resource };
             }
-            return { ...target, end: new Date(target.start.getTime() + item.end.value.getTime() - item.start.value.getTime()) };
+            return { ...target, end: new Date(target.start.getTime() + end.getTime() - start.getTime()) };
         },
         caption: (coord, payload, allowed) => {
             const at = parseTimeKey(coord.slot);

@@ -26,13 +26,12 @@
  * Choose ({@link useConflictsOpener}).
  *
  * In a phone's row the conflicts have no button of their own
- * ({@link ConflictsControlProps.square}): the row holds its five squares
- * whatever waits — a sixth took the count's room, and pushed Save past a
- * narrow row's end — so its Issues square counts the conflicts and opens
- * them, in the frame's bottom panel, while one waits or they show. They lie
- * there in the flow, over no item, so a Go to leaves them open; and as they
- * close the focus goes back to the square, which keeps it — off by then,
- * every one chosen — until it moves on.
+ * ({@link ConflictsControlProps.square}): the Issues square — shown only while
+ * an issue, warning or conflict stands, or while the conflicts panel stays open
+ * (#1813) — counts the conflicts and opens them in the frame's bottom panel.
+ * They lie there in the flow, over no item, so a Go to leaves them open; and as
+ * they close the focus goes back to the square if it stayed, else to the row's
+ * next live button (never dropped to the page).
  *
  * @packageDocumentation
  */
@@ -330,10 +329,17 @@ export interface ConflictsControlProps<W> {
     locked: boolean;
     /**
      * In a phone's row, the square that opens the conflicts in place of a button of their own — the row's Issues:
-     * drawn always, a conflict waiting or none, and told what it opens ({@link ConflictsSquare}). The conflicts open
-     * from it where the row's popovers open, the frame's bottom panel, and the focus goes back to it as they close.
+     * drawn while any issue, warning or conflict stands (or while the panel stays open), and `null` at none (#1813),
+     * told what it opens ({@link ConflictsSquare}). The conflicts open from it where the row's popovers open, the
+     * frame's bottom panel, and the focus goes back to it if it stayed, else to the row's next live button.
      */
     square?: ((conflicts: ConflictsSquare) => ReactNode) | undefined;
+    /**
+     * In a phone's row, called when the conflicts panel closes, the Issues square has left (0 issues remain), and no
+     * enabled button in the row can take focus back — so the bar can hold and focus its fallback button instead of
+     * dropping focus to the page.
+     */
+    onFocusFallback?: (() => void) | undefined;
 }
 
 /** What a phone's row is told of the conflicts, for the square that opens them ({@link ConflictsControlProps.square}). */
@@ -365,7 +371,7 @@ export interface ConflictsSquare {
  * @param props - The session, the collection's words, and how it goes to and names an issue
  * @returns The button while a conflict waits, or while its popover is open; else nothing
  */
-export function ConflictsControl<W>({ session, words, onIssue, where, item, issueText, value, locked, square }: ConflictsControlProps<W>) {
+export function ConflictsControl<W>({ session, words, onIssue, where, item, issueText, value, locked, square, onFocusFallback }: ConflictsControlProps<W>) {
     const serial = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
     const { m } = words;
     const bar = useSlotStyles("editHistory");
@@ -375,6 +381,14 @@ export function ConflictsControl<W>({ session, words, onIssue, where, item, issu
     const [open, setOpen] = useState(false);
     const [opener] = useState(() => () => setOpen(true));
     const anchor = useRef<HTMLButtonElement | null>(null);
+    // Keep the history row that holds the phone's Issues square so focus can land on the next button if the square leaves on close.
+    const rowRef = useRef<HTMLElement | null>(null);
+    const setAnchor = useCallback((node: HTMLButtonElement | null) => {
+        anchor.current = node;
+        if (node !== null) rowRef.current = node.closest<HTMLElement>("[data-slot='history']");
+    }, []);
+    const onFocusFallbackRef = useRef(onFocusFallback);
+    onFocusFallbackRef.current = onFocusFallback;
     // The popover's box as it floats open: where a Go to tells the collection it lies.
     const popover = useRef<HTMLDivElement | null>(null);
     const bodyId = useId();
@@ -410,22 +424,48 @@ export function ConflictsControl<W>({ session, words, onIssue, where, item, issu
     const waiting = session.unsettled;
     const chosen = session.chosen;
     const shown = waiting > 0 || (open && chosen > 0);
-    // A phone's square takes the focus back before what held it goes — the conflicts' view, or nothing at all, the page:
-    // never from a control a person moved it to. Off by then, every one chosen, the square keeps it until it moves on, as
-    // a button run out under the focus does (`HistoryBar`).
+    // A phone's square takes focus back when conflicts close if it stayed (remaining conflicts, issues, or warnings);
+    // when it leaves at 0 issues (#1813), focus moves to the row's first live button (or its fallback) — never dropped
+    // to the page, and never stolen from a control a person moved focus to.
     const inRow = square !== undefined;
-    const giveBack = useCallback(() => {
+    const restoreFocus = useRef(false);
+    const moveFocusBack = useCallback(() => {
         if (!inRow) return;
         const active = document.activeElement;
         const view = document.getElementById(bodyId)?.closest('[role="dialog"]');
-        if (active === null || active === document.body || view?.contains(active) === true) anchor.current?.focus({ preventScroll: true });
+        if (active !== null && active !== document.body && view?.contains(active) !== true) return;
+        const current = anchor.current;
+        if (current !== null && current.isConnected && !current.disabled) {
+            current.focus({ preventScroll: true });
+            return;
+        }
+        const row = rowRef.current;
+        if (row !== null && row.isConnected) {
+            const next = [...row.querySelectorAll<HTMLButtonElement>("button")].find((btn) =>
+                !btn.disabled
+                && getComputedStyle(btn).display !== "none"
+                && (btn.parentElement === null || getComputedStyle(btn.parentElement).display !== "none"),
+            );
+            if (next !== undefined) {
+                next.focus({ preventScroll: true });
+                return;
+            }
+        }
+        onFocusFallbackRef.current?.();
     }, [inRow, bodyId]);
     // Nothing left to choose, and nothing chosen to show: it closes, before the page is drawn again.
     useLayoutEffect(() => {
         if (shown || !open) return;
-        giveBack();
+        const active = document.activeElement;
+        const view = document.getElementById(bodyId)?.closest('[role="dialog"]');
+        if (inRow && (active === null || active === document.body || view?.contains(active) === true)) restoreFocus.current = true;
         setOpen(false);
-    }, [shown, open, giveBack]);
+    }, [shown, open, inRow, bodyId]);
+    useLayoutEffect(() => {
+        if (!restoreFocus.current || (open && shown)) return;
+        restoreFocus.current = false;
+        moveFocusBack();
+    }, [open, shown, moveFocusBack]);
 
     // The cards, read while it is open: each keeps its place, and one new to it goes last.
     const order = useRef(new Map<string, number>());
@@ -466,7 +506,16 @@ export function ConflictsControl<W>({ session, words, onIssue, where, item, issu
         : (session.pending > 0 ? m.conflictsSettled : m.conflictsSettledNothing)({ n: chosen, count: words.number(chosen) });
     // The cards whose long values are open in place.
     const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
-    const close = () => { giveBack(); setOpen(false); setReopened(new Set()); setOpened(new Set()); };
+    const close = () => {
+        if (inRow) {
+            const active = document.activeElement;
+            const view = document.getElementById(bodyId)?.closest('[role="dialog"]');
+            if (active === null || active === document.body || active === anchor.current || view?.contains(active) === true) restoreFocus.current = true;
+        }
+        setOpen(false);
+        setReopened(new Set());
+        setOpened(new Set());
+    };
     // The side of the builder's frame the popover hangs by, off the item a Go to showed under it, until it closes; and
     // the watch for that item.
     const [away, setAway] = useState<"start" | "end" | undefined>(undefined);
@@ -655,21 +704,24 @@ export function ConflictsControl<W>({ session, words, onIssue, where, item, issu
             )}
         </Box>
     );
+    const trigger = square === undefined ? undefined : square({
+        shown, open: open && shown, toggle: () => (open ? close() : setOpen(true)),
+        label: waiting > 0 ? m.conflicts({ n: waiting, count: words.number(waiting) }) : tip, tip,
+        button: setAnchor, closing: open && !shown,
+    });
     return (
         <>
             {/* Said as conflicts appear, from a region there before them. */}
             <VisuallyHidden aria-live="polite" data-conflicts-said="">{waiting > 0 ? m.conflictsAppeared({ n: waiting, count: words.number(waiting) }) : ""}</VisuallyHidden>
             {square !== undefined ? (
-                // A phone's row: its Issues square opens them, there whatever waits — never a button of their own.
-                <SliceEditPopover open={open && shown} onOpenChange={onOpenChange} label={label} size="lg" flush keepOnFocusOut contentRef={popover}
-                    initialFocusEl={initialFocusEl} footActions={footActions}
-                    anchor={square({
-                        shown, open: open && shown, toggle: () => (open ? close() : setOpen(true)),
-                        label: waiting > 0 ? m.conflicts({ n: waiting, count: words.number(waiting) }) : tip, tip,
-                        button: anchor, closing: open && !shown,
-                    })}>
-                    {body}
-                </SliceEditPopover>
+                trigger !== null && trigger !== undefined && trigger !== false && (
+                    // A phone's row: its Issues square opens them while any issue, warning or conflict stands — never a button of their own.
+                    <SliceEditPopover open={open && shown} onOpenChange={onOpenChange} label={label} size="lg" flush keepOnFocusOut contentRef={popover}
+                        initialFocusEl={initialFocusEl} footActions={footActions}
+                        anchor={trigger}>
+                        {body}
+                    </SliceEditPopover>
+                )
             ) : shown && (
                 <SliceEditPopover open={open} onOpenChange={onOpenChange} label={label} size="lg" flush
                     // Go to moves the focus to the item: the popover stays open beside it, but in a narrow frame.

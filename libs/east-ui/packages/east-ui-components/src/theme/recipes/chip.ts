@@ -73,6 +73,7 @@ export const chipRecipe = defineRecipe({
         "& [data-chip-caret]": { fontSize: "8px", "--fa-width": "auto" },
         "& [data-chip-meta]": { color: "fg.muted" },
         "& [data-chip-remove]": { color: "link", cursor: "pointer", flexShrink: "0", fontSize: "0.8em", "--fa-width": "auto" },
+        "&[data-chip-cut] > span:first-of-type": { maxWidth: "220px", minWidth: "0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
         [IN_TOOLBAR_ROW]: { ...toolbarControlBox() },
     },
     variants: {

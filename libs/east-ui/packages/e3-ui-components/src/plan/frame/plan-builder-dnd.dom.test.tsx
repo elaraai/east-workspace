@@ -83,6 +83,11 @@ const jobsOn = (c: HTMLElement, row: PlanRowId) => [...c.querySelectorAll(`${row
 const jobsFrom = (c: HTMLElement, template: string, row = A1) => madeFrom(c.querySelector<HTMLElement>(rowAt(row))!, "data-run", "job", template);
 /** An element's name — its title, its times, its state. */
 const named = (node: HTMLElement | null) => node?.getAttribute("aria-label") ?? null;
+/** An element's end handle, drawn while it is in hand (#1780): the pointer comes over the element first, as it does reaching for the end. */
+const endOf = (node: HTMLElement, which: "start" | "end" = "end"): HTMLElement => {
+    fireEvent.pointerEnter(node);
+    return node.querySelector<HTMLElement>(`[data-plan-edge="${which}"]`)!;
+};
 
 // ── Laying the plots out ──────────────────────────────────────────────────────
 
@@ -697,6 +702,8 @@ describe("an element moved along its row or onto another resource's (PB34)", () 
         const y = layOutPlots(c, [A1_TILES, A2_TILES]);
         const tile = c.querySelector<HTMLElement>(`${rowAt(A1_TILES)} ${el("data-event", "stop", "S-01")}`)!;
         expect(tile.hasAttribute("data-draggable")).toBe(true);
+        // No ends, even with the pointer over it.
+        fireEvent.pointerEnter(tile);
         expect(tile.querySelector("[data-plan-edge]")).toBeNull();
         expect(tile.hasAttribute("data-draft")).toBe(false);
         await drop(tile, { x: xAt(2), y: y(A1_TILES) }, { x: xAt(4), y: y(A2_TILES) });
@@ -736,7 +743,7 @@ describe("a bar's or a chip's edge resizes it (PB35)", () => {
         const { container: c } = await h.mount(ex.planPrintWorks, DRAG);
         await settle();
         let y = layOutPlots(c, [A1, C1]);
-        const end = () => bar(c, "J-1001")!.querySelector<HTMLElement>('[data-plan-edge="end"]')!;
+        const end = () => endOf(bar(c, "J-1001")!);
         await drop(end(), { x: xAt(0, 14), y: y(A1) }, { x: xAt(1, 14), y: y(A1) });
         expect(named(bar(c, "J-1001"))).toMatch(/^Spring catalogue, Oct 5, 2026, 06:00 – Oct 6, 2026, 14:00/);
         // Carried back past its start: one snap is all it keeps.
@@ -745,7 +752,7 @@ describe("a bar's or a chip's edge resizes it (PB35)", () => {
         expect(named(bar(c, "J-1001"))).toMatch(/^Spring catalogue, Oct 5, 2026, 06:00 – Oct 6, 2026, 06:00/);
         // A chip's end, a day on.
         y = layOutPlots(c, [A1, C1]);
-        const chipEnd = chip(c, "SH-01")!.querySelector<HTMLElement>('[data-plan-edge="end"]')!;
+        const chipEnd = endOf(chip(c, "SH-01")!);
         await drop(chipEnd, { x: xAt(0, 14), y: y(C1) }, { x: xAt(1, 14), y: y(C1) });
         expect(named(chip(c, "SH-01"))).toMatch(/^Early, Oct 5, 2026, 06:00 – Oct 6, 2026, 14:00/);
         expect(chip(c, "SH-01")!.hasAttribute("data-draft")).toBe(true);
@@ -896,7 +903,7 @@ describe("every gesture is one step of the Plan's one history", () => {
         y = layOutPlots(c, [A1, A3]);
         await drop(bar(c, "J-1002")!, { x: xAt(2, 9), y: y(A1) }, { x: xAt(3, 9), y: y(A1) });
         y = layOutPlots(c, [A1, A3]);
-        await drop(bar(c, "J-1002")!.querySelector<HTMLElement>('[data-plan-edge="end"]')!, { x: xAt(3, 12), y: y(A1) }, { x: xAt(4, 12), y: y(A1) });
+        await drop(endOf(bar(c, "J-1002")!), { x: xAt(3, 12), y: y(A1) }, { x: xAt(4, 12), y: y(A1) });
         const sink = sinkOf(c);
         y = layOutPlots(c, [A1, A3], [[sink, { left: 0, top: 600, width: 180, height: 300 }]]);
         await drop(bar(c, "J-1001")!, { x: xAt(0, 9), y: y(A1) }, { x: 90, y: 700 });
@@ -1014,13 +1021,15 @@ describe("a card of a tab with `create`, dropped on a resource's row (#1541, U1)
 // ============================================================================
 
 describe("an event its kind's `locked` holds where it is (#1541, U9)", () => {
-    test("draws with a lock and says so by name; it takes no move — no handle, no end handles, nothing for a drag or Space to pick up", async () => {
+    test("says so by name without a canvas lock icon; it takes no move — no handle, no end handles, nothing for a drag or Space to pick up", async () => {
         const { container: c } = await h.mount(ex.planPrintWorks, DRAG);
         await settle();
         // The event posters are under way: the works' own rule locks them.
         const posters = bar(c, "J-1003")!;
-        expect([posters.hasAttribute("data-locked"), posters.querySelector("[data-plan-lock] svg") !== null]).toEqual([true, true]);
+        expect([posters.hasAttribute("data-locked"), posters.querySelector("[data-plan-lock]")]).toEqual([true, null]);
         expect(named(posters)).toMatch(/^Event posters, Oct 14, 2026, 07:00 .*, locked$/);
+        // No ends, even with the pointer over it.
+        fireEvent.pointerEnter(posters);
         expect([posters.hasAttribute("data-draggable"), posters.querySelector("[data-plan-edge]")]).toEqual([false, null]);
         // The spring catalogue, printed, has no lock, and moves as any job does.
         const catalogue = bar(c, "J-1001")!;
@@ -1067,6 +1076,13 @@ describe("an event its kind's `locked` holds where it is (#1541, U9)", () => {
         const edits = () => end.querySelector<HTMLFieldSetElement>("[data-inspector-edits]")!;
         expect(end.querySelector("[data-inspector-locked]")?.textContent).toBe("LockedIt can't be moved, changed or deleted.");
         expect(edits().disabled).toBe(true);
+        // Hovering Duplicate while locked explains why it is off (#1815).
+        const dupWrap = end.querySelector<HTMLElement>("[data-inspector-disabled]")!;
+        fireEvent.pointerEnter(dupWrap, { pointerType: "mouse" });
+        fireEvent.pointerMove(dupWrap, { pointerType: "mouse" });
+        fireEvent.pointerOver(dupWrap, { pointerType: "mouse" });
+        await waitFor(() => expect(document.querySelector('[data-inspector-tip="duplicate"]')?.textContent).toBe("Locked: can't be duplicated"));
+        fireEvent.pointerLeave(dupWrap, { pointerType: "mouse" });
         // The Delete key takes nothing either.
         fireEvent.keyDown(bar(c, "J-1003")!, { key: "Delete" });
         await settle();
@@ -1088,20 +1104,19 @@ describe("an event its kind's `locked` holds where it is (#1541, U9)", () => {
         expect(end.querySelector("[data-inspector-locked]")?.textContent).toBe("LockedIt can't be moved, changed or deleted.");
     });
 
-    test("planLocks: each way an event draws wears the lock — a chip, a mark and a tile — and says so in its name; what the works' rules let go wears none", async () => {
+    test("planLocks: each way an event draws marks itself locked — a chip, a mark and a tile — without a canvas lock icon, and says so in its name; what the works' rules let go is draggable", async () => {
         const { container: c } = await h.mount(ex.planLocks, DRAG);
         await settle();
-        /** An event's element, whichever row it is on: whether it is locked, draws a lock, and is picked up. */
+        /** An event's element, whichever row it is on: whether it is locked, has any canvas lock icon, and is picked up. */
         const drawn = (attr: "data-chip" | "data-mark" | "data-event", kind: string, key: string) => {
             const node = c.querySelector<HTMLElement>(`[role="gridcell"] ${el(attr, kind, key)}`)!;
-            // A mark's lock stands beside its glyph, where its label would start; a chip's and a tile's inside it.
             const lock = attr === "data-mark" ? node.parentElement!.querySelector("[data-plan-lock]") : node.querySelector("[data-plan-lock]");
             return [node.hasAttribute("data-locked"), lock !== null, node.hasAttribute("data-draggable"), /, locked$/.test(named(node) ?? "")];
         };
-        // A confirmed shift, a service and a delivery that has gone: locked, a lock drawn, not picked up, named locked.
-        expect(drawn("data-chip", "shift", "SH-01")).toEqual([true, true, false, true]);
-        expect(drawn("data-mark", "stop", "S-05")).toEqual([true, true, false, true]);
-        expect(drawn("data-event", "delivery", "D-103")).toEqual([true, true, false, true]);
+        // A confirmed shift, a service and a delivery that has gone: locked, no canvas lock icon, not picked up, named locked.
+        expect(drawn("data-chip", "shift", "SH-01")).toEqual([true, false, false, true]);
+        expect(drawn("data-mark", "stop", "S-05")).toEqual([true, false, false, true]);
+        expect(drawn("data-event", "delivery", "D-103")).toEqual([true, false, false, true]);
         // A proposed shift, a plate change and a delivery still queued: none of it.
         expect(drawn("data-chip", "shift", "SH-05")).toEqual([false, false, true, false]);
         expect(drawn("data-mark", "stop", "S-01")).toEqual([false, false, true, false]);
@@ -1694,8 +1709,8 @@ describe("the print works over plain records (planPrintWorksRecords, #1541 §3)"
     test("a crew's hours by role, child rows keyed by a variant, are typed into and saved through the rows' record", async () => {
         const { c, restore } = await mounted();
         try {
-            // The crews' hours are folded to start: unfolded, each role draws beneath its crew.
-            await act(async () => { fireEvent.click(within(slot(c, "toolbar")!).getByRole("button", { name: "Expand all" })); });
+            // The crews' hours are folded to start under their open group: open Crew 1's hours so each role draws beneath it (#1817).
+            await act(async () => { fireEvent.click(c.querySelector<HTMLElement>(`${rowAt(C1_HOURS)} [data-plan-caret]`)!); });
             await settle();
             const week = new Date("2026-10-05T00:00:00Z");
             const cell = (row: PlanRowId) => [...c.querySelectorAll<HTMLElement>(`${rowAt(row)} [data-cell]`)]

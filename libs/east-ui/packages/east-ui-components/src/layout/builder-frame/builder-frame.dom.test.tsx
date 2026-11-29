@@ -305,6 +305,51 @@ describe("BuilderFrame — auto, overlay and the scrim (#1125 F1)", () => {
         expect(localStorage.getItem(keptName("frame-test.end.dock.collapsed"))).toBe("true");
     });
 
+    test("defaultCollapsedBelow opens a pane closed below its width without persisting; widening past the threshold reopens it unless touched, a viewer who opens it keeps it open across a reload, and above the threshold it opens expanded (#1820)", async () => {
+        const key = keptName("frame-test.end.dock.collapsed");
+        // Below 1100px with no persisted choice: opens collapsed, writes nothing to storage.
+        const tablet = mount({ start: library({ defaultCollapsed: true }), end: properties({ defaultCollapsedBelow: 1100, persist: "local" }) });
+        frameAt(900);
+        expect(paneOf("end")).toEqual(["pinned", true]);
+        expect(localStorage.getItem(key)).toBeNull();
+        // Still below threshold: stays collapsed; widening at/above 1100px reopens it because the viewer has not touched it.
+        frameAt(1050);
+        expect(paneOf("end")).toEqual(["pinned", true]);
+        frameAt(1200);
+        expect(paneOf("end")).toEqual(["pinned", false]);
+        expect(localStorage.getItem(key)).toBeNull();
+        tablet.unmount();
+
+        // Viewer opens it below the threshold: stays open, and their choice persists.
+        const opened = mount({ start: library({ defaultCollapsed: true }), end: properties({ defaultCollapsedBelow: 1100, persist: "local" }) });
+        frameAt(900);
+        expect(paneOf("end")).toEqual(["pinned", true]);
+        await press("Expand Properties");
+        expect(paneOf("end")).toEqual(["pinned", false]);
+        expect(localStorage.getItem(key)).toBe("false");
+        opened.unmount();
+
+        // Reload at 900px: the persisted choice wins over defaultCollapsedBelow.
+        const reloaded = mount({ start: library({ defaultCollapsed: true }), end: properties({ defaultCollapsedBelow: 1100, persist: "local" }) });
+        frameAt(900);
+        expect(paneOf("end")).toEqual(["pinned", false]);
+        reloaded.unmount();
+
+        // Fresh open at 1200px (at/above 1100px): opens expanded.
+        localStorage.clear();
+        const wide = mount({ start: library({ defaultCollapsed: true }), end: properties({ defaultCollapsedBelow: 1100, persist: "local" }) });
+        frameAt(1200);
+        expect(paneOf("end")).toEqual(["pinned", false]);
+        // Viewer closes it at 1200px: persisted collapse wins on reload at 1200px.
+        await press("Collapse Properties");
+        expect(localStorage.getItem(key)).toBe("true");
+        wide.unmount();
+
+        mount({ start: library({ defaultCollapsed: true }), end: properties({ defaultCollapsedBelow: 1100, persist: "local" }) });
+        frameAt(1200);
+        expect(paneOf("end")).toEqual(["pinned", true]);
+    });
+
     test("a pane's width that is not a plain px length is measured as the browser lays it out", () => {
         mount({ start: library({ size: "min(480px, 52%)" }) });
         // Beside the sheet, an unseen box at the pane's width; a px width needs none.

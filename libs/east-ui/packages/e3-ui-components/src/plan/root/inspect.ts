@@ -17,9 +17,10 @@ import { StringType, equalFor, none, printFor, some, type option } from "@elaraa
 import { getSomeorUndefined, type EditIssue } from "@elaraai/east-ui-components";
 import { windowedSourceOf } from "@elaraai/east-ui-components/internal";
 import { readKeyedEntry } from "../../shared/schedule/keyed-read.js";
+import type { KindKeys } from "../../shared/schedule/kind-keys.js";
 import { heatValueText, segmentsText, tablePartsText, weightValueText } from "../a11y.js";
 import type { PlanInstantValue } from "../instant.js";
-import { rowKeyOf, type PlanDerived, type PlanRootValue, type PlanRowValue } from "../model.js";
+import { canvasRowsOf, rowKeyOf, type PlanDerived, type PlanRootValue, type PlanRowValue } from "../model.js";
 import type { RowKey } from "../plan-state.js";
 import { readoutTable } from "../rows/chart-geometry.js";
 import type { PlanScale } from "../scale.js";
@@ -65,6 +66,17 @@ export interface PlanCanvasInspect {
      * @returns `none` while the read is in flight; `some(none)` where no row is read for it; else `some(some(name))`
      */
     readonly resourceByKey: (ref: { readonly kind: string; readonly key: string }) => option<option<string>>;
+    /**
+     * The rows each requested top-level entry of `data` places — its own group row and every nested row beneath it
+     * (#1815): read from the canvas's loaded rows where resident, else read by primary key through `recordSliceRows`
+     * (or key search where the rows have no slice) and derived through the root's `rowsOfEntry`. Called inside a
+     * tracked evaluation, so a pane names the group and its nested resources once the read lands, even when the entry
+     * is not loaded or is narrowed out.
+     *
+     * @param entryKeys - The top-level entries' key texts (first step of their rows' paths)
+     * @returns Each entry's rows that are resident or have landed, keyed by entry key text
+     */
+    readonly entryRows: (entryKeys: readonly string[]) => ReadonlyMap<string, readonly PlanRowValue[]>;
     /**
      * A series' resources, its landing rows in the canvas's order (#1541): what the bulk edit offers.
      *
@@ -126,9 +138,29 @@ export function landingNameByKey(rows: PlanRootValue["rows"], landing: PlanLandi
 }
 
 /**
+ * One top-level entry's rows read by its key from a paged source without a slice (#1815): seeks the entry and reads a
+ * one-entry page, returning every row whose path starts with that entry's key.
+ *
+ * @param rows - The rows to read from
+ * @param entryKey - The entry's key text
+ * @param keys - The rows' key codec
+ * @returns `none` while the search or page is in flight; `some(none)` when absent or unseekable; else `some(some(rows))`
+ */
+export function entryRowsByKey(rows: PlanRootValue["rows"], entryKey: string, keys: KindKeys): option<option<readonly PlanRowValue[]>> {
+    const window = windowedSourceOf(rows) as PlanPagedSourceValue | undefined;
+    if (window === undefined || window.seek.type !== "some") return some(none);
+    const literal = keys.text ? keyLiteral(entryKey) : entryKey;
+    return readKeyedEntry(window, literal, (page) => {
+        const derived = canvasRowsOf(page.rows).filter((row) => row.id.type === "entry" && stringEqual(row.id.value.path[0] ?? "", entryKey));
+        return derived.length > 0 ? derived : undefined;
+    }, "A Plan's rows read a page at a time");
+}
+
+/**
  * What a row draws in the bucket an instant falls in, in words: a heat cell's
  * label or value, a weight bar's booked share, a composition's segments, a
- * table cell's parts, or each of a chart's data layers' last value in it.
+ * table cell's parts, or what each of a chart's series reads in it, as its
+ * readout reads it (#1753) — every series, whatever its hover shows.
  *
  * @param row - The row
  * @param derived - The canvas's derivations: what each row draws, folded to the period
@@ -181,7 +213,9 @@ export function rowValueAt(row: PlanRowValue, derived: PlanDerived, scale: PlanS
             return texts.length === 0 ? undefined : tablePartsText(texts, w);
         }
         case "chart": {
-            const texts = readoutTable(derived.charts.get(row.key) ?? kind.value, scale, w).get(bi);
+            // As the row draws it (#824, #1798): a diagnostic row draws no chart, and folds none.
+            const drawn = derived.diagnostics.has(row.key) ? kind.value : derived.chart(kind.value);
+            const texts = readoutTable(drawn, scale, w, { hover: false, units: true }).get(bi);
             return texts === undefined ? undefined : w.m.list({ parts: texts });
         }
         default:

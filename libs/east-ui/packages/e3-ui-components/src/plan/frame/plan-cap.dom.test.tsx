@@ -18,11 +18,12 @@
  *   count, the rail's bounds and the backlog — never a page of the window —
  *   and no event draws. With a summary listed, where its tile divides the
  *   canvas's bucket each press's share of each bucket booked shades from it,
- *   two requests; where it divides none, the rows are hatched and the banner
- *   says how many events there are and the resolution that shades them. With
- *   none listed, the banner says to narrow the filters or zoom in.
+ *   two requests; where it divides none, the columns take the finest coarser
+ *   period it divides by themselves, the range as it is, and shade from it
+ *   there — nothing said (#1799). With none listed, the rows are hatched and
+ *   one plain line says there are too many to show at once.
  * - A pan that leaves the proofs behind brings the range within the cap: its
- *   events are read and draw, and the banner goes.
+ *   events are read and draw, and the line goes.
  * - Past the cap over the range the canvas reads, though the window in view
  *   holds few, the footer counts the window's events through the rail, and
  *   reads none of them.
@@ -35,10 +36,10 @@
  * - A kind hidden in the Series tab is in no figure — the footer's, the pane's
  *   or a row's — within the cap or past it, and nothing says so.
  * - A kind held whole is counted in memory, and draws the same: past the cap
- *   its rows hatched and the banner; within it, its events.
+ *   its rows hatched and the line; within it, its events.
  * - A kind read through its day index is counted by the days its events run
  *   on, the search its read asks first: past the cap no page of the index is
- *   read, and its events are not counted — the banner, the footer and the
+ *   read, and its events are not counted — the line, the footer and the
  *   inspector say so, never a number; within it, its days are read.
  */
 
@@ -52,6 +53,7 @@ import { PrintPress, type PrintJob } from "@elaraai/e3-ui/examples/plan/plan-eve
 import type { TreePath } from "@elaraai/e3-types";
 import type { E3Request } from "../../e3-web.test-utils.js";
 import { act, el, entry, planHarness, rowAt, settle, slot } from "./harness.test-utils.js";
+import { system } from "@elaraai/east-ui-components";
 import { keptName } from "@elaraai/east-ui-components/internal";
 
 const h = planHarness({ "plan/plan-windows": ex });
@@ -98,6 +100,25 @@ const BACKLOG_PAGE = [["0", "4"]];
 
 /** The runs of the jobs' interval index read: a window's events, its runs' entries read in one request. */
 const windowRuns = () => h.requests("runs", JOBS).filter(through(BY_TIME));
+
+/** Every row index asked by each `runs` request matching `of` since `from`: decoded from the request's `{ runs }`. */
+const rowsAsked = (from: number, of: (request: E3Request) => boolean): number[][] => h.requests().slice(from).filter(of).map((request) => {
+    const runs = (JSON.parse(new TextDecoder().decode(request.body)) as { runs: number[][] }).runs;
+    return runs.flatMap(([row, count]) => Array.from({ length: count! }, (_x, i) => row! + i));
+});
+
+/** The rows asked of e3 more than once across the `runs` requests matching `of` since `from`. */
+const rowsAskedAgain = (from: number, of: (request: E3Request) => boolean): number[] => {
+    const seen = new Set<number>();
+    const again: number[] = [];
+    for (const rows of rowsAsked(from, of)) {
+        for (const row of rows) {
+            if (seen.has(row)) again.push(row);
+            else seen.add(row);
+        }
+    }
+    return again;
+};
 
 /** Whether any event of a window was read through the interval index: a run of it, or a page beyond the backlog's. */
 const windowRead = () => windowRuns().length > 0 || intervalPages().length > BACKLOG_PAGE.length;
@@ -187,15 +208,19 @@ afterEach(() => {
  * source over their interval index and their summary, each press's busy share
  * by month.
  */
-const summaryPlan = { fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
+const summaryPlanOf = (
+    sliceKey: string,
+    max = TWO_WEEKS,
+    resolution: "day" | "week" | "month" | "quarter" = "day",
+) => ({ fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
     const presses = $.const(Data.bind(ex.planWindowPresses));
     const jobs = $.const(Record.bind(ex.planWindowJobs, ["patch"]));
     const jobEntries = $.const(Data.bindPaged(ex.planWindowJobs));
-    const slice = $.const(Slice.bindRecords("plan.cap.summary.dom", {
+    const slice = $.const(Slice.bindRecords(sliceKey, {
         job: { source: Data.bindPaged(ex.planWindowJobs, { indexes: ["plan_window_jobs_by_time", "plan_window_jobs_by_press_month"] }), fields: { start: { label: "Dates" } }, range: "start" },
     }));
     return Plan({
-        axis: Plan.axis({ window: { min: FIRST, max: TWO_WEEKS }, resolution: "day", resolutions: ["day", "week", "month", "quarter"], now: NOW }),
+        axis: Plan.axis({ window: { min: FIRST, max }, resolution, resolutions: ["day", "week", "month", "quarter"], now: NOW }),
         slice: { slice },
         // The presses are the canvas's rows, read whole (#1541).
         data: presses.read(),
@@ -209,7 +234,12 @@ const summaryPlan = { fn: East.function([], UIComponentType, (_$) => Reactive.Ro
             }),
         },
     });
-}))) };
+}))) });
+
+const summaryPlan = summaryPlanOf("plan.cap.summary.dom");
+
+/** The summary Plan opening directly on quarters (20 quarters from `FIRST`), so pressing months narrows its summary runs. */
+const quarterSummaryPlan = summaryPlanOf("plan.cap.summary.quarter.dom", new Date("2031-10-01T00:00:00Z"), "quarter");
 
 /** The same, the `job` source over the jobs' interval index alone: no summary to shade them. */
 const intervalPlan = { fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
@@ -387,8 +417,12 @@ const bar = (c: HTMLElement, key: string, press: string) => c.querySelector<HTML
 const eventsDrawn = (c: HTMLElement) => slot(c, "main")!.querySelectorAll("[data-plan-row] [data-run]");
 /** An element's name. */
 const named = (node: HTMLElement | null) => node?.getAttribute("aria-label") ?? null;
-/** The jobs' notice: the banner saying how many events there are, and what shades them; `null` with none. */
-const notice = (c: HTMLElement) => slot(c, "banners")?.querySelector<HTMLElement>('[data-plan-banner="cells"][data-plan-kind="job"]') ?? null;
+/** The one line over what no period shows (#1799); `null` with none. */
+const notice = (c: HTMLElement) => slot(c, "banners")?.querySelector<HTMLElement>('[data-plan-banner="over"]') ?? null;
+/** What it says of the jobs. */
+const TOO_MANY_JOBS = "Too many print jobs to show at once: pick a shorter range or narrow the filters.";
+/** The period the columns take, as the toolbar's segment shows it pressed. */
+const periodShown = (c: HTMLElement) => slot(c, "toolbar")!.querySelector('[data-toolbar-item="resolution"] [aria-checked="true"]')?.textContent ?? null;
 /** The footer's count of the events in the window. */
 const counted = (c: HTMLElement) => slot(c, "footer")!.querySelector('[data-plan-count="events"]')?.textContent ?? null;
 /** The inspector pane. */
@@ -401,6 +435,13 @@ const notCounted = (c: HTMLElement) => pane(c).querySelector("[data-inspector-no
 const notCountedLines = (c: HTMLElement) => pane(c).querySelectorAll("[data-inspector-not-counted]").length;
 /** One of the counts the inspector shows with nothing selected, by its name: its value's words; `null` where it shows none. */
 const stat = (c: HTMLElement, name: string) => pane(c).querySelector(`[data-count=${JSON.stringify(name)}]`)?.firstElementChild?.textContent ?? null;
+/** The CSS rules emotion emitted for an element's classes in jsdom. */
+const rulesOf = (node: HTMLElement) => {
+    const names = [...node.classList];
+    return [...document.styleSheets].flatMap((sheet) => [...sheet.cssRules].map((rule) => rule.cssText))
+        .filter((text) => names.some((name) => text.includes(`.${name}`)))
+        .join(" ");
+};
 /** Selects a press's row by its head, as a planner does: the inspector shows the row. */
 async function selectPress(c: HTMLElement, press: string) {
     fireEvent.click(c.querySelector(`${rowAt(pressRow(press))} [role="rowheader"]`)!);
@@ -432,43 +473,162 @@ async function zoomTo(c: HTMLElement, resolution: "day" | "week" | "month" | "qu
 // ============================================================================
 
 describe("a kind counted past the cap, through its source of the rail (#1039)", () => {
-    test("no event of the range is read or drawn; with a summary whose tile divides no day, the rows are hatched and the banner names the events and the resolution that shades them — at a month, each press's share booked, from the summary", async () => {
+    test("no event of the range is read or drawn; with a summary whose tile divides no day, the columns take months by themselves — the fortnight as it is, nothing said — and each press's share booked shades from the summary (#1799)", async () => {
         await bookProofs();
         const { container: c } = await h.mount(summaryPlan);
         await settle();
-        // Saturday 3 to Wednesday 21 October: the proofs and the thirteen jobs of the fortnight, counted — never read.
-        expect(notice(c)?.textContent).toContain("10,014 print job events in view");
-        expect(notice(c)?.textContent).toContain("switch to month to see where they fall");
+        // Saturday 3 to Wednesday 21 October: the proofs and the thirteen jobs of the fortnight, counted — never read. The
+        // fortnight gives days, which a month's summary shades none of: the columns are months, and no banner says a thing.
+        await waitFor(() => expect(askedOf(SUMMARY).map((asked) => asked.split(" ")[0])).toEqual(["find", "runs"]), { timeout: 10_000 });
+        await settle();
+        expect(periodShown(c)).toBe("MONTH");
+        expect(notice(c)).toBeNull();
+        expect(slot(c, "banners")?.querySelector("[data-plan-banner]") ?? null).toBeNull();
+        // Press 1001 in October: its 334 proofs a minute each, the brochure run's eight hours, the night catalogue's eight
+        // and the ticket books' two — 23.6 of October's 744 hours.
+        const october = [...rowOf(c, "P-1001").querySelectorAll<HTMLElement>("[data-cell]")].find((cell) => named(cell)?.startsWith("Oct"));
+        expect(named(october ?? null)).toMatch(/\b3% booked/);
+        expect(rowOf(c, "P-1001").querySelectorAll("[data-nodata]")).toHaveLength(0);
         expect(eventsDrawn(c)).toHaveLength(0);
-        expect(rowOf(c, "P-1001").querySelectorAll("[data-nodata]").length).toBeGreaterThan(0);
-        expect(rowOf(c, "P-1030").querySelectorAll("[data-nodata]").length).toBeGreaterThan(0);
         // The interval index served the count, the rail's bounds and the backlog — never a page of the window, nor a run of
         // it — and nothing read the record whole.
         expect(intervalPages()).toEqual(BACKLOG_PAGE);
         expect(windowRuns()).toEqual([]);
         expect(h.requests("read", JOBS)).toEqual([]);
-        expect(askedOf(SUMMARY)).toEqual([]);
+        expect(windowRead()).toBe(false);
         // The footer counts them exactly, from the source, as the rail does.
         expect(counted(c)).toBe("10,014 events");
-        // At a month: the summary's cells, two requests, and each press's share of each month booked.
-        await zoomTo(c, "month");
-        await waitFor(() => expect(askedOf(SUMMARY).map((asked) => asked.split(" ")[0])).toEqual(["find", "runs"]), { timeout: 10_000 });
+        // Days pressed are tried again, and as few show nothing: the columns are months again, with nothing said.
+        await zoomTo(c, "day");
         await settle();
+        expect(periodShown(c)).toBe("MONTH");
         expect(notice(c)).toBeNull();
-        // Press 1001 in October: its 334 proofs a minute each, the brochure run's eight hours, the night catalogue's eight
-        // and the ticket books' two — 23.6 of October's 744 hours.
-        const october = [...rowOf(c, "P-1001").querySelectorAll<HTMLElement>("[data-cell]")].find((cell) => named(cell)?.startsWith("Oct"));
-        expect(named(october ?? null)).toMatch(/\b3% booked/);
         expect(eventsDrawn(c)).toHaveLength(0);
-        expect(windowRead()).toBe(false);
     });
 
-    test("with no summary, the rows are hatched and the banner says to narrow the filters or zoom in; a pan that leaves the proofs behind reads the events of the range and draws them", async () => {
+    /**
+     * 10,001 proofs in October 2026 (past the cap), plus a 72-hour October 2028 job on every second press: outside a
+     * month's read range and inside a quarter's, so quarters widen half the presses' summary runs while leaving the
+     * other half's unchanged (#1808).
+     */
+    async function bookProofsAndLater() {
+        await bookProofs();
+        const withLater = new Map(await readJobs());
+        const sample = withLater.get("W-0001")!;
+        const laterStart = new Date("2028-10-10T08:00:00Z");
+        const laterEnd = new Date("2028-10-13T08:00:00Z");
+        for (let i = 0; i < PRESSES; i += 2) {
+            withLater.set(`L-${String(i).padStart(3, "0")}`, {
+                ...sample, title: `Later ${i}`, press: some(`P-${1001 + i}`), start: some(laterStart), end: some(laterEnd),
+            });
+        }
+        await h.patch(ex.planWindowJobs, withLater);
+    }
+
+    test("quarters pressed while months' summary read is on its way gives none of it up and asks e3 for no row twice (#1808)", async () => {
+        await bookProofsAndLater();
+        const summaryRuns = (request: E3Request) => request.kind === "runs" && through(SUMMARY)(request);
+        const summaryFinds = (request: E3Request) => request.kind === "find" && through(SUMMARY)(request);
+        const timeFinds = (request: E3Request) => request.kind === "find" && through(BY_TIME)(request);
+        const givenUp = (from: number) => h.requests().slice(from).filter((request) => summaryRuns(request) && request.signal.aborted);
+        const cellLabels = (root: HTMLElement) => [...root.querySelectorAll<HTMLElement>("[data-plan-row] [data-cell]")].map((cell) => named(cell));
+
+        // Months' summary read on its way → press quarters while the new interval count and summary searches are held.
+        const from = h.requests().length;
+        const monthEntries = h.e3.hold(summaryRuns);
+        const widened = await h.mount(summaryPlan, { storageKey: "plan-cap-1808-widen" });
+        await monthEntries.holding;
+        await settle();
+        const quarterCount = h.e3.hold(timeFinds);
+        const quarterFind = h.e3.hold(summaryFinds);
+        await zoomTo(widened.container, "quarter");
+        await quarterCount.holding;
+        await settle();
+        expect(givenUp(from)).toEqual([]);
+        expect(monthEntries.held).toBe(1);
+        await act(async () => { quarterCount.release(); });
+        await quarterFind.holding;
+        await settle();
+        expect(givenUp(from)).toEqual([]);
+        expect(monthEntries.held).toBe(1);
+        await act(async () => { quarterFind.release(); });
+        await settle();
+        expect(givenUp(from)).toEqual([]);
+        await act(async () => { monthEntries.release(); });
+        await settle();
+        await waitFor(() => expect(cellLabels(widened.container).some((label) => label?.includes("Q4 2028"))).toBe(true), { timeout: 10_000 });
+        await settle();
+        expect(givenUp(from)).toEqual([]);
+        const widenedAsked = rowsAsked(from, summaryRuns);
+        expect(widenedAsked).toHaveLength(2);
+        expect(widenedAsked[0]!.length).toBe(PRESSES);
+        expect(widenedAsked[1]!.length).toBe(PRESSES / 2);
+        expect(rowsAskedAgain(from, summaryRuns)).toEqual([]);
+        const drawnAtQuarter = cellLabels(widened.container);
+        // Even press P-1001 keeps its 72-hour October 2028 job in Q4 2028 (3% of the quarter); odd press P-1002 has none there.
+        const p1001Q42028 = [...rowOf(widened.container, "P-1001").querySelectorAll<HTMLElement>("[data-cell]")].find((cell) => named(cell)?.includes("Q4 2028"));
+        const p1002Q42028 = [...rowOf(widened.container, "P-1002").querySelectorAll<HTMLElement>("[data-cell]")].find((cell) => named(cell)?.includes("Q4 2028"));
+        expect(named(p1001Q42028 ?? null)).toMatch(/\b3% booked/);
+        expect(named(p1002Q42028 ?? null)).toMatch(/\b0% booked/);
+        widened.unmount();
+
+        // A fresh mount (its own Slice key) with nothing held renders the exact same quarter shading.
+        const fresh = await h.mount(summaryPlanOf("plan.cap.summary.fresh.dom"), { storageKey: "plan-cap-1808-fresh" });
+        await waitFor(() => expect(periodShown(fresh.container)).toBe("MONTH"), { timeout: 10_000 });
+        await settle();
+        await zoomTo(fresh.container, "quarter");
+        await waitFor(() => expect(cellLabels(fresh.container)).toEqual(drawnAtQuarter), { timeout: 10_000 });
+        fresh.unmount();
+    });
+
+    test("months pressed while quarters' summary read is on its way gives none of it up and reads its rows wholly through it (#1808)", async () => {
+        await bookProofsAndLater();
+        const summaryRuns = (request: E3Request) => request.kind === "runs" && through(SUMMARY)(request);
+        const summaryFinds = (request: E3Request) => request.kind === "find" && through(SUMMARY)(request);
+        const timeFinds = (request: E3Request) => request.kind === "find" && through(BY_TIME)(request);
+        const givenUp = (from: number) => h.requests().slice(from).filter((request) => summaryRuns(request) && request.signal.aborted);
+
+        // Quarters' summary read on its way → press months: months' rows are all inside quarters' read, so e3 is asked
+        // for nothing more and quarters' read is never given up.
+        const from = h.requests().length;
+        const quarterEntries = h.e3.hold(summaryRuns);
+        const narrowed = await h.mount(quarterSummaryPlan, { storageKey: "plan-cap-1808-narrow" });
+        await quarterEntries.holding;
+        await settle();
+        const monthCount = h.e3.hold(timeFinds);
+        const monthFind = h.e3.hold(summaryFinds);
+        await zoomTo(narrowed.container, "month");
+        await monthCount.holding;
+        await settle();
+        expect(givenUp(from)).toEqual([]);
+        expect(quarterEntries.held).toBe(1);
+        await act(async () => { monthCount.release(); });
+        await monthFind.holding;
+        await settle();
+        expect(givenUp(from)).toEqual([]);
+        expect(quarterEntries.held).toBe(1);
+        await act(async () => { monthFind.release(); });
+        await settle();
+        expect(givenUp(from)).toEqual([]);
+        await act(async () => { quarterEntries.release(); });
+        await settle();
+        await waitFor(() => {
+            const oct = [...rowOf(narrowed.container, "P-1001").querySelectorAll<HTMLElement>("[data-cell]")].find((cell) => named(cell)?.startsWith("Oct"));
+            expect(named(oct ?? null)).toMatch(/\b3% booked/);
+        }, { timeout: 10_000 });
+        expect(givenUp(from)).toEqual([]);
+        expect(rowsAsked(from, summaryRuns)).toHaveLength(1);
+        expect(rowsAskedAgain(from, summaryRuns)).toEqual([]);
+        narrowed.unmount();
+    });
+
+    test("with no summary, the rows are hatched and one plain line says there are too many to show; a pan that leaves the proofs behind reads the events of the range and draws them", async () => {
         await bookProofs();
         const { container: c } = await h.mount(intervalPlan);
         await settle();
-        expect(notice(c)?.textContent).toContain("10,014 print job events in view");
-        expect(notice(c)?.textContent).toContain("Too many to draw at this resolution: narrow the filters, or zoom in.");
+        expect(notice(c)?.textContent).toBe(TOO_MANY_JOBS);
+        // No period shows them: the columns keep the fortnight's days.
+        expect(periodShown(c)).toBe("DAY");
         expect(eventsDrawn(c)).toHaveLength(0);
         expect(rowOf(c, "P-1001").querySelectorAll("[data-nodata]").length).toBeGreaterThan(0);
         expect(intervalPages()).toEqual(BACKLOG_PAGE);
@@ -492,7 +652,7 @@ describe("a kind counted past the cap, through its source of the rail (#1039)", 
         await bookProofs(BEYOND);
         const { container: c } = await h.mount(intervalPlan);
         await settle();
-        expect(notice(c)?.textContent).toContain("10,014 print job events in view");
+        expect(notice(c)?.textContent).toBe(TOO_MANY_JOBS);
         // The fortnight's thirteen, counted through the rail as it counts them — and no event of it read for the count.
         expect(counted(c)).toBe("13 events");
         expect(intervalPages()).toEqual(BACKLOG_PAGE);
@@ -508,10 +668,15 @@ describe("a kind counted past the cap, through its source of the rail (#1039)", 
         fireEvent.click(c.querySelector(`${rowAt(pressRow("P-1003"))} [role="rowheader"]`)!);
         await settle();
         expect(pane(c).querySelector('[data-plan-inspector="row"]')).not.toBeNull();
-        // No count of 0: the jobs not counted, and why.
+        // No count of 0: the jobs not counted, and why — padded with the inspector's section padding (#1818).
         expect(fact(c, "events")).toBeNull();
         expect(fact(c, "hours")).toBeNull();
-        expect(notCounted(c)).toBe("Print jobs not counted: too many to draw at this resolution");
+        expect(notCounted(c)).toBe("Print jobs not counted: too many in view");
+        const inspectorRecipe = system.getSlotRecipe("planInspector") as { base: Record<string, Record<string, unknown>> };
+        expect(inspectorRecipe.base.notice).toMatchObject({ padding: "{spacing.4}", paddingY: "{spacing.3}", borderBottomWidth: "1px" });
+        const rowNoticeRules = rulesOf(pane(c).querySelector<HTMLElement>("[data-inspector-not-counted]")!);
+        expect(rowNoticeRules).toMatch(/padding:\s*var\(--chakra-spacing-4\)/);
+        expect(rowNoticeRules).toMatch(/border-bottom-width:\s*1px/);
         // None of its events is read for the row: no page of the window, nor a run of it.
         expect(intervalPages()).toEqual(BACKLOG_PAGE);
         expect(windowRead()).toBe(false);
@@ -533,8 +698,14 @@ describe("a kind counted past the cap, through its source of the rail (#1039)", 
         expect(stat(c, "events")).toBe("10,015");
         // The hours of the kinds read: the check's two. The jobs' are not counted, and the pane says so — never as none.
         expect(stat(c, "hours")).toBe("2");
-        expect(notCounted(c)).toBe("Print job hours not counted: too many to draw at this resolution");
+        expect(notCounted(c)).toBe("Print job hours not counted: too many in view");
         expect(notCountedLines(c)).toBe(1);
+        // The "hours not counted" notice carries the inspector's padded notice slot, not the unpadded hint (#1818).
+        const noticeEl = pane(c).querySelector<HTMLElement>("[data-inspector-not-counted]")!;
+        const hintEl = pane(c).querySelector<HTMLElement>("li")!;
+        expect(noticeEl.className).not.toBe(hintEl.className);
+        expect(rulesOf(noticeEl)).toMatch(/padding:\s*var\(--chakra-spacing-4\)/);
+        expect(rulesOf(noticeEl)).toMatch(/border-bottom-width:\s*1px/);
         expect(windowRead()).toBe(false);
         // Another planner takes the proofs away: the jobs within the cap, read over the window, their hours counted — the
         // thirteen jobs' 169 and the check's two.
@@ -581,12 +752,11 @@ describe("a kind counted past the cap, through its source of the rail (#1039)", 
 // ============================================================================
 
 describe("a kind held whole, counted in memory (#1039)", () => {
-    test("draws the same past the cap: its rows hatched and the banner, no event drawn; within it — the proofs taken away — its events", async () => {
+    test("draws the same past the cap: its rows hatched and the line, no event drawn; within it — the proofs taken away — its events", async () => {
         const before = await bookProofs();
         const { container: c } = await h.mount(wholePlan);
         await settle();
-        expect(notice(c)?.textContent).toContain("10,014 print job events in view");
-        expect(notice(c)?.textContent).toContain("Too many to draw at this resolution: narrow the filters, or zoom in.");
+        expect(notice(c)?.textContent).toBe(TOO_MANY_JOBS);
         expect(eventsDrawn(c)).toHaveLength(0);
         expect(rowOf(c, "P-1001").querySelectorAll("[data-nodata]").length).toBeGreaterThan(0);
         expect(counted(c)).toBe("10,014 events");
@@ -605,21 +775,20 @@ describe("a kind held whole, counted in memory (#1039)", () => {
 // ============================================================================
 
 describe("a kind read through its day index, counted by the days its events run on (#1039)", () => {
-    test("past the cap no page of its day index is read: its rows hatched, and its events not counted — the banner, the footer and the inspector say so, never a number; within it, its days are read and its events counted", async () => {
+    test("past the cap no page of its day index is read: its rows hatched, and its events not counted — the line, the footer and the inspector say so, never a number; within it, its days are read and its events counted", async () => {
         const before = await bookProofs();
         const { container: c } = await h.mount(dayPlan);
         await settle();
         // Saturday 3 to Wednesday 21 October: the proofs a day each, and the fortnight's jobs a day for each they run on —
-        // 10,018 entries, past the cap, and no number of its events.
-        expect(notice(c)?.textContent).toContain("Print job events in view: not counted");
-        expect(notice(c)?.textContent).toContain("Too many to draw at this resolution: narrow the filters, or zoom in.");
+        // 10,018 entries, past the cap, and no number of its events: the line says too many, and counts none.
+        expect(notice(c)?.textContent).toBe(TOO_MANY_JOBS);
         expect(eventsDrawn(c)).toHaveLength(0);
         expect(rowOf(c, "P-1001").querySelectorAll("[data-nodata]").length).toBeGreaterThan(0);
         expect(counted(c)).toBe("print jobs not counted");
         // Nothing selected: no count of the events nor of their hours, and the inspector says why, in one line.
         expect(stat(c, "events")).toBeNull();
         expect(stat(c, "hours")).toBeNull();
-        expect(notCounted(c)).toBe("Print jobs not counted: too many to draw at this resolution");
+        expect(notCounted(c)).toBe("Print jobs not counted: too many in view");
         expect(notCountedLines(c)).toBe(1);
         // The day index sought over the days the canvas reads — the search its read asks first, bounded at the range's
         // end, whose answer is their count — and no page of it read.
@@ -646,7 +815,7 @@ describe("a kind read through its day index, counted by the days its events run 
         expect(counted(c)).toBe("10,001 events, print jobs not counted");
         // No kind's hours read: no hours, never 0 — and one line for both.
         expect(stat(c, "hours")).toBeNull();
-        expect(notCounted(c)).toBe("Print jobs and Press check hours not counted: too many to draw at this resolution");
+        expect(notCounted(c)).toBe("Print jobs and Press check hours not counted: too many in view");
         expect(notCountedLines(c)).toBe(1);
     });
 });

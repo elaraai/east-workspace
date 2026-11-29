@@ -131,7 +131,7 @@ describe("the labels a links focus's links stand back from (#1680's review)", ()
     test("each bar's label and the bar's padding round it, laid out from the model; none where the bar cannot show its label", () => {
         const a = labelled("a", [
             { key: "long", label: "RUN · J-4642", from: at("2026-07-06"), to: at("2026-08-03") },
-            // One day: its bar draws 18 wide, 4 inside its padding — under the two glyphs its label shows from.
+            // One day: its bar draws at its real ~11.9px width — under its padding and two glyphs.
             { key: "tiny", label: "X", from: at("2026-08-10"), to: at("2026-08-11") },
             { key: "lock", label: "AB", from: at("2026-08-17"), to: at("2026-09-07"), locked: true },
         ]);
@@ -141,8 +141,8 @@ describe("the labels a links focus's links stand back from (#1680's review)", ()
         expect(boxes).toEqual([
             // Its padding, its twelve glyphs at 7, its padding.
             { x: xOf(at("2026-07-06")), y: top, width: 7 + 12 * 7 + 7, height: G.bar },
-            // A locked bar's 4px padding, its lock and the gap after it, its two glyphs.
-            { x: xOf(at("2026-08-17")), y: top, width: 4 + 8 + 4 + 2 * 7 + 4, height: G.bar },
+            // A locked bar uses the same padding as any bar (no canvas lock icon).
+            { x: xOf(at("2026-08-17")), y: top, width: 7 + 2 * 7 + 7, height: G.bar },
         ]);
     });
 });
@@ -496,10 +496,24 @@ describe("where a link's end meets its row (#1192)", () => {
         const mid = (top: number, h: number) => top + (h - G.rule) / 2;
         const around = (top: number, h: number, size: number) => ({ top: mid(top, h) - size / 2, bottom: mid(top, h) + size / 2 });
 
-        test("a run shorter than its padding draws the narrowest bar from its start — a link leaves the end it shows", () => {
+        test("a very short run clamps to barMinWidth while a short run wider than it draws at its real duration width (#1816)", () => {
             const from = layoutRibbons(input({ links: [link("bars", "tiny", "chips", "c")], body, element })).ribbons[0]!.from;
             const x = xOf(hour("2026-07-08T06:00"));
+            expect(G.barMinWidth).toBe(4);
             expect(from).toEqual({ leftX: x, rightX: x + G.barMinWidth, ...around(0, 32, G.bar), row: { top: 0, bottom: 32 } });
+            // A 12h run (~6px on 84 days / 1000px) draws at its real width, never inflated to 18px.
+            const halfDay = rowOfKind("bars", variant("span", {
+                runs: [runOf("half", hour("2026-07-08T06:00"), hour("2026-07-08T18:00"))],
+                decisions: [], ports: [], rollup: none,
+            }));
+            const halfIndex = indexRows([halfDay, chips]);
+            const halfBody = ribbonBody([rowItem(halfDay), rowItem(chips)], [32, 32], G);
+            const halfFrom = layoutRibbons(input({
+                links: [link("bars", "half", "chips", "c")], body: halfBody,
+                element: (row, key) => { const r = halfIndex.byKey.get(row); return r !== undefined ? linkedElement(r, key, scale) : undefined; },
+            })).ribbons[0]!.from;
+            expect(halfFrom.rightX - halfFrom.leftX).toBeCloseTo(xOf(hour("2026-07-08T18:00")) - xOf(hour("2026-07-08T06:00")), 4);
+            expect(halfFrom.rightX - halfFrom.leftX).toBeLessThan(8);
         });
 
         test("a chip in from its ends by the cell inset, at least the narrowest chip, at the chip's height", () => {
@@ -512,16 +526,16 @@ describe("where a link's end meets its row (#1192)", () => {
             expect(short.leftX).toBe(xOf(hour("2026-08-03T06:00")) + PLAN_CELL_INSET);
         });
 
-        test("a tile's cell in from its bucket and its lane by the cell inset — its own lane's, or the whole cell its bucket shares", () => {
-            const x0 = xOf(at("2026-07-06")) + PLAN_CELL_INSET;
-            const x1 = xOf(at("2026-07-13")) - PLAN_CELL_INSET;
+        test("a tile's cell: its bucket's room on the plot's whole pixels, and its lanes' — its own lane's, or the whole cell its bucket shares (#1735)", () => {
+            // The week of 6 July is 83.3 to 166.7 of the plot's 1000: its room from pixel 83 to 166, the pixel before its
+            // rule. Down, the row's one lane: 31 of room over the row's rule.
             expect(endAt("tiles", "e")).toEqual({
-                leftX: x0, rightX: x1, top: 64 + PLAN_CELL_INSET, bottom: 64 + 31 - PLAN_CELL_INSET, row: { top: 64, bottom: 96 },
+                leftX: PLOT.left + 83, rightX: PLOT.left + 166, top: 64, bottom: 64 + 31, row: { top: 64, bottom: 96 },
             });
-            // The laned row's plot cell is 51 tall: the second lane's cell is its lower half, in by the inset.
-            const half = 51 / 2;
-            expect(endAt("laned", "in2")).toMatchObject({ top: 96 + half + PLAN_CELL_INSET, bottom: 96 + 2 * half - PLAN_CELL_INSET });
-            expect(endAt("laned", "beside")).toMatchObject({ top: 96 + PLAN_CELL_INSET, bottom: 96 + 51 - PLAN_CELL_INSET });
+            // The laned row is 52 tall, its lanes 26 apart: the second lane's room is 25 from 26 down; the whole cell is
+            // both, the rule between them inside it.
+            expect(endAt("laned", "in2")).toMatchObject({ top: 96 + 26, bottom: 96 + 26 + 25 });
+            expect(endAt("laned", "beside")).toMatchObject({ top: 96, bottom: 96 + 51 });
         });
 
         test("a mark across its glyph, centred on its instant: the dot, the turned diamond, the triangle, the icon's box", () => {

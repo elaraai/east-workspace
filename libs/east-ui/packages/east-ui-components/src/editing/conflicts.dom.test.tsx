@@ -339,12 +339,12 @@ test("locked while an optimiser run is out: it opens, its choices and its foot a
     expect(session.unsettled).toBe(1);
 });
 
-test("in a phone's row the conflicts are the Issues square's: no button of their own joins the row's five; the square counts them and a press opens them; every one chosen and closed, the square is Issues' again", async () => {
+test("in a phone's row the conflicts are the Issues square's: no button of their own joins the row; the square counts them and a press opens them; every one chosen and closed, the square leaves when no issues stand (#1813)", async () => {
     const session = conflicted(["a", "b"]);
     const { container } = mount(session, { phone: true });
     const squares = () => [...container.querySelectorAll<HTMLButtonElement>("[data-history-form='phone'] button")].map((b) => b.getAttribute("aria-label"));
     const square = () => container.querySelector<HTMLButtonElement>("[data-history-form='phone'] button")!;
-    // The row's five, whatever waits: a sixth would take the count's room, and push Save past a narrow row's end.
+    // No conflicts button of their own: the Issues square counts them and opens them.
     expect(button()).toBeNull();
     expect(squares()).toEqual(["2 conflicts", "Undo", "Redo", "Discard", "Save"]);
     expect([square().disabled, square().getAttribute("aria-expanded"), square().textContent]).toEqual([false, "false", "2"]);
@@ -354,19 +354,17 @@ test("in a phone's row the conflicts are the Issues square's: no button of their
     expect(square().getAttribute("aria-expanded")).toBe("true");
     fireEvent.click(screen.getByRole("button", { name: "Keep all mine" }));
     await waitFor(() => expect(session.unsettled).toBe(0));
-    // Still the conflicts' while they show, each folded to how it was chosen, and named as their own button is then; pressed
-    // again, they close, and the square is Issues'.
+    // Still the conflicts' while they show, named as their own button is then, without a warning triangle; pressed
+    // again, they close, and with 0 issues left the square leaves.
     expect([square().getAttribute("aria-expanded"), square().getAttribute("aria-label")]).toEqual(["true", "All 2 conflicts chosen. Save is on."]);
+    expect(square().querySelector('svg[data-icon="triangle-exclamation"]')).toBeNull();
     fireEvent.click(square());
     await waitFor(() => expect(cards()).toHaveLength(0));
-    await waitFor(() => expect(squares()).toEqual(["0 issues", "Undo", "Redo", "Discard", "Save"]));
-    // Off, with nothing left to open: aria-disabled while it holds the focus the conflicts gave back, disabled once that moves on.
-    expect([square().disabled, square().getAttribute("aria-disabled"), square().getAttribute("aria-expanded")]).toEqual([false, "true", null]);
-    act(() => { square().blur(); });
-    expect([square().disabled, square().getAttribute("aria-disabled")]).toEqual([true, null]);
+    await waitFor(() => expect(squares()).toEqual(["Undo", "Redo", "Discard", "Save"]));
+    expect(container.querySelector('svg[data-icon="triangle-exclamation"]')).toBeNull();
 });
 
-test("in a phone's row an issue beside the conflicts is counted with them, and the press is the conflicts' while one waits", async () => {
+test("in a phone's row an issue beside the conflicts is counted with them, and the press is the conflicts' while one waits; once chosen and closed, the square stays for the remaining warning and takes the focus back", async () => {
     const session = conflicted(["a"]);
     const go = vi.fn();
     const { container } = mount(session, { phone: true, warnings: [{ text: "Run b · End: at least 0", go }] });
@@ -376,6 +374,12 @@ test("in a phone's row an issue beside the conflicts is counted with them, and t
     fireEvent.click(square());
     await waitFor(() => expect(cards()).toHaveLength(1));
     expect(go).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Keep all mine" }));
+    await waitFor(() => expect(session.unsettled).toBe(0));
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(cards()).toHaveLength(0));
+    expect([square().getAttribute("aria-label"), square().textContent, square().disabled]).toEqual(["1 warning", "1", false]);
+    expect(document.activeElement).toBe(square());
 });
 
 /** A phone's row over one conflict, its conflicts opened from the Issues square and the focus in them, as it lands a frame after they open. */
@@ -385,37 +389,39 @@ async function phoneOpened(session: EditSession<string>) {
     fireEvent.click(square());
     await waitFor(() => expect(cards()).toHaveLength(1));
     await waitFor(() => expect(document.activeElement?.closest('[role="dialog"]')).not.toBeNull());
-    return square;
+    return { container, square };
 }
 
-test("in a phone's row the square takes the focus back as the conflicts close: off by then, every one chosen, it keeps it — aria-disabled — until the focus moves on", async () => {
+test("in a phone's row when every conflict is chosen and closed with 0 issues left, the square leaves and focus lands on Undo rather than the page (#1813)", async () => {
     const session = conflicted(["a"]);
-    const square = await phoneOpened(session);
+    const { container } = await phoneOpened(session);
     fireEvent.click(screen.getByRole("button", { name: "Keep all mine" }));
     await waitFor(() => expect(session.unsettled).toBe(0));
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
-    await waitFor(() => expect(square().getAttribute("aria-expanded")).toBeNull());
-    // Nothing left for the square to open, so it is off — and the focus is on it all the same, never dropped to the page.
-    expect(document.activeElement).toBe(square());
-    expect([square().getAttribute("aria-label"), square().disabled, square().getAttribute("aria-disabled")]).toEqual(["0 issues", false, "true"]);
-    // The focus moved on, it is off as any square with nothing to do.
-    act(() => { square().blur(); });
-    expect([square().disabled, square().getAttribute("aria-disabled")]).toEqual([true, null]);
+    await waitFor(() => expect(cards()).toHaveLength(0));
+    const undo = container.querySelector<HTMLButtonElement>("[data-history-form='phone'] button")!;
+    expect(undo.getAttribute("aria-label")).toBe("Undo");
+    expect(undo.disabled).toBe(false);
+    expect(document.activeElement).toBe(undo);
 });
 
-test("in a phone's row conflicts that go from under the focus — their drafts discarded — hand it to the square too, which has nothing left to open", async () => {
+test("in a phone's row conflicts that go from under the focus — their drafts discarded — leave no 0-issues button and hand focus to Undo until it moves on (#1813)", async () => {
     const session = conflicted(["a"]);
-    const square = await phoneOpened(session);
+    const { container } = await phoneOpened(session);
     act(() => { session.discard(); });
     await waitFor(() => expect(cards()).toHaveLength(0));
     expect([session.unsettled, session.chosen]).toEqual([0, 0]);
-    expect(document.activeElement).toBe(square());
-    expect([square().getAttribute("aria-label"), square().disabled, square().getAttribute("aria-disabled")]).toEqual(["0 issues", false, "true"]);
+    const undo = container.querySelector<HTMLButtonElement>("[data-history-form='phone'] button")!;
+    expect(document.activeElement).toBe(undo);
+    expect([undo.getAttribute("aria-label"), undo.disabled, undo.getAttribute("aria-disabled")]).toEqual(["Undo", false, "true"]);
+    // Once focus moves on, Undo is disabled again as usual.
+    act(() => { undo.blur(); });
+    expect([undo.disabled, undo.getAttribute("aria-disabled")]).toEqual([true, null]);
 });
 
 test("in a phone's row a focus a person moved elsewhere stays there as the conflicts close: the square takes back only what they held", async () => {
     const session = conflicted(["a"]);
-    const square = await phoneOpened(session);
+    const { square } = await phoneOpened(session);
     // Discard: the row's one other square that acts while a conflict waits.
     const elsewhere = screen.getByRole("button", { name: "Discard" }) as HTMLButtonElement;
     expect(elsewhere.disabled).toBe(false);

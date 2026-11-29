@@ -25,6 +25,7 @@ import type { EditHistory, EditSession, EntryVersion } from "@elaraai/east-ui-co
 import {
     useScheduleEditing, type ScheduleEditing, type ScheduleEditingRecord, type ScheduleEntryRef, type ScheduleRowRead, type ScheduleStandingRows,
 } from "../shared/schedule/editing.js";
+import { timeRange } from "../shared/schedule/instant.js";
 import { draftedRow, keptAtRevision, periodRowsRead, rowCodec, windowRead } from "../shared/schedule/records.js";
 import type { RosterData } from "./data.js";
 import { rosterDomain, spanWindow, type DraftedDuty, type RosterSpan, type RosterValue, type StoredTarget } from "./model.js";
@@ -111,7 +112,7 @@ export function useRosterEditing(value: RosterValue, storageKey: string, span: R
     ], [value.periods, value.targets]);
     const epoch = span.from.getTime(), until = span.to.getTime();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    const range = useMemo(() => spanWindow(span), [epoch, until]);
+    const range = useMemo(() => { const w = spanWindow(span); return timeRange(w.from, w.to); }, [epoch, until]);
     // Each record's rows where the span's own reads hold them — the duties' window, each week's own row and the targets:
     // a gesture's original, and what a Save confirms its entries by at the revision it committed.
     const reads = useMemo((): Record<string, ScheduleRowRead> => {

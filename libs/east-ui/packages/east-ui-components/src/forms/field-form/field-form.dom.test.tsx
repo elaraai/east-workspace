@@ -210,8 +210,10 @@ describe("FieldForm — each field the shared Field around the shared input its 
         // A number's help line: the author's, then its bounds and unit.
         expect(field("crew").querySelector("[data-part=helper-text]")!.textContent).toBe("On the job at once · 1–20 people");
         expect(field("length").querySelector("[data-part=helper-text]")!.textContent).toBe("in m · step 0.5");
-        // Anything else is printed, as East prints it.
-        expect((within(field("stock")).getByRole("textbox") as HTMLInputElement).value).toBe(printFor(DictType(StringType, IntegerType))(JOB.stock));
+        // Anything else is printed as plain text, not an input box (#1815).
+        expect(within(field("stock")).queryByRole("textbox")).toBeNull();
+        expect(field("stock").querySelector("input")).toBeNull();
+        expect(field("stock").querySelector("[data-field-value]")!.textContent).toBe(printFor(DictType(StringType, IntegerType))(JOB.stock));
     });
 
     test("each control is named by its Field's label, as the shared Ark inputs are; the label holds no key, no word for the people a builder is for", () => {
@@ -220,7 +222,8 @@ describe("FieldForm — each field the shared Field around the shared input its 
         expect(field("crew").querySelector("[data-field-key]")).toBeNull();
         expect(namesOf(field("task"), "textbox")).toEqual(["Task"]);
         expect(namesOf(field("site.room"), "textbox")).toEqual(["Room"]);
-        expect(namesOf(field("stock"), "textbox")).toEqual(["Stock"]);
+        expect(field("stock").querySelector("label")!.textContent).toBe("Stock");
+        expect(within(field("stock")).queryByRole("textbox")).toBeNull();
         expect(namesOf(field("crew"), "spinbutton")).toEqual(["Crew"]);
         expect(namesOf(field("length"), "spinbutton")).toEqual(["Length"]);
         expect(namesOf(field("status"), "combobox")).toEqual(["Status"]);
@@ -414,13 +417,12 @@ describe("FieldForm — each field the shared Field around the shared input its 
         expect(edits).toEqual([]);
     });
 
-    test("read-only, every value is printed; tags and a checklist keep their shape without their controls; no Set or Clear", () => {
+    test("read-only, every value is printed as plain text; tags and a checklist keep their shape without their controls; no Set or Clear", () => {
         const { field, container } = mount({ readOnly: true });
         const words = formatters(LOCALE);
         const printed = (key: string) => {
-            const input = within(field(key)).getByRole("textbox") as HTMLInputElement;
-            expect(input.readOnly).toBe(true);
-            return input.value;
+            expect(within(field(key)).queryByRole("textbox")).toBeNull();
+            return field(key).querySelector("[data-field-value]")!.textContent;
         };
         expect(printed("task")).toBe("Hang doors");
         expect(printed("crew")).toBe("4");
@@ -665,7 +667,8 @@ describe("FieldForm — a choice of up to four cases is a radio group, past four
         expect(radios(field("severity")).map((r) => r.checked)).toEqual([false, false]);
         cleanup();
         const { field: printed } = mountAlert({ changes: "", severity: variant("high", null), priority: none, status: variant("done", null) }, true);
-        expect((within(printed("severity")).getByRole("textbox") as HTMLInputElement).value).toBe("High");
+        expect(within(printed("severity")).queryByRole("textbox")).toBeNull();
+        expect(printed("severity").querySelector("[data-field-value]")!.textContent).toBe("High");
         expect(printed("severity").querySelector("[data-scope=radio-group]")).toBeNull();
     });
 });
@@ -935,14 +938,14 @@ describe("FieldForm — a variant whose cases hold data, a block under its choic
         const block = (key: string) => utils.container.querySelector<HTMLElement>(`[data-field-block="${key}"]`);
         return { ...utils, edits, field, block };
     }
-    const radios = (el: HTMLElement) => within(el).getAllByRole("radio") as HTMLInputElement[];
-    const labelsOf = (el: HTMLElement) => [...el.querySelectorAll("[data-scope=radio-group][data-part=item-text]")].map((t) => t.textContent);
     const keysIn = (el: Element) => [...el.querySelectorAll("[data-field]")].map((f) => f.getAttribute("data-field"));
 
-    test("the case held has its fields in a block right under its choice; another chosen starts its value, each field at its start, and the block follows; an empty case is the choice alone", async () => {
+    test("the case held has its fields in a block right under its select choice; another chosen starts its value, each field at its start, and the block follows; an empty case is the choice alone", async () => {
         const { container, edits, field, block } = mountPiece(STAINED);
-        expect(labelsOf(field("finish"))).toEqual(["Bare", "Stain", "Paint"]);
-        expect(radios(field("finish")).map((r) => r.checked)).toEqual([false, true, false]);
+        // Data-bearing variants render as a full-width Select (not radios), with the active case's fields in a block below.
+        expect(field("finish").querySelector("[data-field-choice=radio]")).toBeNull();
+        expect(chosenOf(field, "finish")).toBe("Stain");
+        expect(await open(field("finish"))).toEqual(["Bare", "Stain", "Paint"]);
         expect(field("finish").nextElementSibling).toBe(block("finish"));
         expect(keysIn(block("finish")!)).toEqual(["finish.stain"]);
         expect(field("finish.stain").querySelector("label")!.textContent).toBe("Shade");
@@ -950,24 +953,24 @@ describe("FieldForm — a variant whose cases hold data, a block under its choic
         expect(keysIn(container)).toEqual(["finish", "finish.stain", "bench", "spare", "slot", "name"]);
 
         // A paint: its coats at their least, its colour empty, its gloss East's first case — matt, empty, no block.
-        await act(async () => { fireEvent.click(radios(field("finish"))[2]!); });
-        await settle();
+        await choose("Paint");
         expectEdit(edits, "finish", equalFor(Finish), variant("paint", { colour: "", coats: 2n, gloss: variant("matt", null) }));
         expect(keysIn(block("finish")!)).toEqual(["finish.paint.coats", "finish.paint.colour", "finish.paint.gloss"]);
-        expect(labelsOf(field("finish.paint.gloss"))).toEqual(["Matt", "Sheen"]);
+        expect(field("finish.paint.gloss").querySelector("[data-field-choice=radio]")).toBeNull();
+        expect(chosenOf(field, "finish.paint.gloss")).toBe("Matt");
         expect(block("finish.paint.gloss")).toBeNull();
 
         // A sheen: a block of its own inside the paint's.
         edits.length = 0;
-        await act(async () => { fireEvent.click(radios(field("finish.paint.gloss"))[1]!); });
-        await settle();
+        expect(await open(field("finish.paint.gloss"))).toEqual(["Matt", "Sheen"]);
+        await choose("Sheen");
         expectEdit(edits, "finish.paint.gloss", equalFor(Gloss), variant("sheen", 0));
         expect(block("finish")!.contains(block("finish.paint.gloss"))).toBe(true);
         expect(keysIn(block("finish.paint.gloss")!)).toEqual(["finish.paint.gloss.sheen"]);
 
         edits.length = 0;
-        await act(async () => { fireEvent.click(radios(field("finish"))[0]!); });
-        await settle();
+        await open(field("finish"));
+        await choose("Bare");
         expectEdit(edits, "finish", equalFor(Finish), variant("bare", null));
         expect(container.querySelector("[data-field-block]")).toBeNull();
         expect(keysIn(container)).toEqual(["finish", "bench", "spare", "slot", "name"]);
@@ -995,14 +998,17 @@ describe("FieldForm — a variant whose cases hold data, a block under its choic
         const { container, field } = mountPiece({ ...PAINTED, finish: variant("paint", { colour: "Sage", coats: 2n, gloss: variant("matt", null) }) }, { baseline: PAINTED });
         const tinted = () => [...container.querySelectorAll("[data-field][data-dirty]")].map((el) => el.getAttribute("data-field"));
         expect(tinted()).toEqual(["finish.paint.colour"]);
-        await act(async () => { fireEvent.click(radios(field("finish"))[1]!); });
-        await settle();
+        await open(field("finish"));
+        await choose("Stain");
         expect(tinted()).toEqual(["finish", "finish.stain"]);
     });
 
     test("read only, the choice prints its case's words and the block its fields", () => {
         const { container, field } = mountPiece({ ...PAINTED, finish: variant("paint", { colour: "Teal", coats: 3n, gloss: variant("sheen", 0.4) }) }, { readOnly: true });
-        const printed = (key: string) => (within(field(key)).getByRole("textbox") as HTMLInputElement).value;
+        const printed = (key: string) => {
+            expect(within(field(key)).queryByRole("textbox")).toBeNull();
+            return field(key).querySelector("[data-field-value]")!.textContent;
+        };
         expect(["finish", "finish.paint.colour", "finish.paint.coats", "finish.paint.gloss", "finish.paint.gloss.sheen"].map(printed))
             .toEqual(["Paint", "Teal", "3", "Sheen", formatters(LOCALE).number(0.4)]);
         expect(container.querySelector("[data-scope=radio-group]")).toBeNull();
@@ -1027,7 +1033,10 @@ describe("FieldForm — a variant whose cases hold data, a block under its choic
         expectEdit(edits, "slot", equalFor(DateTimeType), AFTERNOON);
         cleanup();
         const { field: printed } = mountPiece(STAINED, { readOnly: true });
-        expect(["bench", "spare", "slot"].map((key) => (within(printed(key)).getByRole("textbox") as HTMLInputElement).value)).toEqual(["Bench 9", "—", "Morning"]);
+        expect(["bench", "spare", "slot"].map((key) => {
+            expect(within(printed(key)).queryByRole("textbox")).toBeNull();
+            return printed(key).querySelector("[data-field-value]")!.textContent;
+        })).toEqual(["Bench 9", "—", "Morning"]);
     });
 });
 
@@ -1252,6 +1261,44 @@ describe("FieldForm — an edit the host refuses: the field shows what it holds 
         await settle();
         expectEdit(edits, "bench", benchEqual, none);
         expect(refusalOf(bench())).toBeUndefined();
+    });
+
+    test("a number's help line agrees in number with its bound: at least 1 pallet, at most 1 person, at least 2 pallets, symbols unchanged (#1815)", () => {
+        const Bounds = StructType({
+            pallets: FloatType,
+            cap: IntegerType,
+            crew: IntegerType,
+            sheets: IntegerType,
+            zero: IntegerType,
+            wait: FloatType,
+            rate: FloatType,
+            range: IntegerType,
+        });
+        const specs = Fields.specs(Bounds, {
+            pallets: Fields.number({ unit: "pallets", min: 1 }),
+            cap: Fields.number({ unit: "pallets", max: 1n }),
+            crew: Fields.number({ unit: "people", min: 1n }),
+            sheets: Fields.number({ unit: "sheets", min: 2n }),
+            zero: Fields.number({ unit: "sheets", min: 0n }),
+            wait: Fields.number({ unit: "s", min: 1 }),
+            rate: Fields.number({ unit: "m/s", min: 1 }),
+            range: Fields.number({ unit: "pallets", min: 1n, max: 5n }),
+        });
+        const value = { pallets: 11, cap: 1n, crew: 1n, sheets: 10n, zero: 0n, wait: 1, rate: 1, range: 2n };
+        const { container } = render(
+            <ChakraProvider value={system}><I18nProvider locale={LOCALE}>
+                <FieldForm specs={specs} value={value} onChange={() => {}} />
+            </I18nProvider></ChakraProvider>,
+        );
+        const helpOf = (key: string) => container.querySelector(`[data-field="${key}"] [data-part=helper-text]`)!.textContent;
+        expect(helpOf("pallets")).toBe("at least 1 pallet");
+        expect(helpOf("cap")).toBe("at most 1 pallet");
+        expect(helpOf("crew")).toBe("at least 1 person");
+        expect(helpOf("sheets")).toBe("at least 2 sheets");
+        expect(helpOf("zero")).toBe("at least 0 sheets");
+        expect(helpOf("wait")).toBe("at least 1 s");
+        expect(helpOf("rate")).toBe("at least 1 m/s");
+        expect(helpOf("range")).toBe("1–5 pallets");
     });
 });
 

@@ -99,6 +99,7 @@ const span = (runs: unknown[] = [], decisions: unknown[] = [], ports: unknown[] 
 const chart = (points: [Date, number][], expandable = true) => variant("chart", {
     layers: [variant("line", {
         points: points.map(([d, y]) => ({ t: t(d), y })), axis: variant("left", null), breach: none, fold: variant("mean", null),
+        style: { label: none, color: none, curve: none, width: none, dash: none, dots: false, fillOpacity: none, opacity: none, size: none, stack: none, legend: true, tooltip: true, order: none },
     })],
     left: none, right: none, height: variant("spark", null), expandedHeight: none, expandable,
 });
@@ -114,6 +115,7 @@ function planRoot(rows: PlanWireRow[], opts: {
 } = {}): PlanRootValue {
     return {
         rows: opts.source !== undefined ? variant("paged", blocksSource(opts.source)) : variant("inline", oneBlock(rows)),
+        windowEntries: BigInt(PLAN_PAGE_SIZE),
         links: opts.links ?? [],
         axis: variant("time", {
             window: some({ min: W27, max: W39 }), resolution: variant("week", null),
@@ -769,6 +771,59 @@ describe("every colour-only cell says its value (#819)", () => {
         ]);
         expect(names("w")).toEqual(["Week of Jun 29, 2026: 60% booked, planned"]);
         expect(names("g")).toEqual(["Week of Jun 29, 2026: booked 75%, slack 25%"]);
+    });
+
+    test("a weight summary cell renders a full-column track with its share filled and its percentage printed (#1818)", () => {
+        const oneDpPct = some(variant("percent", {
+            minimumFractionDigits: some(1n), maximumFractionDigits: some(1n), signDisplay: none,
+        }));
+        const { container } = renderPlan(planRoot([
+            planRow("w", variant("heat", {
+                cells: variant("weight", {
+                    cells: [
+                        { at: t(W27), fraction: 0.6, planned: true },
+                        { at: t(day("2026-07-06")), fraction: 0.625, planned: false },
+                        { at: t(day("2026-07-13")), fraction: 1.4, planned: false },
+                    ],
+                    fold: variant("mean", null), format: none,
+                }),
+                aggregate: none, scale: none,
+            })),
+            planRow("wf", variant("heat", {
+                cells: variant("weight", {
+                    cells: [{ at: t(W27), fraction: 0.625, planned: false }],
+                    fold: variant("mean", null), format: oneDpPct,
+                }),
+                aggregate: none, scale: none,
+            })),
+            planRow("L", group(variant("weight", {
+                cells: [{ at: t(W27), fraction: 0.45, planned: false }],
+                fold: variant("mean", null), format: none,
+            })), { label: "Hall 1", collapsed: true }),
+            planRow("m", span(), { parent: "L" }),
+        ]), "plan-1818-weight-track");
+        const cells = [...container.querySelectorAll<HTMLElement>(`${itemSel("w")} [data-cell]`)];
+        expect(cells).toHaveLength(3);
+        // Track spans the full column (identical width regardless of booked fraction).
+        expect(cells[0]!.style.width).not.toContain("* 0.6");
+        expect(cells[0]!.style.width).toContain("- 8px");
+        expect(cells[0]!.style.width).toBe(cells[1]!.style.width);
+        expect(cells[1]!.style.width).toBe(cells[2]!.style.width);
+        // Fill represents the booked share inside the track.
+        expect(cells.map((c) => c.querySelector<HTMLElement>("[data-weight-fill]")?.style.width))
+            .toEqual(["60%", "62.5%", "100%"]);
+        // Visible percentage label formatted via app formatters.
+        expect(cells.map((c) => c.querySelector("[data-weight-label]")?.textContent))
+            .toEqual(["60%", "63%", "100%"]);
+        const fmtCell = container.querySelector<HTMLElement>(`${itemSel("wf")} [data-cell]`)!;
+        expect(fmtCell.querySelector("[data-weight-label]")?.textContent).toBe("62.5%");
+        // On a collapsed group summary strip, the visual % is aria-hidden so screen readers hear cellWords once.
+        const stripCell = container.querySelector<HTMLElement>(`${rowSel("L", "data-plan-group")} [data-plan-bucket]`)!;
+        expect(stripCell.querySelector("[data-weight-label]")?.textContent).toBe("45%");
+        expect(stripCell.querySelector("[data-weight-label]")?.getAttribute("aria-hidden")).toBe("true");
+        const heard = [...stripCell.children].filter((x) => x.getAttribute("aria-hidden") !== "true")
+            .map((x) => x.textContent).join("");
+        expect(heard).toBe("Week of Jun 29, 2026: 45% booked");
     });
 
     test("a group's summary strip says each bucket's value as text", () => {

@@ -21,11 +21,13 @@ import {
     StringType, StructType, compareFor, decodeBeast2For, equalFor, none, printFor, some, variant, walkIR,
     type BlockBuilder, type EastType, type ExprType, type ValueTypeOf,
 } from "@elaraai/east";
-import { Chart, DragEventType, Paged, UIComponentType } from "@elaraai/east-ui";
+import { Chart, DragEventType, Paged, Slice, UIComponentType } from "@elaraai/east-ui";
 import { Text } from "@elaraai/east-ui/internal";
-import { Data, Plan, PlanEventKindType, PlanPayloadType, Record, Schedule } from "@elaraai/e3-ui/internal";
+import { StateRuntime, UIStore, createRecordSliceImplementation } from "@elaraai/east-ui-components/platform";
+import { Data, Plan, PlanEventKindType, PlanEventReadsType, PlanEventShadingType, PlanPayloadType, Record, Schedule } from "@elaraai/e3-ui/internal";
 import * as ex from "@elaraai/e3-ui/examples/plan/plan-events";
 import { entry } from "../src/plan/row-id.test-utils.js";
+import { asNumberInstant, asTimeInstant } from "../src/shared/schedule/instant.js";
 import { e3Spec } from "./fixtures/e3.js";
 
 const h = e3Spec({ "plan/plan-events": ex });
@@ -54,6 +56,8 @@ const FIRST = new Date("2026-10-05T00:00:00Z");
 const LAST = new Date("2026-11-02T00:00:00Z");
 const WINDOW = { min: FIRST, max: LAST };
 const NO_DRAFTS = new SortedMap<string, Uint8Array>([], compareFor(StringType));
+/** What a kind no reader of its cells names reads from: its window (#1771). */
+const OVER_WINDOW = variant("window", null);
 const rowIds = equalFor(ArrayType(Plan.Types.RowId));
 const printId = printFor(Plan.Types.RowId);
 const NO_EDITS = { drop: false, move: none, values: [] };
@@ -63,14 +67,14 @@ const blocksOf = (payload: Payload) => (payload.plan.rows.type === "inline" ? pa
 
 /** An event kind's events in the window, by key. */
 function keysIn(kind: EventKind): string[] {
-    const read = kind.planItems(FIRST, LAST, NO_DRAFTS, none);
+    const read = kind.planItems(asTimeInstant(FIRST), asTimeInstant(LAST), NO_DRAFTS, OVER_WINDOW);
     if (read.type !== "some") assert.fail("expected the window read");
     return read.value.map((item) => item.key);
 }
 
 /** An event kind's backlog, by key. */
 function backlogOf(kind: EventKind): string[] {
-    const read = kind.planUnscheduled(FIRST, LAST, NO_DRAFTS, none);
+    const read = kind.planUnscheduled(asTimeInstant(FIRST), asTimeInstant(LAST), NO_DRAFTS, OVER_WINDOW);
     if (read.type !== "some") assert.fail("expected the backlog");
     return read.value.map((item) => item.key);
 }
@@ -444,14 +448,14 @@ describe("the payload (PB8, PB11)", () => {
         assert.deepEqual(kind!.templates, []);
         const start = new Date("2026-10-12T00:00:00Z");
         const end = new Date("2026-10-12T06:00:00Z");
-        const [made] = kind!.write([{ id: "O-502-1", entry: new Uint8Array(), gesture: variant("create", { template: programme.key, start, end, resource: some({ kind: "presses", key: "a1" }) }) }]);
+        const [made] = kind!.write([{ id: "O-502-1", entry: new Uint8Array(), gesture: variant("create", { template: programme.key, start: asTimeInstant(start), end: asTimeInstant(end), resource: some({ kind: "presses", key: "a1" }) }) }]);
         if (made?.type !== "some") assert.fail("expected the job made");
         assert.ok(equalFor(ex.PrintJob)(decodeBeast2For(ex.PrintJob)(made.value), {
             title: "Season programme", start: some(start), end: some(end), press: some("a1"),
             state: variant("proposed", variant("added", null)), sheets: 48000.0, customer: "Heathfield Theatre", stock: variant("coated", null), due: none,
         }));
         // A key no card stands under makes nothing.
-        assert.equal(kind!.write([{ id: "x", entry: new Uint8Array(), gesture: variant("create", { template: '(tab="Orders", card="O-999")', start, end, resource: none }) }])[0]?.type, "none");
+        assert.equal(kind!.write([{ id: "x", entry: new Uint8Array(), gesture: variant("create", { template: '(tab="Orders", card="O-999")', start: asTimeInstant(start), end: asTimeInstant(end), resource: none }) }])[0]?.type, "none");
     });
 
     describe("the keys a tab's cards' templates stand under (#1541, U1)", () => {
@@ -472,7 +476,7 @@ describe("the payload (PB8, PB11)", () => {
         const start = new Date("2026-10-12T00:00:00Z");
         const end = new Date("2026-10-12T02:00:00Z");
         const titleOf = (kind: EventKind, template: string) => {
-            const [made] = kind.write([{ id: "new-1", entry: new Uint8Array(), gesture: variant("create", { template, start, end, resource: some({ kind: "presses", key: "a1" }) }) }]);
+            const [made] = kind.write([{ id: "new-1", entry: new Uint8Array(), gesture: variant("create", { template, start: asTimeInstant(start), end: asTimeInstant(end), resource: some({ kind: "presses", key: "a1" }) }) }]);
             return made?.type === "some" ? decodeBeast2For(ex.PrintJob)(made.value).title : undefined;
         };
         const makesOf = (payload: Payload) => payload.library.flatMap((tab) => (tab.type === "tab" && tab.value.create.type === "some" ? tab.value.create.value.makes : []));
@@ -562,11 +566,11 @@ describe("the payload (PB8, PB11)", () => {
 describe("the Plan's refusals as it is evaluated (PB8, PB10)", () => {
     const axis = Plan.axis({ window: WINDOW, resolution: "day" });
 
-    test("event kinds on a number or ordinal axis, naming the axis and the kinds; an axis held in a variable is refused in the same words as the Plan is evaluated", async () => {
+    test("event kinds on a mismatched or ordinal axis, naming the axis, the kinds and their fields; an axis held in a variable is refused in the same words as the Plan is evaluated", async () => {
         assert.match(refusal(($) => Plan.Payload({ axis: Plan.axis.number({ window: { min: 1, max: 9 }, step: 1 }), ...pressesOf($), events: { job: jobsOf($) } })),
-            /^Plan: an event is scheduled in time, and this is a number axis — the event kinds \(job\) need a time axis: Plan\.axis\(\{ window, resolution \}\)$/);
+            /^Plan: event kinds \(job \(start: "start", end: "end"\)\) use DateTime fields, and this is a number axis — use Float fields for Plan\.axis\.number\(\{ window, step \}\) or switch to a time axis: Plan\.axis\(\{ window, resolution \}\)$/);
         assert.match(refusal(($) => Plan.Payload({ axis: Plan.axis.ordinal({ values: ["P1", "P2"] }), ...pressesOf($), events: { job: jobsOf($) } })),
-            /^Plan: an event is scheduled in time, and this is an ordinal axis — the event kinds \(job\) need a time axis/);
+            /^Plan: event kinds \(job \(start: "start", end: "end"\)\) cannot sit on an ordinal axis — use Plan\.axis\(\{ window, resolution \}\) for DateTime fields or Plan\.axis\.number\(\{ window, step \}\) for Float fields$/);
         // Held in a variable, the axis is not seen at build: the Plan builds…
         assert.equal(refusal(($) => {
             const held = $.let(Plan.axis.number({ window: { min: 1, max: 9 }, step: 1 }));
@@ -583,9 +587,9 @@ describe("the Plan's refusals as it is evaluated (PB8, PB10)", () => {
             });
         };
         await assert.rejects(payloadOf(held(() => Plan.axis.number({ window: { min: 1, max: 9 }, step: 1 }))),
-            /Plan: an event is scheduled in time, and this is a number axis — the event kinds \(job\) need a time axis: Plan\.axis\(\{ window, resolution \}\)/);
+            /Plan: event kinds \(job \(start: "start", end: "end"\)\) use DateTime fields, and this is a number axis/);
         await assert.rejects(payloadOf(held(() => Plan.axis.ordinal({ values: ["P1", "P2"] }))),
-            /Plan: an event is scheduled in time, and this is an ordinal axis — the event kinds \(job\) need a time axis: Plan\.axis\(\{ window, resolution \}\)/);
+            /Plan: event kinds \(job \(start: "start", end: "end"\)\) cannot sit on an ordinal axis/);
         // A time axis held in a variable is a Plan's like any other.
         assert.equal((await payloadOf(held(() => Plan.axis({ window: WINDOW, resolution: "day" })))).plan.axis.type, "time");
         // With no event kinds any axis goes: a number axis held in a variable is a Plan over its rows.
@@ -649,5 +653,156 @@ describe("the Plan's refusals as it is evaluated (PB8, PB10)", () => {
         assert.ok(equalFor(Links)(rows.plan.links, [{
             key: "r", from: { row: variant("entry", { series: "marks", path: ["a"] }), run: "x" }, to: { row: variant("entry", { series: "marks", path: ["b"] }), run: "y" }, quantity: none,
         }]));
+    });
+});
+
+describe("event kinds on a number axis over e3", () => {
+    const NO_HIDDEN: string[] = [];
+    const NO_READS: ValueTypeOf<typeof PlanEventReadsType> = new SortedMap([], compareFor(StringType));
+    const NO_SHADING: ValueTypeOf<typeof PlanEventShadingType> = new SortedMap([], compareFor(StringType));
+
+    async function slicePayloadOf(build: ($: BlockBuilder<typeof PlanPayloadType>) => ExprType<typeof PlanPayloadType>): Promise<Payload> {
+        const program = East.function([], PlanPayloadType, ($) => build($));
+        const { platform } = await h.platform(program);
+        StateRuntime.initializeStore(new UIStore());
+        const implementations = [...platform];
+        implementations.push(...createRecordSliceImplementation(() => implementations));
+        return East.compile(program, implementations)() as Payload;
+    }
+
+    test("places Float samples and treatments on batches, reads by number window, and writes Float create/place gestures", async () => {
+        const payload = await slicePayloadOf(($) => {
+            const batches = $.let(Record.bind(ex.planLabBatches, []));
+            const samples = $.let(Record.bind(ex.planLabSamples, ["patch"]));
+            const treatments = $.let(Record.bind(ex.planLabTreatments, ["patch"]));
+            const templates = $.let(Data.bind(ex.planLabTreatmentTemplates));
+            const slice = $.let(Slice.bindRecords("spec.payload.num", {
+                treatmentTemplates: { source: Data.bindPaged(ex.planLabTreatmentTemplates, { indexes: ["plan_lab_treatment_templates_by_name"] }) },
+            }));
+            return Plan.Payload({
+                axis: Plan.axis.number({ window: { min: 0, max: 16 }, step: 1, now: 7.44 }),
+                slice: { slice },
+                data: batches.read(),
+                series: [Plan.series.resources(ex.LabBatch, { key: "batches", title: "Batches", label: (b) => b.name })],
+                events: {
+                    sample: Schedule.events(samples, {
+                        name: "Sample", icon: "flask", title: "title", at: "day",
+                        resource: { field: "batch", of: "batches" },
+                        fields: {
+                            reading: Schedule.field.number({ label: "Reading" }),
+                            note: Schedule.field.text({ label: "Note" }),
+                        },
+                    }),
+                    treatment: Schedule.events(treatments, {
+                        name: "Treatment", icon: "droplet", title: "title", start: "start", end: "end",
+                        resource: { field: "batch", of: "batches" },
+                        fields: { rate: Schedule.field.number({ label: "Rate" }) },
+                        templates: Schedule.templates(templates.read(), {
+                            name: (t) => t.name, duration: (t) => t.days, values: (t) => t.values, source: "treatmentTemplates",
+                        }),
+                    }),
+                },
+                library: [Plan.library.events()],
+                inspector: true,
+            });
+        });
+
+        assert.equal(payload.plan.axis.type, "number");
+        assert.deepEqual(payload.events.map((k) => [k.key, k.axis.type, k.draw.type, k.instant]), [
+            ["sample", "number", "marks", true],
+            ["treatment", "number", "span", false],
+        ]);
+        const [sampleKind, treatmentKind] = payload.events;
+        assert.deepEqual(sampleKind!.fields.map((f) => f.label), ["Reading", "Note"]);
+        assert.equal(treatmentKind!.templates.length, 2);
+        assert.equal(treatmentKind!.templates[0]!.duration.type, "units");
+        assert.equal(treatmentKind!.templates[0]!.duration.value, 2.5);
+
+        // Window filtering by number range: [0, 6) contains S-1 (1.5), S-2 (2.25) and T-1 (3.0..5.5), excluding S-3 (8.0).
+        const subItems = sampleKind!.planItems(asNumberInstant(0), asNumberInstant(6), NO_DRAFTS, OVER_WINDOW);
+        if (subItems.type !== "some") assert.fail("expected numeric sample window read");
+        assert.deepEqual(subItems.value.map((i) => [i.key, i.start.type === "some" && i.start.value.type === "number" ? i.start.value.value : NaN]), [
+            ["S-1", 1.5],
+            ["S-2", 2.25],
+        ]);
+
+        // Full [0, 16) seam placement puts T-1 as a span run on Batch B and S-1..S-3 as number marks on Batch A.
+        if (payload.seam.type !== "some") assert.fail("expected seam");
+        const placed = payload.seam.value.placed(asNumberInstant(0), asNumberInstant(16), new SortedMap([], compareFor(StringType)), NO_HIDDEN, NO_READS);
+        if (placed.type !== "some") assert.fail("expected placed events");
+        const joined = payload.seam.value.place(blocksOf(payload), placed.value, NO_SHADING, NO_HIDDEN, true);
+        const rows = joined.flatMap((b) => b.rows);
+        const batchB = rows.find((r) => rowIds([r.id], [entry("batches", "B")]));
+        if (batchB?.kind.type !== "span") assert.fail("expected Batch B span row");
+        assert.equal(batchB.kind.value.runs.length, 1);
+        const run = batchB.kind.value.runs[0]!;
+        assert.deepEqual([run.start, run.end], [variant("number", 3.0), variant("number", 5.5)]);
+
+        const batchASamples = rows.find((r) => rowIds([r.id], [entry("batches.marks", "A")]));
+        if (batchASamples?.kind.type !== "events") assert.fail("expected Batch A marks row");
+        assert.deepEqual(batchASamples.kind.value.marks.map((m) => m.at), [
+            variant("number", 1.5), variant("number", 2.25), variant("number", 8.0),
+        ]);
+
+        // Write: create a Treatment from template at day 9..11.5 on Batch B, and move sample S-2 from 2.25 to 3.25.
+        const [created] = treatmentKind!.write([{
+            id: "T-new", entry: new Uint8Array(),
+            gesture: variant("create", { template: "feed", start: asNumberInstant(9), end: asNumberInstant(11.5), resource: some({ kind: "batches", key: "B" }) }),
+        }]);
+        if (created?.type !== "some") assert.fail("expected treatment create");
+        assert.ok(equalFor(ex.LabTreatment)(decodeBeast2For(ex.LabTreatment)(created.value), {
+            batch: "B", start: 9.0, end: 11.5, title: "Nutrient feed", rate: some(2.5),
+        }));
+
+        const s2Read = sampleKind!.planEvent("S-2", NO_DRAFTS, asNumberInstant(0), asNumberInstant(16), none);
+        if (s2Read.type !== "some") assert.fail("expected S-2 read");
+        const [moved] = sampleKind!.write([{
+            id: "S-2", entry: s2Read.value.row,
+            gesture: variant("place", { start: asNumberInstant(3.25), end: asNumberInstant(3.25), resource: some({ kind: "batches", key: "A" }) }),
+        }]);
+        if (moved?.type !== "some") assert.fail("expected S-2 move");
+        assert.equal(decodeBeast2For(ex.LabSample)(moved.value).day, 3.25);
+    });
+
+    test("refuses Float event kinds on a held-in-variable time axis as the Plan is evaluated, naming the field", async () => {
+        await assert.rejects(payloadOf(($) => {
+            const batches = $.let(Record.bind(ex.planLabBatches, []));
+            const samples = $.let(Record.bind(ex.planLabSamples, ["patch"]));
+            const heldAxis = $.let(Plan.axis({ window: WINDOW, resolution: "day" }));
+            return Plan.Payload({
+                axis: heldAxis,
+                data: batches.read(),
+                series: [Plan.series.resources(ex.LabBatch, { key: "batches", title: "Batches", label: (b) => b.name })],
+                events: {
+                    sample: Schedule.events(samples, { name: "Sample", icon: "flask", title: "title", at: "day", resource: { field: "batch", of: "batches" } }),
+                },
+            });
+        }), /Plan: event kinds \(sample \(at: "day"\)\) use Float fields, and this is a time axis/);
+    });
+
+    test("reads numeric events through a paged Slice.bindRecords source with index.on([\"day\"])", async () => {
+        const payload = await slicePayloadOf(($) => {
+            const batches = $.let(Record.bind(ex.planLabBatches, []));
+            const samples = $.let(Record.bind(ex.planLabSamples, ["patch"]));
+            const sampleEntries = $.let(Data.bindPaged(ex.planLabSamples));
+            const slice = $.let(Slice.bindRecords("spec.payload.num.paged", {
+                sample: { source: Data.bindPaged(ex.planLabSamples, { indexes: ["plan_lab_samples_by_day"] }), fields: { day: { label: "Day" } }, range: "day" },
+            }));
+            return Plan.Payload({
+                axis: Plan.axis.number({ window: { min: 0, max: 16 }, step: 1, now: 7.44 }),
+                slice: { slice },
+                data: batches.read(),
+                series: [Plan.series.resources(ex.LabBatch, { key: "batches", title: "Batches", label: (b) => b.name })],
+                events: {
+                    sample: Schedule.events(samples, {
+                        name: "Sample", icon: "flask", title: "title", at: "day",
+                        resource: { field: "batch", of: "batches" }, entries: sampleEntries,
+                    }),
+                },
+            });
+        });
+        const [sampleKind] = payload.events;
+        const win = await h.ready(() => sampleKind!.planItems(asNumberInstant(0), asNumberInstant(5), NO_DRAFTS, OVER_WINDOW));
+        assert.deepEqual(win.map((i) => i.key), ["S-1", "S-2"]);
     });
 });

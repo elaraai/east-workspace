@@ -596,11 +596,16 @@ function tabCreate(tab: Extract<PlanLibraryTab, { kind: "tab" }>, ctx: PlanLibra
             `\`events\` by its slot (${slots === "" ? "this Plan has no event kinds" : slots})`);
     }
     if (!kind.instant && create.duration === undefined) {
+        const sample = kind.axis === "number" ? '… (Float or variant("units", …))' : 'variant("hours", …)';
         throw new Error(`${where}'s \`create\` gives how long the event a card makes runs — create: { kind: "${create.kind}", duration: (row) => ` +
-            'variant("hours", …), values }, as a template of the kind does');
+            `${sample}, values }, as a template of the kind does`);
     }
     if (kind.instant && create.duration !== undefined) {
-        throw new Error(`${where}'s \`create\` gives a \`duration\`, and "${create.kind}" is an instant kind, whose events are one time — leave it out`);
+        const unit = kind.axis === "number" ? "one position" : "one time";
+        throw new Error(`${where}'s \`create\` gives a \`duration\`, and "${create.kind}" is an instant kind, whose events are ${unit} — leave it out`);
+    }
+    if (kind.axis === "number" && create.at !== undefined) {
+        throw new Error(`${where}'s \`create\` gives \`at\` (a clock time of day), which is only for time-axis kinds — leave \`at\` out for "${create.kind}"`);
     }
     const { source, keyType, rowType } = scheduleTabRows(tab, where);
     const group = tab.config.group;
@@ -613,7 +618,7 @@ function tabCreate(tab: Extract<PlanLibraryTab, { kind: "tab" }>, ctx: PlanLibra
             ...(create.duration === undefined ? {} : { duration: create.duration }),
             values: create.values,
         },
-        kind.templateValues, tab.config.name, where);
+        kind.templateValues, tab.config.name, where, kind.axis);
     return { slot: create.kind, makes };
 }
 

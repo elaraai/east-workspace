@@ -61,6 +61,10 @@
  * the row's group on the Rows tab, pages to it, and scrolls its card into
  * view, as the desktop canvas scrolls to the row. A row a search found is
  * selected too and stands in the list's middle.
+ *
+ * The list's cards, headers and lines are plain elements of their slots'
+ * classes, made once a theme (`useSlotClass`, #1780), as the canvas's rows
+ * are; its root is the tab strip's own, whose look it merges with.
  */
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type PointerEvent, type ReactNode } from "react";
@@ -76,7 +80,7 @@ import { GridSeparators } from "../rows/RowShell.js";
 import { HeatCells } from "../rows/HeatRow.js";
 import { PlanPartBoundary } from "../rows/PartBoundary.js";
 import { RowDiagnostic } from "../rows/RowDiagnostic.js";
-import { LoadingFailedLine, PlaceholderCard, PlaceholderShape, loadingLineText, useSurfaceGestures } from "@elaraai/east-ui-components/internal";
+import { LoadingFailedLine, PlaceholderCard, PlaceholderShape, loadingLineText, useSlotClass, useSurfaceGestures } from "@elaraai/east-ui-components/internal";
 import { bandElements } from "../use-plan-paging.js";
 import {
     rowHeight, spansWindows,
@@ -128,6 +132,22 @@ interface RowSection {
     rows: PlanRowValue[];
 }
 
+/** Whether a data row is a direct member of its group (or a top-level row): what a group's header and the Rows tab
+ *  count, never a child row standing beneath a member (e.g., a Setup row beneath a press, #1710, #1813). */
+function isRowMember(row: PlanRowValue, index: PlanRowIndex): boolean {
+    if (row.parent.type === "none") return true;
+    const parent = index.byKey.get(row.parent.value);
+    return parent === undefined || parent.kind.type === "group";
+}
+
+/** How many leading cards of `rows` to show for a card budget of `limit`, keeping a member's contiguous descendant rows
+ *  attached so a page cutoff never strands child rows past a `0 more` count (#1813). */
+function sliceToWholeMembers(rows: readonly PlanRowValue[], limit: number, index: PlanRowIndex): number {
+    let count = Math.min(limit, rows.length);
+    while (count > 0 && count < rows.length && !isRowMember(rows[count]!, index)) count++;
+    return count;
+}
+
 export interface PlanNarrowProps {
     styles: Styles;
     index: PlanRowIndex;
@@ -161,6 +181,13 @@ export interface PlanNarrowProps {
      * a new narrowing's rows are read, and on an inline canvas.
      */
     pagedMeasures?: number | "notCounted" | undefined;
+    /**
+     * Whether each entry of the source is a group (#1710), the rows beneath it its members: over a paged source its
+     * count (`pagedCount`) is then the Groups tab's, as the rail counts it in the groups' word, and the Rows tab counts
+     * the groups' members once every window is read, as each group's header counts its own — `not counted` until then, as
+     * no read counts them.
+     */
+    entriesAreGroups?: boolean | undefined;
     /** A bounded frame — the list scrolls inside it. */
     fill: boolean;
     /** Windows whose read failed (#811) — a card each, with a Retry. */
@@ -176,9 +203,16 @@ export interface PlanNarrowProps {
     marks: ReadonlyMap<RowKey, PlanDraftMark>;
     /** Whether a row's cells are unread (#1398, #1438) — its card washes under what it holds, as the canvas's row does. */
     unread?: ((row: PlanRowValue) => boolean) | undefined;
-    /** Where the rows the cards draw go, in order, as they change (#1438): the canvas reads the rows' nested series for
-     *  them while the list shows, where the desktop's rows read theirs for the rows laid out. */
+    /** Where the rows the cards draw go, in order, as they change (#1438, #1813): the canvas reads the rows' events and
+     *  nested series for them while the list shows, where the desktop's rows read theirs for the rows laid out. */
     onShown?: ((rows: readonly PlanRowValue[]) => void) | undefined;
+    /** Where the width the cards' columns share goes, as the list is laid out and as it changes (#1740): the plot the
+     *  canvas weighs its window's period on while the list shows. */
+    onPlot?: ((plot: number) => void) | undefined;
+    /** Tell the paging driver whether to keep revealed group windows resident past its row budget (#1813): true on the
+     *  Groups tab (and while inspecting a hall opened from it) over a group-entries source, false on the unscoped Rows
+     *  tab and on unmount so normal eviction stays in force for flat or unscoped row lists. */
+    onKeepGroups?: ((keep: boolean) => void) | undefined;
 }
 
 const selectSelected = (s: PlanSnapshot) => s.store.ui.selected;
@@ -196,29 +230,31 @@ function PendingTail({ tail, watch, onLoadMore, styles }: {
     onLoadMore: () => void;
     styles: Styles;
 }) {
+    const slot = useSlotClass();
     useEffect(() => {
         if (watch === undefined) onLoadMore();
         // eslint-disable-next-line react-hooks/exhaustive-deps -- shown once at each place the run ends (its key)
     }, []);
     return (
-        <Box ref={watch} css={styles.narrowPending} data-plan-more="source" data-plan-elements={bandElements(tail)}
+        <div ref={watch} className={slot(styles.narrowPending)} data-plan-more="source" data-plan-elements={bandElements(tail)}
             aria-busy={tail.loading !== undefined ? "true" : undefined}>
             <PlaceholderCard height={PENDING_CARD_PX} index={tail.from} />
             <PlaceholderCard height={PENDING_CARD_PX} index={tail.from + 1} />
-        </Box>
+        </div>
     );
 }
 
 /** The narrow shell: tabs · ruler · card list. */
 export function PlanNarrow({
     styles, index, derived, view, dense, storageKey,
-    expandBody, expandGutterBody, canExpand, partial, pagedCount, pagedMeasures, fill,
-    failures, onRetry, paging, marks, noun, unread, onShown,
+    expandBody, expandGutterBody, canExpand, partial, pagedCount, pagedMeasures, entriesAreGroups, fill,
+    failures, onRetry, paging, marks, noun, unread, onShown, onPlot, onKeepGroups,
 }: PlanNarrowProps) {
     const scale = usePlanScale();
     const dispatch = usePlanDispatch();
     const geometry = usePlanGeometry();
     const words = usePlanWords();
+    const slot = useSlotClass();
     // A member count as a group's meta (#820) — a short bar while it covers only the loaded windows: never a count
     // the read has not finished (#1398, CL13).
     const membersText = (count: number): string => words.m.groupMeta({ n: count, count: words.number(count) });
@@ -263,6 +299,15 @@ export function PlanNarrow({
         : tab === "measures" && !hasMeasures ? "rows"
             : tab;
     const openGroup = (key: RowKey) => { setScope(key); setTab("rows"); };
+    const countsGroups = entriesAreGroups === true && paging !== undefined;
+    // Keep revealed group windows resident while browsing Groups (or inspecting a hall opened from Groups) so earlier
+    // halls are never evicted as more load; release on the unscoped Rows tab and on unmount so flat/unscoped row lists
+    // still trim normally (#1813).
+    const keepGroups = countsGroups && (activeTab === "groups" || scope !== null);
+    useLayoutEffect(() => {
+        onKeepGroups?.(keepGroups);
+    }, [onKeepGroups, keepGroups]);
+    useLayoutEffect(() => () => { onKeepGroups?.(false); }, [onKeepGroups]);
 
     // ── Rows: one group at a time, or the whole plan SECTIONED by group ──
     const scopeGroup = scope !== null && scope !== OTHER_SCOPE ? index.byKey.get(scope) : undefined;
@@ -298,7 +343,7 @@ export function PlanNarrow({
         if (other.length > 0) {
             out.push({
                 key: "other",
-                header: { scope: OTHER_SCOPE, label: words.m.otherRows(), meta: membersMeta(other.length, false), value: undefined, tone: undefined },
+                header: { scope: OTHER_SCOPE, label: words.m.otherRows(), meta: membersMeta(ungrouped.length, false), value: undefined, tone: undefined },
                 rows: other,
             });
         }
@@ -314,19 +359,20 @@ export function PlanNarrow({
     const previous = pageEnd.current;
     const end = previous?.scope === scope ? sectionRows.findIndex((row) => row.key === previous.key) : -1;
     const rowLimit = Math.max(reveal.rows, end >= 0 ? end + 1 + Math.max(0, reveal.rows - previous!.requested) : 0);
+    const shownCount = useMemo(() => sliceToWholeMembers(sectionRows, rowLimit, index), [sectionRows, rowLimit, index]);
     useLayoutEffect(() => {
         if (activeTab === "rows") pageEnd.current = {
-            scope, key: sectionRows[Math.min(rowLimit, sectionRows.length) - 1]?.key, requested: reveal.rows,
+            scope, key: sectionRows[shownCount - 1]?.key, requested: reveal.rows,
         };
-    }, [activeTab, scope, sectionRows, rowLimit, reveal.rows]);
+    }, [activeTab, scope, sectionRows, shownCount, reveal.rows]);
 
     // The rows the cards draw (#1438): the group cards shown, one page of the Rows tab across its sections, or the
     // measures shown — whatever the desktop's folds, which a card does not follow.
     const groupsShown = useMemo(() => groupCards.slice(0, reveal.groups).map((card) => card.row), [groupCards, reveal.groups]);
-    const rowsShown = useMemo(() => sectionRows.slice(0, rowLimit), [sectionRows, rowLimit]);
+    const rowsShown = useMemo(() => sectionRows.slice(0, shownCount), [sectionRows, shownCount]);
     const measuresShown = useMemo(() => chartRows.slice(0, reveal.measures), [chartRows, reveal.measures]);
     const shownRows = activeTab === "groups" ? groupsShown : activeTab === "rows" ? rowsShown : measuresShown;
-    useEffect(() => { onShown?.(shownRows); }, [onShown, shownRows]);
+    useLayoutEffect(() => { onShown?.(shownRows); }, [onShown, shownRows]);
 
     // ── A row asked for from outside the canvas (#1198) ───────────────────
     // Its group opened on the Rows tab, the list paged to it, and its card
@@ -388,6 +434,18 @@ export function PlanNarrow({
         const w = listRef.current?.clientWidth ?? 0;
         return w > 0 ? (w - 2 * BODY_INSET_PX) / scale.n : 0;
     };
+    // The width the cards' columns share (#1740), told as the list is laid out and as it changes — never held in state:
+    // the canvas's window takes its period from it. Each tab mounts its own list, so the one shown is followed.
+    useLayoutEffect(() => {
+        const el = listRef.current;
+        if (el === null || onPlot === undefined) return;
+        const tell = () => onPlot(el.clientWidth - 2 * BODY_INSET_PX);
+        tell();
+        if (typeof ResizeObserver === "undefined") return;
+        const observer = new ResizeObserver(tell);
+        observer.observe(el);
+        return () => observer.disconnect();
+    }, [activeTab, onPlot]);
     const listGestures = useSurfaceGestures(
         twoFingerPan(panning, periodPx, (periods) => dispatch({ t: "pan", buckets: periods })),
         { accepts: fingersOnly, capture: false });
@@ -419,9 +477,9 @@ export function PlanNarrow({
     const revealMore = (key: NarrowTab) =>
         setReveal((r) => ({ ...r, [key]: r[key] + (key === "groups" ? PAGE_GROUPS : PAGE_ROWS) }));
     const more = (key: NarrowTab, label: string, then?: () => void) => (
-        <Box as="button" css={styles.narrowMore} data-plan-more={key} onClick={() => { revealMore(key); then?.(); }}>
+        <button type="button" className={slot(styles.narrowMore)} data-plan-more={key} onClick={() => { revealMore(key); then?.(); }}>
             {label}
-        </Box>
+        </button>
     );
     // A list that shows every resident row while the source holds more
     // (#812): the canvas's tail band in list form — placeholder cards at a
@@ -451,20 +509,20 @@ export function PlanNarrow({
                     const value = row.gutter.value.type === "some" ? row.gutter.value.value : undefined;
                     const statusTone = row.status.type === "some" ? row.status.value.type : undefined;
                     return (
-                        <Box key={row.key} css={styles.narrowCard} data-plan-groupcard={row.key}
+                        <div key={row.key} ref={watch} className={slot(styles.narrowCard)} data-plan-groupcard={row.key}
                             onClick={() => openGroup(row.key)}>
-                            <Box css={styles.narrowCardHead}>
-                                <Box css={styles.narrowCardTitle} data-group="">{row.gutter.label}</Box>
-                                {meta !== undefined && <Box as="span" css={styles.gutterMeta}>{meta}</Box>}
-                                <Box display="flex" alignItems="center" gap="6px" marginLeft="auto" flexShrink={0}>
-                                    {statusTone !== undefined && <Box as="span" css={styles.statusDot} data-tone={statusTone}
+                            <div className={slot(styles.narrowCardHead)}>
+                                <div className={slot(styles.narrowCardTitle)} data-group="">{row.gutter.label}</div>
+                                {meta !== undefined && <span className={slot(styles.gutterMeta)}>{meta}</span>}
+                                <div className={slot(styles.narrowCardEnd)}>
+                                    {statusTone !== undefined && <span className={slot(styles.statusDot)} data-tone={statusTone}
                                         role="img" aria-label={statusText(statusTone, words)} />}
-                                    {value !== undefined && <Box as="span" css={styles.gutterValue}>{value}</Box>}
-                                </Box>
-                            </Box>
+                                    {value !== undefined && <span className={slot(styles.gutterValue)}>{value}</span>}
+                                </div>
+                            </div>
                             {arm !== undefined && (
-                                <Box css={styles.narrowCardBody} style={{ height: `${geometry.narrowStrip}px` }} data-plan-cardbody="group">
-                                    <GridSeparators styles={styles} />
+                                <div className={slot(styles.narrowCardBody)} style={{ height: `${geometry.narrowStrip}px` }} data-plan-cardbody="group">
+                                    <GridSeparators styles={styles} height={geometry.narrowStrip} />
                                     {derived.diagnostics.has(row.key) ? (
                                         <RowDiagnostic diagnostic={derived.diagnostics.get(row.key)!} styles={styles} />
                                     ) : (
@@ -473,33 +531,36 @@ export function PlanNarrow({
                                         </PlanPartBoundary>
                                     )}
                                     {nowLine}
-                                </Box>
+                                </div>
                             )}
-                        </Box>
+                        </div>
                     );
                 })}
                 {hidden.length > 0 ? more("groups", words.m.moreGroups({
                     n: hidden.length,
                     count: words.number(hidden.length),
                     members: hiddenRs > 0 ? membersText(hiddenRs) : undefined,
-                })) : loadMore()}
+                }), () => { if (partial === true && reveal.groups + PAGE_GROUPS > groupCards.length) paging?.onLoadMore(); }) : loadMore()}
                 {ungrouped.length > 0 && (
-                    <Box css={styles.narrowCard} data-plan-groupcard="other" onClick={() => openGroup(OTHER_SCOPE)}>
-                        <Box css={styles.narrowCardHead}>
-                            <Box css={styles.narrowCardTitle} data-group="">{words.m.otherRows()}</Box>
-                            <Box as="span" css={styles.gutterMeta}>{membersMeta(ungrouped.length, false)}</Box>
-                        </Box>
-                    </Box>
+                    <div className={slot(styles.narrowCard)} data-plan-groupcard="other" onClick={() => openGroup(OTHER_SCOPE)}>
+                        <div className={slot(styles.narrowCardHead)}>
+                            <div className={slot(styles.narrowCardTitle)} data-group="">{words.m.otherRows()}</div>
+                            <span className={slot(styles.gutterMeta)}>{membersMeta(ungrouped.length, false)}</span>
+                        </div>
+                    </div>
                 )}
             </>
         );
     } else if (activeTab === "rows") {
-        const total = sections.reduce((n, s) => n + s.rows.length, 0);
+        const total = sectionRows.length;
+        const totalMembers = sectionRows.reduce((n, row) => n + (isRowMember(row, index) ? 1 : 0), 0);
+        const shownMembers = rowsShown.reduce((n, row) => n + (isRowMember(row, index) ? 1 : 0), 0);
         const members = scopeGroup !== undefined ? derived.groupMembers.get(scopeGroup.key) : undefined;
         const scopeValue = scopeGroup !== undefined && scopeGroup.gutter.value.type === "some" ? scopeGroup.gutter.value.value : undefined;
         // ONE page across every section: a section prints its header once it
-        // has a card to show, and the load-more counts what is left overall.
-        let budget = rowLimit;
+        // has a card to show, and the load-more counts remaining direct members
+        // (matching each group's header and the Rows tab, never child rows beneath a member, #1813).
+        let budget = shownCount;
         const body: ReactNode[] = [];
         for (const s of sections) {
             if (budget <= 0) break;
@@ -508,57 +569,56 @@ export function PlanNarrow({
             if (s.header !== undefined && shown.length > 0) {
                 const h = s.header;
                 body.push(
-                    <Box key={`section-${s.key}`} css={styles.narrowSection} data-plan-section={s.key}
+                    <div key={`section-${s.key}`} className={slot(styles.narrowSection)} data-plan-section={s.key}
                         onClick={() => openGroup(h.scope)}>
-                        <Box css={styles.narrowSectionTitle}>{h.label}</Box>
-                        {h.meta !== undefined && <Box as="span" css={styles.gutterMeta}>{h.meta}</Box>}
-                        <Box display="flex" alignItems="center" gap="6px" marginLeft="auto" flexShrink={0}>
-                            {h.tone !== undefined && <Box as="span" css={styles.statusDot} data-tone={h.tone}
+                        <div className={slot(styles.narrowSectionTitle)}>{h.label}</div>
+                        {h.meta !== undefined && <span className={slot(styles.gutterMeta)}>{h.meta}</span>}
+                        <div className={slot(styles.narrowCardEnd)}>
+                            {h.tone !== undefined && <span className={slot(styles.statusDot)} data-tone={h.tone}
                                 role="img" aria-label={statusText(h.tone, words)} />}
-                            {h.value !== undefined && <Box as="span" css={styles.gutterValue}>{h.value}</Box>}
-                            <Box as="span" css={styles.narrowSectionGo} aria-hidden><FontAwesomeIcon icon={faChevronRight} /></Box>
-                        </Box>
-                    </Box>,
+                            {h.value !== undefined && <span className={slot(styles.gutterValue)}>{h.value}</span>}
+                            <span className={slot(styles.narrowSectionGo)} aria-hidden><FontAwesomeIcon icon={faChevronRight} /></span>
+                        </div>
+                    </div>,
                 );
             }
             for (const row of shown) body.push(renderRowCard(row, false));
         }
-        const shownRows = rowLimit - Math.max(0, budget);
-        // What is left to show (#1398, ruled 27 Oct 2026, "Exact where it can be"). Over a paged source not read whole it
-        // is never what has loaded: the rows read and not shown yet, and every one the source holds past them, its run not
-        // read after the rows (`beyond`) — where the list is the source's rows one after another, as the Rows tab counts
-        // them; `…` while the source has not counted itself, and where the rows listed are a group's or the groups' that
-        // run on past the windows read. Else the rows not shown yet, which are all there are.
+        // What is left to show (#1398, ruled 27 Oct 2026, "Exact where it can be"; #1813). Over a paged source not read
+        // whole it is never what has loaded: the members read and not shown yet, and every one the source holds past them,
+        // its run not read after the rows (`beyond`) — where the list is the source's rows one after another, as the Rows
+        // tab counts them; `…` while the source has not counted itself, and where the rows listed are a group's or the
+        // groups' that run on past the windows read. Else the direct members not shown yet, which are all there are.
         const unreadLeft = paging !== undefined && partial === true
             && (scope === null || (scopeGroup !== undefined && countPartial(scopeGroup)));
         const beyond = paging?.beyond;
-        const rest: number | "pending" = !unreadLeft ? total - shownRows
-            : scope === null && !hasGroups && beyond !== undefined ? Math.max(0, total - shownRows) + beyond : "pending";
+        const rest: number | "pending" = !unreadLeft ? totalMembers - shownMembers
+            : scope === null && !hasGroups && beyond !== undefined ? Math.max(0, totalMembers - shownMembers) + beyond : "pending";
         // Past the rows read, the source's tail stands where the next of them go — its placeholder cards, asking for the
         // window past the run as they come into view — and a tap past them asks for it at once.
-        const pastRead = unreadLeft && shownRows >= total;
+        const pastRead = unreadLeft && shownCount >= total;
         const moreRows = rest === "pending" || rest > 0
             ? more("rows", words.m.moreRows(rest === "pending" ? { n: 2, count: "…" } : { n: rest, count: words.number(rest) }),
-                () => { if (unreadLeft && shownRows + PAGE_ROWS > total) paging?.onLoadMore(); })
+                () => { if (unreadLeft && shownCount + PAGE_ROWS > total) paging?.onLoadMore(); })
             : null;
         list = (
             <>
                 {(scopeGroup !== undefined || scope === OTHER_SCOPE) && (
-                    <Box css={styles.narrowScope} data-slot="narrowScope" data-plan-scope={scopeGroup?.key}>
+                    <div className={slot(styles.narrowScope)} data-slot="narrowScope" data-plan-scope={scopeGroup?.key}>
                         {hasGroups && (
-                            <Box as="button" css={styles.narrowBack} data-plan-back=""
+                            <button type="button" className={slot(styles.narrowBack)} data-plan-back=""
                                 onClick={() => { setScope(null); setTab(groupsIndex ? "groups" : "rows"); }}>
                                 {groupsIndex ? words.m.backToGroups() : words.m.backToAllRows()}
-                            </Box>
+                            </button>
                         )}
-                        <Box css={styles.narrowScopeTitle}>{scopeGroup !== undefined ? scopeGroup.gutter.label : words.m.otherRows()}</Box>
-                        <Box css={styles.narrowScopeMeta}>
+                        <div className={slot(styles.narrowScopeTitle)}>{scopeGroup !== undefined ? scopeGroup.gutter.label : words.m.otherRows()}</div>
+                        <div className={slot(styles.narrowScopeMeta)}>
                             {[members !== undefined && members > 0 ? membersText(members) : undefined, scopeValue].filter(Boolean).join(" · ")}
-                        </Box>
-                    </Box>
+                        </div>
+                    </div>
                 )}
                 {/* "No rows" only once a completed read says so (#1398, CL13): never while the source holds more. */}
-                {total === 0 && paging?.tail === undefined && <Box css={styles.narrowEmpty}>{words.m.noRows()}</Box>}
+                {total === 0 && paging?.tail === undefined && <div className={slot(styles.narrowEmpty)}>{words.m.noRows()}</div>}
                 {body}
                 {unreadLeft ? <>{pastRead && loadMore()}{moreRows}</> : moreRows ?? loadMore()}
             </>
@@ -581,12 +641,17 @@ export function PlanNarrow({
     // source does, once its count is read — the rail's count, never the rows read so far — and a count that covers only
     // what has landed is `…` (#1398, CL13). Its Measures tab counts the chart rows the source makes where each of its
     // entries makes as many, and says they are not counted where that varies, as the Plan's event counts say theirs
-    // (ruled 27 Oct 2026) — never what has loaded either.
+    // (ruled 27 Oct 2026) — never what has loaded either. Where each of the source's entries is a group (#1710), its count
+    // is the groups': the Groups tab says it, never the groups read so far, and the Rows tab — the members beneath them,
+    // which no read counts — says theirs once every window is read, and that they are not counted until then. Their
+    // members are counted as each group's own header counts them, so the tab is the headers added up: a row beneath a
+    // member is a card of the list and no member.
     const rowCount = allDataRows(index).length;
     const loaded = (n: number): TabCount => (partial !== true ? n : "pending");
+    const memberCount = rootGroups.reduce((n, group) => n + (derived.groupMembers.get(group.key) ?? 0), ungrouped.length);
     const tabs: Array<{ key: NarrowTab; label: string; count: TabCount }> = [
-        ...(hasGroups ? [{ key: "groups" as const, label: words.m.tabGroups(), count: rootGroups.length }] : []),
-        { key: "rows" as const, label: words.m.tabRows(), count: pagedCount ?? loaded(rowCount) },
+        ...(hasGroups ? [{ key: "groups" as const, label: words.m.tabGroups(), count: countsGroups ? pagedCount ?? loaded(rootGroups.length) : rootGroups.length }] : []),
+        { key: "rows" as const, label: words.m.tabRows(), count: countsGroups ? (partial !== true ? memberCount : "notCounted") : pagedCount ?? loaded(rowCount) },
         ...(hasMeasures ? [{
             key: "measures" as const, label: words.m.tabMeasures(),
             count: paging === undefined ? loaded(chartRows.length) : pagedMeasures ?? "pending",
@@ -603,10 +668,10 @@ export function PlanNarrow({
                             {t.label}
                             {/* "…" while it counts only what has landed: never a count the read has not finished (#1398, CL13);
                                 words where the source's entries make no fixed number of what it counts. */}
-                            <Box as="span" css={styles.narrowTabCount} data-plan-tabcount={t.count}>
+                            <span className={slot(styles.narrowTabCount)} data-plan-tabcount={t.count}>
                                 {typeof t.count === "number" ? words.m.tabCount({ n: t.count, count: words.number(t.count) })
                                     : t.count === "notCounted" ? words.m.tabNotCounted() : "…"}
-                            </Box>
+                            </span>
                         </Tabs.Trigger>
                     ))}
                 </Tabs.List>
@@ -621,12 +686,12 @@ export function PlanNarrow({
                         {(failures ?? []).map((f) => {
                             const range = { from: words.number(f.from + 1), to: words.number(f.to + 1) };
                             return (
-                                <Box key={`failed-${f.w}`} css={styles.narrowCard} data-plan-failed={f.w}>
-                                    <Box css={styles.narrowCardHead}>
+                                <div key={`failed-${f.w}`} className={slot(styles.narrowCard)} data-plan-failed={f.w}>
+                                    <div className={slot(styles.narrowCardHead)}>
                                         <LoadingFailedLine message={loadingLineText(words.m.lineFailed({ noun, ...range }))}
                                             retry={{ onRetry: () => onRetry?.(f.w), label: words.m.retry(), name: words.m.retryRange({ noun, ...range }) }} />
-                                    </Box>
-                                </Box>
+                                    </div>
+                                </div>
                             );
                         })}
                         {list}

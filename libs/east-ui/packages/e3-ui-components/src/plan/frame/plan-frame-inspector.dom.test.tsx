@@ -32,7 +32,7 @@ import * as ex from "@elaraai/e3-ui/examples/plan/plan-events";
 import * as rowDrop from "@elaraai/e3-ui/examples/plan/plan";
 import { carryRun } from "../plan-move.test-utils.js";
 import { retypeNumber } from "../../e3-web-mount.test-utils.js";
-import { boundFrame } from "../../sheet/frame.test-utils.js";
+import { boundFrame, overlaidFrame } from "../../sheet/frame.test-utils.js";
 import { el, elementKey, entry, planHarness, dropPressRow, ribbonWidth, rowAt, dropRunOf, settle, slot } from "./harness.test-utils.js";
 import { flowsPlan } from "./flows.test-utils.js";
 
@@ -263,6 +263,22 @@ describe("the inspector (#1197, PB38–PB41, PB60)", () => {
         expect(pane(container).querySelectorAll("li")).toHaveLength(3);
     });
 
+    test("hours in the inspector always use one whole-number format, never mixing decimals beside whole counts (#1818)", async () => {
+        // Extend J-1001 by 48 minutes (+0.8 h): total becomes 349.8 h and Press A1's 33.8 h.
+        const jobs = new Map(ex.planPrintJobs.default as ReadonlyMap<string, ValueTypeOf<typeof ex.PrintJob>>);
+        const j1001 = jobs.get("J-1001")!;
+        const end = j1001.end.type === "some" ? j1001.end.value : FIRST;
+        jobs.set("J-1001", { ...j1001, end: some(new Date(end.getTime() + 48 * 60_000)) });
+        await h.commit(ex.planPrintJobs, jobs);
+        const { container } = await h.mount(ex.planPrintWorks);
+        await settle();
+        expect(["events", "hours", "backlog"].map((name) => stat(container, name))).toEqual(["60", "350", "8"]);
+        // A row's hours fact uses the same whole-number format too.
+        fireEvent.click(container.querySelector(`${rowAt(A1_MARKS)} [role="rowheader"]`)!);
+        await settle();
+        expect(["events", "hours"].map((name) => fact(container, name))).toEqual(["7", "34"]);
+    });
+
     test("one event: its kind, its title, when it runs, its facts and its kind's form, the fields its state and lane read left to their lines, its quantity in the form — every edit control on, in one fieldset (PB38, #1194, #1680's review)", async () => {
         const { container } = await h.mount(ex.planPrintWorks);
         await settle();
@@ -431,6 +447,46 @@ describe("the inspector (#1197, PB38–PB41, PB60)", () => {
         fireEvent.click(container.querySelector(`${rowAt(A2)} [data-plan-plot]`)!);
         await settle();
         expect(detail()).toBe("Press A2");
+    });
+
+    test("under 1,100 px the inspector opens closed; a viewer who opens it keeps it open across a reload, while at 1,200 px it opens expanded (#1820)", async () => {
+        localStorage.clear();
+        const restoreHeight = boundFrame(2000);
+        try {
+            // A Plan with no library (like the 10M steps lab): at 900 px main keeps 580 px beside a pinned inspector,
+            // so only the < 1,100 px default keeps the inspector closed at first open.
+            const restoreTablet = overlaidFrame(900, 856);
+            try {
+                const first = await h.mount(pressesOneJobEach, { drag: true });
+                await settle();
+                expect(pane(first.container).hasAttribute("data-collapsed")).toBe(true);
+                fireEvent.click(within(pane(first.container)).getByRole("button", { name: "Expand Inspector" }));
+                await settle();
+                expect(pane(first.container).hasAttribute("data-collapsed")).toBe(false);
+                first.unmount();
+
+                // Reloaded at 900 px: the viewer's persisted open state still wins.
+                const reloaded = await h.mount(pressesOneJobEach, { drag: true });
+                await settle();
+                expect(pane(reloaded.container).hasAttribute("data-collapsed")).toBe(false);
+                reloaded.unmount();
+            } finally {
+                restoreTablet();
+            }
+
+            localStorage.clear();
+            const restoreWide = overlaidFrame(1200, 880);
+            try {
+                const wide = await h.mount(pressesOneJobEach, { drag: true });
+                await settle();
+                expect(pane(wide.container).hasAttribute("data-collapsed")).toBe(false);
+                wide.unmount();
+            } finally {
+                restoreWide();
+            }
+        } finally {
+            restoreHeight();
+        }
     });
 
     test("a Plan given no inspector has no end pane: given a library, its start pane is all it draws beside main", async () => {

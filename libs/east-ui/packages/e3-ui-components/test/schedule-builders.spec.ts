@@ -28,6 +28,7 @@ import { Data, Record, Schedule } from "@elaraai/e3-ui/internal";
 import { datasetGetStatus } from "@elaraai/e3-api-client";
 import * as sx from "@elaraai/e3-ui/examples/schedule/schedule";
 import type { E3Request } from "../src/e3-web.test-utils.js";
+import { asTimeInstant } from "../src/shared/schedule/instant.js";
 import { e3Spec } from "./fixtures/e3.js";
 
 const h = e3Spec({ "schedule/schedule": sx });
@@ -395,7 +396,8 @@ describe("Schedule.events — `title`, optional (B3), a field of the row or a fu
     }
     /** Each event of a kind overlapping [from, to), by its key and its title, as every view reads it. */
     async function titles(program: typeof untitled, from: string, to: string): Promise<(readonly [string, string])[]> {
-        const items = (await built(program)).items(at(from), at(to), new SortedMap([], byString), none);
+        // No reader of the kind's cells names it: it reads its window (#1771).
+        const items = (await built(program)).items(asTimeInstant(at(from)), asTimeInstant(at(to)), new SortedMap([], byString), variant("window", null));
         if (items.type !== "some") assert.fail("expected the items");
         return items.value.map((i) => [i.key, i.title] as const);
     }

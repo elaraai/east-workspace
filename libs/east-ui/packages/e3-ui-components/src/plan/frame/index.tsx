@@ -100,11 +100,12 @@ import { FuncBindingType, Plan, PlanComponent, PlanEventSeamType, PlanPayloadTyp
 import {
     BannerView, BuilderFrame, SessionBanners, getSomeorUndefined, historyShortcut, implementUIComponent, takeKey, typedInto, useDataStable, usePersistedState,
 } from "@elaraai/east-ui-components";
-import { LoadingReveal, changeCount, keptRead } from "@elaraai/east-ui-components/internal";
+import { LoadingReveal, changeCount, escapeTakenWithin, keptRead, layerOpen } from "@elaraai/east-ui-components/internal";
+import { keyInFrame } from "../../shared/frame-keys.js";
 import { FollowSources, type FollowedSources } from "../../shared/schedule/follow-sources.js";
 import type { KeyVisibilityWords } from "../../shared/schedule/visibility.js";
 import { usePlanCanvas } from "../canvas.js";
-import { usePlanSelector } from "../controller/react.js";
+import { usePlanController, usePlanSelector } from "../controller/react.js";
 import { removePlanEvents } from "../edit/events.js";
 import { kindLinkOf, linkStepLabel } from "../links/kinds.js";
 import { lowerWord } from "../../shared/schedule/words.js";
@@ -113,6 +114,7 @@ import type { PlanEventRows } from "../root/events.js";
 import { ROWS_SOURCE, planFollowedSources, planNouns, type PlanEventPart } from "../root/sources.js";
 import { usePlanToolbarItems } from "../shell/Toolbar.js";
 import { PlanFooter, type PlanSaveNotice } from "../shell/Footer.js";
+import { usePlanCountWithin } from "../shell/within.js";
 import type { PlanRootValue } from "../model.js";
 import { PlanOverlapsContext } from "../rows/element-overlap.js";
 import { usePlanWords, useResolvedPlanWords } from "../words.js";
@@ -436,6 +438,7 @@ function PlanFrame({ canvas, root, kinds, landings, library, inspector, hidden, 
     const history = chrome?.history;
     const session = history?.session;
     const onAction = history?.onAction;
+    const controller = usePlanController();
     const selectedEvents = usePlanSelector(snapshot => snapshot.store.ui.elements);
     const eventEditing = chrome?.events;
     const selectEvents = chrome?.selectEvents;
@@ -457,8 +460,17 @@ function PlanFrame({ canvas, root, kinds, landings, library, inspector, hidden, 
                 takeKey(event);
                 selectEvents?.(stayed);
             }
+        } else if (!event.ctrlKey && !event.metaKey && !event.altKey && event.key === "Escape"
+            && keyInFrame(event.currentTarget, event.target) && !layerOpen() && !escapeTakenWithin(event.nativeEvent, event.currentTarget)) {
+            // Esc from anywhere in the frame (including toolbar controls) clears what is selected, once no portaled
+            // layer or local pane control holds it first (#1817). With nothing to clear, Esc goes on as it came.
+            const ui = controller.getSnapshot().store.ui;
+            if (ui.brush !== null || ui.focus !== null || ui.selected !== null || ui.elements.length > 0) {
+                takeKey(event);
+                controller.dispatch({ t: "key", key: "esc" });
+            }
         }
-    }, [onAction, selectedEvents, eventEditing, selectEvents, writable, linkKinds]);
+    }, [controller, onAction, selectedEvents, eventEditing, selectEvents, writable, linkKinds]);
     // A Plan with no control to show — no slice, no search, no group to fold, no overlaps, no editing — draws no toolbar.
     const toolbar = items.some((item) => item !== undefined && item !== false) ? items : undefined;
     // Each session's banners, in the history's order: `data`'s, then each event kind's, named — then each source the
@@ -488,17 +500,15 @@ function PlanFrame({ canvas, root, kinds, landings, library, inspector, hidden, 
             </Box>,
         );
     }
-    // A kind with more events in view than it draws, and no summary to shade them at this resolution (#1039): its rows
-    // hatched, and this — how many there are, or that they are not counted where its count is no number of them (a day
-    // index's), and the resolution its summary shades at.
-    for (const notice of chrome?.cells?.notices ?? []) {
-        const kind = notice.name.toLocaleLowerCase(words.locale);
+    // What the Plan can show at no period it offers (#1039, #1739, #1799): the event kinds with more events in view than it
+    // draws and the rows' own collections with more items, that no summary shades at any period — their rows hatched, and
+    // one plain line naming them all. Where a coarser period shows them, the columns take it themselves and nothing is
+    // said (`../root/fallback.ts`).
+    const over = chrome?.over;
+    if (over !== undefined && (over.kinds.length > 0 || over.items.length > 0)) {
         bannerNodes.push(
-            <Box key={`cells:${notice.kind}`} data-plan-banner="cells" data-plan-kind={notice.kind}>
-                <BannerView status="info"
-                    title={notice.events === undefined ? m.tooManyEventsNotCounted({ kind })
-                        : m.tooManyEvents({ kind, n: notice.events, count: words.number(notice.events) })}
-                    description={m.tooManyEventsHint({ resolution: notice.resolution === undefined ? undefined : m.resolutionName({ resolution: notice.resolution }).toLocaleLowerCase(words.locale) })} />
+            <Box key="over" data-plan-banner="over">
+                <BannerView status="info" title={m.tooManyToShow({ kinds: over.kinds.map((notice) => lowerWord(notice.name)), items: over.items.length > 0 })} />
             </Box>,
         );
     }
@@ -515,24 +525,29 @@ function PlanFrame({ canvas, root, kinds, landings, library, inspector, hidden, 
     // After a Save, what left each source's narrowing (#1344): the `rows` source's rows, each event kind's events.
     const rowsPart = chrome?.rowsPart;
     const eventParts = chrome?.eventParts ?? NO_PARTS;
+    // The `rows` source's are its entries: groups, in the Plan's word for one, where each entry is a group (#1710).
+    const countsGroups = chrome?.countsGroups === true;
     const notices = useMemo((): readonly PlanSaveNotice[] => {
         const out: PlanSaveNotice[] = [];
         if (rowsPart !== undefined) {
-            out.push({ key: ROWS_SOURCE, slice: rowsPart, singular: m.saveNoticeNoun({ kind: undefined, n: 1 }), plural: m.saveNoticeNoun({ kind: undefined, n: 2 }) });
+            const entries = (n: number) => (countsGroups ? m.groupsNoun({ n }) : m.saveNoticeNoun({ kind: undefined, n }));
+            out.push({ key: ROWS_SOURCE, slice: rowsPart, singular: entries(1), plural: entries(2) });
         }
         for (const { kind, part } of eventParts) {
             const name = kind.name.toLocaleLowerCase(words.locale);
             out.push({ key: kind.key, slice: part, singular: m.saveNoticeNoun({ kind: name, n: 1 }), plural: m.saveNoticeNoun({ kind: name, n: 2 }) });
         }
         return out.length === 0 ? NO_NOTICES : out;
-    }, [rowsPart, eventParts, m, words.locale]);
+    }, [rowsPart, eventParts, m, words.locale, countsGroups]);
     // What the footer's counts say before the event kinds' first read lands (#1398, CL13): "…", never 0.
     const kindsUnread = kinds.length > 0 && kindsRead.counts === undefined;
+    // While a choice narrows the rows, the events' count says it is the window's (#1710).
+    const countWithin = usePlanCountWithin(chrome);
     // The changes waiting on Save as the history bar counts them: an event moved under another key is one (east-workspace#1709).
     const pending = session === undefined ? undefined : changeCount(session);
     const footer = chrome !== undefined
         ? <PlanFooter items={chrome.footer} transport={chrome.transport} noun={chrome.rowsNoun}
-            counts={counts} unread={kindsUnread} pending={pending} notices={notices}
+            counts={counts} within={countWithin} unread={kindsUnread} pending={pending} notices={notices}
             optimise={chrome.optimise === undefined ? undefined : { line: chrome.optimise.line, legend: chrome.optimise.legend, flash: chrome.optimise.flash }} />
         : undefined;
     // The Plan's one reveal clock (#1398, CL4): the footer's line and the runs' placeholders show once a read the view
@@ -546,7 +561,7 @@ function PlanFrame({ canvas, root, kinds, landings, library, inspector, hidden, 
             style={{ ...vars, height: bound?.height, maxHeight: bound?.maxHeight }} {...optimiseLanding?.attributes}>
             {kinds.length > 0 && (
                 <PlanKindsReader kinds={kinds} scale={chrome?.scale} drafts={chrome?.events?.drafts} parts={eventParts} cells={chrome?.cells}
-                    hidden={hidden} onRead={setKindsRead} />
+                    hidden={hidden} placings={chrome?.placings} onRead={setKindsRead} />
             )}
             {inspector && (
                 <PlanSelectionReader kinds={kinds} elements={selection.elements} drafts={chrome?.events?.drafts} editing={chrome?.events}

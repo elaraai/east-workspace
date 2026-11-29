@@ -26,9 +26,10 @@
  * - hovering an element opens the hover card after a short delay, on devices
  *   that can hover; leaving it closes the card unless the pointer moved into
  *   the card;
- * - hovering a labelled port, cell marker, link ribbon (#818) or row control
- *   (#1258) shows its `aria-label` as a tooltip — a ribbon opens no hover
- *   card: its caption is what hovering it says;
+ * - hovering a labelled port, cell marker, link ribbon (#818), row control
+ *   (#1258) or a group band's count (#1716) shows its `aria-label` as a
+ *   tooltip — a ribbon opens no hover card: its caption is what hovering it
+ *   says;
  * - hovering a bar, a chip, a tile or a rollup band whose label is hidden (too
  *   narrow for a letter and the ellipsis) or ellipsized, or a heat or table
  *   cell whose number its column has no room for, shows the whole label as a
@@ -54,13 +55,16 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, type KeyboardEvent, type MouseEvent, type PointerEvent, type RefObject } from "react";
 import { HoverCard, Popover, Portal, Tooltip } from "@chakra-ui/react";
-import { equalFor, variant } from "@elaraai/east";
+import { StringType, equalFor, variant } from "@elaraai/east";
 import { Plan } from "@elaraai/e3-ui/internal";
 import { EastChakraComponent, useHoverCapable } from "@elaraai/east-ui-components";
 import { useSlotClass, useSlotStyles } from "@elaraai/east-ui-components/internal";
 import type { PlanElementRefValue } from "../context.js";
 import { instantKey, instantOfKey } from "../instant.js";
+import type { PlanRowIndex, PlanRowValue } from "../model.js";
 import { rowIdOfKey, rowKeyOf } from "../row-key.js";
+import type { PlanScale } from "../scale.js";
+import type { PlanWords } from "../words.js";
 import { usePlanController, usePlanSelector } from "../controller/react.js";
 import type { PlanController, PlanSnapshot } from "../controller/index.js";
 import { PlanPartBoundary } from "../rows/PartBoundary.js";
@@ -73,13 +77,15 @@ export const PLAN_ELEMENT_SELECTOR = "[data-run],[data-event],[data-chip],[data-
  *  shows its caption as a tooltip, never a hover card. */
 export const PLAN_LINK_SELECTOR = "[data-link-key]";
 /** The labelled marks a tooltip reads — their `aria-label` is its text: ports,
- *  cell markers, link ribbons (#818) and a row's focus controls (#1258). */
+ *  cell markers, link ribbons (#818), a row's focus controls (#1258) and a
+ *  group band's counts (#1716). */
 export const PLAN_TIP_SELECTOR =
-    "[data-port][aria-label],[data-marker][aria-label],[data-link][aria-label],[data-plan-control][aria-label]";
+    "[data-port][aria-label],[data-marker][aria-label],[data-link][aria-label],[data-plan-control][aria-label],[data-plan-band-count][aria-label]";
 /** The elements whose label (`data-plan-label`) a tooltip says while it is
- *  hidden or ellipsized: a bar, a chip and a rollup band (#1264), a tile
- *  (#1266), and a heat or table cell's number (#1269). */
-export const PLAN_LABELLED_SELECTOR = "[data-run],[data-chip],[data-event],[data-plan-band],[data-cell]";
+ *  hidden or ellipsized, or whose `data-plan-note` explains why it cannot be
+ *  edited (such as a locked event, #1815): a bar, a chip, a tile, a mark, a
+ *  rollup band (#1264, #1266), and a heat or table cell's number (#1269). */
+export const PLAN_LABELLED_SELECTOR = "[data-run],[data-chip],[data-event],[data-mark],[data-plan-band],[data-cell]";
 
 /** Hover intent before a card or tooltip opens — long enough to skip pass-through. */
 const OPEN_DELAY_MS = 150;
@@ -87,6 +93,23 @@ const OPEN_DELAY_MS = 150;
 const CLOSE_DELAY_MS = 120;
 
 const refEqual = equalFor(Plan.Types.ElementRef);
+const stringEqual = equalFor(StringType);
+
+/**
+ * Latest canvas facts read lazily when a run's hover tooltip opens (#1818):
+ * held in a ref so formatting happens only on hover intent — never during
+ * render or wheel scroll.
+ */
+export interface PlanRunTooltipContext {
+    /** The canvas's row index. */
+    readonly index: PlanRowIndex | undefined;
+    /** The shared scale (for non-time axes). */
+    readonly scale: PlanScale | undefined;
+    /** The canvas's words and locale formatters. */
+    readonly words: PlanWords;
+    /** The resource/machine name for an event kind's row when it differs from the row's own gutter label. */
+    readonly where?: ((row: PlanRowValue) => string | undefined) | undefined;
+}
 
 /** Where the open surfaces anchor, and the hover timers — DOM facts, kept out of the store. */
 export interface PlanOverlayAnchors {
@@ -170,13 +193,19 @@ function anchorOf(el: HTMLElement): HTMLElement {
 }
 
 /** A labelled mark's identity — its row and the mark's own attribute; a link
- *  ribbon's, its index in the root's links. */
+ *  ribbon's, its index in the root's links; a group band's count, its band's
+ *  key and its column (#1716). */
 function tipOf(el: Element): { key: string; text: string } | undefined {
     const text = el.getAttribute("aria-label");
     if (text === null) return undefined;
     // A ribbon spans rows, so it belongs to none — the link is its identity.
     const link = el.getAttribute("data-link");
     if (link !== null) return { key: `link|${link}`, text };
+    const count = el.getAttribute("data-plan-band-count");
+    const band = count === null ? null
+        : (el.closest("[data-plan-group]")?.getAttribute("data-plan-group")
+            ?? el.closest("[data-plan-sticky]")?.getAttribute("data-plan-sticky"));
+    if (count !== null) return band === null || band === undefined ? undefined : { key: `${band}|count|${count}`, text };
     const holder = el.closest("[data-plan-row],[data-plan-card]");
     const row = holder?.getAttribute("data-plan-row") ?? holder?.getAttribute("data-plan-card");
     if (row === null || row === undefined) return undefined;
@@ -184,6 +213,47 @@ function tipOf(el: Element): { key: string; text: string } | undefined {
     if (control !== null) return { key: `${row}|control|${control}`, text };
     const port = el.getAttribute("data-port");
     return { key: port !== null ? `${row}|port|${port}` : `${row}|marker|${el.getAttribute("data-marker") ?? ""}`, text };
+}
+
+/**
+ * A run bar's hover tooltip (#1818): its title, its machine/resource, and its
+ * start and end (date and time on a time axis, through the app's formatters).
+ * Computed lazily inside the hover timer so mounted runs pay zero formatting
+ * work during render or scroll.
+ *
+ * @param el - A run bar (`[data-run]`)
+ * @param ctx - Latest canvas index, scale and words
+ * @returns Its identity and tooltip text, or `undefined` when the run cannot be found
+ */
+function runTipOf(el: Element, ctx: PlanRunTooltipContext | undefined): { key: string; text: string } | undefined {
+    const runKey = el.getAttribute("data-run");
+    if (runKey === null || ctx === undefined) return undefined;
+    const holder = el.closest("[data-plan-row],[data-plan-card]");
+    const rowKey = holder?.getAttribute("data-plan-row") ?? holder?.getAttribute("data-plan-card");
+    if (rowKey === null || rowKey === undefined) return undefined;
+    const row = ctx.index?.byKey.get(rowKey);
+    if (row === undefined || row.kind.type !== "span") return undefined;
+    const run = row.kind.value.runs.find((r) => stringEqual(r.key, runKey));
+    if (run === undefined) return undefined;
+    const { words, scale } = ctx;
+    const where = ctx.where?.(row) ?? row.gutter.label;
+    let when = "";
+    if (run.start.type === "time" && run.end.type === "time") {
+        const startDay = words.date(run.start.value);
+        const endDay = words.date(run.end.value);
+        when = words.m.inspectorWhen({
+            day: startDay,
+            from: words.time(run.start.value),
+            endDay: stringEqual(endDay, startDay) ? undefined : endDay,
+            to: words.time(run.end.value),
+        });
+    } else if (scale !== undefined) {
+        when = words.m.span({ from: scale.instantText(run.start), to: scale.instantText(run.end) });
+    }
+    const base = words.m.runTooltip({ label: run.label, where, when });
+    const note = el.getAttribute("data-plan-note");
+    const text = note === null ? base : base === "" ? note : `${base} — ${note}`;
+    return text === "" ? undefined : { key: `${rowKey}|run|${runKey}`, text };
 }
 
 /**
@@ -213,7 +283,7 @@ function labelTipOf(el: Element): { key: string; text: string } | undefined {
     if (row === null || row === undefined) return undefined;
     // A band has no key of its own: its place among its row's bands names it. A cell, its instant.
     const cell = el.getAttribute("data-cell");
-    const id = el.getAttribute("data-run") ?? el.getAttribute("data-chip") ?? el.getAttribute("data-event")
+    const id = el.getAttribute("data-run") ?? el.getAttribute("data-chip") ?? el.getAttribute("data-event") ?? el.getAttribute("data-mark")
         ?? (cell !== null ? `cell${cell}` : `band${[...(el.parentElement?.querySelectorAll(":scope > [data-plan-band]") ?? [])].indexOf(el)}`);
     return { key: `${row}|label|${id}`, text: note === null ? text : cut ? `${text} — ${note}` : note };
 }
@@ -281,6 +351,7 @@ export function usePlanOverlayHandlers(
     controller: PlanController,
     anchors: PlanOverlayAnchors,
     presence: PlanOverlayPresence,
+    tipContextRef?: RefObject<PlanRunTooltipContext>,
 ): PlanOverlayHandlers {
     const hoverCapable = useHoverCapable();
     const { popover: hasPopover, hover: hasHover } = presence;
@@ -340,7 +411,9 @@ export function usePlanOverlayHandlers(
                 if (tip !== null && anchors.tooltip !== tip) {
                     clearTimeout(anchors.tipOpen);
                     anchors.tipOpen = setTimeout(() => {
-                        const open = mark !== null ? tipOf(mark) : labelTipOf(tip);
+                        const open = mark !== null ? tipOf(mark)
+                            : tip.hasAttribute("data-run") ? (runTipOf(tip, tipContextRef?.current) ?? labelTipOf(tip))
+                                : labelTipOf(tip);
                         if (open === undefined || !tip.isConnected) return;
                         anchors.tooltip = tip;
                         controller.tooltipIntent(open);
@@ -384,7 +457,7 @@ export function usePlanOverlayHandlers(
                 anchors.hoverClose = setTimeout(() => controller.overlayIntent("hover", open.ref, false), CLOSE_DELAY_MS);
             },
         };
-    }, [bodyRef, controller, anchors, hasPopover, hasHover, hoverCapable]);
+    }, [bodyRef, controller, anchors, hasPopover, hasHover, hoverCapable, tipContextRef]);
 }
 
 const selectOverlay = (s: PlanSnapshot) => s.overlay;

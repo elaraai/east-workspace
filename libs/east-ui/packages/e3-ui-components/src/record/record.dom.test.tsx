@@ -2321,8 +2321,12 @@ const sectionsOf = (container: HTMLElement) => [...details(container)!.querySele
     .map((section) => [section.getAttribute("data-field-group"), fieldKeys(section)]);
 /** A field's help line, as the shared Field draws it. */
 const helpOf = (container: HTMLElement, key: string) => detailsField(container, key).querySelector("[data-part=helper-text]")?.textContent;
-/** A read-only field's value, as it is printed. */
-const printedOf = (container: HTMLElement, key: string) => (within(detailsField(container, key)).getByRole("textbox") as HTMLInputElement).value;
+/** A read-only field's value, as it is printed as plain text. */
+const printedOf = (container: HTMLElement, key: string) => {
+    const el = detailsField(container, key);
+    expect(el.querySelector("input")).toBeNull();
+    return el.querySelector("[data-field-value]")!.textContent;
+};
 
 describe("columns from data in the side panel (#1561)", () => {
     test("each member a line in its column's place, in its group's section, labelled by its member and holding its cell — the field the columns write no field of its own", async () => {

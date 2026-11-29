@@ -57,9 +57,10 @@ export const mates = (c: HTMLElement) => [...details(c).querySelectorAll<HTMLEle
 /** The Key field among a bin's facts: its label, the key it prints, whether it is read only, and whether it is tinted as a draft. */
 export const keyField = (root: HTMLElement) => {
     const field = root.querySelector<HTMLElement>('[data-field="key"]')!;
+    const valueEl = field.querySelector("[data-field-value]");
     return {
-        label: field.querySelector("label")!.firstChild!.textContent, value: field.querySelector("input")!.value,
-        readOnly: field.getAttribute("data-editor") === "readonly" && field.querySelector("input")!.readOnly, dirty: field.hasAttribute("data-dirty"),
+        label: field.querySelector("label")!.firstChild!.textContent, value: valueEl?.textContent ?? null,
+        readOnly: field.getAttribute("data-editor") === "readonly" && field.querySelector("input") === null && valueEl !== null, dirty: field.hasAttribute("data-dirty"),
     };
 };
 export async function press(node: Element | null | undefined) { expect(node).toBeTruthy(); await act(async () => { fireEvent.click(node!); }); await settle(); }

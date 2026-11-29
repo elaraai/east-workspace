@@ -22,13 +22,14 @@ import type { ScheduleOptimiseRecords } from "@elaraai/e3-ui/internal";
 import { optimiseMessages } from "@elaraai/east-ui-components";
 import { landOptimisePatches, mergeOptimiseDiffs, optimisePlacementOps, type OptimiseDiff, type OptimiseRecordPatch } from "../func/optimise-diff.js";
 import type { OptimiseMissing, OptimiseRefused } from "../func/use-optimise.js";
+import type { ScheduleInstantValue } from "./instant.js";
 import { placedOutside } from "./window.js";
 
 /** An event as its kind reads a row: what a refusal names it by, and its place in time — none for a backlog row. */
 export interface OptimiseEvent {
     readonly title: string;
-    readonly start: option<Date>;
-    readonly end: option<Date>;
+    readonly start: option<ScheduleInstantValue>;
+    readonly end: option<ScheduleInstantValue>;
     /** Whether its kind's own rule holds it where it is (#1541, U9): an answer that changes or removes it is refused. */
     readonly locked?: boolean | undefined;
 }

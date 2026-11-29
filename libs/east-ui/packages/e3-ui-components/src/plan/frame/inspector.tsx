@@ -114,20 +114,20 @@
 import { ScheduleInspectorHead } from "../../shared/schedule/inspector-head.js";
 import { FOCUS_HOME_PROPS, useFocusHome, viewSubject } from "../../shared/focus-home.js";
 import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Box, chakra, useRecipe, useSlotRecipe, type SystemStyleObject } from "@chakra-ui/react";
+import { Box, chakra, Portal, Tooltip, useRecipe, useSlotRecipe, type SystemStyleObject } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import type { IconName } from "@fortawesome/fontawesome-svg-core";
 import {
     BlobType, NullType, OptionType, SortedMap, StringType, VariantType, compareFor, decodeBeast2For, encodeBeast2For, equalFor, fromEastTypeValue,
-    none, parseFor, printFor, some, toEastTypeValue, variant, type StructType, type ValueTypeOf, type option,
+    none, parseFor, printFor, some, toEastTypeValue, variant, type EastType, type StructType, type ValueTypeOf, type option,
 } from "@elaraai/east";
 import { EventStateType } from "@elaraai/east-ui";
-import type { FieldSpecValue } from "@elaraai/east-ui/internal";
+import { standingFields, type FieldSpecValue } from "@elaraai/east-ui/internal";
 import { PlanEventItemType, ScheduleResourceRefType, planHideId, type PlanEventDraftsType, type planKeys } from "@elaraai/e3-ui/internal";
 import { parseEventRef, printEventRef } from "../../shared/schedule/event-ref.js";
 import {
     BannerView, EastChakraComponent, FieldForm, fieldBreachIssue, fieldBreachText, fieldBreaches, fieldFormMessages, getSomeorUndefined, useDataStable, useTrackedEvaluation,
-    type BuilderFrameDock, type FieldOption,
+    type BuilderFrameDock, type FieldOption, type TickFormatOpt,
 } from "@elaraai/east-ui-components";
 import { FrameDrawer, PlaceholderShape } from "@elaraai/east-ui-components/internal";
 import { breachTone } from "../../shared/bounds.js";
@@ -143,12 +143,15 @@ import { entryRefusals, refusalsText, refusedFields } from "../../shared/schedul
 import { stateText } from "../a11y.js";
 import type { PlanSnapshot } from "../controller/index.js";
 import { usePlanSelector } from "../controller/react.js";
-import type { PlanInstantValue } from "../instant.js";
+import { numberInstant, type PlanInstantValue } from "../instant.js";
 import type { PlanStateWord } from "../messages.js";
 import { rowKeyOf, type PlanRowValue } from "../model.js";
 import type { RowKey } from "../plan-state.js";
 import { quantityText, totalsByUnit, totalsText, type PlanQuantityValue } from "../quantity.js";
-import { scheduleCellId, scheduleWithinCap, type ScheduleCellsRead } from "../../shared/schedule/cells.js";
+import { SCHEDULE_READ_WINDOW, scheduleCellId, scheduleWithinCap, type ScheduleCellsRead } from "../../shared/schedule/cells.js";
+import {
+    asNumberInstant, asTimeInstant, instantOfSchedule, noRangeFor, scheduleInstantNumber, scheduleOfInstant, type ScheduleInstantValue,
+} from "../../shared/schedule/instant.js";
 import type { PlanChrome } from "../root/chrome.js";
 import { eventReadRange } from "../root/events.js";
 import { landingResourceOf, landingRowId, landingSeriesTargetOf, landingTargetOf, resourceKeyOf, type PlanLandingTarget } from "../root/landings.js";
@@ -157,7 +160,7 @@ import type { PlanWords } from "../words.js";
 import type { PlanEventCounts } from "./counts.js";
 import { hides } from "./hidden.js";
 import type { PlanValue } from "./index.js";
-import { resourcesNamed, useNamedResource, usePlanResourceNames, type PlanResourceNames } from "./names.js";
+import { resourcesNamed, useNamedResource, usePlanEntryRows, usePlanResourceNames, type PlanResourceNames } from "./names.js";
 
 /** The names a Plan keeps its viewer's state under. */
 type PlanKeys = ReturnType<typeof planKeys>;
@@ -172,6 +175,9 @@ type Styles = Record<string, SystemStyleObject>;
 /** The inspector open: the Calendar's 320px (§8), as the Sheet's is. */
 const INSPECTOR_SIZE = "320px";
 
+/** Below this frame width (px), the inspector opens closed unless the viewer has a persisted choice (#1820). */
+const INSPECTOR_COLLAPSE_BELOW = 1100;
+
 /** Every kind's drafts, by kind then by entry id (#1194). */
 type EventDrafts = ValueTypeOf<typeof PlanEventDraftsType>;
 
@@ -179,8 +185,6 @@ type EventDrafts = ValueTypeOf<typeof PlanEventDraftsType>;
 const NO_DRAFTS: Parameters<PlanEventKindValue["planEvent"]>[1] = new SortedMap([], compareFor(StringType));
 /** No kind holds a draft. */
 const NONE_DRAFTED: EventDrafts = new SortedMap([], compareFor(StringType));
-/** No range: a canvas with no time window, beside which a windowed kind reads an event by its key alone. */
-const NO_RANGE = new Date(0);
 
 /** A Plan whose kinds take no edit — none here, as every kind is a record with its patch door — writes nothing. */
 const NO_EDIT = (): void => {};
@@ -354,8 +358,9 @@ function useSelectedEvents(
             if (kind === undefined) continue;
             // The editing reads the latest drafts — these, which re-run the read as they move — and the latest rows the
             // cells hold, the kind's here.
+            const empty = noRangeFor(kind.axis);
             const got = readEvent !== undefined ? readEvent(kind.key, ref.value.key)
-                : getSomeorUndefined(kind.planEvent(ref.value.key, drafts.get(ref.value.kind) ?? NO_DRAFTS, NO_RANGE, NO_RANGE,
+                : getSomeorUndefined(kind.planEvent(ref.value.key, drafts.get(ref.value.kind) ?? NO_DRAFTS, empty.from, empty.to,
                     heldRowOf(cellRows, ref.value.kind, ref.value.key)));
             if (got !== undefined) out.push({ key, kind, item: got.item, row: got.row });
         }
@@ -505,6 +510,7 @@ export function usePlanInspector({
         label: m.inspectorPane(),
         icon: "sliders",
         size: INSPECTOR_SIZE,
+        defaultCollapsedBelow: INSPECTOR_COLLAPSE_BELOW,
         persist: "local",
         detail,
         body: (
@@ -567,36 +573,50 @@ function bodyView(props: BodyProps, styles: Styles): ReactNode {
 // Words
 // ============================================================================
 
+/** One instant formatted for its axis: date and time on a time axis, the scale's formatter (or plain number) on a number axis. */
+function instantText(at: ScheduleInstantValue, w: PlanWords, scale?: PlanScale | undefined): string {
+    if (at.type === "number") return scale?.instantText(numberInstant(at.value)) ?? w.number(at.value);
+    return w.dateTime(at.value);
+}
+
 /**
- * When an event runs, as its head says it — its day and times, an instant's
- * one time, or that it waits in the backlog.
+ * When an event runs, as its head says it — its day and times (or numeric
+ * span), an instant's one position, or that it waits in the backlog.
  *
  * @param item - The event
  * @param instant - Whether its kind's events are each one instant
  * @param w - The Plan's words
- * @returns `Mon, Oct 5, 2026 · 06:00–14:00`
+ * @param scale - The canvas's scale, when available
+ * @returns `Mon, Oct 5, 2026 · 06:00–14:00` or `3 – 5.5`
  */
-function whenText(item: PlanEventItemValue, instant: boolean, w: PlanWords): string {
+function whenText(item: PlanEventItemValue, instant: boolean, w: PlanWords, scale?: PlanScale | undefined): string {
     const start = getSomeorUndefined(item.start);
     const end = getSomeorUndefined(item.end);
     if (start === undefined || end === undefined) return w.m.inspectorUnscheduled();
-    if (instant) return w.m.inspectorWhen({ day: w.weekdayDate(start), from: w.time(start), endDay: undefined, to: undefined });
-    return spanText(start, end, w);
+    if (instant) {
+        if (start.type === "number") return instantText(start, w, scale);
+        return w.m.inspectorWhen({ day: w.weekdayDate(start.value), from: w.time(start.value), endDay: undefined, to: undefined });
+    }
+    return spanText(start, end, w, scale);
 }
 
 /**
- * A span as the inspector says it — its day and times, its end's day too
- * when it ends on another.
+ * A span as the inspector says it — its day and times (its end's day too
+ * when it ends on another), or a numeric `from – to` range.
  *
  * @param start - When it starts
  * @param end - When it ends
  * @param w - The Plan's words
- * @returns `Tue, Oct 20, 2026 · 10:00–12:00`
+ * @param scale - The canvas's scale, when available
+ * @returns `Tue, Oct 20, 2026 · 10:00–12:00` or `3 – 5.5`
  */
-function spanText(start: Date, end: Date, w: PlanWords): string {
-    const day = w.weekdayDate(start);
-    const endDay = w.weekdayDate(end);
-    return w.m.inspectorWhen({ day, from: w.time(start), endDay: stringEqual(endDay, day) ? undefined : endDay, to: w.time(end) });
+function spanText(start: ScheduleInstantValue, end: ScheduleInstantValue, w: PlanWords, scale?: PlanScale | undefined): string {
+    if (start.type === "number" || end.type === "number") {
+        return w.m.span({ from: instantText(start, w, scale), to: instantText(end, w, scale) });
+    }
+    const day = w.weekdayDate(start.value);
+    const endDay = w.weekdayDate(end.value);
+    return w.m.inspectorWhen({ day, from: w.time(start.value), endDay: stringEqual(endDay, day) ? undefined : endDay, to: w.time(end.value) });
 }
 
 // ============================================================================
@@ -683,9 +703,12 @@ function groupOf(row: PlanRowValue, inspect: PlanChrome["inspect"]): string | un
     return undefined;
 }
 
-/** How long minutes run, in hours to one place — `26.5`. */
+/** Whole hours — `11,726`, consistent with the whole counts beside it (#1818). */
+const WHOLE_HOURS: TickFormatOpt = variant("number", { minimumFractionDigits: some(0n), maximumFractionDigits: some(0n), signDisplay: none });
+
+/** How long minutes run, in whole hours through the app's formatter — `27`. */
 function hoursText(minutes: number, w: PlanWords): string {
-    return w.number(Math.round(minutes / 6) / 10);
+    return w.value(minutes <= 0 ? 0 : minutes / 60, WHOLE_HOURS);
 }
 
 // ============================================================================
@@ -728,14 +751,52 @@ function copiesOf(events: readonly InspectedEvent[], editing: PlanEventEditing):
 }
 
 /**
- * Whether every event can be duplicated: a key is made for each copy — its kind's keys are ones a new key is made of
- * (String or Integer), or its kind gives a rule for one — and none is refused for its key, as the copy of an event
- * whose kind builds each key from its row is: it builds the key of the event it copies.
+ * Why Duplicate is off for the events given (#1815), in plain words: locked,
+ * edits unavailable, no key can be made for a copy (its kind's keys are neither
+ * String nor Integer and no `newKey` is given, or `newKey` failed), or a copy's
+ * built key is another event's. `undefined` when every event can be duplicated.
  */
-function canDuplicate(events: readonly InspectedEvent[], editing: PlanEventEditing | undefined): boolean {
-    if (editing === undefined) return false;
-    const { changes } = copiesOf(events, editing);
-    return changes.length === events.length && editing.keyRefusalOf(changes) === undefined;
+function duplicateRefusal(
+    events: readonly InspectedEvent[], editing: PlanEventEditing | undefined, writable: boolean, locked: boolean, m: PlanWords["m"],
+): string | undefined {
+    if (locked) return m.inspectorDuplicateLocked();
+    if (!writable || editing === undefined || events.length === 0) return m.inspectorDuplicateBusy();
+    const minted = new Set<string>();
+    const changes: PlanEventChange[] = [];
+    for (const event of events) {
+        const id = editing.mint(event.kind.key, event.item.key, minted);
+        if (id === undefined) {
+            const refused = editing.keyRefusal();
+            return refused !== undefined
+                ? m.keyRefused({ kind: refused.name, why: refused.why })
+                : m.keyRefused({ kind: event.kind.name, why: { failed: true } });
+        }
+        minted.add(id);
+        changes.push({ kind: event.kind.key, id, row: event.row, created: true });
+    }
+    const refused = editing.keyRefusalOf(changes);
+    return refused === undefined ? undefined : m.keyRefused({ kind: refused.name, why: refused.why });
+}
+
+/** Duplicate: a plain button when on; when off, wrapped in a hoverable span whose tooltip says why (#1815). */
+function DuplicateButton({ css, label, refusal, onClick }: {
+    css: SystemStyleObject; label: string; refusal: string | undefined; onClick: () => void;
+}) {
+    const control = (
+        <chakra.button type="button" css={css} disabled={refusal !== undefined} data-inspector-action="duplicate" onClick={onClick}>
+            {label}
+        </chakra.button>
+    );
+    if (refusal === undefined) return control;
+    return (
+        <Tooltip.Root openDelay={250}>
+            <Tooltip.Trigger asChild>
+                {/* A span holds the hover: a disabled button takes no pointer events, and the tooltip says why Duplicate is off. */}
+                <span data-inspector-disabled="">{control}</span>
+            </Tooltip.Trigger>
+            <Portal><Tooltip.Positioner><Tooltip.Content data-inspector-tip="duplicate">{refusal}</Tooltip.Content></Tooltip.Positioner></Portal>
+        </Tooltip.Root>
+    );
 }
 
 /**
@@ -833,15 +894,77 @@ function roleFactOf(roles: PlanEventKindValue["roles"], field: string): "quantit
     return reads(roles.quantity) ? "quantity" : reads(roles.state) ? "state" : reads(roles.lane) ? "lane" : undefined;
 }
 
+/** One ancestor step above an event's resource, named by its row field and the key's text the event holds (#1815). */
+interface StandingStep {
+    readonly field: string;
+    readonly key: string;
+}
+
+/** A row field's value as a key's text: a String as itself, an Option unwrapped, any other as East prints it. */
+function fieldKeyText(rowType: StructType, row: Readonly<Record<string, unknown>>, field: string): string | undefined {
+    const type = (rowType.fields as Record<string, EastType>)[field];
+    if (type === undefined) return undefined;
+    const raw = row[field];
+    if (raw === undefined) return undefined;
+    if (type.type === "String") return typeof raw === "string" ? raw : undefined;
+    if (type.type === "Variant") {
+        const cases = type.cases as Record<string, EastType>;
+        if (Object.keys(cases).length === 2 && cases["none"]?.type === "Null" && cases["some"] !== undefined) {
+            const inner = getSomeorUndefined(raw as option<unknown>);
+            if (inner === undefined) return undefined;
+            return cases["some"].type === "String" ? (inner as string) : printFor(cases["some"])(inner as never);
+        }
+    }
+    return printFor(type)(raw as never);
+}
+
+/**
+ * The ancestor rows above an event's resource, outermost first (#1815), from the time-ordered series index its
+ * kind's source lists (`standingFields`). Empty when the event's landing stands at the top or no such index exists.
+ */
+function standingOfEvent(
+    kind: PlanEventKindValue, item: PlanEventItemValue, rowType: StructType, row: Readonly<Record<string, unknown>>,
+    landings: PlanValue["landings"], chrome: PlanChrome | undefined,
+): readonly StandingStep[] {
+    const at = getSomeorUndefined(item.resource);
+    const landing = at !== undefined
+        ? landings.find((l) => stringEqual(l.key, at.kind))
+        : landings.find((l) => kind.takes.some((slot) => stringEqual(slot, l.key)));
+    const depth = landing === undefined ? 0 : Number(landing.depth) - (landing.under.type === "some" ? 2 : 1);
+    if (depth <= 0) return [];
+    const indexes = chrome?.eventParts.find((p) => stringEqual(p.kind.key, kind.key))?.part.config.indexes ?? [];
+    const fields = indexes.map((index) => standingFields(index, depth)).find((one) => one !== undefined);
+    if (fields === undefined) return [];
+    const steps: StandingStep[] = [];
+    for (const field of fields) {
+        const key = fieldKeyText(rowType, row, field);
+        if (key === undefined) return [];
+        steps.push({ field, key });
+    }
+    return steps;
+}
+
 /** One event: its head, its overlaps, its facts, its fields or its kind's own inspector, and its gestures. */
-function OneEvent({ event, keys, words, styles, counts, chrome, selection, links }: OneEventProps) {
+function OneEvent({ event, landings, keys, words, styles, counts, chrome, selection, links }: OneEventProps) {
     const { m } = words;
     const button = useRecipe({ key: "button" });
     const { kind } = event;
     const item = event.item;
     const roles = kind.roles;
-    // Its resource, by name: read by its key where the canvas does not hold its row (#1199, #1541).
-    const names = usePlanResourceNames(chrome?.inspect, useNamedResource(getSomeorUndefined(item.resource)));
+    // Its row, held by its data: a read that brings the same row again draws nothing new.
+    const row = useDataStable(event.row, blobEqual);
+    const rowType = useMemo(() => fromEastTypeValue(kind.editing.entryType) as StructType, [kind.editing.entryType]);
+    const value = useMemo(() => decodeBeast2For(rowType)(row), [rowType, row]);
+    // Its ancestor rows (e.g. Hall) and nested resource rows (#1815): taken from resident canvas rows or read by key
+    // through `recordSliceRows` so both the Hall field and Machine keep their names even when their hall is unloaded.
+    const standing = useMemo(
+        () => standingOfEvent(kind, item, rowType, value as Record<string, unknown>, landings, chrome),
+        [kind, item, rowType, value, landings, chrome]);
+    const topEntry = standing[0]?.key;
+    const entryKeys = useMemo(() => (topEntry === undefined ? NO_NAMES : [topEntry]), [topEntry]);
+    const entryRows = usePlanEntryRows(chrome?.inspect, entryKeys);
+    // Its resource, by name: resident row, else its parent entry's derived row, else read by its own key (#1199, #1541, #1815).
+    const names = usePlanResourceNames(chrome?.inspect, useNamedResource(getSomeorUndefined(item.resource)), entryRows);
     // Its edits (#1194): steps of the Plan's one history, on while the canvas takes a write and its kind a gesture.
     const editing = chrome?.events;
     // A locked event takes none (#1541, U9): its form is read only, and Duplicate — whose copy its kind's rule would
@@ -861,10 +984,6 @@ function OneEvent({ event, keys, words, styles, counts, chrome, selection, links
     const quantity = getSomeorUndefined(item.quantity);
     const status = getSomeorUndefined(item.status);
 
-    // Its row, held by its data: a read that brings the same row again draws nothing new.
-    const row = useDataStable(event.row, blobEqual);
-    const rowType = useMemo(() => fromEastTypeValue(kind.editing.entryType) as StructType, [kind.editing.entryType]);
-    const value = useMemo(() => decodeBeast2For(rowType)(row), [rowType, row]);
     // The kind's form, but the fields its state and its lane read: each has its own line here. Its quantity is a number
     // typed like any other, so the form draws it, its bounds said under it (#1680's review).
     const specs = useMemo(() => {
@@ -883,6 +1002,41 @@ function OneEvent({ event, keys, words, styles, counts, chrome, selection, links
     // holds no snapshot to read it from).
     const drafted = editing?.draftsOf(kind.key).has(item.key) === true;
     const held = editing?.held(kind.key, item.key) ?? (drafted ? NEW_EVENT : value);
+    // A read-only field that names an ancestor row (e.g. Hall) reads by that row's label rather than its raw key (#1815).
+    const { shownSpecs, shownValue, shownHeld } = useMemo(() => {
+        if (standing.length === 0 || topEntry === undefined) return { shownSpecs: specs, shownValue: value, shownHeld: held };
+        const rows = entryRows.get(topEntry);
+        if (rows === undefined) return { shownSpecs: specs, shownValue: value, shownHeld: held };
+        const labels = new Map<string, string>();
+        for (let i = 0; i < standing.length; i++) {
+            const step = standing[i]!;
+            const path = standing.slice(0, i + 1).map((s) => s.key);
+            const found = rows.find((r) => r.id.type === "entry" && samePath(r.id.value.path, path));
+            if (found !== undefined) labels.set(step.field, found.gutter.label);
+        }
+        if (labels.size === 0) return { shownSpecs: specs, shownValue: value, shownHeld: held };
+        let changed = false;
+        const nextValue: Record<string, unknown> = { ...(value as Record<string, unknown>) };
+        const nextHeld: Record<string, unknown> | undefined = held === NEW_EVENT ? undefined : { ...(held as Record<string, unknown>) };
+        const nextSpecs = specs.map((spec) => {
+            if (spec.editor.type !== "readonly" || spec.path.length !== 1) return spec;
+            const field = spec.path[0]!;
+            const label = labels.get(field);
+            if (label === undefined) return spec;
+            changed = true;
+            const fieldType = (rowType.fields as Record<string, EastType>)[field];
+            const same = nextHeld !== undefined && fieldType !== undefined
+                && equalFor(fieldType)(nextHeld[field] as never, (value as Record<string, unknown>)[field] as never);
+            const shown = spec.optional ? some(label) : label;
+            nextValue[field] = shown;
+            if (nextHeld !== undefined) {
+                nextHeld[field] = same ? shown : (spec.optional ? none : (stringEqual(label, "") ? " " : ""));
+            }
+            return { ...spec, type: toEastTypeValue(spec.optional ? OptionType(StringType) : StringType) };
+        });
+        if (!changed) return { shownSpecs: specs, shownValue: value, shownHeld: held };
+        return { shownSpecs: nextSpecs, shownValue: nextValue, shownHeld: nextHeld ?? held };
+    }, [standing, topEntry, entryRows, specs, value, held, rowType]);
     // Its refusals holding Save (#1525): the app's `ready` refusing it while it stands, each field one names ringed, the
     // app's words for it under it.
     const refusals = entryRefusals(editing?.sessions ?? [], kind.key, item.key);
@@ -951,13 +1105,13 @@ function OneEvent({ event, keys, words, styles, counts, chrome, selection, links
 
     return (
         <Box css={styles.root} data-plan-inspector="event">
-            <ScheduleInspectorHead styles={styles} kind={kind} title={item.title} when={whenText(item, kind.instant, words)} status={status} home />
+            <ScheduleInspectorHead styles={styles} kind={kind} title={item.title} when={whenText(item, kind.instant, words, chrome?.scale)} status={status} home />
             {/* Under the head, as the Calendar's inspector has it (§8) — and out
                 of the edits' fieldset, so its lines select while that is disabled. */}
             {peers.length > 0 && chrome !== undefined && (
                 <OverlapsBanner styles={styles}
                     title={m.inspectorOverlaps({ n: peers.length, count: words.number(peers.length), on: resourceText(item.resource, names, words) })}
-                    lines={peers.map((peer) => ({ keys: [scheduleEventKey(peer)], when: whenText(peer, kind.instant, words), title: peer.title }))}
+                    lines={peers.map((peer) => ({ keys: [scheduleEventKey(peer)], when: whenText(peer, kind.instant, words, chrome.scale), title: peer.title }))}
                     onSelect={chrome.selectEvents} />
             )}
             {/* That it is locked (#1541, U9): why its form is read only and its gestures off. */}
@@ -975,11 +1129,11 @@ function OneEvent({ event, keys, words, styles, counts, chrome, selection, links
             <Box as="dl" ref={facts} css={styles.facts} data-inspector-facts="">
                 <Fact styles={styles} fact="resource" label={m.inspectorFact({ fact: "resource" })} value={resourceText(item.resource, names, words)} />
                 {start !== undefined && end !== undefined && (kind.instant
-                    ? <Fact styles={styles} fact="at" label={m.inspectorFact({ fact: "at" })} value={words.dateTime(start)} />
+                    ? <Fact styles={styles} fact="at" label={m.inspectorFact({ fact: "at" })} value={instantText(start, words, chrome?.scale)} />
                     : (
                         <>
-                            <Fact styles={styles} fact="start" label={m.inspectorFact({ fact: "start" })} value={words.dateTime(start)} />
-                            <Fact styles={styles} fact="end" label={m.inspectorFact({ fact: "end" })} value={words.dateTime(end)} />
+                            <Fact styles={styles} fact="start" label={m.inspectorFact({ fact: "start" })} value={instantText(start, words, chrome?.scale)} />
+                            <Fact styles={styles} fact="end" label={m.inspectorFact({ fact: "end" })} value={instantText(end, words, chrome?.scale)} />
                         </>
                     ))}
                 {lane !== undefined && <Fact styles={styles} fact="lane" label={m.inspectorFact({ fact: "lane" })} value={<>{lane}{factIssue(roles.lane)}</>} focusable />}
@@ -1000,9 +1154,9 @@ function OneEvent({ event, keys, words, styles, counts, chrome, selection, links
                             <EastChakraComponent value={own} storageKey={`${keys.frame}.inspector.${kind.key}`} />
                         </Box>
                     </Box>
-                ) : specs.length > 0 && (
+                ) : shownSpecs.length > 0 && (
                     <Box css={styles.fields} data-inspector-fields="form">
-                        <FieldForm key={redraws} specs={specs} value={value} baseline={held} issues={refused} focus={focus} breaches={breaches}
+                        <FieldForm key={redraws} specs={shownSpecs} value={shownValue} baseline={shownHeld} issues={refused} focus={focus} breaches={breaches}
                             onChange={editing !== undefined ? onField : NO_EDIT} />
                     </Box>
                 )}
@@ -1012,10 +1166,9 @@ function OneEvent({ event, keys, words, styles, counts, chrome, selection, links
                         kind={kind.key} events={chrome.inspect.events} editing={editing} writes={writes} />
                 )}
                 <Box css={styles.actions} data-inspector-actions="">
-                    <chakra.button type="button" css={button({ variant: "outline", size: "xs" })} disabled={!canDuplicate([event], editing)}
-                        data-inspector-action="duplicate" onClick={() => { if (writes.current) duplicateEvents([event], editing, chrome, selection.row); }}>
-                        {m.inspectorAction({ action: "duplicate" })}
-                    </chakra.button>
+                    <DuplicateButton css={button({ variant: "outline", size: "xs" })} label={m.inspectorAction({ action: "duplicate" })}
+                        refusal={duplicateRefusal([event], editing, writable, item.locked, m)}
+                        onClick={() => { if (writes.current) duplicateEvents([event], editing, chrome, selection.row); }} />
                     <chakra.button type="button" css={button({ variant: "outline", size: "xs" })} data-inspector-action="delete"
                         onClick={() => { if (writes.current) deleteEvents([event], editing, chrome, links); }}>
                         {m.inspectorAction({ action: "delete" })}
@@ -1124,9 +1277,21 @@ function SeveralEvents({ events: selected, kinds, landings, words, styles, chrom
     // every gesture — the bulk edit, a shift, Duplicate, Delete — leaves it as it is.
     const events = useMemo(() => selected.filter((event) => !event.item.locked), [selected]);
     const locked = selected.length - events.length;
-    // The resources the events are on, by name: each read by its key where the canvas does not hold its row (#1199, #1541).
+    // The resources the events are on, by name: resident row, else their parent entries' derived rows, else read by key (#1199, #1541, #1815).
+    const entryKeysText = useMemo(() => {
+        const keys = new Set<string>();
+        for (const e of events) {
+            const rowType = fromEastTypeValue(e.kind.editing.entryType) as StructType;
+            const decoded = decodeBeast2For(rowType)(e.row) as Record<string, unknown>;
+            const steps = standingOfEvent(e.kind, e.item, rowType, decoded, landings, chrome);
+            if (steps[0] !== undefined) keys.add(steps[0].key);
+        }
+        return [...keys].join("\u0000");
+    }, [events, landings, chrome]);
+    const entryKeys = useMemo(() => (entryKeysText === "" ? NO_NAMES : entryKeysText.split("\u0000")), [entryKeysText]);
+    const entryRows = usePlanEntryRows(chrome?.inspect, entryKeys);
     const named = useMemo(() => resourcesNamed(events.map((e) => getSomeorUndefined(e.item.resource))), [events]);
-    const names = usePlanResourceNames(chrome?.inspect, named);
+    const names = usePlanResourceNames(chrome?.inspect, named, entryRows);
     // Its edits (#1194): steps of the Plan's one history, on while the canvas takes a write and every selected kind a gesture.
     const editing = chrome?.events;
     const writable = writableFor(events, editing, chrome?.writable === true);
@@ -1229,6 +1394,12 @@ function SeveralEvents({ events: selected, kinds, landings, words, styles, chrom
         };
         if (!recorded()) setRedraws((n) => n + 1);
     }, [editing, events, writable]);
+    const isNumberAxis = chrome?.scale.kind === "number" || selected.some((e) => e.kind.axis.type === "number");
+    const stepValue = (() => {
+        if (chrome?.scale.kind !== "number") return 1;
+        const one = chrome.scale.offset(numberInstant(0), 1);
+        return one.type === "number" && Number.isFinite(one.value) && one.value > 0 ? one.value : 1;
+    })();
     // A shift in time (PB39): every scheduled event a day or an hour either way, on its resource, one transaction.
     const shift = (by: -1 | 1, unit: "day" | "hour") => {
         if (editing === undefined || !writable) return;
@@ -1236,9 +1407,27 @@ function SeveralEvents({ events: selected, kinds, landings, words, styles, chrom
         const changes = events.flatMap((e): PlanEventChange[] => {
             const start = getSomeorUndefined(e.item.start);
             const end = getSomeorUndefined(e.item.end);
-            if (start === undefined || end === undefined) return [];
-            const place = { start: new Date(start.getTime() + ms), end: new Date(end.getTime() + ms), resource: e.item.resource };
+            if (start === undefined || end === undefined || start.type !== "time" || end.type !== "time") return [];
+            const place = { start: asTimeInstant(new Date(start.value.getTime() + ms)), end: asTimeInstant(new Date(end.value.getTime() + ms)), resource: e.item.resource };
             return [{ kind: e.kind.key, id: e.item.key, gesture: variant("place", place) }];
+        });
+        editing.record(changes, "move", labelOf("Shift", events));
+    };
+    // A shift on a number axis: every scheduled event one axis step either way, on its resource, one transaction.
+    const shiftStep = (by: -1 | 1) => {
+        if (editing === undefined || !writable) return;
+        const changes = events.flatMap((e): PlanEventChange[] => {
+            const start = getSomeorUndefined(e.item.start);
+            const end = getSomeorUndefined(e.item.end);
+            if (start === undefined || end === undefined || start.type !== "number" || end.type !== "number") return [];
+            const nextStart = chrome?.scale.kind === "number"
+                ? scheduleOfInstant(chrome.scale.offset(instantOfSchedule(start), by))
+                : asNumberInstant(start.value + by * stepValue);
+            const nextEnd = chrome?.scale.kind === "number"
+                ? scheduleOfInstant(chrome.scale.offset(instantOfSchedule(end), by))
+                : asNumberInstant(end.value + by * stepValue);
+            if (nextStart === undefined || nextEnd === undefined) return [];
+            return [{ kind: e.kind.key, id: e.item.key, gesture: variant("place", { start: nextStart, end: nextEnd, resource: e.item.resource }) }];
         });
         editing.record(changes, "move", labelOf("Shift", events));
     };
@@ -1260,7 +1449,7 @@ function SeveralEvents({ events: selected, kinds, landings, words, styles, chrom
                         <FontAwesomeIcon icon={["fas", (event.item.locked ? LOCK_ICON.name : event.kind.icon) as IconName]} />
                         <Box css={styles.listText}>
                             <Box as="span" css={styles.listTitle}>{event.item.title}</Box>
-                            <Box as="span" css={styles.listWhen}>{whenText(event.item, event.kind.instant, words)}</Box>
+                            <Box as="span" css={styles.listWhen}>{whenText(event.item, event.kind.instant, words, chrome?.scale)}</Box>
                         </Box>
                     </Box>
                 ))}
@@ -1276,19 +1465,25 @@ function SeveralEvents({ events: selected, kinds, landings, words, styles, chrom
                     <Box css={styles.sectionHead}>{m.inspectorSection({ section: "bulk" })}</Box>
                     {specs.length > 0 && <FieldForm key={redraws} specs={specs} value={shared} options={options} onChange={onBulk} />}
                     <Box css={styles.shift} role="group" aria-label={m.inspectorShiftLabel()} data-inspector-shift="">
-                        {([[-1, "day"], [-1, "hour"], [1, "hour"], [1, "day"]] as const).map(([by, unit]) => (
-                            <chakra.button key={`${by}${unit}`} type="button" css={button({ variant: "outline", size: "xs" })}
-                                data-inspector-action={`shift:${by}${unit}`} onClick={() => shift(by, unit)}>
-                                {m.inspectorShift({ by, unit })}
-                            </chakra.button>
-                        ))}
+                        {isNumberAxis
+                            ? ([-1, 1] as const).map((by) => (
+                                <chakra.button key={by} type="button" css={button({ variant: "outline", size: "xs" })}
+                                    data-inspector-action={`shift:${by}step`} onClick={() => shiftStep(by)}>
+                                    {m.inspectorShiftStep({ by, step: words.number(stepValue) })}
+                                </chakra.button>
+                            ))
+                            : ([[-1, "day"], [-1, "hour"], [1, "hour"], [1, "day"]] as const).map(([by, unit]) => (
+                                <chakra.button key={`${by}${unit}`} type="button" css={button({ variant: "outline", size: "xs" })}
+                                    data-inspector-action={`shift:${by}${unit}`} onClick={() => shift(by, unit)}>
+                                    {m.inspectorShift({ by, unit })}
+                                </chakra.button>
+                            ))}
                     </Box>
                 </Box>
                 <Box css={styles.actions} data-inspector-actions="">
-                    <chakra.button type="button" css={button({ variant: "outline", size: "xs" })} disabled={!canDuplicate(events, editing)}
-                        data-inspector-action="duplicate" onClick={() => { if (writable) duplicateEvents(events, editing, chrome, selection.row); }}>
-                        {m.inspectorAction({ action: "duplicate" })}
-                    </chakra.button>
+                    <DuplicateButton css={button({ variant: "outline", size: "xs" })} label={m.inspectorAction({ action: "duplicate" })}
+                        refusal={duplicateRefusal(events, editing, writable, events.length === 0 && locked > 0, m)}
+                        onClick={() => { if (writable) duplicateEvents(events, editing, chrome, selection.row); }} />
                     <chakra.button type="button" css={button({ variant: "outline", size: "xs" })} data-inspector-action="delete"
                         onClick={() => { if (writable) deleteEvents(events, editing, chrome, links, selected.filter((event) => event.item.locked)); }}>
                         {m.inspectorAction({ action: "delete" })}
@@ -1484,11 +1679,6 @@ interface WindowFacts {
     readonly uncounted: readonly PlanEventKindValue[];
 }
 
-/** A `time` instant's Date; `undefined` for an instant of another arm. */
-function timeOf(t: PlanScale["window"]["min"]): Date | undefined {
-    return t.type === "time" ? t.value : undefined;
-}
-
 /** A row's facts on their way (#1398, CL13): the cells its kinds are read by have not landed for its resource. */
 const ROW_LOADING = "loading";
 
@@ -1517,14 +1707,23 @@ const ROW_LOADING = "loading";
 function useWindowFacts(
     target: RowTarget, kinds: PlanValue["events"], scale: PlanScale, drafts: EventDrafts, cells: ScheduleCellsRead | undefined, hidden: readonly string[],
 ): WindowFacts | typeof ROW_LOADING | undefined {
-    const from = timeOf(scale.window.min);
-    const to = timeOf(scale.window.max);
+    const minInst = scheduleOfInstant(scale.window.min);
+    const maxInst = scheduleOfInstant(scale.window.max);
+    const arm = minInst !== undefined && maxInst !== undefined && minInst.type === maxInst.type ? minInst.type : undefined;
+    const fromNum = arm !== undefined && minInst !== undefined ? scheduleInstantNumber(minInst) : undefined;
+    const toNum = arm !== undefined && maxInst !== undefined ? scheduleInstantNumber(maxInst) : undefined;
     // The range the canvas reads: what a kind is capped over.
     const range = eventReadRange(scale);
-    const readFrom = range?.from.getTime();
-    const readTo = range?.to.getTime();
+    const readArm = range?.from.type;
+    const readFrom = range !== undefined ? scheduleInstantNumber(range.from) : undefined;
+    const readTo = range !== undefined ? scheduleInstantNumber(range.to) : undefined;
     const read = useCallback((): WindowFacts | typeof READING | typeof ROW_LOADING | undefined => {
-        if (target.kind === "row" || from === undefined || to === undefined || readFrom === undefined || readTo === undefined) return undefined;
+        if (target.kind === "row" || arm === undefined || fromNum === undefined || toNum === undefined
+            || readArm === undefined || readFrom === undefined || readTo === undefined) return undefined;
+        const from: ScheduleInstantValue = arm === "time" ? asTimeInstant(new Date(fromNum)) : asNumberInstant(fromNum);
+        const to: ScheduleInstantValue = arm === "time" ? asTimeInstant(new Date(toNum)) : asNumberInstant(toNum);
+        const overFrom: ScheduleInstantValue = readArm === "time" ? asTimeInstant(new Date(readFrom)) : asNumberInstant(readFrom);
+        const overTo: ScheduleInstantValue = readArm === "time" ? asTimeInstant(new Date(readTo)) : asNumberInstant(readTo);
         const at = rowEventsOn(target);
         if (at === undefined) return undefined;
         const { on, beneath } = at;
@@ -1553,11 +1752,12 @@ function useWindowFacts(
                 && !cells!.drawn.has(scheduleCellId(on.value.kind, on.value.key))) return ROW_LOADING;
             // Every kind is counted before it is read: given no cells, it is read over the window once it is within the cap.
             if (held === undefined) {
-                const within = scheduleWithinCap(kind.count, new Date(readFrom), new Date(readTo));
+                const within = scheduleWithinCap(kind.count, overFrom, overTo);
                 if (within.type !== "some" || !within.value) return READING;
             }
             const kindDrafts = (held === undefined ? drafts : cells!.drafts).get(kind.key) ?? NO_DRAFTS;
-            const items = kind.planItems(from, to, kindDrafts, held === undefined ? none : some(held));
+            // What the reader read of it, or — a kind it names not — its window (#1771).
+            const items = kind.planItems(from, to, kindDrafts, held ?? SCHEDULE_READ_WINDOW);
             if (items.type === "none") return READING;
             counted = true;
             for (const item of items.value) {
@@ -1569,7 +1769,7 @@ function useWindowFacts(
             }
         }
         return { counted, events, minutes, quantities, uncounted };
-    }, [target, kinds, from, to, readFrom, readTo, drafts, cells, hidden]);
+    }, [target, kinds, arm, fromNum, toNum, readArm, readFrom, readTo, drafts, cells, hidden]);
     const { result } = useTrackedEvaluation(read);
     // The last facts read — or that they are on their way — held while a read is in flight or failed.
     const held = useRef<WindowFacts | typeof ROW_LOADING | undefined>(undefined);
@@ -1651,7 +1851,7 @@ function RowView({ rowKey, at, kinds, landings, chrome, counts, words, styles, h
                     title={m.inspectorRowOverlaps({ n: pairs.length, count: words.number(pairs.length) })}
                     lines={pairs.map((pair) => ({
                         keys: [scheduleEventKey(pair.first), scheduleEventKey(pair.second)],
-                        when: spanText(pair.from, pair.to, words),
+                        when: spanText(pair.from, pair.to, words, scale),
                         title: m.inspectorOverlapPair({ first: pair.first.title, second: pair.second.title }),
                     }))}
                     onSelect={chrome.selectEvents} />
@@ -1660,12 +1860,16 @@ function RowView({ rowKey, at, kinds, landings, chrome, counts, words, styles, h
                 // Its cells on their way (#1398, CL13): each figure a placeholder in its place, never 0, until they land.
                 <Box as="dl" css={styles.facts} data-inspector-window="" aria-busy="true">
                     <Fact styles={styles} fact="events" label={m.inspectorFact({ fact: "events" })} value={<PlaceholderShape kind="number" index={0} />} />
-                    <Fact styles={styles} fact="hours" label={m.inspectorFact({ fact: "hours" })} value={<PlaceholderShape kind="number" index={1} />} />
+                    {scale.kind === "time" && (
+                        <Fact styles={styles} fact="hours" label={m.inspectorFact({ fact: "hours" })} value={<PlaceholderShape kind="number" index={1} />} />
+                    )}
                 </Box>
             ) : facts !== undefined && facts.counted && (
                 <Box as="dl" css={styles.facts} data-inspector-window="">
                     <Fact styles={styles} fact="events" label={m.inspectorFact({ fact: "events" })} value={words.number(facts.events)} />
-                    <Fact styles={styles} fact="hours" label={m.inspectorFact({ fact: "hours" })} value={hoursText(facts.minutes, words)} />
+                    {scale.kind === "time" && (
+                        <Fact styles={styles} fact="hours" label={m.inspectorFact({ fact: "hours" })} value={hoursText(facts.minutes, words)} />
+                    )}
                     {facts.quantities.length > 0 && (
                         <Fact styles={styles} fact="quantities" label={m.inspectorFact({ fact: "quantities" })} value={totalsText(totalsByUnit(facts.quantities), words)} />
                     )}
@@ -1673,7 +1877,7 @@ function RowView({ rowKey, at, kinds, landings, chrome, counts, words, styles, h
             )}
             {/* The kinds the row counts none of (#1039): past the cap, none of their events read — said so, never 0. */}
             {facts !== undefined && facts !== ROW_LOADING && facts.uncounted.length > 0 && (
-                <Box css={styles.hint} data-inspector-not-counted="">{m.inspectorNotCounted({ kinds: facts.uncounted.map((kind) => kind.name), hours: NO_NAMES })}</Box>
+                <Box css={styles.notice} data-inspector-not-counted="">{m.inspectorNotCounted({ kinds: facts.uncounted.map((kind) => kind.name), hours: NO_NAMES })}</Box>
             )}
             {measures.length > 0 && (
                 <Box css={styles.measures} data-inspector-measures="">
@@ -1730,7 +1934,7 @@ function NothingSelected({ styles, counts, words, events }: { styles: Styles; co
             {/* The kinds whose events in the window are not counted, and those whose hours are not (#1039): said so in one
                 line, never 0. */}
             {counts !== undefined && (counts.uncounted.length > 0 || counts.hoursNotCounted.length > 0) && (
-                <Box css={styles.hint} data-inspector-not-counted="">
+                <Box css={styles.notice} data-inspector-not-counted="">
                     {m.inspectorNotCounted({ kinds: counts.uncounted.map((kind) => kind.name), hours: counts.hoursNotCounted.map((kind) => kind.name) })}
                 </Box>
             )}

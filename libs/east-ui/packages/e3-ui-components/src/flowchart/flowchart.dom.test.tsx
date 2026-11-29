@@ -130,13 +130,14 @@ describe("EastChakraFlowchart over the app's records", () => {
             await settle();
             const panel = details(container);
             const fields = [...panel.querySelectorAll<HTMLInputElement>("[data-inspector-form='roles'] input")];
+            const printed = [...panel.querySelectorAll<HTMLElement>("[data-inspector-form='roles'] [data-field-value]")];
             const said = {
                 addLane: container.querySelector("[data-flowchart-addlane]") !== null,
                 laneDeletes: container.querySelectorAll("[data-flowchart-lane-delete]").length,
                 handles: container.querySelectorAll("[data-flowchart-ports='ARV'] [data-flowchart-handle]").length,
                 actions: [...panel.querySelectorAll("[data-inspector-action]")].map((button) => button.getAttribute("data-inspector-action")),
                 typed: fields.some((field) => !field.readOnly),
-                printed: fields.filter((field) => field.readOnly).map((field) => field.value),
+                printed: printed.map((field) => field.textContent),
             };
             await act(async () => { fireEvent.doubleClick(node(container, "ARV")!); });
             await settle();

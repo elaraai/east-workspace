@@ -23,17 +23,18 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import {
-    ArrayType, BlobType, DateTimeType, DictType, East, FloatType, OptionType, RecursiveType, SortedMap, StringType, StructType,
+    ArrayType, DateTimeType, DictType, East, FloatType, OptionType, RecursiveType, SortedMap, StringType, StructType,
     compareFor, encodeBeast2For, equalFor, none, printFor, some, variant,
     type BlockBuilder, type ExprType, type ValueTypeOf,
 } from "@elaraai/east";
 import { EditingDraftFieldType } from "@elaraai/east-ui/internal";
 import {
     Data, Plan, PlanEventDraftsType, PlanEventItemType, PlanEventKindType, PlanEventReadsType, PlanEventSeamType, PlanEventShadingType,
-    PlanPayloadType, Record, Schedule, ScheduleDraftsType, createEventSeam,
+    PlanPayloadType, Record, Schedule, ScheduleCellReadType, ScheduleDraftsType, ScheduleInstantType, createEventSeam,
 } from "@elaraai/e3-ui/internal";
 import * as ex from "@elaraai/e3-ui/examples/plan/plan-events";
 import { entry } from "../src/plan/row-id.test-utils.js";
+import { asTimeInstant } from "../src/shared/schedule/instant.js";
 import { e3Spec } from "./fixtures/e3.js";
 
 const h = e3Spec({ "plan/plan-events": ex });
@@ -101,7 +102,7 @@ function blocksOf(payload: Payload, from: Date, to: Date, drafts: Drafts = NO_DR
     if (payload.seam.type !== "some") assert.fail("expected the event kinds' seam");
     const rows = payload.plan.rows;
     if (rows.type !== "inline") assert.fail("expected the rows read whole");
-    const placed = payload.seam.value.placed(from, to, drafts, [...hidden], NO_READS);
+    const placed = payload.seam.value.placed(asTimeInstant(from), asTimeInstant(to), drafts, [...hidden], NO_READS);
     if (placed.type !== "some") assert.fail("expected every kind's events read");
     return payload.seam.value.place(rows.value, placed.value, NO_SHADING, [...hidden], true);
 }
@@ -230,7 +231,7 @@ async function inFlightSeam(): Promise<ValueTypeOf<typeof PlanEventSeamType>> {
         const kindBuilt = $.let(events.job.buildPlan("job"));
         const read = kindBuilt as unknown as globalThis.Record<string, ExprType<typeof PlanEventKindType>>;
         const inFlight = $.const(East.function(
-            [DateTimeType, DateTimeType, ScheduleDraftsType, OptionType(BlobType)], OptionType(ArrayType(PlanEventItemType)), () => none));
+            [ScheduleInstantType, ScheduleInstantType, ScheduleDraftsType, ScheduleCellReadType], OptionType(ArrayType(PlanEventItemType)), () => none));
         const kind = $.let(Object.fromEntries(Object.keys(PlanEventKindType.fields).map((f) =>
             [f, f === "planItems" ? inFlight : read[f]!])) as never, PlanEventKindType);
         const kinds = $.let([kind], ArrayType(PlanEventKindType));
@@ -577,7 +578,7 @@ describe("drafts in place (PB17)", () => {
     });
 
     test("while a kind's read is in flight, its events are to come", async () => {
-        assert.equal((await inFlightSeam()).placed(FIRST, WEEK2, NO_DRAFTS, [], NO_READS).type, "none");
+        assert.equal((await inFlightSeam()).placed(asTimeInstant(FIRST), asTimeInstant(WEEK2), NO_DRAFTS, [], NO_READS).type, "none");
     });
 });
 
@@ -648,7 +649,7 @@ describe("what the viewer hides (PB29, #1195)", () => {
     });
 
     test("a hidden kind is not read, so a read in flight holds its events back no longer", async () => {
-        const placed = (await inFlightSeam()).placed(FIRST, WEEK2, NO_DRAFTS, ["events.job"], NO_READS);
+        const placed = (await inFlightSeam()).placed(asTimeInstant(FIRST), asTimeInstant(WEEK2), NO_DRAFTS, ["events.job"], NO_READS);
         if (placed.type !== "some") assert.fail("expected the events, the kind unread");
         assert.deepEqual([...placed.value.on.get("presses")?.values() ?? []].map((byKey) => byKey.size), []);
         assert.deepEqual(placed.value.lost.get("job"), []);

@@ -10,21 +10,26 @@
  * scrolling ancestor) and the geometry it WRITES is read back from the DOM:
  * the extent (`data-virtual-extent`) and the one translated column the fixed
  * rows ride in, whose offset is the virtualizer's start for its first row.
+ * And a chart row folds its layers as the frame mounts it (#1798): one the
+ * frame does not mount folds nothing.
  */
 
 import { describe, test, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, cleanup, fireEvent, act, waitFor } from "@testing-library/react";
 import { ChakraProvider } from "@chakra-ui/react";
 import { none, some, variant } from "@elaraai/east";
-import { system, UIStore } from "@elaraai/east-ui-components";
+import { system, UIStore, registerReactiveTracker, type ReactiveTracker } from "@elaraai/east-ui-components";
 import { initializeStore } from "@elaraai/east-ui-components/internal";
 import { setVirtualRowsMeasureProbe } from "@elaraai/east-ui-components/testing";
 import { EastChakraPlan, type PlanRootValue } from "./index.js";
 import type { PlanRowId, PlanWireRow } from "./model.js";
 import { setBodyRowMountProbe } from "./rows/BodyRow.js";
+import type { ChartKindValue } from "./rows/chart-geometry.js";
+import { setChartFoldProbe } from "./derive.js";
 import type { PlanInstantValue } from "./instant.js";
 import { blocksSource, oneBlock, keySurface, rowId, rowKey, rowSel, testKeyOf } from "./plan.test-utils.js";
 import { PLAN_GEOMETRY } from "./geometry.js";
+import { PLAN_PAGE_SIZE } from "./use-plan-paging.js";
 
 // Every re-measure the row frame makes is counted, through its probe: the
 // frame and the TanStack it drives are east-ui-components' bundle, which no
@@ -37,7 +42,7 @@ const resizeObservers = new Set<{ fire(): void }>();
 class ResizeObserverStub {
     private readonly cb: ResizeObserverCallback;
     constructor(cb: ResizeObserverCallback) { this.cb = cb; }
-    observe() { resizeObservers.add(this); }
+    observe(_target?: Element) { resizeObservers.add(this); }
     unobserve() {}
     disconnect() { resizeObservers.delete(this); }
     fire() { this.cb([], this as unknown as ResizeObserver); }
@@ -117,7 +122,7 @@ const group = (): PlanWireRow["kind"] => variant("group", { summary: variant("no
 /** A spark chart its expand control toggles to expanded (32px ↔ 88px, #1680's review). */
 const chart = () => variant("chart", {
     layers: [], left: none, right: none,
-    height: variant("spark", null), expandedHeight: none, expandable: true,
+    height: variant("spark", null), expandedHeight: none, expandable: true, grid: true, legend: true, tooltip: true,
 });
 const expandable = (px: string) => ({ height: some(px), axis: variant("keep", null) });
 const pad = (i: number, width: number) => String(i).padStart(width, "0");
@@ -125,6 +130,7 @@ const pad = (i: number, width: number) => String(i).padStart(width, "0");
 function planRoot(rows: PlanWireRow[], opts?: { height?: string; source?: unknown; expandRender?: boolean; links?: unknown[] }): PlanRootValue {
     return {
         rows: opts?.source !== undefined ? variant("paged", blocksSource(opts.source)) : variant("inline", oneBlock(rows)),
+        windowEntries: BigInt(PLAN_PAGE_SIZE),
         links: opts?.links ?? [],
         axis: variant("time", {
             window: some({ min: W27, max: W39 }), resolution: variant("week", null),
@@ -281,6 +287,51 @@ describe("Plan re-measures on heights, never on selection (#812)", () => {
         // The control: a height that moves IS re-measured — exactly once.
         fireEvent.click(container.querySelector(`${rowSel("chart")} [data-plan-control="expand"]`)!);
         expect(counted.measure).toBe(1);
+    });
+});
+
+describe("a chart row folds as the frame mounts it (#1798)", () => {
+    const DAY = 86_400_000;
+    /** A line of a point a day across the window, in a layer named for its row: what its folds are told apart by. */
+    const daily = (name: string) => variant("chart", {
+        layers: [variant("line", {
+            points: Array.from({ length: 84 }, (_u, d) => ({ t: t(new Date(W27.getTime() + d * DAY)), y: d % 7 })),
+            axis: variant("left", null), breach: none, fold: variant("mean", null),
+            style: { label: some(name), color: none, curve: none, width: none, dash: none, dots: false, fillOpacity: none, opacity: none, size: none, stack: none, legend: true, tooltip: true, order: none },
+        })],
+        left: none, right: none, height: variant("expanded", null), expandedHeight: none, expandable: false,
+        grid: true, legend: true, tooltip: true,
+    });
+    /** The row a fold was made for: its line's name. */
+    const rowOf = (chart: ChartKindValue): string => {
+        const layer = chart.layers[0];
+        return layer !== undefined && layer.type === "line" && layer.value.style.label.type === "some" ? layer.value.style.label.value : "";
+    };
+    const mounted = (c: HTMLElement) => [...c.querySelectorAll("[data-plan-row]")].map((row) => testKeyOf(row.getAttribute("data-plan-row")!));
+
+    test("sixty-one chart rows of daily points in a 400px frame, a week a column: the rows it mounts fold, each once, and no other — a scroll folds the rows it brings in, and back, nothing", () => {
+        const folded: string[] = [];
+        setChartFoldProbe((chart) => folded.push(rowOf(chart)));
+        try {
+            const rows = Array.from({ length: 61 }, (_u, i) => planRow(`c${pad(i, 2)}`, daily(`c${pad(i, 2)}`)));
+            const { container } = renderPlan(planRoot(rows, { height: "400px" }), "plan-1798-mount");
+            const first = mounted(container);
+            expect(first.length).toBeGreaterThan(0);
+            expect(first.length).toBeLessThan(61);
+            expect([...folded].sort()).toEqual([...first].sort());
+            // Deep in the frame, the rows it brings in fold, each once.
+            scrollFrame(container, 40 * 88);
+            const deep = mounted(container);
+            expect(deep.some((key) => !first.includes(key))).toBe(true);
+            expect([...folded].sort()).toEqual([...new Set([...first, ...deep])].sort());
+            // Back at the top, every row it shows folded there before: nothing folds again.
+            const before = folded.length;
+            scrollFrame(container, 0);
+            expect(mounted(container).every((key) => first.includes(key))).toBe(true);
+            expect(folded).toHaveLength(before);
+        } finally {
+            setChartFoldProbe(undefined);
+        }
     });
 });
 
@@ -518,24 +569,30 @@ describe("the sticky parent (#823)", () => {
             // At the top, the first row is hall 1's own band: nothing to pin.
             expect(sticky(container)).toBeNull();
             // Ten presses into the cell: its band and hall 1's have scrolled
-            // off. The strip names the cell, after the path down to it.
+            // off. The strip names the cell after the path down to it, and keeps
+            // the band's meta count (#1818).
             scrollFrame(container, INSIDE_H1A);
             const strip = sticky(container)!;
             expect(strip.getAttribute("data-plan-sticky")).toBe(rowKey("H1a"));
-            expect([...strip.querySelectorAll("span")].map((x) => x.textContent)).toEqual(["H1", "H1a"]);
+            expect([...strip.querySelectorAll("[data-plan-sticky-path]")].map((x) => x.textContent)).toEqual(["H1"]);
+            expect(strip.querySelector("[data-plan-gutter='label']")?.textContent).toBe("H1a");
+            expect(strip.querySelector("[data-plan-gutter='meta']")?.textContent).toBe("40 rows");
             expect(strip.getAttribute("aria-hidden")).toBe("true");
-            // Hall 2's own band at the top: nothing to pin; inside it, hall 2.
+            // Hall 2's own band at the top: nothing to pin; inside it, hall 2 with its count.
             scrollFrame(container, H2_TOP);
             expect(sticky(container)).toBeNull();
             scrollFrame(container, H2_TOP + 26 + 3 * 32);
             expect(sticky(container)!.getAttribute("data-plan-sticky")).toBe(rowKey("H2"));
+            expect(sticky(container)!.querySelector("[data-plan-gutter='meta']")?.textContent).toBe("10 rows");
             // A click on the strip goes to its parent's row: the cell's band is
             // at the top of the view — and hall 1, off the top above it, pins.
             scrollFrame(container, INSIDE_H1A);
             fireEvent.click(sticky(container)!);
             await waitFor(() => expect(frameOf(container).scrollTop).toBe(26));
             expect(sticky(container)!.getAttribute("data-plan-sticky")).toBe(rowKey("H1"));
-            expect([...sticky(container)!.querySelectorAll("span")].map((x) => x.textContent)).toEqual(["H1"]);
+            expect(sticky(container)!.querySelectorAll("[data-plan-sticky-path]")).toHaveLength(0);
+            expect(sticky(container)!.querySelector("[data-plan-gutter='label']")?.textContent).toBe("H1");
+            expect(sticky(container)!.querySelector("[data-plan-gutter='meta']")?.textContent).toBe("1 row");
         });
     }
 });
@@ -672,5 +729,264 @@ describe("a link into an evicted window (#823, #818)", () => {
         scrollFrame(container, 0);
         expect(head().getAttribute("data-plan-stub")).toBe("below");
         expect(tipOf(head().getAttribute("d")!)[1]).toBe(400 - 40 - FOCUS_BAR);
+    });
+});
+
+describe("Plan in a host-bounded container does not lay out every row on open (#1805)", () => {
+    const DAY = 86_400_000;
+    const dailyChart = (name: string) => variant("chart", {
+        layers: [variant("line", {
+            points: Array.from({ length: 84 }, (_u, d) => ({ t: t(new Date(W27.getTime() + d * DAY)), y: d % 7 })),
+            axis: variant("left", null), breach: none, fold: variant("mean", null),
+            style: { label: some(name), color: none, curve: none, width: none, dash: none, dots: false, fillOpacity: none, opacity: none, size: none, stack: none, legend: true, tooltip: true, order: none },
+        })],
+        left: none, right: none, height: variant("expanded", null), expandedHeight: none, expandable: false,
+        grid: true, legend: true, tooltip: true,
+    });
+    const chartName = (chart: ChartKindValue): string => {
+        const layer = chart.layers[0];
+        return layer !== undefined && layer.type === "line" && layer.value.style.label.type === "some" ? layer.value.style.label.value : "";
+    };
+
+    /** Computes a Plan body's natural height from its header + rows box extent (minHeight / data-virtual-extent / mounted rows). */
+    function bodyHeightOf(body: Element | null): number {
+        if (body === null) return 0;
+        const rowsBox = body.querySelector<HTMLElement>("[role='treegrid']");
+        if (rowsBox !== null) {
+            const minH = Number.parseFloat(rowsBox.style.minHeight);
+            if (Number.isFinite(minH) && minH > 0) return 60 + minH;
+            const ext = rowsBox.getAttribute("data-virtual-extent");
+            if (ext !== null && Number(ext) > 0) return 60 + Number(ext);
+        }
+        const sum = [...body.querySelectorAll<HTMLElement>("[data-plan-h]")]
+            .reduce((acc, el) => acc + Number(el.getAttribute("data-plan-h") ?? "0"), 0);
+        return 60 + sum;
+    }
+
+    /** Stubs host layout where `main` has height `mainHeight(bodyHeight)` and bounded frame has `viewportPx`. */
+    function stubHost(mainHeight: (bodyH: number) => number, viewportPx = 820) {
+        viewport = viewportPx;
+        Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+            configurable: true,
+            get(this: HTMLElement) {
+                if (this.hasAttribute("data-plan-body")) return bodyHeightOf(this);
+                return stubbedHeight(this);
+            },
+        });
+        Object.defineProperty(Element.prototype, "clientHeight", {
+            configurable: true,
+            get(this: Element) {
+                if (this.getAttribute("data-frame-slot") === "main") {
+                    return mainHeight(bodyHeightOf(this.querySelector("[data-plan-body]")));
+                }
+                return stubbedHeight(this);
+            },
+        });
+    }
+
+    test("150 inline chart rows in a bounded 820px host become bounded before paint and never mount or fold all 150", () => {
+        stubHost(() => 820);
+        const mountedEver = new Set<string>();
+        const folded: string[] = [];
+        setBodyRowMountProbe((key, phase) => { if (phase === "mount") mountedEver.add(testKeyOf(key)); });
+        setChartFoldProbe((c) => folded.push(chartName(c)));
+        try {
+            const rows = Array.from({ length: 150 }, (_u, i) => planRow(`c${pad(i, 3)}`, dailyChart(`c${pad(i, 3)}`)));
+            const { container } = renderPlan(planRoot(rows), "plan-1805-inline-150");
+            expect(container.querySelector("[data-plan-body]")!.hasAttribute("data-plan-bounded")).toBe(true);
+            expect(container.querySelector('[data-virtual-rows="bounded"]')).not.toBeNull();
+            expect(mountedEver.size).toBeGreaterThan(0);
+            expect(mountedEver.size).toBeLessThan(30);
+            expect(folded).toHaveLength(mountedEver.size);
+        } finally {
+            setChartFoldProbe(undefined);
+        }
+    });
+
+    test("400 paged chart rows (50/window) landing into a cold-loaded bounded 820px host become bounded in the same commit without waiting on ResizeObserver", () => {
+        stubHost(() => 820);
+        const subs = new Map<string, Set<() => void>>();
+        let recording: string[] | null = null;
+        const tracker: ReactiveTracker = {
+            id: "plan-1805-paged",
+            enableTracking() { recording = []; },
+            disableTracking() { const r = recording ?? []; recording = null; return new Map(r.map((k) => [k, 0])); },
+            getStore: () => ({
+                subscribe(key, cb) {
+                    const set = subs.get(key) ?? new Set<() => void>();
+                    set.add(cb);
+                    subs.set(key, set);
+                    return () => { set.delete(cb); };
+                },
+                getKeyVersion: () => 0,
+            }),
+        };
+        const unregister = registerReactiveTracker(tracker);
+        const state = { landed: false };
+        const PAGE = 50;
+        const source = {
+            id: "plan-1805-400",
+            page: (offset: bigint) => {
+                const w = Number(offset) / PAGE;
+                recording?.push(`w${w}`);
+                if (!state.landed || w > 2) return none;
+                return some(Array.from({ length: PAGE }, (_u, i) =>
+                    planRow(`p${pad(w * PAGE + i, 3)}`, dailyChart(`p${pad(w * PAGE + i, 3)}`))));
+            },
+            total: () => {
+                recording?.push("total");
+                return state.landed ? some(400n) : none;
+            },
+            seek: none,
+            revision: () => none,
+            refresh: () => null,
+        };
+        const mountedEver = new Set<string>();
+        const folded: string[] = [];
+        setBodyRowMountProbe((key, phase) => { if (phase === "mount") mountedEver.add(testKeyOf(key)); });
+        setChartFoldProbe((c) => folded.push(chartName(c)));
+        try {
+            const root = { ...planRoot([], { source }), windowEntries: BigInt(PAGE) } as unknown as PlanRootValue;
+            const { container } = renderPlan(root, "plan-1805-paged-400");
+            // Cold load: body (60) < main (820) — still undecided, nothing mounted.
+            expect(container.querySelector("[data-plan-body]")!.hasAttribute("data-plan-bounded")).toBe(false);
+            expect(mountedEver.size).toBe(0);
+            expect(folded).toHaveLength(0);
+
+            // Opening windows 0..2 land (150 chart rows = 13,200px): becomes bounded before paint, never mounting 150.
+            act(() => {
+                state.landed = true;
+                for (const key of ["total", "w0", "w1", "w2"]) {
+                    for (const cb of [...(subs.get(key) ?? [])]) cb();
+                }
+            });
+            expect(container.querySelector("[data-plan-body]")!.hasAttribute("data-plan-bounded")).toBe(true);
+            expect(container.querySelector('[data-virtual-rows="bounded"]')).not.toBeNull();
+            expect(mountedEver.size).toBeGreaterThan(0);
+            expect(mountedEver.size).toBeLessThan(30);
+            expect(folded).toHaveLength(mountedEver.size);
+        } finally {
+            setChartFoldProbe(undefined);
+            unregister();
+        }
+    });
+
+    test("a min-height host grows with landing rows and stays unbounded", () => {
+        // min-height: main is at least 820px, and grows to body's height once rows exceed it.
+        stubHost((bodyH) => Math.max(820, bodyH));
+        const { container, rerender } = renderPlan(planRoot([]), "plan-1805-minh");
+        expect(container.querySelector("[data-plan-body]")!.hasAttribute("data-plan-bounded")).toBe(false);
+
+        const five = Array.from({ length: 5 }, (_u, i) => planRow(`s${i}`, span()));
+        rerender(
+            <ChakraProvider value={system}>
+                <EastChakraPlan value={planRoot(five)} storageKey="plan-1805-minh" />
+            </ChakraProvider>,
+        );
+        expect(container.querySelector("[data-plan-body]")!.hasAttribute("data-plan-bounded")).toBe(false);
+        expect(container.querySelectorAll("[data-plan-row]")).toHaveLength(5);
+
+        const many = Array.from({ length: 150 }, (_u, i) => planRow(`m${pad(i, 3)}`, span()));
+        rerender(
+            <ChakraProvider value={system}>
+                <EastChakraPlan value={planRoot(many)} storageKey="plan-1805-minh" />
+            </ChakraProvider>,
+        );
+        expect(container.querySelector("[data-plan-body]")!.hasAttribute("data-plan-bounded")).toBe(false);
+        expect(container.querySelectorAll("[data-plan-row]")).toHaveLength(150);
+    });
+});
+
+describe("Plan rows read plot width from the canvas, zero per-row layout reads on mount and scroll (#1806)", () => {
+    const W = 960;
+    const buckets2Lane = (key: string) => planRow(key, variant("buckets", {
+        lanes: [{ key: "am", label: some("AM") }, { key: "pm", label: some("PM") }],
+        markers: [],
+        events: [{
+            key: `${key}-e`, at: t(W27), lane: some("am"), label: some("T1"), icon: none,
+            state: variant("confirmed", null), status: none, color: none, colorPalette: none, stretch: none, content: none, animation: none,
+        }],
+    }));
+    const tableRow = (key: string, emphasis: "body" | "footer") => planRow(key, variant("table", {
+        series: [{
+            cells: [{ at: t(W27), value: some(1234), text: none, tone: none }],
+            format: none, tone: none, strong: false, rollup: true, fold: variant("sum", null),
+        }],
+        split: variant("horizontal", null),
+        aggregate: none,
+        format: none,
+        emphasis: variant(emphasis, null),
+    }));
+    const collapsedGroup = (key: string): PlanWireRow => ({
+        ...planRow(key, variant("group", {
+            summary: variant("cells", variant("heat", {
+                cells: [{ at: t(W27), value: some(80), label: some("80") }],
+                scale: { min: some(0), max: some(100), warnAt: none }, fold: variant("mean", null), format: none,
+            })),
+        })),
+        collapsed: true,
+    } as unknown as PlanWireRow);
+
+    test("mounting and scrolling through span, buckets, table and group rows performs zero per-row getBoundingClientRect or ResizeObserver registrations", () => {
+        const rectTargets: Element[] = [];
+        const observedTargets: Element[] = [];
+        const origObserve = ResizeObserverStub.prototype.observe;
+        ResizeObserverStub.prototype.observe = function (this: ResizeObserverStub, target?: Element) {
+            if (target !== undefined) observedTargets.push(target);
+            origObserve.call(this, target);
+        };
+        Element.prototype.getBoundingClientRect = function (this: Element) {
+            rectTargets.push(this);
+            if (this.hasAttribute("data-plan-ruler-track")) {
+                return { x: 0, y: 0, left: 0, top: 0, right: W, bottom: 28, width: W, height: 28, toJSON: () => ({}) } as DOMRect;
+            }
+            return realRect.call(this);
+        };
+        const isRowElement = (el: Element) => el.closest("[data-plan-row], [data-plan-group], [data-plan-gridsep], [data-plan-plot]") !== null;
+        try {
+            const rows: PlanWireRow[] = [
+                collapsedGroup("g00"),
+                planRow("s00", span()),
+                buckets2Lane("b00"),
+                tableRow("t00", "body"),
+                tableRow("f00", "footer"),
+                ...Array.from({ length: 75 }, (_u, i) =>
+                    i % 3 === 0 ? buckets2Lane(`b${pad(i + 1, 2)}`)
+                        : i % 3 === 1 ? tableRow(`t${pad(i + 1, 2)}`, "body")
+                            : planRow(`s${pad(i + 1, 2)}`, span())),
+            ];
+            const { container } = renderPlan(planRoot(rows, { height: "400px" }), "plan-1806-scroll");
+
+            // Mount: zero per-row layout reads and zero per-row ResizeObservers.
+            expect(rectTargets.filter(isRowElement)).toEqual([]);
+            expect(observedTargets.filter(isRowElement)).toEqual([]);
+            expect(observedTargets.some((el) => el.hasAttribute("data-plan-ruler-track"))).toBe(true);
+
+            // Exact SVG dimensions from canvas width + geometry height for every row kind.
+            const svgSize = (sel: string) => {
+                const svg = container.querySelector(`${sel} [data-plan-gridsep] svg`)!;
+                return [Number(svg.getAttribute("width")), Number(svg.getAttribute("height"))];
+            };
+            expect(svgSize(rowSel("g00", "data-plan-group"))).toEqual([W, PLAN_GEOMETRY.default.groupStrip - PLAN_GEOMETRY.default.rule]);
+            expect(svgSize(rowSel("s00"))).toEqual([W, PLAN_GEOMETRY.default.row - PLAN_GEOMETRY.default.rule]);
+            expect(svgSize(rowSel("b00"))).toEqual([W, 50 - PLAN_GEOMETRY.default.rule]);
+            expect(svgSize(rowSel("t00"))).toEqual([W, PLAN_GEOMETRY.default.row - PLAN_GEOMETRY.default.rule]);
+            expect(svgSize(rowSel("f00"))).toEqual([W, PLAN_GEOMETRY.default.row - PLAN_GEOMETRY.default.rule - 2]);
+
+            // 20 wheel steps down: mount fresh rows of every kind with zero layout reads and zero ResizeObserver calls.
+            rectTargets.length = 0;
+            observedTargets.length = 0;
+            for (let step = 1; step <= 20; step++) {
+                scrollFrame(container, step * 120);
+            }
+            expect(rectTargets.filter(isRowElement)).toEqual([]);
+            expect(observedTargets.filter(isRowElement)).toEqual([]);
+            // Rows mounted deep in the scroll immediately rendered SVGs at width 960 on their first render.
+            const deepSvgs = [...container.querySelectorAll("[data-plan-row] [data-plan-gridsep] svg")];
+            expect(deepSvgs.length).toBeGreaterThan(0);
+            expect(deepSvgs.every((svg) => Number(svg.getAttribute("width")) === W)).toBe(true);
+        } finally {
+            ResizeObserverStub.prototype.observe = origObserve;
+        }
     });
 });

@@ -24,16 +24,16 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import {
-    ArrayType, BooleanType, DateTimeType, DictType, East, Expr, FloatType, FunctionType, IntegerType, NullType, OptionType,
+    ArrayType, BooleanType, DateTimeType, DictType, East, Expr, FloatType, FunctionType, IntegerType, NullType, OptionType, PatchType,
     StringType, StructType, VariantType, decodeBeast2For, equalFor, isTypeEqual, none, some, variant, walkIR,
     type BlockBuilder, type EastType,
 } from "@elaraai/east";
 import e3 from "@elaraai/e3";
 import { describeEast, Assert, TestImpl } from "@elaraai/east-node-std";
-import { DragEventType, Slice, UIComponentType } from "@elaraai/east-ui";
+import { DragEventType, Slice, TimeStepType, UIComponentType } from "@elaraai/east-ui";
 import { Editing, Text } from "@elaraai/east-ui/internal";
-import { Data, Plan, PlanPayloadType, Record, Schedule, planKeys } from "@elaraai/e3-ui/internal";
-import { Plan as PublicPlan } from "@elaraai/e3-ui";
+import { Data, Func, Plan, PlanPayloadType, Record, Schedule, planKeys } from "@elaraai/e3-ui/internal";
+import { Allocation, Calendar, Plan as PublicPlan, Roster } from "@elaraai/e3-ui";
 import * as ex from "./plan-events.examples.js";
 
 describeEast("Plan of event kinds — the examples (#1191)", (test) => {
@@ -48,8 +48,10 @@ describeEast("Plan of event kinds — the examples (#1191)", (test) => {
         planPressTasks: ex.planPressTasks,
         planOnePress: ex.planOnePress,
         planPressKinds: ex.planPressKinds,
+        planPressSections: ex.planPressSections,
         planTypedKeys: ex.planTypedKeys,
         planPrintWorksRecords: ex.planPrintWorksRecords,
+        planNumberAxisEvents: ex.planNumberAxisEvents,
     });
 }, { platformFns: TestImpl });
 
@@ -617,6 +619,300 @@ describe("rows over a dataset (PB9)", () => {
             /the series is built over one entry type and applied to entries of another/);
         assert.match(refusal(($) => Plan.over($.const(STOCK, DictType(StringType, StockRow)), [table(), table()])),
             /two series share the key "stock"/);
+    });
+});
+
+// ============================================================================
+// Event kinds on a number axis
+// ============================================================================
+
+describe("event kinds on a number axis", () => {
+    const numAxis = Plan.axis.number({ window: { min: 0, max: 16 }, step: 1, now: 7.44 });
+    const timeAxis = Plan.axis({ window: WINDOW, resolution: "day" });
+    const ordAxis = Plan.axis.ordinal({ values: ["D0", "D1"] });
+    const BATCHES = Plan.series.resources(ex.LabBatch, { key: "batches", title: "Batches", label: (b) => b.name });
+    const batchRows = ($: BlockBuilder<NullType>) => $.let(Record.bind(ex.planLabBatches, [])).read();
+
+    const DatedSample = StructType({ batch: StringType, day: DateTimeType, title: StringType });
+    const datedSamples = e3.record("plan_spec_dated_samples", DictType(StringType, DatedSample), {
+        initial: new Map(),
+        mutations: (mutation) => ({ patch: mutation.patch() }),
+    });
+
+    const BacklogTreatment = StructType({
+        batch: OptionType(StringType), start: OptionType(FloatType), end: OptionType(FloatType), title: StringType, days: FloatType,
+    });
+    const backlogTreatments = e3.record("plan_spec_backlog_treatments", DictType(StringType, BacklogTreatment), {
+        initial: new Map(),
+        mutations: (mutation) => ({ patch: mutation.patch() }),
+    });
+
+    const NumberStep = StructType({
+        batch: StringType, start: FloatType, end: FloatType, title: StringType,
+        what: VariantType({ sample: StructType({ reading: FloatType }), treatment: StructType({ rate: FloatType }) }),
+    });
+    const numberSteps = e3.record("plan_spec_number_steps", DictType(StringType, NumberStep), {
+        initial: new Map(),
+        mutations: (mutation) => ({ patch: mutation.patch() }),
+    });
+
+    const MixedCaseStep = StructType({
+        batch: StringType, day: FloatType, at: DateTimeType, title: StringType,
+        what: VariantType({ num: NullType, time: NullType }),
+    });
+    const mixedCaseSteps = e3.record("plan_spec_mixed_case_steps", DictType(StringType, MixedCaseStep), {
+        initial: new Map(),
+        mutations: (mutation) => ({ patch: mutation.patch() }),
+    });
+
+    const sampleKind = ($: BlockBuilder<NullType>) => Schedule.events($.let(Record.bind(ex.planLabSamples)), {
+        name: "Sample", icon: "flask", title: "title", at: "day", resource: { field: "batch", of: "batches" },
+    });
+
+    const treatmentKind = ($: BlockBuilder<NullType>) => Schedule.events($.let(Record.bind(ex.planLabTreatments)), {
+        name: "Treatment", icon: "droplet", title: "title", start: "start", end: "end", resource: { field: "batch", of: "batches" },
+    });
+
+    test("builds with instant Float (`at`), span Float (`start`/`end`), optional Float backlog, Schedule.events.kinds, numeric templates, and paged numeric Slice.bindRecords", () => {
+        // Whole records + templates over a numeric axis.
+        assert.equal(refusal(($) => {
+            const templates = $.let(Data.bind(ex.planLabTreatmentTemplates));
+            const slice = $.let(Slice.bindRecords("spec.num.whole", {
+                treatmentTemplates: { source: Data.bindPaged(ex.planLabTreatmentTemplates, { indexes: ["plan_lab_treatment_templates_by_name"] }) },
+            }));
+            const payload = Plan.Payload({
+                axis: numAxis, slice: { slice }, data: batchRows($), series: [BATCHES],
+                events: {
+                    sample: sampleKind($),
+                    treatment: Schedule.events($.let(Record.bind(ex.planLabTreatments)), {
+                        name: "Treatment", icon: "droplet", title: "title", start: "start", end: "end",
+                        resource: { field: "batch", of: "batches" },
+                        templates: Schedule.templates(templates.read(), { name: (t) => t.name, duration: (t) => t.days, values: (t) => t.values, source: "treatmentTemplates" }),
+                    }),
+                },
+                library: [Plan.library.events()],
+                inspector: true,
+            });
+            assert.ok(isTypeEqual(Expr.type(payload as unknown as Expr) as EastType, PlanPayloadType));
+        }), "");
+
+        // Optional Float backlog with Float or variant("units", ...) duration.
+        assert.equal(refusal(($) => {
+            const rec = $.let(Record.bind(backlogTreatments));
+            return Plan.Payload({
+                axis: numAxis, data: batchRows($), series: [BATCHES],
+                events: {
+                    treatment: Schedule.events(rec, {
+                        name: "Treatment", icon: "droplet", title: "title", start: "start", end: "end",
+                        resource: { field: "batch", of: "batches" },
+                        backlog: { duration: (t) => t.days },
+                    }),
+                },
+                library: [Plan.library.backlog()],
+            });
+        }), "");
+
+        // Schedule.events.kinds on a number axis.
+        assert.equal(refusal(($) => {
+            const steps = $.let(Record.bind(numberSteps));
+            return Plan.Payload({
+                axis: numAxis, data: batchRows($), series: [BATCHES],
+                events: Schedule.events.kinds(steps, "what", {
+                    sample: { name: "Sample", icon: "flask", title: "title", at: "start", resource: { field: "batch", of: "batches" } },
+                    treatment: { name: "Treatment", icon: "droplet", title: "title", start: "start", end: "end", resource: { field: "batch", of: "batches" } },
+                }),
+            });
+        }), "");
+
+        // Paged numeric Slice.bindRecords sources over plain index.on(["day"]) / index.on(["start"]).
+        assert.equal(refusal(($) => {
+            const samples = $.let(Record.bind(ex.planLabSamples));
+            const treatments = $.let(Record.bind(ex.planLabTreatments));
+            const sampleEntries = $.let(Data.bindPaged(ex.planLabSamples));
+            const treatmentEntries = $.let(Data.bindPaged(ex.planLabTreatments));
+            const slice = $.let(Slice.bindRecords("spec.num.paged", {
+                sample: { source: Data.bindPaged(ex.planLabSamples, { indexes: ["plan_lab_samples_by_day"] }), fields: { day: { label: "Day" } }, range: "day" },
+                treatment: { source: Data.bindPaged(ex.planLabTreatments, { indexes: ["plan_lab_treatments_by_start"] }), fields: { start: { label: "Start" } }, range: "start" },
+            }));
+            return Plan.Payload({
+                axis: numAxis, slice: { slice }, data: batchRows($), series: [BATCHES],
+                events: {
+                    sample: Schedule.events(samples, {
+                        name: "Sample", icon: "flask", title: "title", at: "day",
+                        resource: { field: "batch", of: "batches" }, entries: sampleEntries,
+                    }),
+                    treatment: Schedule.events(treatments, {
+                        name: "Treatment", icon: "droplet", title: "title", start: "start", end: "end",
+                        resource: { field: "batch", of: "batches" }, entries: treatmentEntries,
+                    }),
+                },
+            });
+        }), "");
+    });
+
+    test("refuses a DateTime event kind on a number axis, naming the field", () => {
+        const msg = refusal(($) => {
+            const dated = $.let(Record.bind(datedSamples));
+            return Plan.Payload({
+                axis: numAxis, data: batchRows($), series: [BATCHES],
+                events: {
+                    sample: Schedule.events(dated, {
+                        name: "Sample", icon: "flask", title: "title", at: "day",
+                        resource: { field: "batch", of: "batches" },
+                    }),
+                },
+            });
+        });
+        assert.match(msg, /sample \(at: "day"\)/);
+        assert.match(msg, /DateTime fields, and this is a number axis/);
+    });
+
+    test("refuses a Float event kind on a time axis, naming the field", () => {
+        const msg = refusal(($) => Plan.Payload({
+            axis: timeAxis, data: batchRows($), series: [BATCHES],
+            events: { sample: sampleKind($) },
+        }));
+        assert.match(msg, /sample \(at: "day"\)/);
+        assert.match(msg, /Float fields, and this is a time axis/);
+    });
+
+    test("refuses mixed DateTime and Float event kinds on one Plan, and mixed cases in Schedule.events.kinds", () => {
+        const planMsg = refusal(($) => {
+            const dated = $.let(Record.bind(datedSamples));
+            return Plan.Payload({
+                axis: numAxis, data: batchRows($), series: [BATCHES],
+                events: {
+                    dated: Schedule.events(dated, { name: "Dated", icon: "flask", title: "title", at: "day", resource: { field: "batch", of: "batches" } }),
+                    treatment: treatmentKind($),
+                },
+            });
+        });
+        assert.match(planMsg, /dated \(at: "day"\)/);
+        assert.match(planMsg, /treatment \(start: "start", end: "end"\)/);
+        assert.match(planMsg, /mix DateTime .* and Float/);
+
+        const kindsMsg = refusal(($) => {
+            const mixed = $.let(Record.bind(mixedCaseSteps));
+            return Schedule.events.kinds(mixed, "what", {
+                num: { name: "Num", icon: "flask", title: "title", at: "day", resource: { field: "batch", of: "batches" } },
+                time: { name: "Time", icon: "clock", title: "title", at: "at", resource: { field: "batch", of: "batches" } },
+            });
+        });
+        assert.match(kindsMsg, /"day", Float/);
+        assert.match(kindsMsg, /"at", DateTime/);
+        assert.match(kindsMsg, /mix time and number fields/);
+    });
+
+    test("refuses numeric event kinds on an ordinal axis, naming the field", () => {
+        const msg = refusal(($) => Plan.Payload({
+            axis: ordAxis, data: batchRows($), series: [BATCHES],
+            events: { treatment: treatmentKind($) },
+        }));
+        assert.match(msg, /treatment \(start: "start", end: "end"\)/);
+        assert.match(msg, /cannot sit on an ordinal axis/);
+    });
+
+    test("refuses `optimise` on a number axis", () => {
+        const noop = e3.function("plan_spec_num_optimise", {
+            inputs: [],
+            args: [Plan.Types.OptimiseRequest],
+            output: Plan.Types.OptimiseResult({ treatment: DictType(StringType, ex.LabTreatment) }),
+        }, () => ({ events: { treatment: East.value(variant("unchanged", null), PatchType(DictType(StringType, ex.LabTreatment))) } }));
+        assert.match(refusal(($) => Plan.Payload({
+            axis: numAxis, data: batchRows($), series: [BATCHES],
+            events: { treatment: treatmentKind($) },
+            optimise: Func.bind(noop) as never,
+        })), /Plan: `optimise` schedules over a DateTime window \(Plan\.Types\.OptimiseRequest\) and cannot run on a number axis/);
+    });
+
+    test("refuses numeric event kinds in Calendar, Roster, and Allocation, naming the field", () => {
+        assert.match(refusal(($) => Calendar({
+            events: { sample: sampleKind($) },
+            resources: { batches: Schedule.resources(batchRows($), { name: "Batches", icon: "flask", label: (b) => b.name }) },
+        })), /`at` \("day"\) holds Float — the Calendar schedules events in time \(DateTime\)/);
+
+        const NumericDuty = StructType({
+            title: StringType, start: FloatType, end: FloatType, person: StringType, shift: StringType, group: StringType,
+        });
+        const numericDuties = e3.record("plan_spec_num_duties", DictType(StringType, NumericDuty), {
+            initial: new Map(), mutations: (m) => ({ patch: m.patch() }),
+        });
+        const Person = StructType({ name: StringType });
+        const people = e3.record("plan_spec_num_people", DictType(StringType, Person), { initial: new Map() });
+        const ShiftTime = StructType({ name: StringType, code: StringType, starts: Schedule.Types.Clock, hours: FloatType, order: IntegerType });
+        assert.match(refusal(($) => {
+            const staff = $.let(Record.bind(people, []));
+            return Roster({
+                events: {
+                    duty: Schedule.events($.let(Record.bind(numericDuties)), {
+                        name: "Duty", icon: "user", title: "title", start: "start", end: "end",
+                        resource: { field: "person", of: "people" }, shift: "shift", group: "group",
+                    }),
+                },
+                resources: { people: Schedule.resources(staff.read(), { name: "People", icon: "user", label: (p) => p.name, group: (p) => p.name }) },
+                shifts: Roster.shifts(East.value(new Map(), DictType(StringType, ShiftTime)), {
+                    label: (s) => s.name, code: (s) => s.code, start: (s) => s.starts, hours: (s) => s.hours, order: (s) => s.order,
+                }),
+                groups: Roster.groups(East.value(new Map(), DictType(StringType, Person)), { label: (g) => g.name }),
+            });
+        }), /`start` \("start"\) and `end` \("end"\) holds Float — the Roster schedules events in time \(DateTime\)/);
+
+        const NumericBin = StructType({
+            title: StringType, day: FloatType, lane: StringType, arrival: OptionType(StringType), quantity: FloatType,
+            parts: DictType(StringType, FloatType), hold: TimeStepType,
+        });
+        const numericBins = e3.record("plan_spec_num_bins", DictType(StringType, NumericBin), {
+            initial: new Map(), mutations: (m) => ({ patch: m.patch() }),
+        });
+        assert.match(refusal(($) => {
+            const staff = $.let(Record.bind(people, []));
+            return Allocation({
+                events: {
+                    bin: Schedule.events($.let(Record.bind(numericBins)), {
+                        name: "Bin", icon: "box", title: "title", at: "day",
+                        resource: { field: "lane", of: "lanes" }, arrival: "arrival", quantity: { field: "quantity", unit: "m3" },
+                        parts: { field: "parts", of: "resources" }, hold: "hold",
+                    }),
+                },
+                resources: {
+                    lanes: Schedule.resources(staff.read(), { name: "Lanes", icon: "bars", label: (p) => p.name }),
+                    resources: Schedule.resources(staff.read(), { name: "Resources", icon: "cube", label: (p) => p.name }),
+                },
+            } as never);
+        }), /`at` \("day"\) holds Float — the Allocation schedules events in time \(DateTime\)/);
+    });
+
+    test("refuses mismatched duration units on number-axis vs time-axis templates and backlogs", () => {
+        // Time duration on a number-axis template
+        assert.match(refusal(($) => {
+            const templates = $.let(Data.bind(ex.planLabTreatmentTemplates));
+            return Schedule.events($.let(Record.bind(ex.planLabTreatments)), {
+                name: "Treatment", icon: "droplet", title: "title", start: "start", end: "end",
+                resource: { field: "batch", of: "batches" },
+                templates: Schedule.templates(templates.read(), {
+                    name: (t) => t.name, duration: (t) => variant("hours", t.days), values: (t) => t.values, source: "treatmentTemplates",
+                }),
+            });
+        }), /number-axis.*units|Float/);
+
+        // Numeric duration on a time-axis template
+        assert.match(refusal(($) => {
+            const templates = $.let(Data.bind(ex.planPrintJobTemplates));
+            return Schedule.events($.let(Record.bind(ex.planPrintJobs)), {
+                name: "Print job", icon: "file-lines", title: "title", start: "start", end: "end",
+                resource: { field: "press", of: "presses" },
+                templates: Schedule.templates(templates.read(), {
+                    name: (t) => t.name, duration: (t) => t.hours, values: (t) => t.values, source: "jobTemplates",
+                }),
+            });
+        }), /time-axis.*hours/);
+
+        // Time duration on a number-axis backlog
+        assert.match(refusal(($) => Schedule.events($.let(Record.bind(backlogTreatments)), {
+            name: "Treatment", icon: "droplet", title: "title", start: "start", end: "end",
+            resource: { field: "batch", of: "batches" },
+            backlog: { duration: (t) => variant("hours", t.days) },
+        })), /number-axis.*units|Float/);
     });
 });
 

@@ -67,9 +67,6 @@ export interface PlanBreaches {
 /** No event whose row breaks its kind's bounds. */
 export const NO_BREACHES: PlanBreaches = { bounded: new Set(), warnings: [] };
 
-/** No rows held: a kind its cells hold none of. */
-const NO_ROWS: ReadonlyMap<string, { readonly row: Uint8Array }> = new Map();
-
 /** A kind whose form holds a number to bounds, and how its rows are read against them. */
 interface BoundedKind {
     readonly kind: PlanEventKindValue;
@@ -115,9 +112,27 @@ function boundedEvents(kinds: readonly BoundedKind[], editing: PlanEventEditing,
         const breaking: { readonly id: string; readonly breaches: readonly FieldBreach[] }[] = [];
         if (cells.reads.has(kind.key)) {
             // Read by its cells — past the cap, they hold none of its events.
-            for (const [id, { row }] of cells.held.get(kind.key) ?? NO_ROWS) {
-                if (drafts.has(id)) continue;
-                const breaches = breachesOf(row);
+            // Each row as the page unpacked it (#1771): none packed for the check.
+            // Lean copies (#1725) may omit bounded fields, so only check fields present on the copy struct.
+            const heldCells = cells.held.get(kind.key);
+            let checkFields = fields;
+            if (heldCells?.copy === true) {
+                const entryType = fromEastTypeValue(kind.cellsType);
+                const rowType = entryType.type === "Array" && entryType.value.type === "Struct"
+                    ? (entryType.value.fields as Record<string, EastType>)["row"] : undefined;
+                const hasPath = (path: readonly string[]): boolean => {
+                    let cur = rowType;
+                    for (const seg of path) {
+                        if (cur?.type !== "Struct") return false;
+                        cur = (cur.fields as Record<string, EastType>)[seg];
+                    }
+                    return cur !== undefined;
+                };
+                checkFields = fields.filter((f) => f.path.length > 0 && hasPath(f.path));
+            }
+            for (const [id, row] of heldCells?.rows() ?? []) {
+                if (drafts.has(id) || checkFields.length === 0) continue;
+                const breaches = fieldBreaches(checkFields, row);
                 if (breaches.length > 0) breaking.push({ id, breaches });
             }
             for (const id of drafts.keys()) {

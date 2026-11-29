@@ -48,8 +48,8 @@ export interface BrushDrag {
     win: BrushWindowPx | undefined;
 }
 
-/** Half-width of the edge-resize hot zone (px either side of a bound): a zone 12 wide, a press within 6 of an edge (#1438). */
-export const BRUSH_HANDLE_PX = 6;
+/** Half-width of the edge-resize hot zone (px either side of a bound): a zone 20 wide, a press within 10 of an edge (#1438, #1819). */
+export const BRUSH_HANDLE_PX = 10;
 
 /** The same on a coarse pointer: a zone 24 wide, a press within 12 of an edge (#1438). */
 export const BRUSH_HANDLE_COARSE_PX = 12;
@@ -187,6 +187,25 @@ export function brushDragWindow(drag: BrushDrag): BrushWindowPx {
     return { lo: Math.min(s, x), hi: Math.max(s, x) };
 }
 
+/** An edge of the window a gesture holds in place while the other moves. */
+export type BrushHeld = "lo" | "hi";
+
+/**
+ * The edge a drag holds in place (#1710) — what a host keeping the window
+ * within limits holds, letting the other give way: a resize holds the edge it
+ * does not drag, which is the window's other end once dragged past it; a draw
+ * holds the edge it started at; a move holds neither, its width kept.
+ *
+ * @param drag - The in-flight drag state
+ * @returns The edge it holds; `undefined` for a move
+ */
+export function brushHeld(drag: BrushDrag): BrushHeld | undefined {
+    const { mode, start, current, width, win } = drag;
+    if (mode === "move") return undefined;
+    const fixed = mode === "resize-lo" && win !== undefined ? win.hi : mode === "resize-hi" && win !== undefined ? win.lo : clamp(start, 0, width);
+    return fixed <= clamp(current, 0, width) ? "lo" : "hi";
+}
+
 /** What a completed brush gesture should do. */
 export type BrushRelease =
     | { kind: "commit"; lo: number; hi: number }
@@ -199,19 +218,23 @@ export type BrushRelease =
  * A sub-{@link BRUSH_CLICK_PX} pointer travel is a click: on empty track
  * it clears the range (the established gesture), on the window or a
  * handle it is a no-op — a click must never nuke the selection. A real
- * drag commits its window, except when a resize collapsed the window
- * below the click threshold, which clears (d3 behaviour for an emptied
- * selection).
+ * drag commits its window, except when its resulting width falls below
+ * `minWindowPx` (default `clickPx`), which clears (d3 behaviour for an
+ * emptied selection). Hosts whose snapped windows can legitimately be
+ * narrower than `clickPx` (e.g. a few days on a multi-year Plan horizon)
+ * pass `minWindowPx = 0` so narrowing or sliding a thin window commits
+ * what was previewed rather than reverting.
  *
  * @param drag - The drag state at pointer-up
  * @param clickPx - Pointer-travel threshold separating click from drag
+ * @param minWindowPx - Resulting width below which a drag clears instead of committing (default `clickPx`)
  * @returns The action the host should take
  */
-export function brushRelease(drag: BrushDrag, clickPx: number = BRUSH_CLICK_PX): BrushRelease {
+export function brushRelease(drag: BrushDrag, clickPx: number = BRUSH_CLICK_PX, minWindowPx: number = clickPx): BrushRelease {
     const moved = Math.abs(drag.current - drag.start) >= clickPx;
     if (!moved) return drag.mode === "draw" ? { kind: "clear" } : { kind: "noop" };
     const w = brushDragWindow(drag);
-    if (w.hi - w.lo < clickPx) return { kind: "clear" };
+    if (w.hi - w.lo < minWindowPx) return { kind: "clear" };
     return { kind: "commit", lo: w.lo, hi: w.hi };
 }
 
@@ -302,6 +325,17 @@ export function brushKey(key: string, shift: boolean, target: BrushKeyTarget, wi
     return undefined;
 }
 
+/**
+ * The edge a key holds in place (#1710), as {@link brushHeld} names a drag's: a handle's key holds the other handle's
+ * edge; the window's moves both, holding neither.
+ *
+ * @param target - What has the focus
+ * @returns The edge it holds; `undefined` for the window
+ */
+export function brushKeyHeld(target: BrushKeyTarget): BrushHeld | undefined {
+    return target === "lo" ? "hi" : target === "hi" ? "lo" : undefined;
+}
+
 // ── The histogram's bars (#1438) ─────────────────────────────────────────────
 
 /** A bucket of the histogram: where it starts and ends on the track, as fractions, and its count. */
@@ -332,7 +366,9 @@ export interface BrushBar {
  * The bars of a histogram on a track (#1438): every bar one width, the
  * narrowest bucket's between its whole-pixel edges less the gap — 1px, 2px
  * from 8px a bucket — at its slot's start; a short slot's bar, or an end bucket the
- * horizon clips, keeps the gap to the next slot's start. Its height is
+ * horizon clips, keeps the gap to the next slot's start. An end bucket sets no
+ * width, as the horizon may clip it to a sliver: with no bucket between the two
+ * ends, the wider end's does (#1732). Its height is
  * linear to the largest bucket, up to `barMax`, a non-zero bucket's at least
  * 2; a zero draws none.
  *
@@ -346,9 +382,13 @@ export function brushBars(buckets: readonly BrushBucketSpan[], trackPx: number, 
     const max = buckets.reduce((m, b) => Math.max(m, b.count), 0);
     if (!(max > 0)) return [];
     // The pitch: the narrowest bucket between its whole-pixel edges, so every bar is one width with its gap kept; an end
-    // bucket the horizon clips sets none.
-    const inner = buckets.length > 2 ? buckets.slice(1, -1) : buckets;
-    const pitch = inner.reduce((least, b) => Math.min(least, Math.round(b.to * trackPx) - Math.round(b.from * trackPx)), Infinity);
+    // bucket, which the horizon may clip, sets none — with no bucket between the two ends, the wider end's, the one it
+    // clips least: four weeks from 5 October by the month are October's 27 days and the 1st of November, whose sliver
+    // would set every bar to a few pixels (#1732).
+    const slot = (b: BrushBucketSpan) => Math.round(b.to * trackPx) - Math.round(b.from * trackPx);
+    const pitch = buckets.length > 2
+        ? buckets.slice(1, -1).reduce((least, b) => Math.min(least, slot(b)), Infinity)
+        : buckets.reduce((most, b) => Math.max(most, slot(b)), 0);
     const gap = pitch >= 8 ? 2 : 1;
     const width = Math.max(0, pitch - gap);
     const bars: BrushBar[] = [];

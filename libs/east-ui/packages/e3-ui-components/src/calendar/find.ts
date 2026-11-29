@@ -42,20 +42,22 @@ import { useLayoutEffect, useMemo, useRef } from "react";
 import { DateTimeType, StringType, equalFor, none, printFor, some, type option } from "@elaraai/east";
 import type { KeySearchSource } from "@elaraai/east-ui-components";
 import { awaitTracked } from "@elaraai/east-ui-components/internal";
+import { SCHEDULE_READ_WINDOW } from "../shared/schedule/cells.js";
 import { EMPTY_SCHEDULE_DRAFTS, heldRowOf, type ScheduleEditing, type ScheduleHeldRows } from "../shared/schedule/editing.js";
+import { asTimeInstant, timeRange } from "../shared/schedule/instant.js";
 import { draftsOffPage, hiddenLine, type RowHidden, type RowHiding, type SourceHidden } from "../shared/schedule/hidden.js";
 import type { HiddenPicks } from "../shared/schedule/hidden-pick.js";
 import { STRING_KEYS, kindKeys } from "../shared/schedule/kind-keys.js";
 import { rowsWithin, useSearchRecords, type SoughtSource } from "../shared/schedule/search-records.js";
 import type { CalendarWords } from "./messages.js";
 import type { CalendarEventPart } from "./window.js";
-import type { CalendarItem, CalendarKind, CalendarRange, CalendarResource } from "./model.js";
+import { itemStart, type CalendarItem, type CalendarKind, type CalendarRange, type CalendarResource } from "./model.js";
 
 const keyEqual = equalFor(StringType);
 const printInstant = printFor(DateTimeType);
 
 /** The whole of time, for a kind read whole: every event its record holds. */
-const EVER = { from: new Date(-8_640_000_000_000_000), to: new Date(8_640_000_000_000_000) };
+const EVER = timeRange(new Date(-8_640_000_000_000_000), new Date(8_640_000_000_000_000));
 
 /** An event Search Records found: the event, its kind's name, and what hides it. */
 export interface FoundEvent {
@@ -100,7 +102,8 @@ const fromSource = (listed: Listed): listed is SourceListed => "part" in listed;
  */
 export function foundEventLine(found: FoundEvent, words: CalendarWords): string {
     const { item } = found;
-    const when = item.start.type === "some" ? `${words.weekdayDate(item.start.value)} ${words.time(item.start.value)}` : words.backlog ?? "backlog";
+    const start = itemStart(item);
+    const when = start !== undefined ? `${words.weekdayDate(start)} ${words.time(start)}` : words.backlog ?? "backlog";
     const hidden = found.hidden === undefined ? [] : [hiddenLine(found.hidden, words, words.m)];
     return [item.key, ...(keyEqual(item.title, item.key) ? [] : [item.title]), found.kind, when, ...hidden].join(" · ");
 }
@@ -194,7 +197,7 @@ export function useCalendarFind({ kinds, parts, editing, range, format, onPick, 
                 read: ({ id }) => {
                     const { range: window, held: cells } = latest.current;
                     const drafts = draftsOf();
-                    const event = kind.event(id, drafts, window.from, window.to, heldRowOf(cells, kind.key, id));
+                    const event = kind.event(id, drafts, asTimeInstant(window.from), asTimeInstant(window.to), heldRowOf(cells, kind.key, id));
                     if (event.type === "none") return none;
                     const listed: SourceListed = { item: event.value.item, kind: kind.name, slot: kind.key, part, row: event.value.row, drafted: drafts.has(id) };
                     return some(some<Listed>(listed));
@@ -207,8 +210,9 @@ export function useCalendarFind({ kinds, parts, editing, range, format, onPick, 
             // Every event its record holds, scheduled or in its backlog.
             rows: () => {
                 const drafts = draftsOf();
-                const scheduled = kind.items(EVER.from, EVER.to, drafts, none);
-                const backlog = kind.backlog ? kind.unscheduled(EVER.from, EVER.to, drafts, none) : some<CalendarItem[]>([]);
+                // Read whole, over all of time: its own read of its window (#1771).
+                const scheduled = kind.items(EVER.from, EVER.to, drafts, SCHEDULE_READ_WINDOW);
+                const backlog = kind.backlog ? kind.unscheduled(EVER.from, EVER.to, drafts, SCHEDULE_READ_WINDOW) : some<CalendarItem[]>([]);
                 if (scheduled.type === "none" || backlog.type === "none") return none;
                 return some([...scheduled.value, ...backlog.value].map((item) => ({ item, kind: kind.name })));
             },

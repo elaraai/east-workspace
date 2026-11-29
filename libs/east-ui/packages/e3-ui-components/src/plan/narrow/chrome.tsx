@@ -11,10 +11,11 @@
  * @packageDocumentation
  */
 
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
 import { Box } from "@chakra-ui/react";
 import { NowLine } from "../../shared/time/now-line.js";
 import { usePlanScale } from "../context.js";
+import { useMeasurePlotWidth } from "../root/plot-width.js";
 import { usePlanWords } from "../words.js";
 import { TimeRulerRow, timeRulerUnits } from "../../shared/time/ruler.js";
 
@@ -45,9 +46,12 @@ export function NarrowRuler({ styles }: { styles: Styles }) {
     const nowIndex = scale.nowFrac === undefined ? undefined
         : scale.buckets.find((b) => scale.nowFrac! >= b.x0 && scale.nowFrac! < b.x1)?.index;
     const rulerStyles = { ...styles, rulerTick: styles.narrowRulerTick ?? {} };
+    // Measure the card-inset plot track once here for every narrow card (#1806).
+    const trackRef = useRef<HTMLDivElement | null>(null);
+    useMeasurePlotWidth(trackRef);
     return (
         <Box css={styles.narrowRuler} data-slot="narrowRuler" data-time={units !== undefined ? "" : undefined}>
-            <Box css={styles.narrowRulerTrack}>
+            <Box ref={trackRef} css={styles.narrowRulerTrack} data-plan-ruler-track="">
                 {units !== undefined && <TimeRulerRow scale={units} styles={rulerStyles} band="units" owner="plan-narrow" />}
                 <TimeRulerRow scale={scale} styles={rulerStyles} band="ticks" owner="plan-narrow" highlight={nowIndex} />
                 {scale.nowFrac !== undefined && <NowLine styles={styles} at={scale.nowFrac} data-ruler-now="" />}

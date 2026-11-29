@@ -21,8 +21,8 @@
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
 import { fireEvent, waitFor } from "@testing-library/react";
 import {
-    ArrayType, DictType, East, IntegerType, SortedMap, StringType, VariantType, compareFor, decodeBeast2For, encodeBeast2For, none, printFor, some, variant,
-    type ValueTypeOf,
+    ArrayType, DictType, East, IntegerType, OptionType, SortedMap, StringType, StructType, VariantType, compareFor, decodeBeast2For, encodeBeast2For, none,
+    printFor, some, variant, type ValueTypeOf,
 } from "@elaraai/east";
 import e3 from "@elaraai/e3";
 import { Reactive, RecordSliceStateType, Slice, UIComponentType } from "@elaraai/east-ui/internal";
@@ -54,7 +54,26 @@ const sourcedRuns = e3.record("plan_sourced_runs", DictType(Sourced, cs.PressRun
     mutations: (mutation) => ({ patch: mutation.patch() }),
 });
 
-const h = planHarness({ "plan/plan-nested": ex, "plan/plan-records": records, "sheet/sheet-records": sheet, "calendar/calendar-scope": cs, "plan/sourced-runs": { sourcedRuns } });
+/** Halls with distinct names, an unset name, and a name equal to its key (#1812). */
+const NamedHall = StructType({ name: OptionType(StringType), site: StringType });
+const namedHalls = e3.record("plan_named_halls", DictType(StringType, NamedHall), {
+    initial: new Map([
+        ["H00", { name: none, site: "North" }],
+        ["H10", { name: some("Hall 10"), site: "North" }],
+        ["H22", { name: some("Hall 22"), site: "South" }],
+        ["H23", { name: some("Hall 23"), site: "South" }],
+        ["H99", { name: some("H99"), site: "East" }],
+    ]),
+    indexes: (index) => ({
+        named_halls_by_name: index.on(["name"]),
+        named_halls_by_site: index.on(["site"]),
+    }),
+});
+
+const h = planHarness({
+    "plan/plan-nested": ex, "plan/plan-records": records, "sheet/sheet-records": sheet, "calendar/calendar-scope": cs,
+    "plan/sourced-runs": { sourcedRuns, namedHalls },
+});
 const KEY = "ex.planNestedAll.rows";
 
 const decodeState = decodeBeast2For(RecordSliceStateType);
@@ -99,7 +118,7 @@ describe("Search Records over a Plan's rows source (#1513)", () => {
         await narrow({ site: "north" });
         expect(labels(c).some((label) => label.includes("Works 10002"))).toBe(false);
         await paste(c, "Works 10002");
-        await waitFor(() => expect(lines(c)[0]).toBe("Works 10002 · hidden by Site: north — picking it clears that filter"));
+        await waitFor(() => expect(lines(c)[0]).toBe("Works 10002 · W-10002 · hidden by Site: north — picking it clears that filter"));
         fireEvent.keyDown(input(c), { key: "Enter" });
         await settle();
         await waitFor(() => expect(narrowing()).toEqual([]), { timeout: 4000 });
@@ -114,7 +133,7 @@ describe("Search Records over a Plan's rows source (#1513)", () => {
         // North's rows run by status, then key: the last by key among the `running` ones is far from where the record has it.
         await narrow({ site: "north" });
         await paste(c, "Works 10097");
-        await waitFor(() => expect(lines(c)[0]).toBe("Works 10097"));
+        await waitFor(() => expect(lines(c)[0]).toBe("Works 10097 · W-10097"));
         fireEvent.keyDown(input(c), { key: "Enter" });
         await settle();
         expect(narrowing()).toEqual(["site"]);
@@ -252,7 +271,7 @@ describe("Search Records over the work orders' rows source, read through their i
         expect(ordersNarrowing().length).toBeGreaterThan(0);
         expect(labels(c).some((label) => label.includes("JOB-10001"))).toBe(false);
         await paste(c, "JOB-10001");
-        await waitFor(() => expect(lines(c)[0]).toMatch(/^JOB-10001 · hidden by .*Status: Ready/));
+        await waitFor(() => expect(lines(c)[0]).toMatch(/^Edge band · JOB-10001 · hidden by .*Status: Ready/));
         fireEvent.keyDown(input(c), { key: "Enter" });
         await settle();
         await waitFor(() => expect(labels(c).some((label) => label.includes("JOB-10001"))).toBe(true), { timeout: 4000 });
@@ -265,7 +284,7 @@ describe("Search Records over the work orders' rows source, read through their i
         await settle();
         // JOB-10003 is Ready, as the narrowing chooses, and due after the first fortnight: the due window alone hides it.
         await paste(c, "JOB-10003");
-        await waitFor(() => expect(lines(c)[0]).toMatch(/^JOB-10003 · hidden by Due: .* — picking it clears that filter$/));
+        await waitFor(() => expect(lines(c)[0]).toMatch(/^Pack · JOB-10003 · hidden by Due: .* — picking it clears that filter$/));
         fireEvent.keyDown(input(c), { key: "Enter" });
         await settle();
         await waitFor(() => expect(labels(c).some((label) => label.includes("JOB-10003"))).toBe(true), { timeout: 4000 });
@@ -279,10 +298,54 @@ describe("Search Records over the work orders' rows source, read through their i
         const before = ordersNarrowing();
         // Ready, due 1 October, as the first is: thousands of the narrowing's rows on.
         await paste(c, "JOB-49960");
-        await waitFor(() => expect(lines(c)[0]).toBe("JOB-49960"));
+        await waitFor(() => expect(lines(c)[0]).toBe("Cut panels · JOB-49960"));
         fireEvent.keyDown(input(c), { key: "Enter" });
         await settle();
         await waitFor(() => expect(labels(c).some((label) => label.includes("JOB-49960"))).toBe(true), { timeout: 4000 });
         expect(ordersNarrowing()).toEqual(before);
+    });
+});
+
+/** Halls paged through the rail with `name` searchable (#1812). */
+const hallRows = { fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
+    const slice = $.let(Slice.bindRecords("spec.namedHalls", {
+        rows: {
+            source: Data.bindPaged(namedHalls, { indexes: ["named_halls_by_name", "named_halls_by_site"] }),
+            label: "Halls",
+            fields: { name: { label: "Hall" }, site: { label: "Site", hints: ["North", "South", "East"] } },
+            search: ["name"],
+        },
+    }));
+    const axis = $.const(Plan.axis({ window: { min: PRESS_WEEK, max: new Date("2026-10-08T00:00:00Z") }, resolution: "day" }));
+    return Plan({
+        axis, slice: { slice },
+        series: [Plan.series.resources(NamedHall, {
+            key: "halls", title: "Halls",
+            label: (hall, key) => hall.name.match({ some: (_$2, name) => name, none: () => key }),
+        })],
+    });
+}))) };
+
+describe("Search Records names a Plan row by its search field then its key (#1812)", () => {
+    test("shows Name · Key for matches by key and by name, falls back to key alone when unset or equal, and jumps to the picked row", async () => {
+        const { container: c } = await h.mount(hallRows);
+        await settle();
+        // Match by key: shows "Hall 23 · H23".
+        await paste(c, "H23");
+        await waitFor(() => expect(lines(c)).toEqual(["Hall 23 · H23"]), { timeout: 10_000 });
+        // Match by name prefix: shows "Hall 22 · H22" and "Hall 23 · H23".
+        await paste(c, "Hall 2");
+        await waitFor(() => expect(lines(c)).toEqual(["Hall 22 · H22", "Hall 23 · H23"]), { timeout: 10_000 });
+        // Match by exact name prefix "Hall 23" and pick it: jumps to Hall 23 and focuses its row.
+        await paste(c, "Hall 23");
+        await waitFor(() => expect(lines(c)).toEqual(["Hall 23 · H23"]), { timeout: 10_000 });
+        fireEvent.keyDown(input(c), { key: "Enter" });
+        await settle();
+        await waitFor(() => expect(document.activeElement?.closest("[role='row']")?.textContent ?? "").toContain("Hall 23"));
+        // Unset name (H00) and name equal to key (H99): show key alone without duplicating it.
+        await paste(c, "H00");
+        await waitFor(() => expect(lines(c)).toEqual(["H00"]), { timeout: 10_000 });
+        await paste(c, "H99");
+        await waitFor(() => expect(lines(c)).toEqual(["H99"]), { timeout: 10_000 });
     });
 });

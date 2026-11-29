@@ -60,8 +60,8 @@ export type PlanPart =
 /** The unit a horizon caption counts in — a time resolution, or a number axis's step. */
 export type PlanHorizonUnit = "hour" | "day" | "week" | "month" | "quarter" | "year" | "step";
 
-/** The period a horizon's bars count by (#1438). */
-export type PlanHorizonBucket = "month" | "quarter" | "year";
+/** The period a horizon's bars count by (#1438): a day or a week too over the record's totals (#1732). */
+export type PlanHorizonBucket = "day" | "week" | "month" | "quarter" | "year";
 
 /** A chart layer kind, as the chart's summary names it. */
 export type PlanChartLayerWord = "line" | "area" | "column" | "scatter" | "band";
@@ -189,6 +189,11 @@ export interface PlanMessages extends EditingMessages, TimeMessages, PagedLoadin
     /** What a source's Save notice counts (#1344) — the `rows` source's `row`, `rows`; an event kind's `print job event`: `kind` its name as running text writes it. */
     saveNoticeNoun: (p: { kind: string | undefined; n: number }) => string;
     /**
+     * What the rail counts the `rows` source in where each of its entries is a group, the rows beneath it its members —
+     * `groups`, or in the app's words `halls`: never the rows' own word, which there names the members a group holds.
+     */
+    groupsNoun: (p: { n: number }) => string;
+    /**
      * What the footer's loading line names a failed read of the event kinds' rows by (#1398, CL3): the kinds whose own
      * events it could not read, as the rail counts them — `print job events`, `print job events and stop events`
      * (`kinds` each kind's noun) — else, none of theirs failing, the rows.
@@ -204,21 +209,25 @@ export interface PlanMessages extends EditingMessages, TimeMessages, PagedLoadin
     narrowingFailed: (p: { name: string }) => string;
     /** The window could not be written into a source of the slice: its banner's title — on a time axis, its dates. */
     windowUnavailable: (p: { axis: PlanAxisWord }) => string;
+    /**
+     * What an event source's count is within while a choice narrows the rows, said after its noun in place of its total
+     * — `154,856 events in these dates`: the count is the window's, which a choice among the rows does not reach, and
+     * `of` its total beside the rows' own count would read as reached.
+     */
+    countWithin: (p: { axis: PlanAxisWord }) => string;
     /** A library tab the rail leaves no card — `No templates match the filters`; `name` an author's tab's name as running text writes it. */
     libraryNarrowed: (p: { tab: PlanLibraryTabWord; name: string }) => string;
     /** The line under it. */
     libraryNarrowedHint: (p: { tab: PlanLibraryTabWord; name: string }) => string;
 
-    // ── Too many events to draw (#1039) ────────────────────────────────────
-    /** The notice's title: a kind with more events in view than it draws, and no summary to shade them at this
-     *  resolution — `12,480 print job events in view`; `kind` its name as running text writes it. */
-    tooManyEvents: (p: { kind: string; n: number; count: string }) => string;
-    /** The notice's title for a kind whose count is no number of its events, a day index's (#1039) — `Print job events in
-     *  view: not counted`; `kind` its name as running text writes it. */
-    tooManyEventsNotCounted: (p: { kind: string }) => string;
-    /** The line under it: the resolution its summary shades at — `Too many to draw at this resolution: switch to month to
-     *  see where they fall`; `undefined`, it has none. */
-    tooManyEventsHint: (p: { resolution: string | undefined }) => string;
+    // ── Too many to show (#1039, #1739, #1799) ─────────────────────────────
+    /**
+     * The one line over what the Plan can show at no period it offers — where a coarser one shows it, its columns take that
+     * one themselves, and nothing is said: the event kinds with more events in view than it draws, and no totals to shade
+     * them at any period (`kinds`, their names as running text writes them), and the rows' own collections the same
+     * (`items`) — `Too many print jobs and items to show at once: pick a shorter range or narrow the filters.`
+     */
+    tooManyToShow: (p: { kinds: readonly string[]; items: boolean }) => string;
 
     // ── Too many links to draw (#1541, U10) ────────────────────────────────
     /** The notice's title: a link kind holding more links than are read — `10,001 flow links`; `kind` its name as running
@@ -306,8 +315,14 @@ export interface PlanMessages extends EditingMessages, TimeMessages, PagedLoadin
     inspectorRow: () => string;
     /** One of the gestures on what is selected. */
     inspectorAction: (p: { action: "duplicate" | "delete" }) => string;
+    /** Why Duplicate is off for a locked selection (#1815). */
+    inspectorDuplicateLocked: () => string;
+    /** Why Duplicate is off while edits cannot be recorded (#1815). */
+    inspectorDuplicateBusy: () => string;
     /** A step of the bulk edit's shift in time — `−1 d`, `+1 h`. */
     inspectorShift: (p: { by: -1 | 1; unit: "day" | "hour" }) => string;
+    /** A step of the bulk edit's shift on a number axis — `−1`, `+1`. */
+    inspectorShiftStep: (p: { by: -1 | 1; step: string }) => string;
     /** The bulk edit's shift in time: its steps' group's name. */
     inspectorShiftLabel: () => string;
     /** A row's measures at the bucket a click on its plot named — `At Tue, Oct 20`: `bucket` in the axis's words. */
@@ -320,10 +335,9 @@ export interface PlanMessages extends EditingMessages, TimeMessages, PagedLoadin
     inspectorStat: (p: { stat: PlanInspectorStat; n: number }) => string;
     /**
      * What a row's facts, or the window's, leave out (#1039), as one line: the kinds they count none of, too many of
-     * their events in view, none of them read — `Print jobs not counted: too many to draw at this resolution` — and the
-     * kinds whose events they count but whose hours they do not, none of them read — `Print job hours not counted: too
-     * many to draw at this resolution`; both, `Print jobs and Press check hours not counted: …`. `kinds` and `hours` are
-     * the kinds' names.
+     * their events in view, none of them read — `Print jobs not counted: too many in view` — and the kinds whose events
+     * they count but whose hours they do not, none of them read — `Print job hours not counted: too many in view`; both,
+     * `Print jobs and Press check hours not counted: …`. `kinds` and `hours` are the kinds' names.
      */
     inspectorNotCounted: (p: { kinds: readonly string[]; hours: readonly string[] }) => string;
     /** A hint when nothing is selected — three of them. */
@@ -354,11 +368,11 @@ export interface PlanMessages extends EditingMessages, TimeMessages, PagedLoadin
     // ── The horizon, the ruler, the axis in words ──────────────────────────
     /** The horizon strip's caption — `HORIZON · 26 WK`. */
     horizon: (p: { n: number; count: string; unit: PlanHorizonUnit }) => string;
-    /** The horizon strip's meta line (#1438) — `max 1,559 items / mo`: its largest bucket's count, and the period its buckets are. */
+    /** The horizon strip's meta line (#1438, #1818) — `max 1,559 events / mo`: its largest bucket's count, and the period its buckets are. */
     horizonMax: (p: { n: number; count: string; unit: PlanHorizonBucket }) => string;
     /** The horizon strip's meta line where nothing is in the horizon (#1438). */
     horizonNoData: () => string;
-    /** A horizon bucket's count, after its period in its tooltip (#1438) — `1,284 items`. */
+    /** A horizon bucket's count, after its period in its tooltip (#1438, #1818) — `1,284 events`. */
     horizonCount: (p: { n: number; count: string }) => string;
     /** The horizon brush's start handle, as a reader hears it (#1438). */
     horizonStart: () => string;
@@ -396,6 +410,20 @@ export interface PlanMessages extends EditingMessages, TimeMessages, PagedLoadin
      *  the one parent whose members span windows, #822) it is a short bar,
      *  never a count (#1398, CL13). */
     groupMeta: (p: { n: number; count: string }) => string;
+    /**
+     * What a group's row says of a column it counts the events beneath it in (#1716), on its hover and to a reader —
+     * `Oct 2026: 24 events — Print job 13, Paper delivery 5, Folding run 4, Trim 2`: `bucket` the column in words,
+     * `count` its events, each record's share where it counts more than one, by its kinds' names (`shares`, their counts
+     * formatted), and the kinds the viewer hides that it counts (`hidden`).
+     */
+    bandCount: (p: { bucket: string; n: number; count: string; shares: readonly { readonly names: string; readonly count: string }[]; hidden: readonly string[] }) => string;
+    /**
+     * What a group's row says of a record beneath it that it does not count (#1716), after a column's count — `Inspection
+     * not counted: no totals kept by hall`: `names` its kinds' names; `why` its source lists no totals led by the `fields`
+     * that name the row's group (`totals`), none at a period dividing the columns (`zoom`), or the filters choose what
+     * they cannot answer (`filters`).
+     */
+    bandNotCounted: (p: { names: string; why: "totals" | "zoom" | "filters"; fields: readonly string[] }) => string;
     // A run of rows not drawn yet says nothing (#1398, CL3); a failed one says so once, in the footer line's words
     // (`lineFailed`, `retryRange`, `PagedLoadingMessages`).
     /** A failed window's retry button. */
@@ -510,8 +538,12 @@ export interface PlanMessages extends EditingMessages, TimeMessages, PagedLoadin
     movedTimes: (p: { n: number; count: string }) => string;
     /** What an element's name says of one held where it is (#1541, U9), which its lock says by look — `locked`. */
     lockedWord: () => string;
+    /** What hovering a locked element says (#1815): why it does not move. */
+    lockedTip: () => string;
     /** A run bar's accessible name; `status` its status's own words (#1541), which its ring says by colour; `locked` the lock's word, on a locked one. */
     runName: (p: { label: string; span: string; state: string; quantity: string | undefined; moved: string | undefined; status: string | undefined; locked: string | undefined }) => string;
+    /** A run bar's hover tooltip (#1818) — its title, its machine/resource, and when it runs: `Brochure run · Press 100 · Nov 2, 2026 · 06:15–14:30`. */
+    runTooltip: (p: { label: string; where: string; when: string }) => string;
     /** A span row's decision diamond's accessible name. */
     decisionName: (p: { at: string; applied: boolean }) => string;
     /** A bucket tile's accessible name; `status` its status's own words (#1541). */
@@ -568,6 +600,18 @@ export interface PlanMessages extends EditingMessages, TimeMessages, PagedLoadin
     chartSummary: (p: { parts: readonly string[] }) => string;
     /** A chart row with no data layers. */
     chartNoData: () => string;
+    /** A named series of a chart row, on its legend's line (#1750) — `Output k sheets`: `unit` its axis's label, where
+     *  the axis names one. */
+    chartSeries: (p: { name: string; unit: string | undefined }) => string;
+    /** The value axis a series scales against, on its legend's line where its chart draws on both (#1750) — `left`. */
+    chartAxisSide: (p: { side: "left" | "right" }) => string;
+    /** A chart row's legend's last line, where the row has no room for every series (#1750) — `+2 more`; `every` where it
+     *  has room for this line alone, which then stands for every series — `3 series`. */
+    chartLegendMore: (p: { n: number; count: string; every: boolean }) => string;
+    /** What a series of a chart row reads at a bucket, in its readout (#1753) — `42 (38–46) k sheets`: `value` its
+     *  value there, `range` its band's ({@link PlanMessages.valueRange}), each formatted and `undefined` where it has
+     *  none; `unit` its axis's label, where the axis names one. */
+    chartReading: (p: { value: string | undefined; range: string | undefined; unit: string | undefined }) => string;
 
     // ── The live region (#819) ─────────────────────────────────────────────
     /** A row was selected. */
@@ -600,7 +644,7 @@ const HORIZON_UNIT: Record<PlanHorizonUnit, string> = {
     hour: "HR", day: "D", week: "WK", month: "MO", quarter: "Q", year: "YR", step: "STEPS",
 };
 
-const HORIZON_PER: Record<PlanHorizonBucket, string> = { month: "mo", quarter: "q", year: "yr" };
+const HORIZON_PER: Record<PlanHorizonBucket, string> = { day: "day", week: "wk", month: "mo", quarter: "q", year: "yr" };
 
 const STATE_WORD: Record<PlanStateWord, string> = {
     estimated: "estimated",
@@ -700,20 +744,19 @@ export const planMessages: PlanMessages = {
     footerPending: ({ count }) => `${count} pending`,
     footerSaved: ({ when }) => `saved ${when}`,
     saveNoticeNoun: ({ kind, n }) => (kind === undefined ? plural(n, "row", "rows") : `${kind} ${plural(n, "event", "events")}`),
+    groupsNoun: ({ n }) => plural(n, "group", "groups"),
     eventsFailedNoun: ({ kinds }) => (kinds.length === 0 ? "rows" : joined(kinds, "and")),
 
     narrowingUnavailable: ({ name }) => `${name.charAt(0).toUpperCase()}${name.slice(1)} results unavailable`,
     narrowingChanged: ({ name }) => `${name.charAt(0).toUpperCase()}${name.slice(1)} results changed; retry the narrowing.`,
     narrowingFailed: ({ name }) => `Could not load ${name} results`,
     windowUnavailable: ({ axis }) => (axis === "time" ? "Dates unavailable" : "Window unavailable"),
+    countWithin: ({ axis }) => (axis === "time" ? "in these dates" : "in this range"),
     libraryNarrowed: ({ tab, name }) => `No ${narrowedNoun(tab, name)} match the filters`,
     libraryNarrowedHint: ({ tab, name }) => `Change or clear the filters to see more ${narrowedNoun(tab, name)}.`,
 
-    tooManyEvents: ({ kind, n, count }) => `${count} ${kind} ${plural(n, "event", "events")} in view`,
-    tooManyEventsNotCounted: ({ kind }) => `${kind.charAt(0).toUpperCase()}${kind.slice(1)} events in view: not counted`,
-    tooManyEventsHint: ({ resolution }) => (resolution === undefined
-        ? "Too many to draw at this resolution: narrow the filters, or zoom in."
-        : `Too many to draw at this resolution: switch to ${resolution} to see where they fall.`),
+    tooManyToShow: ({ kinds, items }) =>
+        `Too many ${joined([...kinds.map(pluralName), ...(items ? ["items"] : [])], "and")} to show at once: pick a shorter range or narrow the filters.`,
     tooManyLinks: ({ kind, n, count }) => `${count} ${kind} ${plural(n, "link", "links")}`,
     tooManyLinksHint: () => "Too many to draw: none of them is shown.",
     toolsLabel: () => "Tools",
@@ -771,7 +814,10 @@ export const planMessages: PlanMessages = {
     inspectorUnassigned: () => "Unassigned",
     inspectorRow: () => "Row",
     inspectorAction: ({ action }) => (action === "duplicate" ? "Duplicate" : "Delete"),
+    inspectorDuplicateLocked: () => "Locked: can't be duplicated",
+    inspectorDuplicateBusy: () => "Can't duplicate right now",
     inspectorShift: ({ by, unit }) => `${by < 0 ? "−" : "+"}1 ${unit === "day" ? "d" : "h"}`,
+    inspectorShiftStep: ({ by, step }) => `${by < 0 ? "−" : "+"}${step}`,
     inspectorShiftLabel: () => "Shift",
     inspectorAt: ({ bucket }) => `At ${bucket}`,
     inspectorNoBucket: () => "Click the row's plot to read its measures at that bucket.",
@@ -780,7 +826,7 @@ export const planMessages: PlanMessages = {
         events: plural(n, "Event", "Events"), hours: "Hours", hoursInView: "Hours in view", backlog: "In backlog",
     })[stat],
     inspectorNotCounted: ({ kinds, hours }) =>
-        `${joined([...kinds.map(pluralName), ...hours.map((kind) => `${kind} hours`)], "and")} not counted: too many to draw at this resolution`,
+        `${joined([...kinds.map(pluralName), ...hours.map((kind) => `${kind} hours`)], "and")} not counted: too many in view`,
     inspectorHint: ({ n }) => (n === 1 ? "Click an event to see it here — Shift, ⌘ or Ctrl adds another."
         : n === 2 ? "Click a row's plot to see the row and its measures at that bucket."
             : "Esc clears what is selected."),
@@ -797,9 +843,9 @@ export const planMessages: PlanMessages = {
     inspectorLinks: ({ n, count }) => `${count} ${plural(n, "link", "links")}`,
 
     horizon: ({ count, unit }) => `HORIZON · ${count} ${HORIZON_UNIT[unit]}`,
-    horizonMax: ({ n, count, unit }) => `max ${count} ${plural(n, "item", "items")} / ${HORIZON_PER[unit]}`,
+    horizonMax: ({ n, count, unit }) => `max ${count} ${plural(n, "event", "events")} / ${HORIZON_PER[unit]}`,
     horizonNoData: () => "no data",
-    horizonCount: ({ n, count }) => `${count} ${plural(n, "item", "items")}`,
+    horizonCount: ({ n, count }) => `${count} ${plural(n, "event", "events")}`,
     horizonStart: () => "Window start",
     horizonWindow: () => "Window",
     horizonEnd: () => "Window end",
@@ -820,6 +866,13 @@ export const planMessages: PlanMessages = {
     expandControl: () => "Expand row",
 
     groupMeta: ({ n, count }) => `${count} ${plural(n, "row", "rows")}`,
+    bandCount: ({ bucket, n, count, shares, hidden }) => {
+        const by = shares.length > 1 ? ` — ${shares.map((share) => `${share.names} ${share.count}`).join(", ")}` : "";
+        const also = hidden.length > 0 ? `, hidden ${joined(hidden.map(lowerWord), "and")} among them` : "";
+        return `${bucket}: ${count} ${plural(n, "event", "events")}${by}${also}`;
+    },
+    bandNotCounted: ({ names, why, fields }) => `${names} not counted: ${why === "totals" ? `no totals kept by ${joined(fields, "and")}`
+        : why === "zoom" ? "no totals at this zoom" : "the filters choose what its totals can't answer"}`,
     retry: () => "Retry",
     moved: ({ count }) => `moved ×${count}`,
     rollupCaption: ({ count, quantity }) =>
@@ -875,7 +928,9 @@ export const planMessages: PlanMessages = {
     span: ({ from, to }) => `${from} – ${to}`,
     movedTimes: ({ n, count }) => `moved ${count} ${plural(n, "time", "times")}`,
     lockedWord: () => "locked",
+    lockedTip: () => "Locked: can't be moved, changed or deleted",
     runName: ({ label, span, state, quantity, moved, status, locked }) => listed([label, span, state, quantity, moved, status, locked]),
+    runTooltip: ({ label, where, when }) => [label, where, when].filter((p) => p !== "").join(" · "),
     decisionName: ({ at, applied }) => `Decision, ${at}, ${applied ? "applied" : "pending"}`,
     tileName: ({ label, bucket, lane, state, status, locked }) => listed([label ?? "Event", bucket, lane, state, status, locked]),
     chipName: ({ label, span, state, status, locked }) => listed([label, span, state, status, locked]),
@@ -910,6 +965,13 @@ export const planMessages: PlanMessages = {
     chartLayerEmpty: ({ layer }) => `${layer} no data in the window`,
     chartSummary: ({ parts }) => `Chart: ${parts.join("; ")}`,
     chartNoData: () => "Chart: no data",
+    chartSeries: ({ name, unit }) => (unit !== undefined && unit !== "" ? `${name} ${unit}` : name),
+    chartAxisSide: ({ side }) => side,
+    chartLegendMore: ({ count, every }) => (every ? `${count} series` : `+${count} more`),
+    chartReading: ({ value, range, unit }) => {
+        const reading = value === undefined ? range ?? "" : range === undefined ? value : `${value} (${range})`;
+        return unit !== undefined && unit !== "" ? `${reading} ${unit}` : reading;
+    },
 
     announceSelected: ({ label }) => `Selected ${label}`,
     announceEvents: ({ n, count }) => (n === 0 ? "No event selected" : `${count} ${plural(n, "event", "events")} selected`),
@@ -989,6 +1051,7 @@ export function planMessagesIn(parent: PlanMessages, v: PlanVocabulary): PlanMes
         groupMeta: (p) => (rows === undefined ? parent.groupMeta(p) : `${p.count} ${lowerWord(plural(p.n, rows.one, rows.other))}`),
         inspectorRow: () => rows?.one ?? parent.inspectorRow(),
         saveNoticeNoun: (p) => (p.kind === undefined && rows !== undefined ? lowerWord(plural(p.n, rows.one, rows.other)) : parent.saveNoticeNoun(p)),
+        groupsNoun: (p) => (groups === undefined ? parent.groupsNoun(p) : lowerWord(plural(p.n, groups.one, groups.other))),
         eventsFailedNoun: (p) => (p.kinds.length === 0 && rowsText !== undefined ? rowsText : parent.eventsFailedNoun(p)),
         announceAllRows: () => (rowsText === undefined ? parent.announceAllRows() : `Showing all ${rowsText}`),
         tabMeasures: () => measures?.other ?? parent.tabMeasures(),

@@ -651,6 +651,10 @@ export class RecordSliceSource<T> {
             if (this.askedRuns.length > MAX_ASKED) this.askedRuns.shift();
             reads.add(asked);
         }
+        // Only the runs this read asked for go into `byStart`: an earlier batch waited on for another run may hold a
+        // shorter or longer run at the same starting row (e.g. a period widening one resource's run while leaving
+        // another's unchanged), which must never overwrite the run this read asked for (#1808).
+        const wanted = new Map(runs.map((run) => [run.row, run.count]));
         const byStart = new Map<bigint, E[]>();
         let pending = false;
         for (const asked of reads) {
@@ -661,8 +665,9 @@ export class RecordSliceSource<T> {
             if (at >= 0) this.askedRuns.splice(at, 1);
             let offset = 0;
             for (const run of asked.runs) {
-                byStart.set(run.row, parts.value.slice(offset, offset + Number(run.count)));
-                offset += Number(run.count);
+                const count = Number(run.count);
+                if (wanted.get(run.row) === run.count) byStart.set(run.row, parts.value.slice(offset, offset + count));
+                offset += count;
             }
         }
         return pending ? undefined : byStart;

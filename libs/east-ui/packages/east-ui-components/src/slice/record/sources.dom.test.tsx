@@ -146,15 +146,17 @@ const headingCount = (dialog: HTMLElement, source: string) => dialog.querySelect
 const NOUNS = { lanes: "lanes", resources: "kilns" };
 
 /** The rail in one Toolbar, at its widest or its most folded form. */
-function Rail({ product, folded = false, persist, nouns = NOUNS, excludeFields }: {
+function Rail({ product, folded = false, persist, nouns = NOUNS, excludeFields, within: countWithin }: {
     product: Product; folded?: boolean; persist?: "session"; nouns?: Readonly<Record<string, string>> | null; excludeFields?: readonly string[];
+    within?: Readonly<Record<string, string>>;
 }) {
     const items = useRecordSlicesToolbarItems(product, { ...(nouns === null ? {} : { nouns }), ...(persist === undefined ? {} : { persist }),
-        ...(excludeFields === undefined ? {} : { excludeFields }) });
+        ...(excludeFields === undefined ? {} : { excludeFields }), ...(countWithin === undefined ? {} : { within: countWithin }) });
     return folded ? <>{items[0]!.forms.at(-1)}</> : <Toolbar items={items} />;
 }
-const show = (product: Product, props: { folded?: boolean; persist?: "session"; nouns?: Readonly<Record<string, string>> | null; excludeFields?: readonly string[] } = {}) =>
-    render(<ChakraProvider value={system}><Rail product={product} {...props} /></ChakraProvider>);
+const show = (product: Product, props: {
+    folded?: boolean; persist?: "session"; nouns?: Readonly<Record<string, string>> | null; excludeFields?: readonly string[]; within?: Readonly<Record<string, string>>;
+} = {}) => render(<ChakraProvider value={system}><Rail product={product} {...props} /></ChakraProvider>);
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); resetSlicePersistence(); window.sessionStorage.clear(); });
 
@@ -393,6 +395,16 @@ test("the summary counts a source in the host's noun, else its label as running 
     expect(document.querySelector("[data-record-slices-summary]")!.textContent).toBe("7 of 20 lanes·7 of 20 kilns");
 });
 
+test("a source the host says what its count is within reads its count and that — never `of` its total — and the others read as they did; told of none, it reads `of` its total again", () => {
+    const f = fixture();
+    narrowBoth(f);
+    const shown = show(f.product, { within: { resources: "in these dates" } });
+    const counted = (source: string) => document.querySelector(`[data-record-slices-summary] [data-record-slice-source="${source}"]`)?.textContent;
+    expect([counted("lanes"), counted("resources")]).toEqual(["7 of 20 lanes", "7 kilns in these dates"]);
+    shown.rerender(<ChakraProvider value={system}><Rail product={f.product} /></ChakraProvider>);
+    expect([counted("lanes"), counted("resources")]).toEqual(["7 of 20 lanes", "7 of 20 kilns"]);
+});
+
 test("a source with several fields is headed once, over its first; its fields stay in order under it", async () => {
     const f = fixture(new UIStore(), { lanes: { label: "Bays", icon: "warehouse", cover: true }, resources: { icon: "fire" } });
     show(f.product, { folded: true });
@@ -429,4 +441,57 @@ test("a page's scope is no choice of the viewer's (#1621): a scoped source is na
     await waitFor(() => expect(headingCount(screen.getByRole("dialog"), "lanes")!.textContent).toBe("12"));
     expect(activeCount(screen.getByRole("dialog"))).toBe("0 active");
     expect(f.lanes.read().where.get("dock")).toEqual(variant("values", ['"D-1"']));
+});
+
+test("a live field button names what is chosen — single value, first + count for several, prefix, and holds steady while its popover is open (#1819)", async () => {
+    const f = fixture();
+    show(f.product);
+    const chip = () => document.querySelector<HTMLElement>('[data-record-slice-source="lanes"][data-record-slice-field="area"]')!;
+    expect(chip().textContent).toBe("Area");
+    const user = userEvent.setup();
+    // While the popover is open, picking values does not resize or rename the trigger under the dialog.
+    await user.click(chip());
+    await user.click(await screen.findByRole("button", { name: "North 3" }));
+    expect(chip().textContent).toBe("Area");
+    // Once closed, the button names the chosen value.
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(chip().textContent).toBe("Area: North");
+    expect(chip().title).toBe("Area: North");
+    // Several chosen values show the first plus the remaining count, keeping the full list on title / aria-label.
+    act(() => { f.lanes.choose("area", ['"North"', '"South"']); });
+    expect(chip().textContent).toBe("Area: North +1");
+    expect(chip().title).toBe("Area: North, South");
+    expect(chip().getAttribute("aria-label")).toBe("Area: North, South");
+    // A prefix choice names the prefix with an ellipsis; clearing restores the bare field label.
+    act(() => { f.lanes.prefix("area", "No"); });
+    expect(chip().textContent).toBe("Area: No…");
+    act(() => { f.lanes.clear("area"); });
+    expect(chip().textContent).toBe("Area");
+});
+
+test("a folded summary chip names what is chosen once its popover closes, and holds steady while open (#1819)", async () => {
+    const f = fixture();
+    function SummaryChips() {
+        const items = useRecordSlicesToolbarItems(f.product, { nouns: NOUNS });
+        // Form 1 folds the first field (area) into its own summary chip (`show: "chips"`).
+        return <>{items[0]!.forms[1]}</>;
+    }
+    render(<ChakraProvider value={system}><SummaryChips /></ChakraProvider>);
+    const folded = () => document.querySelector<HTMLElement>('[data-slice-fold="field:lanes.area"]')!;
+    expect(folded().textContent).toBe("Area");
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: /^Filters:/ }));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Area" }));
+    await user.click(within(dialog).getByRole("button", { name: "North 3" }));
+    // Frozen while the Filters popover stays open.
+    expect(folded().textContent).toBe("Area");
+    await user.click(within(dialog).getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(folded().textContent).toBe("Area: North");
+    expect(folded().title).toBe("Area: North");
+    act(() => { f.lanes.choose("area", ['"North"', '"South"']); });
+    expect(folded().textContent).toBe("Area: North +1");
+    expect(folded().title).toBe("Area: North, South");
 });

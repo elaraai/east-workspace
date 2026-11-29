@@ -42,10 +42,10 @@ function lastInOrder(elements: ReadonlySet<Element>): Element | undefined {
 }
 
 /**
- * The list's side of paged demand (#812): one `IntersectionObserver` for the
- * whole list, which every row card and the load-more card enrol in through
- * the returned ref. Whenever what is on screen changes, the LAST row card
- * visible is reported as the viewport; the load-more card coming into view
+ * The list's side of paged demand (#812, #1813): one `IntersectionObserver` for
+ * the whole list, which every row card, group card and the load-more card enrol
+ * in through the returned ref. Whenever what is on screen changes, the LAST
+ * card visible is reported as the viewport; the load-more card coming into view
  * demands the next window. (A report that names the window the driver is
  * already on changes no state, so scrolling within a window re-renders
  * nothing.)
@@ -79,7 +79,8 @@ export function useListDemand(paging: PlanNarrowPaging | undefined): ((el: HTMLE
                 }
                 const demand = latest.current;
                 if (demand === undefined) return;
-                const key = lastInOrder(visible)?.getAttribute("data-plan-card");
+                const last = lastInOrder(visible);
+                const key = last?.getAttribute("data-plan-card") ?? last?.getAttribute("data-plan-groupcard");
                 if (key !== null && key !== undefined) demand.onViewport(key);
                 if (reachedEnd) demand.onLoadMore();
             });

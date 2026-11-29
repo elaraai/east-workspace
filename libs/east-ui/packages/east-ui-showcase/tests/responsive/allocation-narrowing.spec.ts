@@ -17,6 +17,7 @@ import { expect, type Locator } from "playwright/test";
 import { test } from "./kept-page";
 import { toolbarFaults } from "./builder-frame";
 import { open, size, token } from "./allocation-page";
+import { recordField } from "./record-slice";
 import { settled } from "./settle";
 
 /** The rail's chips, as `source.field`. */
@@ -35,8 +36,8 @@ const railFields = (frame: Locator) => frame.locator('[data-frame-slot="toolbar"
     return { fields: [...live, ...folded].sort(), named: /Area/.test(trigger) && /Kiln group/.test(trigger) && /Spec/.test(trigger) };
 });
 /** The frame wide enough for every chip of the rail live: three sources' six fields, their presets and their summary; and a page wide enough for it. */
-const WIDE = 2400;
-const WIDE_PAGE = 2800;
+const WIDE = 2600;
+const WIDE_PAGE = 3000;
 const summary = (frame: Locator) => frame.locator('[data-frame-slot="toolbar"] [data-record-slices-summary]').first();
 
 for (const theme of ["light", "dark"] as const) {
@@ -80,14 +81,14 @@ for (const theme of ["light", "dark"] as const) {
         // Nothing of the bays, the kilns or the arrivals narrowed: the summary names the bins alone, the day's window holding 26 of the record's 33.
         await expect(summary(frame)).toHaveText("26 of 33 bin events");
         expect(new Set(await lanes())).toEqual(new Set(["B-1", "B-2", "B-3"]));
-        await frame.locator('[data-frame-slot="toolbar"] [data-record-slice-source="bays"][data-record-slice-field="area"]').first().click();
-        await page.getByRole("button", { name: "North 2" }).click();
+        const areaEditor = await recordField(page, frame, "area", "bays");
+        await areaEditor.getByRole("button", { name: "North 2" }).click();
         await page.keyboard.press("Escape");
         await settled(page);
         await expect(summary(frame)).toHaveText("26 of 33 bin events·2 of 3 lanes");
         // A second source narrowed: each count in the shared count's type, on one line, the dot between them quieter.
-        await frame.locator('[data-frame-slot="toolbar"] [data-record-slice-source="kilns"][data-record-slice-field="group"]').first().click();
-        await page.getByRole("button", { name: /^Hall A/ }).first().click();
+        const groupEditor = await recordField(page, frame, "group", "kilns");
+        await groupEditor.getByRole("button", { name: /^Hall A/ }).first().click();
         await page.keyboard.press("Escape");
         await settled(page);
         await expect(summary(frame)).toHaveText("26 of 33 bin events·2 of 3 lanes·10 of 33 resources");
@@ -158,8 +159,8 @@ for (const theme of ["light", "dark"] as const) {
         const frame = entry.locator("[data-allocation-frame]").first();
         const start = frame.locator('[data-frame-slot="start"]');
         const choose = async (source: string, field: string, value: RegExp) => {
-            await frame.locator(`[data-frame-slot="toolbar"] [data-record-slice-source="${source}"][data-record-slice-field="${field}"]`).first().click();
-            await page.getByRole("button", { name: value }).first().click();
+            const editor = await recordField(page, frame, field, source);
+            await editor.getByRole("button", { name: value }).first().click();
             await page.keyboard.press("Escape");
             await settled(page);
         };

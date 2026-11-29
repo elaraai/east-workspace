@@ -54,7 +54,7 @@ const ISSUE_WASH = "color-mix(in srgb, {colors.status.warn} 17%, {colors.bg.surf
 
 export const fieldFormSlotRecipe = defineSlotRecipe({
     className: "elara-field-form",
-    slots: ["root", "group", "groupHead", "groupFields", "field", "block", "line", "control", "side", "items", "item", "lines", "lineLabel", "lineChoices", "lineValue", "lineHelp"],
+    slots: ["root", "group", "groupHead", "groupFields", "field", "block", "line", "control", "value", "side", "items", "item", "lines", "lineLabel", "lineChoices", "lineValue", "lineHelp"],
     base: {
         root: {
             display: "flex",
@@ -165,6 +165,7 @@ export const fieldFormSlotRecipe = defineSlotRecipe({
             minHeight: fieldHeights.md,
             _coarse: { minHeight: "44px" },
             "& [role=radiogroup] > *": { flexWrap: "wrap", rowGap: "{spacing.1}" },
+            "& [data-scope=radio-group][data-part=item-text]": { whiteSpace: "nowrap" },
         },
         /* Read only: the choice made, where the radios would be, on the same line. */
         lineValue: {
@@ -203,6 +204,20 @@ export const fieldFormSlotRecipe = defineSlotRecipe({
             flex: "1 1 0",
             minWidth: 0,
             "& input": { textOverflow: "ellipsis" },
+            // Horizontal radios wrap cleanly onto a second row instead of splitting multi-word labels mid-label.
+            "& [role=radiogroup] > *": { flexWrap: "wrap", rowGap: "{spacing.2}" },
+            "& [data-scope=radio-group][data-part=item-text]": { whiteSpace: "nowrap" },
+        },
+        /* Read only: the value printed as plain text, not an input box (#1815). */
+        value: {
+            display: "block",
+            minWidth: 0,
+            maxWidth: "100%",
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            whiteSpace: "nowrap",
+            fontSize: "body",
+            color: "fg",
         },
         side: {
             display: "flex",

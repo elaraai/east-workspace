@@ -361,12 +361,24 @@ const windowSearches = (request: E3Request): boolean => request.kind === "find" 
     && request.query.get("index") === "plan_print_jobs_by_time";
 /** The requests made of the jobs' record since the request log held `from`. */
 const jobsSince = (from: number): E3Request[] => h.requests().slice(from).filter((request) => request.dataset === JOBS);
-/** The toolbar's step to the next day. */
-const nextDay = (c: HTMLElement) => toolbar(c).getByRole("button", { name: "Next day" });
+/** The toolbar's step to the next window: the four weeks of days after the ones in view. */
+const nextWindow = (c: HTMLElement) => toolbar(c).getByRole<HTMLButtonElement>("button", { name: "Next 28 days" });
+/**
+ * Another planner's job on the last Sunday of November: the dates the works knows of run on to it, so the toolbar's
+ * step goes on to the four weeks after the ones a canvas opens on — it stops where the dates do (#1740).
+ */
+async function jobLateInNovember() {
+    const jobs = new Map(await h.read(events.planPrintJobs));
+    jobs.set("J-9001", {
+        title: "Year planner", start: some(new Date("2026-11-29T06:00:00Z")), end: some(new Date("2026-11-29T10:00:00Z")), press: some("a1"),
+        state: variant("confirmed", null), sheets: 32000.0, customer: "Alder & Finch", stock: variant("coated", null), due: none,
+    });
+    await h.patch(events.planPrintJobs, jobs);
+}
 
 /**
  * The print works' jobs, read a window at a time behind their rail, on a canvas that zooms — the day, the week, the
- * month and the quarter — with the print works' optimiser. A Plan zooms through its rail, which keeps the resolution.
+ * month and the quarter — with the print works' optimiser. A Plan zooms through its rail, which keeps the window.
  */
 const zooming = { fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
     const presses = $.const(Record.bind(events.planPrintPresses, []));
@@ -417,11 +429,14 @@ describe("the period a run is asked of (rule 1)", () => {
             await settle();
             return [request.period.type, instant(request.from), instant(request.to)];
         };
-        // The window the app gave, in days and in weeks: four weeks from Mon 5 Oct.
+        // The window the app gave, four weeks from Mon 5 Oct: its columns days.
         expect(await asked()).toEqual(["day", "2026-10-05T00:00:00.000", "2026-11-02T00:00:00.000"]);
+        // A period pressed is its preset, whole periods from the one the 5th is in, inside the dates the works knows
+        // of (#1740, ruled 29 Nov 2026) — its jobs' and the window the app gave, those four weeks: the weeks are all of them.
         await zoomTo("week");
         expect(await asked()).toEqual(["week", "2026-10-05T00:00:00.000", "2026-11-02T00:00:00.000"]);
-        // Zoomed out, the window is whole units of the axis: the months it touches, then their quarter.
+        // Zoomed out, the window is whole units of the axis, from the start of the one the 5th is in to the end of
+        // the one the dates end in: October and November, then the one quarter — never on past the jobs' own dates.
         await zoomTo("month");
         expect(await asked()).toEqual(["month", "2026-10-01T00:00:00.000", "2026-12-01T00:00:00.000"]);
         await zoomTo("quarter");
@@ -430,14 +445,16 @@ describe("the period a run is asked of (rule 1)", () => {
 });
 
 describe("the eye waits on nothing the canvas reads (rule 6)", () => {
-    test("over jobs read a window at a time, the eye is on while the next day's window is still on its way, and a click asks e3 nothing of the jobs for its request: the call alone", async () => {
+    test("over jobs read a window at a time, the eye is on while the next window is still on its way, and a click asks e3 nothing of the jobs for its request: the call alone", async () => {
+        await jobLateInNovember();
         const { container } = await h.mount(windowed);
         await waitFor(() => expect(backlogCount(container)).toBeGreaterThan(0), { timeout: 10_000 });
-        // The next day's reads: the rows' window over the range the canvas reads, held — the canvas waits for it.
-        const rowsWindow = h.e3.hold(windowFrom(new Date("2026-10-04T00:00:00Z")));
+        // The next window's reads — the four weeks from 2 November: the rows' window over the range the canvas reads, held — the canvas waits for it.
+        const rowsWindow = h.e3.hold(windowFrom(new Date("2026-10-31T00:00:00Z")));
         const hold = calls.hold();
         try {
-            await press(nextDay(container));
+            await waitFor(() => expect(nextWindow(container).disabled).toBe(false));
+            await press(nextWindow(container));
             await waitFor(() => expect(rowsWindow.held).toBeGreaterThan(0));
             // The eye waits for none of it.
             expect(eye(container)!.disabled).toBe(false);
@@ -578,14 +595,16 @@ const twoKinds = { fn: East.function([], UIComponentType, (_$) => Reactive.Root(
 
 describe("an event kind's window that fails, on the footer's line (#1398)", () => {
     test("beside another kind, the line names the kind whose window failed — `Couldn't read crew shift events`, never the jobs — with Retry, which asks e3 again at once; once the shifts land the line goes quiet", async () => {
+        await jobLateInNovember();
         const { container } = await h.mount(twoKinds);
         await settle();
         expect(line(container).hasAttribute("data-idle")).toBe(true);
-        // The shifts' window over the range the canvas reads after a step to the next day: refused.
-        const failing = shiftsFrom(new Date("2026-10-04T00:00:00Z"));
+        // The shifts' window over the range the canvas reads after a step to the next window, the four weeks from 2 November: refused.
+        const failing = shiftsFrom(new Date("2026-10-31T00:00:00Z"));
         const restore = h.e3.fail(failing);
         try {
-            await press(nextDay(container));
+            expect(nextWindow(container).disabled).toBe(false);
+            await press(nextWindow(container));
             expect([line(container).hasAttribute("data-failed"), line(container).querySelector("[data-line-text]")?.textContent])
                 .toEqual([true, "Couldn't read crew shift events"]);
             expect(line(container).getAttribute("title")).toContain(SHIFTS);

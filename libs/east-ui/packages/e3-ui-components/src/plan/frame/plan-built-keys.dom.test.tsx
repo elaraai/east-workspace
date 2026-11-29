@@ -50,7 +50,23 @@ const customerBox = (c: HTMLElement) => within(pane(c).querySelector<HTMLElement
 /** What the customer's field reads: its label, and under it why it refused an edit. */
 const customerField = (c: HTMLElement) => pane(c).querySelector("[data-inspector-fields='form'] [data-field='customer']")!.textContent;
 /** Whether Duplicate is off for the selected event. */
-const duplicateOff = (c: HTMLElement) => pane(c).querySelector<HTMLButtonElement>('[data-inspector-action="duplicate"]')!.disabled;
+const duplicateButton = (c: HTMLElement) => pane(c).querySelector<HTMLButtonElement>('[data-inspector-action="duplicate"]')!;
+const duplicateOff = (c: HTMLElement) => duplicateButton(c).disabled;
+/** Hovers Duplicate (via its wrapper span when disabled) and waits for its tooltip text (#1815). */
+async function hoverDuplicateTip(c: HTMLElement): Promise<string | null> {
+    const button = duplicateButton(c);
+    const trigger = button.closest<HTMLElement>("[data-inspector-disabled]") ?? button;
+    fireEvent.pointerEnter(trigger, { pointerType: "mouse" });
+    fireEvent.pointerMove(trigger, { pointerType: "mouse" });
+    fireEvent.pointerOver(trigger, { pointerType: "mouse" });
+    fireEvent.mouseOver(trigger);
+    await waitFor(() => expect(document.querySelector('[data-inspector-tip="duplicate"]')).not.toBeNull(), { timeout: 2_000 });
+    const text = document.querySelector('[data-inspector-tip="duplicate"]')?.textContent ?? null;
+    fireEvent.pointerOut(trigger, { pointerType: "mouse" });
+    fireEvent.pointerLeave(trigger, { pointerType: "mouse" });
+    fireEvent.mouseOut(trigger);
+    return text;
+}
 /** How many changes wait on Save, as the footer says it. */
 const pending = (c: HTMLElement) => slot(c, "footer")!.querySelector('[data-plan-count="pending"]')?.textContent ?? null;
 /** Presses one of the history's buttons, by its name, and lets what it starts settle. */
@@ -85,8 +101,9 @@ describe("a Plan whose event kind builds each event's key from its row", () => {
         // Three changes wait on Save: the job, one change — never the job removed and the job added — and its two flows.
         expect(pending(c)).toBe("3 pending");
         expect([job(c, "Quay Books")!.getAttribute("aria-pressed"), customerBox(c).getAttribute("value")]).toEqual(["true", "Quay Books"]);
-        // Its copy would build the key it now stands under: Duplicate is off.
+        // Its copy would build the key it now stands under: Duplicate is off, and hovering explains why (#1815).
         expect(duplicateOff(c)).toBe(true);
+        expect(await hoverDuplicateTip(c)).toBe('Another print job is keyed "Quay Books" already');
         // One step: Undo puts the job back under J-2001, and nothing is left to save — the job selected still, under the key
         // it is back under, the inspector on it.
         await press(c, editingMessages.undo());
@@ -179,6 +196,9 @@ describe("a Plan over rows read a page at a time, its jobs keyed by a variant (e
             fireEvent.click(bar()!);
             await settle();
             expect(inspected(c)).toBe("Trade price list");
+            // Keyed by a variant with no newKey rule: Duplicate is off and hovering explains why in plain words (#1815).
+            expect(duplicateOff(c)).toBe(true);
+            expect(await hoverDuplicateTip(c)).toBe("No key can be made for this print job");
             await carryRun(bar()!, { key: "ArrowRight" });
             expect([bar()!.hasAttribute("data-draft"), pending(c)]).toEqual([true, "1 pending"]);
             await press(c, editingMessages.apply());

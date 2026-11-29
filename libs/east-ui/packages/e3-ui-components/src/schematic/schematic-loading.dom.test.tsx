@@ -262,12 +262,12 @@ test("a selected rack's details read again — another session's commit — are 
     const fields = [...details.querySelectorAll("[data-field]")];
     expect(fields.map((field) => field.getAttribute("data-field"))).toEqual(["kw", "capacity", "alarm"]);
     expect(fields.every((field) => field.querySelector("[data-shape]") !== null)).toBe(true);
-    expect(details.querySelector("input")).toBeNull();
+    expect(details.querySelector("input, [data-field-value]")).toBeNull();
     // The card's bar stands in, as it was drawn: a new revision's read marks nothing it has read.
     expect(card(container, "racks", "A05")!.querySelector("[data-meter]:not([data-pending])")).not.toBeNull();
     await act(async () => { held.release(); });
     await settle();
-    await waitFor(() => expect(pane.querySelector("[data-inspector-fields='details']:not([data-pending]) input")).not.toBeNull());
+    await waitFor(() => expect(pane.querySelector("[data-inspector-fields='details']:not([data-pending]) [data-field-value]")).not.toBeNull());
     await waitFor(() => expect(lineOf(container).hasAttribute("data-idle")).toBe(true));
 });
 

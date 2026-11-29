@@ -11,7 +11,7 @@
  * live affordances, the summary chips, the folded trigger, the editor's
  * popover and a phone's Filters button and view.
  */
-import { Fragment, useContext, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode, type Ref } from "react";
+import { Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode, type Ref } from "react";
 import { createPortal } from "react-dom";
 import { Accordion, Box, chakra, useRecipe } from "@chakra-ui/react";
 import { useSlotStyles, type SlotStyles } from "../../theme/slot-styles.js";
@@ -20,6 +20,7 @@ import { faFilter, faChevronDown } from "@fortawesome/free-solid-svg-icons";
 import type { IconProp } from "@fortawesome/fontawesome-svg-core";
 import type { ToolbarItem } from "../../toolbar/index.js";
 import { foldedAt, useRail, type RailAffordance, type RailCluster, type RailClusterState, type RailForm } from "../../toolbar/rail/index.js";
+import { usePressWait } from "../../pointer/press-wait.js";
 import { SliceDensityContext } from "../density.js";
 import { SliceEditPopover } from "../edit/index.js";
 import { SliceClearButton } from "../choice.js";
@@ -39,6 +40,8 @@ export interface SliceRailDescriptor extends RailAffordance {
     icon: IconProp;
     label: string;
     text: string;
+    /** Concise active button label (`Hall: Hall 23`, `Site: North +1`), shown on a folded summary chip while active (#1819). */
+    chipLabel?: string;
     /** Its choice alone, while it holds one (`Ready`, `Nov 2 – Nov 8`): what a phone's Filters view says beside its label; `text` where none is given. */
     choice?: string;
     /** Data attributes naming what its section edits; a record field's by default. */
@@ -157,6 +160,62 @@ function RailPhoneFilters({ model, kinds, open, onOpenChange, button, popover }:
     );
 }
 
+/**
+ * Summary chips inside the folded trigger (#1819): each active affordance shows
+ * its concise `chipLabel` when given (`Hall: Hall 23`, `Site: North +1`), while
+ * freezing its displayed chips while the popover is open so editing a filter
+ * never resizes the trigger or shifts the open dialog (#1673).
+ */
+function FoldedChips({ descriptors, show, open }: {
+    descriptors: readonly SliceRailDescriptor[];
+    show: RailForm["show"];
+    open: boolean;
+}) {
+    const chip = useRecipe({ key: "chip" });
+    const afterPress = usePressWait();
+    const letGo = useRef<() => void>(() => undefined);
+    const [frozen, setFrozen] = useState<readonly SliceRailDescriptor[] | null>(null);
+    useLayoutEffect(() => {
+        if (open) {
+            letGo.current();
+            setFrozen((was) => was ?? descriptors);
+            return;
+        }
+        letGo.current = afterPress(() => setFrozen(null));
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- freeze the trigger's displayed chips as they stood when the popover opened
+    }, [open]);
+    useLayoutEffect(() => () => letGo.current(), []);
+    const shown = frozen ?? descriptors;
+    if (show === "chips") {
+        return <>{shown.map((d, i) => {
+            const cut = d.active && d.chipLabel !== undefined;
+            return (
+                <Box key={`fold-${d.kind}-${i}`} as="span" css={chip({ tone: d.active ? "brand" : "neutral" })}
+                    title={d.text} data-slice-fold={d.kind} data-chip-cut={cut ? "" : undefined}>
+                    <FontAwesomeIcon icon={d.icon} data-chip-icon="" />
+                    <Box as="span">{cut ? d.chipLabel : d.label}</Box>
+                </Box>
+            );
+        })}</>;
+    }
+    const labels = shown.map((d) => d.text);
+    const anyActive = shown.some((d) => d.active);
+    if (show === "icon" || show === "bare") {
+        return (
+            <Box key="icon" as="span" css={chip({ tone: anyActive ? "brand" : "neutral" })}
+                title={labels.length > 0 ? labels.join(" · ") : "Slice"} data-rail-rung="icon">
+                <FontAwesomeIcon icon={faFilter} data-chip-icon="" />
+            </Box>
+        );
+    }
+    return (
+        <Box key="all" as="span" css={chip({ tone: anyActive ? "brand" : "neutral" })} data-slice-fold="all">
+            <FontAwesomeIcon icon={faFilter} data-chip-icon="" />
+            <Box as="span">Filters</Box>
+        </Box>
+    );
+}
+
 /** One cluster of the rail — one item of the shared toolbar: the rail engine's. */
 export type { RailCluster as SliceRailClusterSpec } from "../../toolbar/rail/index.js";
 
@@ -179,12 +238,11 @@ export type { RailCluster as SliceRailClusterSpec } from "../../toolbar/rail/ind
 export function useSliceRailItems(model: SliceRailModel | undefined, clusters: ReadonlyArray<RailCluster>): ToolbarItem[] {
     const styles = useSlotStyles("sliceFrame");
     const phoneStyles = useSlotStyles("toolbarPhone");
-    const chip = useRecipe({ key: "chip" });
     const btn = useRecipe({ key: "button" });
     // Every slice change can move what the rail shows — the chips, their words. The editor is the terminal surface:
     // every affordance of the cluster flat, in `editor` density, complete however far the cluster has folded.
     const rail = useRail(model, clusters);
-    return useMemo(() => railItems(model, rail, styles, phoneStyles, chip, btn), [model, rail, styles, phoneStyles, chip, btn]);
+    return useMemo(() => railItems(model, rail, styles, phoneStyles, btn), [model, rail, styles, phoneStyles, btn]);
 }
 
 /** The rail's items, drawn from its model and the engine's forms — what {@link useSliceRailItems} keeps while they hold. */
@@ -193,51 +251,16 @@ function railItems(
     rail: ReadonlyArray<RailClusterState>,
     styles: SlotStyles,
     phoneStyles: SlotStyles,
-    chip: ReturnType<typeof useRecipe>,
     btn: ReturnType<typeof useRecipe>,
 ): ToolbarItem[] {
     if (model === undefined) return [];
     const { version, activeCount } = model;
 
-    const summaryChip = (key: string, d: SliceRailDescriptor): ReactNode => (
-        <Box key={key} as="span" css={chip({ tone: d.active ? "brand" : "neutral" })} data-slice-fold={d.kind}>
-            <FontAwesomeIcon icon={d.icon} data-chip-icon="" />
-            <Box as="span">{d.label}</Box>
-        </Box>
-    );
-
     return rail.map(({ cluster, forms, ranks, every, held, open, set, setOpen, hold }): ToolbarItem => {
         const kinds = cluster.kinds;
 
-        // The affordances a form folds, as the engine orders them: labels and ordering independent of selections, so
-        // changing a filter never resizes its trigger or moves the open popover.
+        // The affordances a form folds, as the engine orders them; FoldedChips freezes what is drawn while open.
         const folded = (form: RailForm): SliceRailDescriptor[] => foldedAt(form).map((i) => model.describe(kinds[i]!));
-
-        // What the folded families show: their summary chips in fold order;
-        // at the terminal form a stable Filters label; past it the icon
-        // alone — at the row's floor without the caret too. The accessible
-        // name and editor retain the selected values.
-        const trigger = (form: RailForm): ReactNode => {
-            if (form.show === "chips") {
-                return foldedAt(form).map((i) => {
-                    const d = model.describe(kinds[i]!);
-                    return summaryChip(`fold-${d.kind}-${i}`, d);
-                });
-            }
-            const descriptors = folded(form);
-            const labels = descriptors.map((d) => d.text);
-            const anyActive = descriptors.some((d) => d.active);
-            const icon = faFilter;
-            if (form.show === "icon" || form.show === "bare") {
-                return (
-                    <Box key="icon" as="span" css={chip({ tone: anyActive ? "brand" : "neutral" })}
-                        title={labels.length > 0 ? labels.join(" · ") : "Slice"} data-rail-rung="icon">
-                        <FontAwesomeIcon icon={icon} data-chip-icon="" />
-                    </Box>
-                );
-            }
-            return summaryChip("all", { kind: "all", label: "Filters", icon, text: "Filters", active: anyActive });
-        };
 
         const editor = (form: RailForm, button?: ReactElement): ReactNode => (
             <SliceEditPopover
@@ -255,7 +278,7 @@ function railItems(
                     // One button, named for what it folds (#1231) — the icon alone draws no words.
                     <chakra.button type="button" css={styles.railTrigger} data-slot="railTrigger"
                         aria-label={`Filters: ${folded(form).map((d) => d.text).join(" · ")}`}>
-                        {trigger(form)}
+                        <FoldedChips descriptors={folded(form)} show={form.show} open={open} />
                         {form.show !== "bare" && <FontAwesomeIcon icon={faChevronDown} data-rail-caret="" />}
                     </chakra.button>
                 )}

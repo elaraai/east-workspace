@@ -4,7 +4,7 @@
  */
 
 /** Record narrowing controls on the existing Slice popover and toolbar ladder. */
-import { Fragment, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Box, Button, Skeleton, useSlotRecipe } from "@chakra-ui/react";
 import { faCalendar, faFilter, faMagnifyingGlass, faUsers } from "@fortawesome/free-solid-svg-icons";
 import type { IconName, IconPrefix, IconProp } from "@fortawesome/fontawesome-svg-core";
@@ -20,14 +20,16 @@ import { narrowedCount } from "../../collections/library/count.js";
 import type { ToolbarItem } from "../../toolbar/index.js";
 import { enableRecordSlicePersistence } from "../../platform/slice/record.js";
 import type { SlicePersistMode } from "../../platform/slice/index.js";
+import { usePressWait } from "../../pointer/press-wait.js";
 import { SliceEditPopover } from "../edit/index.js";
+import { SliceRailHold } from "../rail/hold.js";
 import { useSliceRailItems, type SliceRailDescriptor } from "../rail/toolbar.js";
 import { SUMMARY_RANK } from "../../toolbar/rail/index.js";
 import { useSliceReactivity, useSlicesReactivity } from "../use-slice-reactivity.js";
 import { useSliceDensity } from "../density.js";
 import { useSlotStyles } from "../../theme/slot-styles.js";
 import { PRESETS, presetAnchor, presetWindow } from "../range/presets.js";
-import { printRecordChoice, readRecordChoice, recordChoiceLabel, recordChoiceSummary, recordValueLabel } from "./value.js";
+import { printRecordChoice, readRecordChoice, recordChoiceChipLabel, recordChoiceLabel, recordChoiceSummary, recordValueLabel } from "./value.js";
 
 type Bind = ValueTypeOf<RecordSliceBindType>;
 type Product = ValueTypeOf<RecordSlicesBindType>;
@@ -114,14 +116,19 @@ type SourceCounts = { ok: true; count: option<bigint>; total: option<bigint>; na
  * of it. One that could not be read says so, with its source's Retry. On a
  * scoped page a source counts out of the rows its page's scope holds, and the
  * scope alone is no narrowing (#1621): nothing is said of it until a choice is
- * made.
+ * made. A source the host says what its count is `within` is counted in those
+ * words in place of its total (`154,856 events in these dates`): a count
+ * another source's narrowing beside it does not reach, which `of` its total
+ * would read as reached.
  *
  * @param slices - The product's handle
  * @param nouns - The host's noun counting each source, by its name
  * @param except - Sources counted elsewhere — each in its heading in the rail's editor — and so not on this line
+ * @param within - What a source's count is within, said after its noun in place of its total, by the source's name
  */
-export function RecordSlicesSummary({ slices, nouns, except, whole = false }: {
+export function RecordSlicesSummary({ slices, nouns, except, within, whole = false }: {
     slices: Product; nouns?: Readonly<Record<string, string>> | undefined; except?: readonly string[] | undefined;
+    within?: Readonly<Record<string, string>> | undefined;
     /** While no narrowing hides rows of any source, the first source's whole count (`3 orders`): a phone's count line
      *  (`Mobile Builder Frame Spec.md` FR2), which always says what the view holds. */
     whole?: boolean | undefined;
@@ -171,7 +178,8 @@ export function RecordSlicesSummary({ slices, nouns, except, whole = false }: {
             {i > 0 && <Box as="span" css={styles.choiceCountsGap} aria-hidden="true">·</Box>}
             <span data-record-slice-source={shown.part.source}>{shown.failed
                 ? <RecordSliceFailure slice={shown.part.slice} message="Could not load count" />
-                : <SliceCountSummary count={shown.count} total={shown.total} noun={recordSliceNoun(shown.part, nouns, locale)} />}</span>
+                : <SliceCountSummary count={shown.count} total={shown.total} noun={recordSliceNoun(shown.part, nouns, locale)}
+                    within={within?.[shown.part.source]} />}</span>
         </Fragment>)}
     </Box>;
 }
@@ -248,6 +256,7 @@ function KnownValues({ slice, field, run }: { slice: Bind; field: Field; run: (a
 
 function StringSearch({ slice, field, run }: { slice: Bind; field: Field; run: (action: () => unknown) => void }) {
     const choice = slice.read().where.get(field.fieldId);
+    const chosen = choice?.type === "values" ? choice.value : [];
     const external = choice?.type === "prefix" ? choice.value : choice?.type === "values" && choice.value[0] !== undefined
         ? readRecordChoice(field, choice.value[0]) as string | undefined ?? "" : "";
     const [text, setText] = useState(external);
@@ -256,6 +265,8 @@ function StringSearch({ slice, field, run }: { slice: Bind; field: Field; run: (
     useEffect(() => { const timer = setTimeout(() => setQuery(text), SEARCH_DELAY_MS); return () => clearTimeout(timer); }, [text]);
     const words = useFormatters();
     const styles = useSlotRecipe({ key: "sliceEdit" })();
+    // In a phone's Filters view, its values are 44px rows (`Mobile Filters Spec.md` SL7).
+    const rows = useContext(SliceFiltersViewContext);
     // An exact value the narrowing cannot take yet: what to choose first, which the box says in place of its matches.
     const exact = proposalFor(slice, field, variant("values", [printRecordChoice(field, query)]), words);
     const blocked = exact.disabled;
@@ -275,6 +286,9 @@ function StringSearch({ slice, field, run }: { slice: Bind; field: Field; run: (
             ...proposalFor(slice, field, variant("values", [value.value]), words) })),
         ...(prefix === undefined ? [] : [{ value: "prefix", label: `All starting with “${text}”`, ...prefix }]),
     ];
+    // Values already shown by KnownValues (e.g. optional Unset) are not repeated in the initial suggestion list.
+    const known = new Set(field.values.map(v => v.value));
+    const listed = suggestions.filter(value => !known.has(value.value));
     const choose = (id: string) => run(() => {
         if (!items.some(item => item.value === id && !item.disabled)) return;
         if (id === "prefix") slice.prefix(field.fieldId, text);
@@ -284,6 +298,24 @@ function StringSearch({ slice, field, run }: { slice: Bind; field: Field; run: (
             slice.choose(field.fieldId, [literal]);
         }
     });
+    const pickListed = (literal: string) => run(() => {
+        const current = slice.read().where.get(field.fieldId);
+        const currentChosen = current?.type === "values" ? current.value : [];
+        if (currentChosen.includes(literal)) {
+            const rest = currentChosen.filter(v => v !== literal);
+            if (rest.length === 0) {
+                setText("");
+                setQuery("");
+                slice.clear(field.fieldId);
+            } else {
+                setText(readRecordChoice(field, rest[0]!) as string);
+                slice.choose(field.fieldId, rest);
+            }
+            return;
+        }
+        setText(readRecordChoice(field, literal) as string);
+        slice.choose(field.fieldId, [literal]);
+    });
     return <>
         <SliceSearchInput text={text} placeholder={`Search ${field.label.toLocaleLowerCase(words.locale)}…`}
             busy={pending} emptyText={pending ? "Searching…" : blocked ? chooseFirst : "No matching values"}
@@ -291,6 +323,14 @@ function StringSearch({ slice, field, run }: { slice: Bind; field: Field; run: (
             onInput={next => { setText(next); if (next === "") queueMicrotask(() => run(() => slice.clear(field.fieldId))); }}
             onSelect={id => queueMicrotask(() => choose(id))}
             {...(prefix !== undefined && !prefix.disabled ? { onSubmit: () => queueMicrotask(() => choose("prefix")) } : {})} />
+        {listed.length > 0 && <SliceChoiceGroup choices={listed.map(value => {
+            const active = value.selected || chosen.includes(value.value);
+            const next = active ? chosen.filter(v => v !== value.value) : [value.value];
+            const proposal = next.length === 0 ? { disabled: false } : proposalFor(slice, field, variant("values", next), words);
+            return { id: value.value, label: value.label, active,
+                ...(value.error.type === "none" && !proposal.disabled ? { count: value.count.type === "some" ? value.count.value : null } : {}),
+                ...proposal };
+        })} onPick={pickListed} rows={rows} />}
         {(prefix?.hint || blocked) && <Box css={styles.hint}>{prefix?.hint ?? chooseFirst}</Box>}
         {!result.ok && <RecordSliceFailure slice={slice} />}
         {countFailed && <RecordSliceFailure slice={slice} message="Could not load suggestion counts" />}
@@ -376,9 +416,45 @@ function FieldChip({ slice, field, source }: { slice: Bind; field: Field; source
     const [open, setOpen] = useState(false);
     const words = useFormatters();
     const choice = slice.read().where.get(field.fieldId);
-    const label = recordChoiceLabel(field, choice, words);
+    const live = {
+        label: recordChoiceChipLabel(field, choice, words),
+        title: recordChoiceLabel(field, choice, words),
+        active: choice !== undefined,
+    };
+    // Hold the rail and freeze the chip's displayed words while its popover is open so picking values never resizes or shifts the open dialog (#1673, #1819).
+    const holdRail = useContext(SliceRailHold);
+    const holding = useRef(holdRail);
+    const holds = useRef(false);
+    const letGo = useRef<() => void>(() => undefined);
+    const afterPress = usePressWait();
+    const [frozen, setFrozen] = useState<typeof live | null>(null);
+    useLayoutEffect(() => { holding.current = holdRail; });
+    useLayoutEffect(() => {
+        if (open) {
+            letGo.current();
+            if (!holds.current) {
+                holds.current = true;
+                holding.current(true);
+            }
+            setFrozen((was) => was ?? live);
+            return;
+        }
+        if (!holds.current) return;
+        letGo.current = afterPress(() => {
+            holds.current = false;
+            setFrozen(null);
+            holding.current(false);
+        });
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- freeze the chip as it stood when the popover opened, not as edits change it
+    }, [open]);
+    useLayoutEffect(() => () => {
+        letGo.current();
+        if (holds.current) holding.current(false);
+    }, []);
+    const shown = frozen ?? live;
     return <SliceEditPopover open={open} onOpenChange={setOpen} label={field.label} trigger={
-        <SliceFieldChip label={field.label} aria-label={label} active={choice !== undefined} caret data-record-slice-field={field.fieldId} data-record-slice-source={source} />
+        <SliceFieldChip label={shown.label} title={shown.title} aria-label={shown.title} active={shown.active} caret
+            data-chip-cut={shown.active ? "" : undefined} data-record-slice-field={field.fieldId} data-record-slice-source={source} />
     }>{open && <RecordSliceFieldEditor slice={slice} field={field} source={source} />}</SliceEditPopover>;
 }
 
@@ -396,7 +472,7 @@ function fieldDescriptor(slice: Bind, field: Field, kind: string, words: Formatt
     const search = searchesField(slice, field);
     return { kind, label: field.label, icon: range ? faCalendar : search ? faMagnifyingGlass : faFilter,
         text: recordChoiceLabel(field, choice, words), active: choice !== undefined, rank: range ? 2 : search ? 1 : 3,
-        ...(choice === undefined ? {} : { choice: recordChoiceSummary(field, choice, words) }),
+        ...(choice === undefined ? {} : { chipLabel: recordChoiceChipLabel(field, choice, words), choice: recordChoiceSummary(field, choice, words) }),
         ...(attributes === undefined ? {} : { attributes }) };
 }
 
@@ -412,7 +488,7 @@ function wordsKey(list: readonly string[] | undefined): string {
     return list === undefined ? "" : list.join("\u0000");
 }
 
-/** A host's nouns, by source, as one key, in source order. */
+/** A host's words for its sources — their nouns, what their counts are within — by source, as one key, in source order. */
 function nounsKey(nouns: Readonly<Record<string, string>> | undefined): string {
     return nouns === undefined ? "" : Object.keys(nouns).sort().map(source => `${source}\u0001${nouns[source]}`).join("\u0000");
 }
@@ -508,11 +584,12 @@ function productPreset(slices: Product): string | undefined {
  * fields names what no heading counts that a narrowing hides rows of.
  *
  * @param slices - The product's handle; undefined mounts nothing
- * @param options - Persistence for every part, the noun counting and, without a label of its own, heading each source (by its name), the affordances, and fields to leave out (as `source.field`)
+ * @param options - Persistence for every part, the noun counting and, without a label of its own, heading each source (by its name), the affordances, fields to leave out (as `source.field`), and what a source's count is said to be within in place of its total (by its name)
  * @returns Items for the host's one Toolbar
  */
 export function useRecordSlicesToolbarItems(slices: Product | undefined, options: {
     persist?: SlicePersistMode; nouns?: Readonly<Record<string, string>>; affordances?: readonly string[]; excludeFields?: readonly string[];
+    within?: Readonly<Record<string, string>> | undefined;
 } = {}): ToolbarItem[] {
     const version = useSlicesReactivity(slices?.parts.map(part => part.slice.key) ?? []);
     const words = useFormatters();
@@ -522,12 +599,14 @@ export function useRecordSlicesToolbarItems(slices: Product | undefined, options
         for (const part of slices.parts) enableRecordSlicePersistence(part.slice, persist);
     }, [slices, persist]);
     const nounsAt = nounsKey(options.nouns);
+    const withinAt = nounsKey(options.within);
     const affordancesAt = wordsKey(options.affordances);
     const excludeAt = wordsKey(options.excludeFields);
     // What the rail is drawn from, made again as a source's state moves (the version) or the host's options do (#1398,
     // CL9): a host drawn again at each window landing hands its toolbar the same items.
     const made = useMemo(() => {
         const nouns = options.nouns;
+        const within = options.within;
         const affordances = options.affordances ?? ["fields", "presets", "summary"];
         const entries = slices?.parts.flatMap(part => offeredFields(part.slice, affordances,
             options.excludeFields?.filter(name => name.startsWith(`${part.source}.`)).map(name => name.slice(part.source.length + 1)))
@@ -541,9 +620,9 @@ export function useRecordSlicesToolbarItems(slices: Product | undefined, options
         // Counted as the summary affordance asks (#1358): in the editor, each headed source in its heading, and what no
         // heading counts on a line under the fields; on the toolbar, every source a narrowing hides rows of.
         const counted = slices !== undefined && affordances.includes("summary");
-        const summary = counted ? <RecordSlicesSummary slices={slices} nouns={nouns} /> : undefined;
-        const phoneSummary = counted ? <RecordSlicesSummary slices={slices} nouns={nouns} whole /> : undefined;
-        const status = counted ? <RecordSlicesSummary slices={slices} nouns={nouns} except={headed ? headings : []} /> : undefined;
+        const summary = counted ? <RecordSlicesSummary slices={slices} nouns={nouns} within={within} /> : undefined;
+        const phoneSummary = counted ? <RecordSlicesSummary slices={slices} nouns={nouns} within={within} whole /> : undefined;
+        const status = counted ? <RecordSlicesSummary slices={slices} nouns={nouns} within={within} except={headed ? headings : []} /> : undefined;
         const model = slices === undefined ? undefined : {
             // The rail's own choices: each field it lists that holds one — never a source's window, which the host's
             // navigation writes and the rail leaves out (`excludeFields`), nor any other field it does not offer.
@@ -578,7 +657,7 @@ export function useRecordSlicesToolbarItems(slices: Product | undefined, options
         };
         return { model, clusters: [{ key: "record-slices", kinds }], summary, phoneSummary };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the sources' state is the version; the options are read by what they hold
-    }, [slices, version, words, nounsAt, affordancesAt, excludeAt]);
+    }, [slices, version, words, nounsAt, withinAt, affordancesAt, excludeAt]);
     const items = useSliceRailItems(made.model, made.clusters);
     const phoneStyles = useSlotStyles("toolbarPhone");
     // As one record's: after every step of the rail, before the host's own items; a phone's row's count line.

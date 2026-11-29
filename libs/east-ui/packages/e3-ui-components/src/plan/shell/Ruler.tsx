@@ -22,10 +22,11 @@
  * `data-tick-label` on its label.
  */
 
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
 import { Box } from "@chakra-ui/react";
 import { NowChip, NowLine } from "../../shared/time/now-line.js";
 import { usePlanScale } from "../context.js";
+import { useMeasurePlotWidth } from "../root/plot-width.js";
 import { usePlanWords } from "../words.js";
 import { TimeRulerRow, timeRulerUnits } from "../../shared/time/ruler.js";
 
@@ -62,11 +63,14 @@ export function PlanRuler({ styles, gridTemplate, caption, cursorChipRef }: Plan
     const scale = usePlanScale();
     const words = usePlanWords();
     const units = useMemo(() => timeRulerUnits(scale, words), [scale, words]);
+    // Measure the plot column once here so mounted rows read it without per-row layout reads (#1806).
+    const trackRef = useRef<HTMLDivElement | null>(null);
+    useMeasurePlotWidth(trackRef);
 
     return (
         <Box css={styles.ruler} style={{ gridTemplateColumns: gridTemplate }} data-slot="ruler" data-time={units !== undefined ? "" : undefined}>
             <Box css={styles.brushCaption}>{caption}</Box>
-            <Box css={styles.rulerTrack}>
+            <Box ref={trackRef} css={styles.rulerTrack} data-plan-ruler-track="">
                 {units !== undefined && <TimeRulerRow scale={units} styles={styles} band="units" owner="plan" />}
                 <TimeRulerRow scale={scale} styles={styles} band="ticks" owner="plan" />
                 {scale.nowFrac !== undefined && (

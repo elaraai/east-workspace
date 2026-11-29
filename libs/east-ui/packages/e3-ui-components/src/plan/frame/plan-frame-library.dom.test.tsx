@@ -523,9 +523,9 @@ describe("the Series tab over a canvas whose series are picked (#590)", () => {
         const sheets = entry("press-sheets", "p03");
         const part = entry("parts", "p03", "k1");
         const drawn = (c: HTMLElement) => [jobs, load, sheets, part].map((id) => draws(c, id));
-        /** Folds or opens a row by its gutter. */
+        /** Folds or opens a row by its caret. */
         const fold = async (c: HTMLElement, id: PlanRowId) => {
-            fireEvent.click(slot(c, "main")!.querySelector<HTMLElement>(`${rowAt(id)} [role='rowheader']`)!);
+            fireEvent.click(slot(c, "main")!.querySelector<HTMLElement>(`${rowAt(id)} [data-plan-caret]`)!);
             await settle();
         };
         expect(drawn(container)).toEqual([true, true, false, true]);

@@ -42,8 +42,8 @@ describe("the Plan geometry table (#817)", () => {
         expect(style["--plan-strip-mark-h"]).toBe("7px");
         expect(style["--plan-heat-inset-h"]).toBe("3px");
         expect(planGeometryStyle(PLAN_GEOMETRY.dense)["--plan-row-h"]).toBe("24px");
-        // A width — its key ends `Width` — is written `-w` (#1258).
-        expect(style["--plan-bar-min-w"]).toBe("18px");
+        // A width — its key ends `Width` — is written `-w` (#1258); a bar shrinks to its real duration down to 4px (#1816).
+        expect(style["--plan-bar-min-w"]).toBe("4px");
         expect(style["--plan-mark-dot-w"]).toBe("10px");
         expect(style["--plan-mark-triangle-h"]).toBe("9px");
         expect([planGeometryVar("chipMinWidth"), planGeometryVar("markTriangle")]).toEqual(["--plan-chip-min-w", "--plan-mark-triangle-h"]);
@@ -84,11 +84,19 @@ describe("the Plan geometry table (#817)", () => {
         expect(slot("tile").height).toBe(v("tile"));
         expect(slot("cardChip").height).toBe(v("chip"));
         expect(slot("weightBar").height).toBe(v("weight"));
+        expect(slot("weightBar").background).toBe("bg.subtle");
+        expect(slot("weightFill").left).toBe(0);
+        expect(slot("weightLabel").fontSize).toBe("10.5px");
         expect(slot("segmentTrack").height).toBe(v("segment"));
         expect(slot("brushRow").height).toBe(v("brush"));
         expect(slot("horizonLens").height).toBe(v("lens"));
         expect(slot("ruler").height).toBe(v("ruler"));
         expect(slot("narrowRuler").height).toBe(v("ruler"));
+        // Two-band time ruler keeps period names at the top, day headers at the bottom, and seam chips compact (#1818).
+        expect(slot("rulerTick")["[data-slot='ruler'][data-time] [data-plan-ruler='units'] > &"]).toMatchObject({ alignItems: "flex-start" });
+        expect(slot("rulerTick")["[data-slot='ruler'][data-time] [data-plan-ruler='ticks'] > &"]).toMatchObject({ alignItems: "flex-end" });
+        expect(slot("cursorChip").lineHeight).toBe("11px");
+        expect(slot("nowChip")["&[data-yielded]"]).toEqual({ visibility: "hidden" });
         // The footer is the frame's, every builder's 28px rail (east-workspace#1748): the Plan draws none of its own, and
         // its table holds no height for one.
         expect((planSlotRecipe.base as Record<string, unknown>).footer).toBeUndefined();
@@ -98,12 +106,21 @@ describe("the Plan geometry table (#817)", () => {
     });
 
     test("each width a link's end meets an element by is drawn from its variable, never a pixel literal (#1258)", () => {
-        // The narrowest bar, chip and cell.
+        // The narrowest bar and chip; a bucket cell has none, its day's room on whole pixels, which the links share (#1735).
         expect(slot("bar").minWidth).toBe(v("barMinWidth"));
         expect(slot("cardChip").minWidth).toBe(v("chipMinWidth"));
-        expect(slot("cell").minWidth).toBe(v("cellMinWidth"));
-        // A tile's padding gives way to its room down to the least a tile draws, which the fold reads too (#1276).
-        expect(String(slot("tile").paddingInline)).toContain(v("tileLeastWidth"));
+        expect(slot("cell").minWidth).toBeUndefined();
+        // A tile's padding gives way to its slot, first to its icon — drawn at the table's width — so a tile at its
+        // floor holds it; a `+n`'s to its count, and with none given to the least a tile draws, which its slots read too
+        // (#1276).
+        const tile = slot("tile");
+        expect(String(tile.paddingInline)).toContain(v("tileIconWidth"));
+        expect(tile["& svg"]).toMatchObject({ width: v("tileIconWidth"), height: v("tileIconWidth") });
+        expect(String(slot("tileMore").paddingInline)).toContain(`var(--plan-count-w, ${v("tileLeastWidth")})`);
+        // A tile at its floor has room for its icon between its state's borders, and a `+n` there for a count of one figure.
+        const g = PLAN_GEOMETRY.default;
+        expect(g.tileMinWidth).toBeGreaterThanOrEqual(g.tileIconWidth + g.tileLeastWidth);
+        expect(g.tileMinWidth).toBeGreaterThanOrEqual(2 * g.tileGlyphWidth);
         // Each mark's glyph: the dot, an event row's diamond, the triangle (its
         // borders are its size), and the icon's box.
         expect([slot("milestoneDot").width, slot("milestoneDot").height]).toEqual([v("markDotWidth"), v("markDotWidth")]);
@@ -115,19 +132,42 @@ describe("the Plan geometry table (#817)", () => {
         expect([slot("markIcon").width, slot("markIcon").height]).toEqual([v("markIconWidth"), v("markIconWidth")]);
     });
 
-    test("a bar's label is laid out from the table as the recipe draws it: its padding, a locked bar's, the gap after its lock, the lock, and two glyphs before it shows (#1680's review)", () => {
+    test("a bar's label is laid out from the table as the recipe draws it: its padding gives way below twice its width so short runs draw at real width, keeping state edges invariant and expanding the hit halo on narrow bars (#1680's review, #1816)", () => {
         const g = PLAN_GEOMETRY.default;
         const bar = slot("bar");
-        // The padding gives up a state's border (`--state-edge`), so the border and the padding are the table's width in
-        // every state, and a label the layout fits at rest fits a proposal's dashed bar too.
-        const lessEdge = (px: number) => `calc(${px}px - var(--state-edge, 0px))`;
-        expect(bar.padding).toBe(`0 ${lessEdge(g.barPadWidth)}`);
+        // The padding gives way to half the drawn bar width below twice the full padding, and gives up a state's border
+        // (`--state-edge`), so short runs draw at their real width down to `--plan-bar-min-w` while keeping the interior
+        // room invariant across resting/drafted/proposed states.
+        const pad = `max(0px, calc(min(${v("barPadWidth")}, max(${v("barMinWidth")}, var(--bar-w, 100%)) / 2) - var(--state-edge, 0px)))`;
+        expect(bar.paddingBlock).toBe(0);
+        expect(bar.paddingInline).toBe(pad);
         expect(bar.columnGap).toBe(`${g.barGapWidth}px`);
-        expect((bar["&[data-locked]"] as Record<string, unknown>).paddingInline).toBe(lessEdge(g.barPadLockedWidth));
-        expect(slot("lock").fontSize).toBe(`${g.lockWidth}px`);
-        expect(Object.keys(slot("barLabel")["[data-locked] > &"] as Record<string, unknown>))
-            .toEqual([`@container (width < calc(${g.lockWidth}px + ${g.barGapWidth}px + 2ch))`]);
+        expect(bar["&[data-locked]"]).toEqual({ cursor: "default" });
+        // A narrow bar keeps its visual box at its true width while its transparent `::before` halo stays pointer-hittable
+        // inside its own row and its resize edges shift outward beside the bar ends so the centre stays clickable/movable.
+        const narrow = bar["&[data-narrow]"] as Record<string, unknown>;
+        expect(narrow.overflow).toBe("visible");
+        expect(narrow["&::before"]).toMatchObject({
+            left: "calc(-1 * var(--bar-hit-l, 0px))",
+            right: "calc(-1 * var(--bar-hit-r, 0px))",
+            height: `max(100%, calc(${v("row")} - ${v("rule")}))`,
+        });
+        const narrowEdge = slot("moveEdge")["[data-narrow] > &"] as Record<string, unknown>;
+        expect(narrowEdge).toMatchObject({ width: "5px" });
+        expect(narrowEdge["&[data-plan-edge='start']"]).toMatchObject({ left: "-4px" });
+        expect(narrowEdge["&[data-plan-edge='end']"]).toMatchObject({ right: "-4px" });
+        expect((planSlotRecipe.base as Record<string, unknown>).lock).toBeUndefined();
+        expect(slot("barLabel")["[data-locked] > &"]).toBeUndefined();
         expect(Object.keys(slot("barLabel")).filter((k) => k.startsWith("@container"))).toEqual(["@container (width < 2ch)"]);
+    });
+
+    test("a standalone +n chip draws solid from theme tokens while a +n beside tiles stays faint, and wears the selection ring when holding a selected event (#1814)", () => {
+        const more = slot("tileMore");
+        expect({ background: more.background, color: more.color }).toEqual({ background: "bg.surface", color: "fg.muted" });
+        expect(more["&[data-alone]"]).toMatchObject({ background: "fg.subtle", color: "bg.surface" });
+        expect(more["&[data-no-room]"]).toMatchObject({ insetInline: 0, paddingInline: 0 });
+        expect(more["&[data-selected]"]).toEqual({ outline: "1.5px solid", outlineColor: "brand.solid", outlineOffset: "0.5px" });
+        expect(more["&[data-no-room][data-selected]"]).toEqual({ outlineOffset: "-1.5px" });
     });
 
     test("density is geometry — the recipe carries no density variant", () => {

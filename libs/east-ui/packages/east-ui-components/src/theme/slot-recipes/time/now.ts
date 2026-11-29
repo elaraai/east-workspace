@@ -71,6 +71,7 @@ export const nowBase = {
         transform: "translate(-50%, -50%)",
         fontFamily: "mono",
         fontSize: "9.5px",
+        lineHeight: "11px",
         fontWeight: "semibold",
         letterSpacing: "0.08em",
         color: "bg.surface",
@@ -80,5 +81,7 @@ export const nowBase = {
         zIndex: 7,
         pointerEvents: "none",
         "&[data-along='y']": { right: "4px", transform: "translateY(-50%)" },
+        // Yields cleanly when the pointer's ruler readout chip meets it (#1818) — keeps its box measurable.
+        "&[data-yielded]": { visibility: "hidden" },
     },
 } satisfies Record<(typeof nowSlots)[number], SystemStyleObject>;

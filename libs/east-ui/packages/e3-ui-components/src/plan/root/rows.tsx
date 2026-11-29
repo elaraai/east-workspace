@@ -10,20 +10,26 @@
  * controller (#815), so none of those pass through here: a selection click
  * renders the two rows it moved, and the canvas not at all.
  *
+ * The bands drawn here, as every row's parts, are plain elements of their
+ * slots' classes, made once a theme (`useSlotClass`, #1780).
+ *
  * @packageDocumentation
  */
 
 import type { ComponentProps, ReactNode } from "react";
-import { Box, VisuallyHidden } from "@chakra-ui/react";
+import { visuallyHiddenStyle } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faCaretDown } from "@fortawesome/free-solid-svg-icons";
 import { EastChakraComponent } from "@elaraai/east-ui-components";
+import { useSlotClass } from "@elaraai/east-ui-components/internal";
 import { PlanBodyRow } from "../rows/BodyRow.js";
-import { BandPlot } from "../rows/GroupRow.js";
+import { BandCounts, BandPlot, groupMetaOf, useGroupBandCounts } from "../rows/GroupRow.js";
 import { PlanPartBoundary } from "../rows/PartBoundary.js";
 import { planRowRole } from "../rows/row-facts.js";
-import type { PlanRowDrop } from "../rows/RowShell.js";
+import { GridSeparators, type PlanRowDrop } from "../rows/RowShell.js";
+import { PlanStatusIcon } from "../rows/StatusIcon.js";
 import type { PlanDraftMark } from "../use-plan-editing.js";
+import { usePlanGeometry } from "../context.js";
 import { usePlanItemNav } from "../controller/react.js";
 import { usePlanWords } from "../words.js";
 import { usePlanGridRow } from "./grid.js";
@@ -41,6 +47,9 @@ type UIValue = ComponentProps<typeof EastChakraComponent>["value"];
 export interface PlanRowContext {
     styles: Styles;
     gridTemplate: string;
+    /** The Plan declares the right axis's rail (#1750): the template's last track, which a chart row's right axis reads
+     *  its numbers in. */
+    rail: boolean;
     dense: boolean;
     storageKey: string;
     index: PlanRowIndex;
@@ -103,6 +112,7 @@ export function renderPlanRow(v: VisibleRow, ctx: PlanRowContext): ReactNode {
             h={h}
             styles={styles}
             gridTemplate={ctx.gridTemplate}
+            rail={ctx.rail}
             // A gathered row opens nothing: its subtree is the others' (#1680's review).
             hasChildren={v.gathered === undefined && (ctx.index.children.get(v.row.key)?.length ?? 0) > 0}
             derived={ctx.derived}
@@ -141,31 +151,81 @@ export function renderPlanRow(v: VisibleRow, ctx: PlanRowContext): ReactNode {
 }
 
 /**
- * The sticky parent (#823) — pinned under a bounded frame's header while the
- * rows in view belong to a parent whose own row has scrolled off: the
- * parent's name — for a deep tree, the path of its ancestors down to it — in
- * the group band's look. A click takes the reader to the parent's row. Not a
- * row of the grid: a reader already hears each row's level, and ← walks to
- * the parent.
+ * The sticky parent (#823, #1818) — pinned under a bounded frame's header
+ * while the rows in view belong to a parent whose own row has scrolled off:
+ * the parent's name — for a deep tree, the path of its ancestors down to it —
+ * in the group band's look. For a group parent, keeps its meta ("100
+ * machines"), status/value, and event counts read directly from the canvas's
+ * shared band-counts store (zero extra queries or layout reads). A click takes
+ * the reader to the parent's row. Not a row of the grid: a reader already
+ * hears each row's level, and ← walks to the parent.
  */
-export function PlanStickyParent({ parent, path, styles, gridTemplate, onGo }: {
+export function PlanStickyParent({ parent, path, styles, gridTemplate, memberCount, partial, onGo }: {
     parent: PlanRowValue;
     /** The parent's ancestors, outermost first. */
     path: readonly PlanRowValue[];
     styles: Styles;
     gridTemplate: string;
+    /** Direct-member count for a group parent, matching {@link GroupRow}. */
+    memberCount?: number | undefined;
+    /** Whether the derived member count is still partial on a loading paged canvas. */
+    partial?: boolean | undefined;
     /** Go to the parent's row. */
     onGo: () => void;
 }) {
+    const geometry = usePlanGeometry();
+    const words = usePlanWords();
+    const slot = useSlotClass();
+    const isGroup = parent.kind.type === "group";
+    const { drawn, fresh } = useGroupBandCounts(parent.key, isGroup && parent.kind.value.summary.type === "none");
+    if (!isGroup) {
+        return (
+            <div className={slot(styles.stickyParent)} style={{ gridTemplateColumns: gridTemplate }}
+                data-plan-sticky={parent.key} aria-hidden="true" onClick={onGo}>
+                <div className={slot(styles.groupName)} data-across="">
+                    {path.map((a) => <span key={a.key} className={slot(styles.stickyPath)} data-plan-sticky-path="">{a.gutter.label}</span>)}
+                    <span data-plan-gutter="label">{parent.gutter.label}</span>
+                </div>
+            </div>
+        );
+    }
+    const meta = groupMetaOf(parent, memberCount, partial, words);
+    const value = parent.gutter.value.type === "some" ? parent.gutter.value.value : undefined;
+    const statusTone = parent.status.type === "some" ? parent.status.value.type : undefined;
     return (
-        <Box css={styles.stickyParent} style={{ gridTemplateColumns: gridTemplate }}
+        <div className={slot(styles.stickyParent)} style={{ gridTemplateColumns: gridTemplate }}
             data-plan-sticky={parent.key} aria-hidden="true" onClick={onGo}>
-            {/* An open band's heading, across the whole row (#1680's review): its path, then its name. */}
-            <Box css={styles.groupName} data-open="">
-                {path.map((a) => <Box as="span" key={a.key} css={styles.stickyPath}>{a.gutter.label}</Box>)}
-                <Box as="span">{parent.gutter.label}</Box>
-            </Box>
-        </Box>
+            <div className={slot(styles.groupName)}>
+                <span className={slot(styles.caret)}>
+                    <FontAwesomeIcon icon={faCaretDown} />
+                </span>
+                <span data-plan-gutter="title">
+                    {path.length > 0 ? (
+                        <span data-plan-sticky-heading="">
+                            {path.map((a) => <span key={a.key} className={slot(styles.stickyPath)} data-plan-sticky-path="">{a.gutter.label}</span>)}
+                            <span className={slot(styles.gutterLabel)} data-plan-gutter="label">{parent.gutter.label}</span>
+                        </span>
+                    ) : (
+                        <span className={slot(styles.gutterLabel)} data-plan-gutter="label">{parent.gutter.label}</span>
+                    )}
+                    {meta !== undefined && <span className={slot(styles.groupMeta)} data-plan-gutter="meta">{meta}</span>}
+                </span>
+                <span className={slot(styles.gutterSlot)} data-plan-gutter="slot">
+                    <PlanStatusIcon tone={statusTone} styles={styles} />
+                    {value !== undefined && <span className={slot(styles.gutterValue)} data-plan-gutter="value">{value}</span>}
+                </span>
+            </div>
+            <BandPlot styles={styles}>
+                {drawn !== undefined && (
+                    <PlanPartBoundary part={{ kind: "group", label: parent.gutter.label }} resetKey={drawn.counts} styles={styles}>
+                        <GridSeparators styles={styles} height={geometry.group - geometry.rule} />
+                        <div hidden={!fresh} data-plan-band-counts="">
+                            <BandCounts counts={drawn.counts} scale={drawn.scale} styles={styles} />
+                        </div>
+                    </PlanPartBoundary>
+                )}
+            </BandPlot>
+        </div>
     );
 }
 
@@ -186,6 +246,7 @@ export function PlanFocusBandRow({ band, h, styles, gridTemplate, dispatch }: {
     dispatch: (e: PlanEvent) => void;
 }) {
     const words = usePlanWords();
+    const slot = useSlotClass();
     const itemKey = focusBandKey(band.role);
     const { active, focusSeq } = usePlanItemNav(itemKey);
     const grid = usePlanGridRow(itemKey, active, focusSeq);
@@ -194,7 +255,7 @@ export function PlanFocusBandRow({ band, h, styles, gridTemplate, dispatch }: {
     // The focused row's band holds the one row: it counts nothing. A role with no rows says so.
     const counted = band.role !== "focused" && band.count > 0;
     return (
-        <Box ref={grid.ref} css={styles.groupBand} style={{ gridTemplateColumns: gridTemplate, height: `${h}px` }}
+        <div ref={grid.ref} className={slot(styles.groupBand)} style={{ gridTemplateColumns: gridTemplate, height: `${h}px` }}
             role="row" aria-level={1} aria-expanded={others ? band.open : undefined}
             tabIndex={grid.tabIndex} onFocus={grid.onFocus}
             data-plan-item={itemKey}
@@ -203,26 +264,26 @@ export function PlanFocusBandRow({ band, h, styles, gridTemplate, dispatch }: {
             // A role's band opens nothing: no click, no hand.
             data-static={others ? undefined : ""}
             onClick={others ? () => dispatch({ t: "focus.others" }) : undefined}>
-            {/* Its heading spans the row whether the band is open or not, its plot in the row's first line under it,
-                so the band, folded, is never marked so: its caret says it, as `aria-expanded` does. At the first
+            {/* Its heading lies across the row whether the band is open or not, its plot in the row's first line under
+                it, so the band, folded, is never marked so: its caret says it, as `aria-expanded` does. At the first
                 level, the recipe's own padding. */}
-            <Box css={styles.groupName} role="rowheader" data-open="">
-                <Box as="span" css={styles.caret} data-collapsed={others && !band.open ? "" : undefined}>
+            <div className={slot(styles.groupName)} role="rowheader" data-across="">
+                <span className={slot(styles.caret)} data-collapsed={others && !band.open ? "" : undefined}>
                     {others && <FontAwesomeIcon icon={faCaretDown} />}
-                </Box>
-                <Box as="span" data-plan-gutter="title">
-                    <Box as="span" css={styles.gutterLabel} data-plan-gutter="label">{caption}</Box>
+                </span>
+                <span data-plan-gutter="title">
+                    <span className={slot(styles.gutterLabel)} data-plan-gutter="label">{caption}</span>
                     {counted ? (
                         <>
-                            <Box as="span" css={styles.groupMeta} data-plan-gutter="meta" aria-hidden="true">{words.number(band.count)}</Box>
-                            <VisuallyHidden>{words.m.groupMeta({ n: band.count, count: words.number(band.count) })}</VisuallyHidden>
+                            <span className={slot(styles.groupMeta)} data-plan-gutter="meta" aria-hidden="true">{words.number(band.count)}</span>
+                            <span className={slot(visuallyHiddenStyle)}>{words.m.groupMeta({ n: band.count, count: words.number(band.count) })}</span>
                         </>
-                    ) : band.count === 0 && <Box as="span" css={styles.focusNone} data-plan-focusnone>{words.m.focusNone()}</Box>}
-                </Box>
-                <Box as="span" />
-            </Box>
+                    ) : band.count === 0 && <span className={slot(styles.focusNone)} data-plan-focusnone>{words.m.focusNone()}</span>}
+                </span>
+                <span />
+            </div>
             <BandPlot styles={styles} />
-        </Box>
+        </div>
     );
 }
 
@@ -238,11 +299,12 @@ export function PlanLaneBandRow({ band, h, styles, gridTemplate }: {
     styles: Styles;
     gridTemplate: string;
 }) {
+    const slot = useSlotClass();
     return (
-        <Box css={styles.laneBand} style={{ gridTemplateColumns: gridTemplate, height: `${h}px` }} aria-hidden="true"
+        <div className={slot(styles.laneBand)} style={{ gridTemplateColumns: gridTemplate, height: `${h}px` }} aria-hidden="true"
             data-plan-lanes={band.rule} data-plan-h={h}>
-            <Box data-plan-lane-gutter />
+            <div data-plan-lane-gutter />
             <BandPlot styles={styles} />
-        </Box>
+        </div>
     );
 }

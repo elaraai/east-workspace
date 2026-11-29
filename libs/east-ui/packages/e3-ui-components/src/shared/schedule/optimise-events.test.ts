@@ -15,6 +15,7 @@ import { describe, expect, test } from "vitest";
 import { DateTimeType, DictType, OptionType, SortedMap, StringType, StructType, compareFor, diffFor, none, some, type ValueTypeOf, type option } from "@elaraai/east";
 import { optimiseMessages } from "@elaraai/east-ui-components";
 import { opKey } from "../func/optimise-diff.js";
+import { asTimeInstant, type ScheduleInstantValue } from "./instant.js";
 import { landOptimiseEvents, type OptimiseEventsLanded, type OptimiseEventsLanding } from "./optimise-events.js";
 
 const Job = StructType({ title: StringType, start: OptionType(DateTimeType), end: OptionType(DateTimeType) });
@@ -32,21 +33,32 @@ const job = (title: string, from?: Date, to?: Date): JobValue => ({
 const week = { from: at(5, 0), to: at(12, 0) };
 const period = "Oct 5 – 11";
 
+type JobEvent = {
+    readonly title: string;
+    readonly start: option<ScheduleInstantValue>;
+    readonly end: option<ScheduleInstantValue>;
+};
+const asEvent = (row: JobValue): JobEvent => ({
+    title: row.title,
+    start: row.start.type === "some" ? some(asTimeInstant(row.start.value)) : none,
+    end: row.end.type === "some" ? some(asTimeInstant(row.end.value)) : none,
+});
+
 /** Two kinds, the jobs and the stops, over the rows the page holds: an event is its own row. */
-function landing(held: { job: SortedMap<string, JobValue>; stop: SortedMap<string, JobValue> }, events: Record<string, unknown>): OptimiseEventsLanding<JobValue> {
+function landing(held: { job: SortedMap<string, JobValue>; stop: SortedMap<string, JobValue> }, events: Record<string, unknown>): OptimiseEventsLanding<JobEvent> {
     return {
         kinds: ["job", "stop"], records: { job: Jobs, stop: Jobs }, events,
         held: (kind, id): option<unknown> | undefined => {
             const row = (kind === "job" ? held.job : held.stop).get(id);
             return row === undefined ? undefined : some(row);
         },
-        eventOf: (_kind, _id, row) => row as JobValue,
+        eventOf: (_kind, _id, row) => asEvent(row as JobValue),
         window: week, period,
     };
 }
 
 /** The landing, as one that lands. */
-function landed(result: ReturnType<typeof landOptimiseEvents<JobValue>>): OptimiseEventsLanded<JobValue> {
+function landed(result: ReturnType<typeof landOptimiseEvents<JobEvent>>): OptimiseEventsLanded<JobEvent> {
     if (result === undefined || "missing" in result || "refused" in result) throw new Error(`no landing: ${JSON.stringify(result)}`);
     return result;
 }
@@ -69,7 +81,7 @@ describe("landOptimiseEvents", () => {
         // The job the answer placed stood in the backlog, and stands placed; the stop dropped stood where the page held it.
         const placed = got.told.get(opKey("job", "j1"));
         expect([placed?.was?.start.type, placed?.now?.start.type]).toEqual(["none", "some"]);
-        expect(got.told.get(opKey("stop", "s1"))?.was).toBe(pageStops.get("s1"));
+        expect(got.told.get(opKey("stop", "s1"))?.was).toEqual(asEvent(pageStops.get("s1")!));
         expect(got.told.get(opKey("stop", "s1"))?.now).toBeUndefined();
         expect(got.backlogChanged).toBe(true);
     });
@@ -92,9 +104,9 @@ describe("landOptimiseEvents", () => {
 
     test("an answer that changes or removes an event its kind's own rule holds where it is is refused whole, naming it; one that leaves it, or adds a row the rule would hold, lands (#1541, U9)", () => {
         // The packing is locked, as its kind reads it: every other event, and a row not yet an event, is not.
-        const locks = (held: typeof page, events: Record<string, unknown>): OptimiseEventsLanding<JobValue & { locked: boolean }> => ({
+        const locks = (held: typeof page, events: Record<string, unknown>): OptimiseEventsLanding<JobEvent & { locked: boolean }> => ({
             ...landing(held, events),
-            eventOf: (_kind, _id, row) => ({ ...(row as JobValue), locked: (row as JobValue).title === "Pack" }),
+            eventOf: (_kind, _id, row) => ({ ...asEvent(row as JobValue), locked: (row as JobValue).title === "Pack" }),
         });
         const moved = { job: diff(pageJobs, jobs(["j1", job("Cut")], ["j2", job("Pack", at(6, 9), at(6, 11))])), stop: diff(pageStops, pageStops) };
         expect(landOptimiseEvents(locks(page, moved))).toEqual({ refused: optimiseMessages.refusedLocked({ row: "Pack" }) });

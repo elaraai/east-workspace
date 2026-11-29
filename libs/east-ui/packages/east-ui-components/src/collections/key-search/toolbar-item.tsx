@@ -21,7 +21,9 @@
  * fit, the box folds to its icon — its query and its pick shown in the popover
  * its icon opens — so the row always fits, a builder's history and Save in it
  * (ruled 26 Oct 2026, "Find folds"), and it unfolds no more while the query
- * stands. While its list of matches is open, as it is while a query is typed,
+ * stands. The folded icon takes the brand tone only while an unpicked query
+ * stands or its popover is open, returning to neutral once a pick has landed
+ * and the popover is closed (#1812). While its list of matches is open, as it is while a query is typed,
  * or its popover is, the item keeps its form whatever the width. A box that
  * folds away with the focus in it gives the focus to the icon it folded to.
  * Cleared, the item folds with the rest again.
@@ -249,8 +251,8 @@ export function useKeySearchToolbarItem(search: KeySearchSource | undefined, opt
     const phoneStyles = useSlotStyles("toolbarPhone");
     // The box's places draw no box of their own: the combobox recipe's slot for them.
     const styles = useSlotStyles("combobox", { size: "xs" });
-    // The text typed, and the search it was typed into: a box keyed afresh starts empty.
-    const [typed, setTyped] = useState<{ resetKey: string; text: string }>({ resetKey: "", text: "" });
+    // The text typed, whether a pick has landed over it, and the search it belongs to: a box keyed afresh starts empty.
+    const [typed, setTyped] = useState<{ resetKey: string; text: string; picked: boolean }>({ resetKey: "", text: "", picked: false });
     const [open, setOpen] = useState(false);
     // Where the box stands, whatever form the item takes: one box, its query, its matches and its pick kept as it folds.
     const [stage] = useState(createBoxStage);
@@ -260,9 +262,18 @@ export function useKeySearchToolbarItem(search: KeySearchSource | undefined, opt
     // What is typed, kept with the search it was typed into — the same function while the search is, so the box,
     // drawn again with its builder's toolbar, draws nothing again for it (#1398, CL9).
     const resetKey = search?.resetKey ?? "";
-    const onInputChange = useCallback((text: string) => setTyped({ resetKey, text }), [resetKey]);
+    const onInputChange = useCallback((text: string) => setTyped((was) => (
+        was.resetKey === resetKey && was.text === text ? was
+            : { resetKey, text, picked: was.resetKey === resetKey && text !== "" ? was.picked : false }
+    )), [resetKey]);
+    const onPickChange = useCallback((picked: boolean) => setTyped((was) => (
+        was.resetKey === resetKey && was.picked === picked ? was
+            : { resetKey, text: was.resetKey === resetKey ? was.text : "", picked }
+    )), [resetKey]);
     const { side, rank, label: given, compact } = options;
     const active = search !== undefined && typed.resetKey === search.resetKey && typed.text !== "";
+    // The folded icon stays neutral once a pick has landed and the popover is closed (#1812), while `foldsLast` still follows `active`.
+    const lit = active && (open || !typed.picked);
     // The item, made again only as what it shows moves: a builder drawn again as each window lands hands its toolbar the
     // same item, so the row draws and measures nothing again for it (#1398, CL9).
     return useMemo(() => {
@@ -272,21 +283,21 @@ export function useKeySearchToolbarItem(search: KeySearchSource | undefined, opt
             <DatasetKeySearch key={search.resetKey} label={given} keyType={search.keyType} onFind={search.find}
                 browseQuery={search.browseQuery} noMatchesText={search.noMatchesText}
                 onListRange={search.listRange} onJump={search.jump} onClear={search.clear} requery={search.requery} relist={search.relist}
-                onInputChange={onInputChange} />
+                onInputChange={onInputChange} onPickChange={onPickChange} />
         );
         const popup = (heading: string, controls?: ReactNode | ((close: () => void) => ReactNode), phone = false) => (
             <SliceEditPopover open={open} onOpenChange={setOpen} label={heading} size="lg" initialFocusEl={initialFocusEl}
                 trigger={phone ? (
                     // A phone's: the 44px ghost Search Records button.
                     <chakra.button type="button" css={phoneStyles.search} aria-label={heading} data-key-search="icon" data-state={open ? "open" : "closed"}
-                        data-active={active ? "" : undefined}>
+                        data-active={lit ? "" : undefined}>
                         <FontAwesomeIcon icon={faMagnifyingGlass} data-search-icon="" />
                         <FontAwesomeIcon icon={faCaretDown} data-search-caret="" />
                     </chakra.button>
                 ) : (
                     // A 44px touch target on a coarse pointer (#346).
-                    <chakra.button type="button" css={[chip({ tone: active ? "brand" : "neutral" }), coarseHitArea({ position: true })]}
-                        aria-label={heading} data-key-search="icon" data-state={open ? "open" : "closed"}>
+                    <chakra.button type="button" css={[chip({ tone: lit ? "brand" : "neutral" }), coarseHitArea({ position: true })]}
+                        aria-label={heading} data-key-search="icon" data-state={open ? "open" : "closed"} data-active={lit ? "" : undefined}>
                         <FontAwesomeIcon icon={faMagnifyingGlass} data-chip-icon="" />
                         <FontAwesomeIcon icon={faCaretDown} data-chip-caret="" />
                     </chakra.button>
@@ -314,13 +325,13 @@ export function useKeySearchToolbarItem(search: KeySearchSource | undefined, opt
                 form: (
                     <Box css={phoneStyles.searchGroup}>
                         {compact?.phoneView === true && <PhoneView label={compact.label} controls={compact.controls} />}
-                        <PhoneKeySearch search={search} label={label} given={given} active={active} popover={popup(label, undefined, true)} />
+                        <PhoneKeySearch search={search} label={label} given={given} active={lit} popover={popup(label, undefined, true)} />
                     </Box>
                 ),
                 order: 2,
             },
         };
-    }, [search, side, rank, given, compact, active, open, stage, styles, phoneStyles, chip, initialFocusEl, onInputChange]);
+    }, [search, side, rank, given, compact, active, lit, open, stage, styles, phoneStyles, chip, initialFocusEl, onInputChange, onPickChange]);
 }
 
 /**

@@ -107,6 +107,9 @@ export const inspectorBase = {
         flexWrap: "wrap",
         gap: "{spacing.2}",
         padding: "{spacing.4}",
+        /* A disabled gesture wrapped in a span for its tooltip (#1815): the span takes the hover, the disabled button lets it through. */
+        "& > [data-inspector-disabled]": { display: "inline-flex", cursor: "not-allowed" },
+        "& > [data-inspector-disabled] > button:disabled": { pointerEvents: "none" },
         /* In a card of the phone's Roster, which pads its own: on the line of the card's words. */
         "[data-roster-proposal] > &": { padding: "0" },
     },

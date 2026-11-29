@@ -16,8 +16,10 @@
  * own: a pan and a step move it and read no task. The tabs that list what is
  * in the dates on screen follow them, their sources holding the window: the
  * target state's Deliveries and the measures' Weeks keep their lists while the
- * new dates are read, then list what is in them. What is counted is read from
- * the request log (`h.requests`).
+ * new dates are read, then list what is in them. A pan stops at the ends of the
+ * time the canvas knows (#1740): the measures' window is all of it, so its
+ * dates move by the brush. What is counted is read from the request log
+ * (`h.requests`).
  */
 import { describe, expect, test } from "vitest";
 import { fireEvent, waitFor, within } from "@testing-library/react";
@@ -112,8 +114,8 @@ describe("the work orders Plan: its rows hold still while its dates move", () =>
         // those and the one before, are the ones it holds.
         await press(c, "]");
         still(1, 1, 0);
-        // A step of the date navigator: a day on again, the same weeks.
-        await next(c, "Next day");
+        // Another: a day on again, the same weeks.
+        await press(c, "]");
         still(2, 2, 0);
         // A pan into the week of 19 October's edge: the week after it is wanted, its first fifty orders' cells read alone.
         await press(c, "]");
@@ -132,6 +134,10 @@ describe("the work orders Plan: its rows hold still while its dates move", () =>
         });
         await settle();
         still(6, 3, 0);
+        // A step of the date navigator: the window's own eleven days on, from 18 October — the week past the ones the
+        // canvas holds is wanted, its first fifty orders' cells read alone.
+        await next(c, "Next 11 days");
+        still(17, 14, 50);
         // A resolution re-buckets the window: no part of the orders' narrowing, so it reads none of them, and of the
         // operations only the cells of the tiles it reads that the canvas does not hold.
         await act(async () => { fireEvent.click(within(slot(c, "toolbar")).getByRole("radio", { name: "WEEK" })); });
@@ -183,9 +189,9 @@ describe("the ops plan: a slice with no source holding the window, the canvas ho
         // A pan, `]`: a week on.
         await press(c, "]");
         still(1);
-        // A step of the date navigator: a week on again.
-        await next(c, "Next week");
-        still(2);
+        // A step of the date navigator: the window's own thirteen weeks on.
+        await next(c, "Next 13 weeks");
+        still(14);
     });
 });
 
@@ -199,12 +205,12 @@ describe("the tabs that list what is in the dates on screen follow them", () => 
         await act(async () => { fireEvent.click(tab); });
         await settle();
     };
-    /** A pan's new narrowing of a tab's source held on its way: the tab keeps its cards; let go, it lists the new dates'. */
-    const followsThePan = async (c: HTMLElement, dataset: string) => {
+    /** A move of the dates, its new narrowing of a tab's source held on its way: the tab keeps its cards; let go, it lists the new dates'. */
+    const followsTheDates = async (c: HTMLElement, dataset: string, move: () => Promise<void>) => {
         const before = cardsOf(c);
         expect(before.length).toBeGreaterThan(0);
         const held = h.e3.hold((r) => r.dataset === dataset && READS.has(r.kind));
-        await press(c, "]");
+        await move();
         expect(held.held).toBeGreaterThan(0);
         // The dates have moved; their cards are read: the tab keeps what it listed, never a blank.
         expect(cardsOf(c)).toEqual(before);
@@ -218,12 +224,35 @@ describe("the tabs that list what is in the dates on screen follow them", () => 
     test("the target state's Deliveries: the deliveries in the window, kept while a pan's are read, then the new window's", async () => {
         const ui = await h.mount(plans.planTargetState);
         await openTab(ui.container, "Deliveries");
-        await followsThePan(ui.container, `records.${plans.planTargetDeliveries.name}`);
+        await followsTheDates(ui.container, `records.${plans.planTargetDeliveries.name}`, () => press(ui.container, "]"));
     });
 
-    test("the measures' Weeks: the weeks in the window, kept while a pan's are read, then the new window's", async () => {
+    test("the measures' Weeks: the weeks in the window, kept while the brush's are read, then the new window's — a pan has nowhere to go, the window being every week the canvas knows", async () => {
         const ui = await h.mount(plans.planMeasures);
-        await openTab(ui.container, "Weeks");
-        await followsThePan(ui.container, `records.${plans.planMeasureWeeks.name}`);
+        const c = ui.container;
+        await openTab(c, "Weeks");
+        // The window is the twelve weeks the readings cover, and they are all the canvas knows of: a pan either way moves
+        // nothing and reads nothing (#1740, ruled 29 Nov 2026).
+        const weeks = `records.${plans.planMeasureWeeks.name}`;
+        const listed = cardsOf(c);
+        const at = h.requests().length;
+        await press(c, "]");
+        await press(c, "[");
+        expect(cardsOf(c)).toEqual(listed);
+        expect(readsOf(weeks, at)).toEqual([]);
+        // The horizon brush is held to nothing: its end dragged in to the middle of the track.
+        await followsTheDates(c, weeks, async () => {
+            const track = slot(c, "main").querySelector<HTMLElement>("[data-brush-track]")!;
+            Object.defineProperty(track, "getBoundingClientRect", {
+                value: () => ({ left: 0, top: 0, right: 900, bottom: 32, width: 900, height: 32, x: 0, y: 0, toJSON: () => ({}) }),
+            });
+            const end = parseFloat(slot(c, "main").querySelector<HTMLElement>('[data-brush-zone][data-edge="hi"]')!.style.left) / 100 * 900;
+            await act(async () => {
+                fireEvent.pointerDown(track, { clientX: end, pointerId: 1, buttons: 1 });
+                fireEvent.pointerMove(track, { clientX: 450, pointerId: 1, buttons: 1 });
+                fireEvent.pointerUp(track, { pointerId: 1 });
+            });
+            await settle();
+        });
     });
 });

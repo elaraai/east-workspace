@@ -26,7 +26,7 @@ import { scheduleIssueName } from "../shared/schedule/editing.js";
 import type { CalendarCommands } from "./actions.js";
 import type { CalendarWords } from "./messages.js";
 import type { CalendarEventPart } from "./window.js";
-import { dayStart, navigate, viewPeriod, type CalendarItem, type CalendarRef, type CalendarStyles, type CalendarUncounted, type CalendarView } from "./model.js";
+import { dayStart, itemStart, navigate, viewPeriod, type CalendarItem, type CalendarRef, type CalendarStyles, type CalendarUncounted, type CalendarView } from "./model.js";
 
 const LAYOUTS: readonly { readonly key: CalendarView["layout"]; readonly label: string }[] = [{ key: "calendar", label: "Calendar" }, { key: "resources", label: "Resources" }, { key: "timeline", label: "Timeline" }];
 const PERIODS = [{ key: "day", label: "Day" }, { key: "week", label: "Week" }, { key: "month", label: "Month" }] as const;
@@ -38,8 +38,8 @@ function kindOfIssue(commands: CalendarCommands, issue: EditIssue): string | und
 /** The instant an issue's event starts, as a gesture reads it; `undefined` for one unplaced, or not read. */
 function startOfIssue(commands: CalendarCommands, kind: string, entry: string): Date | undefined {
     try {
-        const start = commands.editing.read(kind, entry)?.item.start;
-        return start?.type === "some" ? start.value : undefined;
+        const item = commands.editing.read(kind, entry)?.item;
+        return item !== undefined ? itemStart(item) : undefined;
     } catch {
         return undefined;
     }
@@ -141,7 +141,8 @@ export function useCalendarToolbar(args: ToolbarArgs): ReadonlyArray<ToolbarItem
         const firstPair = overlaps.pairs[0];
         if (firstPair === undefined) return;
         select([firstPair.first, firstPair.second].map(item => ({ kind: item.kind, key: item.key })));
-        if (firstPair.first.start.type === "some") setView({ ...view, layout: args.layouts.includes("resources") ? "resources" : view.layout, date: dayStart(firstPair.first.start.value).getTime() });
+        const start = itemStart(firstPair.first);
+        if (start !== undefined) setView({ ...view, layout: args.layouts.includes("resources") ? "resources" : view.layout, date: dayStart(start).getTime() });
     };
     const overlapNoun = (n: number) => n === 1 ? "overlap" : "overlaps";
     const warning = (short: boolean) => <chakra.button type="button" css={[chip({ tone: "warn" }), coarseHitArea({ position: true })]}

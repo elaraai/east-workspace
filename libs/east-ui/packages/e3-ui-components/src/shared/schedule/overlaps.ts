@@ -26,9 +26,10 @@
  * @packageDocumentation
  */
 
-import { DateTimeType, SortedMap, StringType, compareFor, type ValueTypeOf } from "@elaraai/east";
+import { SortedMap, StringType, compareFor, type ValueTypeOf } from "@elaraai/east";
 import { Schedule, ScheduleResourceRefType } from "@elaraai/e3-ui/internal";
 import { printEventRef } from "./event-ref.js";
+import { compareScheduleInstant, type ScheduleInstantValue } from "./instant.js";
 
 /** One event as every view draws it — `Schedule.Types.Item`, decoded. */
 export type ScheduleItemValue = ValueTypeOf<typeof Schedule.Types.Item>;
@@ -36,16 +37,16 @@ export type ScheduleItemValue = ValueTypeOf<typeof Schedule.Types.Item>;
 /** The resource an event is on, decoded. */
 type ScheduleResourceRefValue = ValueTypeOf<typeof ScheduleResourceRefType>;
 
-/** Two events on one resource whose times overlap. */
+/** Two events on one resource whose spans overlap. */
 export interface ScheduleOverlapPair<I extends ScheduleItemValue> {
     /** The one that starts first — the one whose key sorts first, when they start together. */
     readonly first: I;
     /** The other. */
     readonly second: I;
     /** When they begin to overlap: the later start. */
-    readonly from: Date;
+    readonly from: ScheduleInstantValue;
     /** When they stop: the earlier end. */
-    readonly to: Date;
+    readonly to: ScheduleInstantValue;
 }
 
 /** The overlaps among some events. */
@@ -59,24 +60,23 @@ export interface ScheduleOverlaps<I extends ScheduleItemValue> {
     readonly peers: ReadonlyMap<string, readonly I[]>;
 }
 
-/** An event with a span: its times, and its element's key. */
+/** An event with a span: its positions, and its element's key. */
 interface Spanned<I extends ScheduleItemValue> {
     readonly item: I;
-    readonly start: Date;
-    readonly end: Date;
+    readonly start: ScheduleInstantValue;
+    readonly end: ScheduleInstantValue;
     readonly ref: string;
 }
 
 /** No overlaps: none of the events overlaps another. */
 const NONE: ScheduleOverlaps<never> = { pairs: [], peers: new Map() };
 
-const compareDateTime = compareFor(DateTimeType);
 const compareString = compareFor(StringType);
 const compareResource = compareFor(ScheduleResourceRefType);
 
 /** Earliest first: by start, then by key. */
 function byStart<I extends ScheduleItemValue>(a: Spanned<I>, b: Spanned<I>): number {
-    return compareDateTime(a.start, b.start) || compareString(a.ref, b.ref);
+    return compareScheduleInstant(a.start, b.start) || compareString(a.ref, b.ref);
 }
 
 /**
@@ -98,7 +98,7 @@ export function scheduleEventKey(item: ScheduleItemValue): string {
  * @returns The pairs, earliest first, and each event's peers
  */
 export function scheduleOverlaps<I extends ScheduleItemValue>(groups: Iterable<readonly I[]>): ScheduleOverlaps<I> {
-    const pairs: { first: Spanned<I>; second: Spanned<I>; to: Date }[] = [];
+    const pairs: { first: Spanned<I>; second: Spanned<I>; to: ScheduleInstantValue }[] = [];
     const peers = new Map<string, I[]>();
     const meet = (a: Spanned<I>, b: Spanned<I>) => {
         const at = peers.get(a.ref);
@@ -111,7 +111,7 @@ export function scheduleOverlaps<I extends ScheduleItemValue>(groups: Iterable<r
             const { resource, start, end }: ScheduleItemValue = item;
             if (resource.type === "none" || start.type === "none" || end.type === "none") continue;
             // An instant spans nothing, and nor does an end before its start.
-            if (compareDateTime(start.value, end.value) >= 0) continue;
+            if (compareScheduleInstant(start.value, end.value) >= 0) continue;
             spanned.push({ item, start: start.value, end: end.value, ref: scheduleEventKey(item), on: resource.value });
         }
         // Per resource, its kind and its key together.
@@ -119,9 +119,9 @@ export function scheduleOverlaps<I extends ScheduleItemValue>(groups: Iterable<r
             events.sort(byStart);
             let running: Spanned<I>[] = [];
             for (const event of events) {
-                running = running.filter((r) => compareDateTime(r.end, event.start) > 0);
+                running = running.filter((r) => compareScheduleInstant(r.end, event.start) > 0);
                 for (const r of running) {
-                    pairs.push({ first: r, second: event, to: compareDateTime(r.end, event.end) <= 0 ? r.end : event.end });
+                    pairs.push({ first: r, second: event, to: compareScheduleInstant(r.end, event.end) <= 0 ? r.end : event.end });
                     // Each peer list grows in sweep order: by start, then key.
                     meet(r, event);
                     meet(event, r);
@@ -132,7 +132,7 @@ export function scheduleOverlaps<I extends ScheduleItemValue>(groups: Iterable<r
     }
     if (pairs.length === 0) return NONE;
     // By the earlier event's start, then the later's; then by their keys.
-    pairs.sort((a, b) => compareDateTime(a.first.start, b.first.start) || compareDateTime(a.second.start, b.second.start)
+    pairs.sort((a, b) => compareScheduleInstant(a.first.start, b.first.start) || compareScheduleInstant(a.second.start, b.second.start)
         || compareString(a.first.ref, b.first.ref) || compareString(a.second.ref, b.second.ref));
     return {
         pairs: pairs.map(({ first, second, to }) => ({ first: first.item, second: second.item, from: second.start, to })),

@@ -54,9 +54,10 @@ import { useMemo } from "react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { renderHook, waitFor } from "@testing-library/react";
 import {
-    ArrayType, East, EastTypeType, IntegerType, SortedMap, StringType, StructType, compareFor, equalFor, none, printFor, some, toEastTypeValue, variant,
-    type ValueTypeOf, type option,
+    ArrayType, DictType, East, EastTypeType, IntegerType, SetType, SortedMap, StringType, StructType, compareFor, equalFor, none, printFor, some,
+    toEastTypeValue, variant, type ValueTypeOf, type option,
 } from "@elaraai/east";
+import e3 from "@elaraai/e3";
 import { SeekQueryType, type SeekRangeType } from "@elaraai/east-ui";
 import { RecordSliceWhereType, bindRecord, toSeekQuery, type DatasetKeyQuery, type RecordSliceBindType, type RecordSliceEntry } from "@elaraai/east-ui/internal";
 import { formatters, getRegisteredPlatformImplementations, registerReactiveTracker, type KeySearchSource, type ReactiveTracker } from "@elaraai/east-ui-components";
@@ -68,12 +69,45 @@ import { datasetPathToString } from "../../platform/dataset-store.js";
 import { hiddenByText, hiddenLine, hiddenOf, useSourceHidden, type HiddenWords, type SourceHidden } from "./hidden.js";
 import { STRING_KEYS, kindKeys, type KindKeys } from "./kind-keys.js";
 import {
-    boxKeyType, foundRange, keyMatches, kindQuery, listFound, pickPlace, readToken, readsRows, recordMatchBlocks, scopeHeld, searchRuns, stretchesAt,
-    useSearchRecords, useSeekPlace,
+    boxKeyType, foundRange, keyMatches, kindQuery, listFound, namedBy, pickPlace, readToken, readsRows, recordMatchBlocks, scopeHeld, searchBox,
+    searchRuns, stretchesAt, useSearchRecords, useSeekPlace,
     type Found, type PagedSought, type PickTurn, type RecordSought, type SearchRecordsOptions, type SeekingSource, type WholeSought,
 } from "./search-records.js";
 
-const h = e3Harness({ "schematic/schematic": ex, "calendar/calendar-scope": scoped }, { measure: false });
+/** A scoped record whose rail searches a name beside the page's scope, and also offers a Set field. */
+const ScopedNamedRow = StructType({ press: StringType, name: StringType, tags: SetType(StringType) });
+const scopedNamed = e3.record("search_records_scoped_named", DictType(StringType, ScopedNamedRow), {
+    initial: new Map([
+        ["r1", { press: "P-1", name: "Alpha", tags: new Set(["hot"]) }],
+        ["r2", { press: "P-1", name: "Beta", tags: new Set(["cold"]) }],
+        ["r3", { press: "P-2", name: "Alpha two", tags: new Set(["hot"]) }],
+        ["r4", { press: "P-2", name: "Gamma", tags: new Set(["cold"]) }],
+    ]),
+    indexes: (index) => ({
+        scoped_named_by_press: index.on(["press"]),
+        scoped_named_by_press_name: index.on(["press", "name"]),
+        scoped_named_by_press_tags: index.on(["press", "tags"]),
+    }),
+});
+
+/** A record keyed by Integer whose rail searches its String name. */
+const NumberedNamedRow = StructType({ name: StringType });
+const numberedNamed = e3.record("search_records_numbered_named", DictType(IntegerType, NumberedNamedRow), {
+    initial: new Map([
+        [10n, { name: "Ten" }],
+        [20n, { name: "Twenty" }],
+        [30n, { name: "Thirty" }],
+    ]),
+    indexes: (index) => ({
+        numbered_named_by_name: index.on(["name"]),
+    }),
+});
+
+const h = e3Harness({
+    "schematic/schematic": ex,
+    "calendar/calendar-scope": scoped,
+    "shared/search-records": { scopedNamed, numberedNamed },
+}, { measure: false });
 
 type Bind = ValueTypeOf<RecordSliceBindType>;
 type Where = ValueTypeOf<typeof RecordSliceWhereType>;
@@ -963,5 +997,155 @@ describe("useSeekPlace", () => {
         unmount();
         await act(async () => { answer.set(some({ found: true, row: 2n, count: 1n })); });
         expect(await dropped).toBeUndefined();
+    });
+});
+
+/** The scoped named record bound over the page's presses: `name` indexed beside `press`, `tags` a Set field. */
+const scopedNamedProgram = East.function([ArrayType(StringType)], undefined, ($, presses) => {
+    const rows = $.let(Data.bindPaged(scopedNamed, { indexes: ["scoped_named_by_press", "scoped_named_by_press_name", "scoped_named_by_press_tags"] }));
+    return bindRecord("search-records.scoped-named", rows, {
+        scope: { press: presses },
+        fields: { name: { label: "Name" }, tags: { label: "Tags", hints: ["hot", "cold"] } },
+        search: ["name"],
+    });
+});
+
+/** The Integer-keyed record bound over its `name` index. */
+const numberedNamedProgram = East.function([], undefined, ($) => {
+    const rows = $.let(Data.bindPaged(numberedNamed, { indexes: ["numbered_named_by_name"] }));
+    return bindRecord("search-records.numbered-named", rows, { fields: { name: { label: "Name" } } });
+});
+
+async function bindScopedNamed(): Promise<(presses: readonly string[]) => Bind> {
+    await h.install({ fn: scopedNamedProgram });
+    const page = East.compile(scopedNamedProgram, getRegisteredPlatformImplementations()) as unknown as (presses: string[]) => Bind;
+    return (presses) => page([...presses]);
+}
+
+async function bindNumberedNamed(): Promise<Bind> {
+    await h.install({ fn: numberedNamedProgram });
+    return East.compile(numberedNamedProgram, getRegisteredPlatformImplementations())() as unknown as Bind;
+}
+
+describe("a row found by its name (#1812)", () => {
+    test("namedBy lists only String non-Set search fields answered by an index beside the page's scope, and never throws for one with none", async () => {
+        const part = await racks();
+        expect(namedBy(part, "Harbour").map(({ field }) => field)).toEqual(["owner"]);
+        expect(whereEqual(namedBy(part, "Harbour")[0]!.where, new SortedMap([["owner", variant("prefix", "Harbour")]], compareString))).toBe(true);
+        const scopedPage = (await bindScopedNamed())(["P-2", "P-1"]);
+        expect(namedBy(scopedPage, "Alpha").map(({ field }) => field)).toEqual(["name"]);
+        // A scoped source whose search fields have no supporting index beside its scope names nothing and never throws.
+        const { runs } = (await pressPages())(["P-1"]);
+        expect(namedBy(runs, "Cat")).toEqual([]);
+    });
+
+    test("Harbour finds A01 and A02 at places 0 and 1, Northwind finds A03 and A04 at places 2 and 3, A0 finds keys alone, and quoted names match while ranges and empty browse do not", async () => {
+        const part = await racks();
+        const atPlace: RecordSought<string> = { part, keys: STRING_KEYS, read: ({ id, place }) => some(some(`${id}@${printInteger(place)}`)) };
+        // Harbour: no key matches, so owner names A01 and A02 at their record places 0 and 1.
+        const harbour = await searchRuns([atPlace], { prefix: "Harbour" }, atString, true);
+        expect(harbour.map(({ start, count, named }) => [start, count, named !== undefined])).toEqual([[0n, 2, true]]);
+        expect((await listFound(harbour, 0, 10)).map(({ at, item }) => [at, item])).toEqual([[0, "A01@0"], [1, "A02@1"]]);
+        // Northwind: A03 and A04 at places 2 and 3.
+        const northwind = await searchRuns([atPlace], { prefix: "Northwind" }, atString, true);
+        expect(northwind.map(({ start, count, named }) => [start, count, named !== undefined])).toEqual([[0n, 2, true]]);
+        expect((await listFound(northwind, 0, 10)).map(({ at, item }) => [at, item])).toEqual([[0, "A03@2"], [1, "A04@3"]]);
+        // Quoted name matches too.
+        const quoted = await searchRuns([atPlace], { key: printString("Northwind") }, atString, true);
+        expect((await listFound(quoted, 0, 10)).map(({ at, item }) => [at, item])).toEqual([[0, "A03@2"], [1, "A04@3"]]);
+        // A0: keys match, so names are not asked and each row lists once by key.
+        const byKey = await searchRuns([atPlace], { prefix: "A0" }, atString, true);
+        expect(byKey.map(({ start, count, named }) => [start, count, named !== undefined])).toEqual([[0n, 7, false]]);
+        // Ranges and empty browse never search names.
+        expect(await searchRuns([atPlace], { from: [printString("H")], to: [printString("O")] }, atString, true)).toEqual([]);
+        const browse = await searchRuns([atPlace], { prefix: "" }, atString, true);
+        expect(browse.every((run) => run.named === undefined)).toBe(true);
+    });
+
+    test("rows a narrowing hides say so when found by name, and name the exact filter once e3 answers", async () => {
+        const part = await racks();
+        await narrow(part, HARBOUR);
+        const { result } = renderHook(() => useSourceHidden("Spec", part));
+        await waitFor(() => expect(result.current.ready).toBe(true));
+        const runs = await searchRuns([sought(part, result.current)], { prefix: "Northwind" }, atString, true);
+        expect(runs.map(({ count, named }) => [count, named !== undefined])).toEqual([[2, true]]);
+        const listed = await listFound(runs, 0, 10);
+        expect(listed.map(({ at, item }) => [at, item])).toEqual([[0, "A03"], [1, "A04"]]);
+        expect(hiddenRows(listed)).toEqual(["A03", "A04"]);
+        await settle();
+        await waitFor(() => expect(said(result.current, "A03")).toBe(true));
+        const again = await listFound(runs, 0, 1, { sources: [sought(part, result.current)] });
+        expect(hiddenLine(again[0]!.hidden!, format, WORDS)).toBe("hidden by Owner: Harbour Labs — picking it clears that filter");
+    });
+
+    test("pickPlace returns undefined for a named run, so a builder with onPickPlace reads the row and gets its true place via onPick", async () => {
+        const part = await racks();
+        const places: bigint[] = [];
+        const picks: Found<{ readonly id: string; readonly place: bigint }>[] = [];
+        const { result } = renderHook(() => {
+            const sources = useMemo((): RecordSought<{ readonly id: string; readonly place: bigint }>[] => [{
+                part, keys: STRING_KEYS, read: ({ id, place }) => some(some({ id, place })),
+            }], []);
+            return useSearchRecords({
+                name: "Spec", resetKey: "spec", sources,
+                line: ({ item }) => ({ label: item.id, text: item.id }),
+                onPick: (found) => { picks.push(found); },
+                onPickPlace: (place) => { places.push(place); },
+            });
+        });
+        const box = (): KeySearchSource => result.current!;
+        const runs = await searchRuns([{ part, keys: STRING_KEYS, read: ({ id }) => some(some(id)) }], { prefix: "Northwind" }, atString, true);
+        expect(pickPlace(runs, 0)).toBeUndefined();
+        expect(await box().find({ prefix: "Northwind" })).toEqual({ found: true, row: 0, count: 2 });
+        act(() => { box().jump(1, "pick"); });
+        await waitFor(() => expect(picks).toHaveLength(1));
+        expect(picks[0]!.item).toEqual({ id: "A04", place: 3n });
+        expect(places).toEqual([]);
+        // Key matches still go directly through onPickPlace.
+        expect(await box().find({ prefix: "A03" })).toEqual({ found: true, row: 0, count: 1 });
+        act(() => { box().jump(0, "pick"); });
+        expect(places).toEqual([2n]);
+    });
+
+    test("on a scoped page, a match by name finds only the scope's rows and places each among the page's rows", async () => {
+        const page = await bindScopedNamed();
+        const both = page(["P-2", "P-1"]);
+        const atPlace = (part: Bind): RecordSought<string> => ({ part, keys: STRING_KEYS, read: ({ id, place }) => some(some(`${id}@${printInteger(place)}`)) });
+        // Base order is P-1: r1(0), r2(1), then P-2: r3(2), r4(3).
+        const runs = await searchRuns([atPlace(both)], { prefix: "Alpha" }, atString, true);
+        expect(runs.map(({ count, named }) => [count, named !== undefined])).toEqual([[2, true]]);
+        expect((await listFound(runs, 0, 10)).map(({ at, item }) => [at, item])).toEqual([[0, "r1@0"], [1, "r3@2"]]);
+        // On a page scoped to P-2 alone, only r3 matches at place 0.
+        const second = page(["P-2"]);
+        const onlySecond = await searchRuns([atPlace(second)], { prefix: "Alpha" }, atString, true);
+        expect((await listFound(onlySecond, 0, 10)).map(({ at, item }) => [at, item])).toEqual([[0, "r3@0"]]);
+    });
+
+    test("useSeekPlace stays primary-key only and never searches names", async () => {
+        const part = await racks();
+        const seek = renderHook(() => useSeekPlace([{ part, keys: STRING_KEYS, read: () => some(none) }])).result.current!;
+        expect(await seek({ prefix: "Harbour" })).toBeUndefined();
+        expect(await seek({ prefix: "A0" })).toBe(0n);
+    });
+
+    test("the box parses at String when an e3 source names rows even if keyed by Integer, while browseQuery stays undefined unless the keys themselves are String", async () => {
+        const part = await bindNumberedNamed();
+        const source: RecordSought<string> = { part, keys: integers, read: ({ id, place }) => some(some(`${id}@${printInteger(place)}`)) };
+        expect(sameType(searchBox([source]), atString)).toBe(true);
+        const { result } = renderHook(() => {
+            const sources = useMemo(() => [source], []);
+            return useSearchRecords<string>({
+                name: "Spec", resetKey: "spec", sources, line: ({ item }) => ({ label: item, text: item }), onPick: () => {},
+            });
+        });
+        const box = (): KeySearchSource => result.current!;
+        expect(sameType(box().keyType, atString)).toBe(true);
+        expect(box().browseQuery).toBeUndefined();
+        // Key match at Integer key type still works.
+        expect(await box().find({ prefix: "10" })).toEqual({ found: true, row: 0, count: 1 });
+        expect(await lines(box(), 0, 10)).toEqual([[0, "10@0"]]);
+        // Name match falls back when no Integer key matches.
+        expect(await box().find({ prefix: "Tw" })).toEqual({ found: true, row: 0, count: 1 });
+        expect(await lines(box(), 0, 10)).toEqual([[0, "20@1"]]);
     });
 });

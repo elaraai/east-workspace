@@ -22,7 +22,7 @@ const floatEqual = compareFor(FloatType);
 type Period = "day" | "week" | "month" | "custom";
 const PERIODS = [{ id: "day", label: "1 day" }, { id: "week", label: "1 week" }, { id: "month", label: "1 month" }, { id: "custom", label: "Custom" }] as const;
 const calendarDate = (d: Date) => new CalendarDateTime(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate(), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds(), d.getUTCMilliseconds());
-const hasTime = (text: string) => { const d = READ.datetime(text); return d.success && (d.value.getUTCHours() !== 0 || d.value.getUTCMinutes() !== 0 || d.value.getUTCSeconds() !== 0 || d.value.getUTCMilliseconds() !== 0); };
+const hasTime = (text: string) => { const d = READ.datetime(text); return d.success && (d.value.getUTCHours() !== 0 || d.value.getUTCMinutes() !== 0); };
 function periodEnd(from: string, period: Period, exclusive: boolean): string | undefined {
     const start = READ.datetime(from);
     if (!start.success || period === "custom") return undefined;
@@ -31,6 +31,20 @@ function periodEnd(from: string, period: Period, exclusive: boolean): string | u
 }
 function periodOf(from: string, to: string, exclusive: boolean): Period {
     return PERIODS.find(p => p.id !== "custom" && periodEnd(from, p.id, exclusive) === to)?.id ?? "custom";
+}
+/** The last included instant of an exclusive datetime end (`30/11 00:00` → `29/11 23:59:59.999`, #1819). */
+function inclusiveEnd(to: string): string {
+    const parsed = READ.datetime(to);
+    return parsed.success ? PRINT.datetime(new Date(parsed.value.getTime() - 1)) : to;
+}
+/** Convert an edited inclusive datetime end back to its stored exclusive bound: next UTC midnight in day mode, +1ms in time mode (#1819). */
+function exclusiveEnd(shown: string, time: boolean): string {
+    const parsed = READ.datetime(shown);
+    if (!parsed.success) return shown;
+    const d = parsed.value;
+    return PRINT.datetime(time
+        ? new Date(d.getTime() + 1)
+        : new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1)));
 }
 
 /** Typed bounds shared by local and record adapters; all text uses East's codecs. */
@@ -60,7 +74,7 @@ function BoundInput({ kind, value, label, time, onChange, onCompleteChange }: { 
     useEffect(() => { if (kind !== "datetime") onCompleteChange(true); }, [kind, onCompleteChange]);
     if (kind === "datetime") {
         return <Box css={dateStyles.shell}><CompoundDateField size="sm" aria-label={label}
-            {...(date === undefined ? {} : { value: date })} granularity={time ? "second" : "day"} hourCycle={24} onCompleteChange={onCompleteChange}
+            {...(date === undefined ? {} : { value: date })} granularity={time ? "minute" : "day"} hourCycle={24} onCompleteChange={onCompleteChange}
             onChange={next => onChange(next === null ? "" : PRINT.datetime(next.toDate("UTC")))}>
             <CompoundDateInput>{({ segment }) => <CompoundDateSegment segment={segment} />}</CompoundDateInput>
         </CompoundDateField></Box>;
@@ -112,7 +126,11 @@ export function SliceRangeEditor({ kind, from: initialFrom, to: initialTo, label
     const complete = valid(from, to) && fromComplete && (single || toComplete);
     const change = (a: string, b: string, otherComplete: boolean) => { edited.current = true; setFrom(a); setTo(b); if (immediate && otherComplete && valid(a, b) && !proposal?.(a, b)?.disabled) onApply(a, b); };
     const proposed = complete ? proposal?.(from, to) : undefined;
-    const end = kind === "datetime" ? READ.datetime(to) : undefined;
+    // Exclusive datetime ranges display and accept the last included day/instant ("To 29/11", "Through …") while keeping the stored exclusive timestamp unchanged (#1819).
+    const dateExclusive = exclusive && kind === "datetime";
+    const exclusiveDisplay = exclusive && kind !== "datetime";
+    const shownTo = dateExclusive ? inclusiveEnd(to) : to;
+    const end = kind === "datetime" ? READ.datetime(shownTo) : undefined;
     return <Box css={styles.choiceList}>
         {children}
         <Box css={styles.field}><Box as="span" css={styles.fieldLabel}>{single ? "Value" : kind === "datetime" ? "Start" : "From"}</Box>
@@ -125,21 +143,22 @@ export function SliceRangeEditor({ kind, from: initialFrom, to: initialTo, label
                 if (end !== undefined) { setToComplete(true); change(from, end, fromComplete); }
             }} />
         </Box>}
-        {!single && (kind !== "datetime" || period === "custom") && <Box css={styles.field}><Box as="span" css={styles.fieldLabel}>{exclusive ? "Until (exclusive)" : "To"}</Box>
-            <BoundInput kind={kind} value={to} time={time} label={`${label} ${exclusive ? "until" : "to"}`} onChange={v => change(from, v, fromComplete)} onCompleteChange={toCompletion} /></Box>}
+        {!single && (kind !== "datetime" || period === "custom") && <Box css={styles.field}><Box as="span" css={styles.fieldLabel}>{exclusiveDisplay ? "Until (exclusive)" : "To"}</Box>
+            <BoundInput kind={kind} value={shownTo} time={time} label={`${label} ${exclusiveDisplay ? "until" : "to"}`} onChange={v => change(from, dateExclusive ? exclusiveEnd(v, time) : v, fromComplete)} onCompleteChange={toCompletion} /></Box>}
         {kind === "datetime" && <Box css={styles.hintRow}>
-            {end?.success && !single && <Box css={styles.hint}>{exclusive ? "Until " : "Through "}{time ? words.dateTime(end.value) : words.weekdayDate(end.value)}{exclusive ? " (excluded)" : ""}</Box>}
+            {end?.success && !single && <Box css={styles.hint}>Through {time ? words.dateTime(end.value) : words.weekdayDate(end.value)}</Box>}
             <Button size="xs" variant="ghost" aria-pressed={time} onClick={() => {
                 edited.current = true; setTime(!time);
                 if (time) {
                     const midnight = (text: string) => { const parsed = READ.datetime(text); if (!parsed.success) return text; parsed.value.setUTCHours(0, 0, 0, 0); return PRINT.datetime(parsed.value); };
                     const start = midnight(from);
-                    change(start, single ? start : periodEnd(start, period, exclusive) ?? midnight(to), fromComplete && (single || toComplete));
+                    const dayEnd = exclusive ? exclusiveEnd(inclusiveEnd(to), false) : midnight(to);
+                    change(start, single ? start : periodEnd(start, period, exclusive) ?? dayEnd, fromComplete && (single || toComplete));
                 }
             }}>Include time</Button>
         </Box>}
         {proposed?.hint && <Box css={styles.hint}>{proposed.hint}</Box>}
-        {!complete && <Box css={styles.hint}>Enter {single ? "a valid value" : exclusive ? "valid bounds with From before Until" : "valid bounds with From at or before To"}.</Box>}
+        {!complete && <Box css={styles.hint}>Enter {single ? "a valid value" : exclusiveDisplay ? "valid bounds with From before Until" : "valid bounds with From at or before To"}.</Box>}
         <SliceFieldActions label={label} {...(onClear === undefined ? {} : { onClear })}
             {...(clearDisabled === undefined ? {} : { clearDisabled })}
             {...(immediate ? {} : { onApply: () => onApply(from, to), applyDisabled: !complete || proposed?.disabled === true })} />

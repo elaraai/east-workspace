@@ -11,7 +11,10 @@
  * — the Plan's dated rows on e3 itself (`rail.test-utils.ts`, #1376). A canvas
  * persists its toggles under its storageKey (#813), and the harness clears
  * them after each test; its jsdom has what Zag's tabs find their triggers
- * through when an arrow key moves between them (`CSS.escape`, #819).
+ * through when an arrow key moves between them (`CSS.escape`, #819). A chart
+ * card taller than a row's own lines names its series under its title, a
+ * band's caption on it stands past the numbers inside its plot, and a card has
+ * no rail: its right numbers stay inside its plot (#1750).
  *
  * (Split out of `plan.dom.test.tsx`, #815.)
  */
@@ -20,21 +23,94 @@ import { describe, test, expect, afterEach, beforeEach } from "vitest";
 import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ChakraProvider } from "@chakra-ui/react";
-import { variant, some, none } from "@elaraai/east";
-import { Slice } from "@elaraai/east-ui/internal";
+import { DateTimeType, DictType, East, NullType, StringType, StructType, VariantType, variant, some, none } from "@elaraai/east";
+import e3 from "@elaraai/e3";
+import { Reactive, Slice, UIComponentType } from "@elaraai/east-ui/internal";
 import { system } from "@elaraai/east-ui-components";
 import { markOf } from "@elaraai/east-ui-components/testing";
 import { recordSliceWindow } from "@elaraai/east-ui-components/internal";
-import { Data } from "@elaraai/e3-ui/internal";
+import { Data, Plan, Record as E3Record, Schedule } from "@elaraai/e3-ui/internal";
 import * as records from "@elaraai/e3-ui/examples/plan/plan-records";
-import { act, e3Harness } from "../e3-web-mount.test-utils.js";
+import { act, e3Harness, settle, slot } from "../e3-web-mount.test-utils.js";
+import { printEventRef } from "../shared/schedule/event-ref.js";
 import { EastChakraPlan, type PlanRootValue } from "./index.js";
-import type { PlanRowId, PlanWireRow } from "./model.js";
+import { rowKeyOf, type PlanRowId, type PlanWireRow } from "./model.js";
 import type { PlanInstantValue } from "./instant.js";
 import { NO_EDITS, blocksSource, oneBlock, rowId, rowSel, sectionId, sectionSel, testKeyOf } from "./plan.test-utils.js";
 import { RAIL_MODULES, bindRail } from "./rail.test-utils.js";
+import { entry } from "./row-id.test-utils.js";
+import { PLAN_PAGE_SIZE } from "./use-plan-paging.js";
 
-e3Harness(RAIL_MODULES, { measure: false });
+const NarrowMachineKind = VariantType({ bay: NullType });
+const NarrowMachine = StructType({ name: StringType, what: NarrowMachineKind });
+const NarrowHall = StructType({ name: StringType, machines: DictType(StringType, NarrowMachine) });
+const NarrowHalls = DictType(StringType, NarrowHall);
+const NarrowStep = StructType({ hall: StringType, on: StringType, start: DateTimeType, end: DateTimeType, title: StringType });
+const NarrowSteps = DictType(StringType, NarrowStep);
+
+const NARROW_START = new Date("2026-06-29T00:00:00Z");
+const NARROW_END = new Date("2026-07-13T00:00:00Z");
+const NARROW_DELIVERY_FROM = new Date("2026-06-30T08:00:00Z");
+const NARROW_DELIVERY_TO = new Date("2026-06-30T12:00:00Z");
+
+const narrowHalls = e3.record("plan_narrow_halls", NarrowHalls, {
+    initial: new Map([10, 11, 12, 13].map((n) => [`H${n}`, {
+        name: `Hall ${n}`,
+        // 10 bays per hall (> PAGE_ROWS = 8) so the initial Machines tab shows only Hall 10 (window 0), leaving Hall 12 (window 1) unread.
+        machines: new Map(Array.from({ length: 10 }, (_, b) => [`B-${n}${b}`, { name: `Bay ${n}${b}`, what: variant("bay", null) }] as const)),
+    }] as const)),
+    indexes: (index) => ({ plan_narrow_halls_by_name: index.on(["name"]) }),
+});
+
+const narrowSteps = e3.record("plan_narrow_steps", NarrowSteps, {
+    initial: new Map([10, 11, 12, 13].map((n) => [`D-${n}`, {
+        hall: `H${n}`, on: `B-${n}0`, start: NARROW_DELIVERY_FROM, end: NARROW_DELIVERY_TO, title: `Delivery ${n}`,
+    }] as const)),
+    indexes: (index) => ({
+        plan_narrow_steps_by_time: index.interval({ from: "start", to: "end" }),
+        plan_narrow_steps_by_hall_week: index.flatSeries({ on: ["hall"], key: "on", from: "start", to: "end", tile: "week", order: "time" }),
+        plan_narrow_steps_by_machine_month: index.summary({ key: "on", from: "start", to: "end", tile: "month" }),
+    }),
+    mutations: (mutation) => ({ patch: mutation.patch() }),
+});
+
+const narrowHallsPlan = {
+    fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
+        const stepsBound = $.let(E3Record.bind(narrowSteps));
+        const stepEntries = $.let(Data.bindPaged(narrowSteps));
+        const slice = $.let(Slice.bindRecords("plan.narrow.halls", {
+            rows: {
+                source: Data.bindPaged(narrowHalls, { indexes: ["plan_narrow_halls_by_name"] }),
+                fields: { name: { label: "Hall" } },
+            },
+            delivery: {
+                source: Data.bindPaged(narrowSteps, { indexes: ["plan_narrow_steps_by_time", "plan_narrow_steps_by_hall_week", "plan_narrow_steps_by_machine_month"] }),
+                fields: { start: { label: "Dates" } }, range: "start",
+            },
+        }));
+        const axis = $.let(Plan.axis({ window: { min: NARROW_START, max: NARROW_END }, resolution: "day" }));
+        return Plan({
+            axis,
+            slice: { slice },
+            paging: { entries: 2 },
+            vocabulary: { rows: { one: "Machine", other: "Machines" }, groups: { one: "Hall", other: "Halls" } },
+            series: [Plan.series.group(NarrowHall, {
+                key: "halls", title: "Halls", label: (hall) => hall.name,
+                children: Plan.children("machines", [Plan.series.kinds(NarrowMachine, "what", {
+                    bay: { title: "Bays", icon: "warehouse", label: (m) => m.name },
+                })]),
+            })],
+            events: {
+                delivery: Schedule.events(stepsBound, {
+                    name: "Delivery", icon: "truck", draw: "buckets", title: "title", start: "start", end: "end",
+                    resource: { field: "on", of: "bay" }, entries: stepEntries,
+                }),
+            },
+        });
+    }))),
+};
+
+const harness = e3Harness({ ...RAIL_MODULES, "plan/narrow-halls": { narrowHalls, narrowSteps } }, { measure: false });
 
 const W27 = new Date("2026-06-29T00:00:00Z");           // Monday, ISO week 27
 const W39 = new Date("2026-09-21T00:00:00Z");           // exclusive max → 12 weeks
@@ -94,6 +170,7 @@ function spanKind(runs: unknown[], opts?: { rollup?: string }) {
 function planRoot(rows: PlanWireRow[], opts?: { footer?: unknown[]; now?: Date | undefined; slice?: unknown; resolutions?: unknown[]; links?: unknown[]; popover?: unknown; hover?: unknown; expandRender?: unknown; source?: unknown; pick?: unknown; axis?: unknown; style?: { height?: string; maxHeight?: string }; onElementClick?: unknown; ui?: unknown }): PlanRootValue {
     return {
         rows: opts?.source !== undefined ? variant("paged", blocksSource(opts.source)) : variant("inline", oneBlock(rows)),
+        windowEntries: BigInt(PLAN_PAGE_SIZE),
         links: opts?.links ?? [],
         // The TIME arm by default (#631); the typed-axis tests pass their own.
         axis: opts?.axis ?? variant("time", {
@@ -158,9 +235,10 @@ describe("Plan narrow layout (§10 / #570)", () => {
         layers: [variant("line", {
             points: [{ t: t(W27), y: 94 }, { t: t(new Date("2026-08-31Z")), y: 101 }],
             axis: variant("left", null), breach: none, fold: variant("mean", null),
+            style: { label: none, color: none, curve: none, width: none, dash: none, dots: false, fillOpacity: none, opacity: none, size: none, stack: none, legend: true, tooltip: true, order: none },
         })],
-        left: some({ domain: some(variant("number", { min: 80, max: 110 })), tickValues: some(variant("number", [80, 100])), format: none }),
-        right: none, height: variant("spark", null), expandedHeight: none, expandable: false,
+        left: some({ domain: some(variant("number", { min: 80, max: 110 })), tickValues: some(variant("number", [80, 100])), numTicks: none, format: none, label: none }),
+        right: none, height: variant("spark", null), expandedHeight: none, expandable: false, grid: true, legend: true, tooltip: true,
     });
     type Sent = "pointerDown" | "pointerMove" | "pointerUp" | "pointerCancel";
     /** A finger's event on the list: the page's first finger — no other down — is the browser's primary pointer. */
@@ -528,6 +606,123 @@ describe("Plan narrow layout (§10 / #570)", () => {
         expect(tabCount(container, "rows")).toEqual(["450", "450"]);
     });
 
+    test("over a paged source whose every entry is a group, the source's count is the Groups tab's — never the groups read so far — and the Rows tab says its rows are not counted while more are to read, never the groups' count; read whole, it counts the groups' members as their headers do, never a row beneath one (#1710)", async () => {
+        const groupKind = variant("group", { summary: variant("aggregate", variant("mean", null)) });
+        // The first window of the source's four hundred halls has landed: each entry a hall, its two presses beneath it at
+        // the hall's path, and a task beneath each hall's first press.
+        const beneath = (hall: string, ...keys: string[]): PlanRowId => variant("entry", { series: rowId(hall).value.series, path: [hall, ...keys] }) as PlanRowId;
+        const w0 = [{
+            fixed: false, parent: none, charts: none,
+            rows: ["h1", "h2", "h3"].flatMap((hall) => [
+                planRow(hall, groupKind, { gutter: gutter(hall.toUpperCase()) }),
+                planRow(`${hall}a`, heatKind([40, 60]), { id: beneath(hall, "a"), parent: hall }),
+                planRow(`${hall}a1`, heatKind([10, 20]), { id: beneath(hall, "a", "1"), parentId: beneath(hall, "a") }),
+                planRow(`${hall}b`, heatKind([50, 70]), { id: beneath(hall, "b"), parent: hall }),
+            ]),
+        }];
+        const source = {
+            page: (offset: bigint) => (offset === 0n ? some({ rows: w0, entries: [] }) : none),
+            total: () => some(400n),
+            id: "narrow-group-entries",
+            seek: none,
+            revision: () => none,
+            refresh: () => null,
+        };
+        const { container } = renderPlan({ ...planRoot([]), rows: variant("paged", source) } as unknown as PlanRootValue,
+            "plan-1710-narrow-group-entries");
+        await waitFor(() => expect(container.querySelector(rowSel("h1", "data-plan-groupcard"))).toBeTruthy());
+        expect(container.querySelector("[data-plan-body][data-plan-partial]")).not.toBeNull();
+        // The source counts its entries — four hundred halls: the Groups tab's, as the rail counts them, never the three read.
+        expect(tabCount(container, "groups")).toEqual(["400", "400"]);
+        // The presses are no count of the source's, and six of them have been read: not counted, never `400`.
+        expect(tabCount(container, "rows")).toEqual(["not counted", "notCounted"]);
+
+        // A source of those three halls alone, read whole: the Rows tab counts the halls' presses, as each hall's header
+        // counts its own two — six, never the nine cards the list holds, a task beneath a press among them.
+        cleanup();
+        const whole = renderPlan({ ...planRoot([]), rows: variant("paged", { ...source, total: () => some(3n), id: "narrow-group-entries-whole" }) } as unknown as PlanRootValue,
+            "plan-1710-narrow-group-entries-whole");
+        await waitFor(() => expect(whole.container.querySelector(rowSel("h1", "data-plan-groupcard"))).toBeTruthy());
+        expect(whole.container.querySelector("[data-plan-body][data-plan-partial]")).toBeNull();
+        expect(whole.container.querySelector(rowSel("h1", "data-plan-groupcard"))!.textContent).toContain("2 rows");
+        expect(tabCount(whole.container, "groups")).toEqual(["3", "3"]);
+        expect(tabCount(whole.container, "rows")).toEqual(["6", "6"]);
+    });
+
+    test("a chart card taller than a row's own lines names its series on a line under its title — each its stroke and its name — in place of its meta; a spark's card keeps its meta (#1750)", () => {
+        const { container } = renderPlan(planRoot([
+            planRow("tall", variant("chart", {
+                layers: [
+                    variant("column", { points: [{ t: t(W27), y: 4 }], axis: variant("left", null), breach: none, fold: variant("sum", null),
+                        style: { label: some("Printed"), color: none, curve: none, width: none, dash: none, dots: false, fillOpacity: none, opacity: none, size: none, stack: none, legend: true, tooltip: true, order: none } }),
+                    variant("line", { points: [{ t: t(W27), y: 3 }], axis: variant("left", null), breach: none, fold: variant("mean", null),
+                        style: { label: some("Output"), color: some("red.solid"), curve: none, width: none, dash: none, dots: false, fillOpacity: none, opacity: none, size: none, stack: none, legend: true, tooltip: true, order: none } }),
+                    variant("refLine", { y: 2, axis: variant("left", null), label: some("CAP"), dash: none, color: none }),
+                ],
+                left: some({ domain: none, tickValues: none, numTicks: none, format: none, label: some("k sheets") }),
+                right: none, height: variant("expanded", null), expandedHeight: none, expandable: false, grid: true, legend: true, tooltip: true,
+            }), { gutter: gutter("TALL", { meta: "sheets · plan" }) }),
+            planRow("spark", variant("chart", {
+                layers: [variant("line", { points: [{ t: t(W27), y: 3 }], axis: variant("left", null), breach: none, fold: variant("mean", null),
+                    style: { label: some("Output"), color: none, curve: none, width: none, dash: none, dots: false, fillOpacity: none, opacity: none, size: none, stack: none, legend: true, tooltip: true, order: none } })],
+                left: none, right: none, height: variant("spark", null), expandedHeight: none, expandable: false, grid: true, legend: true, tooltip: true,
+            }), { gutter: gutter("SPARK", { meta: "sheets · plan" }) }),
+        ]), "plan-1750-card-legend");
+        const tall = container.querySelector(rowSel("tall", "data-plan-card"))!;
+        // Its names alone, no unit and no axis; each stroke in its series' ink, the reference line's none.
+        expect([...tall.querySelectorAll("[data-plan-legend-item]")].map((item) => item.textContent)).toEqual(["Printed", "Output"]);
+        const [printed, output] = [...tall.querySelectorAll<HTMLElement>("[data-plan-legend-swatch]")];
+        expect([printed!.getAttribute("data-series"), output!.style.getPropertyValue("--mark-ink")]).toEqual(["0", "var(--chakra-colors-red-solid)"]);
+        expect(tall.textContent).not.toContain("sheets · plan");
+        const spark = container.querySelector(rowSel("spark", "data-plan-card"))!;
+        expect([spark.querySelector("[data-plan-legend]"), spark.textContent?.includes("sheets · plan")]).toEqual([null, true]);
+    });
+
+    test("a band's caption on a chart card stands past the numbers inside its plot's left edge: the plot carries the widest of them, in glyphs, and the caption the band's start, which the recipe keeps it no nearer the edge than (#1750, ruled 25 Nov 2026)", () => {
+        const { container } = renderPlan(planRoot([
+            planRow("zone", variant("chart", {
+                layers: [
+                    variant("refBand", { x: none, y: some({ lo: 90, hi: 100 }), axis: variant("left", null), label: some("ON TARGET"), color: none }),
+                    variant("line", { points: [{ t: t(W27), y: 94 }], axis: variant("left", null), breach: none, fold: variant("mean", null),
+                        style: { label: none, color: none, curve: none, width: none, dash: none, dots: false, fillOpacity: none, opacity: none, size: none, stack: none, legend: true, tooltip: true, order: none } }),
+                ],
+                left: some({ domain: some(variant("number", { min: 80, max: 100 })), tickValues: some(variant("number", [80, 90, 100])), numTicks: none, format: none, label: none }),
+                right: none, height: variant("expanded", null), expandedHeight: none, expandable: false, grid: true, legend: true, tooltip: true,
+            })),
+        ]), "plan-1750-card-caption");
+        const card = container.querySelector(rowSel("zone", "data-plan-card"))!;
+        // Its numbers inside the plot: 80, 90 and 100, the widest three glyphs.
+        expect([...card.querySelectorAll("[data-plan-tickpx]")].map((tick) => tick.textContent)).toEqual(["80", "90", "100"]);
+        const plot = card.querySelector<HTMLElement>("[data-plan-chart]")!;
+        expect([plot.hasAttribute("data-left-ticks"), plot.style.getPropertyValue("--left-glyphs")]).toEqual([true, "3"]);
+        // The zone runs across the plot, so its caption's start is the plot's left edge.
+        const caption = screen.getByText("ON TARGET");
+        expect([caption.hasAttribute("data-plan-band-caption"), caption.style.getPropertyValue("--caption-at")]).toEqual([true, "0%"]);
+    });
+
+    test("a card has no rail: on a Plan that declares the right axis's rail, a two-axis chart card reads its right numbers inside its plot, as it does without one (#1750, ruled 25 Nov 2026)", () => {
+        const { container } = renderPlan({
+            ...planRoot([
+                planRow("climate", variant("chart", {
+                    layers: [
+                        variant("line", { points: [{ t: t(W27), y: 50 }], axis: variant("left", null), breach: none, fold: variant("mean", null),
+                            style: { label: some("Load"), color: none, curve: none, width: none, dash: none, dots: false, fillOpacity: none, opacity: none, size: none, stack: none, legend: true, tooltip: true, order: none } }),
+                        variant("line", { points: [{ t: t(W27), y: 20 }], axis: variant("right", null), breach: none, fold: variant("mean", null),
+                            style: { label: some("Temp"), color: none, curve: none, width: none, dash: none, dots: false, fillOpacity: none, opacity: none, size: none, stack: none, legend: true, tooltip: true, order: none } }),
+                    ],
+                    left: some({ domain: some(variant("number", { min: 0, max: 100 })), tickValues: some(variant("number", [0, 50, 100])), numTicks: none, format: none, label: none }),
+                    right: some({ domain: some(variant("number", { min: 0, max: 40 })), tickValues: none, numTicks: none, format: none, label: none }),
+                    height: variant("expanded", null), expandedHeight: none, expandable: false, grid: true, legend: true, tooltip: true,
+                })),
+            ]),
+            rightAxis: true,
+        } as unknown as PlanRootValue, "plan-1750-card-rail");
+        const card = container.querySelector(rowSel("climate", "data-plan-card"))!;
+        // Its right numbers at the left's ticks, inside its plot — and nothing of a rail anywhere on the list.
+        expect([...card.querySelectorAll("[data-plan-cardbody] [data-plan-tick-right]")].map((tick) => tick.textContent)).toEqual(["0", "20", "40"]);
+        expect(container.querySelector("[data-plan-rail]")).toBeNull();
+    });
+
     test("the shared fold control remains available on both the narrow list and the wide canvas", () => {
         const narrow = renderPlan(fixture(), "plan-632-narrow");
         expect(narrow.container.querySelector("[data-plan-narrow]")).toBeTruthy();
@@ -537,5 +732,239 @@ describe("Plan narrow layout (§10 / #570)", () => {
         const wide = renderPlan(fixture(), "plan-632-wide");
         expect(wide.container.querySelector("[data-plan-narrow]")).toBeNull();
         expect(wide.container.querySelector("[data-plan-fold-all]")).not.toBeNull();
+    });
+
+    test("opening a hall from the Halls tab reads that hall's events, shows loading while in flight, and draws its events once landed (#1813)", async () => {
+        const seriesRequests = () => harness.requests().filter((r) => r.query.get("index") === "plan_narrow_steps_by_hall_week");
+        const { container } = await harness.mount(narrowHallsPlan, { storageKey: "plan-1813-open-hall" });
+        expect(container.querySelector("[data-plan-narrow]"), container.textContent ?? "").not.toBeNull();
+        // Switch to the Halls tab (as on plan-steps, where halls carry no summary strip) and find Hall 12 in window 1.
+        fireEvent.click(container.querySelector("[data-plan-tab='groups']")!);
+        const hall12Sel = `[data-plan-groupcard=${JSON.stringify(rowKeyOf(entry("halls", "H12")))}]`;
+        await waitFor(() => expect(container.querySelector(hall12Sel)).not.toBeNull());
+        const hall12 = container.querySelector<HTMLElement>(hall12Sel)!;
+        expect(hall12.textContent).toContain("Hall 12");
+
+        // Hold Hall 12's event read in flight so the loading state is observed before the delivery lands.
+        const before = seriesRequests().length;
+        const hold = harness.e3.hold((r) => r.query.get("index") === "plan_narrow_steps_by_hall_week");
+        try {
+            fireEvent.click(hall12);
+            const bay120Sel = `[data-plan-card=${JSON.stringify(rowKeyOf(entry("bay", "H12", "B-120")))}]`;
+            await waitFor(() => expect(container.querySelector(bay120Sel)).not.toBeNull());
+            // Opening Hall 12 asks the cell reader for window 1's series cells (never stuck on window 0).
+            await waitFor(() => expect(seriesRequests().length).toBeGreaterThan(before));
+            await hold.holding;
+            await settle();
+
+            const bay120 = () => container.querySelector<HTMLElement>(bay120Sel)!;
+            const body = () => bay120().querySelector<HTMLElement>("[data-plan-cardbody]")!;
+            expect(body().getAttribute("aria-busy")).toBe("true");
+            expect(body().hasAttribute("data-plan-unread")).toBe(true);
+            expect(slot(container, "main")?.getAttribute("aria-busy")).toBe("true");
+            // The loading bar and the footer's loading line reveal once the reveal clock passes.
+            await waitFor(() => {
+                const bar = body().querySelector("[data-loading-bar]");
+                expect(bar).not.toBeNull();
+                expect(bar!.hasAttribute("data-unrevealed")).toBe(false);
+            });
+            expect(slot(container, "footer")?.textContent).toContain("Loading");
+
+            // Release Hall 12's read: its delivery lands on Bay 120 and the loading state clears.
+            await act(async () => { hold.release(); });
+            await settle();
+            const deliverySel = `[data-event=${JSON.stringify(printEventRef({ kind: "delivery", key: "D-12" }))}]`;
+            expect(bay120().querySelector(deliverySel)).not.toBeNull();
+            expect(body().getAttribute("aria-busy")).toBeNull();
+            expect(body().hasAttribute("data-plan-unread")).toBe(false);
+            expect(body().querySelector("[data-loading-bar]")).toBeNull();
+        } finally {
+            hold.release();
+        }
+    });
+
+    test("the 'more' button inside an opened hall counts direct group members as the hall's header does, never child rows beneath a machine, and never splits a machine from its child row (#1813)", () => {
+        const groupKind: PlanWireRow["kind"] = variant("group", { summary: variant("none", null) });
+        const rows: PlanWireRow[] = [
+            // Hall 1: 10 bays + 10 presses (each with a Setup child row beneath it) = 20 members, 30 cards.
+            planRow("hall1", groupKind, { gutter: gutter("Hall 1") }),
+            ...Array.from({ length: 10 }, (_, i) => planRow(`b${i}`, spanKind([]), { parent: "hall1", gutter: gutter(`Bay ${i}`) })),
+            ...Array.from({ length: 10 }, (_, i) => [
+                planRow(`p${i}`, spanKind([]), { parent: "hall1", gutter: gutter(`Press ${i}`) }),
+                planRow(`p${i}-setup`, spanKind([]), { parent: `p${i}`, gutter: gutter("Setup") }),
+            ]).flat(),
+            // Hall 2: 7 bays + 1 press with a Setup child row = 8 members, 9 cards (boundary at PAGE_ROWS = 8).
+            planRow("hall2", groupKind, { gutter: gutter("Hall 2") }),
+            ...Array.from({ length: 7 }, (_, i) => planRow(`h2b${i}`, spanKind([]), { parent: "hall2", gutter: gutter(`Bay 2.${i}`) })),
+            planRow("h2p0", spanKind([]), { parent: "hall2", gutter: gutter("Press 2.0") }),
+            planRow("h2p0-setup", spanKind([]), { parent: "h2p0", gutter: gutter("Setup") }),
+            // A third group so Groups is the landing index.
+            planRow("hall3", groupKind, { gutter: gutter("Hall 3") }),
+            planRow("h3b0", spanKind([]), { parent: "hall3", gutter: gutter("Bay 3.0") }),
+        ];
+        const { container } = renderPlan(planRoot(rows), "plan-1813-more-count");
+        expect(container.querySelector("[data-plan-tab='groups']")!.hasAttribute("data-selected")).toBe(true);
+
+        // Open Hall 1: header says 20 rows; page 1 shows 8 bays → 12 more rows (never 22).
+        fireEvent.click(container.querySelector(rowSel("hall1", "data-plan-groupcard"))!);
+        expect(container.querySelector("[data-slot='narrowScope']")!.textContent).toContain("20 rows");
+        expect(container.querySelectorAll("[data-plan-card]")).toHaveLength(8);
+        expect(container.querySelector("[data-plan-more='rows']")!.textContent).toBe("12 more rows");
+
+        // Next page shows 10 bays + 3 presses + 3 Setup rows (16 cards, 13 members) → 7 more rows (never 14).
+        fireEvent.click(container.querySelector("[data-plan-more='rows']")!);
+        expect(container.querySelectorAll("[data-plan-card]")).toHaveLength(16);
+        expect(container.querySelector("[data-plan-more='rows']")!.textContent).toBe("7 more rows");
+
+        // Next page shows 10 bays + 7 presses + 7 Setup rows (24 cards, 17 members) → 3 more rows (never 6).
+        fireEvent.click(container.querySelector("[data-plan-more='rows']")!);
+        expect(container.querySelectorAll("[data-plan-card]")).toHaveLength(24);
+        expect(container.querySelector("[data-plan-more='rows']")!.textContent).toBe("3 more rows");
+
+        // Final page reveals every remaining press and its Setup row; the button disappears.
+        fireEvent.click(container.querySelector("[data-plan-more='rows']")!);
+        expect(container.querySelectorAll("[data-plan-card]")).toHaveLength(30);
+        expect(container.querySelector("[data-plan-more='rows']")).toBeNull();
+
+        // Boundary hall (fresh mount so reveal starts at PAGE_ROWS = 8): 7 bays + 1 press + 1 Setup row = 8 members, 9 cards.
+        // The press's Setup row stays attached instead of being stranded past the 8-card cutoff.
+        cleanup();
+        const boundary = renderPlan(planRoot(rows), "plan-1813-more-boundary");
+        fireEvent.click(boundary.container.querySelector(rowSel("hall2", "data-plan-groupcard"))!);
+        expect(boundary.container.querySelector("[data-slot='narrowScope']")!.textContent).toContain("8 rows");
+        expect(boundary.container.querySelectorAll("[data-plan-card]")).toHaveLength(9);
+        expect(boundary.container.querySelector(rowSel("h2p0-setup", "data-plan-card"))).not.toBeNull();
+        expect(boundary.container.querySelector("[data-plan-more='rows']")).toBeNull();
+    });
+
+    test("the Halls tab keeps revealed halls resident without evicting earlier windows or prefetching far off-screen halls, while the unscoped Rows tab still evicts past maxRows (#1813)", async () => {
+        // Controllable IntersectionObserver stub so the test drives visibility of cards and PendingTail as the user scrolls.
+        type IoEntry = { target: Element; isIntersecting: boolean };
+        const observed = new Set<Element>();
+        let ioCallback: ((entries: IntersectionObserverEntry[]) => void) | undefined;
+        class FakeIntersectionObserver {
+            constructor(cb: IntersectionObserverCallback) { ioCallback = (entries) => cb(entries, this as unknown as IntersectionObserver); }
+            observe(el: Element) { observed.add(el); }
+            unobserve(el: Element) { observed.delete(el); }
+            disconnect() { observed.clear(); }
+            takeRecords() { return []; }
+            readonly root = null;
+            readonly rootMargin = "0px";
+            readonly thresholds = [0];
+        }
+        const realIO = globalThis.IntersectionObserver;
+        (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = FakeIntersectionObserver;
+        const see = (entries: IoEntry[]) => {
+            act(() => {
+                ioCallback?.(entries.map(({ target, isIntersecting }) => ({
+                    target, isIntersecting,
+                } as unknown as IntersectionObserverEntry)));
+            });
+        };
+
+        try {
+            const groupKind: PlanWireRow["kind"] = variant("group", { summary: variant("none", null) });
+            const beneath = (hall: string, machine: string): PlanRowId =>
+                variant("entry", { series: rowId(hall).value.series, path: [hall, machine] }) as PlanRowId;
+            const HALLS = 40;
+            const PER_WINDOW = 2;
+            const ROWS_PER_HALL = 170; // 2 * (1 + 170) = 342 canvas rows/window → 12 windows exceed DEFAULT_RESIDENCY.maxRows (4000).
+            const requested = new Set<number>();
+            const windows = new Map<number, ReturnType<typeof makeWindow>>();
+            function makeWindow(w: number) {
+                const start = w * PER_WINDOW;
+                const end = Math.min(HALLS, start + PER_WINDOW);
+                const rows: PlanWireRow[] = [];
+                for (let h = start; h < end; h++) {
+                    const key = `h${h}`;
+                    rows.push(planRow(key, groupKind, { gutter: gutter(`Hall ${h}`) }));
+                    for (let m = 0; m < ROWS_PER_HALL; m++) {
+                        rows.push(planRow(`${key}-m${m}`, spanKind([]), {
+                            id: beneath(key, `m${m}`), parent: key, gutter: gutter(`M-${h}-${m}`),
+                        }));
+                    }
+                }
+                return [{ fixed: false, parent: none, charts: none, rows }];
+            }
+            const source = {
+                page: (offset: bigint) => {
+                    const w = Math.floor(Number(offset) / PER_WINDOW);
+                    if (w < 0 || w * PER_WINDOW >= HALLS) return none;
+                    requested.add(w);
+                    let win = windows.get(w);
+                    if (win === undefined) { win = makeWindow(w); windows.set(w, win); }
+                    return some({ rows: win, entries: [] });
+                },
+                total: () => some(BigInt(HALLS)),
+                id: "narrow-keep-halls",
+                seek: none,
+                revision: () => none,
+                refresh: () => null,
+            };
+            const { container } = renderPlan(
+                { ...planRoot([]), rows: variant("paged", source), windowEntries: BigInt(PER_WINDOW) } as unknown as PlanRootValue,
+                "plan-1813-keep-halls",
+            );
+
+            // Switch to the Groups (Halls) tab and wait for the initial window(s) to draw.
+            await waitFor(() => expect(container.querySelector("[data-plan-tab='groups']")).not.toBeNull());
+            fireEvent.click(container.querySelector("[data-plan-tab='groups']")!);
+            await waitFor(() => expect(container.querySelector(rowSel("h0", "data-plan-groupcard"))).not.toBeNull());
+
+            // At the top of the Halls tab, far off-screen halls have NOT been fetched ahead of the user.
+            expect(requested.has(15)).toBe(false);
+            expect(requested.has(19)).toBe(false);
+
+            // Walk through every hall by revealing "more" and scrolling the last visible group card / tail into view.
+            for (let step = 0; step < 30; step++) {
+                const cards = [...container.querySelectorAll<HTMLElement>("[data-plan-groupcard]")];
+                const lastCard = cards[cards.length - 1];
+                if (lastCard !== undefined && observed.has(lastCard)) {
+                    see([{ target: lastCard, isIntersecting: true }]);
+                }
+                const tail = container.querySelector<HTMLElement>("[data-plan-more='source']");
+                if (tail !== null && observed.has(tail)) {
+                    see([{ target: tail, isIntersecting: true }]);
+                }
+                const moreBtn = container.querySelector<HTMLElement>("[data-plan-more='groups']");
+                if (moreBtn !== null) {
+                    fireEvent.click(moreBtn);
+                    continue;
+                }
+                if (container.querySelector(rowSel(`h${HALLS - 1}`, "data-plan-groupcard")) !== null) break;
+            }
+
+            // Every revealed hall from h0 to h39 stays resident in the Halls tab — none evicted.
+            const renderedKeys = [...container.querySelectorAll("[data-plan-groupcard]")]
+                .map((el) => testKeyOf(el.getAttribute("data-plan-groupcard")!));
+            expect(renderedKeys).toHaveLength(HALLS);
+            expect(renderedKeys[0]).toBe("h0");
+            expect(renderedKeys[HALLS - 1]).toBe(`h${HALLS - 1}`);
+
+            // Opening the last hall and returning to Groups still keeps every revealed hall resident.
+            fireEvent.click(container.querySelector(rowSel(`h${HALLS - 1}`, "data-plan-groupcard"))!);
+            await waitFor(() => expect(container.querySelector("[data-slot='narrowScope']")?.textContent).toContain(`Hall ${HALLS - 1}`));
+            fireEvent.click(container.querySelector("[data-plan-back]")!);
+            await waitFor(() => expect(container.querySelectorAll("[data-plan-groupcard]")).toHaveLength(HALLS));
+            expect(container.querySelector(rowSel("h0", "data-plan-groupcard"))).not.toBeNull();
+
+            // Guardrail: switching to the unscoped Rows tab resumes normal maxRows eviction so earlier windows are trimmed.
+            fireEvent.click(container.querySelector("[data-plan-tab='rows']")!);
+            await waitFor(() => expect(container.querySelector("[data-plan-tab='rows']")!.hasAttribute("data-selected")).toBe(true));
+            await waitFor(() => expect(container.querySelector(rowSel("h0", "data-plan-section"))).toBeNull());
+        } finally {
+            (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = realIO;
+        }
+    });
+
+    test("on phone with no issues, the session row shows 'No changes' without a disabled '0 issues' warning-triangle button (#1813)", async () => {
+        const { container } = await harness.mount(narrowHallsPlan, { storageKey: "plan-1813-no-zero-issues-warning" });
+        const history = container.querySelector<HTMLElement>("[data-frame-slot='sessionRow'] [data-slot='history'][data-history-form='phone']");
+        expect(history).not.toBeNull();
+        expect(history!.querySelector("[data-history-summary]")?.textContent).toBe("No changes");
+        expect(history!.querySelector('button[aria-label="0 issues"]')).toBeNull();
+        expect(history!.querySelector('svg[data-icon="triangle-exclamation"]')).toBeNull();
+        expect([...history!.querySelectorAll<HTMLButtonElement>("button")].map((b) => b.getAttribute("aria-label")))
+            .toEqual(["Undo", "Redo", "Discard", "More", "Save", "Automatic saving"]);
     });
 });

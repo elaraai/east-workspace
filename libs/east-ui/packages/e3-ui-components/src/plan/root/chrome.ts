@@ -27,6 +27,8 @@ import type { PlanTransport } from "../shell/transport.js";
 import type { PlanToolsChrome } from "../links/connect.js";
 import type { PlanLinksOver } from "../links/kinds.js";
 import type { ScheduleCellsRead } from "../../shared/schedule/cells.js";
+import type { PlanEventPlacings } from "./events.js";
+import type { PlanOver } from "./fallback.js";
 import type { PlanCanvasInspect } from "./inspect.js";
 import type { PlanEventPart, PlanSlicesChrome, PlanSourcePart } from "./sources.js";
 import type { PlanWindowPart } from "./window.js";
@@ -96,6 +98,12 @@ export interface PlanChrome {
      * (#1344), as the brush and the keys move it.
      */
     moveWindow: (min: number, max: number) => void;
+    /**
+     * Reads the time the canvas knows anything of, `[from, to)` on the axis's domain (#1740, `planKnownTime`): where
+     * the date navigator's arrows stop. `undefined` while no data is known, which stops them nowhere. It reads the
+     * sources' domain: run it under a tracked evaluation.
+     */
+    knownTime: () => readonly [number, number] | undefined;
     /** The `rows` source's part, when the slice gives the canvas its rows. */
     rowsPart: PlanSourcePart | undefined;
     /** Each event kind narrowed through its source: what its Save notice counts in. */
@@ -104,6 +112,8 @@ export interface PlanChrome {
     nouns: Readonly<Record<string, string>>;
     /** What the rail counts the rows in — `work orders`, `rows`: what the loading line and a failed run name them by (#1398). */
     rowsNoun: string;
+    /** Whether each entry of the canvas's rows is a group (#1710): the `rows` source counts groups, in the Plan's word for one. */
+    countsGroups: boolean;
     /** Why the window could not be written into a source. */
     windowError: string | undefined;
     /** The rail's affordance kinds. */
@@ -149,13 +159,25 @@ export interface PlanChrome {
     optimise?: PlanOptimiseChrome | undefined;
     /**
      * The kinds' cells and counts (#1039): what a kind given cells draws from — a kind read by them, or past the cap,
-     * none — which the footer counts over the rows drawn and the inspector's row reads, every kind's drafts as the
-     * seams take them, and the kinds drawing the notice; `undefined` for a Plan whose kinds the reader neither reads by
-     * their cells nor counts.
+     * none — which the footer counts over the rows drawn and the inspector's row reads, and every kind's drafts as the
+     * seams take them; `undefined` for a Plan whose kinds the reader neither reads by their cells nor counts. What no
+     * period the axis offers shows of them is {@link PlanChrome.over}'s.
      */
     cells: ScheduleCellsRead | undefined;
+    /**
+     * The event kinds' events as each read of them lands, and what each was read over (#1771): what the footer's counts
+     * take the window's events from, so none of a kind's are read again for them; `undefined` for a Plan without event kinds.
+     */
+    placings?: PlanEventPlacings | undefined;
     /** The link kinds holding more links than are read (#1541, U10): none of such a kind's links is drawn, and the frame's notice says how many it holds. */
     linksOver: readonly PlanLinksOver[];
+    /**
+     * What the Plan can show at no period its axis offers (#1039, #1739, #1799): the event kinds with more events in view
+     * than it draws, and the rows' own collections with more items, that no summary shades at any of them — their rows
+     * hatched, and the frame's one line naming them. Where a coarser period shows them the canvas's columns take it
+     * themselves (`fallback.ts`), and this names none of them.
+     */
+    over: PlanOver;
     /** The tools the viewer picks among (#1541, U10): Select and Connect, shown while a link kind is editable; `undefined` while none is. */
     tools: PlanToolsChrome | undefined;
     /** Where one of the session's issues is: its entry's first row on the canvas, by name. */

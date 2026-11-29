@@ -17,6 +17,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render } from "@testing-library/react";
 import { ChakraProvider } from "@chakra-ui/react";
 import { system } from "../theme/index.js";
+import { brushStripSlotRecipe } from "../theme/slot-recipes/brushStrip.js";
 import { declaredStyle } from "../testing/styles.js";
 import { BrushStrip, type BrushBucket, type BrushStripProps } from "./brush-strip.js";
 
@@ -190,22 +191,37 @@ describe("the horizon brush's hover and gestures (#1438)", () => {
         expect(q("[data-brush-handle][data-pressed]")).toHaveLength(0);
     });
 
+    test("each handle keeps its 9px drawn tab inside a wider 20px grab zone so a press 9px from an edge resizes it (#1819)", () => {
+        expect(brushStripSlotRecipe.base?.zone?.width).toBe("20px");
+        expect(brushStripSlotRecipe.base?.handle?.width).toBe("9px");
+        // Window is 100..200px on a 400px track: 9px outside either edge grabs the handle.
+        const { q, track } = strip();
+        fireEvent.pointerDown(track, { clientX: 91, pointerId: 1, buttons: 1 });
+        fireEvent.pointerMove(track, { clientX: 70, pointerId: 1, buttons: 1 });
+        expect(q("[data-brush-handle][data-pressed]")[0]?.getAttribute("data-brush-handle")).toBe("lo");
+        fireEvent.pointerUp(track, { pointerId: 1 });
+        fireEvent.pointerDown(track, { clientX: 209, pointerId: 2, buttons: 1 });
+        fireEvent.pointerMove(track, { clientX: 240, pointerId: 2, buttons: 1 });
+        expect(q("[data-brush-handle][data-pressed]")[0]?.getAttribute("data-brush-handle")).toBe("hi");
+        fireEvent.pointerUp(track, { pointerId: 2 });
+    });
+
     test("a window narrower than its two zones marks the track narrow and sets each zone, its tab over it, beside its edge — outside it, or against the track's end just inside it, the other pushed along beside it", () => {
         // 200–218.75px of 400: each zone outside its edge.
-        expect(placed(0.5, 0.546875)).toEqual({ narrow: true, sides: ["out", "out"], lefts: ["188px", "218.75px"] });
+        expect(placed(0.5, 0.546875)).toEqual({ narrow: true, sides: ["out", "out"], lefts: ["180px", "218.75px"] });
         // 388–396px of 400: no room for the end's zone outside, so the start's lies just before it.
-        expect(placed(0.97, 0.99)).toEqual({ narrow: true, sides: ["out", "in"], lefts: ["372px", "384px"] });
+        expect(placed(0.97, 0.99)).toEqual({ narrow: true, sides: ["out", "in"], lefts: ["356px", "376px"] });
         // The first 1px: two tabs side by side, never one over the other (#1440).
-        expect(placed(0, 0.0025)).toEqual({ narrow: true, sides: ["in", "out"], lefts: ["0px", "12px"] });
+        expect(placed(0, 0.0025)).toEqual({ narrow: true, sides: ["in", "out"], lefts: ["0px", "20px"] });
         expect(placed(0.5, 0.6)).toEqual({ narrow: false, sides: [null, null], lefts: ["50%", "60%"] });
     });
 
     test("a wider window's edge at an end of the track sets its zone, its tab over it, just inside the edge: nothing of the strip past its track (#1680's review)", () => {
         // The whole track: each zone just inside its end.
-        expect(placed(0, 1)).toEqual({ narrow: false, sides: ["in", "in"], lefts: ["0px", "388px"] });
+        expect(placed(0, 1)).toEqual({ narrow: false, sides: ["in", "in"], lefts: ["0px", "380px"] });
         // 3.125px from the start: its zone centred would pass it, so it lies just inside the edge; the end's, with room, centred.
         expect(placed(1 / 128, 0.5)).toEqual({ narrow: false, sides: ["in", null], lefts: ["3.125px", "50%"] });
-        // 6.25px from each end: room for each zone centred on its edge.
-        expect(placed(1 / 64, 63 / 64)).toEqual({ narrow: false, sides: [null, null], lefts: ["1.5625%", "98.4375%"] });
+        // 12.5px from each end: room for each zone centred on its edge.
+        expect(placed(1 / 32, 31 / 32)).toEqual({ narrow: false, sides: [null, null], lefts: ["3.125%", "96.875%"] });
     });
 });

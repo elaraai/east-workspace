@@ -91,7 +91,8 @@ test.describe("A component's views", () => {
         await toggle(page, entry, "People");
         await toggle(page, entry, "Month", 1);
         const frame = entry.locator("[data-roster-frame]");
-        await expect(frame.getByText("Mar 2028")).toHaveCount(0);
+        await expect(frame.locator("[data-time-navigation='roster']")).toHaveAttribute("data-time-period", "week");
+        await expect(frame.getByText("Mar 2028", { exact: true })).toHaveCount(0);
         await expect(frame.getByText("Tom Vale · 8 / 0 h")).toBeVisible();
     });
 

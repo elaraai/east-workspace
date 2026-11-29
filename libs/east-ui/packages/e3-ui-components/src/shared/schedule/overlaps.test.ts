@@ -12,10 +12,11 @@
 import { describe, expect, test } from "vitest";
 import { none, printFor, some } from "@elaraai/east";
 import { ScheduleEventRefType } from "@elaraai/e3-ui/internal";
+import { asTimeInstant } from "./instant.js";
 import { scheduleEventKey, scheduleOverlaps, type ScheduleItemValue } from "./overlaps.js";
 
 /** An hour of Monday 5 October 2026, UTC. */
-const hour = (h: number) => new Date(Date.UTC(2026, 9, 5, h));
+const hour = (h: number) => asTimeInstant(new Date(Date.UTC(2026, 9, 5, h)));
 
 /**
  * An event: its kind and key, from one hour to another of the 5th (`undefined`,
@@ -27,7 +28,7 @@ function event(kind: string, key: string, from: number | undefined, to: number |
         start: from === undefined ? none : some(hour(from)),
         end: to === undefined ? none : some(hour(to)),
         resource: on === undefined ? none : some({ kind: of, key: on }),
-        status: none, minutes: 0n, due: none,
+        status: none, minutes: 0n, length: 0, due: none,
     };
 }
 

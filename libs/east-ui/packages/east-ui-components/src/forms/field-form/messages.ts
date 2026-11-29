@@ -43,8 +43,15 @@ export interface FieldFormMessages {
     noValue: () => string;
     /** A Boolean, printed. */
     yesNo: (p: { value: boolean }) => string;
-    /** A number's help line — `1–20 people · step 1`. */
-    numberHelp: (p: { min: string | undefined; max: string | undefined; unit: string | undefined; step: string | undefined }) => string;
+    /** A number's help line — `1–20 people · step 1`, `at least 1 pallet`. */
+    numberHelp: (p: {
+        min: string | undefined;
+        max: string | undefined;
+        unit: string | undefined;
+        step: string | undefined;
+        minValue?: number | undefined;
+        maxValue?: number | undefined;
+    }) => string;
     /** Why a number's box, emptied, shows what its field holds again, under the field: the field takes no emptying — `Crew can't be left empty`. */
     noEmpty: (p: { label: string }) => string;
     /** What the tags' box shows while empty. */
@@ -57,6 +64,29 @@ export interface FieldFormMessages {
     removeItem: (p: { text: string }) => string;
 }
 
+/** Irregular plural units whose singular does not drop a trailing `s`. */
+const IRREGULAR_SINGULAR_UNITS: Readonly<Record<string, string>> = {
+    people: "person",
+    children: "child",
+};
+
+/**
+ * Singular form of an English unit word for a bound of 1 (`pallets` → `pallet`, `people` → `person`, `deliveries` →
+ * `delivery`, `boxes` → `box`). Short symbols (`m`, `s`, `%`, `kg`), compound rates (`m/s`), and words ending in
+ * `ss`/`us`/`is` stay unchanged.
+ */
+function singularUnit(unit: string): string {
+    const irregular = IRREGULAR_SINGULAR_UNITS[unit.toLowerCase()];
+    if (irregular !== undefined) {
+        return unit[0] === unit[0]!.toUpperCase() ? irregular[0]!.toUpperCase() + irregular.slice(1) : irregular;
+    }
+    if (unit.length <= 2 || unit.includes("/") || /(ss|us|is)$/i.test(unit)) return unit;
+    if (/[bcdfghjklmnpqrstvwxz]ies$/i.test(unit)) return `${unit.slice(0, -3)}y`;
+    if (/(ss|sh|ch|x|z)es$/i.test(unit)) return unit.slice(0, -2);
+    if (/s$/i.test(unit)) return unit.slice(0, -1);
+    return unit;
+}
+
 /** The English table — the default. */
 export const fieldFormMessages: FieldFormMessages = {
     unassigned: () => "Unassigned",
@@ -67,11 +97,16 @@ export const fieldFormMessages: FieldFormMessages = {
     clear: ({ label }) => `Clear ${label}`,
     noValue: () => "—",
     yesNo: ({ value }) => (value ? "Yes" : "No"),
-    numberHelp: ({ min, max, unit, step }) => {
+    numberHelp: ({ min, max, minValue, maxValue, unit, step }) => {
         const range = min !== undefined && max !== undefined ? `${min}–${max}`
             : min !== undefined ? `at least ${min}`
                 : max !== undefined ? `at most ${max}` : undefined;
-        const counted = range === undefined ? (unit === undefined ? undefined : `in ${unit}`) : unit === undefined ? range : `${range} ${unit}`;
+        const singular = unit !== undefined && (
+            (min !== undefined && max === undefined && (minValue !== undefined ? minValue === 1 : min === "1"))
+            || (max !== undefined && min === undefined && (maxValue !== undefined ? maxValue === 1 : max === "1"))
+        );
+        const namedUnit = unit === undefined ? undefined : singular ? singularUnit(unit) : unit;
+        const counted = range === undefined ? (namedUnit === undefined ? undefined : `in ${namedUnit}`) : namedUnit === undefined ? range : `${range} ${namedUnit}`;
         return [counted, step === undefined ? undefined : `step ${step}`].filter((part) => part !== undefined).join(" · ");
     },
     noEmpty: ({ label }) => `${label} can't be left empty`,
