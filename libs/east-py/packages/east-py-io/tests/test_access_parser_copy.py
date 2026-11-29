@@ -7,13 +7,12 @@
 The Access compliance suite (east-node-io's, replayed by ``make
 test-east-py-io``) pins what the Access functions return; these tests pin the
 copy itself: that it is the release's code, recorded in its README, that the
-Access functions import it and no ``access_parser`` installed beside it, that
-it has what the functions call of it, and that what the package's extras
-install reaches a rack, which installs wheels alone.
+Access functions import it and no ``access_parser`` installed beside it, and
+that it has what the functions call of it. ``test_extras_wheels.py`` checks
+that what the extras install reaches a rack.
 """
 
 import hashlib
-import tomllib
 from pathlib import Path
 
 from east import none, struct
@@ -40,10 +39,9 @@ RELEASE = {
 
 
 def test_the_unchanged_files_are_the_releases() -> None:
+    # Byte for byte: .gitattributes checks the directory out unconverted
     for name, digest in RELEASE.items():
-        # A checkout may write its own line endings: the release's are LF
-        data = (COPY / name).read_bytes().replace(b"\r\n", b"\n")
-        assert hashlib.sha256(data).hexdigest() == digest, f"{name} is not access-parser 0.0.6's"
+        assert hashlib.sha256((COPY / name).read_bytes()).hexdigest() == digest, f"{name} is not access-parser 0.0.6's"
 
 
 def test_the_readme_records_each_hash() -> None:
@@ -77,27 +75,3 @@ def test_it_reads_a_table_as_the_access_functions_do() -> None:
     assert parsed["first_name"][7] == "Harper"
     assert parsed["last_name"][7] == "Quiñones"
     assert parsed["last_name"][9] is None
-
-
-def test_every_extra_installs_wheels_alone() -> None:
-    # A rack installs an environment from wheels alone and builds nothing
-    # (e3's `--no-build`): a distribution with no wheel keeps every task of
-    # the environment local (environment:no-wheel:<distribution>)
-    lock = tomllib.loads((LIB / "uv.lock").read_text(encoding="utf-8"))
-    packages = {package["name"]: package for package in lock["package"]}
-    extras = packages["elaraai-east-py-io"]["optional-dependencies"]
-    for extra, requires in extras.items():
-        # The package's own tests' and tools', which no task installs
-        if extra == "dev":
-            continue
-        seen: set[str] = set()
-        todo = [dependency["name"] for dependency in requires]
-        while todo:
-            name = todo.pop()
-            if name in seen:
-                continue
-            seen.add(name)
-            todo.extend(dependency["name"] for dependency in packages[name].get("dependencies", []))
-        unbuilt = sorted(name for name in seen
-                         if "registry" in packages[name]["source"] and not packages[name].get("wheels"))
-        assert unbuilt == [], f"east-py-io[{extra}] installs {unbuilt}, which have no wheel"
