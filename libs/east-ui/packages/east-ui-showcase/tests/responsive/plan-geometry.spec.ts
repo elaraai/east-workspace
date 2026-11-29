@@ -1183,7 +1183,7 @@ test.describe("Plan element text (#1258, #1264, #1266, #1269)", { tag: "@desktop
             // Too narrow for a letter and the ellipsis: its label is not drawn.
             expect(await bar.locator("[data-plan-label]").evaluate((el) => getComputedStyle(el).display), job).toBe("none");
             await bar.hover();
-            await expect(page.locator('[data-plan-overlay="tooltip"]'), job).toHaveText(label);
+            await expect(page.locator('[data-plan-overlay="tooltip"]'), job).toHaveText(new RegExp(`^${label}( · |$)`));
             await page.mouse.move(0, 0);
             await expect(page.locator('[data-plan-overlay="tooltip"]')).toHaveCount(0);
         }
@@ -1629,7 +1629,7 @@ test.describe("planNestedAll's rows (#1438)", { tag: "@desktop" }, () => {
         const geometry = { row: 32, bars: [20], bands: [12] };
         await expect(part).toHaveAttribute("aria-expanded", "false");
         await expect.poll(drawn, "folded").toEqual(geometry);
-        await part.locator('[role="rowheader"]').click();
+        await part.locator("[data-plan-caret]").click();
         await expect(part).toHaveAttribute("aria-expanded", "true");
         await expect.poll(drawn, "open").toEqual(geometry);
     });
@@ -1638,7 +1638,7 @@ test.describe("planNestedAll's rows (#1438)", { tag: "@desktop" }, () => {
         const entry = await openExample(page, "planNestedAll", NESTED_EXAMPLES);
         await showOnly(entry, ["Crew hours"]);
         const works = entry.locator(rowSel("crews", "W-10001"));
-        await works.locator('[role="rowheader"]').click();
+        await works.locator("[data-plan-caret]").click();
         const cell = entry.locator(`[data-plan-row*='series="crew"'] [data-typed]`).first();
         await expect(cell).toBeVisible();
         /** A cell's well (its `::after`), whether it is painted, and its edge, as drawn. */
@@ -1657,7 +1657,7 @@ test.describe("planNestedAll's rows (#1438)", { tag: "@desktop" }, () => {
     test("a crew's cell keeps its ring whole once Enter writes the number typed into it: the field's ring, inside the cell", async ({ page }) => {
         const entry = await openExample(page, "planNestedAll", NESTED_EXAMPLES);
         await showOnly(entry, ["Crew hours"]);
-        await entry.locator(rowSel("crews", "W-10001")).locator('[role="rowheader"]').click();
+        await entry.locator(rowSel("crews", "W-10001")).locator("[data-plan-caret]").click();
         const cell = entry.locator(`[data-plan-row*='series="crew"'] [data-typed]`).first();
         await cell.dblclick();
         const field = entry.locator("[data-plan-typing]");

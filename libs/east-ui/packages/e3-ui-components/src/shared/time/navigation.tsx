@@ -154,13 +154,15 @@ export function TimeNavigator({ date, period, sunday, onChange, now: givenNow, c
     const weekNumber = (d: Date) => `W${format.number(isoWeekUTC(new Date(d.getTime() + 3 * DAY)))}`;
     const weekLabel = (d: Date) => `${weekNumber(d)} · ${format.range(d, new Date(d.getTime() + 6 * DAY))}`;
     const fullLabel = rangeLabel ?? (period === "hour" ? format.dateTime(new Date(date)) : period === "day" ? format.weekdayDate(current) : period === "week" ? weekLabel(start) : period === "year" ? format.year(current) : format.monthYear(current));
-    // The short label names the window's periods, its first to its last — one period, where the window is (#1680's review).
-    // Weeks carry their month and year beside them through the app's formatter (#1820).
+    // The short label stays narrower than the full range while carrying the month and year (#1820):
+    // a single week names its week beside its month and year (`W5 · Jan 2028`), and a multi-week span
+    // names its month range (`Nov 2026`, `Oct – Nov 2026`, `Dec 2026 – Jan 2027`).
     const last = dayStart(end ?? date);
     const lastWeek = weekStart(last, sunday);
-    const weekSpan = sameDate(lastWeek, start) ? weekNumber(start) : `${weekNumber(start)} – ${weekNumber(lastWeek)}`;
     const shortText = period === "week"
-        ? `${weekSpan} · ${format.periodRange(current, last, "month")}`
+        ? (sameDate(lastWeek, start)
+            ? `${weekNumber(start)} · ${format.periodRange(current, last, "month")}`
+            : format.periodRange(current, last, "month"))
         : format.periodRange(current, last, period === "hour" || period === "day" ? "day" : period === "year" ? "year" : "month");
     const browse = (step: number) => setMonth(shiftCalendar(new Date(month), panel === "year" || panel === "month" ? "year" : "month", step * (panel === "year" ? 12 : 1)).getTime());
     const heading = panel === "year" ? `${format.year(new Date(Date.UTC(yearBase, 0, 1)))}–${format.year(new Date(Date.UTC(yearBase + 11, 0, 1)))}` : panel === "month" ? format.year(new Date(month)) : format.monthYear(new Date(month));

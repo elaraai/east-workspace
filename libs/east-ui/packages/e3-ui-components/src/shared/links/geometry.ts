@@ -261,12 +261,19 @@ export function routeRibbon(from: RibbonEnd, to: RibbonEnd, weight: number, boun
     const arrival = arrow(neckX, y2, x2, y2, halfH);
     // ── The plot's edges ──
     // A drop lands in from the destination's start by the head's half width
-    // and the casing, never past the element's middle; a lift leaves in from
-    // the source's end by the line's.
+    // and the casing, never past the element's middle — while keeping the head
+    // inside `bounds.left` even on a narrow bar (#1816). A lift leaves in from
+    // the source's end by the line's, keeping its stroke and casing inside `bounds.right`.
     const startX = Math.max(to.leftX, bounds.left);
-    const dropX = Math.min(startX + halfH + EDGE_CLEAR, Math.max(startX, (startX + Math.min(to.rightX, bounds.right)) / 2));
+    const dropX = Math.max(
+        bounds.left + halfH,
+        Math.min(startX + halfH + EDGE_CLEAR, Math.max(startX, (startX + Math.min(to.rightX, bounds.right)) / 2)),
+    );
     const endX = Math.min(from.rightX, bounds.right);
-    const liftX = Math.max(endX - width / 2 - EDGE_CLEAR, Math.min(endX, (Math.max(from.leftX, bounds.left) + endX) / 2));
+    const liftX = Math.min(
+        bounds.right - width / 2 - 1,
+        Math.max(endX - width / 2 - EDGE_CLEAR, Math.min(endX, (Math.max(from.leftX, bounds.left) + endX) / 2)),
+    );
     const edges = { bounds, dropX, liftX };
 
     if (from.off !== undefined || to.off !== undefined) {

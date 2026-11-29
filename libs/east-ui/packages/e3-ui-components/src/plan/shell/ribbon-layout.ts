@@ -493,12 +493,11 @@ export function labelBoxes(
             if (run.label === "") continue;
             const { leftX, rightX, offWindow } = elementAcross({ start: run.start, end: run.end, draw: { kind: "bar" } }, plot, scale, g);
             if (offWindow !== undefined) continue;
-            const pad = run.locked ? g.barPadLockedWidth : g.barPadWidth;
-            const lead = run.locked ? g.lockWidth + g.barGapWidth : 0;
-            // The label shows from two glyphs, after the lock and its gap.
-            if (rightX - leftX - 2 * pad < lead + 2 * g.barGlyphWidth) continue;
+            const pad = g.barPadWidth;
+            // The label shows from two glyphs.
+            if (rightX - leftX - 2 * pad < 2 * g.barGlyphWidth) continue;
             const [top, bottom] = drawnY(undefined, slot, g);
-            const right = Math.min(rightX, leftX + 2 * pad + lead + [...run.label].length * g.barGlyphWidth);
+            const right = Math.min(rightX, leftX + 2 * pad + [...run.label].length * g.barGlyphWidth);
             boxes.push({ x: leftX, y: top, width: right - leftX, height: bottom - top });
         }
     }

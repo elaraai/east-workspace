@@ -115,7 +115,7 @@ describe("the Plan geometry table (#817)", () => {
         // (#1276).
         const tile = slot("tile");
         expect(String(tile.paddingInline)).toContain(v("tileIconWidth"));
-        expect(tile["& svg:not([data-plan-lock])"]).toMatchObject({ width: v("tileIconWidth"), height: v("tileIconWidth") });
+        expect(tile["& svg"]).toMatchObject({ width: v("tileIconWidth"), height: v("tileIconWidth") });
         expect(String(slot("tileMore").paddingInline)).toContain(`var(--plan-count-w, ${v("tileLeastWidth")})`);
         // A tile at its floor has room for its icon between its state's borders, and a `+n` there for a count of one figure.
         const g = PLAN_GEOMETRY.default;
@@ -138,12 +138,11 @@ describe("the Plan geometry table (#817)", () => {
         // The padding gives way to half the drawn bar width below twice the full padding, and gives up a state's border
         // (`--state-edge`), so short runs draw at their real width down to `--plan-bar-min-w` while keeping the interior
         // room invariant across resting/drafted/proposed states.
-        const padFor = (key: "barPadWidth" | "barPadLockedWidth") =>
-            `max(0px, calc(min(${v(key)}, max(${v("barMinWidth")}, var(--bar-w, 100%)) / 2) - var(--state-edge, 0px)))`;
+        const pad = `max(0px, calc(min(${v("barPadWidth")}, max(${v("barMinWidth")}, var(--bar-w, 100%)) / 2) - var(--state-edge, 0px)))`;
         expect(bar.paddingBlock).toBe(0);
-        expect(bar.paddingInline).toBe(padFor("barPadWidth"));
+        expect(bar.paddingInline).toBe(pad);
         expect(bar.columnGap).toBe(`${g.barGapWidth}px`);
-        expect((bar["&[data-locked]"] as Record<string, unknown>).paddingInline).toBe(padFor("barPadLockedWidth"));
+        expect(bar["&[data-locked]"]).toEqual({ cursor: "default" });
         // A narrow bar keeps its visual box at its true width while its transparent `::before` halo stays pointer-hittable
         // inside its own row and hides resize edges that would cover it.
         const narrow = bar["&[data-narrow]"] as Record<string, unknown>;
@@ -154,9 +153,8 @@ describe("the Plan geometry table (#817)", () => {
             height: `max(100%, calc(${v("row")} - ${v("rule")}))`,
         });
         expect((slot("moveEdge")["[data-narrow] > &"] as Record<string, unknown>)).toEqual({ display: "none" });
-        expect(slot("lock").fontSize).toBe(`${g.lockWidth}px`);
-        expect(Object.keys(slot("barLabel")["[data-locked] > &"] as Record<string, unknown>))
-            .toEqual([`@container (width < calc(${g.lockWidth}px + ${g.barGapWidth}px + 2ch))`]);
+        expect((planSlotRecipe.base as Record<string, unknown>).lock).toBeUndefined();
+        expect(slot("barLabel")["[data-locked] > &"]).toBeUndefined();
         expect(Object.keys(slot("barLabel")).filter((k) => k.startsWith("@container"))).toEqual(["@container (width < 2ch)"]);
     });
 

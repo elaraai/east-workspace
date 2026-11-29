@@ -65,7 +65,7 @@ describe("Shared time navigation", () => {
     test("the short label stands between the arrows: a row short of room gives up its words before its arrows (#1740)", () => {
         const { container } = mount({ period: "week", shortLabel: true, end: Date.UTC(2028, 2, 26, 23), rangeLabel: "The range" });
         expect([...container.querySelectorAll('button')].map(button => button.getAttribute('aria-label'))).toEqual(["Previous week", "Choose date", "Next week"]);
-        expect(container.querySelector("[data-time-label]")!.textContent).toBe("W5 – W12 · Jan – Mar 2028");
+        expect(container.querySelector("[data-time-label]")!.textContent).toBe("Jan – Mar 2028");
         expect(container.querySelector("[data-time-trigger]")!.getAttribute("title")).toBe("The range");
     });
     test("the popup opens again on the panel chosen last — Days, Weeks or Range — while its period is chosen by them (#1740)", async () => {
@@ -168,7 +168,7 @@ describe("Shared time navigation", () => {
     });
     test.each([
         ["day", Date.UTC(2028, 1, 27, 23), "Jan 31 – Feb 27", "Jan 31"],
-        ["week", Date.UTC(2028, 2, 26, 23), "W5 – W12 · Jan – Mar 2028", "W5 · Jan 2028"],
+        ["week", Date.UTC(2028, 2, 26, 23), "Jan – Mar 2028", "W5 · Jan 2028"],
         ["month", Date.UTC(2029, 0, 30), "Jan 2028 – Jan 2029", "Jan 2028"],
         ["quarter", Date.UTC(2028, 5, 30), "Jan – Jun 2028", "Jan 2028"],
         ["year", Date.UTC(2037, 11, 31), "2028 – 2037", "2028"],
@@ -191,10 +191,10 @@ describe("Shared time navigation", () => {
             unmount();
             return text;
         };
-        // Four weeks in November 2026: Mon Nov 2 (W45) through Sun Nov 29 (W48).
-        expect(label(Date.UTC(2026, 10, 2), Date.UTC(2026, 10, 29, 23, 59))).toBe("W45 – W48 · Nov 2026");
-        // Crossing a year: Mon Dec 28, 2026 (W53) through Sun Jan 24, 2027 (W3).
-        expect(label(Date.UTC(2026, 11, 28), Date.UTC(2027, 0, 24, 23, 59))).toBe("W53 – W3 · Dec 2026 – Jan 2027");
+        // Four weeks in November 2026: Mon Nov 2 through Sun Nov 29.
+        expect(label(Date.UTC(2026, 10, 2), Date.UTC(2026, 10, 29, 23, 59))).toBe("Nov 2026");
+        // Crossing a year: Mon Dec 28, 2026 through Sun Jan 24, 2027.
+        expect(label(Date.UTC(2026, 11, 28), Date.UTC(2027, 0, 24, 23, 59))).toBe("Dec 2026 – Jan 2027");
         // Uses the app's locale for month names.
         expect(label(Date.UTC(2026, 11, 28), Date.UTC(2027, 0, 24, 23, 59), "de-DE")).toContain("Dez.");
     });

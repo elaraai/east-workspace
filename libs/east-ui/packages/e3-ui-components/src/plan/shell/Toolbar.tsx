@@ -248,6 +248,7 @@ export function usePlanToolbarItems(chrome: PlanChrome | undefined, overlaps?: P
         return {
             key: "time-navigation", rank: [PLAN_RANK.time, PLAN_RANK.arrows, PLAN_RANK.controls],
             bundle: [undefined, undefined, "plan.controls"],
+            version: resolution,
             forms: [<PlanTimeNavigator {...window} />, <PlanTimeNavigator {...window} shortLabel />, <PlanTimeNavigator {...window} compact />,
                 <PlanTimeNavigator {...window} compact controls={compactControls} />],
         };

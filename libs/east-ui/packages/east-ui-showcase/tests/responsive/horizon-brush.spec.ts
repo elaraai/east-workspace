@@ -140,10 +140,10 @@ test.describe("the horizon brush (#1438)", { tag: "@desktop" }, () => {
             expect(navigator.locator("[data-time-label]")).toHaveText(label),
             expect(navigator.locator("[data-time-trigger]")).toHaveAttribute("title", title),
         ]);
-        // The stated four weeks, more days than this plot holds at a column's floor: its columns are weeks, which the
-        // navigator's label names, its title their dates (#1740). The tasks fall on 6 to 9 October.
+        // The stated four weeks, more days than this plot holds at a column's floor: its columns are weeks, whose
+        // compact label names their months and year (#1820), its title their dates (#1740). The tasks fall on 6 to 9 October.
         await expect(window).toHaveAttribute("aria-valuetext", "Oct 5, 2026 – Nov 1, 2026");
-        await names(ranged("W41", "W44"), ranged("Oct 5", "Nov 1, 2026"));
+        await names(ranged("Oct", "Nov 2026"), ranged("Oct 5", "Nov 1, 2026"));
         await expect(horizon.locator("[data-brush-handle='lo']")).toHaveAttribute("aria-valuenow", "0");
         await expect(horizon.locator("[data-brush-handle='hi']")).toHaveAttribute("aria-valuenow", "100");
         // Ten columns off its end from the end handle, committed: it keeps the one a window must, a week, and a week's

@@ -22,7 +22,6 @@ import { fieldInRingedControl } from "../../field-chrome.js";
 import { STATE_EDGE, lifecycleStates } from "./states.js";
 import { planElementConflicts, planElementOverlap, planElementStatus } from "./status.js";
 import { planElementDrafted, planElementFocus, planElementSelected } from "./focus.js";
-import { PLAN_LOCK_W, planLabelAfterLock } from "./elements.js";
 import { wholeOrNone } from "./whole-or-none.js";
 
 /**
@@ -305,9 +304,8 @@ export const cellsBase: Record<(typeof cellsSlots)[number], SystemStyleObject> =
         "& > * + *": { marginInlineStart: "4px" },
         // An icon 10px across and down (#1735), the geometry's, its glyph fitted to it: Font Awesome's own rule draws an
         // icon `1em` tall and `--fa-width` across, and comes after a recipe's, so the icon's face and that width are what
-        // set it. Its lock as every element's is, 8px tall (#1541, U9), at the glyph's own width, as a tile's was (#1263).
-        "& svg:not([data-plan-lock])": { ...fontAwesomeSize("var(--plan-tile-icon-w)"), flex: "none" },
-        "& svg[data-plan-lock]": { fontSize: PLAN_LOCK_W, "--fa-width": "auto", flex: "none" },
+        // set it.
+        "& svg": { ...fontAwesomeSize("var(--plan-tile-icon-w)"), flex: "none" },
         // The lifecycle axis (§4.3), shared (`states.ts`), to the spec's looks (#1735), every one upright in the label's
         // face. Observed: the third paper, the strong rule inside it, the ink. Confirmed: the paper, the brand's rule
         // inside it. A proposal — a removal too (ruled 23 Nov 2026) — the tint, 1.5px dashed in the brand, the brand's
@@ -545,9 +543,8 @@ export const cellsBase: Record<(typeof cellsSlots)[number], SystemStyleObject> =
         ...planElementOverlap(CONFIRMED),
         // A chip that moves (#825) is picked up anywhere but its ends.
         "&[data-draggable]": { cursor: "grab" },
-        // Locked (#1541, U9, #1815): 6px either side, so the least chip the canvas draws (`--plan-chip-min-w`, 22px) holds
-        // its 8px lock whole, and a default cursor so it reads as immovable. Before the strip's rule, which sets its own.
-        "&[data-locked]": { paddingInline: `calc(6px - ${STATE_EDGE})`, cursor: "default" },
+        // Locked (#1541, U9, #1815): a default cursor so it reads as immovable.
+        "&[data-locked]": { cursor: "default" },
         // ── R1 GEOMETRY SHRINKS (#591) ──
         // The mark already owns a position and a width on the axis, so it
         // keeps both and drops to 7px. Ink goes `transparent` rather than
@@ -575,8 +572,6 @@ export const cellsBase: Record<(typeof cellsSlots)[number], SystemStyleObject> =
         display: "inline-flex",
         flex: "none",
         "@container (width < 1.25em)": { display: "none" },
-        // After a lock and the gap (#1541, U9): whole beside them, or not drawn.
-        "[data-locked] > &": { [`@container (width < calc(${PLAN_LOCK_W} + 4px + 1.25em))`]: { display: "none" } },
     },
     // A chip's label — whole, or ellipsized when it does not fit. Below a
     // letter and the ellipsis — in the chip's mono face each one `ch` wide,
@@ -590,9 +585,6 @@ export const cellsBase: Record<(typeof cellsSlots)[number], SystemStyleObject> =
         whiteSpace: "nowrap",
         "@container (width < 2ch)": { display: "none" },
         "[data-icon] > &": { "@container (width < calc(1.25em + 4px + 2ch))": { display: "none" } },
-        // After a lock and the gap too (#1541, U9), as a bar's label is — and after both where it has an icon.
-        ...planLabelAfterLock,
-        "[data-locked][data-icon] > &": { [`@container (width < calc(${PLAN_LOCK_W} + 4px + 1.25em + 4px + 2ch))`]: { display: "none" } },
     },
     // ── Table cells (K5) — mono numerals per bucket, CENTRED in their
     //    column as the ruler's ticks and the heat values are (#949); the

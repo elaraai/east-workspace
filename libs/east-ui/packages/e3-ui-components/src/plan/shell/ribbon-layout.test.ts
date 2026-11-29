@@ -141,8 +141,8 @@ describe("the labels a links focus's links stand back from (#1680's review)", ()
         expect(boxes).toEqual([
             // Its padding, its twelve glyphs at 7, its padding.
             { x: xOf(at("2026-07-06")), y: top, width: 7 + 12 * 7 + 7, height: G.bar },
-            // A locked bar's 4px padding, its lock and the gap after it, its two glyphs.
-            { x: xOf(at("2026-08-17")), y: top, width: 4 + 8 + 4 + 2 * 7 + 4, height: G.bar },
+            // A locked bar uses the same padding as any bar (no canvas lock icon).
+            { x: xOf(at("2026-08-17")), y: top, width: 7 + 2 * 7 + 7, height: G.bar },
         ]);
     });
 });

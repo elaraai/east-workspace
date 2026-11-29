@@ -1983,16 +1983,20 @@ Each wire changed under this rule, with the kind it is.
   session of protocol 7 could not decode. A run's asks and answers are held
   in the hub's memory and its task logs are teed to the asker, which writes
   them, so no repository upgrade step ships with it.
-- **e3-ui's `Plan` root carries its window size and right-axis rail switch
-  (#1714, #1750)** — package-borne. `PlanRootType` gains `windowEntries`
-  (`IntegerType`), after `rowsKeyType` — how many entries each paged window
-  reads (`PLAN_PAGE_SIZE` unless `paging.entries` says otherwise) — and
-  `rightAxis` (`BooleanType`), after `style` — whether chart rows read their
-  right axes' numbers in a shared rail after every row's plot. They travel in
-  the `Plan` extension's payload, so a UI value encoded under either type does
-  not decode under the other: packages are re-exported, and the dataflow
-  computes each UI task's output again under the new type. A UI task's output
-  is not stored state, so no repository upgrade step ships with it.
+- **e3-ui's `Plan` root carries its window size, entry row projection and
+  right-axis rail switch (#1714, #1750, #1815)** — package-borne.
+  `PlanRootType` gains `rowsEntryType` (`Option<EastType>`), `rowsOfEntry`
+  (`Option<Function([String, Blob], Array<PlanBlockType>)>`) and
+  `windowEntries` (`IntegerType`), after `rowsKeyType` — how one top-level
+  entry of `data` is encoded and projected into its canvas rows when read by
+  key off the canvas, and how many entries each paged window reads
+  (`PLAN_PAGE_SIZE` unless `paging.entries` says otherwise) — and `rightAxis`
+  (`BooleanType`), after `style` — whether chart rows read their right axes'
+  numbers in a shared rail after every row's plot. They travel in the `Plan`
+  extension's payload, so a UI value encoded under either type does not decode
+  under the other: packages are re-exported, and the dataflow computes each UI
+  task's output again under the new type. A UI task's output is not stored
+  state, so no repository upgrade step ships with it.
 - **e3-ui's `Plan` landings declare their nesting path and depth (#1716)** —
   package-borne. `PlanLandingType` gains `within` (`Array<String>`) and `depth`
   (`IntegerType`), after `under`: the series keys a landing series nests inside

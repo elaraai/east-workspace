@@ -1165,11 +1165,16 @@ const FieldRow = memo(function FieldRow({
                 });
         }
     })();
+    // A number its bounds don't hold (#1585), given it from anywhere: the field takes the warn wash, and says the bound
+    // once, in the tone the host says it in (`breaches`) — the help line, which names the bounds; where the field prints
+    // its value, the bound in its hint's own words on a line of its own in it, under any help the host gives the field.
+    const breach = editor.type === "number" && held !== undefined ? breachOf(editor.value, held as bigint | number, isTypeEqual(inner, IntegerType)) : undefined;
+    const tone = breach === undefined ? undefined : breaches;
     // Its input: plain text for read-only fields (#1815); a number's drawn here, its box telling the field its text as
     // each change lands — but in a live form, whose host reads the box itself — and keeping a number its bounds don't
     // hold as the keyboard leaves it, for the field to say: a stored one the keyboard only passes through is no edit.
     // Any other through the dispatcher.
-    const input = plainText !== undefined ? <Box as="span" css={styles.value} data-field-value="">{plainText}</Box>
+    const input = plainText !== undefined ? <Box as="span" css={styles.value} data-field-value="" aria-invalid={tone === "error" ? true : undefined}>{plainText}</Box>
         : control.type === "IntegerInput" ? <EastChakraIntegerInput value={control.value} onText={live ? undefined : typedText} clampOnBlur={false} />
             : control.type === "FloatInput" ? <EastChakraFloatInput value={control.value} onText={live ? undefined : typedText} clampOnBlur={false} />
                 : <EastChakraComponent value={control} storageKey={`fieldForm.${key}.control`} />;
@@ -1198,11 +1203,6 @@ const FieldRow = memo(function FieldRow({
         bounds,
         checklist !== undefined && !readOnly && held !== undefined ? m.checklistCount({ done: words.number(done), total: words.number(items.length) }) : undefined,
     ].filter((part): part is string => part !== undefined && part.length > 0);
-    // A number its bounds don't hold (#1585), given it from anywhere: the field takes the warn wash, and says the bound
-    // once, in the tone the host says it in (`breaches`) — the help line, which names the bounds; where the field prints
-    // its value, the bound in its hint's own words on a line of its own in it, under any help the host gives the field.
-    const breach = editor.type === "number" && held !== undefined ? breachOf(editor.value, held as bigint | number, isTypeEqual(inner, IntegerType)) : undefined;
-    const tone = breach === undefined ? undefined : breaches;
     const helped = breach === undefined ? undefined : bounds !== undefined ? <Box as="span" data-breach={tone}>{help.join(" · ")}</Box> : <>
         {help.length > 0 && `${help.join(" · ")} `}
         <Box as="span" data-breach={tone} data-field-breach="">{fieldBreachText(breach, words)}</Box>

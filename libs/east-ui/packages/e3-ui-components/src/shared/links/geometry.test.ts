@@ -435,7 +435,7 @@ describe("routeRibbon — nothing leaves the plot (ruled by the user)", () => {
     test("no route leaves the plot, whatever its ends and weight: every point, and every vertical's ink and casing, inside it", () => {
         const failures: string[] = [];
         const starts = [0, 3, 10, 40, 150, 250, 282, 297];
-        const lengths = [18, 60];
+        const lengths = [4, 18, 60];
         const rows = [R0, R1, R2];
         const ends = (x0: number, length: number, y: number): RibbonEnd[] => [
             bar(x0, Math.min(PLOT.right, x0 + length), y),

@@ -197,16 +197,19 @@ async function formLayoutFaults(pane: Locator, coarse: boolean): Promise<string[
                 // ── Inside a field: 8px from the label to the control, and from the control to its help line.
                 const toLine = L.top - box(label).bottom;
                 if (!near(toLine, inside)) bad.push(`${key}: its control sits ${px(toLine)} under its label, not ${inside}px`);
-                // What the line holds: a checkbox, tags, the host's own control, or one bordered box — a text, a
-                // number, a date, a select, a read-only value, a checklist's box, or a field with no value yet.
+                // What the line holds: a read-only plain text value (#1815), a checkbox, tags, the host's own control,
+                // a radio group (#1473), or one bordered box — a text, a number, a date, a select, a reference, a
+                // checklist's box, or a field with no value yet.
+                const plain = lineEl.querySelector("[data-field-value]");
                 const tick = lineEl.querySelector("[data-scope=checkbox][data-part=control]");
                 const tagged = lineEl.querySelector("[data-scope=tags-input][data-part=control]");
                 // Up to four cases are a radio group (#1473), which has no control's box.
                 const radios = lineEl.querySelector("[data-field-choice=radio]");
-                const shape = editor === "custom" ? "custom" : tick !== null ? "checkbox" : tagged !== null ? "tags" : radios !== null ? "radio" : "line";
+                const shape = editor === "custom" ? "custom" : plain !== null ? "readonly" : tick !== null ? "checkbox" : tagged !== null ? "tags" : radios !== null ? "radio" : "line";
                 // The control's bordered box: the tags' own, or the first in the line that is not the Set or Clear.
                 const control = shape === "tags" ? tagged
-                    : [lineEl, ...lineEl.querySelectorAll("*")].find((el) => bordered(el) && box(el).width > 20 && (side === null || !side.contains(el))) ?? null;
+                    : shape === "readonly" ? null
+                        : [lineEl, ...lineEl.querySelectorAll("*")].find((el) => bordered(el) && box(el).width > 20 && (side === null || !side.contains(el))) ?? null;
                 if (help !== null) {
                     const under = (shape === "line" || shape === "tags") && control !== null ? control : lineEl;
                     const gap = box(help).top - box(under).bottom;
@@ -215,6 +218,12 @@ async function formLayoutFaults(pane: Locator, coarse: boolean): Promise<string[
                     if (size !== helpType) bad.push(`${key}: its help line is set in ${size}, not ${helpType}`);
                 }
                 // ── One height per line, and one type: the text a control holds.
+                if (shape === "readonly") {
+                    if (!near(L.height, H)) bad.push(`${key} (readonly): its line is ${px(L.height)} tall, not ${H}px`);
+                    if (bordered(plain!)) bad.push(`${key} (readonly): plain text value must not be a bordered input`);
+                    const size = getComputedStyle(plain!).fontSize;
+                    if (size !== type.fine) bad.push(`${key} (readonly): its text is set in ${size}, not ${type.fine}`);
+                }
                 if (shape === "line") {
                     if (control === null) bad.push(`${key}: no bordered control`);
                     else {

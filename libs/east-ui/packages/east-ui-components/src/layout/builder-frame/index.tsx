@@ -499,10 +499,14 @@ export function BuilderFrame(props: BuilderFrameProps) {
     // Panes the frame closed as they started to overlay for lack of room —
     // opened again once they are pinned again, unless opened or closed meanwhile.
     const autoClosed = useRef(new Set<Side>());
+    // Panes the frame closed at first measure for `defaultCollapsedBelow` (#1820) —
+    // opened again once the frame widens to that width and pins them, unless opened or closed meanwhile.
+    const belowClosed = useRef(new Set<Side>());
     // The pane opened last: the one kept open when both would overlay open.
     const lastOpened = useRef<Side | undefined>(undefined);
     const onHost = (side: Side, collapsed: boolean) => {
         autoClosed.current.delete(side);
+        belowClosed.current.delete(side);
         if (!collapsed) lastOpened.current = side;
     };
     const startCollapse = usePaneCollapse(`${storageKey}.start`, startDock, (collapsed) => onHost("start", collapsed));
@@ -511,6 +515,7 @@ export function BuilderFrame(props: BuilderFrameProps) {
     /** A pane collapsed or opened from the pane, by Esc, or by the scrim: the viewer's doing. */
     const toggled = (side: Side, collapsed: boolean) => {
         autoClosed.current.delete(side);
+        belowClosed.current.delete(side);
         if (!collapsed) lastOpened.current = side;
         collapseOf(side).set(collapsed, "viewer");
     };
@@ -696,15 +701,23 @@ export function BuilderFrame(props: BuilderFrameProps) {
         const collapsed: Record<Side, boolean> = { start: startCollapse.collapsed, end: endCollapse.collapsed };
         if (measured !== undefined) {
             for (const side of SIDES) {
-                if (defaultBelowApplied.current[side]) continue;
                 const dock = dockOf(side);
                 if (dock === undefined) continue;
-                defaultBelowApplied.current[side] = true;
-                if (dock.collapsible !== false && dock.defaultCollapsedBelow !== undefined
-                    && dock.collapsed === undefined && dock.defaultCollapsed === undefined
-                    && !collapseOf(side).persisted && measured.width < dock.defaultCollapsedBelow && !collapsed[side]) {
-                    collapsed[side] = true;
-                    collapseOf(side).set(true, "frame");
+                if (!defaultBelowApplied.current[side]) {
+                    defaultBelowApplied.current[side] = true;
+                    if (dock.collapsible !== false && dock.defaultCollapsedBelow !== undefined
+                        && dock.collapsed === undefined && dock.defaultCollapsed === undefined
+                        && !collapseOf(side).persisted && measured.width < dock.defaultCollapsedBelow && !collapsed[side]) {
+                        belowClosed.current.add(side);
+                        collapsed[side] = true;
+                        collapseOf(side).set(true, "frame");
+                    }
+                } else if (belowClosed.current.has(side) && dock.defaultCollapsedBelow !== undefined
+                    && measured.width >= dock.defaultCollapsedBelow && placement[side] === "pinned") {
+                    belowClosed.current.delete(side);
+                    autoClosed.current.delete(side);
+                    collapsed[side] = false;
+                    collapseOf(side).set(false, "frame");
                 }
             }
         }
@@ -715,7 +728,7 @@ export function BuilderFrame(props: BuilderFrameProps) {
                 autoClosed.current.add(side);
                 collapsed[side] = true;
                 collapseOf(side).set(true, "frame");
-            } else if (placement[side] === "pinned" && was[side] === "overlay" && autoClosed.current.has(side)) {
+            } else if (placement[side] === "pinned" && was[side] === "overlay" && autoClosed.current.has(side) && !belowClosed.current.has(side)) {
                 autoClosed.current.delete(side);
                 collapsed[side] = false;
                 collapseOf(side).set(false, "frame");
