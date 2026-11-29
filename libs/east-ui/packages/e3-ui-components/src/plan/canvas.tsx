@@ -857,22 +857,24 @@ export function usePlanCanvas({
         // Cells landing draw the rows in view: what they were waited for.
         awaitInView(awaited.current.run, unread !== undefined && rowsInView.current.some(unread));
     }, [unread, awaitInView]);
-    // The canvas's view's alone: the narrow list reports no range, and waits on what it reads as the driver and the cells'
-    // reader say it (`waits`, `cellsReading`). What the canvas's view waited for at its last report goes as the Plan
-    // narrows — kept, nothing would ever report it over again, and the line would say a read none is making — and the
-    // canvas, drawn again, reports afresh what its view shows.
+    // Clear desktop view waits when narrowing (the narrow list reports its shown cards via `narrowShown`), and clear
+    // `narrowShown` when widening so returning to narrow starts clean without stale cards.
     useEffect(() => {
-        if (!narrow) return;
-        rowsInView.current = NO_ROWS_IN_VIEW;
-        awaitInView(false, false);
+        if (narrow) {
+            rowsInView.current = NO_ROWS_IN_VIEW;
+            awaitInView(false, false);
+        } else {
+            setNarrowShown(NO_ROWS_IN_VIEW);
+        }
     }, [narrow, awaitInView]);
-    // The narrow list's own (#1438): a card it shows whose nested series' cells are in flight is what it waits on, as a row
-    // in view is on the desktop — so the line says so and the cards' wash shows on the reveal clock, never a card with
-    // nothing drawn and nothing said.
-    const narrowAwaits = narrow && nestedWaiting.size > 0 && narrowShown.some((row) => nestedWaiting.has(row.key));
     // A read of the cells that failed is no read in flight (#1710): the rows it left unread wait on nothing — the line says
     // the failure, with Retry — so neither the line nor main is busy for them.
     const cellsFailed = cellsRead?.error !== undefined;
+    // The narrow list's own (#1438, #1813): a card it shows whose event cells or nested series' cells have not landed yet
+    // is what it waits on, as a row in view is on the desktop — so the line says so and each card's loading bar reveals on
+    // the reveal clock, never a card with nothing drawn and nothing said.
+    const narrowCellsAwaits = narrow && !cellsFailed && cellsUnread !== undefined && narrowShown.some(cellsUnread);
+    const narrowAwaits = narrowCellsAwaits || (narrow && nestedWaiting.size > 0 && narrowShown.some((row) => nestedWaiting.has(row.key)));
     const awaits = narrow ? narrowAwaits : viewAwaits.run || (viewAwaits.cells && !cellsFailed);
     // Whether each entry of the rows is a group (#1710) — a hall, its presses beneath it: the `rows` source counts its
     // entries, so its count is of groups there. The rows of a fixed block are the Plan's own, never the source's. The
@@ -918,11 +920,11 @@ export function usePlanCanvas({
         // The event kinds' read that failed, in its own noun, its Retry its own.
         const eventsFailed = !rowsFailed && eventsFailure !== undefined;
         // The events' noun while their cells are what the view waits for; the rows' while a run is.
-        const cellsWaited = cellsReading || (!viewAwaits.run && viewAwaits.cells);
+        const cellsWaited = cellsReading || (narrow ? narrowCellsAwaits : !viewAwaits.run && viewAwaits.cells);
         const noun = eventsFailed ? eventsNoun : loading?.kind === "loading" && !waits && cellsWaited ? cellsNoun : undefined;
         return { partial: paged && !paging.complete, loading, retry: eventsFailed ? retryEvents : retryFailed, ...(noun === undefined ? {} : { noun }) };
     }, [paged, events, failures, pagingError, eventsFailure, eventsNoun, retryEvents, paging.replacing, waits, paging.reading, paging.complete, retryFailed,
-        cellsReading, awaits, viewAwaits, cellsNoun]);
+        cellsReading, awaits, narrow, narrowCellsAwaits, viewAwaits, cellsNoun]);
     const partial = transport?.partial;
     // Cold load (#1398, CL5): nothing of a paged source landed yet, and no failure to say — the frame's skeleton
     // covers the Plan. After it, a read the view waits for — a window, its rows' cells — leaves it live and busy.
@@ -1364,13 +1366,17 @@ export function usePlanCanvas({
     // folded, reports a span of no row, for which no row's events are read (#1795, `shownCellSpan`).
     const pagingOrigin = paging.origin;
     const pagingNarrowing = paging.narrowing;
-    // Until the view has reported its rows at rest, the reader takes what the canvas has laid out (#1795): a span of no
-    // row while no paged row of it stands for a resource — none landed yet, or every group folded — so a page opened
-    // folded reads no row's events, and none is read ahead of rows the canvas has yet to lay out. One that does leaves
-    // the reader to read where a view opens. The narrow list reports no rows, and its reader reads as a view opening.
-    const opensOnNoRow = useMemo(() => paged && !narrow && !body.items.some((item) => item.kind === "row" && item.row.row.id.type === "entry"
-        && pagingOrigin.has(item.row.row.key) && readPathOf(item.row.row, landings, (key) => index.byKey.get(key)).length > 0),
-    [paged, narrow, body.items, pagingOrigin, landings, index]);
+    // Until the view has reported its rows at rest, the reader takes what is laid out (#1795, #1813): a span of no row
+    // while no paged row shown stands for a resource — none landed yet, every group folded on desktop, or the narrow list
+    // showing group cards alone — so opening folded or on the Groups tab reads no row's events ahead of a resource card.
+    const opensOnNoRow = useMemo(() => {
+        if (!paged) return false;
+        const isPagedResource = (row: PlanRowValue) => row.id.type === "entry"
+            && pagingOrigin.has(row.key) && readPathOf(row, landings, (key) => index.byKey.get(key)).length > 0;
+        return narrow
+            ? !narrowShown.some(isPagedResource)
+            : !body.items.some((item) => item.kind === "row" && isPagedResource(item.row.row));
+    }, [paged, narrow, narrowShown, body.items, pagingOrigin, landings, index]);
     const openingSpan = useMemo((): ScheduleCellSpan | undefined => (opensOnNoRow ? { runs: [], narrowing: pagingNarrowing } : undefined),
         [opensOnNoRow, pagingNarrowing]);
     // How many entries each of those windows holds (#1714): the root's, as the driver pages by it.
@@ -2340,6 +2346,19 @@ export function usePlanCanvas({
     useEffect(() => {
         if (narrow && narrowShown.length > 0) nestedViews.set({ first: narrowShown[0]!.key, last: narrowShown[narrowShown.length - 1]!.key });
     }, [narrow, narrowShown, nestedViews]);
+    // The narrow list has no VirtualRows (`onRangeChange`), so it reports the cards it draws to the cell span store here
+    // (#1813): opening a hall from the Groups tab immediately asks the cell reader for that hall's resources, and viewing
+    // group cards alone reports a span of no row so no resource's events are fetched off-tab.
+    useLayoutEffect(() => {
+        if (!narrow || !paged) return;
+        const inView: { key: string; path: readonly string[]; slot?: string | undefined }[] = [];
+        for (const row of narrowShown) {
+            if (row.id.type !== "entry") continue;
+            const hit = readLandingOf(row, landings, (key) => index.byKey.get(key));
+            inView.push({ key: row.key, path: hit?.path ?? [], ...(hit !== undefined && { slot: hit.slot }) });
+        }
+        cellSpans.set(shownCellSpan(inView, false, cellSpans.get(), pagingOrigin, pagingNarrowing));
+    }, [narrow, paged, narrowShown, landings, index, cellSpans, pagingOrigin, pagingNarrowing]);
     const nestedReader = nestedSeam !== undefined
         ? <PlanNestedReader seam={nestedSeam} visible={narrow ? narrowShown : laidOut} index={index} scale={scale} views={nestedViews}
             session={editing.enabled ? editing.session as never : undefined} onLead={setNestedLead} onWaiting={setNestedWaiting}

@@ -187,8 +187,8 @@ export interface PlanNarrowProps {
     marks: ReadonlyMap<RowKey, PlanDraftMark>;
     /** Whether a row's cells are unread (#1398, #1438) — its card washes under what it holds, as the canvas's row does. */
     unread?: ((row: PlanRowValue) => boolean) | undefined;
-    /** Where the rows the cards draw go, in order, as they change (#1438): the canvas reads the rows' nested series for
-     *  them while the list shows, where the desktop's rows read theirs for the rows laid out. */
+    /** Where the rows the cards draw go, in order, as they change (#1438, #1813): the canvas reads the rows' events and
+     *  nested series for them while the list shows, where the desktop's rows read theirs for the rows laid out. */
     onShown?: ((rows: readonly PlanRowValue[]) => void) | undefined;
     /** Where the width the cards' columns share goes, as the list is laid out and as it changes (#1740): the plot the
      *  canvas weighs its window's period on while the list shows. */
@@ -342,7 +342,7 @@ export function PlanNarrow({
     const rowsShown = useMemo(() => sectionRows.slice(0, rowLimit), [sectionRows, rowLimit]);
     const measuresShown = useMemo(() => chartRows.slice(0, reveal.measures), [chartRows, reveal.measures]);
     const shownRows = activeTab === "groups" ? groupsShown : activeTab === "rows" ? rowsShown : measuresShown;
-    useEffect(() => { onShown?.(shownRows); }, [onShown, shownRows]);
+    useLayoutEffect(() => { onShown?.(shownRows); }, [onShown, shownRows]);
 
     // ── A row asked for from outside the canvas (#1198) ───────────────────
     // Its group opened on the Rows tab, the list paged to it, and its card

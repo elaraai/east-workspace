@@ -23,22 +23,94 @@ import { describe, test, expect, afterEach, beforeEach } from "vitest";
 import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ChakraProvider } from "@chakra-ui/react";
-import { variant, some, none } from "@elaraai/east";
-import { Slice } from "@elaraai/east-ui/internal";
+import { DateTimeType, DictType, East, NullType, StringType, StructType, VariantType, variant, some, none } from "@elaraai/east";
+import e3 from "@elaraai/e3";
+import { Reactive, Slice, UIComponentType } from "@elaraai/east-ui/internal";
 import { system } from "@elaraai/east-ui-components";
 import { markOf } from "@elaraai/east-ui-components/testing";
 import { recordSliceWindow } from "@elaraai/east-ui-components/internal";
-import { Data } from "@elaraai/e3-ui/internal";
+import { Data, Plan, Record as E3Record, Schedule } from "@elaraai/e3-ui/internal";
 import * as records from "@elaraai/e3-ui/examples/plan/plan-records";
-import { act, e3Harness } from "../e3-web-mount.test-utils.js";
+import { act, e3Harness, settle, slot } from "../e3-web-mount.test-utils.js";
+import { printEventRef } from "../shared/schedule/event-ref.js";
 import { EastChakraPlan, type PlanRootValue } from "./index.js";
-import type { PlanRowId, PlanWireRow } from "./model.js";
+import { rowKeyOf, type PlanRowId, type PlanWireRow } from "./model.js";
 import type { PlanInstantValue } from "./instant.js";
 import { NO_EDITS, blocksSource, oneBlock, rowId, rowSel, sectionId, sectionSel, testKeyOf } from "./plan.test-utils.js";
 import { RAIL_MODULES, bindRail } from "./rail.test-utils.js";
+import { entry } from "./row-id.test-utils.js";
 import { PLAN_PAGE_SIZE } from "./use-plan-paging.js";
 
-e3Harness(RAIL_MODULES, { measure: false });
+const NarrowMachineKind = VariantType({ bay: NullType });
+const NarrowMachine = StructType({ name: StringType, what: NarrowMachineKind });
+const NarrowHall = StructType({ name: StringType, machines: DictType(StringType, NarrowMachine) });
+const NarrowHalls = DictType(StringType, NarrowHall);
+const NarrowStep = StructType({ hall: StringType, on: StringType, start: DateTimeType, end: DateTimeType, title: StringType });
+const NarrowSteps = DictType(StringType, NarrowStep);
+
+const NARROW_START = new Date("2026-06-29T00:00:00Z");
+const NARROW_END = new Date("2026-07-13T00:00:00Z");
+const NARROW_DELIVERY_FROM = new Date("2026-06-30T08:00:00Z");
+const NARROW_DELIVERY_TO = new Date("2026-06-30T12:00:00Z");
+
+const narrowHalls = e3.record("plan_narrow_halls", NarrowHalls, {
+    initial: new Map([10, 11, 12, 13].map((n) => [`H${n}`, {
+        name: `Hall ${n}`,
+        // 10 bays per hall (> PAGE_ROWS = 8) so the initial Machines tab shows only Hall 10 (window 0), leaving Hall 12 (window 1) unread.
+        machines: new Map(Array.from({ length: 10 }, (_, b) => [`B-${n}${b}`, { name: `Bay ${n}${b}`, what: variant("bay", null) }] as const)),
+    }] as const)),
+    indexes: (index) => ({ plan_narrow_halls_by_name: index.on(["name"]) }),
+});
+
+const narrowSteps = e3.record("plan_narrow_steps", NarrowSteps, {
+    initial: new Map([10, 11, 12, 13].map((n) => [`D-${n}`, {
+        hall: `H${n}`, on: `B-${n}0`, start: NARROW_DELIVERY_FROM, end: NARROW_DELIVERY_TO, title: `Delivery ${n}`,
+    }] as const)),
+    indexes: (index) => ({
+        plan_narrow_steps_by_time: index.interval({ from: "start", to: "end" }),
+        plan_narrow_steps_by_hall_week: index.flatSeries({ on: ["hall"], key: "on", from: "start", to: "end", tile: "week", order: "time" }),
+        plan_narrow_steps_by_machine_month: index.summary({ key: "on", from: "start", to: "end", tile: "month" }),
+    }),
+    mutations: (mutation) => ({ patch: mutation.patch() }),
+});
+
+const narrowHallsPlan = {
+    fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
+        const stepsBound = $.let(E3Record.bind(narrowSteps));
+        const stepEntries = $.let(Data.bindPaged(narrowSteps));
+        const slice = $.let(Slice.bindRecords("plan.narrow.halls", {
+            rows: {
+                source: Data.bindPaged(narrowHalls, { indexes: ["plan_narrow_halls_by_name"] }),
+                fields: { name: { label: "Hall" } },
+            },
+            delivery: {
+                source: Data.bindPaged(narrowSteps, { indexes: ["plan_narrow_steps_by_time", "plan_narrow_steps_by_hall_week", "plan_narrow_steps_by_machine_month"] }),
+                fields: { start: { label: "Dates" } }, range: "start",
+            },
+        }));
+        const axis = $.let(Plan.axis({ window: { min: NARROW_START, max: NARROW_END }, resolution: "day" }));
+        return Plan({
+            axis,
+            slice: { slice },
+            paging: { entries: 2 },
+            vocabulary: { rows: { one: "Machine", other: "Machines" }, groups: { one: "Hall", other: "Halls" } },
+            series: [Plan.series.group(NarrowHall, {
+                key: "halls", title: "Halls", label: (hall) => hall.name,
+                children: Plan.children("machines", [Plan.series.kinds(NarrowMachine, "what", {
+                    bay: { title: "Bays", icon: "warehouse", label: (m) => m.name },
+                })]),
+            })],
+            events: {
+                delivery: Schedule.events(stepsBound, {
+                    name: "Delivery", icon: "truck", draw: "buckets", title: "title", start: "start", end: "end",
+                    resource: { field: "on", of: "bay" }, entries: stepEntries,
+                }),
+            },
+        });
+    }))),
+};
+
+const harness = e3Harness({ ...RAIL_MODULES, "plan/narrow-halls": { narrowHalls, narrowSteps } }, { measure: false });
 
 const W27 = new Date("2026-06-29T00:00:00Z");           // Monday, ISO week 27
 const W39 = new Date("2026-09-21T00:00:00Z");           // exclusive max → 12 weeks
@@ -660,5 +732,54 @@ describe("Plan narrow layout (§10 / #570)", () => {
         const wide = renderPlan(fixture(), "plan-632-wide");
         expect(wide.container.querySelector("[data-plan-narrow]")).toBeNull();
         expect(wide.container.querySelector("[data-plan-fold-all]")).not.toBeNull();
+    });
+
+    test("opening a hall from the Halls tab reads that hall's events, shows loading while in flight, and draws its events once landed (#1813)", async () => {
+        const seriesRequests = () => harness.requests().filter((r) => r.query.get("index") === "plan_narrow_steps_by_hall_week");
+        const { container } = await harness.mount(narrowHallsPlan, { storageKey: "plan-1813-open-hall" });
+        expect(container.querySelector("[data-plan-narrow]"), container.textContent ?? "").not.toBeNull();
+        // Switch to the Halls tab (as on plan-steps, where halls carry no summary strip) and find Hall 12 in window 1.
+        fireEvent.click(container.querySelector("[data-plan-tab='groups']")!);
+        const hall12Sel = `[data-plan-groupcard=${JSON.stringify(rowKeyOf(entry("halls", "H12")))}]`;
+        await waitFor(() => expect(container.querySelector(hall12Sel)).not.toBeNull());
+        const hall12 = container.querySelector<HTMLElement>(hall12Sel)!;
+        expect(hall12.textContent).toContain("Hall 12");
+
+        // Hold Hall 12's event read in flight so the loading state is observed before the delivery lands.
+        const before = seriesRequests().length;
+        const hold = harness.e3.hold((r) => r.query.get("index") === "plan_narrow_steps_by_hall_week");
+        try {
+            fireEvent.click(hall12);
+            const bay120Sel = `[data-plan-card=${JSON.stringify(rowKeyOf(entry("bay", "H12", "B-120")))}]`;
+            await waitFor(() => expect(container.querySelector(bay120Sel)).not.toBeNull());
+            // Opening Hall 12 asks the cell reader for window 1's series cells (never stuck on window 0).
+            await waitFor(() => expect(seriesRequests().length).toBeGreaterThan(before));
+            await hold.holding;
+            await settle();
+
+            const bay120 = () => container.querySelector<HTMLElement>(bay120Sel)!;
+            const body = () => bay120().querySelector<HTMLElement>("[data-plan-cardbody]")!;
+            expect(body().getAttribute("aria-busy")).toBe("true");
+            expect(body().hasAttribute("data-plan-unread")).toBe(true);
+            expect(slot(container, "main")?.getAttribute("aria-busy")).toBe("true");
+            // The loading bar and the footer's loading line reveal once the reveal clock passes.
+            await waitFor(() => {
+                const bar = body().querySelector("[data-loading-bar]");
+                expect(bar).not.toBeNull();
+                expect(bar!.hasAttribute("data-unrevealed")).toBe(false);
+            });
+            expect(slot(container, "footer")?.textContent).toContain("Loading");
+
+            // Release Hall 12's read: its delivery lands on Bay 120 and the loading state clears.
+            await act(async () => { hold.release(); });
+            await settle();
+            const deliverySel = `[data-event=${JSON.stringify(printEventRef({ kind: "delivery", key: "D-12" }))}]`;
+            expect(bay120().querySelector(deliverySel)).not.toBeNull();
+            expect(body().getAttribute("aria-busy")).toBeNull();
+            expect(body().hasAttribute("data-plan-unread")).toBe(false);
+            expect(body().querySelector("[data-loading-bar]")).toBeNull();
+        } finally {
+            hold.release();
+        }
     });
 });
