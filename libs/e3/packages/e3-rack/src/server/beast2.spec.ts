@@ -26,6 +26,7 @@ const decodeInteger = decodeBeast2For(IntegerType);
 const HOST_READS: Record<string, MiddlewareHandler> = {
   'no middleware': async (_c, next) => { await next(); },
   'a middleware that reads it through Hono': async (c, next) => { await c.req.arrayBuffer(); await next(); },
+  'a middleware that reads it through Hono as a blob': async (c, next) => { await c.req.blob(); await next(); },
   'a middleware that reads a clone of the raw request': async (c, next) => { await c.req.raw.clone().arrayBuffer(); await next(); },
 };
 
@@ -74,6 +75,29 @@ const notBeast2Words = ((): string => {
   throw new Error('the bytes decoded');
 })();
 
+/**
+ * A body that never ends unless it is read: pulled only when a reader asks
+ * (no high-water mark), it fails at its first pull, so a read of it ends at
+ * once; and how many times it was pulled.
+ */
+function unreadBody(): { stream: ReadableStream<Uint8Array>; pulls: () => number } {
+  let pulls = 0;
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) { pulls++; controller.error(new Error('the body was read')); },
+  }, { highWaterMark: 0 });
+  return { stream, pulls: () => pulls };
+}
+
+/** The words a BEAST2 reader refuses a BEAST2 body with once it is re-encoded from text, as Hono hands on a body a middleware read as text. */
+function textReadWords(body: Uint8Array): string {
+  try {
+    decodeBeast2For(IntegerType)(new TextEncoder().encode(new TextDecoder().decode(body)));
+  } catch (err) {
+    return (err as Error).message;
+  }
+  throw new Error('the re-encoded bytes decoded');
+}
+
 describe('decodeBody behind a host\'s middleware', () => {
   for (const [hostReading, hostRead] of Object.entries(HOST_READS)) {
     it(`decodes the body behind ${hostReading}`, async () => {
@@ -96,5 +120,18 @@ describe('decodeBody behind a host\'s middleware', () => {
     );
     assert(sameInteger(await decoded(await post(app, encodeBeast2For(IntegerType)(42n), BEAST2_CONTENT_TYPE)), 42n));
     assert.equal((await post(app, new Uint8Array(65), BEAST2_CONTENT_TYPE)).status, 413);
+  });
+
+  it('refuses another content type without reading the body, a body that never ends unless it is read', async () => {
+    const unread = unreadBody();
+    const request = new Request('http://e3.test/v1', { method: 'POST', headers: { 'content-type': 'text/plain' }, body: unread.stream, duplex: 'half' } as RequestInit);
+    assert.equal(await refusal(await routeBehind().request(request)), `Expected Content-Type: ${BEAST2_CONTENT_TYPE}, got text/plain`);
+    assert.equal(unread.pulls(), 0, 'the body was read');
+  });
+
+  it('refuses a BEAST2 body a middleware read as text, which Hono hands on re-encoded', async () => {
+    const body = encodeBeast2For(IntegerType)(42n);
+    const app = routeBehind(async (c, next) => { await c.req.text(); await next(); });
+    assert.equal(await refusal(await post(app, body, BEAST2_CONTENT_TYPE)), textReadWords(body));
   });
 });

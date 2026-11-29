@@ -11,27 +11,35 @@ import type { Error } from './types.js';
 
 /**
  * Decodes a route's BEAST2 body as a value of a type, reading the body through
- * Hono, which keeps a body once it is read: a host's middleware that read it
- * ahead of the route, through Hono (`c.req.arrayBuffer()`) or from a clone of
- * the raw request, leaves the route its copy.
+ * Hono, which keeps a body once it is read: a host's middleware that read its
+ * bytes ahead of the route, with `c.req.arrayBuffer()` or `c.req.blob()`, or
+ * from a clone of the raw request, leaves the route its copy. A body read as
+ * text (`c.req.text()`, `c.req.json()`) is handed on re-encoded from the text,
+ * which is not the BEAST2 sent. A body of another content type, or none, is
+ * refused unread.
+ *
+ * @remarks
+ * Hono keeps the bytes it read until the request ends, beside the value
+ * decoded from them, for a route that runs long after it decodes too.
  *
  * @param c - The route's context, whose request's `Content-Type` must be
  *   BEAST2's
  * @param type - The type of the body's value
  * @returns The decoded value
  *
- * @throws {Error} When the content type is another, or the body does not decode
+ * @throws {Error} When the content type is another or none, without reading
+ *   the body; when the body cannot be read; or when it does not decode
  *
  * @example
  * ```ts
  * const body = await decodeBody(c, WorkspaceCreateRequestType);
  * ```
  */
-export async function decodeBody<T extends EastType>(
+export function decodeBody<T extends EastType>(
   c: Context,
   type: T
 ): Promise<ValueTypeOf<T>> {
-  return decodeBeast2Body(c.req.header('content-type') ?? null, new Uint8Array(await c.req.arrayBuffer()), type);
+  return decodeBeast2Body(c.req.header('content-type'), () => c.req.arrayBuffer(), type);
 }
 
 /**

@@ -22,23 +22,29 @@ import type { RackRefusal } from '../protocol/rack-json.js';
 
 /**
  * Decodes a route's BEAST2 body as a value of a type, reading the body through
- * Hono, which keeps a body once it is read: a host's middleware that read it
- * ahead of the route, through Hono (`c.req.arrayBuffer()`) or from a clone of
- * the raw request, leaves the route its copy. Behind the rack's body limit
- * (`rackBodyLimit`), which reads the raw request itself — so a middleware
- * ahead of the limit reads a clone of it — and hands the route a request over
- * the bytes it counted, the route reads those.
+ * Hono, which keeps a body once it is read: a host's middleware that read its
+ * bytes ahead of the route, with `c.req.arrayBuffer()` or `c.req.blob()`, or
+ * from a clone of the raw request, leaves the route its copy; one read as text
+ * is handed on re-encoded, which is not the BEAST2 sent. Behind the rack's
+ * body limit (`rackBodyLimit`) the route reads the bytes the limit counted, or
+ * measured in Hono's copy. A body of another content type, or none, is refused
+ * unread.
+ *
+ * @remarks
+ * Hono keeps the bytes it read until the request ends, beside the value
+ * decoded from them: for a long poll too, within the limit's bound.
  *
  * @param c - The route's context, whose request's `Content-Type` must be
  *   BEAST2's
  * @param type - The type of the body's value
  * @returns The decoded value
- * @throws {Error} When the content type is another, or the body does not decode
+ * @throws {Error} When the content type is another or none, without reading
+ *   the body; when the body cannot be read; or when it does not decode
  * @example
  * const request = await decodeBody(c, RackHeartbeatRequestType);
  */
-export async function decodeBody<T extends EastType>(c: Context, type: T): Promise<ValueTypeOf<T>> {
-  return decodeBeast2Body(c.req.header('content-type') ?? null, new Uint8Array(await c.req.arrayBuffer()), type);
+export function decodeBody<T extends EastType>(c: Context, type: T): Promise<ValueTypeOf<T>> {
+  return decodeBeast2Body(c.req.header('content-type'), () => c.req.arrayBuffer(), type);
 }
 
 /**

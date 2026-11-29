@@ -30,6 +30,19 @@ function post(body: Uint8Array | string, contentType?: string): Request {
   return new Request('http://e3.test/v1', { method: 'POST', headers: contentType === undefined ? {} : { 'content-type': contentType }, body });
 }
 
+/**
+ * A body that never ends unless it is read: pulled only when a reader asks
+ * (no high-water mark), it fails at its first pull, so a read of it ends at
+ * once; and how many times it was pulled.
+ */
+function unreadBody(): { stream: ReadableStream<Uint8Array>; pulls: () => number } {
+  let pulls = 0;
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) { pulls++; controller.error(new Error('the body was read')); },
+  }, { highWaterMark: 0 });
+  return { stream, pulls: () => pulls };
+}
+
 describe('beast2 over Request and Response', () => {
   it('decodes a BEAST2 request body and refuses another content type', async () => {
     const body = encodeBeast2For(IntegerType)(42n);
@@ -39,24 +52,45 @@ describe('beast2 over Request and Response', () => {
     await assert.rejects(decodeBeast2Request(post(NOT_BEAST2, BEAST2_CONTENT_TYPE), IntegerType), { message: notBeast2Words });
   });
 
-  it('decodes a body read already, as a host reads it ahead of the route, and refuses as a request is refused', async () => {
+  it('decodes a body the host reads its own way, as a request is decoded, and refuses as a request is refused', async () => {
     const body = encodeBeast2For(IntegerType)(42n);
     // The host read a clone, and the route reads the request itself
     const request = post(body, BEAST2_CONTENT_TYPE);
     const hostRead = new Uint8Array(await request.clone().arrayBuffer());
-    assert(sameInteger(decodeBeast2Body(request.headers.get('content-type'), hostRead, IntegerType), 42n));
+    assert(sameInteger(await decodeBeast2Body(request.headers.get('content-type'), () => hostRead, IntegerType), 42n));
+    assert(sameInteger(await decodeBeast2Body(BEAST2_CONTENT_TYPE, () => Promise.resolve(hostRead.slice().buffer), IntegerType), 42n));
     assert(sameInteger(await decodeBeast2Request(request, IntegerType), 42n));
 
-    assert.throws(() => decodeBeast2Body('application/json', body, IntegerType), { message: `Expected Content-Type: ${BEAST2_CONTENT_TYPE}, got application/json` });
-    assert.throws(() => decodeBeast2Body(null, body, IntegerType), { message: `Expected Content-Type: ${BEAST2_CONTENT_TYPE}, got none` });
-    assert.throws(() => decodeBeast2Body(BEAST2_CONTENT_TYPE, NOT_BEAST2, IntegerType), { message: notBeast2Words });
+    await assert.rejects(decodeBeast2Body(BEAST2_CONTENT_TYPE, () => NOT_BEAST2, IntegerType), { message: notBeast2Words });
+    await assert.rejects(decodeBeast2Body(BEAST2_CONTENT_TYPE, () => Promise.reject(new Error('the client went away')), IntegerType), { message: 'the client went away' });
   });
 
-  it('refuses a request whose body was read already, which a host reading it its own way decodes from its bytes', async () => {
+  it('refuses another content type, or none, without reading the body', async () => {
+    let reads = 0;
+    const read = (): Uint8Array => { reads++; return encodeBeast2For(IntegerType)(42n); };
+    await assert.rejects(decodeBeast2Body('application/json', read, IntegerType), { message: `Expected Content-Type: ${BEAST2_CONTENT_TYPE}, got application/json` });
+    await assert.rejects(decodeBeast2Body(null, read, IntegerType), { message: `Expected Content-Type: ${BEAST2_CONTENT_TYPE}, got none` });
+    await assert.rejects(decodeBeast2Body(undefined, read, IntegerType), { message: `Expected Content-Type: ${BEAST2_CONTENT_TYPE}, got none` });
+    assert.equal(reads, 0, 'the body was read');
+
+    // A request's body that never ends unless it is read, which then fails
+    const unread = unreadBody();
+    const request = new Request('http://e3.test/v1', { method: 'POST', headers: { 'content-type': 'text/plain' }, body: unread.stream, duplex: 'half' } as RequestInit);
+    await assert.rejects(decodeBeast2Request(request, IntegerType), { message: `Expected Content-Type: ${BEAST2_CONTENT_TYPE}, got text/plain` });
+    assert.equal(unread.pulls(), 0, 'the body was read');
+    assert.equal(request.bodyUsed, false);
+  });
+
+  it('refuses a request whose body was read already in the content type\'s words when it is of another type, and its stream\'s when BEAST2', async () => {
+    const json = post('42', 'application/json');
+    await json.arrayBuffer();
+    await assert.rejects(decodeBeast2Request(json, IntegerType), { message: `Expected Content-Type: ${BEAST2_CONTENT_TYPE}, got application/json` });
+
     const request = post(encodeBeast2For(IntegerType)(42n), BEAST2_CONTENT_TYPE);
     const read = new Uint8Array(await request.arrayBuffer());
     await assert.rejects(decodeBeast2Request(request, IntegerType), TypeError);
-    assert(sameInteger(decodeBeast2Body(request.headers.get('content-type'), read, IntegerType), 42n));
+    // A host that read it decodes the bytes it read
+    assert(sameInteger(await decodeBeast2Body(request.headers.get('content-type'), () => read, IntegerType), 42n));
   });
 
   it('answers success and error envelopes with the status and headers asked for', async () => {

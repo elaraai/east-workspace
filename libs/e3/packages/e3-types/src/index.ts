@@ -377,8 +377,8 @@ export {
 export { BEAST2_CONTENT_TYPE } from './constants.js';
 
 // The BEAST2 request and answer envelopes over the standard Request and
-// Response, which every host's routes answer with: a body decoded from its
-// bytes, read as the host reads them, or from a request
+// Response, which every host's routes answer with: a body read the host's way,
+// once its content type says BEAST2, or read from a request
 export { decodeBeast2Body, decodeBeast2Request, beast2Success, beast2Error, type Beast2AnswerOptions } from './beast2-http.js';
 
 // API wire types (shared between e3-api-client and e3-api-server)

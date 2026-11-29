@@ -16,30 +16,44 @@ import { ErrorType, ResponseType } from './api.js';
 import { BEAST2_CONTENT_TYPE } from './constants.js';
 
 /**
- * Decodes a request's BEAST2 body, read already, as a value of a type: what a
- * host that reads the body its own way decodes it with, as a Hono route does
- * through Hono's body cache, which keeps the copy a middleware ahead of the
- * route read.
+ * Decodes a request's BEAST2 body as a value of a type, the body read the
+ * host's own way: as a Hono route reads it through Hono's body cache, which
+ * keeps the copy a middleware ahead of the route read, or as a handler holds
+ * its bytes already.
+ *
+ * The content type is checked first, and a body of another content type, or
+ * none, is never read: `read` is called only for a body that says it is
+ * BEAST2.
  *
  * @param contentType - The request's `Content-Type`, which must be BEAST2's;
- *   `null` when it names none
- * @param body - The body's bytes
+ *   `null` or `undefined` when it names none, as `Headers.get` and Hono's
+ *   `c.req.header` give it
+ * @param read - Reads the body's bytes; called once, and only when the content
+ *   type is BEAST2's
  * @param type - The type of the body's value
  * @returns The decoded value
  *
- * @throws {Error} When the content type is another, or the body does not decode
+ * @throws {Error} When the content type is another or none, without reading
+ *   the body; whatever `read` throws; or when the body does not decode
  *
  * @example
  * ```ts
- * const contentType = c.req.header('content-type') ?? null;
- * const body = decodeBeast2Body(contentType, new Uint8Array(await c.req.arrayBuffer()), WorkspaceCreateRequestType);
+ * // A Hono route, through Hono's body cache
+ * const body = await decodeBeast2Body(c.req.header('content-type'), () => c.req.arrayBuffer(), WorkspaceCreateRequestType);
+ * // A handler that holds the bytes already
+ * const value = await decodeBeast2Body(contentType, () => bytes, WorkspaceCreateRequestType);
  * ```
  */
-export function decodeBeast2Body<T extends EastType>(contentType: string | null, body: Uint8Array, type: T): ValueTypeOf<T> {
+export async function decodeBeast2Body<T extends EastType>(
+  contentType: string | null | undefined,
+  read: () => ArrayBuffer | Uint8Array | Promise<ArrayBuffer | Uint8Array>,
+  type: T,
+): Promise<ValueTypeOf<T>> {
   if (contentType !== BEAST2_CONTENT_TYPE) {
     throw new Error(`Expected Content-Type: ${BEAST2_CONTENT_TYPE}, got ${contentType ?? 'none'}`);
   }
-  return decodeBeast2For(type)(body);
+  const body = await read();
+  return decodeBeast2For(type)(body instanceof Uint8Array ? body : new Uint8Array(body));
 }
 
 /**
@@ -47,23 +61,24 @@ export function decodeBeast2Body<T extends EastType>(contentType: string | null,
  * the request: for a host with a plain `Request`, such as a Lambda handler or
  * a page's worker. A Hono route reads its body through Hono instead
  * ({@link decodeBeast2Body}): a raw request whose body a middleware read
- * through Hono has none left to read.
+ * through Hono has none left to read. A body of another content type, or
+ * none, is never read.
  *
  * @param request - The request, whose `Content-Type` must be BEAST2's and
  *   whose body is unread
  * @param type - The type of the body's value
  * @returns The decoded value
  *
- * @throws {Error} When the content type is another, the body does not decode,
- *   or it was read already
+ * @throws {Error} When the content type is another or none, without reading
+ *   the body; when the body does not decode; or when it was read already
  *
  * @example
  * ```ts
  * const body = await decodeBeast2Request(request, WorkspaceCreateRequestType);
  * ```
  */
-export async function decodeBeast2Request<T extends EastType>(request: Request, type: T): Promise<ValueTypeOf<T>> {
-  return decodeBeast2Body(request.headers.get('content-type'), new Uint8Array(await request.arrayBuffer()), type);
+export function decodeBeast2Request<T extends EastType>(request: Request, type: T): Promise<ValueTypeOf<T>> {
+  return decodeBeast2Body(request.headers.get('content-type'), () => request.arrayBuffer(), type);
 }
 
 /** What an answer carries beside its envelope. */
