@@ -16,13 +16,35 @@
  */
 
 import { encodeBeast2For, type EastType, type ValueTypeOf } from '@elaraai/east';
-import { BEAST2_CONTENT_TYPE, decodeBeast2Request } from '@elaraai/e3-types';
+import { BEAST2_CONTENT_TYPE, decodeBeast2Body } from '@elaraai/e3-types';
 import type { Context } from 'hono';
 import type { RackRefusal } from '../protocol/rack-json.js';
 
-/** Decodes a route's BEAST2 body as a value of a type. */
+/**
+ * Decodes a route's BEAST2 body as a value of a type, reading the body through
+ * Hono, which keeps a body once it is read: a host's middleware that read its
+ * bytes ahead of the route, with `c.req.arrayBuffer()` or `c.req.blob()`, or
+ * from a clone of the raw request, leaves the route its copy; one read as text
+ * is handed on re-encoded, which is not the BEAST2 sent. Behind the rack's
+ * body limit (`rackBodyLimit`) the route reads the bytes the limit counted, or
+ * measured in Hono's copy. A body of another content type, or none, is refused
+ * unread.
+ *
+ * @remarks
+ * Hono keeps the bytes it read until the request ends, beside the value
+ * decoded from them: for a long poll too, within the limit's bound.
+ *
+ * @param c - The route's context, whose request's `Content-Type` must be
+ *   BEAST2's
+ * @param type - The type of the body's value
+ * @returns The decoded value
+ * @throws {Error} When the content type is another or none, without reading
+ *   the body; when the body cannot be read; or when it does not decode
+ * @example
+ * const request = await decodeBody(c, RackHeartbeatRequestType);
+ */
 export function decodeBody<T extends EastType>(c: Context, type: T): Promise<ValueTypeOf<T>> {
-  return decodeBeast2Request(c.req.raw, type);
+  return decodeBeast2Body(c.req.header('content-type'), () => c.req.arrayBuffer(), type);
 }
 
 /**
