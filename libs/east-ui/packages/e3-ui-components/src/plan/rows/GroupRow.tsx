@@ -33,7 +33,7 @@ import { type ValueTypeOf } from "@elaraai/east";
 import { Plan } from "@elaraai/e3-ui/internal";
 import { PlaceholderShape, useSlotClass } from "@elaraai/east-ui-components/internal";
 import { NowLine } from "../../shared/time/now-line.js";
-import { usePlanDispatch, usePlanScale } from "../context.js";
+import { usePlanDispatch, usePlanGeometry, usePlanScale } from "../context.js";
 import { timeInstant } from "../instant.js";
 import type { PlanScale } from "../scale.js";
 import { usePlanBandCounts, type PlanBandCounts } from "../root/band-counts.js";
@@ -163,6 +163,7 @@ export interface GroupRowProps {
 /** One group band — full-width strip on the shared template. */
 export function GroupRow({ row, kind, styles, gridTemplate, height, depth, collapsed, strip, memberCount, partial, diagnostic, grid, groupEnd }: GroupRowProps) {
     const dispatch = usePlanDispatch();
+    const geometry = usePlanGeometry();
     const words = usePlanWords();
     const slot = useSlotClass();
     // A declared meta line wins; otherwise the derived member count stands in — a short bar while it covers only the
@@ -229,7 +230,7 @@ export function GroupRow({ row, kind, styles, gridTemplate, height, depth, colla
                 {diagnostic !== undefined && <RowDiagnostic diagnostic={diagnostic} styles={styles} />}
                 {summary !== undefined && (
                     <PlanPartBoundary part={{ kind: "group", label: row.gutter.label }} resetKey={summary} styles={styles}>
-                        <GridSeparators styles={styles} />
+                        <GridSeparators styles={styles} height={height - geometry.rule} />
                         {/* The strip's cells are part of the BAND: clicking
                             them toggles the group like the rest of it, rather
                             than selecting a group key nothing displays (#615). */}
@@ -239,7 +240,7 @@ export function GroupRow({ row, kind, styles, gridTemplate, height, depth, colla
                 )}
                 {drawn !== undefined && (
                     <PlanPartBoundary part={{ kind: "group", label: row.gutter.label }} resetKey={drawn.counts} styles={styles}>
-                        <GridSeparators styles={styles} />
+                        <GridSeparators styles={styles} height={height - geometry.rule} />
                         {/* Hidden while they are another period's than the columns take: no hover and no reader hears them. */}
                         <div hidden={!fresh} data-plan-band-counts="">
                             <BandCounts counts={drawn.counts} scale={drawn.scale} styles={styles} />

@@ -36,8 +36,8 @@ export const BOOKED_FILL = "{colors.brand.solid}";
 
 /** The slots this part styles. */
 export const cellsSlots = [
-    "heatCell", "heatLabel", "weightBar", "segmentTrack", "segmentPart", "cellsMeasure", "cell", "cellTiles",
-    "tile", "tileLabel", "tileMore", "markerIcon", "cardChip", "cardChipIcon", "cardChipLabel", "tableCellText", "tableCellGroup", "tableCellPart", "tableCellDot", "tableCellMeasure",
+    "heatCell", "heatLabel", "weightBar", "segmentTrack", "segmentPart", "cell", "cellTiles",
+    "tile", "tileLabel", "tileMore", "markerIcon", "cardChip", "cardChipIcon", "cardChipLabel", "tableCellText", "tableCellGroup", "tableCellPart", "tableCellDot",
     "tableCellInput", "tableCellField", "tableCellFieldInput", "tableCellRefusal", "tableCellPopover",
 ] as const;
 
@@ -200,13 +200,6 @@ export const cellsBase: Record<(typeof cellsSlots)[number], SystemStyleObject> =
     // gutter line's, never a cell's (#1680's review). A marker rings the CELL
     // (`data-over`) and pins the corner status icon.
     //
-    // What a buckets row measures its plot by: the plot's size, never seen.
-    cellsMeasure: {
-        position: "absolute",
-        inset: 0,
-        visibility: "hidden",
-        pointerEvents: "none",
-    },
     // It clips, so a chip's tap halo on a coarse pointer never reaches another
     // cell's tiles (#1267); a tile's rings stand inside the 2px it leaves them.
     cell: {
@@ -655,16 +648,6 @@ export const cellsBase: Record<(typeof cellsSlots)[number], SystemStyleObject> =
         background: "fg.muted",
         "&[data-tone='neg']": { background: "{colors.status.neg}" },
         "&[data-strong]":     { background: "fg.default" },
-    },
-    // What a table row measures its plot's width by, beside its cells: the plot's width, no height, never seen.
-    tableCellMeasure: {
-        position: "absolute",
-        top: 0,
-        left: 0,
-        right: 0,
-        height: 0,
-        visibility: "hidden",
-        pointerEvents: "none",
     },
     // ── Typing a number into a table cell (#1436, #1438) — the cell's field
     //    over its bucket's column at the row's height, the brand ring its

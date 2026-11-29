@@ -46,7 +46,7 @@ import { PLAN_EVENT_ELEMENT_SELECTOR } from "./element-select.js";
 import { laneBand, laneIndexAt, laneRooms, laneRulesPath } from "./lanes.js";
 import { PlanStatusIcon } from "./StatusIcon.js";
 import { dayRulesPath } from "../../shared/time/rules.js";
-import { useLaidOutSize } from "../../shared/use-laid-out-size.js";
+import { usePlanPlotWidth } from "../root/plot-width.js";
 
 type Styles = Record<string, Record<string, unknown>>;
 
@@ -80,34 +80,34 @@ function evenRoom(room: number): "" | undefined {
 const NO_LANES: readonly { readonly key: string }[] = [];
 
 /**
- * The plot's rules, O(1) DOM per row (#616): one SVG the plot's laid-out size,
- * its lines on whole pixels (#1735) — each day's rule its last pixel, the last
- * day's the plot's own edge (`shared/time/rules.ts`), so every day has the
- * same room — over a buckets row's lane rules, drawn first so they lie under
- * the day rules. A 100-row × 500-bucket canvas is 100 SVGs, never 50,000
- * lines. Laid out before the browser paints; where nothing lays it out
- * (jsdom), it draws no line. A plain element of its slot's class, made once
- * a theme (#1780).
+ * The plot's rules, O(1) DOM per row (#616): one SVG at the plot's laid-out
+ * width (measured once on the ruler track, #1806) and exact height, its lines
+ * on whole pixels (#1735) — each day's rule its last pixel, the last day's the
+ * plot's own edge (`shared/time/rules.ts`), so every day has the same room —
+ * over a buckets row's lane rules, drawn first so they lie under the day
+ * rules. A 100-row × 500-bucket canvas is 100 SVGs, never 50,000 lines. Where
+ * nothing lays out the canvas (jsdom), it draws no line. A plain element of
+ * its slot's class, made once a theme (#1780).
  *
+ * @param props.styles - The Plan's slot styles
+ * @param props.height - The plot cell's height, in px (exact from Plan geometry)
  * @param props.lanes - A buckets row's lanes, whose rules it draws under the day rules; none for any other row
  */
-export function GridSeparators({ styles, lanes = 0 }: { styles: Styles; lanes?: number }) {
+export function GridSeparators({ styles, height, lanes = 0 }: { styles: Styles; height: number; lanes?: number }) {
     const scale = usePlanScale();
+    const geometry = usePlanGeometry();
     const slot = useSlotClass();
-    const ref = useRef<HTMLDivElement | null>(null);
     const drawn = scale.buckets.length > 1 || lanes > 1;
-    const size = useLaidOutSize(ref, drawn);
-    const width = size?.width;
-    const height = size?.height;
-    const days = useMemo(() => (width === undefined || height === undefined ? "" : dayRulesPath(scale.buckets, width, height)),
+    const width = usePlanPlotWidth(drawn);
+    const days = useMemo(() => (width === undefined || height <= 0 ? "" : dayRulesPath(scale.buckets, width, height)),
         [scale.buckets, width, height]);
     // The plot is its row less the row's rule: the lanes share the row's height.
-    const laneLines = useMemo(() => (width === undefined || height === undefined || lanes < 2 ? "" : laneRulesPath(laneRooms(height + 1, lanes), width)),
-        [lanes, width, height]);
+    const laneLines = useMemo(() => (width === undefined || height <= 0 || lanes < 2 ? "" : laneRulesPath(laneRooms(height + geometry.rule, lanes), width)),
+        [lanes, width, height, geometry.rule]);
     if (!drawn) return null;
     return (
-        <div ref={ref} className={slot(styles.gridSep)} data-plan-axisline data-plan-gridsep>
-            {width !== undefined && height !== undefined && (
+        <div className={slot(styles.gridSep)} data-plan-axisline data-plan-gridsep>
+            {width !== undefined && height > 0 && (
                 <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} aria-hidden="true" focusable="false">
                     {laneLines !== "" && <path d={laneLines} data-plan-lane-rules="" />}
                     {days !== "" && <path d={days} data-plan-day-rules="" />}
@@ -828,6 +828,8 @@ export function RowShell({
                 {unread === true && <LoadingRowBar />}
                 {noGrid !== true && (
                     <GridSeparators styles={styles}
+                        // Exact plot height: row height less bottom rule and a table footer's 2px top rule (#1806).
+                        height={height - geometry.rule - (emphasis === "footer" ? 2 : 0)}
                         // A buckets row's lane rules lie under its day rules (#1735); a strip's and an expanded row's none.
                         lanes={row.kind.type === "buckets" && ctx !== true && !expanded ? row.kind.value.lanes.length : 0} />
                 )}

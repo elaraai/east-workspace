@@ -156,7 +156,7 @@ export const NarrowRowCard = memo(function NarrowRowCard({
                 aria-busy={unread ? true : undefined} data-plan-unread={unread ? "" : undefined}>
                 {/* Under everything the body draws after it, as in the canvas's row's plot (#1398, CL2; #1764). */}
                 {unread && <LoadingRowBar />}
-                {!isChart && <GridSeparators styles={styles} />}
+                {!isChart && <GridSeparators styles={styles} height={h} />}
                 {diagnostic !== undefined ? (
                     <RowDiagnostic diagnostic={diagnostic} styles={styles} />
                 ) : (

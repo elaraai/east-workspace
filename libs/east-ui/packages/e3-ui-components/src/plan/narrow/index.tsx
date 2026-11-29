@@ -485,7 +485,7 @@ export function PlanNarrow({
                             </div>
                             {arm !== undefined && (
                                 <div className={slot(styles.narrowCardBody)} style={{ height: `${geometry.narrowStrip}px` }} data-plan-cardbody="group">
-                                    <GridSeparators styles={styles} />
+                                    <GridSeparators styles={styles} height={geometry.narrowStrip} />
                                     {derived.diagnostics.has(row.key) ? (
                                         <RowDiagnostic diagnostic={derived.diagnostics.get(row.key)!} styles={styles} />
                                     ) : (

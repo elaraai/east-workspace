@@ -88,11 +88,11 @@ export function PlanRunRow({ band, failure, styles, gridTemplate, pitch, noun, o
         {
             kind: "rowBar", css: slot(styles, "runPlot"),
             overlay: <>
-                <GridSeparators styles={styles} />
+                <GridSeparators styles={styles} height={pitch - geometry.rule} />
                 {nowFrac !== undefined && <NowLine styles={styles} at={nowFrac} data-plan-axisline data-plan-now />}
             </>,
         },
-    ], [pitch, geometry.rowStacked, styles, nowFrac]);
+    ], [pitch, geometry.rowStacked, geometry.rule, styles, nowFrac]);
     // Said once, in its first row in view, across its plot: in the rail's noun, its elements 1-based as the footer's are.
     const w = failure?.w;
     const range = { from: words.number(from + 1), to: words.number(to + 1) };

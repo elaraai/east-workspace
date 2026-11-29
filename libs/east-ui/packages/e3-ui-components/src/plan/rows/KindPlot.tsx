@@ -43,7 +43,7 @@ export interface KindPlotProps {
     hasChildren: boolean;
     /** R2 context strip — marks at strip size. */
     ctx: boolean;
-    /** The plot's height — what a chart row's y-scale spans. */
+    /** The plot cell's height, in px — what a chart row's y-scale and a buckets row's lanes span (#1806). */
     plotHeight: number;
     /** Chart rows: render at expanded density (breach rectangles, ref labels). */
     chartExpanded: boolean;
@@ -138,7 +138,7 @@ function KindPlotContent({ v, styles, derived, hasChildren, ctx, plotHeight, cha
             );
         case "buckets":
             return (
-                <BucketsRow rowKey={rowKey} rowId={rowId} kind={kind.value} styles={styles} ctx={ctx} move={move} />
+                <BucketsRow rowKey={rowKey} rowId={rowId} kind={kind.value} styles={styles} height={plotHeight} ctx={ctx} move={move} />
             );
         case "table":
             // A declared-aggregate parent draws its derived subtotal

@@ -60,7 +60,7 @@ import { PlanCellInput, type PlanCellInputMove } from "./CellInput.js";
 import { cellName, tablePartsText } from "../a11y.js";
 import type { PlanRowId } from "../model.js";
 import { usePlanWords } from "../words.js";
-import { useElementWidth } from "../use-element-height.js";
+import { usePlanPlotWidth } from "../root/plot-width.js";
 import { maxOf } from "../reductions.js";
 
 type Styles = Record<string, Record<string, unknown>>;
@@ -165,9 +165,8 @@ export function TableRowCells({ rowKey, rowId, series, split, format, styles, ct
     // says whether it keeps to the frame's sides.
     const cellEls = useRef(new Map<string, HTMLElement>());
     const popoverRef = useRef<HTMLDivElement | null>(null);
-    // The plot's width, which each cell's share of it says whether its numerals fit: unknown before it is laid out.
-    const measureRef = useRef<HTMLDivElement | null>(null);
-    const plotPx = useElementWidth(measureRef, true);
+    // The plot's width, measured once on the ruler track (#1806): each cell's share says whether its numerals fit.
+    const plotPx = usePlanPlotWidth(ctx !== true);
     const typeables = useMemo(
         () => (typing !== undefined && typed !== undefined && typed.length > 0 ? typeablesOf(scale, typed, own ?? series, parent === true) : NO_TYPEABLES),
         [typing, typed, own, series, parent, scale]);
@@ -310,7 +309,6 @@ export function TableRowCells({ rowKey, rowId, series, split, format, styles, ct
     })();
     return (
         <>
-            <div ref={measureRef} className={slot(styles.tableCellMeasure)} data-plan-measure="" aria-hidden="true" />
             {[...buckets.entries()].map(([bi, parts]) => {
                 const b = bucketByIndex.get(bi)!;
                 // The positions taking a number here, at the finest zoom: one value of their own in the bucket, or none.

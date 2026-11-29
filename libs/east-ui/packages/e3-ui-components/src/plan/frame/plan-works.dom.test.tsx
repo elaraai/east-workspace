@@ -358,11 +358,14 @@ describe("the works on a Plan (#1438)", () => {
     test("a value too wide for its column draws a dot in its place, its numerals kept, hidden, for its hover to say; a column wide enough, its numerals", async () => {
         // The plot laid out at a width: the thirteen weeks across 300px are some 23px a week, narrower than a crew sum's numerals.
         let plotPx = 300;
-        const was = Object.getOwnPropertyDescriptor(Element.prototype, "clientWidth")!;
-        Object.defineProperty(Element.prototype, "clientWidth", {
-            configurable: true, get(this: Element) { return this.hasAttribute("data-plan-measure") ? plotPx : was.get!.call(this); },
-        });
-        onTestFinished(() => { Object.defineProperty(Element.prototype, "clientWidth", was); });
+        const wasRect = Element.prototype.getBoundingClientRect;
+        Element.prototype.getBoundingClientRect = function (this: Element) {
+            if (this.hasAttribute("data-plan-ruler-track")) {
+                return { x: 0, y: 0, left: 0, top: 0, right: plotPx, bottom: 28, width: plotPx, height: 28, toJSON: () => ({}) } as DOMRect;
+            }
+            return wasRect.call(this);
+        };
+        onTestFinished(() => { Element.prototype.getBoundingClientRect = wasRect; });
         const crewsFirst = async () => {
             const { container } = await h.mount(ex.planNestedAll, { storageKey: `dots-${plotPx}` });
             await settle();
