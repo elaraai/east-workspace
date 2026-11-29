@@ -534,7 +534,7 @@ export function buildPlanRoot(config: PlanCanvasOptions, extra: ExprType<PlanBlo
     if (config.series !== undefined) checkSeries(config.series, "Plan", axisKindOf(config.axis));
     const data = config.data;
     if (data === undefined) {
-        return rootOf(config, East.value(variant("inline", extra!), PlanRowsType), undefined, chrome, undefined, undefined, undefined, undefined, windowEntries);
+        return rootOf(config, East.value(variant("inline", extra!), PlanRowsType), undefined, chrome, undefined, undefined, undefined, undefined, undefined, undefined, windowEntries);
     }
     // The canvas applies the list it was given, leaving out what is hidden (#1541, U3): the pick's state where the
     // series are picked, read wherever rows are made, or the keys `hidden` names. A gesture writes the data whichever
@@ -633,8 +633,22 @@ export function buildPlanRoot(config: PlanCanvasOptions, extra: ExprType<PlanBlo
             uses,
             rows: ordered.nestedRows(apply, binding.fill.unwrap(), new Set(uses.filter((use) => use.shade.type === "booked").map((use) => use.series))),
         } as never, PlanNestedType) as ExprType<PlanNestedType>;
+        const sourceType = resolved.collectionType as DictType<EastType, EastType>;
+        const entryType = sourceType.value;
+        const keyType = sourceType.key;
+        const keyOf = ((keyType as { type: string }).type === "String"
+            ? East.function([StringType], StringType, (_$, id) => id)
+            : East.function([StringType], keyType, (_$, id) => id.parse(keyType))) as unknown as ExprType<FunctionType<[StringType], EastType>>;
+        // One entry's rows, every series shown (#1815): what the inspector names a group and its nested resources by
+        // when their entry is not loaded on the canvas (read by key through `recordSliceRows`), reusing `applied`.
+        const rowsOfEntry = East.function([StringType, BlobType], PlanBlocksType, ($2, id, bytes) => {
+            const parse = $2.const(keyOf);
+            const one = $2.let(new Map(), sourceType);
+            $2(one.insert(parse(id), bytes.decodeBeast(entryType, "v2")));
+            return applied(one, East.value(new Set<string>(), PlanHiddenType)) as PlanBlocksValue;
+        });
         return rootOf(config, rowsValue, editing === undefined ? undefined : ordered?.editing(editing) ?? editing, chrome, nestedSeam, shown?.pick, unnarrowed,
-            (resolved.collectionType as DictType<EastType, EastType>).key, windowEntries);
+            keyType, entryType, rowsOfEntry, windowEntries);
     }) as ExprType<PlanRootType>;
 }
 
@@ -667,12 +681,15 @@ function planWindowEntries(paging: PlanConfig["paging"]): number {
  * @param pick - The pick over `data`'s series, where they are picked (#1541, U3)
  * @param unnarrowed - Every row the Slice's `rows` source narrows, where it gives the canvas its rows (#1541)
  * @param rowsKeyType - The type of the keys `data` holds its entries by (east-workspace#1696); `undefined` with no `data`
+ * @param rowsEntryType - The type of each entry of `data` (#1815); `undefined` with no `data`
+ * @param rowsOfEntry - Derives one entry's canvas rows from its key text and beast2 bytes (#1815); `undefined` with no `data`
  * @param windowEntries - How many of the rows' entries a paged canvas reads at a time (#1714)
  * @returns An East expression of {@link PlanRootType}
  */
 function rootOf(config: PlanCanvasOptions, rowsValue: ExprType<PlanRowsType>, editing: ExprType<PlanEditingType> | undefined,
     chrome: option<ExprType<RecordSlicesChromeType>>, nested: ExprType<PlanNestedType> | undefined,
     pick: ExprType<PickBindType> | undefined, unnarrowed: ExprType<PlanRowsType> | undefined, rowsKeyType: EastType | undefined,
+    rowsEntryType: EastType | undefined, rowsOfEntry: ExprType<FunctionType<[StringType, BlobType], PlanBlocksType>> | undefined,
     windowEntries: number): ExprType<PlanRootType> {
     const style = config.style;
     const styleValue = style !== undefined
@@ -687,6 +704,8 @@ function rootOf(config: PlanCanvasOptions, rowsValue: ExprType<PlanRowsType>, ed
         rows:     rowsValue,
         unnarrowed: unnarrowed !== undefined ? some(unnarrowed) : none,
         rowsKeyType: rowsKeyType !== undefined ? some(toEastTypeValue(rowsKeyType)) : none,
+        rowsEntryType: rowsEntryType !== undefined ? some(toEastTypeValue(rowsEntryType)) : none,
+        rowsOfEntry: rowsOfEntry !== undefined ? some(rowsOfEntry) : none,
         windowEntries: BigInt(windowEntries),
         links:    East.value(config.links ?? [], ArrayType(PlanLinkType)),
         axis:     config.axis as SubtypeExprOrValue<PlanAxisType>,

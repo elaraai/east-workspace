@@ -83,7 +83,7 @@
 
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode } from "react";
 import { Box, VisuallyHidden, useSlotRecipe } from "@chakra-ui/react";
-import { StringType, equalFor, none, type PatchPath, type ValueTypeOf } from "@elaraai/east";
+import { StringType, encodeBeast2For, equalFor, fromEastTypeValue, none, type PatchPath, type ValueTypeOf } from "@elaraai/east";
 import { Plan, planKeys, type PlanPayloadType } from "@elaraai/e3-ui/internal";
 import { printEventRef } from "../shared/schedule/event-ref.js";
 import {
@@ -92,7 +92,7 @@ import {
     type EditHistory, type EditHistoryJoined, type EditIssue, type DragEventValue, type DragMeta, type HistoryAction,
 } from "@elaraai/east-ui-components";
 import {
-    parseCssSize, DensityProvider, VirtualRows, VIRTUALIZE_UNBOUNDED_AT, getStore, kept as keptState, keptJson, recordSliceNoun,
+    parseCssSize, DensityProvider, VirtualRows, VIRTUALIZE_UNBOUNDED_AT, getStore, kept as keptState, keptJson, recordSliceNoun, recordSliceRows,
     type RowsViewport,
 } from "@elaraai/east-ui-components/internal";
 import {
@@ -202,7 +202,7 @@ import { PlanCarryAnnouncer } from "./edit/announce.js";
 import { PlanSelectableContext, elementKeyOf, elementKeys, holdsElement, selectableOf } from "./rows/element-select.js";
 import { PlanBoundedContext, PlanConflictCellsContext, PlanConflictedContext, PlanDraftedContext } from "./rows/element-draft.js";
 import { PlanOptimisedContext, type PlanOptimisedMarks } from "./rows/element-optimise.js";
-import { landingNameByKey, rowValueAt, type PlanCanvasInspect } from "./root/inspect.js";
+import { entryRowsByKey, landingNameByKey, rowValueAt, type PlanCanvasInspect } from "./root/inspect.js";
 import { PLAIN_FUNC_BINDING, type FuncCallBound } from "../shared/func/use-func-call.js";
 import { useOptimise } from "../shared/func/use-optimise.js";
 import { optimiseLandedCounts } from "../shared/func/optimise-diff.js";
@@ -1593,6 +1593,78 @@ export function usePlanCanvas({
         const left = drawn.type === "some" && drawn.value.type === "none";
         return left && rowsUnnarrowed !== undefined ? landingNameByKey(rowsUnnarrowed, landing, ref.key) : drawn;
     }, [landingsByKey, rowsDrawn, rowsUnnarrowed]);
+    // Resident rows grouped by top-level entry key, and a codec to derive any unloaded entry's rows from `recordSliceRows` (#1815).
+    const rowsByEntry = useMemo(() => {
+        const map = new Map<string, PlanRowValue[]>();
+        for (const row of index.rows) {
+            if (row.id.type !== "entry") continue;
+            const key = row.id.value.path[0];
+            if (key === undefined) continue;
+            const list = map.get(key);
+            if (list === undefined) map.set(key, [row]);
+            else list.push(row);
+        }
+        return map;
+    }, [index]);
+    const entryCodec = useMemo(() => {
+        const type = getSomeorUndefined(hostData.rowsEntryType);
+        const derive = getSomeorUndefined(hostData.rowsOfEntry);
+        if (type === undefined || derive === undefined) return undefined;
+        const entryType = fromEastTypeValue(type);
+        const cacheable = entryType.type === "Struct" || entryType.type === "Array" || entryType.type === "Dict"
+            || entryType.type === "Set" || entryType.type === "Variant";
+        return {
+            keys: planRowKeys(hostData.rowsKeyType),
+            encode: encodeBeast2For(entryType) as (value: unknown) => Uint8Array,
+            derive,
+            cache: cacheable ? new WeakMap<object, readonly PlanRowValue[]>() : undefined,
+        };
+    }, [hostData.rowsEntryType, hostData.rowsOfEntry, hostData.rowsKeyType]);
+    const entryRows = useCallback<PlanCanvasInspect["entryRows"]>((entryKeys) => {
+        const out = new Map<string, readonly PlanRowValue[]>();
+        const missing: string[] = [];
+        const seen = new Set<string>();
+        for (const key of entryKeys) {
+            if (seen.has(key)) continue;
+            seen.add(key);
+            const resident = rowsByEntry.get(key);
+            if (resident !== undefined) out.set(key, resident);
+            else missing.push(key);
+        }
+        if (missing.length === 0) return out;
+        if (rowsPart !== undefined && entryCodec !== undefined) {
+            const valid: { readonly text: string; readonly key: unknown }[] = [];
+            for (const text of missing) {
+                const parsed = entryCodec.keys.keyOf(text);
+                if (parsed !== undefined) valid.push({ text, key: parsed });
+            }
+            if (valid.length > 0) {
+                const read = recordSliceRows(rowsPart, valid.map((one) => one.key));
+                if (read.type === "some") {
+                    valid.forEach((one, i) => {
+                        const entry = read.value[i];
+                        if (entry === undefined || entry.type !== "some") return;
+                        const raw = entry.value;
+                        const cached = entryCodec.cache?.get(raw as object);
+                        if (cached !== undefined) { out.set(one.text, cached); return; }
+                        const derivedRows = canvasRowsOf(entryCodec.derive(one.text, entryCodec.encode(raw)));
+                        entryCodec.cache?.set(raw as object, derivedRows);
+                        out.set(one.text, derivedRows);
+                    });
+                }
+            }
+            return out;
+        }
+        if (entryCodec !== undefined) {
+            for (const text of missing) {
+                const drawn = entryRowsByKey(rowsDrawn, text, entryCodec.keys);
+                const left = drawn.type === "some" && drawn.value.type === "none";
+                const resolved = left && rowsUnnarrowed !== undefined ? entryRowsByKey(rowsUnnarrowed, text, entryCodec.keys) : drawn;
+                if (resolved.type === "some" && resolved.value.type === "some") out.set(text, resolved.value.value);
+            }
+        }
+        return out;
+    }, [rowsByEntry, rowsPart, entryCodec, rowsDrawn, rowsUnnarrowed]);
     // What the inspector reads of the rows (#1197): a row, what it draws at a bucket — as the canvas draws it — and a
     // resource's landing row, a series' every one only where the canvas holds them all.
     const inspect = useMemo<PlanCanvasInspect>(() => ({
@@ -1603,6 +1675,7 @@ export function usePlanCanvas({
         },
         resource,
         resourceByKey,
+        entryRows,
         resources: (landing) => (paged ? undefined : resourceRows.bySeries.get(landing) ?? NO_RESOURCE_ROWS),
         // The events the canvas draws of the kinds given (#1541, U10), each once, in the rows' order.
         events: (slots) => drawnEvents.filter((one) => slots.some((slot) => stringEqual(slot, one.kind))).map((one) => one.key),
@@ -1612,7 +1685,7 @@ export function usePlanCanvas({
             const at = sourceEntries.get(key);
             return at === undefined || !editing.enabled ? NO_REFUSALS : sessionEntryRefusals(editing.session, at);
         },
-    }), [index, derived, scale, words, resource, resourceByKey, resourceRows, paged, drawnEvents, sourceEntries, editing.enabled, editing.session]);
+    }), [index, derived, scale, words, resource, resourceByKey, entryRows, resourceRows, paged, drawnEvents, sourceEntries, editing.enabled, editing.session]);
     // Events selected from the frame (#1198) — the overlaps chip's pair, the
     // inspector's banner, a duplicate the inspector made (#1194): on the row
     // given, else the row that draws the first, which the controller brings

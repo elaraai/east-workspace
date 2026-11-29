@@ -14,6 +14,7 @@
 
 import {
     ArrayType,
+    BlobType,
     BooleanType,
     EastTypeType,
     FunctionType,
@@ -27,6 +28,7 @@ import { PickBindType, UIComponentType } from "@elaraai/east-ui";
 import { RecordSlicesChromeType } from "@elaraai/east-ui/internal";
 import {
     PlanAxisType,
+    PlanBlocksType,
     PlanGrainType,
     PlanLinkType,
     PlanRowsType,
@@ -73,6 +75,11 @@ export const PlanRootType = StructType({
     // and Search Records over the rows reads a key typed into it, and orders the keys it finds, at this type. None
     // where the canvas has no `data`: a Plan of event kinds or `rows` alone.
     rowsKeyType: OptionType(EastTypeType),
+    // The type of each entry of `data`, and how one entry becomes its canvas rows (#1815): what the inspector names
+    // a group and its nested resources by when that entry is not loaded on the canvas (read by key through
+    // `recordSliceRows`). None where the canvas has no `data`.
+    rowsEntryType: OptionType(EastTypeType),
+    rowsOfEntry: OptionType(FunctionType([StringType, BlobType], PlanBlocksType)),
     // How many of the rows' entries a paged canvas reads, and makes rows for, at a time (#1714): its windows are
     // `w × windowEntries`, and an edit reads its entry back from the very window the canvas read. `PLAN_PAGE_SIZE`
     // unless the Plan's `paging.entries` says otherwise.

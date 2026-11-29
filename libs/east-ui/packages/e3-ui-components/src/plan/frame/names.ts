@@ -19,7 +19,9 @@ import { useCallback, useMemo, useRef } from "react";
 import { parseFor, printFor, type ValueTypeOf } from "@elaraai/east";
 import { ScheduleResourceRefType } from "@elaraai/e3-ui/internal";
 import { getSomeorUndefined, useTrackedEvaluation } from "@elaraai/east-ui-components";
+import type { PlanRowValue } from "../model.js";
 import type { PlanCanvasInspect } from "../root/inspect.js";
+import { resourceKeyOf } from "../root/landings.js";
 
 /** A resource: its landing series' key, and its key's text. */
 export type PlanResourceRef = ValueTypeOf<typeof ScheduleResourceRefType>;
@@ -32,6 +34,8 @@ const printRef = printFor(ScheduleResourceRefType);
 const parseRef = parseFor(ScheduleResourceRefType);
 /** Nothing read by key. */
 const NOTHING_READ: ReadonlyMap<string, string> = new Map();
+/** No entry rows read by key. */
+const NO_ENTRY_ROWS: ReadonlyMap<string, readonly PlanRowValue[]> = new Map();
 /** No resource named. */
 const NONE_NAMED: readonly PlanResourceRef[] = [];
 
@@ -64,28 +68,77 @@ export function useNamedResource(ref: PlanResourceRef | undefined): readonly Pla
 }
 
 /**
+ * The rows placed by each requested top-level entry of `data` (#1815): taken from the canvas when resident, else read
+ * by key through `recordSliceRows` and derived once landed. Tracked, so a pane updates as soon as the read lands.
+ *
+ * @param inspect - What the canvas reads of its rows; `undefined` before it has any
+ * @param entryKeys - The top-level entries' key texts, held stable while unchanged
+ * @returns Each resolved entry's rows, keyed by its entry key text
+ */
+export function usePlanEntryRows(
+    inspect: PlanCanvasInspect | undefined, entryKeys: readonly string[],
+): ReadonlyMap<string, readonly PlanRowValue[]> {
+    const readRows = inspect?.entryRows;
+    const read = useCallback((): ReadonlyMap<string, readonly PlanRowValue[]> => {
+        if (readRows === undefined || entryKeys.length === 0) return NO_ENTRY_ROWS;
+        return readRows(entryKeys);
+    }, [readRows, entryKeys]);
+    const { result } = useTrackedEvaluation(read);
+    const held = useRef(NO_ENTRY_ROWS);
+    return useMemo(() => {
+        if (!result.ok) {
+            console.error("[Plan] an entry's rows could not be read by its key:", result.error);
+            return held.current;
+        }
+        held.current = result.value;
+        return result.value;
+    }, [result]);
+}
+
+/**
  * The names of the resources a pane shows — see the module docs.
  *
  * @param inspect - What the canvas reads of its rows; `undefined` before it has any
  * @param wanted - The resources the pane names ({@link resourcesNamed}, {@link useNamedResource})
- * @returns A resource's name: its landing row's on the canvas, else its row's once read by its key; `undefined` until then
+ * @param entryRows - Optional parent-entry rows read by key ({@link usePlanEntryRows}) so nested resources whose group
+ *   entry is not loaded on the canvas still resolve by name (#1815)
+ * @returns A resource's name: its landing row's on the canvas, else its derived entry row's, else its top-level row's
+ *   once read by its key; `undefined` until then
  */
-export function usePlanResourceNames(inspect: PlanCanvasInspect | undefined, wanted: readonly PlanResourceRef[]): PlanResourceNames {
+export function usePlanResourceNames(
+    inspect: PlanCanvasInspect | undefined, wanted: readonly PlanResourceRef[],
+    entryRows?: ReadonlyMap<string, readonly PlanRowValue[]>,
+): PlanResourceNames {
     // The two reads a name is made of, each the same function while the rows it reads are: the names are read again, and
     // the function returned made again, as the rows move — never as the canvas's drafts, scale or derivations do.
     const resource = inspect?.resource;
     const resourceByKey = inspect?.resourceByKey;
+    const byEntryResource = useMemo(() => {
+        if (entryRows === undefined || entryRows.size === 0) return NOTHING_READ;
+        const out = new Map<string, string>();
+        for (const rows of entryRows.values()) {
+            for (const row of rows) {
+                if (row.id.type !== "entry") continue;
+                const key = resourceKeyOf(row.id);
+                if (key === undefined) continue;
+                out.set(printRef({ kind: row.id.value.series, key }), row.gutter.label);
+            }
+        }
+        return out;
+    }, [entryRows]);
     // Each resource named that the canvas does not hold, read by its key — tracked, so a read in flight lands here.
     const read = useCallback((): ReadonlyMap<string, string> => {
         if (resource === undefined || resourceByKey === undefined || wanted.length === 0) return NOTHING_READ;
         const out = new Map<string, string>();
         for (const ref of wanted) {
             if (resource(ref) !== undefined) continue;
+            const key = printRef(ref);
+            if (byEntryResource.has(key)) continue;
             const name = getSomeorUndefined(resourceByKey(ref));
-            if (name !== undefined && name.type === "some") out.set(printRef(ref), name.value);
+            if (name !== undefined && name.type === "some") out.set(key, name.value);
         }
         return out;
-    }, [resource, resourceByKey, wanted]);
+    }, [resource, resourceByKey, wanted, byEntryResource]);
     const { result } = useTrackedEvaluation(read);
     // The last names read stand while a read fails.
     const held = useRef(NOTHING_READ);
@@ -97,5 +150,8 @@ export function usePlanResourceNames(inspect: PlanCanvasInspect | undefined, wan
         held.current = result.value;
         return result.value;
     }, [result]);
-    return useCallback((ref: PlanResourceRef) => resource?.(ref)?.gutter.label ?? named.get(printRef(ref)), [resource, named]);
+    return useCallback((ref: PlanResourceRef) => {
+        const key = printRef(ref);
+        return resource?.(ref)?.gutter.label ?? byEntryResource.get(key) ?? named.get(key);
+    }, [resource, byEntryResource, named]);
 }

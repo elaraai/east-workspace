@@ -119,10 +119,10 @@ import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import type { IconName } from "@fortawesome/fontawesome-svg-core";
 import {
     BlobType, NullType, OptionType, SortedMap, StringType, VariantType, compareFor, decodeBeast2For, encodeBeast2For, equalFor, fromEastTypeValue,
-    none, parseFor, printFor, some, toEastTypeValue, variant, type StructType, type ValueTypeOf, type option,
+    none, parseFor, printFor, some, toEastTypeValue, variant, type EastType, type StructType, type ValueTypeOf, type option,
 } from "@elaraai/east";
 import { EventStateType } from "@elaraai/east-ui";
-import type { FieldSpecValue } from "@elaraai/east-ui/internal";
+import { standingFields, type FieldSpecValue } from "@elaraai/east-ui/internal";
 import { PlanEventItemType, ScheduleResourceRefType, planHideId, type PlanEventDraftsType, type planKeys } from "@elaraai/e3-ui/internal";
 import { parseEventRef, printEventRef } from "../../shared/schedule/event-ref.js";
 import {
@@ -157,7 +157,7 @@ import type { PlanWords } from "../words.js";
 import type { PlanEventCounts } from "./counts.js";
 import { hides } from "./hidden.js";
 import type { PlanValue } from "./index.js";
-import { resourcesNamed, useNamedResource, usePlanResourceNames, type PlanResourceNames } from "./names.js";
+import { resourcesNamed, useNamedResource, usePlanEntryRows, usePlanResourceNames, type PlanResourceNames } from "./names.js";
 
 /** The names a Plan keeps its viewer's state under. */
 type PlanKeys = ReturnType<typeof planKeys>;
@@ -878,15 +878,77 @@ function roleFactOf(roles: PlanEventKindValue["roles"], field: string): "quantit
     return reads(roles.quantity) ? "quantity" : reads(roles.state) ? "state" : reads(roles.lane) ? "lane" : undefined;
 }
 
+/** One ancestor step above an event's resource, named by its row field and the key's text the event holds (#1815). */
+interface StandingStep {
+    readonly field: string;
+    readonly key: string;
+}
+
+/** A row field's value as a key's text: a String as itself, an Option unwrapped, any other as East prints it. */
+function fieldKeyText(rowType: StructType, row: Readonly<Record<string, unknown>>, field: string): string | undefined {
+    const type = (rowType.fields as Record<string, EastType>)[field];
+    if (type === undefined) return undefined;
+    const raw = row[field];
+    if (raw === undefined) return undefined;
+    if (type.type === "String") return typeof raw === "string" ? raw : undefined;
+    if (type.type === "Variant") {
+        const cases = type.cases as Record<string, EastType>;
+        if (Object.keys(cases).length === 2 && cases["none"]?.type === "Null" && cases["some"] !== undefined) {
+            const inner = getSomeorUndefined(raw as option<unknown>);
+            if (inner === undefined) return undefined;
+            return cases["some"].type === "String" ? (inner as string) : printFor(cases["some"])(inner as never);
+        }
+    }
+    return printFor(type)(raw as never);
+}
+
+/**
+ * The ancestor rows above an event's resource, outermost first (#1815), from the time-ordered series index its
+ * kind's source lists (`standingFields`). Empty when the event's landing stands at the top or no such index exists.
+ */
+function standingOfEvent(
+    kind: PlanEventKindValue, item: PlanEventItemValue, rowType: StructType, row: Readonly<Record<string, unknown>>,
+    landings: PlanValue["landings"], chrome: PlanChrome | undefined,
+): readonly StandingStep[] {
+    const at = getSomeorUndefined(item.resource);
+    const landing = at !== undefined
+        ? landings.find((l) => stringEqual(l.key, at.kind))
+        : landings.find((l) => kind.takes.some((slot) => stringEqual(slot, l.key)));
+    const depth = landing === undefined ? 0 : Number(landing.depth) - (landing.under.type === "some" ? 2 : 1);
+    if (depth <= 0) return [];
+    const indexes = chrome?.eventParts.find((p) => stringEqual(p.kind.key, kind.key))?.part.config.indexes ?? [];
+    const fields = indexes.map((index) => standingFields(index, depth)).find((one) => one !== undefined);
+    if (fields === undefined) return [];
+    const steps: StandingStep[] = [];
+    for (const field of fields) {
+        const key = fieldKeyText(rowType, row, field);
+        if (key === undefined) return [];
+        steps.push({ field, key });
+    }
+    return steps;
+}
+
 /** One event: its head, its overlaps, its facts, its fields or its kind's own inspector, and its gestures. */
-function OneEvent({ event, keys, words, styles, counts, chrome, selection, links }: OneEventProps) {
+function OneEvent({ event, landings, keys, words, styles, counts, chrome, selection, links }: OneEventProps) {
     const { m } = words;
     const button = useRecipe({ key: "button" });
     const { kind } = event;
     const item = event.item;
     const roles = kind.roles;
-    // Its resource, by name: read by its key where the canvas does not hold its row (#1199, #1541).
-    const names = usePlanResourceNames(chrome?.inspect, useNamedResource(getSomeorUndefined(item.resource)));
+    // Its row, held by its data: a read that brings the same row again draws nothing new.
+    const row = useDataStable(event.row, blobEqual);
+    const rowType = useMemo(() => fromEastTypeValue(kind.editing.entryType) as StructType, [kind.editing.entryType]);
+    const value = useMemo(() => decodeBeast2For(rowType)(row), [rowType, row]);
+    // Its ancestor rows (e.g. Hall) and nested resource rows (#1815): taken from resident canvas rows or read by key
+    // through `recordSliceRows` so both the Hall field and Machine keep their names even when their hall is unloaded.
+    const standing = useMemo(
+        () => standingOfEvent(kind, item, rowType, value as Record<string, unknown>, landings, chrome),
+        [kind, item, rowType, value, landings, chrome]);
+    const topEntry = standing[0]?.key;
+    const entryKeys = useMemo(() => (topEntry === undefined ? NO_NAMES : [topEntry]), [topEntry]);
+    const entryRows = usePlanEntryRows(chrome?.inspect, entryKeys);
+    // Its resource, by name: resident row, else its parent entry's derived row, else read by its own key (#1199, #1541, #1815).
+    const names = usePlanResourceNames(chrome?.inspect, useNamedResource(getSomeorUndefined(item.resource)), entryRows);
     // Its edits (#1194): steps of the Plan's one history, on while the canvas takes a write and its kind a gesture.
     const editing = chrome?.events;
     // A locked event takes none (#1541, U9): its form is read only, and Duplicate — whose copy its kind's rule would
@@ -906,10 +968,6 @@ function OneEvent({ event, keys, words, styles, counts, chrome, selection, links
     const quantity = getSomeorUndefined(item.quantity);
     const status = getSomeorUndefined(item.status);
 
-    // Its row, held by its data: a read that brings the same row again draws nothing new.
-    const row = useDataStable(event.row, blobEqual);
-    const rowType = useMemo(() => fromEastTypeValue(kind.editing.entryType) as StructType, [kind.editing.entryType]);
-    const value = useMemo(() => decodeBeast2For(rowType)(row), [rowType, row]);
     // The kind's form, but the fields its state and its lane read: each has its own line here. Its quantity is a number
     // typed like any other, so the form draws it, its bounds said under it (#1680's review).
     const specs = useMemo(() => {
@@ -928,6 +986,41 @@ function OneEvent({ event, keys, words, styles, counts, chrome, selection, links
     // holds no snapshot to read it from).
     const drafted = editing?.draftsOf(kind.key).has(item.key) === true;
     const held = editing?.held(kind.key, item.key) ?? (drafted ? NEW_EVENT : value);
+    // A read-only field that names an ancestor row (e.g. Hall) reads by that row's label rather than its raw key (#1815).
+    const { shownSpecs, shownValue, shownHeld } = useMemo(() => {
+        if (standing.length === 0 || topEntry === undefined) return { shownSpecs: specs, shownValue: value, shownHeld: held };
+        const rows = entryRows.get(topEntry);
+        if (rows === undefined) return { shownSpecs: specs, shownValue: value, shownHeld: held };
+        const labels = new Map<string, string>();
+        for (let i = 0; i < standing.length; i++) {
+            const step = standing[i]!;
+            const path = standing.slice(0, i + 1).map((s) => s.key);
+            const found = rows.find((r) => r.id.type === "entry" && samePath(r.id.value.path, path));
+            if (found !== undefined) labels.set(step.field, found.gutter.label);
+        }
+        if (labels.size === 0) return { shownSpecs: specs, shownValue: value, shownHeld: held };
+        let changed = false;
+        const nextValue: Record<string, unknown> = { ...(value as Record<string, unknown>) };
+        const nextHeld: Record<string, unknown> | undefined = held === NEW_EVENT ? undefined : { ...(held as Record<string, unknown>) };
+        const nextSpecs = specs.map((spec) => {
+            if (spec.editor.type !== "readonly" || spec.path.length !== 1) return spec;
+            const field = spec.path[0]!;
+            const label = labels.get(field);
+            if (label === undefined) return spec;
+            changed = true;
+            const fieldType = (rowType.fields as Record<string, EastType>)[field];
+            const same = nextHeld !== undefined && fieldType !== undefined
+                && equalFor(fieldType)(nextHeld[field] as never, (value as Record<string, unknown>)[field] as never);
+            const shown = spec.optional ? some(label) : label;
+            nextValue[field] = shown;
+            if (nextHeld !== undefined) {
+                nextHeld[field] = same ? shown : (spec.optional ? none : (stringEqual(label, "") ? " " : ""));
+            }
+            return { ...spec, type: toEastTypeValue(spec.optional ? OptionType(StringType) : StringType) };
+        });
+        if (!changed) return { shownSpecs: specs, shownValue: value, shownHeld: held };
+        return { shownSpecs: nextSpecs, shownValue: nextValue, shownHeld: nextHeld ?? held };
+    }, [standing, topEntry, entryRows, specs, value, held, rowType]);
     // Its refusals holding Save (#1525): the app's `ready` refusing it while it stands, each field one names ringed, the
     // app's words for it under it.
     const refusals = entryRefusals(editing?.sessions ?? [], kind.key, item.key);
@@ -1045,9 +1138,9 @@ function OneEvent({ event, keys, words, styles, counts, chrome, selection, links
                             <EastChakraComponent value={own} storageKey={`${keys.frame}.inspector.${kind.key}`} />
                         </Box>
                     </Box>
-                ) : specs.length > 0 && (
+                ) : shownSpecs.length > 0 && (
                     <Box css={styles.fields} data-inspector-fields="form">
-                        <FieldForm key={redraws} specs={specs} value={value} baseline={held} issues={refused} focus={focus} breaches={breaches}
+                        <FieldForm key={redraws} specs={shownSpecs} value={shownValue} baseline={shownHeld} issues={refused} focus={focus} breaches={breaches}
                             onChange={editing !== undefined ? onField : NO_EDIT} />
                     </Box>
                 )}
@@ -1168,9 +1261,21 @@ function SeveralEvents({ events: selected, kinds, landings, words, styles, chrom
     // every gesture — the bulk edit, a shift, Duplicate, Delete — leaves it as it is.
     const events = useMemo(() => selected.filter((event) => !event.item.locked), [selected]);
     const locked = selected.length - events.length;
-    // The resources the events are on, by name: each read by its key where the canvas does not hold its row (#1199, #1541).
+    // The resources the events are on, by name: resident row, else their parent entries' derived rows, else read by key (#1199, #1541, #1815).
+    const entryKeysText = useMemo(() => {
+        const keys = new Set<string>();
+        for (const e of events) {
+            const rowType = fromEastTypeValue(e.kind.editing.entryType) as StructType;
+            const decoded = decodeBeast2For(rowType)(e.row) as Record<string, unknown>;
+            const steps = standingOfEvent(e.kind, e.item, rowType, decoded, landings, chrome);
+            if (steps[0] !== undefined) keys.add(steps[0].key);
+        }
+        return [...keys].join("\u0000");
+    }, [events, landings, chrome]);
+    const entryKeys = useMemo(() => (entryKeysText === "" ? NO_NAMES : entryKeysText.split("\u0000")), [entryKeysText]);
+    const entryRows = usePlanEntryRows(chrome?.inspect, entryKeys);
     const named = useMemo(() => resourcesNamed(events.map((e) => getSomeorUndefined(e.item.resource))), [events]);
-    const names = usePlanResourceNames(chrome?.inspect, named);
+    const names = usePlanResourceNames(chrome?.inspect, named, entryRows);
     // Its edits (#1194): steps of the Plan's one history, on while the canvas takes a write and every selected kind a gesture.
     const editing = chrome?.events;
     const writable = writableFor(events, editing, chrome?.writable === true);

@@ -511,6 +511,52 @@ const yearEnd = { fn: East.function([], UIComponentType, (_$) => Reactive.Root(E
     });
 }))) };
 
+/**
+ * The page read a hall a window through the time-ordered series index, with the inspector open, named presses and a
+ * read-only Hall field (#1815): Hall reads as plain text by the hall's name, and Machine names the press even when its
+ * hall is not loaded on the canvas.
+ */
+const groupedInspector = { fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
+    const record = $.let(Record.bind(scaleJobs, ["patch"]));
+    const entries = $.let(Data.bindPaged(scaleJobs));
+    const slice = $.let(Slice.bindRecords("plan.grouped.scale.inspector", {
+        rows: {
+            source: NESTED
+                ? Data.bindPaged(scaleHalls, { indexes: ["scale_halls_by_name", "scale_halls_in_time"] })
+                : Data.bindPaged(scaleHalls, { indexes: ["scale_halls_by_name"] }),
+            fields: { name: { label: "Hall" } },
+        },
+        job: {
+            source: Data.bindPaged(scaleJobs, { indexes: ["scale_jobs_by_time", "scale_jobs_by_hall_week", "scale_jobs_by_press_day"] }),
+            fields: { start: { label: "Dates" } }, range: "start",
+        },
+    }));
+    return Plan({
+        axis: Plan.axis({ window: { min: FIRST, max: LAST }, resolution: "day", resolutions: ["day", "week"] }),
+        slice: { slice },
+        paging: { entries: 1 },
+        vocabulary: { rows: { one: "Machine", other: "Machines" }, groups: { one: "Hall", other: "Halls" } },
+        series: [Plan.series.group(Hall, {
+            key: "halls", title: "Halls", label: (hall, key) => hall.name.match({ some: (_$2, name) => name, none: () => key }),
+            children: Plan.children("presses", [Plan.series.kinds(Press, "what", {
+                press: {
+                    title: "Presses", icon: "print", label: (_press, code) => East.str`Press ${code}`,
+                    children: Plan.children("tasks", [Plan.series.resources(Task, { key: "tasks", title: "Tasks", label: (_task, key) => key })]),
+                },
+            })]),
+        })],
+        events: {
+            job: Schedule.events(record, {
+                name: "Job", icon: "list-check", draw: "marks", title: "title", start: "start", end: "end",
+                resource: { field: "press", of: "press" }, child: { field: "task", of: "tasks" },
+                fields: { hall: Schedule.field.readonly({ label: "Hall" }) },
+                overlaps: "allow", locked: () => true, entries,
+            }),
+        },
+        inspector: true,
+    });
+}))) };
+
 // ── What the Plan asked ──────────────────────────────────────────────────────
 
 const pathText = (path: TreePath) => path.map((step) => step.value).join(".");
@@ -1434,6 +1480,81 @@ describe("a Plan over grouped rows at a page's size (#1710)", () => {
             unmount();
 
             // Nothing failed to read on the way.
+            const failed = errors.mock.calls.map((call) => call.map(String).join(" ")).filter((line) => line.startsWith("[Plan]") || line.startsWith("Data.bindPaged"));
+            expect(failed).toEqual([]);
+        } finally {
+            errors.mockRestore();
+            restore();
+        }
+    }, 1_800_000);
+
+    test("the inspector names a read-only Hall field in plain text and keeps the Machine name when its hall is not loaded (#1815)", async () => {
+        const restore = emulateWindowScroll();
+        const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        try {
+            const { container, unmount } = await h.mount(groupedInspector, { storageKey: "plan-grouped-inspector" });
+            await waitFor(() => expect(container.querySelectorAll("[data-plan-row]").length).toBeGreaterThan(0), { timeout: 600_000 });
+            await settle();
+
+            // Scroll to Hall 01 (key H07, drawn right after H00) so one of its job marks is drawn on the canvas.
+            const hallIndex = HALLS - 1;
+            const hallId = hallKey(hallIndex);
+            const hallName = `Hall ${pad(HALLS - hallIndex, 2)}`;
+            const hallPx = PLAN_GEOMETRY.default.group;
+            const pressPx = (1 + TASKS) * PLAN_GEOMETRY.default.row;
+            const hallTop = DRAWN.slice(0, DRAWN.indexOf(hallIndex)).reduce((sum, at) => sum + hallPx + SIZES[at]! * pressPx, 0);
+            act(() => { window.scrollTo({ top: hallTop }); });
+            const findMark = () => [...container.querySelectorAll<HTMLElement>("[data-plan-row]")]
+                .filter((row) => (row.getAttribute("data-plan-row") ?? "").includes(`P${pad(hallIndex, 2)}`))
+                .flatMap((row) => [...row.querySelectorAll<HTMLElement>("[data-mark]")])[0];
+            await waitFor(() => expect(findMark()).toBeDefined(), { timeout: 600_000 });
+            await scrollStopped();
+            await settle();
+
+            const mark = findMark()!;
+            const ref = parseEventRef(mark.getAttribute("data-mark") ?? "");
+            expect(ref.success).toBe(true);
+            const job = ref.success ? JOB_ROWS.get(ref.value.key) : undefined;
+            expect(job).toBeDefined();
+            const pressCode = job!.press.type === "some" ? job!.press.value : "";
+            expect(pressCode).not.toBe("");
+
+            // Select the job while its hall IS loaded: Machine shows the press's name and Hall shows the hall's name as plain text.
+            fireEvent.click(mark);
+            await waitFor(() => expect(container.querySelector('[data-plan-inspector="event"]')).not.toBeNull(), { timeout: 600_000 });
+            await settle();
+            const inspector = () => container.querySelector<HTMLElement>('[data-plan-inspector="event"]')!;
+            await waitFor(() => {
+                expect(inspector().querySelector('[data-fact="resource"]')?.textContent).toBe(`Press ${pressCode}`);
+                const hallField = inspector().querySelector('[data-field="hall"]');
+                expect(hallField?.querySelector("input")).toBeNull();
+                expect(hallField?.querySelector("[data-field-value]")?.textContent).toBe(hallName);
+            }, { timeout: 10_000 });
+
+            // Narrow the rail to another hall so Hall 01 is no longer loaded on the canvas at all:
+            // Machine and Hall must STILL show the press's and hall's names, read by key via recordSliceRows.
+            const decodeState = decodeBeast2For(RecordSliceStateType);
+            const encodeState = encodeBeast2For(RecordSliceStateType);
+            const key = "plan.grouped.scale.inspector.rows";
+            const otherHallName = `Hall ${pad(HALLS - 2, 2)}`;
+            const where: ValueTypeOf<typeof RecordSliceStateType>["where"] = new SortedMap(
+                [["name", variant("values", [printPress(some(otherHallName))])] as const], compareFor(StringType));
+            await act(async () => { getStore().write(key, encodeState({ ...decodeState(getStore().read(key)!), preset: none, where })); });
+            await waitFor(() => {
+                const rows = mounted(container);
+                expect(rows.length).toBeGreaterThan(0);
+                expect(rows.some((row) => row.includes(hallId) || row.includes(`P${pad(hallIndex, 2)}`))).toBe(false);
+            }, { timeout: 15_000 });
+            await settle();
+
+            await waitFor(() => {
+                expect(inspector().querySelector('[data-fact="resource"]')?.textContent).toBe(`Press ${pressCode}`);
+                const hallField = inspector().querySelector('[data-field="hall"]');
+                expect(hallField?.querySelector("input")).toBeNull();
+                expect(hallField?.querySelector("[data-field-value]")?.textContent).toBe(hallName);
+            }, { timeout: 10_000 });
+
+            unmount();
             const failed = errors.mock.calls.map((call) => call.map(String).join(" ")).filter((line) => line.startsWith("[Plan]") || line.startsWith("Data.bindPaged"));
             expect(failed).toEqual([]);
         } finally {
