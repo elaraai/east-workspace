@@ -254,6 +254,7 @@ function KnownValues({ slice, field, run }: { slice: Bind; field: Field; run: (a
 
 function StringSearch({ slice, field, run }: { slice: Bind; field: Field; run: (action: () => unknown) => void }) {
     const choice = slice.read().where.get(field.fieldId);
+    const chosen = choice?.type === "values" ? choice.value : [];
     const external = choice?.type === "prefix" ? choice.value : choice?.type === "values" && choice.value[0] !== undefined
         ? readRecordChoice(field, choice.value[0]) as string | undefined ?? "" : "";
     const [text, setText] = useState(external);
@@ -262,6 +263,8 @@ function StringSearch({ slice, field, run }: { slice: Bind; field: Field; run: (
     useEffect(() => { const timer = setTimeout(() => setQuery(text), SEARCH_DELAY_MS); return () => clearTimeout(timer); }, [text]);
     const words = useFormatters();
     const styles = useSlotRecipe({ key: "sliceEdit" })();
+    // In a phone's Filters view, its values are 44px rows (`Mobile Filters Spec.md` SL7).
+    const rows = useContext(SliceFiltersViewContext);
     // An exact value the narrowing cannot take yet: what to choose first, which the box says in place of its matches.
     const exact = proposalFor(slice, field, variant("values", [printRecordChoice(field, query)]), words);
     const blocked = exact.disabled;
@@ -281,6 +284,9 @@ function StringSearch({ slice, field, run }: { slice: Bind; field: Field; run: (
             ...proposalFor(slice, field, variant("values", [value.value]), words) })),
         ...(prefix === undefined ? [] : [{ value: "prefix", label: `All starting with “${text}”`, ...prefix }]),
     ];
+    // Values already shown by KnownValues (e.g. optional Unset) are not repeated in the initial suggestion list.
+    const known = new Set(field.values.map(v => v.value));
+    const listed = suggestions.filter(value => !known.has(value.value));
     const choose = (id: string) => run(() => {
         if (!items.some(item => item.value === id && !item.disabled)) return;
         if (id === "prefix") slice.prefix(field.fieldId, text);
@@ -290,6 +296,24 @@ function StringSearch({ slice, field, run }: { slice: Bind; field: Field; run: (
             slice.choose(field.fieldId, [literal]);
         }
     });
+    const pickListed = (literal: string) => run(() => {
+        const current = slice.read().where.get(field.fieldId);
+        const currentChosen = current?.type === "values" ? current.value : [];
+        if (currentChosen.includes(literal)) {
+            const rest = currentChosen.filter(v => v !== literal);
+            if (rest.length === 0) {
+                setText("");
+                setQuery("");
+                slice.clear(field.fieldId);
+            } else {
+                setText(readRecordChoice(field, rest[0]!) as string);
+                slice.choose(field.fieldId, rest);
+            }
+            return;
+        }
+        setText(readRecordChoice(field, literal) as string);
+        slice.choose(field.fieldId, [literal]);
+    });
     return <>
         <SliceSearchInput text={text} placeholder={`Search ${field.label.toLocaleLowerCase(words.locale)}…`}
             busy={pending} emptyText={pending ? "Searching…" : blocked ? chooseFirst : "No matching values"}
@@ -297,6 +321,14 @@ function StringSearch({ slice, field, run }: { slice: Bind; field: Field; run: (
             onInput={next => { setText(next); if (next === "") queueMicrotask(() => run(() => slice.clear(field.fieldId))); }}
             onSelect={id => queueMicrotask(() => choose(id))}
             {...(prefix !== undefined && !prefix.disabled ? { onSubmit: () => queueMicrotask(() => choose("prefix")) } : {})} />
+        {listed.length > 0 && <SliceChoiceGroup choices={listed.map(value => {
+            const active = value.selected || chosen.includes(value.value);
+            const next = active ? chosen.filter(v => v !== value.value) : [value.value];
+            const proposal = next.length === 0 ? { disabled: false } : proposalFor(slice, field, variant("values", next), words);
+            return { id: value.value, label: value.label, active,
+                ...(value.error.type === "none" && !proposal.disabled ? { count: value.count.type === "some" ? value.count.value : null } : {}),
+                ...proposal };
+        })} onPick={pickListed} rows={rows} />}
         {(prefix?.hint || blocked) && <Box css={styles.hint}>{prefix?.hint ?? chooseFirst}</Box>}
         {!result.ok && <RecordSliceFailure slice={slice} />}
         {countFailed && <RecordSliceFailure slice={slice} message="Could not load suggestion counts" />}

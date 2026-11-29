@@ -273,3 +273,39 @@ test("a search field clears from the × in its box, with no Clear row under it f
     fireEvent.click(screen.getByRole("button", { name: "Clear Status" }));
     expect(known.slice.read().where.has("status")).toBe(false);
 });
+
+test("a searched field lists its initial values before anything is typed, narrows them as text is typed, and toggles a clicked value", async () => {
+    const all = [
+        { value: '"Hall 01"', label: "Hall 01", count: some(12n) },
+        { value: '"Hall 02"', label: "Hall 02", count: some(8n) },
+        { value: '"Hall 23"', label: "Hall 23", count: some(5n) },
+    ];
+    const f = fixture([field({ fieldId: "hall", label: "Hall", values: [] })]);
+    f.suggest.mockImplementation((_id, query) => {
+        trackKey("network");
+        const chosen = f.slice.read().where.get("hall");
+        return some(all.filter(v => v.label.startsWith(query)).map(v => ({
+            ...v, error: none, selected: chosen?.type === "values" && chosen.value.includes(v.value),
+        })));
+    });
+    f.show();
+    // Before anything is typed or clicked, the editor asks for an empty-prefix lookup and lists the first values with counts.
+    expect(f.suggest).toHaveBeenCalledWith("hall", "");
+    expect(screen.getByRole("button", { name: "Hall 01 12" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Hall 02 8" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Hall 23 5" })).toBeTruthy();
+    // Typing narrows the listed values as soon as the debounced query settles.
+    const user = userEvent.setup();
+    const input = screen.getByRole("combobox") as HTMLInputElement;
+    await user.type(input, "Hall 2");
+    await waitFor(() => expect(input.getAttribute("aria-busy")).toBe("false"));
+    expect(screen.queryByRole("button", { name: /^Hall 01/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Hall 23 5" })).toBeTruthy();
+    // Clicking a listed value selects it, marks it pressed, and clicking it again clears the field back to the initial list.
+    await user.click(screen.getByRole("button", { name: "Hall 23 5" }));
+    expect(f.slice.read().where.get("hall")).toEqual(variant("values", ['"Hall 23"']));
+    expect(screen.getByRole("button", { name: "Hall 23 5" }).getAttribute("aria-pressed")).toBe("true");
+    await user.click(screen.getByRole("button", { name: "Hall 23 5" }));
+    expect(f.slice.read().where.has("hall")).toBe(false);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Hall 01 12" })).toBeTruthy());
+});
