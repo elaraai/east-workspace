@@ -2039,3 +2039,21 @@ Each wire changed under this rule, with the kind it is.
   re-exported, and the dataflow computes each UI task's output again under the
   new type. A UI task's output is not stored state, so no repository upgrade
   step ships with it.
+- **e3-ui's schedule event kinds support number axes on `Plan` (`ScheduleInstantType`,
+  `ScheduleAxisType`, `ScheduleDurationType.units`, `ScheduleItemType.length`)** —
+  package-borne. Introduces `ScheduleInstantType` (`VariantType({ time: DateTimeType,
+  number: FloatType })`) and `ScheduleAxisType` (`VariantType({ time: NullType,
+  number: NullType })`). `ScheduleDurationType` decouples from `TimeStepType` to add
+  `units: FloatType` (which sorts before `weeks`). `ScheduleItemType` (and
+  `PlanEventItemType`) replaces `start`/`end: Option<DateTime>` with
+  `Option<ScheduleInstantType>` and gains `length: FloatType` after `minutes`.
+  `ScheduleGestureType`'s `place` and `create` arms replace `start`/`end: DateTime`
+  with `ScheduleInstantType`. `ScheduleKindType` gains `axis: ScheduleAxisType` after
+  `icon`, and its `items`, `unscheduled`, `event`, `stored` and `count` seams — along
+  with `PlanEventKindType`'s `planItems`, `planUnscheduled`, `planEvent`, `planRows`
+  and `PlanEventSeamType`'s `placed` — replace their `[DateTime, DateTime]` window
+  bounds with `[ScheduleInstantType, ScheduleInstantType]`. They travel in the `Plan`,
+  `Calendar`, `Roster` and `Allocation` extensions' payloads, so a UI value encoded
+  under either type does not decode under the other: packages are re-exported, and
+  the dataflow computes each UI task's output again under the new type. A UI task's
+  output is not stored state, so no repository upgrade step ships with it.

@@ -574,7 +574,7 @@ describe("an event kind's `child`: its events on the rows beneath its resource (
         if (payload.seam.type !== "some") assert.fail("expected the event kinds' seam");
         const rows = payload.plan.rows;
         if (rows.type !== "inline") assert.fail("expected the rows read whole");
-        const placed = payload.seam.value.placed(W27, new Date("2026-07-06T00:00:00Z"), new Map(), [], new Map());
+        const placed = payload.seam.value.placed(variant("time", W27), variant("time", new Date("2026-07-06T00:00:00Z")), new Map(), [], new Map());
         if (placed.type !== "some") assert.fail("expected the tasks read");
         return payload.seam.value.place(rows.value, placed.value, new Map(), [], true).flatMap((block) => block.rows);
     }
@@ -605,7 +605,7 @@ describe("an event kind's `child`: its events on the rows beneath its resource (
 
     test("each task is filed by its press's key and its kind's as `planChildRowKey` prints the pair: the text its row's list is found by (#1712)", () => {
         if (payload.seam.type !== "some") assert.fail("expected the event kinds' seam");
-        const placed = payload.seam.value.placed(W27, W28, new Map(), [], new Map());
+        const placed = payload.seam.value.placed(variant("time", W27), variant("time", W28), new Map(), [], new Map());
         if (placed.type !== "some") assert.fail("expected the tasks read");
         // A task on a press with no row of its kind beneath it is filed all the same: `place` finds it no row.
         const filed = [...(placed.value.on.get("kinds")?.get("buckets")?.keys() ?? [])];
@@ -639,7 +639,7 @@ describe("an event kind's `child`: its events on the rows beneath its resource (
         const seam = payload.seam.value;
         const rows = payload.plan.rows;
         if (rows.type !== "inline") assert.fail("expected the rows read whole");
-        const placed = seam.placed(W27, W28, new Map(), [], new Map());
+        const placed = seam.placed(variant("time", W27), variant("time", W28), new Map(), [], new Map());
         if (placed.type !== "some") assert.fail("expected the tasks read");
         const drawnUnder = (shading: ValueTypeOf<PlanEventShadingType>) =>
             seam.place(rows.value, placed.value, shading, [], true).flatMap((block) => block.rows);

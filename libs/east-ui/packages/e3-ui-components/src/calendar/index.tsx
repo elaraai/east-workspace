@@ -98,6 +98,7 @@ import type { ScheduleCellNotice, ScheduleCellResources } from "../shared/schedu
 import {
     scheduleIssueName, useScheduleEditing, type ScheduleEditing, type ScheduleEventDraftsValue, type ScheduleHeldRows, type SchedulePoint, type ScheduleRowRead,
 } from "../shared/schedule/editing.js";
+import { timeRange } from "../shared/schedule/instant.js";
 import { useOptimiseMarks } from "../shared/func/use-optimise-marks.js";
 import { FieldAskProvider, useFieldAsks } from "../shared/schedule/field-ask.js";
 import { FollowSources, type FollowedSources } from "../shared/schedule/follow-sources.js";
@@ -130,7 +131,7 @@ import { useCalendarToolbar } from "./toolbar.js";
 import { useCalendarWindow, type CalendarWindow } from "./window.js";
 import { CalendarViews, calendarHour, readCalendarAnchor, type CalendarAnchor } from "./views.js";
 import {
-    NOTHING_UNCOUNTED, calendarRange, chronological, dayStart, eventKey, inWindow, NARROW_WIDTH, navigate, periodWords,
+    NOTHING_UNCOUNTED, calendarRange, chronological, dayStart, eventKey, inWindow, itemStart, NARROW_WIDTH, navigate, periodWords,
     type CalendarItem, type CalendarRange, type CalendarRef, type CalendarRow, type CalendarStyles, type CalendarUncounted, type CalendarValue,
 } from "./model.js";
 
@@ -389,7 +390,8 @@ function EditableCalendar(props: Omit<HostProps, "editing" | "onHeld" | "onBackl
     // make an event from one template are given the same key. Nothing the Calendar drafts names an event by its key, so
     // every kind's may.
     const rekeys = useMemo(() => new Set(value.events.map(kind => kind.key)), [value.events]);
-    const editing = useScheduleEditing({ kinds: value.events, storageKey: props.storageKey, joined: NO_JOINED, range: props.dates.range,
+    const scheduleRange = useMemo(() => timeRange(props.dates.range.from, props.dates.range.to), [props.dates.range.from, props.dates.range.to]);
+    const editing = useScheduleEditing({ kinds: value.events, storageKey: props.storageKey, joined: NO_JOINED, range: scheduleRange,
         recordSlices, held, reads, drawsLanded, rekeys, autosave: value.settings.autosave });
     return <CalendarFrame {...props} editing={editing} onHeld={onHeld} onBacklog={onBacklog} />;
 }
@@ -680,8 +682,9 @@ function CalendarFrame(props: HostProps) {
         const ref = { kind: event.item.kind, key: event.item.key };
         hiddenPick.pick(event.hidden, eventKey(ref), () => {
             select([ref]);
-            if (event.item.start.type !== "some") return false;
-            onNavigate(dayStart(event.item.start.value).getTime());
+            const start = itemStart(event.item);
+            if (start === undefined) return false;
+            onNavigate(dayStart(start).getTime());
             setReveal(ref);
             return true;
         });

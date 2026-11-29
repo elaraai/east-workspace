@@ -47,6 +47,7 @@ import * as ex from "@elaraai/e3-ui/examples/plan/plan-windows";
 import { PrintJob, PrintPress } from "@elaraai/e3-ui/examples/plan/plan-events";
 import { datasetPathToString } from "../src/platform/dataset-store.js";
 import { ScheduleCellRowsImpl, holdCellRows } from "../src/shared/schedule/cell-rows.js";
+import { asTimeInstant } from "../src/shared/schedule/instant.js";
 import { e3Spec } from "./fixtures/e3.js";
 
 const h = e3Spec({ "plan/plan-windows": ex });
@@ -185,7 +186,7 @@ describe("the seams of a kind read by its cells (#1039)", () => {
         const held = await heldJobs();
         // The first week's cells of the first fifty presses, as a reader read them: the jobs on Presses 1001 to 1004.
         const cells = cellsOf(held, ["W-0001", "W-0002", "W-0003", "W-0004", "W-0005"]);
-        const items = jobs.planItems(FIRST, at("2026-10-10T00:00:00Z"), NO_DRAFTS, cells);
+        const items = jobs.planItems(asTimeInstant(FIRST), asTimeInstant(at("2026-10-10T00:00:00Z")), NO_DRAFTS, cells);
         assert.equal(items.type, "some");
         assert.deepEqual(items.value!.map((item) => item.key), ["W-0001", "W-0002", "W-0003", "W-0004"], "the jobs overlapping the range, each once");
         // The museum guide deleted, the brochure run moved out of the range, and the order forms — in the backlog, so in
@@ -197,7 +198,7 @@ describe("the seams of a kind read by its cells (#1039)", () => {
             ["W-0001", jobDraft(variant("value", brochure))],
             ["W-0017", jobDraft(variant("value", forms))],
         ]);
-        const drafted = jobs.planItems(FIRST, at("2026-10-10T00:00:00Z"), drafts, cells);
+        const drafted = jobs.planItems(asTimeInstant(FIRST), asTimeInstant(at("2026-10-10T00:00:00Z")), drafts, cells);
         assert.deepEqual(drafted.type === "some" ? drafted.value.map((item) => [item.key, item.resource]) : [], [
             ["W-0002", some({ kind: "presses", key: "P-1001" })],
             ["W-0004", some({ kind: "presses", key: "P-1003" })],
@@ -211,7 +212,7 @@ describe("the seams of a kind read by its cells (#1039)", () => {
         const jobs = jobsOf(payload);
         const held = await heldJobs();
         const cells = cellsOf(held, ["W-0001"]);
-        const backlog = await h.ready(() => jobs.planUnscheduled(FIRST, TWO_WEEKS, NO_DRAFTS, cells));
+        const backlog = await h.ready(() => jobs.planUnscheduled(asTimeInstant(FIRST), asTimeInstant(TWO_WEEKS), NO_DRAFTS, cells));
         assert.deepEqual(backlog.map((item) => item.key), ["W-0017", "W-0018", "W-0019", "W-0020"]);
         // Read through the interval index under the unset start, never the window.
         const reads = jobReads();
@@ -225,13 +226,13 @@ describe("the seams of a kind read by its cells (#1039)", () => {
         const jobs = jobsOf(payload);
         const held = await heldJobs();
         const row = encodeBeast2For(PrintJob)(held.get("W-0003")!);
-        const read = jobs.planEvent("W-0003", NO_DRAFTS, FIRST, TWO_WEEKS, some(some(row)));
+        const read = jobs.planEvent("W-0003", NO_DRAFTS, asTimeInstant(FIRST), asTimeInstant(TWO_WEEKS), some(some(row)));
         assert.equal(read.type, "some");
         assert.equal(read.value!.item.title, "Museum guide");
         assert.ok(equalFor(PrintJob)(decodeBeast2For(PrintJob)(read.value!.row), held.get("W-0003")!));
         assert.deepEqual(jobReads(), [], "the held row read as it is");
         // The ticket books, on 22 October: in no cell the reader holds, nor in the backlog — read by its key.
-        const byKey = await h.ready(() => jobs.planEvent("W-0014", NO_DRAFTS, FIRST, TWO_WEEKS, some(none)));
+        const byKey = await h.ready(() => jobs.planEvent("W-0014", NO_DRAFTS, asTimeInstant(FIRST), asTimeInstant(TWO_WEEKS), some(none)));
         assert.equal(byKey.item.title, "Ticket books");
         assert.ok(jobReads().some((request) => request.kind === "find" && request.query.get("index") === null), "sought among the record's own entries");
     });
@@ -244,7 +245,7 @@ describe("the seams of a kind read by its cells (#1039)", () => {
         assert.deepEqual(pressesIn((await h.ready(() => source.page(1_999n, 5n))).rows), ["P-3000"], "a window past the last press holds what is left");
         const held = await heldJobs();
         const reads = new SortedMap([["job", cellsOf(held, ["W-0001", "W-0002", "W-0003"])]], compareString);
-        const placed = await h.ready(() => seamOf(payload).placed(FIRST, TWO_WEEKS, new SortedMap([], compareString), [], reads));
+        const placed = await h.ready(() => seamOf(payload).placed(asTimeInstant(FIRST), asTimeInstant(TWO_WEEKS), new SortedMap([], compareString), [], reads));
         const shading: ValueTypeOf<typeof PlanEventShadingType> = new SortedMap([["presses.span", new SortedMap([
             ["P-1001", [{ at: FIRST, value: some(0.25) }, { at: at("2026-10-06T00:00:00Z"), value: some(0.5) }]],
             ["P-1002", [{ at: FIRST, value: none }, { at: at("2026-10-06T00:00:00Z"), value: none }]],
@@ -334,7 +335,7 @@ describe("a kind drawn from the copies of its events its series index holds (#17
         assert.ok(isTypeEqual(fromEastTypeValue(jobs.cellsType), ArrayType(StructType({ key: StringType, row: ex.PrintJobTile }))));
         const held = await heldJobs();
         const cells = cellsOf(held, ["W-0001", "W-0002", "W-0003", "W-0004", "W-0005"], tileOf);
-        const items = jobs.planItems(FIRST, at("2026-10-10T00:00:00Z"), NO_DRAFTS, cells);
+        const items = jobs.planItems(asTimeInstant(FIRST), asTimeInstant(at("2026-10-10T00:00:00Z")), NO_DRAFTS, cells);
         assert.deepEqual(items.type === "some" ? items.value.map((item) => [item.key, item.title]) : [], [
             ["W-0001", "Brochure run · Alder & Finch"], ["W-0002", "Night catalogue · Larkspur Home"],
             ["W-0003", "Museum guide · Driftwood Museum"], ["W-0004", "Course handbooks · Elmway College"],
@@ -348,7 +349,7 @@ describe("a kind drawn from the copies of its events its series index holds (#17
             ["W-0001", jobDraft(variant("value", brochure))],
             ["W-0017", jobDraft(variant("value", forms))],
         ]);
-        const drafted = jobs.planItems(FIRST, at("2026-10-10T00:00:00Z"), drafts, cells);
+        const drafted = jobs.planItems(asTimeInstant(FIRST), asTimeInstant(at("2026-10-10T00:00:00Z")), drafts, cells);
         assert.deepEqual(drafted.type === "some" ? drafted.value.map((item) => [item.key, item.title, item.resource]) : [], [
             ["W-0002", "Night catalogue · Larkspur Home", some({ kind: "presses", key: "P-1001" })],
             ["W-0004", "Course handbooks · Elmway College", some({ kind: "presses", key: "P-1003" })],
@@ -360,7 +361,7 @@ describe("a kind drawn from the copies of its events its series index holds (#17
     test("its backlog is the jobs with no start read whole beside its cells: each drawn as its tile, its duration and its due date its row's", async () => {
         const payload = await payloadOf(copied);
         const held = await heldJobs();
-        const backlog = await h.ready(() => jobsOf(payload).planUnscheduled(FIRST, TWO_WEEKS, NO_DRAFTS, cellsOf(held, ["W-0001"], tileOf)));
+        const backlog = await h.ready(() => jobsOf(payload).planUnscheduled(asTimeInstant(FIRST), asTimeInstant(TWO_WEEKS), NO_DRAFTS, cellsOf(held, ["W-0001"], tileOf)));
         // An hour each 8,000 sheets, which no tile holds.
         assert.deepEqual(backlog.map((item) => [item.key, item.title, item.minutes]), [
             ["W-0017", "Order forms · Larkspur Home", 300n], ["W-0018", "Winter brochure · Bluewater Tours", 480n],
@@ -374,7 +375,7 @@ describe("a kind drawn from the copies of its events its series index holds (#17
         const payload = await payloadOf(copied);
         const held = await heldJobs();
         const tileHeld = encodeBeast2For(ex.PrintJobTile)(tileOf(held.get("W-0003")!));
-        const read = await h.ready(() => jobsOf(payload).planEvent("W-0003", NO_DRAFTS, FIRST, TWO_WEEKS, some(some(tileHeld))));
+        const read = await h.ready(() => jobsOf(payload).planEvent("W-0003", NO_DRAFTS, asTimeInstant(FIRST), asTimeInstant(TWO_WEEKS), some(some(tileHeld))));
         assert.equal(read.item.title, "Museum guide · Driftwood Museum");
         assert.ok(equalFor(PrintJob)(decodeBeast2For(PrintJob)(read.row), held.get("W-0003")!), "its row, whole");
         assert.ok(jobReads().some((request) => request.kind === "find" && request.query.get("index") === null), "sought among the record's own entries");
@@ -384,7 +385,7 @@ describe("a kind drawn from the copies of its events its series index holds (#17
         const payload = await payloadOf({ ...copied, locked: (j: ExprType<typeof PrintJob>) => j.state.hasTag("actual") });
         const jobs = jobsOf(payload);
         const held = await heldJobs();
-        const items = jobs.planItems(FIRST, at("2026-10-10T00:00:00Z"), NO_DRAFTS, cellsOf(held, ["W-0001", "W-0003", "W-0004"], tileOf));
+        const items = jobs.planItems(asTimeInstant(FIRST), asTimeInstant(at("2026-10-10T00:00:00Z")), NO_DRAFTS, cellsOf(held, ["W-0001", "W-0003", "W-0004"], tileOf));
         assert.deepEqual(items.type === "some" ? items.value.map((item) => [item.key, item.locked]) : [], [["W-0001", true], ["W-0003", true], ["W-0004", false]]);
         // A gesture's recorder asks it of each row it finds, drawn as its tile first.
         const lock = jobs.locked.type === "some" ? jobs.locked.value : assert.fail("expected the kind's lock");

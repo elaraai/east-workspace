@@ -122,7 +122,7 @@
 
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
-    DateTimeType, FloatType, SortedMap, StringType, compareFor, equalFor, none, some, variant, type ValueTypeOf,
+    FloatType, SortedMap, StringType, compareFor, equalFor, none, some, variant, type ValueTypeOf,
 } from "@elaraai/east";
 import {
     Plan, PlanEventDraftsType, PlanEventPlacedType, PlanEventReadsType, PlanEventSeamType, PlanEventShadingType,
@@ -136,13 +136,16 @@ import { hides } from "../frame/hidden.js";
 import type { PlanLinkValue, PlanRootValue, PlanRowId, PlanWireBlock, PlanWireRow } from "../model.js";
 import type { PlanResolution, PlanScale } from "../scale.js";
 import { appendAll } from "../reductions.js";
-import type { PlanInstantValue } from "../instant.js";
 import type { PlanPagedSourceValue } from "../use-plan-paging.js";
 import {
     SCHEDULE_READ_WINDOW, schedulePeriodFailure, type ScheduleBlockRows, type ScheduleCellRead, type ScheduleCellSpan, type ScheduleCellsRead,
 } from "../../shared/schedule/cells.js";
 import { NO_CELL_ROWS, cellRowsHeld } from "../../shared/schedule/cell-rows.js";
-import { meetsWindow } from "../../shared/schedule/window.js";
+import {
+    asNumberInstant, asTimeInstant, compareScheduleInstant, equalScheduleInstant, scheduleInstantNumber, scheduleOfInstant,
+    type ScheduleInstantValue, type ScheduleRange,
+} from "../../shared/schedule/instant.js";
+import { meetsInstantWindow } from "../../shared/schedule/window.js";
 import { usePlanCells, type PlanCellSpanStore, type PlanCellsArgs } from "./cells.js";
 import { landingRowId, landingRowSeries, type PlanLandingValue } from "./landings.js";
 import { ownRefresh, ownSnapshot, usePagedWrapper, wrappedRows } from "./wrapped-source.js";
@@ -261,7 +264,6 @@ const shadesEqual = equalFor(PlanEventShadingType.value.value);
 const compareFloat = compareFor(FloatType);
 const floatEqual = equalFor(FloatType);
 const rowIdEqual = equalFor(Plan.Types.RowId);
-const compareDateTime = compareFor(DateTimeType);
 /** The events filed for a row, one way of drawing — or a kind's on no row — each with its times and its kind's icon. */
 type PlacedListValue = ValueTypeOf<typeof PlanEventPlacedType.fields.lost.value>;
 /** One event as Plan draws it, as the events placed hold it. */
@@ -270,11 +272,6 @@ type PlacedItemValue = PlacedListValue[number]["item"];
 const NO_LANDINGS: readonly PlanLandingValue[] = [];
 /** A windowed source as the canvas composes over it: one that may say how it draws a window standing in (#1599). */
 const under = (source: WindowedSourceValue<PlanRootValue["rows"]> | undefined): PlanPagedSourceValue | undefined => source;
-
-/** A `time` instant's epoch ms; `undefined` for an instant of another arm. */
-function timeMs(t: PlanInstantValue): number | undefined {
-    return t.type === "time" ? t.value.getTime() : undefined;
-}
 
 /** The event kinds, as the payload carries them. */
 type PlanEventKinds = PlanCellsArgs["kinds"];
@@ -319,7 +316,7 @@ class EventRowsFailure extends Error {
  * @param reads - Each kind read by its cells, what they hold
  * @returns The slots of the kinds whose own read throws, in the kinds' order
  */
-function failedKinds(kinds: PlanEventKinds, from: Date, to: Date, drafts: ValueTypeOf<typeof PlanEventDraftsType>,
+function failedKinds(kinds: PlanEventKinds, from: ScheduleInstantValue, to: ScheduleInstantValue, drafts: ValueTypeOf<typeof PlanEventDraftsType>,
     hidden: readonly string[], reads: ValueTypeOf<typeof PlanEventReadsType>): string[] {
     const out: string[] = [];
     for (const kind of kinds) {
@@ -364,8 +361,8 @@ interface KindBlocks {
 /** A block of a kind's events as last placed, and what it was placed over. */
 interface BlockPlaced {
     readonly seam: PlanEventSeamValue;
-    readonly from: number;
-    readonly to: number;
+    readonly from: ScheduleInstantValue;
+    readonly to: ScheduleInstantValue;
     readonly drafts: KindDrafts;
     readonly placed: PlanEventPlacedValue;
 }
@@ -420,11 +417,11 @@ export function setBlockPlacedProbe(fn: ((kind: string, handle: string) => void)
  * @param drafts - The drafts of the block's own events
  * @returns The events placed; `undefined` where the seam says a read is in flight, which a block's rows never are
  */
-function placeBlock(seam: PlanEventSeamValue, from: number, to: number, kinds: PlanEventKinds, slot: string, handle: string,
+function placeBlock(seam: PlanEventSeamValue, from: ScheduleInstantValue, to: ScheduleInstantValue, kinds: PlanEventKinds, slot: string, handle: string,
     drafts: KindDrafts): PlanEventPlacedValue | undefined {
     const reads = new SortedMap(kinds.map((kind): [string, ScheduleCellRead] =>
         [kind.key, stringEqual(kind.key, slot) ? variant("rows", handle) : READ_NOTHING]), compareString);
-    const placed = seam.placed(new Date(from), new Date(to), new SortedMap([[slot, drafts]], compareString), [], reads);
+    const placed = seam.placed(from, to, new SortedMap([[slot, drafts]], compareString), [], reads);
     return placed.type === "some" ? placed.value : undefined;
 }
 
@@ -483,7 +480,7 @@ class BlockPlacer {
      * @param hidden - The ids the viewer hides: a hidden kind's blocks are placed for none
      * @returns What the blocks placed, and what the tracked read is given
      */
-    place(seam: PlanEventSeamValue | undefined, from: number | undefined, to: number | undefined, kinds: PlanEventKinds,
+    place(seam: PlanEventSeamValue | undefined, range: ScheduleRange | undefined, kinds: PlanEventKinds,
         cells: ScheduleCellsRead | undefined, drafts: ValueTypeOf<typeof PlanEventDraftsType>, hidden: readonly string[]): PlacedBlocks {
         const reads = cells?.reads ?? NO_READS;
         // A kind the reader holds rows of, by their blocks — one a read built by hand names none of is one block, its handle's.
@@ -494,9 +491,10 @@ class BlockPlacer {
             const rows = cells?.held.get(kind.key);
             return read?.type === "rows" && rows !== undefined ? { blocks: [{ handle: read.value, held: rows }], compare: undefined } : undefined;
         });
-        if (seam === undefined || from === undefined || to === undefined || held.every((one) => one === undefined)) {
+        if (seam === undefined || range === undefined || held.every((one) => one === undefined)) {
             return { pieces: [], compares: [], reads, drafts, failure: undefined };
         }
+        const { from, to } = range;
         const pieces: PlacedPiece[] = [];
         const compares: (((a: string, b: string) => number) | undefined)[] = [];
         const restReads: [string, ScheduleCellRead][] = [];
@@ -530,7 +528,7 @@ class BlockPlacer {
             own.blocks.forEach((block, b) => {
                 const blockDrafts = byBlock[b]!.length === 0 ? NO_KIND_DRAFTS : new SortedMap(byBlock[b]!, compareString);
                 const was = done.get(block.handle);
-                if (was !== undefined && Object.is(was.seam, seam) && was.from === from && was.to === to && kindDraftsEqual(was.drafts, blockDrafts)) {
+                if (was !== undefined && Object.is(was.seam, seam) && equalScheduleInstant(was.from, from) && equalScheduleInstant(was.to, to) && kindDraftsEqual(was.drafts, blockDrafts)) {
                     pieces.push({ kind: k, placed: was.placed });
                     return;
                 }
@@ -625,12 +623,7 @@ class BlockPlacer {
 }
 
 /** The range the canvas reads its event kinds' events over. */
-export interface PlanEventRange {
-    /** Its start: the scale's window less the periods laid out before it. */
-    readonly from: Date;
-    /** Its end, exclusive: the window and the periods laid out after it. */
-    readonly to: Date;
-}
+export type PlanEventRange = ScheduleRange;
 
 /**
  * The range the canvas reads its event kinds' events over (#619): the scale's
@@ -639,13 +632,13 @@ export interface PlanEventRange {
  * one reads it from what the windows hold, with no read of its own.
  *
  * @param scale - The shared scale
- * @returns The range; `undefined` with no scale, or one whose instants are not times
+ * @returns The range; `undefined` with no scale, or one whose instants are ordinal
  */
 export function eventReadRange(scale: PlanScale | undefined): PlanEventRange | undefined {
     if (scale === undefined) return undefined;
-    const from = timeMs(scale.offset(scale.window.min, -OVERSCAN_BUCKETS));
-    const to = timeMs(scale.offset(scale.window.max, OVERSCAN_BUCKETS));
-    return from === undefined || to === undefined ? undefined : { from: new Date(from), to: new Date(to) };
+    const from = scheduleOfInstant(scale.offset(scale.window.min, -OVERSCAN_BUCKETS));
+    const to = scheduleOfInstant(scale.offset(scale.window.max, OVERSCAN_BUCKETS));
+    return from === undefined || to === undefined || from.type !== to.type ? undefined : { from, to };
 }
 
 /**
@@ -657,9 +650,9 @@ export interface PlanEventPlacing {
     /** The events of the range, filed by the series they land on. */
     readonly placed: PlanEventPlacedValue;
     /** The range's start: the scale's window less the periods laid out before it. */
-    readonly from: Date;
+    readonly from: ScheduleInstantValue;
     /** Its end, exclusive. */
-    readonly to: Date;
+    readonly to: ScheduleInstantValue;
     /** Every kind's drafts the read was given — the same object while they hold. */
     readonly drafts: ValueTypeOf<typeof PlanEventDraftsType>;
     /** The kinds' cells and counts it read them by; `undefined` for none. */
@@ -717,15 +710,15 @@ export function createEventPlacings(): PlanEventPlacings {
  *   landed, or where the last that did was of another range, or of other drafts, cells or ids hidden: its read is in flight
  */
 export function placedEvents(
-    placing: PlanEventPlacing | undefined, from: Date, to: Date, drafts: ValueTypeOf<typeof PlanEventDraftsType>,
+    placing: PlanEventPlacing | undefined, from: ScheduleInstantValue, to: ScheduleInstantValue, drafts: ValueTypeOf<typeof PlanEventDraftsType>,
     cells: ScheduleCellsRead | undefined, hidden: readonly string[],
 ): ReadonlyMap<string, readonly PlacedItemValue[]> | undefined {
     if (placing === undefined || !Object.is(placing.drafts, drafts) || !Object.is(placing.cells, cells) || !sameTexts(placing.hidden, hidden)) return undefined;
-    if (compareDateTime(placing.from, from) > 0 || compareDateTime(to, placing.to) > 0) return undefined;
+    if (placing.from.type !== from.type || placing.to.type !== to.type || compareScheduleInstant(placing.from, from) > 0 || compareScheduleInstant(to, placing.to) > 0) return undefined;
     const out = new Map<string, PlacedItemValue[]>();
     const take = (list: PlacedListValue): void => {
         for (const one of list) {
-            if (!meetsWindow(one.start, one.end, from, to)) continue;
+            if (!meetsInstantWindow(one.start, one.end, from, to)) continue;
             const held = out.get(one.item.kind);
             if (held === undefined) out.set(one.item.kind, [one.item]);
             else held.push(one.item);
@@ -745,7 +738,7 @@ export function placedEvents(
  * on (#1541).
  *
  * @param events - The Plan's event rows, when it has event kinds
- * @param scale - The shared scale — a time scale, beside event kinds
+ * @param scale - The shared scale — a time or number scale, beside event kinds
  * @param hidden - The ids the viewer hides in the library's Series tab (#1195)
  * @param drafts - Every kind's drafts, by kind then by entry id — the same object while they hold
  * @param cells - The kinds' cells and counts, when the reader decides a kind (#1039): each kind's cells it gives — none past the cap — every kind's drafts as the seams take them, the shading
@@ -761,26 +754,33 @@ export function usePlanEventPlaced(
 ): PlanEventLead {
     const seam = events?.seam;
     const range = eventReadRange(scale);
-    const from = range?.from.getTime();
-    const to = range?.to.getTime();
+    const arm = range?.from.type;
+    const fromNum = range !== undefined ? scheduleInstantNumber(range.from) : undefined;
+    const toNum = range !== undefined ? scheduleInstantNumber(range.to) : undefined;
+    const stableRange = useMemo((): ScheduleRange | undefined => {
+        if (arm === undefined || fromNum === undefined || toNum === undefined) return undefined;
+        return arm === "time"
+            ? { from: asTimeInstant(new Date(fromNum)), to: asTimeInstant(new Date(toNum)) }
+            : { from: asNumberInstant(fromNum), to: asNumberInstant(toNum) };
+    }, [arm, fromNum, toNum]);
     const shading = cells?.shading ?? NO_SHADING;
     const seamDrafts = cells?.drafts ?? drafts;
     const period = scale?.resolution;
     // The kinds the reader holds rows of, a block at a time (#1793): each block placed once, outside the tracked read.
     const [placer] = useState(() => new BlockPlacer());
-    const blocks = useMemo(() => placer.place(seam, from, to, kinds, cells, seamDrafts, hidden), [placer, seam, from, to, kinds, cells, seamDrafts, hidden]);
+    const blocks = useMemo(() => placer.place(seam, stableRange, kinds, cells, seamDrafts, hidden), [placer, seam, stableRange, kinds, cells, seamDrafts, hidden]);
     const { reads, drafts: restDrafts } = blocks;
     // The tracked read: every other kind's events of the range, and the drafts no block holds, filed — `undefined` while a
     // kind is in flight. One that fails names the kinds whose own events it could not read, each read alone in it (#1398).
     const read = useCallback((): PlanEventPlacedValue | undefined => {
-        if (seam === undefined || from === undefined || to === undefined) return undefined;
+        if (seam === undefined || stableRange === undefined) return undefined;
         try {
-            const placed = seam.placed(new Date(from), new Date(to), restDrafts, [...hidden], reads);
+            const placed = seam.placed(stableRange.from, stableRange.to, restDrafts, [...hidden], reads);
             return placed.type === "some" ? placed.value : undefined;
         } catch (thrown) {
-            throw new EventRowsFailure(thrown, failedKinds(kinds, new Date(from), new Date(to), restDrafts, hidden, reads));
+            throw new EventRowsFailure(thrown, failedKinds(kinds, stableRange.from, stableRange.to, restDrafts, hidden, reads));
         }
-    }, [seam, from, to, hidden, restDrafts, reads, kinds]);
+    }, [seam, stableRange, hidden, restDrafts, reads, kinds]);
     const { result: tracked } = useTrackedEvaluation(read);
     // The events placed: the blocks' and the tracked read's put together. A block whose placing threw fails the read,
     // naming its kind; the tracked read in flight or failed, so is this.
@@ -848,8 +848,8 @@ export function usePlanEventPlaced(
     // The read that landed, with what it was read over, handed to the frame (#1771) — never one in flight or failed: the
     // last stands, and the footer's counts with it.
     const landed = result.ok && result.value !== undefined ? now.placed : undefined;
-    const placing = useMemo((): PlanEventPlacing | undefined => (landed === undefined || from === undefined || to === undefined ? undefined
-        : { placed: landed, from: new Date(from), to: new Date(to), drafts, cells, hidden }), [landed, from, to, drafts, cells, hidden]);
+    const placing = useMemo((): PlanEventPlacing | undefined => (landed === undefined || stableRange === undefined ? undefined
+        : { placed: landed, from: stableRange.from, to: stableRange.to, drafts, cells, hidden }), [landed, stableRange, drafts, cells, hidden]);
     useLayoutEffect(() => { if (placing !== undefined) placings?.set(placing); }, [placings, placing]);
     // The cells are the reader's of this render, read for the scale's period as it is: their notices are that period's.
     return useMemo(() => ({ placed: now.placed, shading: now.shading, cells, version: now.version, error, period: now.period, cellsPeriod: period }),

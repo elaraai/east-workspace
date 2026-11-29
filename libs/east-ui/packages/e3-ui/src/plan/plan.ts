@@ -511,15 +511,36 @@ function rowsBlocks(rows: readonly unknown[]): ExprType<PlanBlocksType> {
 }
 
 /**
- * The words a Plan refuses event kinds on a number or ordinal axis in, at
- * build or as it is evaluated.
+ * Describes each event kind with its slot and position field name(s) for axis-mismatch refusals.
+ */
+function describeEventFields(kinds: readonly (readonly [string, ScheduleEventKind<EastType, EastType>])[]): string {
+    return kinds.map(([slot, kind]) => (kind.instant
+        ? `${slot} (at: "${kind.times.start}")`
+        : `${slot} (start: "${kind.times.start}", end: "${kind.times.end}")`)).join(", ");
+}
+
+/**
+ * The words a Plan refuses incompatible event kinds on an axis in, at build or
+ * as it is evaluated — always naming the mismatched field(s).
  *
- * @param arm - The axis, as the words name it
- * @param kinds - The event kinds' slots
+ * @param actual - The axis kind the Plan declared
+ * @param expected - The axis kind the event kinds require (`"time"` or `"number"`)
+ * @param kinds - The event kinds, by slot
  * @returns The refusal
  */
-function timeAxisRefusal(arm: "a number" | "an ordinal", kinds: readonly string[]): string {
-    return `Plan: an event is scheduled in time, and this is ${arm} axis — the event kinds (${kinds.join(", ")}) need a time axis: Plan.axis({ window, resolution })`;
+function eventAxisRefusal(
+    actual: "time" | "number" | "ordinal",
+    expected: "time" | "number",
+    kinds: readonly (readonly [string, ScheduleEventKind<EastType, EastType>])[],
+): string {
+    const fields = describeEventFields(kinds);
+    if (actual === "ordinal") {
+        return `Plan: event kinds (${fields}) cannot sit on an ordinal axis — use Plan.axis({ window, resolution }) for DateTime fields or Plan.axis.number({ window, step }) for Float fields`;
+    }
+    if (actual === "number") {
+        return `Plan: event kinds (${fields}) use DateTime fields, and this is a number axis — use Float fields for Plan.axis.number({ window, step }) or switch to a time axis: Plan.axis({ window, resolution })`;
+    }
+    return `Plan: event kinds (${fields}) use Float fields, and this is a time axis — use DateTime fields for Plan.axis({ window, resolution }) or switch to a number axis: Plan.axis.number({ window, step })`;
 }
 
 /**
@@ -597,19 +618,27 @@ function checkLinkEnds(slot: string, kind: PlanLinks, events: Readonly<Record<st
 
 /**
  * An axis held in a variable, checked as the Plan is evaluated: beside event
- * kinds it must be a time axis, or the Plan is refused in the words a build
- * uses.
+ * kinds it must match their axis (`"time"` for DateTime fields, `"number"` for
+ * Float fields), or the Plan is refused in the words a build uses — naming the
+ * mismatched field(s).
  *
  * @param axis - The `axis` prop, held in a variable
- * @param kinds - The event kinds' slots
+ * @param expected - The axis kind the event kinds require
+ * @param kinds - The event kinds, by slot
  * @returns The axis, checked
  */
-function checkedTimeAxis(axis: unknown, kinds: readonly string[]): ExprType<PlanAxisType> {
-    const onNumber = timeAxisRefusal("a number", kinds);
-    const onOrdinal = timeAxisRefusal("an ordinal", kinds);
+function checkedEventAxis(
+    axis: unknown,
+    expected: "time" | "number",
+    kinds: readonly (readonly [string, ScheduleEventKind<EastType, EastType>])[],
+): ExprType<PlanAxisType> {
+    const onOrdinal = eventAxisRefusal("ordinal", expected, kinds);
+    const onWrong = eventAxisRefusal(expected === "time" ? "number" : "time", expected, kinds);
     const check = East.function([PlanAxisType], PlanAxisType, ($, held) => {
         $.match(held, {
-            number: ($2) => { $2.error(onNumber); },
+            ...(expected === "time"
+                ? { number: ($2) => { $2.error(onWrong); } }
+                : { time: ($2) => { $2.error(onWrong); } }),
             ordinal: ($2) => { $2.error(onOrdinal); },
         });
         return held;
@@ -751,9 +780,21 @@ export function createPlanPayload(props: PlanProps): ExprType<PlanPayloadType> {
     // The series the event kinds land on (#1541, U1): each resources series and kinds case in `series`, known as the
     // Plan is built.
     const landings = events === undefined ? [] : eventLandings(canvas.series, eventKinds);
-    // The app's optimiser (#1409, #1622) answers a patch of each event kind's record: a Plan of none has no eye.
+    const axisKind = axisKindOf(canvas.axis);
+    // Every event kind on a Plan must sit on the same axis: refuse mixed time (DateTime) and number (Float) kinds naming their fields.
+    const timeKinds = eventKinds.filter(([, kind]) => kind.axis === "time");
+    const numberKinds = eventKinds.filter(([, kind]) => kind.axis === "number");
+    if (timeKinds.length > 0 && numberKinds.length > 0) {
+        throw new Error(`Plan: event kinds mix DateTime (${describeEventFields(timeKinds)}) and Float (${describeEventFields(numberKinds)}) fields — every event kind on a Plan must match one axis`);
+    }
+    const eventAxis: "time" | "number" | undefined = eventKinds.length === 0 ? undefined : eventKinds[0]![1].axis;
+    // The app's optimiser (#1409, #1622) answers a patch of each event kind's record over a DateTime window:
+    // a Plan of no event kinds, or on a number axis, has no eye.
     if (optimise !== undefined && events === undefined) {
         throw new Error("Plan: `optimise` answers a patch of each event kind's record, and this Plan has no event kinds — declare `events` (Schedule.events), or leave `optimise` out");
+    }
+    if (optimise !== undefined && (eventAxis === "number" || axisKind === "number")) {
+        throw new Error("Plan: `optimise` schedules over a DateTime window (Plan.Types.OptimiseRequest) and cannot run on a number axis — leave `optimise` out");
     }
     const optimiser = East.value(optimise === undefined ? none : some(scheduleOptimiseBinding("Plan", optimise, eventKinds)), OptionType(FuncBindingType));
     // Templates are records (#1340): each event kind's list a `Schedule.templates` over its record, naming its source of
@@ -805,13 +846,12 @@ export function createPlanPayload(props: PlanProps): ExprType<PlanPayloadType> {
             "screen, so the `rows` source holds no window: declare it, Plan.axis({ window: { min, max }, … }), " +
             "or name a range on an event kind's source or a tab's");
     }
-    // An event is scheduled in time. An axis Plan.axis built is checked here;
-    // one held in a variable as the Plan is evaluated, in the same words.
-    const axisKind = axisKindOf(canvas.axis);
-    if (kinds.length > 0 && axisKind !== undefined && axisKind !== "time") {
-        throw new Error(timeAxisRefusal(axisKind === "number" ? "a number" : "an ordinal", kinds));
+    // Event kinds match the axis: DateTime fields on a time axis, Float fields on a number axis, never on an ordinal
+    // axis. An axis Plan.axis built is checked here; one held in a variable as the Plan is evaluated, in the same words.
+    if (eventAxis !== undefined && axisKind !== undefined && axisKind !== eventAxis) {
+        throw new Error(eventAxisRefusal(axisKind, eventAxis, eventKinds));
     }
-    const axis = kinds.length > 0 && axisKind === undefined ? checkedTimeAxis(canvas.axis, kinds) : canvas.axis;
+    const axis = eventAxis !== undefined && axisKind === undefined ? checkedEventAxis(canvas.axis, eventAxis, eventKinds) : canvas.axis;
     // A link's event ends name kinds the Plan has. The kinds known at build
     // are checked here; the rest as the Plan is evaluated, in the same words.
     // `links` is that list, as it was, or link kinds by slot with such lists beside them (#1541, U10).

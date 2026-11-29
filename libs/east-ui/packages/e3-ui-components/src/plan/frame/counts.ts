@@ -48,6 +48,7 @@ import { planHideId, type PlanEventDraftsType, type PlanPayloadType } from "@ela
 import { useTrackedEvaluation } from "@elaraai/east-ui-components";
 import { useBacklogNarrowing, type BacklogNarrowing } from "../../shared/schedule/backlog.js";
 import { SCHEDULE_READ_WINDOW, scheduleWithinCap, type ScheduleCellsRead } from "../../shared/schedule/cells.js";
+import { asNumberInstant, asTimeInstant, scheduleInstantNumber, scheduleOfInstant, type ScheduleInstantValue } from "../../shared/schedule/instant.js";
 import { scheduleOverlaps, type ScheduleOverlaps } from "../../shared/schedule/overlaps.js";
 import { eventReadRange, placedEvents, type PlanEventPlacing, type PlanEventPlacings } from "../root/events.js";
 import type { PlanEventPart } from "../root/sources.js";
@@ -139,11 +140,6 @@ const NO_PLACINGS: Pick<PlanEventPlacings, "get" | "subscribe"> = { get: () => u
 /** A read whose kinds are still in flight: the counts stand as they were. */
 const READING = "reading";
 
-/** A `time` instant's epoch ms; `undefined` for an instant of another arm. */
-function timeMs(t: PlanScale["window"]["min"]): number | undefined {
-    return t.type === "time" ? t.value.getTime() : undefined;
-}
-
 /**
  * The event kinds' counts over the window the canvas shows, every kind's
  * drafts in place (#1194). A kind's events in the window are the canvas's own,
@@ -178,15 +174,25 @@ export function usePlanEventCounts(
     cells?: ScheduleCellsRead | undefined, parts: readonly PlanEventPart[] = NO_PARTS, hidden: readonly string[] = NONE_HIDDEN,
     placing?: PlanEventPlacing | undefined,
 ): PlanEventCountsRead {
-    const from = scale !== undefined ? timeMs(scale.window.min) : undefined;
-    const to = scale !== undefined ? timeMs(scale.window.max) : undefined;
+    const minInst = scale !== undefined ? scheduleOfInstant(scale.window.min) : undefined;
+    const maxInst = scale !== undefined ? scheduleOfInstant(scale.window.max) : undefined;
+    const arm = minInst !== undefined && maxInst !== undefined && minInst.type === maxInst.type ? minInst.type : undefined;
+    const from = arm !== undefined && minInst !== undefined ? scheduleInstantNumber(minInst) : undefined;
+    const to = arm !== undefined && maxInst !== undefined ? scheduleInstantNumber(maxInst) : undefined;
     // The range the canvas reads, the window's and the periods it lays out beyond each edge: what a kind is capped over.
     const range = eventReadRange(scale);
-    const readFrom = range?.from.getTime();
-    const readTo = range?.to.getTime();
+    const readArm = range?.from.type;
+    const readFrom = range !== undefined ? scheduleInstantNumber(range.from) : undefined;
+    const readTo = range !== undefined ? scheduleInstantNumber(range.to) : undefined;
     const active = kinds !== undefined && kinds.length > 0;
     const read = useCallback((): PlanEventCounts | typeof READING | undefined => {
-        if (kinds === undefined || kinds.length === 0 || from === undefined || to === undefined || readFrom === undefined || readTo === undefined) return undefined;
+        if (kinds === undefined || kinds.length === 0 || arm === undefined || from === undefined || to === undefined
+            || readArm === undefined || readFrom === undefined || readTo === undefined) return undefined;
+        const winFrom: ScheduleInstantValue = arm === "time" ? asTimeInstant(new Date(from)) : asNumberInstant(from);
+        const winTo: ScheduleInstantValue = arm === "time" ? asTimeInstant(new Date(to)) : asNumberInstant(to);
+        const overFrom: ScheduleInstantValue = readArm === "time" ? asTimeInstant(new Date(readFrom)) : asNumberInstant(readFrom);
+        const overTo: ScheduleInstantValue = readArm === "time" ? asTimeInstant(new Date(readTo)) : asNumberInstant(readTo);
+        const isTime = arm === "time";
         let events = 0;
         let counted = false;
         let minutes = 0;
@@ -203,7 +209,7 @@ export function usePlanEventCounts(
         // all their events, count it once (#1769).
         const countedSources = new SortedSet<string>([], compareFor(StringType));
         // Each kind's events in the window, as the canvas placed them (#1771); `undefined` while its read of them is in flight.
-        const placed = placedEvents(placing, new Date(from), new Date(to), drafts, cells, hidden);
+        const placed = placedEvents(placing, winFrom, winTo, drafts, cells, hidden);
         for (const kind of kinds) {
             // Hidden in the Series tab: no part of what the canvas shows, so in no figure of the window.
             const shown = !hides(hidden, planHideId.events(kind.key));
@@ -212,7 +218,7 @@ export function usePlanEventCounts(
             // Every kind is counted before it is read: given no cells, it is read over the window once its count over the
             // range the canvas reads is within the cap — past it, or in flight, the last counts stand.
             if (shown && held === undefined) {
-                const within = scheduleWithinCap(kind.count, new Date(readFrom), new Date(readTo));
+                const within = scheduleWithinCap(kind.count, overFrom, overTo);
                 if (within.type !== "some" || !within.value) return READING;
             }
             // What the reader read of it, or — a kind it names not — its window (#1771): what its backlog is read from.
@@ -228,8 +234,10 @@ export function usePlanEventCounts(
                 if (held === undefined || cells!.windowed.has(kind.key)) {
                     events += items.length;
                     counted = true;
-                    for (const item of items) minutes += Number(item.minutes);
-                    hoursCounted = true;
+                    if (isTime) {
+                        for (const item of items) minutes += Number(item.minutes);
+                        hoursCounted = true;
+                    }
                 } else {
                     const part = parts.find((p) => stringEqual(p.kind.key, kind.key))?.part;
                     // Past the cap (#1039): none of its events is read, so none of its hours — said so, never counted as none.
@@ -242,14 +250,14 @@ export function usePlanEventCounts(
                     } else {
                         // Its events in the window, exactly: its source's count, as the rail counts it — its record read
                         // whole, counted in memory. A source another kind counted already is in `events` once (#1769).
-                        const inWindow = part !== undefined ? part.count() : kind.count(new Date(from), new Date(to));
+                        const inWindow = part !== undefined ? part.count() : kind.count(winFrom, winTo);
                         if (inWindow.type !== "some") return READING;
                         if (part === undefined || !countedSources.has(kind.source)) events += Number(inWindow.value);
                         if (part !== undefined) countedSources.add(kind.source);
                         counted = true;
                         if (capped) {
-                            hoursNotCounted.push(kind);
-                        } else {
+                            if (isTime) hoursNotCounted.push(kind);
+                        } else if (isTime) {
                             // Read by its cells: its hours over the rows drawn.
                             for (const item of items) minutes += Number(item.minutes);
                             hoursCounted = true;
@@ -259,7 +267,7 @@ export function usePlanEventCounts(
                 }
             }
             if (kind.backlog) {
-                const waiting = kind.planUnscheduled(new Date(from), new Date(to), drafted, read);
+                const waiting = kind.planUnscheduled(winFrom, winTo, drafted, read);
                 if (waiting.type === "none") return READING;
                 backlog = (backlog ?? 0) + waiting.value.length;
                 for (const item of waiting.value) unscheduled.push({ kind, item });
@@ -272,7 +280,7 @@ export function usePlanEventCounts(
             events: counted ? events : undefined, uncounted, hoursNotCounted, minutes: hoursCounted ? minutes : undefined, drawn, backlog, saved,
             overlaps: scheduleOverlaps(warned), unscheduled,
         };
-    }, [kinds, from, to, readFrom, readTo, drafts, cells, parts, hidden, placing]);
+    }, [kinds, arm, from, to, readArm, readFrom, readTo, drafts, cells, parts, hidden, placing]);
     const { result } = useTrackedEvaluation(read);
     // The last counts read, held while a read is in flight or failed.
     const held = useRef<PlanEventCounts | undefined>(undefined);

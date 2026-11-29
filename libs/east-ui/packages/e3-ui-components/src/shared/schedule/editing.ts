@@ -40,9 +40,10 @@ import {
     heldRowOf,
     type ScheduleChange, type ScheduleEditing, type ScheduleEditingArgs, type ScheduleEditingKind, type ScheduleEditingRecord, type ScheduleEntryRef,
     type ScheduleEventDraftsValue, type ScheduleItemValue, type ScheduleKeyRefusal, type ScheduleKindDraftsValue, type ScheduleKindSession,
-    type ScheduleLanded, type ScheduleLandedRow, type ScheduleLandedRows, type ScheduleRange, type ScheduleRead, type ScheduleRenumbered,
+    type ScheduleLanded, type ScheduleLandedRow, type ScheduleLandedRows, type ScheduleRead, type ScheduleRenumbered,
     type SchedulePoint, type ScheduleRowRead,
 } from "./editing-types.js";
+import { rangeForAxis } from "./instant.js";
 
 // The editing's contract — what a builder hands it and what it hands back — in a module of its own (`editing-types.ts`).
 export * from "./editing-types.js";
@@ -106,8 +107,6 @@ const DELETED: EntryVersion<ScheduleEntryRef> = { draft: undefined, wire: undefi
 const ABSENT: EntryVersion<ScheduleEntryRef> = { draft: undefined, wire: undefined, place: none };
 /** A gesture that writes no existing entry: a template's create. */
 const NO_ENTRY = new Uint8Array(0);
-/** No range: a canvas with no time window reads a windowed kind's events by their keys alone. */
-const NO_RANGE: ScheduleRange = { from: new Date(0), to: new Date(0) };
 /** No kind read a window at a time is keyed by Integer: no largest key is read. */
 const NO_LAST: ReadonlyMap<string, option<option<string>>> = new Map();
 /** A builder that writes no record beside its kinds. */
@@ -556,7 +555,7 @@ export function useScheduleEditing<I extends Item = Item>({
             if (row.type !== "some") return undefined;
             return row.value.type === "some" ? { draft: variant("value", codec.decodeRow(row.value.value)), wire: undefined, place: KEY_ORDER } : ABSENT;
         }
-        const at = rangeRef.current ?? NO_RANGE;
+        const at = rangeForAxis(rangeRef.current, kind.axis);
         let got: ReturnType<ScheduleEditingKind<I>["event"]>;
         try {
             got = kind.event(change.id, EMPTY_SCHEDULE_DRAFTS, at.from, at.to, heldRowOf(cellRows?.current, kind.key, change.id));
@@ -601,7 +600,7 @@ export function useScheduleEditing<I extends Item = Item>({
         const i = indexOf(kind);
         const event = i < 0 ? undefined : parts[i]!.kind;
         if (event === undefined) return undefined;
-        const at = rangeRef.current ?? NO_RANGE;
+        const at = rangeForAxis(rangeRef.current, event.axis);
         // The row as the one draft in place: the kind reads its event from a draft before anything else, so it reads
         // nothing of the record — nor the event's other drafts, which removed it.
         const alone = new SortedMap<string, Uint8Array>([[id, codecs[i]!.encodeDraft(variant("value", row))]], compareString);
@@ -854,7 +853,7 @@ export function useScheduleEditing<I extends Item = Item>({
             const event = i < 0 ? undefined : parts[i]!.kind;
             // A record beside the kinds holds rows, not events: its builder reads them itself.
             if (event === undefined) return undefined;
-            const at = rangeRef.current ?? NO_RANGE;
+            const at = rangeForAxis(rangeRef.current, event.axis);
             // Where the builder's own reads hold its row — a page of the Calendar's Backlog (#1424) — from them, read no more.
             const own = parts[i]!.read?.row(id);
             const held = own !== undefined && own.type === "some" && own.value.type === "some" ? some(own.value) : heldRowOf(cellRows?.current, kind, id);

@@ -82,7 +82,7 @@ import {
 } from "@elaraai/east-ui-components";
 import { PlaceholderCard, SliceDensityContext, narrowedCount, useSlotStyles } from "@elaraai/east-ui-components/internal";
 import { scheduleLibraryCard as card, scheduleLibrary as libraryOf } from "../../shared/schedule/library.js";
-import { DUE_GROUPS, dueGroupOf, durationMinutes, type DueGroup } from "../../shared/schedule/due.js";
+import { DUE_GROUPS, dueGroupOf, durationMinutes, durationUnits, type DueGroup } from "../../shared/schedule/due.js";
 import type { BacklogNarrowing } from "../../shared/schedule/backlog.js";
 import type { FollowedSources } from "../../shared/schedule/follow-sources.js";
 import { sourceTab, sourcesTab, type SourceShown, type SourceTab } from "../../shared/schedule/source-tab.js";
@@ -388,7 +388,9 @@ export function usePlanLibrary({
             const takes = kind.takes.map((slot) => (landingNames.get(slot) ?? slot).toLocaleLowerCase(words.locale));
             const line = m.templateLine({
                 kind: kind.name,
-                duration: kind.instant ? undefined : durationWords(durationMinutes(template.duration), words),
+                duration: kind.instant ? undefined
+                    : template.duration.type === "units" ? words.number(durationUnits(template.duration))
+                        : durationWords(durationMinutes(template.duration), words),
                 resources: takes,
             });
             return card({
@@ -441,7 +443,9 @@ export function usePlanLibrary({
             id: backlogLibrary(keys),
             items: ordered.map(({ kind, item, due, group }) => {
                 const line = m.backlogLine({
-                    duration: durationWords(Number(item.minutes), words),
+                    duration: kind.axis.type === "number"
+                        ? (item.length > 0 ? words.number(item.length) : "")
+                        : durationWords(Number(item.minutes), words),
                     resource: resourceName(item.resource),
                     due: due !== undefined ? m.backlogDue({ weekday: words.weekday(due), day: words.number(due.getUTCDate()) }) : undefined,
                 });

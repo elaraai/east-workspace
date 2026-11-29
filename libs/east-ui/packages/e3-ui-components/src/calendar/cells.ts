@@ -76,6 +76,7 @@ import {
 } from "../shared/schedule/cells.js";
 import { draftAdds } from "../shared/schedule/drafted-rows.js";
 import type { ScheduleEditing, ScheduleEventDraftsValue } from "../shared/schedule/editing.js";
+import { timeRange } from "../shared/schedule/instant.js";
 import type { CalendarKind, CalendarRange } from "./model.js";
 import { CALENDAR_PAGE_SIZE, pagedRowAt, type CalendarPagedValue, type CalendarPagedView, type CalendarPages } from "./pages.js";
 import type { CalendarEventPart } from "./window.js";
@@ -254,11 +255,12 @@ export function useCalendarCells(args: CalendarCellsArgs): ScheduleCellsRead {
     const from = range.from.getTime();
     const to = range.to.getTime();
     const over = useMemo(() => ({ from: new Date(from), to: new Date(to) }), [from, to]);
+    const scheduleOver = useMemo(() => timeRange(over.from, over.to), [over]);
     const buckets = useMemo(() => (bucket === undefined ? [] : calendarBuckets(over, bucket)), [over, bucket]);
     // The window is a period: a read for another is a step, and none of a windowed kind's rows of the last draws under it.
     const period = `${from}\u0000${to}`;
     return useScheduleCells({
-        host: "Calendar", kinds: cellKinds, resources, paged, range: over, period, buckets, resolution: bucket, drafts, span,
+        host: "Calendar", kinds: cellKinds, resources, paged, range: scheduleOver, period, buckets, resolution: bucket, drafts, span,
         landed: editing?.landed, shown: editing?.shown,
     });
 }

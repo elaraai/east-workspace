@@ -44,18 +44,18 @@
  */
 
 import {
-    ArrayType, BooleanType, DateTimeType, DictType, East, FloatType, FunctionType, IntegerType, OptionType, SetType,
+    ArrayType, BooleanType, DictType, East, FloatType, FunctionType, IntegerType, OptionType, SetType,
     StringType, StructType, none, printFor, some, variant,
     type BlockBuilder, type EastType, type ExprType,
 } from "@elaraai/east";
 import { IconType, PickStateType } from "@elaraai/east-ui";
-import { PlanEventItemType, PlanEventKindType, ScheduleCellReadType, ScheduleDraftsType, ScheduleEventRefType, ScheduleStatusType } from "../schedule/types.js";
+import { PlanEventItemType, PlanEventKindType, ScheduleCellReadType, ScheduleDraftsType, ScheduleEventRefType, ScheduleInstantType, ScheduleStatusType } from "../schedule/types.js";
 import type { ScheduleEventKind } from "../schedule/events.js";
 import { PlanEventShadeType, shadedKind } from "./shade.js";
 // The shade a bucket draws past the cap, given on as ever (#1039).
 export { PlanEventShadeType } from "./shade.js";
 import {
-    PlanBlockType, PlanBlocksType, PlanBucketEventType, PlanChipType, PlanDrawType, PlanEventMarkKindType, PlanEventMarkType, PlanLaneType,
+    PlanBlockType, PlanBlocksType, PlanBucketEventType, PlanChipType, PlanDrawType, PlanEventMarkKindType, PlanEventMarkType, PlanInstantType, PlanLaneType,
     PlanRollupType, PlanRowIdType, PlanRowType, PlanRowsCollectionType, PlanRunType, PlanStatusType, type PlanDrawLiteral,
 } from "./types.js";
 import { planGutter, planRow } from "./assemble.js";
@@ -103,10 +103,10 @@ export const PlanEventShadingType = DictType(StringType, DictType(StringType, Ar
 export type PlanEventShadingType = typeof PlanEventShadingType;
 
 /**
- * One event placed on a row: the event as Plan draws it, its two times (an
+ * One event placed on a row: the event as Plan draws it, its two endpoints (an
  * event drawn has both), and its kind's icon.
  */
-const PlacedType = StructType({ item: PlanEventItemType, start: DateTimeType, end: DateTimeType, icon: IconType });
+const PlacedType = StructType({ item: PlanEventItemType, start: ScheduleInstantType, end: ScheduleInstantType, icon: IconType });
 
 /** The events placed on one row. */
 const PlacedListType = ArrayType(PlacedType);
@@ -137,7 +137,7 @@ export type PlanEventPlacedType = typeof PlanEventPlacedType;
  *   where it names a row; `whole`, the canvas's every row at hand, the Unassigned rows after them
  */
 export const PlanEventSeamType = StructType({
-    placed: FunctionType([DateTimeType, DateTimeType, PlanEventDraftsType, PickStateType, PlanEventReadsType], OptionType(PlanEventPlacedType)),
+    placed: FunctionType([ScheduleInstantType, ScheduleInstantType, PlanEventDraftsType, PickStateType, PlanEventReadsType], OptionType(PlanEventPlacedType)),
     place: FunctionType([PlanBlocksType, PlanEventPlacedType, PlanEventShadingType, PickStateType, BooleanType], PlanBlocksType),
 });
 
@@ -300,14 +300,21 @@ const warningOf = East.function([OptionType(ScheduleStatusType)], OptionType(Pla
     return out;
 });
 
+/** Lifts a Schedule instant (`time` or `number`) onto Plan's axis instant. */
+const toPlanInstant = East.function([ScheduleInstantType], PlanInstantType, (_$, point) => point.match({
+    time: (_$2, t) => East.value(variant("time", t), PlanInstantType),
+    number: (_$2, n) => East.value(variant("number", n), PlanInstantType),
+}));
+
 /** The events as bars. */
 const placedRuns = East.function([PlacedListType], ArrayType(PlanRunType), ($, list) => {
     const keyOf = $.const(elementKey);
     const ring = $.const(warningOf);
+    const instant = $.const(toPlanInstant);
     return list.map(($2, p) => East.value({
         key: keyOf(p.item),
-        start: variant("time", p.start),
-        end: variant("time", p.end),
+        start: instant(p.start),
+        end: instant(p.end),
         label: p.item.title,
         quantity: p.item.quantity,
         state: p.item.state,
@@ -322,9 +329,10 @@ const placedRuns = East.function([PlacedListType], ArrayType(PlanRunType), ($, l
 const placedTiles = East.function([PlacedListType], ArrayType(PlanBucketEventType), ($, list) => {
     const keyOf = $.const(elementKey);
     const ring = $.const(warningOf);
+    const instant = $.const(toPlanInstant);
     return list.map(($2, p) => East.value({
         key: keyOf(p.item),
-        at: variant("time", p.start),
+        at: instant(p.start),
         lane: p.item.lane,
         label: some(p.item.title),
         icon: some(p.icon),
@@ -343,10 +351,11 @@ const placedTiles = East.function([PlacedListType], ArrayType(PlanBucketEventTyp
 const placedChips = East.function([PlacedListType], ArrayType(PlanChipType), ($, list) => {
     const keyOf = $.const(elementKey);
     const ring = $.const(warningOf);
+    const instant = $.const(toPlanInstant);
     return list.map(($2, p) => East.value({
         key: keyOf(p.item),
-        from: variant("time", p.start),
-        to: variant("time", p.end),
+        from: instant(p.start),
+        to: instant(p.end),
         label: p.item.title,
         state: p.item.state,
         status: ring(p.item.status),
@@ -359,12 +368,13 @@ const placedChips = East.function([PlacedListType], ArrayType(PlanChipType), ($,
 const placedMarks = East.function([PlacedListType], ArrayType(PlanEventMarkType), ($, list) => {
     const keyOf = $.const(elementKey);
     const ring = $.const(warningOf);
+    const instant = $.const(toPlanInstant);
     return list.map(($2, p) => {
         const kind = $2.let(variant("milestone", null), PlanEventMarkKindType);
         $2.if(ring(p.item.status).hasTag("some"), ($3) => { $3.assign(kind, variant("exception", null)); });
         return East.value({
             key: keyOf(p.item),
-            at: variant("time", p.start),
+            at: instant(p.start),
             kind,
             status: none,
             icon: some(p.icon),
@@ -524,7 +534,7 @@ export function createEventSeam(
         return parent === undefined ? [] : [[slot, parent] as const];
     }));
     const placed = East.function(
-        [DateTimeType, DateTimeType, PlanEventDraftsType, PickStateType, PlanEventReadsType], OptionType(PlanEventPlacedType),
+        [ScheduleInstantType, ScheduleInstantType, PlanEventDraftsType, PickStateType, PlanEventReadsType], OptionType(PlanEventPlacedType),
         ($, from, to, drafts, hiding, given) => {
             const result = $.let(none, OptionType(PlanEventPlacedType));
             const rowKeyOf = $.const(childRowKey);

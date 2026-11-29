@@ -24,7 +24,7 @@
 
 import {
     Expr,
-    type BooleanType, type DateTimeType, type EastType, type ExprType, type FunctionType, type NullType, type OptionType, type StringType, type StructType,
+    type BooleanType, type DateTimeType, type EastType, type ExprType, type FloatType, type FunctionType, type NullType, type OptionType, type StringType, type StructType,
     type SubtypeExprOrValue, type VariantType,
 } from "@elaraai/east";
 import type { UIComponentType } from "@elaraai/east-ui";
@@ -131,14 +131,17 @@ export interface ScheduleCaseKindBase<K extends EastType, R extends StructType, 
  * @typeParam V - What the case holds
  */
 export interface ScheduleCaseSpanKind<K extends EastType, R extends StructType, V extends EastType> extends ScheduleCaseKindBase<K, R, V> {
-    /** The field an event starts at: a DateTime, or an Option of one, which gives the kind a backlog. */
+    /** The field an event starts at: a DateTime or Float, or an Option of one, which gives the kind a backlog. */
     start: ScheduleInstantField<R>;
     /** The field an event ends at: of the start's type. */
     end: ScheduleInstantField<R>;
     /** How it draws — bars (`"span"`, the default), tiles in bucket cells, chips over whole buckets, or marks at its start. */
     draw?: PlanDrawLiteral;
-    /** For Option times: how long an unscheduled row takes, and when it is due, each of the row, its key and the case's value. */
-    backlog?: { duration: ScheduleCaseAccessor<K, R, V, ScheduleDurationType>; due?: ScheduleCaseAccessor<K, R, V, OptionType<DateTimeType>> };
+    /** For Option times/numbers: how long an unscheduled row takes, and when it is due, each of the row, its key and the case's value. */
+    backlog?: {
+        duration: ScheduleCaseAccessor<K, R, V, ScheduleDurationType> | ScheduleCaseAccessor<K, R, V, FloatType>;
+        due?: ScheduleCaseAccessor<K, R, V, OptionType<DateTimeType>>;
+    };
     /** The presets the library lists: each makes a row of the kind's case. */
     templates?: readonly ScheduleTemplate<StructType>[] | ScheduleTemplates<StructType>;
 }
@@ -151,7 +154,7 @@ export interface ScheduleCaseSpanKind<K extends EastType, R extends StructType, 
  * @typeParam V - What the case holds
  */
 export interface ScheduleCaseInstantKind<K extends EastType, R extends StructType, V extends EastType> extends ScheduleCaseKindBase<K, R, V> {
-    /** The DateTime field an event is at, in place of `start` and `end`. */
+    /** The DateTime or Float field an event is at, in place of `start` and `end`. */
     at: ScheduleAtField<R>;
     /** How it draws — marks (the default) or tiles in bucket cells. */
     draw?: "buckets" | "marks";
@@ -284,6 +287,7 @@ export function scheduleEventKinds<
     }
     const out: Record<string, ScheduleEventKind<EastType, EastType>> = {};
     let sharedRef: { readonly tag: string; readonly start: string; readonly end: string; readonly resource: string | undefined } | undefined;
+    let axisRef: { readonly tag: string; readonly axis: "time" | "number"; readonly field: string } | undefined;
     for (const [tag, config] of given) {
         if (known !== undefined && !Object.hasOwn(known, tag)) {
             throw new Error(`${where}: "${tag}" is no case of "${field}" (${Object.keys(known).join(", ")})`);
@@ -320,6 +324,12 @@ export function scheduleEventKinds<
         // A key left undefined is no option given.
         for (const key of Object.keys(kind)) if (kind[key] === undefined) delete kind[key];
         const built = scheduleCaseEvents(record, kind, { field, tag });
+        if (axisRef === undefined) {
+            axisRef = { tag, axis: built.axis, field: built.times.start };
+        } else if (axisRef.axis !== built.axis) {
+            throw new Error(`${where}: cases "${axisRef.tag}" ("${axisRef.field}", ${axisRef.axis === "time" ? "DateTime" : "Float"}) and "${tag}" ` +
+                `("${built.times.start}", ${built.axis === "time" ? "DateTime" : "Float"}) mix time and number fields — every case of one record must sit on the same axis`);
+        }
         // Cases sharing a paged source read through the same interval, series, summary and totals indexes, so they
         // must agree on their time fields and resource field.
         if (shared?.source !== undefined) {

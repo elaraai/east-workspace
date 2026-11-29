@@ -6,7 +6,8 @@
  * Shared UTC boundaries — a day's start, a week's, and whether two instants fall on one day — and the one test of a place
  * in time against a window.
  */
-import { DateTimeType, compareFor, type option } from "@elaraai/east";
+import { DateTimeType, compareFor, isVariant, type option } from "@elaraai/east";
+import { asTimeInstant, compareScheduleInstant, type ScheduleInstantValue } from "./instant.js";
 
 /** A day, in milliseconds. */
 export const DAY = 86_400_000;
@@ -59,6 +60,31 @@ export function meetsWindow(start: Date, end: Date | undefined, from: Date, to: 
 }
 
 /**
+ * Whether a schedule position (time or number) meets a half-open window `[from, to)` on the same axis.
+ *
+ * @param start - Where it starts
+ * @param end - Where it ends; `undefined` for an instant
+ * @param from - The window's start
+ * @param to - The window's end, which it does not hold
+ * @returns Whether the window holds it
+ */
+export function meetsInstantWindow(
+    start: ScheduleInstantValue,
+    end: ScheduleInstantValue | undefined,
+    from: ScheduleInstantValue,
+    to: ScheduleInstantValue,
+): boolean {
+    if (start.type !== from.type || from.type !== to.type) return false;
+    if (compareScheduleInstant(start, to) >= 0) return false;
+    return end !== undefined && end.type === start.type && compareScheduleInstant(end, start) > 0
+        ? compareScheduleInstant(end, from) > 0
+        : compareScheduleInstant(start, from) >= 0;
+}
+
+type PlacedDate = { readonly start: option<Date>; readonly end: option<Date> };
+type PlacedInstant = { readonly start: option<ScheduleInstantValue>; readonly end: option<ScheduleInstantValue> };
+
+/**
  * Whether an event's place in time falls outside a half-open window
  * (east-workspace#1622, rule 11): it meets no part of it ({@link meetsWindow}).
  * An event with no place — a backlog row, or one not read — counts as inside.
@@ -67,8 +93,20 @@ export function meetsWindow(start: Date, end: Date | undefined, from: Date, to: 
  * @param window - The window: `from`, and `to`, which it does not hold
  * @returns Whether it falls outside
  */
-export function placedOutside(placed: { readonly start: option<Date>; readonly end: option<Date> } | undefined,
-    window: { readonly from: Date; readonly to: Date }): boolean {
+export function placedOutside(
+    placed: PlacedDate | PlacedInstant | undefined,
+    window: { readonly from: Date; readonly to: Date },
+): boolean {
     if (placed === undefined || placed.start.type !== "some") return false;
-    return !meetsWindow(placed.start.value, placed.end.type === "some" ? placed.end.value : undefined, window.from, window.to);
+    const s = placed.start.value;
+    const e = placed.end.type === "some" ? placed.end.value : undefined;
+    if (isVariant(s)) {
+        return !meetsInstantWindow(
+            s,
+            e !== undefined && isVariant(e) ? e : undefined,
+            asTimeInstant(window.from),
+            asTimeInstant(window.to),
+        );
+    }
+    return !meetsWindow(s, e !== undefined && !isVariant(e) ? e : undefined, window.from, window.to);
 }

@@ -18,7 +18,7 @@
  * @packageDocumentation
  */
 import {
-    ArrayType, BlobType, DateTimeType, DictType, East, Expr, FunctionType, IntegerType, OptionType, StringType, StructType,
+    ArrayType, BlobType, DateTimeType, DictType, East, Expr, FloatType, FunctionType, IntegerType, OptionType, StringType, StructType,
     isSubtype, isTypeEqual, none, some, variant, type BlockBuilder, type BooleanType, type EastType, type ExprType, type SubtypeExprOrValue,
 } from "@elaraai/east";
 import {
@@ -179,6 +179,29 @@ function intervalIndex($: BlockBuilder<EastType>, config: ExprType<RecordSliceCo
 }
 
 /**
+ * A plain range index on a numeric field, scanned in a read's block: an index
+ * (neither interval, area, series, summary nor entries) whose indexed fields
+ * include `field` and do not fan out over it as a Set.
+ */
+function numericRangeIndex($: BlockBuilder<EastType>, config: ExprType<RecordSliceConfigType>, field: string): ExprType<BooleanType> {
+    const supported = $.let(false);
+    $.for(config.indexes, ($2, index) => {
+        const plain = $2.const(index.interval.hasTag("none")
+            .and(() => index.area.hasTag("none"))
+            .and(() => index.series.hasTag("none"))
+            .and(() => index.summary.hasTag("none"))
+            .and(() => index.entries.not())
+            .and(() => index.sets.has(field).not()));
+        $2.if(plain, ($3) => {
+            $3.for(index.fields, ($4, f) => {
+                $4.if(f.equal(field), ($5) => { $5.assign(supported, true); });
+            });
+        });
+    });
+    return supported;
+}
+
+/**
  * The read of a window `[from, to)` on a field, built in a read's block — a
  * window's read and its count build it alike, so they ask the same searches:
  * on the field, the window's half-open range, printed as the field's values
@@ -187,17 +210,26 @@ function intervalIndex($: BlockBuilder<EastType>, config: ExprType<RecordSliceCo
  * exact values choice on the field standing for the window; with none given, a
  * reference record's (#1551), the window alone. No read by area (#1432).
  */
-function windowWhere(
-    $: BlockBuilder<EastType>, field: string | ExprType<StringType>, from: ExprType<DateTimeType>, to: ExprType<DateTimeType>,
+function windowWhere<C extends DateTimeType | FloatType>(
+    $: BlockBuilder<EastType>, coordType: C, field: string | ExprType<StringType>, from: ExprType<C>, to: ExprType<C>,
     optional: ExprType<BooleanType>, choices: ExprType<typeof RecordSliceWhereType> | undefined, backlog: boolean,
 ): ExprType<typeof RecordSliceReadType> {
     const time = $.let(variant("range", { from: East.print(from), to: East.print(to) }), RecordSliceChoiceType);
+    const isFloat = isTypeEqual(coordType, FloatType);
     $.if(optional, $2 => {
-        const start = $2.const(some(from), OptionType(DateTimeType));
-        const end = $2.const(some(to), OptionType(DateTimeType));
-        $2.assign(time, variant("range", { from: East.print(start), to: East.print(end) }));
+        if (isFloat) {
+            const start = $2.const(some(from as ExprType<FloatType>), OptionType(FloatType));
+            const end = $2.const(some(to as ExprType<FloatType>), OptionType(FloatType));
+            $2.assign(time, variant("range", { from: East.print(start), to: East.print(end) }));
+        } else {
+            const start = $2.const(some(from as ExprType<DateTimeType>), OptionType(DateTimeType));
+            const end = $2.const(some(to as ExprType<DateTimeType>), OptionType(DateTimeType));
+            $2.assign(time, variant("range", { from: East.print(start), to: East.print(end) }));
+        }
     });
-    if (backlog) $.assign(time, variant("values", [East.print(East.value(none, OptionType(DateTimeType)))]));
+    if (backlog) {
+        $.assign(time, variant("values", [East.print(isFloat ? East.value(none, OptionType(FloatType)) : East.value(none, OptionType(DateTimeType)))]));
+    }
     const where = $.let(new Map(), RecordSliceWhereType);
     if (choices !== undefined) {
         $.for(choices, ($2, choice, name) => {
@@ -219,11 +251,12 @@ function windowWhere(
  * the source's choices but its start field's and, on the start field, the
  * window's half-open range — or, for a backlog, the start Unset; exact start
  * values a choice holds stand for a window ({@link windowWhere}). Refused as
- * it is read when the source's range is not the start field, or it declares no
- * interval index from the start to the end.
+ * it is read when the source's range is not the start field, or (on a time
+ * axis) it declares no interval index from the start to the end, or (on a
+ * number axis) no plain index on the start field.
  */
-function windowRead(
-    $: BlockBuilder<EastType>, source: Source, from: ExprType<DateTimeType>, to: ExprType<DateTimeType>,
+function windowRead<C extends DateTimeType | FloatType>(
+    $: BlockBuilder<EastType>, coordType: C, source: Source, from: ExprType<C>, to: ExprType<C>,
     start: string, end: string, optional: boolean, backlog: boolean, label: string,
 ): ExprType<typeof RecordSliceReadType> {
     const config = $.const(source.config);
@@ -231,11 +264,18 @@ function windowRead(
     $.if(config.range.match({ none: () => true, some: (_$2, field) => field.notEqual(start) }), $2 => {
         $2.error(`${label}: set the record Slice range to '${start}' so navigation and filters share one window`);
     });
-    const index = intervalIndex($, config, start, end);
-    $.if(index.supported.not(), $2 => { $2.error(`${label}: declare an interval index for ${start} and ${end} to preserve overlapping events`); });
+    if (isTypeEqual(coordType, FloatType)) {
+        const supported = numericRangeIndex($, config, start);
+        $.if(supported.not(), $2 => {
+            $2.error(`${label}: declare an index on "${start}" (index.on(["${start}"])) and list it in Data.bindPaged's indexes to read numeric events by window`);
+        });
+    } else {
+        const index = intervalIndex($, config, start, end);
+        $.if(index.supported.not(), $2 => { $2.error(`${label}: declare an interval index for ${start} and ${end} to preserve overlapping events`); });
+    }
     const state = $.const(read());
     const optionalStart = $.const(optional);
-    return windowWhere($, start, from, to, optionalStart, state.where, backlog);
+    return windowWhere($, coordType, start, from, to, optionalStart, state.where, backlog);
 }
 
 /**
@@ -250,27 +290,30 @@ function windowRead(
  * @param row - Record row type.
  * @param start - Interval start field.
  * @param end - Interval end field (the same field for an instant).
- * @param optional - Whether the time fields admit backlog rows.
+ * @param optional - Whether the time/number fields admit backlog rows.
  * @param backlog - Read Unset starts instead of a scheduled interval.
  * @param label - Kind name used by authoring errors.
  * @param cap - The most events a window is read with ({@link SCHEDULE_EVENT_CAP}): counted first, and past it the read
  *   answers `none`, reading no page; no cap, every window is read. A backlog is read whole, whatever the cap.
+ * @param coordType - Axis coordinate type (`DateTimeType` or `FloatType`).
  * @returns A window reader compatible with the existing Schedule seams; refused as it reads when the source's range is
- *   not the start field, or it declares no interval index from the start to the end.
+ *   not the start field, or it declares no supporting index.
  * @throws {Error} When the source is not a record Slice over this event record with joined rows.
  */
-export function scheduleRecordWindow(part: ScheduleKindPart, slot: string, key: EastType, row: EastType, start: string, end: string,
-    optional: boolean, backlog: boolean, label: string, cap?: number): ExprType<FunctionType<[DateTimeType, DateTimeType], OptionType<DictType<EastType, EastType>>>> {
+export function scheduleRecordWindow<C extends DateTimeType | FloatType = DateTimeType>(
+    part: ScheduleKindPart, slot: string, key: EastType, row: EastType, start: string, end: string,
+    optional: boolean, backlog: boolean, label: string, cap?: number, coordType: C = DateTimeType as C,
+): ExprType<FunctionType<[C, C], OptionType<DictType<EastType, EastType>>>> {
     const entriesType = checkedSource(part, slot, key, row, label);
     const Held = DictType(key, row);
-    return East.function([DateTimeType, DateTimeType], OptionType(Held), ($, from, to) => {
+    return East.function([coordType, coordType], OptionType(Held), ($, from, to) => {
         // The source as the builder bound it, its members read here: the reader captures the source alone.
         const source = $.const(part as unknown as Source);
         const countWhere = $.const(source.countWhere);
         const pageWhere = $.const(source.pageWhere);
         const id = $.const(source.data.id);
         const revision = $.const(source.data.revision);
-        const window = windowRead($ as unknown as BlockBuilder<EastType>, source, from, to, start, end, optional, backlog, label);
+        const window = windowRead($ as unknown as BlockBuilder<EastType>, coordType, source, from as ExprType<C>, to as ExprType<C>, start, end, optional, backlog, label);
         const result = $.let(none, OptionType(Held));
         // The window's entries, read a page at a time once their count is known: the rows by their keys.
         const read = ($b: BlockBuilder<EastType>) => {
@@ -296,7 +339,7 @@ export function scheduleRecordWindow(part: ScheduleKindPart, slot: string, key: 
             });
         }
         return result;
-    }) as unknown as ExprType<FunctionType<[DateTimeType, DateTimeType], OptionType<DictType<EastType, EastType>>>>;
+    }) as unknown as ExprType<FunctionType<[C, C], OptionType<DictType<EastType, EastType>>>>;
 }
 
 /**
@@ -342,7 +385,7 @@ export function scheduleReferenceWindow(part: ScheduleKindPart, row: EastType, l
                 "declare index.interval({ from: \"<its start field>\", to: \"<its end field>\" }) among the record's indexes and list it in Data.bindPaged's indexes");
         });
         // The window alone, on the range's field, as a kind's window is printed: no choice of the source's narrows what the check reads.
-        const window = windowWhere($ as unknown as BlockBuilder<EastType>, field, from, to, index.optional, undefined, false);
+        const window = windowWhere($ as unknown as BlockBuilder<EastType>, DateTimeType, field, from, to, index.optional, undefined, false);
         const result = $.let(none, OptionType(Held));
         // The window's rows, read a page at a time once their count is known, each kept as its row's bytes.
         $.match(recordSliceReadPlatform([entriesType], id, revision, countWhere, pageWhere, window), {
@@ -377,12 +420,14 @@ export function scheduleReferenceWindow(part: ScheduleKindPart, row: EastType, l
  *   count is in flight. Refused as it counts, as the window's read is.
  * @throws {Error} When the source is not a record Slice over this event record with joined rows.
  */
-export function scheduleRecordCount(part: ScheduleKindPart, slot: string, key: EastType, row: EastType, start: string, end: string,
-    optional: boolean, label: string): ExprType<FunctionType<[DateTimeType, DateTimeType], OptionType<IntegerType>>> {
+export function scheduleRecordCount<C extends DateTimeType | FloatType = DateTimeType>(
+    part: ScheduleKindPart, slot: string, key: EastType, row: EastType, start: string, end: string,
+    optional: boolean, label: string, coordType: C = DateTimeType as C,
+): ExprType<FunctionType<[C, C], OptionType<IntegerType>>> {
     checkedSource(part, slot, key, row, label);
-    return East.function([DateTimeType, DateTimeType], OptionType(IntegerType), ($, from, to) => {
+    return East.function([coordType, coordType], OptionType(IntegerType), ($, from, to) => {
         const source = $.const(part as unknown as Source);
         const countWhere = $.const(source.countWhere);
-        return countWhere(windowRead($ as unknown as BlockBuilder<EastType>, source, from, to, start, end, optional, false, label));
-    }) as unknown as ExprType<FunctionType<[DateTimeType, DateTimeType], OptionType<IntegerType>>>;
+        return countWhere(windowRead($ as unknown as BlockBuilder<EastType>, coordType, source, from as ExprType<C>, to as ExprType<C>, start, end, optional, false, label));
+    }) as unknown as ExprType<FunctionType<[C, C], OptionType<IntegerType>>>;
 }

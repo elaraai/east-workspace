@@ -75,5 +75,16 @@ export function durationMinutes(step: ScheduleDurationValue): number {
         days: (n) => n * 1_440,
         weeks: (n) => n * 10_080,
         months: (n) => n * 43_200,
+        units: () => 0,
     }));
+}
+
+/**
+ * A numeric duration in axis units: returns the Float for `units`, or `0` for time steps.
+ *
+ * @param step - The duration
+ * @returns Its numeric axis units
+ */
+export function durationUnits(step: ScheduleDurationValue): number {
+    return step.type === "units" ? step.value : 0;
 }

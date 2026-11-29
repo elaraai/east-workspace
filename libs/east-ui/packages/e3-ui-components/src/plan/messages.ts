@@ -321,6 +321,8 @@ export interface PlanMessages extends EditingMessages, TimeMessages, PagedLoadin
     inspectorDuplicateBusy: () => string;
     /** A step of the bulk edit's shift in time — `−1 d`, `+1 h`. */
     inspectorShift: (p: { by: -1 | 1; unit: "day" | "hour" }) => string;
+    /** A step of the bulk edit's shift on a number axis — `−1`, `+1`. */
+    inspectorShiftStep: (p: { by: -1 | 1; step: string }) => string;
     /** The bulk edit's shift in time: its steps' group's name. */
     inspectorShiftLabel: () => string;
     /** A row's measures at the bucket a click on its plot named — `At Tue, Oct 20`: `bucket` in the axis's words. */
@@ -815,6 +817,7 @@ export const planMessages: PlanMessages = {
     inspectorDuplicateLocked: () => "Locked: can't be duplicated",
     inspectorDuplicateBusy: () => "Can't duplicate right now",
     inspectorShift: ({ by, unit }) => `${by < 0 ? "−" : "+"}1 ${unit === "day" ? "d" : "h"}`,
+    inspectorShiftStep: ({ by, step }) => `${by < 0 ? "−" : "+"}${step}`,
     inspectorShiftLabel: () => "Shift",
     inspectorAt: ({ bucket }) => `At ${bucket}`,
     inspectorNoBucket: () => "Click the row's plot to read its measures at that bucket.",

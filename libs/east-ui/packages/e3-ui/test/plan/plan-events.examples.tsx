@@ -2894,3 +2894,151 @@ export const planPrintWorksRecords = example({
     inputs: [],
 });
 
+// ============================================================================
+// planNumberAxisEvents — event kinds on a number axis (batches, samples, treatments)
+// ============================================================================
+
+/** A lab batch: a resource row on the numeric day axis. */
+export const LabBatch = StructType({ name: StringType });
+
+/** An instant sample drawn from a batch at a fractional day number. */
+export const LabSample = StructType({
+    batch: StringType,
+    day: FloatType,
+    title: StringType,
+    reading: OptionType(FloatType),
+    note: StringType,
+});
+
+/** A treatment span applied to a batch from `start` to `end` in days. */
+export const LabTreatment = StructType({
+    batch: StringType,
+    start: FloatType,
+    end: FloatType,
+    title: StringType,
+    rate: OptionType(FloatType),
+});
+
+/** A treatment preset in the library: its name, duration in days (axis units), and own fields. */
+export const LabTreatmentTemplate = StructType({
+    name: StringType,
+    days: FloatType,
+    values: StructType({ title: StringType, rate: OptionType(FloatType) }),
+});
+
+/** The batches: Batch A and Batch B. */
+export const planLabBatches = e3.record("plan_lab_batches", DictType(StringType, LabBatch), {
+    initial: new Map([
+        ["A", { name: "Batch A" }],
+        ["B", { name: "Batch B" }],
+    ]),
+});
+
+/** The samples on Batch A: at 1.5, 2.25 (Day 2), and 8.0 (past now = 7.44). */
+export const planLabSamples = e3.record("plan_lab_samples", DictType(StringType, LabSample), {
+    initial: new Map([
+        ["S-1", { batch: "A", day: 1.5, title: "Baseline", reading: some(11.4), note: "Initial pull" }],
+        ["S-2", { batch: "A", day: 2.25, title: "Day 2 assay", reading: some(14.2), note: "Mid-cycle check" }],
+        ["S-3", { batch: "A", day: 8.0, title: "Post-now check", reading: none, note: "Scheduled follow-up" }],
+    ]),
+    indexes: (index) => ({
+        plan_lab_samples_by_day: index.on(["day"]),
+    }),
+    mutations: (mutation) => ({
+        patch: mutation.patch(),
+    }),
+});
+
+/** The treatments on Batch B: one spanning day 3.0 to 5.5. */
+export const planLabTreatments = e3.record("plan_lab_treatments", DictType(StringType, LabTreatment), {
+    initial: new Map([
+        ["T-1", { batch: "B", start: 3.0, end: 5.5, title: "Nutrient feed", rate: some(2.5) }],
+    ]),
+    indexes: (index) => ({
+        plan_lab_treatments_by_start: index.on(["start"]),
+    }),
+    mutations: (mutation) => ({
+        patch: mutation.patch(),
+    }),
+});
+
+/** The treatment presets for the library's Events tab. */
+export const planLabTreatmentTemplates = e3.record("plan_lab_treatment_templates", DictType(StringType, LabTreatmentTemplate), {
+    initial: new Map([
+        ["feed", { name: "Nutrient feed", days: 2.5, values: { title: "Nutrient feed", rate: some(2.5) } }],
+        ["wash", { name: "Buffer wash", days: 1.5, values: { title: "Buffer wash", rate: some(1.0) } }],
+    ]),
+    indexes: (index) => ({
+        plan_lab_treatment_templates_by_name: index.on(["name"]),
+    }),
+});
+
+/**
+ * Event kinds on a number axis: two lab batches over days 0..16 (step 1, now
+ * 7.44), with instant samples (`at: "day"`, Float) on Batch A at 1.5, 2.25 and
+ * 8.0, and treatment spans (`start`..`end`, Float) on Batch B from 3.0 to 5.5.
+ * Samples and treatments select into the inspector, edit through their record
+ * patch mutations, drag by step preserving fractional offsets (2.25 → 3.25),
+ * and create new treatments by dropping cards from the Events library tab.
+ */
+export const planNumberAxisEvents = example({
+    keywords: [
+        "Plan", "Plan.axis.number", "number axis", "numeric", "Schedule.events", "event kinds", "Float", "at", "start", "end",
+        "Plan.series.resources", "Plan.library.events", "Schedule.templates", "duration", "units", "inspector", "Record.bind",
+        "e3.record", "mutation.patch", "samples", "treatments", "batches",
+    ],
+    description: "Event kinds on a number axis — batches A and B over days 0..16 (step 1, now 7.44), with instant Float samples (at 1.5, 2.25 and 8.0) and Float treatment spans (3.0 to 5.5) bound with their patch mutations, editable in the inspector, draggable by step preserving fractional offsets, and creatable from numeric-duration library templates",
+    fn: East.function([], UIComponentType, (_$) => (
+        <Reactive>{$ => {
+            const batches = $.let(Record.bind(planLabBatches, []));
+            const samples = $.let(Record.bind(planLabSamples));
+            const treatments = $.let(Record.bind(planLabTreatments));
+            const templates = $.let(Data.bind(planLabTreatmentTemplates));
+            const slice = $.let(Slice.bindRecords("ex.planNumberAxisEvents", {
+                treatmentTemplates: { source: Data.bindPaged(planLabTreatmentTemplates, { indexes: ["plan_lab_treatment_templates_by_name"] }) },
+            }));
+            return (
+                <Box width="100%" height="560px">
+                    <Plan
+                        id="days"
+                        inspector
+                        slice={{ slice }}
+                        axis={Plan.axis.number({ window: { min: 0, max: 16 }, step: 1, now: 7.44 })}
+                        data={batches.read()}
+                        series={[Plan.series.resources(LabBatch, { key: "batches", title: "Batches", label: (b) => b.name })]}
+                        events={{
+                            sample: Schedule.events(samples, {
+                                name: "Sample", icon: "flask",
+                                title: "title", at: "day",
+                                resource: { field: "batch", of: "batches" },
+                                fields: {
+                                    reading: Schedule.field.number({ label: "Reading" }),
+                                    note: Schedule.field.text({ label: "Note" }),
+                                },
+                            }),
+                            treatment: Schedule.events(treatments, {
+                                name: "Treatment", icon: "droplet",
+                                title: "title", start: "start", end: "end",
+                                resource: { field: "batch", of: "batches" },
+                                fields: {
+                                    rate: Schedule.field.number({ label: "Rate" }),
+                                },
+                                templates: Schedule.templates(templates.read(), {
+                                    name: (t) => t.name,
+                                    duration: (t) => t.days,
+                                    values: (t) => t.values,
+                                    source: "treatmentTemplates",
+                                }),
+                            }),
+                        }}
+                        library={[Plan.library.events()]}
+                        style={{ height: "fill" }}
+                    />
+                </Box>
+            );
+        }}</Reactive>
+    )),
+    inputs: [],
+});
+
+

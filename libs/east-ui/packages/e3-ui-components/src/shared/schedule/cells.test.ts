@@ -46,6 +46,7 @@ import {
 } from "./cells.js";
 import { DraftedStanding } from "./drafted-rows.js";
 import type { ScheduleLanded } from "./editing.js";
+import { asTimeInstant, type ScheduleInstantValue } from "./instant.js";
 
 const day = (text: string) => new Date(`${text}T00:00:00Z`);
 const HOUR = 3_600_000;
@@ -381,17 +382,17 @@ describe("a resource's shading from its summary's totals (#1039)", () => {
 });
 
 describe("a counted kind within the cap (#1039)", () => {
-    const from = day("2026-10-01");
-    const to = day("2026-11-01");
+    const from = asTimeInstant(day("2026-10-01"));
+    const to = asTimeInstant(day("2026-11-01"));
     /** A kind's count that answers `n` over the range it is asked of, and says what it was asked. */
-    const counting = (n: option<bigint>, asked: [Date, Date][]) => (a: Date, b: Date): option<bigint> => {
+    const counting = (n: option<bigint>, asked: [ScheduleInstantValue, ScheduleInstantValue][]) => (a: ScheduleInstantValue, b: ScheduleInstantValue): option<bigint> => {
         asked.push([a, b]);
         return n;
     };
 
     test("ten thousand events in the range are within it, one more past it — counted over the range it is asked of", () => {
         expect(SCHEDULE_EVENT_CAP).toBe(10_000);
-        const asked: [Date, Date][] = [];
+        const asked: [ScheduleInstantValue, ScheduleInstantValue][] = [];
         expect(scheduleWithinCap(counting(some(10_000n), asked), from, to)).toEqual(some(true));
         expect(scheduleWithinCap(counting(some(10_001n), asked), from, to)).toEqual(some(false));
         expect(scheduleWithinCap(counting(some(0n), asked), from, to)).toEqual(some(true));

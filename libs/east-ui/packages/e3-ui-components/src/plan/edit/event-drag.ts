@@ -50,14 +50,17 @@
  */
 
 import { useMemo, useRef } from "react";
-import { DateTimeType, OptionType, StringType, equalFor, none, some, variant, type ValueTypeOf, type option } from "@elaraai/east";
+import { OptionType, StringType, equalFor, none, some, variant, type ValueTypeOf, type option } from "@elaraai/east";
 import { ScheduleResourceRefType, type PlanPayloadType, type planKeys } from "@elaraai/e3-ui/internal";
 import { parseEventRef, printEventRef } from "../../shared/schedule/event-ref.js";
 import { getSomeorUndefined, type DragEventValue, type Origin } from "@elaraai/east-ui-components";
-import { durationMinutes } from "../../shared/schedule/due.js";
+import { durationMinutes, durationUnits } from "../../shared/schedule/due.js";
+import {
+    asNumberInstant, asTimeInstant, equalScheduleInstant, instantOfSchedule, scheduleOfInstant, type ScheduleInstantValue,
+} from "../../shared/schedule/instant.js";
 import { moveSpan } from "../../shared/time/drag.js";
 import { backlogLibrary, eventsLibrary, tabLibrary } from "../frame/library.js";
-import { instantKey, timeInstant } from "../instant.js";
+import { instantKey, numberInstant } from "../instant.js";
 import { rowKeyOf, type PlanRowId, type PlanRowValue } from "../model.js";
 import type { RowKey } from "../plan-state.js";
 import { eventRowId, kindRowId, landingResourceOf, landingRowId, landingTargetOf, landingUnderOf, type PlanLandingValue } from "../root/landings.js";
@@ -360,7 +363,6 @@ const TAKEN_QUIETLY: PlanEventVerdict = { allowed: true, caption: undefined, spa
 const MINUTE_MS = 60_000;
 
 const stringEqual = equalFor(StringType);
-const dateEqual = equalFor(DateTimeType);
 const resourceEqual = equalFor(OptionType(ScheduleResourceRefType));
 
 /** A gesture the event kinds refuse, saying why. */
@@ -372,11 +374,6 @@ function refused(caption: string | undefined, span?: PlanSpan): PlanEventGesture
 function refOf(key: string): { readonly kind: string; readonly key: string } | undefined {
     const read = parseEventRef(key);
     return read.success ? read.value : undefined;
-}
-
-/** A time instant's Date; `undefined` for an instant of another arm. */
-function dateOf(t: PlanSpan["start"]): Date | undefined {
-    return t.type === "time" ? t.value : undefined;
 }
 
 /**
@@ -547,11 +544,14 @@ export function usePlanEventDrag(args: PlanEventDragArgs): PlanEventDrop | undef
             const names = landsOnSeries(kind).map((slot) => (a.landings.find((l) => stringEqual(l.key, slot))?.name ?? slot).toLocaleLowerCase(a.words.locale));
             return a.words.m.dropNeeds({ resources: names });
         };
-        /** The day an event starts, and its time when it has one — or the canvas reads hours. */
-        const whenOf = (start: Date): { day: string; time: string | undefined } => {
+        /** The day (or number position) an event starts, and its time when it has one — or the canvas reads hours. */
+        const whenOf = (start: ScheduleInstantValue): { day: string; time: string | undefined } => {
             const a = latest.current;
-            const timed = a.scale?.resolution === "hour" || start.getUTCHours() !== 0 || start.getUTCMinutes() !== 0;
-            return { day: a.words.weekdayDate(start), time: timed ? a.words.time(start) : undefined };
+            if (start.type === "number") {
+                return { day: a.scale?.instantText(numberInstant(start.value)) ?? a.words.number(start.value), time: undefined };
+            }
+            const timed = a.scale?.resolution === "hour" || start.value.getUTCHours() !== 0 || start.value.getUTCMinutes() !== 0;
+            return { day: a.words.weekdayDate(start.value), time: timed ? a.words.time(start.value) : undefined };
         };
         /** The row a kind's event on what a row stands for draws on, when the canvas has it. */
         const rowFor = (kind: PlanEventKindValue, target: PlanEventTarget): RowKey | undefined => {
@@ -614,9 +614,9 @@ export function usePlanEventDrag(args: PlanEventDragArgs): PlanEventDrop | undef
          * Where an event of a kind would land on what a row stands for, as a candidate says it: the resource's own
          * row — its landing row, whichever row beside it the kind draws on — or the kind's Unassigned row, and its times.
          */
-        const landsOn = (kind: PlanEventKindValue, target: PlanEventTarget, start: Date, end: Date, lane?: string | undefined): PlanCandidatePlace => ({
+        const landsOn = (kind: PlanEventKindValue, target: PlanEventTarget, start: ScheduleInstantValue, end: ScheduleInstantValue, lane?: string | undefined): PlanCandidatePlace => ({
             row: target.kind === "resource" ? landingRowId(target.slot, target.path) : kindRowId(kind, { kind: "unassigned", event: kind, draw: target.draw }),
-            lane: laneFor(kind, lane), start: timeInstant(start), end: timeInstant(end),
+            lane: laneFor(kind, lane), start: instantOfSchedule(start), end: instantOfSchedule(end),
         });
         /**
          * The row an event stands on where it keeps its resource, as a candidate says it ({@link eventRowId}): its
@@ -636,10 +636,12 @@ export function usePlanEventDrag(args: PlanEventDragArgs): PlanEventDrop | undef
         /** A card landing: nothing of it an alt-drag copy. */
         const ADD = variant("add", { duplicate: false }) as PlanCandidateValue["gesture"];
 
-        /** The bucket a slot names, its start a Date. */
-        const bucketStart = (slot: string): Date | undefined => {
-            const at = slot === "" ? undefined : fromPlanSlot("time", slot);
-            return at !== undefined ? dateOf(at) : undefined;
+        /** The bucket a slot names, its start as a schedule instant on the current scale's axis. */
+        const bucketStart = (slot: string): ScheduleInstantValue | undefined => {
+            const kind = latest.current.scale?.kind;
+            if (slot === "" || kind === undefined || kind === "ordinal") return undefined;
+            const at = fromPlanSlot(kind, slot);
+            return at !== undefined ? scheduleOfInstant(at) : undefined;
         };
 
         /**
@@ -647,18 +649,25 @@ export function usePlanEventDrag(args: PlanEventDragArgs): PlanEventDrop | undef
          * tab's card makes it from (#1541, U1): from its `at` on a whole day, for its duration, under a key made from
          * `keyFrom`, the kind's own `write` making its row.
          */
-        const planMade = (kind: PlanEventKindValue, target: PlanEventTarget, at: Date,
+        const planMade = (kind: PlanEventKindValue, target: PlanEventTarget, at: ScheduleInstantValue,
             template: Pick<PlanEventKindValue["templates"][number], "key" | "name" | "at" | "duration">,
             keyFrom: string, from: PlanCandidateValue["from"], lane: string | undefined): PlanEventGesture => {
             const a = latest.current;
             const m = a.words.m;
             const where = whereName(target);
-            const clock = getSomeorUndefined(template.at);
-            const start = clock !== undefined && WHOLE_DAYS.includes(a.scale?.resolution ?? "")
-                ? new Date(at.getTime() + (Number(clock.hour) * 60 + Number(clock.minute)) * MINUTE_MS)
+            const start: ScheduleInstantValue = at.type === "time"
+                ? (() => {
+                    const clock = getSomeorUndefined(template.at);
+                    return clock !== undefined && WHOLE_DAYS.includes(a.scale?.resolution ?? "")
+                        ? asTimeInstant(new Date(at.value.getTime() + (Number(clock.hour) * 60 + Number(clock.minute)) * MINUTE_MS))
+                        : at;
+                })()
                 : at;
-            const end = kind.instant ? start : new Date(start.getTime() + durationMinutes(template.duration) * MINUTE_MS);
-            const span = { start: timeInstant(start), end: timeInstant(end) };
+            const end: ScheduleInstantValue = kind.instant ? start
+                : start.type === "number"
+                    ? asNumberInstant(start.value + durationUnits(template.duration))
+                    : asTimeInstant(new Date(start.value.getTime() + durationMinutes(template.duration) * MINUTE_MS));
+            const span = { start: instantOfSchedule(start), end: instantOfSchedule(end) };
             const id = a.editing.mint(kind.key, keyFrom, NONE_MINTED);
             if (id === undefined) return refused(keyWhy() ?? m.dropRefused(), span);
             const gesture = variant("create", { template: template.key, start, end, resource: resourceFor(target) }) as PlanEventGestureValue;
@@ -709,7 +718,7 @@ export function usePlanEventDrag(args: PlanEventDragArgs): PlanEventDrop | undef
                 if (read === undefined) return refused(m.dropCardNeedsEvent({ fields }));
                 const start = getSomeorUndefined(read.item.start);
                 const end = getSomeorUndefined(read.item.end);
-                const span = start !== undefined && end !== undefined ? { start: timeInstant(start), end: timeInstant(end) } : undefined;
+                const span = start !== undefined && end !== undefined ? { start: instantOfSchedule(start), end: instantOfSchedule(end) } : undefined;
                 if (!a.editing.available(kind.key)) return refused(m.dropBusy({ kind: kind.name }), span);
                 // A locked event takes no card (#1541, U9).
                 const held = lockOf(read);
@@ -750,8 +759,11 @@ export function usePlanEventDrag(args: PlanEventDragArgs): PlanEventDrop | undef
             const read = readEvent(kind, ref.key);
             if (read === undefined) return refused(undefined);
             const start = at;
-            const end = kind.instant ? start : new Date(start.getTime() + Number(read.item.minutes) * MINUTE_MS);
-            const span = { start: timeInstant(start), end: timeInstant(end) };
+            const end: ScheduleInstantValue = kind.instant ? start
+                : start.type === "number"
+                    ? asNumberInstant(start.value + read.item.length)
+                    : asTimeInstant(new Date(start.value.getTime() + Number(read.item.minutes) * MINUTE_MS));
+            const span = { start: instantOfSchedule(start), end: instantOfSchedule(end) };
             const gesture = variant("place", { start, end, resource }) as PlanEventGestureValue;
             // A locked event stays in the backlog (#1541, U9).
             const held = lockOf(read);
@@ -793,9 +805,9 @@ export function usePlanEventDrag(args: PlanEventDragArgs): PlanEventDrop | undef
                 const start0 = getSomeorUndefined(read.item.start);
                 const end0 = getSomeorUndefined(read.item.end);
                 if (start0 === undefined || end0 === undefined) return undefined;
-                const span = exact ?? moveSpan(scale, { start: timeInstant(start0), end: timeInstant(end0) }, units, fine);
-                const start = dateOf(span.start);
-                const end = dateOf(span.end);
+                const span = exact ?? moveSpan(scale, { start: instantOfSchedule(start0), end: instantOfSchedule(end0) }, units, fine);
+                const start = scheduleOfInstant(span.start);
+                const end = scheduleOfInstant(span.end);
                 if (start === undefined || end === undefined) return undefined;
                 const resource = follows ? resourceFor(target) : read.item.resource;
                 const gesture = variant("place", { start, end, resource }) as PlanEventGestureValue;
@@ -808,7 +820,7 @@ export function usePlanEventDrag(args: PlanEventDragArgs): PlanEventDrop | undef
                 const sat = getSomeorUndefined(read.item.lane);
                 const into = laneFor(k, lane);
                 const laned = into !== undefined && (sat === undefined || !stringEqual(sat, into));
-                const moved = !dateEqual(start, start0) || !dateEqual(end, end0) || !resourceEqual(resource, read.item.resource) || stepped || laned;
+                const moved = !equalScheduleInstant(start, start0) || !equalScheduleInstant(end, end0) || !resourceEqual(resource, read.item.resource) || stepped || laned;
                 // The row it would be on: the row's own where it follows the drag onto it — for one following it beneath
                 // the same resource, the row its own child names there — else the row it stands on.
                 const kept = !grabbed && childOf(k) !== undefined && target.kind === "resource" ? held : undefined;
@@ -858,7 +870,7 @@ export function usePlanEventDrag(args: PlanEventDragArgs): PlanEventDrop | undef
                 const why = judge(one.kind, { id: one.id, entry: one.read.row, gesture: one.gesture }, eventCandidate(
                     origin.kind === "resize" ? variant("resize", variant(origin.edge, null)) as PlanCandidateValue["gesture"] : MOVE,
                     one.kind.key, variant("event", { kind: one.kind.key, key: one.id }),
-                    { row: one.row, lane: one.lane, start: timeInstant(one.start), end: timeInstant(one.end) }), one.resource.type === "none");
+                    { row: one.row, lane: one.lane, start: instantOfSchedule(one.start), end: instantOfSchedule(one.end) }), one.resource.type === "none");
                 if (why !== undefined) return refused(why, to.span);
             }
             const changes = changed.flatMap((one): PlanEventChange[] => [{ kind: one.kind.key, id: one.id, gesture: one.gesture }, ...one.also()]);
@@ -930,7 +942,7 @@ export function usePlanEventDrag(args: PlanEventDragArgs): PlanEventDrop | undef
             const read = kind === undefined ? undefined : readEvent(kind, ref.key);
             const start = read === undefined ? undefined : getSomeorUndefined(read.item.start);
             const end = read === undefined ? undefined : getSomeorUndefined(read.item.end);
-            return start !== undefined && end !== undefined ? { start: timeInstant(start), end: timeInstant(end) } : undefined;
+            return start !== undefined && end !== undefined ? { start: instantOfSchedule(start), end: instantOfSchedule(end) } : undefined;
         };
         /** The link of a kind drawn from an event to another (#1541, U10): Connect's draft, and the inspector's Connect to…. */
         const planConnect = (connect: PlanConnecting | undefined, movable: PlanLinkSource, event: string | undefined): PlanEventGesture => {

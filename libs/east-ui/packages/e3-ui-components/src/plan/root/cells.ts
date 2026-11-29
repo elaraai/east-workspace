@@ -67,8 +67,8 @@
  */
 
 import { useMemo, useRef } from "react";
-import { DateTimeType, StringType, compareFor, equalFor, none, some, type ValueTypeOf } from "@elaraai/east";
-import { planChildRowKey, planHideId, type PlanPayloadType } from "@elaraai/e3-ui/internal";
+import { StringType, compareFor, equalFor, none, some, type ValueTypeOf } from "@elaraai/east";
+import { Plan, planChildRowKey, planHideId, type PlanPayloadType } from "@elaraai/e3-ui/internal";
 import { windowedSourceOf } from "@elaraai/east-ui-components/internal";
 import { underOf } from "../../shared/schedule/series-groups.js";
 import {
@@ -77,8 +77,11 @@ import {
 } from "../../shared/schedule/cells.js";
 import { draftAdds } from "../../shared/schedule/drafted-rows.js";
 import type { ScheduleEditing, ScheduleEventDraftsValue } from "../../shared/schedule/editing.js";
+import {
+    asNumberInstant, asTimeInstant, instantOfSchedule, scheduleInstantNumber, type ScheduleInstantValue, type ScheduleRange,
+} from "../../shared/schedule/instant.js";
 import { hides } from "../frame/hidden.js";
-import { timeInstant } from "../instant.js";
+import { instantOrder } from "../instant.js";
 import type { PlanRootValue, PlanWireBlock } from "../model.js";
 import type { PlanScale } from "../scale.js";
 import type { PlanEventPart } from "./sources.js";
@@ -93,7 +96,7 @@ type Landing = PlanPayloadValue["landings"][number];
 type Links = PlanRootValue["links"];
 
 const stringEqual = equalFor(StringType);
-const compareDate = compareFor(DateTimeType);
+const compareInstant = compareFor(Plan.Types.Instant);
 
 /**
  * The buckets a range is cut into at a scale's resolution: the range the
@@ -105,14 +108,15 @@ const compareDate = compareFor(DateTimeType);
  * @param to - Its end, exclusive
  * @returns The buckets, in order
  */
-export function bucketsOver(scale: PlanScale, from: Date, to: Date): ScheduleCellBucket[] {
+export function bucketsOver(scale: PlanScale, from: ScheduleInstantValue, to: ScheduleInstantValue): ScheduleCellBucket[] {
     const out: ScheduleCellBucket[] = [];
-    for (let at = from; compareDate(at, to) < 0;) {
-        const next = scale.offset(timeInstant(at), 1);
+    const end = instantOfSchedule(to);
+    for (let at = instantOfSchedule(from); at.type === end.type && compareInstant(at, end) < 0;) {
+        const next = scale.offset(at, 1);
         // A scale that steps no further, or not past where it stands, ends the buckets.
-        if (next.type !== "time" || compareDate(next.value, at) <= 0) break;
-        out.push({ start: at.getTime(), end: next.value.getTime() });
-        at = next.value;
+        if (next.type !== at.type || compareInstant(next, at) <= 0) break;
+        out.push({ start: instantOrder(at), end: instantOrder(next) });
+        at = next;
     }
     return out;
 }
@@ -135,7 +139,7 @@ export interface PlanCellsArgs {
     /** The canvas's scale: its resolution and its buckets. */
     readonly scale: PlanScale | undefined;
     /** The range the canvas reads its events over. */
-    readonly range: { readonly from: Date; readonly to: Date } | undefined;
+    readonly range: ScheduleRange | undefined;
     /** Every kind's drafts — the same object while they hold. */
     readonly drafts: ScheduleEventDraftsValue;
     /** The ids the viewer hides in the library's Series tab. */
@@ -336,9 +340,15 @@ export function usePlanCells(args: PlanCellsArgs): ScheduleCellsRead {
             narrowing: () => source.query?.(),
         };
     }, [rows, landings, windowEntries]);
-    const from = range?.from.getTime();
-    const to = range?.to.getTime();
-    const over = useMemo(() => (from === undefined || to === undefined ? undefined : { from: new Date(from), to: new Date(to) }), [from, to]);
+    const arm = range?.from.type;
+    const from = range !== undefined ? scheduleInstantNumber(range.from) : undefined;
+    const to = range !== undefined ? scheduleInstantNumber(range.to) : undefined;
+    const over = useMemo((): ScheduleRange | undefined => {
+        if (arm === undefined || from === undefined || to === undefined) return undefined;
+        return arm === "time"
+            ? { from: asTimeInstant(new Date(from)), to: asTimeInstant(new Date(to)) }
+            : { from: asNumberInstant(from), to: asNumberInstant(to) };
+    }, [arm, from, to]);
     const buckets = useMemo(() => (scale === undefined || over === undefined ? undefined : bucketsOver(scale, over.from, over.to)), [scale, over]);
     // Zoomed out past a kind's series tile, the kind shades from its summary and reads none of its events (#1706). The
     // read is made for the columns' period, which names it (#1740).

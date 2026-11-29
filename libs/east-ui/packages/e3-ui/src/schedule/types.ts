@@ -98,8 +98,32 @@ export const ScheduleClockType = StructType({ hour: IntegerType, minute: Integer
 /** Type representing {@link ScheduleClockType}. */
 export type ScheduleClockType = typeof ScheduleClockType;
 
-/** How long something takes: the time contract's minutes, hours, days, weeks or months, as a Float. */
-export const ScheduleDurationType = TimeStepType;
+/**
+ * An event's position on its axis: a UTC time on a time axis, or a Float on a
+ * number axis.
+ *
+ * @property time - A UTC instant on a time axis
+ * @property number - A numeric position on a number axis
+ */
+export const ScheduleInstantType = VariantType({ time: DateTimeType, number: FloatType });
+
+/** Type representing {@link ScheduleInstantType}. */
+export type ScheduleInstantType = typeof ScheduleInstantType;
+
+/**
+ * Which axis an event kind sits on: a time axis (`DateTime` fields) or a
+ * number axis (`Float` fields).
+ */
+export const ScheduleAxisType = VariantType({ time: NullType, number: NullType });
+
+/** Type representing {@link ScheduleAxisType}. */
+export type ScheduleAxisType = typeof ScheduleAxisType;
+
+/**
+ * How long something takes: the time contract's minutes, hours, days, weeks or
+ * months, or axis units (`units`) on a number axis, each as a Float.
+ */
+export const ScheduleDurationType = VariantType({ ...TimeStepType.cases, units: FloatType });
 
 /** Type representing {@link ScheduleDurationType}. */
 export type ScheduleDurationType = typeof ScheduleDurationType;
@@ -171,22 +195,24 @@ export type ScheduleFitType = typeof ScheduleFitType;
  * @property kind - Its kind's slot name
  * @property key - Its record key's text
  * @property title - Its title
- * @property start - When it starts; `none` in the backlog
- * @property end - When it ends; `none` in the backlog
+ * @property start - Where it starts; `none` in the backlog
+ * @property end - Where it ends; `none` in the backlog
  * @property resource - The resource it is on, if any
  * @property status - Its status, as its kind's `status` shows it
- * @property minutes - Its length in minutes, or a backlog row's duration (a month counts 30 days)
+ * @property minutes - Its length in minutes on a time axis, or a backlog row's duration (a month counts 30 days); `0` on a number axis
+ * @property length - Its length in axis units on a number axis, or a numeric backlog row's duration; `0` on a time axis or an instant
  * @property due - When it is due, for a backlog row
  */
 export const ScheduleItemType = StructType({
     kind: StringType,
     key: StringType,
     title: StringType,
-    start: OptionType(DateTimeType),
-    end: OptionType(DateTimeType),
+    start: OptionType(ScheduleInstantType),
+    end: OptionType(ScheduleInstantType),
     resource: OptionType(ScheduleResourceRefType),
     status: OptionType(ScheduleStatusType),
     minutes: IntegerType,
+    length: FloatType,
     due: OptionType(DateTimeType),
 });
 
@@ -215,10 +241,10 @@ export type ScheduleFieldWriteType = typeof ScheduleFieldWriteType;
  * @property create - A template dropped: its key, and where the new event goes
  */
 export const ScheduleGestureType = VariantType({
-    place: StructType({ start: DateTimeType, end: DateTimeType, resource: OptionType(ScheduleResourceRefType) }),
+    place: StructType({ start: ScheduleInstantType, end: ScheduleInstantType, resource: OptionType(ScheduleResourceRefType) }),
     unplace: NullType,
     field: ScheduleFieldWriteType,
-    create: StructType({ template: StringType, start: DateTimeType, end: DateTimeType, resource: OptionType(ScheduleResourceRefType) }),
+    create: StructType({ template: StringType, start: ScheduleInstantType, end: ScheduleInstantType, resource: OptionType(ScheduleResourceRefType) }),
 });
 
 /** Type representing {@link ScheduleGestureType}. */
@@ -426,14 +452,15 @@ export const ScheduleKindType = StructType({
     key: StringType,
     name: StringType,
     icon: StringType,
+    axis: ScheduleAxisType,
     takes: ArrayType(StringType),
     status: ArrayType(StructType({ case: StringType, status: ScheduleStatusType })),
     backlog: BooleanType,
     templates: ArrayType(ScheduleTemplateType),
     templatesSource: OptionType(StringType),
     fields: ArrayType(FieldSpecType),
-    items: FunctionType([DateTimeType, DateTimeType, ScheduleDraftsType, ScheduleCellReadType], OptionType(ArrayType(ScheduleItemType))),
-    unscheduled: FunctionType([DateTimeType, DateTimeType, ScheduleDraftsType, ScheduleCellReadType], OptionType(ArrayType(ScheduleItemType))),
+    items: FunctionType([ScheduleInstantType, ScheduleInstantType, ScheduleDraftsType, ScheduleCellReadType], OptionType(ArrayType(ScheduleItemType))),
+    unscheduled: FunctionType([ScheduleInstantType, ScheduleInstantType, ScheduleDraftsType, ScheduleCellReadType], OptionType(ArrayType(ScheduleItemType))),
     write: FunctionType([ArrayType(ScheduleWriteType)], ArrayType(OptionType(BlobType))),
     ready: OptionType(FunctionType([ArrayType(ScheduleReadyEntryType)], ArrayType(EditingReadinessType))),
     locked: OptionType(FunctionType([ArrayType(ScheduleReadyEntryType)], ArrayType(BooleanType))),
@@ -442,14 +469,14 @@ export const ScheduleKindType = StructType({
     newKey: OptionType(ScheduleNewKeyType),
     rowKey: OptionType(FunctionType([BlobType], StringType)),
     history: FunctionType([], OptionType(ArrayType(RecordCommitInfoType))),
-    event: FunctionType([StringType, ScheduleDraftsType, DateTimeType, DateTimeType, OptionType(OptionType(BlobType))], OptionType(ScheduleReadType)),
+    event: FunctionType([StringType, ScheduleDraftsType, ScheduleInstantType, ScheduleInstantType, OptionType(OptionType(BlobType))], OptionType(ScheduleReadType)),
     schedule: ScheduleRolesType,
     overlaps: ScheduleOverlapsType,
     inspector: OptionType(RowInspectorType),
     seriesKey: FunctionType([OptionType(ScheduleResourceRefType)], OptionType(StringType)),
     cellsType: EastTypeType,
-    stored: FunctionType([DateTimeType, DateTimeType], OptionType(BlobType)),
-    count: FunctionType([DateTimeType, DateTimeType], OptionType(IntegerType)),
+    stored: FunctionType([ScheduleInstantType, ScheduleInstantType], OptionType(BlobType)),
+    count: FunctionType([ScheduleInstantType, ScheduleInstantType], OptionType(IntegerType)),
     countExact: BooleanType,
 });
 
@@ -581,10 +608,10 @@ export const PlanEventKindType = StructType({
     overlaps: ScheduleOverlapsType,
     roles: PlanEventRolesType,
     child: OptionType(PlanEventChildType),
-    planItems: FunctionType([DateTimeType, DateTimeType, ScheduleDraftsType, ScheduleCellReadType], OptionType(ArrayType(PlanEventItemType))),
-    planUnscheduled: FunctionType([DateTimeType, DateTimeType, ScheduleDraftsType, ScheduleCellReadType], OptionType(ArrayType(PlanEventItemType))),
-    planEvent: FunctionType([StringType, ScheduleDraftsType, DateTimeType, DateTimeType, OptionType(OptionType(BlobType))], OptionType(PlanEventReadType)),
-    planRows: FunctionType([DateTimeType, DateTimeType, ScheduleDraftsType], OptionType(BlobType)),
+    planItems: FunctionType([ScheduleInstantType, ScheduleInstantType, ScheduleDraftsType, ScheduleCellReadType], OptionType(ArrayType(PlanEventItemType))),
+    planUnscheduled: FunctionType([ScheduleInstantType, ScheduleInstantType, ScheduleDraftsType, ScheduleCellReadType], OptionType(ArrayType(PlanEventItemType))),
+    planEvent: FunctionType([StringType, ScheduleDraftsType, ScheduleInstantType, ScheduleInstantType, OptionType(OptionType(BlobType))], OptionType(PlanEventReadType)),
+    planRows: FunctionType([ScheduleInstantType, ScheduleInstantType, ScheduleDraftsType], OptionType(BlobType)),
     inspector: OptionType(RowInspectorType),
 });
 

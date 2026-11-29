@@ -35,6 +35,7 @@ import * as sx from "@elaraai/e3-ui/examples/schedule/schedule";
 import { e3Harness, settle } from "../../e3-web-mount.test-utils.js";
 import { holdCellRows, releaseCellRows } from "./cell-rows.js";
 import { useScheduleEditing, type ScheduleEditing, type ScheduleEditingKind, type ScheduleEntryRef } from "./editing.js";
+import { asTimeInstant } from "./instant.js";
 
 const Step = sx.SchedulePrintStep;
 const steps = sx.schedulePrintSteps;
@@ -74,7 +75,7 @@ type PlanKind = ValueTypeOf<typeof Schedule.Types.PlanKind>;
 type StepValue = ValueTypeOf<typeof Step>;
 
 /** Monday 5 October 2026, the steps' day. */
-const OCT_5 = [new Date("2026-10-05T00:00:00Z"), new Date("2026-10-06T00:00:00Z")] as const;
+const OCT_5 = [asTimeInstant(new Date("2026-10-05T00:00:00Z")), asTimeInstant(new Date("2026-10-06T00:00:00Z"))] as const;
 const draftsOf = (entries: [string, Uint8Array][]) => new SortedMap(entries, compareFor(StringType));
 const NO_DRAFTS = draftsOf([]);
 const encodeStep = encodeBeast2For(Step);
@@ -181,7 +182,7 @@ describe("the kinds of one record's cases (#1769)", () => {
         const [, run] = await builtKinds();
         const [from, to] = [new Date("2026-10-05T13:00:00Z"), new Date("2026-10-05T14:00:00Z")];
         const create = (template: string) => run.write([{
-            id: "k9", entry: new Uint8Array(0), gesture: variant("create", { template, start: from, end: to, resource: some({ kind: "presses", key: "pa" }) }),
+            id: "k9", entry: new Uint8Array(0), gesture: variant("create", { template, start: asTimeInstant(from), end: asTimeInstant(to), resource: some({ kind: "presses", key: "pa" }) }),
         }])[0]!;
         const made = create("proof");
         if (made.type !== "some") throw new Error("expected the proof run made");
@@ -189,7 +190,7 @@ describe("the kinds of one record's cases (#1769)", () => {
         expect([stepEqual(decodeStep(made.value), proof), create("astray").type]).toEqual([true, "none"]);
         // A run placed on a crew: its kind lands on presses alone.
         const k2 = encodeStep((await h.read(steps)).get("k2")!);
-        expect(run.write([{ id: "k2", entry: k2, gesture: variant("place", { start: from, end: to, resource: some({ kind: "crews", key: "c1" }) }) }])[0]!.type).toBe("none");
+        expect(run.write([{ id: "k2", entry: k2, gesture: variant("place", { start: asTimeInstant(from), end: asTimeInstant(to), resource: some({ kind: "crews", key: "c1" }) }) }])[0]!.type).toBe("none");
         // What a series index files a press's events under: its case of `on`; none for a crew.
         expect([keyTextEqual(run.seriesKey(some({ kind: "presses", key: "pa" })), some(printOn(variant("press", "pa")))),
             keyTextEqual(run.seriesKey(some({ kind: "crews", key: "c1" })), none)]).toEqual([true, true]);

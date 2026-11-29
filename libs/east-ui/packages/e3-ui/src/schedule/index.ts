@@ -54,8 +54,8 @@ import { schedulePeriods } from "./periods.js";
 import { SCHEDULE_DEF, scheduleResources, type ScheduleResourceKind } from "./resources.js";
 import {
     PlanEventItemType, PlanEventKindType, PlanEventReadType, PlanEventRolesType,
-    ScheduleAllocationEntryType, ScheduleAllocationKindType, ScheduleAllocationRolesType, ScheduleCandidateType, ScheduleClockType,
-    ScheduleDraftsType, ScheduleDurationType, ScheduleEventRefType, ScheduleFitType, ScheduleGestureType, ScheduleItemType, ScheduleKindType,
+    ScheduleAllocationEntryType, ScheduleAllocationKindType, ScheduleAllocationRolesType, ScheduleAxisType, ScheduleCandidateType, ScheduleClockType,
+    ScheduleDraftsType, ScheduleDurationType, ScheduleEventRefType, ScheduleFitType, ScheduleGestureType, ScheduleInstantType, ScheduleItemType, ScheduleKindType,
     ScheduleNewPeriodType, ScheduleOverlapsType, SchedulePeriodStatusType, SchedulePeriodsKindType, ScheduleReadyEntryType, ScheduleResourceRefType, ScheduleResourceRowType,
     ScheduleRefusalType, ScheduleResourcesType, ScheduleRosterEntryType, ScheduleRosterKindType, ScheduleRosterRolesType, ScheduleStatusCasesFor,
     ScheduleStatusType, ScheduleTemplateType, ScheduleWriteType,
@@ -109,6 +109,14 @@ export function scheduleCheck(
     }
     // Each kind's own faults before where it lands: the refusal names the first change to make.
     scheduleEventKindsCheck(events, builder);
+    for (const [slot, kind] of Object.entries(events)) {
+        if (kind.axis === "number") {
+            const fieldDesc = kind.instant
+                ? `\`at\` ("${kind.times.start}")`
+                : `\`start\` ("${kind.times.start}") and \`end\` ("${kind.times.end}")`;
+            throw new Error(`${builder}: events.${slot}'s ${fieldDesc} holds Float — the ${builder} schedules events in time (DateTime) and cannot take numeric event kinds; use Plan with Plan.axis.number(...) or DateTime fields`);
+        }
+    }
     for (const [slot, kind] of Object.entries(events)) {
         for (const taken of kind.takes) {
             const target = resources[taken];
@@ -195,6 +203,8 @@ export interface ScheduleNamespace {
         StatusCases: typeof ScheduleStatusCasesFor;
         /** A time of day. */
         Clock: typeof ScheduleClockType;
+        /** An event's position on its axis: a UTC time or a Float. */
+        Instant: typeof ScheduleInstantType;
         /** How long something takes. */
         Duration: typeof ScheduleDurationType;
         /** Where a drop would put an event: what a builder's `canDrop` is asked. */
@@ -239,6 +249,7 @@ export const Schedule: ScheduleNamespace = {
         Status: ScheduleStatusType,
         StatusCases: ScheduleStatusCasesFor,
         Clock: ScheduleClockType,
+        Instant: ScheduleInstantType,
         Duration: ScheduleDurationType,
         Candidate: ScheduleCandidateType,
         Patch: SchedulePatchTypeFor,
@@ -261,6 +272,8 @@ export interface ScheduleInternalNamespace extends Omit<ScheduleNamespace, "Type
     Types: ScheduleNamespace["Types"] & {
         /** One event kind, closed. */
         Kind: typeof ScheduleKindType;
+        /** Which axis an event kind sits on: time or number. */
+        Axis: typeof ScheduleAxisType;
         /** One resource kind, its rows resolved. */
         Resources: typeof ScheduleResourcesType;
         /** One resource, resolved. */
@@ -312,6 +325,7 @@ export const ScheduleInternal: ScheduleInternalNamespace = {
     Types: {
         ...Schedule.Types,
         Kind: ScheduleKindType,
+        Axis: ScheduleAxisType,
         Resources: ScheduleResourcesType,
         ResourceRow: ScheduleResourceRowType,
         Item: ScheduleItemType,

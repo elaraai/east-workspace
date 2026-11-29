@@ -19,6 +19,7 @@
 
 import { describe, test, expect, vi } from "vitest";
 import { none, some, variant } from "@elaraai/east";
+import { asTimeInstant } from "../../shared/schedule/instant.js";
 import type { PlanWireBlock } from "../model.js";
 import { utcAt } from "../plan.test-utils.js";
 import { entry } from "../row-id.test-utils.js";
@@ -35,7 +36,7 @@ const oneRun = (first: readonly [number, string], last: readonly [number, string
 describe("the buckets a range is cut into (#1039)", () => {
     test("whole periods of the scale's resolution, in order", () => {
         const scale = planScale({ kind: "time", window: { min: utcAt("2026-10-05T00:00:00"), max: utcAt("2026-10-19T00:00:00") }, resolution: "month" }) as PlanScale;
-        expect(bucketsOver(scale, day("2026-09-01"), day("2026-12-01"))).toEqual([
+        expect(bucketsOver(scale, asTimeInstant(day("2026-09-01")), asTimeInstant(day("2026-12-01")))).toEqual([
             { start: day("2026-09-01").getTime(), end: day("2026-10-01").getTime() },
             { start: day("2026-10-01").getTime(), end: day("2026-11-01").getTime() },
             { start: day("2026-11-01").getTime(), end: day("2026-12-01").getTime() },

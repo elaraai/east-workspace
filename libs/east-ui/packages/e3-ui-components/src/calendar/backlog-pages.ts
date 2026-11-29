@@ -61,13 +61,14 @@ import { recordSlicePage, recordSliceRevision, type LibraryPageSource } from "@e
 import { entryRow } from "../shared/records/entry-row.js";
 import { backlogNarrowed, backlogWhere, backlogWhole } from "../shared/schedule/backlog.js";
 import { EMPTY_SCHEDULE_DRAFTS, type ScheduleEventDraftsValue } from "../shared/schedule/editing.js";
+import { timeRange } from "../shared/schedule/instant.js";
 import { eventKey, type CalendarItem, type CalendarKind } from "./model.js";
 import type { CalendarEventPart } from "./window.js";
 
 const stringEqual = equalFor(StringType);
 const printWhere = printFor(RecordSliceWhereType);
 /** The whole of time: what an event read by its key is read over — its row held or read, never a window. */
-const EVER = { from: new Date(-8_640_000_000_000_000), to: new Date(8_640_000_000_000_000) };
+const EVER = timeRange(new Date(-8_640_000_000_000_000), new Date(8_640_000_000_000_000));
 /** The most events the list keeps for what a drag finds them by, past which the oldest go: the pages around the view hold far fewer. */
 const MAX_SERVED = 4_096;
 

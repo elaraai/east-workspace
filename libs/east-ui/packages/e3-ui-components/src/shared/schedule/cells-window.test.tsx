@@ -32,6 +32,7 @@ import { SCHEDULE_EVENT_CAP, ScheduleCellReadType } from "@elaraai/e3-ui/interna
 import { heldCellRows } from "./cell-rows.js";
 import { schedulePeriodFailure, useScheduleCells, type ScheduleCellKind, type ScheduleCellRead, type ScheduleCellsArgs } from "./cells.js";
 import type { ScheduleEventDraftsValue, ScheduleLanded } from "./editing.js";
+import { scheduleInstantKey, timeRange, type ScheduleRange } from "./instant.js";
 
 const Row = StructType({ title: StringType, start: DateTimeType, end: DateTimeType });
 type RowValue = ValueTypeOf<typeof Row>;
@@ -44,9 +45,9 @@ const readEqual = equalFor(ScheduleCellReadType);
 const compareString = compareFor(StringType);
 
 const at = (text: string) => new Date(text);
-const WEEK = { from: at("2026-10-05T00:00:00Z"), to: at("2026-10-12T00:00:00Z") };
-const NEXT = { from: at("2026-10-12T00:00:00Z"), to: at("2026-10-19T00:00:00Z") };
-const periodOf = (range: { from: Date; to: Date }) => `${range.from.getTime()}:${range.to.getTime()}`;
+const WEEK = timeRange(at("2026-10-05T00:00:00Z"), at("2026-10-12T00:00:00Z"));
+const NEXT = timeRange(at("2026-10-12T00:00:00Z"), at("2026-10-19T00:00:00Z"));
+const periodOf = (range: ScheduleRange) => `${scheduleInstantKey(range.from)}:${scheduleInstantKey(range.to)}`;
 
 const BROCHURES: RowValue = { title: "October brochures", start: at("2026-10-06T09:00:00Z"), end: at("2026-10-06T12:00:00Z") };
 const CATALOGUE: RowValue = { title: "Weekend catalogue", start: at("2026-10-07T09:00:00Z"), end: at("2026-10-07T12:00:00Z") };

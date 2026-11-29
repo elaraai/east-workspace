@@ -4,7 +4,7 @@
  */
 
 import {
-    ArrayType, DictType, East, Expr, OptionType, StringType, StructType, isTypeEqual, none, printType, variant,
+    ArrayType, DictType, East, Expr, FloatType, OptionType, StringType, StructType, isSubtype, isTypeEqual, none, printType, variant,
     type BlobType, type BlockBuilder, type EastType, type ExprType, type FunctionType, type SubtypeExprOrValue, type VariantType,
 } from "@elaraai/east";
 import { caseValueOf, holdsCase, variantCasesIn } from "../utils/cases.js";
@@ -13,6 +13,9 @@ import { keyTextOf } from "./window.js";
 
 /** Identifies a declaration of templates read from keyed data. */
 export const SCHEDULE_TEMPLATES: unique symbol = Symbol("Schedule.templates");
+
+/** Whether a template declaration's `duration` produces time durations, numeric unit durations, or a general `ScheduleDurationType`. */
+export type ScheduleDurationKind = "time" | "number" | "any";
 
 /** Templates over live keyed data, with their initial event values typed. */
 export interface ScheduleTemplates<V extends StructType> {
@@ -28,6 +31,8 @@ export interface ScheduleTemplates<V extends StructType> {
     readonly timed: boolean;
     /** Whether each gives when its event starts on a whole day (`at`): a link kind's, whose links have no time, give none (#1541, U10). */
     readonly startsAt: boolean;
+    /** Whether `duration` returns time steps, numeric units, or general `ScheduleDurationType`; `undefined` when `duration` is omitted. */
+    readonly durationKind: ScheduleDurationKind | undefined;
 }
 
 /**
@@ -47,10 +52,11 @@ export interface ScheduleTemplatesConfig<K extends EastType, R extends EastType,
     /** Its optional start time for a drop onto a whole day. */
     at?: (row: ExprType<R>, key: ExprType<K>, ...value: C) => SubtypeExprOrValue<OptionType<ScheduleClockType>>;
     /**
-     * The length of an event made from this template: a span kind's templates give it, and an instant kind's
-     * (`at`), whose events are one time, give none (#1344).
+     * The length of an event made from this template: a span kind's templates give it — a `ScheduleDurationType` on a
+     * time axis, or a `Float` / `variant("units", …)` on a number axis — and an instant kind's (`at`), whose events are
+     * one position, give none (#1344).
      */
-    duration?: (row: ExprType<R>, key: ExprType<K>, ...value: C) => SubtypeExprOrValue<ScheduleDurationType>;
+    duration?: (row: ExprType<R>, key: ExprType<K>, ...value: C) => SubtypeExprOrValue<ScheduleDurationType> | SubtypeExprOrValue<FloatType>;
     /** Every initial event field except its start, end and resource. */
     values: (row: ExprType<R>, key: ExprType<K>, ...value: C) => ExprType<V>;
     /**
@@ -124,12 +130,15 @@ export function scheduleTemplates<K extends EastType, R extends EastType, V exte
     const values = East.function([rowType, keyType], undefined, (_$, row, key) => config.values(row, key));
     const valuesType = (Expr.type(values as unknown as Expr) as FunctionType).output as V;
     if (valuesType.type !== "Struct") throw new Error("Schedule.templates: values must return a struct of initial event fields");
-    const describe = templateOf(rowType, keyType, config, values as unknown as TemplateValues<K, R>, keyTextOf(keyType) as unknown as KeyText<K>);
+    const { describe, durationKind } = templateOf(rowType, keyType, config, values as unknown as TemplateValues<K, R>, keyTextOf(keyType) as unknown as KeyText<K>, "Schedule.templates");
     const items = source.toArray(($, row, key) => {
         const describeRow = $.const(describe);
         return describeRow(row as never, key as never);
     });
-    return { [SCHEDULE_TEMPLATES]: true, valuesType, items, source: config.source, timed: config.duration !== undefined, startsAt: config.at !== undefined };
+    return {
+        [SCHEDULE_TEMPLATES]: true, valuesType, items, source: config.source, timed: config.duration !== undefined,
+        startsAt: config.at !== undefined, durationKind,
+    };
 }
 
 /**
@@ -178,27 +187,112 @@ type TemplateValues<K extends EastType, R extends EastType> = ExprType<FunctionT
 /** A key as text, reified once ({@link keyTextOf}): a String key its own text, any other as East prints it. */
 type KeyText<K extends EastType> = ExprType<FunctionType<[K], StringType>>;
 
+/** Lifts a template duration result into an East expression (converting bare JS numbers to Float). */
+function durationExpr(d: SubtypeExprOrValue<ScheduleDurationType> | SubtypeExprOrValue<FloatType>): Expr {
+    return typeof d === "number" ? East.value(d, FloatType) : East.value(d as SubtypeExprOrValue<EastType>);
+}
+
+/** Builds a `ScheduleDurationType` variant expression for a known case tag and Float expression. */
+function durationVariant(tag: string, n: ExprType<FloatType>): ExprType<ScheduleDurationType> {
+    switch (tag) {
+        case "minutes": return East.value(variant("minutes", n), ScheduleDurationType);
+        case "hours": return East.value(variant("hours", n), ScheduleDurationType);
+        case "days": return East.value(variant("days", n), ScheduleDurationType);
+        case "weeks": return East.value(variant("weeks", n), ScheduleDurationType);
+        case "months": return East.value(variant("months", n), ScheduleDurationType);
+        case "units": return East.value(variant("units", n), ScheduleDurationType);
+        default: throw new Error(`Unknown ScheduleDurationType case: ${tag}`);
+    }
+}
+
+/**
+ * Widens an East expression whose type is a subtype variant of `ScheduleDurationType` (for example a single-arm
+ * `variant("hours", n)` or `TimeStepType`) to exact `ScheduleDurationType`.
+ *
+ * @param value - The narrow variant expression
+ * @param outType - Its East variant type
+ * @returns An expression of exact `ScheduleDurationType`
+ * @internal
+ */
+export function widenDuration(value: ExprType<EastType>, outType: VariantType): ExprType<ScheduleDurationType> {
+    if (isTypeEqual(outType, ScheduleDurationType)) return value as unknown as ExprType<ScheduleDurationType>;
+    const arms: Record<string, (_$: unknown, n: ExprType<FloatType>) => ExprType<ScheduleDurationType>> = {};
+    for (const tag of Object.keys(outType.cases)) {
+        arms[tag] = (_$, n) => durationVariant(tag, n);
+    }
+    return (value as unknown as { match: (cases: typeof arms) => ExprType<ScheduleDurationType> }).match(arms);
+}
+
+/**
+ * Classifies and normalises a template's `duration` accessor into `ScheduleDurationType`:
+ * a bare `Float` becomes `variant("units", d)`, a time-arm variant stays time, and anything
+ * else is refused naming the returned type.
+ */
+function templateDurationOf<K extends EastType, R extends EastType>(
+    rowType: R, keyType: K,
+    duration: ((row: ExprType<R>, key: ExprType<K>) => SubtypeExprOrValue<ScheduleDurationType> | SubtypeExprOrValue<FloatType>) | undefined,
+    where: string,
+): { fn: ExprType<FunctionType<[R, K], ScheduleDurationType>> | undefined; durationKind: ScheduleDurationKind | undefined } {
+    if (duration === undefined) return { fn: undefined, durationKind: undefined };
+    const raw = East.function([rowType, keyType], undefined, (_$, row, key) => durationExpr(duration(row, key)));
+    const outType = (Expr.type(raw as unknown as Expr) as FunctionType).output as EastType;
+    if (isTypeEqual(outType, FloatType)) {
+        const rawFloat = raw as unknown as ExprType<FunctionType<[R, K], FloatType>>;
+        const fn = East.function([rowType, keyType], ScheduleDurationType, ($, row, key) => {
+            const get = $.const(rawFloat);
+            const result = $.const(variant("units", get(row as never, key as never)), ScheduleDurationType);
+            return result;
+        });
+        return { fn, durationKind: "number" };
+    }
+    if (outType.type === "Variant" && isSubtype(outType, ScheduleDurationType)) {
+        const cases = Object.keys(outType.cases);
+        const durationKind: ScheduleDurationKind = cases.length === 1 && cases[0] === "units"
+            ? "number"
+            : !cases.includes("units") ? "time" : "any";
+        if (isTypeEqual(outType, ScheduleDurationType)) {
+            return { fn: raw as unknown as ExprType<FunctionType<[R, K], ScheduleDurationType>>, durationKind };
+        }
+        const rawNarrow = raw as unknown as ExprType<FunctionType<[R, K], EastType>>;
+        const fn = East.function([rowType, keyType], ScheduleDurationType, ($, row, key) => {
+            const get = $.const(rawNarrow);
+            const value = $.const(get(row as never, key as never));
+            return widenDuration(value, outType);
+        });
+        return { fn, durationKind };
+    }
+    throw new Error(`${where}: \`duration\` returns ${printType(outType)} — return a time duration (variant("hours", …)) on a time axis, or a Float / variant("units", …) on a number axis`);
+}
+
 /**
  * One template of a keyed row, reified once: its accessors over the row and
  * its key, its values encoded at their own type, and its key by `keyOf`.
  */
 function templateOf<K extends EastType, R extends EastType>(
     rowType: R, keyType: K, config: Pick<ScheduleTemplatesConfig<K, R, StructType>, "name" | "group" | "at" | "duration">,
-    values: TemplateValues<K, R>, keyOf: KeyText<K>,
+    values: TemplateValues<K, R>, keyOf: KeyText<K>, where: string, defaultAxis: "time" | "number" = "time",
 ) {
-    const duration = config.duration;
-    return East.function([rowType, keyType], ScheduleTemplateType, ($, row, key) => {
+    const { fn: durationFn, durationKind } = templateDurationOf(rowType, keyType, config.duration, where);
+    const emptyDuration = defaultAxis === "number" ? variant("units", 0.0) : variant("minutes", 0);
+    const describe = East.function([rowType, keyType], ScheduleTemplateType, ($, row, key) => {
         const text = $.const(keyOf);
         const initial = $.const(values);
+        const durValue = durationFn === undefined
+            ? East.value(emptyDuration, ScheduleDurationType)
+            : (() => {
+                const dur = $.const(durationFn);
+                return dur(row as never, key as never);
+            })();
         return {
             key: text(key as never), name: config.name(row, key),
             group: config.group === undefined ? none : config.group(row, key),
             at: config.at === undefined ? none : config.at(row, key),
-            // An instant kind's template is one time: it lasts no time, as one written in the code does.
-            duration: duration === undefined ? variant("minutes", 0) : duration(row, key),
+            // An instant kind's template is one position: it lasts nothing, as one written in the code does.
+            duration: durValue,
             values: East.Blob.encodeBeast(initial(row as never, key as never), "v2"),
         };
     });
+    return { describe, durationKind };
 }
 
 /**
@@ -284,6 +378,7 @@ export interface ScheduleCardTemplatesConfig<K extends EastType, R extends EastT
  */
 export function scheduleCardTemplates<K extends EastType, R extends EastType>(
     rows: ExprType<DictType<K, R>>, keyType: K, rowType: R, config: ScheduleCardTemplatesConfig<K, R>, valuesType: StructType, tab: string, where: string,
+    axis: "time" | "number" = "time",
 ): ExprType<ArrayType<ScheduleCardTemplateType>> {
     let values: TemplateValues<K, R>;
     try {
@@ -298,7 +393,13 @@ export function scheduleCardTemplates<K extends EastType, R extends EastType>(
         const own = $.const(text);
         return East.print(East.value({ tab, card: own(key as never) }, CardTemplateKeyType));
     }) as unknown as KeyText<K>;
-    const describe = templateOf(rowType, keyType, config, values, keyOf);
+    const { describe, durationKind } = templateOf(rowType, keyType, config, values, keyOf, `${where}'s \`create\``, axis);
+    if (axis === "number" && durationKind === "time") {
+        throw new Error(`${where}'s \`create.duration\` returns a time duration, and the target event kind sits on a number axis — return a Float or variant("units", …)`);
+    }
+    if (axis === "time" && durationKind === "number") {
+        throw new Error(`${where}'s \`create.duration\` returns a numeric duration, and the target event kind sits on a time axis — return a time duration such as variant("hours", …)`);
+    }
     return rows.toArray(($, row, key) => {
         const describeRow = $.const(describe);
         const own = $.const(text);

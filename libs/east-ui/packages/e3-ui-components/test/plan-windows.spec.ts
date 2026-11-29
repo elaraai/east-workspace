@@ -63,6 +63,7 @@ import * as ex from "@elaraai/e3-ui/examples/plan/plan-windows";
 import { PrintJob, PrintPress } from "@elaraai/e3-ui/examples/plan/plan-events";
 import type { E3Request } from "../src/e3-web.test-utils.js";
 import { datasetPathToString } from "../src/platform/dataset-store.js";
+import { asTimeInstant } from "../src/shared/schedule/instant.js";
 import { e3Spec } from "./fixtures/e3.js";
 
 const h = e3Spec({ "plan/plan-windows": ex });
@@ -164,7 +165,7 @@ const OVER_WINDOW = variant("window", null);
 const NO_READS: ValueTypeOf<typeof PlanEventReadsType> = new SortedMap([], compareString);
 const NO_SHADING: ValueTypeOf<typeof PlanEventShadingType> = new SortedMap([], compareString);
 /** The window a backlog read is beside: a kind no builder's slice narrows reads its backlog whole, whatever the window (#1343). */
-const BESIDE = [at("2026-10-07T00:00:00Z"), at("2026-10-10T00:00:00Z")] as const;
+const BESIDE = [asTimeInstant(at("2026-10-07T00:00:00Z")), asTimeInstant(at("2026-10-10T00:00:00Z"))] as const;
 const jobDraft = encodeBeast2For(Editing.Types.DraftField(PrintJob));
 const decodeJob = decodeBeast2For(PrintJob);
 const jobEqual = equalFor(PrintJob);
@@ -175,7 +176,7 @@ const heldJobs = () => h.read(ex.planWindowJobs);
 
 /** A kind's events over `[from, to)`, once e3 has answered what they wait on. */
 const itemsIn = (kind: EventKind, from: string, to: string, drafts = NO_DRAFTS): Promise<PlanItem[]> =>
-    h.ready(() => kind.planItems(at(from), at(to), drafts, OVER_WINDOW));
+    h.ready(() => kind.planItems(asTimeInstant(at(from)), asTimeInstant(at(to)), drafts, OVER_WINDOW));
 
 /** The keys of a kind's events over `[from, to)`. */
 const keysIn = async (kind: EventKind, from: string, to: string, drafts = NO_DRAFTS): Promise<string[]> =>
@@ -271,7 +272,7 @@ describe("an event kind read by its day index (PB54)", () => {
 
     test("answers `none` while the search or a page is in flight, and the rows once each lands", async () => {
         const jobs = await kindOf(windowedJobs);
-        const read = () => jobs.planItems(at("2026-10-07T00:00:00Z"), at("2026-10-10T00:00:00Z"), NO_DRAFTS, OVER_WINDOW);
+        const read = () => jobs.planItems(asTimeInstant(at("2026-10-07T00:00:00Z")), asTimeInstant(at("2026-10-10T00:00:00Z")), NO_DRAFTS, OVER_WINDOW);
         const search = h.e3.hold(finds(JOBS, BY_DAY));
         assert.equal((await h.inFlight(read, search)).type, "none", "its search in flight");
         assert.deepEqual(pagesOf(JOBS, BY_DAY), [], "no page is read before the search lands");
@@ -318,8 +319,8 @@ describe("an event kind read by its day index (PB54)", () => {
 // ============================================================================
 
 describe("one event by its key, never the record whole (#1199)", () => {
-    const FROM = at("2026-10-07T00:00:00Z");
-    const TO = at("2026-10-10T00:00:00Z");
+    const FROM = asTimeInstant(at("2026-10-07T00:00:00Z"));
+    const TO = asTimeInstant(at("2026-10-10T00:00:00Z"));
 
     test("a gesture's event is found among the rows the days' window holds over the canvas's range: no read by its key", async () => {
         const jobs = await kindOf(windowedJobs);
@@ -475,7 +476,7 @@ describe("the canvas's rows read a page at a time, the events landing on them (P
     const seamOf = (payload: Payload) => (payload.seam.type === "some" ? payload.seam.value : assert.fail("expected the event kinds' seam"));
     /** The events over the axis's window, every kind's, as the seam files them. */
     const placedOf = (payload: Payload, hidden: string[] = []) =>
-        h.ready(() => seamOf(payload).placed(AXIS_WINDOW.min, AXIS_WINDOW.max, new SortedMap([], compareString), hidden, NO_READS));
+        h.ready(() => seamOf(payload).placed(asTimeInstant(AXIS_WINDOW.min), asTimeInstant(AXIS_WINDOW.max), new SortedMap([], compareString), hidden, NO_READS));
 
     test("the payload reads its rows a page at a time — their size, key search and revision the source's — and joins the events into each window", async () => {
         const payload = await payloadOf();
@@ -590,7 +591,7 @@ describe("a kind's window counted first, and read only within the cap (#1039)", 
     }
 
     /** A kind's count, the kind's `count` — every kind's: how many of its stored events overlap a range, before one is read. */
-    const counted = (kind: EventKind, [from, to]: readonly [string, string]) => kind.count(at(from), at(to));
+    const counted = (kind: EventKind, [from, to]: readonly [string, string]) => kind.count(asTimeInstant(at(from)), asTimeInstant(at(to)));
 
     /** The jobs on the presses read whole, narrowed through the rail's `job` source over their interval index alone. */
     const narrowed = East.function([], PlanPayloadType, ($) => {
@@ -623,7 +624,7 @@ describe("a kind's window counted first, and read only within the cap (#1039)", 
         await bookProofs();
         const past = await kindOf(wholeJobs);
         assert.ok(countEqual(counted(past, FORTNIGHT), some(10_014n)), "the proofs and the thirteen jobs");
-        assert.equal(past.planItems(at(FORTNIGHT[0]), at(FORTNIGHT[1]), NO_DRAFTS, OVER_WINDOW).type, "none", "past the cap, none of its events");
+        assert.equal(past.planItems(asTimeInstant(at(FORTNIGHT[0])), asTimeInstant(at(FORTNIGHT[1])), NO_DRAFTS, OVER_WINDOW).type, "none", "past the cap, none of its events");
         // The week after the proofs is within it.
         assert.ok(countEqual(counted(past, AFTER), some(7n)));
         assert.deepEqual(await keysIn(past, ...AFTER), AFTER_JOBS);
@@ -634,7 +635,7 @@ describe("a kind's window counted first, and read only within the cap (#1039)", 
         const jobs = await narrowedJobs();
         assert.equal(jobs.countExact, true, "its count is its events'");
         assert.equal(await h.ready(() => counted(jobs, FORTNIGHT)), 10_014n);
-        const fortnight = () => jobs.planItems(at(FORTNIGHT[0]), at(FORTNIGHT[1]), NO_DRAFTS, OVER_WINDOW);
+        const fortnight = () => jobs.planItems(asTimeInstant(at(FORTNIGHT[0])), asTimeInstant(at(FORTNIGHT[1])), NO_DRAFTS, OVER_WINDOW);
         assert.equal(fortnight().type, "none");
         // Nothing in flight, and still none: the window counted past the cap, and never read.
         await h.settle();
@@ -659,7 +660,7 @@ describe("a kind's window counted first, and read only within the cap (#1039)", 
         const pages = pagesOf(JOBS, BY_DAY).length;
         // The proofs, each on the Monday alone: 10,018 entries, past the cap.
         assert.equal(await h.ready(() => counted(past, FORTNIGHT)), 10_018n);
-        const fortnight = () => past.planItems(at(FORTNIGHT[0]), at(FORTNIGHT[1]), NO_DRAFTS, OVER_WINDOW);
+        const fortnight = () => past.planItems(asTimeInstant(at(FORTNIGHT[0])), asTimeInstant(at(FORTNIGHT[1])), NO_DRAFTS, OVER_WINDOW);
         assert.equal(fortnight().type, "none");
         // Nothing in flight, and still none: the days counted past the cap, and never read.
         await h.settle();
@@ -690,7 +691,7 @@ describe("a window that reads no rows", () => {
                 backlog: { duration: (j) => variant("hours", j.sheets.divide(8000.0)) }, window: days, backlogWindow: backlog, entries: all,
             });
         });
-        await assert.rejects(h.ready(() => jobs.planItems(at("2026-10-07T00:00:00Z"), at("2026-10-10T00:00:00Z"), NO_DRAFTS, OVER_WINDOW)),
+        await assert.rejects(h.ready(() => jobs.planItems(asTimeInstant(at("2026-10-07T00:00:00Z")), asTimeInstant(at("2026-10-10T00:00:00Z")), NO_DRAFTS, OVER_WINDOW)),
             /Schedule\.events: "Print job": `window` reads each event's row from the record through a day index keyed by Schedule\.days — Data\.bindPaged\(record, \{ index, join: true \}\) — and this one reads the index alone: give it `join: true`/);
     });
 });

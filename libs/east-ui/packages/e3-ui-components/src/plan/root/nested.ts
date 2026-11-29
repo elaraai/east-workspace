@@ -1083,8 +1083,12 @@ export interface PlanNestedReaderProps {
  */
 export function PlanNestedReader({ seam, visible, index, scale, views, session, onLead, onWaiting, onSpan }: PlanNestedReaderProps): null {
     const view = useSyncExternalStore(views.subscribe, views.get);
-    const range = useMemo(() => eventReadRange(scale), [scale]);
-    const buckets = useMemo(() => (scale === undefined || range === undefined ? undefined : bucketsOver(scale, range.from, range.to)), [scale, range]);
+    const rawRange = useMemo(() => eventReadRange(scale), [scale]);
+    const range = useMemo(
+        () => (rawRange !== undefined && rawRange.from.type === "time" && rawRange.to.type === "time"
+            ? { from: rawRange.from.value, to: rawRange.to.value } : undefined),
+        [rawRange]);
+    const buckets = useMemo(() => (scale === undefined || rawRange === undefined ? undefined : bucketsOver(scale, rawRange.from, rawRange.to)), [scale, rawRange]);
     const handle = indexedBindingOf(seam.source)?.handle;
     const previews = useRecordDrafts(session === undefined ? undefined : handle, session);
     const { lead, waiting } = usePlanNestedCells({ seam, visible, index, view, range, buckets, resolution: scale?.resolution, previews });

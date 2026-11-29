@@ -45,6 +45,7 @@ import * as ex from "@elaraai/e3-ui/examples/calendar/calendar-scope";
 import { datasetPathToString } from "../src/platform/dataset-store.js";
 import type { SheetSavedView } from "../src/sheet/values.js";
 import { clearNarrowing, heldNarrowing, narrowingEqual, narrowingOf, viewRowsRead, writeNarrowing } from "../src/sheet/view-state.js";
+import { asTimeInstant } from "../src/shared/schedule/instant.js";
 import { e3Spec } from "./fixtures/e3.js";
 
 const h = e3Spec({ "calendar/calendar-scope": ex });
@@ -204,9 +205,9 @@ describe("a press's own page reads that press alone (#1621)", () => {
         for (const [press, scheduled, backlog, crew] of [["P-1", ["r1", "r2", "r3"], ["r6", "r7"], ["c1", "c2"]], ["P-2", ["r4", "r5"], ["r8"], ["c3", "c4"]]] as const) {
             const payload = await calendarFor([press]);
             const kind = payload.events[0]!;
-            const items = await h.ready(() => kind.items(OCT_1, OCT_3, NO_DRAFTS, OVER_WINDOW));
+            const items = await h.ready(() => kind.items(asTimeInstant(OCT_1), asTimeInstant(OCT_3), NO_DRAFTS, OVER_WINDOW));
             assert.deepEqual(items.map((item) => item.key), scheduled, `${press}'s runs in the window`);
-            const waiting = await h.ready(() => kind.unscheduled(OCT_1, OCT_3, NO_DRAFTS, OVER_WINDOW));
+            const waiting = await h.ready(() => kind.unscheduled(asTimeInstant(OCT_1), asTimeInstant(OCT_3), NO_DRAFTS, OVER_WINDOW));
             assert.deepEqual(waiting.map((item) => item.key).sort(compareFor(StringType)), backlog, `${press}'s backlog`);
             assert.deepEqual(await keysOf(payload.narrowed.get("crew")), crew, `${press}'s crew's rows`);
         }
@@ -223,9 +224,9 @@ describe("a press's own page reads that press alone (#1621)", () => {
     test("a Plan: the same, its runs on its crew's rows", async () => {
         const payload = await planFor(["P-2"]);
         const kind = payload.events[0]!;
-        const items = await h.ready(() => kind.items(OCT_1, OCT_3, NO_DRAFTS, OVER_WINDOW));
+        const items = await h.ready(() => kind.items(asTimeInstant(OCT_1), asTimeInstant(OCT_3), NO_DRAFTS, OVER_WINDOW));
         assert.deepEqual(items.map((item) => item.key), ["r4", "r5"]);
-        const waiting = await h.ready(() => kind.unscheduled(OCT_1, OCT_3, NO_DRAFTS, OVER_WINDOW));
+        const waiting = await h.ready(() => kind.unscheduled(asTimeInstant(OCT_1), asTimeInstant(OCT_3), NO_DRAFTS, OVER_WINDOW));
         assert.deepEqual(waiting.map((item) => item.key), ["r8"]);
         assert.deepEqual([...new Set(leadingOf(runReads()))], [`(press=${printString("P-2")})`]);
     });
@@ -310,7 +311,7 @@ describe("a press's own page reads that press alone (#1621)", () => {
 
 describe("a run made on a press's page takes its press from the scope (#1621)", () => {
     const create = (crew: string) => variant("create", {
-        template: "flyers", start: new Date("2026-10-01T15:00:00Z"), end: new Date("2026-10-01T17:00:00Z"), resource: some({ kind: "crew", key: crew }),
+        template: "flyers", start: asTimeInstant(new Date("2026-10-01T15:00:00Z")), end: asTimeInstant(new Date("2026-10-01T17:00:00Z")), resource: some({ kind: "crew", key: crew }),
     });
 
     test("a Calendar's: its press the page's, its crew member the row's, the rest its template's", async () => {

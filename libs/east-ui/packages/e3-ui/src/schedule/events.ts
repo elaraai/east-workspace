@@ -120,8 +120,8 @@
 
 import {
     ArrayType, BlobType, BooleanType, DateTimeType, DictType, East, Expr, FloatType, IntegerType, OptionType, StringType, StructType,
-    defaultValue, isTypeEqual, none, some, toEastTypeValue, variant,
-    type EastType, type ExprType, type FunctionType, type NullType, type SetType, type SubtypeExprOrValue, type VariantType,
+    defaultValue, isSubtype, isTypeEqual, isVariant, none, some, toEastTypeValue, variant,
+    type BlockBuilder, type EastType, type ExprType, type FunctionType, type NullType, type SetType, type SubtypeExprOrValue, type VariantType,
 } from "@elaraai/east";
 import { EventStateType, TimeStepType, type UIComponentType } from "@elaraai/east-ui";
 import { EditingDraftFieldType, EditingReadinessType, Fields, FieldSpecType, TickFormatType, type FieldHints, type RecordSliceConfigType } from "@elaraai/east-ui/internal";
@@ -132,7 +132,7 @@ import { RowInspectorType, rowInspector } from "../utils/row-inspector.js";
 import { scheduleAccessor } from "./accessor.js";
 import { scheduleCellRows } from "./cell-rows.js";
 import { checkKeyField, fieldOf, fieldSetters, keyFieldRef, keyFieldSlots, keyFieldValue, stringCases, type FieldName, type FieldsOf, type KeyField } from "./fields.js";
-import { SCHEDULE_TEMPLATES, checkedTemplates, templateValues, type ScheduleTemplates } from "./templates.js";
+import { SCHEDULE_TEMPLATES, checkedTemplates, templateValues, widenDuration, type ScheduleTemplates } from "./templates.js";
 import { SCHEDULE_DEF } from "./resources.js";
 import { SCHEDULE_EVENT_CAP, scheduleCopyOf, scheduleRecordCount, scheduleRecordWindow, type ScheduleCopy, type ScheduleKindPart } from "./record-window.js";
 import { keyFieldHints, scheduleRecordSession } from "./session.js";
@@ -141,7 +141,7 @@ import { checkEntries, checkIndexWindow, keyText, optionOf, scheduleBacklogWindo
 import { scheduleNewValues, type ScheduleNewValues } from "./values.js";
 import {
     PlanEventItemType, PlanEventKindType, PlanEventReadType, ScheduleAllocationEntryType, ScheduleAllocationKindType, ScheduleAllocationNewBinType,
-    ScheduleAllocationRolesType, ScheduleCellReadType, ScheduleClockType, ScheduleDraftsType, ScheduleDurationType, ScheduleItemType, ScheduleKindType, ScheduleReadyEntryType,
+    ScheduleAllocationRolesType, ScheduleCellReadType, ScheduleClockType, ScheduleDraftsType, ScheduleDurationType, ScheduleInstantType, ScheduleItemType, ScheduleKindType, ScheduleReadyEntryType,
     ScheduleResourceRefType, ScheduleRosterEntryType, ScheduleRosterKindType, ScheduleRosterNewDutyType, ScheduleRosterRolesType, ScheduleStatusCasesFor,
     ScheduleStatusType, ScheduleWriteType, ScheduleTemplateType, ScheduleReadType, type ScheduleStatusCasesType,
 } from "./types.js";
@@ -193,11 +193,11 @@ export type ScheduleLaneField<R extends StructType> = ScheduleStringField<R> | {
     [F in FieldName<R>]: R["fields"][F] extends VariantType<infer C> ? (IsOption<C> extends true ? never : [C[keyof C]] extends [NullType] ? F : never) : never
 }[FieldName<R>];
 
-/** A DateTime field of the row, or an Option of one: an event's start or end. */
-export type ScheduleInstantField<R extends StructType> = FieldsOf<R, DateTimeType | OptionType<DateTimeType>>;
+/** A DateTime or Float field of the row, or an Option of one: an event's start or end. */
+export type ScheduleInstantField<R extends StructType> = FieldsOf<R, DateTimeType | OptionType<DateTimeType> | FloatType | OptionType<FloatType>>;
 
-/** A plain DateTime field of the row: an instant kind's one time (`at`). */
-export type ScheduleAtField<R extends StructType> = FieldsOf<R, DateTimeType>;
+/** A plain DateTime or Float field of the row: an instant kind's one position (`at`). */
+export type ScheduleAtField<R extends StructType> = FieldsOf<R, DateTimeType | FloatType>;
 
 /** A Float field of the row: an event's quantity. */
 export type ScheduleFloatField<R extends StructType> = FieldsOf<R, FloatType>;
@@ -263,8 +263,8 @@ export type ScheduleValuesOf<R extends StructType, Placed extends string> = Stru
  * @typeParam R - Its row type
  */
 export interface ScheduleBacklog<K extends EastType, R extends EastType> {
-    /** How long an unscheduled row takes, which sizes it when it is dropped. */
-    duration: (row: ExprType<R>, key: ExprType<K>) => SubtypeExprOrValue<ScheduleDurationType>;
+    /** How long an unscheduled row takes, which sizes it when it is dropped (a `ScheduleDurationType` on a time axis, or a Float / `variant("units", …)` on a number axis). */
+    duration: (row: ExprType<R>, key: ExprType<K>) => SubtypeExprOrValue<ScheduleDurationType> | SubtypeExprOrValue<FloatType>;
     /** When it is due, which groups the backlog. */
     due?: (row: ExprType<R>, key: ExprType<K>) => SubtypeExprOrValue<OptionType<DateTimeType>>;
 }
@@ -281,10 +281,10 @@ export interface ScheduleTemplate<V extends StructType> {
     name: string;
     /** The library's group for it. */
     group?: string;
-    /** When it starts if dropped on a whole day: `{ hour: 6n, minute: 0n }`. */
+    /** When it starts if dropped on a whole day: `{ hour: 6n, minute: 0n }` (time axis only). */
     at?: SubtypeExprOrValue<ScheduleClockType>;
-    /** How long it runs: `variant("hours", 8)`. */
-    duration: SubtypeExprOrValue<ScheduleDurationType>;
+    /** How long it runs: `variant("hours", 8)` on a time axis, or a Float / `variant("units", 2.5)` on a number axis. */
+    duration: SubtypeExprOrValue<ScheduleDurationType> | SubtypeExprOrValue<FloatType>;
     /** A value for every field but the start, the end and the resource. */
     values: SubtypeExprOrValue<V>;
 }
@@ -507,8 +507,8 @@ export interface ScheduleEventsConfig<K extends EastType, R extends StructType, 
     end: E;
     /** Plan: how it draws — bars (`"span"`, the default), tiles in bucket cells, chips over whole buckets, or marks at its start. */
     draw?: PlanDrawLiteral;
-    /** For Option times: how long an unscheduled row takes, and when it is due. */
-    backlog?: R["fields"][S] extends OptionType<DateTimeType> ? ScheduleBacklog<K, R> : never;
+    /** For Option times/numbers: how long an unscheduled row takes, and when it is due. */
+    backlog?: R["fields"][S] extends OptionType<DateTimeType> | OptionType<FloatType> ? ScheduleBacklog<K, R> : never;
     /** The presets the library lists. */
     templates?: readonly ScheduleTemplate<ScheduleValuesOf<R, S | E | F>>[] | ScheduleTemplates<ScheduleValuesOf<R, S | E | F>>;
     /**
@@ -626,11 +626,13 @@ export interface ScheduleEventKind<K extends EastType, R extends EastType> {
      */
     readonly allocationValues: StructType;
     /**
-     * The fields its events' times are (#1039): its `start` and `end`, or its
+     * The fields its events' positions are (#1039): its `start` and `end`, or its
      * `at` twice for an instant kind — the fields a series or a summary index
      * of its record files its events by, as a Plan holds it to.
      */
     readonly times: { readonly start: string; readonly end: string };
+    /** Which axis the kind's events sit on: `"time"` (DateTime fields) or `"number"` (Float fields). */
+    readonly axis: "time" | "number";
     /** The field naming its events' resource (#1039); `undefined` for a kind with no `resource`. */
     readonly resourceField: string | undefined;
     /** The source of a Plan's slice it reads through (#1769): its `source`; `undefined`, the one named after its slot. */
@@ -960,20 +962,25 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
     if (titleField !== undefined && !titleCopied && !isTypeEqual(fields[titleField]!, StringType)) {
         throw new Error(`${where}: \`title\` names a String field — "${titleField}" holds ${typeText(fields[titleField]!)}`);
     }
-    // The times: `start` and `end`, DateTime or Options of DateTime alike; or an instant kind's `at`, in their place.
+    // The positions: `start` and `end`, DateTime or Float (or Options of either) alike; or an instant kind's `at`, in their place.
     const instantKind = config.at !== undefined;
     if (instantKind && (config.start !== undefined || config.end !== undefined)) {
         throw new Error(`${where}: \`at\` is an instant kind's one time, in place of \`start\` and \`end\` — give one or the other`);
     }
     if (!instantKind && (config.start === undefined || config.end === undefined)) {
-        throw new Error(`${where}: an event kind runs from \`start\` to \`end\` — DateTime fields, or Options of one — or is one instant, \`at\``);
+        throw new Error(`${where}: an event kind runs from \`start\` to \`end\` — DateTime fields, or Options of one — or is one instant, \`at\` (or Float fields on a number axis)`);
     }
     let startField: string;
     let endField: string;
+    let axis: "time" | "number";
     if (instantKind) {
         const atType = fieldType("at", config.at!);
-        if (!isTypeEqual(atType, DateTimeType)) {
-            throw new Error(`${where}: \`at\` names a DateTime field, an instant kind's one time — "${config.at}" holds ${typeText(atType)}`);
+        if (isTypeEqual(atType, DateTimeType)) {
+            axis = "time";
+        } else if (isTypeEqual(atType, FloatType)) {
+            axis = "number";
+        } else {
+            throw new Error(`${where}: \`at\` names a DateTime field, an instant kind's one time — "${config.at}" holds ${typeText(atType)} (or a Float field on a number axis)`);
         }
         startField = config.at!;
         endField = config.at!;
@@ -982,16 +989,33 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
         endField = config.end!;
         const startType = fieldType("start", startField);
         const endType = fieldType("end", endField);
-        const isInstant = (t: EastType) => isTypeEqual(t, DateTimeType) || isTypeEqual(t, OptionType(DateTimeType));
+        const isTimeField = (t: EastType) => isTypeEqual(t, DateTimeType) || isTypeEqual(t, OptionType(DateTimeType));
+        const isNumberField = (t: EastType) => isTypeEqual(t, FloatType) || isTypeEqual(t, OptionType(FloatType));
         for (const [prop, name, type] of [["start", startField, startType], ["end", endField, endType]] as const) {
-            if (!isInstant(type)) throw new Error(`${where}: \`${prop}\` names a DateTime field, or an Option of one — "${name}" holds ${typeText(type)}`);
+            if (!isTimeField(type) && !isNumberField(type)) {
+                throw new Error(`${where}: \`${prop}\` names a DateTime field, or an Option of one — "${name}" holds ${typeText(type)} (or a Float field, or an Option of one, on a number axis)`);
+            }
         }
         if (!isTypeEqual(startType, endType)) {
-            throw new Error(`${where}: \`start\` and \`end\` are both DateTime fields, or both Options of one — "${startField}" holds ${typeText(startType)} and "${endField}" ${typeText(endType)}`);
+            if (isTimeField(startType) && isTimeField(endType)) {
+                throw new Error(`${where}: \`start\` and \`end\` are both DateTime fields, or both Options of one — "${startField}" holds ${typeText(startType)} and "${endField}" ${typeText(endType)}`);
+            }
+            if (isNumberField(startType) && isNumberField(endType)) {
+                throw new Error(`${where}: \`start\` and \`end\` are both Float fields, or both Options of one — "${startField}" holds ${typeText(startType)} and "${endField}" ${typeText(endType)}`);
+            }
+            throw new Error(`${where}: \`start\` and \`end\` must hold the same type (both DateTime, both Option of DateTime, both Float, or both Option of Float) — "${startField}" holds ${typeText(startType)} and "${endField}" ${typeText(endType)}`);
         }
+        axis = isTimeField(startType) ? "time" : "number";
     }
+    const coordType: DateTimeType | FloatType = axis === "time" ? DateTimeType : FloatType;
+    const isNumberAxis = axis === "number";
     const optional = optionOf(fields[startField]!) !== undefined;
     if (config.backlog !== undefined && !optional) {
+        if (isNumberAxis) {
+            throw new Error(instantKind
+                ? `${where}: \`backlog\` is a kind's rows with no position, and an instant kind's \`at\` is a plain Float field — it has none`
+                : `${where}: \`backlog\` is a kind's rows with no position, and its bounds are plain Float fields — make \`start\` and \`end\` Options for a backlog`);
+        }
         throw new Error(instantKind
             ? `${where}: \`backlog\` is a kind's rows with no time, and an instant kind's \`at\` is a plain DateTime field — it has none`
             : `${where}: \`backlog\` is a kind's rows with no time, and its times are plain DateTime fields — make \`start\` and \`end\` Options for a backlog`);
@@ -1133,19 +1157,65 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
     const valuesType = StructType(Object.entries(fields).filter(([name]) => !placed.has(name)));
     const boundTemplates = config.templates !== undefined && SCHEDULE_TEMPLATES in config.templates
         ? checkedTemplates(config.templates, valuesType, where) : undefined;
-    // A templates record's events run as long as each says, or — an instant kind's — are one time (#1344).
+    // A templates record's events run as long as each says, or — an instant kind's — are one position (#1344).
     if (config.templates !== undefined && SCHEDULE_TEMPLATES in config.templates) {
         if (!instantKind && !config.templates.timed) {
-            throw new Error(`${where}: its templates give each event's \`duration\` — Schedule.templates(rows, { …, duration: (row) => variant("hours", …) }), how long the event a template creates runs`);
+            throw new Error(`${where}: its templates give each event's \`duration\` — Schedule.templates(rows, { …, duration: (row) => ${isNumberAxis ? "…" : 'variant("hours", …)'} }), how long the event a template creates runs`);
         }
         if (instantKind && config.templates.timed) {
-            throw new Error(`${where}: an instant kind's events are one time, and its templates give a \`duration\` — leave it out of Schedule.templates`);
+            throw new Error(isNumberAxis
+                ? `${where}: an instant kind's events are one position, and its templates give a \`duration\` — leave it out of Schedule.templates`
+                : `${where}: an instant kind's events are one time, and its templates give a \`duration\` — leave it out of Schedule.templates`);
+        }
+        if (isNumberAxis && config.templates.startsAt) {
+            throw new Error(`${where}: its templates give \`at\` (a clock time of day), which is only for time-axis kinds — leave \`at\` out for "${startField}"`);
+        }
+        if (isNumberAxis && !instantKind && config.templates.durationKind === "time") {
+            throw new Error(`${where}: its templates give a time duration on a number-axis kind ("${startField}") — give a Float or variant("units", …)`);
+        }
+        if (!isNumberAxis && !instantKind && config.templates.durationKind === "number") {
+            throw new Error(`${where}: its templates give a numeric duration on a time-axis kind ("${startField}") — give a time duration such as variant("hours", …)`);
         }
     }
     // The builder's source whose shown keys filter the templates: the one a templates list names (#1343).
     const templatesSource = config.templates !== undefined && SCHEDULE_TEMPLATES in config.templates ? config.templates.source : undefined;
     const templates = config.templates !== undefined && !(SCHEDULE_TEMPLATES in config.templates) ? config.templates : [];
     const seen = new Set<string>();
+    const codeTemplateDuration = (t: { key: string; duration?: unknown }): ExprType<ScheduleDurationType> => {
+        const d = t.duration;
+        if (d === undefined) {
+            return East.value(isNumberAxis ? variant("units", 0.0) : variant("minutes", 0), ScheduleDurationType);
+        }
+        if (isNumberAxis) {
+            if (typeof d === "number") return East.value(variant("units", d), ScheduleDurationType);
+            if (d instanceof Expr) {
+                const dt = Expr.type(d) as EastType;
+                if (isTypeEqual(dt, FloatType)) return East.value(variant("units", d as ExprType<FloatType>), ScheduleDurationType);
+                if (dt.type === "Variant" && isSubtype(dt, ScheduleDurationType) && "units" in dt.cases) {
+                    return East.value(d as SubtypeExprOrValue<ScheduleDurationType>, ScheduleDurationType);
+                }
+                throw new Error(`${where}: template "${t.key}" gives a time duration (${typeText(dt)}) on a number-axis kind ("${startField}") — give a Float or variant("units", …)`);
+            }
+            if (isVariant(d) && d.type === "units") {
+                return East.value(d as SubtypeExprOrValue<ScheduleDurationType>, ScheduleDurationType);
+            }
+            throw new Error(`${where}: template "${t.key}" gives a time duration on a number-axis kind ("${startField}") — give a number (Float) or variant("units", …)`);
+        }
+        if (typeof d === "number") {
+            throw new Error(`${where}: template "${t.key}" gives a numeric duration on a time-axis kind ("${startField}") — give a time duration such as variant("hours", …)`);
+        }
+        if (d instanceof Expr) {
+            const dt = Expr.type(d) as EastType;
+            const unitsOnly = dt.type === "Variant" && Object.keys(dt.cases).length === 1 && "units" in dt.cases;
+            if (isTypeEqual(dt, FloatType) || unitsOnly) {
+                throw new Error(`${where}: template "${t.key}" gives a numeric duration on a time-axis kind ("${startField}") — give a time duration such as variant("hours", …)`);
+            }
+        } else if (isVariant(d) && d.type === "units") {
+            throw new Error(`${where}: template "${t.key}" gives a numeric duration on a time-axis kind ("${startField}") — give a time duration such as variant("hours", …)`);
+        }
+        return East.value(d as SubtypeExprOrValue<ScheduleDurationType>, ScheduleDurationType);
+    };
+    const templateDurations = new Map<string, ExprType<ScheduleDurationType>>();
     for (const t of templates) {
         if (seen.has(t.key)) throw new Error(`${where}: template "${t.key}" is declared twice — a template's key is unique within its kind`);
         seen.add(t.key);
@@ -1153,11 +1223,21 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
             throw new Error(`${where}: template "${t.key}" gives its \`duration\` — how long the event it creates runs`);
         }
         if (instantKind && t.duration !== undefined) {
-            throw new Error(`${where}: template "${t.key}" gives a \`duration\`, and an instant kind's events are one time — leave it out`);
+            throw new Error(isNumberAxis
+                ? `${where}: template "${t.key}" gives a \`duration\`, and an instant kind's events are one position — leave it out`
+                : `${where}: template "${t.key}" gives a \`duration\`, and an instant kind's events are one time — leave it out`);
         }
+        if (isNumberAxis && t.at !== undefined) {
+            throw new Error(`${where}: template "${t.key}" gives \`at\` (a clock time of day), which is only for time-axis kinds — leave \`at\` out for "${startField}"`);
+        }
+        templateDurations.set(t.key, codeTemplateDuration(t));
     }
 
-    // The windows (#1199): the days in view through a day index, the backlog through a backlog index.
+    // The windows (#1199): the days in view through a day index, the backlog through a backlog index (time-axis only).
+    if (isNumberAxis && (config.window !== undefined || config.backlogWindow !== undefined)) {
+        throw new Error(`${where}: \`window\` and \`backlogWindow\` read through calendar day indexes (Schedule.days / Schedule.unscheduled), ` +
+            `which are time-only — on a number axis ("${startField}"), read the record whole or narrow it through a Plan's Slice.bindRecords source with an index on "${startField}"`);
+    }
     const dayWindow = config.window === undefined ? undefined
         : checkIndexWindow(config.window, "window", keyType, rowType, DateTimeType, where);
     let backlogWindow: ExprType<EastType> | undefined;
@@ -1272,16 +1352,67 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
     // is, so the record whole and a window of it are one type.
     const HeldType: DictType<EastType, EastType> = DictType(keyType, rowType as EastType);
     const withDraftsFor = (narrowed: boolean) => inPlaceOf(rowType, EntryRowType, rowEntry, rowEntry, narrowed);
-    // An instant field as an Option: a plain DateTime always has one.
-    const instant = (row: unknown, name: string): ExprType<OptionType<DateTimeType>> => optional
-        ? fieldOf(row, name) as unknown as ExprType<OptionType<DateTimeType>>
-        : East.value(some(fieldOf(row, name) as unknown as ExprType<DateTimeType>), OptionType(DateTimeType));
-    // A time as its field holds it: an Option field holds `some`.
-    const placedAt = (t: ExprType<DateTimeType>): ExprType<EastType> => (optional ? East.value(some(t), OptionType(DateTimeType)) : t) as ExprType<EastType>;
+    // An instant field as an Option of `coordType`: a plain field always holds `some`.
+    const coordOptionType = isNumberAxis ? OptionType(FloatType) : OptionType(DateTimeType);
+    const instant = (row: unknown, name: string): ExprType<OptionType<DateTimeType | FloatType>> => (optional
+        ? fieldOf(row, name)
+        : isNumberAxis
+            ? East.value(some(fieldOf(row, name) as unknown as ExprType<FloatType>), OptionType(FloatType))
+            : East.value(some(fieldOf(row, name) as unknown as ExprType<DateTimeType>), OptionType(DateTimeType))) as unknown as ExprType<OptionType<DateTimeType | FloatType>>;
+    // A coordinate as its field holds it: an Option field holds `some`.
+    const placedAt = (t: ExprType<DateTimeType | FloatType>): ExprType<EastType> => (optional
+        ? isNumberAxis
+            ? East.value(some(t as ExprType<FloatType>), OptionType(FloatType))
+            : East.value(some(t as ExprType<DateTimeType>), OptionType(DateTimeType))
+        : t) as ExprType<EastType>;
+    // Wrap a coordinate value into `ScheduleInstantType`.
+    const toScheduleInstant = (t: ExprType<DateTimeType | FloatType>): ExprType<ScheduleInstantType> => (isNumberAxis
+        ? East.value(variant("number", t as ExprType<FloatType>), ScheduleInstantType)
+        : East.value(variant("time", t as ExprType<DateTimeType>), ScheduleInstantType));
+    // Match a pair of `ScheduleInstantType` window bounds into `coordType` and run `onCoords`.
+    const withCoordPair = <O extends EastType>(
+        $: BlockBuilder<O>, fromInstant: ExprType<ScheduleInstantType>, toInstant: ExprType<ScheduleInstantType>,
+        onCoords: ($b: BlockBuilder<O>, from: ExprType<DateTimeType | FloatType>, to: ExprType<DateTimeType | FloatType>) => void,
+    ): void => {
+        if (isNumberAxis) {
+            $.match(fromInstant, {
+                number: ($2, from) => {
+                    $2.match(toInstant, {
+                        number: ($3, to) => { onCoords($3 as unknown as BlockBuilder<O>, from, to); },
+                    });
+                },
+            });
+        } else {
+            $.match(fromInstant, {
+                time: ($2, from) => {
+                    $2.match(toInstant, {
+                        time: ($3, to) => { onCoords($3 as unknown as BlockBuilder<O>, from, to); },
+                    });
+                },
+            });
+        }
+    };
+    // Match an item's `ScheduleInstantType` start/end pair and check overlap against `[from, to)` in `coordType`.
+    const ifOverlaps = <O extends EastType>(
+        $: BlockBuilder<O>,
+        sInstant: ExprType<ScheduleInstantType>,
+        eInstant: ExprType<ScheduleInstantType>,
+        from: ExprType<DateTimeType | FloatType>,
+        to: ExprType<DateTimeType | FloatType>,
+        onHit: ($b: BlockBuilder<O>) => void,
+    ): void => {
+        withCoordPair($, sInstant, eInstant, ($2, s, e) => {
+            $2.if(East.less(s as ExprType<FloatType>, to as ExprType<FloatType>)
+                .and(() => East.greater(e as ExprType<FloatType>, from as ExprType<FloatType>)
+                    .or(() => East.greaterEqual(s as ExprType<FloatType>, from as ExprType<FloatType>))), ($3) => {
+                onHit($3 as unknown as BlockBuilder<O>);
+            });
+        });
+    };
     // How many of the record's stored events overlap [from, to), its record read whole, counted in memory (#1039): by the
     // views' rule, an optional missing end an instant at its start, as the views place it — a kind of one case's (#1769)
     // its case's alone.
-    const countWhole = East.function([DateTimeType, DateTimeType], OptionType(IntegerType), ($, from, to) => {
+    const countWhole = East.function([coordType, coordType], OptionType(IntegerType), ($, from, to) => {
         const all = $.const(readAll());
         const n = $.let(0n, IntegerType);
         $.for(all, ($2, row, _key, label) => {
@@ -1289,13 +1420,15 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
             const start = $2.const(instant(row, startField));
             const end = $2.const(instant(row, endField).match({
                 none: () => start,
-                some: (_$3, e) => East.value(some(e), OptionType(DateTimeType)),
+                some: (_$3, e) => East.value(some(e) as never, coordOptionType),
             }));
             $2.match(start, {
                 some: ($3, s) => {
                     $3.match(end, {
                         some: ($4, e) => {
-                            $4.if(East.less(s, to).and(() => East.greater(e, from).or(() => East.greaterEqual(s, from))), ($5) => {
+                            $4.if(East.less(s as ExprType<FloatType>, to as ExprType<FloatType>)
+                                .and(() => East.greater(e as ExprType<FloatType>, from as ExprType<FloatType>)
+                                    .or(() => East.greaterEqual(s as ExprType<FloatType>, from as ExprType<FloatType>))), ($5) => {
                                 $5.assign(n, n.add(1n));
                             });
                         },
@@ -1304,17 +1437,64 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
             });
         });
         return East.value(some(n), OptionType(IntegerType));
-    });
-    // A duration in minutes — a month counts 30 days.
+    }) as unknown as ExprType<FunctionType<[DateTimeType | FloatType, DateTimeType | FloatType], OptionType<IntegerType>>>;
+    // A duration in minutes — a month counts 30 days; numeric units carry 0 minutes.
     const minutesOf = East.function([ScheduleDurationType], IntegerType, (_$, step) => East.Float.roundHalf(step.match({
         minutes: (_$2, n) => n,
         hours: (_$2, n) => n.multiply(60),
         days: (_$2, n) => n.multiply(1_440),
         weeks: (_$2, n) => n.multiply(10_080),
         months: (_$2, n) => n.multiply(43_200),
+        units: (_$2) => East.value(0.0, FloatType),
     }) as ExprType<FloatType>));
-    const duration = config.backlog === undefined ? undefined
-        : East.function([rowType, keyType], ScheduleDurationType, (_$, row, key) => config.backlog!.duration(row, key) as SubtypeExprOrValue<ScheduleDurationType>);
+    // A numeric duration in axis units; time steps carry 0 units.
+    const unitsOf = East.function([ScheduleDurationType], FloatType, (_$, step) => step.match({
+        units: (_$2, n) => n,
+    }, () => East.value(0.0, FloatType)));
+    const duration = config.backlog === undefined ? undefined : (() => {
+        const raw = East.function([rowType, keyType], undefined, (_$, row, key) => {
+            const d = config.backlog!.duration(row, key);
+            return typeof d === "number" ? East.value(d, FloatType) : East.value(d as SubtypeExprOrValue<EastType>);
+        });
+        const outType = (Expr.type(raw as unknown as Expr) as FunctionType).output as EastType;
+        if (isNumberAxis) {
+            if (isTypeEqual(outType, FloatType)) {
+                const rawFloat = raw as unknown as ExprType<FunctionType<[StructType, EastType], FloatType>>;
+                return East.function([rowType, keyType], ScheduleDurationType, ($, row, key) => {
+                    const get = $.const(rawFloat);
+                    return East.value(variant("units", get(row as never, key as never)), ScheduleDurationType);
+                });
+            }
+            if (outType.type === "Variant" && isSubtype(outType, ScheduleDurationType) && "units" in outType.cases) {
+                if (isTypeEqual(outType, ScheduleDurationType)) {
+                    return raw as unknown as ExprType<FunctionType<[StructType, EastType], ScheduleDurationType>>;
+                }
+                const rawNarrow = raw as unknown as ExprType<FunctionType<[StructType, EastType], EastType>>;
+                return East.function([rowType, keyType], ScheduleDurationType, ($, row, key) => {
+                    const get = $.const(rawNarrow);
+                    const value = $.const(get(row as never, key as never));
+                    return widenDuration(value, outType);
+                });
+            }
+            throw new Error(`${where}: \`backlog.duration\` returns ${typeText(outType)} on a number-axis kind ("${startField}") — return a Float or variant("units", …)`);
+        }
+        const unitsOnly = outType.type === "Variant" && Object.keys(outType.cases).length === 1 && "units" in outType.cases;
+        if (isTypeEqual(outType, FloatType) || unitsOnly) {
+            throw new Error(`${where}: \`backlog.duration\` returns a numeric duration on a time-axis kind ("${startField}") — return a time duration such as variant("hours", …)`);
+        }
+        if (!(outType.type === "Variant" && isSubtype(outType, ScheduleDurationType))) {
+            throw new Error(`${where}: \`backlog.duration\` returns ${typeText(outType)} — return a time duration such as variant("hours", …)`);
+        }
+        if (isTypeEqual(outType, ScheduleDurationType)) {
+            return raw as unknown as ExprType<FunctionType<[StructType, EastType], ScheduleDurationType>>;
+        }
+        const rawNarrow = raw as unknown as ExprType<FunctionType<[StructType, EastType], EastType>>;
+        return East.function([rowType, keyType], ScheduleDurationType, ($, row, key) => {
+            const get = $.const(rawNarrow);
+            const value = $.const(get(row as never, key as never));
+            return widenDuration(value, outType);
+        });
+    })();
     const dueOf = config.backlog?.due === undefined ? undefined
         : East.function([rowType, keyType], OptionType(DateTimeType), (_$, row, key) => config.backlog!.due!(row, key) as SubtypeExprOrValue<OptionType<DateTimeType>>);
     // The resource a row is on (`fields.ts`).
@@ -1323,28 +1503,28 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
     // The value a resource field takes for a placement's resource; `none` where the kind refuses it: a resource of a
     // kind it does not take, or none for a field that must hold one.
     const resourceValue = resource === undefined ? undefined : keyFieldValue(resource, fields[resource.field]!);
-    // A row of the record's type, field by field: its times and resource from a placement, the rest from `source`.
+    // A row of the record's type, field by field: its bounds and resource from a placement, the rest from `source`.
     // An instant kind's `at` is its start.
-    const rowWith = (source: unknown, start: ExprType<DateTimeType>, end: ExprType<DateTimeType>, resourceField: ExprType<EastType> | undefined): ExprType<EastType> =>
+    const rowWith = (source: unknown, start: ExprType<DateTimeType | FloatType>, end: ExprType<DateTimeType | FloatType>, resourceField: ExprType<EastType> | undefined): ExprType<EastType> =>
         East.value(Object.fromEntries(Object.keys(fields).map((f) => [f,
             f === startField ? placedAt(start)
                 : f === endField ? placedAt(end)
                     : resource !== undefined && f === resource.field && resourceField !== undefined ? resourceField
                         : fieldOf(source, f)])) as never, rowType) as ExprType<EastType>;
-    // The entry with its times and resource placed; `none` where the kind refuses the resource.
-    const placeIn = East.function([rowType, DateTimeType, DateTimeType, RefOption], OptionType(rowType), ($, row, start, end, ref) => {
+    // The entry with its bounds and resource placed; `none` where the kind refuses the resource.
+    const placeIn = East.function([rowType, coordType, coordType, RefOption], OptionType(rowType), ($, row, start, end, ref) => {
         const result = $.let(East.value(none, OptionType(rowType)), OptionType(rowType));
         if (resourceValue === undefined) {
             // A kind on no resource takes a placement on none.
-            $.if(ref.hasTag("none"), ($2) => { $2.assign(result, East.value(some(rowWith(row, start, end, undefined)), OptionType(rowType))); });
+            $.if(ref.hasTag("none"), ($2) => { $2.assign(result, East.value(some(rowWith(row, start as ExprType<DateTimeType | FloatType>, end as ExprType<DateTimeType | FloatType>, undefined)), OptionType(rowType))); });
         } else {
             const resolve = $.const(resourceValue);
             $.match(resolve(ref), {
-                some: ($2, value) => { $2.assign(result, East.value(some(rowWith(row, start, end, value as ExprType<EastType>)), OptionType(rowType))); },
+                some: ($2, value) => { $2.assign(result, East.value(some(rowWith(row, start as ExprType<DateTimeType | FloatType>, end as ExprType<DateTimeType | FloatType>, value as ExprType<EastType>)), OptionType(rowType))); },
             });
         }
         return result;
-    });
+    }) as unknown as ExprType<FunctionType<[StructType, DateTimeType | FloatType, DateTimeType | FloatType, OptionType<ScheduleResourceRefType>], OptionType<StructType>>>;
     // A setter for every field, at any depth: an inspector edit writes one (`field`), its value as bytes at the field's type.
     // A kind of one case (#1769) never rewrites its own discriminator or sibling cases — only its active case's fields.
     const setters = forCase(fieldSetters(rowType));
@@ -1399,19 +1579,20 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
      * interval index over the window and its Unset starts for the backlog; else through its day index and its
      * backlog index; else the record whole — each `none` while its search or a page is in flight.
      */
+    type CoordWindowRead = ExprType<FunctionType<[DateTimeType | FloatType, DateTimeType | FloatType], OptionType<DictType<EastType, EastType>>>>;
     interface Reads {
         /**
          * The rows overlapping a window — under a cap (#1039), counted first and `none` past it, of a record read whole
          * the record whole within the cap; `undefined`, the record whole.
          */
-        readonly days: ExprType<FunctionType<[DateTimeType, DateTimeType], OptionType<DictType<EastType, EastType>>>> | undefined;
+        readonly days: CoordWindowRead | undefined;
         /** The backlog's rows, the window `[from, to)` the canvas reads given; `undefined`, the record whole. */
-        readonly backlog: ExprType<FunctionType<[DateTimeType, DateTimeType], OptionType<DictType<EastType, EastType>>>> | undefined;
+        readonly backlog: CoordWindowRead | undefined;
         /**
          * The backlog's rows alone, never the window's (#1039): what a kind a reader reads by its cells holds beside
          * them; `undefined`, the record whole.
          */
-        readonly alone: ExprType<FunctionType<[DateTimeType, DateTimeType], OptionType<DictType<EastType, EastType>>>> | undefined;
+        readonly alone: CoordWindowRead | undefined;
         /**
          * The rows with the drafts in place: a narrowed kind's leave out drafts its narrowing does not hold — but one whose
          * builder pages its backlog itself, whose host gives only the drafts its narrowing holds.
@@ -1442,26 +1623,26 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
             const unscheduled = backlogWindow === undefined ? undefined
                 : once(scheduleBacklogWindow(backlogWindow, keyType, rowType, where) as unknown as ExprType<FunctionType<[], OptionType<DictType<EastType, EastType>>>>);
             // A backlog index's read takes no window: the window is given, and read past.
-            const backlog = unscheduled === undefined ? undefined : once(East.function([DateTimeType, DateTimeType], OptionType(HeldType), ($, _from, _to) => {
+            const backlog = unscheduled === undefined ? undefined : once(East.function([coordType, coordType], OptionType(HeldType), ($, _from, _to) => {
                 const read = $.const(unscheduled);
                 return read();
-            }));
+            }) as unknown as CoordWindowRead);
             // A record read whole under a cap (#1039): its window counted in memory first, and drawn only within the cap —
             // past it the window answers none, and none of its events draws.
             const capped = cap === undefined || dayWindow !== undefined ? undefined
-                : once(East.function([DateTimeType, DateTimeType], OptionType(HeldType), ($, from, to) => {
+                : once(East.function([coordType, coordType], OptionType(HeldType), ($, from, to) => {
                     const count = $.const(countWhole);
                     const result = $.let(East.value(none, OptionType(HeldType)), OptionType(HeldType));
-                    $.match(count(from, to), {
+                    $.match(count(from as ExprType<DateTimeType | FloatType>, to as ExprType<DateTimeType | FloatType>), {
                         some: ($2, n) => {
                             $2.if(n.lessEqual(BigInt(cap)), ($3) => { $3.assign(result, East.value(some(readAll()), OptionType(HeldType))); });
                         },
                     });
                     return result;
-                }));
+                }) as unknown as CoordWindowRead);
             return {
                 // A day index under a cap counts the days' entries first, and past it reads no page (#1039).
-                days: dayWindow === undefined ? capped : once(scheduleDayWindow(dayWindow, keyType, rowType, where, cap)),
+                days: dayWindow === undefined ? capped : once(scheduleDayWindow(dayWindow, keyType, rowType, where, cap) as unknown as CoordWindowRead),
                 backlog,
                 alone: backlog,
                 withDrafts: once(withDraftsFor(false)) as never,
@@ -1475,9 +1656,9 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
             throw new Error(`${where}: the builder's source "${source}" reads only its narrowing — and one event, the inspector's ` +
                 "or its editing's, is read by its key: give `entries` beside it, Data.bindPaged(record), the record's own entries");
         }
-        const scheduled = once(scheduleRecordWindow(part, source, keyType, rowType, startField, endField, optional, false, where, cap));
+        const scheduled = once(scheduleRecordWindow(part, source, keyType, rowType, startField, endField, optional, false, where, cap, coordType) as unknown as CoordWindowRead);
         if (!optional) return { days: scheduled, backlog: undefined, alone: undefined, withDrafts: once(withDraftsFor(true)) as never, pagedBacklog: false };
-        const backlogged = once(scheduleRecordWindow(part, source, keyType, rowType, startField, endField, optional, true, where));
+        const backlogged = once(scheduleRecordWindow(part, source, keyType, rowType, startField, endField, optional, true, where, undefined, coordType) as unknown as CoordWindowRead);
         if (pagedBacklog) {
             // Its builder pages its backlog through the source itself (#1424): the window is its rows alone, and a draft
             // its host gives draws where it places its event — a backlog event scheduled into the window among them — the
@@ -1488,13 +1669,13 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
         // A kind with a backlog reads both through its source as one: what its narrowing holds over the window and in
         // its backlog. A draft then moves an event between the two by its times alone, and a draft the narrowing does
         // not hold never shows in either (#1343).
-        const both = once(East.function([DateTimeType, DateTimeType], OptionType(HeldType), ($, from, to) => {
+        const both = once(East.function([coordType, coordType], OptionType(HeldType), ($, from, to) => {
             const inWindow = $.const(scheduled);
             const inBacklog = $.const(backlogged);
             const result = $.let(East.value(none, OptionType(HeldType)), OptionType(HeldType));
-            $.match(inWindow(from, to), {
+            $.match(inWindow(from as ExprType<DateTimeType | FloatType>, to as ExprType<DateTimeType | FloatType>), {
                 some: ($2, rows) => {
-                    $2.match(inBacklog(from, to), {
+                    $2.match(inBacklog(from as ExprType<DateTimeType | FloatType>, to as ExprType<DateTimeType | FloatType>), {
                         some: ($3, more) => {
                             const all = $3.let(rows.copy());
                             $3(all.unionInPlace(more, (_$4, held) => held));
@@ -1504,13 +1685,13 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                 },
             });
             return result;
-        }));
+        }) as unknown as CoordWindowRead);
         return { days: both, backlog: both, alone: backlogged, withDrafts: once(withDraftsFor(true)) as never, pagedBacklog: false };
     };
 
     /** An item seam over a window: the events whose items `itemFn` makes that overlap `[from, to)`. */
     const windowOf = (itemType: EastType, itemFn: ExprType<FunctionType<[EastType], EastType>>, reads: Reads) =>
-        East.function([DateTimeType, DateTimeType, ScheduleDraftsType], OptionType(ArrayType(itemType)), ($, from, to, drafts) => {
+        East.function([coordType, coordType, ScheduleDraftsType], OptionType(ArrayType(itemType)), ($, from, to, drafts) => {
             const inPlace = $.const(reads.withDrafts as unknown as ExprType<FunctionType<[DictType<EastType, EastType>, typeof ScheduleDraftsType], ArrayType<typeof EntryRowType>>>);
             const item = $.const(itemFn);
             const result = $.let(East.value(none, OptionType(ArrayType(itemType))), OptionType(ArrayType(itemType)));
@@ -1519,7 +1700,7 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                 read = $.let(East.value(some(readAll()), OptionType(HeldType)));
             } else {
                 const days = $.const(reads.days);
-                read = $.let(days(from, to));
+                read = $.let(days(from as ExprType<DateTimeType | FloatType>, to as ExprType<DateTimeType | FloatType>));
             }
             $.match(read, {
                 some: ($2, rows) => {
@@ -1533,7 +1714,7 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                                     some: ($5, e) => {
                                         // Overlapping [from, to): it starts before the window ends, and ends
                                         // after it starts — or, of no length, sits inside it.
-                                        $5.if(East.less(s, to).and(() => East.greater(e, from).or(() => East.greaterEqual(s, from))), ($6) => {
+                                        ifOverlaps($5, s, e, from as ExprType<DateTimeType | FloatType>, to as ExprType<DateTimeType | FloatType>, ($6) => {
                                             $6(out.pushLast(one as unknown as ExprType<EastType>));
                                         });
                                     },
@@ -1545,10 +1726,10 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                 },
             });
             return result;
-        });
-    /** An item seam over the backlog: the rows with no time, as `itemFn` makes them, the window the canvas reads given. */
+        }) as unknown as ExprType<FunctionType<[DateTimeType | FloatType, DateTimeType | FloatType, typeof ScheduleDraftsType], OptionType<ArrayType<EastType>>>>;
+    /** An item seam over the backlog: the rows with no position, as `itemFn` makes them, the window the canvas reads given. */
     const backlogOf = (itemType: EastType, itemFn: ExprType<FunctionType<[EastType], EastType>>, reads: Reads) =>
-        East.function([DateTimeType, DateTimeType, ScheduleDraftsType], OptionType(ArrayType(itemType)), ($, from, to, drafts) => {
+        East.function([coordType, coordType, ScheduleDraftsType], OptionType(ArrayType(itemType)), ($, from, to, drafts) => {
             const result = $.let(East.value(some([]), OptionType(ArrayType(itemType))), OptionType(ArrayType(itemType)));
             if (optional) {
                 const inPlace = $.const(reads.withDrafts as unknown as ExprType<FunctionType<[DictType<EastType, EastType>, typeof ScheduleDraftsType], ArrayType<typeof EntryRowType>>>);
@@ -1558,7 +1739,7 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                     read = $.let(East.value(some(readAll()), OptionType(HeldType)));
                 } else {
                     const backlog = $.const(reads.backlog);
-                    read = $.let(backlog(from, to));
+                    read = $.let(backlog(from as ExprType<DateTimeType | FloatType>, to as ExprType<DateTimeType | FloatType>));
                 }
                 $.assign(result, East.value(none, OptionType(ArrayType(itemType))));
                 $.match(read, {
@@ -1573,7 +1754,7 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                 });
             }
             return result;
-        });
+        }) as unknown as ExprType<FunctionType<[DateTimeType | FloatType, DateTimeType | FloatType, typeof ScheduleDraftsType], OptionType<ArrayType<EastType>>>>;
 
     // ── A kind a reader reads by a series index's cells (#1039) ──────────
     // The reader gives the entries it read by a handle, read through `schedule_cell_rows` at the build's `cellsType` as the
@@ -1700,7 +1881,7 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
      * makes that overlap `[from, to)`, by the views' rule.
      */
     const cellsOf = (drawn: Drawn, itemType: EastType, itemFn: ExprType<FunctionType<[EastType], EastType>>) =>
-        East.function([StringType, DateTimeType, DateTimeType, ScheduleDraftsType], ArrayType(itemType), ($, cells, from, to, drafts) => {
+        East.function([StringType, coordType, coordType, ScheduleDraftsType], ArrayType(itemType), ($, cells, from, to, drafts) => {
             const hold = $.const(drawn.hold);
             const inPlace = $.const(drawn.inPlace);
             const item = $.const(itemFn);
@@ -1711,7 +1892,7 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                     some: ($3, s) => {
                         $3.match(one.end, {
                             some: ($4, e) => {
-                                $4.if(East.less(s, to).and(() => East.greater(e, from).or(() => East.greaterEqual(s, from))), ($5) => {
+                                ifOverlaps($4, s, e, from as ExprType<DateTimeType | FloatType>, to as ExprType<DateTimeType | FloatType>, ($5) => {
                                     $5(out.pushLast(one as unknown as ExprType<EastType>));
                                 });
                             },
@@ -1720,14 +1901,14 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                 });
             });
             return out;
-        });
+        }) as unknown as ExprType<FunctionType<[StringType, DateTimeType | FloatType, DateTimeType | FloatType, typeof ScheduleDraftsType], ArrayType<EastType>>>;
     /**
      * A backlog seam beside what a reader holds of the kind (#1771): the backlog read alone, never the window, with the
      * rows the reader holds beside it, named by their handle — none, where it holds none of the kind's events — a draft
-     * moving an event between them by its times alone: the rows with no time, as `itemFn` makes them.
+     * moving an event between them by its bounds alone: the rows with no position, as `itemFn` makes them.
      */
     const backlogBeside = (drawn: Drawn, itemType: EastType, itemFn: ExprType<FunctionType<[EastType], EastType>>, reads: Reads) =>
-        East.function([ScheduleCellReadType, DateTimeType, DateTimeType, ScheduleDraftsType], OptionType(ArrayType(itemType)), ($, cells, from, to, drafts) => {
+        East.function([ScheduleCellReadType, coordType, coordType, ScheduleDraftsType], OptionType(ArrayType(itemType)), ($, cells, from, to, drafts) => {
             const result = $.let(East.value(some([]), OptionType(ArrayType(itemType))), OptionType(ArrayType(itemType)));
             if (optional) {
                 const hold = $.const(drawn.hold);
@@ -1740,7 +1921,7 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                     read = $.let(East.value(some(readAll()), OptionType(HeldType)));
                 } else {
                     const alone = $.const(reads.alone);
-                    read = $.let(alone(from, to));
+                    read = $.let(alone(from as ExprType<DateTimeType | FloatType>, to as ExprType<DateTimeType | FloatType>));
                 }
                 $.assign(result, East.value(none, OptionType(ArrayType(itemType))));
                 $.match(read, {
@@ -1757,7 +1938,7 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                 });
             }
             return result;
-        });
+        }) as unknown as ExprType<FunctionType<[typeof ScheduleCellReadType, DateTimeType | FloatType, DateTimeType | FloatType, typeof ScheduleDraftsType], OptionType<ArrayType<EastType>>>>;
     /**
      * One event by its key's text, the drafts in place, of a kind a reader reads by cells: the drafts, then its row as
      * the reader holds it (`held`, none for one it does not), then the backlog read alone — but where its builder pages
@@ -1765,7 +1946,7 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
      * none of `held`, which is a copy and no row: its row is a draft's, the backlog's, or the one read by its key.
      */
     const readBeside = (drawn: Drawn, makeItem: ExprType<FunctionType<[EastType], EastType>>, readType: StructType, reads: Reads) =>
-        East.function([StringType, ScheduleDraftsType, DateTimeType, DateTimeType, OptionType(BlobType)], OptionType(readType), ($, id, drafts, from, to, held) => {
+        East.function([StringType, ScheduleDraftsType, coordType, coordType, OptionType(BlobType)], OptionType(readType), ($, id, drafts, from, to, held) => {
             const parse = $.const(keyOf);
             const make = $.const(makeItem);
             const key = $.const(parse(id));
@@ -1788,7 +1969,7 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                 if (reads.alone !== undefined && !reads.pagedBacklog) {
                     const alone = $2.const(reads.alone);
                     $2.if(row.hasTag("none"), ($3) => {
-                        $3.match(alone(from, to), { some: ($4, rows) => { $4.assign(row, rows.tryGet(key) as never); } });
+                        $3.match(alone(from as ExprType<DateTimeType | FloatType>, to as ExprType<DateTimeType | FloatType>), { some: ($4, rows) => { $4.assign(row, rows.tryGet(key) as never); } });
                     });
                 }
                 if (byKey === undefined) {
@@ -1809,9 +1990,9 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                 some: (_$2, r) => East.value(some({ item: make({ id, key, row: r }), row: East.Blob.encodeBeast(r, "v2") }) as never, OptionType(readType)),
                 none: (_$2) => East.value(none, OptionType(readType)),
             });
-        });
+        }) as unknown as ExprType<FunctionType<[StringType, typeof ScheduleDraftsType, DateTimeType | FloatType, DateTimeType | FloatType, OptionType<BlobType>], OptionType<StructType>>>;
 
-    const readEvent = (makeItem: ExprType<FunctionType<[EastType], EastType>>, readType: StructType, reads: Reads) => East.function([StringType, ScheduleDraftsType, DateTimeType, DateTimeType], OptionType(readType), ($, id, drafts, from, to) => {
+    const readEvent = (makeItem: ExprType<FunctionType<[EastType], EastType>>, readType: StructType, reads: Reads) => East.function([StringType, ScheduleDraftsType, coordType, coordType], OptionType(readType), ($, id, drafts, from, to) => {
         const parse = $.const(keyOf);
         const make = $.const(makeItem);
         const key = $.const(parse(id));
@@ -1833,12 +2014,12 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                 return;
             }
             const days = $2.const(reads.days);
-            $2.match(days(from, to), { some: ($3, held) => { $3.assign(row, held.tryGet(key) as never); } });
+            $2.match(days(from as ExprType<DateTimeType | FloatType>, to as ExprType<DateTimeType | FloatType>), { some: ($3, held) => { $3.assign(row, held.tryGet(key) as never); } });
             // A builder that pages the backlog itself never has it read whole (#1424): its key reads one event.
             if (reads.backlog !== undefined && !reads.pagedBacklog) {
                 const backlog = $2.const(reads.backlog);
                 $2.if(row.hasTag("none"), ($3) => {
-                    $3.match(backlog(from, to), { some: ($4, held) => { $4.assign(row, held.tryGet(key) as never); } });
+                    $3.match(backlog(from as ExprType<DateTimeType | FloatType>, to as ExprType<DateTimeType | FloatType>), { some: ($4, held) => { $4.assign(row, held.tryGet(key) as never); } });
                 });
             }
             const find = $2.const(byKey);
@@ -1854,7 +2035,7 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
             some: (_$2, r) => East.value(some({ item: make({ id, key, row: r }), row: East.Blob.encodeBeast(r, "v2") }) as never, OptionType(readType)),
             none: (_$2) => East.value(none, OptionType(readType)),
         });
-    });
+    }) as unknown as ExprType<FunctionType<[StringType, typeof ScheduleDraftsType, DateTimeType | FloatType, DateTimeType | FloatType], OptionType<StructType>>>;
 
     /**
      * A kind's three read seams over its events as its items make them (#1039): its events over a window, its backlog,
@@ -1870,37 +2051,49 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
         const cells = cellsOf(drawn, itemType, drawnItem);
         // Over the window; from the rows a reader holds, by their handle (#1771); or none of its events.
         const items = East.function(
-            [DateTimeType, DateTimeType, ScheduleDraftsType, ScheduleCellReadType], OptionType(ArrayType(itemType)),
-            ($, from, to, drafts, read) => {
+            [ScheduleInstantType, ScheduleInstantType, ScheduleDraftsType, ScheduleCellReadType], OptionType(ArrayType(itemType)),
+            ($, fromInstant, toInstant, drafts, read) => {
                 const overWindow = $.const(window);
                 const fromCells = $.const(cells);
-                return read.match({
-                    window: (_$2) => overWindow(from, to, drafts),
-                    rows: (_$2, handle) => East.value(some(fromCells(handle, from, to, drafts)) as never, OptionType(ArrayType(itemType))),
-                    nothing: (_$2) => East.value(some([]) as never, OptionType(ArrayType(itemType))),
+                const result = $.let(East.value(none, OptionType(ArrayType(itemType))), OptionType(ArrayType(itemType)));
+                withCoordPair($, fromInstant, toInstant, ($2, from, to) => {
+                    $2.assign(result, read.match({
+                        window: (_$3) => overWindow(from, to, drafts),
+                        rows: (_$3, handle) => East.value(some(fromCells(handle, from, to, drafts)) as never, OptionType(ArrayType(itemType))),
+                        nothing: (_$3) => East.value(some([]) as never, OptionType(ArrayType(itemType))),
+                    }));
                 });
+                return result;
             });
         const backlog = backlogOf(itemType, wholeItem, reads);
         const besideCells = backlogBeside(drawn, itemType, drawnItem, reads);
         // Its backlog over the window; else read alone, beside what a reader holds of the kind — its rows, or none.
         const unscheduled = East.function(
-            [DateTimeType, DateTimeType, ScheduleDraftsType, ScheduleCellReadType], OptionType(ArrayType(itemType)),
-            ($, from, to, drafts, read) => {
+            [ScheduleInstantType, ScheduleInstantType, ScheduleDraftsType, ScheduleCellReadType], OptionType(ArrayType(itemType)),
+            ($, fromInstant, toInstant, drafts, read) => {
                 const overWindow = $.const(backlog);
                 const beside = $.const(besideCells);
-                return read.match({ window: (_$2) => overWindow(from, to, drafts) }, () => beside(read, from, to, drafts));
+                const result = $.let(East.value(none, OptionType(ArrayType(itemType))), OptionType(ArrayType(itemType)));
+                withCoordPair($, fromInstant, toInstant, ($2, from, to) => {
+                    $2.assign(result, read.match({ window: (_$3) => overWindow(from, to, drafts) }, () => beside(read, from, to, drafts)));
+                });
+                return result;
             });
         const windowed = readEvent(wholeItem, readType, reads);
         const besideRead = readBeside(drawn, wholeItem, readType, reads);
         const event = East.function(
-            [StringType, ScheduleDraftsType, DateTimeType, DateTimeType, OptionType(OptionType(BlobType))], OptionType(readType),
-            ($, id, drafts, from, to, held) => {
+            [StringType, ScheduleDraftsType, ScheduleInstantType, ScheduleInstantType, OptionType(OptionType(BlobType))], OptionType(readType),
+            ($, id, drafts, fromInstant, toInstant, held) => {
                 const overWindow = $.const(windowed);
                 const byCells = $.const(besideRead);
-                return held.match({
-                    none: (_$2) => overWindow(id, drafts, from, to),
-                    some: (_$2, row) => byCells(id, drafts, from, to, row),
+                const result = $.let(East.value(none, OptionType(readType)), OptionType(readType));
+                withCoordPair($, fromInstant, toInstant, ($2, from, to) => {
+                    $2.assign(result, held.match({
+                        none: (_$3) => overWindow(id, drafts, from, to),
+                        some: (_$3, row) => byCells(id, drafts, from, to, row),
+                    }));
                 });
+                return result;
             });
         return { items, unscheduled, event };
     };
@@ -1921,32 +2114,34 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
             $.for(entries, ($2, entry) => { $2(out.insert(entry.key as never, entry.row as never)); });
             return East.Blob.encodeBeast(out, "v2");
         });
-        return East.function([DateTimeType, DateTimeType, ScheduleDraftsType], OptionType(BlobType), ($, from, to, drafts) => {
+        return East.function([ScheduleInstantType, ScheduleInstantType, ScheduleDraftsType], OptionType(BlobType), ($, fromInstant, toInstant, drafts) => {
             const inPlace = $.const(reads.withDrafts as unknown as ExprType<FunctionType<[DictType<EastType, EastType>, typeof ScheduleDraftsType], ArrayType<typeof EntryRowType>>>);
             const bytesOf = $.const(heldBytes);
             const result = $.let(East.value(none, OptionType(BlobType)), OptionType(BlobType));
-            let read: ExprType<OptionType<DictType<EastType, EastType>>>;
-            if (reads.days === undefined) {
-                read = $.let(East.value(some(readAll()), OptionType(HeldType)));
-            } else {
-                const days = $.const(reads.days);
-                read = $.let(days(from, to));
-            }
-            $.match(read, {
-                some: ($2, rows) => {
-                    if (!apart) {
-                        $2.assign(result, East.value(some(bytesOf(inPlace(rows, drafts))), OptionType(BlobType)));
-                        return;
-                    }
-                    const backlog = $2.const(reads.backlog!);
-                    $2.match(backlog(from, to), {
-                        some: ($3, more) => {
-                            const all = $3.let(rows.copy());
-                            $3(all.unionInPlace(more, (_$4, held) => held));
-                            $3.assign(result, East.value(some(bytesOf(inPlace(all, drafts))), OptionType(BlobType)));
-                        },
-                    });
-                },
+            withCoordPair($, fromInstant, toInstant, ($2, from, to) => {
+                let read: ExprType<OptionType<DictType<EastType, EastType>>>;
+                if (reads.days === undefined) {
+                    read = $2.let(East.value(some(readAll()), OptionType(HeldType)));
+                } else {
+                    const days = $2.const(reads.days);
+                    read = $2.let(days(from, to));
+                }
+                $2.match(read, {
+                    some: ($3, rows) => {
+                        if (!apart) {
+                            $3.assign(result, East.value(some(bytesOf(inPlace(rows, drafts))), OptionType(BlobType)));
+                            return;
+                        }
+                        const backlog = $3.const(reads.backlog!);
+                        $3.match(backlog(from, to), {
+                            some: ($4, more) => {
+                                const all = $4.let(rows.copy());
+                                $4(all.unionInPlace(more, (_$5, held) => held));
+                                $4.assign(result, East.value(some(bytesOf(inPlace(all, drafts))), OptionType(BlobType)));
+                            },
+                        });
+                    },
+                });
             });
             return result;
         });
@@ -1959,22 +2154,24 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
      * again: the rows its drafts draw over and a gesture begins from. `none` while a read is in flight, and past the cap
      * its window is read under. A record read whole is every row it holds.
      */
-    const storedOver = (drawn: Drawn, reads: Reads) => East.function([DateTimeType, DateTimeType], OptionType(BlobType), ($, from, to) => {
+    const storedOver = (drawn: Drawn, reads: Reads) => East.function([ScheduleInstantType, ScheduleInstantType], OptionType(BlobType), ($, fromInstant, toInstant) => {
         const result = $.let(East.value(none, OptionType(BlobType)), OptionType(BlobType));
-        let read: ExprType<OptionType<DictType<EastType, EastType>>>;
-        if (reads.days === undefined) {
-            read = $.let(East.value(some(readAll()), OptionType(HeldType)));
-        } else {
-            const days = $.const(reads.days);
-            read = $.let(days(from, to));
-        }
-        $.match(read, {
-            some: ($2, rows) => {
-                const cells = $2.const(drawn.asCells);
-                // A kind of one case keeps its case's rows standing alone (#1769).
-                const mine = ofCase === undefined ? rows : $2.const(rows.filter((_$3, row) => ofCase(row)));
-                $2.assign(result, East.value(some(East.Blob.encodeBeast(cells(mine), "v2")), OptionType(BlobType)));
-            },
+        withCoordPair($, fromInstant, toInstant, ($2, from, to) => {
+            let read: ExprType<OptionType<DictType<EastType, EastType>>>;
+            if (reads.days === undefined) {
+                read = $2.let(East.value(some(readAll()), OptionType(HeldType)));
+            } else {
+                const days = $2.const(reads.days);
+                read = $2.let(days(from, to));
+            }
+            $2.match(read, {
+                some: ($3, rows) => {
+                    const cells = $3.const(drawn.asCells);
+                    // A kind of one case keeps its case's rows standing alone (#1769).
+                    const mine = ofCase === undefined ? rows : $3.const(rows.filter((_$4, row) => ofCase(row)));
+                    $3.assign(result, East.value(some(East.Blob.encodeBeast(cells(mine), "v2")), OptionType(BlobType)));
+                },
+            });
         });
         return result;
     });
@@ -2070,30 +2267,60 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
             // The row read whole beside a copy, where it was (#1725): a backlog row's duration and its due date are the row's.
             const whole = copy === undefined ? undefined : $.const(fieldOf(entry, "whole")) as unknown as ExprType<OptionType<EastType>>;
             const ref = $.const(drawnRef);
-            const start = $.const(instant(row, startField));
+            const startRaw = $.const(instant(row, startField));
             // An optional missing end is an instant at its scheduled start,
             // matching interval-index membership without rewriting the row.
-            const end = $.const(instant(row, endField).match({
-                none: () => start,
-                some: (_$2, end) => East.value(some(end), OptionType(DateTimeType)),
+            const endRaw = $.const(instant(row, endField).match({
+                none: () => startRaw,
+                some: (_$2, endVal) => East.value(some(endVal) as never, coordOptionType),
+            })) as unknown as ExprType<OptionType<DateTimeType | FloatType>>;
+            const start = $.const(startRaw.match({
+                none: () => East.value(none, OptionType(ScheduleInstantType)),
+                some: (_$2, s) => East.value(some(toScheduleInstant(s as ExprType<DateTimeType | FloatType>)), OptionType(ScheduleInstantType)),
+            }));
+            const end = $.const(endRaw.match({
+                none: () => East.value(none, OptionType(ScheduleInstantType)),
+                some: (_$2, e) => East.value(some(toScheduleInstant(e as ExprType<DateTimeType | FloatType>)), OptionType(ScheduleInstantType)),
             }));
             const minutes = $.let(0n, IntegerType);
-            $.match(start, {
-                some: ($2, s) => {
-                    $2.match(end, { some: ($3, e) => { $3.assign(minutes, East.Float.roundHalf(s.durationMinutes(e))); } });
-                },
-                none: ($2) => {
-                    if (duration !== undefined) {
-                        const length = $2.const(duration);
-                        const toMinutes = $2.const(minutesOf);
-                        if (whole === undefined) {
-                            $2.assign(minutes, toMinutes(length(row, entry.key)));
-                        } else {
-                            $2.match(whole, { some: ($3, r) => { $3.assign(minutes, toMinutes(length(r, entry.key))); } });
+            const length = $.let(0.0, FloatType);
+            if (isNumberAxis) {
+                $.match(startRaw, {
+                    some: ($2, s) => {
+                        if (!instantKind) {
+                            $2.match(endRaw, { some: ($3, e) => { $3.assign(length, (e as ExprType<FloatType>).subtract(s as ExprType<FloatType>)); } });
                         }
-                    }
-                },
-            });
+                    },
+                    none: ($2) => {
+                        if (duration !== undefined) {
+                            const durFn = $2.const(duration);
+                            const toUnits = $2.const(unitsOf);
+                            if (whole === undefined) {
+                                $2.assign(length, toUnits(durFn(row, entry.key)));
+                            } else {
+                                $2.match(whole, { some: ($3, r) => { $3.assign(length, toUnits(durFn(r, entry.key))); } });
+                            }
+                        }
+                    },
+                });
+            } else {
+                $.match(startRaw, {
+                    some: ($2, s) => {
+                        $2.match(endRaw, { some: ($3, e) => { $3.assign(minutes, East.Float.roundHalf((s as ExprType<DateTimeType>).durationMinutes(e as ExprType<DateTimeType>))); } });
+                    },
+                    none: ($2) => {
+                        if (duration !== undefined) {
+                            const durFn = $2.const(duration);
+                            const toMinutes = $2.const(minutesOf);
+                            if (whole === undefined) {
+                                $2.assign(minutes, toMinutes(durFn(row, entry.key)));
+                            } else {
+                                $2.match(whole, { some: ($3, r) => { $3.assign(minutes, toMinutes(durFn(r, entry.key))); } });
+                            }
+                        }
+                    },
+                });
+            }
             const status = statusTable === undefined || statusCases === undefined
                 ? East.value(none, OptionType(ScheduleStatusType))
                 : (fieldOf(row, config.status!.field) as unknown as { match: (arms: object) => ExprType<EastType> }).match(Object.fromEntries(statusCases.map((c) =>
@@ -2120,6 +2347,7 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                 resource: ref(row),
                 status,
                 minutes,
+                length,
                 due,
             } as never, ScheduleItemType);
         }));
@@ -2127,19 +2355,30 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
         const itemOfDrawn = itemOf as unknown as ExprType<FunctionType<[EastType], EastType>>;
         const seams = readSeams(drawn, ScheduleItemType, itemOfDrawn, drawn.overWhole(ScheduleItemType, itemOfDrawn), ScheduleReadType, reads);
         // How many of its stored events overlap [from, to), counted before one is read (#1039): through its source's
-        // interval index — the count its window's read asks first, so none of its own; through its day index, the days'
+        // interval/range index — the count its window's read asks first, so none of its own; through its day index, the days'
         // entries the search its window's read asks first answers — an event under each day it runs on, so an upper
         // bound on them, never their number; or, its record read whole, in memory, by the views' rule.
-        const count = part !== undefined ? scheduleRecordCount(part, config.source ?? slot, keyType, rowType, startField, endField, optional, where)
-            : dayWindow !== undefined ? scheduleDayCount(dayWindow, where) : countWhole;
+        const countRaw: ExprType<FunctionType<[DateTimeType | FloatType, DateTimeType | FloatType], OptionType<IntegerType>>> = part !== undefined
+            ? scheduleRecordCount(part, config.source ?? slot, keyType, rowType, startField, endField, optional, where, coordType) as unknown as ExprType<FunctionType<[DateTimeType | FloatType, DateTimeType | FloatType], OptionType<IntegerType>>>
+            : dayWindow !== undefined
+                ? scheduleDayCount(dayWindow, where) as unknown as ExprType<FunctionType<[DateTimeType | FloatType, DateTimeType | FloatType], OptionType<IntegerType>>>
+                : countWhole;
+        const count = East.function([ScheduleInstantType, ScheduleInstantType], OptionType(IntegerType), ($, fromInstant, toInstant) => {
+            const countCoord = $.const(countRaw);
+            const result = $.let(East.value(none, OptionType(IntegerType)), OptionType(IntegerType));
+            withCoordPair($, fromInstant, toInstant, ($2, from, to) => {
+                $2.assign(result, countCoord(from, to));
+            });
+            return result;
+        });
         // Each template's values, by key, as the templates on the wire carry them.
         const templateRows = boundTemplates ?? East.value(templates.map((t) => ({
             key: t.key, name: t.name, group: t.group === undefined ? none : some(t.group),
             at: t.at === undefined ? none : some(East.value(t.at as SubtypeExprOrValue<ScheduleClockType>, ScheduleClockType)),
-            duration: t.duration === undefined ? variant("minutes", 0) : East.value(t.duration as SubtypeExprOrValue<ScheduleDurationType>, ScheduleDurationType),
+            duration: templateDurations.get(t.key)!,
             values: East.Blob.encodeBeast(East.value(t.values as SubtypeExprOrValue<EastType>, valuesType), "v2"),
         })), ArrayType(ScheduleTemplateType));
-        // A new event on a scoped page takes the scope's values (#1621), its times and resource the gesture's.
+        // A new event on a scoped page takes the scope's values (#1621), its bounds and resource the gesture's.
         const scopeOf = scopeWriter(part, [...placed]);
         const write = East.function([ArrayType(ScheduleWriteType)], ArrayType(OptionType(BlobType)), ($, requests) => {
             const place = $.const(placeIn);
@@ -2165,16 +2404,18 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                 $2.match(request.gesture, {
                     place: ($3, p) => {
                         const row = $3.const(request.entry.decodeBeast(rowType, "v2"));
-                        $3.match(place(row, p.start, p.end, p.resource), {
-                            some: ($4, next) => { $4.assign(result, encoded(next as ExprType<EastType>)); },
+                        withCoordPair($3, p.start, p.end, ($4, start, end) => {
+                            $4.match(place(row, start, end, p.resource), {
+                                some: ($5, next) => { $5.assign(result, encoded(next as ExprType<EastType>)); },
+                            });
                         });
                     },
                     unplace: ($3) => {
-                        // Back to the backlog: Option times only.
+                        // Back to the backlog: Option bounds only.
                         if (optional) {
                             const row = $3.const(request.entry.decodeBeast(rowType, "v2"));
                             $3.assign(result, encoded(East.value(Object.fromEntries(Object.keys(fields).map((f) =>
-                                [f, f === startField || f === endField ? East.value(none, OptionType(DateTimeType)) : fieldOf(row, f)])) as never, rowType) as ExprType<EastType>));
+                                [f, f === startField || f === endField ? East.value(none, coordOptionType) : fieldOf(row, f)])) as never, rowType) as ExprType<EastType>));
                         }
                     },
                     field: ($3, edit) => {
@@ -2188,31 +2429,33 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                     create: ($3, c) => {
                         $3.match(byTemplate.tryGet(c.template), {
                             some: ($4, bytes) => {
-                                // The new entry: the template's values, its times and its resource placed, and its page's scope.
+                                // The new entry: the template's values, its bounds and its resource placed, and its page's scope.
                                 // A kind of one case makes rows of its case alone (#1769): a template or a card whose values hold
                                 // another case makes none.
                                 const values = $4.const(bytes.decodeBeast(valuesType, "v2"));
-                                if (resolve === undefined) {
-                                    $4.if(c.resource.hasTag("none"), ($5) => {
-                                        if (ofCase === undefined) {
-                                            $5.assign(result, encoded(made(rowWith(values, c.start, c.end, undefined))));
-                                        } else {
-                                            const row = $5.const(made(rowWith(values, c.start, c.end, undefined)));
-                                            $5.if(ofCase(row), ($6) => { $6.assign(result, encoded(row)); });
-                                        }
-                                    });
-                                } else {
-                                    $4.match(resolve(c.resource), {
-                                        some: ($5, value) => {
+                                withCoordPair($4, c.start, c.end, ($5, start, end) => {
+                                    if (resolve === undefined) {
+                                        $5.if(c.resource.hasTag("none"), ($6) => {
                                             if (ofCase === undefined) {
-                                                $5.assign(result, encoded(made(rowWith(values, c.start, c.end, value as ExprType<EastType>))));
+                                                $6.assign(result, encoded(made(rowWith(values, start, end, undefined))));
                                             } else {
-                                                const row = $5.const(made(rowWith(values, c.start, c.end, value as ExprType<EastType>)));
-                                                $5.if(ofCase(row), ($6) => { $6.assign(result, encoded(row)); });
+                                                const row = $6.const(made(rowWith(values, start, end, undefined)));
+                                                $6.if(ofCase(row), ($7) => { $7.assign(result, encoded(row)); });
                                             }
-                                        },
-                                    });
-                                }
+                                        });
+                                    } else {
+                                        $5.match(resolve(c.resource), {
+                                            some: ($6, value) => {
+                                                if (ofCase === undefined) {
+                                                    $6.assign(result, encoded(made(rowWith(values, start, end, value as ExprType<EastType>))));
+                                                } else {
+                                                    const row = $6.const(made(rowWith(values, start, end, value as ExprType<EastType>)));
+                                                    $6.if(ofCase(row), ($7) => { $7.assign(result, encoded(row)); });
+                                                }
+                                            },
+                                        });
+                                    }
+                                });
                             },
                         });
                     },
@@ -2265,6 +2508,7 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
             key: slot,
             name: config.name,
             icon: config.icon,
+            axis: variant(axis, null),
             takes,
             status: statusTable === undefined || statusCases === undefined ? [] : statusCases.map((c) => ({ case: c, status: fieldOf(statusTable, c) })),
             backlog: optional,
@@ -2344,6 +2588,16 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
         });
     };
     /**
+     * Refuses a numeric event kind where a builder only schedules in time (Calendar, Roster, Allocation), naming the
+     * kind and its Float field(s).
+     */
+    const timeOnly = (builder: string): void => {
+        if (isNumberAxis) {
+            const fieldDesc = instantKind ? `\`at\` ("${startField}")` : `\`start\` ("${startField}") and \`end\` ("${endField}")`;
+            throw new Error(`${where}: ${fieldDesc} holds Float — the ${builder} schedules events in time (DateTime) and cannot take numeric event kinds; use Plan with Plan.axis.number(...) or DateTime fields`);
+        }
+    };
+    /**
      * Refuses a kind of one case of its record, and a kind read through a source its `source` names, where a builder
      * takes neither (#1769): every builder but a Plan, which reads each kind through the source named after its slot.
      */
@@ -2388,12 +2642,14 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
         partsOf: config.parts?.of,
         allocationValues,
         times: { start: startField, end: endField },
+        axis,
         resourceField: resource?.field,
         source: config.source,
         windowed: dayWindow !== undefined,
         templateValues: valuesType,
         instant: instantKind,
         build(slot: string, part?: ScheduleKindPart): ExprType<ScheduleKindType> {
+            timeOnly("Calendar");
             planOnly("Calendar");
             checkRowTitle();
             // The Calendar draws a kind's events from their rows (#1725): a source listing a series index of copies is refused.
@@ -2408,6 +2664,7 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
         },
         buildRoster(slot: string, part?: ScheduleKindPart): ExprType<ScheduleRosterKindType> {
             return heldKind((once) => {
+                timeOnly("Roster");
                 planOnly("Roster");
                 checkRowTitle();
                 // A duty runs from its start to its end, on its slot's shift and group, rostered to someone, under a key the
@@ -2536,6 +2793,7 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
         },
         buildAllocation(slot: string, part?: ScheduleKindPart): ExprType<ScheduleAllocationKindType> {
             return heldKind((once) => {
+                timeOnly("Allocation");
                 planOnly("Allocation");
                 checkRowTitle();
                 // A bin is one instant in one lane, booking an arrival, its quantity on its parts for its hold, under a key the

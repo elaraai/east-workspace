@@ -35,13 +35,14 @@ import { breachTone } from "../shared/bounds.js";
 import { FOCUS_HOME_PROPS, useFocusHome } from "../shared/focus-home.js";
 import { ScheduleInspectorHead } from "../shared/schedule/inspector-head.js";
 import { EMPTY_SCHEDULE_DRAFTS, heldRowOf, type ScheduleHeldRows } from "../shared/schedule/editing.js";
+import { asTimeInstant } from "../shared/schedule/instant.js";
 import { useFieldAsk } from "../shared/schedule/field-ask.js";
 import { refusalsText, refusedFields, sessionEntryRefusals } from "../shared/schedule/refusals.js";
 import type { ScheduleOverlaps } from "../shared/schedule/overlaps.js";
 import { PagedChooser, pagedControl, useCalendarChooser } from "./chooser.js";
 import { EventActions, PlacementFields, useCalendarFieldWords, type CalendarShownResources } from "./controls.js";
 import { type CalendarCommands } from "./actions.js";
-import { eventKey, parseResourceKey, resourceChoices, resourceKey, type CalendarItem, type CalendarKind, type CalendarRange, type CalendarRef, type CalendarResource, type CalendarStyles, type CalendarValue } from "./model.js";
+import { eventKey, itemEnd, itemStart, parseResourceKey, resourceChoices, resourceKey, type CalendarItem, type CalendarKind, type CalendarRange, type CalendarRef, type CalendarResource, type CalendarStyles, type CalendarValue } from "./model.js";
 
 export type Inspected = { kind: CalendarKind; item: CalendarItem; row: Uint8Array };
 interface InspectorArgs {
@@ -92,9 +93,11 @@ function sameSelection(a: CalendarSelection, b: CalendarSelection): boolean {
 export function useCalendarSelection(args: Pick<InspectorArgs, "value" | "refs" | "range" | "commands"> & { held: ScheduleHeldRows | undefined }): CalendarSelection {
     const { value, refs, range, commands, held } = args;
     const read = useCallback((): Inspected[] => {
+        const from = asTimeInstant(range.from);
+        const to = asTimeInstant(range.to);
         return refs.flatMap(ref => {
             const kind = value.events.find(kind => kind.key === ref.kind); if (kind === undefined) return [];
-            const event = kind.event(ref.key, commands?.editing.draftsOf(kind.key) ?? EMPTY_SCHEDULE_DRAFTS, range.from, range.to, heldRowOf(held, kind.key, ref.key));
+            const event = kind.event(ref.key, commands?.editing.draftsOf(kind.key) ?? EMPTY_SCHEDULE_DRAFTS, from, to, heldRowOf(held, kind.key, ref.key));
             return event.type === "some" ? [{ kind, ...event.value }] : [];
         });
     }, [value.events, refs, commands, range.from, range.to, held]);
@@ -217,9 +220,11 @@ function OneEvent({ event, value, shown, styles, commands, storageKey, range, ov
     const refused = refusedFields(issues);
     // The field an issue or a warning gone to names takes the keyboard, in whichever of its forms draws it.
     const focus = useFieldAsk(kind.key, item.key);
+    const start = itemStart(item);
+    const end = itemEnd(item);
     return <>
         <ScheduleInspectorHead styles={styles} kind={kind} title={item.title}
-            when={item.start.type === "some" ? `${format.weekdayDate(item.start.value)} · ${format.time(item.start.value)}–${item.end.type === "some" ? format.time(item.end.value) : ""}` : value.vocabulary.unscheduled}
+            when={start !== undefined ? `${format.weekdayDate(start)} · ${format.time(start)}–${end !== undefined ? format.time(end) : ""}` : value.vocabulary.unscheduled}
             status={item.status.type === "some" ? item.status.value : undefined} pending={drafted ? commands?.editing.held(kind.key, item.key) === undefined ? "new" : "pending" : undefined}
             writes={commands !== undefined} home />
         {peers.length > 0 && <Box css={styles.section} data-calendar-inspector-overlaps=""><Box css={styles.detail}>Overlaps {peers.length} event{peers.length === 1 ? "" : "s"}</Box>
@@ -233,9 +238,9 @@ function OneEvent({ event, value, shown, styles, commands, storageKey, range, ov
         <Box css={styles.fields}><Box css={styles.sectionHead}>Schedule</Box>
         <FieldForm specs={roleSpecs} words={fieldWords} value={row} baseline={baseline} options={options} onChange={onField} readOnly={fieldsReadOnly} renderControl={chooser === undefined ? undefined : renderReference}
             issues={refused} focus={focus} breaches={breaches} />
-        {commands !== undefined && item.start.type === "some" && item.end.type === "some" && <PlacementFields source={{ kind, item }} value={value} shown={shown} readOnly={!commands.editing.available(kind.key)}
-            placement={{ start: item.start.value, end: item.end.value, resource: item.resource }} onChange={at => commands.place({ kind, item }, at)} />}
-        {commands === undefined && <Box css={styles.detail}>{item.start.type === "some" ? `${format.dateTime(item.start.value)} – ${item.end.type === "some" ? format.dateTime(item.end.value) : ""}` : value.vocabulary.unscheduled}</Box>}
+        {commands !== undefined && start !== undefined && end !== undefined && <PlacementFields source={{ kind, item }} value={value} shown={shown} readOnly={!commands.editing.available(kind.key)}
+            placement={{ start, end, resource: item.resource }} onChange={at => commands.place({ kind, item }, at)} />}
+        {commands === undefined && <Box css={styles.detail}>{start !== undefined ? `${format.dateTime(start)} – ${end !== undefined ? format.dateTime(end) : ""}` : value.vocabulary.unscheduled}</Box>}
         </Box>
         <Box css={styles.fields}><Box css={styles.sectionHead}>{kind.name} fields</Box>
         {own?.value !== undefined ? <EastChakraComponent value={own.value} storageKey={`${storageKey}.inspector.${kind.key}`} />

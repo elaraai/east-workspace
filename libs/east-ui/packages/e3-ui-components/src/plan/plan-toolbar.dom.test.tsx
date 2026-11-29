@@ -54,6 +54,7 @@ import { usePlanToolbarItems } from "./shell/Toolbar.js";
 import type { PlanChrome } from "./root/chrome.js";
 import { NOTHING_OVER } from "./root/fallback.js";
 import type { PlanEventItemValue, PlanOverlaps } from "./frame/counts.js";
+import { asTimeInstant } from "../shared/schedule/instant.js";
 import { scheduleEventKey, scheduleOverlaps } from "../shared/schedule/overlaps.js";
 import type { PlanEntryRef } from "./use-plan-editing.js";
 import { planScale, type PlanScale } from "./scale.js";
@@ -203,8 +204,8 @@ function historyProps(): HistoryBarProps<PlanEntryRef> & { session: EditSession<
 function onePair(): PlanOverlaps {
     const job = (key: string, from: number, to: number): PlanEventItemValue => ({
         kind: "job", key, title: `${key} title`,
-        start: some(new Date(Date.UTC(2026, 9, 20, from))), end: some(new Date(Date.UTC(2026, 9, 20, to))),
-        resource: some({ kind: "presses", key: "b2" }), status: none, minutes: 60n, due: none,
+        start: some(asTimeInstant(new Date(Date.UTC(2026, 9, 20, from)))), end: some(asTimeInstant(new Date(Date.UTC(2026, 9, 20, to)))),
+        resource: some({ kind: "presses", key: "b2" }), status: none, minutes: 60n, length: 0, due: none,
         state: variant("confirmed", null), quantity: none, lane: none, locked: false, child: none,
     });
     return scheduleOverlaps([[job("J-1018", 6, 12), job("J-1019", 10, 13)]]);

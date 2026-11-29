@@ -17,7 +17,7 @@ PAGE_PORT ?= 4300
 ## steps-<STEPS> unless given.
 STEPS ?= 5000000
 
-.PHONY: help plan-steps page serve-api serve-page
+.PHONY: help plan-steps plan-number page serve-api serve-page
 
 help:
 	@echo "east-ui-e2e (e3-ui surfaces over a real e3)"
@@ -27,6 +27,7 @@ help:
 	@echo "                               way: the steps generated once into LAB_DIR, the package deployed, the"
 	@echo "                               steps seeded and the dataflow run (a workspace is seeded once: remove it"
 	@echo "                               to make it again)"
+	@echo "  plan-number WS=name        - A workspace with event kinds (samples & treatments) on a numeric day axis"
 	@echo "  page                       - Build the page into LAB_DIR"
 	@echo "  serve-api                 - e3's server over the repository, on :$(API_PORT), no sign-in"
 	@echo "  serve-page                - The built page on :$(PAGE_PORT); #<workspace> chooses one"
@@ -41,6 +42,11 @@ plan-steps: $(LAB_DIR)/steps-$(STEPS).beast2
 	pnpm exec e3 workspace deploy $(REPO) $(or $(WS),steps-$(STEPS)) --from-source plan-steps/package.tsx
 	pnpm exec e3 seed $(REPO) lab_steps $< -w $(or $(WS),steps-$(STEPS))
 	pnpm exec e3 dataflow run $(REPO) $(or $(WS),steps-$(STEPS))
+
+plan-number:
+	pnpm exec e3 repo create $(REPO) --exist-ok
+	pnpm exec e3 workspace deploy $(REPO) $(or $(WS),plan-number) --from-source plan-number/package.tsx
+	pnpm exec e3 dataflow run $(REPO) $(or $(WS),plan-number)
 
 ## A file of steps, written once for each count.
 $(LAB_DIR)/steps-%.beast2:

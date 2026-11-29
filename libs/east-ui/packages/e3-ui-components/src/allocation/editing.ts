@@ -25,6 +25,7 @@ import { isBounded } from "../shared/bounds.js";
 import {
     useScheduleEditing, type ScheduleEditing, type ScheduleEditingRecord, type ScheduleEntryRef, type ScheduleRowRead, type ScheduleStandingRows,
 } from "../shared/schedule/editing.js";
+import { timeRange } from "../shared/schedule/instant.js";
 import { draftedRow, keptAtRevision, periodRowRead, rowCodec, windowRead } from "../shared/schedule/records.js";
 import { DAY, allocationDomain, dayKey, periodSpan, type AllocationValue, type DraftedBin, type StoredBin } from "./model.js";
 
@@ -111,7 +112,7 @@ export function useAllocationEditing(value: AllocationValue, storageKey: string,
         ? [{ key: PERIODS, name: value.periods.value.every.type === "week" ? "Weeks" : "Days", editing: value.periods.value.editing, entries: value.periods.value.entries }]
         : [], [value.periods]);
     const epoch = day.getTime();
-    const range = useMemo(() => ({ from: new Date(epoch), to: new Date(epoch + DAY) }), [epoch]);
+    const range = useMemo(() => timeRange(new Date(epoch), new Date(epoch + DAY)), [epoch]);
     // The period holding the day — the day, or its week (#1550): its own row is what the day's reads hold of the periods.
     const own = periodSpan(value, day), ownFrom = own.from.getTime(), ownTo = own.to.getTime();
     // Each record's rows where the day's own reads hold them — the bins' window and its period's own row: a gesture's original,

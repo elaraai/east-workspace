@@ -25,6 +25,7 @@ import { Editing } from "@elaraai/east-ui/internal";
 import { Record, Schedule } from "@elaraai/e3-ui/internal";
 import { datasetGetStatus } from "@elaraai/e3-api-client";
 import * as sx from "@elaraai/e3-ui/examples/schedule/schedule";
+import { asTimeInstant } from "../src/shared/schedule/instant.js";
 import { e3Spec } from "./fixtures/e3.js";
 
 const h = e3Spec({ "schedule/schedule": sx });
@@ -135,11 +136,11 @@ const NO_DRAFTS = draftsOf([]);
 /** What a kind no reader of its cells names reads from: its window (#1771). */
 const OVER_WINDOW = variant("window", null);
 /** The window a backlog read is beside: a kind no builder's slice narrows reads its backlog whole, whatever the window (#1343). */
-const OCT_1 = [at("2026-10-01T00:00:00Z"), at("2026-10-02T00:00:00Z")] as const;
+const OCT_1 = [asTimeInstant(at("2026-10-01T00:00:00Z")), asTimeInstant(at("2026-10-02T00:00:00Z"))] as const;
 
 /** A window's items, in order: read over the window, no reader of the kind's cells giving it any. */
 function itemsIn(kind: Kind, from: string, to: string, drafts = NO_DRAFTS): Item[] {
-    const read = kind.items(at(from), at(to), drafts, OVER_WINDOW);
+    const read = kind.items(asTimeInstant(at(from)), asTimeInstant(at(to)), drafts, OVER_WINDOW);
     if (read.type !== "some") assert.fail("expected the window read");
     return read.value;
 }
@@ -261,7 +262,7 @@ describe("Schedule.events — a gesture written into an entry", () => {
         return out!;
     };
     const place = (start: string, end: string, resource: ValueTypeOf<OptionType<typeof Schedule.Types.ResourceRef>>) =>
-        variant("place", { start: at(start), end: at(end), resource });
+        variant("place", { start: asTimeInstant(at(start)), end: asTimeInstant(at(end)), resource });
     /** s1 as e3 holds it, and as bytes. */
     const s1 = async (): Promise<[Shift, Uint8Array]> => {
         const shift = (await h.read(sx.scheduleShifts)).get("s1")!;
@@ -346,7 +347,7 @@ describe("Schedule.events — a gesture written into an entry", () => {
     test("`create` builds a new event from its template's values and the placement; an unknown template is refused", async () => {
         const shiftKind = await built(shiftProgram);
         const out = write(shiftKind, "s9", new Uint8Array(), variant("create", {
-            template: "day", start: at("2026-10-02T06:00:00Z"), end: at("2026-10-02T14:00:00Z"), resource: some({ kind: "people", key: "p2" }),
+            template: "day", start: asTimeInstant(at("2026-10-02T06:00:00Z")), end: asTimeInstant(at("2026-10-02T14:00:00Z")), resource: some({ kind: "people", key: "p2" }),
         }));
         if (out.type !== "some") assert.fail("expected the shift created");
         assert.ok(shiftEqual(decodeShift(out.value), {
@@ -354,7 +355,7 @@ describe("Schedule.events — a gesture written into an entry", () => {
             status: variant("tentative", null), crew: 1n, skills: NO_SKILLS, handover: [],
         }));
         assert.equal(write(shiftKind, "s9", new Uint8Array(), variant("create", {
-            template: "night", start: at("2026-10-02T06:00:00Z"), end: at("2026-10-02T14:00:00Z"), resource: none,
+            template: "night", start: asTimeInstant(at("2026-10-02T06:00:00Z")), end: asTimeInstant(at("2026-10-02T14:00:00Z")), resource: none,
         })).type, "none");
     });
 });

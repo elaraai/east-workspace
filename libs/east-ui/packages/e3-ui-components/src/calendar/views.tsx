@@ -85,7 +85,7 @@ import { calendarOpOf, type CalendarOptimised } from "./optimise.js";
 import { opKey } from "../shared/func/optimise-diff.js";
 import type { CalendarCommands, CalendarPlacement } from "./actions.js";
 import { CALENDAR_PAGE_SIZE, pagedFailureAt, pagedPlaces, pagedRowAt, pagedSegments, type CalendarPagedDemand, type CalendarPages } from "./pages.js";
-import { DAY, NOTHING_UNCOUNTED, QUARTER, chronological, dateText, dayStart, eventKey, inWindow, onResource, resourceKey, resourceLabel, sameResource,
+import { DAY, NOTHING_UNCOUNTED, QUARTER, chronological, dateText, dayStart, eventKey, inWindow, itemEnd, itemStart, onResource, resourceKey, resourceLabel, sameResource,
     type CalendarItem, type CalendarKind, type CalendarRange, type CalendarRow, type CalendarStyles, type CalendarUncounted, type CalendarValue,
     type CalendarView } from "./model.js";
 
@@ -190,11 +190,15 @@ function ghostsOf(props: Pick<CalendarViewsProps, "optimised" | "lit" | "items" 
     const ghosts: CalendarGhost[] = [];
     for (const [key, was] of optimised.previous) {
         const op = optimised.ops.get(key);
-        if (op === undefined || was.start.type !== "some" || !draftedIn(editing, was)) continue;
+        const wasStart = itemStart(was);
+        const wasEnd = itemEnd(was);
+        if (op === undefined || wasStart === undefined || !draftedIn(editing, was)) continue;
         const now = items.find(item => item.kind === was.kind && item.key === was.key);
         if (op.op === "del" || now === undefined) { ghosts.push({ item: was, op: "del", run: op.run }); continue; }
-        const moved = now.start.type !== "some" || !sameDate(now.start.value, was.start.value)
-            || (now.end.type === "some" && was.end.type === "some" && !sameDate(now.end.value, was.end.value)) || !sameResourceOf(now, was);
+        const nowStart = itemStart(now);
+        const nowEnd = itemEnd(now);
+        const moved = nowStart === undefined || !sameDate(nowStart, wasStart)
+            || (nowEnd !== undefined && wasEnd !== undefined && !sameDate(nowEnd, wasEnd)) || !sameResourceOf(now, was);
         if (moved) ghosts.push({ item: was, op: "from", run: op.run });
     }
     return ghosts;
@@ -229,17 +233,21 @@ function changedDaysOf(props: Pick<CalendarViewsProps, "optimised" | "items">): 
     if (optimised === undefined) return days;
     for (const [key] of optimised.ops) {
         const was = optimised.previous.get(key);
-        if (was?.start.type === "some") days.add(dayStart(was.start.value));
+        const wasStart = was !== undefined ? itemStart(was) : undefined;
+        if (wasStart !== undefined) days.add(dayStart(wasStart));
         const now = items.find(item => opKey(item.kind, item.key) === key);
-        if (now?.start.type === "some") days.add(dayStart(now.start.value));
+        const nowStart = now !== undefined ? itemStart(now) : undefined;
+        if (nowStart !== undefined) days.add(dayStart(nowStart));
     }
     return days;
 }
 
 /** How an event stood before a run, as its provenance says it: its day and time, and its resource, or the backlog. */
 function previousWords(was: CalendarItem, props: Pick<CalendarViewsProps, "format" | "rows" | "value">): string {
-    if (was.start.type !== "some") return lowerWord(props.value.vocabulary.backlog);
-    return `${props.format.weekdayDate(was.start.value)} ${props.format.time(was.start.value)}${was.end.type === "some" ? `–${props.format.time(was.end.value)}` : ""} · ${resourceLabel(was, props.rows)}`;
+    const start = itemStart(was);
+    if (start === undefined) return lowerWord(props.value.vocabulary.backlog);
+    const end = itemEnd(was);
+    return `${props.format.weekdayDate(start)} ${props.format.time(start)}${end !== undefined ? `–${props.format.time(end)}` : ""} · ${resourceLabel(was, props.rows)}`;
 }
 
 /** A ghost's block (R15, R17): decorative, named for what the run did to the event — drawn as an event's block is, of its slots' classes. */
@@ -247,11 +255,12 @@ function GhostBlock({ ghost, props, geometry, along = "y", chip = false }: { gho
     const { styles, format } = props;
     const slot = useSlotClass();
     const { item, run } = ghost;
-    const start = item.start.type === "some" ? item.start.value : props.range.from;
+    const start = itemStart(item) ?? props.range.from;
+    const end = itemEnd(item);
     const title = ghost.op === "del" ? optimiseMessages.ghostRemoved({ run }) : optimiseMessages.ghostMoved({ run });
     return <div className={slot(styles.event)} style={geometry} data-along={along} data-chip={chip ? "" : undefined} data-compact={chip || along === "x" ? "" : undefined}
         data-op={ghost.op} data-calendar-ghost={eventKey(item)} aria-hidden="true" title={title}>
-        <div className={slot(styles.eventDetail)} data-calendar-event-detail="">{format.time(start)}{item.end.type === "some" ? `–${format.time(item.end.value)}` : ""}</div>
+        <div className={slot(styles.eventDetail)} data-calendar-event-detail="">{format.time(start)}{end !== undefined ? `–${format.time(end)}` : ""}</div>
         <div className={slot(styles.eventTitle)} data-calendar-event-title="">{item.title}</div>
     </div>;
 }
@@ -351,8 +360,12 @@ export function setBookedProbe(fn: (() => void) | undefined): void {
 /** Booked time is measured within the labelled view, including overnight events only once. */
 function booked(items: readonly CalendarItem[], row: CalendarRow, from: Date, to: Date): number {
     bookedProbe?.();
-    return items.reduce((hours, item) => item.start.type === "some" && item.end.type === "some" && onResource(item, row)
-        ? hours + Math.max(0, Math.min(item.end.value.getTime(), to.getTime()) - Math.max(item.start.value.getTime(), from.getTime())) / 3_600_000 : hours, 0);
+    return items.reduce((hours, item) => {
+        const start = itemStart(item);
+        const end = itemEnd(item);
+        return start !== undefined && end !== undefined && onResource(item, row)
+            ? hours + Math.max(0, Math.min(end.getTime(), to.getTime()) - Math.max(start.getTime(), from.getTime())) / 3_600_000 : hours;
+    }, 0);
 }
 
 /**
@@ -558,7 +571,9 @@ interface EventFacts {
  */
 function eventFacts(view: EventView, item: CalendarItem, window: { readonly from: Date; readonly to: Date } | undefined): EventFacts {
     const id = keyOf(item);
-    const startAt = item.start.type === "some" ? item.start.value : view.range.from;
+    const rawStart = itemStart(item);
+    const rawEnd = itemEnd(item);
+    const startAt = rawStart ?? view.range.from;
     const drafted = draftedIn(view.editing, item);
     // What a run of the optimiser did to the event (#1409, R7, R17), while it is still the run's draft.
     const op = drafted ? calendarOpOf(view.optimised, item) : undefined;
@@ -575,9 +590,9 @@ function eventFacts(view: EventView, item: CalendarItem, window: { readonly from
             : marked === "chg" && was !== undefined ? optimiseMessages.entryChanged({ previous: previousWords(was, view), run }) : undefined,
         revealing: view.reveal !== undefined && view.reveal === id, onRevealed: view.onRevealed,
         // Its start as an epoch, a primitive its block's memo compares; where it stands against the window, by East's ordering.
-        start: startAt.getTime(), continued: window !== undefined && item.start.type === "some" && compareDate(item.start.value, window.from) < 0,
+        start: startAt.getTime(), continued: window !== undefined && rawStart !== undefined && compareDate(rawStart, window.from) < 0,
         startEdge: window === undefined || compareDate(startAt, window.from) >= 0,
-        endEdge: window === undefined || (item.end.type === "some" && compareDate(item.end.value, window.to) <= 0),
+        endEdge: window === undefined || (rawEnd !== undefined && compareDate(rawEnd, window.to) <= 0),
         select: view.select, grab: view.drag.grab, open: view.onOpen,
     };
 }
@@ -784,7 +799,8 @@ const EventBlock = memo(function EventBlock({ item, facts, geometry, size, along
             ? { title: true, time: false, resource: false, icon: true, wrap: false, compact: chip || along === "x" }
             : fitsIn(Math.round(size.width) - chrome.width, size.height - chrome.height, chip, along, UNMEASURED);
     });
-    const timeText = `${facts.continued ? "↳ " : ""}${format.time(start)}${item.end.type === "some" ? `–${format.time(item.end.value)}` : ""}`;
+    const endAt = itemEnd(item);
+    const timeText = `${facts.continued ? "↳ " : ""}${format.time(start)}${endAt !== undefined ? `–${format.time(endAt)}` : ""}`;
     const resourceText = facts.layout === "resources" ? facts.kind?.name ?? item.kind : facts.resource;
     // Measure whole secondary lines — again as they or the block's size move — as the browser hands its box over, once it
     // has laid the frame out (CL9): never in the commit that mounts it. Hidden measurement spans never change the event's
@@ -1164,7 +1180,11 @@ function TimeGrid(props: CalendarViewsProps) {
                     }
                     const row = column.row;
                     const items = props.items.filter(item => inWindow(item, from, to) && (row === undefined || onResource(item, row)));
-                    const spans = items.map(item => ({ start: Math.max(from.getTime(), item.start.type === "some" ? item.start.value.getTime() : 0), end: Math.min(to.getTime(), item.end.type === "some" ? item.end.value.getTime() : 0) }));
+                    const spans = items.map(item => {
+                        const s = itemStart(item);
+                        const e = itemEnd(item);
+                        return { start: Math.max(from.getTime(), s !== undefined ? s.getTime() : 0), end: Math.min(to.getTime(), e !== undefined ? e.getTime() : 0) };
+                    });
                     const lanes = packLanes(spans);
                     // A resource's column of a kind past the cap: its shading in place of those events (#1424).
                     const ref = row?.resource;
@@ -1181,8 +1201,10 @@ function TimeGrid(props: CalendarViewsProps) {
                         {items.map((item, i) => <EventBlock key={keyOf(item)} item={item} facts={eventFacts(props, item, { from, to })} geometry={{ top: (spans[i]!.start - from.getTime()) / DAY * height, height: (spans[i]!.end - spans[i]!.start) / DAY * height,
                             left: `calc(${lanes[i]!.lane / lanes[i]!.lanes * 100}% + 2px)`, width: `calc(${lanes[i]!.span / lanes[i]!.lanes * 100}% - 4px)` }} />)}
                         {ghosts.filter(ghost => inWindow(ghost.item, from, to) && (column.row === undefined || onResource(ghost.item, column.row))).map(ghost => {
-                            const gs = Math.max(from.getTime(), ghost.item.start.type === "some" ? ghost.item.start.value.getTime() : 0);
-                            const ge = Math.min(to.getTime(), ghost.item.end.type === "some" ? ghost.item.end.value.getTime() : gs);
+                            const gsDate = itemStart(ghost.item);
+                            const geDate = itemEnd(ghost.item);
+                            const gs = Math.max(from.getTime(), gsDate !== undefined ? gsDate.getTime() : 0);
+                            const ge = Math.min(to.getTime(), geDate !== undefined ? geDate.getTime() : gs);
                             return <GhostBlock key={`ghost:${eventKey(ghost.item)}`} ghost={ghost} props={props} geometry={{ top: (gs - from.getTime()) / DAY * height, height: Math.max(16, (ge - gs) / DAY * height), left: "2px", width: "calc(100% - 4px)" }} />;
                         })}
                         {sameDay(from, props.now) && <NowLine styles={props.styles} at={(props.now.getTime() - from.getTime()) / DAY} along="y" dot data-calendar-now="" />}
@@ -1199,8 +1221,8 @@ function MonthDay({ props, day }: { props: CalendarViewsProps; day: Date }) {
     const [limit, setLimit] = useState(3);
     const next = new Date(day.getTime() + DAY);
     // The events starting on the day, and the ghosts of those that did: the day's half-open window, the shared test.
-    const items = chronological(props.items.filter(item => item.start.type === "some" && meetsWindow(item.start.value, undefined, day, next)));
-    const ghosts = ghostsOf(props).filter(ghost => ghost.item.start.type === "some" && meetsWindow(ghost.item.start.value, undefined, day, next));
+    const items = chronological(props.items.filter(item => { const s = itemStart(item); return s !== undefined && meetsWindow(s, undefined, day, next); }));
+    const ghosts = ghostsOf(props).filter(ghost => { const s = itemStart(ghost.item); return s !== undefined && meetsWindow(s, undefined, day, next); });
     useLayoutEffect(() => {
         const element = ref.current; if (element === null) return;
         const measure = () => {
@@ -1438,8 +1460,10 @@ const TimelinePlot = memo(function TimelinePlot({ ctx, row, layout, index }: Tim
                 size={{ width: (last - first) / duration * plotWidth, height: geometry.bar }} />;
         })}
         {ghostsOf({ ...view, items: layout.items }).filter(ghost => onResource(ghost.item, row)).map(ghost => {
-            const gs = ghost.item.start.type === "some" ? ghost.item.start.value.getTime() : range.from.getTime();
-            const ge = ghost.item.end.type === "some" ? ghost.item.end.value.getTime() : gs;
+            const gsDate = itemStart(ghost.item);
+            const geDate = itemEnd(ghost.item);
+            const gs = gsDate !== undefined ? gsDate.getTime() : range.from.getTime();
+            const ge = geDate !== undefined ? geDate.getTime() : gs;
             return <GhostBlock key={`ghost:${eventKey(ghost.item)}`} ghost={ghost} props={view} along="x" geometry={{ top: geometry.top(0), height: geometry.bar,
                 left: `${Math.max(0, gs - range.from.getTime()) / duration * 100}%`, width: `${Math.max(0, Math.min(range.to.getTime(), ge) - Math.max(range.from.getTime(), gs)) / duration * 100}%` }} />;
         })}
@@ -1540,8 +1564,10 @@ function Timeline(props: CalendarViewsProps) {
     const layouts = useMemo(() => new Map([...props.shownRows, ...pagedRows].map(row => {
         const items = byResource.get(rowResource(row)) ?? [];
         const spans = items.map(item => {
-            const start = item.start.type === "some" ? item.start.value.getTime() : 0;
-            const end = item.end.type === "some" ? item.end.value.getTime() : 0;
+            const s = itemStart(item);
+            const e = itemEnd(item);
+            const start = s !== undefined ? s.getTime() : 0;
+            const end = e !== undefined ? e.getTime() : 0;
             return view.period === "month" ? { start: Math.floor(start / DAY) * DAY, end: Math.ceil(end / DAY) * DAY } : { start, end };
         });
         // A period not read yet: one lane a row, which grows below the row in view as its events land.
@@ -1762,7 +1788,8 @@ function Timeline(props: CalendarViewsProps) {
     useLayoutEffect(() => {
         if (reveal === undefined) return;
         const item = props.items.find(event => eventKey(event) === reveal);
-        if (item === undefined || item.start.type !== "some") return;
+        const start = item !== undefined ? itemStart(item) : undefined;
+        if (item === undefined || start === undefined) return;
         const at = lines.findIndex(line => { const row = rowOf(line); return row !== undefined && onResource(item, row); });
         if (at < 0) {
             const row = props.shownRows.find(shown => onResource(item, shown));
@@ -1771,7 +1798,7 @@ function Timeline(props: CalendarViewsProps) {
         }
         const element = scroll.current;
         if (element !== null && element.clientWidth > 0) {
-            element.scrollLeft = timelineScrollTo(range, item.start.value.getTime(), 1 / 2, timelineDayWidth(range, view.period, element.clientWidth), element.clientWidth);
+            element.scrollLeft = timelineScrollTo(range, start.getTime(), 1 / 2, timelineDayWidth(range, view.period, element.clientWidth), element.clientWidth);
             publish();
         }
         setScrollTo(was => ({ index: at, nonce: (was?.nonce ?? 0) + 1 }));
@@ -1822,13 +1849,17 @@ function Agenda(props: CalendarViewsProps) {
                 <Box css={props.styles.agendaHead} data-calendar-agenda-heading="">{props.format.weekdayDate(day)}</Box>
                 {items.length === 0 && ghosts.length === 0 && <Box css={props.styles.empty}>Nothing scheduled</Box>}
                 {items.map(item => <AgendaCard key={eventKey(item)} props={props} item={item} day={day} />)}
-                {ghosts.map(ghost => <Box key={`ghost:${eventKey(ghost.item)}`} css={props.styles.card} data-calendar-ghost={eventKey(ghost.item)} data-op={ghost.op} aria-hidden="true"
-                    title={ghost.op === "del" ? optimiseMessages.ghostRemoved({ run: ghost.run }) : optimiseMessages.ghostMoved({ run: ghost.run })}>
-                    <Box css={props.styles.cardHead}>
-                        <Box css={props.styles.cardTitle}>{ghost.item.title}</Box>
-                        <Box css={props.styles.detail}>{ghost.item.start.type === "some" && props.format.time(ghost.item.start.value)}–{ghost.item.end.type === "some" && props.format.time(ghost.item.end.value)} · {resourceLabel(ghost.item, props.rows)}</Box>
-                    </Box>
-                </Box>)}
+                {ghosts.map(ghost => {
+                    const gs = itemStart(ghost.item);
+                    const ge = itemEnd(ghost.item);
+                    return <Box key={`ghost:${eventKey(ghost.item)}`} css={props.styles.card} data-calendar-ghost={eventKey(ghost.item)} data-op={ghost.op} aria-hidden="true"
+                        title={ghost.op === "del" ? optimiseMessages.ghostRemoved({ run: ghost.run }) : optimiseMessages.ghostMoved({ run: ghost.run })}>
+                        <Box css={props.styles.cardHead}>
+                            <Box css={props.styles.cardTitle}>{ghost.item.title}</Box>
+                            <Box css={props.styles.detail}>{gs !== undefined && props.format.time(gs)}–{ge !== undefined && props.format.time(ge)} · {resourceLabel(ghost.item, props.rows)}</Box>
+                        </Box>
+                    </Box>;
+                })}
             </Box>;
         })}
     </Box></Box>;
@@ -1848,12 +1879,14 @@ function AgendaCard({ props, item, day }: { props: CalendarViewsProps; item: Cal
     const was = marked === "chg" ? props.optimised?.previous.get(opKey(item.kind, item.key)) : undefined;
     const run = op?.run ?? "";
     const provenance = marked === "add" ? optimiseMessages.entryAdded({ run }) : marked === "chg" && was !== undefined ? optimiseMessages.entryChanged({ previous: previousWords(was, props), run }) : undefined;
+    const start = itemStart(item);
+    const end = itemEnd(item);
     return <Box css={props.styles.card} data-calendar-card={id} data-selected={props.selected.has(id) ? "" : undefined} data-op={marked} title={provenance}
         data-draft={drafted ? "" : undefined} data-drafted={drafted ? "" : undefined} data-overlap={props.overlaps.peers.has(id) ? "" : undefined}
         data-conflict={props.editing?.conflicted(item.kind, item.key) === true ? "" : undefined} data-bounds={props.bounded?.has(id) === true ? "" : undefined}>
         <chakra.button ref={head} type="button" css={props.styles.cardHead} onClick={event => props.select(item, event.shiftKey || event.metaKey || event.ctrlKey)} aria-pressed={props.selected.has(id)}>
             <Box css={props.styles.cardTitle}>{item.title}</Box>
-            <Box css={props.styles.detail}>{item.start.type === "some" && props.format.time(item.start.value)}–{item.end.type === "some" && props.format.time(item.end.value)} · {resourceLabel(item, props.rows)}</Box>
+            <Box css={props.styles.detail}>{start !== undefined && props.format.time(start)}–{end !== undefined && props.format.time(end)} · {resourceLabel(item, props.rows)}</Box>
             <Box css={props.styles.detail}>{props.value.events.find(kind => kind.key === item.kind)?.name}{item.status.type === "some" && ` · ${item.status.value.label}`}{props.overlaps.peers.has(id) && " · Overlap"}</Box>
         </chakra.button>
         <Button size="xs" variant="ghost" aria-pressed={props.selected.has(id)} onClick={() => props.select(item, true)}>{props.selected.has(id) ? "Remove from selection" : "Add to selection"}</Button>

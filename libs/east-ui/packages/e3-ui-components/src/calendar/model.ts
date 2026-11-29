@@ -9,6 +9,7 @@ import { CalendarPayloadType, ScheduleEventRefType, ScheduleResourceRefType } fr
 import { parseEventRef, printEventRef } from "../shared/schedule/event-ref.js";
 import type { Formatters } from "@elaraai/east-ui-components";
 import { shiftCalendar } from "../shared/time/calendar-math.js";
+import { asTimeInstant, compareScheduleInstant, requireTimeInstant } from "../shared/schedule/instant.js";
 import { type ScheduleItemValue } from "../shared/schedule/overlaps.js";
 
 /** Calendar's closed payload, decoded. */
@@ -51,8 +52,17 @@ export const NOTHING_UNCOUNTED: CalendarUncounted = { names: [], all: false, res
 /** A slot recipe's styles. */
 export type CalendarStyles = Record<string, Record<string, unknown>>;
 
-import { DAY, dayStart, meetsWindow, weekStart } from "../shared/schedule/window.js";
+import { DAY, dayStart, meetsInstantWindow, weekStart } from "../shared/schedule/window.js";
 export { DAY, NARROW_WIDTH, dayStart, weekStart } from "../shared/schedule/window.js";
+
+/** A Calendar event's scheduled start as a Date; `undefined` for an unscheduled event. */
+export function itemStart(item: CalendarItem): Date | undefined {
+    return item.start.type === "some" ? requireTimeInstant(item.start.value) : undefined;
+}
+/** A Calendar event's scheduled end as a Date; `undefined` for an unscheduled event. */
+export function itemEnd(item: CalendarItem): Date | undefined {
+    return item.end.type === "some" ? requireTimeInstant(item.end.value) : undefined;
+}
 /** A calendar gesture's smallest span. */
 export const QUARTER = 15 * 60_000;
 /** Canonical ids avoid collisions across record kinds and arbitrary keys: the shared print of an event's reference. */
@@ -147,14 +157,15 @@ export function navigate(view: CalendarView, step: number): CalendarView {
     const period = viewPeriod(view);
     return { ...view, date: shiftCalendar(date, period, step).getTime() };
 }
-/** Whether a scheduled event — one with a start and an end — meets a half-open window ({@link meetsWindow}). */
+/** Whether a scheduled event — one with a start and an end — meets a half-open window ({@link meetsInstantWindow}). */
 export function inWindow(item: CalendarItem, from: Date, to: Date): boolean {
-    return item.start.type === "some" && item.end.type === "some" && meetsWindow(item.start.value, item.end.value, from, to);
+    return item.start.type === "some" && item.end.type === "some"
+        && meetsInstantWindow(item.start.value, item.end.value, asTimeInstant(from), asTimeInstant(to));
 }
 /** Stable chronological order, including a tie-break across record kinds. */
 export function chronological(items: readonly CalendarItem[]): CalendarItem[] {
     return [...items].sort((a, b) => {
-        const time = a.start.type === "some" && b.start.type === "some" ? compareDate(a.start.value, b.start.value) : 0;
+        const time = a.start.type === "some" && b.start.type === "some" ? compareScheduleInstant(a.start.value, b.start.value) : 0;
         return time || compareRef(a, b);
     });
 }

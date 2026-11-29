@@ -81,6 +81,7 @@ import {
 import { useTrackedEvaluation } from "@elaraai/east-ui-components";
 import { RecordSliceKeptCells, recordSliceTotalsOf, useLoadingReveal, type RecordSliceTileTotals } from "@elaraai/east-ui-components/internal";
 import { dividingTiles, shadesOf, type ScheduleCellBucket, type ScheduleCellTotals } from "../../shared/schedule/cells.js";
+import { asTimeInstant } from "../../shared/schedule/instant.js";
 import { underOf } from "../../shared/schedule/series-groups.js";
 import type { TimeResolution } from "../../shared/time/scale.js";
 import { hides } from "../frame/hidden.js";
@@ -601,8 +602,8 @@ export function PlanBandCountsReader({ kinds, landings, parts, scale, range, hid
     const [heard, setHeard] = useState(given);
     useLayoutEffect(() => { if (heard !== given) setHeard(given); }, [heard, given]);
     const resolution = heard.scale?.resolution;
-    const from = heard.range?.from.getTime();
-    const to = heard.range?.to.getTime();
+    const from = heard.range?.from.type === "time" ? heard.range.from.value.getTime() : undefined;
+    const to = heard.range?.to.type === "time" ? heard.range.to.value.getTime() : undefined;
     // The period around the range the read is kept over: a pan within it reads nothing, and its reads keep their place.
     const over = useMemo(() => (resolution === undefined || from === undefined || to === undefined ? undefined
         : totalsRun(KEPT_OVER[resolution], new Date(from), new Date(to))), [resolution, from, to]);
@@ -631,7 +632,7 @@ export function PlanBandCountsReader({ kinds, landings, parts, scale, range, hid
     const plans = useMemo(() => wanted.map((band) => planBandSources(band, heard.kinds, heard.landings, heard.parts, heard.hidden)), [wanted, heard]);
     const scaleHeard = heard.scale;
     const buckets = useMemo(() => (scaleHeard === undefined || from === undefined || to === undefined ? undefined
-        : bucketsOver(scaleHeard, new Date(from), new Date(to))), [scaleHeard, from, to]);
+        : bucketsOver(scaleHeard, asTimeInstant(new Date(from)), asTimeInstant(new Date(to)))), [scaleHeard, from, to]);
     const read = useCallback(() => {
         if (over === undefined || place === undefined || buckets === undefined || plans.every((plan) => plan.sources.length === 0 && plan.uncounted.length === 0)) {
             return NO_COUNTS;

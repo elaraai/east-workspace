@@ -39,6 +39,7 @@ import { usePlanEventEditing, type PlanEventChange } from "../edit/events.js";
 import type { PlanEntryRef } from "../use-plan-editing.js";
 import { carryRun, carrySaid, keyOn, type KeyPress } from "../plan-move.test-utils.js";
 import { boundFrame } from "../../sheet/frame.test-utils.js";
+import { asTimeInstant, requireTimeInstant } from "../../shared/schedule/instant.js";
 import { offering } from "../../shared/schedule/keys.test-utils.js";
 import { act, drawnFrom, el, entry, madeFrom, planHarness, dropPressRow, rowAt, dropRunOf, settle, slot } from "./harness.test-utils.js";
 import { conflictCards, evaluatesAgain, reloadPage } from "../../e3-web-mount.test-utils.js";
@@ -272,10 +273,10 @@ describe("every gesture is one transaction (PB43)", () => {
         /** An event as Plan draws it, the drafts in place: when it runs, and where. */
         const where = (kind: string, id: string) => {
             // Each kind reads its record whole: the range it would look in first (#1199) is its axis's.
-            const read = kinds.get(kind)!.planEvent(id, editing().draftsOf(kind), FIRST, LAST, none);
+            const read = kinds.get(kind)!.planEvent(id, editing().draftsOf(kind), asTimeInstant(FIRST), asTimeInstant(LAST), none);
             if (read.type === "none") return undefined;
             const item = read.value.item;
-            const time = (t: typeof item.start) => (t.type === "some" ? printInstant(t.value) : "-");
+            const time = (t: typeof item.start) => (t.type === "some" ? printInstant(requireTimeInstant(t.value)) : "-");
             return `${time(item.start)} ${time(item.end)} ${item.resource.type === "some" ? item.resource.value.key : "-"}`;
         };
         const record = (changes: readonly PlanEventChange[], origin: Parameters<ReturnType<typeof editing>["record"]>[1], label: string) => {
@@ -284,7 +285,7 @@ describe("every gesture is one transaction (PB43)", () => {
             return done;
         };
         const placed = (start: string, end: string, kind: string, key: string) =>
-            variant("place", { start: at(start), end: at(end), resource: some({ kind, key }) });
+            variant("place", { start: asTimeInstant(at(start)), end: asTimeInstant(at(end)), resource: some({ kind, key }) });
         const before = {
             job: where("job", "J-1001"), shift: where("shift", "SH-01"), backlog: where("job", "J-1023"), unscheduled: where("job", "J-1002"),
         };
@@ -301,7 +302,7 @@ describe("every gesture is one transaction (PB43)", () => {
         // A drop: a plate change from its template, on Press A2 — a new stop under a new key.
         const plates = editing().mint("stop", "plates", new Set())!;
         expect(plates).toBe("plates-2");
-        expect(record([{ kind: "stop", id: plates, gesture: variant("create", { template: "plates", start: at("2026-10-08T10:00:00Z"), end: at("2026-10-08T10:00:00Z"), resource: some({ kind: "presses", key: "a2" }) }) }], "drop", "Drop")).toBe(true);
+        expect(record([{ kind: "stop", id: plates, gesture: variant("create", { template: "plates", start: asTimeInstant(at("2026-10-08T10:00:00Z")), end: asTimeInstant(at("2026-10-08T10:00:00Z")), resource: some({ kind: "presses", key: "a2" }) }) }], "drop", "Drop")).toBe(true);
         // A schedule: the guide reprint, out of the backlog onto Press A3.
         expect(record([{ kind: "job", id: "J-1023", gesture: placed("2026-10-09T06:00:00Z", "2026-10-09T09:00:00Z", "presses", "a3") }], "drop", "Schedule")).toBe(true);
         // An unschedule: the museum guide, back to the backlog.

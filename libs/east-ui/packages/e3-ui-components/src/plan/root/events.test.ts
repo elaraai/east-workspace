@@ -30,6 +30,7 @@ import { renderHook } from "@testing-library/react";
 import { FloatType, IntegerType, SortedMap, StringType, compareFor, equalFor, none, printFor, some, variant, type ValueTypeOf } from "@elaraai/east";
 import { Plan, PlanEventShadingType, ScheduleEventRefType, planChildRowKey, planHideId, type PlanEventDraftsType } from "@elaraai/e3-ui/internal";
 import type { ScheduleCellsRead } from "../../shared/schedule/cells.js";
+import { asTimeInstant, type ScheduleInstantValue } from "../../shared/schedule/instant.js";
 import { toCanvasRows, type PlanLinkValue, type PlanRootValue, type PlanRowId, type PlanWireBlock, type PlanWireRow } from "../model.js";
 import { NO_EDITS, rowId, timeAt, utcAt } from "../plan.test-utils.js";
 import { entry } from "../row-id.test-utils.js";
@@ -95,12 +96,12 @@ function placedOn(events: readonly (readonly [string, string, string, string, st
         on.set(series, byDraw);
         const byResource = byDraw.get(draw) ?? new SortedMap<string, unknown[]>([], compareString);
         byDraw.set(draw, byResource);
-        const start = utcAt("2026-10-05T06:00:00");
-        const end = utcAt("2026-10-05T14:00:00");
+        const start = asTimeInstant(utcAt("2026-10-05T06:00:00"));
+        const end = asTimeInstant(utcAt("2026-10-05T14:00:00"));
         byResource.set(resource, [...(byResource.get(resource) ?? []), {
             item: {
                 kind, key, title: key, start: some(start), end: some(end), resource: some({ kind: series, key: resource }),
-                status: none, minutes: 480n, due: none, state: confirmed, quantity: none, lane: none,
+                status: none, minutes: 480n, length: 0, due: none, state: confirmed, quantity: none, lane: none,
             },
             start, end, icon: { prefix: "fas", name: "file-lines", label: none, style: none },
         }]);
@@ -209,7 +210,7 @@ describe("the event kinds' events over the range the canvas draws (#1192)", () =
     const scale = planScale({ kind: "time", window: { min: utcAt("2026-10-05T00:00:00"), max: utcAt("2026-11-02T00:00:00") }, resolution: "day" }) as PlanScale;
 
     test("read over the window and the periods laid out beyond it; none placed until one answers; equal events hold, and a read in flight or failed keeps the last", () => {
-        const asked: [Date, Date][] = [];
+        const asked: [ScheduleInstantValue, ScheduleInstantValue][] = [];
         let answer: () => ReturnType<PlanEventSeamValue["placed"]> = () => none;
         // A new seam each time, so the read is evaluated again.
         const events = (): PlanEventRows => ({
@@ -222,7 +223,7 @@ describe("the event kinds' events over the range the canvas draws (#1192)", () =
         });
         const { result, rerender } = renderHook(({ rows }) => usePlanEventPlaced(rows, scale), { initialProps: { rows: events() } });
         // The window, and the two days the scale lays out beyond each edge.
-        expect(asked[0]).toEqual([utcAt("2026-10-03T00:00:00"), utcAt("2026-11-04T00:00:00")]);
+        expect(asked[0]).toEqual([asTimeInstant(utcAt("2026-10-03T00:00:00")), asTimeInstant(utcAt("2026-11-04T00:00:00"))]);
         expect([result.current.version, result.current.placed]).toEqual([0, undefined]);
         const first = placedOn([["presses", "span", "a1", "job", "J-1"]]);
         answer = () => some(first);
@@ -303,9 +304,9 @@ describe("the event kinds' events over the range the canvas draws (#1192)", () =
 describe("the events placed, handed to the frame (#1771)", () => {
     /** Four weeks by the day, from Monday 5 October. */
     const scale = planScale({ kind: "time", window: { min: utcAt("2026-10-05T00:00:00"), max: utcAt("2026-11-02T00:00:00") }, resolution: "day" }) as PlanScale;
-    const WINDOW = { from: utcAt("2026-10-05T00:00:00"), to: utcAt("2026-11-02T00:00:00") };
+    const WINDOW = { from: asTimeInstant(utcAt("2026-10-05T00:00:00")), to: asTimeInstant(utcAt("2026-11-02T00:00:00")) };
     /** The range the canvas reads: the window, and the two days the scale lays out beyond each edge. */
-    const RANGE = { from: utcAt("2026-10-03T00:00:00"), to: utcAt("2026-11-04T00:00:00") };
+    const RANGE = { from: asTimeInstant(utcAt("2026-10-03T00:00:00")), to: asTimeInstant(utcAt("2026-11-04T00:00:00")) };
     /** Every kind's drafts — none — the one object a read is given. */
     const DRAFTS: ValueTypeOf<typeof PlanEventDraftsType> = new SortedMap([], compareString);
 
@@ -352,22 +353,22 @@ describe("the events placed, handed to the frame (#1771)", () => {
 
     test("a window's events are those of the range placed that meet it by the views' rule — one ending as it begins does not, an instant at its start does, one starting as it ends does not — on every series and on none, by their kind; and there are none for a window the last read was not of", () => {
         /** An event of a kind from one time to another, as the seam files one: its times, and its kind's icon. */
-        const one = (kind: string, key: string, start: Date, end: Date) => ({
-            item: { kind, key, title: key, start: some(start), end: some(end), resource: none, status: none, minutes: 60n, due: none, state: confirmed, quantity: none, lane: none },
+        const one = (kind: string, key: string, start: ScheduleInstantValue, end: ScheduleInstantValue) => ({
+            item: { kind, key, title: key, start: some(start), end: some(end), resource: none, status: none, minutes: 60n, length: 0, due: none, state: confirmed, quantity: none, lane: none },
             start, end, icon: { prefix: "fas", name: "file-lines", label: none, style: none },
         });
         const placed = {
             on: new SortedMap([["presses", new SortedMap([["span", new SortedMap([["a1", [
                 // Ends as the window begins; runs into it; an instant at its start; starts as it ends.
-                one("job", "J-1", utcAt("2026-10-04T22:00:00"), WINDOW.from),
-                one("job", "J-2", utcAt("2026-10-04T22:00:00"), utcAt("2026-10-05T01:00:00")),
+                one("job", "J-1", asTimeInstant(utcAt("2026-10-04T22:00:00")), WINDOW.from),
+                one("job", "J-2", asTimeInstant(utcAt("2026-10-04T22:00:00")), asTimeInstant(utcAt("2026-10-05T01:00:00"))),
                 one("job", "J-3", WINDOW.from, WINDOW.from),
-                one("job", "J-4", WINDOW.to, utcAt("2026-11-02T03:00:00")),
+                one("job", "J-4", WINDOW.to, asTimeInstant(utcAt("2026-11-02T03:00:00"))),
             ]]], compareString)]], compareString)]], compareString),
             // On no resource: one inside the window, and one in the days the canvas reads beyond it.
             lost: new SortedMap([["note", [
-                one("note", "N-1", utcAt("2026-10-20T09:00:00"), utcAt("2026-10-20T09:00:00")),
-                one("note", "N-2", utcAt("2026-11-03T09:00:00"), utcAt("2026-11-03T09:00:00")),
+                one("note", "N-1", asTimeInstant(utcAt("2026-10-20T09:00:00")), asTimeInstant(utcAt("2026-10-20T09:00:00"))),
+                one("note", "N-2", asTimeInstant(utcAt("2026-11-03T09:00:00")), asTimeInstant(utcAt("2026-11-03T09:00:00"))),
             ]]], compareString),
         } as unknown as PlanEventPlacedValue;
         const placing: PlanEventPlacing = { placed, from: RANGE.from, to: RANGE.to, drafts: DRAFTS, cells: undefined, hidden: [] };
@@ -377,8 +378,8 @@ describe("the events placed, handed to the frame (#1771)", () => {
         // other cells or other ids hidden — nor before a read has landed.
         const otherCells = { reads: new SortedMap([], compareString) } as unknown as ScheduleCellsRead;
         expect([
-            placedEvents(placing, utcAt("2026-10-01T00:00:00"), WINDOW.to, DRAFTS, undefined, []),
-            placedEvents(placing, WINDOW.from, utcAt("2026-11-05T00:00:00"), DRAFTS, undefined, []),
+            placedEvents(placing, asTimeInstant(utcAt("2026-10-01T00:00:00")), WINDOW.to, DRAFTS, undefined, []),
+            placedEvents(placing, WINDOW.from, asTimeInstant(utcAt("2026-11-05T00:00:00")), DRAFTS, undefined, []),
             placedEvents(placing, WINDOW.from, WINDOW.to, new SortedMap([], compareString), undefined, []),
             placedEvents(placing, WINDOW.from, WINDOW.to, DRAFTS, otherCells, []),
             placedEvents(placing, WINDOW.from, WINDOW.to, DRAFTS, undefined, [planHideId.events("job")]),

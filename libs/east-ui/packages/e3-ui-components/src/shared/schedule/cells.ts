@@ -338,6 +338,10 @@ import { coarserThan } from "../time/zoom.js";
 import { sameView, viewState, type ReadView, type ViewState } from "../view-read.js";
 import { holdCellRows, releaseCellRows } from "./cell-rows.js";
 import { DraftedStanding } from "./drafted-rows.js";
+import {
+    asNumberInstant, asTimeInstant, scheduleInstantKey, scheduleInstantNumber,
+    type ScheduleInstantValue, type ScheduleRange,
+} from "./instant.js";
 import { scheduleSpansKept } from "./kept-spans.js";
 import {
     NO_UNDER, entryKey, groupQueries, keyOrderOf, keyRunOf, sameUnder, underOf, type CellGroup, type KeyOrder, type SeriesGroup,
@@ -426,7 +430,7 @@ export interface ScheduleCellKind {
      * flight. For a kind read through a day index, the entries it files under the days of `[from, to)`: an upper bound
      * on the events, never their number ({@link ScheduleCellKind.exact}).
      */
-    readonly count: (from: Date, to: Date) => option<bigint>;
+    readonly count: (from: ScheduleInstantValue, to: ScheduleInstantValue) => option<bigint>;
     /** Whether {@link ScheduleCellKind.count} counts its events themselves: `false` for a kind read through a day index. */
     readonly exact: boolean;
     /** Its source of the slice, when it has one: what its cells, its summary and its narrowing are read through. */
@@ -469,7 +473,7 @@ export interface ScheduleCellKind {
      * reader keeps them as it keeps a kind's cells (see the module docs, "A window's rows"). `undefined` for a kind read
      * whole, which its host reads over the range itself.
      */
-    readonly stored?: ((from: Date, to: Date) => option<Uint8Array>) | undefined;
+    readonly stored?: ((from: ScheduleInstantValue, to: ScheduleInstantValue) => option<Uint8Array>) | undefined;
     /**
      * The revision its record reads at now, for a kind given {@link ScheduleCellKind.stored} that no source of the slice
      * narrows — one read through a day index: what its rows standing are told from, as from before a Save or holding
@@ -675,8 +679,10 @@ export interface ScheduleCellBucket {
     readonly end: number;
 }
 
-/** A range the reader read over, in ms: its start and its end, exclusive. */
+/** A range the reader read over, in axis units (ms for time, float for number): its arm, start and exclusive end. */
 export interface ScheduleCellRange {
+    /** Which axis arm the bounds belong to. */
+    readonly arm: "time" | "number";
     /** Its start. */
     readonly from: number;
     /** Its end, exclusive. */
@@ -694,7 +700,7 @@ export interface ScheduleCellsArgs {
     /** The paged resource kind, when one pages. */
     readonly paged: ScheduleCellPaged | undefined;
     /** The range the host reads its events over. */
-    readonly range: { readonly from: Date; readonly to: Date } | undefined;
+    readonly range: ScheduleRange | undefined;
     /**
      * The period a read is made for, as text: a read for another is a step (`../view-read.ts`). A host whose rows are a
      * period's — the Calendar's day, week or month — names its range, and none of a windowed kind's rows of the last
@@ -884,7 +890,7 @@ export interface ScheduleCellsRead {
  * @param to - Its end, exclusive
  * @returns `some(true)` within the cap; `some(false)` past it; `none` while the count is in flight
  */
-export function scheduleWithinCap(count: ScheduleCellKind["count"], from: Date, to: Date): option<boolean> {
+export function scheduleWithinCap(count: ScheduleCellKind["count"], from: ScheduleInstantValue, to: ScheduleInstantValue): option<boolean> {
     const counted = count(from, to);
     return counted.type === "some" ? some(counted.value <= BigInt(SCHEDULE_EVENT_CAP)) : none;
 }
@@ -1342,7 +1348,7 @@ function sameKeys(a: ReadonlySet<string> | undefined, b: ReadonlySet<string> | u
 /** Whether two ranges are the same range. */
 function sameRange(a: ScheduleCellRange | undefined, b: ScheduleCellRange | undefined): boolean {
     if (a === undefined || b === undefined) return a === b;
-    return a.from === b.from && a.to === b.to;
+    return a.arm === b.arm && a.from === b.from && a.to === b.to;
 }
 
 /** One kind's read: by its cells, at the revision they were read at. */
@@ -1928,10 +1934,10 @@ class CellsReader {
      *
      * @returns Its rows as its cells; {@link READING} while its revision or its window's read is in flight
      */
-    private windowKind(kind: ScheduleCellKind, range: { from: Date; to: Date }): KindRead | typeof READING {
+    private windowKind(kind: ScheduleCellKind, range: ScheduleRange): KindRead | typeof READING {
         const revision = this.revisionOf(kind);
         if (revision.type !== "some") return READING;
-        const at = `${revision.value}\u0000${this.choicesOf(kind)}\u0000${range.from.getTime()}\u0000${range.to.getTime()}`;
+        const at = `${revision.value}\u0000${this.choicesOf(kind)}\u0000${scheduleInstantKey(range.from)}\u0000${scheduleInstantKey(range.to)}`;
         let kept = this.windows.get(kind.key);
         if (kept === undefined || !stringEqual(kept.at, at)) {
             const read = kind.stored!(range.from, range.to);
@@ -2351,7 +2357,7 @@ class CellsReader {
         const windowed = new Set<string>();
         // The resources of the blocks ahead a kind left unread beneath the cap (#1768): their rows wait on a read.
         const unread = new Set<string>();
-        const over: ScheduleCellRange = { from: range.from.getTime(), to: range.to.getTime() };
+        const over: ScheduleCellRange = { arm: range.from.type, from: scheduleInstantNumber(range.from), to: scheduleInstantNumber(range.to) };
         // The shading, by a row's key, then by the resource's key: each tile's totals, or the hatch.
         const totals: Totals = new Map();
         // A view of no row (#1795): the paged rows in view are reported, and none of them stands for a resource.
@@ -2533,7 +2539,7 @@ class CellsReader {
      * summary's shading, or the notice — or, hidden, nothing.
      */
     private countedKind(
-        kind: ScheduleCellKind, range: { from: Date; to: Date }, buckets: readonly ScheduleCellBucket[], resolution: TimeResolution | undefined,
+        kind: ScheduleCellKind, range: ScheduleRange, buckets: readonly ScheduleCellBucket[], resolution: TimeResolution | undefined,
         totals: Totals, blocksOf: (kind: ScheduleCellKind) => ScheduleCellBlock[] | typeof READING,
     ): KindRead | typeof READING {
         const within = scheduleWithinCap(kind.count, range.from, range.to);
@@ -2604,7 +2610,7 @@ class CellsReader {
      * How many of a kind's events overlap a range, by its count: `undefined`
      * where the count is no number of them — a day index's — or is in flight.
      */
-    private eventsOf(kind: ScheduleCellKind, range: { from: Date; to: Date }): number | undefined {
+    private eventsOf(kind: ScheduleCellKind, range: ScheduleRange): number | undefined {
         if (!kind.exact) return undefined;
         const count = kind.count(range.from, range.to);
         return count.type === "some" ? Number(count.value) : undefined;
@@ -2621,9 +2627,15 @@ class CellsReader {
      */
     private cellsKind(
         kind: ScheduleCellKind, part: ScheduleCellPart, where: Where, blocks: readonly ScheduleCellBlock[], unassigned: boolean,
-        range: { from: Date; to: Date }, buckets: readonly ScheduleCellBucket[], resolution: TimeResolution | undefined, drafts: ScheduleEventDraftsValue,
+        range: ScheduleRange, buckets: readonly ScheduleCellBucket[], resolution: TimeResolution | undefined, drafts: ScheduleEventDraftsValue,
         totals: Totals, zoomShades: boolean,
     ): KindRead | typeof READING {
+        if (range.from.type !== "time" || range.to.type !== "time") {
+            this.clearEntriesAsked(kind, part);
+            return this.overBudget(kind, where, blocks, range, buckets, resolution, totals, undefined, true);
+        }
+        const timeFrom = range.from.value;
+        const timeTo = range.to.value;
         const codec = this.codecOf(kind);
         const indexes = part.config.indexes;
         // The groups read: each block of resources in view, and the events on none where an Unassigned row draws them —
@@ -2657,7 +2669,7 @@ class CellsReader {
             if (found === undefined || tiling === undefined) { served = false; break; }
             let plan = plans.get(found.index.name);
             if (plan === undefined) {
-                plan = { series: found.index, runs: levelRuns(tiling.tile.type, range.from, range.to), groups: [] };
+                plan = { series: found.index, runs: levelRuns(tiling.tile.type, timeFrom, timeTo), groups: [] };
                 plans.set(found.index.name, plan);
             }
             const run = tiling.order.type === "time" ? keyRunOf(this.orderOf(kind, tiling.key), group.literals) : undefined;
@@ -2838,15 +2850,18 @@ class CellsReader {
      * where its count is no number of them.
      */
     private overBudget(
-        kind: ScheduleCellKind, where: Where, blocks: readonly ScheduleCellBlock[], range: { from: Date; to: Date },
+        kind: ScheduleCellKind, where: Where, blocks: readonly ScheduleCellBlock[], range: ScheduleRange,
         buckets: readonly ScheduleCellBucket[], resolution: TimeResolution | undefined, totals: Totals, counted: number | undefined, windowed: boolean,
     ): KindRead | typeof READING {
         const part = kind.part;
         const indexes = part?.config.indexes ?? [];
         const child = kind.child;
+        const timeRange = range.from.type === "time" && range.to.type === "time"
+            ? { from: range.from.value, to: range.to.value }
+            : undefined;
         // Whether its shading or its hatch draws over the paged kind's rows: then those rows draw what they hold.
         const paged = windowed;
-        if (part !== undefined) {
+        if (part !== undefined && timeRange !== undefined) {
             for (const tile of dividingTiles(resolution)) {
                 // A kind landing a step beneath its resources shades those rows from a summary led by its child's field,
                 // each row its own counts (#1541, U1): never from its resources', which drew every row beneath one alike.
@@ -2855,8 +2870,8 @@ class CellsReader {
                     : childSummaryFor(indexes, where, child.field, tile);
                 if (summary === undefined || residualOf(summary, where).length > 0) continue;
                 const shaded = child === undefined
-                    ? this.summaryCells(kind, part, where, summary, blocks, range, totals)
-                    : this.childCells(kind, child, part, where, summary, blocks, range, totals);
+                    ? this.summaryCells(kind, part, where, summary, blocks, timeRange, totals)
+                    : this.childCells(kind, child, part, where, summary, blocks, timeRange, totals);
                 if (shaded !== undefined) {
                     this.kept.forget(`${kind.key}\u0000`, `${kind.key}\u0000${summary.name}`);
                     return shaded === READING ? READING : { mode: "shade", notice: undefined, paged };
@@ -2873,23 +2888,25 @@ class CellsReader {
             events = this.eventsOf(kind, range);
         }
         // The notice: the rows hatched — beneath a resource, each row there (#1541, U1) — and the tiles a summary shades
-        // the kind by here.
-        for (const block of blocks) {
-            const series = kind.shadeKey(child === undefined ? block.slot : child.slot);
-            let held = totals.get(series);
-            if (held === undefined) { held = { booked: kind.booked, byKey: new Map() }; totals.set(series, held); }
-            for (const key of block.keys) {
-                if (child === undefined) { held.byKey.set(key, "hatch"); continue; }
-                for (const row of block.children?.get(key) ?? []) if (stringEqual(row.slot, child.slot)) held.byKey.set(child.rowKey(key, row.key), "hatch");
+        // the kind by here (time-axis only, since summary tiles and ShadeType.at are DateTime).
+        if (timeRange !== undefined) {
+            for (const block of blocks) {
+                const series = kind.shadeKey(child === undefined ? block.slot : child.slot);
+                let held = totals.get(series);
+                if (held === undefined) { held = { booked: kind.booked, byKey: new Map() }; totals.set(series, held); }
+                for (const key of block.keys) {
+                    if (child === undefined) { held.byKey.set(key, "hatch"); continue; }
+                    for (const row of block.children?.get(key) ?? []) if (stringEqual(row.slot, child.slot)) held.byKey.set(child.rowKey(key, row.key), "hatch");
+                }
             }
         }
         // The tiles a summary shades it by here, the smallest first, each chosen and asked as the shading above chooses
         // and asks one — so a host that takes a resolution one of them divides is shown the kind there. A summary that
         // leaves a choice of the narrowing unanswered, or whose cells over these blocks no one batch asks, shades it at
         // no resolution, and names none to go to.
-        const shades = (["day", "week", "month", "quarter", "year"] as const).filter((tile) => {
+        const shades = timeRange === undefined ? [] : (["day", "week", "month", "quarter", "year"] as const).filter((tile) => {
             const summary = child === undefined ? tileIndexFor(indexes, where, "summary", (t) => t === tile) : childSummaryFor(indexes, where, child.field, tile);
-            return summary !== undefined && residualOf(summary, where).length === 0 && this.askedInOneBatch(kind, where, summary, blocks, range);
+            return summary !== undefined && residualOf(summary, where).length === 0 && this.askedInOneBatch(kind, where, summary, blocks, timeRange);
         });
         return { mode: "shade", notice: { kind: kind.key, name: kind.name, events, shades }, paged };
     }
@@ -3353,12 +3370,16 @@ export function scheduleSteppedCells(read: ScheduleCellsRead, kinds: readonly Sc
 export function useScheduleCells(args: ScheduleCellsArgs): ScheduleCellsRead {
     const [reader] = useState(() => new CellsReader());
     const { host, kinds, resources, paged, range, period, buckets, resolution, zoomShades, drafts, span, landed, shown } = args;
-    const from = range?.from.getTime();
-    const to = range?.to.getTime();
+    const arm = range?.from.type;
+    const from = range === undefined ? undefined : scheduleInstantNumber(range.from);
+    const to = range === undefined ? undefined : scheduleInstantNumber(range.to);
     const read = useCallback(() => reader.read({
         kinds, resources, paged, buckets, resolution, zoomShades, drafts, span, period,
-        range: from === undefined || to === undefined ? undefined : { from: new Date(from), to: new Date(to) },
-    }), [reader, kinds, resources, paged, buckets, resolution, zoomShades, from, to, period, drafts, span]);
+        range: arm === undefined || from === undefined || to === undefined ? undefined
+            : arm === "time"
+                ? { from: asTimeInstant(new Date(from)), to: asTimeInstant(new Date(to)) }
+                : { from: asNumberInstant(from), to: asNumberInstant(to) },
+    }), [reader, kinds, resources, paged, buckets, resolution, zoomShades, arm, from, to, period, drafts, span]);
     const { result } = useTrackedEvaluation(read);
     const last = useRef<Read | undefined>(undefined);
     // The revision each kind's record reads at now, as the read just made found it — in flight or not.
@@ -3429,7 +3450,8 @@ export function useScheduleCells(args: ScheduleCellsArgs): ScheduleCellsRead {
         const covered = standing.covered;
         const reading = covered !== undefined && result.ok && result.value === READING;
         // In flight, or thrown, over another range than the one standing was read over: its cells there never landed.
-        const moved = covered !== undefined && inFlight && standing.range !== undefined && from !== undefined && to !== undefined && !sameRange(standing.range, { from, to });
+        const moved = covered !== undefined && inFlight && standing.range !== undefined && arm !== undefined && from !== undefined && to !== undefined
+            && !sameRange(standing.range, { arm, from, to });
         // What Saves landed of the kinds whose cells stand from before them: drawn as the Saves left it.
         const laid = landedBefore(landed, revisions.current, now);
         const was = handed.current;
@@ -3456,7 +3478,7 @@ export function useScheduleCells(args: ScheduleCellsArgs): ScheduleCellsRead {
         };
         handed.current = { standing, drafts, reading, wanted, moved, laid, view, error, read };
         return read;
-    }, [host, result, opening, drafts, reader, from, to, landed, now, asked]);
+    }, [host, result, opening, drafts, reader, arm, from, to, landed, now, asked]);
     // What Saves landed of a kind whose cells are read at the revision its record reads at now — or none of whose cells is
     // read: counted, past the cap or hidden — is let go, in the commit that draws its cells without it, so no frame draws both.
     useLayoutEffect(() => {

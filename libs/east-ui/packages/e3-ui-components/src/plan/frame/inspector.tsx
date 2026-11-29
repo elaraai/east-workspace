@@ -143,12 +143,15 @@ import { entryRefusals, refusalsText, refusedFields } from "../../shared/schedul
 import { stateText } from "../a11y.js";
 import type { PlanSnapshot } from "../controller/index.js";
 import { usePlanSelector } from "../controller/react.js";
-import type { PlanInstantValue } from "../instant.js";
+import { numberInstant, type PlanInstantValue } from "../instant.js";
 import type { PlanStateWord } from "../messages.js";
 import { rowKeyOf, type PlanRowValue } from "../model.js";
 import type { RowKey } from "../plan-state.js";
 import { quantityText, totalsByUnit, totalsText, type PlanQuantityValue } from "../quantity.js";
 import { SCHEDULE_READ_WINDOW, scheduleCellId, scheduleWithinCap, type ScheduleCellsRead } from "../../shared/schedule/cells.js";
+import {
+    asNumberInstant, asTimeInstant, instantOfSchedule, noRangeFor, scheduleInstantNumber, scheduleOfInstant, type ScheduleInstantValue,
+} from "../../shared/schedule/instant.js";
 import type { PlanChrome } from "../root/chrome.js";
 import { eventReadRange } from "../root/events.js";
 import { landingResourceOf, landingRowId, landingSeriesTargetOf, landingTargetOf, resourceKeyOf, type PlanLandingTarget } from "../root/landings.js";
@@ -182,8 +185,6 @@ type EventDrafts = ValueTypeOf<typeof PlanEventDraftsType>;
 const NO_DRAFTS: Parameters<PlanEventKindValue["planEvent"]>[1] = new SortedMap([], compareFor(StringType));
 /** No kind holds a draft. */
 const NONE_DRAFTED: EventDrafts = new SortedMap([], compareFor(StringType));
-/** No range: a canvas with no time window, beside which a windowed kind reads an event by its key alone. */
-const NO_RANGE = new Date(0);
 
 /** A Plan whose kinds take no edit — none here, as every kind is a record with its patch door — writes nothing. */
 const NO_EDIT = (): void => {};
@@ -357,8 +358,9 @@ function useSelectedEvents(
             if (kind === undefined) continue;
             // The editing reads the latest drafts — these, which re-run the read as they move — and the latest rows the
             // cells hold, the kind's here.
+            const empty = noRangeFor(kind.axis);
             const got = readEvent !== undefined ? readEvent(kind.key, ref.value.key)
-                : getSomeorUndefined(kind.planEvent(ref.value.key, drafts.get(ref.value.kind) ?? NO_DRAFTS, NO_RANGE, NO_RANGE,
+                : getSomeorUndefined(kind.planEvent(ref.value.key, drafts.get(ref.value.kind) ?? NO_DRAFTS, empty.from, empty.to,
                     heldRowOf(cellRows, ref.value.kind, ref.value.key)));
             if (got !== undefined) out.push({ key, kind, item: got.item, row: got.row });
         }
@@ -571,36 +573,50 @@ function bodyView(props: BodyProps, styles: Styles): ReactNode {
 // Words
 // ============================================================================
 
+/** One instant formatted for its axis: date and time on a time axis, the scale's formatter (or plain number) on a number axis. */
+function instantText(at: ScheduleInstantValue, w: PlanWords, scale?: PlanScale | undefined): string {
+    if (at.type === "number") return scale?.instantText(numberInstant(at.value)) ?? w.number(at.value);
+    return w.dateTime(at.value);
+}
+
 /**
- * When an event runs, as its head says it — its day and times, an instant's
- * one time, or that it waits in the backlog.
+ * When an event runs, as its head says it — its day and times (or numeric
+ * span), an instant's one position, or that it waits in the backlog.
  *
  * @param item - The event
  * @param instant - Whether its kind's events are each one instant
  * @param w - The Plan's words
- * @returns `Mon, Oct 5, 2026 · 06:00–14:00`
+ * @param scale - The canvas's scale, when available
+ * @returns `Mon, Oct 5, 2026 · 06:00–14:00` or `3 – 5.5`
  */
-function whenText(item: PlanEventItemValue, instant: boolean, w: PlanWords): string {
+function whenText(item: PlanEventItemValue, instant: boolean, w: PlanWords, scale?: PlanScale | undefined): string {
     const start = getSomeorUndefined(item.start);
     const end = getSomeorUndefined(item.end);
     if (start === undefined || end === undefined) return w.m.inspectorUnscheduled();
-    if (instant) return w.m.inspectorWhen({ day: w.weekdayDate(start), from: w.time(start), endDay: undefined, to: undefined });
-    return spanText(start, end, w);
+    if (instant) {
+        if (start.type === "number") return instantText(start, w, scale);
+        return w.m.inspectorWhen({ day: w.weekdayDate(start.value), from: w.time(start.value), endDay: undefined, to: undefined });
+    }
+    return spanText(start, end, w, scale);
 }
 
 /**
- * A span as the inspector says it — its day and times, its end's day too
- * when it ends on another.
+ * A span as the inspector says it — its day and times (its end's day too
+ * when it ends on another), or a numeric `from – to` range.
  *
  * @param start - When it starts
  * @param end - When it ends
  * @param w - The Plan's words
- * @returns `Tue, Oct 20, 2026 · 10:00–12:00`
+ * @param scale - The canvas's scale, when available
+ * @returns `Tue, Oct 20, 2026 · 10:00–12:00` or `3 – 5.5`
  */
-function spanText(start: Date, end: Date, w: PlanWords): string {
-    const day = w.weekdayDate(start);
-    const endDay = w.weekdayDate(end);
-    return w.m.inspectorWhen({ day, from: w.time(start), endDay: stringEqual(endDay, day) ? undefined : endDay, to: w.time(end) });
+function spanText(start: ScheduleInstantValue, end: ScheduleInstantValue, w: PlanWords, scale?: PlanScale | undefined): string {
+    if (start.type === "number" || end.type === "number") {
+        return w.m.span({ from: instantText(start, w, scale), to: instantText(end, w, scale) });
+    }
+    const day = w.weekdayDate(start.value);
+    const endDay = w.weekdayDate(end.value);
+    return w.m.inspectorWhen({ day, from: w.time(start.value), endDay: stringEqual(endDay, day) ? undefined : endDay, to: w.time(end.value) });
 }
 
 // ============================================================================
@@ -1089,13 +1105,13 @@ function OneEvent({ event, landings, keys, words, styles, counts, chrome, select
 
     return (
         <Box css={styles.root} data-plan-inspector="event">
-            <ScheduleInspectorHead styles={styles} kind={kind} title={item.title} when={whenText(item, kind.instant, words)} status={status} home />
+            <ScheduleInspectorHead styles={styles} kind={kind} title={item.title} when={whenText(item, kind.instant, words, chrome?.scale)} status={status} home />
             {/* Under the head, as the Calendar's inspector has it (§8) — and out
                 of the edits' fieldset, so its lines select while that is disabled. */}
             {peers.length > 0 && chrome !== undefined && (
                 <OverlapsBanner styles={styles}
                     title={m.inspectorOverlaps({ n: peers.length, count: words.number(peers.length), on: resourceText(item.resource, names, words) })}
-                    lines={peers.map((peer) => ({ keys: [scheduleEventKey(peer)], when: whenText(peer, kind.instant, words), title: peer.title }))}
+                    lines={peers.map((peer) => ({ keys: [scheduleEventKey(peer)], when: whenText(peer, kind.instant, words, chrome.scale), title: peer.title }))}
                     onSelect={chrome.selectEvents} />
             )}
             {/* That it is locked (#1541, U9): why its form is read only and its gestures off. */}
@@ -1113,11 +1129,11 @@ function OneEvent({ event, landings, keys, words, styles, counts, chrome, select
             <Box as="dl" ref={facts} css={styles.facts} data-inspector-facts="">
                 <Fact styles={styles} fact="resource" label={m.inspectorFact({ fact: "resource" })} value={resourceText(item.resource, names, words)} />
                 {start !== undefined && end !== undefined && (kind.instant
-                    ? <Fact styles={styles} fact="at" label={m.inspectorFact({ fact: "at" })} value={words.dateTime(start)} />
+                    ? <Fact styles={styles} fact="at" label={m.inspectorFact({ fact: "at" })} value={instantText(start, words, chrome?.scale)} />
                     : (
                         <>
-                            <Fact styles={styles} fact="start" label={m.inspectorFact({ fact: "start" })} value={words.dateTime(start)} />
-                            <Fact styles={styles} fact="end" label={m.inspectorFact({ fact: "end" })} value={words.dateTime(end)} />
+                            <Fact styles={styles} fact="start" label={m.inspectorFact({ fact: "start" })} value={instantText(start, words, chrome?.scale)} />
+                            <Fact styles={styles} fact="end" label={m.inspectorFact({ fact: "end" })} value={instantText(end, words, chrome?.scale)} />
                         </>
                     ))}
                 {lane !== undefined && <Fact styles={styles} fact="lane" label={m.inspectorFact({ fact: "lane" })} value={<>{lane}{factIssue(roles.lane)}</>} focusable />}
@@ -1378,6 +1394,12 @@ function SeveralEvents({ events: selected, kinds, landings, words, styles, chrom
         };
         if (!recorded()) setRedraws((n) => n + 1);
     }, [editing, events, writable]);
+    const isNumberAxis = chrome?.scale.kind === "number" || selected.some((e) => e.kind.axis.type === "number");
+    const stepValue = (() => {
+        if (chrome?.scale.kind !== "number") return 1;
+        const one = chrome.scale.offset(numberInstant(0), 1);
+        return one.type === "number" && Number.isFinite(one.value) && one.value > 0 ? one.value : 1;
+    })();
     // A shift in time (PB39): every scheduled event a day or an hour either way, on its resource, one transaction.
     const shift = (by: -1 | 1, unit: "day" | "hour") => {
         if (editing === undefined || !writable) return;
@@ -1385,9 +1407,27 @@ function SeveralEvents({ events: selected, kinds, landings, words, styles, chrom
         const changes = events.flatMap((e): PlanEventChange[] => {
             const start = getSomeorUndefined(e.item.start);
             const end = getSomeorUndefined(e.item.end);
-            if (start === undefined || end === undefined) return [];
-            const place = { start: new Date(start.getTime() + ms), end: new Date(end.getTime() + ms), resource: e.item.resource };
+            if (start === undefined || end === undefined || start.type !== "time" || end.type !== "time") return [];
+            const place = { start: asTimeInstant(new Date(start.value.getTime() + ms)), end: asTimeInstant(new Date(end.value.getTime() + ms)), resource: e.item.resource };
             return [{ kind: e.kind.key, id: e.item.key, gesture: variant("place", place) }];
+        });
+        editing.record(changes, "move", labelOf("Shift", events));
+    };
+    // A shift on a number axis: every scheduled event one axis step either way, on its resource, one transaction.
+    const shiftStep = (by: -1 | 1) => {
+        if (editing === undefined || !writable) return;
+        const changes = events.flatMap((e): PlanEventChange[] => {
+            const start = getSomeorUndefined(e.item.start);
+            const end = getSomeorUndefined(e.item.end);
+            if (start === undefined || end === undefined || start.type !== "number" || end.type !== "number") return [];
+            const nextStart = chrome?.scale.kind === "number"
+                ? scheduleOfInstant(chrome.scale.offset(instantOfSchedule(start), by))
+                : asNumberInstant(start.value + by * stepValue);
+            const nextEnd = chrome?.scale.kind === "number"
+                ? scheduleOfInstant(chrome.scale.offset(instantOfSchedule(end), by))
+                : asNumberInstant(end.value + by * stepValue);
+            if (nextStart === undefined || nextEnd === undefined) return [];
+            return [{ kind: e.kind.key, id: e.item.key, gesture: variant("place", { start: nextStart, end: nextEnd, resource: e.item.resource }) }];
         });
         editing.record(changes, "move", labelOf("Shift", events));
     };
@@ -1409,7 +1449,7 @@ function SeveralEvents({ events: selected, kinds, landings, words, styles, chrom
                         <FontAwesomeIcon icon={["fas", (event.item.locked ? LOCK_ICON.name : event.kind.icon) as IconName]} />
                         <Box css={styles.listText}>
                             <Box as="span" css={styles.listTitle}>{event.item.title}</Box>
-                            <Box as="span" css={styles.listWhen}>{whenText(event.item, event.kind.instant, words)}</Box>
+                            <Box as="span" css={styles.listWhen}>{whenText(event.item, event.kind.instant, words, chrome?.scale)}</Box>
                         </Box>
                     </Box>
                 ))}
@@ -1425,12 +1465,19 @@ function SeveralEvents({ events: selected, kinds, landings, words, styles, chrom
                     <Box css={styles.sectionHead}>{m.inspectorSection({ section: "bulk" })}</Box>
                     {specs.length > 0 && <FieldForm key={redraws} specs={specs} value={shared} options={options} onChange={onBulk} />}
                     <Box css={styles.shift} role="group" aria-label={m.inspectorShiftLabel()} data-inspector-shift="">
-                        {([[-1, "day"], [-1, "hour"], [1, "hour"], [1, "day"]] as const).map(([by, unit]) => (
-                            <chakra.button key={`${by}${unit}`} type="button" css={button({ variant: "outline", size: "xs" })}
-                                data-inspector-action={`shift:${by}${unit}`} onClick={() => shift(by, unit)}>
-                                {m.inspectorShift({ by, unit })}
-                            </chakra.button>
-                        ))}
+                        {isNumberAxis
+                            ? ([-1, 1] as const).map((by) => (
+                                <chakra.button key={by} type="button" css={button({ variant: "outline", size: "xs" })}
+                                    data-inspector-action={`shift:${by}step`} onClick={() => shiftStep(by)}>
+                                    {m.inspectorShiftStep({ by, step: words.number(stepValue) })}
+                                </chakra.button>
+                            ))
+                            : ([[-1, "day"], [-1, "hour"], [1, "hour"], [1, "day"]] as const).map(([by, unit]) => (
+                                <chakra.button key={`${by}${unit}`} type="button" css={button({ variant: "outline", size: "xs" })}
+                                    data-inspector-action={`shift:${by}${unit}`} onClick={() => shift(by, unit)}>
+                                    {m.inspectorShift({ by, unit })}
+                                </chakra.button>
+                            ))}
                     </Box>
                 </Box>
                 <Box css={styles.actions} data-inspector-actions="">
@@ -1632,11 +1679,6 @@ interface WindowFacts {
     readonly uncounted: readonly PlanEventKindValue[];
 }
 
-/** A `time` instant's Date; `undefined` for an instant of another arm. */
-function timeOf(t: PlanScale["window"]["min"]): Date | undefined {
-    return t.type === "time" ? t.value : undefined;
-}
-
 /** A row's facts on their way (#1398, CL13): the cells its kinds are read by have not landed for its resource. */
 const ROW_LOADING = "loading";
 
@@ -1665,14 +1707,23 @@ const ROW_LOADING = "loading";
 function useWindowFacts(
     target: RowTarget, kinds: PlanValue["events"], scale: PlanScale, drafts: EventDrafts, cells: ScheduleCellsRead | undefined, hidden: readonly string[],
 ): WindowFacts | typeof ROW_LOADING | undefined {
-    const from = timeOf(scale.window.min);
-    const to = timeOf(scale.window.max);
+    const minInst = scheduleOfInstant(scale.window.min);
+    const maxInst = scheduleOfInstant(scale.window.max);
+    const arm = minInst !== undefined && maxInst !== undefined && minInst.type === maxInst.type ? minInst.type : undefined;
+    const fromNum = arm !== undefined && minInst !== undefined ? scheduleInstantNumber(minInst) : undefined;
+    const toNum = arm !== undefined && maxInst !== undefined ? scheduleInstantNumber(maxInst) : undefined;
     // The range the canvas reads: what a kind is capped over.
     const range = eventReadRange(scale);
-    const readFrom = range?.from.getTime();
-    const readTo = range?.to.getTime();
+    const readArm = range?.from.type;
+    const readFrom = range !== undefined ? scheduleInstantNumber(range.from) : undefined;
+    const readTo = range !== undefined ? scheduleInstantNumber(range.to) : undefined;
     const read = useCallback((): WindowFacts | typeof READING | typeof ROW_LOADING | undefined => {
-        if (target.kind === "row" || from === undefined || to === undefined || readFrom === undefined || readTo === undefined) return undefined;
+        if (target.kind === "row" || arm === undefined || fromNum === undefined || toNum === undefined
+            || readArm === undefined || readFrom === undefined || readTo === undefined) return undefined;
+        const from: ScheduleInstantValue = arm === "time" ? asTimeInstant(new Date(fromNum)) : asNumberInstant(fromNum);
+        const to: ScheduleInstantValue = arm === "time" ? asTimeInstant(new Date(toNum)) : asNumberInstant(toNum);
+        const overFrom: ScheduleInstantValue = readArm === "time" ? asTimeInstant(new Date(readFrom)) : asNumberInstant(readFrom);
+        const overTo: ScheduleInstantValue = readArm === "time" ? asTimeInstant(new Date(readTo)) : asNumberInstant(readTo);
         const at = rowEventsOn(target);
         if (at === undefined) return undefined;
         const { on, beneath } = at;
@@ -1701,7 +1752,7 @@ function useWindowFacts(
                 && !cells!.drawn.has(scheduleCellId(on.value.kind, on.value.key))) return ROW_LOADING;
             // Every kind is counted before it is read: given no cells, it is read over the window once it is within the cap.
             if (held === undefined) {
-                const within = scheduleWithinCap(kind.count, new Date(readFrom), new Date(readTo));
+                const within = scheduleWithinCap(kind.count, overFrom, overTo);
                 if (within.type !== "some" || !within.value) return READING;
             }
             const kindDrafts = (held === undefined ? drafts : cells!.drafts).get(kind.key) ?? NO_DRAFTS;
@@ -1718,7 +1769,7 @@ function useWindowFacts(
             }
         }
         return { counted, events, minutes, quantities, uncounted };
-    }, [target, kinds, from, to, readFrom, readTo, drafts, cells, hidden]);
+    }, [target, kinds, arm, fromNum, toNum, readArm, readFrom, readTo, drafts, cells, hidden]);
     const { result } = useTrackedEvaluation(read);
     // The last facts read — or that they are on their way — held while a read is in flight or failed.
     const held = useRef<WindowFacts | typeof ROW_LOADING | undefined>(undefined);
@@ -1800,7 +1851,7 @@ function RowView({ rowKey, at, kinds, landings, chrome, counts, words, styles, h
                     title={m.inspectorRowOverlaps({ n: pairs.length, count: words.number(pairs.length) })}
                     lines={pairs.map((pair) => ({
                         keys: [scheduleEventKey(pair.first), scheduleEventKey(pair.second)],
-                        when: spanText(pair.from, pair.to, words),
+                        when: spanText(pair.from, pair.to, words, scale),
                         title: m.inspectorOverlapPair({ first: pair.first.title, second: pair.second.title }),
                     }))}
                     onSelect={chrome.selectEvents} />
@@ -1809,12 +1860,16 @@ function RowView({ rowKey, at, kinds, landings, chrome, counts, words, styles, h
                 // Its cells on their way (#1398, CL13): each figure a placeholder in its place, never 0, until they land.
                 <Box as="dl" css={styles.facts} data-inspector-window="" aria-busy="true">
                     <Fact styles={styles} fact="events" label={m.inspectorFact({ fact: "events" })} value={<PlaceholderShape kind="number" index={0} />} />
-                    <Fact styles={styles} fact="hours" label={m.inspectorFact({ fact: "hours" })} value={<PlaceholderShape kind="number" index={1} />} />
+                    {scale.kind === "time" && (
+                        <Fact styles={styles} fact="hours" label={m.inspectorFact({ fact: "hours" })} value={<PlaceholderShape kind="number" index={1} />} />
+                    )}
                 </Box>
             ) : facts !== undefined && facts.counted && (
                 <Box as="dl" css={styles.facts} data-inspector-window="">
                     <Fact styles={styles} fact="events" label={m.inspectorFact({ fact: "events" })} value={words.number(facts.events)} />
-                    <Fact styles={styles} fact="hours" label={m.inspectorFact({ fact: "hours" })} value={hoursText(facts.minutes, words)} />
+                    {scale.kind === "time" && (
+                        <Fact styles={styles} fact="hours" label={m.inspectorFact({ fact: "hours" })} value={hoursText(facts.minutes, words)} />
+                    )}
                     {facts.quantities.length > 0 && (
                         <Fact styles={styles} fact="quantities" label={m.inspectorFact({ fact: "quantities" })} value={totalsText(totalsByUnit(facts.quantities), words)} />
                     )}

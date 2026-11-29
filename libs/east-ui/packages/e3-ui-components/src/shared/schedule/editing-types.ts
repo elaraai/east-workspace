@@ -16,6 +16,9 @@ import { none, some, type DictType, type StringType, type ValueTypeOf, type opti
 import type { ScheduleKindType, ScheduleItemType, ScheduleDraftsType, ScheduleGestureType, ScheduleReadType } from "@elaraai/e3-ui/internal";
 import type { EditHistory, EditHistoryJoined, EditPoint, EditSession, Origin } from "@elaraai/east-ui-components";
 import type { FieldSpecValue, RecordSliceBindType } from "@elaraai/east-ui/internal";
+import type { ScheduleInstantValue, ScheduleRange } from "./instant.js";
+
+export type { ScheduleInstantValue, ScheduleRange };
 
 /** The common event projection decoded from Schedule. */
 export type ScheduleItemValue = ValueTypeOf<typeof ScheduleItemType>;
@@ -28,7 +31,7 @@ export type ScheduleRead<I extends Item = Item> = Omit<ValueTypeOf<typeof Schedu
  * the window; `some(none)` for an event they do not hold, read by its key ({@link heldRowOf}).
  */
 export type ScheduleEditingKind<I extends Item = Item> = Omit<ValueTypeOf<typeof ScheduleKindType>, "event"> & {
-    readonly event: (id: string, drafts: ScheduleKindDraftsValue, from: Date, to: Date, held: option<option<Uint8Array>>) => option<ScheduleRead<I>>;
+    readonly event: (id: string, drafts: ScheduleKindDraftsValue, from: ScheduleInstantValue, to: ScheduleInstantValue, held: option<option<Uint8Array>>) => option<ScheduleRead<I>>;
 };
 /**
  * The rows a builder's reads hold of one kind, by the event's key's text (#1771): each its row as the page unpacked it —
@@ -116,8 +119,6 @@ export function scheduleIssueName(editing: Pick<ScheduleEditing, "read" | "heldE
 
 /** One event entry's identity in the shared session. */
 export interface ScheduleEntryRef { readonly id: string }
-/** The time range the renderer reads. */
-export interface ScheduleRange { readonly from: Date; readonly to: Date }
 /** Every kind's drafts, by kind then entry id. */
 export type ScheduleEventDraftsValue = ValueTypeOf<DictType<StringType, typeof ScheduleDraftsType>>;
 /** One kind's drafts. */

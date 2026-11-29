@@ -17,6 +17,7 @@ import { East, SortedMap, StringType, compareFor, decodeBeast2For, none, some, v
 import { Calendar } from "@elaraai/e3-ui";
 import { CalendarPayloadType, Record, ScheduleKindType, createCalendarPayload } from "@elaraai/e3-ui/internal";
 import * as ex from "@elaraai/e3-ui/examples/calendar/calendar";
+import { asTimeInstant } from "../src/shared/schedule/instant.js";
 import { e3Spec } from "./fixtures/e3.js";
 
 const h = e3Spec({ "calendar/calendar": ex });
@@ -66,19 +67,19 @@ test("the payload contains bound kinds and preferences, with no authored frame t
 test("the window and backlog project one record, and a shared by-key read retains all its typed fields", async () => {
     const kind = (await payload()).events[0]!;
     // No reader's cells: the window and the backlog are read over the window, the event by its key.
-    const scheduled = kind.items(from, to, drafts(), variant("window", null)); const backlog = kind.unscheduled(from, to, drafts(), variant("window", null));
+    const scheduled = kind.items(asTimeInstant(from), asTimeInstant(to), drafts(), variant("window", null)); const backlog = kind.unscheduled(asTimeInstant(from), asTimeInstant(to), drafts(), variant("window", null));
     assert.equal(scheduled.type, "some"); assert.equal(backlog.type, "some");
     if (scheduled.type !== "some" || backlog.type !== "some") assert.fail("expected loaded records");
     assert.deepEqual(scheduled.value.map(item => item.key), ["job1", "job2", "job3", "job5"]);
     assert.equal(backlog.value.length, 4); assert.equal(backlog.value[0]!.minutes, 120n);
-    const read = kind.event("job1", drafts(), from, to, none); if (read.type !== "some") assert.fail("missing event");
+    const read = kind.event("job1", drafts(), asTimeInstant(from), asTimeInstant(to), none); if (read.type !== "some") assert.fail("missing event");
     assert.equal(decodeBeast2For(ex.CalendarJob)(read.value.row).customer, "Alder Works");
 });
 
 test("bound template values create a whole typed row; the record key is the template key", async () => {
     const kind = await templatedKind();
     assert.deepEqual(kind.templates.map(template => template.key), ["brackets", "housings"]);
-    const result = kind.write([{ id: "new", entry: new Uint8Array(), gesture: variant("create", { template: "brackets", start: from, end: new Date(from.getTime() + 4 * 3_600_000), resource: some({ kind: "machines", key: "press2" }) }) }])[0]!;
+    const result = kind.write([{ id: "new", entry: new Uint8Array(), gesture: variant("create", { template: "brackets", start: asTimeInstant(from), end: asTimeInstant(new Date(from.getTime() + 4 * 3_600_000)), resource: some({ kind: "machines", key: "press2" }) }) }])[0]!;
     if (result.type !== "some") assert.fail("creation refused");
     const row = decodeBeast2For(ex.CalendarJob)(result.value);
     assert.equal(row.title, "Bracket batch"); assert.equal(row.hours, 4); assert.deepEqual(row.machine, some("press2"));
@@ -103,8 +104,8 @@ test("templates are reevaluated from their record, including their initial value
 
 test("a schedule and a return to backlog preserve the other fields", async () => {
     const kind = (await payload()).events[0]!;
-    const read = kind.event("backlog1", drafts(), from, to, none); if (read.type !== "some") assert.fail("missing backlog");
-    const placed = kind.write([{ id: "backlog1", entry: read.value.row, gesture: variant("place", { start: from, end: to, resource: some({ kind: "machines", key: "lathe1" }) }) }])[0]!;
+    const read = kind.event("backlog1", drafts(), asTimeInstant(from), asTimeInstant(to), none); if (read.type !== "some") assert.fail("missing backlog");
+    const placed = kind.write([{ id: "backlog1", entry: read.value.row, gesture: variant("place", { start: asTimeInstant(from), end: asTimeInstant(to), resource: some({ kind: "machines", key: "lathe1" }) }) }])[0]!;
     if (placed.type !== "some") assert.fail("schedule refused");
     const returned = kind.write([{ id: "backlog1", entry: placed.value, gesture: variant("unplace", null) }])[0]!;
     if (returned.type !== "some") assert.fail("return refused");

@@ -14,6 +14,7 @@ import { formatters } from "@elaraai/east-ui-components";
 import { calendarAhead, calendarRange, DAY, inputInstant, inWindow, navigate, periodWords, viewPeriod, type CalendarValue, type CalendarView } from "./model.js";
 import { TIMELINE_GUTTER, timelineDayWidth, timelineDays, timelineLanes, timelineOpensAt, timelinePixels, timelineScrollTo, timelineVisible } from "./timeline.js";
 import { ScheduleItemType } from "@elaraai/e3-ui/internal";
+import { asTimeInstant } from "../shared/schedule/instant.js";
 const settings: CalendarValue["settings"] = { layout: variant("calendar", null), views: [], viewPeriods: [], period: variant("week", null), date: none,
     hours: { from: 6n, to: 22n }, weekStart: variant("monday", null), weekends: true, density: variant("comfortable", null), now: none, readOnly: false, autosave: false };
 const view: CalendarView = { layout: "calendar", period: "week", date: Date.UTC(2026, 9, 1) };
@@ -136,8 +137,8 @@ test("half-open Calendar windows preserve spans and instants at the lower bounda
     const encode = encodeBeast2For(ScheduleItemType);
     const decode = decodeBeast2For(ScheduleItemType);
     const item = (start: Date, end: Date) => decode(encode({
-        kind: "job", key: "original", title: "Event", start: some(start), end: some(end),
-        resource: none, status: none, minutes: 0n, due: none,
+        kind: "job", key: "original", title: "Event", start: some(asTimeInstant(start)), end: some(asTimeInstant(end)),
+        resource: none, status: none, minutes: 0n, length: 0, due: none,
     }));
     expect(inWindow(item(before, after), from, to)).toBe(true);
     expect(inWindow(item(before, from), from, to)).toBe(false);

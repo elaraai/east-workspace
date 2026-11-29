@@ -35,6 +35,7 @@ import { recordOptimiseRun, scheduleOptimiseRecorder, type OptimiseFollow, type 
 import type { OptimiseSlice } from "../shared/func/optimise-slice.js";
 import type { OptimiseMissing, OptimiseRefused } from "../shared/func/use-optimise.js";
 import { scheduleCellId } from "../shared/schedule/cells.js";
+import { timeOfSchedule } from "../shared/schedule/instant.js";
 import { landOptimiseEvents } from "../shared/schedule/optimise-events.js";
 import type { PlanEventEditing, PlanEventReadValue } from "./edit/events.js";
 import type { PlanInstantValue } from "./instant.js";
@@ -216,9 +217,12 @@ function resourceNames(rows: readonly PlanRowValue[]): ReadonlyMap<string, strin
  */
 function previousWords(item: PlanEventItemValue, names: ReadonlyMap<string, string>, format: Formatters): string {
     if (item.start.type !== "some") return "backlog";
+    const start = timeOfSchedule(item.start.value);
+    if (start === undefined) return "backlog";
+    const end = item.end.type === "some" ? timeOfSchedule(item.end.value) : undefined;
     const at = item.resource.type === "some" ? item.resource.value : undefined;
     const where = at === undefined ? "Unassigned" : names.get(scheduleCellId(at.kind, at.key)) ?? at.key;
-    return `${format.weekdayDate(item.start.value)} ${format.time(item.start.value)}${item.end.type === "some" ? `–${format.time(item.end.value)}` : ""} · ${where}`;
+    return `${format.weekdayDate(start)} ${format.time(start)}${end !== undefined ? `–${format.time(end)}` : ""} · ${where}`;
 }
 
 /** What a landing is made over. */

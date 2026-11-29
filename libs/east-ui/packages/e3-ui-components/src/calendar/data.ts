@@ -57,6 +57,7 @@ import {
 } from "../shared/schedule/cells.js";
 import { viewOfPeriod } from "../shared/view-read.js";
 import { EMPTY_SCHEDULE_DRAFTS, type ScheduleEditing, type ScheduleEventDraftsValue } from "../shared/schedule/editing.js";
+import { asTimeInstant, timeRange } from "../shared/schedule/instant.js";
 import { useReadAhead } from "../shared/schedule/use-read-ahead.js";
 import { calendarCellSpan, calendarCellsPaged, useCalendarCells, type CalendarBucket } from "./cells.js";
 import { calendarAhead, chronological, resourceKey, type CalendarItem, type CalendarRange, type CalendarRow, type CalendarValue, type CalendarView } from "./model.js";
@@ -150,7 +151,7 @@ export function setCalendarReadAheadProbe(fn: ((next: CalendarRange) => void) | 
 }
 
 /** The whole of time: what a kind whose backlog follows no window is asked its backlog over — it takes no notice of it. */
-const EVER = { from: new Date(-8_640_000_000_000_000), to: new Date(8_640_000_000_000_000) };
+const EVER = timeRange(new Date(-8_640_000_000_000_000), new Date(8_640_000_000_000_000));
 
 /** Why a read failed, in its own words: an Error's message, never its `Error: ` prefix. */
 function reasonOf(error: unknown): string {
@@ -191,6 +192,8 @@ export function useCalendarData(value: CalendarValue, range: CalendarRange, edit
         let loading = false;
         let saved: Date | undefined;
         const capped = new Set<string>();
+        const from = asTimeInstant(range.from);
+        const to = asTimeInstant(range.to);
         for (const kind of value.events) {
             // A kind the reader gives cells is read from them — past the cap, none: its drafts alone draw, where they place
             // their events (#1424). Every kind's drafts are the reader's: a kind read by its cells, or over the window's
@@ -205,7 +208,7 @@ export function useCalendarData(value: CalendarValue, range: CalendarRange, edit
                 if (kind.entries.type === "some") { loading = true; continue; }
                 // A kind read whole is read here once its count over the window says it is within the cap: past it, the
                 // window waits on the reader, which gives it no cells.
-                const within = scheduleWithinCap(kind.count, range.from, range.to);
+                const within = scheduleWithinCap(kind.count, from, to);
                 if (within.type !== "some" || !within.value) { loading = true; continue; }
             } else if (cells.capped.has(kind.key)) {
                 capped.add(kind.key);
@@ -214,7 +217,7 @@ export function useCalendarData(value: CalendarValue, range: CalendarRange, edit
                 loading = true;
                 continue;
             }
-            const scheduled = kind.items(range.from, range.to, changes, given);
+            const scheduled = kind.items(from, to, changes, given);
             if (scheduled.type === "some") { for (const item of scheduled.value) items.push(item); } else loading = true;
             const history = kind.history();
             const latest = history.type === "some" ? history.value[0]?.at : undefined;
@@ -248,11 +251,13 @@ export function useCalendarData(value: CalendarValue, range: CalendarRange, edit
     // Asked with no drafts: what it works out is never drawn, and they read nothing a step waits on (#1594).
     const readNext = useCallback((next: CalendarRange) => {
         readAheadProbe?.(next);
+        const nextFrom = asTimeInstant(next.from);
+        const nextTo = asTimeInstant(next.to);
         for (const kind of value.events) {
             // A kind read by its series index's cells is never read over a window (#1424). Every other is counted there
             // first, and read only within the cap.
             if (byCells.has(kind.key)) continue;
-            kind.items(next.from, next.to, EMPTY_SCHEDULE_DRAFTS, SCHEDULE_READ_WINDOW);
+            kind.items(nextFrom, nextTo, EMPTY_SCHEDULE_DRAFTS, SCHEDULE_READ_WINDOW);
         }
     }, [value.events, byCells]);
     useReadAhead(result.ok && !result.value.loading, ahead, readNext);
