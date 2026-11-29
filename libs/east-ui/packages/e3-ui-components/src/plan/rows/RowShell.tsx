@@ -155,9 +155,8 @@ export interface RowShellProps {
     selected: boolean;
     /** The caret state for nesting parents (undefined ⇒ no caret). */
     caret?: { collapsed: boolean } | undefined;
-    /** Caret click: the subtree's fold — a caret only folds (#1680's review).
-     *  The WHOLE gutter cell is the click target (the group-strip convention —
-     *  a 14px caret is not a tree affordance); the plot keeps selection. */
+    /** Caret click: the subtree's fold — only the caret toggles folding;
+     *  the row's name selects the row (#1817, agreed 29 Nov 2026). */
     onCaretClick?: (() => void) | undefined;
     /** Table-row emphasis (K5: header wash / footer 2px top rule). */
     emphasis?: "header" | "footer" | undefined;
@@ -667,11 +666,22 @@ export function RowShell({
         </span>
     );
     // A leaf folds nothing: no caret's cell, and its lines say so, for the grid without one.
+    // Only the caret toggles folding; clicking the row's name selects the row (#1817, agreed 29 Nov 2026).
     const leafAttr = caret === undefined ? "" : undefined;
     const caretCell = caret === undefined ? null : (
-        <span className={slot(styles.caret)} data-collapsed={caret.collapsed ? "" : undefined}>
+        <button
+            type="button"
+            className={slot(styles.caret)}
+            tabIndex={-1}
+            aria-hidden="true"
+            data-plan-caret=""
+            data-collapsed={caret.collapsed ? "" : undefined}
+            onClick={onCaretClick !== undefined && ctx !== true
+                ? (e: React.MouseEvent) => { e.stopPropagation(); onCaretClick(); }
+                : undefined}
+        >
             <FontAwesomeIcon icon={faCaretDown} />
-        </span>
+        </button>
     );
     const nameCell = (
         <span className={slot(styles.gutterNameCell)} data-plan-gutter="title">
@@ -730,9 +740,6 @@ export function RowShell({
                 // two-line row's do.
                 data-plan-gutter-top={gutterTop === true && ctx !== true && !expanded ? (sub !== undefined ? "sub" : "") : undefined}
                 style={{ paddingLeft: `${12 + depth * INDENT_PX}px` }}
-                onClick={onCaretClick !== undefined && ctx !== true
-                    ? (e: React.MouseEvent) => { e.stopPropagation(); onCaretClick(); }
-                    : undefined}
             >
                 {laned !== undefined ? laned.map((lane, i) => (
                     // A lane's line, laid over the cell where its cells sit: the name's line first, with the row's

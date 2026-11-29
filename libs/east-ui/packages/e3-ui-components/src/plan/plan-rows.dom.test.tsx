@@ -663,7 +663,7 @@ describe("Plan table rows (§4·K5)", () => {
         expect(parts[1]!.getAttribute("data-tone")).toBe("muted");
     });
 
-    test("a kind parent's whole gutter toggles its subtree (group-strip convention); its plot still selects", () => {
+    test("a collapsible row's name selects it; only its arrow folds its subtree (#1817, agreed 29 Nov 2026)", () => {
         const { container } = renderPlan(planRoot([
             planRow("net", tableKindOf([], { aggregate: true }),
                 { gutter: gutter("net", { meta: "sum" }) }),
@@ -674,18 +674,25 @@ describe("Plan table rows (§4·K5)", () => {
         // The `.of` aggregate-tag meta prints in the name's cell, after the label.
         expect(screen.getByText("sum").closest("[data-plan-gutter='title']")).toBeTruthy();
 
-        // Clicking the LABEL (anywhere in the gutter, not just the caret)
-        // collapses the subtree — and does NOT select the row.
-        fireEvent.click(screen.getByText("net"));
+        // Clicking the arrow folds and unfolds the subtree — and does NOT select the row.
+        const caret = () => netRow().querySelector<HTMLElement>("[data-plan-caret]")!;
+        expect(caret()).toBeTruthy();
+        fireEvent.click(caret());
         expect(container.querySelector(rowSel("wk"))).toBeNull();
         expect(netRow().hasAttribute("data-selected")).toBe(false);
+        fireEvent.click(caret());
+        expect(container.querySelector(rowSel("wk"))).toBeTruthy();
+        expect(netRow().hasAttribute("data-selected")).toBe(false);
+
+        // Clicking the row's name selects it — and does NOT fold the subtree.
         fireEvent.click(screen.getByText("net"));
+        expect(netRow().hasAttribute("data-selected")).toBe(true);
         expect(container.querySelector(rowSel("wk"))).toBeTruthy();
 
-        // The plot region keeps the selection contract.
+        // The plot region keeps the selection contract without folding either.
         fireEvent.click(netRow().children[1]!);
         expect(netRow().hasAttribute("data-selected")).toBe(true);
-        expect(container.querySelector(rowSel("wk"))).toBeTruthy();  // no accidental toggle
+        expect(container.querySelector(rowSel("wk"))).toBeTruthy();
     });
 });
 

@@ -388,7 +388,7 @@ describe("the conflicts example (planConflictsTable)", () => {
         const [card] = await conflictCards(c);
         // North works folded, its crews' rows gone; the dates their own thirteen weeks on, the week before them — a
         // date picked: the arrow steps no further than the crews' last week, one week on (#1740).
-        await act(async () => { fireEvent.click(c.querySelector<HTMLElement>(`${rowAt(entry("crews", "W-N"))} [role="rowheader"]`)!); });
+        await act(async () => { fireEvent.click(c.querySelector<HTMLElement>(`${rowAt(entry("crews", "W-N"))} [data-plan-caret]`)!); });
         await settle();
         await pickDate(c, new Date("2026-12-28T00:00:00Z"));
         expect([c.querySelector(rowAt(entry("crew", "W-N", "C-1"))), shownFrom(c) > WEEK]).toEqual([null, true]);

@@ -133,7 +133,7 @@ describe("nesting comes from the data (#822)", () => {
         const { container } = renderPlan(planOf(folded), "plan-822-folded");
         expect(ids(container)).toEqual(["entry accounts pnl", "entry accounts pnl/a-revenue", "entry accounts pnl/b-costs"]);
         expect(itemById(container, "entry accounts pnl/a-revenue")!.getAttribute("aria-expanded")).toBe("false");
-        fireEvent.click(itemById(container, "entry accounts pnl/a-revenue")!.querySelector("[role='rowheader']")!);
+        fireEvent.click(itemById(container, "entry accounts pnl/a-revenue")!.querySelector("[data-plan-caret]")!);
         expect(ids(container)).toHaveLength(7);
         expect(itemById(container, "entry accounts pnl/a-revenue")!.getAttribute("aria-expanded")).toBe("true");
     });
@@ -141,7 +141,7 @@ describe("nesting comes from the data (#822)", () => {
     test("collapsing a level hides exactly its subtree — and changes no number above it", () => {
         const { container } = renderPlan(planOf(statement), "plan-822-statement-collapse");
         const revenue = itemById(container, "entry accounts pnl/a-revenue")!;
-        fireEvent.click(revenue.querySelector("[role='rowheader']")!);
+        fireEvent.click(revenue.querySelector("[data-plan-caret]")!);
         expect(ids(container)).toEqual(["entry accounts pnl", "entry accounts pnl/a-revenue", "entry accounts pnl/b-costs"]);
         expect(itemById(container, "entry accounts pnl")!.querySelector("[data-cell]")!.textContent).toBe("11");
         expect(itemById(container, "entry accounts pnl/a-revenue")!.querySelector("[data-cell]")!.textContent).toBe("18");
@@ -250,7 +250,7 @@ describe("nesting comes from the data (#822)", () => {
         expect(itemById(container, "entry press-load p03")!.getAttribute("aria-level")).toBe("1");
         // The child's parent is the first view row: closing it hides the child,
         // and the view rows between them stay.
-        fireEvent.click(itemById(container, "entry press-jobs p03")!.querySelector("[role='rowheader']")!);
+        fireEvent.click(itemById(container, "entry press-jobs p03")!.querySelector("[data-plan-caret]")!);
         expect(ids(container)).toEqual([
             "entry press-jobs p03", "entry press-load p03", "entry press-sheets p03",
             "entry press-load p04", "entry press-sheets p04",
@@ -316,7 +316,7 @@ describe("what `hidden` names is not drawn (#1541)", () => {
         ]);
         expect(itemById(container, "entry parts p03/k1")!.getAttribute("aria-level")).toBe("2");
         // The child's parent is now the load, the first view row left: closing it hides the child.
-        fireEvent.click(itemById(container, "entry press-load p03")!.querySelector("[role='rowheader']")!);
+        fireEvent.click(itemById(container, "entry press-load p03")!.querySelector("[data-plan-caret]")!);
         expect(ids(container)).toEqual([
             "entry press-load p03", "entry press-sheets p03",
             "entry press-load p04", "entry press-sheets p04",
