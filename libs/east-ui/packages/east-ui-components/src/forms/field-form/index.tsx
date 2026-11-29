@@ -573,6 +573,8 @@ function numberLine(editor: NumberEditor, words: FieldFormWords): string | undef
     return words.m.numberHelp({
         min: min === undefined ? undefined : words.number(min),
         max: max === undefined ? undefined : words.number(max),
+        minValue: min,
+        maxValue: max,
         unit,
         step: step === undefined ? undefined : words.number(step),
     });

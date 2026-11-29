@@ -1253,6 +1253,44 @@ describe("FieldForm — an edit the host refuses: the field shows what it holds 
         expectEdit(edits, "bench", benchEqual, none);
         expect(refusalOf(bench())).toBeUndefined();
     });
+
+    test("a number's help line agrees in number with its bound: at least 1 pallet, at most 1 person, at least 2 pallets, symbols unchanged (#1815)", () => {
+        const Bounds = StructType({
+            pallets: FloatType,
+            cap: IntegerType,
+            crew: IntegerType,
+            sheets: IntegerType,
+            zero: IntegerType,
+            wait: FloatType,
+            rate: FloatType,
+            range: IntegerType,
+        });
+        const specs = Fields.specs(Bounds, {
+            pallets: Fields.number({ unit: "pallets", min: 1 }),
+            cap: Fields.number({ unit: "pallets", max: 1n }),
+            crew: Fields.number({ unit: "people", min: 1n }),
+            sheets: Fields.number({ unit: "sheets", min: 2n }),
+            zero: Fields.number({ unit: "sheets", min: 0n }),
+            wait: Fields.number({ unit: "s", min: 1 }),
+            rate: Fields.number({ unit: "m/s", min: 1 }),
+            range: Fields.number({ unit: "pallets", min: 1n, max: 5n }),
+        });
+        const value = { pallets: 11, cap: 1n, crew: 1n, sheets: 10n, zero: 0n, wait: 1, rate: 1, range: 2n };
+        const { container } = render(
+            <ChakraProvider value={system}><I18nProvider locale={LOCALE}>
+                <FieldForm specs={specs} value={value} onChange={() => {}} />
+            </I18nProvider></ChakraProvider>,
+        );
+        const helpOf = (key: string) => container.querySelector(`[data-field="${key}"] [data-part=helper-text]`)!.textContent;
+        expect(helpOf("pallets")).toBe("at least 1 pallet");
+        expect(helpOf("cap")).toBe("at most 1 pallet");
+        expect(helpOf("crew")).toBe("at least 1 person");
+        expect(helpOf("sheets")).toBe("at least 2 sheets");
+        expect(helpOf("zero")).toBe("at least 0 sheets");
+        expect(helpOf("wait")).toBe("at least 1 s");
+        expect(helpOf("rate")).toBe("at least 1 m/s");
+        expect(helpOf("range")).toBe("1–5 pallets");
+    });
 });
 
 /**
