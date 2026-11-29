@@ -38,7 +38,7 @@
 import { expect, type Locator, type Page } from "playwright/test";
 import { expectWholeBoxWords } from "./box-words";
 import { test } from "./kept-page";
-import { settled } from "./settle";
+import { animationsOver, settled } from "./settle";
 import { frameAt, type Box } from "./builder-frame";
 
 const HASH = "e3/query/query/queryBuilder";
@@ -253,6 +253,7 @@ test.describe("Query builder (#940)", () => {
         await builder.locator("[data-query-save-open]").click();
         const dialog = page.getByRole("dialog");
         await expect(dialog).toBeVisible();
+        await animationsOver(dialog);
         await expect.poll(() => dialog.evaluate((d) => ({
             w: Math.round(d.getBoundingClientRect().width),
             // Each field a person fills, by what names it: its own label, else the label it is labelled by — the tags' box
@@ -275,6 +276,8 @@ test.describe("Query builder (#940)", () => {
         await builder.locator("[data-query-save-open]").click();
         const dialog = page.getByRole("dialog");
         await expect(dialog).toBeVisible();
+        // Wait for the popover's opening scale animation so `getBoundingClientRect().height` is read at full size.
+        await animationsOver(dialog);
         const box = dialog.getByRole("textbox", { name: "What the query answers, in one sentence" });
         // What the box hides of its text, how tall it stands, whether it holds the generated sentence, and its resize.
         const fit = () => box.evaluate((el) => {
@@ -303,6 +306,7 @@ test.describe("Query builder (#940)", () => {
         await builder.locator("[data-query-save-open]").click();
         const dialog = page.getByRole("dialog");
         await expect(dialog).toBeVisible();
+        await animationsOver(dialog);
         const box = dialog.locator("[data-query-tags] [data-scope=tags-input][data-part=input]");
         await box.click();
         await box.pressSequentially("monthly");
