@@ -155,10 +155,12 @@ export function TimeNavigator({ date, period, sunday, onChange, now: givenNow, c
     const weekLabel = (d: Date) => `${weekNumber(d)} · ${format.range(d, new Date(d.getTime() + 6 * DAY))}`;
     const fullLabel = rangeLabel ?? (period === "hour" ? format.dateTime(new Date(date)) : period === "day" ? format.weekdayDate(current) : period === "week" ? weekLabel(start) : period === "year" ? format.year(current) : format.monthYear(current));
     // The short label names the window's periods, its first to its last — one period, where the window is (#1680's review).
+    // Weeks carry their month and year beside them through the app's formatter (#1820).
     const last = dayStart(end ?? date);
     const lastWeek = weekStart(last, sunday);
+    const weekSpan = sameDate(lastWeek, start) ? weekNumber(start) : `${weekNumber(start)} – ${weekNumber(lastWeek)}`;
     const shortText = period === "week"
-        ? (sameDate(lastWeek, start) ? weekNumber(start) : `${weekNumber(start)} – ${weekNumber(lastWeek)}`)
+        ? `${weekSpan} · ${format.periodRange(current, last, "month")}`
         : format.periodRange(current, last, period === "hour" || period === "day" ? "day" : period === "year" ? "year" : "month");
     const browse = (step: number) => setMonth(shiftCalendar(new Date(month), panel === "year" || panel === "month" ? "year" : "month", step * (panel === "year" ? 12 : 1)).getTime());
     const heading = panel === "year" ? `${format.year(new Date(Date.UTC(yearBase, 0, 1)))}–${format.year(new Date(Date.UTC(yearBase + 11, 0, 1)))}` : panel === "month" ? format.year(new Date(month)) : format.monthYear(new Date(month));

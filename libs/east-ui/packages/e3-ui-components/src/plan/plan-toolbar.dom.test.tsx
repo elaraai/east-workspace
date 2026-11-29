@@ -403,8 +403,8 @@ describe("the Plan's toolbar items (#952, #1193, #1344)", () => {
         const { container } = render(<ChakraProvider value={system}><Harness parts={parts} heard={(event) => { asked.push(event); }} /></ChakraProvider>);
         expect(stateOf(container)).toEqual(shortened);
         const navigator = () => container.querySelector<HTMLElement>("[data-toolbar-item='time-navigation']")!;
-        // Its short label, the window's weeks, between its arrows: each named for the twelve weeks it steps.
-        expect(navigator().querySelector("[data-time-label]")!.textContent).toBe("W27 – W38");
+        // Its short label, the window's weeks with their month and year (#1820), between its arrows: each named for the twelve weeks it steps.
+        expect(navigator().querySelector("[data-time-label]")!.textContent).toBe("W27 – W38 · Jun – Sep 2026");
         expect(within(navigator()).getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual(["Previous 12 weeks", "Choose plan dates", "Next 12 weeks"]);
         // An arrow asks the canvas for a pan of the window's twelve columns, as a two-finger pan does: the canvas's one
         // step, which stops where the time it knows does. The navigator writes no window of its own for it.
@@ -417,7 +417,7 @@ describe("the Plan's toolbar items (#952, #1193, #1344)", () => {
         resize(needs(bare));
         expect(stateOf(container)).toEqual(bare);
         expect(within(navigator()).getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual(["Choose plan dates"]);
-        expect(navigator().querySelector("[data-time-label]")!.textContent).toBe("W27 – W38");
+        expect(navigator().querySelector("[data-time-label]")!.textContent).toBe("W27 – W38 · Jun – Sep 2026");
     });
 
     test("an arrow with nowhere to go in the time the canvas knows is disabled, and says why; one with fewer weeks left than a screenful still steps; the popover's arrows are the same (#1740)", async () => {
