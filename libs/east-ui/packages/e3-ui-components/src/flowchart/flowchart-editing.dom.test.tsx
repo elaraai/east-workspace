@@ -719,6 +719,7 @@ describe("a lane a state stands in, the history item and its keys", () => {
         // The lane; the state and its four transitions.
         expect(pending(c)).toBe(pendingText(6));
         await press(DISCARD);
+        await gesture(() => { fireEvent.click(document.querySelector("[data-confirm-accept]")!); });
         expect([laneHeads(c), node(c, "IND") !== null, pending(c)]).toEqual([HEADS, true, pendingText(0)]);
     });
 });

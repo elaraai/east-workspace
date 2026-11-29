@@ -844,6 +844,7 @@ describe("Add, Delete and the history's steps, in the status line", () => {
         await press(cellAt(container, 1, "inducted"));
         await press(tick(container, 2));
         await press(history(container, editingMessages.discard()));
+        await press(document.querySelector("[data-confirm-accept]")!);
         expect(status(container)).toBe("Discarded 2 changes");
         expect(cellAt(container, 0, "forklift").textContent).toBe("2");
         expect(ticked(container)).toEqual([]);

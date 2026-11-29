@@ -490,13 +490,17 @@ export async function key(c: HTMLElement, init: { key: string; ctrlKey?: boolean
 export const historyButton = (canvas: RenderResult, name: string): HTMLButtonElement =>
     canvas.getByRole("button", { name }) as HTMLButtonElement;
 
-/** Press a history item button, as a pointer does. */
+/** Press a history item button, as a pointer does — confirming Discard's dialog when it opens (#1815). */
 export async function history(canvas: RenderResult, name: string): Promise<void> {
     const button = historyButton(canvas, name);
     await act(async () => {
         fireEvent.mouseDown(button, { button: 0 });
         fireEvent.click(button);
     });
+    const confirm = document.querySelector<HTMLElement>("[data-confirm-accept]");
+    if (confirm !== null) {
+        await act(async () => { fireEvent.click(confirm); });
+    }
     await settle();
 }
 

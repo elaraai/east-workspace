@@ -89,6 +89,7 @@ describe("one history over the Allocation's records (#1372)", () => {
         expect(button(c, editingMessages.discard())).toHaveProperty("disabled", false);
         // Discarded, the day takes edits again, and Publish is back.
         await press(button(c, editingMessages.discard()));
+        await press(document.querySelector("[data-confirm-accept]"));
         expect(toolbar(c).getByRole("button", { name: "Publish" })).toBeTruthy();
         expect(mutated()).toEqual([ex.kilnBins.name, ex.yardLockedDays.name]);
     });

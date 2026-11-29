@@ -116,6 +116,7 @@ describe("Roster week lifecycle", () => {
         await weekKey(container, "]");
         await press(within(container).getByRole("button", { name: "Copy previous week" }));
         await press(history(container, editingMessages.discard()));
+        await press(document.querySelector("[data-confirm-accept]")!);
         expect(container.textContent).toContain("Week not started");
         await weekKey(container, "[");
         expect(assignment(container, "s37").hasAttribute("data-removed")).toBe(false);
@@ -215,6 +216,7 @@ describe("Roster week lifecycle", () => {
         expect(container.querySelector('[data-roster-group="inbound"]')!.getAttribute("aria-expanded")).toBe("true");
         expect(assignment(container, "s37").hasAttribute("data-selected")).toBe(true);
         await press(history(container, editingMessages.discard()));
+        await press(document.querySelector("[data-confirm-accept]")!);
         expect(assignment(container, "s37").hasAttribute("data-removed")).toBe(false);
         // Its own times differ from its shift's now: the chip says them.
         expect(assignment(container, "s37").textContent).toContain("05:00–14:00");

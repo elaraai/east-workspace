@@ -72,6 +72,7 @@ import { ConflictsControl, type ConflictsSquare } from "./conflicts.js";
 import type { EditingWords } from "./messages.js";
 import { useAutosave, type AutosaveChoice } from "./use-autosave.js";
 import { SliceEditPopover } from "../slice/edit/index.js";
+import { ConfirmDialog } from "../overlays/dialog/index.js";
 import { FrameSessionBand } from "../layout/builder-frame/session-row.js";
 import { layerOpen } from "../layout/builder-frame/view-escape.js";
 
@@ -289,7 +290,7 @@ function DiscardAsk({ head, title, body, cancel, confirm, styles, confirmCss, ca
         <Box css={styles.askTitle}>{title}</Box>
         <Box css={styles.askBody}>{body}</Box>
         <Box css={styles.askActions}>
-            <chakra.button ref={cancelRef} type="button" css={[cancelCss, styles.askButton]} onClick={onCancel}>{cancel}</chakra.button>
+            <chakra.button ref={cancelRef} type="button" css={[cancelCss, styles.askButton]} data-history-discard-cancel="" onClick={onCancel}>{cancel}</chakra.button>
             <chakra.button type="button" css={[confirmCss, styles.askButton]} data-history-discard-confirm="" onClick={onConfirm}>{confirm}</chakra.button>
         </Box>
     </Box>;
@@ -471,6 +472,7 @@ function Bar<W>({
     const waiting = status !== "unknown" && unsettled > 0 && !session.canApply;
     const discardOff = !session.canDiscard || (changes === 0 && !commitEditor);
     const saveOff = !waiting && status !== "unknown" && !session.canApply && !commitToSave;
+    const askCount = Math.max(1, changes);
     if (phone) {
         const askingNow = asking && !discardOff;
         // The focus back on Discard before what holds it goes — or on More, where the row has since put it in Discard's place.
@@ -480,7 +482,7 @@ function Bar<W>({
             (gone ? discard.closest("[data-slot=history]")?.querySelector<HTMLElement>("[data-history-more]") ?? discard : discard)?.focus({ preventScroll: true });
             setAsking(false);
         };
-        const ask = askingNow && <DiscardAsk head={m.discardAskHead()} title={m.discardAskTitle({ n: changes, count: words.number(changes) })} body={m.discardAskBody()}
+        const ask = askingNow && <DiscardAsk head={m.discardAskHead()} title={m.discardAskTitle({ n: askCount, count: words.number(askCount) })} body={m.discardAskBody()}
             cancel={m.discardAskCancel()} confirm={m.discardAskConfirm()} styles={styles}
             cancelCss={buttonRecipe({ variant: "outline", size: "md" })} confirmCss={buttonRecipe({ variant: "solid", size: "md" })}
             onCancel={stopAsking} onConfirm={() => { stopAsking(); onAction("discard"); }} />;
@@ -543,6 +545,7 @@ function Bar<W>({
     }
     const said = issuesWords(words, n, warnings);
     const counted = n + warnings.length;
+    const askingNow = asking && !discardOff;
     return <Box data-slot="history" data-history-form={buttonsOnly ? "buttons" : "full"} data-history-locked={locked ? "" : undefined} css={styles.root}>
         <Box css={styles.actions}>
             {!buttonsOnly && statusLine !== undefined && <Text role="status" aria-live="polite" css={styles.status}>{statusLine}</Text>}
@@ -554,7 +557,8 @@ function Bar<W>({
             </Box>}
             <HistoryButton styles={styles} label={m.undo()} tip={m.undoTip()} icon={faArrowRotateLeft} disabled={!session.canUndo && !commitEditor} locked={locked} onClick={() => onAction("undo")} />
             <HistoryButton styles={styles} label={m.redo()} tip={m.redoTip()} icon={faArrowRotateRight} disabled={!session.canRedo} locked={locked} onClick={() => onAction("redo")} />
-            <HistoryButton styles={styles} label={m.discard()} tip={m.discardTip()} icon={faXmark} disabled={discardOff} locked={locked} onClick={() => onAction("discard")} />
+            <HistoryButton styles={styles} label={m.discard()} tip={m.discardTip()} icon={faXmark} disabled={discardOff} locked={locked}
+                expanded={askingNow} buttonRef={discardRef} holds={asking} onClick={() => setAsking(true)} />
             {(() => {
                 const save = status === "reconciling" && !saving ? <HistoryButton styles={styles} label={m.retryRefresh()} icon={faRotate} disabled={false} locked={locked} onClick={() => onAction("refresh")} />
                     : <HistoryButton styles={styles} label={status === "unknown" ? m.retryRequest() : m.apply()}
@@ -566,5 +570,16 @@ function Bar<W>({
                     : <Box css={styles.save} data-history-save="">{save}<AutosaveControl choice={autosave} held={held} words={words} styles={styles} /></Box>;
             })()}
         </Box>
+        <ConfirmDialog
+            open={askingNow}
+            eyebrow={m.discardAskHead()}
+            title={m.discardAskTitle({ n: askCount, count: words.number(askCount) })}
+            description={m.discardAskBody()}
+            cancel={m.discardAskCancel()}
+            confirm={m.discardAskConfirm()}
+            returnFocus={() => discardRef.current}
+            onCancel={() => { discardRef.current?.focus({ preventScroll: true }); setAsking(false); }}
+            onConfirm={() => { discardRef.current?.focus({ preventScroll: true }); setAsking(false); onAction("discard"); }}
+        />
     </Box>;
 }

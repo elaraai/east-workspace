@@ -222,6 +222,8 @@ describe("a number typed into a table cell (#1438)", () => {
         const historyButton = async (name: string) => {
             const button = within(slot(c, "toolbar") ?? c).getByRole("button", { name });
             await act(async () => { fireEvent.mouseDown(button, { button: 0 }); fireEvent.click(button); });
+            const accept = document.querySelector<HTMLButtonElement>("[data-confirm-accept]");
+            if (accept !== null) await act(async () => { fireEvent.click(accept); });
             await settle();
         };
         await historyButton(editingMessages.undo());

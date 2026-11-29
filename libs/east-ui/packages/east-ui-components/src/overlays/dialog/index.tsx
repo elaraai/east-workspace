@@ -3,8 +3,8 @@
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
 
-import { memo, useMemo, useCallback, type ReactNode } from "react";
-import { Dialog as ChakraDialog, Portal, Box as ChakraBox, useSlotRecipe, type SystemStyleObject } from "@chakra-ui/react";
+import { memo, useMemo, useCallback, useRef, type ReactNode } from "react";
+import { Dialog as ChakraDialog, Portal, Box as ChakraBox, chakra, useRecipe, useSlotRecipe, type SystemStyleObject } from "@chakra-ui/react";
 import { equivalentFor, type ValueTypeOf } from "@elaraai/east";
 import { Dialog } from "@elaraai/east-ui/internal";
 import { getSomeorUndefined } from "../../utils";
@@ -207,3 +207,68 @@ export const EastChakraDialog = memo(function EastChakraDialog({ value, storageK
         />
     );
 }, (prev, next) => dialogEqual(prev.value, next.value) && prev.storageKey === next.storageKey);
+
+// ============================================================================
+// ConfirmDialog - Confirmation modal for destructive / irreversible acts (#1815)
+// ============================================================================
+
+/** Props for {@link ConfirmDialog}. */
+export interface ConfirmDialogProps {
+    open: boolean;
+    eyebrow?: string | undefined;
+    title: string;
+    description: string;
+    cancel: string;
+    confirm: string;
+    size?: "xs" | "sm" | "md" | undefined;
+    confirmVariant?: "danger" | "solid" | undefined;
+    returnFocus?: (() => HTMLElement | null) | undefined;
+    onCancel: () => void;
+    onConfirm: () => void;
+}
+
+/**
+ * Confirmation alertdialog for destructive or irreversible acts — the one
+ * sanctioned modal in the design system. Initial focus lands on Cancel so a
+ * stray Enter or Space never destroys work.
+ */
+export function ConfirmDialog({
+    open, eyebrow, title, description, cancel, confirm, size = "sm", confirmVariant = "danger", returnFocus, onCancel, onConfirm,
+}: ConfirmDialogProps) {
+    const cancelRef = useRef<HTMLButtonElement | null>(null);
+    const dialogStyles = useSlotRecipe({ key: "dialog" })() as Record<string, SystemStyleObject>;
+    const buttonRecipe = useRecipe({ key: "button" });
+    return (
+        <ChakraDialog.Root
+            open={open}
+            role="alertdialog"
+            size={size}
+            lazyMount
+            unmountOnExit
+            closeOnEscape
+            closeOnInteractOutside
+            initialFocusEl={() => cancelRef.current}
+            finalFocusEl={returnFocus}
+            onOpenChange={(details) => { if (!details.open) onCancel(); }}
+        >
+            <Portal>
+                <ChakraDialog.Backdrop />
+                <ChakraDialog.Positioner>
+                    <ChakraDialog.Content maxW={DIALOG_SIZE_MAX[size]} data-confirm-dialog="">
+                        {eyebrow && <ChakraBox css={dialogStyles.eyebrow}>{eyebrow}</ChakraBox>}
+                        <ChakraDialog.Title>{title}</ChakraDialog.Title>
+                        <ChakraDialog.Description>{description}</ChakraDialog.Description>
+                        <ChakraDialog.Footer>
+                            <chakra.button ref={cancelRef} type="button" css={buttonRecipe({ variant: "outline", size: "md" })} data-confirm-cancel="" onClick={onCancel}>
+                                {cancel}
+                            </chakra.button>
+                            <chakra.button type="button" css={buttonRecipe({ variant: confirmVariant, size: "md" })} data-confirm-accept="" onClick={onConfirm}>
+                                {confirm}
+                            </chakra.button>
+                        </ChakraDialog.Footer>
+                    </ChakraDialog.Content>
+                </ChakraDialog.Positioner>
+            </Portal>
+        </ChakraDialog.Root>
+    );
+}

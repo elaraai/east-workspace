@@ -299,6 +299,7 @@ describe("Calendar explicit action forms", () => {
         expect(card(second.container, "job", "job1")).toBeNull();
         expect((await jobs()).has("job1")).toBe(true);
         await press(history(second.container, editingMessages.discard()));
+        await press(document.querySelector("[data-confirm-accept]")!);
         expect(card(second.container, "job", "job1")).not.toBeNull();
     });
     test("two Calendars over the same record keep their drafts and selection isolated", async () => {
@@ -379,6 +380,7 @@ describe("Calendar explicit action forms", () => {
         expect((await h.read(ex.calendarServices)).has("service1")).toBe(false);
         expect(event(container, "job", "job1")).toBeNull();
         await press(history(container, editingMessages.discard()));
+        await press(document.querySelector("[data-confirm-accept]")!);
         expect(event(container, "job", "job1")).not.toBeNull(); expect(event(container, "service", "service1")).toBeNull();
     });
     test("a conflict's event is named by its title, as its kind's banners name it", async () => {
