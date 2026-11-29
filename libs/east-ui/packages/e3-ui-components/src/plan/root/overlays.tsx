@@ -250,7 +250,9 @@ function runTipOf(el: Element, ctx: PlanRunTooltipContext | undefined): { key: s
     } else if (scale !== undefined) {
         when = words.m.span({ from: scale.instantText(run.start), to: scale.instantText(run.end) });
     }
-    const text = words.m.runTooltip({ label: run.label, where, when });
+    const base = words.m.runTooltip({ label: run.label, where, when });
+    const note = el.getAttribute("data-plan-note");
+    const text = note === null ? base : base === "" ? note : `${base} — ${note}`;
     return text === "" ? undefined : { key: `${rowKey}|run|${runKey}`, text };
 }
 

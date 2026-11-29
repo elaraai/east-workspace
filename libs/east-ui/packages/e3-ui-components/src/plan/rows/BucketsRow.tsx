@@ -16,7 +16,7 @@
  * message is its accessible name and the canvas's one tooltip (#816).
  *
  * A tile is a button named by its label, bucket, lane and state (#819). Its
- * parts — its lock, its icon, its label — stand from its left, 6px in, each
+ * parts — its icon, its label — stand from its left, 6px in, each
  * whole or not at all, dropped from the end where the tile has no room for
  * them (#1266): the recipe lays them on one line and moves off it what has no
  * room there, and its hover says a hidden label in the canvas's tooltip. An
@@ -28,7 +28,7 @@
  * another bucket, or another row of its item type; it has one instant, so no
  * end to drag. An event kind's tile moves its event (#1196), and wears the
  * brand tint in a brand border while its drafts change it (`data-draft`). A
- * locked tile (#1541, U9) leads with a lock and takes no move.
+ * locked tile (#1541, U9) takes no move.
  *
  * Every part is a plain element of its slot's class, made once a theme
  * (`useSlotClass`, #1780): a tile mounting works no style out. Where its author
@@ -40,7 +40,7 @@ import { Fragment, useMemo, type CSSProperties, type ReactNode } from "react";
 import { useChakraContext } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import {
-    faCheck, faCircle, faCircleCheck, faCircleInfo, faCircleXmark, faGripVertical, faLock, faTriangleExclamation,
+    faCheck, faCircle, faCircleCheck, faCircleInfo, faCircleXmark, faGripVertical, faTriangleExclamation,
     type IconDefinition,
 } from "@fortawesome/free-solid-svg-icons";
 import type { IconName, IconPrefix } from "@fortawesome/fontawesome-svg-core";
@@ -188,8 +188,6 @@ function EventChip({ ev, styles, rowKey, rowId, ctx, bucket, lane, move, folded,
             aria-pressed={select.selectable ? select.selected : undefined}
             onClick={select.onClick}
         >
-            {/* Its lock (#1541, U9), its first part: the last a tile short of room gives up. */}
-            {ev.locked && <FontAwesomeIcon icon={faLock} data-plan-lock="" />}
             {/* Done, the check is its icon (#1735): a quarter with no room for its label keeps it. */}
             {done ? <FontAwesomeIcon icon={faCheck} data-plan-icon="" data-plan-done="" />
                 : icon !== undefined && <FontAwesomeIcon icon={[icon.prefix as IconPrefix, icon.name as IconName]} data-plan-icon="" />}

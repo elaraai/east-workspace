@@ -24,8 +24,7 @@
  * On a row whose series declares a move's fields (#825) a mark moves to
  * another instant, or another row of its item type, by its glyph; an event
  * kind's mark moves its event (#1196), and wears the brand tint's ring while
- * its drafts change it. A locked mark (#1541, U9) takes no move, and draws a
- * lock beside its glyph, where its label starts: the label then starts after it.
+ * its drafts change it. A locked mark (#1541, U9) takes no move.
  *
  * Every part is a plain element of its slot's class, made once a theme
  * (`useSlotClass`, #1780): a mark mounting works no style out.
@@ -34,7 +33,6 @@
 import { useMemo } from "react";
 import { variant, type ValueTypeOf } from "@elaraai/east";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
-import { faLock } from "@fortawesome/free-solid-svg-icons";
 import type { IconName, IconPrefix } from "@fortawesome/fontawesome-svg-core";
 import { Plan } from "@elaraai/e3-ui/internal";
 import { getSomeorUndefined } from "@elaraai/east-ui-components";
@@ -59,8 +57,6 @@ type MarkValue = EventsKindValue["marks"][number];
 
 /** Where a mark's label starts, past its glyph's centre: clear of the glyph — and where it ends, short of the next's. */
 const MARK_LABEL_AT = 9;
-/** What a locked mark's lock takes of that line (#1541, U9): its 8px square, and 3px before its label. */
-const MARK_LOCK_W = 11;
 
 export interface EventsRowProps {
     /** R2 context strip (#591) — marks keep their silhouette, shrink, and a
@@ -166,24 +162,18 @@ export function EventsRow({ rowKey, rowId, kind, styles, ctx, move }: EventsRowP
         <>
             {placed.map(({ mark, x }, i) => {
                 const label = mark.label.type === "some" ? mark.label.value : undefined;
-                const start = MARK_LABEL_AT + (mark.locked ? MARK_LOCK_W : 0);
                 // Its label's room (see the module docs): to the next mark short of its glyph, or to the window's end; none
                 // for a mark outside the window.
                 const next = nextAt[i];
                 const until = next !== undefined && next < 1 ? next : 1;
-                const room = label !== undefined && x >= 0 && x < 1 ? `calc(${(until - x) * 100}% - ${start + (until < 1 ? MARK_LABEL_AT : 0)}px)` : undefined;
+                const room = label !== undefined && x >= 0 && x < 1 ? `calc(${(until - x) * 100}% - ${MARK_LABEL_AT + (until < 1 ? MARK_LABEL_AT : 0)}px)` : undefined;
                 return (
-                    // The mark, its lock and its label, as one: the group draws no box of its own.
+                    // The mark and its label, as one: the group draws no box of its own.
                     <span key={mark.key} className={slot(styles.markGroup)}>
                         <MarkGlyph mark={mark} x={x} rowKey={rowKey} rowId={rowId} styles={styles} ctx={ctx} move={move} />
-                        {/* Its lock (#1541, U9), where its label would start. */}
-                        {mark.locked && (
-                            <div className={slot(styles.markLock)} data-ctx={ctxAttr} data-plan-lock="" aria-hidden="true"
-                                style={{ left: `calc(${x * 100}% + ${MARK_LABEL_AT}px)` }}><FontAwesomeIcon icon={faLock} /></div>
-                        )}
                         {room !== undefined && (
                             <div className={slot(styles.markLabel)} data-ctx={ctxAttr} data-mark={mark.key} aria-hidden="true"
-                                style={{ left: `calc(${x * 100}% + ${start}px)`, width: room }}>
+                                style={{ left: `calc(${x * 100}% + ${MARK_LABEL_AT}px)`, width: room }}>
                                 <span className={slot(styles.markLabelText)}>{label}</span>
                             </div>
                         )}

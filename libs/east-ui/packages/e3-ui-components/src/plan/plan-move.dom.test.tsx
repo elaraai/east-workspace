@@ -193,7 +193,7 @@ describe("an element's ends are drawn while it is in hand (#1780)", () => {
 });
 
 describe("an item its map locks (#1541, U9)", () => {
-    test("a run, a chip and a tile whose maps say `locked` draw a lock, say so by name, and take no move by pointer or keyboard; the others move as before", async () => {
+    test("a run, a chip and a tile whose maps say `locked` say so by name and tooltip without a canvas lock icon, and take no move by pointer or keyboard; the others move as before", async () => {
         const seed = new Map(SEED);
         seed.set("m1", { ...SEED.get("m1")!, jobs: new Map([["j1", { label: "J1", start: W(28), end: W(30) }], ["j2", { label: "J2", start: W(32), end: W(33) }]]) });
         const canvas = await mountMoves({ seed, locked: true });
@@ -201,18 +201,24 @@ describe("an item its map locks (#1541, U9)", () => {
         const y = layOutPlots(c);
         for (const [series, key] of [["jobs", "j1"], ["shifts", "s1"], ["slots", "t1"]] as const) {
             const el = elementOf(c, series, "m1", key)!;
-            // No ends, even with the pointer over it.
+            // No ends, even with the pointer over it; no canvas padlock icon.
             fireEvent.pointerEnter(el);
-            expect([key, el.hasAttribute("data-locked"), el.querySelector("[data-plan-lock]") !== null, el.hasAttribute("data-draggable"), el.querySelector("[data-plan-edge]")])
-                .toEqual([key, true, true, false, null]);
+            expect([key, el.hasAttribute("data-locked"), el.querySelector("[data-plan-lock]"), el.hasAttribute("data-draggable"), el.querySelector("[data-plan-edge]")])
+                .toEqual([key, true, null, false, null]);
             expect(el.getAttribute("aria-label")).toMatch(/, locked$/);
             expect(el.getAttribute("data-plan-note")).toBe(planMessages.lockedTip());
         }
-        // Hovering a locked bar explains in the canvas tooltip that it cannot move (#1815), and locked elements draw a default cursor.
+        // Hovering a locked bar or tile explains in the canvas tooltip that it cannot move (#1815), and locked elements draw a default cursor.
         const lockedBar = elementOf(c, "jobs", "m1", "j1")!;
         fireEvent.pointerOver(lockedBar);
-        await waitFor(() => expect(document.querySelector('[data-plan-overlay="tooltip"]')?.textContent).toBe(planMessages.lockedTip()));
+        await waitFor(() => expect(document.querySelector('[data-plan-overlay="tooltip"]')?.textContent)
+            .toBe(`J1 · M1 · Jul 6, 2026, 00:00 – Jul 20, 2026, 00:00 — ${planMessages.lockedTip()}`));
         fireEvent.pointerOut(lockedBar);
+        await waitFor(() => expect(document.querySelector('[data-plan-overlay="tooltip"]')).toBeNull());
+        const lockedTile = elementOf(c, "slots", "m1", "t1")!;
+        fireEvent.pointerOver(lockedTile);
+        await waitFor(() => expect(document.querySelector('[data-plan-overlay="tooltip"]')?.textContent).toBe(planMessages.lockedTip()));
+        fireEvent.pointerOut(lockedTile);
         await waitFor(() => expect(document.querySelector('[data-plan-overlay="tooltip"]')).toBeNull());
         const base = planSlotRecipe.base as Record<string, Record<string, Record<string, unknown>>>;
         for (const name of ["bar", "cardChip", "tile", "milestoneDot", "diamond", "exceptionTri", "markIcon"]) {

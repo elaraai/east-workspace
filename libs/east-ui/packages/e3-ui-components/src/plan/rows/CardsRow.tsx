@@ -15,7 +15,7 @@
  * itself or by an end, its ends drawn while it is in hand (#1780) — as a run
  * bar does; an event kind's chip moves its
  * event (#1196), and wears the drafted look while its drafts change it. A
- * locked chip (#1541, U9) leads with a lock and takes no move.
+ * locked chip (#1541, U9) takes no move.
  *
  * Every part is a plain element of its slot's class, made once a theme
  * (`useSlotClass`, #1780): a chip mounting works no style out.
@@ -24,7 +24,6 @@
 import { useMemo } from "react";
 import { variant, type ValueTypeOf } from "@elaraai/east";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
-import { faLock } from "@fortawesome/free-solid-svg-icons";
 import type { IconName, IconPrefix } from "@fortawesome/fontawesome-svg-core";
 import { Plan } from "@elaraai/e3-ui/internal";
 import { getSomeorUndefined } from "@elaraai/east-ui-components";
@@ -123,8 +122,6 @@ function CardChip({ chip, left, width, rowKey, rowId, styles, ctx, move }: {
             aria-pressed={select.selectable ? select.selected : undefined}
             onClick={select.onClick}
         >
-            {/* Its lock (#1541, U9), ahead of its icon and its label: whole, or not drawn. */}
-            {chip.locked && <span className={slot(styles.lock)} data-plan-lock="" aria-hidden="true"><FontAwesomeIcon icon={faLock} /></span>}
             {/* Its icon and its label, each drawn whole or not at all; a hidden or
                 ellipsized label is said by its hover (#1264). */}
             {icon !== undefined && (

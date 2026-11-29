@@ -32,23 +32,9 @@ export const elementsSlots = [
     "bar", "barLabel", "barQty", "rollBand", "rollBandLabel", "port", "diamond", "chartPlot", "chartMarks", "chartRefBand", "plotTicks", "chartTickLeft", "chartTickRight",
     "chartTickGutter", "chartTickRail", "refLabel", "chartLegend", "chartLegendCard", "chartLegendItem", "chartLegendSwatch", "chartLegendName", "chartLegendAxis",
     "chartReadout", "chartReadoutValue", "chartTooltip", "chartTooltipTitle", "chartTooltipValue",
-    "markGroup", "milestoneDot", "exceptionTri", "markIcon", "markLabel", "markLabelText", "lock", "markLock",
+    "markGroup", "milestoneDot", "exceptionTri", "markIcon", "markLabel", "markLabelText",
     "moveEdge", "moveGhost", "moveGhostLabel", "moveGhostSpan",
 ] as const;
-
-/**
- * A lock's square (#1541, U9): Font Awesome's lock, 8px, in a bar or a chip — even, as a bar's 20px (16px dense) and
- * a chip's 18px are, so it centres on whole pixels; a tile's lock is 8px tall too, in its 20px (#1735).
- */
-export const PLAN_LOCK_W = "8px";
-
-/**
- * A label after a lock and the gap (#1541, U9), a bar's and a chip's: a letter
- * and the ellipsis beside them, or not drawn at all (#1264).
- */
-export const planLabelAfterLock = {
-    "[data-locked] > &": { [`@container (width < calc(${PLAN_LOCK_W} + 4px + 2ch))`]: { display: "none" } },
-} satisfies SystemStyleObject;
 
 /** An element that moves (#825) is picked up where it sits. */
 const grab = { "&[data-draggable]": { cursor: "grab" } } satisfies SystemStyleObject;
@@ -177,12 +163,8 @@ export const elementsBase = {
             maskImage: "linear-gradient(to right, black 84%, transparent 99%)",
         },
         ...grab,
-        // Locked (#1541, U9, #1815): `--plan-bar-pad-locked-w` (4px) either side, giving way below twice that so a narrow
-        // locked run keeps its real duration width too (#1816), and a default cursor so it reads as immovable. Before the strip's rule, which sets its own.
-        "&[data-locked]": {
-            paddingInline: `max(0px, calc(min(var(--plan-bar-pad-locked-w), max(var(--plan-bar-min-w), var(--bar-w, 100%)) / 2) - ${STATE_EDGE}))`,
-            cursor: "default",
-        },
+        // Locked (#1541, U9, #1815): a default cursor so it reads as immovable.
+        "&[data-locked]": { cursor: "default" },
         // Narrow run (`< 2 × barPadWidth`, #1816): drops text and lock cleanly via container queries while expanding a
         // transparent pointer hit halo into free space beside it (clamped by the row to half the gap to any neighbour)
         // without inflating the bar's visual width.
@@ -232,7 +214,6 @@ export const elementsBase = {
         textOverflow: "ellipsis",
         whiteSpace: "nowrap",
         ...hideShortText,
-        ...planLabelAfterLock,
     },
     // A span's quantity — the label's own weight (#949: one weight per span).
     // It never shrinks: when it does not fit beside the label it wraps out of
@@ -777,35 +758,6 @@ export const elementsBase = {
         textOverflow: "ellipsis",
         whiteSpace: "nowrap",
         ...hideShortText,
-    },
-    // ── Locks (#1541, U9) ──
-    // What a bar or a chip its `locked` holds where it is leads with: Font
-    // Awesome's lock in the element's own ink, an 8px square. An element
-    // narrower inside than it draws none, never a part of it (#1264). In a
-    // bar, whose one line is the bar's inside height, its box is that line's.
-    lock: {
-        display: "inline-flex",
-        alignItems: "center",
-        flex: "none",
-        fontSize: PLAN_LOCK_W,
-        "--fa-width": "1em",
-        opacity: 0.72,
-        [`@container (width < ${PLAN_LOCK_W})`]: { display: "none" },
-        "[data-run] > &": { height: "100cqh" },
-        "[data-ctx] > &": { display: "none" },
-    },
-    // A locked mark's lock: beside its glyph, where its label would start —
-    // the label then starts after it. A strip draws none, as it draws no label.
-    markLock: {
-        position: "absolute",
-        top: "50%",
-        transform: "translateY(-50%)",
-        ...fontAwesomeSize("8px"),
-        display: "flex",
-        color: "fg.muted",
-        zIndex: 3,
-        pointerEvents: "none",
-        "&[data-ctx]": { display: "none" },
     },
     // ── Moves (#825) ──
     // A run's or a chip's end handle — the element's first / last 6px, where

@@ -1021,12 +1021,12 @@ describe("a card of a tab with `create`, dropped on a resource's row (#1541, U1)
 // ============================================================================
 
 describe("an event its kind's `locked` holds where it is (#1541, U9)", () => {
-    test("draws with a lock and says so by name; it takes no move — no handle, no end handles, nothing for a drag or Space to pick up", async () => {
+    test("says so by name without a canvas lock icon; it takes no move — no handle, no end handles, nothing for a drag or Space to pick up", async () => {
         const { container: c } = await h.mount(ex.planPrintWorks, DRAG);
         await settle();
         // The event posters are under way: the works' own rule locks them.
         const posters = bar(c, "J-1003")!;
-        expect([posters.hasAttribute("data-locked"), posters.querySelector("[data-plan-lock] svg") !== null]).toEqual([true, true]);
+        expect([posters.hasAttribute("data-locked"), posters.querySelector("[data-plan-lock]")]).toEqual([true, null]);
         expect(named(posters)).toMatch(/^Event posters, Oct 14, 2026, 07:00 .*, locked$/);
         // No ends, even with the pointer over it.
         fireEvent.pointerEnter(posters);
@@ -1104,20 +1104,19 @@ describe("an event its kind's `locked` holds where it is (#1541, U9)", () => {
         expect(end.querySelector("[data-inspector-locked]")?.textContent).toBe("LockedIt can't be moved, changed or deleted.");
     });
 
-    test("planLocks: each way an event draws wears the lock — a chip, a mark and a tile — and says so in its name; what the works' rules let go wears none", async () => {
+    test("planLocks: each way an event draws marks itself locked — a chip, a mark and a tile — without a canvas lock icon, and says so in its name; what the works' rules let go is draggable", async () => {
         const { container: c } = await h.mount(ex.planLocks, DRAG);
         await settle();
-        /** An event's element, whichever row it is on: whether it is locked, draws a lock, and is picked up. */
+        /** An event's element, whichever row it is on: whether it is locked, has any canvas lock icon, and is picked up. */
         const drawn = (attr: "data-chip" | "data-mark" | "data-event", kind: string, key: string) => {
             const node = c.querySelector<HTMLElement>(`[role="gridcell"] ${el(attr, kind, key)}`)!;
-            // A mark's lock stands beside its glyph, where its label would start; a chip's and a tile's inside it.
             const lock = attr === "data-mark" ? node.parentElement!.querySelector("[data-plan-lock]") : node.querySelector("[data-plan-lock]");
             return [node.hasAttribute("data-locked"), lock !== null, node.hasAttribute("data-draggable"), /, locked$/.test(named(node) ?? "")];
         };
-        // A confirmed shift, a service and a delivery that has gone: locked, a lock drawn, not picked up, named locked.
-        expect(drawn("data-chip", "shift", "SH-01")).toEqual([true, true, false, true]);
-        expect(drawn("data-mark", "stop", "S-05")).toEqual([true, true, false, true]);
-        expect(drawn("data-event", "delivery", "D-103")).toEqual([true, true, false, true]);
+        // A confirmed shift, a service and a delivery that has gone: locked, no canvas lock icon, not picked up, named locked.
+        expect(drawn("data-chip", "shift", "SH-01")).toEqual([true, false, false, true]);
+        expect(drawn("data-mark", "stop", "S-05")).toEqual([true, false, false, true]);
+        expect(drawn("data-event", "delivery", "D-103")).toEqual([true, false, false, true]);
         // A proposed shift, a plate change and a delivery still queued: none of it.
         expect(drawn("data-chip", "shift", "SH-05")).toEqual([false, false, true, false]);
         expect(drawn("data-mark", "stop", "S-01")).toEqual([false, false, true, false]);

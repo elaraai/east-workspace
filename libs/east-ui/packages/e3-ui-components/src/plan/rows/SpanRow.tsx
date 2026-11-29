@@ -24,16 +24,14 @@
  * the pointer over it, focused or selected (#1780) — and Space picks it up for
  * the keyboard (`edit/`). An event kind's bar moves and resizes its event
  * (#1196), and wears the brand tint in a brand border while its drafts change
- * it (`data-draft`). A locked bar (#1541, U9) leads with a lock and takes no
- * move: no handle, no end handles, nothing for Space to pick up.
+ * it (`data-draft`). A locked bar (#1541, U9) takes no move: no handle, no end
+ * handles, nothing for Space to pick up.
  *
  * Every part is a plain element of its slot's class, made once a theme
  * (`useSlotClass`, #1780): a bar mounting works no style out.
  */
 
 import { useMemo, type CSSProperties } from "react";
-import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
-import { faLock } from "@fortawesome/free-solid-svg-icons";
 import { variant, type ValueTypeOf } from "@elaraai/east";
 import { Plan } from "@elaraai/e3-ui/internal";
 import { getSomeorUndefined } from "@elaraai/east-ui-components";
@@ -227,8 +225,6 @@ function RunBar({ run, left, width, runoff, hit, rowKey, rowId, styles, ctx, mov
             aria-pressed={select.selectable ? select.selected : undefined}
             onClick={select.onClick}
         >
-            {/* Its lock (#1541, U9), ahead of its label: whole, or not drawn. */}
-            {run.locked && <span className={slot(styles.lock)} data-plan-lock="" aria-hidden="true"><FontAwesomeIcon icon={faLock} /></span>}
             {/* Its label (`data-plan-label`): hidden below a letter and the ellipsis, its hover saying it (#1264). */}
             <span className={slot(styles.barLabel)} data-plan-label="">{run.label}</span>
             {qty !== undefined && <span className={slot(styles.barQty)}>{qty}</span>}
