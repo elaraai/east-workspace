@@ -487,6 +487,14 @@ export interface PagingDriver {
     seenAt(key: RowKey): PlanRowOrigin | undefined;
     /** Whether a jump is pending (its window pinned). */
     jumping(): boolean;
+    /**
+     * Keep loaded windows resident without trimming by row budget while `keep` is true (#1813) — used by the narrow
+     * Groups tab so revealed groups stay in the list instead of being evicted as more load. Prefetch bounds (`behind`,
+     * `ahead`) are unchanged; turning `keep` off settles immediately so normal `maxRows` eviction resumes.
+     *
+     * @param keep - Whether to retain loaded windows past `maxRows`
+     */
+    setKeepLoaded(keep: boolean): void;
     /** Stop listening to the source's channels until the next settle — a
      *  `refresh` subscribes afresh. State is kept. */
     disconnect(): void;
@@ -679,6 +687,8 @@ export function createPagingDriver(options: PagingDriverOptions): PagingDriver {
     // The block the viewport was last reported in — what the transport counts.
     let focusBlock = 0;
     let isScrolling = false;
+    // While true, skip maxRows trimming so revealed group windows stay resident on the narrow Groups tab (#1813).
+    let keepLoaded = false;
     // The windows the view last said it shows (#1398): what `viewLoading` follows; none said, any window in flight.
     let viewShows: readonly number[] | undefined;
     let last: ReadOutcome = NOTHING_READ;
@@ -999,7 +1009,9 @@ export function createPagingDriver(options: PagingDriverOptions): PagingDriver {
             if (lane.ledger.windows === 0) next = firstWindow(lane.residency);
             else if (!isScrolling) {
                 // The demand reaches as far as the view is tall where a report said so (#1710), and the policy's own reach else.
-                const reaching = lane.reachPx > (policy.reachPx ?? 0) ? { ...policy, reachPx: lane.reachPx } : policy;
+                // While keeping revealed group windows resident (#1813), skip maxRows eviction without changing prefetch reach.
+                let reaching = lane.reachPx > (policy.reachPx ?? 0) ? { ...policy, reachPx: lane.reachPx } : policy;
+                if (keepLoaded) reaching = { ...reaching, maxRows: Infinity };
                 const step = advanceAtRest(lane.residency, lane.ledger, lane.viewportWindow, reaching, lane.travel);
                 lane.travel = step.travel;
                 next = step.residency;
@@ -1327,7 +1339,8 @@ export function createPagingDriver(options: PagingDriverOptions): PagingDriver {
     function jump(w: number, rebase: boolean, only?: number, stand = false): void {
         const leaves = (): boolean => [...lanes].some(([b, lane]) => {
             if ((only !== undefined && b !== only) || lane.run.to < lane.run.from) return false;
-            const next = advanceAtRest(pinTarget(lane.residency, w, rebase), lane.ledger, w, policy, lane.travel).residency;
+            const jumpPolicy = keepLoaded ? { ...policy, maxRows: Infinity } : policy;
+            const next = advanceAtRest(pinTarget(lane.residency, w, rebase), lane.ledger, w, jumpPolicy, lane.travel).residency;
             return next.hi < lane.run.from || next.lo > lane.run.to;
         });
         if (stand && standing !== undefined) standing = { ...standing, w };
@@ -1561,6 +1574,11 @@ export function createPagingDriver(options: PagingDriverOptions): PagingDriver {
         },
         seenAt: (key) => located.get(key),
         jumping: () => pinnedWindows().length > 0,
+        setKeepLoaded(keep) {
+            if (keep === keepLoaded) return;
+            keepLoaded = keep;
+            if (!keepLoaded) settle();
+        },
         disconnect() {
             tracked.release();
         },

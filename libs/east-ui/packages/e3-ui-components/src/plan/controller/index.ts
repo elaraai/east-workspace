@@ -329,6 +329,14 @@ export interface PlanController {
     /** Where the viewport is — the paged source's demand (#577). */
     reportViewport(at: PlanViewport, scrolling: boolean): void;
     /**
+     * Keep loaded windows resident without trimming by row budget while `keep` is true (#1813) — used by the narrow
+     * Groups tab so revealed groups stay resident as more load; turning it off settles immediately so normal eviction
+     * resumes on the unscoped Rows tab and wide canvas.
+     *
+     * @param keep - Whether to retain loaded windows past `maxRows`
+     */
+    setKeepLoaded(keep: boolean): void;
+    /**
      * Home or End past a run not read (#1398, CL10): the source's first or last window read where it is — pinned as a
      * key search's jump is, so the view's reports leave it be — and the view the key left standing in, retained, until
      * it lands (the paging snapshot's `standing`); the keyboard's intent lands on its row. The focus moving to any item
@@ -1412,6 +1420,9 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
                 return;
             }
             batch(() => paging.reportViewport(at, scrolling));
+        },
+        setKeepLoaded(keep) {
+            batch(() => paging.setKeepLoaded(keep));
         },
         jumpToEdge(edge, from) {
             batch(() => {

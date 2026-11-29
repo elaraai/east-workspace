@@ -209,6 +209,10 @@ export interface PlanNarrowProps {
     /** Where the width the cards' columns share goes, as the list is laid out and as it changes (#1740): the plot the
      *  canvas weighs its window's period on while the list shows. */
     onPlot?: ((plot: number) => void) | undefined;
+    /** Tell the paging driver whether to keep revealed group windows resident past its row budget (#1813): true on the
+     *  Groups tab (and while inspecting a hall opened from it) over a group-entries source, false on the unscoped Rows
+     *  tab and on unmount so normal eviction stays in force for flat or unscoped row lists. */
+    onKeepGroups?: ((keep: boolean) => void) | undefined;
 }
 
 const selectSelected = (s: PlanSnapshot) => s.store.ui.selected;
@@ -244,7 +248,7 @@ function PendingTail({ tail, watch, onLoadMore, styles }: {
 export function PlanNarrow({
     styles, index, derived, view, dense, storageKey,
     expandBody, expandGutterBody, canExpand, partial, pagedCount, pagedMeasures, entriesAreGroups, fill,
-    failures, onRetry, paging, marks, noun, unread, onShown, onPlot,
+    failures, onRetry, paging, marks, noun, unread, onShown, onPlot, onKeepGroups,
 }: PlanNarrowProps) {
     const scale = usePlanScale();
     const dispatch = usePlanDispatch();
@@ -295,6 +299,15 @@ export function PlanNarrow({
         : tab === "measures" && !hasMeasures ? "rows"
             : tab;
     const openGroup = (key: RowKey) => { setScope(key); setTab("rows"); };
+    const countsGroups = entriesAreGroups === true && paging !== undefined;
+    // Keep revealed group windows resident while browsing Groups (or inspecting a hall opened from Groups) so earlier
+    // halls are never evicted as more load; release on the unscoped Rows tab and on unmount so flat/unscoped row lists
+    // still trim normally (#1813).
+    const keepGroups = countsGroups && (activeTab === "groups" || scope !== null);
+    useLayoutEffect(() => {
+        onKeepGroups?.(keepGroups);
+    }, [onKeepGroups, keepGroups]);
+    useLayoutEffect(() => () => { onKeepGroups?.(false); }, [onKeepGroups]);
 
     // ── Rows: one group at a time, or the whole plan SECTIONED by group ──
     const scopeGroup = scope !== null && scope !== OTHER_SCOPE ? index.byKey.get(scope) : undefined;
@@ -496,7 +509,7 @@ export function PlanNarrow({
                     const value = row.gutter.value.type === "some" ? row.gutter.value.value : undefined;
                     const statusTone = row.status.type === "some" ? row.status.value.type : undefined;
                     return (
-                        <div key={row.key} className={slot(styles.narrowCard)} data-plan-groupcard={row.key}
+                        <div key={row.key} ref={watch} className={slot(styles.narrowCard)} data-plan-groupcard={row.key}
                             onClick={() => openGroup(row.key)}>
                             <div className={slot(styles.narrowCardHead)}>
                                 <div className={slot(styles.narrowCardTitle)} data-group="">{row.gutter.label}</div>
@@ -527,7 +540,7 @@ export function PlanNarrow({
                     n: hidden.length,
                     count: words.number(hidden.length),
                     members: hiddenRs > 0 ? membersText(hiddenRs) : undefined,
-                })) : loadMore()}
+                }), () => { if (partial === true && reveal.groups + PAGE_GROUPS > groupCards.length) paging?.onLoadMore(); }) : loadMore()}
                 {ungrouped.length > 0 && (
                     <div className={slot(styles.narrowCard)} data-plan-groupcard="other" onClick={() => openGroup(OTHER_SCOPE)}>
                         <div className={slot(styles.narrowCardHead)}>
@@ -635,7 +648,6 @@ export function PlanNarrow({
     // member is a card of the list and no member.
     const rowCount = allDataRows(index).length;
     const loaded = (n: number): TabCount => (partial !== true ? n : "pending");
-    const countsGroups = entriesAreGroups === true && paging !== undefined;
     const memberCount = rootGroups.reduce((n, group) => n + (derived.groupMembers.get(group.key) ?? 0), ungrouped.length);
     const tabs: Array<{ key: NarrowTab; label: string; count: TabCount }> = [
         ...(hasGroups ? [{ key: "groups" as const, label: words.m.tabGroups(), count: countsGroups ? pagedCount ?? loaded(rootGroups.length) : rootGroups.length }] : []),

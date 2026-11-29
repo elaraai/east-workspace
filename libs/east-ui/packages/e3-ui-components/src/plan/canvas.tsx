@@ -2753,6 +2753,8 @@ export function usePlanCanvas({
                     unread={unreadOrInFlight} onShown={onNarrowShown}
                     // The width its cards' columns share is the plot the window's period is weighed on (#1740).
                     onPlot={windowHold.layOut}
+                    // Keep revealed group windows resident on the Groups tab (and opened halls) without lifting eviction on Rows (#1813).
+                    onKeepGroups={controller.setKeepLoaded}
                 />
             ) : (<>
                 <VirtualRows

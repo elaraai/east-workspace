@@ -836,4 +836,124 @@ describe("Plan narrow layout (§10 / #570)", () => {
         expect(boundary.container.querySelector(rowSel("h2p0-setup", "data-plan-card"))).not.toBeNull();
         expect(boundary.container.querySelector("[data-plan-more='rows']")).toBeNull();
     });
+
+    test("the Halls tab keeps revealed halls resident without evicting earlier windows or prefetching far off-screen halls, while the unscoped Rows tab still evicts past maxRows (#1813)", async () => {
+        // Controllable IntersectionObserver stub so the test drives visibility of cards and PendingTail as the user scrolls.
+        type IoEntry = { target: Element; isIntersecting: boolean };
+        const observed = new Set<Element>();
+        let ioCallback: ((entries: IntersectionObserverEntry[]) => void) | undefined;
+        class FakeIntersectionObserver {
+            constructor(cb: IntersectionObserverCallback) { ioCallback = (entries) => cb(entries, this as unknown as IntersectionObserver); }
+            observe(el: Element) { observed.add(el); }
+            unobserve(el: Element) { observed.delete(el); }
+            disconnect() { observed.clear(); }
+            takeRecords() { return []; }
+            readonly root = null;
+            readonly rootMargin = "0px";
+            readonly thresholds = [0];
+        }
+        const realIO = globalThis.IntersectionObserver;
+        (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = FakeIntersectionObserver;
+        const see = (entries: IoEntry[]) => {
+            act(() => {
+                ioCallback?.(entries.map(({ target, isIntersecting }) => ({
+                    target, isIntersecting,
+                } as unknown as IntersectionObserverEntry)));
+            });
+        };
+
+        try {
+            const groupKind = variant("group", { summary: variant("none", null) });
+            const beneath = (hall: string, machine: string): PlanRowId =>
+                variant("entry", { series: rowId(hall).value.series, path: [hall, machine] }) as PlanRowId;
+            const HALLS = 40;
+            const PER_WINDOW = 2;
+            const ROWS_PER_HALL = 170; // 2 * (1 + 170) = 342 canvas rows/window → 12 windows exceed DEFAULT_RESIDENCY.maxRows (4000).
+            const requested = new Set<number>();
+            const windows = new Map<number, ReturnType<typeof makeWindow>>();
+            function makeWindow(w: number) {
+                const start = w * PER_WINDOW;
+                const end = Math.min(HALLS, start + PER_WINDOW);
+                const rows: PlanWireRow[] = [];
+                for (let h = start; h < end; h++) {
+                    const key = `h${h}`;
+                    rows.push(planRow(key, groupKind, { gutter: gutter(`Hall ${h}`) }));
+                    for (let m = 0; m < ROWS_PER_HALL; m++) {
+                        rows.push(planRow(`${key}-m${m}`, spanKind([]), {
+                            id: beneath(key, `m${m}`), parent: key, gutter: gutter(`M-${h}-${m}`),
+                        }));
+                    }
+                }
+                return [{ fixed: false, parent: none, charts: none, rows }];
+            }
+            const source = {
+                page: (offset: bigint) => {
+                    const w = Math.floor(Number(offset) / PER_WINDOW);
+                    if (w < 0 || w * PER_WINDOW >= HALLS) return none;
+                    requested.add(w);
+                    let win = windows.get(w);
+                    if (win === undefined) { win = makeWindow(w); windows.set(w, win); }
+                    return some({ rows: win, entries: [] });
+                },
+                total: () => some(BigInt(HALLS)),
+                id: "narrow-keep-halls",
+                seek: none,
+                revision: () => none,
+                refresh: () => null,
+            };
+            const { container } = renderPlan(
+                { ...planRoot([]), rows: variant("paged", source), windowEntries: BigInt(PER_WINDOW) } as unknown as PlanRootValue,
+                "plan-1813-keep-halls",
+            );
+
+            // Switch to the Groups (Halls) tab and wait for the initial window(s) to draw.
+            await waitFor(() => expect(container.querySelector("[data-plan-tab='groups']")).not.toBeNull());
+            fireEvent.click(container.querySelector("[data-plan-tab='groups']")!);
+            await waitFor(() => expect(container.querySelector(rowSel("h0", "data-plan-groupcard"))).not.toBeNull());
+
+            // At the top of the Halls tab, far off-screen halls have NOT been fetched ahead of the user.
+            expect(requested.has(15)).toBe(false);
+            expect(requested.has(19)).toBe(false);
+
+            // Walk through every hall by revealing "more" and scrolling the last visible group card / tail into view.
+            for (let step = 0; step < 30; step++) {
+                const cards = [...container.querySelectorAll<HTMLElement>("[data-plan-groupcard]")];
+                const lastCard = cards[cards.length - 1];
+                if (lastCard !== undefined && observed.has(lastCard)) {
+                    see([{ target: lastCard, isIntersecting: true }]);
+                }
+                const tail = container.querySelector<HTMLElement>("[data-plan-more='source']");
+                if (tail !== null && observed.has(tail)) {
+                    see([{ target: tail, isIntersecting: true }]);
+                }
+                const moreBtn = container.querySelector<HTMLElement>("[data-plan-more='groups']");
+                if (moreBtn !== null) {
+                    fireEvent.click(moreBtn);
+                    continue;
+                }
+                if (container.querySelector(rowSel(`h${HALLS - 1}`, "data-plan-groupcard")) !== null) break;
+            }
+
+            // Every revealed hall from h0 to h39 stays resident in the Halls tab — none evicted.
+            const renderedKeys = [...container.querySelectorAll("[data-plan-groupcard]")]
+                .map((el) => testKeyOf(el.getAttribute("data-plan-groupcard")!));
+            expect(renderedKeys).toHaveLength(HALLS);
+            expect(renderedKeys[0]).toBe("h0");
+            expect(renderedKeys[HALLS - 1]).toBe(`h${HALLS - 1}`);
+
+            // Opening the last hall and returning to Groups still keeps every revealed hall resident.
+            fireEvent.click(container.querySelector(rowSel(`h${HALLS - 1}`, "data-plan-groupcard"))!);
+            await waitFor(() => expect(container.querySelector("[data-slot='narrowScope']")?.textContent).toContain(`Hall ${HALLS - 1}`));
+            fireEvent.click(container.querySelector("[data-plan-back]")!);
+            await waitFor(() => expect(container.querySelectorAll("[data-plan-groupcard]")).toHaveLength(HALLS));
+            expect(container.querySelector(rowSel("h0", "data-plan-groupcard"))).not.toBeNull();
+
+            // Guardrail: switching to the unscoped Rows tab resumes normal maxRows eviction so earlier windows are trimmed.
+            fireEvent.click(container.querySelector("[data-plan-tab='rows']")!);
+            await waitFor(() => expect(container.querySelector("[data-plan-tab='rows']")!.hasAttribute("data-selected")).toBe(true));
+            await waitFor(() => expect(container.querySelector(rowSel("h0", "data-plan-section"))).toBeNull());
+        } finally {
+            (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = realIO;
+        }
+    });
 });
