@@ -125,10 +125,13 @@ header-lint exclusions, covers that directory alone.
 ## 3a. A dependency needs a wheel
 
 An environment is installed for a rack from wheels alone, with nothing built
-(`--no-build`, for the rack's platform: `x86_64` or `aarch64` glibc Linux):
-one distribution with no wheel for that platform, anywhere in what a package
-and its extra install, keeps every task of that environment local
-(`environment:no-wheel:<distribution>`).
+(`--no-build`), for the platform the rack reports. Those are e3-core's
+`hostEnvironmentPlatform` (`environment-target.ts`), uv's `--python-platform`
+names, each for `x86_64` and `aarch64`: `<arch>-manylinux_2_28` on glibc 2.28
+and later, `<arch>-manylinux_2_17` on glibc 2.17 to 2.27, and
+`<arch>-apple-darwin`. One distribution with no wheel for that platform,
+anywhere in what a package and its extra install, keeps every task of that
+environment local (`environment:no-wheel:<distribution>`).
 
 A floor does not decide what is installed: the resolver takes the newest
 release the specifier admits. `access-parser>=0.0.4` had a floor with a wheel,
@@ -143,7 +146,10 @@ resolved:
   none, do not depend on it.
 
 east-py-io's `tests/test_extras_wheels.py` checks the first against the
-workspace lock, by each wheel's tags and by e3's own sync run dry. No test
+workspace lock, by each wheel's tags and by e3's own sync run dry, for the
+platforms an east-py environment reaches today; its `PLATFORMS` says which it
+leaves out, and why (aarch64 Linux has no east-py wheel; numpy and others are
+locked at releases with none for glibc 2.17). No test
 checks the second: read the files PyPI lists for each release the specifier
 admits (`https://pypi.org/pypi/<name>/json`) when you write or widen one.
 
