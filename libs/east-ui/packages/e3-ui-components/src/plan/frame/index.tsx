@@ -100,11 +100,12 @@ import { FuncBindingType, Plan, PlanComponent, PlanEventSeamType, PlanPayloadTyp
 import {
     BannerView, BuilderFrame, SessionBanners, getSomeorUndefined, historyShortcut, implementUIComponent, takeKey, typedInto, useDataStable, usePersistedState,
 } from "@elaraai/east-ui-components";
-import { LoadingReveal, changeCount, keptRead } from "@elaraai/east-ui-components/internal";
+import { LoadingReveal, changeCount, escapeTakenWithin, keptRead, layerOpen } from "@elaraai/east-ui-components/internal";
+import { keyInFrame } from "../../shared/frame-keys.js";
 import { FollowSources, type FollowedSources } from "../../shared/schedule/follow-sources.js";
 import type { KeyVisibilityWords } from "../../shared/schedule/visibility.js";
 import { usePlanCanvas } from "../canvas.js";
-import { usePlanSelector } from "../controller/react.js";
+import { usePlanController, usePlanSelector } from "../controller/react.js";
 import { removePlanEvents } from "../edit/events.js";
 import { kindLinkOf, linkStepLabel } from "../links/kinds.js";
 import { lowerWord } from "../../shared/schedule/words.js";
@@ -437,6 +438,7 @@ function PlanFrame({ canvas, root, kinds, landings, library, inspector, hidden, 
     const history = chrome?.history;
     const session = history?.session;
     const onAction = history?.onAction;
+    const controller = usePlanController();
     const selectedEvents = usePlanSelector(snapshot => snapshot.store.ui.elements);
     const eventEditing = chrome?.events;
     const selectEvents = chrome?.selectEvents;
@@ -458,8 +460,17 @@ function PlanFrame({ canvas, root, kinds, landings, library, inspector, hidden, 
                 takeKey(event);
                 selectEvents?.(stayed);
             }
+        } else if (!event.ctrlKey && !event.metaKey && !event.altKey && event.key === "Escape"
+            && keyInFrame(event.currentTarget, event.target) && !layerOpen() && !escapeTakenWithin(event.nativeEvent, event.currentTarget)) {
+            // Esc from anywhere in the frame (including toolbar controls) clears what is selected, once no portaled
+            // layer or local pane control holds it first (#1817). With nothing to clear, Esc goes on as it came.
+            const ui = controller.getSnapshot().store.ui;
+            if (ui.brush !== null || ui.focus !== null || ui.selected !== null || ui.elements.length > 0) {
+                takeKey(event);
+                controller.dispatch({ t: "key", key: "esc" });
+            }
         }
-    }, [onAction, selectedEvents, eventEditing, selectEvents, writable, linkKinds]);
+    }, [controller, onAction, selectedEvents, eventEditing, selectEvents, writable, linkKinds]);
     // A Plan with no control to show — no slice, no search, no group to fold, no overlaps, no editing — draws no toolbar.
     const toolbar = items.some((item) => item !== undefined && item !== false) ? items : undefined;
     // Each session's banners, in the history's order: `data`'s, then each event kind's, named — then each source the

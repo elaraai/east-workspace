@@ -42,7 +42,9 @@ import {
 import { markOf } from "@elaraai/east-ui-components/testing";
 import { Data } from "@elaraai/e3-ui/internal";
 import * as records from "@elaraai/e3-ui/examples/plan/plan-records";
-import { act, e3Harness, settle } from "../e3-web-mount.test-utils.js";
+import * as planEvents from "@elaraai/e3-ui/examples/plan/plan-events";
+import { act, settle } from "../e3-web-mount.test-utils.js";
+import { planHarness, slot, zoomTo } from "./frame/harness.test-utils.js";
 import { usePlanToolbarItems } from "./shell/Toolbar.js";
 import type { PlanChrome } from "./root/chrome.js";
 import { NOTHING_OVER } from "./root/fallback.js";
@@ -59,7 +61,7 @@ import type { PlanEvent } from "./plan-state.js";
 import { rowKey } from "./plan.test-utils.js";
 import { RAIL_MODULES, bindRail } from "./rail.test-utils.js";
 
-const h = e3Harness(RAIL_MODULES, { measure: false });
+const h = planHarness({ ...RAIL_MODULES, "plan/plan-events": planEvents });
 
 // jsdom lacks ResizeObserver; the toolbar observes its row and items through it.
 /** The observers the page made, to deliver the row's width change through. */
@@ -109,27 +111,6 @@ function widthOf(el: Element): number {
 
 const originalRect = Element.prototype.getBoundingClientRect;
 const originalRO = (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
-beforeAll(() => {
-    (globalThis as { ResizeObserver?: unknown }).ResizeObserver = ResizeObserverStub;
-    Element.prototype.getBoundingClientRect = function (this: Element) {
-        const width = widthOf(this);
-        return { x: 0, y: 0, left: 0, top: 0, width, height: 30, right: width, bottom: 30, toJSON() { return {}; } } as DOMRect;
-    };
-});
-// The row's gap, spied on for each test: the harness restores every mock once a test ends.
-beforeEach(() => {
-    const computed = window.getComputedStyle.bind(window);
-    vi.spyOn(window, "getComputedStyle").mockImplementation((el: Element, pseudo?: string | null) => {
-        const style = computed(el, pseudo);
-        if (!el.hasAttribute("data-toolbar")) return style;
-        return new Proxy(style, { get: (target, prop) => (prop === "columnGap" ? "10px" : Reflect.get(target, prop)) });
-    });
-});
-afterAll(() => {
-    Element.prototype.getBoundingClientRect = originalRect;
-    (globalThis as { ResizeObserver?: unknown }).ResizeObserver = originalRO;
-    vi.restoreAllMocks();
-});
 
 const W27 = new Date("2026-06-29T00:00:00Z");
 const W28 = new Date("2026-07-06T00:00:00Z");
@@ -327,6 +308,28 @@ function needs(forms: ReadonlyMap<string, number>): number {
 const NO_LINKING = { kinds: [], refusal: () => undefined, draw: () => false, templates: new Map<string, string>(), holdTemplate: () => {} } as const;
 
 describe("the Plan's toolbar items (#952, #1193, #1344)", () => {
+    beforeAll(() => {
+        (globalThis as { ResizeObserver?: unknown }).ResizeObserver = ResizeObserverStub;
+        Element.prototype.getBoundingClientRect = function (this: Element) {
+            const width = widthOf(this);
+            return { x: 0, y: 0, left: 0, top: 0, width, height: 30, right: width, bottom: 30, toJSON() { return {}; } } as DOMRect;
+        };
+    });
+    // The row's gap, spied on for each test: the harness restores every mock once a test ends.
+    beforeEach(() => {
+        const computed = window.getComputedStyle.bind(window);
+        vi.spyOn(window, "getComputedStyle").mockImplementation((el: Element, pseudo?: string | null) => {
+            const style = computed(el, pseudo);
+            if (!el.hasAttribute("data-toolbar")) return style;
+            return new Proxy(style, { get: (target, prop) => (prop === "columnGap" ? "10px" : Reflect.get(target, prop)) });
+        });
+    });
+    afterAll(() => {
+        Element.prototype.getBoundingClientRect = originalRect;
+        (globalThis as { ResizeObserver?: unknown }).ResizeObserver = originalRO;
+        vi.restoreAllMocks();
+    });
+
     test("they are one row in §7.1's order: the rail's chips, the fold toggle, the date navigator, the resolution; at the end the rail's summary and the history (PB20)", async () => {
         row.px = 4000;
         const parts = await everything();
@@ -644,5 +647,70 @@ describe("the Plan's toolbar items (#952, #1193, #1344)", () => {
         row.px = 4000;
         const { container } = render(<ChakraProvider value={system}><Harness parts={{}} /></ChakraProvider>);
         expect(container.querySelector("[data-toolbar-item]")).toBeNull();
+    });
+});
+
+describe("Esc clears the Plan selection from the toolbar too (#1817)", () => {
+    test("pressing Esc from a toolbar button — after a period press or on Collapse all — clears what is selected; with nothing selected, Esc propagates", async () => {
+        const { container } = await h.mount(planEvents.planPrintWorks);
+        await settle();
+        const inspectorState = () => slot(container, "end")!.querySelector("[data-plan-inspector]")?.getAttribute("data-plan-inspector");
+        // Click a job bar to select it.
+        const run = slot(container, "main")!.querySelector<HTMLElement>("[data-run]")!;
+        await act(async () => { fireEvent.click(run); });
+        await settle();
+        expect(inspectorState()).toBe("event");
+        // Press a period radio button on the toolbar so focus rests on the toolbar.
+        await zoomTo(container, "week");
+        const activePeriod = slot(container, "toolbar")!.querySelector<HTMLElement>("[data-plan-seg='resolution'] [aria-checked='true']")!;
+        activePeriod.focus();
+        expect(document.activeElement).toBe(activePeriod);
+        expect(inspectorState()).toBe("event");
+        // Esc from the period button clears the selection.
+        await act(async () => { fireEvent.keyDown(activePeriod, { key: "Escape" }); });
+        await settle();
+        expect(inspectorState()).toBe("none");
+        expect(slot(container, "main")!.querySelector("[data-plan-row][data-selected]")).toBeNull();
+        // With nothing selected, Esc propagates unprevented.
+        const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+        activePeriod.dispatchEvent(event);
+        expect(event.defaultPrevented).toBe(false);
+    });
+
+    test("an open toolbar popover or a focused input keeps its Esc first without clearing the selection", async () => {
+        const { container } = await h.mount(planEvents.planPrintWorks);
+        await settle();
+        const inspectorState = () => slot(container, "end")!.querySelector("[data-plan-inspector]")?.getAttribute("data-plan-inspector");
+        const run = slot(container, "main")!.querySelector<HTMLElement>("[data-run]")!;
+        await act(async () => { fireEvent.click(run); });
+        await settle();
+        expect(inspectorState()).toBe("event");
+        // Open the date navigator popover: Esc while the popover is open must not clear the selection.
+        const trigger = slot(container, "toolbar")!.querySelector<HTMLElement>("[data-time-trigger]")!;
+        await act(async () => {
+            fireEvent.mouseDown(trigger, { button: 0 });
+            fireEvent.click(trigger);
+        });
+        await settle();
+        expect(document.querySelector('[data-time-picker="plan"]')).not.toBeNull();
+        await act(async () => { fireEvent.keyDown(trigger, { key: "Escape" }); });
+        await settle();
+        expect(inspectorState()).toBe("event");
+        // Close the popover via its trigger, then verify Esc inside an inspector/library input leaves selection intact.
+        await act(async () => { fireEvent.click(trigger); });
+        await settle();
+        const input = slot(container, "start")!.querySelector<HTMLInputElement>("input") ?? slot(container, "end")!.querySelector<HTMLInputElement>("input");
+        if (input !== null) {
+            input.focus();
+            await act(async () => { fireEvent.keyDown(input, { key: "Escape" }); });
+            await settle();
+            expect(inspectorState()).toBe("event");
+        }
+        // Now with focus on a toolbar button and no popover open, Esc clears the selection.
+        const fold = slot(container, "toolbar")!.querySelector<HTMLElement>("[data-plan-fold-all]")!;
+        fold.focus();
+        await act(async () => { fireEvent.keyDown(fold, { key: "Escape" }); });
+        await settle();
+        expect(inspectorState()).toBe("none");
     });
 });

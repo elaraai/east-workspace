@@ -241,3 +241,5 @@ export { FramePane, type FramePaneHandle } from "./layout/builder-frame/pane-con
 export { DockTab, type DockTabOpen } from "./layout/dock/tab-context.js";
 // What a menu or a Select's list draws in: floating, or a view over the builder in a phone's frame (ruled 4 Nov 2026).
 export { FrameMenuLayer, FramePhoneLayer, FrameSelectLayer, type FrameMenuLayerProps, type FrameSelectLayerProps } from "./layout/builder-frame/frame-layer.js";
+// Whether a portaled layer is open over the frame, or a control in it takes Esc itself (#1817).
+export { escapeTakenWithin, layerOpen } from "./layout/builder-frame/view-escape.js";
