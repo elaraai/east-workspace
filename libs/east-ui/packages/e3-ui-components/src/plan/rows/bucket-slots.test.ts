@@ -43,9 +43,39 @@ describe("a bucket cell's slots (#1735)", () => {
         expect(places(132, 9)).toEqual({ tiles: [[0, 2, 28], [1, 35, 28], [2, 68, 28]], more: [101, 28, 6] });
     });
 
-    test("a day's B/k rounds to a whole pixel before the offsets are added: at B 142.857, halves of 71 and quarters of 36", () => {
+    test("a day's B/k floors to a whole pixel and distributes remainder across inner gaps so outer tiles always stand 2px inside both rules", () => {
+        // At B 142.857 (whole 142, room 141): halves of 71 (rem 0) and quarters of 35 (rem 2 → gaps 6, 5, 6), last edge at 139 (2px inset).
         expect(places(142.857, 2)).toEqual({ tiles: [[0, 2, 66], [1, 73, 66]], more: undefined });
-        expect(places(142.857, 4)).toEqual({ tiles: [[0, 2, 31], [1, 38, 31], [2, 74, 31], [3, 110, 31]], more: undefined });
+        expect(places(142.857, 4)).toEqual({ tiles: [[0, 2, 30], [1, 38, 30], [2, 73, 30], [3, 109, 30]], more: undefined });
+        // Odd pitch B 75 (room 74): halves of 37 (rem 1 → gap 6), tiles [2..34] and [40..72] — 2px inset on both sides.
+        expect(places(75, 2)).toEqual({ tiles: [[0, 2, 32], [1, 40, 32]], more: undefined });
+    });
+
+    test("every integer pitch keeps equal tile widths, >=5px inner gaps, and exact 2px left/right insets inside the cell's room", () => {
+        for (let pitch = 8; pitch <= 260; pitch++) {
+            const room = pitch - 1;
+            for (const count of [1, 2, 3, 4, 5]) {
+                const slots = bucketSlots(pitch, count, undefined, FLOOR, LEAST);
+                expect(slots.kind).toBe("slots");
+                if (slots.kind !== "slots") continue;
+                const drawn = [...slots.tiles, ...(slots.more === undefined ? [] : [slots.more])];
+                expect(drawn[0]!.left).toBe(2);
+                const w = drawn[0]!.width;
+                for (let i = 0; i < drawn.length; i++) {
+                    expect(drawn[i]!.width).toBe(w);
+                    if (i > 0) {
+                        const gap = drawn[i]!.left - (drawn[i - 1]!.left + drawn[i - 1]!.width);
+                        expect(gap).toBeGreaterThanOrEqual(5);
+                        expect(gap).toBeLessThanOrEqual(6);
+                    }
+                }
+                const last = drawn[drawn.length - 1]!;
+                // Full row (not 3 of 4 quarters with an empty last quarter) sits an exact 2px inside the right rule;
+                // every drawn slot sits at least 2px inside it so the 2px selection/focus ring never clips.
+                expect(room - (last.left + last.width)).toBeGreaterThanOrEqual(2);
+                if (last.slot === slots.k - 1) expect(room - (last.left + last.width)).toBe(2);
+            }
+        }
     });
 
     test("the tile the cell keeps takes its slot first, the run from the first filling the rest in order", () => {

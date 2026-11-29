@@ -578,7 +578,7 @@ test.describe("Plan bucket tiles (#1735) @desktop", () => {
         });
     }
 
-    test("planTargetState: Van 1's Aug 24 cell takes its slots from its week's pitch — halves from 49, its +2 alone in the one slot under it — each tile in its slot, whole", async ({ page }) => {
+    test("planTargetState: Van 1's Aug 24 cell takes its slots from its week's pitch — halves from 50, its +2 alone under it — each tile in its slot, 2px inside both rules", async ({ page }) => {
         const entry = await openExample(page, "planTargetState", PLAN_EXAMPLES);
         const cell = entry.locator(VAN1_CELL);
         const drawn = () => cell.evaluate((el) => {
@@ -588,11 +588,13 @@ test.describe("Plan bucket tiles (#1735) @desktop", () => {
                 return [t.getAttribute("data-event") ?? t.textContent, Math.round((r.left - c.left) * 10) / 10, Math.round(r.width * 10) / 10];
             });
         });
-        // Halves of 30 at 60 a week; at 49, round(24.5) is 25, a tile 20 — the floor; at 48 a half's tile is 19, under it.
+        // Halves of 30 at 60 a week; at 51 (odd pitch, room 50) halves of 25 with 6px gap leave 2px on both sides; at 50,
+        // floor(25) is 25, a tile 20 — the floor; at 49 a half's tile is 19, under it.
         for (const [pitch, want] of [
             [60, [["a7", 2, 25], ["a8", 32, 25]]],
-            [49, [["a7", 2, 20], ["a8", 27, 20]]],
-            [48, [["+2", 2, 43]]],
+            [51, [["a7", 2, 20], ["a8", 28, 20]]],
+            [50, [["a7", 2, 20], ["a8", 27, 20]]],
+            [49, [["+2", 2, 44]]],
             [30, [["+2", 2, 25]]],
         ] as const) {
             await test.step(`${pitch}px a week`, async () => {
@@ -603,12 +605,12 @@ test.describe("Plan bucket tiles (#1735) @desktop", () => {
         }
     });
 
-    test("planTargetState: Van 1's Aug 24 cell never paints slots it does not rest on — its frame narrowed a pixel at a time across the turn at 49 a week, then widened back, each frame draws what its week's pitch rests on", async ({ page }) => {
+    test("planTargetState: Van 1's Aug 24 cell never paints slots it does not rest on — its frame narrowed a pixel at a time across the turn at 50 a week, then widened back, each frame draws what its week's pitch rests on", async ({ page }) => {
         const entry = await openExample(page, "planTargetState", PLAN_EXAMPLES);
         await sizeBuckets(page, entry, 52, WEEKS);
         const cell = entry.locator(VAN1_CELL);
-        // Its pitch is its room and its rule: halves from 49, the +2 alone under it.
-        const rests = (room: number) => (room + 1 >= 49 ? "a7 a8|" : "|+2");
+        // Its pitch is its room and its rule: halves from 50, the +2 alone under it.
+        const rests = (room: number) => (room + 1 >= 50 ? "a7 a8|" : "|+2");
         await startCellPaint(cell);
         await planBox(entry).evaluate(async (box: HTMLElement) => {
             const frames = (n: number) => new Promise<void>((resolve) => {
