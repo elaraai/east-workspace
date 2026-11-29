@@ -53,6 +53,7 @@ import { PrintPress, type PrintJob } from "@elaraai/e3-ui/examples/plan/plan-eve
 import type { TreePath } from "@elaraai/e3-types";
 import type { E3Request } from "../../e3-web.test-utils.js";
 import { act, el, entry, planHarness, rowAt, settle, slot } from "./harness.test-utils.js";
+import { system } from "@elaraai/east-ui-components";
 import { keptName } from "@elaraai/east-ui-components/internal";
 
 const h = planHarness({ "plan/plan-windows": ex });
@@ -434,6 +435,13 @@ const notCounted = (c: HTMLElement) => pane(c).querySelector("[data-inspector-no
 const notCountedLines = (c: HTMLElement) => pane(c).querySelectorAll("[data-inspector-not-counted]").length;
 /** One of the counts the inspector shows with nothing selected, by its name: its value's words; `null` where it shows none. */
 const stat = (c: HTMLElement, name: string) => pane(c).querySelector(`[data-count=${JSON.stringify(name)}]`)?.firstElementChild?.textContent ?? null;
+/** The CSS rules emotion emitted for an element's classes in jsdom. */
+const rulesOf = (node: HTMLElement) => {
+    const names = [...node.classList];
+    return [...document.styleSheets].flatMap((sheet) => [...sheet.cssRules].map((rule) => rule.cssText))
+        .filter((text) => names.some((name) => text.includes(`.${name}`)))
+        .join(" ");
+};
 /** Selects a press's row by its head, as a planner does: the inspector shows the row. */
 async function selectPress(c: HTMLElement, press: string) {
     fireEvent.click(c.querySelector(`${rowAt(pressRow(press))} [role="rowheader"]`)!);
@@ -660,10 +668,15 @@ describe("a kind counted past the cap, through its source of the rail (#1039)", 
         fireEvent.click(c.querySelector(`${rowAt(pressRow("P-1003"))} [role="rowheader"]`)!);
         await settle();
         expect(pane(c).querySelector('[data-plan-inspector="row"]')).not.toBeNull();
-        // No count of 0: the jobs not counted, and why.
+        // No count of 0: the jobs not counted, and why — padded with the inspector's section padding (#1818).
         expect(fact(c, "events")).toBeNull();
         expect(fact(c, "hours")).toBeNull();
         expect(notCounted(c)).toBe("Print jobs not counted: too many in view");
+        const inspectorRecipe = system.getSlotRecipe("planInspector") as { base: Record<string, Record<string, unknown>> };
+        expect(inspectorRecipe.base.notice).toMatchObject({ padding: "{spacing.4}", paddingY: "{spacing.3}", borderBottomWidth: "1px" });
+        const rowNoticeRules = rulesOf(pane(c).querySelector<HTMLElement>("[data-inspector-not-counted]")!);
+        expect(rowNoticeRules).toMatch(/padding:\s*var\(--chakra-spacing-4\)/);
+        expect(rowNoticeRules).toMatch(/border-bottom-width:\s*1px/);
         // None of its events is read for the row: no page of the window, nor a run of it.
         expect(intervalPages()).toEqual(BACKLOG_PAGE);
         expect(windowRead()).toBe(false);
@@ -687,6 +700,12 @@ describe("a kind counted past the cap, through its source of the rail (#1039)", 
         expect(stat(c, "hours")).toBe("2");
         expect(notCounted(c)).toBe("Print job hours not counted: too many in view");
         expect(notCountedLines(c)).toBe(1);
+        // The "hours not counted" notice carries the inspector's padded notice slot, not the unpadded hint (#1818).
+        const noticeEl = pane(c).querySelector<HTMLElement>("[data-inspector-not-counted]")!;
+        const hintEl = pane(c).querySelector<HTMLElement>("li")!;
+        expect(noticeEl.className).not.toBe(hintEl.className);
+        expect(rulesOf(noticeEl)).toMatch(/padding:\s*var\(--chakra-spacing-4\)/);
+        expect(rulesOf(noticeEl)).toMatch(/border-bottom-width:\s*1px/);
         expect(windowRead()).toBe(false);
         // Another planner takes the proofs away: the jobs within the cap, read over the window, their hours counted — the
         // thirteen jobs' 169 and the check's two.

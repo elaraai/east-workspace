@@ -1677,7 +1677,7 @@ function RowView({ rowKey, at, kinds, landings, chrome, counts, words, styles, h
             )}
             {/* The kinds the row counts none of (#1039): past the cap, none of their events read — said so, never 0. */}
             {facts !== undefined && facts !== ROW_LOADING && facts.uncounted.length > 0 && (
-                <Box css={styles.hint} data-inspector-not-counted="">{m.inspectorNotCounted({ kinds: facts.uncounted.map((kind) => kind.name), hours: NO_NAMES })}</Box>
+                <Box css={styles.notice} data-inspector-not-counted="">{m.inspectorNotCounted({ kinds: facts.uncounted.map((kind) => kind.name), hours: NO_NAMES })}</Box>
             )}
             {measures.length > 0 && (
                 <Box css={styles.measures} data-inspector-measures="">
@@ -1734,7 +1734,7 @@ function NothingSelected({ styles, counts, words, events }: { styles: Styles; co
             {/* The kinds whose events in the window are not counted, and those whose hours are not (#1039): said so in one
                 line, never 0. */}
             {counts !== undefined && (counts.uncounted.length > 0 || counts.hoursNotCounted.length > 0) && (
-                <Box css={styles.hint} data-inspector-not-counted="">
+                <Box css={styles.notice} data-inspector-not-counted="">
                     {m.inspectorNotCounted({ kinds: counts.uncounted.map((kind) => kind.name), hours: counts.hoursNotCounted.map((kind) => kind.name) })}
                 </Box>
             )}

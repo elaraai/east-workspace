@@ -42,7 +42,7 @@ export const planInspectorSlotRecipe = defineSlotRecipe({
         "facts", "factLabel", "factValue",
         "list", "listItem", "listText", "listTitle", "listWhen",
         "shift", "edits", "custom", "measures",
-        "overlaps", "overlapList", "overlapLine", "overlapItem", "overlapWhen", "overlapTitle", "refusals", "locked",
+        "overlaps", "overlapList", "overlapLine", "overlapItem", "overlapWhen", "overlapTitle", "refusals", "locked", "notice",
     ],
     base: {
         ...inspectorBase,
@@ -138,5 +138,7 @@ export const planInspectorSlotRecipe = defineSlotRecipe({
         refusals: { ...INSPECTOR_SECTION, paddingY: "{spacing.3}" },
         /* That an event is locked (#1541, U9), or how many of several are: its banner's section, padded the same. */
         locked: { ...INSPECTOR_SECTION, paddingY: "{spacing.3}" },
+        /* The inspector's "not counted" notice (#1039, #1818): its section padded 12px 16px, ruled off from the next. */
+        notice: { ...INSPECTOR_SECTION, paddingY: "{spacing.3}", textStyle: "body.sm", color: "fg.muted", textWrap: "pretty" },
     },
 });
