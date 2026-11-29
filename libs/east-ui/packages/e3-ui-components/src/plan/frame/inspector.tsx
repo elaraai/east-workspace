@@ -172,6 +172,9 @@ type Styles = Record<string, SystemStyleObject>;
 /** The inspector open: the Calendar's 320px (§8), as the Sheet's is. */
 const INSPECTOR_SIZE = "320px";
 
+/** Below this frame width (px), the inspector opens closed unless the viewer has a persisted choice (#1820). */
+const INSPECTOR_COLLAPSE_BELOW = 1100;
+
 /** Every kind's drafts, by kind then by entry id (#1194). */
 type EventDrafts = ValueTypeOf<typeof PlanEventDraftsType>;
 
@@ -505,6 +508,7 @@ export function usePlanInspector({
         label: m.inspectorPane(),
         icon: "sliders",
         size: INSPECTOR_SIZE,
+        defaultCollapsedBelow: INSPECTOR_COLLAPSE_BELOW,
         persist: "local",
         detail,
         body: (

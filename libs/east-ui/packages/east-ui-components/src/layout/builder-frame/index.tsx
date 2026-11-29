@@ -317,6 +317,8 @@ export interface BuilderFrameDock {
     collapsed?: boolean | undefined;
     /** Collapsed at first, when the pane keeps its own state. */
     defaultCollapsed?: boolean | undefined;
+    /** Collapsed at first when the frame's first measured width is below this many px, unless `collapsed`, `defaultCollapsed`, or a persisted viewer choice says otherwise (#1820). */
+    defaultCollapsedBelow?: number | undefined;
     /** Told each time the pane collapses or opens. */
     onCollapsedChange?: ((collapsed: boolean) => void) | undefined;
     /** Whether the viewer's own collapse or opening of it outlives a reload: `none` by default. What the frame does for lack of room is never kept. */
@@ -367,6 +369,8 @@ function pxOf(size: string): number | undefined {
 interface PaneCollapse {
     /** Whether it is collapsed — never, for a pane that does not collapse. */
     readonly collapsed: boolean;
+    /** Whether the viewer already has a persisted choice (or toggled the pane during this mount). */
+    readonly persisted: boolean;
     /**
      * Collapses or opens it: its own state, and its host told. The viewer's
      * change persists, when the pane persists; the frame's own does not.
@@ -393,7 +397,12 @@ function usePaneCollapse(key: string, dock: BuilderFrameDock | undefined, onHost
     // The viewer's last choice, kept for a persisted pane (platform/kept.ts) and read before the pane's first draw.
     const choice = useMemo(() => persist === "none" ? undefined
         : kept(`${key}.dock.collapsed`, keptFlag, { where: persist === "session" ? "tab" : "browser" }), [key, persist]);
-    const [own, setOwn] = useState<boolean>(() => prop ?? choice?.read() ?? dock?.defaultCollapsed ?? false);
+    const persisted = useRef(false);
+    const [own, setOwn] = useState<boolean>(() => {
+        const stored = choice?.read();
+        persisted.current = stored !== undefined;
+        return prop ?? stored ?? dock?.defaultCollapsed ?? false;
+    });
     const ownRef = useRef(own);
     ownRef.current = own;
     const onHostRef = useRef(onHost);
@@ -405,11 +414,12 @@ function usePaneCollapse(key: string, dock: BuilderFrameDock | undefined, onHost
         onHostRef.current(prop);
     }, [prop]);
     const set = useCallback((next: boolean, by: "viewer" | "frame") => {
+        if (by === "viewer") persisted.current = true;
         setOwn(next);
         if (by === "viewer" && prop === undefined) choice?.write(next);
         if (onChange) queueMicrotask(() => onChange(next));
     }, [prop, choice, onChange]);
-    return { collapsed: dock !== undefined && dock.collapsible !== false && own, set };
+    return { collapsed: dock !== undefined && dock.collapsible !== false && own, persisted: persisted.current, set };
 }
 
 /**
@@ -678,10 +688,26 @@ export function BuilderFrame(props: BuilderFrameProps) {
     // again. Then, on the states as they will stand, one overlay pane is open
     // at a time: the one opened last.
     const placed = useRef<PanePlacements>({ start: undefined, end: undefined });
+    // Whether each pane's width-based opening default (`defaultCollapsedBelow`) has been decided on first measure (#1820).
+    const defaultBelowApplied = useRef<Record<Side, boolean>>({ start: false, end: false });
     useLayoutEffect(() => {
         const was = placed.current;
         placed.current = placement;
         const collapsed: Record<Side, boolean> = { start: startCollapse.collapsed, end: endCollapse.collapsed };
+        if (measured !== undefined) {
+            for (const side of SIDES) {
+                if (defaultBelowApplied.current[side]) continue;
+                const dock = dockOf(side);
+                if (dock === undefined) continue;
+                defaultBelowApplied.current[side] = true;
+                if (dock.collapsible !== false && dock.defaultCollapsedBelow !== undefined
+                    && dock.collapsed === undefined && dock.defaultCollapsed === undefined
+                    && !collapseOf(side).persisted && measured.width < dock.defaultCollapsedBelow && !collapsed[side]) {
+                    collapsed[side] = true;
+                    collapseOf(side).set(true, "frame");
+                }
+            }
+        }
         for (const side of SIDES) {
             const dock = dockOf(side);
             if (dock === undefined || modeOf(dock) !== "auto") continue;
@@ -701,8 +727,8 @@ export function BuilderFrame(props: BuilderFrameProps) {
             autoClosed.current.delete(close);
             collapseOf(close).set(true, "frame");
         }
-        // eslint-disable-next-line react-hooks/exhaustive-deps -- a change of place or of a pane's state is what this answers.
-    }, [placement.start, placement.end, startCollapse.collapsed, endCollapse.collapsed]);
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- a change of width, place or a pane's state is what this answers.
+    }, [measured?.width, placement.start, placement.end, startCollapse.collapsed, endCollapse.collapsed]);
 
     /** The overlay pane that is open, if one is. */
     const openOverlay = SIDES.find((side) => placement[side] === "overlay" && dockOf(side) !== undefined && !collapseOf(side).collapsed);
