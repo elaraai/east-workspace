@@ -1076,6 +1076,13 @@ describe("an event its kind's `locked` holds where it is (#1541, U9)", () => {
         const edits = () => end.querySelector<HTMLFieldSetElement>("[data-inspector-edits]")!;
         expect(end.querySelector("[data-inspector-locked]")?.textContent).toBe("LockedIt can't be moved, changed or deleted.");
         expect(edits().disabled).toBe(true);
+        // Hovering Duplicate while locked explains why it is off (#1815).
+        const dupWrap = end.querySelector<HTMLElement>("[data-inspector-disabled]")!;
+        fireEvent.pointerEnter(dupWrap, { pointerType: "mouse" });
+        fireEvent.pointerMove(dupWrap, { pointerType: "mouse" });
+        fireEvent.pointerOver(dupWrap, { pointerType: "mouse" });
+        await waitFor(() => expect(document.querySelector('[data-inspector-tip="duplicate"]')?.textContent).toBe("Locked: can't be duplicated"));
+        fireEvent.pointerLeave(dupWrap, { pointerType: "mouse" });
         // The Delete key takes nothing either.
         fireEvent.keyDown(bar(c, "J-1003")!, { key: "Delete" });
         await settle();

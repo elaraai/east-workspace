@@ -21,13 +21,13 @@
  * @packageDocumentation
  */
 
-import { ArrayType, East, IntegerType, StringType, variant } from "@elaraai/east";
+import { ArrayType, East, IntegerType, SetType, StringType, variant } from "@elaraai/east";
 import { Reactive, Slice, UIComponentType } from "@elaraai/east-ui";
 import { Data, Plan, Record, Schedule, ui } from "@elaraai/e3-ui";
 import e3 from "@elaraai/e3";
 import {
     LAB_FIRST_BAY, LAB_FIRST_CREW, LAB_FIRST_HALL, LAB_FIRST_PRESS, LAB_HALLS, LAB_HALL_BAYS, LAB_HALL_CREWS, LAB_HALL_PRESSES, LAB_NOW,
-    LabHall, LabHalls, LabMachine, LabSteps,
+    LabHall, LabHalls, LabMachine, LabStepId, LabSteps,
 } from "./types.ts";
 
 /** The works' sites: what the rail offers to narrow the halls by. */
@@ -105,6 +105,19 @@ const steps = e3.record("lab_steps", LabSteps, {
         // The steps' patch door: every Save commits through it.
         patch: mutation.patch(),
     }),
+});
+
+/** A new step's key: under `COPY`, past every `COPY` step known taken, so Duplicate makes one on any step (#1815). */
+const newStepKey = East.function([SetType(LabStepId)], LabStepId, (_$, taken) => {
+    const next = taken.reduce((_$2, highest, key) => key.match({
+        job: (_$3, job) => job.order.equal("COPY").ifElse(
+            () => job.n.greater(highest).ifElse(() => job.n, () => highest),
+            () => highest,
+        ),
+        shift: () => highest,
+        drop: () => highest,
+    }), 0n).add(1n);
+    return variant("job", { order: "COPY", n: next });
 });
 
 /**
@@ -189,7 +202,7 @@ const planLab = ui("plan_lab", [], East.function([], UIComponentType, (_$) => (
                         },
                     },
                 }, {
-                    state: "state", entries: stepEntries, source: "step",
+                    state: "state", entries: stepEntries, source: "step", newKey: newStepKey,
                     locked: (step) => step.state.hasTag("actual"),
                     fields: { hall: Schedule.field.readonly({ label: "Hall" }) },
                 })}

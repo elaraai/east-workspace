@@ -315,6 +315,10 @@ export interface PlanMessages extends EditingMessages, TimeMessages, PagedLoadin
     inspectorRow: () => string;
     /** One of the gestures on what is selected. */
     inspectorAction: (p: { action: "duplicate" | "delete" }) => string;
+    /** Why Duplicate is off for a locked selection (#1815). */
+    inspectorDuplicateLocked: () => string;
+    /** Why Duplicate is off while edits cannot be recorded (#1815). */
+    inspectorDuplicateBusy: () => string;
     /** A step of the bulk edit's shift in time — `−1 d`, `+1 h`. */
     inspectorShift: (p: { by: -1 | 1; unit: "day" | "hour" }) => string;
     /** The bulk edit's shift in time: its steps' group's name. */
@@ -808,6 +812,8 @@ export const planMessages: PlanMessages = {
     inspectorUnassigned: () => "Unassigned",
     inspectorRow: () => "Row",
     inspectorAction: ({ action }) => (action === "duplicate" ? "Duplicate" : "Delete"),
+    inspectorDuplicateLocked: () => "Locked: can't be duplicated",
+    inspectorDuplicateBusy: () => "Can't duplicate right now",
     inspectorShift: ({ by, unit }) => `${by < 0 ? "−" : "+"}1 ${unit === "day" ? "d" : "h"}`,
     inspectorShiftLabel: () => "Shift",
     inspectorAt: ({ bucket }) => `At ${bucket}`,

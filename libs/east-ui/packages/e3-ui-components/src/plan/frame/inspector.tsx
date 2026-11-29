@@ -114,7 +114,7 @@
 import { ScheduleInspectorHead } from "../../shared/schedule/inspector-head.js";
 import { FOCUS_HOME_PROPS, useFocusHome, viewSubject } from "../../shared/focus-home.js";
 import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Box, chakra, useRecipe, useSlotRecipe, type SystemStyleObject } from "@chakra-ui/react";
+import { Box, chakra, Portal, Tooltip, useRecipe, useSlotRecipe, type SystemStyleObject } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import type { IconName } from "@fortawesome/fontawesome-svg-core";
 import {
@@ -735,14 +735,52 @@ function copiesOf(events: readonly InspectedEvent[], editing: PlanEventEditing):
 }
 
 /**
- * Whether every event can be duplicated: a key is made for each copy — its kind's keys are ones a new key is made of
- * (String or Integer), or its kind gives a rule for one — and none is refused for its key, as the copy of an event
- * whose kind builds each key from its row is: it builds the key of the event it copies.
+ * Why Duplicate is off for the events given (#1815), in plain words: locked,
+ * edits unavailable, no key can be made for a copy (its kind's keys are neither
+ * String nor Integer and no `newKey` is given, or `newKey` failed), or a copy's
+ * built key is another event's. `undefined` when every event can be duplicated.
  */
-function canDuplicate(events: readonly InspectedEvent[], editing: PlanEventEditing | undefined): boolean {
-    if (editing === undefined) return false;
-    const { changes } = copiesOf(events, editing);
-    return changes.length === events.length && editing.keyRefusalOf(changes) === undefined;
+function duplicateRefusal(
+    events: readonly InspectedEvent[], editing: PlanEventEditing | undefined, writable: boolean, locked: boolean, m: PlanWords["m"],
+): string | undefined {
+    if (locked) return m.inspectorDuplicateLocked();
+    if (!writable || editing === undefined || events.length === 0) return m.inspectorDuplicateBusy();
+    const minted = new Set<string>();
+    const changes: PlanEventChange[] = [];
+    for (const event of events) {
+        const id = editing.mint(event.kind.key, event.item.key, minted);
+        if (id === undefined) {
+            const refused = editing.keyRefusal();
+            return refused !== undefined
+                ? m.keyRefused({ kind: refused.name, why: refused.why })
+                : m.keyRefused({ kind: event.kind.name, why: { failed: true } });
+        }
+        minted.add(id);
+        changes.push({ kind: event.kind.key, id, row: event.row, created: true });
+    }
+    const refused = editing.keyRefusalOf(changes);
+    return refused === undefined ? undefined : m.keyRefused({ kind: refused.name, why: refused.why });
+}
+
+/** Duplicate: a plain button when on; when off, wrapped in a hoverable span whose tooltip says why (#1815). */
+function DuplicateButton({ css, label, refusal, onClick }: {
+    css: SystemStyleObject; label: string; refusal: string | undefined; onClick: () => void;
+}) {
+    const control = (
+        <chakra.button type="button" css={css} disabled={refusal !== undefined} data-inspector-action="duplicate" onClick={onClick}>
+            {label}
+        </chakra.button>
+    );
+    if (refusal === undefined) return control;
+    return (
+        <Tooltip.Root openDelay={250}>
+            <Tooltip.Trigger asChild>
+                {/* A span holds the hover: a disabled button takes no pointer events, and the tooltip says why Duplicate is off. */}
+                <span data-inspector-disabled="">{control}</span>
+            </Tooltip.Trigger>
+            <Portal><Tooltip.Positioner><Tooltip.Content data-inspector-tip="duplicate">{refusal}</Tooltip.Content></Tooltip.Positioner></Portal>
+        </Tooltip.Root>
+    );
 }
 
 /**
@@ -1019,10 +1057,9 @@ function OneEvent({ event, keys, words, styles, counts, chrome, selection, links
                         kind={kind.key} events={chrome.inspect.events} editing={editing} writes={writes} />
                 )}
                 <Box css={styles.actions} data-inspector-actions="">
-                    <chakra.button type="button" css={button({ variant: "outline", size: "xs" })} disabled={!canDuplicate([event], editing)}
-                        data-inspector-action="duplicate" onClick={() => { if (writes.current) duplicateEvents([event], editing, chrome, selection.row); }}>
-                        {m.inspectorAction({ action: "duplicate" })}
-                    </chakra.button>
+                    <DuplicateButton css={button({ variant: "outline", size: "xs" })} label={m.inspectorAction({ action: "duplicate" })}
+                        refusal={duplicateRefusal([event], editing, writable, item.locked, m)}
+                        onClick={() => { if (writes.current) duplicateEvents([event], editing, chrome, selection.row); }} />
                     <chakra.button type="button" css={button({ variant: "outline", size: "xs" })} data-inspector-action="delete"
                         onClick={() => { if (writes.current) deleteEvents([event], editing, chrome, links); }}>
                         {m.inspectorAction({ action: "delete" })}
@@ -1292,10 +1329,9 @@ function SeveralEvents({ events: selected, kinds, landings, words, styles, chrom
                     </Box>
                 </Box>
                 <Box css={styles.actions} data-inspector-actions="">
-                    <chakra.button type="button" css={button({ variant: "outline", size: "xs" })} disabled={!canDuplicate(events, editing)}
-                        data-inspector-action="duplicate" onClick={() => { if (writable) duplicateEvents(events, editing, chrome, selection.row); }}>
-                        {m.inspectorAction({ action: "duplicate" })}
-                    </chakra.button>
+                    <DuplicateButton css={button({ variant: "outline", size: "xs" })} label={m.inspectorAction({ action: "duplicate" })}
+                        refusal={duplicateRefusal(events, editing, writable, events.length === 0 && locked > 0, m)}
+                        onClick={() => { if (writable) duplicateEvents(events, editing, chrome, selection.row); }} />
                     <chakra.button type="button" css={button({ variant: "outline", size: "xs" })} data-inspector-action="delete"
                         onClick={() => { if (writable) deleteEvents(events, editing, chrome, links, selected.filter((event) => event.item.locked)); }}>
                         {m.inspectorAction({ action: "delete" })}
