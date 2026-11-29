@@ -127,7 +127,7 @@ import { PlanEventItemType, ScheduleResourceRefType, planHideId, type PlanEventD
 import { parseEventRef, printEventRef } from "../../shared/schedule/event-ref.js";
 import {
     BannerView, EastChakraComponent, FieldForm, fieldBreachIssue, fieldBreachText, fieldBreaches, fieldFormMessages, getSomeorUndefined, useDataStable, useTrackedEvaluation,
-    type BuilderFrameDock, type FieldOption,
+    type BuilderFrameDock, type FieldOption, type TickFormatOpt,
 } from "@elaraai/east-ui-components";
 import { FrameDrawer, PlaceholderShape } from "@elaraai/east-ui-components/internal";
 import { breachTone } from "../../shared/bounds.js";
@@ -683,9 +683,12 @@ function groupOf(row: PlanRowValue, inspect: PlanChrome["inspect"]): string | un
     return undefined;
 }
 
-/** How long minutes run, in hours to one place — `26.5`. */
+/** Whole hours — `11,726`, consistent with the whole counts beside it (#1818). */
+const WHOLE_HOURS: TickFormatOpt = variant("number", { minimumFractionDigits: some(0n), maximumFractionDigits: some(0n), signDisplay: none });
+
+/** How long minutes run, in whole hours through the app's formatter — `27`. */
 function hoursText(minutes: number, w: PlanWords): string {
-    return w.number(Math.round(minutes / 6) / 10);
+    return w.value(minutes <= 0 ? 0 : minutes / 60, WHOLE_HOURS);
 }
 
 // ============================================================================

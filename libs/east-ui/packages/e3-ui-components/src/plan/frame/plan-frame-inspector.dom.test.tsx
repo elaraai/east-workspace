@@ -263,6 +263,22 @@ describe("the inspector (#1197, PB38–PB41, PB60)", () => {
         expect(pane(container).querySelectorAll("li")).toHaveLength(3);
     });
 
+    test("hours in the inspector always use one whole-number format, never mixing decimals beside whole counts (#1818)", async () => {
+        // Extend J-1001 by 48 minutes (+0.8 h): total becomes 349.8 h and Press A1's 33.8 h.
+        const jobs = new Map(ex.planPrintJobs.default as ReadonlyMap<string, ValueTypeOf<typeof ex.PrintJob>>);
+        const j1001 = jobs.get("J-1001")!;
+        const end = j1001.end.type === "some" ? j1001.end.value : FIRST;
+        jobs.set("J-1001", { ...j1001, end: some(new Date(end.getTime() + 48 * 60_000)) });
+        await h.commit(ex.planPrintJobs, jobs);
+        const { container } = await h.mount(ex.planPrintWorks);
+        await settle();
+        expect(["events", "hours", "backlog"].map((name) => stat(container, name))).toEqual(["60", "350", "8"]);
+        // A row's hours fact uses the same whole-number format too.
+        fireEvent.click(container.querySelector(`${rowAt(A1_MARKS)} [role="rowheader"]`)!);
+        await settle();
+        expect(["events", "hours"].map((name) => fact(container, name))).toEqual(["7", "34"]);
+    });
+
     test("one event: its kind, its title, when it runs, its facts and its kind's form, the fields its state and lane read left to their lines, its quantity in the form — every edit control on, in one fieldset (PB38, #1194, #1680's review)", async () => {
         const { container } = await h.mount(ex.planPrintWorks);
         await settle();
