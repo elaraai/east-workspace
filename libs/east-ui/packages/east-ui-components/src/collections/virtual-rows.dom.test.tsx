@@ -1434,3 +1434,89 @@ describe("VirtualRows — the unbounded frame's offset observer", () => {
         }
     });
 });
+
+describe("VirtualRows — mountHeight while host bound is undecided (#1805)", () => {
+    const sizes150 = Array.from({ length: 150 }, () => 88);
+
+    test("unbounded below scale with mountHeight={0} mounts no rows while keeping every row's extent", () => {
+        const mounted: number[] = [];
+        const frame = (mountHeight: number | undefined, watching: boolean) => (
+            <ChakraProvider value={system}>
+                <VirtualRows
+                    height={undefined}
+                    maxHeight={undefined}
+                    count={sizes150.length}
+                    sizes={sizes150}
+                    measureRows={false}
+                    virtualizeUnboundedAt={400}
+                    mountHeight={mountHeight}
+                    onRangeChange={watching ? () => undefined : undefined}
+                    renderRow={(i) => { mounted.push(i); return <div data-row={i}>row {i}</div>; }}
+                />
+            </ChakraProvider>
+        );
+        // Inline (not watching): 0 rows mounted, full extent preserved on box.
+        const { container, rerender, unmount } = render(frame(0, false));
+        expect(mounted).toEqual([]);
+        expect(container.querySelectorAll("[data-row]")).toHaveLength(0);
+        const box = container.querySelector<HTMLElement>("[data-virtual-extent]")!;
+        expect(Number(box.getAttribute("data-virtual-extent"))).toBe(150 * 88);
+        expect(box.style.minHeight).toBe(`${150 * 88}px`);
+
+        // mountHeight={200}: mounts only the rows from the top filling 200px (ceil(200 / 88) = 3).
+        rerender(frame(200, false));
+        expect(container.querySelectorAll("[data-row]")).toHaveLength(3);
+        expect(Number(box.getAttribute("data-virtual-extent"))).toBe(150 * 88);
+
+        // Cleared once unbounded is confirmed: all 150 rows mount in flow.
+        rerender(frame(undefined, false));
+        expect(container.querySelectorAll("[data-row]")).toHaveLength(150);
+        unmount();
+
+        // Watching (paged below scale): mountHeight={0} mounts 0 rows and keeps full extent.
+        mounted.length = 0;
+        const watched = render(frame(0, true));
+        expect(mounted).toEqual([]);
+        expect(watched.container.querySelectorAll("[data-row]")).toHaveLength(0);
+        const watchedBox = watched.container.querySelector<HTMLElement>("[data-virtual-extent]")!;
+        expect(Number(watchedBox.getAttribute("data-virtual-extent"))).toBe(150 * 88);
+        expect(watchedBox.style.minHeight).toBe(`${150 * 88}px`);
+    });
+
+    test("mountHeight is ignored when bounded or at scale", () => {
+        const bounded = render(
+            <ChakraProvider value={system}>
+                <VirtualRows
+                    height="200px"
+                    maxHeight={undefined}
+                    count={50}
+                    sizes={Array.from({ length: 50 }, () => ROW_H)}
+                    measureRows={false}
+                    mountHeight={0}
+                    renderRow={(i) => <div data-row={i}>row {i}</div>}
+                />
+            </ChakraProvider>,
+        );
+        expect(bounded.container.querySelectorAll("[data-row]").length).toBeGreaterThan(0);
+        bounded.unmount();
+
+        const atScale = render(
+            <ChakraProvider value={system}>
+                <div style={{ overflowY: "auto", height: "200px" }}>
+                    <VirtualRows
+                        height={undefined}
+                        maxHeight={undefined}
+                        count={500}
+                        sizes={Array.from({ length: 500 }, () => ROW_H)}
+                        measureRows={false}
+                        virtualizeUnboundedAt={400}
+                        mountHeight={0}
+                        renderRow={(i) => <div data-row={i}>row {i}</div>}
+                    />
+                </div>
+            </ChakraProvider>,
+        );
+        expect(atScale.container.querySelector('[data-virtual-rows="ancestor"]')).toBeTruthy();
+        expect(atScale.container.querySelectorAll("[data-row]").length).toBeGreaterThan(0);
+    });
+});

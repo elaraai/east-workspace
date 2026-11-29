@@ -806,6 +806,15 @@ interface VirtualRowsBaseProps {
      * A collection passes {@link VIRTUALIZE_UNBOUNDED_AT}.
      */
     virtualizeUnboundedAt?: number | undefined;
+    /**
+     * How tall an UNBOUNDED frame below scale mounts its rows while its host
+     * has not yet said whether it bounds the frame (#1805): the rows' box
+     * keeps every row's estimated height (`min-height` and
+     * `data-virtual-extent`) so the host measures the whole canvas, while only
+     * the rows from the top that fill this height mount (`0` mounts none).
+     * Omit to mount every row in flow; ignored once bounded or at scale.
+     */
+    mountHeight?: number | undefined;
 }
 
 /** The frame's props: the rows' heights come EITHER as an estimate per row OR
@@ -1197,7 +1206,7 @@ export function VirtualRows(props: VirtualRowsProps): ReactNode {
         header, sticky, sections, footer, overlay, count, estimateSize, sizes, getItemKey, anchorable, startStays = false, runs, renderRow, measureRows = true,
         overscan = 4, minWidth, headerZIndex = 3, onScroll, rootCss, rootProps, fillParent, scrollElRef,
         scrollToIndex, scrollNonce, scrollAlign = "center", onRangeChange, sizeVersion,
-        virtualizeUnboundedAt, onAnchorChange, restoreAnchor, rowsProps, rowsRef, onViewport,
+        virtualizeUnboundedAt, mountHeight, onAnchorChange, restoreAnchor, rowsProps, rowsRef, onViewport,
     } = props;
     const h = parseCssSize(props.height);
     const mh = parseCssSize(props.maxHeight);
@@ -1742,8 +1751,27 @@ export function VirtualRows(props: VirtualRowsProps): ReactNode {
         return () => ro.disconnect();
     }, [headerEl, bounded]);
 
-    // Every row, in flow — an unbounded frame below scale mounts them all.
-    const everyRow = () => Array.from({ length: count }, (_unused, i) => (
+    // While an unbounded frame below scale does not yet know whether its host
+    // bounds it (#1805), keep every row's height on the rows' box so the host
+    // measures the whole canvas, while mounting only the rows that fill
+    // `mountHeight` (`0` mounts none).
+    const capped = !bounded && !atScale && mountHeight !== undefined;
+    let cappedTotal = 0;
+    let cappedCount = 0;
+    if (capped) {
+        for (let i = 0; i < count; i++) cappedTotal += estimate(i);
+        if (mountHeight > 0) {
+            let y = 0;
+            while (cappedCount < count && y < mountHeight) {
+                y += estimate(cappedCount);
+                cappedCount++;
+            }
+        }
+    }
+
+    // Rows in flow — an unbounded frame below scale mounts them all, or those
+    // within `mountHeight` while undecided.
+    const rowsInFlow = (n: number) => Array.from({ length: n }, (_unused, i) => (
         <RowContent key={getItemKey !== undefined ? getItemKey(i) : i} index={i} render={renderRow} />
     ));
 
@@ -1751,14 +1779,18 @@ export function VirtualRows(props: VirtualRowsProps): ReactNode {
     // grow-to-content flow (no scroll, no virtualization) so content-sized
     // output is unchanged.
     if (!bounded && !watching) {
+        const wrap = capped || overlay !== undefined || rowsProps !== undefined || rowsRef !== undefined;
         return (
             <RowsScrollContext.Provider value={rowsScroll}>
                 <Box {...rootProps} ref={rootRef} css={rootCss}>
                     {header}
-                    {overlay === undefined && rowsProps === undefined && rowsRef === undefined ? everyRow() : (
+                    {!wrap ? rowsInFlow(count) : (
                         // The overlay's box: the rows, and nothing else.
-                        <Box ref={setRows} position={overlay !== undefined ? "relative" : undefined} {...rowsProps}>
-                            {everyRow()}{overlay}
+                        <Box ref={setRows} position={overlay !== undefined ? "relative" : undefined}
+                            style={capped ? { minHeight: `${cappedTotal}px` } : undefined}
+                            minWidth={capped ? minWidth : undefined}
+                            data-virtual-extent={capped ? cappedTotal : undefined} {...rowsProps}>
+                            {rowsInFlow(capped ? cappedCount : count)}{overlay}
                         </Box>
                     )}
                     {footer}
@@ -1880,8 +1912,10 @@ export function VirtualRows(props: VirtualRowsProps): ReactNode {
                     {header !== undefined && <Box ref={setHeaderEl}>{header}</Box>}
                     {atScale ? virtualWindow() : (
                         <Box ref={setRows} position={overlay !== undefined ? "relative" : undefined}
-                            data-virtual-extent={total} {...rowsProps}>
-                            {everyRow()}
+                            style={capped ? { minHeight: `${cappedTotal}px` } : undefined}
+                            minWidth={capped ? minWidth : undefined}
+                            data-virtual-extent={capped ? cappedTotal : total} {...rowsProps}>
+                            {rowsInFlow(capped ? cappedCount : count)}
                             {overlay}
                         </Box>
                     )}

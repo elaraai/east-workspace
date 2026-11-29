@@ -36,7 +36,7 @@
  * colour is the tile's own style, over every look the recipe gives it.
  */
 
-import { Fragment, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
+import { Fragment, useMemo, type CSSProperties, type ReactNode } from "react";
 import { useChakraContext } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import {
@@ -58,7 +58,7 @@ import { BucketCell, type BucketCellTile } from "./BucketCell.js";
 import { usePlanMovable } from "../edit/movable.js";
 import { laneBand, laneRooms, laneSpan } from "./lanes.js";
 import { dayRoom } from "./bucket-slots.js";
-import { useLaidOutSize } from "../../shared/use-laid-out-size.js";
+import { usePlanPlotWidth } from "../root/plot-width.js";
 import type { PlanMovable } from "../edit/store.js";
 import type { PlanBucket } from "../scale.js";
 import type { PlanInstantValue } from "../instant.js";
@@ -93,6 +93,8 @@ export interface BucketsRowProps {
     rowId: PlanRowId;
     kind: BucketsKindValue;
     styles: Styles;
+    /** The plot cell's height, in px (exact from Plan geometry, #1806). */
+    height: number;
     /** How its tiles move (#825) — `undefined` when they do not. */
     move?: PlanRowMove | undefined;
 }
@@ -204,7 +206,7 @@ function EventChip({ ev, styles, rowKey, rowId, ctx, bucket, lane, move, folded,
 }
 
 /** The bucket-row plot content — the day × lane cells, their tiles in slots (#1735). */
-export function BucketsRow({ rowKey, rowId, kind, styles, ctx, move }: BucketsRowProps) {
+export function BucketsRow({ rowKey, rowId, kind, styles, height, ctx, move }: BucketsRowProps) {
     const scale = usePlanScale();
     const dispatch = usePlanDispatch();
     const words = usePlanWords();
@@ -212,11 +214,12 @@ export function BucketsRow({ rowKey, rowId, kind, styles, ctx, move }: BucketsRo
     const slot = useSlotClass();
     const lanes = kind.lanes;
     const laneCount = Math.max(1, lanes.length);
-    // The plot as laid out, before the browser paints (#1735): every cell's edge on one of its whole pixels.
-    const measureRef = useRef<HTMLDivElement | null>(null);
-    const size = useLaidOutSize(measureRef, true);
+    // The plot's width, measured once on the ruler track (#1806), and its exact height from Plan geometry:
+    // every cell's edge on one of its whole pixels (#1735).
+    const width = usePlanPlotWidth();
     // The plot is its row less the row's rule: the lanes share the row's height.
-    const rooms = useMemo(() => (size === undefined ? undefined : laneRooms(size.height + 1, laneCount)), [size, laneCount]);
+    const rooms = useMemo(() => (width === undefined || height <= 0 ? undefined : laneRooms(height + geometry.rule, laneCount)),
+        [width, height, geometry.rule, laneCount]);
     // Lane key → index; absent/unknown lane ⇒ the full-cell mixed grammar.
     const laneIndex = (lane: LaneRef): number | undefined => {
         if (lanes.length === 0 || lane.type === "none") return undefined;
@@ -288,8 +291,8 @@ export function BucketsRow({ rowKey, rowId, kind, styles, ctx, move }: BucketsRo
     // end rounded to a whole pixel of the plot — and from its lane's top through its room; a tile stands centred in it,
     // on a whole pixel. Unmeasured (jsdom), by their shares of the plot.
     const cellX = (b: PlanBucket): CSSProperties => {
-        if (size === undefined) return { left: `${b.x0 * 100}%`, width: `calc(${(b.x1 - b.x0) * 100}% - 1px)` };
-        const room = dayRoom(b.x0, b.x1, size.width);
+        if (width === undefined) return { left: `${b.x0 * 100}%`, width: `calc(${(b.x1 - b.x0) * 100}% - 1px)` };
+        const room = dayRoom(b.x0, b.x1, width);
         return { left: `${room.left}px`, width: `${room.width}px` };
     };
     const laneY = (li: number, span: number = 1): CSSProperties => {
@@ -337,7 +340,7 @@ export function BucketsRow({ rowKey, rowId, kind, styles, ctx, move }: BucketsRo
                     folds={events.length > 0 && ctx !== true}
                     // The day's pitch in whole pixels — its room and its rule — so every tile stands 2px inside its rules,
                     // whichever way the day's edges round.
-                    pitch={size === undefined ? undefined : dayRoom(b.x0, b.x1, size.width).width + 1}
+                    pitch={width === undefined ? undefined : dayRoom(b.x0, b.x1, width).width + 1}
                     frac={b.x0} bucket={scale.bucketText(b)} lane={caption} words={words}
                     onClick={() => dispatch({ t: "row.select", key: rowKey })} />
             </Fragment>
@@ -350,9 +353,7 @@ export function BucketsRow({ rowKey, rowId, kind, styles, ctx, move }: BucketsRo
     // cell draws no wash of its own (#1735): the rules under the row are the
     // grid, so a cell mounts only where content or a marker is — a lane's
     // caption is its gutter line's (#1680's review), never a cell's.
-    const cells: ReactNode[] = [
-        <div key="measure" ref={measureRef} className={slot(styles.cellsMeasure)} data-plan-cells-measure="" aria-hidden="true" />,
-    ];
+    const cells: ReactNode[] = [];
     const mountBucket = (b: PlanBucket) => {
         const bi = b.index;
         const full = fullCellEvents.get(bi);

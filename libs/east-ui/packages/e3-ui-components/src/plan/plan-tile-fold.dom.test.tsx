@@ -117,7 +117,7 @@ beforeEach(() => {
     watched.length = 0;
     (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = IntersectionObserverStub;
     Element.prototype.getBoundingClientRect = function (this: Element) {
-        const { width, height } = this.matches("[data-plan-cells-measure]") ? plot : { width: 0, height: 0 };
+        const { width, height } = this.matches("[data-plan-ruler-track]") ? plot : { width: 0, height: 0 };
         return { x: 0, y: 0, left: 0, top: 0, right: width, bottom: height, width, height, toJSON: () => ({}) } as DOMRect;
     };
     (globalThis as { ResizeObserver?: unknown }).ResizeObserver = class {
@@ -136,11 +136,11 @@ afterEach(() => {
     delete (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver;
 });
 
-/** The plot has resized: the rows' measures hear it, as the layout would tell them. */
+/** The plot has resized: the ruler track's observer hears it, as the layout would tell it (#1806). */
 const resized = async () => {
     await act(async () => {
         for (const { callback, targets } of observers) {
-            const measured = targets.filter((el) => el.matches("[data-plan-cells-measure]"));
+            const measured = targets.filter((el) => el.matches("[data-plan-ruler-track]"));
             if (measured.length > 0) callback(measured.map((target) => ({ target })));
         }
     });
@@ -190,6 +190,30 @@ describe("a bucket cell's tiles in its slots (#1735)", () => {
         expect(placesOf(container, "3:0")).toEqual([["d", "2px", "127px"]]);
         const cell = cellAt(container, "1:0").style;
         expect([cell.left, cell.width, cell.top, cell.height, cell.getPropertyValue("--plan-tile-top")]).toEqual(["132px", "131px", "0px", "24px", "2px"]);
+        // Measured once on the ruler track, never per-row (#1806).
+        expect(container.querySelector("[data-plan-cells-measure]")).toBeNull();
+    });
+
+    test("a multi-lane buckets row places each lane from geometry height and ruler track width, with zero per-row layout reads (#1806)", () => {
+        const laned = planRow("van", variant("buckets", {
+            lanes: [
+                { key: "am", label: some("AM") },
+                { key: "pm", label: some("PM") },
+            ],
+            markers: [],
+            events: [
+                { ...tile("a", 1, "AM-1"), lane: some("am") },
+                { ...tile("b", 1, "PM-1"), lane: some("pm") },
+            ],
+        }));
+        const { container } = renderPlan("plan-1806-lanes", laned);
+        const am = cellAt(container, "1:0").style;
+        const pm = cellAt(container, "1:1").style;
+        expect([am.top, am.height, am.left, am.width]).toEqual(["0px", "24px", "132px", "131px"]);
+        expect([pm.top, pm.height, pm.left, pm.width]).toEqual(["25px", "24px", "132px", "131px"]);
+        const svg = container.querySelector(`${rowSel("van")} [data-plan-gridsep] svg`)!;
+        expect([svg.getAttribute("width"), svg.getAttribute("height")]).toEqual([String(12 * 132), "49"]);
+        expect(svg.querySelector("[data-plan-lane-rules]")?.getAttribute("d")).toBe(`M0 24.5H${12 * 132}`);
     });
 
     test("five or more: three tiles and a +n in the last quarter, named for what it holds and where", () => {

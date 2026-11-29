@@ -173,6 +173,7 @@ import { usePlanKeptRoot } from "./root/kept.js";
 import { NONE_HIDDEN, hidesRow, type PlanRowsHidden } from "./frame/hidden.js";
 import type { PlanCanvasParts, PlanSessionBanner } from "./root/chrome.js";
 import { useHostBound } from "./root/host-bound.js";
+import { PlanPlotWidthContext, createPlanPlotWidth } from "./root/plot-width.js";
 import { usePlanExpand, usePlanFocus } from "./root/focus.js";
 import { groupEndsOf, usePlanBody, usePlanRangeReport, usePlanScrollTarget } from "./root/body.js";
 import { PlanFocusBandRow, PlanLaneBandRow, PlanStickyParent, renderPlanRow, type PlanRowContext } from "./root/rows.js";
@@ -1087,9 +1088,10 @@ export function usePlanCanvas({
     // the spacer, and never scrolls. With none, a host that gives the frame a
     // height bounds the canvas the same way (`root/host-bound.ts`); one that
     // gives none lets it grow with its rows, and main with it.
+    const hasBody = scale !== undefined;
     const declaredBound = height !== undefined || maxHeight !== undefined;
-    const hostBound = useHostBound(focusBodyRef, declaredBound);
-    const frameFills = declaredBound || hostBound;
+    const hostBound = useHostBound(focusBodyRef, declaredBound, hasBody);
+    const frameFills = declaredBound || hostBound.bounded;
 
     // ── The drag-target role ──────────────────────────────────────────────
     // A drop is a draft of the editing session (#880): the canvas is a target
@@ -1234,6 +1236,17 @@ export function usePlanCanvas({
         });
     }, [focusCtx, laneFamily, focusVisibleKeys, plotPx, data.links, index, linkedElementOf, scale, gutterW, geometry]);
     const body = usePlanBody(visible, index, derived, paging, focusCtx, heightCtx, dense, chartsExpanded, placed, lanes?.plan.bands);
+    // Re-check whether the host bounds the canvas whenever the rows' total
+    // height moves (#1805), before paint: paged windows landing into a bounded
+    // host switch to bounded in the same commit without waiting on ResizeObserver.
+    const bodyExtent = useMemo(() => body.heights.reduce((sum, h) => sum + h, 0), [body.heights]);
+    const checkHostBound = hostBound.check;
+    const seenExtent = useRef(bodyExtent);
+    useLayoutEffect(() => {
+        if (seenExtent.current === bodyExtent) return;
+        seenExtent.current = bodyExtent;
+        if (!frameFills && hasBody) checkHostBound();
+    }, [bodyExtent, frameFills, hasBody, checkHostBound]);
     const target = usePlanScrollTarget(body.items, index, derived, scroll);
     // The rows' pitch where a run stands for rows not read yet (#1398, CL2): the height most resident rows draw at —
     // a two-line row's 42, a span row's 32 — else the default row's.
@@ -1987,7 +2000,6 @@ export function usePlanCanvas({
         const at = document.activeElement;
         if (focusIn.current && (at === null || at === document.body)) keep(controller.getSnapshot().nav.active ?? undefined);
     });
-    const hasBody = scale !== undefined;
     useEffect(() => {
         const bodyEl = focusBodyRef.current;
         if (bodyEl === null) return undefined;
@@ -2199,11 +2211,15 @@ export function usePlanCanvas({
     const boundsReader =kinds.length > 0 && eventRange !== undefined
         ? <PlanBoundsReader kinds={kinds} editing={eventEditing} range={eventRange} cells={cellsRead} hidden={hidden ?? NONE_HIDDEN} onBreaches={setBreaches} />
         : null;
+    // The canvas's laid-out plot width, measured once on the ruler track (#1806):
+    // rows subscribe directly so scrolling mounts pay zero per-row layout reads.
+    const [plotWidth] = useState(createPlanPlotWidth);
     const provide = (children: ReactNode): ReactNode => {
         const provided = (
             <PlanWordsContext.Provider value={words}>
             <PlanControllerContext.Provider value={controller}>
             <PlanGeometryContext.Provider value={geometry}>
+            <PlanPlotWidthContext.Provider value={plotWidth}>
             <PlanScaleContext.Provider value={scale ?? null}>
             <PlanDispatchContext.Provider value={controller.dispatch}>
             <PlanCursorContext.Provider value={cursor}>
@@ -2227,6 +2243,7 @@ export function usePlanCanvas({
             </PlanCursorContext.Provider>
             </PlanDispatchContext.Provider>
             </PlanScaleContext.Provider>
+            </PlanPlotWidthContext.Provider>
             </PlanGeometryContext.Provider>
             </PlanControllerContext.Provider>
             </PlanWordsContext.Provider>
@@ -2575,6 +2592,12 @@ export function usePlanCanvas({
                     height={frameFills ? undefined : height}
                     maxHeight={frameFills ? undefined : maxHeight}
                     fillParent={frameFills}
+                    // While undecided on a host bound (#1805), hold off
+                    // mounting rows beyond main's height — and mount none when
+                    // the rows' extent already clears it, since layout will
+                    // decide bounded vs unbounded before paint.
+                    mountHeight={hostBound.mountHeight === undefined ? undefined
+                        : bodyExtent > hostBound.mountHeight ? 0 : hostBound.mountHeight}
                     // Every body item pins the exact height it gives the
                     // frame in `sizes` — `RowShell` sets `height: {h}px`
                     // from the same `rowHeight()`, a group band or a links

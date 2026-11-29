@@ -297,8 +297,10 @@ export const PlanBodyRow = memo(function PlanBodyRow({
         gutterLegend?: ReactNode;
         railAxis?: ReactNode;
     } = {};
-    // The plot height a chart row scales against (see the chart case).
-    let plotH = h;
+    // The plot height: at rest the row less its rule (a chart's y-scale, a
+    // buckets row's lanes — #1750, #1806); on the focal row of an expand focus,
+    // the band height its own marks keep at the top (`expandRowBand`, #591).
+    const plotH = isFocal ? (bandHeight ?? h) : h - geometry.rule;
     let chartExpanded_ = false;
     switch (kind.type) {
         case "span":
@@ -319,16 +321,6 @@ export const PlanBodyRow = memo(function PlanBodyRow({
             const declaredExpanded = kind.value.height.type === "expanded";
             // Its render open, an expandable chart draws expanded in its band: the expand control is its toggle too.
             chartExpanded_ = declaredExpanded || chartExpanded || (isFocal && kind.value.expandable);
-            // The FOCAL row is tall (natural + render), but its marks live in
-            // the band at the top — `RowShell` mounts `children` inside
-            // `expandRowBand` at `bandHeight` — so the plot's y-scale, its
-            // ref-label gate and the ticks take the BAND height, never
-            // the grown row's. Passing the grown `h` built a ~272px y-scale
-            // that squashed into a ~32px band, opened the ≥48px ref-label
-            // gate on a spark row, and pushed labels + ticks past the band
-            // into the render (#591). At rest it is the plot cell's: the row
-            // less its rule, so a value's px is the px it is drawn at (#1750).
-            plotH = isFocal ? (bandHeight ?? h) : h - geometry.rule;
             // A chart taller than a spark at rest stands its name on the row's first line, never in the middle of the
             // chart's height (#1750). A spark at rest is a row's own lines tall, and keeps them as any row does.
             const gutterTop = chartExpanded_ || kind.value.height.type !== "spark" || v.row.height.type === "some";
