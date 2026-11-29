@@ -1703,8 +1703,8 @@ describe("the print works over plain records (planPrintWorksRecords, #1541 §3)"
     test("a crew's hours by role, child rows keyed by a variant, are typed into and saved through the rows' record", async () => {
         const { c, restore } = await mounted();
         try {
-            // The crews' hours are folded to start: unfolded, each role draws beneath its crew.
-            await act(async () => { fireEvent.click(within(slot(c, "toolbar")!).getByRole("button", { name: "Expand all" })); });
+            // The crews' hours are folded to start under their open group: open Crew 1's hours so each role draws beneath it (#1817).
+            await act(async () => { fireEvent.click(c.querySelector<HTMLElement>(`${rowAt(C1_HOURS)} [data-plan-caret]`)!); });
             await settle();
             const week = new Date("2026-10-05T00:00:00Z");
             const cell = (row: PlanRowId) => [...c.querySelectorAll<HTMLElement>(`${rowAt(row)} [data-cell]`)]

@@ -129,7 +129,11 @@ async function typedCrewHours({ enter = true }: { enter?: boolean } = {}) {
         fireEvent.click([...panel.querySelectorAll<HTMLElement>("button[aria-pressed]")].find((b) => b.getAttribute("aria-label") === `Toggle ${name}`)!);
         await settle();
     }
-    await act(async () => { fireEvent.click(within(slot(c, "toolbar")!).getByRole("button", { name: "Expand all" })); });
+    // The section headers start open while each works starts folded under them, so Collapse all then Expand all unfolds every works (#1817).
+    const fold = () => slot(c, "toolbar")!.querySelector<HTMLElement>("[data-plan-fold-all]")!;
+    await act(async () => { fireEvent.click(fold()); });
+    await settle();
+    await act(async () => { fireEvent.click(fold()); });
     await settle();
     // The first crew's first week of hours in the window, as the generator made it: its works' sum that week is its alone.
     const crews = [...East.compile(ex.generateWorks, [])(0n, 522n).crews.values()];

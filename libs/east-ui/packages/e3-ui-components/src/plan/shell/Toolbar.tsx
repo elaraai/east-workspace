@@ -15,7 +15,8 @@
  * and keeps the same per-row state as the disclosure buttons. There is no
  * Series button: the library's Series tab holds the series (#1195). What the
  * fold toggle leaves stands (#1777): every parent read later arrives so, and
- * while Collapse all stands the toggle says Expand all. The
+ * the toggle says Expand all only when every collapsible parent is folded
+ * (#1817). The
  * overlaps chip (#1198, PB52) counts the pairs of events that overlap in the
  * window; a click selects the first pair, earliest first, and brings it into
  * view.
@@ -135,11 +136,9 @@ function OverlapsChip({ n, short, onSelect }: OverlapsChipProps) {
 export function usePlanToolbarItems(chrome: PlanChrome | undefined, overlaps?: PlanOverlaps | undefined): ReadonlyArray<ToolbarItem | false | undefined> {
     const dispatch = usePlanDispatch();
     const controller = usePlanController();
-    const folded = usePlanSelector(snapshot => {
+    const folded = usePlanSelector(() => {
         const keys = controller.groupKeys();
-        return keys.length === 0
-            ? undefined
-            : snapshot.store.standing === true || snapshot.store.ui.grain === "group" || keys.some(key => snapshot.store.ui.collapsed.has(key));
+        return keys.length === 0 ? undefined : controller.allGroupsFolded(keys);
     });
     const words = usePlanWords();
     const slices = chrome?.slices;

@@ -44,7 +44,7 @@ import { Data } from "@elaraai/e3-ui/internal";
 import * as records from "@elaraai/e3-ui/examples/plan/plan-records";
 import * as planEvents from "@elaraai/e3-ui/examples/plan/plan-events";
 import { act, settle } from "../e3-web-mount.test-utils.js";
-import { planHarness, slot, zoomTo } from "./frame/harness.test-utils.js";
+import { entry, planHarness, rowAt, slot, zoomTo } from "./frame/harness.test-utils.js";
 import { usePlanToolbarItems } from "./shell/Toolbar.js";
 import type { PlanChrome } from "./root/chrome.js";
 import { NOTHING_OVER } from "./root/fallback.js";
@@ -712,5 +712,32 @@ describe("Esc clears the Plan selection from the toolbar too (#1817)", () => {
         await act(async () => { fireEvent.keyDown(fold, { key: "Escape" }); });
         await settle();
         expect(inspectorState()).toBe("none");
+    });
+});
+
+describe("Expand all shows only when everything is folded (#1817, agreed 29 Nov 2026)", () => {
+    test("folding one press keeps the button as Collapse all; Collapse all flips to Expand all; opening one group flips back to Collapse all", async () => {
+        const { container } = await h.mount(planEvents.planPrintWorks);
+        await settle();
+        const fold = () => slot(container, "toolbar")!.querySelector<HTMLElement>("[data-plan-fold-all]")!;
+        expect(fold().getAttribute("aria-label")).toBe("Collapse all");
+        // Fold one press (Press A1): other presses and halls stay open, so the toolbar keeps Collapse all.
+        const a1Caret = slot(container, "main")!.querySelector<HTMLElement>(`${rowAt(entry("presses", "1-presses-a", "a1"))} [data-plan-caret]`)!;
+        await act(async () => { fireEvent.click(a1Caret); });
+        await settle();
+        expect(fold().getAttribute("aria-label")).toBe("Collapse all");
+        // Collapse all folds everything and flips the button to Expand all.
+        await act(async () => { fireEvent.click(fold()); });
+        await settle();
+        expect(fold().getAttribute("aria-label")).toBe("Expand all");
+        // Opening one group flips the button back to Collapse all.
+        const firstGroup = slot(container, "main")!.querySelector<HTMLElement>("[data-plan-group]")!;
+        await act(async () => { fireEvent.click(firstGroup); });
+        await settle();
+        expect(fold().getAttribute("aria-label")).toBe("Collapse all");
+        // Folding that group back by hand makes everything folded again -> Expand all.
+        await act(async () => { fireEvent.click(firstGroup); });
+        await settle();
+        expect(fold().getAttribute("aria-label")).toBe("Expand all");
     });
 });

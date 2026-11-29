@@ -299,15 +299,13 @@ describe("a group's own row counts the events beneath it, on e3 (#1716)", () => 
         await settle();
         expect(band().getAttribute("aria-expanded")).toBe("false");
         expect(countsOf(main, hall)).toEqual(open);
-        // A group folded makes the toolbar's first action Expand all; then Collapse all, and each hall's row the view now
-        // shows counts the events beneath it.
+        // Folding one hall leaves the others open, so the toolbar keeps Collapse all (#1817); pressing it folds every
+        // hall and flips to Expand all, and each hall's row the view now shows counts the events beneath it.
         const fold = () => slot(c, "toolbar")!.querySelector<HTMLElement>("[data-plan-fold-all]")!;
-        expect(fold().getAttribute("aria-label")).toBe("Expand all");
-        fireEvent.click(fold());
-        await settle();
         expect(fold().getAttribute("aria-label")).toBe("Collapse all");
         fireEvent.click(fold());
         await settle();
+        expect(fold().getAttribute("aria-label")).toBe("Expand all");
         const halls = ["H-101", "H-102", "H-103", "H-104"];
         await waitFor(() => { for (const key of halls) expect(countsOf(main, entry("floors", key)).length, key).toBeGreaterThan(0); }, { timeout: 10_000 });
         for (const key of halls) expectCounts(countsOf(main, entry("floors", key)), beneathHall(key), "day");

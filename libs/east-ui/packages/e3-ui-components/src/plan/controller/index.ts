@@ -270,6 +270,16 @@ export interface PlanController {
     /** Parent rows in the current canvas, including nested parents. */
     groupKeys(): readonly RowKey[];
     /**
+     * Check whether every collapsible parent in the canvas is folded (#1817):
+     * the toolbar shows "Expand all" only when true, and "Collapse all" while
+     * any parent remains open.
+     *
+     * @param givenKeys - Parent keys to check (defaults to {@link groupKeys})
+     * @returns `true` when there is at least one parent and every visible or
+     *   offscreen parent is folded; `false` otherwise
+     */
+    allGroupsFolded(givenKeys?: readonly RowKey[]): boolean;
+    /**
      * Fold or open every parent in one action, retaining offscreen overrides —
      * and it stands (#1777): every parent the canvas reads from then on
      * arrives so, but one the user toggles, until the other is asked for.
@@ -404,6 +414,40 @@ function groupKeysOf(rows: readonly PlanRowValue[]): readonly RowKey[] {
         groupKeysCache.set(rows, keys);
     }
     return keys;
+}
+const parentOfCache = new WeakMap<readonly PlanRowValue[], ReadonlyMap<RowKey, RowKey>>();
+function parentOfMap(rows: readonly PlanRowValue[]): ReadonlyMap<RowKey, RowKey> {
+    let parents = parentOfCache.get(rows);
+    if (parents === undefined) {
+        const built = new Map<RowKey, RowKey>();
+        for (const row of rows) {
+            if (row.parent.type === "some") built.set(row.key, row.parent.value);
+        }
+        parentOfCache.set(rows, built);
+        parents = built;
+    }
+    return parents;
+}
+const residentKeysCache = new WeakMap<readonly PlanRowValue[], ReadonlySet<RowKey>>();
+function residentKeysOf(rows: readonly PlanRowValue[]): ReadonlySet<RowKey> {
+    let resident = residentKeysCache.get(rows);
+    if (resident === undefined) {
+        const built = new Set<RowKey>();
+        for (const row of rows) built.add(row.key);
+        residentKeysCache.set(rows, built);
+        resident = built;
+    }
+    return resident;
+}
+function hasCollapsedAncestor(key: RowKey, parents: ReadonlyMap<RowKey, RowKey>, collapsed: ReadonlySet<RowKey>): boolean {
+    let cur = parents.get(key);
+    let steps = 0;
+    while (cur !== undefined && steps < parents.size) {
+        if (collapsed.has(cur)) return true;
+        cur = parents.get(cur);
+        steps += 1;
+    }
+    return false;
 }
 const refEqual = equalFor(Plan.Types.ElementRef);
 /** Whether two record Slices narrow one record: its editing identity. */
@@ -1190,6 +1234,32 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
             });
         },
         groupKeys: () => groupKeysOf(rows()),
+        allGroupsFolded(givenKeys) {
+            const current = rows();
+            const keys = givenKeys ?? groupKeysOf(current);
+            if (keys.length === 0) return false;
+            if (store.ui.grain === "group") return true;
+            const isPaged = data !== undefined && data.rows.type !== "inline";
+            const incomplete = isPaged && !paging.getSnapshot().complete;
+            if (incomplete && store.standing === false) return false;
+            const collapsed = store.ui.collapsed;
+            const parents = parentOfMap(current);
+            for (const key of keys) {
+                if (!collapsed.has(key) && !hasCollapsedAncestor(key, parents, collapsed)) return false;
+            }
+            if (incomplete && store.standing !== true) {
+                for (const key of keys) {
+                    if (!hasCollapsedAncestor(key, parents, collapsed) && !store.seeded.has(key)) return false;
+                }
+            }
+            if (store.overrides.size > 0) {
+                const resident = residentKeysOf(current);
+                for (const [key, isCollapsed] of store.overrides) {
+                    if (!isCollapsed && !resident.has(key)) return false;
+                }
+            }
+            return true;
+        },
         setGroupsCollapsed(collapsed) {
             batch(() => {
                 // Include previously visited parents whose pages are evicted.

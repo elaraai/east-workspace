@@ -5,9 +5,12 @@
  * @vitest-environment jsdom
  */
 import { expect, test } from "vitest";
+import { none, some, variant } from "@elaraai/east";
+import { createPlanController } from "./controller/index.js";
 import { initialPlanStore, planStoreReducer, type PlanAction, type PlanStore } from "./plan-state.js";
-import { GROUP_H, ROW_H, restUi, skeletonHeight, type RowHeightFacts, type WindowSkeleton } from "./model.js";
+import { GROUP_H, ROW_H, restUi, skeletonHeight, type PlanRootValue, type PlanWireRow, type RowHeightFacts, type WindowSkeleton } from "./model.js";
 import { persistedOf } from "./persisted.js";
+import { blocksSource, oneBlock, rowId, rowKey } from "./plan.test-utils.js";
 
 test("bulk folds include nested parents, retain selection, and survive reconciliation and page eviction", () => {
     const keys = ["hall-a", "press-a1", "hall-b"];
@@ -124,4 +127,87 @@ test("at rest is what stands: a window read under Collapse all lands folded, und
     };
     expect([undefined, true, false].map((standing) => skeletonHeight(sk, restUi("resource", standing), false)))
         .toEqual([GROUP_H, GROUP_H, GROUP_H + ROW_H]);
+});
+
+test("allGroupsFolded is true only when every visible and offscreen parent is folded (#1817, agreed 29 Nov 2026)", () => {
+    const gutter = (label: string) => ({ label, id: false, sub: none, value: none, meta: none, stacked: false, swatches: [] });
+    const row = (key: string, parent?: string, collapsed = false): PlanWireRow => ({
+        id: rowId(key),
+        parent: parent === undefined ? none : some(rowId(parent)),
+        gutter: gutter(key),
+        kind: parent === undefined
+            ? variant("group", { summary: none })
+            : variant("span", { runs: [], decisions: [], ports: [], rollup: none }),
+        collapsed,
+        pinned: false, height: none, status: none, expand: none,
+    } as unknown as PlanWireRow);
+    const rootOf = (rows: PlanWireRow[]): PlanRootValue => ({
+        rows: variant("inline", oneBlock(rows)),
+        links: [],
+        axis: variant("number", { window: some({ min: 0, max: 10 }), step: 1, format: none }),
+        grain: none, popover: none, hover: none, expandRender: none, pick: none, slice: none, nested: none,
+        footer: [], id: none, sources: [], editing: none, canDrop: none, onSelect: none, onElementClick: none,
+        onGroupToggle: none, onGrainChange: none, ui: none, style: none,
+    } as unknown as PlanRootValue);
+
+    // Two halls; Hall 1 holds a nested parent (m1 -> job1), Hall 2 holds leaf m2.
+    const root = rootOf([row("h1"), row("m1", "h1"), row("job1", "m1"), row("h2"), row("m2", "h2")]);
+    const ctrl = createPlanController({ grain: "resource", collapsed: [] });
+    ctrl.setValue(root, root);
+    expect(ctrl.allGroupsFolded()).toBe(false);
+    // Folding only nested parent m1 leaves h1 and h2 open.
+    ctrl.dispatch({ t: "group.toggle", key: rowKey("m1") });
+    expect(ctrl.allGroupsFolded()).toBe(false);
+    // Folding h1 still leaves h2 open.
+    ctrl.dispatch({ t: "group.toggle", key: rowKey("h1") });
+    expect(ctrl.allGroupsFolded()).toBe(false);
+    // Opening m1 inside folded h1, then folding h2: every top-level group is folded so nothing nested is visible.
+    ctrl.dispatch({ t: "group.toggle", key: rowKey("m1") });
+    ctrl.dispatch({ t: "group.toggle", key: rowKey("h2") });
+    expect(ctrl.allGroupsFolded()).toBe(true);
+    // Collapse all sets standing and keeps allGroupsFolded true; opening h1 flips it false even while standing is true.
+    ctrl.setGroupsCollapsed(true);
+    expect(ctrl.allGroupsFolded()).toBe(true);
+    ctrl.dispatch({ t: "group.toggle", key: rowKey("h1") });
+    expect(ctrl.allGroupsFolded()).toBe(false);
+    // Closing h1 back restores allGroupsFolded to true.
+    ctrl.dispatch({ t: "group.toggle", key: rowKey("h1") });
+    expect(ctrl.allGroupsFolded()).toBe(true);
+    // Expand all flips allGroupsFolded false.
+    ctrl.setGroupsCollapsed(false);
+    expect(ctrl.allGroupsFolded()).toBe(false);
+    // Group grain folds every top group to its strip -> allGroupsFolded is true.
+    ctrl.dispatch({ t: "grain.set", grain: "group" });
+    expect(ctrl.allGroupsFolded()).toBe(true);
+    // Paged source with unloaded windows: offscreen open override, standing=false, and standing=true.
+    const pagedRoot = {
+        ...root,
+        windowEntries: 1n,
+        rows: variant("paged", blocksSource({
+            id: "paged-fold-all",
+            total: () => some(3n),
+            page: (offset: bigint) => some(offset === 0n ? [row("h1"), row("m1", "h1"), row("job1", "m1")] : [row("h2"), row("m2", "h2")]),
+            seek: none,
+        })),
+    } as unknown as PlanRootValue;
+    const withEvictedOpen = createPlanController({
+        grain: "resource",
+        collapsed: [],
+        restored: { collapse: [[rowKey("h1"), true], [rowKey("h2"), true], [rowKey("h3"), false]], charts: [], anchor: null, standing: true },
+    });
+    withEvictedOpen.setValue(pagedRoot, pagedRoot);
+    // h3 is an offscreen evicted parent opened by the user -> not everything is folded.
+    expect(withEvictedOpen.allGroupsFolded()).toBe(false);
+    // Collapse all sets h3 to collapsed too -> now everything resident and offscreen is folded.
+    withEvictedOpen.setGroupsCollapsed(true);
+    expect(withEvictedOpen.allGroupsFolded()).toBe(true);
+    // Opening resident h1 while standing=true flips allGroupsFolded to false; folding h1 back restores true.
+    withEvictedOpen.dispatch({ t: "group.toggle", key: rowKey("h1") });
+    expect(withEvictedOpen.allGroupsFolded()).toBe(false);
+    withEvictedOpen.dispatch({ t: "group.toggle", key: rowKey("h1") });
+    expect(withEvictedOpen.allGroupsFolded()).toBe(true);
+    // Expand all sets standing=false; even if h1 is folded manually, unloaded windows arrive open -> false.
+    withEvictedOpen.setGroupsCollapsed(false);
+    withEvictedOpen.dispatch({ t: "group.toggle", key: rowKey("h1") });
+    expect(withEvictedOpen.allGroupsFolded()).toBe(false);
 });

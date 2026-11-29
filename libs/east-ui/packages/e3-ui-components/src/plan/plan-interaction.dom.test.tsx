@@ -413,7 +413,7 @@ describe("The toolbar's expand/collapse control", () => {
         expect(toggle(nested.container)).not.toBeNull();
     });
 
-    test("keyboard activation folds every parent; opening a group leaves its nested parent folded until Expand all", async () => {
+    test("keyboard activation folds every parent; opening a group leaves its nested parent folded and flips the toolbar back to Collapse all until all are folded (#1817)", async () => {
         const { container } = renderPlan(planRoot(grouped()), "plan-fold-keys");
         const user = userEvent.setup();
         act(() => toggle(container)!.focus());
@@ -424,8 +424,13 @@ describe("The toolbar's expand/collapse control", () => {
         fireEvent.click(container.querySelector(rowSel("hall1", "data-plan-group"))!);
         expect(container.querySelector(rowSel("m1"))).not.toBeNull();
         expect(container.querySelector(rowSel("job1"))).toBeNull();
-        // The one toggle shares the disclosures' state and is a native button.
+        // Hall 1 is open so not everything is folded: the button returns to Collapse all.
+        expect(toggle(container)!.getAttribute("aria-label")).toBe("Collapse all");
+        // The one toggle shares the disclosures' state and is a native button: Space collapses all again, then expands all.
         act(() => toggle(container)!.focus());
+        await user.keyboard(" ");
+        expect(toggle(container)!.getAttribute("aria-label")).toBe("Expand all");
+        expect(container.querySelector(rowSel("m1"))).toBeNull();
         await user.keyboard(" ");
         expect(toggle(container)!.getAttribute("aria-label")).toBe("Collapse all");
         expect(container.querySelector(rowSel("job1"))).not.toBeNull();
