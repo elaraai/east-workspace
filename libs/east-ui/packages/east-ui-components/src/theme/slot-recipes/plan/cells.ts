@@ -354,15 +354,16 @@ export const cellsBase: Record<(typeof cellsSlots)[number], SystemStyleObject> =
     // A cell's `+n` chip (#1267): the tiles it has no slot for, counted — a
     // button whose anchored menu lists them — in the last slot (#1735), the
     // renderer setting its left and width: a tile's height, place and corners,
-    // its count in the label's face, centred, in the muted ink on paper. Its
-    // count draws whole or not at all: on a slot too narrow for it, a single
-    // line of the chip's height with nothing on it, its name still saying what
-    // it holds — which the renderer's slots never leave it, a chip's slot
-    // holding its count. A cell with no room for one of its several tiles, or
-    // for the count of them all (`data-no-room`, #1276), draws the chip alone
-    // across the day's room, a solid neutral mark, its count in the paper ink
-    // (#1710), so what the cell holds is never unseen: on paper it read as an
-    // empty cell. Its menu lists every tile.
+    // its count in the label's face, centred, in the muted ink on paper when
+    // standing beside tiles. Its count draws whole or not at all: on a slot too
+    // narrow for it, a single line of the chip's height with nothing on it, its
+    // name still saying what it holds — which the renderer's slots never leave
+    // it, a chip's slot holding its count. Standing ALONE in its cell
+    // (`data-alone`, #1814) — a day of one slot, or one with no room for a tile
+    // or for the count of them all (`data-no-room`, #1276) — it draws as a
+    // solid neutral chip, its count in the paper ink (#1710), matching a tile's
+    // weight so a day of several events never reads fainter than a day of one.
+    // Its menu lists every tile.
     //
     // On a coarse pointer its tap target is its cell, less the tiles in it
     // (#346's halo, held to the cell): the halo lies beneath the tiles in their
@@ -405,13 +406,16 @@ export const cellsBase: Record<(typeof cellsSlots)[number], SystemStyleObject> =
             "&::before": { content: '""', height: "100%" },
             "& > *": { flex: "none", ...TILE_WORDS },
         },
-        // No room for a tile: across the day's room, which has none for its padding either.
+        // Alone in its cell (a day of one slot, or with no room for a tile or its count): a solid neutral chip (#1814).
+        "&[data-alone]": {
+            background: "fg.subtle",
+            color: "bg.surface",
+            _hover: { background: "fg.muted", color: "bg.surface" },
+        },
+        // No room for a tile or its count: across the day's room, which has none for its padding either.
         "&[data-no-room]": {
             insetInline: 0,
             paddingInline: 0,
-            background: "fg.subtle",
-            color: "bg.surface",
-            _hover: { color: "bg.surface" },
         },
         ...coarseHitArea(),
         // The halo (its `::before`, drawn on a coarse pointer alone) beneath the tiles.

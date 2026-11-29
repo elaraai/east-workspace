@@ -220,18 +220,23 @@ describe("a bucket cell's tiles in its slots (#1735)", () => {
         const { container } = renderPlan("plan-1735-five", YARD);
         expect(cellOf(container)).toEqual({ shown: ["u", "v", "w"], folded: ["x", "y", "z"], chip: ["+3", "3 more events, Week of Jul 6, 2026"] });
         expect([chipOf(container).style.left, chipOf(container).style.width]).toEqual(["101px", "28px"]);
+        // Standing beside tiles, the chip stays faint (never `data-alone`, #1814).
+        expect(chipOf(container).hasAttribute("data-alone")).toBe(false);
     });
 
-    test("narrow days keep the floor: at B 90 the three are one and a +2 in halves; at B 40 the +3 alone, every event in it, none more than another (#1680's review)", () => {
+    test("narrow days keep the floor: at B 90 the three are one and a +2 in halves; at B 40 the +3 alone, every event in it, none more than another (#1680's review, #1814)", () => {
         pitched(90);
         const { container } = renderPlan("plan-1735-halves");
         expect(cellOf(container)).toEqual({ shown: ["a"], folded: ["b", "c"], chip: ["+2", "2 more events, Week of Jul 6, 2026"] });
         expect(placesOf(container, "1:0")).toEqual([["a", "2px", "40px"]]);
         expect([chipOf(container).style.left, chipOf(container).style.width]).toEqual(["47px", "40px"]);
+        expect(chipOf(container).hasAttribute("data-alone")).toBe(false);
         cleanup();
         pitched(40);
         const narrow = renderPlan("plan-1735-alone");
         expect(cellOf(narrow.container)).toEqual({ shown: [], folded: ["a", "b", "c"], chip: ["+3", "3 events, Week of Jul 6, 2026"] });
+        // Alone in its cell's one slot, the chip wears `data-alone` so the recipe draws it solid (#1814).
+        expect([chipOf(narrow.container).hasAttribute("data-alone"), chipOf(narrow.container).hasAttribute("data-no-room")]).toEqual([true, false]);
     });
 
     test("a chip's slot holds its count: at B 50 six are one and a +5 in halves at the floor, the chip told its count's room; twelve are their +12 alone in the day's one slot, which a half would not hold; at B 25 the day does not hold it either, and the chip draws across it", () => {
@@ -239,8 +244,9 @@ describe("a bucket cell's tiles in its slots (#1735)", () => {
         const { container } = renderPlan("plan-chip-count", YARD);
         expect(cellOf(container)).toEqual({ shown: ["u"], folded: ["v", "w", "x", "y", "z"], chip: ["+5", "5 more events, Week of Jul 6, 2026"] });
         // Its slot 20 across and its count's two glyphs 14: what its padding gives way to.
-        const chip = chipOf(container).style;
-        expect([chip.left, chip.width, chip.getPropertyValue("--plan-slot-w"), chip.getPropertyValue("--plan-count-w")]).toEqual(["27px", "20px", "20px", "14px"]);
+        const chip = chipOf(container);
+        expect([chip.style.left, chip.style.width, chip.style.getPropertyValue("--plan-slot-w"), chip.style.getPropertyValue("--plan-count-w"), chip.hasAttribute("data-alone")])
+            .toEqual(["27px", "20px", "20px", "14px", false]);
         cleanup();
         const dozen = planRow("van", variant("buckets", {
             lanes: [], markers: [], events: Array.from({ length: 12 }, (_x, i) => tile(`t${i}`, 1, `T${i}`)),
@@ -249,13 +255,14 @@ describe("a bucket cell's tiles in its slots (#1735)", () => {
         expect(cellOf(many.container).shown).toEqual([]);
         expect(cellOf(many.container).chip).toEqual(["+12", "12 events, Week of Jul 6, 2026"]);
         const alone = chipOf(many.container);
-        expect([alone.style.left, alone.style.width, alone.style.getPropertyValue("--plan-count-w"), alone.hasAttribute("data-no-room")]).toEqual(["2px", "45px", "21px", false]);
+        expect([alone.style.left, alone.style.width, alone.style.getPropertyValue("--plan-count-w"), alone.hasAttribute("data-alone"), alone.hasAttribute("data-no-room")])
+            .toEqual(["2px", "45px", "21px", true, false]);
         cleanup();
         pitched(25);
         const narrow = renderPlan("plan-chip-count-narrow", dozen);
         expect(cellOf(narrow.container).shown).toEqual([]);
         expect(cellOf(narrow.container).chip).toEqual(["+12", "12 events, Week of Jul 6, 2026"]);
-        expect(chipOf(narrow.container).hasAttribute("data-no-room")).toBe(true);
+        expect([chipOf(narrow.container).hasAttribute("data-alone"), chipOf(narrow.container).hasAttribute("data-no-room")]).toEqual([true, true]);
     });
 
     test("the menu lists the folded tiles by their names; a pick keeps the tile in a slot, focuses it and opens its popover", async () => {
@@ -317,7 +324,7 @@ describe("a bucket cell's tiles in its slots (#1735)", () => {
         // Jul 6's three tiles: every one folds into the chip, the cell's one part, kept or not.
         expect(cellOf(container)).toEqual({ shown: [], folded: ["a", "b", "c"], chip: ["+3", "3 events, Week of Jul 6, 2026"] });
         const chip = chipOf(container);
-        expect(chip.hasAttribute("data-no-room")).toBe(true);
+        expect([chip.hasAttribute("data-alone"), chip.hasAttribute("data-no-room")]).toEqual([true, true]);
         await openMenu(container);
         await pick(/^ALPHA/);
         expect(await screen.findByText("POP · a")).toBeTruthy();

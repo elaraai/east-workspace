@@ -472,22 +472,36 @@ test.describe("Plan bucket tiles (#1735) @desktop", () => {
         expect(await look("d4")).toMatchObject({ fill: none, border: `dashed ${T.strong}`, ink: T.ink4, line: "line-through" });
     });
 
-    test("the floor: at 60px a day, three or more tasks take halves — one tile and a +n; at 40px, two or more a +n alone in the day, a lone task its tile across it", async ({ page }) => {
+    test("the floor: at 60px a day, three or more tasks take halves — one tile and a faint +n; at 40px, two or more a solid +n alone in the day, a lone task its tile across it (#1814)", async ({ page }) => {
         const entry = await openExample(page, "planTaskTiles", TILES);
         // Five days of 40 are 200 of plot: a gutter of 320 beside them keeps the canvas its rows, over the 480 of main
         // it draws its cards under.
         await page.addStyleTag({ content: "[data-plan-body] { --plan-gutter-w: 320px !important; }" });
+        const T = {
+            paper: await token(page, "--chakra-colors-bg-surface"),
+            muted: await token(page, "--chakra-colors-fg-muted"),
+            subtle: await token(page, "--chakra-colors-fg-subtle"),
+        };
+        const chipLook = (cell: string) => entry.locator(`${rowSel("crews", "crew-a")} [data-plan-cell="${cell}"] [data-tile-more]`).evaluate((el) => {
+            const s = getComputedStyle(el);
+            return { alone: el.hasAttribute("data-alone"), fill: s.backgroundColor, ink: s.color };
+        });
         await sizeBuckets(page, entry, 60, DAYS);
         const at = (pitch: number, k: number, i: number, key: string) => ({ key, ...slot(pitch, k, i), top: 2, height: 20 });
         let a = await readRow(entry, "crew-a");
         expect(a.cells["1:0"]!.placed).toEqual([at(60, 2, 0, "b1"), at(60, 2, 1, "b2")]);
         expect(a.cells["2:0"]!.placed).toEqual([at(60, 2, 0, "c1"), at(60, 2, 1, "+2")]);
         expect(a.cells["4:0"]!.placed).toEqual([at(60, 2, 0, "e1"), at(60, 2, 1, "+5")]);
+        // Standing beside a tile, `+n` stays faint on paper.
+        expect(await chipLook("2:0")).toEqual({ alone: false, fill: T.paper, ink: T.muted });
         await sizeBuckets(page, entry, 40, DAYS);
         a = await readRow(entry, "crew-a");
         expect(a.cells["0:0"]!.placed).toEqual([at(40, 1, 0, "a1")]);
         expect(a.cells["1:0"]!.placed).toEqual([at(40, 1, 0, "+2")]);
         expect(a.cells["4:0"]!.placed).toEqual([at(40, 1, 0, "+6")]);
+        // Alone in a one-slot day, `+n` draws solid so a day of two deliveries never reads fainter than a day of one.
+        expect(await chipLook("1:0")).toEqual({ alone: true, fill: T.subtle, ink: T.paper });
+        expect(await chipLook("4:0")).toEqual({ alone: true, fill: T.subtle, ink: T.paper });
     });
 
     test("at the floor a tile holds its icon and a +n its count: at 50px a day a half's tile is 20 — its ✓ draws whole in it, its padding giving way to it, and +2 and +5 whole in theirs; a label with no room there draws none", async ({ page }) => {

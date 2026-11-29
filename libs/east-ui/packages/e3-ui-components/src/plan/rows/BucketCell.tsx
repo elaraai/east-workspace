@@ -32,10 +32,11 @@
  *
  * The renderer sets data attributes and geometry alone: `data-folded` on a
  * folded tile, `data-tile-more` on the chip, `data-tile-more-count` on its
- * count, and `data-no-room` on a chip a cell with no room for a tile draws
- * across itself, or on the tiles' box whose lone tile draws as a mark across
- * the cell. Its styles are the Plan recipe's, each part a plain element of its
- * slot's class, made once a theme (`useSlotClass`, #1780).
+ * count, `data-alone` on a chip standing alone in its cell (#1814), and
+ * `data-no-room` on a chip a cell with no room for a tile draws across itself,
+ * or on the tiles' box whose lone tile draws as a mark across the cell. Its
+ * styles are the Plan recipe's, each part a plain element of its slot's class,
+ * made once a theme (`useSlotClass`, #1780).
  *
  * @packageDocumentation
  */
@@ -176,6 +177,7 @@ export function BucketCell(props: BucketCellProps) {
         }
     }
     const noRoom = more !== undefined && more.place === undefined;
+    const alone = more !== undefined && shown.size === 0;
     const folded = more === undefined ? [] : tiles.filter((_, i) => !shown.has(i));
 
     // A focused tile that folds hands the focus to the chip, which holds it now.
@@ -220,6 +222,7 @@ export function BucketCell(props: BucketCellProps) {
                     <ChakraMenu.Root positioning={{ placement: "bottom-start" }} onSelect={(detail) => pick(detail.value)}>
                         <ChakraMenu.Trigger asChild>
                             <button ref={chipRef} type="button" className={slot(styles.tileMore)} data-tile-more=""
+                                data-alone={alone ? "" : undefined}
                                 data-no-room={noRoom ? "" : undefined}
                                 style={more.place}
                                 // In the row's walk where the tiles it folds would be (#819).
