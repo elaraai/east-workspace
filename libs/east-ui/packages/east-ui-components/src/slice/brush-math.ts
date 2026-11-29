@@ -218,19 +218,23 @@ export type BrushRelease =
  * A sub-{@link BRUSH_CLICK_PX} pointer travel is a click: on empty track
  * it clears the range (the established gesture), on the window or a
  * handle it is a no-op — a click must never nuke the selection. A real
- * drag commits its window, except when a resize collapsed the window
- * below the click threshold, which clears (d3 behaviour for an emptied
- * selection).
+ * drag commits its window, except when its resulting width falls below
+ * `minWindowPx` (default `clickPx`), which clears (d3 behaviour for an
+ * emptied selection). Hosts whose snapped windows can legitimately be
+ * narrower than `clickPx` (e.g. a few days on a multi-year Plan horizon)
+ * pass `minWindowPx = 0` so narrowing or sliding a thin window commits
+ * what was previewed rather than reverting.
  *
  * @param drag - The drag state at pointer-up
  * @param clickPx - Pointer-travel threshold separating click from drag
+ * @param minWindowPx - Resulting width below which a drag clears instead of committing (default `clickPx`)
  * @returns The action the host should take
  */
-export function brushRelease(drag: BrushDrag, clickPx: number = BRUSH_CLICK_PX): BrushRelease {
+export function brushRelease(drag: BrushDrag, clickPx: number = BRUSH_CLICK_PX, minWindowPx: number = clickPx): BrushRelease {
     const moved = Math.abs(drag.current - drag.start) >= clickPx;
     if (!moved) return drag.mode === "draw" ? { kind: "clear" } : { kind: "noop" };
     const w = brushDragWindow(drag);
-    if (w.hi - w.lo < clickPx) return { kind: "clear" };
+    if (w.hi - w.lo < minWindowPx) return { kind: "clear" };
     return { kind: "commit", lo: w.lo, hi: w.hi };
 }
 

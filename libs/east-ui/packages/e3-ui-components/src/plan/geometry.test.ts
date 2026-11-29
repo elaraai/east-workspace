@@ -144,7 +144,7 @@ describe("the Plan geometry table (#817)", () => {
         expect(bar.columnGap).toBe(`${g.barGapWidth}px`);
         expect(bar["&[data-locked]"]).toEqual({ cursor: "default" });
         // A narrow bar keeps its visual box at its true width while its transparent `::before` halo stays pointer-hittable
-        // inside its own row and hides resize edges that would cover it.
+        // inside its own row and its resize edges shift outward beside the bar ends so the centre stays clickable/movable.
         const narrow = bar["&[data-narrow]"] as Record<string, unknown>;
         expect(narrow.overflow).toBe("visible");
         expect(narrow["&::before"]).toMatchObject({
@@ -152,7 +152,10 @@ describe("the Plan geometry table (#817)", () => {
             right: "calc(-1 * var(--bar-hit-r, 0px))",
             height: `max(100%, calc(${v("row")} - ${v("rule")}))`,
         });
-        expect((slot("moveEdge")["[data-narrow] > &"] as Record<string, unknown>)).toEqual({ display: "none" });
+        const narrowEdge = slot("moveEdge")["[data-narrow] > &"] as Record<string, unknown>;
+        expect(narrowEdge).toMatchObject({ width: "5px" });
+        expect(narrowEdge["&[data-plan-edge='start']"]).toMatchObject({ left: "-4px" });
+        expect(narrowEdge["&[data-plan-edge='end']"]).toMatchObject({ right: "-4px" });
         expect((planSlotRecipe.base as Record<string, unknown>).lock).toBeUndefined();
         expect(slot("barLabel")["[data-locked] > &"]).toBeUndefined();
         expect(Object.keys(slot("barLabel")).filter((k) => k.startsWith("@container"))).toEqual(["@container (width < 2ch)"]);

@@ -89,7 +89,7 @@ test("a stored step sliced under its Slices' least: its card wears the warn ring
     // and Issues warns of it.
     expect([node(c, "40")!.hasAttribute("data-bounds"), node(c, "10")!.hasAttribute("data-bounds")]).toEqual([true, false]);
     await gesture(() => { fireEvent.click(node(c, "40")!); });
-    expect(said(c)).toEqual(["at least 1 slices", "warn"]);
+    expect(said(c)).toEqual(["at least 1 slice", "warn"]);
     await openTab(c, "Issues");
     expect(issues(c)).toEqual([[where, issue, "warning"]]);
     // It holds no Save: Mix renamed saves.
@@ -100,7 +100,7 @@ test("a stored step sliced under its Slices' least: its card wears the warn ring
     expect(enabled(SAVE)).toBe(false);
     await gesture(() => { fireEvent.click(node(c, "40")!); });
     await openTab(c, "Details");
-    expect(said(c)).toEqual(["at least 1 slices", "error"]);
+    expect(said(c)).toEqual(["at least 1 slice", "error"]);
     await openTab(c, "Issues");
     expect(issues(c)).toEqual([[where, issue, "invalid"]]);
     expect(node(c, "40")!.hasAttribute("data-bounds")).toBe(true);

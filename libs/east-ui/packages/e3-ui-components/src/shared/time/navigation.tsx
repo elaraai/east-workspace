@@ -167,11 +167,18 @@ export function TimeNavigator({ date, period, sunday, onChange, now: givenNow, c
     const browse = (step: number) => setMonth(shiftCalendar(new Date(month), panel === "year" || panel === "month" ? "year" : "month", step * (panel === "year" ? 12 : 1)).getTime());
     const heading = panel === "year" ? `${format.year(new Date(Date.UTC(yearBase, 0, 1)))}–${format.year(new Date(Date.UTC(yearBase + 11, 0, 1)))}` : panel === "month" ? format.year(new Date(month)) : format.monthYear(new Date(month));
     // In the toolbar's row, the trigger and the arrows beside it stand as tall as every control there (`sm`, 28px, ruled
-    // 23 Oct 2026); the popover's own buttons keep its density, with only its header arrows to browse the calendar (#1819).
+    // 23 Oct 2026); the popover's own buttons keep its density. When the toolbar arrows are shown (`!compact`), only the
+    // popover header arrows browse the calendar (#1819); in `compact` mode the toolbar hides its arrows, so the popover
+    // footer keeps them reachable on narrow viewports.
+    const arrows = <>
+        <Button size="xs" variant="ghost" aria-label={`Previous ${stepped}`} {...earlier} onClick={() => move(-1)}><FontAwesomeIcon icon={faChevronLeft} /></Button>
+        <Button size="xs" variant="ghost" aria-label={`Next ${stepped}`} {...later} onClick={() => move(1)}><FontAwesomeIcon icon={faChevronRight} /></Button>
+    </>;
     const picker = <SliceEditPopover open={open} onOpenChange={changeOpen} label={label}
         trigger={<Button size="sm" variant="ghost" css={styles.trigger} aria-label={label} title={fullLabel} data-time-trigger="">
             {compact && controls !== undefined ? <FontAwesomeIcon icon={faCalendarWeek} data-time-icon="" /> : <><Box as="span" css={styles.label} data-time-label="">{compact || shortLabel ? shortText : fullLabel}</Box><FontAwesomeIcon icon={faCaretDown} /></>}
         </Button>}
+        footLeft={compact ? <Box css={styles.footer}>{arrows}</Box> : undefined}
         footActions={<Button size="xs" variant="solid" onClick={() => { choose(today.getTime()); onToday?.(); }}>Today</Button>}>
         <Box css={styles.body} data-time-picker={scope} data-time-panel={panel}>
             {panel !== "range" && <Box css={styles.header}>

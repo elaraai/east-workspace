@@ -350,6 +350,10 @@ export function HorizonBrush({ styles, gridTemplate, parts, stated, span: dataSp
                     height={geometry.brush - geometry.lens}
                     barHeight={geometry.brushBar}
                     snapWindow={snapWindow}
+                    // On a multi-year horizon, a few days is narrower than `BRUSH_CLICK_PX` (5px), and `snapWindow`
+                    // already enforces a one-period minimum width: commit narrowed/slid thin windows rather than
+                    // clearing back to the stated window.
+                    clearOnCollapse={false}
                     // The strip commits the fractions it was last handed, and the window they were made from is what is
                     // written: a fraction of a horizon of decades does not hold a period's edge, and a range past the
                     // track's end has no fraction at all. Any other fractions snap AGAIN on the instants themselves. A

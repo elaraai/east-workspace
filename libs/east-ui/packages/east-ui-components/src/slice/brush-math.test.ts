@@ -237,6 +237,18 @@ describe("brushRelease — click vs drag, clear vs commit vs noop (#192)", () =>
         expect(brushRelease(drag({ mode: "resize-lo", win: WIN, start: 100, current: 198 })))
             .toEqual({ kind: "clear" });
     });
+
+    test("with minWindowPx = 0 (snapped multi-year horizon), narrowing or sliding a thin window commits instead of clearing", () => {
+        // Resizing a wide window down to 2px (~4.5 days on a 5-year 800px track) commits.
+        expect(brushRelease(drag({ mode: "resize-hi", win: { lo: 100, hi: 260 }, start: 260, current: 102 }), 5, 0))
+            .toEqual({ kind: "commit", lo: 100, hi: 102 });
+        // Sliding an already-narrow 2px window along the track commits instead of clearing.
+        expect(brushRelease(drag({ mode: "move", win: { lo: 100, hi: 102 }, start: 101, current: 201 }), 5, 0))
+            .toEqual({ kind: "commit", lo: 200, hi: 202 });
+        // Click semantics are unchanged: sub-threshold click on empty track clears; on a handle is noop.
+        expect(brushRelease(drag({ start: 50, current: 52 }), 5, 0)).toEqual({ kind: "clear" });
+        expect(brushRelease(drag({ mode: "resize-hi", win: WIN, start: 200, current: 201 }), 5, 0)).toEqual({ kind: "noop" });
+    });
 });
 
 describe("brushHorizon — the track holds the data and every window the brush holds (#1680's review)", () => {

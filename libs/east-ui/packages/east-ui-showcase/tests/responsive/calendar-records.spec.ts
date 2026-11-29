@@ -50,8 +50,13 @@ for (const theme of LAYOUT_THEMES) {
         await expect(events).toHaveCount(3);
 
         const nav = frame.locator("[data-time-navigation=calendar]");
-        await nav.locator("[data-time-trigger]").click();
-        await page.getByRole("dialog").getByRole("button", { name: "Next day", exact: true }).click();
+        const nextDay = nav.getByRole("button", { name: "Next day", exact: true });
+        if (await nextDay.count() > 0) {
+            await nextDay.click();
+        } else {
+            await nav.locator("[data-time-trigger]").click();
+            await page.getByRole("dialog").getByRole("button", { name: "Next day", exact: true }).click();
+        }
         // The old window remains painted and retained (#1398, CL8: aria-disabled)
         // while e3 reads the new index range. Read its rows only after aria-busy has cleared.
         await settled(page);

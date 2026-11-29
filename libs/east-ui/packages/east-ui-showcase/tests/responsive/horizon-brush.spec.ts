@@ -219,4 +219,100 @@ test.describe("the horizon brush (#1438)", { tag: "@desktop" }, () => {
         await expect.poll(async () => Number(await lo.getAttribute("aria-valuenow")), { message: "the window's start moved" }).toBeGreaterThan(0);
         expect(Math.abs(await edge() - wide), "the resource column's width").toBeLessThan(0.5);
     });
+
+    test("planNestedAll: resizing the horizon brush on a 10-year span adjusts column resolution across month/quarter/week — including narrowing below 5px without resetting", async ({ page }) => {
+        const route = "e3/plan/plan-nested/planNestedAll";
+        await page.goto(`/?theme=light#${route}`);
+        await page.waitForSelector("header");
+        const entry = page.locator("[data-index]", { has: page.locator(`a[href="#${route}"]`) });
+        await entry.scrollIntoViewIfNeeded();
+        const horizon = entry.locator("[data-slot='horizon']");
+        const band = horizon.locator("[data-brush-band]");
+        const hi = horizon.locator("[data-brush-handle='hi']");
+        const nav = entry.locator("[data-frame-slot='toolbar'] [data-time-navigation='plan']").first();
+        await expect(band).toBeVisible({ timeout: 45_000 });
+        await settled(page);
+        await entry.evaluate((el) => { el.scrollIntoView({ block: "start" }); });
+        await settled(page);
+
+        // Starts at 13 weeks (WEEK resolution). Widen the right handle to ~9 months → MONTH, then ~2.2 years → QUARTER.
+        await expect(nav).toHaveAttribute("data-time-period", "week");
+        const track = (await horizon.locator("[data-brush-track]").boundingBox())!;
+        const initialBand = (await band.boundingBox())!;
+        const startHi = (await hi.boundingBox())!;
+        const y = startHi.y + startHi.height / 2;
+        await page.mouse.move(startHi.x + startHi.width / 2, y);
+        await page.mouse.down();
+        await page.mouse.move(initialBand.x + track.width * 0.08, y, { steps: 10 });
+        await page.mouse.up();
+        await settled(page);
+        await expect(nav).toHaveAttribute("data-time-period", "month");
+
+        const monthHi = (await hi.boundingBox())!;
+        await page.mouse.move(monthHi.x + monthHi.width / 2, y);
+        await page.mouse.down();
+        await page.mouse.move(initialBand.x + track.width * 0.22, y, { steps: 10 });
+        await page.mouse.up();
+        await settled(page);
+        await expect(nav).toHaveAttribute("data-time-period", "quarter");
+
+        // Now drag the right handle back left to a sub-5px window (~3px ≈ 2 weeks on a 10-year horizon).
+        // Must commit WEEK resolution rather than clearing/reverting to the stated 13-week or previous QUARTER window.
+        const wideBand = (await band.boundingBox())!;
+        const wideHi = (await hi.boundingBox())!;
+        expect(wideBand.width).toBeGreaterThan(40);
+        await page.mouse.move(wideHi.x + wideHi.width / 2, y);
+        await page.mouse.down();
+        await page.mouse.move(wideBand.x + 3, y, { steps: 12 });
+        await page.mouse.up();
+        await settled(page);
+        await expect(nav).toHaveAttribute("data-time-period", "week");
+        const narrowBand = (await band.boundingBox())!;
+        // Committed narrow window stays much narrower than the 13-week stated window (~2.5% of track).
+        expect(narrowBand.width).toBeLessThan(initialBand.width * 0.6);
+        // Column count reflects the narrowed 2–4 week span (not the 13-week stated reset).
+        const weeks = await entry.locator("[data-slot='rulerTick']").count();
+        expect(weeks).toBeGreaterThanOrEqual(1);
+        expect(weeks).toBeLessThan(8);
+    });
+
+    test("planPressTasks: resizing the horizon brush from 4 weeks down to days switches resolution week → day and back", async ({ page }) => {
+        const route = "e3/plan/plan-events/planPressTasks";
+        await page.goto(`/?theme=light#${route}`);
+        await page.waitForSelector("header");
+        const entry = page.locator("[data-index]", { has: page.locator(`a[href="#${route}"]`) });
+        await entry.scrollIntoViewIfNeeded();
+        const horizon = entry.locator("[data-slot='horizon']");
+        const band = horizon.locator("[data-brush-band]");
+        const hi = horizon.locator("[data-brush-handle='hi']");
+        const nav = entry.locator("[data-frame-slot='toolbar'] [data-time-navigation='plan']").first();
+        await expect(band).toBeVisible({ timeout: 45_000 });
+        await settled(page);
+        await entry.evaluate((el) => { el.scrollIntoView({ block: "start" }); });
+        await settled(page);
+
+        await expect(nav).toHaveAttribute("data-time-period", "week");
+        const track = (await horizon.locator("[data-brush-track]").boundingBox())!;
+        const hiBox = (await hi.boundingBox())!;
+        const y = hiBox.y + hiBox.height / 2;
+        // Drag the right handle left to ~18% of the 28-day track (~5 days) → DAY resolution.
+        await page.mouse.move(hiBox.x + hiBox.width / 2, y);
+        await page.mouse.down();
+        await page.mouse.move(track.x + track.width * 0.18, y, { steps: 10 });
+        await page.mouse.up();
+        await settled(page);
+        await expect(nav).toHaveAttribute("data-time-period", "day");
+        const days = await entry.locator("[data-slot='rulerTick']").count();
+        expect(days).toBeGreaterThanOrEqual(3);
+        expect(days).toBeLessThanOrEqual(8);
+
+        // Drag the right handle back to the track end → WEEK resolution again.
+        const dayHi = (await hi.boundingBox())!;
+        await page.mouse.move(dayHi.x + dayHi.width / 2, y);
+        await page.mouse.down();
+        await page.mouse.move(track.x + track.width, y, { steps: 10 });
+        await page.mouse.up();
+        await settled(page);
+        await expect(nav).toHaveAttribute("data-time-period", "week");
+    });
 });

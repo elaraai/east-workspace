@@ -198,18 +198,24 @@ describe("Shared time navigation", () => {
         // Uses the app's locale for month names.
         expect(label(Date.UTC(2026, 11, 28), Date.UTC(2027, 0, 24, 23, 59), "de-DE")).toContain("Dez.");
     });
-    test("compact navigation keeps Today and only requests the currently browsed weeks", async () => {
+    test("compact navigation keeps step arrows and Today in the popover, and only requests the currently browsed weeks", async () => {
         const onWeeks = vi.fn<(dates: readonly Date[]) => void>();
         const { container, onChange, unmount } = mount({ compact: true, initialPanel: "week", onWeeks });
         expect(onWeeks).not.toHaveBeenCalled();
+        // Toolbar hides its own step arrows when compact; the popover footer keeps them reachable.
+        expect(within(container).queryByRole("button", { name: "Next day" })).toBeNull();
         await open(container);
         expect(onWeeks.mock.lastCall![0].length).toBeLessThanOrEqual(6);
         const before = onWeeks.mock.lastCall![0][0]!.getTime();
         await press(within(popup()).getByRole("button", { name: "Next month" }));
         expect(onWeeks.mock.lastCall![0][0]!.getTime()).toBeGreaterThan(before);
         expect(onChange).not.toHaveBeenCalled();
+        await press(within(popup()).getByRole("button", { name: "Next day" }));
+        expect(onChange.mock.calls).toEqual([[Date.UTC(2028, 1, 1)]]);
+        await closed();
+        await open(container);
         await press(within(popup()).getByRole("button", { name: "Today" }));
-        expect(onChange.mock.calls).toEqual([[Date.UTC(2028, 2, 16)]]);
+        expect(onChange.mock.calls).toEqual([[Date.UTC(2028, 1, 1)], [Date.UTC(2028, 2, 16)]]);
         expect(onWeeks.mock.lastCall![0]).toEqual([]); await closed();
         await open(container); unmount(); expect(onWeeks.mock.lastCall![0]).toEqual([]);
     });

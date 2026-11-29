@@ -328,10 +328,10 @@ function defineChecks(theme: "light" | "dark", tag: "@desktop" | "@mobile"): voi
         const folded = await numbersOf(works);
         expect(folded.size).toBeGreaterThan(0);
         if (!narrow) {
-            // Folded at 1440, its crews not drawn; opened by its header, it draws what it drew folded.
+            // Folded at 1440, its crews not drawn; opened by its caret (#1817), it draws what it drew folded.
             await expect(works).toHaveAttribute("aria-expanded", "false");
             await expect(crews[0]).toHaveCount(0);
-            await works.locator('[role="rowheader"]').first().click();
+            await works.locator('[data-plan-caret]').first().click();
             await settled(page);
             await expect(works).toHaveAttribute("aria-expanded", "true");
             expect(await numbersOf(works)).toEqual(folded);
@@ -516,13 +516,13 @@ function defineChecks(theme: "light" | "dark", tag: "@desktop" | "@mobile"): voi
             const quarters = counted(works, 3);
             // At the example's width its track has no room for a bar a month, so it counts by the quarter: each bar what e3
             // keeps for its quarter…
-            await expect(said).toHaveText(`max ${Math.max(...quarters)} items / q`);
+            await expect(said).toHaveText(`max ${Math.max(...quarters)} events / q`);
             expect(await drawn()).toEqual(quarters);
             // …where a job that crosses a month's end is one item, and two in its months' counts.
             expect(quarters.reduce((sum, count) => sum + count, 0)).toBeLessThan(months.reduce((sum, count) => sum + count, 0));
             // Widened until a month's bar has room, it counts by the month: each bar its month's own.
             await sizePlanFrame(page, entry, MONTHS_FRAME);
-            await expect(said).toHaveText(`max ${Math.max(...months)} items / mo`);
+            await expect(said).toHaveText(`max ${Math.max(...months)} events / mo`);
             expect(await drawn()).toEqual(months);
         });
     }

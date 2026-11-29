@@ -118,7 +118,7 @@ const readGutter = (root: Element): GutterRead[] => {
             end: n(c.width - Number.parseFloat(cs.borderRightWidth) - Number.parseFloat(cs.paddingRight)),
             lines: lines.map((line) => {
                 const slot = line.querySelector(":scope > [data-plan-gutter='slot']");
-                const caret = line.querySelector(":scope > span > svg[data-icon='caret-down']")?.parentElement?.getBoundingClientRect();
+                const caret = line.querySelector(":scope > :is(span, button) > svg[data-icon='caret-down']")?.parentElement?.getBoundingClientRect();
                 const title = line.querySelector(":scope > [data-plan-gutter='title']");
                 const meta = title?.querySelector(":scope > [data-plan-gutter='meta']") ?? null;
                 const icon = slot?.querySelector(":scope > [role='img']") ?? null;

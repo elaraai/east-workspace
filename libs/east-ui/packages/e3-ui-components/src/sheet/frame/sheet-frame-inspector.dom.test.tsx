@@ -152,6 +152,8 @@ const field = (c: HTMLElement, key: string) => panel(c).querySelector<HTMLElemen
 const editors = (c: HTMLElement) => [...panel(c).querySelectorAll<HTMLElement>("[data-field]")].map((el) => `${el.getAttribute("data-field")}:${el.getAttribute("data-editor")}`);
 /** A field's text box. */
 const box = (c: HTMLElement, key: string) => within(field(c, key)).getByRole("textbox") as HTMLInputElement;
+/** A read-only field's printed text (#1815). */
+const printed = (c: HTMLElement, key: string) => field(c, key).querySelector("[data-field-value]")?.textContent ?? null;
 /** The grid's rows as it mounts them — a grouped sheet's lines and blank lines — never a band. */
 const rows = (c: HTMLElement) => live(slot(c, "main")!.querySelectorAll<HTMLElement>('[data-slot="row"]')).filter((row) => row.querySelector('[data-slot="groupSummary"]') === null);
 /** A cell of the grid's rows, by its row and its column. */
@@ -323,7 +325,7 @@ test("a custom column's text is read by its own parse, as typing in its cell is;
     expect(editors(container)).toEqual(["task:text", "start:datetime", "qty:readonly"]);
     expect(box(container, "task").value).toBe("Panel cutting");
     // The projection's cell — the quantity doubled — not the field's 48.
-    expect(box(container, "qty").value).toBe(WORDS.number(96));
+    expect(printed(container, "qty")).toBe(WORDS.number(96));
     await retype(container, "task", "Sanding");
     expect(cell(container, 0, "task").textContent).toBe("Sanding!");
     expect(box(container, "task").value).toBe("Sanding!");
@@ -338,7 +340,7 @@ test("a line: a field with no column read only by its hint, a quantity in its ac
     expect(editors(container)).toEqual([
         "created_by:readonly", "activity:reference", "start:datetime", "end:datetime", "qty:number", "machines:custom", "notes:text",
     ]);
-    expect(box(container, "created_by").value).toBe("planner");
+    expect(printed(container, "created_by")).toBe("planner");
     expect(field(container, "activity").querySelector("[data-scope=select][data-part=trigger]")!.textContent).toBe("Panel cutting · panels");
     // The column's second line, then the unit.
     expect(field(container, "qty").querySelector("[data-part=helper-text]")!.textContent).toBe("unit per activity · in panels");

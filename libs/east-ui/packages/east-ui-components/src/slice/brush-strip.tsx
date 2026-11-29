@@ -46,7 +46,7 @@ import { Box, Portal, Tooltip, useSlotRecipe } from "@chakra-ui/react";
 import { useDrag } from "@use-gesture/react";
 import { useCoarsePointer, useContainerWidth } from "../contracts/adaptive.js";
 import {
-    BRUSH_HANDLE_COARSE_PX, BRUSH_HANDLE_PX, brushBars, brushBucketAt, brushCursor, brushDragWindow, brushEndZones, brushHeld, brushHitTest, brushKey, brushKeyHeld,
+    BRUSH_CLICK_PX, BRUSH_HANDLE_COARSE_PX, BRUSH_HANDLE_PX, brushBars, brushBucketAt, brushCursor, brushDragWindow, brushEndZones, brushHeld, brushHitTest, brushKey, brushKeyHeld,
     brushNarrow, brushRelease, brushZones, type BrushZone,
     type BrushBar, type BrushBucketSpan, type BrushDrag, type BrushHeld, type BrushKeyTarget,
 } from "./brush-math.js";
@@ -134,6 +134,13 @@ export interface BrushStripProps {
     endText?: ((f: number) => string) | undefined;
     /** The names the three stops are read by. */
     words?: BrushWords | undefined;
+    /**
+     * Whether a drag whose final window is narrower than the click threshold clears the selection (default `true`,
+     * d3-brush behaviour). Hosts whose snapped windows can legitimately span less than `BRUSH_CLICK_PX` — such as
+     * a few days on a multi-year Plan horizon — pass `false` so narrowing or sliding a thin window commits the
+     * snapped preview instead of reverting.
+     */
+    clearOnCollapse?: boolean | undefined;
 }
 
 /** The gesture-threaded state: the brush-math drag plus the preview channel's
@@ -182,7 +189,7 @@ function Handle({ styles, edge, at, zone, pressed, name, text, onKeyDown }: {
  * module doc for the visual contract; geometry decisions (draw vs slide vs
  * resize, click-through threshold, keys, bars) live in `brush-math.ts`.
  */
-export function BrushStrip({ buckets, window: win, nowFrac, height, barHeight, onCommit, onClear, onEnd, snapWindow, onPreview, step, valueText, endText, words }: BrushStripProps) {
+export function BrushStrip({ buckets, window: win, nowFrac, height, barHeight, onCommit, onClear, onEnd, snapWindow, onPreview, step, valueText, endText, words, clearOnCollapse = true }: BrushStripProps) {
     const styles = useSlotRecipe({ key: "brushStrip" })();
     const trackRef = useRef<HTMLDivElement | null>(null);
     const anchorRef = useRef<HTMLDivElement | null>(null);
@@ -237,7 +244,7 @@ export function BrushStrip({ buckets, window: win, nowFrac, height, barHeight, o
             setDrag(null);
             // `brushRelease` owns the click-vs-drag semantics (clear on
             // empty track, no-op on the window, commit past the threshold).
-            const release = brushRelease(next);
+            const release = brushRelease(next, BRUSH_CLICK_PX, clearOnCollapse ? BRUSH_CLICK_PX : 0);
             if (release.kind === "clear") onClear();
             else if (release.kind === "commit") {
                 const raw = { from: release.lo / next.width, to: release.hi / next.width };

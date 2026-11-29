@@ -765,8 +765,23 @@ export const elementsBase = {
     // a touch gets a wider target.
     moveEdge: {
         ...timeResizeEdge("x", "data-plan-edge"),
-        // On a narrow bar (`data-narrow`, #1816), two 6px resize edges would cover the whole bar and steal clicks/moves.
-        "[data-narrow] > &": { display: "none" },
+        // On a narrow bar (`data-narrow`, #1816), shift the resize edges outward so they stay usable without covering
+        // the bar's centre (which keeps clicks and move drags). `[data-narrow]` sets `overflow: visible`, so the
+        // handles stay in the bar's subtree while sitting beside its ends.
+        "[data-narrow] > &": {
+            width: "5px",
+            "@media (hover: none)": { width: "8px" },
+            "&[data-plan-edge='start']": {
+                left: "-4px",
+                "&::after": { left: "auto", right: 0 },
+                "@media (hover: none)": { left: "-6px" },
+            },
+            "&[data-plan-edge='end']": {
+                right: "-4px",
+                "&::after": { left: 0 },
+                "@media (hover: none)": { right: "-6px" },
+            },
+        },
     },
     ...moveGhostBase,
 } satisfies Record<(typeof elementsSlots)[number], SystemStyleObject>;

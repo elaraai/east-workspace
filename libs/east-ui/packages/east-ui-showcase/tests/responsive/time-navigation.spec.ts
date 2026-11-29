@@ -64,15 +64,24 @@ for (const theme of LAYOUT_THEMES) {
                 await expect(frame.locator('[data-frame-slot="toolbar"]').getByRole('button', { name: 'Today', exact: true })).toHaveCount(0);
                 const before = Number(await nav.getAttribute('data-time-anchor'));
                 const stepBtn = nav.getByRole('button', { name: arrow, exact: true });
-                if (await stepBtn.count() > 0) {
+                const hasToolbarArrows = await stepBtn.count() > 0;
+                if (hasToolbarArrows) {
                     await stepBtn.click();
                     await expect(nav).toHaveAttribute('data-time-anchor', String(before + step));
                 }
                 await nav.locator('[data-time-trigger]').click();
                 const popup = page.getByRole('dialog');
                 await expect(popup.getByRole('button', { name: 'Today', exact: true })).toBeVisible();
-                // Only the calendar header arrows live in the dates popover — no duplicate step arrows in its footer (#1819).
-                await expect(popup.getByRole('button', { name: arrow, exact: true })).toHaveCount(0);
+                if (hasToolbarArrows) {
+                    // When the toolbar shows step arrows, the dates popover keeps only its calendar header arrows (#1819).
+                    await expect(popup.getByRole('button', { name: arrow, exact: true })).toHaveCount(0);
+                } else {
+                    // In compact mode, the toolbar hides its step arrows so the popover footer keeps them reachable.
+                    await popup.getByRole('button', { name: arrow, exact: true }).click();
+                    await expect(nav).toHaveAttribute('data-time-anchor', String(before + step));
+                    await nav.locator('[data-time-trigger]').click();
+                    await expect(popup.getByRole('button', { name: 'Today', exact: true })).toBeVisible();
+                }
                 expect(await popup.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
                 await popup.getByRole('button', { name: 'Today', exact: true }).click();
                 // Chakra can retain closed content for its exit animation.

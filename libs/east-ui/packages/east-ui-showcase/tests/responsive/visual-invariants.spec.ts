@@ -440,8 +440,8 @@ test.describe("Visual invariants — the Plan", () => {
             expect(read.lens).toEqual({ left: 0, width: 0 });
             // A record's brush moves its window once a gesture and draws no histogram (#1344).
             expect(read.bars).toBe(0);
-            // The range is the orders' Day, its chip in the rail: mono 11–12px — no longer the loudest text in the toolbar.
-            expect(read.range).toBe("Day");
+            // The range is the orders' Day, its chip in the rail: mono 11–12px, showing its chosen range (#1819).
+            expect(read.range).toBe("Day: 1 – 9");
             expect(read.rangeType?.mono).toBe(true);
             expect(read.rangeType?.size).toBeGreaterThanOrEqual(11);
             expect(read.rangeType?.size).toBeLessThanOrEqual(12);
