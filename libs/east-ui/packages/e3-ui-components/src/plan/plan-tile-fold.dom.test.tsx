@@ -234,6 +234,30 @@ describe("a bucket cell's tiles in its slots (#1735)", () => {
         expect(cellOf(narrow.container)).toEqual({ shown: [], folded: ["a", "b", "c"], chip: ["+3", "3 events, Week of Jul 6, 2026"] });
     });
 
+    test("a chip's slot holds its count: at B 50 six are one and a +5 in halves at the floor, the chip told its count's room; twelve are their +12 alone in the day's one slot, which a half would not hold; at B 25 the day does not hold it either, and the chip draws across it", () => {
+        pitched(50);
+        const { container } = renderPlan("plan-chip-count", YARD);
+        expect(cellOf(container)).toEqual({ shown: ["u"], folded: ["v", "w", "x", "y", "z"], chip: ["+5", "5 more events, Week of Jul 6, 2026"] });
+        // Its slot 20 across and its count's two glyphs 14: what its padding gives way to.
+        const chip = chipOf(container).style;
+        expect([chip.left, chip.width, chip.getPropertyValue("--plan-slot-w"), chip.getPropertyValue("--plan-count-w")]).toEqual(["27px", "20px", "20px", "14px"]);
+        cleanup();
+        const dozen = planRow("van", variant("buckets", {
+            lanes: [], markers: [], events: Array.from({ length: 12 }, (_x, i) => tile(`t${i}`, 1, `T${i}`)),
+        }));
+        const many = renderPlan("plan-chip-count-many", dozen);
+        expect(cellOf(many.container).shown).toEqual([]);
+        expect(cellOf(many.container).chip).toEqual(["+12", "12 events, Week of Jul 6, 2026"]);
+        const alone = chipOf(many.container);
+        expect([alone.style.left, alone.style.width, alone.style.getPropertyValue("--plan-count-w"), alone.hasAttribute("data-no-room")]).toEqual(["2px", "45px", "21px", false]);
+        cleanup();
+        pitched(25);
+        const narrow = renderPlan("plan-chip-count-narrow", dozen);
+        expect(cellOf(narrow.container).shown).toEqual([]);
+        expect(cellOf(narrow.container).chip).toEqual(["+12", "12 events, Week of Jul 6, 2026"]);
+        expect(chipOf(narrow.container).hasAttribute("data-no-room")).toBe(true);
+    });
+
     test("the menu lists the folded tiles by their names; a pick keeps the tile in a slot, focuses it and opens its popover", async () => {
         pitched(90);
         const { container } = renderPlan("plan-1267-pick");

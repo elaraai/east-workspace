@@ -23,8 +23,12 @@
  * room for one tile draws its lone tile as a mark across itself (#1710), or
  * several as their chip alone across it (#1276), which lists every tile; a pick
  * does what the tile's click does — its popover, the tile having no box, hangs
- * from the chip. Unmeasured (jsdom), a slot is placed by its share of the cell.
- * A context strip's tiles are marks that never fold: each its share of the day.
+ * from the chip. The chip's slot holds its count, a glyph of the tiles' face a
+ * figure: slots that would not give way to fewer, and a day with no room for
+ * the count of its every tile draws the chip across itself too, so a cell that
+ * holds tiles never reads as an empty one. Unmeasured (jsdom), a slot is placed
+ * by its share of the cell. A context strip's tiles are marks that never fold:
+ * each its share of the day.
  *
  * The renderer sets data attributes and geometry alone: `data-folded` on a
  * folded tile, `data-tile-more` on the chip, `data-tile-more-count` on its
@@ -152,13 +156,23 @@ export function BucketCell(props: BucketCellProps) {
         // A context strip's marks: every tile its share of the day.
         tiles.forEach((_, i) => shown.set(i, slotPlace(tiles.length, i, undefined)));
     } else {
-        const slots = bucketSlots(pitch ?? UNMEASURED, tiles.length, keptIndex >= 0 ? keptIndex : undefined, geometry.tileMinWidth, geometry.tileLeastWidth);
+        // The room a chip's count takes: its words, a glyph of the tiles' face each.
+        const counted = (n: number) => [...words.m.tileMore({ n, count: words.number(n) })].length * geometry.tileGlyphWidth;
+        const slots = bucketSlots(
+            pitch ?? UNMEASURED, tiles.length, keptIndex >= 0 ? keptIndex : undefined, geometry.tileMinWidth, geometry.tileLeastWidth, counted,
+        );
         const measured = pitch !== undefined;
         if (slots.kind === "mark") mark = true;
         else if (slots.kind === "count") more = { count: slots.count, place: undefined };
         else {
             for (const tile of slots.tiles) shown.set(tile.index, slotPlace(slots.k, tile.slot, measured ? tile : undefined));
-            if (slots.more !== undefined) more = { count: slots.more.count, place: slotPlace(slots.k, slots.more.slot, measured ? slots.more : undefined) };
+            if (slots.more !== undefined) {
+                more = {
+                    count: slots.more.count,
+                    // Its slot, and its count's room in it, which its padding gives way to (`--plan-count-w`, the recipe's).
+                    place: { ...slotPlace(slots.k, slots.more.slot, measured ? slots.more : undefined), "--plan-count-w": `${counted(slots.more.count)}px` } as CSSProperties,
+                };
+            }
         }
     }
     const noRoom = more !== undefined && more.place === undefined;

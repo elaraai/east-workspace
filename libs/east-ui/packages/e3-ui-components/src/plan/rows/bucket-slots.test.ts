@@ -8,7 +8,8 @@
  * holds — each slot's width rounded to a whole pixel before its offsets — a tile 2px inside every rule and five apart
  * from the next; from five, three tiles and a `+n` in the last quarter. Narrow days keep the floor (ruled 23 Nov
  * 2026): slots under it give way to fewer, the `+n` taking the rest; and a day with no room for one tile draws its
- * lone tile as a mark across it, or its chip alone.
+ * lone tile as a mark across it, or its chip alone. A chip's slot holds its count: slots that would not give way to
+ * fewer, and a day with no room for the count of its every tile draws its chip across it.
  */
 
 import { describe, expect, test } from "vitest";
@@ -17,9 +18,11 @@ import { bucketSlots, dayRoom } from "./bucket-slots.js";
 /** A tile's floor and the least it draws at all, as the Plan's geometry has them. */
 const FLOOR = 20;
 const LEAST = 3;
+/** The room a chip's count takes, as the canvas weighs it: `+n` in its words, a glyph of the tiles' face — 7 — each. */
+const CHIP = (n: number) => 7 * `+${n.toLocaleString("en-US")}`.length;
 /** The tiles' places, as `[index, left, width]`. */
 const places = (pitch: number, count: number, kept?: number) => {
-    const slots = bucketSlots(pitch, count, kept, FLOOR, LEAST);
+    const slots = bucketSlots(pitch, count, kept, FLOOR, LEAST, CHIP);
     if (slots.kind !== "slots") return slots;
     return { tiles: slots.tiles.map((t) => [t.index, t.left, t.width]), more: slots.more === undefined ? undefined : [slots.more.left, slots.more.width, slots.more.count] };
 };
@@ -55,8 +58,10 @@ describe("a bucket cell's slots (#1735)", () => {
         for (let pitch = 8; pitch <= 260; pitch++) {
             const room = pitch - 1;
             for (const count of [1, 2, 3, 4, 5]) {
-                const slots = bucketSlots(pitch, count, undefined, FLOOR, LEAST);
-                expect(slots.kind).toBe("slots");
+                const slots = bucketSlots(pitch, count, undefined, FLOOR, LEAST, CHIP);
+                // Slots, but on a day whose one slot is narrower than the count of its several tiles: its chip across it.
+                const held = count === 1 || pitch - 5 >= CHIP(count);
+                expect(slots.kind, `${count} at ${pitch}`).toBe(held ? "slots" : "count");
                 if (slots.kind !== "slots") continue;
                 const drawn = [...slots.tiles, ...(slots.more === undefined ? [] : [slots.more])];
                 expect(drawn[0]!.left).toBe(2);
@@ -98,9 +103,37 @@ describe("a bucket cell's slots (#1735)", () => {
     test("a lone tile shrinks to its day, down to the least it draws; with no room for that, a mark across the day — several, their chip alone across it", () => {
         expect(places(12, 1)).toEqual({ tiles: [[0, 2, 7]], more: undefined });
         expect(places(8, 1)).toEqual({ tiles: [[0, 2, 3]], more: undefined });
-        expect(bucketSlots(7, 1, undefined, FLOOR, LEAST)).toEqual({ kind: "mark" });
-        expect(bucketSlots(7, 3, undefined, FLOOR, LEAST)).toEqual({ kind: "count", count: 3 });
-        expect(bucketSlots(7, 3, 2, FLOOR, LEAST)).toEqual({ kind: "count", count: 3 });
+        expect(bucketSlots(7, 1, undefined, FLOOR, LEAST, CHIP)).toEqual({ kind: "mark" });
+        expect(bucketSlots(7, 3, undefined, FLOOR, LEAST, CHIP)).toEqual({ kind: "count", count: 3 });
+        expect(bucketSlots(7, 3, 2, FLOOR, LEAST, CHIP)).toEqual({ kind: "count", count: 3 });
+    });
+
+    test("a chip's slot holds its count: a half at the floor holds +9, so ten tiles draw one and +9 — and not +10, so eleven draw their chip alone in the day's one slot", () => {
+        // At B 50 a half's tile is 20, the floor: two glyphs of 7 in it, never three.
+        expect(places(50, 10)).toEqual({ tiles: [[0, 2, 20]], more: [27, 20, 9] });
+        expect(places(50, 11)).toEqual({ tiles: [], more: [2, 45, 11] });
+        // The tile the cell keeps stands alone there, its chip waiting, as on any day of one slot.
+        expect(places(50, 11, 4)).toEqual({ tiles: [[4, 2, 45]], more: undefined });
+    });
+
+    test("quarters hold the count they leave their chip, or give way to halves: at B 132 a quarter holds +100, and not +1,000", () => {
+        // A quarter is 28: four glyphs. 103 tiles leave the chip a hundred; 1,003 a thousand, six glyphs, which a half holds.
+        expect(places(132, 103)).toEqual({ tiles: [[0, 2, 28], [1, 35, 28], [2, 68, 28]], more: [101, 28, 100] });
+        expect(places(132, 1003)).toEqual({ tiles: [[0, 2, 61]], more: [68, 61, 1002] });
+        // The count the halves leave is weighed, not the quarters': at B 100 a quarter is 20, which holds +9 and not the
+        // +10 thirteen tiles leave it; a half is 45, which holds the +12 they leave it.
+        expect(places(100, 12)).toEqual({ tiles: [[0, 2, 20], [1, 27, 20], [2, 52, 20]], more: [77, 20, 9] });
+        expect(places(100, 13)).toEqual({ tiles: [[0, 2, 45]], more: [52, 45, 12] });
+    });
+
+    test("a day whose one slot is narrower than the count of its every tile draws its chip across it, as a day with no room for a tile does — never a chip with nothing on it", () => {
+        // At B 25 the day's one slot is 20: +9 stands in it, +12 does not.
+        expect(places(25, 9)).toEqual({ tiles: [], more: [2, 20, 9] });
+        expect(bucketSlots(25, 12, undefined, FLOOR, LEAST, CHIP)).toEqual({ kind: "count", count: 12 });
+        // Two tiles on a day of 8: a slot of 3, no room for +2.
+        expect(bucketSlots(8, 2, undefined, FLOOR, LEAST, CHIP)).toEqual({ kind: "count", count: 2 });
+        // The tile the cell keeps still stands alone in the slot.
+        expect(places(25, 12, 3)).toEqual({ tiles: [[3, 2, 20]], more: undefined });
     });
 
     test("a cell with no tiles has no slots", () => {

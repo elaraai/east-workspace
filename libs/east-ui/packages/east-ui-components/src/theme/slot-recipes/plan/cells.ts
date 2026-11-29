@@ -251,18 +251,19 @@ export const cellsBase: Record<(typeof cellsSlots)[number], SystemStyleObject> =
         whiteSpace: "nowrap",
         boxSizing: "border-box",
         paddingBlock: 0,
-        // 6px each side, or — a slot narrower than its padding (`--plan-slot-w`, the renderer's) — what the slot leaves
-        // beside the least a tile draws, its two rings (#1276), so a tile is never wider than its slot.
-        paddingInline: `max(0px, calc(min(6px, (var(--plan-slot-w, 100px) - var(--plan-tile-least-w)) / 2) - ${STATE_EDGE}))`,
+        // 6px each side, or — a slot narrower than its icon in that (`--plan-slot-w`, the renderer's) — what the slot
+        // leaves beside its icon, so a tile at its floor draws its icon whole; on a slot narrower than the icon, none,
+        // down to its two rings (#1276). A tile is never wider than its slot.
+        paddingInline: `max(0px, calc(min(6px, (var(--plan-slot-w, 100px) - var(--plan-tile-icon-w)) / 2) - ${STATE_EDGE}))`,
         // The strut: the line's height, and no width.
         "&::before": { content: '""', height: "100%" },
         // Its parts 4px apart — a margin, which the strut, being no element,
         // never takes, where a gap would follow it.
         "& > * + *": { marginInlineStart: "4px" },
-        // An icon 10px across and down (#1735), its glyph fitted to it: Font Awesome's own rule draws an icon `1em` tall
-        // and `--fa-width` across, and comes after a recipe's, so the icon's face and that width are what set it. Its
-        // lock as every element's is, 8px tall (#1541, U9), at the glyph's own width, as a tile's was (#1263).
-        "& svg:not([data-plan-lock])": { ...fontAwesomeSize("10px"), flex: "none" },
+        // An icon 10px across and down (#1735), the geometry's, its glyph fitted to it: Font Awesome's own rule draws an
+        // icon `1em` tall and `--fa-width` across, and comes after a recipe's, so the icon's face and that width are what
+        // set it. Its lock as every element's is, 8px tall (#1541, U9), at the glyph's own width, as a tile's was (#1263).
+        "& svg:not([data-plan-lock])": { ...fontAwesomeSize("var(--plan-tile-icon-w)"), flex: "none" },
         "& svg[data-plan-lock]": { fontSize: PLAN_LOCK_W, "--fa-width": "auto", flex: "none" },
         // The lifecycle axis (§4.3), shared (`states.ts`), to the spec's looks (#1735), every one upright in the label's
         // face. Observed: the third paper, the strong rule inside it, the ink. Confirmed: the paper, the brand's rule
@@ -356,11 +357,12 @@ export const cellsBase: Record<(typeof cellsSlots)[number], SystemStyleObject> =
     // its count in the label's face, centred, in the muted ink on paper. Its
     // count draws whole or not at all: on a slot too narrow for it, a single
     // line of the chip's height with nothing on it, its name still saying what
-    // it holds. A cell with no room for one of its several tiles
-    // (`data-no-room`, #1276) draws the chip alone across the day's room, a
-    // solid neutral mark, its count in the paper ink (#1710), so what the cell
-    // holds is never unseen: on paper it read as an empty cell. Its menu lists
-    // every tile.
+    // it holds — which the renderer's slots never leave it, a chip's slot
+    // holding its count. A cell with no room for one of its several tiles, or
+    // for the count of them all (`data-no-room`, #1276), draws the chip alone
+    // across the day's room, a solid neutral mark, its count in the paper ink
+    // (#1710), so what the cell holds is never unseen: on paper it read as an
+    // empty cell. Its menu lists every tile.
     //
     // On a coarse pointer its tap target is its cell, less the tiles in it
     // (#346's halo, held to the cell): the halo lies beneath the tiles in their
@@ -372,9 +374,11 @@ export const cellsBase: Record<(typeof cellsSlots)[number], SystemStyleObject> =
         height: "var(--plan-tile-h)",
         display: "flex",
         boxSizing: "border-box",
-        // 4px each side, or what a slot narrower than that leaves (`--plan-slot-w`), as a tile's padding gives way.
+        // 4px each side, or what a slot narrower than its count in that leaves beside the count (`--plan-slot-w` and
+        // `--plan-count-w`, the renderer's), so a chip in a slot at a tile's floor draws its count whole — as a tile's
+        // padding gives way to its icon. With no count's room given, beside the least a tile draws.
         paddingBlock: 0,
-        paddingInline: "max(0px, min(4px, (var(--plan-slot-w, 100px) - var(--plan-tile-least-w)) / 2))",
+        paddingInline: "max(0px, min(4px, (var(--plan-slot-w, 100px) - var(--plan-count-w, var(--plan-tile-least-w))) / 2))",
         borderRadius: "2px",
         background: "bg.surface",
         color: "fg.muted",

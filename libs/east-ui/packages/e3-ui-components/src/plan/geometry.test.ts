@@ -102,8 +102,17 @@ describe("the Plan geometry table (#817)", () => {
         expect(slot("bar").minWidth).toBe(v("barMinWidth"));
         expect(slot("cardChip").minWidth).toBe(v("chipMinWidth"));
         expect(slot("cell").minWidth).toBeUndefined();
-        // A tile's padding gives way to its slot down to the least a tile draws, which its slots read too (#1276).
-        expect(String(slot("tile").paddingInline)).toContain(v("tileLeastWidth"));
+        // A tile's padding gives way to its slot, first to its icon — drawn at the table's width — so a tile at its
+        // floor holds it; a `+n`'s to its count, and with none given to the least a tile draws, which its slots read too
+        // (#1276).
+        const tile = slot("tile");
+        expect(String(tile.paddingInline)).toContain(v("tileIconWidth"));
+        expect(tile["& svg:not([data-plan-lock])"]).toMatchObject({ width: v("tileIconWidth"), height: v("tileIconWidth") });
+        expect(String(slot("tileMore").paddingInline)).toContain(`var(--plan-count-w, ${v("tileLeastWidth")})`);
+        // A tile at its floor has room for its icon between its state's borders, and a `+n` there for a count of one figure.
+        const g = PLAN_GEOMETRY.default;
+        expect(g.tileMinWidth).toBeGreaterThanOrEqual(g.tileIconWidth + g.tileLeastWidth);
+        expect(g.tileMinWidth).toBeGreaterThanOrEqual(2 * g.tileGlyphWidth);
         // Each mark's glyph: the dot, an event row's diamond, the triangle (its
         // borders are its size), and the icon's box.
         expect([slot("milestoneDot").width, slot("milestoneDot").height]).toEqual([v("markDotWidth"), v("markDotWidth")]);

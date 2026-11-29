@@ -118,6 +118,13 @@ export interface PlanGeometry {
      *  two 1.5px rings (#1276). A day that leaves a tile less room draws its
      *  lone tile as a mark across it, several as their `+n` alone. */
     tileLeastWidth: number;
+    /** A tile's icon, across and down. A tile's padding gives way to it, so a
+     *  tile at its floor draws its icon whole, where its full padding left it
+     *  no room. */
+    tileIconWidth: number;
+    /** One glyph of a tile's words and of a `+n`'s count: the bar label's mono
+     *  face at its size. A `+n`'s slot is weighed against its count by it. */
+    tileGlyphWidth: number;
     /** A milestone's dot, across and down. */
     markDotWidth: number;
     /** A decision's diamond, each side before it turns 45° — its corners then
@@ -169,8 +176,9 @@ const DEFAULT: PlanGeometry = {
     markTriangle: 9,
     // A bar's padding is 7 each side and its look's dashed ring 1.5 (17); a
     // chip's 9 and 1.5 (21). A tile's padding gives way to its slot, down to
-    // its two 1.5px rings (3).
-    barMinWidth: 18, chipMinWidth: 22, tileMinWidth: 20, tileLeastWidth: 3,
+    // its two 1.5px rings (3) — first to its icon, and a `+n`'s to its count,
+    // a glyph of the bar label's face each figure.
+    barMinWidth: 18, chipMinWidth: 22, tileMinWidth: 20, tileLeastWidth: 3, tileIconWidth: 10, tileGlyphWidth: 7,
     markDotWidth: 10, markDiamondWidth: 11, markTriangleWidth: 10, markIconWidth: 12,
     // A bar's label: Chivo Mono at the bar's 11px draws every glyph 7 across (measured in the showcase, #1680's review).
     barPadWidth: 7, barPadLockedWidth: 4, barGapWidth: 4, lockWidth: 8, barGlyphWidth: 7,

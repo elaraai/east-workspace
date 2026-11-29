@@ -22,7 +22,8 @@
  * - the gutter's lines in the lanes' rooms, each name's words a whole 6px
  *   under its lane's top, on the rows its lane's tiles' digits stand on;
  * - each state's look, resolved from the tokens;
- * - the floor: narrower days draw fewer tiles and a `+n` (#1267), the slots
+ * - the floor: narrower days draw fewer tiles and a `+n` (#1267), a tile at
+ *   the floor still holding its icon and a `+n` its count, the slots
  *   following the frame frame by frame, never painting slots they do not rest
  *   on; a `+n`'s pick; a day with no room for a tile drawing its lone tile as
  *   a mark across it, several as their `+n` alone (#1276, #1710);
@@ -487,6 +488,42 @@ test.describe("Plan bucket tiles (#1735) @desktop", () => {
         expect(a.cells["0:0"]!.placed).toEqual([at(40, 1, 0, "a1")]);
         expect(a.cells["1:0"]!.placed).toEqual([at(40, 1, 0, "+2")]);
         expect(a.cells["4:0"]!.placed).toEqual([at(40, 1, 0, "+6")]);
+    });
+
+    test("at the floor a tile holds its icon and a +n its count: at 50px a day a half's tile is 20 — its ✓ draws whole in it, its padding giving way to it, and +2 and +5 whole in theirs; a label with no room there draws none", async ({ page }) => {
+        const entry = await openExample(page, "planTaskTiles", TILES);
+        // Five days of 50 are 250 of plot: a gutter of 320 beside them keeps the canvas its rows.
+        await page.addStyleTag({ content: "[data-plan-body] { --plan-gutter-w: 320px !important; }" });
+        await sizeBuckets(page, entry, 50, DAYS);
+        const at = (k: number, i: number, key: string) => ({ key, ...slot(50, k, i), top: 2, height: 20 });
+        const a = await readRow(entry, "crew-a");
+        expect(a.cells["1:0"]!.placed).toEqual([at(2, 0, "b1"), at(2, 1, "b2")]);
+        expect(a.cells["2:0"]!.placed).toEqual([at(2, 0, "c1"), at(2, 1, "+2")]);
+        expect(a.cells["4:0"]!.placed).toEqual([at(2, 0, "e1"), at(2, 1, "+5")]);
+        // A ✓ is 10 across: a tile of 20 holds it between 5 a side, its state's border standing in that, where the 6 a
+        // wider tile keeps left it 8.
+        for (const key of ["b1", "c1", "e1"]) {
+            const tile = await readTile(entry, key);
+            expect(tile.parts, `${key}: its parts`).toEqual(["check"]);
+            expect(tile.icon, `${key}: its icon`).toEqual([10, 10]);
+            expect(tile.padding + tile.edge, `${key}: its padding and its state's border`).toBe(5);
+            expect(tile.first, `${key}: its first part`).toBeCloseTo(tile.content, 2);
+        }
+        // A proposal's `45m`, three glyphs of 7, has no room in it: whole or not at all.
+        expect((await readTile(entry, "b2")).parts).toEqual([]);
+        // Each chip's count in sight, whole, inside its 20: two glyphs of 7, its padding giving way to them.
+        for (const cell of ["2:0", "4:0"]) {
+            const count = await entry.locator(`${rowSel("crews", "crew-a")} [data-plan-cell="${cell}"] [data-tile-more]`).evaluate((chip) => {
+                const m = chip.getBoundingClientRect();
+                const words = chip.querySelector("[data-tile-more-count] > [data-plan-label]")!.getBoundingClientRect();
+                return {
+                    width: Math.round(words.width * 100) / 100,
+                    inside: words.top >= m.top - 0.5 && words.bottom <= m.bottom + 0.5 && words.left >= m.left - 0.5 && words.right <= m.right + 0.5,
+                };
+            });
+            expect(count, `the chip of ${cell}`).toEqual({ width: 14, inside: true });
+        }
+        await expect.poll(() => entry.evaluate(cutText)).toEqual([]);
     });
 
     /**
