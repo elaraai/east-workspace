@@ -223,7 +223,7 @@ function Items({ parts, overlaps }: { parts: ChromeParts; overlaps?: PlanOverlap
     const styles = useSlotRecipe({ key: "plan" })() as unknown as Record<string, Record<string, unknown>>;
     const chrome: PlanChrome = {
         words: PLAN_WORDS, styles, storageKey: "plan.toolbar", scale: WEEKLY,
-        slices: undefined, windowParts: [], lead: undefined, rowsPart: undefined, eventParts: [], nouns: {}, rowsNoun: "rows", windowError: undefined,
+        slices: undefined, windowParts: [], lead: undefined, rowsPart: undefined, eventParts: [], nouns: {}, rowsNoun: "rows", countsGroups: false, windowError: undefined,
         // The date navigator's moves: its own test hears them.
         moveWindow: () => {},
         knownTime: NOTHING_KNOWN,
@@ -457,6 +457,41 @@ describe("the Plan's toolbar items (#952, #1193, #1344)", () => {
         // The count is e3's, of the record's index.
         await settle();
         expect(editor.querySelector("[data-record-slices-summary]")!.textContent).toBe("1 of 2 dated rows");
+    });
+
+    test("while a choice narrows the rows, a source holding the window says what its count is within — never `of` its total, which would read as those rows' own (#1710)", async () => {
+        // Three dated rows, the third past the window: the window holds two of them, whichever owner's.
+        await h.patch(records.planDatedRows, new Map([
+            ["r1", { at: W27, owner: "Team A", hall: "Hall 1" }],
+            ["r2", { at: W28, owner: "Team B", hall: "Hall 1" }],
+            ["r3", { at: W45, owner: "Team B", hall: "Hall 2" }],
+        ]));
+        // The canvas's rows' source, narrowed by owner and holding no window, beside the source that holds it.
+        const rail = await bindRail(() => Slice.bindRecords("plan.toolbar.within", {
+            rows: {
+                source: Data.bindPaged(records.planDatedRows, { indexes: ["plan_dated_rows_by_at", "plan_dated_rows_by_owner_at"] }),
+                fields: { owner: { label: "Owner", hints: ["Team A", "Team B"] } }, search: [],
+            },
+            dated: {
+                source: Data.bindPaged(records.planDatedRows, { indexes: ["plan_dated_rows_by_at"] }),
+                fields: { at: { label: "Dates" } }, range: "at", search: [], initial: { at: { from: W27, to: W39 } },
+            },
+        }), ["fields", "summary"]);
+        const holder = { source: "dated", part: rail.part("dated") };
+        const parts: ChromeParts = {
+            slices: rail.chrome, windowParts: [holder], lead: holder, rowsPart: rail.part("rows"),
+            nouns: { rows: "halls", dated: "events" }, affordances: ["fields", "summary"],
+        };
+        row.px = 4000;
+        const { container } = render(<ChakraProvider value={system}><Harness parts={parts} /></ChakraProvider>);
+        await settle();
+        const counted = (source: string) => container.querySelector(`[data-toolbar-item='record-summary'] [data-record-slice-source='${source}']`)?.textContent;
+        // No choice among the rows: every row is listed, so the rows are not named, and the window's count is `of` its source's.
+        expect([counted("rows"), counted("dated")]).toEqual([undefined, "2 of 3 events"]);
+        // An owner chosen: one row of the three — and the window's two events are every owner's, said as the window's.
+        await act(async () => { rail.part("rows").choose("owner", [printFor(StringType)("Team A")]); });
+        await settle();
+        expect([counted("rows"), counted("dated")]).toEqual(["1 of 3 halls", "2 events in these dates"]);
     });
 
     test("on a seekable source the key search follows the rail and its summary; it folds to its icon after them, before the history (PB21)", async () => {

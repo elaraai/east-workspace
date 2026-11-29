@@ -534,6 +534,49 @@ describe("Plan narrow layout (§10 / #570)", () => {
         expect(tabCount(container, "rows")).toEqual(["450", "450"]);
     });
 
+    test("over a paged source whose every entry is a group, the source's count is the Groups tab's — never the groups read so far — and the Rows tab says its rows are not counted while more are to read, never the groups' count; read whole, it counts the groups' members as their headers do, never a row beneath one (#1710)", async () => {
+        const groupKind = variant("group", { summary: variant("aggregate", variant("mean", null)) });
+        // The first window of the source's four hundred halls has landed: each entry a hall, its two presses beneath it at
+        // the hall's path, and a task beneath each hall's first press.
+        const beneath = (hall: string, ...keys: string[]): PlanRowId => variant("entry", { series: rowId(hall).value.series, path: [hall, ...keys] }) as PlanRowId;
+        const w0 = [{
+            fixed: false, parent: none, charts: none,
+            rows: ["h1", "h2", "h3"].flatMap((hall) => [
+                planRow(hall, groupKind, { gutter: gutter(hall.toUpperCase()) }),
+                planRow(`${hall}a`, heatKind([40, 60]), { id: beneath(hall, "a"), parent: hall }),
+                planRow(`${hall}a1`, heatKind([10, 20]), { id: beneath(hall, "a", "1"), parentId: beneath(hall, "a") }),
+                planRow(`${hall}b`, heatKind([50, 70]), { id: beneath(hall, "b"), parent: hall }),
+            ]),
+        }];
+        const source = {
+            page: (offset: bigint) => (offset === 0n ? some({ rows: w0, entries: [] }) : none),
+            total: () => some(400n),
+            id: "narrow-group-entries",
+            seek: none,
+            revision: () => none,
+            refresh: () => null,
+        };
+        const { container } = renderPlan({ ...planRoot([]), rows: variant("paged", source) } as unknown as PlanRootValue,
+            "plan-1710-narrow-group-entries");
+        await waitFor(() => expect(container.querySelector(rowSel("h1", "data-plan-groupcard"))).toBeTruthy());
+        expect(container.querySelector("[data-plan-body][data-plan-partial]")).not.toBeNull();
+        // The source counts its entries — four hundred halls: the Groups tab's, as the rail counts them, never the three read.
+        expect(tabCount(container, "groups")).toEqual(["400", "400"]);
+        // The presses are no count of the source's, and six of them have been read: not counted, never `400`.
+        expect(tabCount(container, "rows")).toEqual(["not counted", "notCounted"]);
+
+        // A source of those three halls alone, read whole: the Rows tab counts the halls' presses, as each hall's header
+        // counts its own two — six, never the nine cards the list holds, a task beneath a press among them.
+        cleanup();
+        const whole = renderPlan({ ...planRoot([]), rows: variant("paged", { ...source, total: () => some(3n), id: "narrow-group-entries-whole" }) } as unknown as PlanRootValue,
+            "plan-1710-narrow-group-entries-whole");
+        await waitFor(() => expect(whole.container.querySelector(rowSel("h1", "data-plan-groupcard"))).toBeTruthy());
+        expect(whole.container.querySelector("[data-plan-body][data-plan-partial]")).toBeNull();
+        expect(whole.container.querySelector(rowSel("h1", "data-plan-groupcard"))!.textContent).toContain("2 rows");
+        expect(tabCount(whole.container, "groups")).toEqual(["3", "3"]);
+        expect(tabCount(whole.container, "rows")).toEqual(["6", "6"]);
+    });
+
     test("a chart card taller than a row's own lines names its series on a line under its title — each its stroke and its name — in place of its meta; a spark's card keeps its meta (#1750)", () => {
         const { container } = renderPlan(planRoot([
             planRow("tall", variant("chart", {

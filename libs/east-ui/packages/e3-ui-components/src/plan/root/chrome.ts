@@ -112,6 +112,8 @@ export interface PlanChrome {
     nouns: Readonly<Record<string, string>>;
     /** What the rail counts the rows in — `work orders`, `rows`: what the loading line and a failed run name them by (#1398). */
     rowsNoun: string;
+    /** Whether each entry of the canvas's rows is a group (#1710): the `rows` source counts groups, in the Plan's word for one. */
+    countsGroups: boolean;
     /** Why the window could not be written into a source. */
     windowError: string | undefined;
     /** The rail's affordance kinds. */

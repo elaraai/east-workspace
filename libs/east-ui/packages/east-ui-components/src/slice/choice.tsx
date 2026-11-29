@@ -108,13 +108,22 @@ export function SliceFieldActions({ label, onClear, clearDisabled, onApply, appl
     </Box>;
 }
 
-/** Share immediate and asynchronous count presentation without losing bigint precision. */
-export function SliceCountSummary({ count, total, noun, children }: {
-    count: bigint | undefined; total: bigint | undefined; noun: string; children?: ReactNode;
+/**
+ * Share immediate and asynchronous count presentation without losing bigint precision. A count given what it is
+ * `within` says that after its noun in place of its total (`154,856 events in these dates`): a count a narrowing
+ * beside it does not reach, which `of` the total would read as reached.
+ */
+export function SliceCountSummary({ count, total, noun, within, children }: {
+    count: bigint | undefined; total: bigint | undefined; noun: string; within?: string | undefined; children?: ReactNode;
 }) {
     const styles = useSlotRecipe({ key: "sliceEdit" })();
     const words = useFormatters();
     const show = (n: bigint | undefined) => n === undefined ? <Skeleton as="span" css={styles.choicePending} aria-label="Count loading" /> : words.number(n);
+    if (within !== undefined) {
+        return <Box as="span" css={styles.choiceCount} role="status" aria-busy={count === undefined}>
+            <Box as="span" data-count-figures=""><Box as="span">{show(count)}</Box></Box>{" "}<Box as="span">{noun} {within}</Box>{children}
+        </Box>;
+    }
     return <Box as="span" css={styles.choiceCount} role="status" aria-busy={count === undefined || total === undefined}>
         {/* Its figures and its noun, apart: a phone's count line shows the figures where the noun has no room. */}
         <Box as="span" data-count-figures=""><Box as="span">{show(count)}</Box>{" "}<Box as="span">of {show(total)}</Box></Box>{" "}<Box as="span">{noun}</Box>{children}

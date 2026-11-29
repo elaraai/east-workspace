@@ -61,6 +61,7 @@ import type { PlanOverlaps } from "../frame/counts.js";
 import { Seg, SegMenu } from "../../shared/schedule/segments.js";
 export { Seg, SegMenu } from "../../shared/schedule/segments.js";
 import { PlanTimeNavigator } from "./TimeNavigator.js";
+import { usePlanCountWithin } from "./within.js";
 import { scheduleEventKey } from "../../shared/schedule/overlaps.js";
 import { SEARCH_BOX_RANK } from "../../shared/schedule/search-rank.js";
 import { isPlanRowsFind } from "../find.js";
@@ -158,8 +159,14 @@ export function usePlanToolbarItems(chrome: PlanChrome | undefined, overlaps?: P
     const excludeFields = useMemo(() => (windowParts ?? []).flatMap(({ source, part }, i) =>
         (i > 0 || timeNavigation) && part.config.range.type === "some" ? [`${source}.${part.config.range.value}`] : []),
     [windowParts, timeNavigation]);
+    // While a choice narrows the rows (#1710), each source holding the window says what its count is within — `154,856
+    // events in these dates` — in place of `of` its total (`within.ts`).
+    const countWithin = usePlanCountWithin(chrome);
+    const within = useMemo(() => (countWithin === undefined || windowParts === undefined || windowParts.length === 0 ? undefined
+        : Object.fromEntries(windowParts.map(({ source }) => [source, countWithin]))), [countWithin, windowParts]);
     const rail = useRecordSlicesToolbarItems(slices?.slice, {
         excludeFields,
+        ...(within === undefined ? {} : { within }),
         ...(chrome === undefined ? {} : { nouns: chrome.nouns }),
         ...(affordances === undefined ? {} : { affordances: affordances.filter((kind) => kind !== "resolution") }),
         ...(slices?.persist.type === "some" ? { persist: slices.persist.value.type } : {}),

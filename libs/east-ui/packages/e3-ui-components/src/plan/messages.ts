@@ -189,6 +189,11 @@ export interface PlanMessages extends EditingMessages, TimeMessages, PagedLoadin
     /** What a source's Save notice counts (#1344) — the `rows` source's `row`, `rows`; an event kind's `print job event`: `kind` its name as running text writes it. */
     saveNoticeNoun: (p: { kind: string | undefined; n: number }) => string;
     /**
+     * What the rail counts the `rows` source in where each of its entries is a group, the rows beneath it its members —
+     * `groups`, or in the app's words `halls`: never the rows' own word, which there names the members a group holds.
+     */
+    groupsNoun: (p: { n: number }) => string;
+    /**
      * What the footer's loading line names a failed read of the event kinds' rows by (#1398, CL3): the kinds whose own
      * events it could not read, as the rail counts them — `print job events`, `print job events and stop events`
      * (`kinds` each kind's noun) — else, none of theirs failing, the rows.
@@ -204,6 +209,12 @@ export interface PlanMessages extends EditingMessages, TimeMessages, PagedLoadin
     narrowingFailed: (p: { name: string }) => string;
     /** The window could not be written into a source of the slice: its banner's title — on a time axis, its dates. */
     windowUnavailable: (p: { axis: PlanAxisWord }) => string;
+    /**
+     * What an event source's count is within while a choice narrows the rows, said after its noun in place of its total
+     * — `154,856 events in these dates`: the count is the window's, which a choice among the rows does not reach, and
+     * `of` its total beside the rows' own count would read as reached.
+     */
+    countWithin: (p: { axis: PlanAxisWord }) => string;
     /** A library tab the rail leaves no card — `No templates match the filters`; `name` an author's tab's name as running text writes it. */
     libraryNarrowed: (p: { tab: PlanLibraryTabWord; name: string }) => string;
     /** The line under it. */
@@ -723,12 +734,14 @@ export const planMessages: PlanMessages = {
     footerPending: ({ count }) => `${count} pending`,
     footerSaved: ({ when }) => `saved ${when}`,
     saveNoticeNoun: ({ kind, n }) => (kind === undefined ? plural(n, "row", "rows") : `${kind} ${plural(n, "event", "events")}`),
+    groupsNoun: ({ n }) => plural(n, "group", "groups"),
     eventsFailedNoun: ({ kinds }) => (kinds.length === 0 ? "rows" : joined(kinds, "and")),
 
     narrowingUnavailable: ({ name }) => `${name.charAt(0).toUpperCase()}${name.slice(1)} results unavailable`,
     narrowingChanged: ({ name }) => `${name.charAt(0).toUpperCase()}${name.slice(1)} results changed; retry the narrowing.`,
     narrowingFailed: ({ name }) => `Could not load ${name} results`,
     windowUnavailable: ({ axis }) => (axis === "time" ? "Dates unavailable" : "Window unavailable"),
+    countWithin: ({ axis }) => (axis === "time" ? "in these dates" : "in this range"),
     libraryNarrowed: ({ tab, name }) => `No ${narrowedNoun(tab, name)} match the filters`,
     libraryNarrowedHint: ({ tab, name }) => `Change or clear the filters to see more ${narrowedNoun(tab, name)}.`,
 
@@ -1023,6 +1036,7 @@ export function planMessagesIn(parent: PlanMessages, v: PlanVocabulary): PlanMes
         groupMeta: (p) => (rows === undefined ? parent.groupMeta(p) : `${p.count} ${lowerWord(plural(p.n, rows.one, rows.other))}`),
         inspectorRow: () => rows?.one ?? parent.inspectorRow(),
         saveNoticeNoun: (p) => (p.kind === undefined && rows !== undefined ? lowerWord(plural(p.n, rows.one, rows.other)) : parent.saveNoticeNoun(p)),
+        groupsNoun: (p) => (groups === undefined ? parent.groupsNoun(p) : lowerWord(plural(p.n, groups.one, groups.other))),
         eventsFailedNoun: (p) => (p.kinds.length === 0 && rowsText !== undefined ? rowsText : parent.eventsFailedNoun(p)),
         announceAllRows: () => (rowsText === undefined ? parent.announceAllRows() : `Showing all ${rowsText}`),
         tabMeasures: () => measures?.other ?? parent.tabMeasures(),

@@ -70,9 +70,11 @@ import { createHash } from "node:crypto";
 import { describe, test, expect, vi } from "vitest";
 import { fireEvent, waitFor } from "@testing-library/react";
 import {
-    DateTimeType, DictType, East, OptionType, StringType, StructType, VariantType, equalFor, none, printFor, some, variant, type ValueTypeOf,
+    DateTimeType, DictType, East, OptionType, SortedMap, StringType, StructType, VariantType, compareFor, decodeBeast2For, encodeBeast2For, equalFor, none,
+    printFor, some, variant, type ValueTypeOf,
 } from "@elaraai/east";
-import { Reactive, Slice, UIComponentType } from "@elaraai/east-ui/internal";
+import { Reactive, RecordSliceStateType, Slice, UIComponentType } from "@elaraai/east-ui/internal";
+import { getStore } from "@elaraai/east-ui-components/internal";
 import { Data, Plan, Record, Schedule } from "@elaraai/e3-ui/internal";
 import e3 from "@elaraai/e3";
 import type { TreePath } from "@elaraai/e3-types";
@@ -908,6 +910,55 @@ describe("a Plan over grouped rows at a page's size (#1710)", () => {
             await settle();
             expect(askedOf(IN_TIME, from)).toEqual([]);
             expect(findsOf(SUMMARY, from)).toEqual([]);
+
+            // Nothing failed to read on the way.
+            const failed = errors.mock.calls.map((call) => call.map(String).join(" ")).filter((line) => line.startsWith("[Plan]") || line.startsWith("Data.bindPaged"));
+            expect(failed).toEqual([]);
+        } finally {
+            errors.mockRestore();
+            restore();
+        }
+    }, 1_800_000);
+
+    test("the rail counts the halls in the Plan's word for a group, each entry of its rows being one; a hall chosen, the jobs' count says it is the window's — in the toolbar and in the footer — which a choice among the halls does not reach (#1710)", async () => {
+        const restore = emulateWindowScroll();
+        const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        try {
+            // Jobs in the fortnight either side of the window too: the window holds a third of them, so the rail names their count.
+            await h.patch(scaleJobs, aroundJobs());
+            const { container, unmount } = await h.mount(byHall, { storageKey: "plan-counted" });
+            await waitFor(() => expect(container.querySelectorAll("[data-plan-row]").length).toBeGreaterThan(0), { timeout: 600_000 });
+            await settle();
+            const counted = (source: string) => slot(container, "toolbar")!.querySelector(`[data-record-slices-summary] [data-record-slice-source="${source}"]`)?.textContent;
+            const footer = () => slot(container, "footer")!.querySelector('[data-plan-count="events"]')?.textContent;
+            const said = new Intl.NumberFormat("en-US");
+            const inWindow = said.format(JOB_ROWS.size);
+            // Every hall listed: the halls are not named, and the jobs are counted `of` their record's.
+            await waitFor(() => expect(counted("job")).toBe(`${inWindow} of ${said.format(3 * JOB_ROWS.size)} job events`), { timeout: 600_000 });
+            expect([counted("rows"), footer()]).toEqual([undefined, `${inWindow} events`]);
+
+            // The halls chosen, written whole as the rail writes them — none, every hall.
+            const decodeState = decodeBeast2For(RecordSliceStateType);
+            const encodeState = encodeBeast2For(RecordSliceStateType);
+            const key = "plan.grouped.scale.byHall.rows";
+            const choose = async (names: readonly string[]) => {
+                const where: ValueTypeOf<typeof RecordSliceStateType>["where"] = new SortedMap(
+                    names.length === 0 ? [] : [["name", variant("values", names.map((name) => printPress(some(name))))] as const], compareFor(StringType));
+                await act(async () => { getStore().write(key, encodeState({ ...decodeState(getStore().read(key)!), preset: none, where })); });
+                await settle();
+            };
+            // One hall of them: counted as a group — a hall is what each entry of the rows is — never as a row, which is a
+            // press here. The jobs are every hall's still: said as the window's, in the toolbar and in the footer.
+            await choose([`Hall ${pad(HALLS - 1, 2)}`]);
+            await waitFor(() => expect(counted("rows")).toBe(`1 of ${said.format(HALLS)} groups`), { timeout: 600_000 });
+            await waitFor(() => expect(counted("job")).toBe(`${inWindow} job events in these dates`), { timeout: 600_000 });
+            expect(footer()).toBe(`${inWindow} events in these dates`);
+
+            // Cleared: every hall again, and the counts as they were.
+            await choose([]);
+            await waitFor(() => expect(counted("job")).toBe(`${inWindow} of ${said.format(3 * JOB_ROWS.size)} job events`), { timeout: 600_000 });
+            expect([counted("rows"), footer()]).toEqual([undefined, `${inWindow} events`]);
+            unmount();
 
             // Nothing failed to read on the way.
             const failed = errors.mock.calls.map((call) => call.map(String).join(" ")).filter((line) => line.startsWith("[Plan]") || line.startsWith("Data.bindPaged"));

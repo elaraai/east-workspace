@@ -107,7 +107,7 @@ import type { PlanResolution } from "./scale.js";
 import type { PlanEvent } from "./plan-state.js";
 import type { PlanPart } from "./messages.js";
 import {
-    bodyItemKey, canvasRowsOf, derivePlan, focusGatheredKeys, focusRoleCounts, indexRows, linkedRowKeys, pinnedRows, pxOf,
+    bodyItemKey, canvasRowsOf, derivePlan, entriesAreGroups, focusGatheredKeys, focusRoleCounts, indexRows, linkedRowKeys, pinnedRows, pxOf,
     rowHeight, rowItemKey, rowKeyOf, rowKeyWords, visibleRows,
     type PlanBand, type PlanBodyItem, type PlanRootValue, type PlanRowIndex, type PlanRowValue, type VisibleRow,
 } from "./model.js";
@@ -851,8 +851,20 @@ export function usePlanCanvas({
     // the failure, with Retry — so neither the line nor main is busy for them.
     const cellsFailed = cellsRead?.error !== undefined;
     const awaits = narrow ? narrowAwaits : viewAwaits.run || (viewAwaits.cells && !cellsFailed);
-    // What the rail counts each source in (#1344): the rows in the Plan's word for them, an event kind's events, `print job events`.
-    const rowsWord = words.m.saveNoticeNoun({ kind: undefined, n: 2 });
+    // Whether each entry of the rows is a group (#1710) — a hall, its presses beneath it: the `rows` source counts its
+    // entries, so its count is of groups there. The rows of a fixed block are the Plan's own, never the source's. The
+    // last answer stands while no entry is read — a new narrowing's rows on their way — so the count's noun holds under
+    // the reader.
+    const pagedBlocks = paging.blocks;
+    const groupEntries = useMemo(
+        () => entriesAreGroups(index, paged ? (row) => pagedBlocks[row.block]?.fixed === true : undefined),
+        [index, paged, pagedBlocks]);
+    const groupEntriesKnown = useRef(groupEntries);
+    if (groupEntries !== undefined) groupEntriesKnown.current = groupEntries;
+    const countsGroups = groupEntriesKnown.current === true;
+    // What the rail counts each source in (#1344): the rows in the Plan's word for them — its word for a group where each
+    // entry is one — an event kind's events, `print job events`.
+    const rowsWord = countsGroups ? words.m.groupsNoun({ n: 2 }) : words.m.saveNoticeNoun({ kind: undefined, n: 2 });
     const nouns = useMemo(() => planNouns(kinds, tabs, rowsWord, words.locale), [kinds, tabs, rowsWord, words.locale]);
     // A failed read of the event kinds' rows (#1398, CL3) is said on the same line, after the rows' own failures, paged
     // or not: in the noun the rail counts each kind in whose own events it could not read — else, none of theirs failing,
@@ -2597,6 +2609,8 @@ export function usePlanCanvas({
                     // The Measures tab counts the chart rows the source makes — exact where each entry makes as many, not
                     // counted where that varies — never what has loaded (#1398).
                     pagedMeasures={pagedMeasures}
+                    // Where each entry is a group (#1710), the source's count is the Groups tab's, never the Rows tab's.
+                    entriesAreGroups={countsGroups}
                     failures={paging.failures} onRetry={controller.retry}
                     paging={narrowPaging} marks={marks} noun={rowsNoun}
                     // Its cards wash as the rows do while their cells are read, and say which rows they draw, for the
@@ -2708,7 +2722,7 @@ export function usePlanCanvas({
         bound,
         main,
         chrome: {
-            words, styles, storageKey, scale, slices, windowParts, lead: windowLead, moveWindow, knownTime, rowsPart, eventParts, nouns, rowsNoun, windowError,
+            words, styles, storageKey, scale, slices, windowParts, lead: windowLead, moveWindow, knownTime, rowsPart, eventParts, nouns, rowsNoun, countsGroups, windowError,
             affordances, resolutions,
             // The grain folds the canvas's root groups (#632); below 480px the
             // narrow layout's Groups · Rows tabs own them, so nothing is left

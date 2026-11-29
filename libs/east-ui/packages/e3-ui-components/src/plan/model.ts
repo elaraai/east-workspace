@@ -217,6 +217,26 @@ export function spansWindows(row: PlanRowValue): boolean {
     return row.id.type === "section" && row.id.value.path.length === 0;
 }
 
+/**
+ * Whether each entry of the canvas's rows is a group (#1710): its own row —
+ * an entry's, at a path of its key alone — a group's band, the rows beneath it
+ * its members. What counts the entries then counts groups — `1 of 40 halls` —
+ * never rows, which there are the members a group holds.
+ *
+ * @param index - The canvas rows
+ * @param fixed - Whether a row is of a block no entry produces (a section's header, hand-built rows), which says nothing of the entries
+ * @returns Whether every entry's own row read so far is a group's; `undefined` while none is read
+ */
+export function entriesAreGroups(index: PlanRowIndex, fixed?: (row: PlanRowValue) => boolean): boolean | undefined {
+    let any = false;
+    for (const row of index.rows) {
+        if (row.id.type !== "entry" || row.id.value.path.length !== 1 || fixed?.(row) === true) continue;
+        if (row.kind.type !== "group") return false;
+        any = true;
+    }
+    return any ? true : undefined;
+}
+
 /** The canvas rows indexed for traversal. */
 export interface PlanRowIndex {
     /** Rows in STREAM order — the render order. */

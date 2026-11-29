@@ -73,6 +73,11 @@ export interface PlanFooterProps {
     noun: string;
     /** The event kinds' counts (#1193, PB23) — omitted for a Plan without event kinds. */
     counts?: PlanEventCounts | undefined;
+    /**
+     * What the events' count says it is within — `in these dates` — while a choice narrows the canvas's rows (#1710,
+     * `within.ts`): the count is the window's, which that choice does not reach. Omitted, the count reads as it is.
+     */
+    within?: string | undefined;
     /** The event kinds' first read has not landed (#1398, CL13): their count holds its place, "…", never 0. */
     unread?: boolean | undefined;
     /** The changes waiting on Save — omitted for a Plan that does not edit. */
@@ -87,7 +92,7 @@ export interface PlanFooterProps {
 }
 
 /** The 28px footer band (renders nothing with nothing to say). */
-export function PlanFooter({ items, transport, noun, counts, unread, pending, notices, optimise }: PlanFooterProps) {
+export function PlanFooter({ items, transport, noun, counts, within, unread, pending, notices, optimise }: PlanFooterProps) {
     const words = usePlanWords();
     const { m } = words;
     // The loading line, in the Plan's words (#1398, CL3), on the Plan's one reveal clock (CL4): its frame's
@@ -110,7 +115,10 @@ export function PlanFooter({ items, transport, noun, counts, unread, pending, no
     if (counts !== undefined) {
         const n = counts.events;
         const uncounted = counts.uncounted.map((kind) => kind.name.toLocaleLowerCase(words.locale));
-        if (uncounted.length === 0 && n !== undefined) own.push({ key: "events", text: m.footerEvents({ n, count: words.number(n) }) });
+        if (uncounted.length === 0 && n !== undefined) {
+            const events = m.footerEvents({ n, count: words.number(n) });
+            own.push({ key: "events", text: within === undefined ? events : `${events} ${within}` });
+        }
         else if (uncounted.length > 0) {
             own.push({ key: "events", text: m.footerEventsNotCounted({ n: n ?? 0, count: n === undefined ? undefined : words.number(n), kinds: uncounted }) });
         }

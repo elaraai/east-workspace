@@ -113,6 +113,7 @@ import type { PlanEventRows } from "../root/events.js";
 import { ROWS_SOURCE, planFollowedSources, planNouns, type PlanEventPart } from "../root/sources.js";
 import { usePlanToolbarItems } from "../shell/Toolbar.js";
 import { PlanFooter, type PlanSaveNotice } from "../shell/Footer.js";
+import { usePlanCountWithin } from "../shell/within.js";
 import type { PlanRootValue } from "../model.js";
 import { PlanOverlapsContext } from "../rows/element-overlap.js";
 import { usePlanWords, useResolvedPlanWords } from "../words.js";
@@ -513,24 +514,29 @@ function PlanFrame({ canvas, root, kinds, landings, library, inspector, hidden, 
     // After a Save, what left each source's narrowing (#1344): the `rows` source's rows, each event kind's events.
     const rowsPart = chrome?.rowsPart;
     const eventParts = chrome?.eventParts ?? NO_PARTS;
+    // The `rows` source's are its entries: groups, in the Plan's word for one, where each entry is a group (#1710).
+    const countsGroups = chrome?.countsGroups === true;
     const notices = useMemo((): readonly PlanSaveNotice[] => {
         const out: PlanSaveNotice[] = [];
         if (rowsPart !== undefined) {
-            out.push({ key: ROWS_SOURCE, slice: rowsPart, singular: m.saveNoticeNoun({ kind: undefined, n: 1 }), plural: m.saveNoticeNoun({ kind: undefined, n: 2 }) });
+            const entries = (n: number) => (countsGroups ? m.groupsNoun({ n }) : m.saveNoticeNoun({ kind: undefined, n }));
+            out.push({ key: ROWS_SOURCE, slice: rowsPart, singular: entries(1), plural: entries(2) });
         }
         for (const { kind, part } of eventParts) {
             const name = kind.name.toLocaleLowerCase(words.locale);
             out.push({ key: kind.key, slice: part, singular: m.saveNoticeNoun({ kind: name, n: 1 }), plural: m.saveNoticeNoun({ kind: name, n: 2 }) });
         }
         return out.length === 0 ? NO_NOTICES : out;
-    }, [rowsPart, eventParts, m, words.locale]);
+    }, [rowsPart, eventParts, m, words.locale, countsGroups]);
     // What the footer's counts say before the event kinds' first read lands (#1398, CL13): "…", never 0.
     const kindsUnread = kinds.length > 0 && kindsRead.counts === undefined;
+    // While a choice narrows the rows, the events' count says it is the window's (#1710).
+    const countWithin = usePlanCountWithin(chrome);
     // The changes waiting on Save as the history bar counts them: an event moved under another key is one (east-workspace#1709).
     const pending = session === undefined ? undefined : changeCount(session);
     const footer = chrome !== undefined
         ? <PlanFooter items={chrome.footer} transport={chrome.transport} noun={chrome.rowsNoun}
-            counts={counts} unread={kindsUnread} pending={pending} notices={notices}
+            counts={counts} within={countWithin} unread={kindsUnread} pending={pending} notices={notices}
             optimise={chrome.optimise === undefined ? undefined : { line: chrome.optimise.line, legend: chrome.optimise.legend, flash: chrome.optimise.flash }} />
         : undefined;
     // The Plan's one reveal clock (#1398, CL4): the footer's line and the runs' placeholders show once a read the view

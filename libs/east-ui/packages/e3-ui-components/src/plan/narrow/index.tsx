@@ -165,6 +165,13 @@ export interface PlanNarrowProps {
      * a new narrowing's rows are read, and on an inline canvas.
      */
     pagedMeasures?: number | "notCounted" | undefined;
+    /**
+     * Whether each entry of the source is a group (#1710), the rows beneath it its members: over a paged source its
+     * count (`pagedCount`) is then the Groups tab's, as the rail counts it in the groups' word, and the Rows tab counts
+     * the groups' members once every window is read, as each group's header counts its own — `not counted` until then, as
+     * no read counts them.
+     */
+    entriesAreGroups?: boolean | undefined;
     /** A bounded frame — the list scrolls inside it. */
     fill: boolean;
     /** Windows whose read failed (#811) — a card each, with a Retry. */
@@ -220,7 +227,7 @@ function PendingTail({ tail, watch, onLoadMore, styles }: {
 /** The narrow shell: tabs · ruler · card list. */
 export function PlanNarrow({
     styles, index, derived, view, dense, storageKey,
-    expandBody, expandGutterBody, canExpand, partial, pagedCount, pagedMeasures, fill,
+    expandBody, expandGutterBody, canExpand, partial, pagedCount, pagedMeasures, entriesAreGroups, fill,
     failures, onRetry, paging, marks, noun, unread, onShown, onPlot,
 }: PlanNarrowProps) {
     const scale = usePlanScale();
@@ -602,12 +609,18 @@ export function PlanNarrow({
     // source does, once its count is read — the rail's count, never the rows read so far — and a count that covers only
     // what has landed is `…` (#1398, CL13). Its Measures tab counts the chart rows the source makes where each of its
     // entries makes as many, and says they are not counted where that varies, as the Plan's event counts say theirs
-    // (ruled 27 Oct 2026) — never what has loaded either.
+    // (ruled 27 Oct 2026) — never what has loaded either. Where each of the source's entries is a group (#1710), its count
+    // is the groups': the Groups tab says it, never the groups read so far, and the Rows tab — the members beneath them,
+    // which no read counts — says theirs once every window is read, and that they are not counted until then. Their
+    // members are counted as each group's own header counts them, so the tab is the headers added up: a row beneath a
+    // member is a card of the list and no member.
     const rowCount = allDataRows(index).length;
     const loaded = (n: number): TabCount => (partial !== true ? n : "pending");
+    const countsGroups = entriesAreGroups === true && paging !== undefined;
+    const memberCount = rootGroups.reduce((n, group) => n + (derived.groupMembers.get(group.key) ?? 0), ungrouped.length);
     const tabs: Array<{ key: NarrowTab; label: string; count: TabCount }> = [
-        ...(hasGroups ? [{ key: "groups" as const, label: words.m.tabGroups(), count: rootGroups.length }] : []),
-        { key: "rows" as const, label: words.m.tabRows(), count: pagedCount ?? loaded(rowCount) },
+        ...(hasGroups ? [{ key: "groups" as const, label: words.m.tabGroups(), count: countsGroups ? pagedCount ?? loaded(rootGroups.length) : rootGroups.length }] : []),
+        { key: "rows" as const, label: words.m.tabRows(), count: countsGroups ? (partial !== true ? memberCount : "notCounted") : pagedCount ?? loaded(rowCount) },
         ...(hasMeasures ? [{
             key: "measures" as const, label: words.m.tabMeasures(),
             count: paging === undefined ? loaded(chartRows.length) : pagedMeasures ?? "pending",

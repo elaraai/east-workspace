@@ -146,15 +146,17 @@ const headingCount = (dialog: HTMLElement, source: string) => dialog.querySelect
 const NOUNS = { lanes: "lanes", resources: "kilns" };
 
 /** The rail in one Toolbar, at its widest or its most folded form. */
-function Rail({ product, folded = false, persist, nouns = NOUNS, excludeFields }: {
+function Rail({ product, folded = false, persist, nouns = NOUNS, excludeFields, within: countWithin }: {
     product: Product; folded?: boolean; persist?: "session"; nouns?: Readonly<Record<string, string>> | null; excludeFields?: readonly string[];
+    within?: Readonly<Record<string, string>>;
 }) {
     const items = useRecordSlicesToolbarItems(product, { ...(nouns === null ? {} : { nouns }), ...(persist === undefined ? {} : { persist }),
-        ...(excludeFields === undefined ? {} : { excludeFields }) });
+        ...(excludeFields === undefined ? {} : { excludeFields }), ...(countWithin === undefined ? {} : { within: countWithin }) });
     return folded ? <>{items[0]!.forms.at(-1)}</> : <Toolbar items={items} />;
 }
-const show = (product: Product, props: { folded?: boolean; persist?: "session"; nouns?: Readonly<Record<string, string>> | null; excludeFields?: readonly string[] } = {}) =>
-    render(<ChakraProvider value={system}><Rail product={product} {...props} /></ChakraProvider>);
+const show = (product: Product, props: {
+    folded?: boolean; persist?: "session"; nouns?: Readonly<Record<string, string>> | null; excludeFields?: readonly string[]; within?: Readonly<Record<string, string>>;
+} = {}) => render(<ChakraProvider value={system}><Rail product={product} {...props} /></ChakraProvider>);
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); resetSlicePersistence(); window.sessionStorage.clear(); });
 
@@ -391,6 +393,16 @@ test("the summary counts a source in the host's noun, else its label as running 
     narrowBoth(nouned);
     show(nouned.product);
     expect(document.querySelector("[data-record-slices-summary]")!.textContent).toBe("7 of 20 lanes·7 of 20 kilns");
+});
+
+test("a source the host says what its count is within reads its count and that — never `of` its total — and the others read as they did; told of none, it reads `of` its total again", () => {
+    const f = fixture();
+    narrowBoth(f);
+    const shown = show(f.product, { within: { resources: "in these dates" } });
+    const counted = (source: string) => document.querySelector(`[data-record-slices-summary] [data-record-slice-source="${source}"]`)?.textContent;
+    expect([counted("lanes"), counted("resources")]).toEqual(["7 of 20 lanes", "7 kilns in these dates"]);
+    shown.rerender(<ChakraProvider value={system}><Rail product={f.product} /></ChakraProvider>);
+    expect([counted("lanes"), counted("resources")]).toEqual(["7 of 20 lanes", "7 of 20 kilns"]);
 });
 
 test("a source with several fields is headed once, over its first; its fields stay in order under it", async () => {

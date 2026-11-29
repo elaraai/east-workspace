@@ -114,14 +114,19 @@ type SourceCounts = { ok: true; count: option<bigint>; total: option<bigint>; na
  * of it. One that could not be read says so, with its source's Retry. On a
  * scoped page a source counts out of the rows its page's scope holds, and the
  * scope alone is no narrowing (#1621): nothing is said of it until a choice is
- * made.
+ * made. A source the host says what its count is `within` is counted in those
+ * words in place of its total (`154,856 events in these dates`): a count
+ * another source's narrowing beside it does not reach, which `of` its total
+ * would read as reached.
  *
  * @param slices - The product's handle
  * @param nouns - The host's noun counting each source, by its name
  * @param except - Sources counted elsewhere — each in its heading in the rail's editor — and so not on this line
+ * @param within - What a source's count is within, said after its noun in place of its total, by the source's name
  */
-export function RecordSlicesSummary({ slices, nouns, except, whole = false }: {
+export function RecordSlicesSummary({ slices, nouns, except, within, whole = false }: {
     slices: Product; nouns?: Readonly<Record<string, string>> | undefined; except?: readonly string[] | undefined;
+    within?: Readonly<Record<string, string>> | undefined;
     /** While no narrowing hides rows of any source, the first source's whole count (`3 orders`): a phone's count line
      *  (`Mobile Builder Frame Spec.md` FR2), which always says what the view holds. */
     whole?: boolean | undefined;
@@ -171,7 +176,8 @@ export function RecordSlicesSummary({ slices, nouns, except, whole = false }: {
             {i > 0 && <Box as="span" css={styles.choiceCountsGap} aria-hidden="true">·</Box>}
             <span data-record-slice-source={shown.part.source}>{shown.failed
                 ? <RecordSliceFailure slice={shown.part.slice} message="Could not load count" />
-                : <SliceCountSummary count={shown.count} total={shown.total} noun={recordSliceNoun(shown.part, nouns, locale)} />}</span>
+                : <SliceCountSummary count={shown.count} total={shown.total} noun={recordSliceNoun(shown.part, nouns, locale)}
+                    within={within?.[shown.part.source]} />}</span>
         </Fragment>)}
     </Box>;
 }
@@ -412,7 +418,7 @@ function wordsKey(list: readonly string[] | undefined): string {
     return list === undefined ? "" : list.join("\u0000");
 }
 
-/** A host's nouns, by source, as one key, in source order. */
+/** A host's words for its sources — their nouns, what their counts are within — by source, as one key, in source order. */
 function nounsKey(nouns: Readonly<Record<string, string>> | undefined): string {
     return nouns === undefined ? "" : Object.keys(nouns).sort().map(source => `${source}\u0001${nouns[source]}`).join("\u0000");
 }
@@ -508,11 +514,12 @@ function productPreset(slices: Product): string | undefined {
  * fields names what no heading counts that a narrowing hides rows of.
  *
  * @param slices - The product's handle; undefined mounts nothing
- * @param options - Persistence for every part, the noun counting and, without a label of its own, heading each source (by its name), the affordances, and fields to leave out (as `source.field`)
+ * @param options - Persistence for every part, the noun counting and, without a label of its own, heading each source (by its name), the affordances, fields to leave out (as `source.field`), and what a source's count is said to be within in place of its total (by its name)
  * @returns Items for the host's one Toolbar
  */
 export function useRecordSlicesToolbarItems(slices: Product | undefined, options: {
     persist?: SlicePersistMode; nouns?: Readonly<Record<string, string>>; affordances?: readonly string[]; excludeFields?: readonly string[];
+    within?: Readonly<Record<string, string>> | undefined;
 } = {}): ToolbarItem[] {
     const version = useSlicesReactivity(slices?.parts.map(part => part.slice.key) ?? []);
     const words = useFormatters();
@@ -522,12 +529,14 @@ export function useRecordSlicesToolbarItems(slices: Product | undefined, options
         for (const part of slices.parts) enableRecordSlicePersistence(part.slice, persist);
     }, [slices, persist]);
     const nounsAt = nounsKey(options.nouns);
+    const withinAt = nounsKey(options.within);
     const affordancesAt = wordsKey(options.affordances);
     const excludeAt = wordsKey(options.excludeFields);
     // What the rail is drawn from, made again as a source's state moves (the version) or the host's options do (#1398,
     // CL9): a host drawn again at each window landing hands its toolbar the same items.
     const made = useMemo(() => {
         const nouns = options.nouns;
+        const within = options.within;
         const affordances = options.affordances ?? ["fields", "presets", "summary"];
         const entries = slices?.parts.flatMap(part => offeredFields(part.slice, affordances,
             options.excludeFields?.filter(name => name.startsWith(`${part.source}.`)).map(name => name.slice(part.source.length + 1)))
@@ -541,9 +550,9 @@ export function useRecordSlicesToolbarItems(slices: Product | undefined, options
         // Counted as the summary affordance asks (#1358): in the editor, each headed source in its heading, and what no
         // heading counts on a line under the fields; on the toolbar, every source a narrowing hides rows of.
         const counted = slices !== undefined && affordances.includes("summary");
-        const summary = counted ? <RecordSlicesSummary slices={slices} nouns={nouns} /> : undefined;
-        const phoneSummary = counted ? <RecordSlicesSummary slices={slices} nouns={nouns} whole /> : undefined;
-        const status = counted ? <RecordSlicesSummary slices={slices} nouns={nouns} except={headed ? headings : []} /> : undefined;
+        const summary = counted ? <RecordSlicesSummary slices={slices} nouns={nouns} within={within} /> : undefined;
+        const phoneSummary = counted ? <RecordSlicesSummary slices={slices} nouns={nouns} within={within} whole /> : undefined;
+        const status = counted ? <RecordSlicesSummary slices={slices} nouns={nouns} within={within} except={headed ? headings : []} /> : undefined;
         const model = slices === undefined ? undefined : {
             // The rail's own choices: each field it lists that holds one — never a source's window, which the host's
             // navigation writes and the rail leaves out (`excludeFields`), nor any other field it does not offer.
@@ -578,7 +587,7 @@ export function useRecordSlicesToolbarItems(slices: Product | undefined, options
         };
         return { model, clusters: [{ key: "record-slices", kinds }], summary, phoneSummary };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the sources' state is the version; the options are read by what they hold
-    }, [slices, version, words, nounsAt, affordancesAt, excludeAt]);
+    }, [slices, version, words, nounsAt, withinAt, affordancesAt, excludeAt]);
     const items = useSliceRailItems(made.model, made.clusters);
     const phoneStyles = useSlotStyles("toolbarPhone");
     // As one record's: after every step of the rail, before the host's own items; a phone's row's count line.
