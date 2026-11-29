@@ -143,7 +143,8 @@ missing raises `NotImplementedError` naming it (`SQLite support requires the
 | `s3` | boto3 | `ftp` / `sftp` | aioftp / asyncssh |
 
 Convenience groups: `sql`, `nosql`, `all`. Compression is core (the standard
-library).
+library). The `access` extra installs construct and tabulate: access-parser
+itself is carried in the package.
 
 ## East Type Definitions
 

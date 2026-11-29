@@ -15,3 +15,8 @@ libs/east-c/**/third_party/*.zip     binary
 # checkout must not rewrite their line endings: a package packed from one
 # would ship a script whose first line names no interpreter.
 libs/e3/packages/e3-core/tier/**     text eol=lf
+
+# Another project's release, carried as it is: its tests check each file's
+# SHA-256 against the release's, so git must never rewrite one (a Windows
+# checkout's line endings included).
+libs/east-py/packages/east-py-io/east_py_io/third_party/access_parser/** -text

@@ -12,8 +12,11 @@ Supported formats:
 - .mdb - Access 97, 2000, 2002/2003
 - .accdb - Access 2007, 2010, 2013, 2016, 2019
 
-Note: Requires access-parser package. Install with: pip install access-parser
-or pip install east-py-io[access]
+The reader is access-parser 0.0.6, carried in this package
+(``east_py_io/third_party/access_parser``): access-parser's releases after
+0.0.4 are source distributions only, which a rack, installing wheels alone,
+refuses (#1661). What it imports, construct and tabulate, comes with the
+``access`` extra: ``pip install elaraai-east-py-io[access]``.
 """
 
 import importlib.util
@@ -49,7 +52,8 @@ from .types import (
     ConnectionHandleType,
 )
 
-_HAS_ACCESS_SUPPORT = importlib.util.find_spec("access_parser") is not None
+# What the carried reader imports, which the 'access' extra installs
+_HAS_ACCESS_SUPPORT = all(importlib.util.find_spec(name) is not None for name in ("construct", "tabulate"))
 
 # Access type constants (defined locally for use in _ACCESS_TYPE_MAP)
 TYPE_BOOLEAN = 1
@@ -181,8 +185,9 @@ async def access_open(config: EastStruct) -> str:
     """Open a Microsoft Access database file and return a connection handle.
 
     Supports ``.mdb`` (Access 97/2000/2002/2003) and ``.accdb``
-    (Access 2007 and later) formats via access-parser.  Password-protected
-    databases are not yet supported by access-parser.
+    (Access 2007 and later) formats via access-parser, which this package
+    carries.  Password-protected databases are not yet supported by
+    access-parser.
 
     Args:
         config: ``AccessConfigType`` (``EastStruct``) with fields:
@@ -198,13 +203,13 @@ async def access_open(config: EastStruct) -> str:
         ``access_close``.
 
     Raises:
-        NotImplementedError: the ``access`` extra (access-parser) is not
-            installed.
+        NotImplementedError: the ``access`` extra (construct, tabulate) is
+            not installed.
         Exception: access-parser fails to open the file (bad path,
             unsupported format, corrupt database).
     """
     _check_access_support()
-    from access_parser import AccessParser  # type: ignore[import-untyped]
+    from ..third_party.access_parser import AccessParser
 
     try:
         path = config["path"]
@@ -239,8 +244,8 @@ async def access_tables(handle: str) -> EastStruct:
         Array<String>}`` - table names in catalog order.
 
     Raises:
-        NotImplementedError: the ``access`` extra (access-parser) is not
-            installed.
+        NotImplementedError: the ``access`` extra (construct, tabulate) is
+            not installed.
         Exception: the handle is unknown, or access-parser fails to read the
             catalog.
     """
@@ -303,8 +308,8 @@ def access_query_factory(row_type: Any) -> Any:
             fields coerced to the types declared in ``T``.
 
         Raises:
-            NotImplementedError: the ``access`` extra (access-parser) is not
-                installed.
+            NotImplementedError: the ``access`` extra (construct, tabulate)
+                is not installed.
             Exception: the handle is unknown, the table is not found,
                 ``T`` is not a ``StructType``, a required column is missing,
                 a column type is incompatible with the corresponding ``T``

@@ -24,6 +24,19 @@ PACKAGES = [
 ]
 
 
+# Another project's code, carried as its release has it, under that project's
+# licence: no header of ours is added to it. Each is named, as ruff's and
+# mypy's exclusions name it (packages/east-py-io/pyproject.toml).
+CARRIED = [
+    "packages/east-py-io/east_py_io/third_party/access_parser",
+]
+
+
+def is_carried(py_file: Path, root: Path) -> bool:
+    """Whether a file is in one of the CARRIED directories."""
+    return any(py_file.is_relative_to(root / carried) for carried in CARRIED)
+
+
 def has_header(content: str) -> bool:
     """Check if file has the license header."""
     lines = content.split("\n")
@@ -58,7 +71,7 @@ def main() -> int:
         if not pkg_path.exists():
             continue
         for py_file in pkg_path.rglob("*.py"):
-            if "__pycache__" in str(py_file):
+            if "__pycache__" in str(py_file) or is_carried(py_file, root):
                 continue
             content = py_file.read_text()
             if not content.strip():

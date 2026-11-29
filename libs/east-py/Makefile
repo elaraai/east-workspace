@@ -44,8 +44,8 @@ install: build-deps
 ## ninja is the CMake generator: under --no-build-isolation scikit-build-core
 ## won't auto-provision it, and with no system ninja it would otherwise cache an
 ## ephemeral build-env ninja path that breaks editable rebuilds.
-## setuptools is for sloppy 3rd-party packages (e.g. access-parser) that need
-## it at build time but don't declare it in their pyproject.toml.
+## setuptools is for sloppy 3rd-party source distributions that need it at
+## build time but don't declare it in their pyproject.toml.
 BUILD_DEPS = scikit-build-core cython numpy setuptools ninja
 
 build-deps:
@@ -120,6 +120,7 @@ EAST_NODE_IO_DIR = ../east-node/packages/east-node-io
 
 test-east-py-io:
 	cd $(EAST_NODE_IO_DIR) && uv run --project $(CURDIR) --package elaraai-east-py-io python $(CURDIR)/packages/east-py/tests/test_compliance.py --ir-dir $(EAST_NODE_IO_IR) -p east_py_std -p east_py_io $(QUIET_FLAG)
+	cd packages/east-py-io && uv run pytest tests -q --no-cov
 
 test-east-py-datascience:
 	@cd packages/east-py-datascience && pnpm run test:export

@@ -4,7 +4,9 @@ version = "1.0.118"
 description = "I/O platform functions for East programming language (Python)"
 readme = "README.md"
 requires-python = ">=3.12"
-license = { text = "BSL-1.1" }
+# BSL-1.1, but for the copy of access-parser the package carries, which is
+# Apache-2.0 (THIRD_PARTY_NOTICES.md); both licences ship as licence files
+license = { text = "BSL-1.1; east_py_io/third_party/access_parser: Apache-2.0" }
 authors = [
     {name = "Elara AI", email = "info@elara.ai"}
 ]
@@ -32,7 +34,10 @@ s3 = ["boto3>=1.35.0"]
 sqlite = ["apsw>=3.49.0"]
 postgres = ["asyncpg>=0.30.0"]
 mysql = ["aiomysql>=0.2.0"]
-access = ["access-parser>=0.0.4"]
+# The Access reader is carried in the package (east_py_io/third_party/access_parser):
+# access-parser's releases after 0.0.4 have no wheel (#1661). These are what it
+# imports, at releases with a wheel, the versions the copy was tested at.
+access = ["construct>=2.10.69", "tabulate>=0.9.0"]
 redis = ["redis>=5.2.0"]
 mongodb = ["motor>=3.6.0"]
 xlsx = ["openpyxl>=3.1.0"]
@@ -44,7 +49,8 @@ sql = [
     "apsw>=3.49.0",
     "asyncpg>=0.30.0",
     "aiomysql>=0.2.0",
-    "access-parser>=0.0.4",
+    "construct>=2.10.69",
+    "tabulate>=0.9.0",
 ]
 nosql = [
     "redis>=5.2.0",
@@ -64,7 +70,8 @@ all = [
     "apsw>=3.49.0",
     "asyncpg>=0.30.0",
     "aiomysql>=0.2.0",
-    "access-parser>=0.0.4",
+    "construct>=2.10.69",
+    "tabulate>=0.9.0",
     "redis>=5.2.0",
     "motor>=3.6.0",
     "openpyxl>=3.1.0",
@@ -76,6 +83,7 @@ dev = [
     "pytest>=8.0.0",
     "pytest-cov>=5.0.0",
     "pytest-asyncio>=0.23.0",
+    "packaging>=24.0",  # Wheel tags and markers, for test_extras_wheels.py
     "mypy>=1.11.0",
     "ruff>=0.6.0",
     "boto3-stubs[s3]>=1.35.0",  # Type stubs for boto3
@@ -96,10 +104,14 @@ requires = ["setuptools>=69.0.0"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-license-files = []
+license-files = ["LICENSE.md", "THIRD_PARTY_NOTICES.md", "east_py_io/third_party/access_parser/LICENSE"]
 
 [tool.setuptools.packages.find]
 include = ["east_py_io*"]
+
+# The carried reader's licence, and where it is from
+[tool.setuptools.package-data]
+"east_py_io.third_party.access_parser" = ["LICENSE", "README.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -139,13 +151,22 @@ module = [
     "redis.*",
     "openpyxl",
     "openpyxl.*",
-    "access_parser",
+    "construct",
+    "tabulate",
 ]
 ignore_missing_imports = true
+
+# Another project's release, carried as it is (its README.md): not east-py-io's
+# own code, which is type-checked whole
+[[tool.mypy.overrides]]
+module = ["east_py_io.third_party.access_parser", "east_py_io.third_party.access_parser.*"]
+ignore_errors = true
 
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+# Another project's release, carried as it is (its README.md)
+extend-exclude = ["east_py_io/third_party/access_parser"]
 
 [tool.ruff.lint]
 select = [

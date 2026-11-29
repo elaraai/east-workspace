@@ -115,14 +115,76 @@ every attribute becomes an error. Those need `follow_imports = "skip"` instead
 **Do not silence your own wrapper module.** An `ignore_errors = true` override
 on `east_py_datascience.*` / `east_py_io.*` turns the type checker off for the
 code you just wrote, which is exactly where the boundary bugs live. Type the
-wrapper and let `make typecheck` cover it.
+wrapper and let `make typecheck` cover it. Another project's release carried
+in a package as it is — east-py-io's `east_py_io/third_party/access_parser/`
+— is not your module: its `ignore_errors` override, like its ruff and
+header-lint exclusions, covers that directory alone.
+
+---
+
+## 3a. A dependency needs a wheel
+
+An environment is installed for a rack from wheels alone, with nothing built
+(`--no-build`), for the platform the rack reports. Those are e3-core's
+`hostEnvironmentPlatform` (`environment-target.ts`), uv's `--python-platform`
+names, each for `x86_64` and `aarch64`: `<arch>-manylinux_2_28` on glibc 2.28
+and later, `<arch>-manylinux_2_17` on glibc 2.17 to 2.27, and
+`<arch>-apple-darwin`. One distribution with no wheel for that platform,
+anywhere in what a package and its extra install, keeps every task of that
+environment local (`environment:no-wheel:<distribution>`).
+
+A floor does not decide what is installed: the resolver takes the newest
+release the specifier admits. `access-parser>=0.0.4` had a floor with a wheel,
+and locked 0.0.6, which has none (#1661). So the rule is on what can be
+resolved:
+
+- the release the lock resolves has a wheel for each rack platform, on the
+  Pythons the packages support; and
+- so has every release the specifier admits that a relock could pick: when
+  newer releases dropped their wheels, give the specifier an upper bound
+  below them (for access-parser, `<0.0.5`), and when a needed release has
+  none, do not depend on it.
+
+east-py-io's `tests/test_extras_wheels.py` checks the first against the
+workspace lock, by each wheel's tags and by e3's own sync run dry, for the
+platforms an east-py environment reaches today; its `PLATFORMS` says which it
+leaves out, and why (aarch64 Linux has no east-py wheel; numpy and others are
+locked at releases with none for glibc 2.17). No test
+checks the second: read the files PyPI lists for each release the specifier
+admits (`https://pypi.org/pypi/<name>/json`) when you write or widen one.
+
+When the release a module needs has no wheel, carry its code in the package,
+as east-py-io carries access-parser 0.0.6:
+
+1. the release's files, unchanged, under `<package>/third_party/<project>/`,
+   with the release's licence file beside them, and any file you change
+   saying so in its first lines (Apache-2.0 §4(b) asks it);
+2. a `README.md` there recording the release, its sdist's hash, each file's
+   hash, what was changed, every place that names the copy, how to update it
+   and when to remove it, and a test checking the hashes;
+3. a `.gitattributes` rule (`-text`) so no checkout rewrites the files;
+4. in `pyproject.toml`: the extra installs what the copy imports (each by the
+   rule above); a `[tool.setuptools.package-data]` entry shipping the licence
+   and README beside the code; `license` naming both licences and
+   `license-files` listing the package's licence, `THIRD_PARTY_NOTICES.md` and
+   the copy's licence, so the wheel's metadata is true; the copy excluded from
+   ruff (`extend-exclude`) and mypy (`ignore_errors` for its modules alone);
+5. the copy named in `scripts/check_headers.py`'s `CARRIED`, so no header of
+   ours is added to it;
+6. a `THIRD_PARTY_NOTICES.md` entry at the package's root: source, release,
+   licence, copyright or author, files and modifications;
+7. the lock and the tier pins written again (`uv lock`, then
+   `scripts/east-py-constraints.py`; `make check-version` checks them).
 
 ---
 
 ## 4. Checklist when adding a new optional-dep module
 
 1. Add the dep to `[project.optional-dependencies]` under a group named
-   after the module. Add to `all` too.
+   after the module. Add to `all` too. The release the lock resolves, and
+   any a relock could pick within the specifier, has a wheel for each rack
+   platform; bound it above where newer releases dropped their wheels
+   (§3a).
 2. Write `_HAS_<MODULE>_SUPPORT` and `_check_<module>_support()` at the
    top of the module.
 3. In every impl function: call the guard, then bare-import inside
