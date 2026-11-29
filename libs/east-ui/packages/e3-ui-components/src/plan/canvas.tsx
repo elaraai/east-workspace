@@ -181,7 +181,7 @@ import { PlanFocusBandRow, PlanLaneBandRow, PlanStickyParent, renderPlanRow, typ
 import { PlanHeader } from "./root/Header.js";
 import { usePlanCursorController } from "./root/cursor.js";
 import { usePlanDropTarget } from "./root/drop.js";
-import { PLAN_ELEMENT_SELECTOR, PlanOverlays, createOverlayAnchors, refOfElement, usePlanOverlayHandlers } from "./root/overlays.js";
+import { PLAN_ELEMENT_SELECTOR, PlanOverlays, createOverlayAnchors, refOfElement, usePlanOverlayHandlers, type PlanRunTooltipContext } from "./root/overlays.js";
 import { PlanGridContext, createRowPositions, gridPlaces, type PlanGridContextValue } from "./root/grid.js";
 import {
     PLAN_WALK_SELECTOR, gridItemOf, planNavItems, planNavKey, plotElements, resolveNavIntent, rowWidgets,
@@ -1086,12 +1086,16 @@ export function usePlanCanvas({
     const cursorChipRef = useRef<HTMLDivElement | null>(null);
     const cursor = usePlanCursorController(focusBodyRef, cursorChipRef, scale);
     // The overlay layer (#816): the body listens for every element, and one
-    // popover / hover card / tooltip opens where it is asked.
+    // popover / hover card / tooltip opens where it is asked. Run tooltips read
+    // the latest index, scale and words lazily on hover intent (#1818).
     const [anchors] = useState(createOverlayAnchors);
     const hasPopover = data.popover.type === "some";
     const hasHover = data.hover.type === "some";
+    const eventDragRef = useRef<ReturnType<typeof usePlanEventDrag>>(undefined);
+    const tipContextRef = useRef<PlanRunTooltipContext>({ index, scale, words });
+    tipContextRef.current = { index, scale, words, where: (row) => eventDragRef.current?.where(row) };
     const overlayHandlers = usePlanOverlayHandlers(focusBodyRef, controller, anchors,
-        useMemo(() => ({ popover: hasPopover, hover: hasHover }), [hasPopover, hasHover]));
+        useMemo(() => ({ popover: hasPopover, hover: hasHover }), [hasPopover, hasHover]), tipContextRef);
 
     // ── Recipe + layout ───────────────────────────────────────────────────
     // Density is GEOMETRY, not a recipe variant (#817): one table of every
@@ -1192,7 +1196,6 @@ export function usePlanCanvas({
         return linkKinds.find((kind) => stringEqual(kind.key, slot))?.templates.find((template) => stringEqual(template.key, held))?.values;
     }, [heldTemplates, linkKinds]);
     // The inspector's Connect to… draws a link through the event kinds' drag, by the rules Connect's own drag is held to.
-    const eventDragRef = useRef<ReturnType<typeof usePlanEventDrag>>(undefined);
     const toolsChrome = useMemo((): PlanToolsChrome | undefined => (connectable.length === 0 ? undefined : {
         held: tools, links: connectable, kinds: connectableKinds, pick: pickTools,
         refusal: (kind, from, to) => {

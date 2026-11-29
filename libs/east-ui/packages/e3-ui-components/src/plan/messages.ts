@@ -534,6 +534,8 @@ export interface PlanMessages extends EditingMessages, TimeMessages, PagedLoadin
     lockedWord: () => string;
     /** A run bar's accessible name; `status` its status's own words (#1541), which its ring says by colour; `locked` the lock's word, on a locked one. */
     runName: (p: { label: string; span: string; state: string; quantity: string | undefined; moved: string | undefined; status: string | undefined; locked: string | undefined }) => string;
+    /** A run bar's hover tooltip (#1818) — its title, its machine/resource, and when it runs: `Brochure run · Press 100 · Nov 2, 2026 · 06:15–14:30`. */
+    runTooltip: (p: { label: string; where: string; when: string }) => string;
     /** A span row's decision diamond's accessible name. */
     decisionName: (p: { at: string; applied: boolean }) => string;
     /** A bucket tile's accessible name; `status` its status's own words (#1541). */
@@ -916,6 +918,7 @@ export const planMessages: PlanMessages = {
     movedTimes: ({ n, count }) => `moved ${count} ${plural(n, "time", "times")}`,
     lockedWord: () => "locked",
     runName: ({ label, span, state, quantity, moved, status, locked }) => listed([label, span, state, quantity, moved, status, locked]),
+    runTooltip: ({ label, where, when }) => [label, where, when].filter((p) => p !== "").join(" · "),
     decisionName: ({ at, applied }) => `Decision, ${at}, ${applied ? "applied" : "pending"}`,
     tileName: ({ label, bucket, lane, state, status, locked }) => listed([label ?? "Event", bucket, lane, state, status, locked]),
     chipName: ({ label, span, state, status, locked }) => listed([label, span, state, status, locked]),
