@@ -139,13 +139,12 @@ missing raises `NotImplementedError` naming it (`SQLite support requires the
 | `sqlite` | apsw | `redis` | redis |
 | `postgres` | asyncpg | `mongodb` | motor |
 | `mysql` | aiomysql | `xlsx` | openpyxl |
-| `access` | access-parser¹ | `xml` | defusedxml |
+| `access` | access-parser | `xml` | defusedxml |
 | `s3` | boto3 | `ftp` / `sftp` | aioftp / asyncssh |
 
 Convenience groups: `sql`, `nosql`, `all`. Compression is core (the standard
-library). ¹ access-parser 0.0.6 is carried in the package, since its releases
-after 0.0.4 have no wheel and a rack installs wheels alone; the extra installs
-what it imports, construct and tabulate.
+library). The `access` extra installs construct and tabulate: access-parser
+itself is carried in the package.
 
 ## East Type Definitions
 

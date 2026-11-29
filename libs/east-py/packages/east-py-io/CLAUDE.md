@@ -15,12 +15,14 @@ two-layer `find_spec` + lazy-import guard pattern in
 **Read that before adding a new module.**
 
 A dependency an environment needs that has no wheel keeps every task of
-that environment off a rack, which installs wheels alone. Every extra's
-dependencies have a wheel (`tests/test_access_parser_copy.py` checks the
-lock). access-parser, whose releases after 0.0.4 have none, is carried in
-`east_py_io/third_party/access_parser/`, as its release has it: its
-`README.md` says what was changed and how to update it, and header lint,
-ruff and mypy leave it alone. Never edit it in place.
+that environment off a rack, which installs wheels alone (§3a of that doc).
+What the package and each extra install has a wheel for a rack's platforms,
+by the lock (`tests/test_extras_wheels.py`). access-parser, whose releases
+after 0.0.4 have none, is carried in `east_py_io/third_party/access_parser/`,
+as its release has it: its `README.md` says what was changed, every place
+that names the copy, and how to update or remove it; header lint, ruff and
+mypy leave it alone, and `tests/test_access_parser_copy.py` checks it is the
+release's. Never edit it in place.
 
 ## See also
 
