@@ -162,20 +162,37 @@ const planLab = ui("plan_lab", [], East.function([], UIComponentType, (_$) => (
                     run: {
                         name: "Print run", icon: "print", title: (_step, _key, run) => run.title, start: "start", end: "end",
                         resource: { field: "on", of: { press: "press" } },
+                        fields: {
+                            title: Schedule.field.text({ label: "Title" }),
+                            sheets: Schedule.field.number({ label: "Sheets", unit: "sheets", min: 0.0, step: 1000.0 }),
+                        },
                     },
                     setup: {
                         name: "Setup", icon: "wrench", draw: "marks", title: (_step, _key, setup) => East.str`Setup, ${setup.plates} plates`,
                         start: "start", end: "end", resource: { field: "on", of: { press: "press" } },
+                        fields: {
+                            plates: Schedule.field.number({ label: "Plates", min: 1n, step: 1n }),
+                        },
                     },
                     labour: {
                         name: "Crew shift", icon: "users", draw: "cards", title: (_step, _key, labour) => East.str`Crew of ${labour.people}`,
                         start: "start", end: "end", resource: { field: "on", of: { crew: "crew" } },
+                        fields: {
+                            people: Schedule.field.number({ label: "Crew size", unit: "people", min: 1n, step: 1n }),
+                        },
                     },
                     delivery: {
                         name: "Delivery", icon: "truck", draw: "buckets", title: (_step, _key, delivery) => East.str`${delivery.pallets} pallets`,
                         start: "start", end: "end", resource: { field: "on", of: { bay: "bay" } },
+                        fields: {
+                            pallets: Schedule.field.number({ label: "Pallets", unit: "pallets", min: 1.0, step: 1.0 }),
+                        },
                     },
-                }, { state: "state", entries: stepEntries, source: "step" })}
+                }, {
+                    state: "state", entries: stepEntries, source: "step",
+                    fields: { hall: Schedule.field.readonly({ label: "Hall" }) },
+                })}
+                inspector
                 // The page's own height, less the harness's bar of workspaces over it.
                 style={{ height: "calc(100vh - 48px)" }}
             />
