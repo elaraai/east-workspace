@@ -21,7 +21,7 @@ import { IntegerType, StringType, VariantType, equalFor, none, printFor, some, t
 import { SeekQueryType } from "@elaraai/east-ui";
 import { Slice } from "@elaraai/east-ui/internal";
 import { registerReactiveTracker, type ReactiveTracker } from "@elaraai/east-ui-components";
-import { recordSliceWindow } from "@elaraai/east-ui-components/internal";
+import { recordSliceDomain, recordSliceWindow } from "@elaraai/east-ui-components/internal";
 import { Data } from "@elaraai/e3-ui/internal";
 import * as records from "@elaraai/e3-ui/examples/plan/plan-records";
 import { e3Harness } from "../../e3-web-mount.test-utils.js";
@@ -42,6 +42,7 @@ e3Harness(RAIL_MODULES, { measure: false });
 
 const W27 = new Date("2026-06-29T00:00:00Z");           // Monday, ISO week 27
 const W39 = new Date("2026-09-21T00:00:00Z");           // exclusive max → 12 weeks
+const W40 = new Date("2026-09-28T00:00:00Z");           // the end of the week the dated rows' last date falls in
 const DAY = 86_400_000;
 const WEEK = 7 * DAY;
 /** How many columns a period's preset shows on a plot not laid out, as a controller's with no canvas is (#1740). */
@@ -98,6 +99,10 @@ const nameOf = (id: PlanRowId) => id.value.path.join("/");
 /**
  * A source of a Plan's slice — the dated rows, holding the 12-week window, as an event kind's or a tab's does — or, as
  * `rows`, the canvas's rows', whose range holds none; and what an action writes into it (#1344).
+ *
+ * The dated rows' dates run from W27 to W39, the first and the last each a row's own: with the axis's stated window,
+ * the time a canvas over them knows (#1740). `dates` waits for e3 to say so — until it has, nothing bounds a period's
+ * preset or a pan.
  */
 async function windowSlice(key: string, source: "dated" | "rows" = "dated") {
     const rail = await bindRail(() => Slice.bindRecords(key, {
@@ -111,7 +116,10 @@ async function windowSlice(key: string, source: "dated" | "rows" = "dated") {
         const held = recordSliceWindow(part)!;
         return [held.min, held.max];
     };
-    return { chrome: some(rail.chrome), writes: () => rail.writes(source), state: () => part.read(), window };
+    const dates = async (): Promise<void> => {
+        await vi.waitFor(() => { expect(recordSliceDomain(part)).toEqual({ kind: "datetime", min: W27.getTime(), max: W39.getTime() }); });
+    };
+    return { chrome: some(rail.chrome), writes: () => rail.writes(source), state: () => part.read(), window, dates };
 }
 
 /** A controller already showing `value`, with a count of its notifications. */
@@ -132,10 +140,50 @@ describe("actions run their own effects (#815)", () => {
         const [from] = s.window();
         // One handler, two presses. The effect batch this replaces was
         // REPLACED by the second dispatch before it drained: one pan landed.
+        // The rows' dates are not read yet, so nothing bounds the pans.
         c.dispatch({ t: "key", key: "]" });
         c.dispatch({ t: "key", key: "]" });
         expect(s.window()[0] - from).toBe(2 * WEEK);
         expect(s.writes()).toBe(2);
+    });
+
+    test("a pan steps no further than the time the canvas knows — the rows' dates, with the stated window: the keys and a pan of the window's length stop at its ends, and write nothing there (#1740, ruled 29 Nov 2026)", async () => {
+        const s = await windowSlice("c1740-pan-known");
+        const { c } = show(root(ROWS, { slice: s.chrome }));
+        await s.dates();
+        // The twelve weeks start where the rows' dates do, and the last row's date is the first day of the week after
+        // them: one week on is the last there is.
+        c.dispatch({ t: "key", key: "]" });
+        expect(s.window()).toEqual([W27.getTime() + WEEK, W40.getTime()]);
+        c.dispatch({ t: "key", key: "]" });
+        expect(s.window()).toEqual([W27.getTime() + WEEK, W40.getTime()]);
+        expect(s.writes()).toBe(1);
+        c.dispatch({ t: "key", key: "[" });
+        c.dispatch({ t: "key", key: "[" });
+        expect(s.window()).toEqual([W27.getTime(), W39.getTime()]);
+        expect(s.writes()).toBe(2);
+        // A step of the window's own length, as the date navigator's arrow asks: as many weeks as are left — one — and
+        // back; then none.
+        c.dispatch({ t: "pan", buckets: 12 });
+        expect(s.window()).toEqual([W27.getTime() + WEEK, W40.getTime()]);
+        c.dispatch({ t: "pan", buckets: -12 });
+        c.dispatch({ t: "pan", buckets: -12 });
+        expect(s.window()).toEqual([W27.getTime(), W39.getTime()]);
+        expect(s.writes()).toBe(4);
+    });
+
+    test("a window the viewer names is held to nothing — a brush drawn past the rows' dates lands — and from there a pan steps back toward them, never further on (#1740)", async () => {
+        const s = await windowSlice("c1740-pan-outside");
+        const { c } = show(root(ROWS, { slice: s.chrome }));
+        await s.dates();
+        const past = W40.getTime() + 4 * WEEK;
+        c.dispatch({ t: "brush.commit", min: timeInstant(new Date(past)), max: timeInstant(new Date(past + 4 * WEEK)) });
+        expect(s.window()).toEqual([past, past + 4 * WEEK]);
+        // Four weeks are days on the plot: a day on is refused, a day back taken.
+        c.dispatch({ t: "key", key: "]" });
+        expect(s.window()).toEqual([past, past + 4 * WEEK]);
+        c.dispatch({ t: "key", key: "[" });
+        expect(s.window()).toEqual([past - DAY, past + 4 * WEEK - DAY]);
     });
 
     test("two different effects in one handler both reach the author — a select, then a grain cycle", async () => {
@@ -152,14 +200,15 @@ describe("actions run their own effects (#815)", () => {
         expect(calls).toEqual(["select r1", "grain group"]);
     });
 
-    test("a period pressed is a range, and nothing of the period is written: twelve weeks come in to the days the plot holds at the preset width, from the same start, and the columns follow; the week then sets its own, from that start again (#1344, #1740, ruled 23 Nov 2026)", async () => {
+    test("a period pressed is a range, and nothing of the period is written: twelve weeks come in to the days the plot holds at the preset width, and the columns follow; the weeks then are the whole of the time the canvas knows, where the plot holds more of them than it has — never weeks that hold nothing (#1344, #1740, ruled 29 Nov 2026)", async () => {
         const s = await windowSlice("c815-res");
         const { c, notified } = show(root(ROWS, { slice: s.chrome }));
+        await s.dates();
         const store = c.getSnapshot().store;
         const resolution = s.state().resolution;
         c.dispatch({ t: "resolution.set", resolution: "day" });
-        // One write, of the window, from the twelve weeks' own start: the start date never moves. The source's own
-        // resolution is as it was — the period is read from the range, and kept nowhere.
+        // One write, of the window: whole days from the one the twelve weeks start in. The source's own resolution is
+        // as it was — the period is read from the range, and kept nowhere.
         expect(s.writes()).toBe(1);
         expect(s.state().resolution).toEqual(resolution);
         expect(s.window()).toEqual([W27.getTime(), W27.getTime() + PRESET * DAY]);
@@ -168,10 +217,12 @@ describe("actions run their own effects (#815)", () => {
         expect(c.getSnapshot().store).toBe(store);
         expect(c.getSnapshot().announce?.text).toBe("Resolution: day");
         expect(notified()).toBe(1);
-        // The week: as many weeks, from the same start.
+        // The week: the plot holds twenty, and the rows' dates thirteen, from W27 to the week their last falls in. The
+        // window is those thirteen, where it was W27 and the twenty weeks after it, seven of them holding nothing.
         c.dispatch({ t: "resolution.set", resolution: "week" });
         expect(s.writes()).toBe(2);
-        expect(s.window()).toEqual([W27.getTime(), W27.getTime() + PRESET * WEEK]);
+        expect(PRESET).toBeGreaterThan(13);
+        expect(s.window()).toEqual([W27.getTime(), W40.getTime()]);
         expect(c.getSnapshot().announce?.text).toBe("Resolution: week");
         // Pressed again, it is the window shown already: nothing is written, and nothing said.
         const said = c.getSnapshot().announce?.seq;
@@ -180,21 +231,43 @@ describe("actions run their own effects (#815)", () => {
         expect(c.getSnapshot().announce?.seq).toBe(said);
     });
 
-    test("a preset starts where the sources' window does, never where the scale's whole periods do: the months run from W27 to a month's edge, and the days after them from W27 again — never from 1 June, where the month's scale draws from (ruled 23 Nov 2026)", async () => {
+    test("a preset is whole periods, so the range written is the range its columns draw: the months run from 1 June, where a month's columns draw from, to the end of the month the rows' dates end in; and periods pressed one after another are pressed from one instant — the days after the months are W27's again, never 1 June's (#1740, ruled 29 Nov 2026)", async () => {
         const s = await windowSlice("c815-res-coarse");
-        const { c } = show(root(ROWS, {
+        const hold = createPlanWindowHold();
+        const c = createPlanController({ grain: "resource", collapsed: [], windowHold: hold });
+        const offered: readonly PlanResolution[] = ["day", "week", "month"];
+        const v = root(ROWS, {
             slice: s.chrome,
             axis: variant("time", {
                 window: some({ min: W27, max: W39 }), resolution: variant("week", null),
                 resolutions: [variant("day", null), variant("week", null), variant("month", null)], now: none, format: none,
             }),
-        }));
+        });
+        c.setValue(v, v);
+        await s.dates();
+        const june = Date.UTC(2026, 5, 1);
+        const october = Date.UTC(2026, 9, 1);
         c.dispatch({ t: "resolution.set", resolution: "month" });
-        // June is the first of the months it shows, though the window starts on its 29th.
-        expect(s.window()).toEqual([W27.getTime(), Date.UTC(2026, 5 + PRESET, 1)]);
+        // Four months hold the rows' dates, and the plot holds twenty: the whole of them, each whole. From a start left
+        // on 29 June the window held two days of the June its columns drew, and ran on to 2028.
+        expect(s.window()).toEqual([june, october]);
         expect(c.getSnapshot().announce?.text).toBe("Resolution: month");
+        // Months are drawn, where the plot alone gives four months weeks: the period pressed stands.
+        expect(columnPeriod(june, october, hold.plot, offered, PLAN_COLUMN_WIDTHS.floor)).toBe("week");
+        expect(hold.periodFor(june, october, offered)).toBe("month");
+        expect(hold.pressed).toEqual({ at: W27.getTime(), from: june, to: october });
+        // Days, pressed on the months' window, are pressed from where the months were: W27, as Day pressed first is.
         c.dispatch({ t: "resolution.set", resolution: "day" });
         expect(s.window()).toEqual([W27.getTime(), W27.getTime() + PRESET * DAY]);
+        c.dispatch({ t: "resolution.set", resolution: "month" });
+        expect(s.window()).toEqual([june, october]);
+        c.dispatch({ t: "resolution.set", resolution: "day" });
+        expect(s.window()).toEqual([W27.getTime(), W27.getTime() + PRESET * DAY]);
+        // A window moved by anything else is pressed from its own start: a brush over two weeks of August, then Day.
+        const august = Date.UTC(2026, 7, 10);
+        c.dispatch({ t: "brush.commit", min: timeInstant(new Date(august)), max: timeInstant(new Date(august + 2 * WEEK)) });
+        c.dispatch({ t: "resolution.set", resolution: "day" });
+        expect(s.window()).toEqual([august, august + PRESET * DAY]);
     });
 
     test("a period the axis does not offer sets nothing", async () => {
@@ -255,9 +328,9 @@ describe("the window a canvas holds itself (#1344)", () => {
         c.dispatch({ t: "key", key: "n" });
         expect(hold.last).toEqual([july, november]);
         expect(period()).toBe("month");
-        // Weeks pressed: tried again — their preset from the window's start, the columns weeks.
+        // Weeks pressed: tried again — their preset whole weeks, from the one 1 July falls in, the columns weeks.
         c.dispatch({ t: "resolution.set", resolution: "week" });
-        expect(hold.last).toEqual([july, W27.getTime() + PRESET * WEEK]);
+        expect(hold.last).toEqual([W27.getTime(), W27.getTime() + PRESET * WEEK]);
         expect(period()).toBe("week");
         // Fallen back there too, weeks pressed again: their preset is the range held, which is written no more — and the
         // weeks are tried again all the same, the render told once.
@@ -290,17 +363,45 @@ describe("the window a canvas holds itself (#1344)", () => {
         expect(s.state().where).toEqual(where);
     });
 
-    test("no source holding the window, a period pressed moves the canvas's own, from the same start: nothing is written into the rows, and their narrowing stands (#1740)", async () => {
+    test("no source holding the window, a period pressed moves the canvas's own: nothing is written into the rows, and their narrowing stands (#1740)", async () => {
         const { s, hold, c, moved } = await overRows("c1344-res");
         const state = s.state();
         c.dispatch({ t: "resolution.set", resolution: "day" });
         expect(s.writes()).toBe(0);
         expect(s.state().resolution).toEqual(state.resolution);
         expect(s.state().where).toEqual(state.where);
-        // Its twelve weeks come in to the day's preset (ruled 23 Nov 2026), and the columns are days.
+        // Its twelve weeks come in to the day's preset, and the columns are days. Nothing is known of what its series
+        // read, so nothing bounds it.
         expect(moved()).toBe(1);
         expect(hold.last).toEqual([W27.getTime(), W27.getTime() + PRESET * DAY]);
         expect(c.getSnapshot().announce?.text).toBe("Resolution: day");
+    });
+
+    test("no source holding the window, the time the canvas knows is what its series read, with the stated window: a period's preset and a pan keep inside it (#1740, ruled 29 Nov 2026)", async () => {
+        const { hold, c, moved } = await overRows("c1740-own-known");
+        // Its series read sixteen weeks from W27, as the canvas tells its hold; the stated window is their first twelve.
+        const last = W27.getTime() + 16 * WEEK;
+        hold.span = [W27.getTime(), last];
+        // The plot holds twenty weeks: the preset is the sixteen there are.
+        c.dispatch({ t: "resolution.set", resolution: "week" });
+        expect(hold.last).toEqual([W27.getTime(), last]);
+        // Neither arrow has anywhere to go: nothing moves, and the render is told nothing.
+        const told = moved();
+        c.dispatch({ t: "pan", buckets: 16 });
+        c.dispatch({ t: "key", key: "[" });
+        expect(hold.last).toEqual([W27.getTime(), last]);
+        expect(moved()).toBe(told);
+        // Days: twenty from W27. A step of the window's length runs to the series' end in five, the last a step of the
+        // twelve days left; then none.
+        c.dispatch({ t: "resolution.set", resolution: "day" });
+        expect(hold.last).toEqual([W27.getTime(), W27.getTime() + PRESET * DAY]);
+        for (let step = 0; step < 4; step += 1) c.dispatch({ t: "pan", buckets: PRESET });
+        expect(hold.last).toEqual([W27.getTime() + 4 * PRESET * DAY, W27.getTime() + 5 * PRESET * DAY]);
+        c.dispatch({ t: "pan", buckets: PRESET });
+        expect(hold.last).toEqual([last - PRESET * DAY, last]);
+        const end = moved();
+        c.dispatch({ t: "pan", buckets: PRESET });
+        expect(moved()).toBe(end);
     });
 
     test("a zoom to a table cell's period is as many of it about the middle the cell names (#1438, #1740)", async () => {

@@ -163,6 +163,44 @@ export async function zoomTo(container: HTMLElement, resolution: "day" | "week" 
 }
 
 /**
+ * Picks a date in the date navigator's popover, as a planner does — its month browsed to, then its day, or its week
+ * where the popover opens on weeks — so the window starts there, as long as it was; then lets what it starts settle. A
+ * date picked is held to nothing, where the arrows, the keys and a pan stop at the ends of the time the canvas knows
+ * anything of (#1740): how a test moves the dates past its records'.
+ *
+ * @param container - The render's container
+ * @param date - The day the window is to start on: a Monday, where the popover opens on weeks
+ * @throws {Error} When the toolbar draws no date navigator, or its popover offers no such date
+ */
+export async function pickDate(container: HTMLElement, date: Date): Promise<void> {
+    const navigator = slot(container, "toolbar")?.querySelector<HTMLElement>('[data-time-navigation="plan"]');
+    const trigger = navigator?.querySelector<HTMLElement>("[data-time-trigger]");
+    if (navigator === null || navigator === undefined || trigger === null || trigger === undefined) throw new Error("the toolbar draws no date navigator");
+    const press = async (node: Element) => {
+        await act(async () => {
+            fireEvent.mouseDown(node, { button: 0 });
+            fireEvent.click(node);
+        });
+        await settle();
+    };
+    await press(trigger);
+    const picker = () => {
+        const open = document.querySelector<HTMLElement>('[data-time-picker="plan"]');
+        if (open === null) throw new Error("the date navigator's popover did not open");
+        return open;
+    };
+    // The popover opens on the month the window starts in: browse from it to the date's.
+    const from = new Date(Number(navigator.getAttribute("data-time-anchor")));
+    const months = (date.getUTCFullYear() - from.getUTCFullYear()) * 12 + date.getUTCMonth() - from.getUTCMonth();
+    for (let step = 0; step < Math.abs(months); step++) {
+        await press(within(picker()).getByRole("button", { name: months > 0 ? "Next month" : "Previous month" }));
+    }
+    const choice = picker().querySelector(`[data-time-week="${date.getTime()}"], [data-time-day="${date.getTime()}"]`);
+    if (choice === null) throw new Error(`the date navigator offers no ${date.toISOString()}`);
+    await press(choice);
+}
+
+/**
  * Lays the horizon's strip out over jsdom's measures (#1438), which the
  * harness leaves to the test: its width is what the returned setter last set,
  * and a resize tells the strip it moved.

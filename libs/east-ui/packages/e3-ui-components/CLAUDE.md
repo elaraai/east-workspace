@@ -376,10 +376,26 @@ columns' period is no part of a source's narrowing, and nothing stores it
 give it — the finest period offered whose column holds the column floor —
 picked by the canvas's hold as the range changes, and kept while the plot's
 width alone changes, down to the squeeze floor (`PlanWindowHold.periodFor`,
-`layOut`). A period pressed is a range: as many of it as the plot holds at
-the preset width, from the window's own start, which stays (ruled 23 Nov
-2026; `presetWindow`), written into the sources holding the window, or into
-the canvas's own, and the columns take the period pressed. A zoom to a table
+`layOut`). A period pressed is a range: whole periods — as many as the plot
+holds at the preset width, from the one holding the window's start — inside
+the time the canvas knows anything of (ruled 29 Nov 2026; `presetWindow`,
+`planKnownTime`): where its sources' dates are, or the span its series read
+where it holds its own window, with the axis's stated window and its now. So
+the range written is the range its columns draw, a period pressed in a
+record's last weeks ends where the record does, and where that time is
+shorter than the preset shows the range is the whole of it. It is written
+into the sources holding the window, or into the canvas's own, and the
+columns take the period pressed, which the hold keeps where the plot alone
+would cut that range finer (`PlanWindowHold.press`). Periods pressed one
+after another are pressed from one instant, so Day, Year, Day comes back to
+the days it left. The date navigator's arrows, the `[` and `]` keys and a
+two-finger pan step no further than that time's ends (`panWithin`): the last
+step is as many columns as are left, and an arrow with nowhere to go is
+disabled, saying why; a date picked, the brush and the Range panel are held
+to nothing. The canvas reads that time itself as its sources' dates land
+(`PlanKnownTimeReader`), whatever its toolbar mounts, and its hold keeps the
+time last read while they are read again (`heldKnownTime`): a source keeps
+only so many pages, and a preset made after a long pan is still bounded. A zoom to a table
 cell's period (#1438) stands about the middle the cell names instead
 (`presetAround`), inside the sources' domain, or the span of what its series
 read where the canvas holds its own window over a nested series index
@@ -391,7 +407,7 @@ and says nothing (#1799, `root/fallback.ts` over
 goes coarser, and it stands as the window moves along — a pan, a step, the
 now rung, a brush dragged along — so the columns never go finer and back as
 a viewer moves through such a time; a range of another length is picked
-again, and so is a period pressed (`pickAgain`), falling back again where it
+again, and so is a period pressed (`press`), falling back again where it
 must. The readers' notices name the period they were read at
 (`PlanEventLead.cellsPeriod`, `PlanNestedLead.resolution`), and the canvas
 acts on those of the columns' own alone: what its readers handed on before

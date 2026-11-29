@@ -176,6 +176,7 @@ export function usePlanToolbarItems(chrome: PlanChrome | undefined, overlaps?: P
     const scale = chrome?.scale;
     const lead = chrome?.lead;
     const moveWindow = chrome?.moveWindow;
+    const knownTime = chrome?.knownTime;
     const styles = chrome?.styles;
     const diagnostics = chrome?.diagnostics;
     const history = chrome?.history;
@@ -226,8 +227,8 @@ export function usePlanToolbarItems(chrome: PlanChrome | undefined, overlaps?: P
         forms: [foldToggle(), foldToggle(true), ...(timeNavigation ? [null] : [])],
     } : undefined), [drawn, folded, foldToggle, timeNavigation]);
     const timeItem = useMemo((): ToolbarItem | undefined => {
-        if (!timeNavigation || scale === undefined || windowParts === undefined || moveWindow === undefined) return undefined;
-        const window = { scale, windowParts, lead, moveWindow };
+        if (!timeNavigation || scale === undefined || windowParts === undefined || moveWindow === undefined || knownTime === undefined) return undefined;
+        const window = { scale, windowParts, lead, moveWindow, knownTime };
         const compactControls = <>
             {folded !== undefined && foldToggle()}
             {showResolution && <Seg label={words.m.resolutionLabel()} name="compact-resolution" items={resolutionItems}
@@ -244,7 +245,7 @@ export function usePlanToolbarItems(chrome: PlanChrome | undefined, overlaps?: P
             forms: [<PlanTimeNavigator {...window} />, <PlanTimeNavigator {...window} shortLabel />, <PlanTimeNavigator {...window} compact />,
                 <PlanTimeNavigator {...window} compact controls={compactControls} />],
         };
-    }, [timeNavigation, scale, windowParts, lead, moveWindow, folded, foldToggle, showResolution, words, resolutionItems, resolution,
+    }, [timeNavigation, scale, windowParts, lead, moveWindow, knownTime, folded, foldToggle, showResolution, words, resolutionItems, resolution,
         pickResolution, pairs, selectFirst, toolStrip, linkMenu]);
     // A period pressed sets the window's range (`window.preset`, #1740), and the columns' period follows it. A canvas
     // with no slice keeps the axis's stated window, where the effect runner drops a preset: no slice, no segment.

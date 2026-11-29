@@ -25,6 +25,16 @@ const monthStart = (date: number) => { const d = new Date(date); return Date.UTC
 /** Whether two days, or two weeks' first days, are one: East's own equality (#1650). */
 const sameDate = equalFor(DateTimeType);
 
+/** A host's own step of its navigator's arrows: where each has anywhere to go, and the step. */
+export interface TimeNavigatorStep {
+    /** Whether there is anywhere earlier to step to. */
+    readonly back: boolean;
+    /** Whether there is anywhere later to step to. */
+    readonly forward: boolean;
+    /** Steps the host's dates: `-1` earlier, `1` later. */
+    readonly go: (direction: -1 | 1) => void;
+}
+
 /** Internal controlled time navigation. The host retains its Slice, records and view unit. */
 export interface TimeNavigatorProps {
     date: number;
@@ -43,6 +53,12 @@ export interface TimeNavigatorProps {
      * screenful — a week of days by a week. One period where left out.
      */
     stride?: number;
+    /**
+     * The host's own step (#1740): given, an arrow asks the host to step — which may stop short, at the end of what it
+     * has to show — and is disabled, saying why, where the host has nowhere to go that way. Left out, an arrow moves
+     * `date` by `stride` periods through `onChange`.
+     */
+    step?: TimeNavigatorStep | undefined;
     /** A truthful visible/custom range may replace the anchor's label. */
     rangeLabel?: string | undefined;
     /**
@@ -84,7 +100,7 @@ export function setNavigatorStylesProbe(fn: ((styles: object) => void) | undefin
 }
 
 /** One date/range trigger between arrows, with the same Today action in every popup. */
-export function TimeNavigator({ date, period, sunday, onChange, now: givenNow, compact = false, shortLabel = false, stride = 1, rangeLabel, end, label = "Choose date", scope, initialPanel, onWeeks, weekMarker, dayMarker, legend, controls, rangeEditor, onToday }: TimeNavigatorProps) {
+export function TimeNavigator({ date, period, sunday, onChange, now: givenNow, compact = false, shortLabel = false, stride = 1, step, rangeLabel, end, label = "Choose date", scope, initialPanel, onWeeks, weekMarker, dayMarker, legend, controls, rangeEditor, onToday }: TimeNavigatorProps) {
     const format = useFormatters();
     const now = useNow(givenNow);
     // Its styles made once for the theme (#1398, CL9): the navigator draws again with every step of its builder's dates.
@@ -125,12 +141,19 @@ export function TimeNavigator({ date, period, sunday, onChange, now: givenNow, c
     };
     const commit = (next: number) => { onChange(next); setOpen(false); };
     const choose = (next: number) => commit(dayStart(next).getTime() + date - current.getTime());
-    const move = (step: number) => commit(shiftCalendar(new Date(date), period, step * stride).getTime());
+    const move = (direction: -1 | 1) => {
+        if (step === undefined) return commit(shiftCalendar(new Date(date), period, direction * stride).getTime());
+        step.go(direction);
+        setOpen(false);
+    };
     // What an arrow steps, as its name says it: one period, or the several of a screenful.
     const stepped = stride === 1 ? period : `${stride} ${period}s`;
+    // An arrow with nowhere to go is disabled, and says why (#1740): only a host that steps its own dates knows.
+    const earlier = step !== undefined && !step.back ? { disabled: true, title: "No earlier dates" } : {};
+    const later = step !== undefined && !step.forward ? { disabled: true, title: "No later dates" } : {};
     const arrows = <>
-        <Button size="xs" variant="ghost" aria-label={`Previous ${stepped}`} onClick={() => move(-1)}><FontAwesomeIcon icon={faChevronLeft} /></Button>
-        <Button size="xs" variant="ghost" aria-label={`Next ${stepped}`} onClick={() => move(1)}><FontAwesomeIcon icon={faChevronRight} /></Button>
+        <Button size="xs" variant="ghost" aria-label={`Previous ${stepped}`} {...earlier} onClick={() => move(-1)}><FontAwesomeIcon icon={faChevronLeft} /></Button>
+        <Button size="xs" variant="ghost" aria-label={`Next ${stepped}`} {...later} onClick={() => move(1)}><FontAwesomeIcon icon={faChevronRight} /></Button>
     </>;
     const weekNumber = (d: Date) => `W${format.number(isoWeekUTC(new Date(d.getTime() + 3 * DAY)))}`;
     const weekLabel = (d: Date) => `${weekNumber(d)} · ${format.range(d, new Date(d.getTime() + 6 * DAY))}`;
@@ -188,8 +211,8 @@ export function TimeNavigator({ date, period, sunday, onChange, now: givenNow, c
         </Box>
     </SliceEditPopover>;
     return <Box css={styles.root} data-time-navigation={scope} data-time-period={period} data-time-anchor={date}>
-        {!compact && <Button size="sm" variant="ghost" aria-label={`Previous ${stepped}`} onClick={() => move(-1)}><FontAwesomeIcon icon={faChevronLeft} /></Button>}
+        {!compact && <Button size="sm" variant="ghost" aria-label={`Previous ${stepped}`} {...earlier} onClick={() => move(-1)}><FontAwesomeIcon icon={faChevronLeft} /></Button>}
         {picker}
-        {!compact && <Button size="sm" variant="ghost" aria-label={`Next ${stepped}`} onClick={() => move(1)}><FontAwesomeIcon icon={faChevronRight} /></Button>}
+        {!compact && <Button size="sm" variant="ghost" aria-label={`Next ${stepped}`} {...later} onClick={() => move(1)}><FontAwesomeIcon icon={faChevronRight} /></Button>}
     </Box>;
 }

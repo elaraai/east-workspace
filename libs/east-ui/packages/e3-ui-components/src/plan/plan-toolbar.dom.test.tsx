@@ -18,7 +18,9 @@
  * chip of the rail; on a number axis the leading source's range is, and
  * another source's range follows it. The canvas's rows' source holds no
  * window: its dates stay a chip, and with no source holding the window the
- * navigator steps the canvas's own. A segment's menu chip draws Font Awesome's caret (#1263). The
+ * navigator steps the canvas's own. Its arrows ask the canvas for a pan of the
+ * window's own length, and one with nowhere to go in the time the canvas knows
+ * is disabled (#1740). A segment's menu chip draws Font Awesome's caret (#1263). The
  * rail is the Plan's records' on e3 itself (`rail.test-utils.ts`, #1376): its
  * counts are e3's. jsdom lays nothing out, so each item's width is stubbed by
  * the form it shows; the gap is 10px. The row's ResizeObserver is captured, so
@@ -52,6 +54,8 @@ import type { PlanToolsState } from "./links/connect.js";
 import { PLAN_WORDS } from "./words.js";
 import { createPlanController } from "./controller/index.js";
 import { PlanControllerContext } from "./controller/react.js";
+import { PlanDispatchContext } from "./context.js";
+import type { PlanEvent } from "./plan-state.js";
 import { rowKey } from "./plan.test-utils.js";
 import { RAIL_MODULES, bindRail } from "./rail.test-utils.js";
 
@@ -130,7 +134,7 @@ afterAll(() => {
 const W27 = new Date("2026-06-29T00:00:00Z");
 const W28 = new Date("2026-07-06T00:00:00Z");
 const W39 = new Date("2026-09-21T00:00:00Z");
-const W51 = new Date("2026-12-14T00:00:00Z");
+const W45 = new Date("2026-11-02T00:00:00Z");
 
 /** The window the toolbar's navigator reads: twelve weeks from W27, by the week. */
 const WEEKLY: PlanScale = planScale({ kind: "time", window: { min: W27, max: W39 }, resolution: "week", words: PLAN_WORDS })!;
@@ -195,16 +199,25 @@ function onePair(): PlanOverlaps {
 /** What a canvas's chrome hands the toolbar — nothing but the styles, until a test gives it more. */
 type ChromeParts = Partial<Omit<PlanChrome, "styles">>;
 
-/** The Plan's items on the frame's one row, as its frame lays them out — with the overlaps among its events, when a test gives them. */
-function Harness({ parts, overlaps }: { parts: ChromeParts; overlaps?: PlanOverlaps }) {
+/**
+ * The Plan's items on the frame's one row, as its frame lays them out — with the overlaps among its events, when a
+ * test gives them, and what its items ask of the canvas told to `heard`, when a test listens.
+ */
+function Harness({ parts, overlaps, heard }: { parts: ChromeParts; overlaps?: PlanOverlaps; heard?: (event: PlanEvent) => void }) {
     const controller = useMemo(() => {
         const value = createPlanController({ grain: parts.grain ?? "resource", collapsed: [] });
         // This layout fixture declares one parent; controller behavior has its own tests.
         value.groupKeys = () => parts.grain === undefined ? [] : [rowKey("group")];
         return value;
     }, [parts.grain]);
-    return <PlanControllerContext.Provider value={controller}><Items parts={parts} {...(overlaps === undefined ? {} : { overlaps })} /></PlanControllerContext.Provider>;
+    const items = <Items parts={parts} {...(overlaps === undefined ? {} : { overlaps })} />;
+    return <PlanControllerContext.Provider value={controller}>
+        {heard === undefined ? items : <PlanDispatchContext.Provider value={heard}>{items}</PlanDispatchContext.Provider>}
+    </PlanControllerContext.Provider>;
 }
+
+/** No time known: the navigator's arrows are held to nothing. */
+const NOTHING_KNOWN = (): undefined => undefined;
 
 function Items({ parts, overlaps }: { parts: ChromeParts; overlaps?: PlanOverlaps }) {
     const styles = useSlotRecipe({ key: "plan" })() as unknown as Record<string, Record<string, unknown>>;
@@ -213,6 +226,7 @@ function Items({ parts, overlaps }: { parts: ChromeParts; overlaps?: PlanOverlap
         slices: undefined, windowParts: [], lead: undefined, rowsPart: undefined, eventParts: [], nouns: {}, rowsNoun: "rows", windowError: undefined,
         // The date navigator's moves: its own test hears them.
         moveWindow: () => {},
+        knownTime: NOTHING_KNOWN,
         affordances: [], resolutions: [], grain: undefined, transport: undefined, search: undefined,
         // How the frame shows the source being read (#1398): the toolbar never reads it.
         cold: undefined, busy: false, pitch: 42,
@@ -345,24 +359,70 @@ describe("the Plan's toolbar items (#952, #1193, #1344)", () => {
 
     test("the date navigator keeps its arrows as its label shortens, and steps its window a screenful; the arrows go only once the resolution and the fold toggle have folded (#1740)", async () => {
         const moved: (readonly [number, number])[] = [];
+        const asked: PlanEvent[] = [];
         const parts: ChromeParts = { ...await everything(), moveWindow: (min, max) => { moved.push([min, max]); } };
         // The rail at its icon and its summary folded: the row has room for every form of the Plan's own but the navigator's widest.
         const shortened = new Map([["record-slices", 4], ["record-summary", 1], ["groups", 0], ["time-navigation", 1], ["resolution", 0], ["history", 0]]);
         row.px = needs(shortened);
-        const { container } = render(<ChakraProvider value={system}><Harness parts={parts} /></ChakraProvider>);
+        const { container } = render(<ChakraProvider value={system}><Harness parts={parts} heard={(event) => { asked.push(event); }} /></ChakraProvider>);
         expect(stateOf(container)).toEqual(shortened);
         const navigator = () => container.querySelector<HTMLElement>("[data-toolbar-item='time-navigation']")!;
         // Its short label, the window's weeks, between its arrows: each named for the twelve weeks it steps.
         expect(navigator().querySelector("[data-time-label]")!.textContent).toBe("W27 – W38");
         expect(within(navigator()).getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual(["Previous 12 weeks", "Choose plan dates", "Next 12 weeks"]);
+        // An arrow asks the canvas for a pan of the window's twelve columns, as a two-finger pan does: the canvas's one
+        // step, which stops where the time it knows does. The navigator writes no window of its own for it.
         fireEvent.click(within(navigator()).getByRole("button", { name: "Next 12 weeks" }));
-        expect(moved).toEqual([[W39.getTime(), W51.getTime()]]);
+        fireEvent.click(within(navigator()).getByRole("button", { name: "Previous 12 weeks" }));
+        expect(asked).toEqual([{ t: "pan", buckets: 12 }, { t: "pan", buckets: -12 }]);
+        expect(moved).toEqual([]);
         // The resolution at its menu and the fold toggle at its icon: the arrows are the next to go, the label staying.
         const bare = new Map([...shortened, ["groups", 1], ["time-navigation", 2], ["resolution", 1]]);
         resize(needs(bare));
         expect(stateOf(container)).toEqual(bare);
         expect(within(navigator()).getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual(["Choose plan dates"]);
         expect(navigator().querySelector("[data-time-label]")!.textContent).toBe("W27 – W38");
+    });
+
+    test("an arrow with nowhere to go in the time the canvas knows is disabled, and says why; one with fewer weeks left than a screenful still steps; the popover's arrows are the same (#1740)", async () => {
+        const asked: PlanEvent[] = [];
+        const heard = (event: PlanEvent) => { asked.push(event); };
+        const everythingKnown = await everything();
+        row.px = 4000;
+        const arrows = (container: HTMLElement) => {
+            const navigator = within(container.querySelector<HTMLElement>("[data-toolbar-item='time-navigation']")!);
+            return { back: navigator.getByRole<HTMLButtonElement>("button", { name: "Previous 12 weeks" }), forward: navigator.getByRole<HTMLButtonElement>("button", { name: "Next 12 weeks" }) };
+        };
+        // The window is W27 to W39, and the canvas knows W27 to W45: nothing earlier, and six weeks later — fewer than
+        // the twelve a step asks for, which the canvas's pan cuts to what is left.
+        const some = render(<ChakraProvider value={system}><Harness parts={{ ...everythingKnown, knownTime: () => [W27.getTime(), W45.getTime()] }} heard={heard} /></ChakraProvider>);
+        await settle();
+        expect(arrows(some.container).back.disabled).toBe(true);
+        expect(arrows(some.container).back.getAttribute("title")).toBe("No earlier dates");
+        expect(arrows(some.container).forward.disabled).toBe(false);
+        expect(arrows(some.container).forward.getAttribute("title")).toBeNull();
+        fireEvent.click(arrows(some.container).back);
+        expect(asked).toEqual([]);
+        fireEvent.click(arrows(some.container).forward);
+        expect(asked).toEqual([{ t: "pan", buckets: 12 }]);
+        // The popover's own arrows, in its foot, are the same two.
+        await userEvent.setup().click(within(some.container).getByRole("button", { name: "Choose plan dates" }));
+        const popover = await screen.findByRole("dialog");
+        expect(within(popover).getByRole<HTMLButtonElement>("button", { name: "Previous 12 weeks" }).disabled).toBe(true);
+        expect(within(popover).getByRole<HTMLButtonElement>("button", { name: "Next 12 weeks" }).disabled).toBe(false);
+        cleanup();
+        // The window is the whole of what the canvas knows: neither arrow has anywhere to go.
+        const whole = render(<ChakraProvider value={system}><Harness parts={{ ...everythingKnown, knownTime: () => [W28.getTime(), W39.getTime() - 1] }} heard={heard} /></ChakraProvider>);
+        await settle();
+        expect(arrows(whole.container).back.disabled).toBe(true);
+        expect(arrows(whole.container).forward.disabled).toBe(true);
+        expect(arrows(whole.container).forward.getAttribute("title")).toBe("No later dates");
+        cleanup();
+        // Nothing known — a record that holds nothing yet — holds the arrows to nothing.
+        const none = render(<ChakraProvider value={system}><Harness parts={everythingKnown} heard={heard} /></ChakraProvider>);
+        await settle();
+        expect(arrows(none.container).back.disabled).toBe(false);
+        expect(arrows(none.container).forward.disabled).toBe(false);
     });
 
     test("a narrowing row folds the rail first, then its summary; the date navigator's label shortens, the resolution and the fold toggle shorten, the navigator's arrows go, the three fold into the navigator's View, and the history folds last (PB21)", async () => {
@@ -466,19 +526,19 @@ describe("the Plan's toolbar items (#952, #1193, #1344)", () => {
                 fields: { at: { label: "Dates" } }, range: "at",
             },
         }), ["fields"]);
-        const moved: (readonly [number, number])[] = [];
+        const asked: PlanEvent[] = [];
         row.px = 4000;
-        const { container } = render(<ChakraProvider value={system}><Harness parts={{
-            slices: rail.chrome, affordances: ["fields"], moveWindow: (min, max) => { moved.push([min, max]); },
-        }} /></ChakraProvider>);
+        const { container } = render(<ChakraProvider value={system}><Harness parts={{ slices: rail.chrome, affordances: ["fields"] }}
+            heard={(event) => { asked.push(event); }} /></ChakraProvider>);
         await settle();
         const chips = [...container.querySelectorAll("[data-toolbar-item='record-slices'] [data-record-slice-field]")]
             .map((el) => `${el.getAttribute("data-record-slice-source")}.${el.getAttribute("data-record-slice-field")}`);
         expect(chips).toEqual(["rows.at"]);
-        // The navigator's Next steps the twelve weeks their own length on: the canvas's own window, W39 to W51.
+        // The navigator's Next asks the canvas to step the twelve weeks their own length on: its pan, which moves the
+        // canvas's own window (`controller/controller.test.ts`).
         const navigator = container.querySelector<HTMLElement>("[data-toolbar-item='time-navigation']")!;
         fireEvent.click(within(navigator).getByRole("button", { name: "Next 12 weeks" }));
-        expect(moved).toEqual([[W39.getTime(), W51.getTime()]]);
+        expect(asked).toEqual([{ t: "pan", buckets: 12 }]);
     });
 
     test("the overlaps chip shortens to its glyph and its count, its name the whole words; a click selects both events of the first pair (#1198, PB52)", () => {

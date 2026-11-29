@@ -152,7 +152,7 @@ import { planRowKeys } from "./controller/seek.js";
 import { PlanControllerContext, useControllerSelector } from "./controller/react.js";
 import { NOT_PERSISTED, persistedOf, type PlanPersisted } from "./persisted.js";
 import { sameUiView, uiViewOf, useStableDerived, useStableVisible } from "./root/view.js";
-import { createPlanWindowHold, restoredWindow, statedWindow, usePlanWindow } from "./root/window.js";
+import { PlanKnownTimeReader, createPlanWindowHold, heldKnownTime, restoredWindow, statedWindow, usePlanWindow } from "./root/window.js";
 import { writePlanWindow } from "./controller/effects.js";
 import { PLAN_ROW_SOURCES, planEventParts, planNouns, planPart, ROWS_SOURCE } from "./root/sources.js";
 import {
@@ -610,7 +610,19 @@ export function usePlanCanvas({
     // The span of what every series reads (#1438), shown or not (#1440): the horizon a canvas holding its own window spans,
     // and what a zoom keeps that window inside — even with every series switched off.
     const [nestedSpan, setNestedSpan] = useState<PlanNestedSpanRead | typeof SPAN_READING | undefined>(undefined);
-    useEffect(() => { windowHold.span = nestedSpan === "reading" ? windowHold.span : nestedSpan?.span; }, [windowHold, nestedSpan]);
+    // The hold takes the span as it is told, held while it is read again: before the render that follows, which reads the
+    // time the canvas knows from it.
+    const takeNestedSpan = useCallback((read: PlanNestedSpanRead | typeof SPAN_READING | undefined) => {
+        if (read !== "reading") windowHold.span = read?.span;
+        setNestedSpan(read);
+    }, [windowHold]);
+    // The time the canvas knows anything of (#1740): where its date navigator's arrows stop, as its presets and its pans
+    // do — as the hold keeps it, so each bounds by the same time while its sources' dates are read again. Made again as
+    // the series' span lands, which the hold has taken by then, so what follows it reads it again.
+    const knownSpan = nestedSpan === "reading" ? windowHold.span : nestedSpan?.span;
+    const knownTime = useCallback(() => heldKnownTime(windowParts, hostData.axis, windowHold),
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- the hold is mutable: the span says its own moved
+        [windowParts, hostData.axis, windowHold, knownSpan]);
     // A link end the cells do not hold (#1438): a run the links focus names on a row read lean, outside the cells read,
     // has its row read whole by its key — every such row in one request — and drawn whole in its lean row's place, the run
     // where its times put it. The rows asked stay whole while the focus lasts (`linkEnds`, set below once the rows draw).
@@ -2203,7 +2215,7 @@ export function usePlanCanvas({
     const nestedReader = nestedSeam !== undefined
         ? <PlanNestedReader seam={nestedSeam} visible={narrow ? narrowShown : laidOut} index={index} scale={scale} views={nestedViews}
             session={editing.enabled ? editing.session as never : undefined} onLead={setNestedLead} onWaiting={setNestedWaiting}
-            onSpan={setNestedSpan} />
+            onSpan={takeNestedSpan} />
         : null;
     // Where the columns' period shows nothing of what a reader holds in view — an event kind's events past the cap, the
     // items of the rows' own collections — the canvas takes the finest coarser period that shows it, itself, and says
@@ -2212,6 +2224,10 @@ export function usePlanCanvas({
     const boundsReader =kinds.length > 0 && eventRange !== undefined
         ? <PlanBoundsReader kinds={kinds} editing={eventEditing} range={eventRange} cells={cellsRead} hidden={hidden ?? NONE_HIDDEN} onBreaches={setBreaches} />
         : null;
+    // The time the canvas knows (#1740), read by a component of its own as its sources' dates land: a period pressed and
+    // a pan are bounded by it whatever the toolbar mounts — the date navigator and the horizon read it only where a rail
+    // offers them.
+    const knownTimeReader = windowParts.length > 0 ? <PlanKnownTimeReader read={knownTime} /> : null;
     // The canvas's laid-out plot width, measured once on the ruler track (#1806):
     // rows subscribe directly so scrolling mounts pay zero per-row layout reads.
     const [plotWidth] = useState(createPlanPlotWidth);
@@ -2255,6 +2271,7 @@ export function usePlanCanvas({
                 {bandsReader}
                 {nestedReader}
                 {boundsReader}
+                {knownTimeReader}
                 {densityTag !== undefined ? <DensityProvider value={densityTag}>{provided}</DensityProvider> : provided}
             </>
         );
@@ -2691,7 +2708,7 @@ export function usePlanCanvas({
         bound,
         main,
         chrome: {
-            words, styles, storageKey, scale, slices, windowParts, lead: windowLead, moveWindow, rowsPart, eventParts, nouns, rowsNoun, windowError,
+            words, styles, storageKey, scale, slices, windowParts, lead: windowLead, moveWindow, knownTime, rowsPart, eventParts, nouns, rowsNoun, windowError,
             affordances, resolutions,
             // The grain folds the canvas's root groups (#632); below 480px the
             // narrow layout's Groups · Rows tabs own them, so nothing is left

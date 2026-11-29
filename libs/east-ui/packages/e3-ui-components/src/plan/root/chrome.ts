@@ -98,6 +98,12 @@ export interface PlanChrome {
      * (#1344), as the brush and the keys move it.
      */
     moveWindow: (min: number, max: number) => void;
+    /**
+     * Reads the time the canvas knows anything of, `[from, to)` on the axis's domain (#1740, `planKnownTime`): where
+     * the date navigator's arrows stop. `undefined` while no data is known, which stops them nowhere. It reads the
+     * sources' domain: run it under a tracked evaluation.
+     */
+    knownTime: () => readonly [number, number] | undefined;
     /** The `rows` source's part, when the slice gives the canvas its rows. */
     rowsPart: PlanSourcePart | undefined;
     /** Each event kind narrowed through its source: what its Save notice counts in. */

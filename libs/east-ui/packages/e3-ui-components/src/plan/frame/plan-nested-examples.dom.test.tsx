@@ -26,7 +26,7 @@ import { boundFrame, frameScrolls } from "../../sheet/frame.test-utils.js";
 import { instantKey, timeInstant } from "../instant.js";
 import { planMessages } from "../messages.js";
 import { axisFormatter } from "../rows/chart-geometry.js";
-import { act, entry, planHarness, rowAt, settle, slot } from "./harness.test-utils.js";
+import { act, entry, pickDate, planHarness, rowAt, settle, slot } from "./harness.test-utils.js";
 import { conflictCards } from "../../e3-web-mount.test-utils.js";
 import { keptName } from "@elaraai/east-ui-components/internal";
 
@@ -386,11 +386,11 @@ describe("the conflicts example (planConflictsTable)", () => {
     test("Go to, its works folded and the dates moved past its week: the dates come back over the week, the works opens, and the crew's week takes the focus, its row selected", async () => {
         const { c, cellOf } = await conflicted();
         const [card] = await conflictCards(c);
-        // North works folded, its crews' rows gone; the dates their own thirteen weeks on, the week before them.
+        // North works folded, its crews' rows gone; the dates their own thirteen weeks on, the week before them — a
+        // date picked: the arrow steps no further than the crews' last week, one week on (#1740).
         await act(async () => { fireEvent.click(c.querySelector<HTMLElement>(`${rowAt(entry("crews", "W-N"))} [role="rowheader"]`)!); });
         await settle();
-        await act(async () => { fireEvent.click(within(slot(c, "toolbar")!.querySelector<HTMLElement>("[data-toolbar-item='time-navigation']")!).getByRole("button", { name: "Next 13 weeks" })); });
-        await settle();
+        await pickDate(c, new Date("2026-12-28T00:00:00Z"));
         expect([c.querySelector(rowAt(entry("crew", "W-N", "C-1"))), shownFrom(c) > WEEK]).toEqual([null, true]);
         await act(async () => { fireEvent.click(card!.goTo()); });
         await settle();

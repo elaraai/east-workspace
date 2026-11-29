@@ -86,10 +86,10 @@ export async function openExample(page: Page, name: string, file = PLAN_EXAMPLES
 
 /**
  * Presses one of a Plan's periods (#1740), in whichever form its toolbar draws its resolution at this width: the
- * segment, the menu the segment folds into, or the View every control folds into. A period pressed sets its range from
- * the window's start — the columns the plot holds at the preset's width, a week of days at the least where they hold a
- * column's floor — so an example whose stated window opens coarser than a check reads is one press from the period it
- * reads.
+ * segment, the menu the segment folds into, or the View every control folds into. A period pressed sets its range in
+ * whole periods from the one holding the window's start — the columns the plot holds at the preset's width, a week of
+ * days at the least where they hold a column's floor, and no further than the dates the Plan knows anything of — so an
+ * example whose stated window opens coarser than a check reads is one press from the period it reads.
  *
  * @param page - The page
  * @param entry - The example's entry
@@ -107,6 +107,35 @@ export async function pressPeriod(page: Page, entry: Locator, period: string): P
         await page.getByRole("dialog").getByRole("radio", { name: period, exact: true }).click();
         await page.keyboard.press("Escape");
     }
+    await settled(page);
+}
+
+/**
+ * Picks a day in a Plan's date navigator (#1740), as a viewer does: its popover opened, Days chosen, the day's month
+ * browsed to, then the day — so the window starts at the column holding it, as many columns long as it was. A date
+ * picked is held to nothing, where the arrows, the `[` and `]` keys and a two-finger pan stop at the ends of the dates
+ * the Plan knows anything of: how a check moves a Plan's dates past its records', and — a window moved reads the period
+ * again — has its columns' period read for the plot as it then is.
+ *
+ * @param page - The page
+ * @param entry - The example's entry
+ * @param date - The day, at midnight UTC
+ */
+export async function pickDate(page: Page, entry: Locator, date: Date): Promise<void> {
+    const navigator = entry.locator("[data-frame-slot='toolbar'] [data-time-navigation='plan']").first();
+    // The popover opens on the month the window starts in.
+    const from = new Date(Number(await navigator.getAttribute("data-time-anchor")));
+    await navigator.locator("[data-time-trigger]").click();
+    // The open popover's: a closed one's content may stay in the page while it leaves.
+    const picker = page.locator("[role=dialog][data-state=open] [data-time-picker='plan']");
+    await picker.getByRole("radio", { name: "Days", exact: true }).click();
+    const months = (date.getUTCFullYear() - from.getUTCFullYear()) * 12 + date.getUTCMonth() - from.getUTCMonth();
+    for (let step = 0; step < Math.abs(months); step++) {
+        await picker.getByRole("button", { name: months > 0 ? "Next month" : "Previous month", exact: true }).click();
+    }
+    await picker.locator(`[data-time-day="${date.getTime()}"]`).click();
+    await expect(navigator.locator("[data-time-trigger]")).toHaveAttribute("aria-expanded", "false");
+    await expect(page.locator("[role=dialog][data-state=open]")).toHaveCount(0);
     await settled(page);
 }
 

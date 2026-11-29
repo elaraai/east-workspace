@@ -207,6 +207,19 @@ function aroundJobs(): ValueTypeOf<typeof Jobs> {
 }
 
 /**
+ * The window's jobs, and as many again in each of the three fortnights after it (#1795): the dates the page knows of
+ * run on six weeks past the window, so a week's pan on, and another, and one more each come to weeks that hold jobs —
+ * a pan steps no further than the jobs' dates (#1740).
+ */
+function laterJobs(): ValueTypeOf<typeof Jobs> {
+    const out = new Map(jobs());
+    for (const [n, prefix] of ["A", "C", "D"].entries()) {
+        for (const [key, job] of jobs(new Date(LAST.getTime() + n * 14 * DAY))) out.set(`${prefix}${key}`, job);
+    }
+    return out as ValueTypeOf<typeof Jobs>;
+}
+
+/**
  * 10,001 jobs more, all on the first press's third task, a few hundred a day over the window: past the cap with the
  * jobs before them (#1541, U1).
  */
@@ -909,6 +922,8 @@ describe("a Plan over grouped rows at a page's size (#1710)", () => {
         const restore = emulateWindowScroll();
         const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
         try {
+            // Jobs in the weeks after the window too: the pans below each have weeks of them to come to.
+            await h.patch(scaleJobs, laterJobs());
             let from = h.requests().length;
             const first = await h.mount(byHall, { storageKey: "plan-folded" });
             const { container } = first;

@@ -33,15 +33,29 @@
  * The columns' period follows the window's range and the plot's width (#1740,
  * `shared/time/period.ts`), and nothing stores it. A period pressed in the
  * toolbar's segment is a preset: it sets the range that period fills on the
- * plot at the preset width, from the window's own start — the start date
- * never moves (ruled 23 Nov 2026) — and the period that follows is the one
- * pressed. A zoom to a table cell's period (#1438) sets as many of it about
- * the middle the cell names instead, inside the data. Either is written as
- * every window is, and the sources holding the window read the range it lands
- * on. Where the canvas had fallen back from the period its range takes to a
- * coarser one (#1799, `root/window.ts`), a period pressed is tried again: the
- * hold picks it on the plot anew, whether the preset's range is a new one or
- * the one held.
+ * plot at the preset width — whole periods, from the one holding the window's
+ * start (ruled 29 Nov 2026), so the range written is the range the columns
+ * draw and a source counts over what they show — inside the time the canvas
+ * knows anything of (`planKnownTime`, as the canvas's hold keeps it:
+ * `heldKnownTime`): it ends where the data does, and is the whole of that time
+ * where it is shorter than the preset shows. Periods
+ * pressed one after another are pressed from one instant, the start of the
+ * window the first was pressed on, so Day, Year, Day comes back to the days it
+ * left. A zoom to a table cell's period (#1438) sets as many of it about the
+ * middle the cell names instead, inside the data. Either is written as every
+ * window is, and the sources holding the window read the range it lands on;
+ * and the period drawn is the one pressed, which the hold takes
+ * (`PlanWindowHold.press`, `root/window.ts`) — also where the canvas had
+ * fallen back from it to a coarser one (#1799), which is tried again, and
+ * where the preset's range is the one held.
+ *
+ * # A pan stays in the time the canvas knows
+ *
+ * The date navigator's arrows, the `[` and `]` keys and a two-finger pan step
+ * no further than the ends of that time (`panWithin`, ruled 29 Nov 2026): a
+ * step is the whole of what was asked or as many columns as are left, and none
+ * at an end. The brush, a date picked and the now rung write the window they
+ * name, held to nothing.
  *
  * @packageDocumentation
  */
@@ -56,7 +70,7 @@ import { instantOrder, type PlanInstantValue } from "../instant.js";
 import { rowIdOfKey, type PlanRootValue } from "../model.js";
 import type { PlanEffect } from "../plan-state.js";
 import { planSlices, planWindowParts } from "../root/sources.js";
-import { leadingWindow, statedWindow, windowPartsDomain, type PlanWindowHold, type PlanWindowPart } from "../root/window.js";
+import { heldKnownTime, leadingWindow, panWithin, statedWindow, windowPartsDomain, type PlanWindowHold, type PlanWindowPart } from "../root/window.js";
 import { presetAround, presetWindow } from "../../shared/time/period.js";
 
 /**
@@ -130,29 +144,35 @@ export function runPlanEffects(effects: readonly PlanEffect[], value: PlanRootVa
             case "window.preset": {
                 // A period is a TIME-axis fact — the segment only mounts there (a number axis has `step`; an ordinal
                 // list no unit) — and pressing one sets a range (#1740): as many of it as the plot holds at the preset
-                // width, from the window's own start (ruled 23 Nov 2026) — or, a zoom to a cell's period (#1438),
-                // about the middle the cell names, inside the data: the sources' domain where they hold the window,
-                // the span of what its series read where the canvas holds its own. Written as every window is — into
-                // the sources holding it, or the canvas's own — and the period that follows is the one pressed.
-                const period = axisPeriods(value.axis).find((offered) => offered === eff.period);
+                // width, whole, from the one holding the window's start, inside the time the canvas knows (ruled 29
+                // Nov 2026) — or, a zoom to a cell's period (#1438), about the middle the cell names, inside the data:
+                // the sources' domain where they hold the window, the span of what its series read where the canvas
+                // holds its own. Written as every window is — into the sources holding it, or the canvas's own — and
+                // the period drawn is the one pressed.
+                const offered = axisPeriods(value.axis);
+                const period = offered.find((one) => one === eff.period);
                 const shown = writable && period !== undefined ? currentScale(value, hold) : undefined;
                 if (period === undefined || shown === undefined) break;
                 const held = bound ? leadingWindow(parts, value.axis.type) : hold?.last;
-                // The window as it is held, never the scale's whole periods around it: a month's scale draws from the
-                // 1st, and a preset from there moved the start date. The scale's, while none is held yet — the axis's
-                // stated window.
+                // The window as it is held; the scale's, while none is held yet — the axis's stated window.
                 const from = held ?? [shown.toNumber(shown.window.min), shown.toNumber(shown.window.max)] as const;
                 const plot = hold?.plot ?? PLAN_UNLAID_PLOT;
-                const domain = bound ? windowPartsDomain(parts) : undefined;
-                const span = domain !== undefined ? [domain.min, domain.max] as const : hold?.span;
-                const preset = eff.about === undefined
-                    ? presetWindow(from[0], period, plot, PLAN_COLUMN_WIDTHS)
+                // Periods pressed one after another are pressed from one instant: the last preset's window, still the
+                // one shown, starts on its own period's edge, which is no place to count another period from.
+                const pressed = hold?.pressed;
+                const at = pressed !== undefined && pressed.from === from[0] && pressed.to === from[1] ? pressed.at : from[0];
+                let preset: readonly [number, number];
+                if (eff.about === undefined) preset = presetWindow(at, period, plot, PLAN_COLUMN_WIDTHS, heldKnownTime(parts, value.axis, hold));
+                else {
+                    const domain = bound ? windowPartsDomain(parts) : undefined;
+                    const span = domain !== undefined ? [domain.min, domain.max] as const : hold?.span;
                     // Inside the data, and over the window shown too where it lies outside it.
-                    : presetAround(eff.about, period, plot, PLAN_COLUMN_WIDTHS,
+                    preset = presetAround(eff.about, period, plot, PLAN_COLUMN_WIDTHS,
                         span === undefined ? undefined : [Math.min(span[0], from[0]), Math.max(span[1], from[1])]);
-                // A period pressed is tried again where the canvas had fallen back from it — also where the preset's
-                // range is the one held, which is written no more.
-                hold?.pickAgain();
+                }
+                // The period pressed is the one drawn — also where the canvas had fallen back from it, and where the
+                // preset's range is the one held, which is written no more.
+                hold?.press(preset[0], preset[1], offered, period, eff.about === undefined ? at : undefined);
                 if (held === undefined || held[0] !== preset[0] || held[1] !== preset[1]) writePlanWindow(parts, preset[0], preset[1], hold);
                 break;
             }
@@ -192,7 +212,9 @@ export function runPlanEffects(effects: readonly PlanEffect[], value: PlanRootVa
                 if (!writable) break;
                 const scale = currentScale(value, hold);
                 if (scale === undefined) break;
-                write(scale.offset(scale.window.min, eff.buckets), scale.offset(scale.window.max, eff.buckets));
+                // No further than the time the canvas knows: as many of the columns asked for as stay inside it.
+                const buckets = panWithin(scale, heldKnownTime(parts, value.axis, hold), eff.buckets);
+                if (buckets !== 0) write(scale.offset(scale.window.min, buckets), scale.offset(scale.window.max, buckets));
                 break;
             }
         }

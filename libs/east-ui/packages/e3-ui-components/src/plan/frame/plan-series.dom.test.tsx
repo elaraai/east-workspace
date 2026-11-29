@@ -474,14 +474,15 @@ describe("the jobs read a cell at a time (#1039)", () => {
         const { container } = await h.mount(seriesPlan);
         await settle();
         const opened = askedOf(SERIES).length;
-        // The week pressed is its preset from the fortnight's start (#1740), on into the next year, and the canvas lays out
-        // two weeks either side of it, from 21 September: the week's run grows a week back and on to the range's end, the
-        // month's a month back and on, the quarter's a quarter back and on, and the year's a year on — seven parts not
-        // held, a range a press over each, counted (#1433). One holds a job on these presses, the week's on from 26
-        // October, which no run held before (#1797): the wall calendars on Press 1002, read in one request more.
+        // The week pressed is its preset from the fortnight's start (#1740) — whole weeks to where the jobs' dates end,
+        // 2 November — and the canvas lays out two weeks either side of it, from 21 September to 16 November: the week's
+        // run grows a week back and on to the range's end, the month's a month back and on, and the quarter's a quarter
+        // back — five parts not held, a range a press over each, counted (#1433). One holds a job on these presses, the
+        // week's on from 26 October, which no run held before (#1797): the wall calendars on Press 1002, read in one
+        // request more.
         await zoomTo(container, "week");
         await waitFor(() => expect(bar(container, "W-0015", "P-1002")).not.toBeNull());
-        expect(askedOf(SERIES, opened)).toEqual([`find ${7 * BLOCK}`, "runs"]);
+        expect(askedOf(SERIES, opened)).toEqual([`find ${5 * BLOCK}`, "runs"]);
         expect(drawn(container)).toEqual(await drawnByWindow((c) => zoomTo(c, "week")));
     });
 

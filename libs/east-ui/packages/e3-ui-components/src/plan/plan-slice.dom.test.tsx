@@ -4,8 +4,10 @@
  *
  * @vitest-environment jsdom
  *
- * Plan slice chrome DOM tests — a period's preset, which sets the range that
- * period fills from the window's own start (§3, #1344, #1740), the horizon
+ * Plan slice chrome DOM tests — a period's preset, which sets whole periods
+ * from the one holding the window's start, inside the time the canvas knows
+ * anything of, where its date navigator's arrows stop too (§3, #1344, #1740,
+ * ruled 29 Nov 2026), the horizon
  * brush, which moves a record's window once a gesture and sets any range, the
  * columns' period following it (§7, #620, #1344, #1740), chrome that tracks the
  * slice store (#611), sizing
@@ -137,8 +139,13 @@ function renderPlan(value: PlanRootValue, key = "plan") {
     );
 }
 
-describe("a period pressed sets the range it fills at the preset width, from the window's own start, and the columns follow (§3, #1344, #1740)", () => {
-    test("WEEK → DAY → WEEK: the twelve weeks the source holds come in to the day's preset from the same start, the window alone written; the week's is as many weeks from it", async () => {
+describe("a period pressed sets whole periods from the one holding the window's start, inside the time the canvas knows, and the columns follow (§3, #1344, #1740, ruled 29 Nov 2026)", () => {
+    // The dated rows are W27's and W39's, so the canvas knows W27 to the end of W39's week: thirteen weeks, the months
+    // June to September, the year 2026. These canvases' rails offer the period's segment alone — no date navigator and
+    // no horizon, which read the rows' dates for their own ends — and the canvas reads them itself.
+    const W40 = new Date("2026-09-28T00:00:00Z");
+
+    test("WEEK → DAY → WEEK: the twelve weeks the source holds come in to the day's preset from the same start, the window alone written; the week's is every week the rows' dates span, where a preset's twenty would run on past them", async () => {
         // The dated rows' window, twelve weeks from W27 — the source holds it, and it alone.
         const rail = await bindRail(() => Slice.bindRecords("plan.zoom", {
             dated: {
@@ -160,23 +167,24 @@ describe("a period pressed sets the range it fills at the preset width, from the
         const resolution = part.read().resolution;
         fireEvent.click(screen.getByText("DAY"));
         await settle();
-        // The day's preset from the twelve weeks' own start, W27: the start date never moves (ruled 23 Nov 2026). One
-        // write, of the window, which is what a reader of the source reads; nothing of the period is written.
+        // The day's preset from the day holding the twelve weeks' start, W27, a day's own edge. One write, of the window,
+        // which is what a reader of the source reads; nothing of the period is written.
         expect(recordSliceWindow(part)).toEqual({ kind: "datetime", min: W27.getTime(), max: W27.getTime() + PRESET * DAY });
         expect(container.querySelectorAll('[data-slot="rulerTick"]')).toHaveLength(PRESET);
         expect(rail.writes("dated") - before).toBe(1);
         expect(part.read().resolution).toEqual(resolution);
         expect(pressed()).toBe("DAY");
-        // The week: as many weeks, from the same start.
+        // The week, from the same start: the rows' dates span thirteen weeks, fewer than a preset's twenty, so the weeks
+        // are every one of them and end with W39's — never seven more that hold nothing.
         fireEvent.click(screen.getByText("WEEK"));
         await settle();
-        expect(recordSliceWindow(part)).toEqual({ kind: "datetime", min: W27.getTime(), max: W27.getTime() + PRESET * 7 * DAY });
+        expect(recordSliceWindow(part)).toEqual({ kind: "datetime", min: W27.getTime(), max: W40.getTime() });
         expect(rail.writes("dated") - before).toBe(2);
-        expect(container.querySelectorAll('[data-slot="rulerTick"]')).toHaveLength(PRESET);
+        expect(container.querySelectorAll('[data-slot="rulerTick"]')).toHaveLength(13);
         expect(pressed()).toBe("WEEK");
     });
 
-    test("WEEK → MONTH → WEEK: the months run from the window's own start to a month's edge, drawn from the first of its month; the weeks after them are from that start again", async () => {
+    test("WEEK → MONTH → WEEK: the months are whole, from the first of the window's start's to the end of the last the rows' dates reach, so the range the source holds is the range the columns draw; the weeks after them are from the start the months were pressed on", async () => {
         const rail = await bindRail(() => Slice.bindRecords("plan.zoom-fits", {
             dated: {
                 source: Data.bindPaged(records.planDatedRows, { indexes: ["plan_dated_rows_by_at"] }),
@@ -193,21 +201,76 @@ describe("a period pressed sets the range it fills at the preset width, from the
         const twelveWeeks = { kind: "datetime", min: W27.getTime(), max: W39.getTime() };
         expect(recordSliceWindow(part)).toEqual(twelveWeeks);
         const before = rail.writes("dated");
-        // To the month: its preset, June the first of the months it shows. What the source holds starts on the 29th
-        // still — never the 1st, where the month's columns draw from.
+        // To the month: whole months, from the 1st of June — the month the 29th is in — to the 1st of October, the end
+        // of the last month the rows' dates reach. Four months, where a preset's twenty would run on into 2028; and what
+        // the source holds is what the four columns draw, so what it counts is what they show. Four months on the plot
+        // are wide enough for weeks: the period drawn is the one pressed.
         fireEvent.click(screen.getByText("MONTH"));
         await settle();
-        expect(recordSliceWindow(part)).toEqual({ kind: "datetime", min: W27.getTime(), max: Date.UTC(2026, 5 + PRESET, 1) });
-        expect(ticks()).toHaveLength(PRESET);
-        expect(ticks().slice(0, 3)).toEqual(["JUN", "JUL", "AUG"]);
+        expect(recordSliceWindow(part)).toEqual({ kind: "datetime", min: Date.UTC(2026, 5, 1), max: Date.UTC(2026, 9, 1) });
+        expect(ticks()).toEqual(["JUN", "JUL", "AUG", "SEP"]);
         expect(rail.writes("dated") - before).toBe(1);
-        // And the week: from W27 — never from the 1st of June, a Monday short of it.
+        // And the week: from W27, where the months were pressed — never from the 1st of June, a Monday short of it —
+        // every week the rows' dates span.
         fireEvent.click(screen.getByText("WEEK"));
         await settle();
-        expect(recordSliceWindow(part)).toEqual({ kind: "datetime", min: W27.getTime(), max: W27.getTime() + PRESET * 7 * DAY });
-        expect(ticks()).toHaveLength(PRESET);
+        expect(recordSliceWindow(part)).toEqual({ kind: "datetime", min: W27.getTime(), max: W40.getTime() });
+        expect(ticks()).toHaveLength(13);
         expect(ticks()[0]).toBe("W27");
         expect(rail.writes("dated") - before).toBe(2);
+    });
+
+    test("the date navigator's arrows stop where the rows' dates do, and say why; a year over a few months of rows is that one year, and DAY, YEAR, DAY comes back to the days it left", async () => {
+        const rail = await bindRail(() => Slice.bindRecords("plan.zoom-known", {
+            dated: {
+                source: Data.bindPaged(records.planDatedRows, { indexes: ["plan_dated_rows_by_at"] }),
+                fields: { at: { label: "At" } }, range: "at", initial: { at: { from: W27, to: W39 } },
+            },
+        }), ["resolution", "fields"]);
+        const part = rail.part("dated");
+        const { container } = renderPlan(planRoot([planRow("m1", spanKind([]))], {
+            slice: some(rail.chrome),
+            resolutions: [variant("day", null), variant("week", null), variant("month", null), variant("year", null)],
+        }), "plan-1740-known");
+        await settle();
+        const ticks = () => [...container.querySelectorAll('[data-slot="rulerTick"]')].map((e) => e.textContent);
+        const held = () => recordSliceWindow(part);
+        const arrow = (name: RegExp) => within(container.querySelector<HTMLElement>("[data-toolbar-item='time-navigation']")!).getByRole<HTMLButtonElement>("button", { name });
+        // The twelve weeks from W27, where the rows' dates begin: nothing is earlier, and W39's week is later.
+        expect(held()).toEqual({ kind: "datetime", min: W27.getTime(), max: W39.getTime() });
+        expect(arrow(/^Previous/).disabled).toBe(true);
+        expect(arrow(/^Previous/).getAttribute("title")).toBe("No earlier dates");
+        expect(arrow(/^Next/).disabled).toBe(false);
+        // A step on asks for the window's own twelve weeks, and goes the one week that is left.
+        fireEvent.click(arrow(/^Next/));
+        await settle();
+        expect(held()).toEqual({ kind: "datetime", min: W27.getTime() + 7 * DAY, max: W40.getTime() });
+        expect(arrow(/^Next/).disabled).toBe(true);
+        expect(arrow(/^Next/).getAttribute("title")).toBe("No later dates");
+        // Nor do the keys go further.
+        fireEvent.keyDown(keySurface(container), { key: "]" });
+        await settle();
+        expect(held()).toEqual({ kind: "datetime", min: W27.getTime() + 7 * DAY, max: W40.getTime() });
+        // Back the one week there is.
+        fireEvent.click(arrow(/^Previous/));
+        await settle();
+        expect(held()).toEqual({ kind: "datetime", min: W27.getTime(), max: W39.getTime() });
+        // The days from W27; then the year: 2026, the one year the rows' dates are in — one column of years, never the
+        // twenty a preset shows — and the days again, from W27, where the year was pressed.
+        fireEvent.click(screen.getByText("DAY"));
+        await settle();
+        const days = { kind: "datetime", min: W27.getTime(), max: W27.getTime() + PRESET * DAY };
+        expect(held()).toEqual(days);
+        fireEvent.click(screen.getByText("YEAR"));
+        await settle();
+        expect(held()).toEqual({ kind: "datetime", min: Date.UTC(2026, 0, 1), max: Date.UTC(2027, 0, 1) });
+        expect(ticks()).toEqual(["2026"]);
+        expect(arrow(/^Previous/).disabled).toBe(true);
+        expect(arrow(/^Next/).disabled).toBe(true);
+        fireEvent.click(screen.getByText("DAY"));
+        await settle();
+        expect(held()).toEqual(days);
+        expect(ticks()).toHaveLength(PRESET);
     });
 });
 

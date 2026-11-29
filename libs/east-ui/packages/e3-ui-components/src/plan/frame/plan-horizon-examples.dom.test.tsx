@@ -27,7 +27,7 @@ import * as sheet from "@elaraai/e3-ui/examples/sheet/sheet-records";
 import type { E3Record, E3Request } from "../../e3-web.test-utils.js";
 import type { Example } from "../../e3-web-mount.test-utils.js";
 import { boundFrame, frameScrolls } from "../../sheet/frame.test-utils.js";
-import { act, horizonLaidOut, planHarness, settle, zoomTo } from "./harness.test-utils.js";
+import { act, horizonLaidOut, pickDate, planHarness, settle } from "./harness.test-utils.js";
 import { instants, optionSpans, spans, touched, type HorizonPeriod, type Span } from "./horizon.test-utils.js";
 
 const h = planHarness({
@@ -220,9 +220,10 @@ describe("the Plan examples' horizons over their sources' totals (#1732)", () =>
         expect(read.map((request) => request.query.get("index"))).toEqual(["plan_window_jobs_week_totals"]);
     });
 
-    test("a period pressed while the horizon's totals read is on its way widens its years without giving that read up or asking its rows again (#1808)", async () => {
-        // 3,000px over twenty months keeps a day above 4px, so pressing months widens the horizon's whole years from
-        // [2026, 2027) to [2026, 2029) over the same day-totals index.
+    test("a date picked in another year while the horizon's totals read is on its way widens its years without giving that read up or asking its rows again (#1808)", async () => {
+        // 3,000px over fifteen weeks keeps a day above 4px, so picking the first Monday of 2027 widens the horizon's
+        // whole years from [2026, 2027) to [2026, 2028) over the same day-totals index. A date picked is what takes the
+        // window past the jobs' own year: a period pressed stays inside their dates (#1740).
         horizonLaidOut()(3000);
         const JOBS = pathText(windows.planWindowJobs.path as TreePath);
         const DAY_TOTALS = "plan_window_jobs_day_totals";
@@ -236,10 +237,10 @@ describe("the Plan examples' horizons over their sources' totals (#1732)", () =>
         await entries.holding;
         await settle();
 
-        // Months pressed while the day-totals read is on its way, its widened search held as it is counted: the read on
+        // The date picked while the day-totals read is on its way, its widened search held as it is counted: the read on
         // its way is asked again as it was, never given up.
         const counts = h.e3.hold(totalsFinds);
-        await zoomTo(c, "month");
+        await pickDate(c, new Date("2027-01-04T00:00:00Z"));
         await counts.holding;
         await settle();
         expect(givenUp(from)).toEqual([]);

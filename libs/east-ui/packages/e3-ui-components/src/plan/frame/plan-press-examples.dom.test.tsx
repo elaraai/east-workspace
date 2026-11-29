@@ -31,7 +31,7 @@ import { planMessages } from "../messages.js";
 import { rowKeyOf, type PlanRowId } from "../model.js";
 import { sectionKey, sectionSel } from "../plan.test-utils.js";
 import { axisFormatter } from "../rows/chart-geometry.js";
-import { el, entry, planHarness, rowAt, settle, slot } from "./harness.test-utils.js";
+import { el, entry, pickDate, planHarness, rowAt, settle, slot } from "./harness.test-utils.js";
 import { pressKindStep } from "./press.test-utils.js";
 
 const h = planHarness();
@@ -153,7 +153,7 @@ describe("the works' page (planPressTasks)", () => {
         await waitFor(() => expect(fact(c, "events")).toBe("5"));
     });
 
-    test("the horizon holds the window the canvas shows, though the tasks fill four days of it: the stated four weeks on the strip, narrowed and widened back, and the four weeks past the tasks keep a window (#1680's review)", async () => {
+    test("the horizon holds the window the canvas shows, though the tasks fill four days of it: the stated four weeks on the strip, narrowed and widened back, and the four weeks past the tasks — a date picked, where the arrows stop — keep a window (#1680's review, #1740)", async () => {
         const { container: c } = await h.mount(ex.planPressTasks);
         await settle();
         const band = () => c.querySelector<HTMLElement>("[data-slot='horizon']");
@@ -173,10 +173,13 @@ describe("the works' page (planPressTasks)", () => {
         await settle();
         await waitFor(() => expect(said()).toBe("Oct 5, 2026 – Nov 1, 2026"));
         expect(at()).toEqual(["0", "100"]);
-        // The navigator's arrow steps the window by its own length (#1740): the next four weeks start past every task, and
-        // the window is the canvas's still, and on the strip.
-        fireEvent.click(within(slot(c, "toolbar")!).getAllByRole("button", { name: /^Next / })[0]!);
-        await settle();
+        // The navigator's arrows stop where the dates the canvas knows of do — the tasks' and the stated four weeks,
+        // which the window is all of — and say so (#1740, ruled 29 Nov 2026).
+        const arrows = (["Previous", "Next"] as const).map((way) => within(slot(c, "toolbar")!).getAllByRole<HTMLButtonElement>("button", { name: new RegExp(`^${way} `) })[0]!);
+        expect(arrows.map((arrow) => [arrow.disabled, arrow.title])).toEqual([[true, "No earlier dates"], [true, "No later dates"]]);
+        // A date picked is held to nothing: the four weeks from 2 November start past every task, and the window is
+        // the canvas's still, and on the strip.
+        await pickDate(c, new Date("2026-11-02T00:00:00Z"));
         await waitFor(() => expect(said()).toBe("Nov 2, 2026 – Nov 29, 2026"));
     });
 

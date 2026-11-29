@@ -27,6 +27,7 @@
  * @packageDocumentation
  */
 
+import type { TimeInterval } from "d3-time";
 import { MAX_BUCKETS, resolutionInterval, type TimeResolution } from "./scale.js";
 
 const HOUR_MS = 3_600_000;
@@ -155,25 +156,57 @@ function presetColumns(period: TimeResolution, plot: number, widths: ColumnWidth
 }
 
 /**
- * The window a period's preset sets (#1740): from the window's start, which
- * never moves (ruled 23 Nov 2026), as many of the period as the plot holds at
- * the preset width — never fewer than the period's least where those hold the
- * column floor ({@link PRESET_LEAST}), and at least one. Its end is a period's
- * edge, so the columns it draws are whole.
+ * So many whole periods from a first one, kept inside a time where one is
+ * given: the whole of it where it holds no more of the period, else moved to
+ * start no earlier than it does and end no later.
+ */
+function keptInside(
+    interval: TimeInterval, period: TimeResolution, first: Date, columns: number, within: readonly [number, number] | undefined,
+): readonly [number, number] {
+    let from = first;
+    if (within !== undefined && within[1] > within[0]) {
+        const lo = interval.floor(new Date(within[0]));
+        const hi = interval.ceil(new Date(within[1]));
+        if (periodColumns(period, lo.getTime(), hi.getTime()) <= columns) return [lo.getTime(), hi.getTime()];
+        const last = interval.offset(hi, -columns);
+        if (from.getTime() < lo.getTime()) from = lo;
+        else if (from.getTime() > last.getTime()) from = last;
+    }
+    return [from.getTime(), interval.offset(from, columns).getTime()];
+}
+
+/**
+ * The window a period's preset sets (#1740): whole periods, from the one
+ * holding the instant it is pressed from — the window's start — as many as the
+ * plot holds at the preset width, never fewer than the period's least where
+ * those hold the column floor ({@link PRESET_LEAST}), and at least one. Both
+ * its ends are the period's edges (ruled 29 Nov 2026), so the range it sets is
+ * the range its columns draw, and what a source counts over the one is what
+ * the other shows.
+ *
+ * It keeps inside the time given, where there is one — the time a canvas knows
+ * anything of: a preset from the last weeks of a record ends where the record
+ * does, and never runs on into years that hold nothing. Where that time holds
+ * fewer of the period than the plot does, the window is the whole of it.
  *
  * The period the range then takes is the one pressed, on any plot that holds
  * the period's least at the column floor: the next finer period cuts each
- * column in three or more, under the floor.
+ * column in three or more, under the floor. The whole of a time shorter than
+ * that is the exception — five years on a plot that holds twenty are wide
+ * enough for quarters — and a canvas holds the period pressed there itself.
  *
- * @param start - The window's start, in ms: it stays
+ * @param from - The instant the period is pressed from, in ms: the window starts with the period holding it
  * @param period - The period pressed
  * @param plot - The plot's width, in px
  * @param widths - The canvas's column widths
- * @returns The window, `[start, end)` in ms
+ * @param within - The time the window keeps inside, `[from, to)` in ms; `undefined` where none bounds it
+ * @returns The window, `[from, to)` in ms, its ends the period's edges
  */
-export function presetWindow(start: number, period: TimeResolution, plot: number, widths: ColumnWidths): readonly [number, number] {
+export function presetWindow(
+    from: number, period: TimeResolution, plot: number, widths: ColumnWidths, within?: readonly [number, number] | undefined,
+): readonly [number, number] {
     const interval = resolutionInterval(period);
-    return [start, interval.offset(interval.floor(new Date(start)), presetColumns(period, plot, widths)).getTime()];
+    return keptInside(interval, period, interval.floor(new Date(from)), presetColumns(period, plot, widths), within);
 }
 
 /**
@@ -198,16 +231,7 @@ export function presetAround(
     const holding = interval.floor(new Date(middle));
     // How far into its period the middle falls: half way or more, the window leans a period on.
     const into = (middle - holding.getTime()) / (interval.offset(holding, 1).getTime() - holding.getTime());
-    let first = interval.offset(holding, Math.round(into - columns / 2));
-    if (within !== undefined && within[1] > within[0]) {
-        const lo = interval.floor(new Date(within[0]));
-        const hi = interval.ceil(new Date(within[1]));
-        if (periodColumns(period, lo.getTime(), hi.getTime()) <= columns) return [lo.getTime(), hi.getTime()];
-        const last = interval.offset(hi, -columns);
-        if (first.getTime() < lo.getTime()) first = lo;
-        else if (first.getTime() > last.getTime()) first = last;
-    }
-    return [first.getTime(), interval.offset(first, columns).getTime()];
+    return keptInside(interval, period, interval.offset(holding, Math.round(into - columns / 2)), columns, within);
 }
 
 /** The end of a range a gesture holds in place while its other end moves. */

@@ -307,7 +307,7 @@ describe("the works on a Plan (#1438)", () => {
         expect(periodShown()).toBe("MONTH");
     });
 
-    test("a period pressed keeps the window's start and sets its preset from it: out to the year, as many years from the one 28 September is in as fill the plot at the preset width; back to the week, as many weeks from the same start (#1438, #1740, ruled 23 Nov 2026)", async () => {
+    test("a period pressed sets whole periods from the one holding the window's start, inside the years the works cover: out to the year, their ten years, all of them — never empty years past them; back to the week, as many weeks as fill the plot at the preset width from the week the year was pressed on (#1438, #1740, ruled 29 Nov 2026)", async () => {
         const { container } = await h.mount(ex.planNestedAll);
         await settle();
         const caption = () => Number((container.querySelector("[data-plan-horizon-caption]")?.textContent ?? "").replace(/[^0-9]/g, ""));
@@ -315,10 +315,10 @@ describe("the works on a Plan (#1438)", () => {
         const ticks = () => [...container.querySelectorAll('[data-slot="rulerTick"]')].map((tick) => tick.textContent);
         // The columns a preset shows on a plot not laid out, as a canvas's in a DOM with no layout is.
         const preset = Math.floor(PLAN_UNLAID_PLOT / PLAN_COLUMN_WIDTHS.preset);
-        // From Monday 28 September 2026: the years from 2026, the window's end a year's edge.
+        // From Monday 28 September 2026: the works' ten years, 2022 to 2031 — fewer than the preset shows, so all of them.
         await zoomTo(container, "year");
-        await waitFor(() => expect(ticks()).toEqual(Array.from({ length: preset }, (_, year) => String(2026 + year))));
-        // The start stays: as many weeks from the week of 28 September 2026, W40.
+        await waitFor(() => expect(ticks()).toEqual(Array.from({ length: 10 }, (_, year) => String(2022 + year))));
+        // Pressed from the same instant: as many weeks from the week of 28 September 2026, W40.
         await zoomTo(container, "week");
         await waitFor(() => expect(ticks()).toHaveLength(preset));
         expect(ticks()[0]).toBe("W40");

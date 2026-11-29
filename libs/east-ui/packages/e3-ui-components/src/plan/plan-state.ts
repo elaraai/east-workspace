@@ -110,11 +110,12 @@ export type PlanEvent =
     /** A links focus's other rows' band opened, or folded again (#1680's review). */
     | { t: "focus.others" }
     /** A period pressed (#1740): the range it fills on the plot — about the middle given, in the axis's numbers: a coarser
-     *  table cell's period, where a double click on it zooms to edit it (#1438) — else from the window's own start, which
-     *  stays (ruled 23 Nov 2026). */
+     *  table cell's period, where a double click on it zooms to edit it (#1438) — else whole periods from the one holding
+     *  the window's start, inside the time the canvas knows (ruled 29 Nov 2026). */
     | { t: "resolution.set"; resolution: string; about?: number | undefined }
-    /** A window pan of N whole periods — the narrow layout's two-finger
-     *  horizontal drag (§10); the `[` / `]` keys are the one-period case. */
+    /** A window pan of N whole periods — the date navigator's arrows, a screenful; the narrow layout's two-finger
+     *  horizontal drag (§10); the `[` / `]` keys are the one-period case. It steps no further than the time the canvas
+     *  knows (ruled 29 Nov 2026). */
     | { t: "pan"; buckets: number }
     | { t: "key"; key: "esc" | "n" | "[" | "]" | "g" };
 

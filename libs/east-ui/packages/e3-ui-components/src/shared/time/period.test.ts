@@ -10,8 +10,9 @@
  * The period a window's columns take (#1740): the finest a canvas offers whose
  * column holds the column floor on the plot as laid out; kept while the plot's
  * width alone changes, down to the squeeze floor; the window a period's
- * preset sets, from the window's start, or about a table cell's middle; and
- * the range a brush's resize sets, which nothing holds to a period.
+ * preset sets — whole periods from the one it is pressed in, inside the time
+ * a canvas knows — or about a table cell's middle; and the range a brush's
+ * resize sets, which nothing holds to a period.
  */
 
 import { describe, expect, test } from "vitest";
@@ -131,10 +132,11 @@ describe("the period a canvas keeps as its plot's width alone changes (#1740)", 
 });
 
 describe("the window a period's preset sets (#1740)", () => {
-    const preset = (start: number, period: TimeResolution, plot: number) => presetWindow(start, period, plot, WIDTHS);
+    const preset = (from: number, period: TimeResolution, plot: number, within?: readonly [number, number]) =>
+        presetWindow(from, period, plot, WIDTHS, within);
     const columns = (period: TimeResolution, window: readonly [number, number]) => periodColumns(period, window[0], window[1]);
 
-    test("from the window's start, as many of the period as the plot holds at the preset width", () => {
+    test("as many of the period as the plot holds at the preset width, from the one holding the instant it is pressed from", () => {
         expect(preset(MON, "week", 1000)).toEqual([MON, MON + 20 * 7 * DAY]);
         expect(preset(MON, "day", 1000)).toEqual([MON, MON + 20 * DAY]);
         expect(preset(at("2026-01-01"), "month", 1000)).toEqual([at("2026-01-01"), at("2027-09-01")]);
@@ -142,12 +144,48 @@ describe("the window a period's preset sets (#1740)", () => {
         expect(preset(at("2026-01-01"), "year", 1000)).toEqual([at("2026-01-01"), at("2046-01-01")]);
     });
 
-    test("the start never moves; the end is a period's edge, counting the period the start falls in", () => {
+    test("whole periods: both ends are the period's edges, so the range it sets is the range its columns draw (ruled 29 Nov 2026)", () => {
+        // Pressed from a Wednesday, the weeks start with its Monday; from 17 February, the months with the 1st.
         const wed = MON + 2 * DAY;
         const window = preset(wed, "week", 1000);
-        expect(window).toEqual([wed, MON + 20 * 7 * DAY]);
+        expect(window).toEqual([MON, MON + 20 * 7 * DAY]);
         expect(columns("week", window)).toBe(20);
-        expect(preset(at("2026-02-17"), "month", 500)).toEqual([at("2026-02-17"), at("2026-12-01")]);
+        expect(preset(at("2026-02-17"), "month", 500)).toEqual([at("2026-02-01"), at("2026-12-01")]);
+        // What a scale draws of each is the window itself, widened by nothing: a source's count over the one is of what
+        // the other shows. From a start left where it was, a year's columns drew ten months the window did not hold.
+        const pressed: (readonly [number, TimeResolution])[] = [
+            [wed, "week"], [at("2026-02-17"), "month"], [at("2026-11-02"), "quarter"], [at("2026-11-02"), "year"], [MON + 5 * 3_600_000, "day"],
+        ];
+        for (const [from, period] of pressed) {
+            const set = preset(from, period, 1000);
+            const scale = timeScale({ window: { min: new Date(set[0]), max: new Date(set[1]) }, resolution: period })!;
+            expect([period, scale.toNumber(scale.window.min), scale.toNumber(scale.window.max)]).toEqual([period, set[0], set[1]]);
+        }
+    });
+
+    test("inside the time given: it ends where that does, and is the whole of it where it holds fewer of the period than the plot does (ruled 29 Nov 2026)", () => {
+        // A record of five years, 2022 to 2026, its last value on its last day; pressed from November 2026, on a plot
+        // of a thousand, which holds twenty of any period.
+        const known = [at("2022-01-01"), at("2026-12-31") + 1] as const;
+        const nov = at("2026-11-02");
+        // Five years, and their twenty quarters, are no more than the plot holds: the whole of them — never the years
+        // to 2046, sixteen of which hold nothing.
+        expect(preset(nov, "year", 1000, known)).toEqual([at("2022-01-01"), at("2027-01-01")]);
+        expect(preset(nov, "quarter", 1000, known)).toEqual([at("2022-01-01"), at("2027-01-01")]);
+        // Twenty months and twenty weeks from November run past the record: moved back, they end with its last.
+        expect(preset(nov, "month", 1000, known)).toEqual([at("2025-05-01"), at("2027-01-01")]);
+        expect(preset(nov, "week", 1000, known)).toEqual([at("2026-08-17"), at("2027-01-04")]);
+        // Twenty days from 2 November are inside it, and with room either side the time given changes nothing.
+        expect(preset(nov, "day", 1000, known)).toEqual([at("2026-11-02"), at("2026-11-22")]);
+        expect(preset(at("2024-06-12"), "week", 1000, known)).toEqual(preset(at("2024-06-12"), "week", 1000));
+        // Pressed from before it, or from after it, the window comes inside it.
+        expect(preset(at("2009-01-01"), "month", 1000, known)).toEqual([at("2022-01-01"), at("2023-09-01")]);
+        expect(preset(at("2040-03-09"), "month", 1000, known)).toEqual([at("2025-05-01"), at("2027-01-01")]);
+        // A time of no length bounds nothing.
+        expect(preset(nov, "year", 1000, [nov, nov])).toEqual(preset(nov, "year", 1000));
+        // The whole of a time shorter than the preset shows is wide enough for a finer period, which the plot alone
+        // picks: a canvas keeps the period pressed there itself (`plan/root/window.test.ts`).
+        expect(pick(preset(nov, "year", 1000, known), 1000)).toBe("quarter");
     });
 
     test("never fewer than a week of days, four weeks, three months, four quarters or two years where those hold the floor", () => {

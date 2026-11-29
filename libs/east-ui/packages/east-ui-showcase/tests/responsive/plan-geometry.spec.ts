@@ -28,7 +28,7 @@
 import { expect, type Locator, type Page } from "playwright/test";
 import { test } from "./kept-page";
 import { settled } from "./settle";
-import { PLAN_EVENT_EXAMPLES, PLAN_EXAMPLES, clickRowControl, linkKey, openExample, planBox, rowId, rowSel, sizeBox } from "./plan-page";
+import { PLAN_EVENT_EXAMPLES, PLAN_EXAMPLES, clickRowControl, linkKey, openExample, pickDate, planBox, rowId, rowSel, sizeBox } from "./plan-page";
 import { cutNumbers, cutText, rulerFaults } from "./plan-text";
 import { printWorksBars } from "./plan-builder-page";
 
@@ -1017,17 +1017,16 @@ test.describe("Plan element text (#1258, #1264, #1266, #1269)", { tag: "@desktop
 
     /**
      * planPrintWorks' four weeks drawn as days (#1740). They open as weeks on the plot the page gives the example, where
-     * a day's column would be under its floor; so its box is widened ({@link DAYS_BOX}) and its window moved a column
-     * on — which reads the period again, for the plot as it then is — and the seven days back. A change of width alone
-     * keeps the period, so the days stand as the box narrows again, down to {@link DAYS_KEPT}.
+     * a day's column would be under its floor; so its box is widened ({@link DAYS_BOX}) and its window moved a week on
+     * — which reads the period again, for the plot as it then is — and back to its own Monday. Each is a date picked:
+     * the four weeks are every date the example knows of, so its arrows and its keys step nowhere. A change of width
+     * alone keeps the period, so the days stand as the box narrows again, down to {@link DAYS_KEPT}.
      */
     async function fourWeeksOfDays(page: Page, entry: Locator): Promise<void> {
         await sizeBox(page, planBox(entry), DAYS_BOX);
-        await entry.locator("[data-plan-row]").first().click();
-        await page.keyboard.press("]");
+        await pickDate(page, entry, new Date("2026-10-12T00:00:00Z"));
         await expect(entry.locator("[data-slot='ruler'] [data-slot='rulerTick']")).toHaveCount(28);
-        for (let day = 0; day < 7; day++) await page.keyboard.press("[");
-        await settled(page);
+        await pickDate(page, entry, new Date("2026-10-05T00:00:00Z"));
         await expect(entry.locator("[data-frame-slot='toolbar'] [data-time-trigger]").first()).toHaveAttribute("title", /^Oct 5\s–\sNov 1, 2026$/);
     }
 
@@ -1095,11 +1094,9 @@ test.describe("Plan element text (#1258, #1264, #1266, #1269)", { tag: "@desktop
         const opened = await entry.evaluate(markLabelFaults);
         expect(opened.labels, "the labels in view").toBeGreaterThan(5);
         expect.soft(opened.faults, "its stated four weeks").toEqual([]);
-        // Thirteen days on, a day a press: the Handbook plates' mark two days before the window, where a pan would slide
+        // Thirteen days on, a date picked: the Handbook plates' mark two days before the window, where a pan would slide
         // it in from — mounted, out of view.
-        await entry.locator("[data-plan-row]").first().click();
-        for (let step = 0; step < 13; step++) await page.keyboard.press("]");
-        await settled(page);
+        await pickDate(page, entry, new Date("2026-10-18T00:00:00Z"));
         await expect(entry.locator("[data-frame-slot='toolbar'] [data-time-trigger]").first()).toHaveAttribute("title", /^Oct 18\s–\sNov 14, 2026$/);
         expect.soft((await entry.evaluate(markLabelFaults)).faults, "thirteen days on").toEqual([]);
     });
@@ -1427,12 +1424,12 @@ test.describe("Plan row controls on touch (#1258, #1749)", { tag: "@mobile" }, (
  * planMeasures' period is its toolbar's (#1258, #1740): its rail's `weeks`
  * source holds the window (#1344), whose twelve weeks its plot draws by the
  * week, and the toolbar's segment shows the period its columns take and sets
- * MONTH's and WEEK's ranges from the window's start — nothing outside the Plan
- * chooses it.
+ * MONTH's and WEEK's ranges in whole periods, from the one holding the window's
+ * start — nothing outside the Plan chooses it.
  */
 test.describe("planMeasures' resolution (#1258)", { tag: "@desktop" }, () => {
 
-    test("the toolbar's segment shows the period the window's columns take, a period pressed sets its range from the window's start, and nothing outside the frame chooses the resolution (#1740)", async ({ page }) => {
+    test("the toolbar's segment shows the period the window's columns take, a period pressed sets its range in whole periods from the one holding the window's start, and nothing outside the frame chooses the resolution (#1740)", async ({ page }) => {
         const entry = await openExample(page, "planMeasures");
         const seg = entry.locator("[data-builder-frame] [data-frame-slot='toolbar'] [data-plan-seg='resolution']");
         await expect(seg.getByRole("radio")).toHaveText(["MONTH", "WEEK"]);
@@ -1449,7 +1446,8 @@ test.describe("planMeasures' resolution (#1258)", { tag: "@desktop" }, () => {
         await expect(seg.getByRole("radio", { name: "WEEK" })).toBeChecked();
         await expect(ticks).toHaveText(Array.from({ length: 12 }, (_x, i) => `W${23 + i}`));
         await expect.poll(() => mismatches(entry), "as it opens").toEqual([]);
-        // MONTH pressed: months from the window's start, at the preset's width or wider — never fewer than three.
+        // MONTH pressed: whole months from the one holding the window's start, at the preset's width or wider — never
+        // fewer than three.
         await seg.getByRole("radio", { name: "MONTH" }).click();
         await expect(seg.getByRole("radio", { name: "MONTH" })).toBeChecked();
         await expect(ticks.first()).toHaveText("JUN");

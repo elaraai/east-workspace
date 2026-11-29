@@ -44,22 +44,35 @@
  * fallback only ever goes coarser, and it stands while the range moves along
  * — a pan, a step, the now rung, a brush dragged along — so the columns never
  * go finer and back as a viewer moves through such a time. A range of another
- * length — a brush resized or drawn anew, a zoom — is picked again on the
- * plot, and so is a period pressed ({@link PlanWindowHold.pickAgain}).
+ * length — a brush resized or drawn anew — is picked again on the plot.
+ *
+ * A period pressed is the one drawn ({@link PlanWindowHold.press}). Its preset
+ * is whole periods inside the time the canvas knows anything of
+ * ({@link planKnownTime}, ruled 29 Nov 2026) — where its data is, the axis's
+ * stated window and its now — so a period pressed in a record's last weeks
+ * ends where the record does, and never runs on into years that hold nothing.
+ * The hold keeps that time as it is read ({@link heldKnownTime}), and the
+ * canvas reads it as its sources' dates land ({@link PlanKnownTimeReader}).
+ * Where that time is shorter than the preset shows, the range is the whole of
+ * it, which the plot alone would cut finer: the hold keeps the period pressed
+ * there, as it keeps a fallback. The date navigator's arrows and the keys stop
+ * at that time's ends too ({@link panWithin}); a date picked, the brush and
+ * the Range panel's dates are a viewer's own word on the range, and are held
+ * to nothing.
  *
  * @packageDocumentation
  */
 
 import { useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { getSomeorUndefined, useSlicesReactivity } from "@elaraai/east-ui-components";
+import { getSomeorUndefined, useSlicesReactivity, useTrackedEvaluation } from "@elaraai/east-ui-components";
 import { recordSliceDomain, recordSliceWindow, recordSliceWindowFits, setRecordSliceWindow } from "@elaraai/east-ui-components/internal";
 import { columnPeriod, periodColumns, squeezedPeriod } from "../../shared/time/period.js";
 import { MAX_BUCKETS, resolutionInterval } from "../../shared/time/scale.js";
 import { coarserThan } from "../../shared/time/zoom.js";
-import { axisPeriods, resolveScale, type PlanAxisValue } from "../axis.js";
+import { axisNow, axisPeriods, resolveScale, type PlanAxisValue } from "../axis.js";
 import { PLAN_COLUMN_WIDTHS, PLAN_UNLAID_PLOT } from "../geometry.js";
 import type { PlanResolution, PlanScale } from "../scale.js";
-import type { PlanAxisKind } from "../instant.js";
+import { instantOrder, type PlanAxisKind } from "../instant.js";
 import type { PlanRootValue } from "../model.js";
 import type { PlanOwnWindow } from "../persisted.js";
 import type { PlanWords } from "../words.js";
@@ -86,8 +99,8 @@ export interface PlanWindowPart {
  *
  * It holds the period the window's columns take too (#1740), worked out at the
  * last change of range on the plot as the canvas laid it out — or the coarser
- * one the canvas fell back to there (#1799) — so the render, the effects and a
- * gesture read one period.
+ * one the canvas fell back to there (#1799), or a viewer pressed — so the
+ * render, the effects and a gesture read one period.
  */
 export interface PlanWindowHold {
     /** The window last shown, `[from, to)` on the axis's domain; `undefined` before any. */
@@ -104,6 +117,21 @@ export interface PlanWindowHold {
      *  columns counted on. Before any, the plot a canvas not laid out weighs its window on. */
     readonly plot: number;
     /**
+     * The instant the last period was pressed from, and the window its preset
+     * set, `[from, to)` (#1740): while that window is the one shown, the next
+     * period is pressed from the same instant, so Day, Year, Day comes back to
+     * the days it left — a preset's start is its period's edge, and a year's
+     * is no place to count days from. `undefined` before any, and after a zoom
+     * to a table cell's period, which is pressed from nowhere.
+     */
+    readonly pressed: { readonly at: number; readonly from: number; readonly to: number } | undefined;
+    /**
+     * The time the canvas last read knowing anything of, `[from, to)`, and the
+     * sources it was read of ({@link heldKnownTime}): what bounds a preset and
+     * a pan while those sources' dates are read again. `undefined` before any.
+     */
+    known: { readonly of: string; readonly time: readonly [number, number] } | undefined;
+    /**
      * Moves the canvas's own window — no source of its slice holds one — and
      * tells its render. The window it shows already moves nothing.
      *
@@ -118,19 +146,21 @@ export interface PlanWindowHold {
      * of the time — and picks it again only where its columns would fall under
      * the squeeze floor. It tells the render where the period moved. A plot of
      * no width, a pane hidden, is not laid out, and changes nothing. Nor does
-     * the plot's width undo a fallback: only a period as coarse takes its place.
+     * the plot's width undo a fallback, or a period pressed: only a period as
+     * coarse takes its place.
      *
      * @param plot - The plot's width, in px
      */
     layOut(plot: number): void;
     /**
      * The period a window's columns take (#1740): the one picked at the last
-     * change of range — or fallen back to there — while the range and the
-     * periods offered are the same; else picked now, on the plot as it is, and
-     * kept. A fallback stands for a range that is the last moved along, unless
-     * the plot gives it a coarser period still (#1799): one as long — a brush
-     * dragged along — or one of as many whole columns of the period fallen
-     * back to as the last touches — a pan, a step, the now rung.
+     * change of range — or fallen back to there, or pressed — while the range
+     * and the periods offered are the same; else picked now, on the plot as it
+     * is, and kept. A fallback, and a period pressed, stands for a range that
+     * is the last moved along, unless the plot gives it a coarser period still
+     * (#1799): one as long — a brush dragged along — or one of as many whole
+     * columns of the period held as the last touches — a pan, a step, the now
+     * rung.
      *
      * @param from - The window's start, in ms
      * @param to - Its end, exclusive
@@ -149,12 +179,23 @@ export interface PlanWindowHold {
      */
     fallBack(period: PlanResolution): void;
     /**
-     * Picks the period again on the plot as it is, for the range as it is: a
-     * period pressed is tried again where the canvas had fallen back from it
-     * (#1799). It tells the render where the period moved; with no fallback
-     * standing it changes nothing.
+     * Takes a period a viewer pressed, for the range its preset set (#1740):
+     * the period is picked on the plot as it is, and the one pressed stands
+     * where that is finer — the whole of a time shorter than the preset shows,
+     * five years on a plot that holds twenty — as a fallback does, while the
+     * range is that one or it moved along. A fallback from the period pressed
+     * is gone: it is tried again (#1799). It keeps where the period was
+     * pressed from ({@link PlanWindowHold.pressed}), and tells the render
+     * where the period of a range already shown moved — a range written anew
+     * is drawn as it lands.
+     *
+     * @param from - The range the preset set: its start, in ms
+     * @param to - Its end, exclusive
+     * @param offered - The periods the axis offers
+     * @param period - The period pressed
+     * @param at - The instant it was pressed from, in ms; left out for a zoom to a table cell's period
      */
-    pickAgain(): void;
+    press(from: number, to: number, offered: readonly PlanResolution[], period: PlanResolution, at?: number): void;
     /**
      * Listens for a move of the canvas's own window, or of its columns' period.
      *
@@ -195,19 +236,26 @@ export function createPlanWindowHold(initial?: readonly [number, number]): PlanW
     let version = 0;
     let plot = PLAN_UNLAID_PLOT;
     let laidOut = false;
-    // The period picked at the last change of range, and the range and the periods it was picked for; `fell` where the
-    // canvas fell back to it from the finer one the plot gives the range (#1799).
+    // The period picked at the last change of range, and the range and the periods it was picked for; `fell` where it
+    // stands in place of the finer one the plot gives the range: the canvas fell back to it (#1799), or a viewer
+    // pressed it over a time shorter than its preset shows (#1740).
     let kept: { from: number; to: number; offered: readonly PlanResolution[]; period: PlanResolution; fell: boolean } | undefined;
+    let pressed: PlanWindowHold["pressed"];
     const tell = () => {
         version += 1;
         for (const listener of [...listeners]) listener();
     };
+    /** What is kept, where it was picked among the same periods offered. */
+    const keptAmong = (offered: readonly PlanResolution[]) =>
+        kept !== undefined && kept.offered.length === offered.length && kept.offered.every((period, i) => period === offered[i]) ? kept : undefined;
     const hold: PlanWindowHold = {
         last: initial,
         rows: PLAN_ROW_SOURCES,
         span: undefined,
+        known: undefined,
         get version() { return version; },
         get plot() { return plot; },
+        get pressed() { return pressed; },
         move(min, max) {
             if (hold.last !== undefined && hold.last[0] === min && hold.last[1] === max) return;
             hold.last = [min, max];
@@ -222,14 +270,13 @@ export function createPlanWindowHold(initial?: readonly [number, number]): PlanW
             const picked = first
                 ? columnPeriod(kept.from, kept.to, plot, kept.offered, PLAN_COLUMN_WIDTHS.floor) ?? kept.period
                 : squeezedPeriod(kept.period, kept.from, kept.to, plot, kept.offered, PLAN_COLUMN_WIDTHS);
-            // The plot's width never undoes a fallback: what is in view is no fewer for it.
+            // The plot's width never undoes a fallback, where what is in view is no fewer for it, nor a period pressed.
             if (picked === kept.period || (kept.fell && coarserThan(kept.period, picked))) return;
             kept = { ...kept, period: picked, fell: false };
             tell();
         },
         periodFor(from, to, offered) {
-            const was = kept !== undefined && kept.offered.length === offered.length && kept.offered.every((period, i) => period === offered[i])
-                ? kept : undefined;
+            const was = keptAmong(offered);
             if (was !== undefined && was.from === from && was.to === to) return was.period;
             const picked = columnPeriod(from, to, plot, offered, PLAN_COLUMN_WIDTHS.floor);
             if (picked === undefined) return undefined;
@@ -243,12 +290,19 @@ export function createPlanWindowHold(initial?: readonly [number, number]): PlanW
             kept = { ...kept, period, fell: true };
             tell();
         },
-        pickAgain() {
-            if (kept === undefined || !kept.fell) return;
-            const picked = columnPeriod(kept.from, kept.to, plot, kept.offered, PLAN_COLUMN_WIDTHS.floor) ?? kept.period;
-            const moved = picked !== kept.period;
-            kept = { ...kept, period: picked, fell: false };
-            if (moved) tell();
+        press(from, to, offered, period, at) {
+            pressed = at === undefined ? undefined : { at, from, to };
+            const picked = columnPeriod(from, to, plot, offered, PLAN_COLUMN_WIDTHS.floor);
+            if (picked === undefined) return;
+            // The period pressed stands where the plot gives its range a finer one: the whole of a time shorter than its
+            // preset shows.
+            const stands = offered.includes(period) && coarserThan(period, picked);
+            const next = stands ? period : picked;
+            const was = keptAmong(offered);
+            const shown = was !== undefined && was.from === from && was.to === to ? was.period : undefined;
+            kept = { from, to, offered, period: next, fell: stands };
+            // The range already shown is written no more: its render is told of its period alone.
+            if (shown !== undefined && shown !== next) tell();
         },
         subscribe(listener) {
             listeners.add(listener);
@@ -278,6 +332,124 @@ export function windowPartsDomain(parts: readonly PlanWindowPart[]): PlanWindowD
         out = out === undefined ? domain : { kind: out.kind, min: Math.min(out.min, domain.min), max: Math.max(out.max, domain.max) };
     }
     return out;
+}
+
+/** The least a number is told from the one after it by: what ends a time whose last value it is. */
+const justPast = (value: number): number => value + Math.max(Number.MIN_VALUE, Math.abs(value) * Number.EPSILON);
+
+/**
+ * The time a canvas knows anything of (#1740, ruled 29 Nov 2026), `[from, to)`
+ * on the axis's domain: where its data is — the domain of the sources holding
+ * the window, or the span of what its series read where it holds its own —
+ * with the axis's stated window and its now. What a period's preset keeps
+ * inside, and where the date navigator's arrows and the keys stop
+ * ({@link panWithin}): past it a viewer steps through time that holds nothing.
+ *
+ * `undefined` while no data is known — a domain not read yet, a record that
+ * holds nothing, a canvas with no series to say — which bounds nothing: a Plan
+ * that holds nothing yet is moved through freely.
+ *
+ * It reads the sources' domain: run it under the host's tracked evaluation
+ * where a render is to follow it.
+ *
+ * @param parts - The sources holding the window
+ * @param axis - The decoded root axis: its stated window and its now
+ * @param span - The span of what the canvas's series read, `[from, to)`, where it holds its own window ({@link PlanWindowHold.span})
+ * @returns The time, `[from, to)`; `undefined` while no data is known
+ */
+export function planKnownTime(
+    parts: readonly PlanWindowPart[], axis: PlanAxisValue, span: readonly [number, number] | undefined,
+): readonly [number, number] | undefined {
+    const domain = parts.length > 0 ? windowPartsDomain(parts) : undefined;
+    // A domain's last value is one the data holds, where a span's end is past its last: the time ends just after it.
+    const data = domain !== undefined ? [domain.min, domain.kind === "float" ? justPast(domain.max) : domain.max + 1] as const
+        : parts.length > 0 ? undefined : span;
+    if (data === undefined || !(data[1] > data[0])) return undefined;
+    const stated = statedWindow(axis);
+    const now = axisNow(axis);
+    const at = now === undefined ? NaN : instantOrder(now);
+    return [
+        Math.min(data[0], stated?.[0] ?? data[0], Number.isNaN(at) ? data[0] : at),
+        Math.max(data[1], stated?.[1] ?? data[1], Number.isNaN(at) ? data[1] : axis.type === "time" ? at + 1 : justPast(at)),
+    ];
+}
+
+/**
+ * The time a canvas knows ({@link planKnownTime}) as its hold keeps it: the
+ * time as it reads now, which the hold then keeps — else, while it does not
+ * read, the one the hold last kept of the same sources.
+ *
+ * A source's dates are read from a few of its pages, and a source keeps only
+ * so many: a canvas panned through many windows has let them go, and a commit
+ * or a narrowing has them read again. A preset or a pan made meanwhile is
+ * bounded by the time last read, where the read alone would bound nothing and
+ * let it run on into time that holds nothing. A narrowing that holds nothing
+ * reads no time, and so keeps the one before it.
+ *
+ * @param parts - The sources holding the window
+ * @param axis - The decoded root axis: its stated window and its now
+ * @param hold - The canvas's window hold: its series' span, and the time last read; `undefined` keeps none
+ * @returns The time, `[from, to)`; `undefined` while none has been read
+ */
+export function heldKnownTime(
+    parts: readonly PlanWindowPart[], axis: PlanAxisValue, hold: PlanWindowHold | undefined,
+): readonly [number, number] | undefined {
+    const read = planKnownTime(parts, axis, hold?.span);
+    if (hold === undefined) return read;
+    // The sources the time is read of, and the arm it is on: another canvas's time is none of this one's.
+    const of = `${axis.type}\u0000${parts.map(({ part }) => part.key).join("\u0000")}`;
+    if (read !== undefined) hold.known = { of, time: read };
+    return read ?? (hold.known?.of === of ? hold.known.time : undefined);
+}
+
+/** Props of {@link PlanKnownTimeReader}. */
+export interface PlanKnownTimeReaderProps {
+    /** Reads the time the canvas knows ({@link heldKnownTime}). */
+    read: () => readonly [number, number] | undefined;
+}
+
+/**
+ * Reads the time a canvas knows as its sources' dates land, and follows them
+ * (#1740): a source's dates take several reads, one after another, and nothing
+ * asks the next but a reader that follows the last — so a canvas with no date
+ * navigator and no horizon, which read them for their own ends, still knows
+ * where its data ends when a period is pressed. It draws nothing, and its
+ * reads draw nothing of the canvas again.
+ *
+ * @param props - The read
+ * @returns Nothing
+ */
+export function PlanKnownTimeReader({ read }: PlanKnownTimeReaderProps): null {
+    useTrackedEvaluation(read);
+    return null;
+}
+
+/**
+ * How many columns of a pan stay inside the time a canvas knows (#1740, ruled
+ * 29 Nov 2026): the date navigator's arrows, the `[` and `]` keys and a
+ * two-finger pan step no further than its first column one way and its last
+ * the other, so a step is the whole of what was asked or as many columns as
+ * are left — and none where the window is already at that end, or past it. A
+ * window outside the time still steps back toward it.
+ *
+ * @param scale - The scale as the window is shown: its columns are what a pan steps
+ * @param known - The time the canvas knows, `[from, to)` ({@link planKnownTime}); `undefined` bounds nothing
+ * @param buckets - The columns asked for: later, positive; earlier, negative
+ * @returns The columns to step, of the sign asked for; none where there is nowhere to go
+ */
+export function panWithin(scale: PlanScale, known: readonly [number, number] | undefined, buckets: number): number {
+    const asked = Math.trunc(Math.abs(buckets));
+    if (known === undefined || !(asked > 0)) return buckets;
+    const later = buckets > 0;
+    // The time in the scale's whole columns: from the one holding its start to the one holding its last instant.
+    const first = scale.toNumber(scale.floor(scale.fromNumber(known[0])));
+    const edge = scale.floor(scale.fromNumber(known[1]));
+    const end = scale.toNumber(edge) >= known[1] ? scale.toNumber(edge) : scale.toNumber(scale.offset(edge, 1));
+    let steps = 0;
+    while (steps < asked && (later
+        ? scale.toNumber(scale.offset(scale.window.max, steps + 1)) <= end
+        : scale.toNumber(scale.offset(scale.window.min, -(steps + 1))) >= first)) steps += 1;
+    return later ? steps : 0 - steps;
 }
 
 /** The canvas's narrowing chrome and scale. */

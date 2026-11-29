@@ -42,8 +42,21 @@ for (const theme of LAYOUT_THEMES) {
             const frame = await open(page, scope, theme);
             if (scope === "calendar") await chooseView(page, frame, "Day");
             // A Calendar's and a Roster's arrows step a day; the Plan's its window's own length — its four weeks, said in
-            // the period its columns take at the width, days or weeks (#1740).
-            const [next, step] = scope === "plan" ? [/^Next (28 days|4 weeks)$/, 28 * DAY] as const : ["Next day", DAY] as const;
+            // the period its columns take at the width, days or weeks (#1740) — and no further than the dates it knows
+            // anything of. The print works' four weeks are every one of them: neither arrow has anywhere to go, and each
+            // says so, until Today moves the window past them — and from there only the earlier one has.
+            const [arrow, step] = scope === "plan" ? [/^Previous (28 days|4 weeks)$/, -28 * DAY] as const : ["Next day", DAY] as const;
+            if (scope === "plan") {
+                const nav = frame.locator('[data-time-navigation=plan]');
+                await expect(nav.getByRole('button', { name: /^Previous (28 days|4 weeks)$/ })).toBeDisabled();
+                await expect(nav.getByRole('button', { name: /^Previous (28 days|4 weeks)$/ })).toHaveAttribute('title', 'No earlier dates');
+                await expect(nav.getByRole('button', { name: /^Next (28 days|4 weeks)$/ })).toBeDisabled();
+                await expect(nav.getByRole('button', { name: /^Next (28 days|4 weeks)$/ })).toHaveAttribute('title', 'No later dates');
+                await nav.locator('[data-time-trigger]').click();
+                await page.getByRole('dialog').getByRole('button', { name: 'Today', exact: true }).click();
+                await expect(nav.locator('[data-time-trigger]')).toHaveAttribute('aria-expanded', 'false');
+                await expect(page.locator('[role=dialog][data-state=open]')).toHaveCount(0);
+            }
             // At every fold Today stays in the popup, and arrows follow the active unit.
             for (const width of [1440, 1024, 768, 390, 360, 294]) {
                 await resize(page, frame, width);
@@ -54,7 +67,7 @@ for (const theme of LAYOUT_THEMES) {
                 const popup = page.getByRole('dialog');
                 await expect(popup.getByRole('button', { name: 'Today', exact: true })).toBeVisible();
                 expect(await popup.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
-                await popup.getByRole('button', { name: next, exact: true }).click();
+                await popup.getByRole('button', { name: arrow, exact: true }).click();
                 await expect(nav.locator('[data-time-trigger]')).toHaveAttribute('aria-expanded', 'false');
                 await expect(page.locator('[role=dialog][data-state=open]')).toHaveCount(0);
                 await expect(nav).toHaveAttribute('data-time-anchor', String(before + step));

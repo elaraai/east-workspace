@@ -35,7 +35,7 @@
  * The window is thirteen weeks, which the plot at 1440 draws by the week. A
  * phone's plot is too narrow for a week's column at its floor, so there they
  * open as months (#1740), and a check of a week's cells first sets WEEK's
- * range: the weeks the plot holds, from the window's start.
+ * range: the weeks the plot holds, from the one holding the window's start.
  *
  * Run: `make test-responsive` (libs/east-ui), or
  * `pnpm exec playwright test plan-nested`.
@@ -258,7 +258,8 @@ const GESTURES = {
     },
     // To a month, or the period named: the toolbar's resolution, at 1440 — its strip, or the menu its button opens where
     // the toolbar folds it, as it does beside a navigator that keeps its arrows (#1740); on a phone, the View's
-    // resolution, which the navigator holds there. A period pressed sets its range from the window's start.
+    // resolution, which the navigator holds there. A period pressed sets its range in whole periods, from the one holding
+    // the window's start.
     zoom: async (page: Page, entry: Locator, narrow: boolean, to: "week" | "month" = "month") => {
         const toolbar = entry.locator("[data-frame-slot='toolbar']");
         const named = new RegExp(`^${to}$`, "i");

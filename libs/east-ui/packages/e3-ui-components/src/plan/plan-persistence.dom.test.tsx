@@ -533,8 +533,8 @@ describe("the canvas's own window survives a remount (#1344)", () => {
         const ticks = (c: HTMLElement) => c.querySelectorAll('[data-slot="rulerTick"]');
         const first = renderPlan(value(await ownWindowSlice("plan-own-zoom-first")), "plan-own-zoom");
         fireEvent.click(screen.getByText("YEAR"));
-        // The year's preset from the window's own start: the range alone is kept.
-        const years = { kind: "time", min: W27.getTime(), max: Date.UTC(2026 + PRESET, 0, 1) };
+        // The year's preset, whole years from the one holding the window's start (ruled 29 Nov 2026): the range alone is kept.
+        const years = { kind: "time", min: Date.UTC(2026, 0, 1), max: Date.UTC(2026 + PRESET, 0, 1) };
         await waitFor(() => expect(storedAt("plan-own-zoom").window).toStrictEqual(years));
         expect(ticks(first.container)).toHaveLength(PRESET);
         const year = firstTick(first.container);
