@@ -277,15 +277,17 @@ test("the bar says none of what the session's banners say — its error, a host'
     }
 });
 
-test("a phone's form (Mobile Builder Frame Spec.md FR6): the drafts' count first, the issues there at none and off, then Undo, Redo, Discard and Save, Save filled while it would save", () => {
+test("a phone's form (Mobile Builder Frame Spec.md FR6, #1813): the drafts' count first, no issues button or warning triangle at 0 issues, then Undo, Redo, Discard and Save; issues and warnings show the square while they stand", () => {
     const ui = setup(false, true);
     const root = ui.container.querySelector('[data-slot="history"]')!;
     expect(root.getAttribute("data-history-form")).toBe("phone");
     expect(ui.getByRole("status").textContent).toBe(`⟦${editingMessages.historyChanges({ n: 0, count: "0" })}`);
-    const issues = ui.getByRole("button", { name: `⟦${editingMessages.issues({ n: 0, count: "0" })}` }) as HTMLButtonElement;
-    expect([issues.disabled, ui.container.querySelector('[data-slot="historyIssues"]')]).toEqual([true, null]);
+    // At 0 issues, draw no button and no warning triangle beside "No changes".
+    expect(ui.queryByRole("button", { name: `⟦${editingMessages.issues({ n: 0, count: "0" })}` })).toBeNull();
+    expect(root.querySelector('svg[data-icon="triangle-exclamation"]')).toBeNull();
+    expect(ui.container.querySelector('[data-slot="historyIssues"]')).toBeNull();
     expect([...root.querySelectorAll("button")].map((b) => b.getAttribute("aria-label")))
-        .toEqual([`⟦${editingMessages.issues({ n: 0, count: "0" })}`, "⟦Undo", "⟦Redo", "⟦Discard", "⟦Save"]);
+        .toEqual(["⟦Undo", "⟦Redo", "⟦Discard", "⟦Save"]);
     expect(ui.getByRole("button", { name: "⟦Save" }).hasAttribute("data-ready")).toBe(false);
     ui.session.record([{ id: "a", before: version(1n), after: version(4n) }], "resize", "Resize a");
     ui.refresh();
@@ -295,6 +297,42 @@ test("a phone's form (Mobile Builder Frame Spec.md FR6): the drafts' count first
     // The chip says how many characters its number holds — the words before the noun — for the row to show it whole or not at all.
     expect(changes.style.getPropertyValue("--history-figures")).toBe(String(counted.split(" ")[0]!.length));
     expect(ui.getByRole("button", { name: "⟦Save" }).hasAttribute("data-ready")).toBe(true);
+    // An incomplete draft brings the Issues square in with its warning triangle and count; Undo clears it away again.
+    const incomplete: EntryVersion<string> = { draft: { id: variant("value", "a"), end: variant("missing", null) }, wire: "a to ?", place: start };
+    ui.session.record([{ id: "a", before: version(4n), after: incomplete }], "typed", "Clear the end");
+    ui.refresh();
+    expect([...root.querySelectorAll("button")].map((b) => b.getAttribute("aria-label")))
+        .toEqual([`⟦${editingMessages.issues({ n: 1, count: "1" })}`, "⟦Undo", "⟦Redo", "⟦Discard", "⟦Save"]);
+    expect(root.querySelector("[data-history-issues]")?.textContent).toBe("1");
+    expect(root.querySelector('svg[data-icon="triangle-exclamation"]')).not.toBeNull();
+    fireEvent.click(ui.getByRole("button", { name: `⟦${editingMessages.issues({ n: 1, count: "1" })}` }));
+    expect(ui.onIssue).toHaveBeenCalledWith(expect.objectContaining({ entry: "a", field: some("end") }));
+    act(() => { ui.session.undo(); });
+    ui.refresh();
+    expect([...root.querySelectorAll("button")].map((b) => b.getAttribute("aria-label")))
+        .toEqual(["⟦Undo", "⟦Redo", "⟦Discard", "⟦Save"]);
+    expect(root.querySelector('svg[data-icon="triangle-exclamation"]')).toBeNull();
+});
+
+test("a phone's form shows the Issues square when warnings stand and hides it when none do (#1813)", () => {
+    const session = runs();
+    const go = vi.fn();
+    const renderBar = (warnings: readonly { readonly text: string; readonly go: () => void }[]) => (
+        <ChakraProvider value={system}>
+            <HistoryBar session={session} words={WORDS} editing={false} onAction={() => undefined} onIssue={() => undefined} phone warnings={warnings} />
+        </ChakraProvider>
+    );
+    const ui = render(renderBar([{ text: "Run a · End: at least 0", go }]));
+    const root = ui.container.querySelector('[data-slot="history"]')!;
+    const button = ui.getByRole("button", { name: `⟦${editingMessages.warnings({ n: 1, count: "1" })}` }) as HTMLButtonElement;
+    expect(button.disabled).toBe(false);
+    expect(root.querySelector("[data-history-issues]")?.textContent).toBe("1");
+    fireEvent.click(button);
+    expect(go).toHaveBeenCalledTimes(1);
+    ui.rerender(renderBar([]));
+    expect([...root.querySelectorAll("button")].map((b) => b.getAttribute("aria-label")))
+        .toEqual(["⟦Undo", "⟦Redo", "⟦Discard", "⟦Save"]);
+    expect(root.querySelector('svg[data-icon="triangle-exclamation"]')).toBeNull();
 });
 
 test("a phone's Discard asks first, in the band under its row (FR8, no popover, never a dialog): Cancel keeps the drafts, Discard changes is the collection's to run", async () => {

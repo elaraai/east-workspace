@@ -37,11 +37,12 @@
  * In a phone's frame it is the toolbar's second row (`phone`, `Mobile Builder
  * Frame Spec.md` FR6, FR8): the drafts' count at its start — its number whole
  * or not there at all, a row moved under another key one change
- * (`change-count.ts`) — then the issues, there whatever their number, off at
- * none, and the four buttons at touch size, Save filled while it would save.
- * The row holds its five squares whatever waits: the conflicts have no button
- * of their own there, the Issues square counting them and opening them — in
- * the frame's bottom panel — while one waits (`conflicts.tsx`). Discard asks
+ * (`change-count.ts`) — then the issues square only while any issue, warning or
+ * conflict stands (or while the conflicts panel stays open after they are
+ * chosen, #1813: no disabled warning triangle at 0 issues), and the four
+ * buttons at touch size, Save filled while it would save. The conflicts have no
+ * button of their own there, the Issues square counting them and opening them
+ * — in the frame's bottom panel — while one waits (`conflicts.tsx`). Discard asks
  * first, in the band
  * under the row (ruled 4 Nov 2026: no anchored popover on a phone), never a dialog.
  * Save's chevron is a square of the row on Save's edge, in the row where the
@@ -56,11 +57,11 @@
  *
  * @packageDocumentation
  */
-import { useContext, useEffect, useId, useMemo, useRef, useState, type ComponentPropsWithRef, type CSSProperties, type ReactNode, type Ref } from "react";
+import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentPropsWithRef, type CSSProperties, type ReactNode, type Ref } from "react";
 import { createPortal } from "react-dom";
 import { Box, chakra, Portal, Switch, Text, Tooltip, useRecipe, useSlotRecipe, VisuallyHidden, type SystemStyleObject } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
-import { faArrowRotateLeft, faArrowRotateRight, faCheck, faChevronDown, faEllipsis, faRotate, faTriangleExclamation, faXmark } from "@fortawesome/free-solid-svg-icons";
+import { faArrowRotateLeft, faArrowRotateRight, faCheck, faChevronDown, faEllipsis, faNotEqual, faRotate, faTriangleExclamation, faXmark } from "@fortawesome/free-solid-svg-icons";
 import type { IconDefinition } from "@fortawesome/fontawesome-svg-core";
 import type { EastType, PatchPath } from "@elaraai/east";
 import type { EditHistory } from "./history.js";
@@ -428,6 +429,13 @@ function Bar<W>({
     const [asking, setAsking] = useState(false);
     const band = useContext(FrameSessionBand);
     const discardRef = useRef<HTMLButtonElement | null>(null);
+    const undoRef = useRef<HTMLButtonElement | null>(null);
+    const [holdUndo, setHoldUndo] = useState(false);
+    useLayoutEffect(() => {
+        if (!holdUndo) return;
+        undoRef.current?.focus({ preventScroll: true });
+        setHoldUndo(false);
+    }, [holdUndo]);
     const recipe = useSlotRecipe({ key: "editHistory" });
     const styles = useMemo(() => recipe({}) as unknown as Styles, [recipe]);
     const { m } = words;
@@ -491,26 +499,27 @@ function Bar<W>({
                             </Box>;
                         })()}
                 </Box>
-                {/* The issues there whatever their number, off at none (FR6.3) — and the conflicts with them: the row holds its
-                    five squares whatever waits, so while a conflict waits, or they show, the square is theirs to open, named
-                    as their own button is, and the focus comes back to it as they close. A host that lists them in a view of
-                    its own opens that (ST7). */}
+                {/* The issues square, drawn only while any issue, warning or conflict stands — or while the conflicts
+                    panel stays open after every one is chosen (#1813): a disabled warning triangle beside "No changes"
+                    reads as a problem. Conflicts share this square rather than adding a button of their own (FR6.3);
+                    a host that lists them in a view of its own opens that (ST7). */}
                 {(() => {
                     const square = (conflicts: ConflictsSquare | undefined) => {
                         const shown = n + unsettled;
                         const all = shown + warnings.length;
                         const theirs = conflicts !== undefined && conflicts.shown ? conflicts : undefined;
+                        if (all === 0 && theirs === undefined) return null;
                         const said = theirs ?? issuesWords(words, shown, warnings);
-                        return <HistoryButton styles={styles} label={said.label} tip={said.tip} locked={false} icon={faTriangleExclamation} disabled={all === 0 && theirs === undefined}
+                        return <HistoryButton styles={styles} label={said.label} tip={said.tip} locked={false} icon={all === 0 ? faNotEqual : faTriangleExclamation} disabled={false}
                             expanded={theirs?.open} buttonRef={conflicts?.button} holds={conflicts?.closing}
                             onClick={() => { if (theirs !== undefined) theirs.toggle(); else if (onOpenIssues !== undefined) onOpenIssues(); else if (issues[0]) onIssue(issues[0]); else warnings[0]?.go(); }}
                             content={all === 0 ? undefined : <Box as="span" css={styles.issuesCount} data-history-issues=""><FontAwesomeIcon icon={faTriangleExclamation} /><span>{words.number(all)}</span></Box>} />;
                     };
                     return onOpenIssues === undefined
-                        ? <ConflictsControl session={session} words={words} onIssue={onConflict ?? onIssue} where={where} item={conflictItem} value={conflictValue} issueText={issueText} locked={locked} square={square} />
+                        ? <ConflictsControl session={session} words={words} onIssue={onConflict ?? onIssue} where={where} item={conflictItem} value={conflictValue} issueText={issueText} locked={locked} square={square} onFocusFallback={() => setHoldUndo(true)} />
                         : <><VisuallyHidden aria-live="polite" data-conflicts-said="">{unsettled > 0 ? m.conflictsAppeared({ n: unsettled, count: words.number(unsettled) }) : ""}</VisuallyHidden>{square(undefined)}</>;
                 })()}
-                <HistoryButton styles={styles} label={m.undo()} tip={m.undoTip()} icon={faArrowRotateLeft} disabled={!session.canUndo && !commitEditor} locked={locked} onClick={() => onAction("undo")} />
+                <HistoryButton styles={styles} label={m.undo()} tip={m.undoTip()} icon={faArrowRotateLeft} disabled={!session.canUndo && !commitEditor} locked={locked} buttonRef={undoRef} holds={holdUndo} onClick={() => onAction("undo")} />
                 <HistoryButton styles={styles} label={m.redo()} tip={m.redoTip()} icon={faArrowRotateRight} disabled={!session.canRedo} locked={locked} onClick={() => onAction("redo")} />
                 {/* Discard, and — where the builder keeps a choice of an automatic Save — More after it: the row shows Discard
                     where it holds it and Save's chevron both, and More in its place where it is short of them (the recipe's

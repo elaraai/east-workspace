@@ -245,18 +245,17 @@ test("in a phone's frame a waiting conflict adds no button to the second row: it
     await panel.getByRole("button", { name: m.conflictsKeepAll(), exact: true }).click();
     await expect(square).toHaveAttribute("aria-label", m.conflictsSettled({ n: 1, count: "1" }));
     await expect(save(root)).not.toHaveAttribute("aria-disabled", "true");
-    // Closed, the square has nothing left to open — and holds the focus the panel gave back, never the page.
+    // Closed, the Issues square leaves at 0 issues (#1813) and focus lands on Undo rather than the page.
     await panel.locator("[data-frame-panel-close]").click();
     await expect(panel).toHaveCount(0);
+    await expect(square).toHaveAttribute("aria-label", m.undo());
     await expect(square).toBeFocused();
-    await expect(square).toHaveAttribute("aria-label", m.issues({ n: 0, count: "0" }));
-    await expect(square).toHaveAttribute("aria-disabled", "true");
     await settled(page);
     expect((await phoneRow(root))?.faults).toEqual([]);
 
-    // And Save saves yours over theirs: nothing left to save.
+    // And Save saves yours over theirs: nothing left to save, and no "0 issues" warning button beside "No changes".
     await save(root).click();
     await expect(root.locator("[data-frame-slot='sessionRow'] [data-history-summary]")).toHaveText(m.historyChanges({ n: 0, count: "0" }));
     await settled(page);
-    expect((await phoneRow(root))?.squares).toEqual([m.issues({ n: 0, count: "0" }), m.undo(), m.redo(), m.discard(), m.apply(), m.autosaveButton()]);
+    expect((await phoneRow(root))?.squares).toEqual([m.undo(), m.redo(), m.discard(), m.apply(), m.autosaveButton()]);
 });

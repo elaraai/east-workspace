@@ -784,7 +784,7 @@ describe("Plan narrow layout (§10 / #570)", () => {
     });
 
     test("the 'more' button inside an opened hall counts direct group members as the hall's header does, never child rows beneath a machine, and never splits a machine from its child row (#1813)", () => {
-        const groupKind = variant("group", { summary: variant("none", null) });
+        const groupKind: PlanWireRow["kind"] = variant("group", { summary: variant("none", null) });
         const rows: PlanWireRow[] = [
             // Hall 1: 10 bays + 10 presses (each with a Setup child row beneath it) = 20 members, 30 cards.
             planRow("hall1", groupKind, { gutter: gutter("Hall 1") }),
@@ -863,7 +863,7 @@ describe("Plan narrow layout (§10 / #570)", () => {
         };
 
         try {
-            const groupKind = variant("group", { summary: variant("none", null) });
+            const groupKind: PlanWireRow["kind"] = variant("group", { summary: variant("none", null) });
             const beneath = (hall: string, machine: string): PlanRowId =>
                 variant("entry", { series: rowId(hall).value.series, path: [hall, machine] }) as PlanRowId;
             const HALLS = 40;
@@ -955,5 +955,16 @@ describe("Plan narrow layout (§10 / #570)", () => {
         } finally {
             (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = realIO;
         }
+    });
+
+    test("on phone with no issues, the session row shows 'No changes' without a disabled '0 issues' warning-triangle button (#1813)", async () => {
+        const { container } = await harness.mount(narrowHallsPlan, { storageKey: "plan-1813-no-zero-issues-warning" });
+        const history = container.querySelector<HTMLElement>("[data-frame-slot='sessionRow'] [data-slot='history'][data-history-form='phone']");
+        expect(history).not.toBeNull();
+        expect(history!.querySelector("[data-history-summary]")?.textContent).toBe("No changes");
+        expect(history!.querySelector('button[aria-label="0 issues"]')).toBeNull();
+        expect(history!.querySelector('svg[data-icon="triangle-exclamation"]')).toBeNull();
+        expect([...history!.querySelectorAll<HTMLButtonElement>("button")].map((b) => b.getAttribute("aria-label")))
+            .toEqual(["Undo", "Redo", "Discard", "More", "Save", "Automatic saving"]);
     });
 });
