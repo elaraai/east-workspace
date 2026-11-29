@@ -14,6 +14,14 @@ two-layer `find_spec` + lazy-import guard pattern in
 [`../../../../docs/conventions/PYTHON_OPTIONAL_DEPS.md`](../../../../docs/conventions/PYTHON_OPTIONAL_DEPS.md).
 **Read that before adding a new module.**
 
+A dependency an environment needs that has no wheel keeps every task of
+that environment off a rack, which installs wheels alone. Every extra's
+dependencies have a wheel (`tests/test_access_parser_copy.py` checks the
+lock). access-parser, whose releases after 0.0.4 have none, is carried in
+`east_py_io/third_party/access_parser/`, as its release has it: its
+`README.md` says what was changed and how to update it, and header lint,
+ruff and mypy leave it alone. Never edit it in place.
+
 ## See also
 
 - [`../east-py/CLAUDE.md`](../east-py/CLAUDE.md) — core Python runtime.

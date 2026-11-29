@@ -24,6 +24,14 @@ PACKAGES = [
 ]
 
 
+def is_third_party(py_file: Path, pkg_path: Path) -> bool:
+    """Whether a file is another project's: under a package's
+    ``third_party/<project>/``, under that project's licence (east-py-io's
+    access-parser), which no header of ours is added to."""
+    parts = py_file.relative_to(pkg_path).parts
+    return "third_party" in parts and parts.index("third_party") < len(parts) - 2
+
+
 def has_header(content: str) -> bool:
     """Check if file has the license header."""
     lines = content.split("\n")
@@ -58,7 +66,7 @@ def main() -> int:
         if not pkg_path.exists():
             continue
         for py_file in pkg_path.rglob("*.py"):
-            if "__pycache__" in str(py_file):
+            if "__pycache__" in str(py_file) or is_third_party(py_file, pkg_path):
                 continue
             content = py_file.read_text()
             if not content.strip():

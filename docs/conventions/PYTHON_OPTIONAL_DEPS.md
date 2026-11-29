@@ -115,14 +115,33 @@ every attribute becomes an error. Those need `follow_imports = "skip"` instead
 **Do not silence your own wrapper module.** An `ignore_errors = true` override
 on `east_py_datascience.*` / `east_py_io.*` turns the type checker off for the
 code you just wrote, which is exactly where the boundary bugs live. Type the
-wrapper and let `make typecheck` cover it.
+wrapper and let `make typecheck` cover it. Another project's release carried
+in a package as it is — east-py-io's `east_py_io/third_party/access_parser/`
+— is not your module: its `ignore_errors` override, like its ruff and
+header-lint exclusions, covers that directory alone.
+
+---
+
+## 3a. A dependency needs a wheel
+
+An environment is installed for a rack from wheels alone, with nothing built
+(`--no-build`): one dependency with no wheel, anywhere in what an extra
+installs, keeps every task of that environment local
+(`environment:no-wheel:<distribution>`). Give an extra's dependency a floor
+whose release has a wheel; when the release a module needs has none, as
+access-parser's after 0.0.4, carry the code in the package under
+`third_party/<project>/`, with its licence and a `README.md` recording its
+release, hashes and changes (east-py-io's is the precedent), rather than
+depend on the source distribution. east-py-io's tests check its extras
+against the lock.
 
 ---
 
 ## 4. Checklist when adding a new optional-dep module
 
 1. Add the dep to `[project.optional-dependencies]` under a group named
-   after the module. Add to `all` too.
+   after the module. Add to `all` too. Its floor is a release with a
+   wheel (§3a).
 2. Write `_HAS_<MODULE>_SUPPORT` and `_check_<module>_support()` at the
    top of the module.
 3. In every impl function: call the guard, then bare-import inside

@@ -53,16 +53,6 @@ wheels = [
 ]
 
 [[package]]
-name = "access-parser"
-version = "0.0.6"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "construct" },
-    { name = "tabulate" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/cb/8f/2eb15ff25f58ae4674737aa3f5d6d7b44fc98d9a14c35f06c221a8950cc9/access_parser-0.0.6.tar.gz", hash = "sha256:4fe1eb197cd49fa0b8ac02320d8dd98e07795f6fc01a59061434f50c064b4c69", size = 17688, upload-time = "2025-01-23T17:41:40.493Z" }
-
-[[package]]
 name = "aioftp"
 version = "0.27.2"
 source = { registry = "https://pypi.org/simple" }
@@ -1443,20 +1433,22 @@ dependencies = [
 
 [package.optional-dependencies]
 access = [
-    { name = "access-parser" },
+    { name = "construct" },
+    { name = "tabulate" },
 ]
 all = [
-    { name = "access-parser" },
     { name = "aioftp" },
     { name = "aiomysql" },
     { name = "apsw" },
     { name = "asyncpg" },
     { name = "asyncssh" },
     { name = "boto3" },
+    { name = "construct" },
     { name = "defusedxml" },
     { name = "motor" },
     { name = "openpyxl" },
     { name = "redis" },
+    { name = "tabulate" },
 ]
 dev = [
     { name = "boto3-stubs", extra = ["s3"] },
@@ -1500,10 +1492,11 @@ sftp = [
     { name = "asyncssh" },
 ]
 sql = [
-    { name = "access-parser" },
     { name = "aiomysql" },
     { name = "apsw" },
     { name = "asyncpg" },
+    { name = "construct" },
+    { name = "tabulate" },
 ]
 sqlite = [
     { name = "apsw" },
@@ -1521,9 +1514,6 @@ xml = [
 
 [package.metadata]
 requires-dist = [
-    { name = "access-parser", marker = "extra == 'access'", specifier = ">=0.0.4" },
-    { name = "access-parser", marker = "extra == 'all'", specifier = ">=0.0.4" },
-    { name = "access-parser", marker = "extra == 'sql'", specifier = ">=0.0.4" },
     { name = "aioftp", marker = "extra == 'all'", specifier = ">=0.24.0" },
     { name = "aioftp", marker = "extra == 'ftp'", specifier = ">=0.24.0" },
     { name = "aioftp", marker = "extra == 'transfer'", specifier = ">=0.24.0" },
@@ -1542,6 +1532,9 @@ requires-dist = [
     { name = "boto3", marker = "extra == 'all'", specifier = ">=1.35.0" },
     { name = "boto3", marker = "extra == 's3'", specifier = ">=1.35.0" },
     { name = "boto3-stubs", extras = ["s3"], marker = "extra == 'dev'", specifier = ">=1.35.0" },
+    { name = "construct", marker = "extra == 'access'", specifier = ">=2.10.69" },
+    { name = "construct", marker = "extra == 'all'", specifier = ">=2.10.69" },
+    { name = "construct", marker = "extra == 'sql'", specifier = ">=2.10.69" },
     { name = "defusedxml", marker = "extra == 'all'", specifier = ">=0.7.0" },
     { name = "defusedxml", marker = "extra == 'format'", specifier = ">=0.7.0" },
     { name = "defusedxml", marker = "extra == 'xml'", specifier = ">=0.7.0" },
@@ -1562,6 +1555,9 @@ requires-dist = [
     { name = "redis", marker = "extra == 'nosql'", specifier = ">=5.2.0" },
     { name = "redis", marker = "extra == 'redis'", specifier = ">=5.2.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6.0" },
+    { name = "tabulate", marker = "extra == 'access'", specifier = ">=0.9.0" },
+    { name = "tabulate", marker = "extra == 'all'", specifier = ">=0.9.0" },
+    { name = "tabulate", marker = "extra == 'sql'", specifier = ">=0.9.0" },
     { name = "types-openpyxl", marker = "extra == 'dev'", specifier = ">=3.1.0" },
     { name = "types-redis", marker = "extra == 'dev'", specifier = ">=4.6.0" },
 ]
