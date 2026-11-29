@@ -4,9 +4,10 @@
  */
 
 /**
- * Search Records (#1398, #1621): every builder's toolbar key search over the
- * records it draws, by primary key — never a field search, which is the rail's,
- * and never what the builder draws. One engine seeks, lists and picks for every
+ * Search Records (#1398, #1621, #1812): every builder's toolbar search over the
+ * records it draws, by primary key — and, where no key of a source sought
+ * through e3 matches, by the names its rail searches — never what the builder
+ * draws. One engine seeks, lists and picks for every
  * builder — the Plan's rows, the Calendar's event kinds, the Allocation's bins,
  * the Roster's people, the Flowchart's states, the Schematic's kinds and the
  * Sheet's rows; a builder names its sources, how a found row reads as its item,
@@ -18,6 +19,17 @@
  *   source holds a scope, the scope's alone, a block for each of its values
  *   that holds one — and `recordSliceBasePage` reads the rows a list shows by
  *   their place there, which each row it reads carries.
+ * - **By name, where no key matches.** Text that starts no key of such a source
+ *   is asked of the fields its rail searches by their start (its config's
+ *   `search`), each through the index the rail's own search of it reads
+ *   ({@link namedBy}): the rows whose value of the field starts with the text,
+ *   among the rows the page holds, in that index's order — a run a field
+ *   ({@link FoundRun.named}), counted by the index alone and read a window at
+ *   a time. Each row read is placed among the rows the page holds, so a builder
+ *   goes to it as to a row a key found. A key that matches is the answer: a
+ *   row is listed once, and the count is exact. As any text may start a name,
+ *   the box of a builder with such a source parses at String
+ *   ({@link searchBox}), a source keyed otherwise reading the text at its own.
  * - **A paged source** — a host's `Data.bindPaged` that a Sheet draws — is
  *   sought by its own `seek`, which places the query's matches in one run among
  *   its rows, and a list reads them by their place there.
@@ -26,13 +38,13 @@
  *   the source matches them; on a page whose source holds a scope, among the
  *   rows its scope holds alone, asked of e3 ({@link scopeHeld}).
  *
- * The box parses typed text at the sources' key type where they share one,
- * else at String, a source keyed otherwise reading the text as typed at its
- * own ({@link kindQuery}); an empty box lists the first matches where it
- * parses at String. The matches are one list: each source's in its keys'
- * order, the sources in the builder's order, each block after the one before
- * ({@link stretchesAt}), and a row keeps its place in it — one a source lists
- * nothing of leaves a gap.
+ * The box parses typed text at the sources' key type where they share one and
+ * none names its rows, else at String ({@link searchBox}), a source keyed
+ * otherwise reading the text as typed at its own ({@link kindQuery}); an empty
+ * box lists the first matches where the sources' keys parse at String. The
+ * matches are one list: each source's in its keys' order, the sources in the
+ * builder's order, each block after the one before ({@link stretchesAt}), and
+ * a row keeps its place in it — one a source lists nothing of leaves a gap.
  *
  * A line says what hides its row, as the shared hidden pick words it
  * (`hidden.ts`): a source sought through e3 asks e3 which of the rows a list
@@ -48,7 +60,8 @@
  * the filters hiding a row its narrowing hides there — is told every pick at
  * once, with nothing read: a row the box listed as hidden, under the narrowing
  * as it stands, as the list read it, what hides it with it; any other by its
- * place ({@link pickPlace}). The box
+ * place ({@link pickPlace}), save a match by name, which reads its row and goes
+ * through `onPick` with its place. The box
  * asks its query again as a source's record moves to another revision, as its
  * page's scope moves, as a paged source moves to another snapshot, and as what
  * else the builder says its matches are read from moves;
@@ -67,26 +80,33 @@
  */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
-import { EastTypeType, StringType, equalFor, none, parseFor, printFor, some, type EastTypeValue, type ValueTypeOf, type option } from "@elaraai/east";
+import {
+    EastTypeType, SortedMap, StringType, compareFor, equalFor, none, parseFor, printFor, some, variant, type EastTypeValue, type ValueTypeOf, type option,
+} from "@elaraai/east";
 import type { SeekQueryType, SeekRangeType } from "@elaraai/east-ui";
 import {
-    RecordSliceWhereType, findKeyInline, parseKeyInput, recordSliceBase, recordSliceScoped, toSeekQuery,
-    type DatasetKeyMatchRange, type DatasetKeyQuery, type RecordSliceBindType, type RecordSliceEntry,
+    RecordSliceWhereType, findKeyInline, parseKeyInput, recordPlanIndex, recordSliceBase, recordSliceScoped, toSeekQuery,
+    type DatasetKeyMatchRange, type DatasetKeyQuery, type RecordSliceBindType, type RecordSliceChoiceType, type RecordSliceEntry,
 } from "@elaraai/east-ui/internal";
 import { useTrackedEvaluation, type KeySearchJump, type KeySearchSource } from "@elaraai/east-ui-components";
 import {
-    awaitTracked, recordSliceBasePage, recordSliceKeySearch, recordSliceRevision, recordSliceRows, recordSliceWithin, snapshotOf,
+    awaitTracked, recordSliceBasePage, recordSliceKeySearch, recordSlicePage, recordSlicePosition, recordSliceRevision, recordSliceRows, recordSliceWithin,
+    snapshotOf,
 } from "@elaraai/east-ui-components/internal";
 import { askHiding, hiddenOf, useMoves, useRelist, type RowHidden, type RowHiding, type SourceHidden } from "./hidden.js";
 import { STRING_KEYS, type KindKeys } from "./kind-keys.js";
 
 const sameType = equalFor(EastTypeType);
 const stringEqual = equalFor(StringType);
+const compareString = compareFor(StringType);
 const readString = parseFor(StringType);
+const printString = printFor(StringType);
 const printWhere = printFor(RecordSliceWhereType);
 
 /** A record Slice's part: a source of the slice. */
 type RecordPart = ValueTypeOf<RecordSliceBindType>;
+/** A narrowing of a source's rows. */
+type Where = ValueTypeOf<typeof RecordSliceWhereType>;
 
 /** An empty box lists the first of the matches where it parses at String. */
 const BROWSE_QUERY: DatasetKeyQuery = { prefix: "" };
@@ -438,6 +458,100 @@ export interface FoundRun<T> {
     readonly count: number;
     /** A source read whole's matches, in order; `undefined` for a block of a source sought through e3. */
     readonly rows: readonly T[] | undefined;
+    /**
+     * The narrowing whose rows a run of matches by name is, in its order ({@link namedBy}): the run starts at its first
+     * row. None for a block of matches by key, whose rows stand together among the rows the page holds.
+     */
+    readonly named?: Where | undefined;
+}
+
+/** A field a source names its rows by, and the narrowing that holds the rows a text names by it. */
+export interface NamedBy {
+    /** The field. */
+    readonly field: string;
+    /** The rows whose value of the field starts with the text, among the rows the source's page holds: its scope, and the field's start. */
+    readonly where: Where;
+}
+
+/**
+ * The narrowings that hold the rows a text names in a source sought through e3
+ * (see the module docs): for each field its rail searches by its start (its
+ * config's `search`) — a String field, never one that fans out over a Set —
+ * that a listed index reads by a start beside the page's scope, the rows whose
+ * value of it starts with the text. A field no listed index reads so names no
+ * row here: the rail's own search of it says which index to declare.
+ *
+ * @param part - The source's part of the slice
+ * @param text - The text
+ * @returns Each such field and its narrowing, in the order the rail searches them
+ */
+export function namedBy(part: RecordPart, text: string): NamedBy[] {
+    const { fields, indexes, search } = part.config;
+    return search.flatMap((name): NamedBy[] => {
+        const field = fields.find((candidate) => stringEqual(candidate.fieldId, name));
+        if (field === undefined || !stringEqual(field.kind, "string") || field.set) return [];
+        const where: Where = new SortedMap<string, ValueTypeOf<RecordSliceChoiceType>>([...recordSliceBase(part), [name, variant("prefix", text)]], compareString);
+        return recordPlanIndex(indexes, where) === undefined ? [] : [{ field: name, where }];
+    });
+}
+
+/**
+ * The text a query names rows by (see the module docs): what was typed, where
+ * the box read it at String as a key's start or as one quoted key — a name may
+ * start with either. A range names none, nor does the browse an empty box
+ * lists, nor a query the box read at another key type.
+ *
+ * @param query - The query the box parsed
+ * @param box - The key type the box parses at
+ * @returns The text; `undefined` where the query names no row
+ */
+function nameText(query: DatasetKeyQuery, box: EastTypeValue): string | undefined {
+    if (!sameType(box, STRING_KEYS.keyType) || "fields" in query) return undefined;
+    let text: string | undefined;
+    if ("prefix" in query) text = query.prefix;
+    else if ("key" in query) {
+        const read = readString(query.key);
+        text = read.success ? read.value : undefined;
+    }
+    return text === undefined || stringEqual(text, "") ? undefined : text;
+}
+
+/**
+ * The runs of the rows a text names in a source sought through e3
+ * ({@link namedBy}): a run for each field that names one, counted by its index
+ * alone — every field's count asked in one turn.
+ *
+ * @param source - The source
+ * @param text - The text
+ * @returns Each run, in the order the rail searches the fields: none for a field that names no row
+ */
+async function namedRuns<T>(source: RecordSought<T>, text: string): Promise<FoundRun<T>[]> {
+    const by = namedBy(source.part, text);
+    if (by.length === 0) return [];
+    const counts = await awaitTracked(() => {
+        const asked = by.map(({ where }) => source.part.countWhere({ where, area: none }));
+        const counted: bigint[] = [];
+        for (const count of asked) {
+            if (count.type === "none") return none;
+            counted.push(count.value);
+        }
+        return some(counted);
+    });
+    return by.flatMap(({ where }, i): FoundRun<T>[] => (counts[i] === 0n ? [] : [{ source, start: 0n, count: Number(counts[i]), rows: undefined, named: where }]));
+}
+
+/**
+ * The key type a builder's box parses typed text at: its sources' keys'
+ * ({@link boxKeyType}) — or String, where a source sought through e3 names its
+ * rows ({@link namedBy}), as any text may start a name; a source keyed
+ * otherwise then reads the text as typed at its own key type
+ * ({@link kindQuery}).
+ *
+ * @param sources - The builder's sources
+ * @returns The key type
+ */
+export function searchBox<T>(sources: readonly SoughtSource<T>[]): EastTypeValue {
+    return sources.some((source) => throughE3(source) && namedBy(source.part, "").length > 0) ? STRING_KEYS.keyType : boxKeyType(sources.map((source) => source.keys));
 }
 
 /** A stretch of a list's rows, read from one run. */
@@ -582,24 +696,29 @@ export function foundRange(runs: readonly { readonly count: number }[]): Dataset
 /**
  * Seeks a query in each source, in order (see the module docs): a source
  * sought through e3 a block of matches at a time — one with no scope, one for
- * each of the scope's values that holds one — a paged source the one run its
- * own key search answers, and a source read whole its matches, on a scoped
- * page those its scope holds alone.
+ * each of the scope's values that holds one — and, where `named` is true and no
+ * key matches, by the names its rail searches ({@link namedRuns}); a paged
+ * source the one run its own key search answers; and a source read whole its
+ * matches, on a scoped page those its scope holds alone.
  *
  * @param sources - The sources, in the builder's order
  * @param query - The query the box parsed
- * @param box - The key type the box parses at ({@link boxKeyType})
+ * @param box - The key type the box parses at ({@link searchBox} or {@link boxKeyType})
+ * @param named - Whether a source sought through e3 falls back to its rail's name lookup when no key matches; `false` by default
  * @returns Each run of matches, in the list's order: none for a source the query finds nothing of
  */
-export async function searchRuns<T>(sources: readonly SoughtSource<T>[], query: DatasetKeyQuery, box: EastTypeValue): Promise<FoundRun<T>[]> {
+export async function searchRuns<T>(sources: readonly SoughtSource<T>[], query: DatasetKeyQuery, box: EastTypeValue, named = false): Promise<FoundRun<T>[]> {
+    const text = named ? nameText(query, box) : undefined;
     const runs = await Promise.all(sources.map(async (source): Promise<FoundRun<T>[]> => {
-        // Text that reads as no key of the source's finds none of its rows.
+        // Text that reads as no key of the source's finds none of its rows by key — a source sought through e3 may
+        // still match it by name where asked.
         const asked = kindQuery(query, box, source.keys);
-        if (asked === undefined) return [];
         if (throughE3(source)) {
-            const blocks = await recordMatchBlocks(source.part, asked);
-            return blocks.map((block) => ({ source, start: block.start, count: block.count, rows: undefined }));
+            const blocks = asked === undefined ? [] : await recordMatchBlocks(source.part, asked);
+            if (blocks.length > 0) return blocks.map((block) => ({ source, start: block.start, count: block.count, rows: undefined }));
+            return text === undefined ? [] : namedRuns(source, text);
         }
+        if (asked === undefined) return [];
         if (bySeek(source)) {
             // The query as the key search's East value: what every source's `seek` reads.
             const range = await awaitTracked(() => source.paged.seek(toSeekQuery(asked)));
@@ -651,16 +770,17 @@ function sourceNow<T>(source: RecordSought<T>, current: readonly SoughtSource<T>
  * Where a list's row is among the rows its source's page holds, known with
  * nothing read (see the module docs): the row is a match of a source that
  * places its matches — a paged source, whose `seek` placed it, or one sought
- * through e3, whose record placed it — whatever its narrowing hides. A row held
- * whole has no place.
+ * through e3 by key, whose record placed it — whatever its narrowing hides. A
+ * row held whole, or a match by name ({@link FoundRun.named}), has no place
+ * known without reading it.
  *
  * @param runs - What the find found
  * @param row - The list's row
- * @returns Its place; `undefined` for a row the find did not find, and for a row held whole
+ * @returns Its place; `undefined` for a row the find did not find, a row held whole, and a match by name
  */
 export function pickPlace<T>(runs: readonly FoundRun<T>[], row: number): bigint | undefined {
     const [stretch] = stretchesAt(runs, row, 1);
-    if (stretch === undefined || !(bySeek(stretch.run.source) || throughE3(stretch.run.source))) return undefined;
+    if (stretch === undefined || stretch.run.named !== undefined || !(bySeek(stretch.run.source) || throughE3(stretch.run.source))) return undefined;
     return stretch.run.start + BigInt(stretch.offset);
 }
 
@@ -691,17 +811,19 @@ interface Shown<T> {
 /**
  * Which of the rows a list read of a source its narrowing hides, as far as is
  * known, asked of e3 with which choices hide those it does (its hidden pick):
- * over the rows the list read, where they carry them (`askListed`) — known at
- * once — else by their keys (`askIds`), known once the answers land, which
- * move the pick. Nothing is asked with no pick, or a narrowing that holds no
- * choice.
+ * over the rows the list read, where they carry them (`askListed` for a key
+ * run, whose rows stand together in the base page, or `askIds(..., true)` for
+ * a named run, whose rows stand apart there) — known at once — else by their
+ * keys (`askIds`), known once the answers land, which move the pick. Nothing
+ * is asked with no pick, or a narrowing that holds no choice.
  *
  * @param source - The source
- * @param from - The list's first row of it, among the rows its page holds
+ * @param from - The list's first row of it, among the rows its page holds (for a key run)
  * @param rows - The rows read
+ * @param named - Whether the rows were read from a named run rather than the base page
  * @returns For each row, whether its narrowing hides it: `undefined` while it is not known
  */
-async function hidesListed<T>(source: RecordSought<T>, from: bigint, rows: readonly RecordRow[]): Promise<readonly (boolean | undefined)[]> {
+async function hidesListed<T>(source: RecordSought<T>, from: bigint, rows: readonly RecordRow[], named = false): Promise<readonly (boolean | undefined)[]> {
     const { pick, part } = source;
     const where = pick?.where;
     if (pick === undefined || where === undefined || where.size === 0) return rows.map(() => false);
@@ -710,16 +832,55 @@ async function hidesListed<T>(source: RecordSought<T>, from: bigint, rows: reado
     // Whether the narrowing holds each row read, in order: one the list read no row of is asked of by its key.
     let j = 0;
     const holds = rows.map(({ row }) => (row === undefined ? true : within[j++]!));
-    pick.rows.askListed(Number(from), rows.map(({ id }) => id), holds);
+    if (named) {
+        // Named rows stand apart in the base page, so ask by their ids rather than re-reading a contiguous base stretch.
+        const hiddenIds = rows.flatMap(({ id, row }, i) => (row !== undefined && !holds[i] ? [id] : []));
+        if (hiddenIds.length > 0) pick.rows.askIds(hiddenIds, true);
+    } else {
+        pick.rows.askListed(Number(from), rows.map(({ id }) => id), holds);
+    }
     const unread = rows.flatMap(({ id, row }) => (row === undefined ? [id] : []));
     if (unread.length > 0) pick.rows.askIds(unread);
     return rows.map(({ id, row }, i) => (row === undefined ? pick.rows.stateOf(id)?.hidden : !holds[i]));
 }
 
 /**
+ * Each entry's place among the rows its source's page holds — the record's own,
+ * or its scope's (#1621) — every entry asked in one turn.
+ *
+ * @param source - The source
+ * @param entries - The entries read from a named run
+ * @returns Each entry's place, in order
+ */
+async function placedOf<T>(source: RecordSought<T>, entries: readonly RecordSliceEntry[]): Promise<bigint[]> {
+    if (entries.length === 0) return [];
+    const { part, keys } = source;
+    const scoped = recordSliceScoped(part);
+    const base = recordSliceBase(part);
+    return awaitTracked(() => {
+        const asked = entries.map((entry): option<bigint> => {
+            if (!scoped) {
+                const place = recordSlicePosition(part, base, entry.key, entry.row?.type === "some" ? entry.row.value : undefined);
+                return place.type === "none" ? none : some(place.value ?? 0n);
+            }
+            const id = keys.textOf(entry.key);
+            const blocks = recordSliceKeySearch(part, { key: keys.text ? printString(id) : id });
+            return blocks.type === "none" ? none : some(blocks.value[0]?.row ?? 0n);
+        });
+        const places: bigint[] = [];
+        for (const place of asked) {
+            if (place.type === "none") return none;
+            places.push(place.value);
+        }
+        return some(places);
+    });
+}
+
+/**
  * Reads the rows `[row, row + limit)` of what a find found, as a list shows them
  * (see the module docs): a source sought through e3 a page of the rows its page
- * holds at a time, each read as the builder reads it now, its place there with
+ * holds at a time — or of a named run's narrowing, placing each row among the
+ * page's rows — each read as the builder reads it now, its place there with
  * it, and which its narrowing now hides asked of e3; a paged source a page of
  * its rows at a time, by their place; a source read whole's matches as they
  * were found; and what hides each row, the builder's sources beside a source's
@@ -734,7 +895,7 @@ async function hidesListed<T>(source: RecordSought<T>, from: bigint, rows: reado
 export async function listFound<T>(runs: readonly FoundRun<T>[], row: number, limit: number, options: ListOptions<T> = {}): Promise<Found<T>[]> {
     const { sources: current, hidings, known = true } = options;
     const stretches = await Promise.all(stretchesAt(runs, row, limit).map(async ({ run, offset, n, at }): Promise<Listed<T>[]> => {
-        const { source: sought } = run;
+        const { source: sought, named } = run;
         const from = run.start + BigInt(offset);
         if (bySeek(sought)) {
             const page = await awaitTracked(() => sought.page(from, BigInt(n)));
@@ -742,11 +903,15 @@ export async function listFound<T>(runs: readonly FoundRun<T>[], row: number, li
         }
         if (!throughE3(sought)) return (run.rows ?? []).slice(offset, offset + n).map((item, i) => ({ at: at + i, item, own: NO_HIDINGS }));
         const source = sourceNow(sought, current);
-        const entries = await awaitTracked(() => recordSliceBasePage(source.part, from, BigInt(n)));
+        const entries = named === undefined
+            ? await awaitTracked(() => recordSliceBasePage(source.part, from, BigInt(n)))
+            : await awaitTracked(() => recordSlicePage(source.part, { where: named, area: none }, from, BigInt(n))) as readonly RecordSliceEntry[];
+        const places = named === undefined ? undefined : await placedOf(source, entries);
         const rows = entries.map((entry, i): RecordRow => ({
-            id: source.keys.textOf(entry.key), key: entry.key, row: entry.row?.type === "some" ? entry.row.value : undefined, entry, place: from + BigInt(i),
+            id: source.keys.textOf(entry.key), key: entry.key, row: entry.row?.type === "some" ? entry.row.value : undefined, entry,
+            place: places === undefined ? from + BigInt(i) : places[i]!,
         }));
-        const hides = await hidesListed(source, from, rows);
+        const hides = await hidesListed(source, from, rows, named !== undefined);
         const items = await Promise.all(rows.map((listed) => awaitTracked(() => source.read(listed))));
         return items.flatMap((item, i): Listed<T>[] => (item.type === "none" ? [] : [{
             at: at + i, item: item.value, own: hides[i] === true && source.pick !== undefined ? [{ pick: source.pick, id: rows[i]!.id }] : NO_HIDINGS,
@@ -820,7 +985,8 @@ export function useSearchRecords<T>(options: SearchRecordsOptions<T>): KeySearch
     // What a find reads, and whom a pick tells: the latest — the box calls what it captured before a find answered.
     const latest = useRef(options);
     useLayoutEffect(() => { latest.current = options; });
-    const box = useMemo(() => boxKeyType(sources.map((source) => source.keys)), [sources]);
+    const box = useMemo(() => searchBox(sources), [sources]);
+    const keyBox = useMemo(() => boxKeyType(sources.map((source) => source.keys)), [sources]);
     // What the last find found; a find answered after a newer one was asked finds nothing here.
     const found = useRef<readonly FoundRun<T>[]>([]);
     const asked = useRef(0);
@@ -836,7 +1002,7 @@ export function useSearchRecords<T>(options: SearchRecordsOptions<T>): KeySearch
         }
         const mine = ++asked.current;
         const sought = latest.current.sources;
-        const runs = await searchRuns(sought, query, boxKeyType(sought.map((source) => source.keys)));
+        const runs = await searchRuns(sought, query, searchBox(sought), true);
         if (mine === asked.current) found.current = runs;
         return foundRange(runs);
     }, []);
@@ -908,7 +1074,7 @@ export function useSearchRecords<T>(options: SearchRecordsOptions<T>): KeySearch
     // then — and as what else the builder's lines read moves.
     const picks = sources.flatMap((source) => (throughE3(source) && source.pick !== undefined ? [source.pick] : []));
     const relist = useRelist(picks, relistBy ?? NOTHING);
-    const browse = sameType(box, STRING_KEYS.keyType) ? BROWSE_QUERY : undefined;
+    const browse = sameType(keyBox, STRING_KEYS.keyType) ? BROWSE_QUERY : undefined;
     const any = sources.length > 0;
     return useMemo(() => (any ? {
         resetKey, requery, relist, keyType: box, find, listRange, jump, clear, browseQuery: browse, noMatchesText,
