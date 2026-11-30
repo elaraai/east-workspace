@@ -2071,13 +2071,20 @@ Each wire changed under this rule, with the kind it is.
     names the feature (the routes' `objectKeys`), and never grants one a
     stored event holds. An agent from before the feature is granted the same
     lease without a key; an agent that names it, under a source from before
-    it, is granted none, and keeps nothing between tasks. A source whose host
-    cannot keep the key answers the poll `503 source-unavailable` and claims
-    nothing. The shared protocol suite gains a case for it, which every host of
-    the routes passes by giving its routes `objectKeys`.
+    it, is granted none, and keeps nothing between tasks. A poll from a boot
+    the rack's registration has not heard from yet is granted none. A source
+    whose host cannot keep the key, or gives one that is not 32 bytes, answers
+    the poll `503 source-unavailable` and claims nothing. The shared protocol
+    suite gains a case for it, which every host of the routes passes by giving
+    its routes `objectKeys`, and which plants a key in a stored lease that no
+    grant may carry; its fixture may name a second repository
+    (`otherRepo`).
   - Stored state of no repository: a hub's private home gains a file,
     `repo-keys.beast2` (`RepoKeysFileType`, a `Dict<String, Blob>` of
     repository alias to key, in the envelope every hub state file has,
-    written atomically at 0600), which the hub alone reads and writes. A hub
+    written atomically, its staged file made at 0600 before it is renamed, as
+    every hub state file now is), which the hub alone reads and writes. A hub
     without it has no keys, and makes each the first time it is asked for, so
-    no step ships. An earlier release ignores the file.
+    no step ships. A file it cannot read stops the hub starting, naming the
+    file and that removing it costs only what racks kept sealed. An earlier
+    release ignores the file.

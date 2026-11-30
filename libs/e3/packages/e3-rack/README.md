@@ -155,7 +155,8 @@ the worker's own policy. The hub checks each object a rack reads against its
 lease's closure only, so an agent that fetches every object again for each task
 and keeps nothing once the task ends works with it unchanged. An agent that
 keeps what it fetched between tasks says so, and keeps it only sealed under a
-key this machine holds ([What a rack keeps between runs](#what-a-rack-keeps-between-runs)).
+key this machine holds
+([What a rack keeps between runs](#what-a-rack-keeps-between-runs)).
 
 The companion now provides `e3-rack source list --allocation <path>` inside the
 worker. It lists source UUIDs and enrollment state; `--show-origins` displays
@@ -227,11 +228,11 @@ is not an end-to-end deployment. See the companion's
 
 ### What a rack keeps between runs
 
-An input sent to a rack every time it is read crosses the link every time: 252
-MB over a link of 3 MB/s is some 85 seconds, for each run that reads it. A rack
-whose agent keeps what it fetched between tasks, so that an unchanged input is
-sent once, says so in its report (`sealed-objects`), and keeps it only sealed,
-under a key this machine holds:
+An input sent to a rack every time it is read crosses the link every time: a
+1 GB input over a 10 MB/s link is some 100 seconds, for each run that reads
+it. A rack whose agent keeps what it fetched between tasks, so that an
+unchanged input is sent once, says so in its report (`sealed-objects`), and
+keeps it only sealed, under a key this machine holds:
 
 - **One key a repository.** The hub makes 32 random bytes for a repository the
   first time it grants that repository's lease to such a rack, and keeps them
@@ -253,7 +254,9 @@ under a key this machine holds:
 - **Making every kept copy useless.** Stop the hub and remove
   `repo-keys.beast2`: no rack can open what it kept of any repository, and the
   next grant makes new keys. A rack's own bounds on what it keeps, and for how
-  long, apply besides.
+  long, apply besides. A file the hub cannot read (cut short by a power loss,
+  say) stops it starting, naming the file: removing it costs only the racks'
+  kept copies.
 
 ## Select work
 
@@ -772,8 +775,8 @@ fails, is cancelled or yields, or the run's session closes. The hub tells
 each rack it granted a lease of the scope with its next heartbeat, and the
 rack keeps nothing of it that it can read: what it kept goes, or stays only
 sealed under its repository's key ([above](#what-a-rack-keeps-between-runs));
-the agent's own bound on how much and how long it keeps applies besides. The hub notes, as each lease of a scope that feeds it
-completes, which rack wrote its output and the objects it was given targets
+the agent's own bound on how much and how long it keeps applies besides.
+The hub notes, as each lease of a scope that feeds it completes, which rack wrote its output and the objects it was given targets
 for (`ScopeWrites`, at most 200,000 objects of every scope, let go as the
 scope ends). A unit of a scope goes first, for five seconds
 (`SCOPE_AFFINITY_MS`), to a rack that wrote some of what it reads, so a merge
@@ -1021,7 +1024,7 @@ with a release:
 | 422 | The request was read and its content is refused (`output-rejected`, `output-incomplete`); the lease stays claimed. | Puts it right (uploads again, commits what is missing) and completes again. |
 | 426 | Another rack protocol (`upgrade-required`). | Marks the source incompatible. |
 | 429 | The source is serving this rack as many transfers as it serves one rack at once (`busy`), with `retryAfterMs`. | Waits that long and asks again; it is no failed try. |
-| 503 | The source could not do it now (`source-unavailable`): the repository's session did not answer, or the outcome or the log lines were not stored. | Sends the same request again, with backoff. |
+| 503 | The source could not do it now (`source-unavailable`): the repository's session did not answer, or the outcome or the log lines were not stored; or, to a poll of a rack that names `sealed-objects`, the repository's object key could not be kept, and nothing was claimed. | Sends the same request again, with backoff. |
 | Other 5xx | The source's own failure. | Sends the same request again, with backoff. |
 
 What grows travels as JSON text inside the fixed structs, read for the fields
@@ -1075,7 +1078,9 @@ repository, and another for each other repository. A source adds it as it
 grants the lease (the routes' `objectKeys`, asked under the lease's fence
 before the claim, so a key the source cannot keep claims nothing and the poll
 is answered `503 source-unavailable`), keeps it in no stored lease, and never
-grants one a stored event holds. Such an agent keeps nothing of a lease past
+grants one a stored event holds. Only a poll from the boot the rack's
+registration last heard from is granted a key: an agent restarted, and not
+yet heard from, is granted none until its first heartbeat. Such an agent keeps nothing of a lease past
 it but what that key seals, holds the key only while the lease runs, and
 writes, sends and gives it to no one. Every other agent is granted the same
 lease without a key; an agent that names the feature, under a source from
