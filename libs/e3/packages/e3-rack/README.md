@@ -153,7 +153,9 @@ The hub keeps no task data: leases and data URLs live in its memory, and every
 object passes through it from the repository's session. What a worker keeps is
 the worker's own policy. The hub checks each object a rack reads against its
 lease's closure only, so an agent that fetches every object again for each task
-and keeps nothing once the task ends works with it unchanged.
+and keeps nothing once the task ends works with it unchanged. An agent that
+keeps what it fetched between tasks says so, and keeps it only sealed under a
+key this machine holds ([What a rack keeps between runs](#what-a-rack-keeps-between-runs)).
 
 The companion now provides `e3-rack source list --allocation <path>` inside the
 worker. It lists source UUIDs and enrollment state; `--show-origins` displays
@@ -222,6 +224,36 @@ service/network activation and hardware acceptance remain
 [cloud #253](https://github.com/elaraai/e3-cloud/issues/253) work. Enrollment alone
 is not an end-to-end deployment. See the companion's
 [worker configuration and service contract](https://github.com/elaraai/e3-cloud/blob/72c5c629e1708421171d3c86b8d7cb470f46802e/packages/e3-rack-agent/credentials/README.md).
+
+### What a rack keeps between runs
+
+An input sent to a rack every time it is read crosses the link every time: 252
+MB over a link of 3 MB/s is some 85 seconds, for each run that reads it. A rack
+whose agent keeps what it fetched between tasks, so that an unchanged input is
+sent once, says so in its report (`sealed-objects`), and keeps it only sealed,
+under a key this machine holds:
+
+- **One key a repository.** The hub makes 32 random bytes for a repository the
+  first time it grants that repository's lease to such a rack, and keeps them
+  in its private state (`repo-keys.beast2`, beside `hub-tls.beast2`, readable
+  by this user alone). Every session of the repository shares the key; another
+  repository has another.
+- **Given with each lease.** Every lease such a rack is granted, a task's, a
+  unit's, a call's or a run's, carries its repository's key (`event.objectKey`).
+  The hub adds it as it grants the lease: no lease it keeps holds it, and no
+  log, status or session shows it. A rack that does not name the feature is
+  granted the same lease without one.
+- **What the rack does with it.** It keeps what it fetched or wrote of the
+  repository only so that the key is needed to read it; holds the key in
+  memory while a lease of the repository runs, and forgets it when the lease
+  ends; and never writes it, sends it on, or gives it to the task.
+- **What a rack's host can still see**: how many objects the rack keeps, their
+  sizes and when each was last used; and, while a lease runs, its key and the
+  objects the lease works on.
+- **Making every kept copy useless.** Stop the hub and remove
+  `repo-keys.beast2`: no rack can open what it kept of any repository, and the
+  next grant makes new keys. A rack's own bounds on what it keeps, and for how
+  long, apply besides.
 
 ## Select work
 
@@ -738,8 +770,9 @@ lease without its scope, and fetches as before.
 The execution's end ends the scope however it ends: its task succeeds,
 fails, is cancelled or yields, or the run's session closes. The hub tells
 each rack it granted a lease of the scope with its next heartbeat, and the
-rack lets what it kept go; the agent's own bound on how much and how long it
-keeps applies besides. The hub notes, as each lease of a scope that feeds it
+rack keeps nothing of it that it can read: what it kept goes, or stays only
+sealed under its repository's key ([above](#what-a-rack-keeps-between-runs));
+the agent's own bound on how much and how long it keeps applies besides. The hub notes, as each lease of a scope that feeds it
 completes, which rack wrote its output and the objects it was given targets
 for (`ScopeWrites`, at most 200,000 objects of every scope, let go as the
 scope ends). A unit of a scope goes first, for five seconds
@@ -777,9 +810,11 @@ no scope.
 The default stays `split`. `session` keeps a task's data on a rack longer:
 until the session ends, or no lease of it has used the rack's copies for an
 hour (a watch idle that long between edits loses them, and its next run
-fetches as before), within the agent's own bound on what it keeps. A rack's
-agent is trusted, and keeps them on a disk keyed for its boot. An agent that
-keeps no scopes is granted every lease without one.
+fetches as before), within the agent's own bound on what it keeps; after
+that, it keeps nothing of them that it can read. A rack's agent is trusted,
+and keeps them on a disk keyed for its boot, or sealed under the repository's
+key ([above](#what-a-rack-keeps-between-runs)). An agent that keeps no scopes
+is granted every lease without one.
 
 A unit always runs where something stops it when it outgrows its share: on a
 rack that admits by its resources, or here, under the run's own budget and
@@ -1031,6 +1066,20 @@ at most 1,024 scopes open at the hub at once (of 16,384 in all), so one
 session never takes every scope; a lease past its share is the same work of
 no scope. A session tells the hub of a split task's end again until the hub
 has taken it.
+
+A lease's event carries its repository's object key (`event.objectKey`: 32
+bytes, base64url with no padding, read with `readRackLeaseObjectKey` and
+written with `writeRackLeaseObjectKey`) only to an agent whose report names
+`sealed-objects` (`RACK_SEALED_OBJECTS`): the same key for every lease of a
+repository, and another for each other repository. A source adds it as it
+grants the lease (the routes' `objectKeys`, asked under the lease's fence
+before the claim, so a key the source cannot keep claims nothing and the poll
+is answered `503 source-unavailable`), keeps it in no stored lease, and never
+grants one a stored event holds. Such an agent keeps nothing of a lease past
+it but what that key seals, holds the key only while the lease runs, and
+writes, sends and gives it to no one. Every other agent is granted the same
+lease without a key; an agent that names the feature, under a source from
+before it, is granted none, and keeps nothing between tasks.
 
 An agent that composes environments reports the feature `environments` and its
 `target`, the platform it runs them on as e3-core names one

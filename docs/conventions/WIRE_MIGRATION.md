@@ -2057,3 +2057,27 @@ Each wire changed under this rule, with the kind it is.
   under either type does not decode under the other: packages are re-exported, and
   the dataflow computes each UI task's output again under the new type. A UI task's
   output is not stored state, so no repository upgrade step ships with it.
+- **A rack that keeps what it fetched is granted its repository's object key
+  (`sealed-objects`)** — two wires, neither package-borne nor a repository's
+  stored state:
+  - What a rack's agent and its source exchange. A lease's event, JSON
+    already, gains an optional `objectKey` (`RackLeaseEvent.objectKey`: 32
+    bytes, base64url with no padding, read with `readRackLeaseObjectKey`),
+    the same for every lease of a repository and another for each other; a
+    rack's report names the feature `sealed-objects` (`RACK_SEALED_OBJECTS`).
+    No BEAST2 struct of rack protocol 3 changes, so the rack protocol and the
+    lease event's version keep their numbers and the wire golden its bytes: a
+    source adds the key as it grants a lease, only to a rack whose report
+    names the feature (the routes' `objectKeys`), and never grants one a
+    stored event holds. An agent from before the feature is granted the same
+    lease without a key; an agent that names it, under a source from before
+    it, is granted none, and keeps nothing between tasks. A source whose host
+    cannot keep the key answers the poll `503 source-unavailable` and claims
+    nothing. The shared protocol suite gains a case for it, which every host of
+    the routes passes by giving its routes `objectKeys`.
+  - Stored state of no repository: a hub's private home gains a file,
+    `repo-keys.beast2` (`RepoKeysFileType`, a `Dict<String, Blob>` of
+    repository alias to key, in the envelope every hub state file has,
+    written atomically at 0600), which the hub alone reads and writes. A hub
+    without it has no keys, and makes each the first time it is asked for, so
+    no step ships. An earlier release ignores the file.
