@@ -119,8 +119,6 @@ interface TaskNode {
   inputPaths: TreePath[];
   /** Output dataset path */
   outputPath: TreePath;
-  /** Number of unresolved dependencies (inputs that are unassigned) */
-  unresolvedCount: number;
 }
 
 /**
@@ -239,7 +237,8 @@ async function readWorkspaceState(storage: StorageBackend, repo: string, ws: str
 // =============================================================================
 
 /**
- * Build the dependency graph for a workspace.
+ * Build the dependency graph for a workspace: from its package and its task
+ * objects alone, reading no dataset ref.
  */
 async function buildDependencyGraph(
   storage: StorageBackend,
@@ -276,7 +275,6 @@ async function buildDependencyGraph(
       task,
       inputPaths: task.inputs.map((input) => input.path),
       outputPath: task.output.path,
-      unresolvedCount: 0,
     });
   });
 
@@ -287,18 +285,8 @@ async function buildDependencyGraph(
 
   for (const [taskName, node] of taskNodes) {
     for (const inputPath of node.inputPaths) {
-      const inputPathStr = pathToString(inputPath);
-      const producerTask = outputToTask.get(inputPathStr);
-
-      if (producerTask) {
-        taskDependents.get(producerTask)!.add(taskName);
-        node.unresolvedCount++;
-      } else {
-        const { refType } = await workspaceGetDatasetHash(storage, repo, ws, inputPath);
-        if (refType === 'unassigned') {
-          node.unresolvedCount++;
-        }
-      }
+      const producerTask = outputToTask.get(pathToString(inputPath));
+      if (producerTask) taskDependents.get(producerTask)!.add(taskName);
     }
   }
 
@@ -615,6 +603,25 @@ export async function dataflowResolveInputHashes(
   task: DataflowGraph['tasks'][0],
   overlay?: ReadonlyMap<string, string>,
 ): Promise<Array<string | null>> {
+  return resolveInputs(storage, repo, task, async (inputPathStr) => {
+    const given = overlay?.get(inputPathStr);
+    if (given !== undefined) return given;
+    const ref = await workspaceGetDatasetHash(storage, repo, ws, parsePathString(inputPathStr));
+    return ref.refType === 'value' ? ref.hash : null;
+  });
+}
+
+/**
+ * The objects a task's inputs read ({@link dataflowResolveInputHashes}), each
+ * dataset's value found by `valueOf`: asked once per dataset, however many of
+ * the task's inputs read it.
+ */
+async function resolveInputs(
+  storage: StorageBackend,
+  repo: string,
+  task: DataflowGraph['tasks'][0],
+  valueOf: (inputPathStr: string) => Promise<string | null>,
+): Promise<Array<string | null>> {
   const hashes: Array<string | null> = [];
   // Which index each input reads is the task object's, read once and then
   // from memory; the graph names each input by its dataset's path alone.
@@ -624,12 +631,7 @@ export async function dataflowResolveInputHashes(
   for (const [at, inputPathStr] of task.inputs.entries()) {
     let hash = held.get(inputPathStr);
     if (hash === undefined) {
-      const given = overlay?.get(inputPathStr);
-      if (given !== undefined) hash = given;
-      else {
-        const ref = await workspaceGetDatasetHash(storage, repo, ws, parsePathString(inputPathStr));
-        hash = ref.refType === 'value' ? ref.hash : null;
-      }
+      hash = await valueOf(inputPathStr);
       held.set(inputPathStr, hash);
     }
     if (hash === null) {
@@ -690,7 +692,21 @@ export interface DataflowPrediction {
  * predicted answered is never executed by a run started with the same
  * options over the same workspace.
  *
- * Reads refs and records; writes nothing.
+ * Reads refs and records; writes nothing. It reads each kind in as few calls
+ * of the store as it can, as a workspace's status does: the workspace's
+ * record and its package's task objects (each once per process), the refs of
+ * the run's tasks' outputs and of the inputs no task of the run makes, in one
+ * call (`DatasetRefStore.readMany`), and the latest attempt of every task of
+ * a dependency level that reaches the cache, in one call
+ * (`RefStore.executionGetLatestMany`). A task whose latest attempt is a
+ * success is answered by it, with nothing more read. One whose latest attempt
+ * is not, and whose output ref holds a value, has its attempts read in one
+ * call (`RefStore.executionListAttempts`) for its latest success, which
+ * answers it when the ref holds that success's output: the store has no read
+ * of an identity's latest success, so that call answers every attempt the
+ * history keeps. A task that reads an index of a record reads the index's
+ * manifest. Nothing else is read for a task waiting or below an unanswered
+ * one.
  *
  * @param storage - Storage backend
  * @param repo - Repository identifier
@@ -710,14 +726,35 @@ export async function dataflowPredict(
   return predictOver(storage, repo, ws, await dataflowGetGraph(storage, repo, ws), options);
 }
 
+/**
+ * The refs a prediction over `tasks` reads, in one call: each task's output,
+ * and each input no task among them makes.
+ */
+async function predictionRefs(
+  storage: StorageBackend,
+  repo: string,
+  ws: string,
+  tasks: DataflowGraph['tasks'],
+): Promise<ReadonlyMap<string, DatasetRef>> {
+  const made = new Set(tasks.map((task) => task.output));
+  const paths = new Set<string>();
+  for (const task of tasks) {
+    paths.add(keypathToRefPath(task.output));
+    for (const input of task.inputs) if (!made.has(input)) paths.add(keypathToRefPath(input));
+  }
+  return paths.size === 0 ? new Map() : storage.datasets.readMany(repo, ws, [...paths]);
+}
+
 /** The prediction of {@link dataflowPredict}, over the workspace's graph as
- *  the caller read it. */
+ *  the caller read it, and the refs {@link predictionRefs} reads unless the
+ *  caller read them. */
 async function predictOver(
   storage: StorageBackend,
   repo: string,
   ws: string,
   graph: DataflowGraph,
   options: { readonly force?: boolean | readonly string[]; readonly filter?: string },
+  read?: ReadonlyMap<string, DatasetRef>,
 ): Promise<DataflowPrediction> {
   const filter = options.filter ?? null;
   if (filter !== null && !graph.tasks.some((task) => task.name === filter)) throw new TaskNotFoundError(filter);
@@ -735,6 +772,12 @@ async function predictOver(
     : options.force === true && (filter === null || name === filter);
 
   const tasks = graph.tasks.filter((task) => runSet === null || runSet.has(task.name));
+  const refs = read ?? await predictionRefs(storage, repo, ws, tasks);
+  /** The object a dataset's ref holds, or null when it holds none. */
+  const held = (keypath: string): string | null => {
+    const ref = refs.get(keypathToRefPath(keypath));
+    return ref?.type === 'value' ? ref.value.hash : null;
+  };
   const byName = new Map(tasks.map((task) => [task.name, task]));
   const outputOf = new Map(tasks.map((task) => [task.name, task.output]));
   const decided = new Map<string, 'answered' | 'unanswered' | 'waiting'>();
@@ -746,38 +789,68 @@ async function predictOver(
   const overlay = new Map<string, string>();
   const MADE_IN_THE_RUN = '0'.repeat(64);
 
-  const decide = async (name: string): Promise<'answered' | 'unanswered' | 'waiting'> => {
+  type Decision = { decision: 'answered' | 'unanswered' | 'waiting' } | { inHash: string };
+  /** A task's decision as far as its inputs take it, or the inputs hash the
+   *  cache is asked about. */
+  const beforeTheCache = async (name: string): Promise<Decision> => {
     const task = byName.get(name)!;
     const above = task.dependsOn.filter((dep) => byName.has(dep)).map((dep) => decided.get(dep)!);
-    if (above.includes('waiting')) return 'waiting';
+    if (above.includes('waiting')) return { decision: 'waiting' };
     // An input no task of the run makes, unassigned: the task waits
-    const inputs = await dataflowResolveInputHashes(storage, repo, ws, task, overlay);
-    if (inputs.some((hash) => hash === null)) return 'waiting';
-    if (above.includes('unanswered') || forced(name)) return 'unanswered';
-    const inHash = inputsHash(inputs as string[]);
-    const cached = await executionGetOutput(storage, repo, task.hash, inHash);
-    if (cached === null) return 'unanswered';
-    // The loop takes it from its own check when the output ref holds it; the
-    // runner's probe otherwise, which serves only the latest attempt
-    const output = await workspaceGetDatasetHash(storage, repo, ws, parsePathString(task.output));
-    if (output.refType !== 'value' || output.hash !== cached.outputHash) {
-      const latest = await storage.refs.executionGetLatest(repo, task.hash, inHash);
-      if (latest?.type !== 'success' || latest.value.executionId !== cached.executionId) return 'unanswered';
-    }
-    answered.set(name, cached);
-    overlay.set(outputOf.get(name)!, cached.outputHash);
-    return 'answered';
+    const inputs = await resolveInputs(storage, repo, task, (input) => Promise.resolve(overlay.get(input) ?? held(input)));
+    if (inputs.some((hash) => hash === null)) return { decision: 'waiting' };
+    if (above.includes('unanswered') || forced(name)) return { decision: 'unanswered' };
+    return { inHash: inputsHash(inputs as string[]) };
   };
 
-  // Dependency order: a task once every task of the run it depends on is decided
+  // Dependency order: a level at a time, each task once every task of the run
+  // it depends on is decided. A level's tasks depend on none of each other,
+  // so they are decided side by side, at most OBJECT_CONCURRENCY at once,
+  // and their decisions recorded in the graph's order, whatever the timing.
   let left = tasks.map((task) => task.name);
   while (left.length > 0) {
     const ready = left.filter((name) => byName.get(name)!.dependsOn.every((dep) => !byName.has(dep) || decided.has(dep)));
     if (ready.length === 0) throw new DataflowError(`the graph has a cycle among ${left.map((name) => `'${name}'`).join(', ')}`);
+    const decisions = new Map<string, Decision>();
+    await eachAtMost(ready, OBJECT_CONCURRENCY, async (name) => { decisions.set(name, await beforeTheCache(name)); });
+
+    // The latest attempt of each task that reaches the cache, in one call
+    const asked = ready.filter((name) => 'inHash' in decisions.get(name)!);
+    const latest = asked.length === 0 ? [] : await storage.refs.executionGetLatestMany(repo,
+      asked.map((name) => ({ taskHash: byName.get(name)!.hash, inputsHash: (decisions.get(name) as { inHash: string }).inHash })));
+    const served = new Map<string, { outputHash: string; executionId: string } | null>();
+    await eachAtMost(asked.map((name, at) => ({ name, at })), OBJECT_CONCURRENCY, async ({ name, at }) => {
+      // The runner's probe serves the latest attempt when it is a success,
+      // and the loop's own check serves it too when the output ref holds it
+      const last = latest[at] ?? null;
+      if (last?.type === 'success') {
+        served.set(name, { outputHash: last.value.outputHash, executionId: last.value.executionId });
+        return;
+      }
+      // Otherwise only the loop's own check serves it: the output ref holds
+      // the latest success's output
+      const output = held(byName.get(name)!.output);
+      if (output === null) {
+        served.set(name, null);
+        return;
+      }
+      const attempts = await storage.refs.executionListAttempts(repo, byName.get(name)!.hash, (decisions.get(name) as { inHash: string }).inHash);
+      const success = attempts.map(({ status }) => status).reverse().find((status) => status?.type === 'success');
+      served.set(name, success?.type === 'success' && success.value.outputHash === output
+        ? { outputHash: success.value.outputHash, executionId: success.value.executionId } : null);
+    });
+
     for (const name of ready) {
-      const decision = await decide(name);
+      const before = decisions.get(name)!;
+      const cached = 'inHash' in before ? served.get(name) ?? null : null;
+      const decision = 'decision' in before ? before.decision : cached === null ? 'unanswered' : 'answered';
       decided.set(name, decision);
-      if (decision === 'unanswered') overlay.set(outputOf.get(name)!, MADE_IN_THE_RUN);
+      if (cached !== null) {
+        answered.set(name, cached);
+        overlay.set(outputOf.get(name)!, cached.outputHash);
+      } else if (decision === 'unanswered') {
+        overlay.set(outputOf.get(name)!, MADE_IN_THE_RUN);
+      }
     }
     const done = new Set(ready);
     left = left.filter((name) => !done.has(name));
@@ -815,37 +888,58 @@ async function predictOver(
  * and a task output's is the one written for it here. A task is skipped when
  * a task it depends on was not set, or when its inputs' vectors disagree. A
  * run started afterwards finds each output it set holding the cached output,
- * and serves the task from its own check of the cache.
+ * and serves the task from its own check of the cache. A level's writes go
+ * side by side, at most OBJECT_CONCURRENCY at once; which outputs are set,
+ * and the order they are answered in, do not depend on the timing.
  *
  * It reads and writes through the storage backend alone, and the workspace's
  * refs must not move while it does: a deploy calls it holding the workspace
- * exclusively. Beside the prediction's reads it reads the refs of the root
- * inputs the answered tasks read, in one call, and writes one ref per task it
- * sets.
+ * exclusively. What it costs, in calls of the store:
+ *
+ * - once: the workspace's record, the package and its task objects (each
+ *   once per process), and every ref it reads — each task's output and each
+ *   input no task makes — in one call (`DatasetRefStore.readMany`), from
+ *   which each root input's version vector is taken too;
+ * - per dependency level: one read of the latest attempt of every task in
+ *   it that reaches the cache (`RefStore.executionGetLatestMany`);
+ * - per task kept: its share of its level's read, and one ref write;
+ * - per task not kept: its share of its level's read when it reaches the
+ *   cache, and nothing when it waits or sits below one not kept. After a
+ *   deploy's wipe no output ref holds a value, so no task's attempts are
+ *   listed: a task whose latest attempt is not a success is not kept, as a
+ *   run would execute it. Called where an output ref holds a value, such a
+ *   task's attempts are read in one call ({@link dataflowPredict});
+ * - a task that reads an index of a record: the index's manifest.
+ *
+ * Those are the reads a run started at once would make to take the same
+ * outputs from its cache, which it then makes no more.
  *
  * @param storage - Storage backend
  * @param repo - Repository identifier
  * @param ws - Workspace name
- * @returns The tasks whose outputs it set, in dependency order
+ * @returns The tasks whose outputs it set, in dependency order: a level at a
+ *   time, each level in the graph's order
  * @throws {WorkspaceNotFoundError} If workspace doesn't exist
  * @throws {WorkspaceNotDeployedError} If workspace has no package deployed
  */
 export async function restoreCachedOutputs(storage: StorageBackend, repo: string, ws: string): Promise<string[]> {
   const graph = await dataflowGetGraph(storage, repo, ws);
-  const { answered } = await predictOver(storage, repo, ws, graph, {});
+  const refs = await predictionRefs(storage, repo, ws, graph.tasks);
+  const { answered } = await predictOver(storage, repo, ws, graph, {}, refs);
   if (answered.size === 0) return [];
 
   const byName = new Map(graph.tasks.map((task) => [task.name, task]));
   const made = new Set(graph.tasks.map((task) => task.output));
-  // The root inputs the answered tasks read, in one call, each one's vector
-  // as a run's snapshot takes it (`snapshotInputVersions`)
-  const roots = [...new Set([...answered.keys()].flatMap((name) => byName.get(name)!.inputs.filter((input) => !made.has(input))))];
-  const refs = roots.length === 0 ? new Map<string, DatasetRef>() : await storage.datasets.readMany(repo, ws, roots.map(keypathToRefPath));
+  /** Each dataset's version vector as a run takes it: a root input's names
+   *  the input at the hash the run's snapshot takes for it
+   *  (`snapshotInputVersions`), and a task output's is the one written for it
+   *  here. */
   const versions = new Map<string, VersionVector>();
-  for (const keypath of roots) {
+  const vectorOf = (keypath: string): VersionVector | undefined => {
+    if (made.has(keypath)) return versions.get(keypath);
     const ref = refs.get(keypathToRefPath(keypath));
-    if (ref?.type === 'value') versions.set(keypath, inputVersionVector(keypath, ref.value.versions.get(keypath) ?? ref.value.hash));
-  }
+    return ref?.type === 'value' ? inputVersionVector(keypath, ref.value.versions.get(keypath) ?? ref.value.hash) : undefined;
+  };
 
   // Dependency order: every task an answered task depends on is answered, as
   // the prediction decides, so each is set, or skipped, before the tasks
@@ -857,16 +951,21 @@ export async function restoreCachedOutputs(storage: StorageBackend, repo: string
   while (left.length > 0) {
     const ready = left.filter((name) => byName.get(name)!.dependsOn.every((dep) => decided.has(dep) || !answered.has(dep)));
     if (ready.length === 0) break;
+    const writes: Array<{ name: string; output: string; hash: string; merged: VersionVector }> = [];
     for (const name of ready) {
       decided.add(name);
       const task = byName.get(name)!;
       if (!task.dependsOn.every((dep) => set.has(dep))) continue;
-      const inputs = task.inputs.map((input) => versions.get(input));
+      const inputs = task.inputs.map(vectorOf);
       if (inputs.some((vector) => vector === undefined)) continue;
       const check = checkVersionConsistency(inputs as VersionVector[]);
       if (!check.consistent) continue;
-      await workspaceSetDatasetByHash(storage, repo, ws, parsePathString(task.output), answered.get(name)!.outputHash, check.merged);
-      versions.set(task.output, check.merged);
+      writes.push({ name, output: task.output, hash: answered.get(name)!.outputHash, merged: check.merged });
+    }
+    await eachAtMost(writes, OBJECT_CONCURRENCY, ({ output, hash, merged }) =>
+      workspaceSetDatasetByHash(storage, repo, ws, parsePathString(output), hash, merged));
+    for (const { name, output, merged } of writes) {
+      versions.set(output, merged);
       set.add(name);
       kept.push(name);
     }

@@ -19,13 +19,15 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { East, IntegerType, StringType, decodeBeast2For, encodeBeast2For, none, variant, type EastType } from '@elaraai/east';
+import {
+  DictType, East, IntegerType, SortedMap, StringType, compareFor, decodeBeast2For, encodeBeast2For, none, variant, type EastType,
+} from '@elaraai/east';
 import e3 from '@elaraai/e3';
 import type { DatasetRef, InputPlan, InputPolicy, TreePath } from '@elaraai/e3-types';
 import { InMemoryStateStore } from '../dataflow/state-store/InMemoryStateStore.js';
 import type { FinalizeResult } from '../dataflow/types.js';
 import { LocalOrchestrator } from '../execution/local-orchestrator.js';
-import type { TaskExecuteOptions, TaskResult } from '../execution/interfaces.js';
+import type { SplitUnit, TaskExecuteOptions, TaskResult } from '../execution/interfaces.js';
 import { MockTaskRunner } from '../execution/MockTaskRunner.js';
 import { inputsHash } from '../executions.js';
 import { packageImport } from '../package-files.js';
@@ -423,6 +425,51 @@ export function workspaceDeployTests(setup: BackendSetup): void {
       assert.equal(await workspaceGetDataset(context.storage, context.repo, WS, task('second')), 7n);
     });
 
+    it('keeps a split task\'s output, from the execution the split task records of its own, and the run after it executes nothing', async (t) => {
+      const context = await setup(t);
+      const { storage, repo } = context;
+      // The dataflow contract's split task: a fold over a partitioned input,
+      // cut into many pieces of 16 to 256 stored bytes
+      const pieceBytes = process.env.E3_TEST_PIECE_BYTES;
+      process.env.E3_TEST_PIECE_BYTES = '64';
+      t.after(() => {
+        if (pieceBytes === undefined) delete process.env.E3_TEST_PIECE_BYTES;
+        else process.env.E3_TEST_PIECE_BYTES = pieceBytes;
+      });
+      const rows = e3.input('rows', DictType(IntegerType, IntegerType), variant('value', new SortedMap(
+        Array.from({ length: 8000 }, (_, i) => [BigInt(i), BigInt(i)] as [bigint, bigint]), compareFor(IntegerType))));
+      const total = e3.streamTask('total', {
+        inputs: [e3.partition(rows)],
+        output: e3.output.fold(IntegerType, { zero: 0n, combine: (_$, x, y) => x.add(y) }),
+      }, ($, rows, emit) => {
+        $.for(rows, ($, value) => {
+          $(emit(value));
+        });
+      });
+      for (const version of ['1.0.0', '1.1.0']) {
+        const zip = join(dir, `split-${version}.zip`);
+        // 1.1.0 adds an input the split task does not read
+        await e3.export(e3.package('split', version, rows, total, ...(version === '1.1.0' ? [e3.input('extra', StringType, variant('value', 'x'))] : [])), zip);
+        await packageImport(storage, repo, zip);
+      }
+      await workspaceCreate(storage, repo, WS);
+      await workspaceDeploy(storage, repo, WS, 'split', '1.0.0');
+      const runner = new StoreRunner(repo);
+      assert.equal((await run(context, WS, runner)).success, true);
+      assert.ok(runner.executed.filter((name) => name === 'total unit').length > 1, 'the task ran in pieces');
+      const ran = await storage.datasets.read(repo, WS, 'tasks/total/output');
+      runner.executed.length = 0;
+
+      let kept: readonly string[] | null = null;
+      await workspaceDeploy(storage, repo, WS, 'split', '1.1.0', { onOutputsKept: (tasks) => { kept = tasks; } });
+      assert.deepEqual(kept, ['total']);
+      assert.deepEqual(await storage.datasets.read(repo, WS, 'tasks/total/output'), ran, 'the output the run left');
+      const after = await run(context, WS, runner);
+      assert.equal(after.success, true);
+      assert.deepEqual(runner.executed, [], 'no piece, no merge and no whole task ran');
+      assert.equal(after.cached, 1);
+    });
+
     it('a plan sets no output', async (t) => {
       const { context } = await ran(t);
       await workspaceCreate(context.storage, context.repo, 'other');
@@ -443,8 +490,9 @@ const decodeInteger = decodeBeast2For(IntegerType);
 /**
  * A runner over the backend's own stores, as a runner records its work: each
  * task it executes outputs one more than the sum of its Integer inputs,
- * stored as an object, with its execution recorded a success. It notes each
- * task it executed.
+ * stored as an object, with its execution recorded a success, and each unit
+ * of a split task an Integer of its own. It notes each task and unit it
+ * executed.
  */
 class StoreRunner extends MockTaskRunner {
   /** The tasks it executed, by name. */
@@ -465,6 +513,14 @@ class StoreRunner extends MockTaskRunner {
       executionId, inputHashes, outputHash, startedAt: at, completedAt: at, peakBytes: none, plan: none, unit: false,
     }));
     return { state: 'success', cached: false, outputHash, executionId };
+  }
+
+  /** A unit of a split task: a piece or a merge outputs an Integer of its
+   *  own, stored as an object. */
+  override async executeUnit(storage: StorageBackend, taskHash: string, unit: SplitUnit, options?: TaskExecuteOptions): Promise<TaskResult> {
+    this.executed.push(`${options?.taskName ?? taskHash} unit`);
+    const outputHash = await storage.objects.write(this.repo, encodeInteger(BigInt(unit.inputs.length)));
+    return { state: 'success', cached: false, outputHash, executionId: uuidv7() };
   }
 }
 
