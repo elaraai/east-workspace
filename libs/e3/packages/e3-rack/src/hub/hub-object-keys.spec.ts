@@ -30,6 +30,10 @@ const printStatus = printFor(HubStatusType);
 
 it('grants a rack that keeps sealed objects one key for every session of a repository and another for another, keeps them across a restart, and prints them nowhere', async () => {
   const lines: string[] = [];
+  // What the hub logs, and what anything in the process writes to the console meanwhile
+  const console_ = { log: console.log, warn: console.warn, error: console.error };
+  for (const name of ['log', 'warn', 'error'] as const) console[name] = (...said: unknown[]) => { lines.push(said.map(String).join(' ')); };
+  cleanup.push(() => { Object.assign(console, console_); return Promise.resolve(); });
   const f = await fixture({ log: (line) => { lines.push(line); } });
   const elsewhere = await mkdtemp(join(tmpdir(), 'e3h-other-'));
   cleanup.push(() => rm(elsewhere, { recursive: true, force: true }));
@@ -60,10 +64,23 @@ it('grants a rack that keeps sealed objects one key for every session of a repos
   const file = join(f.home, REPO_KEYS_FILE);
   if (process.platform !== 'win32') assert.equal((await stat(file)).mode & 0o777, 0o600);
   const printed = [...lines, printStatus(await f.status())].join('\n');
-  const hex = (key: string) => Buffer.from(key, 'base64url').toString('hex');
   for (const key of [one, another]) {
-    assert.equal(printed.includes(key) || printed.includes(hex(key)), false, 'no key in the hub\'s log or status');
+    const bytes = Buffer.from(key, 'base64url');
+    for (const text of [key, bytes.toString('base64'), bytes.toString('base64').replace(/=+$/, ''), bytes.toString('hex')]) {
+      assert.equal(printed.includes(text), false, 'no key in the hub\'s log, the console or the status');
+    }
   }
+
+  // A key a session names in the work it submits is dropped: a rack is granted the hub's, or none
+  const planted = Buffer.from(new Uint8Array(32).fill(1)).toString('base64url');
+  const named = async (agent: typeof keeps, argument: bigint): Promise<string | undefined> => {
+    const created = await first.create({ ...call(program, argument), objectKey: planted });
+    const grant = await agent.claim(); assert(grant);
+    assert.equal(grant.leaseId, created.leaseId);
+    return (JSON.parse(grant.eventJson) as RackLeaseEvent).objectKey;
+  };
+  assert.equal(await named(keeps, 6n), one, 'the hub\'s key, not the session\'s');
+  assert.equal(await named(older, 7n), undefined);
 
   // A hub that starts again keeps its repositories' keys
   await f.hub.stop();

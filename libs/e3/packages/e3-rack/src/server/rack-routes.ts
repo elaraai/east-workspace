@@ -282,8 +282,10 @@ export interface RackObjectKeys {
    * The key a rack's lease of a repository is granted with, made the first
    * time it is asked for and kept by the source before it is answered; none
    * for a rack whose report does not name `sealed-objects`. Asked under the
-   * lease's fence before the lease is claimed, so a key that cannot be kept
-   * claims nothing.
+   * lease's fence before the lease is claimed, so a key that cannot be kept,
+   * or is not `RACK_OBJECT_KEY_BYTES` long, claims nothing; and asked only of
+   * a poll from the boot the rack's registration last heard from, so a
+   * restarted agent that has not yet reported is granted none.
    *
    * @param rackId - The rack that claims the lease
    * @param repo - The lease's repository
@@ -533,11 +535,11 @@ export function createRackRoutes(
    *  takes them, so an agent that does not is never told one; and with its
    *  repository's object key only where the source gave one for the rack,
    *  never a key a stored event holds. */
-  const grantedEvent = (event: RackLeaseEvent, rackId: string, objectKey: Uint8Array | undefined): RackLeaseEvent => {
+  const grantedEvent = (event: RackLeaseEvent, rackId: string, objectKey: string | undefined): RackLeaseEvent => {
     const { scope: named, objectKey: _stored, ...work } = event;
     const scope = named === undefined ? undefined : readRackLeaseScope(named);
     const scoped = scope !== undefined && options?.splitScopes?.granted(rackId, scope) === true;
-    return { ...work, ...(scoped && { scope }), ...(objectKey !== undefined && { objectKey: writeRackLeaseObjectKey(objectKey) }) };
+    return { ...work, ...(scoped && { scope }), ...(objectKey !== undefined && { objectKey }) };
   };
 
   const auth = createRackAuth(identityStore, settingsStore, now);
@@ -762,11 +764,17 @@ export function createRackRoutes(
               && !(claimRack.approvedBootId.type === 'some' && equalString(claimRack.approvedBootId.value, bootId)))) return null;
           if (options?.canClaim !== undefined && !(await options.canClaim(claimRack, current, offer))) return null;
           // The repository's key, for a rack that keeps what it fetched only
-          // sealed: kept by the source before the lease is claimed, so a key
-          // that cannot be kept claims nothing, and the lease waits
-          let objectKey: Uint8Array | undefined;
+          // sealed, and only from the boot its last report came from: kept by
+          // the source and written as the grant carries it before the lease is
+          // claimed, so a key that cannot be kept, or is none a grant can carry,
+          // claims nothing, and the lease waits. A poll of another boot than
+          // its registration's last (a restarted agent that has not yet
+          // reported) is granted none
+          let objectKey: string | undefined;
           try {
-            objectKey = await options?.objectKeys?.keyFor(rackId, current.repo);
+            const reported = claimRack.lastBootId.type === 'some' && equalString(claimRack.lastBootId.value, bootId);
+            const key = reported ? await options?.objectKeys?.keyFor(rackId, current.repo) : undefined;
+            objectKey = key === undefined ? undefined : writeRackLeaseObjectKey(key);
           } catch (err) {
             console.warn(`rack lease ${candidate.leaseId}: its repository's object key could not be kept: ${messageOf(err)}`);
             return unavailable('The repository\'s object key could not be kept');

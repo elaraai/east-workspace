@@ -25,15 +25,18 @@ import { sessionAttempts } from '../client/session-attempts.js';
  */
 const host = (callValueObjects: boolean) => async (): Promise<RackProtocolFixture> => {
   const repo = await mkdtemp(join(tmpdir(), 'e3-contract-'));
+  const otherRepo = await mkdtemp(join(tmpdir(), 'e3-contract-other-'));
   let server: Server | undefined;
   const teardown = async () => {
     if (server?.listening) await new Promise<void>((resolve, reject) => {
       server!.close((error) => error ? reject(error) : resolve()); server!.closeAllConnections();
     });
     await rm(repo, { recursive: true, force: true });
+    await rm(otherRepo, { recursive: true, force: true });
   };
   try {
     assert(repoInit(repo).success);
+    assert(repoInit(otherRepo).success);
     let time = Date.now(); const now = () => time;
     const storage = new LocalStorage(); const identities = new InMemoryMachineIdentityStore();
     const registry = new InMemoryRackRegistry(); const leases = new InMemoryRackLeaseStore(now);
@@ -66,7 +69,7 @@ const host = (callValueObjects: boolean) => async (): Promise<RackProtocolFixtur
       const bytes = await bridge.fetch(url);
       return bytes === null ? new Response(null, { status: 404 }) : new Response(bytes);
     };
-    return { repo, baseUrl: `http://127.0.0.1:${address.port}`, fetch: transport, dispatch, features: callValueObjects ? [RACK_CALL_VALUE_OBJECTS] : [],
+    return { repo, otherRepo, baseUrl: `http://127.0.0.1:${address.port}`, fetch: transport, dispatch, features: callValueObjects ? [RACK_CALL_VALUE_OBJECTS] : [],
       async mintEnrollmentToken() {
         const token = generateEnrollmentToken(); await identities.putEnrollmentToken(token.tokenHash, new Date(time + 60000)); return token.token;
       },

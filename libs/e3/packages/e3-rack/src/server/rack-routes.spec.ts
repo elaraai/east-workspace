@@ -689,3 +689,28 @@ it('claims nothing while its host cannot keep a repository\'s object key, and gr
   const granted = JSON.parse((await f.success(await f.claim(), RackLeaseGrantType)).eventJson) as RackLeaseEvent;
   assert.equal(granted.objectKey, writeRackLeaseObjectKey(keyOf('repo')));
 });
+
+it('claims nothing when its host gives a key that is not 32 bytes: a bad key is the host\'s fault, answered 503, and strands no lease', async () => {
+  const f = await fixture({ objectKeys: { keyFor: async () => new Uint8Array(31) } });
+  await f.enroll();
+  const lease = await f.create();
+  assert.match(await f.refusal(await f.claim(), 503, 'source-unavailable'), /object key could not be kept/);
+  const waiting = (await f.leases.get('repo', lease.leaseId))!;
+  assert.deepEqual([waiting.status, waiting.attempt], ['pending', undefined], 'no claim, and no attempt');
+  assert(!f.calls.some((call) => call.startsWith('running:') || call === 'claimed'));
+});
+
+it('grants a key only to a poll from the boot the rack last reported from: a restarted agent that has not reported again is granted none, and its host is not asked', async () => {
+  const asked: string[] = [];
+  const f = await fixture({ objectKeys: { keyFor: async (rackId, repo) => { asked.push(rackId); return keyOf(repo); } } });
+  await f.enroll();
+  await f.create();
+  // The registration last heard from boot `boot`: a poll of another boot has not reported yet
+  const granted = await f.success(await f.raw('lease', RackLeaseRequestType, { tiers: ['node'], bootId: 'another-boot', offer: f.offer }), RackLeaseGrantType);
+  assert.equal('objectKey' in (JSON.parse(granted.eventJson) as object), false);
+  assert.deepEqual(asked, []);
+  const next = await f.dispatch.createLease(leaseOf('call'), 'node');
+  const again = await f.success(await f.claim(), RackLeaseGrantType);
+  assert.equal(again.leaseId, next.leaseId);
+  assert.equal((JSON.parse(again.eventJson) as RackLeaseEvent).objectKey, writeRackLeaseObjectKey(keyOf('repo')), 'a poll of the boot it reported from is granted the key');
+});

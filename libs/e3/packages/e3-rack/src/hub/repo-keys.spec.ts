@@ -5,7 +5,7 @@
 
 import { afterEach, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { StringType, decodeBeast2For, encodeBeast2For } from '@elaraai/east';
@@ -51,8 +51,38 @@ it('makes one key for asks at once, another for each repository, and reads the s
   await assert.rejects(keys.keyFor(''), /alias/);
 });
 
-it('refuses a file in no form it reads, as the hub\'s other state is refused', async () => {
+it('refuses a file it cannot read, naming the file and what removing it costs: empty, cut short, of another form, or holding a key that is not 32 bytes', async () => {
   const dir = await home();
-  await writeStateFile(join(dir, REPO_KEYS_FILE), encodeBeast2For(StringType)('not the keys'));
-  await assert.rejects(RepoKeys.open(dir));
+  const file = join(dir, REPO_KEYS_FILE);
+  await RepoKeys.open(dir).then((keys) => keys.keyFor('r-a'));
+  const whole = (await readFile(file));
+  const refused = async (why: RegExp) => {
+    await assert.rejects(RepoKeys.open(dir), (error: Error) => {
+      assert.ok(error.message.startsWith(file), error.message);
+      assert.match(error.message, why);
+      assert.match(error.message, /removing it/);
+      assert.match(error.message, /kept sealed under the old ones can no longer be opened, and nothing else is lost/);
+      return true;
+    });
+  };
+  await writeFile(file, new Uint8Array(0));
+  await refused(/cannot be read/);
+  await writeFile(file, whole.subarray(0, whole.byteLength - 5));
+  await refused(/cannot be read/);
+  await writeStateFile(file, encodeBeast2For(StringType)('not the keys'));
+  await refused(/cannot be read/);
+  await writeStateFile(file, encodeBeast2For(RepoKeysFileType)(new Map([['r-a', new Uint8Array(31)]])));
+  await refused(/a key of 31 bytes, where every key is 32/);
+});
+
+it('writes the file at 0600 whatever the umask, and leaves no staged file behind', { skip: process.platform === 'win32' }, async () => {
+  const dir = await home();
+  const before = process.umask(0);
+  try {
+    await (await RepoKeys.open(dir)).keyFor('r-a');
+  } finally {
+    process.umask(before);
+  }
+  assert.equal((await stat(join(dir, REPO_KEYS_FILE))).mode & 0o777, 0o600);
+  assert.deepEqual((await readdir(dir)).filter((name) => name.endsWith('.partial')), []);
 });

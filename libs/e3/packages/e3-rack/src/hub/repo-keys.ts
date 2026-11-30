@@ -51,7 +51,10 @@ export class RepoKeys {
    *
    * @param home - The private rack home this hub owns
    * @returns The keys
-   * @throws {Error} When the file is in no form this release reads
+   * @throws {Error} When the file is in no form this release reads (corrupt,
+   *   cut short, or written by a later release), or holds a key that is not
+   *   {@link RACK_OBJECT_KEY_BYTES} long: naming the file, and what removing
+   *   it costs
    * @example
    * ```ts
    * const keys = await RepoKeys.open(home);
@@ -59,8 +62,19 @@ export class RepoKeys {
    */
   static async open(home: string): Promise<RepoKeys> {
     const file = join(ensureRackHome(home), REPO_KEYS_FILE);
-    const bytes = await readStateFile(file);
-    return new RepoKeys(file, bytes === null ? new Map() : decode(bytes));
+    const refused = (why: string): Error => new Error(`${file} ${why}. With the hub stopped, removing it (or updating e3, if a later release wrote it) `
+      + 'makes new keys as racks are next granted leases: what racks kept sealed under the old ones can no longer be opened, and nothing else is lost');
+    let keys: RepoKeysFile;
+    try {
+      const bytes = await readStateFile(file);
+      keys = bytes === null ? new Map() : decode(bytes);
+    } catch (err) {
+      throw refused(`cannot be read (${err instanceof Error ? err.message : String(err)})`);
+    }
+    for (const key of keys.values()) {
+      if (key.byteLength !== RACK_OBJECT_KEY_BYTES) throw refused(`holds a key of ${key.byteLength} bytes, where every key is ${RACK_OBJECT_KEY_BYTES}`);
+    }
+    return new RepoKeys(file, keys);
   }
 
   /**

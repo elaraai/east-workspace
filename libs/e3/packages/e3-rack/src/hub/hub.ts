@@ -776,8 +776,9 @@ export class RackHub {
       if (!Array.isArray(closure.hashes) || closure.hashes.length > 512 || !closure.hashes.every((hash) => typeof hash === 'string' && isObjectHash(hash))) throw new Error('Invalid inline closure');
     } else if (!isObjectHash(closure.object) || !Number.isSafeInteger(closure.count) || closure.count < 0) throw new Error('Invalid closure object');
     // A lease's scope is the session's own, and a call has none: it writes
-    // nothing a later lease reads
-    const { scope: named, ...work } = value;
+    // nothing a later lease reads. Its object key is the hub's to add as it
+    // is granted: one a session names is dropped
+    const { scope: named, objectKey: _named, ...work } = value;
     const scope = runner.mode === 'run-detached' ? undefined : this.scopeOf(session, named);
     const event: RackLeaseEvent = { ...work, runnerEvent: { ...runner, repo: session.alias },
       workspace: session.registration.workspace, e3Version: session.registration.e3Version, ...(scope !== undefined && { scope }) };
@@ -818,7 +819,7 @@ export class RackHub {
       throw new Error('Invalid rack tier or compute size');
     }
     if (this.subscriptions.size >= 16384) throw new RackHubError('capacity', 'Rack hub queue is full');
-    const { scope: _scope, ...work } = value;
+    const { scope: _scope, objectKey: _named, ...work } = value;
     const event: RackLeaseEvent = { ...work, runnerEvent: { ...run, repo: session.alias },
       workspace: session.registration.workspace, e3Version: session.registration.e3Version };
     const lease = await this.dispatch.createLease(event, request.tier, request.computeSize);
