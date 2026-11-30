@@ -1219,7 +1219,12 @@ export class RackHub {
       objectKeys: { keyFor: (rackId, repo, bootId) => this.objectKeyFor(rackId, repo, bootId) },
       // A heartbeat that was read is of this protocol: what was wrong is not.
       // One of another boot is of a rack that rebooted
-      onReport: async (rackId, report) => this.reported(rackId, report, await this.booted(rackId)),
+      onReport: async (rackId, report, bootId) => {
+        const registered = await this.booted(rackId);
+        // The report is kept with the boot its own heartbeat came from, never
+        // one read back after an await, which a later heartbeat may have written
+        return this.reported(rackId, report, bootId ?? registered);
+      },
       // Said once in the log, and for as long as it holds in the status.
       onIncompatible: (rackId, named) => {
         const problem = `speaks ${named === undefined ? 'a rack protocol from before it was named' : `rack protocol ${named}`}, not ${RACK_PROTOCOL}; update the rack`;

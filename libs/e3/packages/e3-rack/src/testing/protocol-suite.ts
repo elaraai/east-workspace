@@ -36,7 +36,8 @@ export interface RackProtocolFixture {
   /** What the host's hello says it takes beyond the protocol: none unless
    *  given. A host that takes a call's value as an object names
    *  `call-value-objects`, and its case here commits one; any other's case
-   *  holds it to staging none, as a call writes nothing to its store. */
+   *  holds it to staging none, as a call writes nothing to its store. Every
+   *  host names `sealed-objects`, whose case holds it to giving keys. */
   features?: readonly string[];
   /** Mints one unconsumed enrollment credential. */
   mintEnrollmentToken(): Promise<string>;
@@ -171,6 +172,8 @@ export function rackProtocolSuite(label: string, setup: () => Promise<RackProtoc
     });
     void it('grants a rack whose report names sealed-objects its repository\'s object key with every lease, another for another repository, a rack that does not none, and never a key a stored lease holds', async (t) => {
       const f = await fixture(t);
+      // The source says it gives keys: a rack honours a key from no source whose hello does not
+      assert.ok(readRackHello(await (await f.request(`${f.baseUrl}/api/rack/hello`)).text()).features.includes(RACK_SEALED_OBJECTS), 'the hello names sealed-objects');
       const seals = await f.enroll(undefined, true, [RACK_SEALED_OBJECTS]);
       const plain = await f.enroll();
       // A key planted in what the host stores, of bytes anyone can read: no grant carries it

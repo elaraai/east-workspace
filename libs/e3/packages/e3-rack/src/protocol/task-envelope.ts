@@ -416,7 +416,8 @@ export interface RackLeaseEvent {
   readonly scope?: RackLeaseScope;
   /**
    * The repository's object key, to a rack that keeps what it fetched only
-   * sealed (`RACK_SEALED_OBJECTS`): {@link RACK_OBJECT_KEY_BYTES} random bytes
+   * sealed (`RACK_SEALED_OBJECTS`), from a source whose hello names that
+   * feature: a rack honours no key from any other source. {@link RACK_OBJECT_KEY_BYTES} random bytes
    * its source made for the repository, base64url with no padding, the same
    * for every lease of the repository. A source adds it as it grants the
    * lease, and keeps it in no stored lease: one a stored event holds is never

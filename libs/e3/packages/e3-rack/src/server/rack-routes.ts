@@ -75,6 +75,7 @@ import {
   RackLogsRequestType,
   RACK_CALL_VALUE_OBJECTS,
   RACK_DATA_ORIGINS,
+  RACK_SEALED_OBJECTS,
   RACK_INLINE_MAX_HEADER,
   RACK_INLINE_OBJECTS,
   RACK_TIER_MANIFESTS,
@@ -173,9 +174,11 @@ export interface RackRouteOptions {
    * digests of the tier manifests the report names whose text the source
    * holds none of, which the heartbeat's answer names
    * ({@link RACK_MANIFESTS_WANTED_HEADER}): the rack sends their text with its
-   * next heartbeat, and the digest alone of every other.
+   * next heartbeat, and the digest alone of every other. `bootId` is the
+   * boot the heartbeat came from, by which a host keeps the report: read
+   * back from the registration it could be a later heartbeat's.
    */
-  onReport?: (rackId: string, report: RackReport) => readonly string[] | void | Promise<readonly string[] | void>;
+  onReport?: (rackId: string, report: RackReport, bootId?: string) => readonly string[] | void | Promise<readonly string[] | void>;
   /** Told a rack asked in another protocol, or named none, and was refused:
    *  what its request named. */
   onIncompatible?: (rackId: string, protocol: string | undefined) => void | Promise<void>;
@@ -259,8 +262,9 @@ export interface RackRouteOptions {
   splitScopes?: RackSplitScopes;
   /**
    * The source's repositories' object keys (`RackLeaseEvent.objectKey`):
-   * which rack is granted a lease with its repository's key. Absent, every
-   * lease is granted without one.
+   * which rack is granted a lease with its repository's key. Given, the
+   * hello names {@link RACK_SEALED_OBJECTS}: a rack honours a key only from a
+   * source whose hello names it. Absent, every lease is granted without one.
    */
   objectKeys?: RackObjectKeys;
   /**
@@ -578,7 +582,7 @@ export function createRackRoutes(
   // takes beyond the protocol. JSON, so an agent of any protocol reads it.
   const callValueObjects = options?.callValueObjects === true;
   const features = [...(callValueObjects ? [RACK_CALL_VALUE_OBJECTS] : []), ...(options?.tierManifests === true ? [RACK_TIER_MANIFESTS] : []),
-    ...(options?.inlineObjects === true ? [RACK_INLINE_OBJECTS] : [])];
+    ...(options?.inlineObjects === true ? [RACK_INLINE_OBJECTS] : []), ...(options?.objectKeys !== undefined ? [RACK_SEALED_OBJECTS] : [])];
   app.get('/api/rack/hello', () => {
     // As configured when asked: a hub's data origins change as it runs
     const dataOrigins = [...(options?.dataOrigins?.() ?? [])];
@@ -865,7 +869,7 @@ export function createRackRoutes(
         ? some(heartbeat.bootId) : current.approvedBootId,
     }));
     if (registration === null) return unauthorized('Rack is deregistered');
-    const wanted = await options?.onReport?.(rackId, report);
+    const wanted = await options?.onReport?.(rackId, report, heartbeat.bootId);
     const { approvedBootId } = registration;
 
     // A lease is dead to this agent when it is terminal-for-someone-else:

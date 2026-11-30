@@ -20,7 +20,7 @@ import { repoInit, uuidv7 } from '@elaraai/e3-core';
 import { RackHub } from './hub.js';
 import { REPO_KEYS_FILE } from '../paths.js';
 import { HubStatusType } from '../protocol/control.js';
-import { RACK_SEALED_OBJECTS } from '../protocol/rack-json.js';
+import { RACK_SEALED_OBJECTS, readRackHello } from '../protocol/rack-json.js';
 import { readRackLeaseObjectKey, type RackLeaseEvent } from '../protocol/task-envelope.js';
 import type { RackLeaseRecord } from '../lease/lease-store.js';
 import type { FileRackRegistry } from '../registry/file-rack-registry.js';
@@ -96,6 +96,7 @@ it('grants a rack that keeps sealed objects one key for every session of a repos
 /** What a test reads of a hub's own: its registry and its stored leases. */
 interface HubInternals {
   readonly registry: FileRackRegistry;
+  booted(rackId: string): Promise<string | undefined>;
   readonly leases: { get(repo: string, leaseId: string): Promise<RackLeaseRecord | null> };
 }
 
@@ -134,4 +135,32 @@ it('drops a key a session names in the work it submits before the lease is store
     assert(stored !== null, kind);
     assert.equal('objectKey' in stored.event, false, `a ${kind}'s stored lease holds no key the session named`);
   }
+});
+
+it('names sealed-objects in its hello, and keeps a report with the boot its own heartbeat came from: a restarted agent whose report does not name the feature is granted no key, though the process before it is still heartbeating', async () => {
+  const f = await fixture();
+  const listener = (await f.status()).rackListener; assert(listener.type === 'up');
+  assert.ok(readRackHello(await (await f.fetch(`${listener.value.origin}/api/rack/hello`)).text()).features.includes(RACK_SEALED_OBJECTS),
+    'a rack honours a key only from a source whose hello names the feature');
+  const session = await f.session();
+  const keeps = await f.agent({ label: 'keeps', report: { features: [RACK_SEALED_OBJECTS] } });
+  const hub = f.hub as unknown as HubInternals;
+  // The old process's heartbeat is held on the hub, its report naming the feature
+  const booted = hub.booted.bind(hub);
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let armed = true;
+  hub.booted = async (rackId) => { if (armed) { armed = false; await held; } return booted(rackId); };
+  const old = keeps.heartbeat();
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  // The agent restarts, its new boot's report naming no feature, and heartbeats; the old heartbeat ends last
+  keeps.reboot();
+  (keeps as unknown as { options: { report: { features: string[] } } }).options.report = { features: [] };
+  await keeps.heartbeat();
+  release();
+  await old;
+  const created = await session.create(call('b'.repeat(64), 1n));
+  const grant = await keeps.claim(); assert(grant);
+  assert.equal(grant.leaseId, created.leaseId);
+  assert.equal((JSON.parse(grant.eventJson) as RackLeaseEvent).objectKey, undefined, 'no key to a boot whose own report does not ask for one');
 });

@@ -222,15 +222,19 @@ export const RACK_ENVIRONMENTS_OVER_TIER = 'environments-over-tier';
 export const RACK_SPLIT_SCOPES = 'split-scopes';
 
 /**
- * The report's feature by which a rack says it keeps what it fetched and
- * wrote between leases only sealed, under a key its source holds for each
- * repository: every lease it is then granted carries its repository's key
- * (`RackLeaseEvent.objectKey`), one for every lease of that repository, and
- * another for each other repository. Such a rack keeps nothing of a lease
- * past the lease but what that key seals, holds the key only while a lease of
- * its repository runs, and writes it nowhere, sends it nowhere and gives it
- * to no task. A rack that does not name the feature is granted the same lease
- * without a key, and keeps nothing it could not keep before.
+ * The feature of a rack's report and a source's hello by which they say a
+ * rack keeps what it fetched and wrote between leases only sealed, under a
+ * key the source holds for each repository. A source whose hello names it
+ * grants every lease to a rack whose report names it with its repository's
+ * key (`RackLeaseEvent.objectKey`), one for every lease of that repository,
+ * and another for each other repository, and never a key a stored event
+ * holds. Such a rack honours a key only from a source whose hello names the
+ * feature: a source from before it may forward an `objectKey` its submitter
+ * put in an event, which is no key of the source's. It keeps nothing of a
+ * lease past the lease but what that key seals, holds the key only while a
+ * lease of its repository runs, and writes it nowhere, sends it nowhere and
+ * gives it to no task. A rack that does not name the feature is granted the
+ * same lease without a key, and keeps nothing it could not keep before.
  */
 export const RACK_SEALED_OBJECTS = 'sealed-objects';
 
@@ -401,7 +405,7 @@ export interface RackHello {
   /**
    * What the source takes beyond the protocol: {@link RACK_CALL_VALUE_OBJECTS},
    * {@link RACK_TIER_MANIFESTS}, {@link RACK_INLINE_OBJECTS},
-   * {@link RACK_DATA_ORIGINS}. An agent uses a feature only with a source
+   * {@link RACK_DATA_ORIGINS}, {@link RACK_SEALED_OBJECTS}. An agent uses a feature only with a source
    * that names it; a source that names none takes none.
    */
   readonly features: readonly string[];

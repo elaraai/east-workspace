@@ -25,7 +25,7 @@ import {
   RackEnrollRequestType, RackEnrollResponseType, RackHeartbeatRequestType, RackHeartbeatResponseType,
   RackLeaseRequestType, RackLeaseGrantType, RackCompleteRequestType, RackCompleteResponseType,
   RackStorageRequestType, RackStorageResponseType, RackLogsRequestType,
-  RACK_CALL_VALUE_OBJECTS, RACK_INLINE_MAX_HEADER, RACK_INLINE_OBJECT_DEFAULT, RACK_INLINE_OBJECT_MAX, RACK_INLINE_OBJECTS,
+  RACK_CALL_VALUE_OBJECTS, RACK_SEALED_OBJECTS, RACK_INLINE_MAX_HEADER, RACK_INLINE_OBJECT_DEFAULT, RACK_INLINE_OBJECT_MAX, RACK_INLINE_OBJECTS,
   RACK_PROTOCOL, RACK_PROTOCOL_HEADER, readRackHello, readRackLeaseObjectKey, readRackRefusal, writeRackLeaseObjectKey,
   type RackLeaseEvent, type RackLeaseResult, type RackOffer, type RackReport,
 } from '../protocol/index.js';
@@ -713,4 +713,15 @@ it('grants a key only to a poll from the boot the rack last reported from: a res
   const again = await f.success(await f.claim(), RackLeaseGrantType);
   assert.equal(again.leaseId, next.leaseId);
   assert.equal((JSON.parse(again.eventJson) as RackLeaseEvent).objectKey, writeRackLeaseObjectKey(keyOf('repo')), 'a poll of the boot it reported from is granted the key');
+});
+
+it('names sealed-objects in the hello of a host that gives keys, and tells its host the boot each report came from', async () => {
+  const reports: Array<[string, string | undefined]> = [];
+  const f = await fixture({ objectKeys: { keyFor: async (_rackId, repo) => keyOf(repo) }, onReport: (_rackId, report, bootId) => { reports.push([JSON.stringify(report.features), bootId]); } });
+  assert.ok(readRackHello(await (await fetch(`${f.origin}/api/rack/hello`)).text()).features.includes(RACK_SEALED_OBJECTS),
+    'a rack honours a key only from a source whose hello names the feature');
+  await f.enroll();
+  assert.deepEqual(reports, [['[]', 'boot']], 'the heartbeat\'s own boot, beside its report');
+  const bare = await fixture();
+  assert.equal(readRackHello(await (await fetch(`${bare.origin}/api/rack/hello`)).text()).features.includes(RACK_SEALED_OBJECTS), false, 'one that gives none names none');
 });

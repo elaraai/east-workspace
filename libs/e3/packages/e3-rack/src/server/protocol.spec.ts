@@ -69,7 +69,7 @@ const host = (callValueObjects: boolean) => async (): Promise<RackProtocolFixtur
       const bytes = await bridge.fetch(url);
       return bytes === null ? new Response(null, { status: 404 }) : new Response(bytes);
     };
-    return { repo, otherRepo, baseUrl: `http://127.0.0.1:${address.port}`, fetch: transport, dispatch, features: callValueObjects ? [RACK_CALL_VALUE_OBJECTS] : [],
+    return { repo, otherRepo, baseUrl: `http://127.0.0.1:${address.port}`, fetch: transport, dispatch, features: callValueObjects ? [RACK_CALL_VALUE_OBJECTS, RACK_SEALED_OBJECTS] : [RACK_SEALED_OBJECTS],
       async mintEnrollmentToken() {
         const token = generateEnrollmentToken(); await identities.putEnrollmentToken(token.tokenHash, new Date(time + 60000)); return token.token;
       },

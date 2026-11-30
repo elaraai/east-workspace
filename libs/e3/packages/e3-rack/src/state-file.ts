@@ -4,7 +4,7 @@
  */
 
 import { randomBytes } from 'node:crypto';
-import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, rename, rm } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { BlobType, IntegerType, StringType, StructType, decodeBeast2For, encodeBeast2For, equalFor, printFor } from '@elaraai/east';
 import { atomicWriteFile } from '@elaraai/e3-core';
@@ -45,10 +45,11 @@ export async function readStateFile(file: string): Promise<Uint8Array | null> {
  * beside it and renamed over it. On POSIX the staged file is made at 0600 and
  * renamed only once it is, so the value (a TLS private key, a repository's
  * object key) is never in a file anyone else could read, whatever the umask
- * or a crash. Neither the staged file nor its directory is synced: a power
- * loss just after a write may leave the file as it was, or cut short, which
- * its reader then refuses. `beforeRename` is told the staged file as it is
- * about to be renamed (tests). @internal
+ * or a crash. Its bytes are synced before the rename, so a power loss leaves
+ * the file as it was or whole, never cut short or empty (its directory is not
+ * synced: the rename itself may be lost, and the file then as it was before).
+ * `beforeRename` is told the staged file as it is about to be renamed
+ * (tests). @internal
  */
 export async function writeStateFile(file: string, value: Uint8Array, beforeRename?: (staging: string) => Promise<void>): Promise<void> {
   const bytes = encode({ release: E3_RACK_VERSION, format: 1n, value });
@@ -56,8 +57,14 @@ export async function writeStateFile(file: string, value: Uint8Array, beforeRena
   await mkdir(dirname(file), { recursive: true });
   const staging = `${file}.${randomBytes(4).toString('hex')}.partial`;
   try {
-    await writeFile(staging, bytes, { mode: 0o600, flag: 'wx' });
-    await chmod(staging, 0o600);
+    const handle = await open(staging, 'wx', 0o600);
+    try {
+      await handle.writeFile(bytes);
+      await handle.chmod(0o600);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
     await beforeRename?.(staging);
     await rename(staging, file);
   } catch (err) {
