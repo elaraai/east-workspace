@@ -19,7 +19,9 @@
  * - for a unit of a split task, the task's execution it is part of (its
  *   scope), to a rack that keeps a stage's outputs for the next; or, under a
  *   policy that keeps what work wrote for the session, the session's own
- *   scope, which every task's and unit's lease of the session names.
+ *   scope, which every task's and unit's lease of the session names;
+ * - for a rack that keeps what it fetched only sealed, its repository's key,
+ *   added as the lease is granted and kept in no stored lease.
  *
  * A function lease names its program by hash, staged with the closure, so a
  * lease's row stays small.
@@ -179,8 +181,10 @@ export function rackEverHolds(needs: RackLeaseResources, all: RackResources | un
  * of a scope wrote, once its source holds it, and give it to a later lease of
  * the same scope that reads it, rather than fetch it back from its source:
  * a merge reads the pieces it merges where they were made. It keeps nothing
- * of a scope once its source says the scope ended
- * (`RACK_SCOPES_ENDED_HEADER`), and a rack's own bound on what it keeps
+ * of a scope that it can read once its source says the scope ended
+ * (`RACK_SCOPES_ENDED_HEADER`): a rack that keeps what it fetched only sealed
+ * (`RACK_SEALED_OBJECTS`) may keep it so, under its repository's key
+ * ({@link RackLeaseEvent.objectKey}). A rack's own bound on what it keeps
  * and on how long applies, after which a lease fetches as any does. Only a
  * rack that names the feature is told a scope; a lease is the same work
  * without one.
@@ -218,6 +222,54 @@ export function readRackLeaseScope(value: unknown): RackLeaseScope | undefined {
   const { id, feeds } = value as Record<string, unknown>;
   if (!isRackScopeId(id) || typeof feeds !== 'boolean') return undefined;
   return { id, feeds };
+}
+
+/** The bytes of a repository's object key ({@link RackLeaseEvent.objectKey}). */
+export const RACK_OBJECT_KEY_BYTES = 32;
+
+/** A key's text: base64url, with no padding, of {@link RACK_OBJECT_KEY_BYTES} bytes. */
+const OBJECT_KEY_TEXT = /^[A-Za-z0-9_-]{43}$/;
+
+/**
+ * Writes a repository's object key as a lease's event carries it.
+ *
+ * @param key - The key: {@link RACK_OBJECT_KEY_BYTES} bytes
+ * @returns Its text: base64url, with no padding
+ * @throws {Error} When the key is not {@link RACK_OBJECT_KEY_BYTES} bytes
+ * @example
+ * ```ts
+ * const event = { ...stored, objectKey: writeRackLeaseObjectKey(key) };
+ * ```
+ */
+export function writeRackLeaseObjectKey(key: Uint8Array): string {
+  if (key.byteLength !== RACK_OBJECT_KEY_BYTES) throw new Error(`a repository's object key is ${RACK_OBJECT_KEY_BYTES} bytes`);
+  return Buffer.from(key.buffer, key.byteOffset, key.byteLength).toString('base64url');
+}
+
+/**
+ * Reads a lease event's object key, for what this build knows of it.
+ *
+ * @remarks
+ * Lenient, as {@link readRackLeaseScope} is: a key is what a lease says beside
+ * its work, and the work is the same without it, so one that does not read is
+ * none, and the lease is never refused for it. Only the one text of a key
+ * reads: one whose last letter sets bits no byte holds names the same bytes,
+ * and is none.
+ *
+ * @param value - The event's `objectKey`, as its JSON holds it
+ * @returns The key's {@link RACK_OBJECT_KEY_BYTES} bytes, or undefined when
+ *   the event names none or one that does not read
+ * @example
+ * ```ts
+ * const key = readRackLeaseObjectKey(lease.event.objectKey);
+ * if (key === undefined) keepNothing();
+ * ```
+ */
+export function readRackLeaseObjectKey(value: unknown): Uint8Array | undefined {
+  if (typeof value !== 'string' || !OBJECT_KEY_TEXT.test(value)) return undefined;
+  const bytes = Buffer.from(value, 'base64url');
+  if (bytes.byteLength !== RACK_OBJECT_KEY_BYTES || bytes.toString('base64url') !== value) return undefined;
+  return new Uint8Array(bytes);
 }
 
 /**
@@ -362,6 +414,18 @@ export interface RackLeaseEvent {
    * that does not name `split-scopes` (`RACK_SPLIT_SCOPES`) is granted.
    */
   readonly scope?: RackLeaseScope;
+  /**
+   * The repository's object key, to a rack that keeps what it fetched only
+   * sealed (`RACK_SEALED_OBJECTS`), from a source whose hello names that
+   * feature: a rack honours no key from any other source. {@link RACK_OBJECT_KEY_BYTES} random bytes
+   * its source made for the repository, base64url with no padding, the same
+   * for every lease of the repository. A source adds it as it grants the
+   * lease, and keeps it in no stored lease: one a stored event holds is never
+   * granted. The rack holds it in memory while the lease runs, and writes,
+   * sends and gives it to no one. Read with {@link readRackLeaseObjectKey};
+   * written with {@link writeRackLeaseObjectKey}.
+   */
+  readonly objectKey?: string;
 }
 
 /**

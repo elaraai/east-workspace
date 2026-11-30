@@ -16,8 +16,8 @@ import { RackEnrollRequestType, RackEnrollResponseType, RackLeaseRequestType, Ra
   RackHeartbeatRequestType, RackHeartbeatResponseType, RackExtendRequestType,
   RackWatchRequestType, RackWatchResponseType, RACK_WATCH_MAX_LEASES,
   RackCompleteRequestType, RackCompleteResponseType, RackStorageRequestType, RackStorageResponseType,
-  RackLogsRequestType, RACK_CALL_VALUE_OBJECTS, RACK_PROTOCOL, RACK_PROTOCOL_HEADER, RACK_TRANSFERS_AT_ONCE, readRackHello, readRackRefusal,
-  type RackLeaseRef, type RackLeaseResult } from '../protocol/index.js';
+  RackLogsRequestType, RACK_CALL_VALUE_OBJECTS, RACK_OBJECT_KEY_BYTES, RACK_PROTOCOL, RACK_PROTOCOL_HEADER, RACK_SEALED_OBJECTS, RACK_TRANSFERS_AT_ONCE, readRackHello,
+  readRackLeaseObjectKey, readRackRefusal, writeRackLeaseObjectKey, type RackLeaseEvent, type RackLeaseRef, type RackLeaseResult } from '../protocol/index.js';
 import { detachedSpecToWire } from '../runner-event.js';
 
 /** Supplies a fresh real-listener control plane for each protocol case. */
@@ -26,12 +26,18 @@ export interface RackProtocolFixture {
   baseUrl: string;
   /** Repository identifier; defaults to 'repo'. */
   repo?: string;
+  /** A second repository of the host's, apart from {@link repo}: defaults to
+   *  'repo-b'. The object key case seeds objects into it ({@link seedObject})
+   *  and creates and completes call leases in it, so a host whose
+   *  repositories must exist makes one it can do both in. */
+  otherRepo?: string;
   /** Optional transport for non-HTTP object URLs in a test bridge. */
   fetch?: typeof fetch;
   /** What the host's hello says it takes beyond the protocol: none unless
    *  given. A host that takes a call's value as an object names
    *  `call-value-objects`, and its case here commits one; any other's case
-   *  holds it to staging none, as a call writes nothing to its store. */
+   *  holds it to staging none, as a call writes nothing to its store. Every
+   *  host names `sealed-objects`, whose case holds it to giving keys. */
   features?: readonly string[];
   /** Mints one unconsumed enrollment credential. */
   mintEnrollmentToken(): Promise<string>;
@@ -60,7 +66,7 @@ export interface RackProtocolFixture {
 export function rackProtocolSuite(label: string, setup: () => Promise<RackProtocolFixture>): void {
   const fixture = async (t: TestContext) => {
     const f = await setup(); t.after(() => f.teardown());
-    const request = f.fetch ?? fetch; const repo = f.repo ?? 'repo';
+    const request = f.fetch ?? fetch; const repo = f.repo ?? 'repo'; const otherRepo = f.otherRepo ?? 'repo-b';
     // Every request names the protocol, unless a case says which, or none.
     const raw = <T extends EastType>(path: string, type: T, value: ValueTypeOf<T>, token = '', protocol: string | null = String(RACK_PROTOCOL)) => request(`${f.baseUrl}/api/rack/${path}`, {
       method: 'POST', headers: { 'content-type': BEAST2_CONTENT_TYPE, authorization: `Bearer ${token}`, ...(protocol === null ? {} : { [RACK_PROTOCOL_HEADER]: protocol }) },
@@ -84,27 +90,34 @@ export function rackProtocolSuite(label: string, setup: () => Promise<RackProtoc
       assert.notEqual(body.message, '');
       return body.message;
     };
-    const enroll = async (enrollmentToken?: string, ready = true) => {
+    // A rack's report names the features given: none unless a case says which
+    const enroll = async (enrollmentToken?: string, ready = true, features: readonly string[] = []) => {
       const enrolled = await success(await raw('enroll', RackEnrollRequestType, {
         enrollmentToken: enrollmentToken ?? await f.mintEnrollmentToken(), hostInfo: { label: 'contract', tiers: ['node'], capacity: 1n, agentVersion: `0.5.0+e3.${E3_RACK_VERSION}` },
       }), RackEnrollResponseType);
-      if (ready) await success(await heartbeat(enrolled.rackToken), RackHeartbeatResponseType);
+      if (ready) await success(await heartbeat(enrolled.rackToken, [], features), RackHeartbeatResponseType);
       return enrolled;
     };
     const offer = JSON.stringify({ cores: 1, memoryBytes: 2 ** 40, gpus: 0 });
     const claim = (token: string) => raw('lease', RackLeaseRequestType, { tiers: ['node'], bootId: 'contract-boot', offer }, token);
-    const heartbeat = (token: string, runningLeases: RackLeaseRef[] = []) => raw('heartbeat', RackHeartbeatRequestType, {
+    const heartbeat = (token: string, runningLeases: RackLeaseRef[] = [], features: readonly string[] = []) => raw('heartbeat', RackHeartbeatRequestType, {
       healthy: true, freeCapacity: 1n, runningLeases, bootId: 'contract-boot', cacheBytes: 0n, agentVersion: `0.5.0+e3.${E3_RACK_VERSION}`,
-      report: JSON.stringify({ features: [] }),
+      report: JSON.stringify({ features }),
     }, token);
+    /** A call's lease of a repository, of a program by its hash, which a claim reads nothing of: it records no attempt. An `objectKey`
+     *  given is planted in the event the host stores, as a session's or a store's fault might, which no grant may carry. */
+    const call = (of: string, program: string, objectKey?: string) => f.dispatch.createLease({ version: 2, workspace: 'dev', taskName: 'fn:contract',
+      e3Version: E3_RACK_VERSION, program, closure: { hashes: [program] }, ...(objectKey !== undefined && { objectKey }),
+      runnerEvent: { mode: 'run-detached', repo: of, launchId: uuidv7(), timeoutMs: 60000, spec: detachedSpecToWire({ bodyIr: new Uint8Array(),
+        args: [], runner: variant('east_node', { platforms: [], decode: variant('lazy', null) }), limits: { timeoutMs: 60000, maxResultBytes: 1024, maxLogBytes: 1024 } }) } }, 'node');
     const create = async () => {
       const hash = await f.seedObject(repo, encodeBeast2For(StringType)('input'));
       return f.dispatch.createLease({ version: 2, workspace: 'dev', taskName: 'contract', e3Version: E3_RACK_VERSION,
         closure: { hashes: [hash] }, runnerEvent: { mode: 'task', repo, taskHash: hash, inputHashes: [], launchId: uuidv7(), timeoutMs: 60000 } }, 'node');
     };
-    const complete = (token: string, leaseId: string, result: RackLeaseResult = { taskName: 'contract', status: 'failed', state: 'failed', exitCode: 1 }) =>
-      raw('complete', RackCompleteRequestType, { repo, leaseId, resultJson: JSON.stringify(result), outputUploadId: none, inlineOutput: none }, token);
-    return { ...f, repo, request, raw, success, refusal, enroll, claim, heartbeat, create, complete };
+    const complete = (token: string, leaseId: string, result: RackLeaseResult = { taskName: 'contract', status: 'failed', state: 'failed', exitCode: 1 }, of = repo) =>
+      raw('complete', RackCompleteRequestType, { repo: of, leaseId, resultJson: JSON.stringify(result), outputUploadId: none, inlineOutput: none }, token);
+    return { ...f, repo, otherRepo, request, raw, success, refusal, enroll, claim, heartbeat, create, call, complete };
   };
   void describe(`rack protocol (${label})`, () => {
     void it('says what it speaks to anyone who asks, in JSON, before any credential', async (t) => {
@@ -156,6 +169,35 @@ export function rackProtocolSuite(label: string, setup: () => Promise<RackProtoc
       for (const [peer, allowed] of [[winner, true], [loser, false]] as const) {
         assert.equal(await f.success(await f.raw('lease/extend', RackExtendRequestType, { repo: f.repo, leaseId: lease.leaseId }, peer.rackToken), BooleanType), allowed);
       }
+    });
+    void it('grants a rack whose report names sealed-objects its repository\'s object key with every lease, another for another repository, a rack that does not none, and never a key a stored lease holds', async (t) => {
+      const f = await fixture(t);
+      // The source says it gives keys: a rack honours a key from no source whose hello does not
+      assert.ok(readRackHello(await (await f.request(`${f.baseUrl}/api/rack/hello`)).text()).features.includes(RACK_SEALED_OBJECTS), 'the hello names sealed-objects');
+      const seals = await f.enroll(undefined, true, [RACK_SEALED_OBJECTS]);
+      const plain = await f.enroll();
+      // A key planted in what the host stores, of bytes anyone can read: no grant carries it
+      const planted = writeRackLeaseObjectKey(new Uint8Array(RACK_OBJECT_KEY_BYTES).fill(1));
+      const called: RackLeaseResult = { taskName: 'fn:contract', status: 'failed',
+        detached: { kind: 'failed', exitCode: 1, stdout: '', stderr: '', stdoutTruncated: false, stderrTruncated: false } };
+      /** The key a rack is granted the lease with; the lease is then completed, so the rack holds one lease at a time. */
+      const keyOf = async (token: string, lease: { leaseId: string }, of: string, result: RackLeaseResult = called): Promise<string | undefined> => {
+        const grant = await f.success(await f.claim(token), RackLeaseGrantType);
+        assert.equal(grant.leaseId, lease.leaseId);
+        await f.success(await f.complete(token, lease.leaseId, result, of), RackCompleteResponseType);
+        return (JSON.parse(grant.eventJson) as RackLeaseEvent).objectKey;
+      };
+      const program = (of: string, name: string) => f.seedObject(of, encodeBeast2For(StringType)(`program ${name}`));
+      const one = await keyOf(seals.rackToken, await f.create(), f.repo, { taskName: 'contract', status: 'failed', state: 'failed', exitCode: 1 });
+      assert.equal(readRackLeaseObjectKey(one)?.byteLength, RACK_OBJECT_KEY_BYTES, 'a task\'s lease carries its repository\'s key');
+      assert.equal(await keyOf(seals.rackToken, await f.call(f.repo, await program(f.repo, 'a'), planted), f.repo), one,
+        'every lease of the repository the same key: the host\'s own, never the one its stored lease held');
+      const another = await keyOf(seals.rackToken, await f.call(f.otherRepo, await program(f.otherRepo, 'b'), planted), f.otherRepo);
+      assert.equal(readRackLeaseObjectKey(another)?.byteLength, RACK_OBJECT_KEY_BYTES);
+      assert.notEqual(another, one, 'another repository, another key');
+      assert.notEqual(another, planted);
+      assert.equal(await keyOf(plain.rackToken, await f.call(f.repo, await program(f.repo, 'c'), planted), f.repo), undefined,
+        'a rack that does not name the feature is granted none, the stored one neither');
     });
     void it('requires a ready heartbeat even when enrollment declares capacity', async (t) => {
       const f = await fixture(t); const a = await f.enroll(undefined, false); await f.create();

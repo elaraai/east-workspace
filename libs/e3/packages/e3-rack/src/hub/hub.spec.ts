@@ -26,7 +26,7 @@ import { ApproveRackType, HubAttemptType, HubConfigType, HubEnrollResultType, Hu
 import { RackRegistrationType, RackSecurityPolicyType } from '../protocol/registration.js';
 import { RackHeartbeatRequestType, RackHeartbeatResponseType } from '../protocol/rack-wire.js';
 import { sameLeaseRefs } from '../testing/lease-refs.js';
-import { RACK_CALL_VALUE_OBJECTS, RACK_DATA_ORIGINS, RACK_INLINE_OBJECT_MAX, RACK_INLINE_OBJECTS, RACK_LISTENER_IDLE_MS, RACK_PROTOCOL, RACK_TIER_MANIFESTS, RACK_TRANSFERS_AT_ONCE, readRackHello, readRackRefusal } from '../protocol/rack-json.js';
+import { RACK_CALL_VALUE_OBJECTS, RACK_DATA_ORIGINS, RACK_INLINE_OBJECT_MAX, RACK_INLINE_OBJECTS, RACK_LISTENER_IDLE_MS, RACK_PROTOCOL, RACK_SEALED_OBJECTS, RACK_TIER_MANIFESTS, RACK_TRANSFERS_AT_ONCE, readRackHello, readRackRefusal } from '../protocol/rack-json.js';
 import { TestRackAgent, type TestRackAgentOptions } from '../testing/test-rack-agent.js';
 import { certificateSha256, createHubCertificate } from '../tls/tls.js';
 import { writeStateFile } from '../state-file.js';
@@ -352,8 +352,8 @@ it('says what it speaks to anyone who reaches its listener, what each rack repor
   const status = await f.status(); assert(status.rackListener.type === 'up');
   const hello = await f.fetch(`${status.rackListener.value.origin}/api/rack/hello`);
   assert.deepEqual(readRackHello(await hello.text()), { protocol: RACK_PROTOCOL, e3: E3_RACK_VERSION, limits: { transfersAtOnce: RACK_TRANSFERS_AT_ONCE },
-    features: [RACK_CALL_VALUE_OBJECTS, RACK_TIER_MANIFESTS, RACK_INLINE_OBJECTS] },
-  'a session reads a call\'s value from the object its completion commits, builds an environment over the tier image a rack reports, and the hub serves small objects inline');
+    features: [RACK_CALL_VALUE_OBJECTS, RACK_TIER_MANIFESTS, RACK_INLINE_OBJECTS, RACK_SEALED_OBJECTS] },
+  'a session reads a call\'s value from the object its completion commits, builds an environment over the tier image a rack reports, the hub serves small objects inline, and gives a rack that keeps sealed objects its repository\'s key');
 
   const agent = await f.agent({ report: { features: ['resources', 'environments'], target: 'x86_64-manylinux_2_28' } });
   const rack = async () => (await f.status()).capacity.racks[0]!;

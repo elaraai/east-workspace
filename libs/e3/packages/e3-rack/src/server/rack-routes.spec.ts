@@ -25,10 +25,11 @@ import {
   RackEnrollRequestType, RackEnrollResponseType, RackHeartbeatRequestType, RackHeartbeatResponseType,
   RackLeaseRequestType, RackLeaseGrantType, RackCompleteRequestType, RackCompleteResponseType,
   RackStorageRequestType, RackStorageResponseType, RackLogsRequestType,
-  RACK_CALL_VALUE_OBJECTS, RACK_INLINE_MAX_HEADER, RACK_INLINE_OBJECT_DEFAULT, RACK_INLINE_OBJECT_MAX, RACK_INLINE_OBJECTS,
-  RACK_PROTOCOL, RACK_PROTOCOL_HEADER, readRackHello, readRackRefusal,
+  RACK_CALL_VALUE_OBJECTS, RACK_SEALED_OBJECTS, RACK_INLINE_MAX_HEADER, RACK_INLINE_OBJECT_DEFAULT, RACK_INLINE_OBJECT_MAX, RACK_INLINE_OBJECTS,
+  RACK_PROTOCOL, RACK_PROTOCOL_HEADER, readRackHello, readRackLeaseObjectKey, readRackRefusal, writeRackLeaseObjectKey,
   type RackLeaseEvent, type RackLeaseResult, type RackOffer, type RackReport,
 } from '../protocol/index.js';
+import { detachedSpecToWire, splitUnitToWire } from '../runner-event.js';
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); });
@@ -607,4 +608,120 @@ it('answers what its host could not do now as a request to send again, and keeps
   // An environment that is not the lease's is not the caller's to read; one
   // that is, and has no layers published, is not there.
   await f.refusal(await f.raw('storage', RackStorageRequestType, { ...need, need: [], envManifest: some('e'.repeat(64)) }), 403, 'forbidden');
+});
+
+/** A repository's object key, made here of one byte its name gives: a test holds no secret. */
+const keyOf = (repo: string): Uint8Array => new Uint8Array(32).fill(repo.length);
+
+/** A lease's event of each kind a rack is granted, of the repository given. */
+function leaseOf(kind: 'task' | 'unit' | 'call' | 'run', repo = 'repo'): RackLeaseEvent {
+  const base = { version: 2, workspace: 'dev', e3Version: '1.0.85' } as const;
+  switch (kind) {
+    case 'task': return { ...base, taskName: 'task', closure: { hashes: [input] },
+      runnerEvent: { mode: 'task', repo, taskHash, inputHashes: [input], launchId: uuidv7(), timeoutMs: 60_000 } };
+    case 'unit': return { ...base, taskName: 'task', closure: { hashes: [input] },
+      runnerEvent: { mode: 'unit', repo, taskHash: '1'.repeat(64), launchId: uuidv7(), timeoutMs: 60_000,
+        unit: splitUnitToWire({ inputs: [input], merge: null, own: false }) } };
+    case 'call': return { ...base, taskName: 'fn:call', program: '2'.repeat(64), closure: { hashes: ['2'.repeat(64)] },
+      runnerEvent: { mode: 'run-detached', repo, launchId: uuidv7(), timeoutMs: 60_000, spec: detachedSpecToWire({ bodyIr: new Uint8Array(), args: [],
+        runner: variant('east_node', { platforms: [], decode: variant('lazy', null) }), limits: { timeoutMs: 60_000, maxResultBytes: 1024, maxLogBytes: 1024 } }) } };
+    case 'run': return { ...base, taskName: 'run', closure: { object: '3'.repeat(64), count: 1 },
+      runnerEvent: { mode: 'run', repo, launchId: uuidv7(), timeoutMs: 60_000, description: '4'.repeat(64), force: false, tiers: ['node'], verdicts: {} } };
+  }
+}
+
+it('grants a rack its host gives a key for its repository\'s object key with a task\'s, a unit\'s, a call\'s and a run\'s lease, keeps it in no stored lease, and grants another rack none', async () => {
+  let sealing = '';
+  const asked: string[] = [];
+  const f = await fixture({ objectKeys: { keyFor: async (rackId, repo) => { asked.push(`${rackId} ${repo}`); return rackId === sealing ? keyOf(repo) : undefined; } } });
+  const plain = await f.enroll();
+  const sealer = await f.enroll();
+  sealing = sealer.rackId;
+  const claimAs = (bearer: string) => f.raw('lease', RackLeaseRequestType, { tiers: ['node'], bootId: 'boot', offer: f.offer }, bearer);
+  for (const kind of ['task', 'unit', 'call', 'run'] as const) {
+    const lease = await f.dispatch.createLease(leaseOf(kind), 'node');
+    const grant = await f.success(await claimAs(sealer.rackToken), RackLeaseGrantType);
+    assert.equal(grant.leaseId, lease.leaseId, kind);
+    const granted = JSON.parse(grant.eventJson) as RackLeaseEvent;
+    assert.equal(granted.objectKey, writeRackLeaseObjectKey(keyOf('repo')), `a ${kind}'s lease carries its repository's key`);
+    assert.deepEqual(readRackLeaseObjectKey(granted.objectKey), keyOf('repo'));
+    const stored = (await f.leases.get('repo', lease.leaseId))!;
+    assert.equal('objectKey' in stored.event, false, `the ${kind}'s stored lease holds no key`);
+    assert.equal(JSON.stringify(stored.event).includes(granted.objectKey!), false);
+  }
+  const other = await f.dispatch.createLease(leaseOf('task'), 'node');
+  const grant = await f.success(await claimAs(plain.rackToken), RackLeaseGrantType);
+  assert.equal(grant.leaseId, other.leaseId);
+  assert.equal('objectKey' in (JSON.parse(grant.eventJson) as object), false, 'a rack its host gives no key for is granted none');
+  assert.deepEqual(asked, [...Array.from({ length: 4 }, () => `${sealer.rackId} repo`), `${plain.rackId} repo`], 'the host is asked for each claim, by its rack');
+});
+
+it('never grants an object key a stored lease holds: its host\'s, one for each repository, or none without one', async () => {
+  const stored = writeRackLeaseObjectKey(new Uint8Array(32).fill(99));
+  const f = await fixture({ objectKeys: { keyFor: async (_rackId, repo) => keyOf(repo) } });
+  await f.enroll();
+  for (const repo of ['repo', 'another-repo']) {
+    await f.dispatch.createLease({ ...leaseOf('call', repo), objectKey: stored }, 'node');
+    const granted = JSON.parse((await f.success(await f.claim(), RackLeaseGrantType)).eventJson) as RackLeaseEvent;
+    assert.equal(granted.objectKey, writeRackLeaseObjectKey(keyOf(repo)), `${repo}'s own key, never the stored one`);
+  }
+  assert.notEqual(writeRackLeaseObjectKey(keyOf('repo')), writeRackLeaseObjectKey(keyOf('another-repo')));
+  const bare = await fixture();
+  await bare.enroll();
+  await bare.dispatch.createLease({ ...leaseOf('task'), objectKey: stored }, 'node');
+  const granted = JSON.parse((await bare.success(await bare.claim(), RackLeaseGrantType)).eventJson) as object;
+  assert.equal('objectKey' in granted, false, 'a source that keeps no keys grants none, and forwards no stored one');
+});
+
+it('claims nothing while its host cannot keep a repository\'s object key, and grants the lease with it once it can', async () => {
+  let fails = true;
+  const f = await fixture({ objectKeys: { keyFor: async (_rackId, repo) => {
+    if (fails) throw new Error('the key could not be written');
+    return keyOf(repo);
+  } } });
+  await f.enroll();
+  const lease = await f.create();
+  assert.match(await f.refusal(await f.claim(), 503, 'source-unavailable'), /object key could not be kept/);
+  const waiting = (await f.leases.get('repo', lease.leaseId))!;
+  assert.deepEqual([waiting.status, waiting.attempt], ['pending', undefined], 'no claim, and no attempt');
+  assert(!f.calls.some((call) => call.startsWith('running:') || call === 'claimed'));
+  fails = false;
+  const granted = JSON.parse((await f.success(await f.claim(), RackLeaseGrantType)).eventJson) as RackLeaseEvent;
+  assert.equal(granted.objectKey, writeRackLeaseObjectKey(keyOf('repo')));
+});
+
+it('claims nothing when its host gives a key that is not 32 bytes: a bad key is the host\'s fault, answered 503, and strands no lease', async () => {
+  const f = await fixture({ objectKeys: { keyFor: async () => new Uint8Array(31) } });
+  await f.enroll();
+  const lease = await f.create();
+  assert.match(await f.refusal(await f.claim(), 503, 'source-unavailable'), /object key could not be kept/);
+  const waiting = (await f.leases.get('repo', lease.leaseId))!;
+  assert.deepEqual([waiting.status, waiting.attempt], ['pending', undefined], 'no claim, and no attempt');
+  assert(!f.calls.some((call) => call.startsWith('running:') || call === 'claimed'));
+});
+
+it('grants a key only to a poll from the boot the rack last reported from: a restarted agent that has not reported again is granted none, and its host is not asked', async () => {
+  const asked: string[] = [];
+  const f = await fixture({ objectKeys: { keyFor: async (rackId, repo) => { asked.push(rackId); return keyOf(repo); } } });
+  await f.enroll();
+  await f.create();
+  // The registration last heard from boot `boot`: a poll of another boot has not reported yet
+  const granted = await f.success(await f.raw('lease', RackLeaseRequestType, { tiers: ['node'], bootId: 'another-boot', offer: f.offer }), RackLeaseGrantType);
+  assert.equal('objectKey' in (JSON.parse(granted.eventJson) as object), false);
+  assert.deepEqual(asked, []);
+  const next = await f.dispatch.createLease(leaseOf('call'), 'node');
+  const again = await f.success(await f.claim(), RackLeaseGrantType);
+  assert.equal(again.leaseId, next.leaseId);
+  assert.equal((JSON.parse(again.eventJson) as RackLeaseEvent).objectKey, writeRackLeaseObjectKey(keyOf('repo')), 'a poll of the boot it reported from is granted the key');
+});
+
+it('names sealed-objects in the hello of a host that gives keys, and tells its host the boot each report came from', async () => {
+  const reports: Array<[string, string | undefined]> = [];
+  const f = await fixture({ objectKeys: { keyFor: async (_rackId, repo) => keyOf(repo) }, onReport: (_rackId, report, bootId) => { reports.push([JSON.stringify(report.features), bootId]); } });
+  assert.ok(readRackHello(await (await fetch(`${f.origin}/api/rack/hello`)).text()).features.includes(RACK_SEALED_OBJECTS),
+    'a rack honours a key only from a source whose hello names the feature');
+  await f.enroll();
+  assert.deepEqual(reports, [['[]', 'boot']], 'the heartbeat\'s own boot, beside its report');
+  const bare = await fixture();
+  assert.equal(readRackHello(await (await fetch(`${bare.origin}/api/rack/hello`)).text()).features.includes(RACK_SEALED_OBJECTS), false, 'one that gives none names none');
 });

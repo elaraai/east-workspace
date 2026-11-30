@@ -24,8 +24,8 @@ import { StoreRackDispatch, bootPendingApproval, bundledE3Version, agentVersionA
 import { createRackRoutes, type RackLeaseSignal, type RackRunAsk, type RackRunRelay } from '../server/rack-routes.js';
 import { envManifestKey, envManifestName, type EnvIndexStore, type EnvLayerManifest } from '../server/env-publication.js';
 import { RackRegistrationType, RackSecurityPolicyType, type RackRegistration } from '../protocol/registration.js';
-import { RACK_DATA_ORIGINS, RACK_ENVIRONMENTS_OVER_TIER, RACK_LISTENER_IDLE_MS, RACK_PROTOCOL, RACK_RUNS, RACK_SCOPES_ENDED_MAX, RACK_SPLIT_SCOPES, rackScopesEndedFitting,
-  type RackReport } from '../protocol/rack-json.js';
+import { RACK_DATA_ORIGINS, RACK_ENVIRONMENTS_OVER_TIER, RACK_LISTENER_IDLE_MS, RACK_PROTOCOL, RACK_RUNS, RACK_SCOPES_ENDED_MAX, RACK_SEALED_OBJECTS, RACK_SPLIT_SCOPES,
+  rackScopesEndedFitting, type RackReport } from '../protocol/rack-json.js';
 import { describeRackReason, isFunctionLease, isLeaseEventV2, leaseInputs, leaseReserve, leaseTaskHash, rackEverHolds, readRackLeaseResources, readRackLeaseScope,
   readRackRun, type RackLeaseEvent, type RackLeaseScope, type RackRunEvent } from '../protocol/task-envelope.js';
 import { SessionLogsType } from '../protocol/session-data.js';
@@ -44,6 +44,7 @@ import { acquireHubLock, type HeldHubLock } from './lock.js';
 import { FairLeaseStore } from './fair-lease-store.js';
 import { SessionLeaseCoordinator, SessionProxyStorageBridge, type SessionEndpoint } from './session-bridge.js';
 import { RackLinkMeter } from './link-meter.js';
+import { RepoKeys } from './repo-keys.js';
 import { ScopeWrites } from './scope-writes.js';
 
 interface Session {
@@ -228,6 +229,12 @@ export interface RackHubOptions {
  * `data-origins` and lists them, and a rack whose report names the feature is
  * given its data URLs on each of them and the advertised origin in turn. Every
  * other rack is given them on the advertised origin alone.
+ *
+ * A rack whose report names `sealed-objects` keeps what it fetched only
+ * sealed: every lease it is granted carries its repository's object key,
+ * which the hub makes the first time it is asked for and keeps in its private
+ * home ({@link RepoKeys}), one for each repository alias, and in no lease, log
+ * or status. Every other rack is granted the same lease without one.
  * @example
  * const hub = new RackHub({ foreground: true });
  * if (await hub.start()) await hub.closed;
@@ -246,6 +253,9 @@ export class RackHub {
   /** What each rack last reported of itself, by rack: kept here, since a
    *  registration is a stored value whose shape does not grow. */
   private readonly reports = new Map<string, RackReport>();
+  /** The boot each rack's last report came from, by rack, stored with it:
+   *  a poll of another boot is granted no object key on that report. */
+  private readonly reportBoots = new Map<string, string>();
   /** Why a rack cannot be used, by rack: it asked in another rack protocol. */
   private readonly problems = new Map<string, string>();
   /** The text of each tier manifest a rack's last report names, by its
@@ -281,6 +291,8 @@ export class RackHub {
   private lock?: HeldHubLock;
   private identity!: FileMachineIdentityStore;
   private registry!: FileRackRegistry;
+  /** The repositories' object keys, for racks that keep what they fetched only sealed */
+  private keys!: RepoKeys;
   private config!: HubConfig;
   private bridge!: SessionProxyStorageBridge;
   /** Each rack's link, as the reads the hub serves it measure it, and what
@@ -348,9 +360,11 @@ export class RackHub {
    *   alike; nor one this rack sent a text of that is not the bytes the digest
    *   names, which it would send again. Another rack that names that digest
    *   is asked for it.
+   * @param boot - The boot the report's heartbeat came from, kept with it
    */
-  private reported(rackId: string, report: RackReport): string[] {
+  private reported(rackId: string, report: RackReport, boot: string): string[] {
     this.reports.set(rackId, report);
+    this.reportBoots.set(rackId, boot);
     this.problems.delete(rackId);
     for (const [tier, said] of Object.entries(report.tiers ?? {})) {
       if (said.manifest === undefined || this.tierManifests.has(said.digest)) continue;
@@ -450,6 +464,22 @@ export class RackHub {
   }
 
   /**
+   * The object key a rack's lease of a repository is granted with: the
+   * repository's, made and kept the first time it is asked for, for a rack
+   * whose last report names {@link RACK_SEALED_OBJECTS} and came from the
+   * poll's boot; none for any other. So a restarted agent whose first
+   * heartbeat has been written to its registration, but whose report is not
+   * yet kept, is granted none on the report of the process before it.
+   */
+  private objectKeyFor(rackId: string, repo: string, bootId: string): Promise<Uint8Array | undefined> {
+    const boot = this.reportBoots.get(rackId);
+    if (boot === undefined || !equalString(boot, bootId) || this.reports.get(rackId)?.features.includes(RACK_SEALED_OBJECTS) !== true) {
+      return Promise.resolve(undefined);
+    }
+    return this.keys.keyFor(repo);
+  }
+
+  /**
    * Notes what a lease of a scope that feeds it wrote on its rack, as it
    * completes with success: its output, and every object it was given a
    * target for. Not of a rack the scope was never granted to, which keeps
@@ -483,17 +513,21 @@ export class RackHub {
    * what the hub knew it to hold — of its link's reads, and of every scope —
    * is let go, and it is told of no scope it was granted before, which it no
    * longer keeps. Its link's rate stands.
+   *
+   * @returns The boot, as the registration names it; undefined for a rack that names none
    */
-  private async booted(rackId: string): Promise<void> {
+  private async booted(rackId: string): Promise<string | undefined> {
     const rack = await this.registry.getRack(rackId);
-    if (rack?.lastBootId.type !== 'some') return;
+    if (rack?.lastBootId.type !== 'some') return undefined;
+    const boot = rack.lastBootId.value;
     const before = this.boots.get(rackId);
-    this.boots.set(rackId, rack.lastBootId.value);
-    if (before === undefined || equalString(before, rack.lastBootId.value)) return;
+    this.boots.set(rackId, boot);
+    if (before === undefined || equalString(before, boot)) return boot;
     this.meter.forgetHeld(rackId);
     this.writes.forget(rackId);
     this.scopesEnded.delete(rackId);
     for (const scope of this.scopes.values()) scope.racks.delete(rackId);
+    return boot;
   }
 
   /**
@@ -593,6 +627,7 @@ export class RackHub {
       this.identity = new FileMachineIdentityStore(this.home);
       this.registry = new FileRackRegistry(this.home, this.now);
       await Promise.all([this.identity.getRackToken('startup'), this.registry.listRacks()]);
+      this.keys = await RepoKeys.open(this.home);
       this.bridge = new SessionProxyStorageBridge({ leases: this.leases, coordinator: this.coordinator,
         session: (repo, id) => this.endpoint(repo, id), owner: lock.record, now: this.now,
         subscribers: (repo, id) => {
@@ -756,8 +791,9 @@ export class RackHub {
       if (!Array.isArray(closure.hashes) || closure.hashes.length > 512 || !closure.hashes.every((hash) => typeof hash === 'string' && isObjectHash(hash))) throw new Error('Invalid inline closure');
     } else if (!isObjectHash(closure.object) || !Number.isSafeInteger(closure.count) || closure.count < 0) throw new Error('Invalid closure object');
     // A lease's scope is the session's own, and a call has none: it writes
-    // nothing a later lease reads
-    const { scope: named, ...work } = value;
+    // nothing a later lease reads. Its object key is the hub's to add as it
+    // is granted: one a session names is dropped
+    const { scope: named, objectKey: _named, ...work } = value;
     const scope = runner.mode === 'run-detached' ? undefined : this.scopeOf(session, named);
     const event: RackLeaseEvent = { ...work, runnerEvent: { ...runner, repo: session.alias },
       workspace: session.registration.workspace, e3Version: session.registration.e3Version, ...(scope !== undefined && { scope }) };
@@ -798,7 +834,7 @@ export class RackHub {
       throw new Error('Invalid rack tier or compute size');
     }
     if (this.subscriptions.size >= 16384) throw new RackHubError('capacity', 'Rack hub queue is full');
-    const { scope: _scope, ...work } = value;
+    const { scope: _scope, objectKey: _named, ...work } = value;
     const event: RackLeaseEvent = { ...work, runnerEvent: { ...run, repo: session.alias },
       workspace: session.registration.workspace, e3Version: session.registration.e3Version };
     const lease = await this.dispatch.createLease(event, request.tier, request.computeSize);
@@ -1107,6 +1143,7 @@ export class RackHub {
       const removed = await this.coordinator.run('@rack', id, () => this.registry.deleteRack(id));
       await this.identity.deleteRackTokens(id);
       this.reports.delete(id);
+      this.reportBoots.delete(id);
       this.problems.delete(id);
       this.boots.delete(id);
       this.meter.forget(id);
@@ -1177,9 +1214,17 @@ export class RackHub {
       // A unit's lease carries its scope to a rack that keeps a scope's
       // outputs, which is told the scope's end with its next heartbeat
       splitScopes: { granted: (rackId, scope) => this.scopeGranted(rackId, scope), ended: (rackId) => this.scopesEndedFor(rackId) },
+      // Every lease carries its repository's key to a rack that keeps what it
+      // fetched only sealed, the key kept in the hub's home before the claim
+      objectKeys: { keyFor: (rackId, repo, bootId) => this.objectKeyFor(rackId, repo, bootId) },
       // A heartbeat that was read is of this protocol: what was wrong is not.
       // One of another boot is of a rack that rebooted
-      onReport: async (rackId, report) => { await this.booted(rackId); return this.reported(rackId, report); },
+      onReport: async (rackId, report, bootId) => {
+        await this.booted(rackId);
+        // The report is kept with the boot its own heartbeat came from, never
+        // one read back after an await, which a later heartbeat may have written
+        return this.reported(rackId, report, bootId);
+      },
       // Said once in the log, and for as long as it holds in the status.
       onIncompatible: (rackId, named) => {
         const problem = `speaks ${named === undefined ? 'a rack protocol from before it was named' : `rack protocol ${named}`}, not ${RACK_PROTOCOL}; update the rack`;
