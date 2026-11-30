@@ -210,16 +210,29 @@ export const RACK_ENVIRONMENTS_OVER_TIER = 'environments-over-tier';
 
 /**
  * The report's feature by which a rack says it keeps what the leases of a
- * scope wrote for its later leases, until its source says the scope ended: a
- * lease is then granted it with its scope (`RackLeaseEvent.scope`), and the
- * heartbeat's answer names the scopes that ended
- * ({@link RACK_SCOPES_ENDED_HEADER}). A scope is a split task's execution,
- * whose units' leases name it, or, under a policy that keeps what work wrote
- * for the session, a whole rack session, whose every task's and unit's lease
- * names it. A rack that does not name the feature is granted the same lease
- * without one.
+ * scope wrote for its later leases, until its source says the scope ended,
+ * and then nothing of it that it can read: a lease is then granted it with
+ * its scope (`RackLeaseEvent.scope`), and the heartbeat's answer names the
+ * scopes that ended ({@link RACK_SCOPES_ENDED_HEADER}). A scope is a split
+ * task's execution, whose units' leases name it, or, under a policy that
+ * keeps what work wrote for the session, a whole rack session, whose every
+ * task's and unit's lease names it. A rack that does not name the feature is
+ * granted the same lease without one.
  */
 export const RACK_SPLIT_SCOPES = 'split-scopes';
+
+/**
+ * The report's feature by which a rack says it keeps what it fetched and
+ * wrote between leases only sealed, under a key its source holds for each
+ * repository: every lease it is then granted carries its repository's key
+ * (`RackLeaseEvent.objectKey`), one for every lease of that repository, and
+ * another for each other repository. Such a rack keeps nothing of a lease
+ * past the lease but what that key seals, holds the key only while a lease of
+ * its repository runs, and writes it nowhere, sends it nowhere and gives it
+ * to no task. A rack that does not name the feature is granted the same lease
+ * without a key, and keeps nothing it could not keep before.
+ */
+export const RACK_SEALED_OBJECTS = 'sealed-objects';
 
 /**
  * What a rack's report names when it hosts a whole rack run for a lease
@@ -414,7 +427,9 @@ export interface RackReport {
    * composes a lease's environment from layers),
    * {@link RACK_ENVIRONMENTS_OVER_TIER} (it composes one built over a tier),
    * {@link RACK_SPLIT_SCOPES} (it keeps a scope's outputs for its later
-   * leases), {@link RACK_DATA_ORIGINS} (it fetches a data URL on any origin its
+   * leases), {@link RACK_SEALED_OBJECTS} (it keeps what it fetched and wrote
+   * between leases only sealed under its repository's key),
+   * {@link RACK_DATA_ORIGINS} (it fetches a data URL on any origin its
    * source's hello lists).
    */
   readonly features: readonly string[];

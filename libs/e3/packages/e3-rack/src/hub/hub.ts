@@ -24,8 +24,8 @@ import { StoreRackDispatch, bootPendingApproval, bundledE3Version, agentVersionA
 import { createRackRoutes, type RackLeaseSignal, type RackRunAsk, type RackRunRelay } from '../server/rack-routes.js';
 import { envManifestKey, envManifestName, type EnvIndexStore, type EnvLayerManifest } from '../server/env-publication.js';
 import { RackRegistrationType, RackSecurityPolicyType, type RackRegistration } from '../protocol/registration.js';
-import { RACK_DATA_ORIGINS, RACK_ENVIRONMENTS_OVER_TIER, RACK_LISTENER_IDLE_MS, RACK_PROTOCOL, RACK_RUNS, RACK_SCOPES_ENDED_MAX, RACK_SPLIT_SCOPES, rackScopesEndedFitting,
-  type RackReport } from '../protocol/rack-json.js';
+import { RACK_DATA_ORIGINS, RACK_ENVIRONMENTS_OVER_TIER, RACK_LISTENER_IDLE_MS, RACK_PROTOCOL, RACK_RUNS, RACK_SCOPES_ENDED_MAX, RACK_SEALED_OBJECTS, RACK_SPLIT_SCOPES,
+  rackScopesEndedFitting, type RackReport } from '../protocol/rack-json.js';
 import { describeRackReason, isFunctionLease, isLeaseEventV2, leaseInputs, leaseReserve, leaseTaskHash, rackEverHolds, readRackLeaseResources, readRackLeaseScope,
   readRackRun, type RackLeaseEvent, type RackLeaseScope, type RackRunEvent } from '../protocol/task-envelope.js';
 import { SessionLogsType } from '../protocol/session-data.js';
@@ -44,6 +44,7 @@ import { acquireHubLock, type HeldHubLock } from './lock.js';
 import { FairLeaseStore } from './fair-lease-store.js';
 import { SessionLeaseCoordinator, SessionProxyStorageBridge, type SessionEndpoint } from './session-bridge.js';
 import { RackLinkMeter } from './link-meter.js';
+import { RepoKeys } from './repo-keys.js';
 import { ScopeWrites } from './scope-writes.js';
 
 interface Session {
@@ -228,6 +229,12 @@ export interface RackHubOptions {
  * `data-origins` and lists them, and a rack whose report names the feature is
  * given its data URLs on each of them and the advertised origin in turn. Every
  * other rack is given them on the advertised origin alone.
+ *
+ * A rack whose report names `sealed-objects` keeps what it fetched only
+ * sealed: every lease it is granted carries its repository's object key,
+ * which the hub makes the first time it is asked for and keeps in its private
+ * home ({@link RepoKeys}), one for each repository alias, and in no lease, log
+ * or status. Every other rack is granted the same lease without one.
  * @example
  * const hub = new RackHub({ foreground: true });
  * if (await hub.start()) await hub.closed;
@@ -281,6 +288,8 @@ export class RackHub {
   private lock?: HeldHubLock;
   private identity!: FileMachineIdentityStore;
   private registry!: FileRackRegistry;
+  /** The repositories' object keys, for racks that keep what they fetched only sealed */
+  private keys!: RepoKeys;
   private config!: HubConfig;
   private bridge!: SessionProxyStorageBridge;
   /** Each rack's link, as the reads the hub serves it measure it, and what
@@ -450,6 +459,16 @@ export class RackHub {
   }
 
   /**
+   * The object key a rack's lease of a repository is granted with: the
+   * repository's, made and kept the first time it is asked for, for a rack
+   * whose last report names {@link RACK_SEALED_OBJECTS}; none for any other.
+   */
+  private objectKeyFor(rackId: string, repo: string): Promise<Uint8Array | undefined> {
+    if (this.reports.get(rackId)?.features.includes(RACK_SEALED_OBJECTS) !== true) return Promise.resolve(undefined);
+    return this.keys.keyFor(repo);
+  }
+
+  /**
    * Notes what a lease of a scope that feeds it wrote on its rack, as it
    * completes with success: its output, and every object it was given a
    * target for. Not of a rack the scope was never granted to, which keeps
@@ -593,6 +612,7 @@ export class RackHub {
       this.identity = new FileMachineIdentityStore(this.home);
       this.registry = new FileRackRegistry(this.home, this.now);
       await Promise.all([this.identity.getRackToken('startup'), this.registry.listRacks()]);
+      this.keys = await RepoKeys.open(this.home);
       this.bridge = new SessionProxyStorageBridge({ leases: this.leases, coordinator: this.coordinator,
         session: (repo, id) => this.endpoint(repo, id), owner: lock.record, now: this.now,
         subscribers: (repo, id) => {
@@ -1177,6 +1197,9 @@ export class RackHub {
       // A unit's lease carries its scope to a rack that keeps a scope's
       // outputs, which is told the scope's end with its next heartbeat
       splitScopes: { granted: (rackId, scope) => this.scopeGranted(rackId, scope), ended: (rackId) => this.scopesEndedFor(rackId) },
+      // Every lease carries its repository's key to a rack that keeps what it
+      // fetched only sealed, the key kept in the hub's home before the claim
+      objectKeys: { keyFor: (rackId, repo) => this.objectKeyFor(rackId, repo) },
       // A heartbeat that was read is of this protocol: what was wrong is not.
       // One of another boot is of a rack that rebooted
       onReport: async (rackId, report) => { await this.booted(rackId); return this.reported(rackId, report); },

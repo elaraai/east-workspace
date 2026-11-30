@@ -5,8 +5,8 @@
 
 import { it } from 'node:test';
 import assert from 'node:assert/strict';
-import { RACK_PHASE_MARKS, RACK_REASON_CODES, describeRackPhases, describeRackReason, leaseFits, leaseFitsRack, leaseReserve, readRackLeaseResources, readRackLeaseScope,
-  readRackPhases, readRackReason, readRackRetries } from './task-envelope.js';
+import { RACK_OBJECT_KEY_BYTES, RACK_PHASE_MARKS, RACK_REASON_CODES, describeRackPhases, describeRackReason, leaseFits, leaseFitsRack, leaseReserve, readRackLeaseObjectKey,
+  readRackLeaseResources, readRackLeaseScope, readRackPhases, readRackReason, readRackRetries, writeRackLeaseObjectKey } from './task-envelope.js';
 import { RACK_SCOPES_ENDED_MAX, readRackScopesEnded, readRackWaiting } from './rack-json.js';
 
 it('reads a result\'s reason for the fields it knows, keeps a code of a later release, and leaves out what it cannot read, refusing nothing', () => {
@@ -125,4 +125,27 @@ it('reads a lease\'s split scope and a heartbeat answer\'s ended scopes for what
   assert.deepEqual(readRackScopesEnded(JSON.stringify([id, 7, 'a/b', 'b'])), [id, 'b']);
   for (const none of [null, 'not json', '{"id":"a"}', '"a"']) assert.deepEqual(readRackScopesEnded(none), [], String(none));
   assert.equal(readRackScopesEnded(JSON.stringify(Array.from({ length: 2000 }, (_, i) => `s${i}`))).length, RACK_SCOPES_ENDED_MAX);
+});
+
+it('writes a repository\'s object key as one text of base64url, and reads only that text back, refusing nothing', () => {
+  // Keys made here, of bytes anyone can read: a test holds no secret
+  const key = Uint8Array.from({ length: RACK_OBJECT_KEY_BYTES }, (_, i) => i * 7);
+  const text = writeRackLeaseObjectKey(key);
+  assert.match(text, /^[A-Za-z0-9_-]{43}$/, 'base64url of 32 bytes, with no padding');
+  assert.deepEqual(readRackLeaseObjectKey(text), key);
+  // A key at an offset of a larger buffer is its own bytes
+  const within = new Uint8Array(RACK_OBJECT_KEY_BYTES + 8).fill(255);
+  within.set(key, 4);
+  assert.equal(writeRackLeaseObjectKey(within.subarray(4, 4 + RACK_OBJECT_KEY_BYTES)), text);
+  for (const size of [0, 31, 33]) assert.throws(() => writeRackLeaseObjectKey(new Uint8Array(size)), /32 bytes/, String(size));
+  // A key that does not read is none: the lease is the same work without it
+  const bytes = (size: number) => Buffer.from(Uint8Array.from({ length: size }, (_, i) => i)).toString('base64url');
+  // The last letter of 32 bytes carries two bits no byte holds: set, it names the same bytes, and is not the key's one text
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+  const unusedBitsSet = text.slice(0, -1) + alphabet[alphabet.indexOf(text.at(-1)!) + 1]!;
+  assert.deepEqual(new Uint8Array(Buffer.from(unusedBitsSet, 'base64url')), key, 'the same bytes, another text');
+  for (const none of [undefined, null, 7, key, [text], { key: text }, '', bytes(31), bytes(33), `${text}=`, Buffer.from(key).toString('base64'),
+    `${text.slice(0, 42)}+`, `${text.slice(0, 42)}/`, ` ${text}`, `${text} `, unusedBitsSet]) {
+    assert.equal(readRackLeaseObjectKey(none), undefined, String(none));
+  }
 });

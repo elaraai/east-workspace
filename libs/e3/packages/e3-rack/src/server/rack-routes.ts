@@ -41,7 +41,10 @@
  *   what it may be answered with (its offer);
  * - a lease is granted with its scope (a split task's execution, or a whole
  *   session's) only to a rack whose report names the feature, and the
- *   heartbeat's answer names the scopes of the rack's that ended.
+ *   heartbeat's answer names the scopes of the rack's that ended;
+ * - a lease is granted with its repository's object key only to a rack whose
+ *   report names `sealed-objects`, the key kept by the source and in no
+ *   stored lease.
  *
  * A rack token authenticates ONLY these routes — it is invisible to the
  * human `jwtAuthorizer`, so it can never reach the human/admin API.
@@ -110,7 +113,7 @@ import { MAX_LEASE_TARGETS, type RackLeaseStore, type RackLeaseRecord } from '..
 import type { RackInlineRoom, RackStorageBridge } from './storage-bridge.js';
 import { envLayerBlobKey, type EnvIndexStore, type EnvLayerManifest } from './env-publication.js';
 import { isFunctionLease, isLeaseEventV2, isRunLease, leaseFits, leaseReserve, leaseRun, readRackLeaseResources, readRackLeaseScope, readRackReason, readRackRetries,
-  type RackLeaseEvent, type RackLeaseResources, type RackLeaseResult, type RackLeaseScope } from '../protocol/task-envelope.js';
+  writeRackLeaseObjectKey, type RackLeaseEvent, type RackLeaseResources, type RackLeaseResult, type RackLeaseScope } from '../protocol/task-envelope.js';
 import { DEFAULT_HEALTHY_WINDOW_MS, DEFAULT_VISIBILITY_MS, heartbeatCapacity, leaseRefusal } from './dispatch.js';
 import { backendLeaseCoordinator, type LeaseCoordinator } from '../lease/coordinator.js';
 import {
@@ -255,11 +258,39 @@ export interface RackRouteOptions {
    */
   splitScopes?: RackSplitScopes;
   /**
+   * The source's repositories' object keys (`RackLeaseEvent.objectKey`):
+   * which rack is granted a lease with its repository's key. Absent, every
+   * lease is granted without one.
+   */
+  objectKeys?: RackObjectKeys;
+  /**
    * The asks of the source's run leases (`RACK_RUNS`), which their racks
    * poll, answer and send logs for (`/api/rack/run/*`). Absent, the source
    * leases no rack run, and those routes refuse.
    */
   runs?: RackRunRelay;
+}
+
+/**
+ * Where a source keeps a key for each of its repositories, for the racks that
+ * keep what they fetched only sealed (`RACK_SEALED_OBJECTS`): every lease
+ * such a rack is granted carries its repository's key, which no stored lease
+ * holds.
+ */
+export interface RackObjectKeys {
+  /**
+   * The key a rack's lease of a repository is granted with, made the first
+   * time it is asked for and kept by the source before it is answered; none
+   * for a rack whose report does not name `sealed-objects`. Asked under the
+   * lease's fence before the lease is claimed, so a key that cannot be kept
+   * claims nothing.
+   *
+   * @param rackId - The rack that claims the lease
+   * @param repo - The lease's repository
+   * @returns The key's `RACK_OBJECT_KEY_BYTES` bytes, or undefined to grant
+   *   the lease without one
+   */
+  keyFor(rackId: string, repo: string): Promise<Uint8Array | undefined>;
 }
 
 /** An ask of a run lease, as its rack is given it. */
@@ -499,12 +530,14 @@ export function createRackRoutes(
   const app = new Hono<RackEnv>();
   /** A lease's event as the rack that claimed it is granted it: with its
    *  split scope only where the source keeps the rack's scopes and the rack
-   *  takes them, so an agent that does not is never told one. */
-  const grantedEvent = (event: RackLeaseEvent, rackId: string): RackLeaseEvent => {
-    if (event.scope === undefined) return event;
-    const { scope: named, ...unscoped } = event;
-    const scope = readRackLeaseScope(named);
-    return scope !== undefined && options?.splitScopes?.granted(rackId, scope) === true ? { ...unscoped, scope } : unscoped;
+   *  takes them, so an agent that does not is never told one; and with its
+   *  repository's object key only where the source gave one for the rack,
+   *  never a key a stored event holds. */
+  const grantedEvent = (event: RackLeaseEvent, rackId: string, objectKey: Uint8Array | undefined): RackLeaseEvent => {
+    const { scope: named, objectKey: _stored, ...work } = event;
+    const scope = named === undefined ? undefined : readRackLeaseScope(named);
+    const scoped = scope !== undefined && options?.splitScopes?.granted(rackId, scope) === true;
+    return { ...work, ...(scoped && { scope }), ...(objectKey !== undefined && { objectKey: writeRackLeaseObjectKey(objectKey) }) };
   };
 
   const auth = createRackAuth(identityStore, settingsStore, now);
@@ -728,6 +761,16 @@ export function createRackRoutes(
             || (security?.requireStartApproval === true
               && !(claimRack.approvedBootId.type === 'some' && equalString(claimRack.approvedBootId.value, bootId)))) return null;
           if (options?.canClaim !== undefined && !(await options.canClaim(claimRack, current, offer))) return null;
+          // The repository's key, for a rack that keeps what it fetched only
+          // sealed: kept by the source before the lease is claimed, so a key
+          // that cannot be kept claims nothing, and the lease waits
+          let objectKey: Uint8Array | undefined;
+          try {
+            objectKey = await options?.objectKeys?.keyFor(rackId, current.repo);
+          } catch (err) {
+            console.warn(`rack lease ${candidate.leaseId}: its repository's object key could not be kept: ${messageOf(err)}`);
+            return unavailable('The repository\'s object key could not be kept');
+          }
           // A task or unit lease's claim runs an attempt, which the cloud
           // records: the rack cannot (#214). A call's and a run's run none
           const attempt = isFunctionLease(candidate.event) || isRunLease(candidate.event) ? undefined : { executionId: uuidv7(), startedAtMs: now() };
@@ -757,7 +800,7 @@ export function createRackRoutes(
               leaseId: claimed.leaseId,
               tier: claimed.tier,
               computeSize: claimed.computeSize ?? 'serverless',
-              eventJson: JSON.stringify(grantedEvent(claimed.event, rackId)),
+              eventJson: JSON.stringify(grantedEvent(claimed.event, rackId, objectKey)),
               visibilityDeadline: new Date(claimed.visibilityDeadlineMs!),
             });
             // Source wall-clock queue time only; never mix clocks across the network.

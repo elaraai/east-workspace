@@ -16,8 +16,8 @@ import { RackEnrollRequestType, RackEnrollResponseType, RackLeaseRequestType, Ra
   RackHeartbeatRequestType, RackHeartbeatResponseType, RackExtendRequestType,
   RackWatchRequestType, RackWatchResponseType, RACK_WATCH_MAX_LEASES,
   RackCompleteRequestType, RackCompleteResponseType, RackStorageRequestType, RackStorageResponseType,
-  RackLogsRequestType, RACK_CALL_VALUE_OBJECTS, RACK_PROTOCOL, RACK_PROTOCOL_HEADER, RACK_TRANSFERS_AT_ONCE, readRackHello, readRackRefusal,
-  type RackLeaseRef, type RackLeaseResult } from '../protocol/index.js';
+  RackLogsRequestType, RACK_CALL_VALUE_OBJECTS, RACK_OBJECT_KEY_BYTES, RACK_PROTOCOL, RACK_PROTOCOL_HEADER, RACK_SEALED_OBJECTS, RACK_TRANSFERS_AT_ONCE, readRackHello,
+  readRackLeaseObjectKey, readRackRefusal, type RackLeaseEvent, type RackLeaseRef, type RackLeaseResult } from '../protocol/index.js';
 import { detachedSpecToWire } from '../runner-event.js';
 
 /** Supplies a fresh real-listener control plane for each protocol case. */
@@ -84,19 +84,24 @@ export function rackProtocolSuite(label: string, setup: () => Promise<RackProtoc
       assert.notEqual(body.message, '');
       return body.message;
     };
-    const enroll = async (enrollmentToken?: string, ready = true) => {
+    // A rack's report names the features given: none unless a case says which
+    const enroll = async (enrollmentToken?: string, ready = true, features: readonly string[] = []) => {
       const enrolled = await success(await raw('enroll', RackEnrollRequestType, {
         enrollmentToken: enrollmentToken ?? await f.mintEnrollmentToken(), hostInfo: { label: 'contract', tiers: ['node'], capacity: 1n, agentVersion: `0.5.0+e3.${E3_RACK_VERSION}` },
       }), RackEnrollResponseType);
-      if (ready) await success(await heartbeat(enrolled.rackToken), RackHeartbeatResponseType);
+      if (ready) await success(await heartbeat(enrolled.rackToken, [], features), RackHeartbeatResponseType);
       return enrolled;
     };
     const offer = JSON.stringify({ cores: 1, memoryBytes: 2 ** 40, gpus: 0 });
     const claim = (token: string) => raw('lease', RackLeaseRequestType, { tiers: ['node'], bootId: 'contract-boot', offer }, token);
-    const heartbeat = (token: string, runningLeases: RackLeaseRef[] = []) => raw('heartbeat', RackHeartbeatRequestType, {
+    const heartbeat = (token: string, runningLeases: RackLeaseRef[] = [], features: readonly string[] = []) => raw('heartbeat', RackHeartbeatRequestType, {
       healthy: true, freeCapacity: 1n, runningLeases, bootId: 'contract-boot', cacheBytes: 0n, agentVersion: `0.5.0+e3.${E3_RACK_VERSION}`,
-      report: JSON.stringify({ features: [] }),
+      report: JSON.stringify({ features }),
     }, token);
+    /** A call's lease of a repository, of a program by its hash, which a claim reads nothing of: it records no attempt. */
+    const call = (of: string, program: string) => f.dispatch.createLease({ version: 2, workspace: 'dev', taskName: 'fn:contract', e3Version: E3_RACK_VERSION, program,
+      closure: { hashes: [program] }, runnerEvent: { mode: 'run-detached', repo: of, launchId: uuidv7(), timeoutMs: 60000, spec: detachedSpecToWire({ bodyIr: new Uint8Array(),
+        args: [], runner: variant('east_node', { platforms: [], decode: variant('lazy', null) }), limits: { timeoutMs: 60000, maxResultBytes: 1024, maxLogBytes: 1024 } }) } }, 'node');
     const create = async () => {
       const hash = await f.seedObject(repo, encodeBeast2For(StringType)('input'));
       return f.dispatch.createLease({ version: 2, workspace: 'dev', taskName: 'contract', e3Version: E3_RACK_VERSION,
@@ -104,7 +109,7 @@ export function rackProtocolSuite(label: string, setup: () => Promise<RackProtoc
     };
     const complete = (token: string, leaseId: string, result: RackLeaseResult = { taskName: 'contract', status: 'failed', state: 'failed', exitCode: 1 }) =>
       raw('complete', RackCompleteRequestType, { repo, leaseId, resultJson: JSON.stringify(result), outputUploadId: none, inlineOutput: none }, token);
-    return { ...f, repo, request, raw, success, refusal, enroll, claim, heartbeat, create, complete };
+    return { ...f, repo, request, raw, success, refusal, enroll, claim, heartbeat, create, call, complete };
   };
   void describe(`rack protocol (${label})`, () => {
     void it('says what it speaks to anyone who asks, in JSON, before any credential', async (t) => {
@@ -156,6 +161,23 @@ export function rackProtocolSuite(label: string, setup: () => Promise<RackProtoc
       for (const [peer, allowed] of [[winner, true], [loser, false]] as const) {
         assert.equal(await f.success(await f.raw('lease/extend', RackExtendRequestType, { repo: f.repo, leaseId: lease.leaseId }, peer.rackToken), BooleanType), allowed);
       }
+    });
+    void it('grants a rack whose report names sealed-objects its repository\'s object key with every lease, another for another repository, and a rack that does not none', async (t) => {
+      const f = await fixture(t);
+      const seals = await f.enroll(undefined, true, [RACK_SEALED_OBJECTS]);
+      const plain = await f.enroll();
+      const keyOf = async (token: string, leaseId: string): Promise<string | undefined> => {
+        const grant = await f.success(await f.claim(token), RackLeaseGrantType);
+        assert.equal(grant.leaseId, leaseId);
+        return (JSON.parse(grant.eventJson) as RackLeaseEvent).objectKey;
+      };
+      const one = await keyOf(seals.rackToken, (await f.create()).leaseId);
+      assert.equal(readRackLeaseObjectKey(one)?.byteLength, RACK_OBJECT_KEY_BYTES, 'a task\'s lease carries its repository\'s key');
+      assert.equal(await keyOf(seals.rackToken, (await f.call(f.repo, 'c'.repeat(64))).leaseId), one, 'every lease of the repository the same key');
+      const another = await keyOf(seals.rackToken, (await f.call(`${f.repo}-b`, 'd'.repeat(64))).leaseId);
+      assert.equal(readRackLeaseObjectKey(another)?.byteLength, RACK_OBJECT_KEY_BYTES);
+      assert.notEqual(another, one, 'another repository, another key');
+      assert.equal(await keyOf(plain.rackToken, (await f.call(f.repo, 'e'.repeat(64))).leaseId), undefined, 'a rack that does not name the feature is granted none');
     });
     void it('requires a ready heartbeat even when enrollment declares capacity', async (t) => {
       const f = await fixture(t); const a = await f.enroll(undefined, false); await f.create();

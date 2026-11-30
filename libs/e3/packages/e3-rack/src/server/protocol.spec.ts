@@ -4,6 +4,7 @@
  */
 
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,7 +13,8 @@ import { once } from 'node:events';
 import { createAdaptorServer } from '@hono/node-server';
 import { LocalStorage, processOwner, repoInit } from '@elaraai/e3-core';
 import { InMemoryMachineIdentityStore, generateEnrollmentToken, InMemoryRackRegistry,
-  InMemoryRackLeaseStore, InMemoryLeaseCoordinator, RACK_CALL_VALUE_OBJECTS, StoreRackDispatch, createRackRoutes } from '@elaraai/e3-rack';
+  InMemoryRackLeaseStore, InMemoryLeaseCoordinator, RACK_CALL_VALUE_OBJECTS, RACK_OBJECT_KEY_BYTES, RACK_SEALED_OBJECTS, StoreRackDispatch, createRackRoutes,
+  type RackReport } from '@elaraai/e3-rack';
 import { InMemoryRackStorageBridge, RecordingLogStore, rackProtocolSuite, type RackProtocolFixture } from '@elaraai/e3-rack/testing';
 import { sessionAttempts } from '../client/session-attempts.js';
 
@@ -39,7 +41,17 @@ const host = (callValueObjects: boolean) => async (): Promise<RackProtocolFixtur
     const owner = await processOwner(); const attempts = { ...sessionAttempts(storage, repo, () => owner), logs };
     const coordinator = new InMemoryLeaseCoordinator();
     const dispatch = new StoreRackDispatch(leases, registry, { now, coordinator, endings: { stopped: attempts.stopped, writes: bridge } });
-    const app = createRackRoutes(identities, registry, leases, bridge, attempts, { now, coordinator, leaseWindowMs: 20, pollIntervalMs: 5, callValueObjects });
+    // A key for each repository, made here, for a rack whose last report names sealed-objects
+    const sealing = new Set<string>();
+    const keys = new Map<string, Uint8Array>();
+    const objectKeys = { keyFor: (rackId: string, of: string) => {
+      if (!sealing.has(rackId)) return Promise.resolve(undefined);
+      const key = keys.get(of) ?? new Uint8Array(randomBytes(RACK_OBJECT_KEY_BYTES));
+      keys.set(of, key);
+      return Promise.resolve(key);
+    } };
+    const onReport = (rackId: string, report: RackReport) => { if (report.features.includes(RACK_SEALED_OBJECTS)) sealing.add(rackId); else sealing.delete(rackId); };
+    const app = createRackRoutes(identities, registry, leases, bridge, attempts, { now, coordinator, leaseWindowMs: 20, pollIntervalMs: 5, callValueObjects, objectKeys, onReport });
     const listener = createAdaptorServer({ fetch: app.fetch }); assert(listener instanceof Server); server = listener;
     server.listen(0, '127.0.0.1'); await once(server, 'listening');
     const address = server.address(); assert(address && typeof address !== 'string');
