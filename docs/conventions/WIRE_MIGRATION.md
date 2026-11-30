@@ -2064,27 +2064,35 @@ Each wire changed under this rule, with the kind it is.
     already, gains an optional `objectKey` (`RackLeaseEvent.objectKey`: 32
     bytes, base64url with no padding, read with `readRackLeaseObjectKey`),
     the same for every lease of a repository and another for each other; a
-    rack's report names the feature `sealed-objects` (`RACK_SEALED_OBJECTS`).
+    rack's report and a source's hello name the feature `sealed-objects`
+    (`RACK_SEALED_OBJECTS`), and a rack honours a key only from a source whose
+    hello names it.
     No BEAST2 struct of rack protocol 3 changes, so the rack protocol and the
     lease event's version keep their numbers and the wire golden its bytes: a
     source adds the key as it grants a lease, only to a rack whose report
     names the feature (the routes' `objectKeys`), and never grants one a
     stored event holds. An agent from before the feature is granted the same
-    lease without a key; an agent that names it, under a source from before
-    it, is granted none, and keeps nothing between tasks. A poll from a boot
-    the rack's registration has not heard from yet is granted none. A source
+    lease without a key. A source from before the feature names none in its
+    hello, and stores and forwards whatever a submitter put in an event, an
+    `objectKey` among them: an agent that names the feature honours no key
+    from it, and keeps nothing between tasks. A poll from a boot the rack's
+    registration has not heard from yet is granted none, and a source keeps
+    each report with the boot of the heartbeat that carried it (the routes'
+    `onReport` is told that boot). A source
     whose host cannot keep the key, or gives one that is not 32 bytes, answers
     the poll `503 source-unavailable` and claims nothing. The shared protocol
     suite gains a case for it, which every host of the routes passes by giving
-    its routes `objectKeys`, and which plants a key in a stored lease that no
-    grant may carry; its fixture may name a second repository
-    (`otherRepo`).
+    its routes `objectKeys` (which names the feature in its hello), and which
+    plants a key in a stored lease that no grant may carry; the case is
+    unconditional, so a host that runs the suite gives keys from the release
+    that adopts this one, and its fixture names `sealed-objects` among its
+    features and may name a second repository (`otherRepo`).
   - Stored state of no repository: a hub's private home gains a file,
     `repo-keys.beast2` (`RepoKeysFileType`, a `Dict<String, Blob>` of
     repository alias to key, in the envelope every hub state file has,
-    written atomically, its staged file made at 0600 before it is renamed, as
-    every hub state file now is), which the hub alone reads and writes. A hub
-    without it has no keys, and makes each the first time it is asked for, so
-    no step ships. A file it cannot read stops the hub starting, naming the
-    file and that removing it costs only what racks kept sealed. An earlier
-    release ignores the file.
+    written atomically, its staged file made at 0600 and its bytes synced
+    before it is renamed, as every hub state file now is on POSIX), which the
+    hub alone reads and writes. A hub without it has no keys, and makes each
+    the first time it is asked for, so no step ships. A file it cannot read
+    stops the hub starting, naming the file and that removing it costs only
+    what racks kept sealed. An earlier release ignores the file.

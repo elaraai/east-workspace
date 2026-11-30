@@ -243,7 +243,8 @@ keeps it only sealed, under a key this machine holds:
   unit's, a call's or a run's, carries its repository's key (`event.objectKey`).
   The hub adds it as it grants the lease: no lease it keeps holds it, and no
   log, status or session shows it. A rack that does not name the feature is
-  granted the same lease without one.
+  granted the same lease without one. The hub's hello names the feature too,
+  and a rack takes a key only from a source whose hello does.
 - **What the rack does with it.** It keeps what it fetched or wrote of the
   repository only so that the key is needed to read it; holds the key in
   memory while a lease of the repository runs, and forgets it when the lease
@@ -254,9 +255,10 @@ keeps it only sealed, under a key this machine holds:
 - **Making every kept copy useless.** Stop the hub and remove
   `repo-keys.beast2`: no rack can open what it kept of any repository, and the
   next grant makes new keys. A rack's own bounds on what it keeps, and for how
-  long, apply besides. A file the hub cannot read (cut short by a power loss,
-  say) stops it starting, naming the file: removing it costs only the racks'
-  kept copies.
+  long, apply besides. A repository's key is shared by every rack it was
+  given to, so removing a rack (`e3 rack remove`) does not make what it kept
+  unreadable: only removing the key does. A file the hub cannot read stops it
+  starting, naming the file: removing it costs only the racks' kept copies.
 
 ## Select work
 
@@ -997,8 +999,9 @@ with a release:
 
 - **Hello.** `GET /api/rack/hello` answers anyone who reaches the listener,
   before any credential, in JSON: `{ "protocol": 3, "e3": "<release>",
-  "limits": { "transfersAtOnce": 32 }, "features": ["call-value-objects", "tier-manifests", "inline-objects"] }`. An
-  agent asks it before it spends an enrollment token. `features` names what the
+  "limits": { "transfersAtOnce": 32 }, "features": ["call-value-objects",
+  "tier-manifests", "inline-objects", "sealed-objects"] }`. An agent asks it
+  before it spends an enrollment token. `features` names what the
   source takes beyond the protocol: a source from before it names none, and an
   entry a reader does not know, a word or of another form, is passed over. A
   hub configured with data origins also names `data-origins`
@@ -1082,11 +1085,15 @@ is answered `503 source-unavailable`), keeps it in no stored lease, and never
 grants one a stored event holds. Only a poll from the boot the rack's last
 report a source keeps came from is granted a key: an agent restarted, and not
 yet heard from, is granted none until its first heartbeat has been taken in.
-Such an agent keeps nothing of a lease past it but what that key seals, holds
-the key only while the lease runs, and writes, sends and gives it to no one.
-Every other agent is granted the same lease without a key; an agent that
-names the feature, under a source from before it, is granted none, and keeps
-nothing between tasks.
+A source that gives keys names `sealed-objects` in its hello too, and an
+agent honours a key only from a source whose hello names it: a source from
+before the feature stores and forwards whatever a submitter put in an event,
+an `objectKey` among them, which is no key of the source's. Such an agent
+keeps nothing of a lease past it but what that key seals, holds the key only
+while the lease runs, and writes, sends and gives it to no one. Every other
+agent is granted the same lease without a key; an agent that names the
+feature, under a source whose hello does not, keeps nothing between tasks,
+whatever its leases' events say.
 
 An agent that composes environments reports the feature `environments` and its
 `target`, the platform it runs them on as e3-core names one
