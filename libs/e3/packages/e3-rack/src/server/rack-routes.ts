@@ -176,9 +176,10 @@ export interface RackRouteOptions {
    * ({@link RACK_MANIFESTS_WANTED_HEADER}): the rack sends their text with its
    * next heartbeat, and the digest alone of every other. `bootId` is the
    * boot the heartbeat came from, by which a host keeps the report: read
-   * back from the registration it could be a later heartbeat's.
+   * back from the registration it could be a later heartbeat's, so it is
+   * always given.
    */
-  onReport?: (rackId: string, report: RackReport, bootId?: string) => readonly string[] | void | Promise<readonly string[] | void>;
+  onReport?: (rackId: string, report: RackReport, bootId: string) => readonly string[] | void | Promise<readonly string[] | void>;
   /** Told a rack asked in another protocol, or named none, and was refused:
    *  what its request named. */
   onIncompatible?: (rackId: string, protocol: string | undefined) => void | Promise<void>;

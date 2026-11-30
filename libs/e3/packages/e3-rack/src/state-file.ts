@@ -45,9 +45,12 @@ export async function readStateFile(file: string): Promise<Uint8Array | null> {
  * beside it and renamed over it. On POSIX the staged file is made at 0600 and
  * renamed only once it is, so the value (a TLS private key, a repository's
  * object key) is never in a file anyone else could read, whatever the umask
- * or a crash. Its bytes are synced before the rename, so a power loss leaves
- * the file as it was or whole, never cut short or empty (its directory is not
- * synced: the rename itself may be lost, and the file then as it was before).
+ * or a crash. Its bytes are synced before the rename (`fsync`): on Linux a
+ * power cut then leaves the file as it was or whole, never cut short or
+ * empty; on macOS a plain `fsync` does not flush the drive's own cache, so a
+ * power cut may still lose the bytes. Its directory is not synced, so the
+ * rename itself may be lost and the file be as it was before. On Windows the
+ * write is not synced at all.
  * `beforeRename` is told the staged file as it is about to be renamed
  * (tests). @internal
  */

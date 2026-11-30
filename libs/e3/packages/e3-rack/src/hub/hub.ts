@@ -362,9 +362,9 @@ export class RackHub {
    *   is asked for it.
    * @param boot - The boot the report's heartbeat came from, kept with it
    */
-  private reported(rackId: string, report: RackReport, boot: string | undefined): string[] {
+  private reported(rackId: string, report: RackReport, boot: string): string[] {
     this.reports.set(rackId, report);
-    if (boot === undefined) this.reportBoots.delete(rackId); else this.reportBoots.set(rackId, boot);
+    this.reportBoots.set(rackId, boot);
     this.problems.delete(rackId);
     for (const [tier, said] of Object.entries(report.tiers ?? {})) {
       if (said.manifest === undefined || this.tierManifests.has(said.digest)) continue;
@@ -1220,10 +1220,10 @@ export class RackHub {
       // A heartbeat that was read is of this protocol: what was wrong is not.
       // One of another boot is of a rack that rebooted
       onReport: async (rackId, report, bootId) => {
-        const registered = await this.booted(rackId);
+        await this.booted(rackId);
         // The report is kept with the boot its own heartbeat came from, never
         // one read back after an await, which a later heartbeat may have written
-        return this.reported(rackId, report, bootId ?? registered);
+        return this.reported(rackId, report, bootId);
       },
       // Said once in the log, and for as long as it holds in the status.
       onIncompatible: (rackId, named) => {
