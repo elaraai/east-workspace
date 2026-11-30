@@ -27,7 +27,7 @@ import {
 } from '@elaraai/e3-types';
 import { OBJECT_CONCURRENCY, eachAtMost } from './concurrency.js';
 import { taskInputRead } from './dataset-open.js';
-import { checkVersionConsistency, inputVersionVector, keypathToRefPath } from './dataset-refs.js';
+import { inputVersionVector, keypathToRefPath, mergeVersionVectors } from './dataset-refs.js';
 import {
   executionGetOutput,
   inputsHash,
@@ -723,7 +723,8 @@ export async function dataflowPredict(
   ws: string,
   options: { readonly force?: boolean | readonly string[]; readonly filter?: string } = {},
 ): Promise<DataflowPrediction> {
-  return predictOver(storage, repo, ws, await dataflowGetGraph(storage, repo, ws), options);
+  const { answered, unanswered, waiting } = await predictOver(storage, repo, ws, await dataflowGetGraph(storage, repo, ws), options);
+  return { answered, unanswered, waiting };
 }
 
 /**
@@ -747,7 +748,10 @@ async function predictionRefs(
 
 /** The prediction of {@link dataflowPredict}, over the workspace's graph as
  *  the caller read it, and the refs {@link predictionRefs} reads unless the
- *  caller read them. */
+ *  caller read them; with the levels it decided, in dependency order. Given
+ *  `stop`, it asks it before each level, and decides no more levels once it
+ *  answers true: the levels decided are closed under their dependencies, and
+ *  the tasks left are `undecided`. */
 async function predictOver(
   storage: StorageBackend,
   repo: string,
@@ -755,7 +759,8 @@ async function predictOver(
   graph: DataflowGraph,
   options: { readonly force?: boolean | readonly string[]; readonly filter?: string },
   read?: ReadonlyMap<string, DatasetRef>,
-): Promise<DataflowPrediction> {
+  stop?: () => boolean,
+): Promise<DataflowPrediction & { readonly levels: readonly (readonly string[])[]; readonly undecided: readonly string[] }> {
   const filter = options.filter ?? null;
   if (filter !== null && !graph.tasks.some((task) => task.name === filter)) throw new TaskNotFoundError(filter);
   const runSet = filter === null ? null : dataflowGetDependencyClosure(graph, filter);
@@ -808,7 +813,9 @@ async function predictOver(
   // so they are decided side by side, at most OBJECT_CONCURRENCY at once,
   // and their decisions recorded in the graph's order, whatever the timing.
   let left = tasks.map((task) => task.name);
+  const levels: string[][] = [];
   while (left.length > 0) {
+    if (stop?.() === true) break;
     const ready = left.filter((name) => byName.get(name)!.dependsOn.every((dep) => !byName.has(dep) || decided.has(dep)));
     if (ready.length === 0) throw new DataflowError(`the graph has a cycle among ${left.map((name) => `'${name}'`).join(', ')}`);
     const decisions = new Map<string, Decision>();
@@ -852,6 +859,7 @@ async function predictOver(
         overlay.set(outputOf.get(name)!, MADE_IN_THE_RUN);
       }
     }
+    levels.push(ready);
     const done = new Set(ready);
     left = left.filter((name) => !done.has(name));
   }
@@ -861,12 +869,44 @@ async function predictOver(
     answered: new Map(inOrder('answered').map((name) => [name, answered.get(name)!])),
     unanswered: inOrder('unanswered'),
     waiting: inOrder('waiting'),
+    levels,
+    undecided: left,
   };
 }
 
 // =============================================================================
 // Outputs the cache serves
 // =============================================================================
+
+/**
+ * How long {@link restoreCachedOutputs} goes on deciding levels, in ms: 30 s.
+ *
+ * @remarks
+ * Each dependency level costs a call of the store, one after another, so a
+ * deep graph on a store whose calls cross a network costs its depth in round
+ * trips: about 3,000 levels at 10 ms a call. What is not decided in time is
+ * left for the next run, which decides it as it would have anyway, so the
+ * bound costs nothing but how early an output is set. It keeps what a deploy
+ * adds well inside the time a host gives a deploy job, and is long enough for
+ * every graph but the deepest to be kept whole.
+ */
+export const KEEP_OUTPUTS_MS = 30_000;
+
+/** What {@link restoreCachedOutputs} kept. */
+export interface OutputsKept {
+  /** The tasks whose outputs it set, in dependency order: a level at a time,
+   *  each level in the graph's order. */
+  readonly tasks: readonly string[];
+  /** How many tasks it left for the next run to decide, which it would have
+   *  decided had it gone on: those of the levels after its time ran out
+   *  ({@link KEEP_OUTPUTS_MS}), those it would have kept had a write not
+   *  failed, and every task of the graph when a read failed (none when the
+   *  graph itself did not read). */
+  readonly left: number;
+  /** Why it stopped short — its time ran out, or what failed — or `null` when
+   *  it decided every task and wrote every output it kept. */
+  readonly stopped: string | null;
+}
 
 /**
  * Sets the output of each task the execution cache serves, as a run started
@@ -880,35 +920,46 @@ async function predictOver(
  * inputs changed is left unset for the next run, and so is every task below
  * it.
  *
- * In dependency order, each answered task's output is written with its inputs'
- * merged version vector, as a run's cache hit writes it
- * (`stepApplyTreeUpdate`, which writes through `workspaceSetDatasetByHash`, as
- * this does): a root input's vector names the input itself, at the hash a
- * run's snapshot takes for it (its version vector's own entry, or its hash),
- * and a task output's is the one written for it here. A task is skipped when
- * a task it depends on was not set, or when its inputs' vectors disagree. A
- * run started afterwards finds each output it set holding the cached output,
- * and serves the task from its own check of the cache. A level's writes go
- * side by side, at most OBJECT_CONCURRENCY at once; which outputs are set,
- * and the order they are answered in, do not depend on the timing.
+ * It decides the levels of the graph first, then writes every output it keeps,
+ * at most OBJECT_CONCURRENCY at once. Each is written with its inputs' merged
+ * version vector, as a run's cache hit writes it (`stepApplyTreeUpdate`, which
+ * writes through `workspaceSetDatasetByHash`, as this does): a root input's
+ * vector names the input itself, at the hash a run's snapshot takes for it
+ * (its version vector's own entry — a record's commit — or its hash), and a
+ * task output's is the merge of its own task's inputs'. Every vector comes
+ * from the one read of the refs, so the outputs written, and their order, do
+ * not depend on the timing.
+ *
+ * It decides no more levels once {@link KEEP_OUTPUTS_MS} has passed, and
+ * writes what it decided: the levels decided are closed under their
+ * dependencies, so each output written is still one a run would take. A
+ * write that fails stops the writes not yet started; each output written
+ * before it is one a run would take, since an output below one left unset is
+ * the cached output of a task whose inputs the run makes again as they were.
+ * A read that fails leaves every output unset. Whatever stops it, it
+ * answers what it kept, how many tasks it left, and why it stopped, and
+ * never throws: what it keeps only sets early what the next run sets anyway.
  *
  * It reads and writes through the storage backend alone, and the workspace's
- * refs must not move while it does: a deploy calls it holding the workspace
- * exclusively. What it costs, in calls of the store:
+ * refs must not move while it does: the caller holds the workspace
+ * exclusively, as a deploy does. What it costs, in calls of the store:
  *
  * - once: the workspace's record, the package and its task objects (each
  *   once per process), and every ref it reads — each task's output and each
  *   input no task makes — in one call (`DatasetRefStore.readMany`), from
  *   which each root input's version vector is taken too;
  * - per dependency level: one read of the latest attempt of every task in
- *   it that reaches the cache (`RefStore.executionGetLatestMany`);
- * - per task kept: its share of its level's read, and one ref write;
+ *   it that reaches the cache (`RefStore.executionGetLatestMany`), the
+ *   levels one after another;
+ * - per task kept: its share of its level's read, and one ref write, the
+ *   writes sixteen at a time;
  * - per task not kept: its share of its level's read when it reaches the
- *   cache, and nothing when it waits or sits below one not kept. After a
- *   deploy's wipe no output ref holds a value, so no task's attempts are
- *   listed: a task whose latest attempt is not a success is not kept, as a
- *   run would execute it. Called where an output ref holds a value, such a
- *   task's attempts are read in one call ({@link dataflowPredict});
+ *   cache, and nothing when it waits or sits below one not kept. A task whose
+ *   latest attempt is not a success, and whose output ref holds a value —
+ *   none after a deploy's wipe, unless the package carries its outputs, as one
+ *   a workspace's export made does — has its attempts read in one call
+ *   (`RefStore.executionListAttempts`), every attempt the history keeps, the
+ *   store having no read of an identity's latest success alone;
  * - a task that reads an index of a record: the index's manifest.
  *
  * Those are the reads a run started at once would make to take the same
@@ -917,59 +968,81 @@ async function predictOver(
  * @param storage - Storage backend
  * @param repo - Repository identifier
  * @param ws - Workspace name
- * @returns The tasks whose outputs it set, in dependency order: a level at a
- *   time, each level in the graph's order
- * @throws {WorkspaceNotFoundError} If workspace doesn't exist
- * @throws {WorkspaceNotDeployedError} If workspace has no package deployed
+ * @param now - The clock its time is measured by, in ms
+ * @returns What it kept
+ * @internal
  */
-export async function restoreCachedOutputs(storage: StorageBackend, repo: string, ws: string): Promise<string[]> {
-  const graph = await dataflowGetGraph(storage, repo, ws);
-  const refs = await predictionRefs(storage, repo, ws, graph.tasks);
-  const { answered } = await predictOver(storage, repo, ws, graph, {}, refs);
-  if (answered.size === 0) return [];
+export async function restoreCachedOutputs(
+  storage: StorageBackend,
+  repo: string,
+  ws: string,
+  now: () => number = () => Date.now(),
+): Promise<OutputsKept> {
+  const started = now();
+  const messageOf = (err: unknown): string => err instanceof Error ? err.message : String(err);
+  let graph: DataflowGraph;
+  try {
+    graph = await dataflowGetGraph(storage, repo, ws);
+  } catch (err) {
+    return { tasks: [], left: 0, stopped: messageOf(err) };
+  }
+  let refs: ReadonlyMap<string, DatasetRef>;
+  let prediction: Awaited<ReturnType<typeof predictOver>>;
+  try {
+    refs = await predictionRefs(storage, repo, ws, graph.tasks);
+    prediction = await predictOver(storage, repo, ws, graph, {}, refs, () => now() - started >= KEEP_OUTPUTS_MS);
+  } catch (err) {
+    return { tasks: [], left: graph.tasks.length, stopped: messageOf(err) };
+  }
+  const { answered, levels, undecided } = prediction;
+  const stopped = undecided.length === 0 ? null : `its ${KEEP_OUTPUTS_MS / 1000} s ran out`;
 
   const byName = new Map(graph.tasks.map((task) => [task.name, task]));
   const made = new Set(graph.tasks.map((task) => task.output));
   /** Each dataset's version vector as a run takes it: a root input's names
    *  the input at the hash the run's snapshot takes for it
-   *  (`snapshotInputVersions`), and a task output's is the one written for it
-   *  here. */
+   *  (`snapshotInputVersions`), and a task output's is the one worked out for
+   *  it here. An answered task's inputs are all assigned, and each task above
+   *  it answered, so each has one. */
   const versions = new Map<string, VersionVector>();
-  const vectorOf = (keypath: string): VersionVector | undefined => {
-    if (made.has(keypath)) return versions.get(keypath);
-    const ref = refs.get(keypathToRefPath(keypath));
-    return ref?.type === 'value' ? inputVersionVector(keypath, ref.value.versions.get(keypath) ?? ref.value.hash) : undefined;
+  const vectorOf = (keypath: string): VersionVector => {
+    if (made.has(keypath)) return versions.get(keypath)!;
+    const ref = refs.get(keypathToRefPath(keypath))!;
+    if (ref.type !== 'value') throw new Error(`the input ${keypath} of a task the cache answers holds no value`);
+    return inputVersionVector(keypath, ref.value.versions.get(keypath) ?? ref.value.hash);
   };
 
-  // Dependency order: every task an answered task depends on is answered, as
-  // the prediction decides, so each is set, or skipped, before the tasks
-  // below it
-  const kept: string[] = [];
-  const set = new Set<string>();
-  const decided = new Set<string>();
-  let left = [...answered.keys()];
-  while (left.length > 0) {
-    const ready = left.filter((name) => byName.get(name)!.dependsOn.every((dep) => decided.has(dep) || !answered.has(dep)));
-    if (ready.length === 0) break;
-    const writes: Array<{ name: string; output: string; hash: string; merged: VersionVector }> = [];
-    for (const name of ready) {
-      decided.add(name);
-      const task = byName.get(name)!;
-      if (!task.dependsOn.every((dep) => set.has(dep))) continue;
-      const inputs = task.inputs.map(vectorOf);
-      if (inputs.some((vector) => vector === undefined)) continue;
-      const check = checkVersionConsistency(inputs as VersionVector[]);
-      if (!check.consistent) continue;
-      writes.push({ name, output: task.output, hash: answered.get(name)!.outputHash, merged: check.merged });
+  // Every task an answered task depends on is answered, as the prediction
+  // decides, and in a level before it, so the vectors are worked out in the
+  // levels' order
+  const writes: Array<{ name: string; output: string; hash: string; merged: VersionVector }> = [];
+  try {
+    for (const level of levels) {
+      for (const name of level) {
+        const cached = answered.get(name);
+        if (cached === undefined) continue;
+        const task = byName.get(name)!;
+        const merged = mergeVersionVectors(task.inputs.map(vectorOf));
+        versions.set(task.output, merged);
+        writes.push({ name, output: task.output, hash: cached.outputHash, merged });
+      }
     }
-    await eachAtMost(writes, OBJECT_CONCURRENCY, ({ output, hash, merged }) =>
-      workspaceSetDatasetByHash(storage, repo, ws, parsePathString(output), hash, merged));
-    for (const { name, output, merged } of writes) {
-      versions.set(output, merged);
-      set.add(name);
-      kept.push(name);
-    }
-    left = left.filter((name) => !decided.has(name));
+  } catch (err) {
+    return { tasks: [], left: graph.tasks.length, stopped: messageOf(err) };
   }
-  return kept;
+
+  const written = new Set<string>();
+  try {
+    await eachAtMost(writes, OBJECT_CONCURRENCY, async ({ name, output, hash, merged }) => {
+      await workspaceSetDatasetByHash(storage, repo, ws, parsePathString(output), hash, merged);
+      written.add(name);
+    });
+  } catch (err) {
+    return {
+      tasks: writes.filter(({ name }) => written.has(name)).map(({ name }) => name),
+      left: undecided.length + writes.length - written.size,
+      stopped: messageOf(err),
+    };
+  }
+  return { tasks: writes.map(({ name }) => name), left: undecided.length, stopped };
 }

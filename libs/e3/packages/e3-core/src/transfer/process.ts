@@ -373,7 +373,9 @@ export interface ProcessDeployInput {
  * The deploy runs for a client, on a machine that is not the client's, so it
  * never reads a `file` source, whose path is on the client's machine: each is
  * left unassigned, with a warning in the result, and the client completes it
- * over the dataset transfer protocol.
+ * over the dataset transfer protocol. So nothing below such an input keeps its
+ * output. A keep of the task outputs cut short — its time ran out, or the
+ * store failed it — is a warning in the result too, and the job completes.
  *
  * @param deps - Storage backend, deploy store, the runner the deploy's
  *   migrations and index builds run on, and the caller's workspace lock and
@@ -411,6 +413,13 @@ export async function handleProcessDeploy(
       onRecordPlan: (plan) => { records.push(plan); },
       onRecordIndex: (plan) => { indexes.push(plan); },
       onInputPlan: (plan) => { inputs.push(plan); },
+      // A keep of the task outputs cut short is no failure of the deploy,
+      // which has happened: the result says so among its warnings.
+      onOutputsKept: (kept) => {
+        if (kept.stopped !== null) {
+          warnings.push(`kept ${kept.tasks.length} task outputs and no more (${kept.stopped}); ${kept.left} tasks left for the next run`);
+        }
+      },
       // A client polling the job reads how far it has got.
       onDeployProgress: (progress) => deployStore.updateStatus(id, variant('processing', variant('deploying', some(progress)))),
     });

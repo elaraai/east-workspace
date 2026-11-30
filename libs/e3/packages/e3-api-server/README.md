@@ -439,6 +439,13 @@ otherwise, or `reset`, which gives it the package's value), whether it may drop 
 job's result says what it did with each input: gave it the package's value,
 kept it, reset it and why, took it from its file, or dropped it.
 
+The deploy keeps each task output the execution cache serves for the task's
+code and inputs as they are after it, executing nothing, so a reader of the
+outputs finds them at once. It reads no `file` source — the client sends each
+after the deploy — so it keeps nothing below one: those outputs wait for the
+next run. Keeping them is bounded in time and never fails the deploy: a keep
+cut short, by its time or by the store, is a warning in the job's result.
+
 While it runs, the job's `processing` says how far it has got: each file
 source's step, and each record's (waiting, migrating step n of m, building
 index n of m, done). The deploy reports the same through the workspace's lock,

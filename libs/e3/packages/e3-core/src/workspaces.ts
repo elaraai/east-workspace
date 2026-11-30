@@ -52,7 +52,7 @@ import type { TaskRunner } from './execution/interfaces.js';
 import { buildDeployIndexes, commitDeployIndexes, commitDeployRecords, recordLeafType } from './records.js';
 import { planRecordDeployments, recordDeployCommits, runRecordMigrations, type PriorDeployment } from './record-deploy.js';
 import { planInputDeployments, refsKeepingInputs } from './input-deploy.js';
-import { restoreCachedOutputs } from './dataflow.js';
+import { restoreCachedOutputs, type OutputsKept } from './dataflow.js';
 import { withRunningWork } from './running-work.js';
 
 /**
@@ -579,13 +579,16 @@ export interface WorkspaceDeployOptions {
    */
   onInputPlan?: (plan: InputPlan) => void;
   /**
-   * Called once the deploy has written everything, with the tasks whose
-   * outputs it kept: each task the execution cache serves for its code and
-   * inputs as they are after the deploy ({@link restoreCachedOutputs}), in
-   * dependency order, none when it kept none. Never called for a plan, which
-   * keeps nothing.
+   * Called once the deploy has written everything, with what it kept of the
+   * task outputs ({@link restoreCachedOutputs}, which a deploy runs whether or
+   * not this is given): the tasks whose outputs it set, each one the
+   * execution cache serves for its code and inputs as they are after the
+   * deploy, in dependency order; how many tasks it left for the next run; and
+   * why it stopped short, when it did — its time ran out, or the store failed
+   * it. A deploy that stopped short of keeping every output has still
+   * succeeded. Never called for a plan, which keeps nothing.
    */
-  onOutputsKept?: (tasks: readonly string[]) => void;
+  onOutputsKept?: (kept: OutputsKept) => void;
   /**
    * External workspace lock to use. If provided, the caller is responsible
    * for releasing the lock after the operation. If not provided, workspaceDeploy
@@ -749,7 +752,9 @@ const NO_FILES: DeployFiles = {
  * the cache is set as that run would set it, executing nothing
  * ({@link restoreCachedOutputs}), and {@link WorkspaceDeployOptions.onOutputsKept}
  * hears which. A task whose code or inputs changed is left unset for the next
- * run, and so is every task below it.
+ * run, and so is every task below it. Keeping them is bounded in time, and
+ * never fails the deploy. A deploy that reads no file — a server's — keeps
+ * nothing below a `file` source, which its client sends after the deploy.
  *
  * Acquires a workspace lock to prevent conflicts with running dataflows
  * or concurrent deploys. Throws WorkspaceLockError if the workspace is
@@ -994,8 +999,11 @@ export async function workspaceDeployWith(
         // that every input holds what it holds after the deploy, is set as
         // that run would set it, and nothing is executed: a reader of the
         // outputs finds what is still right at once. The rest wait for the
-        // next run.
-        options.onOutputsKept?.(await restoreCachedOutputs(storage, repo, name));
+        // next run. The deploy has happened by now, so the keep never fails
+        // it: one cut short by its time or by the store says so, and the next
+        // run sets what it did not.
+        const kept = await restoreCachedOutputs(storage, repo, name);
+        options.onOutputsKept?.(kept);
       } finally {
         // Nothing is reported once the deploy has returned: a job's status is
         // its own from then on.

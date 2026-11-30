@@ -18,8 +18,9 @@
  *   first deploy pays for the records' initial values and their indexes.
  * - **Per test**, {@link TestE3.workspace} copies that workspace, its records,
  *   indexes and task outputs with it, so nothing runs again and no test sees
- *   another's writes; {@link TestE3.unrun} deploys the package to a fresh one
- *   and runs nothing, so each task's output has no value yet.
+ *   another's writes; {@link TestE3.unrun} copies the workspace the package
+ *   was deployed to before its dataflow ran, so each task's output has no
+ *   value yet.
  * - **Every request** goes through {@link TestE3.fetch}: it is logged
  *   ({@link E3Request}: what it asks, of which dataset or record, and what it
  *   sent), counted in flight, and held or failed where the test says
@@ -61,6 +62,14 @@ export const TEST_REPO = "default";
 
 /** The workspace the package is deployed to, which each test's workspace copies. */
 const DEPLOYED = "deployed";
+
+/**
+ * The workspace the package is deployed to before anything has run, which
+ * each test's unrun workspace copies: a deploy keeps each task output the
+ * execution cache serves, so a workspace deployed once the package has run
+ * holds its outputs at once.
+ */
+const UNRUN = "unrun";
 
 /**
  * The size e3 cuts a split task's pieces at here, in stored bytes: the
@@ -261,9 +270,12 @@ export interface TestE3 {
     /** A fresh workspace: a copy of the one the package is deployed to, its dataflow run. */
     workspace(): Promise<string>;
     /**
-     * A fresh workspace the package is deployed to, its dataflow not run, as a
-     * deploy leaves one: each input holds its default, and each task's output
-     * no value until a run computes it.
+     * A fresh workspace the package is deployed to, its dataflow not run: a
+     * copy of one the package was deployed to before anything ran in the
+     * repository. Each input holds its default, and each task's output no
+     * value until a run computes it. (A workspace deployed now would hold
+     * each output at once: a deploy keeps each output the execution cache
+     * serves, and the package has run.)
      *
      * @returns Its name
      */
@@ -643,6 +655,9 @@ export async function startTestE3(modules: Readonly<Record<string, Readonly<Reco
         const direct: RequestOptions = { token: null, fetch: web.fetch };
         await repoCreate(web.apiUrl, TEST_REPO, direct);
         const { name, version } = await packageImport(web.apiUrl, TEST_REPO, zip, direct);
+        // Deployed before anything runs, so its outputs hold no value
+        await workspaceCreate(web.apiUrl, TEST_REPO, UNRUN, direct);
+        await workspaceDeploy(web.apiUrl, TEST_REPO, UNRUN, `${name}@${version}`, direct);
         await workspaceCreate(web.apiUrl, TEST_REPO, DEPLOYED, direct);
         await workspaceDeploy(web.apiUrl, TEST_REPO, DEPLOYED, `${name}@${version}`, direct);
         const run = await dataflowExecute(web.apiUrl, TEST_REPO, DEPLOYED, {}, direct, { pollInterval: 10 });
@@ -650,15 +665,15 @@ export async function startTestE3(modules: Readonly<Record<string, Readonly<Reco
             const failed = run.tasks.filter((task) => task.state.type === "error" || task.state.type === "failed").map((task) => task.name);
             throw new Error(`the examples' dataflow did not succeed: ${failed.join(", ") || "no task failed, but the run did not succeed"}`);
         }
-        return testE3Over(web, units, `${name}@${version}`);
+        return testE3Over(web, units);
     } catch (err) {
         web.close();
         throw err;
     }
 }
 
-/** The harness over a started e3-web, whose units the given workers run, the package it deploys named by its reference. */
-function testE3Over(web: WebE3, units: HeldUnits, packageRef: string): TestE3 {
+/** The harness over a started e3-web, whose units the given workers run. */
+function testE3Over(web: WebE3, units: HeldUnits): TestE3 {
     const requests: E3Request[] = [];
     /** A hold: what it matches, whether it holds what comes, each request it parks — the oldest first — and who waits for its first. */
     type Hold = { match: E3Match; live: boolean; parked: (() => void)[]; holdingNow: () => void };
@@ -804,8 +819,7 @@ function testE3Over(web: WebE3, units: HeldUnits, packageRef: string): TestE3 {
         },
         async unrun() {
             const name = `unrun-${++copies}`;
-            await workspaceCreate(web.apiUrl, TEST_REPO, name, direct);
-            await workspaceDeploy(web.apiUrl, TEST_REPO, name, packageRef, direct);
+            await workspaceCopy(web.apiUrl, TEST_REPO, UNRUN, name, direct);
             return name;
         },
         inFlight: () => inFlight,

@@ -162,6 +162,13 @@ export const platform_workspace_remove = East.asyncPlatform(
   NullType
 );
 
+/**
+ * Deploys a package to a workspace, as {@link workspaceDeploy} does with no
+ * options: it takes no policy, so a deploy through it keeps each input
+ * someone set while its type is the package's (`keep-edited`, the client's
+ * default), and has no way to ask for `reset`; and the server keeps each task
+ * output the execution cache serves.
+ */
 export const platform_workspace_deploy = East.asyncPlatform(
   'e3_workspace_deploy',
   [StringType, StringType, StringType, StringType, StringType],  // url, repo, name, packageRef, token

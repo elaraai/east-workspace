@@ -34,7 +34,7 @@ import { openRepo, formatError, exitError } from '../utils.js';
 import { loadPackageFile } from './load-package.js';
 import { readFunctionManifests } from './function-manifests.js';
 import { commandBudget, type BudgetFlags } from './budget.js';
-import { inputPlanLine, inputPolicy, recordPlanLine, schemaPolicy } from './workspace.js';
+import { inputPlanLine, inputPolicy, outputsStoppedLine, recordPlanLine, schemaPolicy } from './workspace.js';
 import { describeUnset } from './start.js';
 import { formatSize } from '../format.js';
 import type { RackRunnerHandle } from '@elaraai/e3-rack';
@@ -192,6 +192,11 @@ export async function watchCommand(
           if (plan.action.type === 'reset' && plan.action.value.policy) resetByPolicy++;
           if (plan.action.type === 'keep') kept++;
           if (plan.action.type === 'reset' || plan.action.type === 'drop') console.log(`[${timestamp()}] ${inputPlanLine(plan)}`);
+        },
+        // A keep of the task outputs cut short leaves the rest to the run
+        onOutputsKept: (kept) => {
+          const short = outputsStoppedLine(kept);
+          if (short !== null) console.log(`[${timestamp()}] ${short}`);
         },
       });
       console.log(`[${timestamp()}] Deployed to workspace: ${workspace}`);

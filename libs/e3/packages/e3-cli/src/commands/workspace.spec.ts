@@ -13,7 +13,7 @@ import {
   workspaceGetDatasetHash, workspaceSetDataset,
 } from '@elaraai/e3-core';
 import { createTempDir, createTestRepo, removeTempDir, removeTestRepo } from '@elaraai/e3-core/test';
-import { inputPlanLine, outputsKeptLine, remoteTaskStatus, workspaceCommand } from './workspace.js';
+import { inputPlanLine, outputsKeptLine, outputsStoppedLine, remoteTaskStatus, workspaceCommand } from './workspace.js';
 
 /** Run `fn` with console.log captured: the lines it printed. */
 async function captured(fn: () => Promise<void>): Promise<string[]> {
@@ -128,6 +128,12 @@ describe('a local deploy\'s task outputs', () => {
     assert.strictEqual(outputsKeptLine(['line_totals', 'week_totals', 'dashboard']), 'kept 3 task outputs from earlier runs: line_totals, week_totals, dashboard');
     assert.strictEqual(outputsKeptLine(['echo']), 'kept 1 task output from earlier runs: echo');
     assert.strictEqual(outputsKeptLine([]), null);
+  });
+
+  it('says in one line when it stopped short, and how many tasks it left for the next run', () => {
+    assert.strictEqual(outputsStoppedLine({ tasks: ['a'], left: 2, stopped: 'the store failed a write' }),
+      'kept no more task outputs (the store failed a write); 2 tasks left for the next run');
+    assert.strictEqual(outputsStoppedLine({ tasks: ['a'], left: 0, stopped: null }), null);
   });
 
   it('a local deploy says which outputs it kept', async (t) => {

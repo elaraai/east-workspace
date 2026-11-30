@@ -71,6 +71,17 @@ export async function taskObjectRead(storage: StorageBackend, repo: string, hash
   return task;
 }
 
+/**
+ * Forgets every task object {@link taskObjectRead} has decoded, so the next
+ * read of each goes to the store: for a test that counts the reads a fresh
+ * process makes.
+ *
+ * @internal
+ */
+export function taskObjectsForget(): void {
+  taskObjects.clear();
+}
+
 // =============================================================================
 // Package Task Operations
 // =============================================================================

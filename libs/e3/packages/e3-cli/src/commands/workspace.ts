@@ -27,6 +27,7 @@ import {
   type Budget,
   type InputPlan,
   type InputPolicy,
+  type OutputsKept,
   type RecordIndexPlan,
   type RecordPlan,
   type SchemaPolicy,
@@ -569,6 +570,20 @@ export function outputsKeptLine(tasks: readonly string[]): string | null {
 }
 
 /**
+ * What a deploy says when it stopped short of keeping every task output it
+ * could have — its time ran out, or the store failed it — as a line the CLI
+ * prints. The deploy itself succeeded.
+ *
+ * @param kept - What the deploy kept
+ * @returns The line, or null when it did not stop short
+ */
+export function outputsStoppedLine(kept: OutputsKept): string | null {
+  if (kept.stopped === null) return null;
+  const left = kept.left === 1 ? '1 task' : `${kept.left} tasks`;
+  return `kept no more task outputs (${kept.stopped}); ${left} left for the next run`;
+}
+
+/**
  * What a deploy says about each record, index and input it decides for: every
  * decision under `--plan`, and otherwise the ones that change something or
  * keep what someone set.
@@ -590,7 +605,7 @@ function deployReporter(target: DeployTarget): {
   onRecordPlan: (plan: RecordPlan) => void;
   onRecordIndex: (plan: RecordIndexPlan) => void;
   onInputPlan: (plan: InputPlan) => void;
-  onOutputsKept: (tasks: readonly string[]) => void;
+  onOutputsKept: (kept: OutputsKept) => void;
   endDeploy: () => void;
   endPlan: () => void;
 } {
@@ -625,9 +640,11 @@ function deployReporter(target: DeployTarget): {
       if (action === 'keep') kept++;
       if (target.plan || action === 'keep' || action === 'reset' || action === 'drop') console.log(`  ${inputPlanLine(plan)}`);
     },
-    onOutputsKept: (tasks) => {
-      const line = outputsKeptLine(tasks);
+    onOutputsKept: (kept) => {
+      const line = outputsKeptLine(kept.tasks);
       if (line !== null) console.log(`  ${line}`);
+      const short = outputsStoppedLine(kept);
+      if (short !== null) console.log(`  ${short}`);
     },
     endDeploy,
     endPlan: () => {

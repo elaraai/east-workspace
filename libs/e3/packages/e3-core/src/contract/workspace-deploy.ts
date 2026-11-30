@@ -35,6 +35,7 @@ import { packageRead } from '../packages.js';
 import { workspaceGetDataset, workspaceGetDatasetHash, workspaceSetDataset } from '../trees.js';
 import { uuidv7 } from '../uuid.js';
 import { workspaceCreate, workspaceGetPackage, type WorkspaceDeployOptions } from '../workspaces.js';
+import type { OutputsKept } from '../dataflow.js';
 import { workspaceDeploy } from '../workspace-files.js';
 import type { StorageBackend } from '../storage/interfaces.js';
 import type { BackendContext, BackendSetup } from './setup.js';
@@ -328,13 +329,17 @@ export function workspaceDeployTests(setup: BackendSetup): void {
     };
 
     /** Deploys a version: the tasks the deploy said it kept, or null when it
-     *  said nothing. */
+     *  said nothing. A keep that stops short fails the case. */
     const deployKeeping = async (
       { storage, repo }: BackendContext, ws: string, version: string, options: WorkspaceDeployOptions = {},
     ): Promise<readonly string[] | null> => {
-      let kept: readonly string[] | null = null;
-      await workspaceDeploy(storage, repo, ws, OUT_PKG, version, { ...options, onOutputsKept: (tasks) => { kept = tasks; } });
-      return kept;
+      let kept: OutputsKept | null = null;
+      await workspaceDeploy(storage, repo, ws, OUT_PKG, version, { ...options, onOutputsKept: (outcome) => { kept = outcome; } });
+      if (kept === null) return null;
+      const { tasks, left, stopped } = kept as OutputsKept;
+      assert.equal(stopped, null, 'the keep did not stop short');
+      assert.equal(left, 0, 'and left nothing undecided');
+      return tasks;
     };
 
     /** Each task's output ref, by its name. */
@@ -352,6 +357,84 @@ export function workspaceDeployTests(setup: BackendSetup): void {
       assert.deepEqual(await deployKeeping(context, WS, '1.1.0'), ALL);
       assert.deepEqual(await outputs(context, WS), before, 'each output as the run left it');
       assert.equal(await workspaceGetDataset(context.storage, context.repo, WS, task('second')), 3n);
+    });
+
+    it('keeps them when the deploy is given no callback, as a server\'s, a browser\'s or a watch\'s deploy is', async (t) => {
+      const { context } = await ran(t);
+      const before = await outputs(context, WS);
+      await workspaceCreate(context.storage, context.repo, 'other');
+
+      await workspaceDeploy(context.storage, context.repo, WS, OUT_PKG, '1.1.0');
+      assert.deepEqual(await outputs(context, WS), before, 'each output as the run left it');
+      await workspaceDeploy(context.storage, context.repo, 'other', OUT_PKG, '1.0.0');
+      assert.deepEqual(await outputs(context, 'other'), before, 'and in another workspace');
+    });
+
+    it('keeps the outputs over an edited input it kept, from the run over that input', async (t) => {
+      const { context, runner } = await ran(t);
+      await workspaceSetDataset(context.storage, context.repo, WS, input('a'), 5n, IntegerType);
+      assert.equal((await run(context, WS, runner)).success, true);
+      const before = await outputs(context, WS);
+      runner.executed.length = 0;
+
+      assert.deepEqual(await deployKeeping(context, WS, '1.1.0'), ALL, 'the edited input is kept, and every output over it');
+      assert.equal(await workspaceGetDataset(context.storage, context.repo, WS, input('a')), 5n);
+      assert.deepEqual(await outputs(context, WS), before);
+      assert.equal(await workspaceGetDataset(context.storage, context.repo, WS, task('second')), 7n);
+      assert.equal((await run(context, WS, runner)).cached, ALL.length);
+      assert.deepEqual(runner.executed, []);
+    });
+
+    it('fails no deploy when the store fails a write of the keep: the outputs written are a run\'s, and a run sets the rest', async (t) => {
+      const { context, runner } = await ran(t);
+      const { storage, repo } = context;
+      const before = await outputs(context, WS);
+      // The keep's second write of an output fails
+      const datasets = storage.datasets;
+      const write = datasets.write.bind(datasets);
+      let outputWrites = 0;
+      datasets.write = async (r, ws, path, ref) => {
+        if (path.startsWith('tasks/') && ref.type === 'value' && ++outputWrites === 2) throw new Error('the store failed a write');
+        return write(r, ws, path, ref);
+      };
+      t.after(() => { datasets.write = write; });
+
+      let kept: OutputsKept | null = null;
+      await workspaceDeploy(storage, repo, WS, OUT_PKG, '1.1.0', { onOutputsKept: (outcome) => { kept = outcome; } });
+      datasets.write = write;
+      const outcome = kept as OutputsKept | null;
+      assert.ok(outcome !== null);
+      assert.equal(outcome.stopped, 'the store failed a write');
+      assert.equal(outcome.tasks.length + outcome.left, ALL.length, 'what it kept, and what it left for the run');
+      assert.equal(outcome.left, 1);
+      assert.equal((await workspaceGetPackage(storage, repo, WS)).version, '1.1.0', 'the deploy happened');
+      const after = await outputs(context, WS);
+      for (const name of outcome.tasks) assert.deepEqual(after.get(name), before.get(name), `${name} as a run leaves it`);
+      assert.deepEqual(unset(after).length, 1);
+
+      const next = await run(context, WS, runner);
+      assert.equal(next.success, true);
+      assert.deepEqual(runner.executed, unset(after), 'the run executes only what the keep left');
+      assert.deepEqual(await outputs(context, WS), before);
+    });
+
+    it('fails no deploy when the store fails a read of the keep: it keeps nothing, and a run sets every output', async (t) => {
+      const { context, runner } = await ran(t);
+      const { storage, repo } = context;
+      const before = await outputs(context, WS);
+      const refs = storage.refs;
+      const latest = refs.executionGetLatestMany.bind(refs);
+      refs.executionGetLatestMany = () => Promise.reject(new Error('the store failed a read'));
+      t.after(() => { refs.executionGetLatestMany = latest; });
+
+      let kept: OutputsKept | null = null;
+      await workspaceDeploy(storage, repo, WS, OUT_PKG, '1.1.0', { onOutputsKept: (outcome) => { kept = outcome; } });
+      refs.executionGetLatestMany = latest;
+      assert.deepEqual(kept, { tasks: [], left: ALL.length, stopped: 'the store failed a read' });
+      assert.equal((await workspaceGetPackage(storage, repo, WS)).version, '1.1.0', 'the deploy happened');
+      assert.deepEqual(unset(await outputs(context, WS)), ALL);
+      assert.equal((await run(context, WS, runner)).success, true);
+      assert.deepEqual(await outputs(context, WS), before);
     });
 
     it('leaves a task whose input someone changed unset, and every task below it', async (t) => {
@@ -460,14 +543,44 @@ export function workspaceDeployTests(setup: BackendSetup): void {
       const ran = await storage.datasets.read(repo, WS, 'tasks/total/output');
       runner.executed.length = 0;
 
-      let kept: readonly string[] | null = null;
-      await workspaceDeploy(storage, repo, WS, 'split', '1.1.0', { onOutputsKept: (tasks) => { kept = tasks; } });
-      assert.deepEqual(kept, ['total']);
+      let kept: OutputsKept | null = null;
+      await workspaceDeploy(storage, repo, WS, 'split', '1.1.0', { onOutputsKept: (outcome) => { kept = outcome; } });
+      assert.deepEqual(kept, { tasks: ['total'], left: 0, stopped: null });
       assert.deepEqual(await storage.datasets.read(repo, WS, 'tasks/total/output'), ran, 'the output the run left');
       const after = await run(context, WS, runner);
       assert.equal(after.success, true);
       assert.deepEqual(runner.executed, [], 'no piece, no merge and no whole task ran');
       assert.equal(after.cached, 1);
+    });
+
+    it('writes an output over a record with the record\'s commit in its version vector, as a run does', async (t) => {
+      const context = await setup(t);
+      const { storage, repo } = context;
+      const counter = e3.record('counter', IntegerType, { initial: 7n });
+      const read = e3.task('read', [counter], East.function([IntegerType], IntegerType, ($, x) => x.add(1n)));
+      for (const version of ['1.0.0', '1.1.0']) {
+        const zip = join(dir, `record-${version}.zip`);
+        await e3.export(e3.package('record', version, counter, read, ...(version === '1.1.0' ? [e3.input('extra', StringType, variant('value', 'x'))] : [])), zip);
+        await packageImport(storage, repo, zip);
+      }
+      await workspaceCreate(storage, repo, WS);
+      await workspaceDeploy(storage, repo, WS, 'record', '1.0.0');
+      const runner = new StoreRunner(repo);
+      assert.equal((await run(context, WS, runner)).success, true);
+      runner.executed.length = 0;
+
+      let kept: OutputsKept | null = null;
+      await workspaceDeploy(storage, repo, WS, 'record', '1.1.0', { onOutputsKept: (outcome) => { kept = outcome; } });
+      assert.deepEqual(kept, { tasks: ['read'], left: 0, stopped: null });
+      const record = await storage.datasets.read(repo, WS, 'records/counter');
+      const output = await storage.datasets.read(repo, WS, 'tasks/read/output');
+      assert.ok(record?.type === 'value' && output?.type === 'value');
+      const commit = record.value.versions.get('.records.counter');
+      assert.ok(commit !== undefined && commit !== record.value.hash, 'the record\'s own entry is its commit, not its state');
+      assert.deepEqual([...output.value.versions], [['.records.counter', commit]], 'the output names the record by its commit');
+      assert.equal((await run(context, WS, runner)).cached, 1);
+      assert.deepEqual(runner.executed, []);
+      assert.deepEqual(await storage.datasets.read(repo, WS, 'tasks/read/output'), output, 'the ref a run\'s cache hit leaves');
     });
 
     it('a plan sets no output', async (t) => {
@@ -505,7 +618,14 @@ class StoreRunner extends MockTaskRunner {
   override async execute(storage: StorageBackend, taskHash: string, inputHashes: string[], options?: TaskExecuteOptions): Promise<TaskResult> {
     this.executed.push(options?.taskName ?? taskHash);
     let sum = 1n;
-    for (const hash of inputHashes) sum += decodeInteger(await storage.objects.read(this.repo, hash));
+    for (const hash of inputHashes) {
+      // An input that is no Integer, a record's state say, counts nothing
+      try {
+        sum += decodeInteger(await storage.objects.read(this.repo, hash));
+      } catch {
+        // not an Integer
+      }
+    }
     const outputHash = await storage.objects.write(this.repo, encodeInteger(sum));
     const executionId = uuidv7();
     const at = new Date();
