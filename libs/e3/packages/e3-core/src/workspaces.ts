@@ -52,6 +52,7 @@ import type { TaskRunner } from './execution/interfaces.js';
 import { buildDeployIndexes, commitDeployIndexes, commitDeployRecords, recordLeafType } from './records.js';
 import { planRecordDeployments, recordDeployCommits, runRecordMigrations, type PriorDeployment } from './record-deploy.js';
 import { planInputDeployments, refsKeepingInputs } from './input-deploy.js';
+import { restoreCachedOutputs } from './dataflow.js';
 import { withRunningWork } from './running-work.js';
 
 /**
@@ -578,6 +579,14 @@ export interface WorkspaceDeployOptions {
    */
   onInputPlan?: (plan: InputPlan) => void;
   /**
+   * Called once the deploy has written everything, with the tasks whose
+   * outputs it kept: each task the execution cache serves for its code and
+   * inputs as they are after the deploy ({@link restoreCachedOutputs}), in
+   * dependency order, none when it kept none. Never called for a plan, which
+   * keeps nothing.
+   */
+  onOutputsKept?: (tasks: readonly string[]) => void;
+  /**
    * External workspace lock to use. If provided, the caller is responsible
    * for releasing the lock after the operation. If not provided, workspaceDeploy
    * will acquire and release a lock internally.
@@ -734,6 +743,13 @@ const NO_FILES: DeployFiles = {
  * package's data/ directory: an input someone set keeps its value while its
  * type is the package's, and every other input takes the package's value, or
  * under `inputs: 'reset'` every input does.
+ *
+ * It keeps each task output the execution cache serves for the task's code
+ * and inputs as they are after the deploy: the output a run would take from
+ * the cache is set as that run would set it, executing nothing
+ * ({@link restoreCachedOutputs}), and {@link WorkspaceDeployOptions.onOutputsKept}
+ * hears which. A task whose code or inputs changed is left unset for the next
+ * run, and so is every task below it.
  *
  * Acquires a workspace lock to prevent conflicts with running dataflows
  * or concurrent deploys. Throws WorkspaceLockError if the workspace is
@@ -973,6 +989,13 @@ export async function workspaceDeployWith(
             new Map([[refPathToKeypath(refPath), hash]]),
           );
         }
+
+        // Each task output a run would take from the execution cache, now
+        // that every input holds what it holds after the deploy, is set as
+        // that run would set it, and nothing is executed: a reader of the
+        // outputs finds what is still right at once. The rest wait for the
+        // next run.
+        options.onOutputsKept?.(await restoreCachedOutputs(storage, repo, name));
       } finally {
         // Nothing is reported once the deploy has returned: a job's status is
         // its own from then on.

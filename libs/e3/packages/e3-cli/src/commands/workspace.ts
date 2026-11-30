@@ -557,6 +557,18 @@ export function inputPlanLine(plan: InputPlan): string {
 }
 
 /**
+ * What a deploy says of the task outputs it kept from earlier runs, as a line
+ * the CLI prints.
+ *
+ * @param tasks - The tasks whose outputs it kept, in dependency order
+ * @returns The line, or null when it kept none
+ */
+export function outputsKeptLine(tasks: readonly string[]): string | null {
+  if (tasks.length === 0) return null;
+  return `kept ${tasks.length} task ${tasks.length === 1 ? 'output' : 'outputs'} from earlier runs: ${tasks.join(', ')}`;
+}
+
+/**
  * What a deploy says about each record, index and input it decides for: every
  * decision under `--plan`, and otherwise the ones that change something or
  * keep what someone set.
@@ -578,6 +590,7 @@ function deployReporter(target: DeployTarget): {
   onRecordPlan: (plan: RecordPlan) => void;
   onRecordIndex: (plan: RecordIndexPlan) => void;
   onInputPlan: (plan: InputPlan) => void;
+  onOutputsKept: (tasks: readonly string[]) => void;
   endDeploy: () => void;
   endPlan: () => void;
 } {
@@ -612,6 +625,10 @@ function deployReporter(target: DeployTarget): {
       if (action === 'keep') kept++;
       if (target.plan || action === 'keep' || action === 'reset' || action === 'drop') console.log(`  ${inputPlanLine(plan)}`);
     },
+    onOutputsKept: (tasks) => {
+      const line = outputsKeptLine(tasks);
+      if (line !== null) console.log(`  ${line}`);
+    },
     endDeploy,
     endPlan: () => {
       endDeploy();
@@ -623,9 +640,9 @@ function deployReporter(target: DeployTarget): {
 
 /**
  * Deploy an imported package to a LOCAL workspace, saying what the deploy
- * decides for each record, index and input; with `--plan`, only saying it. A plan's
- * package may be read through a view of a zip, which the repository does not
- * hold.
+ * decides for each record, index and input, and the task outputs it kept from
+ * earlier runs; with `--plan`, only saying what it decides. A plan's package
+ * may be read through a view of a zip, which the repository does not hold.
  *
  * @remarks
  * The package's `file` sources are taken in as many at a time as the budget
@@ -646,6 +663,7 @@ async function deployLocal(target: DeployTarget, storage: StorageBackend, repoPa
       onRecordPlan: report.onRecordPlan,
       onRecordIndex: report.onRecordIndex,
       onInputPlan: report.onInputPlan,
+      onOutputsKept: report.onOutputsKept,
       sourceConcurrency: target.budget?.cores ?? 1,
       onSourceProgress: (progress) => intake.report(progress),
     });

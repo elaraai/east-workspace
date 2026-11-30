@@ -635,6 +635,7 @@ export {
   dataflowResolveInputHashes,
   dataflowPredict,
   type DataflowPrediction,
+  restoreCachedOutputs,
   findAffectedTasks,
   parsePathString,
   type DataflowGraph,

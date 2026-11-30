@@ -6,11 +6,14 @@
 import { describe, it, before, after, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { StringType, none, some, variant } from '@elaraai/east';
+import { East, StringType, encodeBeast2For, none, some, variant } from '@elaraai/east';
 import e3 from '@elaraai/e3';
-import { LocalStorage, packageImport, workspaceCreate, workspaceDeploy, workspaceGetDataset, workspaceSetDataset } from '@elaraai/e3-core';
+import {
+  LocalStorage, inputsHash, packageImport, packageRead, uuidv7, workspaceCreate, workspaceDeploy, workspaceGetDataset,
+  workspaceGetDatasetHash, workspaceSetDataset,
+} from '@elaraai/e3-core';
 import { createTempDir, createTestRepo, removeTempDir, removeTestRepo } from '@elaraai/e3-core/test';
-import { inputPlanLine, remoteTaskStatus, workspaceCommand } from './workspace.js';
+import { inputPlanLine, outputsKeptLine, remoteTaskStatus, workspaceCommand } from './workspace.js';
 
 /** Run `fn` with console.log captured: the lines it printed. */
 async function captured(fn: () => Promise<void>): Promise<string[]> {
@@ -104,5 +107,47 @@ describe('a local deploy\'s inputs', () => {
     assert.ok(lines.includes('Deploy without --inputs reset to keep the inputs people set.'), lines.join('\n'));
     assert.ok(!lines.some((line) => line.startsWith('Kept the inputs people set')), 'it kept none');
     assert.equal(await workspaceGetDataset(storage, repo, 'main', note), 'two');
+  });
+});
+
+describe('a local deploy\'s task outputs', () => {
+  const note = [variant('field', 'inputs'), variant('field', 'note')];
+  let dir: string;
+  let zip: string;
+
+  before(async () => {
+    dir = createTempDir();
+    zip = join(dir, 'echo.zip');
+    const input = e3.input('note', StringType, variant('value', 'one'));
+    await e3.export(e3.package('echo', '1.0.0', input, e3.task('echo', [input], East.function([StringType], StringType, ($, x) => x))), zip);
+  });
+
+  after(() => removeTempDir(dir));
+
+  it('names them, or says nothing when it kept none', () => {
+    assert.strictEqual(outputsKeptLine(['line_totals', 'week_totals', 'dashboard']), 'kept 3 task outputs from earlier runs: line_totals, week_totals, dashboard');
+    assert.strictEqual(outputsKeptLine(['echo']), 'kept 1 task output from earlier runs: echo');
+    assert.strictEqual(outputsKeptLine([]), null);
+  });
+
+  it('a local deploy says which outputs it kept', async (t) => {
+    const repo = createTestRepo();
+    t.after(() => removeTestRepo(repo));
+    const storage = new LocalStorage();
+    await packageImport(storage, repo, zip);
+    await workspaceCreate(storage, repo, 'main');
+    await workspaceDeploy(storage, repo, 'main', 'echo', '1.0.0');
+    // `echo`'s execution over the note, as a run records it
+    const noted = (await workspaceGetDatasetHash(storage, repo, 'main', note)).hash!;
+    const output = await storage.objects.write(repo, encodeBeast2For(StringType)('one'));
+    const taskHash = (await packageRead(storage, repo, 'echo', '1.0.0')).tasks.get('echo')!;
+    const executionId = uuidv7();
+    await storage.refs.executionWrite(repo, taskHash, inputsHash([noted]), executionId, variant('success', {
+      executionId, inputHashes: [noted], outputHash: output, startedAt: new Date(), completedAt: new Date(), peakBytes: none, plan: none, unit: false,
+    }));
+
+    const lines = await captured(() => workspaceCommand.deploy(repo, 'main', 'echo@1.0.0', { quiet: true }));
+    assert.ok(lines.includes('  kept 1 task output from earlier runs: echo'), lines.join('\n'));
+    assert.equal(await workspaceGetDataset(storage, repo, 'main', [variant('field', 'tasks'), variant('field', 'echo'), variant('field', 'output')]), 'one');
   });
 });

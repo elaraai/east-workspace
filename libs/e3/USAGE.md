@@ -686,6 +686,13 @@ prints every input's fate; a deploy that kept one names `--inputs reset`, and
 when `--inputs reset` alone reset one, it says to deploy without it to keep
 them.
 
+A deploy keeps each task output that the execution cache serves for the task's
+code and inputs as they are after the deploy; the rest wait for the next run.
+A task whose code or inputs changed is left unset, and so is every task below
+it; nothing is executed. A local deploy names the outputs it kept
+(`kept 3 task outputs from earlier runs: …`), and a run after it serves each
+of them from the cache.
+
 `workspace copy` makes `<to>` the workspace `<from>` is now: its package and
 every input, record and task output, so nothing needs to run again. Within a
 repository every value is shared by its hash, so the copy writes refs only: its

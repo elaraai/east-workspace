@@ -20,11 +20,14 @@ import { decodeBeast2For, variant } from '@elaraai/east';
 import {
   WorkspaceRecordType,
   pathToString,
+  type DatasetRef,
   type TaskObject,
   type TreePath,
+  type VersionVector,
 } from '@elaraai/e3-types';
 import { OBJECT_CONCURRENCY, eachAtMost } from './concurrency.js';
 import { taskInputRead } from './dataset-open.js';
+import { checkVersionConsistency, inputVersionVector, keypathToRefPath } from './dataset-refs.js';
 import {
   executionGetOutput,
   inputsHash,
@@ -34,6 +37,7 @@ import { taskObjectRead } from './tasks.js';
 import type { TaskRunner } from './execution/interfaces.js';
 import {
   workspaceGetDatasetHash,
+  workspaceSetDatasetByHash,
 } from './trees.js';
 import {
   E3Error,
@@ -703,7 +707,18 @@ export async function dataflowPredict(
   ws: string,
   options: { readonly force?: boolean | readonly string[]; readonly filter?: string } = {},
 ): Promise<DataflowPrediction> {
-  const graph = await dataflowGetGraph(storage, repo, ws);
+  return predictOver(storage, repo, ws, await dataflowGetGraph(storage, repo, ws), options);
+}
+
+/** The prediction of {@link dataflowPredict}, over the workspace's graph as
+ *  the caller read it. */
+async function predictOver(
+  storage: StorageBackend,
+  repo: string,
+  ws: string,
+  graph: DataflowGraph,
+  options: { readonly force?: boolean | readonly string[]; readonly filter?: string },
+): Promise<DataflowPrediction> {
   const filter = options.filter ?? null;
   if (filter !== null && !graph.tasks.some((task) => task.name === filter)) throw new TaskNotFoundError(filter);
   const runSet = filter === null ? null : dataflowGetDependencyClosure(graph, filter);
@@ -774,4 +789,88 @@ export async function dataflowPredict(
     unanswered: inOrder('unanswered'),
     waiting: inOrder('waiting'),
   };
+}
+
+// =============================================================================
+// Outputs the cache serves
+// =============================================================================
+
+/**
+ * Sets the output of each task the execution cache serves, as a run started
+ * now would set it, executing nothing: what a deploy keeps of the outputs its
+ * wipe took.
+ *
+ * @remarks
+ * The tasks are those {@link dataflowPredict} answers: each task whose code
+ * and inputs, as the workspace holds them now, match its latest successful
+ * execution, which a run would take from the cache. A task whose code or
+ * inputs changed is left unset for the next run, and so is every task below
+ * it.
+ *
+ * In dependency order, each answered task's output is written with its inputs'
+ * merged version vector, as a run's cache hit writes it
+ * (`stepApplyTreeUpdate`, which writes through `workspaceSetDatasetByHash`, as
+ * this does): a root input's vector names the input itself, at the hash a
+ * run's snapshot takes for it (its version vector's own entry, or its hash),
+ * and a task output's is the one written for it here. A task is skipped when
+ * a task it depends on was not set, or when its inputs' vectors disagree. A
+ * run started afterwards finds each output it set holding the cached output,
+ * and serves the task from its own check of the cache.
+ *
+ * It reads and writes through the storage backend alone, and the workspace's
+ * refs must not move while it does: a deploy calls it holding the workspace
+ * exclusively. Beside the prediction's reads it reads the refs of the root
+ * inputs the answered tasks read, in one call, and writes one ref per task it
+ * sets.
+ *
+ * @param storage - Storage backend
+ * @param repo - Repository identifier
+ * @param ws - Workspace name
+ * @returns The tasks whose outputs it set, in dependency order
+ * @throws {WorkspaceNotFoundError} If workspace doesn't exist
+ * @throws {WorkspaceNotDeployedError} If workspace has no package deployed
+ */
+export async function restoreCachedOutputs(storage: StorageBackend, repo: string, ws: string): Promise<string[]> {
+  const graph = await dataflowGetGraph(storage, repo, ws);
+  const { answered } = await predictOver(storage, repo, ws, graph, {});
+  if (answered.size === 0) return [];
+
+  const byName = new Map(graph.tasks.map((task) => [task.name, task]));
+  const made = new Set(graph.tasks.map((task) => task.output));
+  // The root inputs the answered tasks read, in one call, each one's vector
+  // as a run's snapshot takes it (`snapshotInputVersions`)
+  const roots = [...new Set([...answered.keys()].flatMap((name) => byName.get(name)!.inputs.filter((input) => !made.has(input))))];
+  const refs = roots.length === 0 ? new Map<string, DatasetRef>() : await storage.datasets.readMany(repo, ws, roots.map(keypathToRefPath));
+  const versions = new Map<string, VersionVector>();
+  for (const keypath of roots) {
+    const ref = refs.get(keypathToRefPath(keypath));
+    if (ref?.type === 'value') versions.set(keypath, inputVersionVector(keypath, ref.value.versions.get(keypath) ?? ref.value.hash));
+  }
+
+  // Dependency order: every task an answered task depends on is answered, as
+  // the prediction decides, so each is set, or skipped, before the tasks
+  // below it
+  const kept: string[] = [];
+  const set = new Set<string>();
+  const decided = new Set<string>();
+  let left = [...answered.keys()];
+  while (left.length > 0) {
+    const ready = left.filter((name) => byName.get(name)!.dependsOn.every((dep) => decided.has(dep) || !answered.has(dep)));
+    if (ready.length === 0) break;
+    for (const name of ready) {
+      decided.add(name);
+      const task = byName.get(name)!;
+      if (!task.dependsOn.every((dep) => set.has(dep))) continue;
+      const inputs = task.inputs.map((input) => versions.get(input));
+      if (inputs.some((vector) => vector === undefined)) continue;
+      const check = checkVersionConsistency(inputs as VersionVector[]);
+      if (!check.consistent) continue;
+      await workspaceSetDatasetByHash(storage, repo, ws, parsePathString(task.output), answered.get(name)!.outputHash, check.merged);
+      versions.set(task.output, check.merged);
+      set.add(name);
+      kept.push(name);
+    }
+    left = left.filter((name) => !decided.has(name));
+  }
+  return kept;
 }

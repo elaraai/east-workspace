@@ -83,6 +83,10 @@ from a file takes its file, and one the package no longer declares goes. A
 deploy prints each input it keeps, resets or drops, and `--plan` prints every
 input's fate.
 
+A deploy keeps each task output that the execution cache serves for the task's
+code and inputs as they are after the deploy, executing nothing, and a local
+deploy names them; the rest wait for the next run.
+
 `workspace copy` makes `<to>` the workspace `<from>` is now — its package and
 every input, record and task output, so nothing needs to run again — writing
 refs only, so its cost follows the number of datasets, never their size. A
