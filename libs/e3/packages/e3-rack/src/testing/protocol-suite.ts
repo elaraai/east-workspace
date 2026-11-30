@@ -27,7 +27,9 @@ export interface RackProtocolFixture {
   /** Repository identifier; defaults to 'repo'. */
   repo?: string;
   /** A second repository of the host's, apart from {@link repo}: defaults to
-   *  'repo-b'. A host whose repositories must exist makes it for the case. */
+   *  'repo-b'. The object key case seeds objects into it ({@link seedObject})
+   *  and creates and completes call leases in it, so a host whose
+   *  repositories must exist makes one it can do both in. */
   otherRepo?: string;
   /** Optional transport for non-HTTP object URLs in a test bridge. */
   fetch?: typeof fetch;

@@ -47,9 +47,10 @@ export async function readStateFile(file: string): Promise<Uint8Array | null> {
  * object key) is never in a file anyone else could read, whatever the umask
  * or a crash. Neither the staged file nor its directory is synced: a power
  * loss just after a write may leave the file as it was, or cut short, which
- * its reader then refuses. @internal
+ * its reader then refuses. `beforeRename` is told the staged file as it is
+ * about to be renamed (tests). @internal
  */
-export async function writeStateFile(file: string, value: Uint8Array): Promise<void> {
+export async function writeStateFile(file: string, value: Uint8Array, beforeRename?: (staging: string) => Promise<void>): Promise<void> {
   const bytes = encode({ release: E3_RACK_VERSION, format: 1n, value });
   if (process.platform === 'win32') { await atomicWriteFile(file, bytes); return; }
   await mkdir(dirname(file), { recursive: true });
@@ -57,6 +58,7 @@ export async function writeStateFile(file: string, value: Uint8Array): Promise<v
   try {
     await writeFile(staging, bytes, { mode: 0o600, flag: 'wx' });
     await chmod(staging, 0o600);
+    await beforeRename?.(staging);
     await rename(staging, file);
   } catch (err) {
     await rm(staging, { force: true }).catch(() => { /* never made, or renamed already */ });

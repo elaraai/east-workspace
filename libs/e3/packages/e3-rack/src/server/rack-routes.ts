@@ -289,10 +289,12 @@ export interface RackObjectKeys {
    *
    * @param rackId - The rack that claims the lease
    * @param repo - The lease's repository
+   * @param bootId - The boot the poll came from: a host that decides by the
+   *   rack's report gives a key only when that report came from this boot
    * @returns The key's `RACK_OBJECT_KEY_BYTES` bytes, or undefined to grant
    *   the lease without one
    */
-  keyFor(rackId: string, repo: string): Promise<Uint8Array | undefined>;
+  keyFor(rackId: string, repo: string, bootId: string): Promise<Uint8Array | undefined>;
 }
 
 /** An ask of a run lease, as its rack is given it. */
@@ -773,7 +775,7 @@ export function createRackRoutes(
           let objectKey: string | undefined;
           try {
             const reported = claimRack.lastBootId.type === 'some' && equalString(claimRack.lastBootId.value, bootId);
-            const key = reported ? await options?.objectKeys?.keyFor(rackId, current.repo) : undefined;
+            const key = reported ? await options?.objectKeys?.keyFor(rackId, current.repo, bootId) : undefined;
             objectKey = key === undefined ? undefined : writeRackLeaseObjectKey(key);
           } catch (err) {
             console.warn(`rack lease ${candidate.leaseId}: its repository's object key could not be kept: ${messageOf(err)}`);

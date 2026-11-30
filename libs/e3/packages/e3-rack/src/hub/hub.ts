@@ -253,6 +253,9 @@ export class RackHub {
   /** What each rack last reported of itself, by rack: kept here, since a
    *  registration is a stored value whose shape does not grow. */
   private readonly reports = new Map<string, RackReport>();
+  /** The boot each rack's last report came from, by rack, stored with it:
+   *  a poll of another boot is granted no object key on that report. */
+  private readonly reportBoots = new Map<string, string>();
   /** Why a rack cannot be used, by rack: it asked in another rack protocol. */
   private readonly problems = new Map<string, string>();
   /** The text of each tier manifest a rack's last report names, by its
@@ -357,9 +360,11 @@ export class RackHub {
    *   alike; nor one this rack sent a text of that is not the bytes the digest
    *   names, which it would send again. Another rack that names that digest
    *   is asked for it.
+   * @param boot - The boot the report's heartbeat came from, kept with it
    */
-  private reported(rackId: string, report: RackReport): string[] {
+  private reported(rackId: string, report: RackReport, boot: string | undefined): string[] {
     this.reports.set(rackId, report);
+    if (boot === undefined) this.reportBoots.delete(rackId); else this.reportBoots.set(rackId, boot);
     this.problems.delete(rackId);
     for (const [tier, said] of Object.entries(report.tiers ?? {})) {
       if (said.manifest === undefined || this.tierManifests.has(said.digest)) continue;
@@ -461,10 +466,16 @@ export class RackHub {
   /**
    * The object key a rack's lease of a repository is granted with: the
    * repository's, made and kept the first time it is asked for, for a rack
-   * whose last report names {@link RACK_SEALED_OBJECTS}; none for any other.
+   * whose last report names {@link RACK_SEALED_OBJECTS} and came from the
+   * poll's boot; none for any other. So a restarted agent whose first
+   * heartbeat has been written to its registration, but whose report is not
+   * yet kept, is granted none on the report of the process before it.
    */
-  private objectKeyFor(rackId: string, repo: string): Promise<Uint8Array | undefined> {
-    if (this.reports.get(rackId)?.features.includes(RACK_SEALED_OBJECTS) !== true) return Promise.resolve(undefined);
+  private objectKeyFor(rackId: string, repo: string, bootId: string): Promise<Uint8Array | undefined> {
+    const boot = this.reportBoots.get(rackId);
+    if (boot === undefined || !equalString(boot, bootId) || this.reports.get(rackId)?.features.includes(RACK_SEALED_OBJECTS) !== true) {
+      return Promise.resolve(undefined);
+    }
     return this.keys.keyFor(repo);
   }
 
@@ -502,17 +513,21 @@ export class RackHub {
    * what the hub knew it to hold — of its link's reads, and of every scope —
    * is let go, and it is told of no scope it was granted before, which it no
    * longer keeps. Its link's rate stands.
+   *
+   * @returns The boot, as the registration names it; undefined for a rack that names none
    */
-  private async booted(rackId: string): Promise<void> {
+  private async booted(rackId: string): Promise<string | undefined> {
     const rack = await this.registry.getRack(rackId);
-    if (rack?.lastBootId.type !== 'some') return;
+    if (rack?.lastBootId.type !== 'some') return undefined;
+    const boot = rack.lastBootId.value;
     const before = this.boots.get(rackId);
-    this.boots.set(rackId, rack.lastBootId.value);
-    if (before === undefined || equalString(before, rack.lastBootId.value)) return;
+    this.boots.set(rackId, boot);
+    if (before === undefined || equalString(before, boot)) return boot;
     this.meter.forgetHeld(rackId);
     this.writes.forget(rackId);
     this.scopesEnded.delete(rackId);
     for (const scope of this.scopes.values()) scope.racks.delete(rackId);
+    return boot;
   }
 
   /**
@@ -1128,6 +1143,7 @@ export class RackHub {
       const removed = await this.coordinator.run('@rack', id, () => this.registry.deleteRack(id));
       await this.identity.deleteRackTokens(id);
       this.reports.delete(id);
+      this.reportBoots.delete(id);
       this.problems.delete(id);
       this.boots.delete(id);
       this.meter.forget(id);
@@ -1200,10 +1216,10 @@ export class RackHub {
       splitScopes: { granted: (rackId, scope) => this.scopeGranted(rackId, scope), ended: (rackId) => this.scopesEndedFor(rackId) },
       // Every lease carries its repository's key to a rack that keeps what it
       // fetched only sealed, the key kept in the hub's home before the claim
-      objectKeys: { keyFor: (rackId, repo) => this.objectKeyFor(rackId, repo) },
+      objectKeys: { keyFor: (rackId, repo, bootId) => this.objectKeyFor(rackId, repo, bootId) },
       // A heartbeat that was read is of this protocol: what was wrong is not.
       // One of another boot is of a rack that rebooted
-      onReport: async (rackId, report) => { await this.booted(rackId); return this.reported(rackId, report); },
+      onReport: async (rackId, report) => this.reported(rackId, report, await this.booted(rackId)),
       // Said once in the log, and for as long as it holds in the status.
       onIncompatible: (rackId, named) => {
         const problem = `speaks ${named === undefined ? 'a rack protocol from before it was named' : `rack protocol ${named}`}, not ${RACK_PROTOCOL}; update the rack`;

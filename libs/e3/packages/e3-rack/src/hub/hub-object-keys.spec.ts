@@ -15,14 +15,16 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { printFor } from '@elaraai/east';
-import { repoInit } from '@elaraai/e3-core';
+import { printFor, some } from '@elaraai/east';
+import { repoInit, uuidv7 } from '@elaraai/e3-core';
 import { RackHub } from './hub.js';
 import { REPO_KEYS_FILE } from '../paths.js';
 import { HubStatusType } from '../protocol/control.js';
 import { RACK_SEALED_OBJECTS } from '../protocol/rack-json.js';
 import { readRackLeaseObjectKey, type RackLeaseEvent } from '../protocol/task-envelope.js';
-import { call, cleanup, closeAll, fixture } from './hub.test-utils.js';
+import type { RackLeaseRecord } from '../lease/lease-store.js';
+import type { FileRackRegistry } from '../registry/file-rack-registry.js';
+import { call, cleanup, closeAll, event, fixture } from './hub.test-utils.js';
 
 afterEach(closeAll);
 
@@ -89,4 +91,47 @@ it('grants a rack that keeps sealed objects one key for every session of a repos
   const after = await f.session();
   const rejoined = await f.agent({ label: 'rejoined', report: { features: [RACK_SEALED_OBJECTS] } });
   assert.equal(await keyOf(rejoined, after, 5n), one, 'the same key after a restart');
+});
+
+/** What a test reads of a hub's own: its registry and its stored leases. */
+interface HubInternals {
+  readonly registry: FileRackRegistry;
+  readonly leases: { get(repo: string, leaseId: string): Promise<RackLeaseRecord | null> };
+}
+
+it('grants no key to a poll from a boot whose heartbeat is in the registration but whose report the hub has not kept yet, and one once it has', async () => {
+  const f = await fixture();
+  const session = await f.session();
+  const keeps = await f.agent({ label: 'keeps', report: { features: [RACK_SEALED_OBJECTS] } });
+  const hub = f.hub as unknown as HubInternals;
+  // The window of a restarted agent's first heartbeat: the route has written
+  // its new boot to the registration, and the hub has not yet kept its report
+  keeps.reboot();
+  const rack = (await hub.registry.getRack(keeps.rackId))!;
+  await hub.registry.putRack({ ...rack, lastBootId: some(keeps.bootId) });
+  const before = await session.create(call('b'.repeat(64), 1n));
+  const grant = await keeps.claim(); assert(grant);
+  assert.equal(grant.leaseId, before.leaseId);
+  assert.equal((JSON.parse(grant.eventJson) as RackLeaseEvent).objectKey, undefined, 'no key on the report of the process before it');
+  // Its report kept, from the boot it polls from
+  await keeps.heartbeat();
+  const after = await session.create(call('b'.repeat(64), 2n));
+  const granted = await keeps.claim(); assert(granted);
+  assert.equal(granted.leaseId, after.leaseId);
+  assert.equal(readRackLeaseObjectKey((JSON.parse(granted.eventJson) as RackLeaseEvent).objectKey)?.byteLength, 32);
+});
+
+it('drops a key a session names in the work it submits before the lease is stored: a task\'s, a call\'s and a run\'s', async () => {
+  const f = await fixture();
+  const session = await f.session();
+  const hub = f.hub as unknown as HubInternals;
+  const planted = Buffer.from(new Uint8Array(32).fill(1)).toString('base64url');
+  const run: RackLeaseEvent = { version: 2, taskName: 'run', workspace: 'dev', closure: { object: 'd'.repeat(64), count: 1 },
+    runnerEvent: { mode: 'run', repo: 'replaced-by-hub', launchId: uuidv7(), timeoutMs: 30000, description: 'e'.repeat(64), force: false, tiers: ['node'], verdicts: {} } };
+  for (const [kind, work] of [['task', event(['f'.repeat(64)])], ['call', call('b'.repeat(64), 1n)], ['run', run]] as const) {
+    const created = await session.create({ ...work, objectKey: planted });
+    const stored = await hub.leases.get(session.repoAlias, created.leaseId);
+    assert(stored !== null, kind);
+    assert.equal('objectKey' in stored.event, false, `a ${kind}'s stored lease holds no key the session named`);
+  }
 });

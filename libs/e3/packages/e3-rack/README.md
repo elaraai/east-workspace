@@ -776,15 +776,16 @@ each rack it granted a lease of the scope with its next heartbeat, and the
 rack keeps nothing of it that it can read: what it kept goes, or stays only
 sealed under its repository's key ([above](#what-a-rack-keeps-between-runs));
 the agent's own bound on how much and how long it keeps applies besides.
-The hub notes, as each lease of a scope that feeds it completes, which rack wrote its output and the objects it was given targets
-for (`ScopeWrites`, at most 200,000 objects of every scope, let go as the
-scope ends). A unit of a scope goes first, for five seconds
-(`SCOPE_AFFINITY_MS`), to a rack that wrote some of what it reads, so a merge
-runs where its pieces are when that rack has room for it; after that any
-rack may take it. A piece, which reads nothing the scope wrote, waits for no
-rack; nor does a lease no rack that wrote it could ever be granted — one of
-another tier, too small for its cores, GPU or cap, a boot awaiting approval,
-an agent too old for it, or one its environment's builds do not serve.
+The hub notes, as each lease of a scope that feeds it completes, which rack
+wrote its output and the objects it was given targets for (`ScopeWrites`, at
+most 200,000 objects of every scope, let go as the scope ends). A unit of a
+scope goes first, for five seconds (`SCOPE_AFFINITY_MS`), to a rack that
+wrote some of what it reads, so a merge runs where its pieces are when that
+rack has room for it; after that any rack may take it. A piece, which reads
+nothing the scope wrote, waits for no rack; nor does a lease no rack that
+wrote it could ever be granted — one of another tier, too small for its
+cores, GPU or cap, a boot awaiting approval, an agent too old for it, or one
+its environment's builds do not serve.
 
 | Pieces | Merge levels | What a merge fetches back without a scope | With one, on the rack that made the pieces |
 | --- | --- | --- | --- |
@@ -1078,13 +1079,14 @@ repository, and another for each other repository. A source adds it as it
 grants the lease (the routes' `objectKeys`, asked under the lease's fence
 before the claim, so a key the source cannot keep claims nothing and the poll
 is answered `503 source-unavailable`), keeps it in no stored lease, and never
-grants one a stored event holds. Only a poll from the boot the rack's
-registration last heard from is granted a key: an agent restarted, and not
-yet heard from, is granted none until its first heartbeat. Such an agent keeps nothing of a lease past
-it but what that key seals, holds the key only while the lease runs, and
-writes, sends and gives it to no one. Every other agent is granted the same
-lease without a key; an agent that names the feature, under a source from
-before it, is granted none, and keeps nothing between tasks.
+grants one a stored event holds. Only a poll from the boot the rack's last
+report a source keeps came from is granted a key: an agent restarted, and not
+yet heard from, is granted none until its first heartbeat has been taken in.
+Such an agent keeps nothing of a lease past it but what that key seals, holds
+the key only while the lease runs, and writes, sends and gives it to no one.
+Every other agent is granted the same lease without a key; an agent that
+names the feature, under a source from before it, is granted none, and keeps
+nothing between tasks.
 
 An agent that composes environments reports the feature `environments` and its
 `target`, the platform it runs them on as e3-core names one
