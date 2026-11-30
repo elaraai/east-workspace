@@ -469,8 +469,8 @@ interface DeployTarget {
   /** What the deploy does with a record it cannot keep as it is; its
    *  default, `migrate`, when absent. */
   schema?: SchemaPolicy;
-  /** What the deploy does with an input someone set; its default, `reset`,
-   *  when absent. */
+  /** What the deploy does with an input someone set; its default,
+   *  `keep-edited`, when absent. */
   inputs?: InputPolicy;
   /** Let the deploy drop a record the package no longer declares. */
   allowDropRecords: boolean;
@@ -565,9 +565,10 @@ export function inputPlanLine(plan: InputPlan): string {
  * A local deploy says each as it decides it, before the migration or index
  * build it names runs, since those are the parts of a deploy that take
  * minutes. A server's job reports them all once it has finished. Once it has
- * said them, an input someone set that only `--inputs reset` resets names the
- * flag that keeps it, and a record left unassigned, or sent back to it, names
- * how its first state is committed where the deploy went ({@link seedHint}).
+ * said them, a deploy that kept an input someone set names the flag that
+ * resets it, one under `--inputs reset` that reset one says how to keep it,
+ * and a record left unassigned, or sent back to it, names how its first state
+ * is committed where the deploy went ({@link seedHint}).
  *
  * @param target - The deploy
  * @returns Where the deploy's decisions go, the end of a deploy, and the end of
@@ -582,9 +583,15 @@ function deployReporter(target: DeployTarget): {
 } {
   let refused = 0;
   let resetByPolicy = 0;
+  let kept = 0;
   const unassigned: string[] = [];
   const endDeploy = (): void => {
-    if (resetByPolicy > 0) console.log('Deploy with --inputs keep-edited to keep the inputs people set.');
+    if (resetByPolicy > 0) console.log('Deploy without --inputs reset to keep the inputs people set.');
+    if (kept > 0) {
+      console.log(target.plan
+        ? "The deploy keeps the inputs people set; deploy with --inputs reset to give them the package's values."
+        : "Kept the inputs people set; deploy with --inputs reset to give them the package's values.");
+    }
     for (const line of seedHint(target, unassigned)) console.log(line);
   };
   return {
@@ -602,6 +609,7 @@ function deployReporter(target: DeployTarget): {
     onInputPlan: (plan) => {
       const action = plan.action.type;
       if (plan.action.type === 'reset' && plan.action.value.policy) resetByPolicy++;
+      if (action === 'keep') kept++;
       if (target.plan || action === 'keep' || action === 'reset' || action === 'drop') console.log(`  ${inputPlanLine(plan)}`);
     },
     endDeploy,

@@ -432,9 +432,9 @@ A deploy that migrates a record, or builds an index over one, takes as long as
 the record is large, so it runs as a job, on the runner the server runs every
 record operation on. Its request names the package, what the deploy does with a
 record it cannot keep as it is (`schema`: `migrate`, `fail` or `reset`), what
-it does with an input someone set (`inputs`: `reset`, which gives it the
-package's value, or `keep-edited`, which keeps it while its type is the
-package's), whether it may drop a record the package no longer declares
+it does with an input someone set (`inputs`: `keep-edited`, which keeps it
+while its type is the package's and is what the client asks unless told
+otherwise, or `reset`, which gives it the package's value), whether it may drop a record the package no longer declares
 (`allowDropRecords`), and whether it only says what it would do (`plan`). The
 job's result says what it did with each input: gave it the package's value,
 kept it, reset it and why, took it from its file, or dropped it.

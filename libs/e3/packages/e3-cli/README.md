@@ -48,7 +48,7 @@ e3 workspace deploy <repo> <ws> --from-source <file.ts>      # Bundle a TypeScri
 e3 workspace deploy <repo> <ws> … --skip-file-sources        # Leave `file`-source inputs unset
 e3 workspace deploy <repo> <ws> … --functions <path...>      # Function manifests for East.importFunction packages built elsewhere
 e3 workspace deploy <repo> <ws> … --schema <policy>          # A record that cannot be kept as it is: migrate (default), fail, or reset
-e3 workspace deploy <repo> <ws> … --inputs <policy>          # An input someone set: reset (default) or keep-edited
+e3 workspace deploy <repo> <ws> … --inputs <policy>          # An input someone set: keep-edited (default) or reset
 e3 workspace deploy <repo> <ws> … --allow-drop-records       # Drop a record the package no longer declares, with its state and history
 e3 workspace deploy <repo> <ws> … --plan                     # Say what the deploy would do to each record, index and input; write nothing
 e3 workspace deploy <repo> <ws> … --quiet                    # Errors only: no progress
@@ -75,12 +75,13 @@ package from the zip where it is. A server plans only a package it holds, so
 there it is refused: `e3 package import` the zip, then plan the package by
 name.
 
-Each input takes the new package's value, and so does one someone set, unless
-`--inputs keep-edited`, which keeps it while its type is the new package's. One
-whose type changed takes the new package's value, and the deploy says why. An
-input the new package takes from a file takes its file, and one the package no
-longer declares goes. A deploy prints each input it keeps, resets or drops, and
-`--plan` prints every input's fate.
+Each input nobody set takes the new package's value. One someone set is kept
+while its type is the new package's, unless `--inputs reset`, which gives it
+the new package's value too. One whose type changed takes the new package's
+value under either, and the deploy says why. An input the new package takes
+from a file takes its file, and one the package no longer declares goes. A
+deploy prints each input it keeps, resets or drops, and `--plan` prints every
+input's fate.
 
 `workspace copy` makes `<to>` the workspace `<from>` is now — its package and
 every input, record and task output, so nothing needs to run again — writing
@@ -255,7 +256,8 @@ e3 watch <source.ts> <repo> <ws> [--start] [--schema <policy>] [--inputs <policy
 
 `--schema` and `--inputs` are the deploy's (`e3 workspace deploy`); a record
 whose type changes with no migration stops the watch, naming `--schema=reset`,
-and each save says which inputs someone set it resets.
+and each save keeps the inputs someone set, naming `--inputs reset`, and says
+which inputs it resets.
 
 ### Authentication
 

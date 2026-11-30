@@ -168,6 +168,7 @@ export async function watchCommand(
 
     // Deploy to workspace
     let resetByPolicy = 0;
+    let kept = 0;
     try {
       await workspaceDeploy(deployStorage, repoPath, workspace, pkg.name, pkg.version, {
         runner,
@@ -186,14 +187,16 @@ export async function watchCommand(
           if (plan.action.type !== 'keep') console.log(`[${timestamp()}] ${plan.action.type} index ${plan.record}.${plan.index}`);
         },
         // An input someone set that this save resets or drops loses what
-        // they set, so it is said too.
+        // they set, so it is said too; one it keeps is counted, and said once.
         onInputPlan: (plan) => {
           if (plan.action.type === 'reset' && plan.action.value.policy) resetByPolicy++;
+          if (plan.action.type === 'keep') kept++;
           if (plan.action.type === 'reset' || plan.action.type === 'drop') console.log(`[${timestamp()}] ${inputPlanLine(plan)}`);
         },
       });
       console.log(`[${timestamp()}] Deployed to workspace: ${workspace}`);
-      if (resetByPolicy > 0) console.log(`  Restart the watch with --inputs keep-edited to keep the inputs people set.`);
+      if (resetByPolicy > 0) console.log(`  Restart the watch without --inputs reset to keep the inputs people set.`);
+      if (kept > 0) console.log(`  Kept the inputs people set; restart the watch with --inputs reset to give them the package's values.`);
     } catch (err) {
       console.log(`[${timestamp()}] Error deploying:`);
       console.log(`  ${formatError(err)}`);

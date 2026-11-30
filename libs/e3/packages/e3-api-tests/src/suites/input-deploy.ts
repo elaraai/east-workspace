@@ -6,10 +6,11 @@
 /**
  * Input deploy test suite.
  *
- * A deploy gives each input the new package's value, or keeps the one someone
- * set while its type is the new package's when the client asks it to
- * (`inputs: 'keep-edited'`), and its job says what it did with each input, as
- * it says what it did with each record. This takes the policy through the API
+ * A deploy keeps the input someone set while its type is the new package's
+ * (`inputs: 'keep-edited'`, what the client asks unless told otherwise), or
+ * gives every input the new package's value when the client asks it to
+ * (`inputs: 'reset'`), and its job says what it did with each input, as it
+ * says what it did with each record. This takes the policy through the API
  * against a real server: the request, the job, its result and the values the
  * workspace holds after it.
  */
@@ -84,9 +85,9 @@ export function inputDeployTests(setup: TestSetup<TestContext>): void {
         'ten', 'the limit takes the package\'s value');
     });
 
-    it('resets every input someone set when not asked to keep it, naming the policy that keeps it', async (t) => {
+    it('resets every input someone set when asked to reset them, naming the policy that keeps it', async (t) => {
       const ctx = await edited(t);
-      const plans = await deploy(ctx, '2.0.0');
+      const plans = await deploy(ctx, '2.0.0', { inputs: 'reset' });
       const reset = plans.find((plan) => plan.input === 'inputs/note')!.action;
       assert.ok(reset.type === 'reset' && reset.value.policy && /the keep-edited policy keeps it/.test(reset.value.reason),
         'the plan says only the policy resets it, and which keeps it');

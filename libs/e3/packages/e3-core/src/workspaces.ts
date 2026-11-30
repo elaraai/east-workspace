@@ -518,14 +518,15 @@ export interface WorkspaceDeployOptions {
   schema?: SchemaPolicy;
   /**
    * What the deploy does with an input someone set — one whose value in the
-   * workspace is not the value the deployed package gave it: give it the new
-   * package's value (`reset`), or keep it while its type is the new package's
-   * (`keep-edited`). An input the new package takes from a file takes its
-   * file under either, and one the deployed package took from a file takes
-   * the new package's value under either, since a value set since cannot be
-   * told from the file's.
+   * workspace is not the value the deployed package gave it: keep it while its
+   * type is the new package's (`keep-edited`), or give it the new package's
+   * value (`reset`). An input nobody set takes the new package's value under
+   * either, and so does one whose type changed. An input the new package takes
+   * from a file takes its file under either, and one the deployed package took
+   * from a file takes the new package's value under either, since a value set
+   * since cannot be told from the file's.
    *
-   * @defaultValue 'reset'
+   * @defaultValue 'keep-edited'
    */
   inputs?: InputPolicy;
   /**
@@ -730,9 +731,9 @@ const NO_FILES: DeployFiles = {
  *
  * Creates the workspace if it doesn't exist. Writes state file atomically
  * containing deployment info. Initializes per-dataset ref files from the
- * package's data/ directory: each input takes the package's value, or under
- * `inputs: 'keep-edited'` keeps the one someone set while its type is the
- * package's.
+ * package's data/ directory: an input someone set keeps its value while its
+ * type is the package's, and every other input takes the package's value, or
+ * under `inputs: 'reset'` every input does.
  *
  * Acquires a workspace lock to prevent conflicts with running dataflows
  * or concurrent deploys. Throws WorkspaceLockError if the workspace is
@@ -819,7 +820,7 @@ export async function workspaceDeployWith(
     // Each input someone set is read now, under the lock, before the wipe
     // below takes the workspace's refs with it.
     const inputs = await planInputDeployments(
-      storage, repo, name, pkg, prior?.package ?? null, options.inputs ?? 'reset', options.resolveFileSources ?? true,
+      storage, repo, name, pkg, prior?.package ?? null, options.inputs ?? 'keep-edited', options.resolveFileSources ?? true,
     );
     for (const input of inputs) options.onInputPlan?.(input.plan);
     const refusals = deployments.flatMap(({ plan }) =>

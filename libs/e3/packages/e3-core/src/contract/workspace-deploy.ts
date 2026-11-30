@@ -8,8 +8,8 @@
  * with each, as its plan says — an input the deployed package set, one someone
  * set, one whose type changed, one the new package takes from a file, one the
  * deployed package took from a file, one new to the package and one it drops —
- * under each policy, a deploy that reads no file, and a plan that writes
- * nothing.
+ * under each policy and under none, which keeps what people set, a deploy that
+ * reads no file, and a plan that writes nothing.
  */
 
 import { describe, it, before, after, type TestContext } from 'node:test';
@@ -165,11 +165,31 @@ export function workspaceDeployTests(setup: BackendSetup): void {
       assert.equal(await value(ws, 'limit'), 'ten');
     });
 
-    it('resets every input someone set under reset, as it always has, and names the policy that keeps it', async (t) => {
+    it('keeps an input someone set when no policy is given', async (t) => {
+      const ws = await deployed(t);
+      await set(ws, 'note', 'mine', StringType);
+      const held = await ws.storage.datasets.read(ws.repo, WS, 'inputs/note');
+
+      const plans = await deploy(ws, '2.0.0');
+      assert.deepEqual(plans.find((plan) => plan.input === 'inputs/note')?.action, variant('keep', null));
+      assert.equal(await value(ws, 'note'), 'mine');
+      assert.deepEqual(await ws.storage.datasets.read(ws.repo, WS, 'inputs/note'), held, 'the ref the workspace held');
+    });
+
+    it('gives an input nobody set the new package\'s value when no policy is given', async (t) => {
+      const ws = await deployed(t);
+
+      const plans = await deploy(ws, '2.0.0');
+      assert.deepEqual(plans.find((plan) => plan.input === 'inputs/note')?.action, variant('package', null));
+      assert.equal(await value(ws, 'note'), 'two', 'the default the new package gives it');
+      assert.equal(await value(ws, 'fresh'), 1n);
+    });
+
+    it('resets every input someone set under reset, and names the policy', async (t) => {
       const ws = await deployed(t);
       await set(ws, 'note', 'mine', StringType);
 
-      const plans = await deploy(ws, '2.0.0');
+      const plans = await deploy(ws, '2.0.0', { inputs: 'reset' });
       assert.match(reason(plans, 'inputs/note'), /the keep-edited policy keeps it$/);
       assert.deepEqual(plans.find((plan) => plan.input === 'inputs/note')?.action,
         variant('reset', { reason: reason(plans, 'inputs/note'), policy: true }), 'only the policy resets it');
@@ -180,7 +200,7 @@ export function workspaceDeployTests(setup: BackendSetup): void {
       const ws = await deployed(t);
       await set(ws, 'limit', 99n, IntegerType);
 
-      const plans = await deploy(ws, '2.0.0');
+      const plans = await deploy(ws, '2.0.0', { inputs: 'reset' });
       assert.match(reason(plans, 'inputs/limit'), /^was set in the workspace, and changed type:/);
       assert.deepEqual(plans.find((plan) => plan.input === 'inputs/limit')?.action,
         variant('reset', { reason: reason(plans, 'inputs/limit'), policy: false }));
