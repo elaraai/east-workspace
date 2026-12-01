@@ -291,7 +291,7 @@ function createDateTime(format: SubtypeExprOrValue<StringType>): ExprType<TickFo
  * Format.Currency({ currency: "AUD", compact: "short" });
  * Format.Percent({ maximumFractionDigits: 1n });
  * Format.Compact({ display: "short" });
- * Format.Unit({ unit: "kilometer-per-hour", display: "short" });
+ * Format.Unit({ unit: "kilometerPerHour", display: "short" });
  * Format.Scientific();
  * Format.Engineering();
  * Format.Date("YYYY-MM-DD");
