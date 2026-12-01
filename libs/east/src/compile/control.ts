@@ -13,7 +13,7 @@ import type { Location, SourceMap } from "../location.js";
 import type { PlatformFunction } from "../platform.js";
 import { loopEntries, loopWalk } from "../serialization/beast2/v5/lazy.js";
 import { loopProjectorFor } from "../serialization/beast2/v5/project.js";
-import { type ArrayTypeValue, type DictTypeValue, type EastTypeValue, expandTypeValue, type SetTypeValue } from "../type_of_type.js";
+import type { ArrayTypeValue, DictTypeValue, EastTypeValue, SetTypeValue } from "../type_of_type.js";
 
 /** A child, compiled to run as a statement: a signal a node under it threw is given back. */
 function statement(child: AnalyzedIR, child_ctx: Record<string, EastTypeValue>, fresh_ctx: boolean, platform: Record<string, (...args: any[]) => any>, asyncPlatformFns: Set<string>, platformDef: PlatformFunction[], compilingNodes: Set<IR>): (ctx: RuntimeContext) => any {
@@ -313,7 +313,7 @@ export function compile_control(ir: AnalyzedIR<ErrorIR | TryCatchIR | IfElseIR |
       };
     }
   } else if (ir.type === "ForArray") {
-    const value_type = (expandTypeValue(ir.value.array.value.type) as ArrayTypeValue).value;
+    const value_type = (ir.value.array.value.type as ArrayTypeValue).value;
     const compiled_array = statement(ir.value.array, ctx, false, platform, asyncPlatformFns, platformDef, compilingNodes);
     const ctx2 = Object.create(ctx);
     const key_name = ir.value.key.value.name;
@@ -377,7 +377,7 @@ export function compile_control(ir: AnalyzedIR<ErrorIR | TryCatchIR | IfElseIR |
       };
     }
   } else if (ir.type === "ForSet") {
-    const key_type = (expandTypeValue(ir.value.set.value.type) as SetTypeValue).value;
+    const key_type = (ir.value.set.value.type as SetTypeValue).value;
     const compiled_set = statement(ir.value.set, ctx, false, platform, asyncPlatformFns, platformDef, compilingNodes);
     const ctx2 = Object.create(ctx);
     const key_name = ir.value.key.value.name;
@@ -435,8 +435,7 @@ export function compile_control(ir: AnalyzedIR<ErrorIR | TryCatchIR | IfElseIR |
       };
     }
   } else if (ir.type === "ForDict") {
-    const key_type = (expandTypeValue(ir.value.dict.value.type) as DictTypeValue).value.key;
-    const value_type = (expandTypeValue(ir.value.dict.value.type) as DictTypeValue).value.value;
+    const { key: key_type, value: value_type } = (ir.value.dict.value.type as DictTypeValue).value;
     const compiled_dict = statement(ir.value.dict, ctx, false, platform, asyncPlatformFns, platformDef, compilingNodes);
     const ctx2 = Object.create(ctx);
     const key_name = ir.value.key.value.name;

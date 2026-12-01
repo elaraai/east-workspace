@@ -128,6 +128,10 @@ export class TypeTableBuilder {
   private readonly wrappers: CommittedWrapper[] = [];
   /** Wrappers whose bodies are being walked, innermost last. */
   private readonly open: OpenWrapper[] = [];
+  /** Where each entry's parameters are written. An entry is a few bytes and is
+   *  written after its children's, so one small writer serves them all: a
+   *  writer for each would allocate its default 16 KB every time. */
+  private readonly writer = new BufferWriter(256);
 
   /** Create a copy with the same entries and lookups (the v4 encoder extends a
    *  cached root closure per value). */
@@ -209,35 +213,42 @@ export class TypeTableBuilder {
       case "Float": case "String": case "DateTime": case "Blob":
         return this.commit(TAG_FOR_TYPE[etv.type]!, EMPTY);
 
-      case "Array": case "Set": case "Ref": case "Vector": case "Matrix":
-        return this.commit(TAG_FOR_TYPE[etv.type]!, varint(this.visit(etv.value as EastTypeValue)));
+      case "Array": case "Set": case "Ref": case "Vector": case "Matrix": {
+        const child = this.visit(etv.value as EastTypeValue);
+        const w = this.parameters();
+        w.writeVarint(child);
+        return this.commit(TAG_FOR_TYPE[etv.type]!, w.pop());
+      }
 
       case "Dict": {
         const ki = this.visit(etv.value.key as EastTypeValue);
         const vi = this.visit(etv.value.value as EastTypeValue);
-        return this.commit(TAG_DICT, varints(ki, vi));
+        const w = this.parameters();
+        w.writeVarint(ki);
+        w.writeVarint(vi);
+        return this.commit(TAG_DICT, w.pop());
       }
 
       case "Struct": case "Variant": {
         const members = etv.value as { name: string; type: EastTypeValue }[];
         const indices = members.map(m => this.visit(m.type));
-        const w = new BufferWriter();
+        const w = this.parameters();
         w.writeVarint(members.length);
         for (let i = 0; i < members.length; i++) {
           w.writeStringUtf8Varint(members[i]!.name);
           w.writeVarint(indices[i]!);
         }
-        return this.commit(TAG_FOR_TYPE[etv.type]!, w.toUint8Array());
+        return this.commit(TAG_FOR_TYPE[etv.type]!, w.pop());
       }
 
       case "Function": case "AsyncFunction": {
         const inputs = (etv.value.inputs as EastTypeValue[]).map(i => this.visit(i));
         const output = this.visit(etv.value.output as EastTypeValue);
-        const w = new BufferWriter();
+        const w = this.parameters();
         w.writeVarint(inputs.length);
         for (const ii of inputs) w.writeVarint(ii);
         w.writeVarint(output);
-        return this.commit(TAG_FOR_TYPE[etv.type]!, w.toUint8Array());
+        return this.commit(TAG_FOR_TYPE[etv.type]!, w.pop());
       }
 
       case "Recursive":
@@ -284,7 +295,9 @@ export class TypeTableBuilder {
     } finally {
       this.open.pop();
     }
-    this.entries[idx] = { tag: TAG_RECURSIVE, params: varint(innerIdx) };
+    const w = this.parameters();
+    w.writeVarint(innerIdx);
+    this.entries[idx] = { tag: TAG_RECURSIVE, params: w.pop().slice() };
     this.wrappers.push({ etv, idx });
     this.byWrapperId.set(id, idx);
     return idx;
@@ -297,13 +310,22 @@ export class TypeTableBuilder {
     return undefined;
   }
 
-  /** Append an entry unless the same bytes are already in the table. */
+  /** The writer for one entry's parameters, emptied: the children's entries are
+   *  all written by the time a node asks for it. */
+  private parameters(): BufferWriter {
+    this.writer.pop();
+    return this.writer;
+  }
+
+  /** Append an entry unless the same bytes are already in the table. `params`
+   *  may be the writer's own bytes, which the next entry overwrites, so a new
+   *  entry keeps a copy of them. */
   private commit(tag: number, params: Uint8Array): number {
     const key = contentKey(tag, params);
     const existing = this.byContent.get(key);
     if (existing !== undefined) return existing;
     const idx = this.entries.length;
-    this.entries.push({ tag, params });
+    this.entries.push({ tag, params: params.length === 0 ? EMPTY : params.slice() });
     this.byContent.set(key, idx);
     return idx;
   }
@@ -321,18 +343,6 @@ function contentKey(tag: number, params: Uint8Array): string {
   let key = String.fromCharCode(tag);
   for (let i = 0; i < params.length; i++) key += String.fromCharCode(params[i]!);
   return key;
-}
-
-function varint(value: number): Uint8Array {
-  const w = new BufferWriter();
-  w.writeVarint(value);
-  return w.toUint8Array();
-}
-
-function varints(...values: number[]): Uint8Array {
-  const w = new BufferWriter();
-  for (const v of values) w.writeVarint(v);
-  return w.toUint8Array();
 }
 
 // =============================================================================

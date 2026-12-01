@@ -13,8 +13,8 @@
 
 import type { AsyncFunctionIR, FunctionIR, IR } from "./ir.js";
 
-import type { EastTypeValue, StructTypeValue } from "./type_of_type.js";
-import { isTypeValueEqual, isSubtypeValue, expandTypeValue, toEastTypeValue } from "./type_of_type.js";
+import type { EastTypeValue } from "./type_of_type.js";
+import { isTypeValueEqual, isSubtypeValue, toEastTypeValue } from "./type_of_type.js";
 import { printTypeValue } from "./compile.js";
 import { variant } from "./containers/variant.js";
 import { ArrayType, IntegerType, StringType, StructType, type ValueTypeOf } from "./types.js";
@@ -1433,7 +1433,7 @@ export function analyzeIR<T extends IR>(
       }
 
       // Validate stack variable is correct type
-      const stackType = toEastTypeValue(ArrayType(StructType({ filename: StringType, line: IntegerType, column: IntegerType })));
+      const stackType = stackTraceType ??= toEastTypeValue(ArrayType(StructType({ filename: StringType, line: IntegerType, column: IntegerType })));
       if (!isTypeValueEqual(node.value.stack.value.type, stackType)) {
         throw new Error(
           `TryCatch stack variable must be ${printTypeValue(stackType)} type, got ${printTypeValue(node.value.stack.value.type)} ` +
@@ -1522,7 +1522,7 @@ export function analyzeIR<T extends IR>(
         );
       }
 
-      const structType = expandTypeValue(node.value.type) as StructTypeValue;
+      const structType = node.value.type;
       isAsync = false;
       const analyzedFields: { name: string, value: AnalyzedIR }[] = [];
 
@@ -1578,7 +1578,7 @@ export function analyzeIR<T extends IR>(
       }
 
       // Find the field in struct type
-      const structType = expandTypeValue(structInfo.value.type) as StructTypeValue;
+      const structType = structInfo.value.type;
       const field = structType.value.find(f => f.name === node.value.field);
 
       if (!field) {
@@ -1613,14 +1613,7 @@ export function analyzeIR<T extends IR>(
         );
       }
 
-      // Expand recursive types to get well-formed variant type
-      const variantType = expandTypeValue(node.value.type);
-      if (variantType.type !== "Variant") {
-        throw new Error(
-          `Expanded Variant type is not Variant, got ${printTypeValue(variantType)} ` +
-          `at loc_id ${node.value.loc_id}`
-        );
-      }
+      const variantType = node.value.type;
 
       // Find the case in variant type
       const caseType = variantType.value.find((c) => c.name === node.value.case);
@@ -1656,14 +1649,7 @@ export function analyzeIR<T extends IR>(
         );
       }
 
-      // Expand recursive types to get well-formed variant type
-      const variantType = expandTypeValue(variantInfo.value.type);
-      if (variantType.type !== "Variant") {
-        throw new Error(
-          `Expanded Match variant type is not Variant, got ${printTypeValue(variantType)} ` +
-          `at loc_id ${node.value.loc_id}`
-        );
-      }
+      const variantType = variantInfo.value.type;
 
       // Validate case count matches
       if (variantType.value.length !== node.value.cases.length) {
@@ -1876,6 +1862,9 @@ export function analyzeIR<T extends IR>(
 
 /** {@link QueryCallType}'s type value, made when the first query is analyzed. */
 let queryCallType: EastTypeValue | undefined;
+
+/** The type value of a `TryCatch`'s stack variable, made when the first is analyzed. */
+let stackTraceType: EastTypeValue | undefined;
 
 /**
  * Holds a call of the `Query` builtin to its query (#1041). The first
