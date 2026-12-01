@@ -25,7 +25,7 @@ import { editingMessages } from "@elaraai/east-ui-components";
 import { Plan, Record, Schedule } from "@elaraai/e3-ui/internal";
 import * as ex from "@elaraai/e3-ui/examples/plan/plan-events";
 import { rowKeyOf, type PlanRowId } from "../model.js";
-import { el, elementKey, entry, planHarness, rowAt, settle, slot } from "./harness.test-utils.js";
+import { el, elementKey, entry, pickLevel, planHarness, rowAt, settle, slot } from "./harness.test-utils.js";
 
 const h = planHarness();
 
@@ -199,16 +199,9 @@ describe("the overlaps chip (#1198, PB52)", () => {
         const { container } = await h.mount(ex.planPrintWorks);
         await settle();
         expect(chip(container)!.textContent).toBe("2 overlaps");
-        // A group that starts collapsed makes the first action Expand all.
-        const fold = () => slot(container, "toolbar")!.querySelector("[data-plan-fold-all]")!;
-        if (fold().getAttribute("aria-label") === "Expand all") {
-            fireEvent.click(fold());
-            await settle();
-        }
-        // Collapse all folds each hall and its nested rows.
-        expect(fold().getAttribute("aria-label")).toBe("Collapse all");
-        fireEvent.click(fold());
-        await settle();
+        // The presses nest under the halls: the level stepper's first level, as Collapse all, folds each hall and its
+        // nested rows.
+        await pickLevel(container, "first");
         expect(container.querySelector(rowAt(A1))).toBeNull();
         fireEvent.click(chip(container)!);
         await settle();

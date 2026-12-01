@@ -65,22 +65,25 @@ for (const theme of LAYOUT_THEMES) {
             await clickRowControl(chart, "expand");
             await expect(chart).toHaveAttribute("aria-expanded", "false");
         }
-        let fold = entry.locator('[data-plan-fold-all]');
-        const compact = !await fold.isVisible();
+        // The print works' presses nest under its halls: the level stepper stands where the fold toggle does, each of
+        // its buttons pressed until it is off folding, or opening, every level.
+        let levels = entry.locator('[data-plan-fold-levels]');
+        const compact = !await levels.isVisible();
         if (compact) {
             await entry.getByRole("button", { name: "View", exact: true }).click();
-            fold = page.getByRole("dialog").locator('[data-plan-fold-all]');
+            levels = page.getByRole("dialog").locator('[data-plan-fold-levels]');
         }
-        await expect(fold).toHaveCount(1);
+        await expect(levels).toHaveCount(1);
         await expect(entry.locator('[data-plan-seg="grain"], [data-plan-segmenu="grain"]')).toHaveCount(0);
-        if (await fold.getAttribute('aria-label') === 'Expand all') await fold.click();
-        await expect(fold).toHaveAttribute('aria-label', 'Collapse all');
+        const every = async (way: "in" | "out") => {
+            const button = levels.locator(`[data-plan-fold-level="${way}"]`);
+            while (await button.getAttribute("aria-disabled") !== "true") await button.click();
+        };
+        await every("out");
         await expect(entry.locator('[role="row"][aria-expanded="false"]:not([data-plan-kind="chart"])')).toHaveCount(0);
-        await fold.click();
-        await expect(fold).toHaveAttribute('aria-label', 'Expand all');
+        await every("in");
         await expect(entry.locator('[role="row"][aria-expanded="true"]:not([data-plan-kind="chart"])')).toHaveCount(0);
-        await fold.click();
-        await expect(fold).toHaveAttribute('aria-label', 'Collapse all');
+        await every("out");
         await expect(entry.locator('[role="row"][aria-expanded="false"]:not([data-plan-kind="chart"])')).toHaveCount(0);
         if (compact) await page.keyboard.press("Escape");
         // Exercise the actual span recipe either side of its label threshold,

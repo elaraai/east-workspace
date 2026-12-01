@@ -46,7 +46,7 @@ import * as records from "@elaraai/e3-ui/examples/plan/plan-records";
 import * as planEvents from "@elaraai/e3-ui/examples/plan/plan-events";
 import { act, settle } from "../e3-web-mount.test-utils.js";
 import { boundFrame, frameScrolls } from "../sheet/frame.test-utils.js";
-import { entry, planHarness, rowAt, slot, zoomTo } from "./frame/harness.test-utils.js";
+import { entry, pickLevel, planHarness, rowAt, slot, zoomTo } from "./frame/harness.test-utils.js";
 import { PLAN_GEOMETRY } from "./geometry.js";
 import { rowKeyOf } from "./model.js";
 import { emulateWindowScroll, scrollStopped } from "./window-scroll.test-utils.js";
@@ -740,8 +740,9 @@ describe("Esc clears the Plan selection from the toolbar too (#1817)", () => {
             await settle();
             expect(inspectorState()).toBe("event");
         }
-        // Now with focus on a toolbar button and no popover open, Esc clears the selection.
-        const fold = slot(container, "toolbar")!.querySelector<HTMLElement>("[data-plan-fold-all]")!;
+        // Now with focus on a toolbar button and no popover open, Esc clears the selection: the level stepper's, the
+        // print works' presses nesting under its halls.
+        const fold = slot(container, "toolbar")!.querySelector<HTMLElement>("[data-plan-fold-level='in']")!;
         fold.focus();
         await act(async () => { fireEvent.keyDown(fold, { key: "Escape" }); });
         await settle();
@@ -750,29 +751,32 @@ describe("Esc clears the Plan selection from the toolbar too (#1817)", () => {
 });
 
 describe("Expand all shows only when everything is folded (#1817, agreed 29 Nov 2026)", () => {
-    test("folding one press keeps the button as Collapse all; Collapse all flips to Expand all; opening one group flips back to Collapse all", async () => {
+    test("the print works' presses nest under its halls, so its stepper stands for the toggle: folding one press leaves every level open; its first level folds everything; opening one group opens a level; folding it back folds everything again", async () => {
         const { container } = await h.mount(planEvents.planPrintWorks);
         await settle();
-        const fold = () => slot(container, "toolbar")!.querySelector<HTMLElement>("[data-plan-fold-all]")!;
-        expect(fold().getAttribute("aria-label")).toBe("Collapse all");
-        // Fold one press (Press A1): other presses and halls stay open, so the toolbar keeps Collapse all.
+        expect(slot(container, "toolbar")!.querySelector("[data-plan-fold-all]")).toBeNull();
+        /** Whether Fold a level and Open a level are off: nothing left to fold, or to open. */
+        const ends = () => (["in", "out"] as const).map((way) =>
+            slot(container, "toolbar")!.querySelector(`[data-plan-fold-level="${way}"]`)!.getAttribute("aria-disabled") === "true");
+        await pickLevel(container, "last");
+        expect(ends()).toEqual([false, true]);
+        // Fold one press (Press A1): other presses and halls stay open, so every level is open still.
         const a1Caret = slot(container, "main")!.querySelector<HTMLElement>(`${rowAt(entry("presses", "1-presses-a", "a1"))} [data-plan-caret]`)!;
         await act(async () => { fireEvent.click(a1Caret); });
         await settle();
-        expect(fold().getAttribute("aria-label")).toBe("Collapse all");
-        // Collapse all folds everything and flips the button to Expand all.
-        await act(async () => { fireEvent.click(fold()); });
-        await settle();
-        expect(fold().getAttribute("aria-label")).toBe("Expand all");
-        // Opening one group flips the button back to Collapse all.
+        expect(ends()).toEqual([false, true]);
+        // The first level folds everything: nothing is left to fold.
+        await pickLevel(container, "first");
+        expect(ends()).toEqual([true, false]);
+        // Opening one group opens a level.
         const firstGroup = slot(container, "main")!.querySelector<HTMLElement>("[data-plan-group]")!;
         await act(async () => { fireEvent.click(firstGroup); });
         await settle();
-        expect(fold().getAttribute("aria-label")).toBe("Collapse all");
-        // Folding that group back by hand makes everything folded again -> Expand all.
+        expect(ends()).toEqual([false, false]);
+        // Folding that group back by hand makes everything folded again.
         await act(async () => { fireEvent.click(firstGroup); });
         await settle();
-        expect(fold().getAttribute("aria-label")).toBe("Expand all");
+        expect(ends()).toEqual([true, false]);
     });
 });
 

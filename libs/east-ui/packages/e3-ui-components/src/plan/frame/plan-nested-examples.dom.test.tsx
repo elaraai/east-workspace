@@ -26,7 +26,7 @@ import { boundFrame, frameScrolls } from "../../sheet/frame.test-utils.js";
 import { instantKey, timeInstant } from "../instant.js";
 import { planMessages } from "../messages.js";
 import { axisFormatter } from "../rows/chart-geometry.js";
-import { act, entry, pickDate, planHarness, rowAt, settle, slot } from "./harness.test-utils.js";
+import { act, entry, pickDate, pickLevel, planHarness, rowAt, settle, slot } from "./harness.test-utils.js";
 import { conflictCards } from "../../e3-web-mount.test-utils.js";
 import { keptName } from "@elaraai/east-ui-components/internal";
 
@@ -129,12 +129,9 @@ async function typedCrewHours({ enter = true }: { enter?: boolean } = {}) {
         fireEvent.click([...panel.querySelectorAll<HTMLElement>("button[aria-pressed]")].find((b) => b.getAttribute("aria-label") === `Toggle ${name}`)!);
         await settle();
     }
-    // The section headers start open while each works starts folded under them, so Collapse all then Expand all unfolds every works (#1817).
-    const fold = () => slot(c, "toolbar")!.querySelector<HTMLElement>("[data-plan-fold-all]")!;
-    await act(async () => { fireEvent.click(fold()); });
-    await settle();
-    await act(async () => { fireEvent.click(fold()); });
-    await settle();
+    // The section headers start open while each works starts folded under them: the level stepper's last level, as
+    // Expand all, unfolds every works (#1817).
+    await pickLevel(c, "last");
     // The first crew's first week of hours in the window, as the generator made it: its works' sum that week is its alone.
     const crews = [...East.compile(ex.generateWorks, [])(0n, 522n).crews.values()];
     const from = new Date("2026-09-28T00:00:00Z").getTime();
