@@ -103,9 +103,11 @@ export function orderedPlanSource(source: Ordered) {
      * @param apply - The canvas's series over a collection of its rows
      * @param fill - The binding's fill of a page, `(Dict<K, R>, Blob) → Dict<K, R>`
      * @param booked - The keys of the series whose rows shade by the share booked
+     * @param folded - The keys of the series whose rows shade by their values folded: each row keeps the scale, ring and
+     *   format its own heat declares (#1828)
      * @returns The function
      */
-    const nestedRows = (apply: PlanSeriesApply, fill: ExprType<EastType>, booked: ReadonlySet<string>) => {
+    const nestedRows = (apply: PlanSeriesApply, fill: ExprType<EastType>, booked: ReadonlySet<string>, folded: ReadonlySet<string>) => {
         const rowType: EastType = resolved.elementType;
         const filling = fill as unknown as ExprType<FunctionType<[DictType<EastType, EastType>, BlobType], DictType<EastType, EastType>>>;
         return East.function([IntegerType, IntegerType, BlobType, DictType(StringType, BlobType), PlanNestedShadingType], OptionType(PlanBlocksType),
@@ -118,6 +120,7 @@ export function orderedPlanSource(source: Ordered) {
                 const sort = $.const(order);
                 const shade = $.const(planNestedShaded);
                 const bars = $.let(new Set(booked), SetType(StringType));
+                const folds = $.let(new Set(folded), SetType(StringType));
                 return read(offset, limit).match({
                     some: ($2, values) => {
                         // Each drafted row whole in its lean row's place: the fill gives every collection the items read of it either way.
@@ -127,7 +130,7 @@ export function orderedPlanSource(source: Ordered) {
                         })));
                         const filled = $2.let(fillPage(held, cells));
                         const blocks = $2.let(sort(apply(filled), ids(values)));
-                        const shaded = $2.let(some(shade(blocks, shading, bars)), OptionType(PlanBlocksType));
+                        const shaded = $2.let(some(shade(blocks, shading, bars, folds)), OptionType(PlanBlocksType));
                         return shaded;
                     },
                     none: ($2) => $2.let(none, OptionType(PlanBlocksType)),
@@ -147,9 +150,11 @@ export function orderedPlanSource(source: Ordered) {
      * @param refill - The canvas's series over a collection of its rows, the rows a refill names alone
      * @param fill - The binding's fill of a page, `(Dict<K, R>, Blob) → Dict<K, R>`
      * @param booked - The keys of the series whose rows shade by the share booked
+     * @param folded - The keys of the series whose rows shade by their values folded: each row keeps the scale, ring and
+     *   format its own heat declares (#1828)
      * @returns The function
      */
-    const nestedRefill = (refill: PlanSeriesRefill, fill: ExprType<EastType>, booked: ReadonlySet<string>) => {
+    const nestedRefill = (refill: PlanSeriesRefill, fill: ExprType<EastType>, booked: ReadonlySet<string>, folded: ReadonlySet<string>) => {
         const rowType: EastType = resolved.elementType;
         const filling = fill as unknown as ExprType<FunctionType<[DictType<EastType, EastType>, BlobType], DictType<EastType, EastType>>>;
         return East.function([IntegerType, IntegerType, BlobType, DictType(StringType, BlobType), PlanNestedShadingType, PlanRefillType],
@@ -161,6 +166,7 @@ export function orderedPlanSource(source: Ordered) {
                 const fillPage = $.const(filling);
                 const shade = $.const(planNestedShadedRows);
                 const bars = $.let(new Set(booked), SetType(StringType));
+                const folds = $.let(new Set(folded), SetType(StringType));
                 return read(offset, limit).match({
                     some: ($2, values) => {
                         // The entries the rows to make stand in, alone: no other is projected to its lean row, filled or
@@ -172,7 +178,7 @@ export function orderedPlanSource(source: Ordered) {
                         })));
                         const filled = $2.let(fillPage(held, cells));
                         const made = $2.let(refill(filled, wanted));
-                        return $2.let(some(shade(made, shading, bars)), OptionType(PlanRowsCollectionType));
+                        return $2.let(some(shade(made, shading, bars, folds)), OptionType(PlanRowsCollectionType));
                     },
                     none: ($2) => $2.let(none, OptionType(PlanRowsCollectionType)),
                 });

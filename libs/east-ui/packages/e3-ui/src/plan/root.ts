@@ -622,7 +622,10 @@ export function buildPlanRoot(config: PlanCanvasOptions, extra: ExprType<PlanBlo
         const index = planNestedIndex(nested);
         const binding = (rowsBinding ?? config.data) as unknown as { id: ExprType<StringType>; fill: { unwrap(): ExprType<EastType> } };
         const uses = index === undefined ? [] : planNestedUses(reads, index);
+        // How each series' rows shade past the cap: the share booked, where they draw bars or chips; their values folded,
+        // on the scale, ring and format each row's own heat declares (#1828); every other, how many.
         const booked = new Set(uses.filter((use) => use.shade.type === "booked").map((use) => use.series));
+        const folded = new Set(uses.filter((use) => use.shade.type === "fold").map((use) => use.series));
         // Some rows of a window made again, where every series can make its rows alone (#1438): the rows whose cells
         // changed, which the reader patches in, rather than every row of every entry in the window.
         const refillFn = index === undefined || ordered === undefined ? undefined : seriesRefillFn(seriesInput, resolved.collectionType);
@@ -637,8 +640,8 @@ export function buildPlanRoot(config: PlanCanvasOptions, extra: ExprType<PlanBlo
             summary: index.summary.map((period) => variant(period, null)),
             totals: index.totals.map((period) => variant(period, null)),
             uses,
-            rows: ordered.nestedRows(apply, binding.fill.unwrap(), booked),
-            refill: refill === undefined ? none : some(ordered.nestedRefill(refill, binding.fill.unwrap(), booked)),
+            rows: ordered.nestedRows(apply, binding.fill.unwrap(), booked, folded),
+            refill: refill === undefined ? none : some(ordered.nestedRefill(refill, binding.fill.unwrap(), booked, folded)),
         } as never, PlanNestedType) as ExprType<PlanNestedType>;
         const sourceType = resolved.collectionType as DictType<EastType, EastType>;
         const entryType = sourceType.value;
