@@ -58,22 +58,34 @@ import { TOUCH_FONT_FLOOR } from "./field-chrome.js";
  * a hybrid type (explicit CSS-property keys + an index signature for
  * arbitrary selectors), so TS's excess-property check rejects a literal
  * with selector-only keys like `"*"`. Building through the loose record
- * type bypasses that check; the runtime shape is unchanged. */
+ * type bypasses that check; the runtime shape is unchanged.
+ *
+ * A keyframe animation runs to its end at once, once: what waits on its end
+ * still hears it. A transition has no duration at all — never a short one.
+ * `transition-property` is `all` on every element that says nothing else, so
+ * a duration above zero, however small, makes a transition of every change
+ * of every element: a place a renderer computes and writes inline — a row
+ * window's `translateY`, a bar's `left` — then arrives a rendering update
+ * late. Chromium applies so short a transition at once; iOS does not, and a
+ * flick's updates outrun it: the rows were drawn where their window had
+ * stood, a row's height or a thousand pixels off, until the scroll came to
+ * rest (found on an iPad with Reduce Motion on, 1 Dec 2026). With no
+ * duration no transition is made, and a change is applied where it is made. */
 const reducedMotionStep: Record<string, SystemStyleObject> = {
     "*": {
         animationDuration: "0.001ms !important",
         animationIterationCount: "1 !important",
-        transitionDuration: "0.001ms !important",
+        transitionDuration: "0s !important",
     },
     "*::before": {
         animationDuration: "0.001ms !important",
         animationIterationCount: "1 !important",
-        transitionDuration: "0.001ms !important",
+        transitionDuration: "0s !important",
     },
     "*::after": {
         animationDuration: "0.001ms !important",
         animationIterationCount: "1 !important",
-        transitionDuration: "0.001ms !important",
+        transitionDuration: "0s !important",
     },
 };
 const reducedMotionRules = reducedMotionStep as SystemStyleObject;
@@ -407,8 +419,9 @@ export const globalCss = defineGlobalStyles({
         },
     },
 
-    /* Reduced motion — replace transitions with instant.
-     * See `reducedMotionRules` above for why this is extracted. */
+    /* Reduced motion — no transition, and an animation at its end at once.
+     * See `reducedMotionRules` above for why this is extracted, and why a
+     * transition's duration is none rather than short. */
     "@media (prefers-reduced-motion: reduce)": reducedMotionRules,
 
     /* The touch floor (#346): on a coarse pointer no field one types in is
