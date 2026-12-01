@@ -372,6 +372,11 @@ export interface BrushBar {
  * linear to the largest bucket, up to `barMax`, a non-zero bucket's at least
  * 2; a zero draws none.
  *
+ * Buckets with no room for a bar and its gap — under 2px each, as six years
+ * by the week are on a tablet's track — draw flush ({@link flushBars}), so a
+ * long horizon on a narrow track still draws its outline: with every bar's
+ * width its pitch less the gap, such a track drew none.
+ *
  * @param buckets - The buckets, in order along the track
  * @param trackPx - The track's width, px
  * @param barMax - The tallest a bar draws, px
@@ -390,7 +395,8 @@ export function brushBars(buckets: readonly BrushBucketSpan[], trackPx: number, 
         ? buckets.slice(1, -1).reduce((least, b) => Math.min(least, slot(b)), Infinity)
         : buckets.reduce((most, b) => Math.max(most, slot(b)), 0);
     const gap = pitch >= 8 ? 2 : 1;
-    const width = Math.max(0, pitch - gap);
+    if (pitch - gap < 1) return flushBars(buckets, trackPx, barMax, max);
+    const width = pitch - gap;
     const bars: BrushBar[] = [];
     buckets.forEach((b, index) => {
         if (!(b.count > 0)) return;
@@ -400,6 +406,41 @@ export function brushBars(buckets: readonly BrushBucketSpan[], trackPx: number, 
         if (w <= 0) return;
         const height = Math.max(2, Math.round((b.count / max) * barMax));
         bars.push({ index, x, width: w, height, count: b.count });
+    });
+    return bars;
+}
+
+/**
+ * The bars of buckets too close for a gap between them: each from its
+ * whole-pixel start to its slot's end, a pixel at least, so the bars stand
+ * flush and the histogram keeps its outline — as a histogram's bars too thin
+ * for their gap draw (ruled 4 Nov 2026). Buckets that start on one pixel draw
+ * as one bar, the tallest of them: no count is added to another's. Nothing is
+ * drawn past the track's last pixel.
+ *
+ * @param buckets - The buckets, in order along the track
+ * @param trackPx - The track's width, px
+ * @param barMax - The tallest a bar draws, px
+ * @param max - The largest bucket's count, above zero
+ * @returns The bars, one for each pixel a counting bucket starts on
+ */
+function flushBars(buckets: readonly BrushBucketSpan[], trackPx: number, barMax: number, max: number): BrushBar[] {
+    const last = Math.max(0, Math.ceil(trackPx) - 1);
+    const bars: BrushBar[] = [];
+    buckets.forEach((b, index) => {
+        if (!(b.count > 0)) return;
+        const x = Math.min(Math.round(b.from * trackPx), last);
+        const width = Math.max(1, Math.round(b.to * trackPx) - x);
+        const height = Math.max(2, Math.round((b.count / max) * barMax));
+        const before = bars[bars.length - 1];
+        if (before !== undefined && before.x === x) {
+            // Several buckets on one pixel: the tallest, as wide as the widest of them.
+            bars[bars.length - 1] = height > before.height
+                ? { index, x, width: Math.max(width, before.width), height, count: b.count }
+                : { ...before, width: Math.max(width, before.width) };
+            return;
+        }
+        bars.push({ index, x, width, height, count: b.count });
     });
     return bars;
 }

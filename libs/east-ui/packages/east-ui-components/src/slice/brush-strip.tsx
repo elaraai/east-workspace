@@ -19,7 +19,8 @@
  *   bars: it shows in their gaps and under an empty bucket;
  * - the bars (`brushBars`), one width, each its bucket's count by its height,
  *   in the ink outside the window and in the brand inside it: the same bars
- *   again on a layer clipped to the window, so an edge can split a bar;
+ *   again on a layer clipped to the window, so an edge can split a bar; flush,
+ *   a pixel at least, where a bucket has no room for a bar and its gap;
  * - the now line, 1px of `brand.solid`, the track's full height;
  * - the handles: an outlined tab on each edge, in a zone 20 wide (24 on a
  *   coarse pointer); while the window is narrower than its two zones, each

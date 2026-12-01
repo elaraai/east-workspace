@@ -359,6 +359,32 @@ describe("brushBars — the histogram's bars on whole pixels (#1438)", () => {
         expect(brushBars([{ from: 0, to: 1, count: 16 }], 320, 28).map((b) => [b.x, b.width])).toEqual([[0, 318]]);
     });
 
+    test("buckets with no room for a bar and its gap draw flush, a pixel at least: a long horizon on a narrow track still draws", () => {
+        // Six years by the week on a tablet's track, 1.29px a week: with each bar its pitch less a 1px gap, none was drawn.
+        const weeks = brushBars(equal(Array.from({ length: 314 }, (_, i) => 1 + (i % 7))), 404, 28);
+        expect(weeks).toHaveLength(314);
+        expect(new Set(weeks.map((b) => b.width))).toEqual(new Set([1, 2]));
+        // Flush: each ends where the next starts, the last at the track's end.
+        for (let i = 0; i + 1 < weeks.length; i++) expect(weeks[i]!.x + weeks[i]!.width).toBe(weeks[i + 1]!.x);
+        expect(weeks[0]!.x).toBe(0);
+        expect(weeks[313]!.x + weeks[313]!.width).toBe(404);
+        // Each its own bucket's height, as before.
+        expect(weeks.slice(0, 7).map((b) => b.height)).toEqual([4, 8, 12, 16, 20, 24, 28]);
+        // Two pixels a bucket still has room for a 1px bar and its gap: drawn apart, as it was.
+        const apart = brushBars(equal(Array.from({ length: 50 }, () => 1)), 100, 28);
+        expect(apart.map((b) => [b.x, b.width]).slice(0, 3)).toEqual([[0, 1], [2, 1], [4, 1]]);
+    });
+
+    test("buckets narrower than a pixel draw one bar a pixel, the tallest of those starting on it, none past the track's end", () => {
+        // Half a pixel a bucket: starts at 0, 0.5, 1, 1.5, 2, 2.5, 3 and 3.5px, on the pixels 0, 1, 1, 2, 2, 3, 3 and — past the end — 3.
+        const dense = brushBars(equal([1, 4, 2, 2, 8, 3, 0, 0]), 4, 28);
+        expect(dense.map((b) => [b.x, b.width, b.count, b.index])).toEqual([[0, 1, 1, 0], [1, 1, 4, 1], [2, 1, 8, 4], [3, 1, 3, 5]]);
+        expect(dense.map((b) => b.height)).toEqual([4, 14, 28, 11]);
+        // The last bucket alone counting: its bar on the track's last pixel, never past it.
+        const end = brushBars(equal([0, 0, 0, 0, 0, 0, 0, 5]), 4, 28);
+        expect(end.map((b) => [b.x, b.width])).toEqual([[3, 1]]);
+    });
+
     test("no bars on a track with no width, or with nothing counted", () => {
         expect(brushBars(equal([1, 2]), 0, 28)).toEqual([]);
         expect(brushBars(equal([0, 0]), 100, 28)).toEqual([]);
