@@ -8,12 +8,14 @@
  * the repositories view's lazy facts, the workspaces view's summaries and
  * last runs, and
  * what holds a workspace a first deploy is deploying or a copy is replacing,
- * all over the in-memory API and fake timers.
+ * and when a local repository's rack placement record is read, all over the
+ * in-memory API and fake timers.
  */
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { none, variant } from '@elaraai/east';
+import type { RackPlacementRecord } from '@elaraai/e3-cli/internal';
 import { fakeRepo } from '../api.fake.js';
 import { createFeeds } from './feeds.js';
 import { initialState } from '../state/actions.js';
@@ -323,6 +325,64 @@ describe('feeds', () => {
         await settle();
         assert.equal(store.getState().data.lock['scratch'], null);
         assert.deepEqual(api.calls.slice(before).sort(), ['datasetList scratch', 'taskList scratch', 'workspaceGet scratch', 'workspaceList', 'workspaceStatus scratch']);
+        feeds.stop();
+    });
+
+    test('a local repository\'s execution feed reads a rack run\'s placement record every tick while the run is live, and once for each run otherwise', async () => {
+        const api = fakeRepo().local();
+        const at = new Date(0);
+        const record = (runId: string, final: boolean): RackPlacementRecord => ({
+            runId, workspace: 'main', owner: { pid: 1n, pidStartTime: 1n, bootId: 'boot' }, final, at, racks: [], claimed: 0n, tasks: [],
+            summary: { placed: [], waited: 0n, longestWaitMs: 0n, ranAgain: 0n, transfersRetried: 0n, ranLocally: 0n },
+        });
+        api.workspace('main', { execution: { id: 'run-a', status: 'running', startedAt: at, completedAt: null, events: [] } });
+        api.placements['main'] = record('run-a', false);
+        const store = createStore(initialState({ columns: 120, rows: 36 }, '/x'));
+        store.dispatch({ type: 'session', session });
+        store.dispatch({ type: 'view/root', view: { kind: 'dashboard', ws: 'main', list: { sel: 0, top: 0 } } });
+        const clock = fakeClock();
+        const feeds = createFeeds({ store, api: () => api, clock });
+        feeds.start();
+        await settle();
+        const reads = () => api.calls.filter(call => call === 'rackPlacement main').length;
+        assert.equal(reads(), 1, 'read with the first poll');
+        assert.equal(store.getState().data.placement['main'], api.placements['main']);
+        await clock.advance(3_000);
+        assert.equal(reads(), 4, 'once a tick while the run is live');
+        // The run ends: its record is read until it is final, then no more
+        Object.assign(api.workspace('main').execution!, { status: 'completed', completedAt: at });
+        api.placements['main'] = record('run-a', true);
+        await clock.advance(1_000);
+        assert.equal(store.getState().data.placement['main']?.final, true);
+        const ended = reads();
+        await clock.advance(30_000);
+        assert.equal(reads(), ended, 'nothing more of an ended run whose final record was read');
+        // Another run, which kept no record (no rack): read once
+        api.workspace('main').execution = { id: 'run-b', status: 'completed', startedAt: at, completedAt: at, events: [] };
+        await clock.advance(5_000);
+        assert.equal(reads(), ended + 1);
+        await clock.advance(30_000);
+        assert.equal(reads(), ended + 1, 'once for each run seen');
+        assert.equal(store.getState().data.placement['main']?.runId, 'run-a', 'the last record stays, naming its own run');
+        feeds.stop();
+    });
+
+    test('a remote session\'s execution feed reads no placement record', async () => {
+        const api = fakeRepo();
+        const at = new Date(0);
+        api.workspace('main', { execution: { id: 'run-a', status: 'running', startedAt: at, completedAt: null, events: [] } });
+        const store = createStore(initialState({ columns: 120, rows: 36 }, '/x'));
+        store.dispatch({ type: 'session', session: { ...session, kind: 'remote', path: null, origin: 'https://h' } });
+        store.dispatch({ type: 'view/root', view: { kind: 'dashboard', ws: 'main', list: { sel: 0, top: 0 } } });
+        const clock = fakeClock();
+        const feeds = createFeeds({ store, api: () => api, clock });
+        feeds.start();
+        await settle();
+        await clock.advance(5_000);
+        assert.ok(api.calls.filter(call => call.startsWith('dataflowExecutePoll')).length >= 5);
+        assert.equal(api.rackPlacement, undefined);
+        assert.deepEqual(api.calls.filter(call => call.startsWith('rackPlacement')), []);
+        assert.equal(store.getState().data.placement['main'], undefined);
         feeds.stop();
     });
 

@@ -242,6 +242,20 @@ describe('reducer: data', () => {
         assert.deepEqual(s.data.records, {});
     });
 
+    test('a rack run\'s placement record is kept per workspace and cleared with the rest', () => {
+        const record = {
+            runId: 'run-1', workspace: 'main', owner: { pid: 1n, pidStartTime: 1n, bootId: 'boot' }, final: true, at: RUN_START, racks: [], claimed: 0n, tasks: [],
+            summary: { placed: [], waited: 0n, longestWaitMs: 0n, ranAgain: 0n, transfersRetried: 0n, ranLocally: 0n },
+        };
+        let s = reduce(start(), { type: 'data/placement', ws: 'main', record });
+        assert.equal(s.data.placement['main'], record);
+        s = reduce(s, { type: 'data/placement', ws: 'other', record: null });
+        assert.deepEqual(Object.keys(s.data.placement), ['main', 'other']);
+        assert.equal(s.data.placement['other'], null);
+        s = reduce(s, { type: 'data/reset' });
+        assert.deepEqual(s.data.placement, {});
+    });
+
     test('dirtyCount counts the draft ops', () => {
         assert.equal(dirtyCount(start()), 0);
     });
