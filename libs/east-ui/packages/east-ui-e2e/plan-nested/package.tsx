@@ -64,6 +64,11 @@ const jobs = e3.record("nest_jobs", NestJobs, {
             on: ["hall", "line", "holder"], key: "on", from: "start", to: "end", tile: "week", order: "time",
         }),
         nest_jobs_by_row_month: index.summary({ key: "on", from: "start", to: "end", tile: "month" }),
+        // Each step row's own jobs counted, a week and a month: what a step row shades by where its jobs are too many
+        // to draw, or the columns coarser than the week its jobs are filed by. A summary of the presses alone counts
+        // every step row beneath a press alike, and shades none of them.
+        nest_jobs_by_step_week: index.summary({ on: ["step"], key: "on", from: "start", to: "end", tile: "week" }),
+        nest_jobs_by_step_month: index.summary({ on: ["step"], key: "on", from: "start", to: "end", tile: "month" }),
         nest_jobs_day_totals: index.totals({ from: "start", to: "end", tile: "day" }),
         nest_jobs_week_totals: index.totals({ from: "start", to: "end", tile: "week" }),
     }),
@@ -87,7 +92,8 @@ const planNested = ui("plan_nested", [], East.function([], UIComponentType, (_$)
             event: {
                 source: Data.bindPaged(jobs, {
                     indexes: ["nest_jobs_by_time", "nest_jobs_by_state", "nest_jobs_by_team", "nest_jobs_by_capability",
-                        "nest_jobs_by_worktype", "nest_jobs_by_holder_week", "nest_jobs_by_row_month"],
+                        "nest_jobs_by_worktype", "nest_jobs_by_holder_week", "nest_jobs_by_row_month",
+                        "nest_jobs_by_step_week", "nest_jobs_by_step_month"],
                     totals: ["nest_jobs_day_totals", "nest_jobs_week_totals"],
                 }),
                 label: "Jobs", range: "start",
