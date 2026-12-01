@@ -29,7 +29,7 @@ import type { PlanPagedSourceValue } from "../use-plan-paging.js";
 import { usePlanEventRoot, type PlanEventLead, type PlanEventPlacedValue, type PlanEventRows } from "./events.js";
 import { KEPT_WINDOWS, usePlanKeptRoot } from "./kept.js";
 import { NESTED_WINDOWS_KEPT, usePlanNestedRoot, type PlanNestedLead } from "./nested.js";
-import { NOTHING_MOVED } from "./nested-refill.js";
+import { NOTHING_MOVED, NestedMovedSteps } from "./nested-refill.js";
 
 const compareString = compareFor(StringType);
 
@@ -333,10 +333,15 @@ describe("over the nested series' wrapper, read by the event kinds' wrapper and 
 });
 
 describe("the nested series' wrapper keeps each window it made, to make only some of its rows again (#1438)", () => {
-    /** What the nested reader read at a version: its first read, then reads that moved no row of any window. */
+    /** The reader's steps, as it keeps them: its first read, then reads that moved no row of any window. */
+    const STEPS = new NestedMovedSteps();
+    for (let version = 1; version <= 9; version++) {
+        STEPS.record(9_000 + version, version > 1 ? 9_000 + version - 1 : undefined, version > 1 ? NOTHING_MOVED : undefined);
+    }
+    /** What the nested reader read at a version: what moved since an earlier one it answers from its steps. */
     const steppedAt = (version: number) => ({
         cells: new Uint8Array(), shading: new SortedMap([], compareString), parents: new Map(), notices: [], version, reading: false,
-        stamp: 9_000 + version, after: version > 1 ? 9_000 + version - 1 : undefined, moved: version > 1 ? NOTHING_MOVED : undefined,
+        stamp: 9_000 + version, since: (from: number) => STEPS.since(from, 9_000 + version),
     }) as unknown as PlanNestedLead;
     const drafted = { drafts: new Map<string, Uint8Array>(), version: 0 };
     /** A source of rows, and a seam whose series make their rows alone: the windows it made whole listed. */
@@ -381,6 +386,23 @@ describe("the nested series' wrapper keeps each window it made, to make only som
         const asked = made.length;
         driver.page(BigInt((run.length - 1) * 200), 200n);
         expect(made).toHaveLength(asked);
+    });
+
+    test("a read the canvas was never handed is no gap: a window made two reads ago takes both steps from the reader's own, and is not made whole", () => {
+        const made: number[] = [];
+        const root = nestedRootOf(made);
+        const { result, rerender } = renderHook(({ cells }) => usePlanNestedRoot(root, root, cells, drafted), { initialProps: { cells: steppedAt(4) } });
+        const driver = () => sourceOf(result.current.data);
+        driver().page(0n, 200n);
+        expect(made).toEqual([0]);
+        // Two reads land in one render: the canvas is handed the later alone, and the window is asked at it.
+        rerender({ cells: steppedAt(6) });
+        driver().page(0n, 200n);
+        expect(made).toEqual([0]);
+        // A read of another reader's — a stamp no step of this one's reaches — is not known: made whole.
+        rerender({ cells: { ...steppedAt(7), stamp: 1, since: () => undefined } as unknown as PlanNestedLead });
+        driver().page(0n, 200n);
+        expect(made).toEqual([0, 0]);
     });
 
     test("under the kept layer and the event kinds' wrapper, what the driver holds reaches it: more windows than it keeps beside them are made once each, however the reader reads on", () => {

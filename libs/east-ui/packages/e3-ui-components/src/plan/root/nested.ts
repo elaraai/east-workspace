@@ -150,18 +150,19 @@ export interface PlanNestedLead {
     readonly resolution: PlanResolution | undefined;
     /** Moves each time the cells, the shading or the subtotals do: the canvas reads its windows again then. */
     readonly version: number;
-    /**
-     * Where what the windows are drawn with moved since the lead before this version (#1438): the paths whose own items
-     * or shading moved, those whose subtree's items moved, and the series every row of which moved — one whose largest
-     * shade moved, or that the shading comes to name or names no more; `undefined` for a reader's first lead, and where
-     * it is not known: the drafts previewed into the cells moved.
-     * A parent's subtotals moving moves no path: no window is drawn with them.
-     */
-    readonly moved: PlanNestedMoved | undefined;
     /** This version's stamp: a number no lead of any reader had before, moving with {@link PlanNestedLead.version}. */
     readonly stamp: number;
-    /** The stamp of the lead before this version, which {@link PlanNestedLead.moved} counts from; `undefined` for a reader's first. */
-    readonly after: number | undefined;
+    /**
+     * Where what the windows are drawn with moved from the lead stamped `from` to this one (#1438): the paths whose own
+     * items or shading moved, those whose subtree's items moved, and the series every row of which moved — one whose
+     * largest shade moved, or that the shading comes to name or names no more — in every step between the two, which the
+     * reader keeps as it reads (`NestedMovedSteps`). So a window made at any earlier lead takes them all, whichever of
+     * the leads between the canvas was handed: two that land in one render hand it the later alone. Nothing from a lead
+     * to itself. `undefined` where a step between them is not kept, or not known — the drafts previewed into the cells
+     * moved — and from a stamp that is no earlier lead of this reader's. A parent's subtotals moving moves no path: no
+     * window is drawn with them.
+     */
+    readonly since: (from: number) => PlanNestedMoved | undefined;
     /** Whether a read is in flight: what stands was read before it. */
     readonly reading: boolean;
 }
@@ -1194,6 +1195,9 @@ export function usePlanNestedCells(args: PlanNestedArgs): PlanNestedCells {
     const last = useRef<{ read: Read; lead: PlanNestedLead } | undefined>(undefined);
     const waited = useRef(NOTHING_WAITING);
     const failed = useRef<PlanNestedFailure | undefined>(undefined);
+    // What each read moved from the one before it (#1438), kept as it is read: a lead answers what moved since any
+    // earlier one from these, whichever of them the canvas was handed.
+    const [steps] = useState(() => new NestedMovedSteps());
     const source = seam.source;
     return useMemo((): PlanNestedCells => {
         if (!result.ok) console.error("[Plan] the rows' nested series could not be read:", result.error);
@@ -1228,15 +1232,17 @@ export function usePlanNestedCells(args: PlanNestedArgs): PlanNestedCells {
             return { lead, waiting, failure: undefined };
         }
         // What moved since the read the last lead was made from (#1438): every read that bumps the version is compared with
-        // the one before it, so a wrapper that takes each step misses none.
+        // the one before it and the step kept here, so a window made at any earlier lead misses none — though the canvas
+        // was handed only some of the leads between.
         const { basis: _basis, ...drawn } = next;
+        const stamp = ++nestedStamps;
+        steps.record(stamp, was?.lead.stamp, was === undefined ? undefined : nestedMoved(was.read, next));
         const lead: PlanNestedLead = {
-            ...drawn, version: (was?.lead.version ?? 0) + 1, reading: false,
-            moved: was === undefined ? undefined : nestedMoved(was.read, next), stamp: ++nestedStamps, after: was?.lead.stamp,
+            ...drawn, version: (was?.lead.version ?? 0) + 1, reading: false, stamp, since: (from) => steps.since(from, stamp),
         };
         last.current = { read: next, lead };
         return { lead, waiting, failure: undefined };
-    }, [result, source]);
+    }, [result, source, steps]);
 }
 
 /** The stamps given to leads so far, by every reader: each lead's is one more. */
@@ -1711,8 +1717,9 @@ export function setNestedPagedProbe(fn: ((paged: PlanNestedPaged) => void) | und
  * (`retain`, #1712), however many, since the paging driver reads every one of
  * them again at each new revision, and {@link NESTED_WINDOWS_KEPT} beside them —
  * with what it was made under and the read it was made at; asked for it again
- * under the same, it takes what moved since from the reader's steps and makes
- * only the rows at the paths that moved, patched in by id
+ * under the same, it takes what moved since from the lead (`since`: every step
+ * the reader kept between the two, whichever leads the canvas was handed) and
+ * makes only the rows at the paths that moved, patched in by id
  * (`nested-refill.ts`): a window nothing moved in is the same blocks, and a
  * window patched is new blocks only where a row of theirs was made again, every
  * other row the object it was — said to the event kinds' join
@@ -1739,9 +1746,6 @@ export function usePlanNestedRoot(value: PlanRootValue, data: PlanRootValue, lea
     // A pick's series switched on or off names it too: the window function reads which are on as it draws a window.
     const pick = data.pick.type === "some" ? data.pick.value.key : undefined;
     const picked = useSliceReactivity(pick);
-    // The reader's steps, each kept as its lead is handed on, so a window made reads ago takes every step since (#1438).
-    const [steps] = useState(() => new NestedMovedSteps());
-    if (lead !== undefined) steps.record(lead.stamp, lead.after, lead.moved);
     const wrapped = usePagedWrapper(paged, { lead, seam, rows, version: drafted.version, whole, picked, pick }, (_source, latest) => {
         // Each window made, by its offset and size, the one asked last at the end: dropped with the wrapper.
         const kept = new Map<string, NestedKept>();
@@ -1770,7 +1774,6 @@ export function usePlanNestedRoot(value: PlanRootValue, data: PlanRootValue, lea
                 };
                 // A seam whose series cannot make their rows alone makes each window whole, as ever.
                 if (nested.refill.type !== "some") return made();
-                steps.record(now.stamp, now.after, now.moved);
                 const place = printInteger(offset);
                 const at = `${place}\u0000${printInteger(limit)}`;
                 const r = l.src?.revision?.();
@@ -1786,7 +1789,9 @@ export function usePlanNestedRoot(value: PlanRootValue, data: PlanRootValue, lea
                 };
                 const held = kept.get(at);
                 if (held === undefined || !sameUnder(held.under, under)) return madeWhole();
-                const moved = steps.since(held.stamp, now.stamp);
+                // Every step from the read it was made at to this one, as the reader kept them: the leads between that the
+                // canvas was never handed among them.
+                const moved = now.since(held.stamp);
                 if (moved === undefined) return madeWhole();
                 held.index ??= nestedWindowIndex(held.blocks);
                 const plan = nestedRefillPlan(held.index, moved);
