@@ -75,6 +75,18 @@ in the page, and before it is called finished it is screenshotted and the
 screenshots read (see [`../../CLAUDE.md`](../../CLAUDE.md) › Canonical design
 source).
 
+**Reduce Motion.** Under `prefers-reduced-motion: reduce`,
+`theme/global-css.ts` gives every element no transition at all
+(`transition-duration: 0s`) and runs a keyframe animation to its end at once.
+Never a short duration in place of none: `transition-property` is `all` on
+every element that names none, so any duration above zero makes a transition
+of each place a renderer writes inline — a row window's `translateY`, a bar's
+`left` — and iOS applies it a rendering update late, drawing a scrolled
+list's rows where their window had stood until the scroll rests (found on an
+iPad, 1 Dec 2026). Chromium applies so short a transition at once, so no
+browser test here sees the fault: `theme/reduced-motion.test.ts` holds the
+rule's value.
+
 **Palette (#1091).** Brand is the default `colorPalette`.
 `theme/global-css.ts` sets it on `html`, where Chakra sets its own `gray`.
 A renderer passes `colorPalette` only when the East style names one, so a
