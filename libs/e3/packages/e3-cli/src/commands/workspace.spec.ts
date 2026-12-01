@@ -130,6 +130,12 @@ describe('a local deploy\'s task outputs', () => {
     assert.strictEqual(outputsKeptLine([]), null);
   });
 
+  it('names the first ten of many, and counts the rest', () => {
+    const tasks = Array.from({ length: 1000 }, (_, i) => `t${i}`);
+    assert.strictEqual(outputsKeptLine(tasks), 'kept 1000 task outputs from earlier runs: t0, t1, t2, t3, t4, t5, t6, t7, t8, t9 and 990 more');
+    assert.strictEqual(outputsKeptLine(tasks.slice(0, 10)), 'kept 10 task outputs from earlier runs: t0, t1, t2, t3, t4, t5, t6, t7, t8, t9');
+  });
+
   it('prints a server\'s warnings, a keep cut short among them, but those of the file sources it sends itself', () => {
     const kept = 'kept 2 task outputs and no more (its host stopped it); 3 tasks left for the next run';
     const file = 'input \'table\' is left unassigned: a file source (/d/table.beast2) is resolved by the deploying client, not by this server';

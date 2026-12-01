@@ -422,7 +422,9 @@ export async function handleProcessDeploy(
       // which has happened: the result says so among its warnings.
       onOutputsKept: (kept) => {
         if (kept.stopped !== null) {
-          warnings.push(`kept ${kept.tasks.length} task outputs and no more (${kept.stopped}); ${kept.left} tasks left for the next run`);
+          const outputs = kept.tasks.length === 1 ? '1 task output' : `${kept.tasks.length} task outputs`;
+          const left = kept.left === 1 ? '1 task' : `${kept.left} tasks`;
+          warnings.push(`kept ${outputs} and no more (${kept.stopped}); ${left} left for the next run`);
         }
       },
       // A client polling the job reads how far it has got.

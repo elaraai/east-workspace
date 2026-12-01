@@ -879,7 +879,8 @@ async function predictOver(
 // =============================================================================
 
 /**
- * How long {@link restoreCachedOutputs} goes on deciding levels, in ms: 30 s.
+ * How long {@link restoreCachedOutputs} goes on, in ms: 30 s. It is asked
+ * after the graph read, before each level and between batches of writes.
  *
  * @remarks
  * Each dependency level costs a call of the store, one after another, so a
@@ -921,8 +922,9 @@ export interface OutputsKept {
  * inputs changed is left unset for the next run, and so is every task below
  * it.
  *
- * It decides the levels of the graph first, then writes every output it keeps,
- * at most OBJECT_CONCURRENCY at once. Each is written with its inputs' merged
+ * It decides the levels of the graph first, then writes every output it keeps
+ * in the levels' order, a batch of OBJECT_CONCURRENCY at a time, each batch
+ * once the one before it has landed. Each is written with its inputs' merged
  * version vector, as a run's cache hit writes it (`stepApplyTreeUpdate`, which
  * writes through `workspaceSetDatasetByHash`, as this does): a root input's
  * vector names the input itself, at the hash a run's snapshot takes for it
@@ -931,20 +933,22 @@ export interface OutputsKept {
  * from the one read of the refs, so the outputs written, and their order, do
  * not depend on the timing.
  *
- * It decides no more levels once {@link KEEP_OUTPUTS_MS} has passed, or once
- * `signal` has aborted — a host whose job has a time limit aborts it as that
- * time nears its end — and writes what it decided: the levels decided are
- * closed under their dependencies, so each output written is still one a run
- * would take. A write that fails stops the writes not yet started; each
- * output written before it is one a run would take, since an output below one
- * left unset is the cached output of a task whose inputs the run makes again
- * as they were. The writes run sixteen at once, so such a failure can leave
- * an output set below one left unset: until the next run, which takes the
- * upper task from its cache and derives each output below it again, the
- * workspace's status reads the upper task waiting and the lower one up to
- * date. A read that fails leaves every output unset. Whatever stops it, it
- * answers what it kept, how many tasks it left, and why it stopped, and
- * never throws: what it keeps only sets early what the next run sets anyway.
+ * Its time is bounded: it stops once {@link KEEP_OUTPUTS_MS} has passed, or
+ * once `signal` has aborted — a host whose job has a time limit aborts it as
+ * that time nears its end. It asks after reading the graph, before each level
+ * and between batches of writes, so past the bound it adds at most the step
+ * in flight — the graph read, which in a fresh process reads every task object
+ * sixteen at a time and is not cut short, or one level's read — and one batch
+ * of writes: the first, of the outputs it decided first, which it writes
+ * whatever the bound. What it has written when it stops is a prefix of the levels'
+ * order, so each output written sits on outputs written before it, each one a
+ * run would take; the rest is left for the next run. A write that fails stops
+ * the batches after it, and each output of its batch written over one left
+ * unwritten goes back to the ref the deploy wrote, so the same holds (unless
+ * that write back fails too: then the next run derives it again). A read that
+ * fails leaves every output unset. Whatever stops it, it answers what it
+ * kept, how many tasks it left, and why it stopped, and never throws: what it
+ * keeps only sets early what the next run sets anyway.
  *
  * It reads and writes through the storage backend alone, and the workspace's
  * refs must not move while it does: the caller holds the workspace
@@ -958,7 +962,7 @@ export interface OutputsKept {
  *   it that reaches the cache (`RefStore.executionGetLatestMany`), the
  *   levels one after another;
  * - per task kept: its share of its level's read, and one ref write, the
- *   writes sixteen at a time;
+ *   writes sixteen at a time, in the levels' order;
  * - per task not kept: its share of its level's read when it reaches the
  *   cache, and nothing when it waits or sits below one not kept. A task whose
  *   latest attempt is not a success, and whose output ref holds a value —
@@ -989,23 +993,29 @@ export async function restoreCachedOutputs(
 ): Promise<OutputsKept> {
   const started = now();
   const messageOf = (err: unknown): string => err instanceof Error ? err.message : String(err);
+  /** Whether its time has passed, or its host has stopped it. */
+  const halted = (): boolean => signal?.aborted === true || now() - started >= KEEP_OUTPUTS_MS;
+  /** Why it stopped short, once {@link halted}. */
+  const haltedBy = (): string => signal?.aborted === true ? 'its host stopped it' : `its ${KEEP_OUTPUTS_MS / 1000} s ran out`;
   let graph: DataflowGraph;
   try {
     graph = await dataflowGetGraph(storage, repo, ws);
   } catch (err) {
     return { tasks: [], left: 0, stopped: messageOf(err) };
   }
+  // The graph read is not cut short — in a fresh process it reads every task
+  // object — so the bound is asked once it is in
+  if (halted()) return { tasks: [], left: graph.tasks.length, stopped: haltedBy() };
   let refs: ReadonlyMap<string, DatasetRef>;
   let prediction: Awaited<ReturnType<typeof predictOver>>;
   try {
     refs = await predictionRefs(storage, repo, ws, graph.tasks);
-    prediction = await predictOver(storage, repo, ws, graph, {}, refs, () => signal?.aborted === true || now() - started >= KEEP_OUTPUTS_MS);
+    prediction = await predictOver(storage, repo, ws, graph, {}, refs, halted);
   } catch (err) {
     return { tasks: [], left: graph.tasks.length, stopped: messageOf(err) };
   }
   const { answered, levels, undecided } = prediction;
-  const stopped = undecided.length === 0 ? null
-    : signal?.aborted === true ? 'its host stopped it' : `its ${KEEP_OUTPUTS_MS / 1000} s ran out`;
+  const stopped = undecided.length === 0 ? null : haltedBy();
 
   const byName = new Map(graph.tasks.map((task) => [task.name, task]));
   const made = new Set(graph.tasks.map((task) => task.output));
@@ -1041,18 +1051,43 @@ export async function restoreCachedOutputs(
     return { tasks: [], left: graph.tasks.length, stopped: messageOf(err) };
   }
 
+  // The writes go in the levels' order, a batch of OBJECT_CONCURRENCY at a
+  // time, each batch once the one before it has landed, and the bound is
+  // asked between batches: what is written when the keep stops is a prefix of
+  // that order, so every output written sits on outputs written before it.
+  // The first batch goes whatever the bound, so a keep whose time ran out as
+  // it decided writes the outputs it decided first
   const written = new Set<string>();
-  try {
-    await eachAtMost(writes, OBJECT_CONCURRENCY, async ({ name, output, hash, merged }) => {
-      await workspaceSetDatasetByHash(storage, repo, ws, parsePathString(output), hash, merged);
-      written.add(name);
-    });
-  } catch (err) {
-    return {
-      tasks: writes.filter(({ name }) => written.has(name)).map(({ name }) => name),
-      left: undecided.length + writes.length - written.size,
-      stopped: messageOf(err),
-    };
+  const outcome = (why: string | null): OutputsKept => ({
+    tasks: writes.filter(({ name }) => written.has(name)).map(({ name }) => name),
+    left: undecided.length + writes.length - written.size,
+    stopped: why,
+  });
+  for (let at = 0; at < writes.length; at += OBJECT_CONCURRENCY) {
+    if (at > 0 && halted()) return outcome(haltedBy());
+    const batch = writes.slice(at, at + OBJECT_CONCURRENCY);
+    const landed = await Promise.allSettled(batch.map(({ output, hash, merged }) =>
+      workspaceSetDatasetByHash(storage, repo, ws, parsePathString(output), hash, merged)));
+    landed.forEach((result, i) => { if (result.status === 'fulfilled') written.add(batch[i]!.name); });
+    const failed = landed.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+    if (failed === undefined) continue;
+    // A write of the batch failed: each output of the batch written over one
+    // left unwritten goes back to the ref the deploy wrote, in the levels'
+    // order, so what stays written sits on outputs written before it. One
+    // whose own write back fails stays as written.
+    const unwritten = new Set(writes.filter(({ name }) => !written.has(name)).map(({ name }) => name));
+    for (const { name, output } of batch) {
+      if (!written.has(name) || !byName.get(name)!.dependsOn.some((dep) => unwritten.has(dep))) continue;
+      const path = keypathToRefPath(output);
+      try {
+        await storage.datasets.write(repo, ws, path, refs.get(path) ?? variant('unassigned', null));
+        written.delete(name);
+        unwritten.add(name);
+      } catch {
+        // It stays as written: the next run derives it again
+      }
+    }
+    return outcome(messageOf(failed.reason));
   }
-  return { tasks: writes.map(({ name }) => name), left: undecided.length, stopped };
+  return outcome(stopped);
 }

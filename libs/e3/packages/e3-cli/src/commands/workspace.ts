@@ -557,6 +557,9 @@ export function inputPlanLine(plan: InputPlan): string {
   }
 }
 
+/** How many of the tasks whose outputs a deploy kept its line names. */
+const KEPT_NAMED = 10;
+
 /**
  * What a deploy says of the task outputs it kept from earlier runs, as a line
  * the CLI prints.
@@ -566,7 +569,9 @@ export function inputPlanLine(plan: InputPlan): string {
  */
 export function outputsKeptLine(tasks: readonly string[]): string | null {
   if (tasks.length === 0) return null;
-  return `kept ${tasks.length} task ${tasks.length === 1 ? 'output' : 'outputs'} from earlier runs: ${tasks.join(', ')}`;
+  const named = tasks.length <= KEPT_NAMED ? tasks.join(', ')
+    : `${tasks.slice(0, KEPT_NAMED).join(', ')} and ${tasks.length - KEPT_NAMED} more`;
+  return `kept ${tasks.length} task ${tasks.length === 1 ? 'output' : 'outputs'} from earlier runs: ${named}`;
 }
 
 /**

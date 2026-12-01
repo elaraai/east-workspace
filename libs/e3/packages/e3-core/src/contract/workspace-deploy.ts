@@ -385,11 +385,13 @@ export function workspaceDeployTests(setup: BackendSetup): void {
       assert.deepEqual(runner.executed, []);
     });
 
-    it('fails no deploy when the store fails a write of the keep: the outputs written are a run\'s, and a run sets the rest', async (t) => {
+    it('fails no deploy when the store fails a write of the keep: no output stays set over one left unset, and a run sets the rest', async (t) => {
       const { context, runner } = await ran(t);
       const { storage, repo } = context;
       const before = await outputs(context, WS);
-      // The keep's second write of an output fails
+      // The keep's second write of an output fails: `first`'s, in the
+      // levels' order (beside, first, both, second), which `both` and `second`
+      // sit on
       const datasets = storage.datasets;
       const write = datasets.write.bind(datasets);
       let outputWrites = 0;
@@ -406,15 +408,15 @@ export function workspaceDeployTests(setup: BackendSetup): void {
       assert.ok(outcome !== null);
       assert.equal(outcome.stopped, 'the store failed a write');
       assert.equal(outcome.tasks.length + outcome.left, ALL.length, 'what it kept, and what it left for the run');
-      assert.equal(outcome.left, 1);
+      assert.deepEqual(outcome.tasks, ['beside'], 'the outputs written over `first`\'s went back');
       assert.equal((await workspaceGetPackage(storage, repo, WS)).version, '1.1.0', 'the deploy happened');
       const after = await outputs(context, WS);
       for (const name of outcome.tasks) assert.deepEqual(after.get(name), before.get(name), `${name} as a run leaves it`);
-      assert.deepEqual(unset(after).length, 1);
+      assert.deepEqual(unset(after), ['first', 'both', 'second']);
 
       const next = await run(context, WS, runner);
       assert.equal(next.success, true);
-      assert.deepEqual(runner.executed, unset(after), 'the run executes only what the keep left');
+      assert.deepEqual([...runner.executed].sort(), [...unset(after)].sort(), 'the run executes only what the keep left');
       assert.deepEqual(await outputs(context, WS), before);
     });
 

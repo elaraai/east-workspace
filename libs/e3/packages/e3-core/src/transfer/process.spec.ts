@@ -6,17 +6,22 @@
 /**
  * A deploy job run over several calls, as compute with a time limit runs a
  * long one: the job a call its caller stopped leaves behind, and the workspace
- * lock the caller holds from the first call to the last. And a gc job: the
+ * lock the caller holds from the first call to the last, and the keep of the
+ * task outputs a call whose time is up does not make. And a gc job: the
  * status a poll reads, whatever gc did.
  */
 
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { dirname, join } from 'node:path';
-import { DictType, East, StringType, StructType, none, some, variant } from '@elaraai/east';
+import { DictType, East, StringType, StructType, encodeBeast2For, none, some, variant } from '@elaraai/east';
 import e3, { type PackageDef } from '@elaraai/e3';
 import { packageImport } from '../package-files.js';
 import { workspaceCreate, workspaceGetState } from '../workspaces.js';
+import { packageRead } from '../packages.js';
+import { workspaceGetDatasetHash } from '../trees.js';
+import { inputsHash } from '../executions.js';
+import { uuidv7 } from '../uuid.js';
 import { createTestRepo, removeTestRepo, createTempDir, removeTempDir } from '../test-helpers.js';
 import { InMemoryStorage } from '../storage/in-memory/InMemoryStorage.js';
 import { LocalStorage } from '../storage/local/index.js';
@@ -44,6 +49,12 @@ function plain(): PackageDef<Record<string, unknown>> {
   return e3.package('notes', '1.0.0', e3.input('note', StringType, variant('value', 'hello')));
 }
 
+/** A package with a task over its input, whose output a deploy may keep. */
+function echoing(): PackageDef<Record<string, unknown>> {
+  const note = e3.input('note', StringType, variant('value', 'hello'));
+  return e3.package('echoing', '1.0.0', note, e3.task('echo', [note], East.function([StringType], StringType, ($, x) => x)));
+}
+
 describe('a deploy job run over several calls', () => {
   let repo: string;
   let tempDir: string;
@@ -69,6 +80,11 @@ describe('a deploy job run over several calls', () => {
     const zip = join(tempDir, `${pkg.name}-${pkg.version}.zip`);
     await e3.export(pkg, zip);
     await packageImport(storage, repo, zip);
+    await jobOf(id, pkg);
+  }
+
+  /** Creates job `id`, which deploys `pkg`, already imported, to the workspace. */
+  async function jobOf(id: string, pkg: PackageDef<Record<string, unknown>>): Promise<void> {
     await deployStore.create(id, {
       repo,
       workspace: ws,
@@ -114,6 +130,49 @@ describe('a deploy job run over several calls', () => {
     const { status } = (await deployStore.get('failed'))!;
     assert.equal(status.type, 'failed');
     if (status.type === 'failed') assert.match(status.value.message, /the build program failed/);
+  });
+
+  /** `echo`'s execution over the note the workspace holds, as a run records it. */
+  async function echoRan(): Promise<string> {
+    const note = (await workspaceGetDatasetHash(storage, repo, ws, [variant('field', 'inputs'), variant('field', 'note')])).hash!;
+    const output = await storage.objects.write(repo, encodeBeast2For(StringType)('hello'));
+    const taskHash = (await packageRead(storage, repo, 'echoing', '1.0.0')).tasks.get('echo')!;
+    const executionId = uuidv7();
+    await storage.refs.executionWrite(repo, taskHash, inputsHash([note]), executionId, variant('success', {
+      executionId, inputHashes: [note], outputHash: output, startedAt: new Date(), completedAt: new Date(), peakBytes: none, plan: none, unit: false,
+    }));
+    return output;
+  }
+
+  it('keeps the task outputs the cache serves, and says nothing of them', async () => {
+    await job('first', echoing());
+    await handleProcessDeploy({ storage, deployStore }, { id: 'first', repo });
+    const output = await echoRan();
+    await jobOf('again', echoing());
+
+    await handleProcessDeploy({ storage, deployStore, signal: new AbortController().signal }, { id: 'again', repo });
+    const { status } = (await deployStore.get('again'))!;
+    assert.ok(status.type === 'completed');
+    assert.deepEqual(status.value.warnings, []);
+    const kept = await storage.datasets.read(repo, ws, 'tasks/echo/output');
+    assert.ok(kept?.type === 'value');
+    assert.equal(kept.value.hash, output, 'the output the execution made');
+  });
+
+  it('completes a job whose signal aborted before its keep, keeping no output, and warns of it', async () => {
+    await job('first', echoing());
+    await handleProcessDeploy({ storage, deployStore }, { id: 'first', repo });
+    await echoRan();
+    await jobOf('stopped', echoing());
+    const controller = new AbortController();
+    controller.abort();
+
+    // The call's time is up: the deploy happens, and keeps nothing
+    await handleProcessDeploy({ storage, deployStore, signal: controller.signal }, { id: 'stopped', repo });
+    const { status } = (await deployStore.get('stopped'))!;
+    assert.ok(status.type === 'completed', 'the job completes inside the call');
+    assert.deepEqual(status.value.warnings, ['kept 0 task outputs and no more (its host stopped it); 1 task left for the next run']);
+    assert.equal((await storage.datasets.read(repo, ws, 'tasks/echo/output'))?.type, 'unassigned');
   });
 
   it('deploys under the workspace lock its caller holds, and leaves it held', async () => {

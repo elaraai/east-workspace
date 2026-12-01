@@ -52,6 +52,28 @@ interface WatchOptions extends BudgetFlags, RackFlags {
 }
 
 /**
+ * The hints a watch prints after each save's deploy about the inputs people
+ * set: that the deploy reset some under `--inputs reset`, on each save that
+ * resets one, since each loses what someone set; and that it kept them, once a
+ * watch, since every save keeps them alike.
+ *
+ * @returns What a save's deploy says: given how many inputs it reset by its
+ *   policy and how many it kept, the lines to print
+ */
+export function watchInputHints(): (save: { readonly resetByPolicy: number; readonly kept: number }) => string[] {
+  let keptSaid = false;
+  return ({ resetByPolicy, kept }) => {
+    const lines: string[] = [];
+    if (resetByPolicy > 0) lines.push('Restart the watch without --inputs reset to keep the inputs people set.');
+    if (kept > 0 && !keptSaid) {
+      keptSaid = true;
+      lines.push("Kept the inputs people set; restart the watch with --inputs reset to give them the package's values.");
+    }
+    return lines;
+  };
+}
+
+/**
  * Format timestamp for log output
  */
 function timestamp(): string {
@@ -80,6 +102,7 @@ export async function watchCommand(
   // deploy's index builds take from it.
   const budget = commandBudget(options);
   const runner = new LocalTaskRunner(repoPath, budget);
+  const inputHints = watchInputHints();
 
   // Validate source file exists
   if (!fs.existsSync(absoluteSourcePath)) {
@@ -187,7 +210,8 @@ export async function watchCommand(
           if (plan.action.type !== 'keep') console.log(`[${timestamp()}] ${plan.action.type} index ${plan.record}.${plan.index}`);
         },
         // An input someone set that this save resets or drops loses what
-        // they set, so it is said too; one it keeps is counted, and said once.
+        // they set, so it is said too; one it keeps is counted, and said once
+        // a watch.
         onInputPlan: (plan) => {
           if (plan.action.type === 'reset' && plan.action.value.policy) resetByPolicy++;
           if (plan.action.type === 'keep') kept++;
@@ -200,8 +224,7 @@ export async function watchCommand(
         },
       });
       console.log(`[${timestamp()}] Deployed to workspace: ${workspace}`);
-      if (resetByPolicy > 0) console.log(`  Restart the watch without --inputs reset to keep the inputs people set.`);
-      if (kept > 0) console.log(`  Kept the inputs people set; restart the watch with --inputs reset to give them the package's values.`);
+      for (const line of inputHints({ resetByPolicy, kept })) console.log(`  ${line}`);
     } catch (err) {
       console.log(`[${timestamp()}] Error deploying:`);
       console.log(`  ${formatError(err)}`);
