@@ -76,13 +76,14 @@
 
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
-    ArrayType, BlobType, FloatType, IntegerType, SortedMap, StringType, applyFor, compareFor, encodeBeast2For, equalFor, none, printFor, some, variant,
+    ArrayType, BlobType, FloatType, IntegerType, SortedMap, StringType, applyFor, compareFor, encodeBeast2For, equalFor, equivalentFor, none, printFor, some,
+    variant,
     type EastType, type StructType, type ValueTypeOf, type option,
 } from "@elaraai/east";
 import type { SeekQueryType } from "@elaraai/east-ui";
 import { levelRuns, summaryRun, tileNext, type RecordTile } from "@elaraai/east-ui/internal";
 import { nestedPathCases, nestedPathValue, nestedSpanName } from "@elaraai/e3-types";
-import { Plan, PlanNestedShadingType, SCHEDULE_EVENT_CAP, type PlanNestedType } from "@elaraai/e3-ui/internal";
+import { Plan, PlanNestedShadingType, PlanNestedType, SCHEDULE_EVENT_CAP } from "@elaraai/e3-ui/internal";
 import { useSliceReactivity, useTrackedEvaluation } from "@elaraai/east-ui-components";
 import { getStore, recordSliceBatchesAsked, windowedSourceOf } from "@elaraai/east-ui-components/internal";
 import { indexedBindingOf, type IndexedBindingRead } from "../../platform/indexed-paged.js";
@@ -1695,6 +1696,36 @@ export const NESTED_WINDOWS_KEPT = 8;
 /** No window held: before a reader has said which it holds. */
 const NONE_HELD: ReadonlySet<string> = new Set();
 
+/** Whether two seams draw the same windows: what they read, and their functions by their IR and what they capture (#1865). */
+const seamEquivalent = equivalentFor(PlanNestedType);
+
+/** The seam the windows are drawn with, and how many seams have stood in its place before it. */
+interface DrawnSeam {
+    readonly seam: PlanNestedValue | undefined;
+    readonly count: number;
+}
+
+/**
+ * The seam the windows are drawn with (#1865): the latest root's, never its data-stable twin's, which holds while the
+ * roots compare equal — and two roots that differ only inside a function compare equal, so a series' `match` over a
+ * value the page's block read drew with the first payload's function however that value moved. The very seam held is
+ * kept while the latest is equivalent to it — a page evaluated again over the same values hands a seam decoded anew,
+ * the same by East's equivalence — so every window made stands; a seam whose functions differ is the next, its count
+ * one more, and each window is made again with it.
+ *
+ * @param seam - The latest root's seam; `undefined` for a root reading no nested series index
+ * @returns The seam held, and its count
+ */
+function useDrawnSeam(seam: PlanNestedValue | undefined): DrawnSeam {
+    const held = useRef<DrawnSeam>({ seam, count: 0 });
+    return useMemo(() => {
+        const was = held.current;
+        if (Object.is(was.seam, seam) || (was.seam !== undefined && seam !== undefined && seamEquivalent(was.seam, seam))) return was;
+        held.current = { seam, count: was.count + 1 };
+        return held.current;
+    }, [seam]);
+}
+
 const printInteger = printFor(IntegerType);
 /** Whether two of a source's texts are one: none being none. */
 const sameText = (a: string | undefined, b: string | undefined): boolean => (a === undefined || b === undefined ? a === b : stringEqual(a, b));
@@ -1786,7 +1817,11 @@ export function setNestedPagedProbe(fn: ((paged: PlanNestedPaged) => void) | und
  * else, a step not kept or not known, a row the refill cannot name, or a refill
  * that makes other rows than asked, the window is made whole.
  *
- * @param value - The latest root
+ * The seam each window is drawn with is the latest root's, held while it is the same by East's equivalence
+ * ({@link useDrawnSeam}, #1865): a series' function that moved — a `match` over a value the page's block read — makes
+ * each window again, and a page evaluated again over the same values makes none.
+ *
+ * @param value - The latest root: its seam draws the windows
  * @param data - Its data-stable twin
  * @param lead - What the reader read; `undefined` before it first lands, or for a root reading no nested series index
  * @param drafted - The session's drafted rows, whole, by id, and their version: each draws in its lean row's place
@@ -1797,7 +1832,9 @@ export function setNestedPagedProbe(fn: ((paged: PlanNestedPaged) => void) | und
 export function usePlanNestedRoot(value: PlanRootValue, data: PlanRootValue, lead: PlanNestedLead | undefined,
     drafted: { readonly drafts: ReadonlyMap<string, Uint8Array>; readonly version: number } = NOTHING_DRAFTED,
     readWhole: ReadonlyMap<string, Uint8Array> = NO_ROWS_WHOLE): { value: PlanRootValue; data: PlanRootValue } {
-    const seam = data.nested.type === "some" ? data.nested.value : undefined;
+    // The latest root's seam, held while it is the same by East's equivalence (#1865): a series' function that moved
+    // is drawn with, and one evaluated again with nothing moved makes no window again.
+    const { seam, count: seams } = useDrawnSeam(value.nested.type === "some" ? value.nested.value : undefined);
     const paged = seam !== undefined && lead !== undefined ? windowedSourceOf(value.rows) : undefined;
     const rows = useMemo(() => new SortedMap([...readWhole, ...drafted.drafts], compareString), [readWhole, drafted.drafts]);
     // Which rows are read whole for their links names the revision too, so the windows are read again as they land.
@@ -1805,7 +1842,7 @@ export function usePlanNestedRoot(value: PlanRootValue, data: PlanRootValue, lea
     // A pick's series switched on or off names it too: the window function reads which are on as it draws a window.
     const pick = data.pick.type === "some" ? data.pick.value.key : undefined;
     const picked = useSliceReactivity(pick);
-    const wrapped = usePagedWrapper(paged, { lead, seam, rows, version: drafted.version, whole, picked, pick }, (_source, latest) => {
+    const wrapped = usePagedWrapper(paged, { lead, seam, seams, rows, version: drafted.version, whole, picked, pick }, (_source, latest) => {
         // Each window made, by its offset and size, the one asked last at the end: dropped with the wrapper.
         const kept = new Map<string, NestedKept>();
         // Whether a refill that threw has been said: once a wrapper, however many windows it throws for.
@@ -1887,11 +1924,12 @@ export function usePlanNestedRoot(value: PlanRootValue, data: PlanRootValue, lea
                 trimKept(kept, reading, NESTED_WINDOWS_KEPT);
                 latest().src?.retain?.(offsets);
             },
-            // What was read moving is a new revision: the driver reads its windows again, the rows it holds standing in.
+            // What was read moving is a new revision: the driver reads its windows again, the rows it holds standing in. So
+            // is a seam whose functions moved (#1865), as a source that derives its rows another way is (#809).
             revision: () => {
                 const l = latest();
                 const r = l.src?.revision?.() ?? none;
-                return some(`${r.type === "some" ? r.value : ""}#nested-${l.lead?.version ?? 0}-${l.version}-${l.whole}-${l.picked}`);
+                return some(`${r.type === "some" ? r.value : ""}#nested-${l.lead?.version ?? 0}-${l.version}-${l.whole}-${l.picked}-${l.seams}`);
             },
             refresh: ownRefresh(latest),
             // The snapshot of the rows themselves, which what is read of them leaves.
