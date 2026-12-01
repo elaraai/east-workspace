@@ -1540,7 +1540,11 @@ describe("one level at a time", () => {
         expect(skeletonHeight(sk, restUi("resource", 2), false)).toBe(GROUP_H + 2 * ROW_H);
         expect(skeletonHeight(sk, restUi("resource", false), false)).toBe(GROUP_H + 3 * ROW_H);
         // A window whose top row nests under a section header at the top, outside it.
-        expect(windowSkeleton(toCanvasRows(hall("1").slice(1)), undefined, 1).depths).toEqual([1, 2, 3]);
+        expect(windowSkeleton(toCanvasRows(hall("1").slice(1))).depths).toEqual([1, 2, 3]);
+        // And under a header that itself nests a level down: asked for that header alone, once.
+        const asked: string[] = [];
+        expect(windowSkeleton(toCanvasRows(hall("1").slice(1)), undefined, (parent) => { asked.push(testKeyOf(parent)); return 2; }).depths).toEqual([2, 3, 4]);
+        expect(asked).toEqual(["h1"]);
     });
 
     test("what a level leaves is kept, and a remount opens its rows to it; Collapse all and Expand all, as the last release kept them, restore as they did", () => {

@@ -672,12 +672,12 @@ export interface WindowSkeleton {
  * @param rows - One block's rows from one window, in stream order
  * @param axisKind - The axis kind — a row on another arm measures as the
  *   diagnostic row it renders as
- * @param under - The depth of the rows that nest under a row outside the
- *   window (the section header its block sits under): one more than that
- *   row's. 1 where it is not given
+ * @param under - The depth of a row that nests under a row outside the
+ *   window (the section header its block sits under), given that row's key:
+ *   one more than its depth. Asked only for such a row; 1 where it is not given
  * @returns The skeleton
  */
-export function windowSkeleton(rows: readonly PlanRowValue[], axisKind?: PlanAxisKind, under = 1): WindowSkeleton {
+export function windowSkeleton(rows: readonly PlanRowValue[], axisKind?: PlanAxisKind, under?: (parent: RowKey) => number): WindowSkeleton {
     const at = new Map<RowKey, number>();
     rows.forEach((r, i) => at.set(r.key, i));
     // Rows whose parent is outside the window root the derivation.
@@ -686,9 +686,19 @@ export function windowSkeleton(rows: readonly PlanRowValue[], axisKind?: PlanAxi
     const parents = rows.map((r) => (r.parent.type === "some" ? at.get(r.parent.value) ?? -1 : -1));
     const parent = rows.map(() => false);
     for (const p of parents) if (p >= 0) parent[p] = true;
-    // A parent comes before its rows in the stream, so its depth is known first.
+    // A parent comes before its rows in the stream, so its depth is known first. A block's top rows nest under one
+    // row outside the window, as a rule: its depth is asked once, and again only for another.
     const depths: number[] = [];
-    rows.forEach((r, i) => { depths.push(parents[i]! >= 0 ? depths[parents[i]!]! + 1 : r.parent.type === "none" ? 0 : under); });
+    let outside: { readonly parent: RowKey; readonly depth: number } | undefined;
+    rows.forEach((r, i) => {
+        const p = parents[i]!;
+        if (p >= 0) depths.push(depths[p]! + 1);
+        else if (r.parent.type === "none") depths.push(0);
+        else {
+            if (outside === undefined || outside.parent !== r.parent.value) outside = { parent: r.parent.value, depth: under?.(r.parent.value) ?? 1 };
+            depths.push(outside.depth);
+        }
+    });
     return {
         keys: rows.map((r) => r.key),
         parents,

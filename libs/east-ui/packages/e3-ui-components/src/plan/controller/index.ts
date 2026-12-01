@@ -708,6 +708,8 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
     let words: PlanWords = PLAN_WORDS;
     // Live reader returning the root group/row currently first in view before bulk folding (#1817).
     let readFoldAnchor: (() => RowKey | undefined) | undefined;
+    // How many levels were open when last asked, and the rows, folds and grain it was worked out from.
+    let openLevelsAt: { rows: readonly PlanRowValue[]; collapsed: ReadonlySet<RowKey>; grain: PlanGrain; open: number } | undefined;
     // The snapshot of the paged source's data the canvas last showed (#821, #1199).
     let pagingSnapshot: string | undefined;
     // What storage holds — compared before every write, so nothing is written
@@ -747,7 +749,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         // which rows draw as diagnostics.
         // A window's rows nesting under a row outside it — its block's section header — are a level under that
         // row, which the canvas holds already but for the first window to land; it is then taken at the top.
-        skeletonOf: (rows) => windowSkeleton(rows, value?.axis.type, underOf(rows)),
+        skeletonOf: (rows) => windowSkeleton(rows, value?.axis.type, underOf),
         // What the window's rows draw at NOW — the ledger follows the canvas's
         // collapse, grain, charts and expand focus, so a band that stands for
         // evicted rows is exactly as tall as they would draw.
@@ -941,14 +943,10 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         }
     }
 
-    /** The depth of the rows of a window that nest under a row outside it: one under that row, as the rows the canvas
-     *  holds place it. */
-    function underOf(windowRows: readonly PlanRowValue[]): number {
-        const inside = new Set(windowRows.map((r) => r.key));
-        for (const r of windowRows) {
-            if (r.parent.type === "some" && !inside.has(r.parent.value)) return depthIn(r.parent.value, parentOfMap(rows())) + 1;
-        }
-        return 1;
+    /** The depth of a window's row that nests under `parent`, a row outside the window: one under that row, as the
+     *  rows the canvas holds place it. */
+    function underOf(parent: RowKey): number {
+        return depthIn(parent, parentOfMap(rows())) + 1;
     }
 
     /** The canvas's rows — inline, or the resident paged ones. Read through
@@ -1409,13 +1407,21 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         },
         openLevels() {
             const current = rows();
-            const { depths } = levelsOf(current);
-            if (store.ui.grain === "group") return 0;
-            const parents = parentOfMap(current);
+            const { collapsed, grain } = store.ui;
+            // The toolbar asks as each action ends: worked out again only as the rows or their folds move.
+            const held = openLevelsAt;
+            if (held !== undefined && held.rows === current && held.collapsed === collapsed && held.grain === grain) return held.open;
             let open = 0;
-            for (const [key, depth] of depths) {
-                if (depth >= open && !store.ui.collapsed.has(key) && !hasCollapsedAncestor(key, parents, store.ui.collapsed)) open = depth + 1;
+            if (grain !== "group") {
+                const { depths, count } = levelsOf(current);
+                const parents = parentOfMap(current);
+                for (const [key, depth] of depths) {
+                    if (depth >= open && !collapsed.has(key) && !hasCollapsedAncestor(key, parents, collapsed)) open = depth + 1;
+                    // Every level open: none deeper to find.
+                    if (open === count) break;
+                }
             }
+            openLevelsAt = { rows: current, collapsed, grain, open };
             return open;
         },
         setOpenLevels(open) {
