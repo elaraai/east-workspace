@@ -2403,9 +2403,26 @@ or inset shadow. Check a selected current week as well as a selected other week:
 all examples share the same recipe and selected treatment.
 
 Plan's toolbar offers Expand all / Collapse all over the existing per-row folds,
-including nested parents. Apply the change atomically, preserve selection and
-drafts, and retain overrides for evicted pages. Do not relabel the old
-Group/Resource grain selector and leave its different behavior underneath.
+including nested parents. Where parents nest two or more levels deep — halls,
+their lines, the lines' presses — the toggle is a level stepper in its place
+(`shell/Toolbar.tsx`): Fold a level and Open a level either side of a chip
+naming the deepest open level, whose menu goes straight to any, `All folded`
+first. A level is a depth of parents (a top-level parent's is 0), counted from
+the rows the canvas holds and never read for, so the levels may grow as deeper
+parents are read; it is named by the title of the one series its parents
+belong to, where the root's pick gives it (the library's Series tab), else by
+its number (`Level 2`). The chip says how far the canvas is open as the rows
+held show it — one more than the depth of the deepest parent open with every
+parent above it open — so it follows a parent folded by hand. What a level
+leaves stands as the toggle's does (#1777), by each parent's depth
+(`PlanStore.standing`, a number of open levels; `standingFolds`): a parent read
+later arrives at it, one the viewer toggles keeps its toggle until the next
+level, and it is kept under the storage key with the folds. The row's short
+form is its two buttons; on a time axis's last step it joins the date
+navigator's View whole, as the toggle does. Apply the change atomically,
+preserve selection and drafts, and retain overrides for evicted pages. Do not
+relabel the old Group/Resource grain selector and leave its different behavior
+underneath.
 An automatic chart maximum stays beside its heading at every chart height;
 only declared axis ticks position against the plot. Test both collapsed and
 expanded rows, including baseline alignment and containment.
