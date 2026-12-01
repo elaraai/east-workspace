@@ -9,11 +9,13 @@
  *
  * A window of rows paged beside their nested series index made again in the
  * rows its cells moved alone (#1438): which paths two reads draw differently
- * (`nestedMoved`) — a node's items, a parent's subtree, a row's shading, and
- * not known where the drafts previewed or a series' largest shade moved; the
- * steps a window made reads ago takes; what a kept window asks the seam's
- * `refill` for — the rows at the moved paths, above them, and beneath a moved
- * subtree — and how the rows made are patched in, every other row and block
+ * (`nestedMoved`) — a node's items, a parent's subtree, a row's shading, the
+ * series every row of which moved (its largest shade, or the shading coming to
+ * name it or naming it no more), and not known where the drafts previewed
+ * moved; the steps a window made reads ago takes; what a kept window asks the
+ * seam's `refill` for — the rows at the moved paths, above them, beneath a
+ * moved subtree, and each row of such a series alone — and how the rows made
+ * are patched in, every other row and block
  * the object it was, anything but the rows asked refused; and the event kinds'
  * join over a window patched (`noteRefilled`): only the rows patched in and
  * those the events moved are joined again, what a whole join gives, the join
@@ -80,10 +82,11 @@ const WINDOW: PlanWireBlock[] = [
 ] as unknown as PlanWireBlock[];
 
 const idsOf = (rows: readonly PlanWireRow[]) => rows.map((one) => printRowId(one.id));
-/** A move of the paths given. */
-const moveOf = (at: readonly (readonly string[])[], under: readonly (readonly string[])[] = []): PlanNestedMoved => ({
+/** A move of the paths given, and of every row of the series given. */
+const moveOf = (at: readonly (readonly string[])[], under: readonly (readonly string[])[] = [], series: readonly string[] = []): PlanNestedMoved => ({
     at: new Map(at.map((path) => [printPath([...path]), path])),
     under: new Map(under.map((path) => [printPath([...path]), path])),
+    series: new Set(series),
 });
 /** What a refill was asked, by series: each its path texts, sorted. */
 const askedOf = (plan: ReturnType<typeof nestedRefillPlan>) => (plan.kind !== "refill" ? undefined
@@ -110,17 +113,17 @@ describe("which paths two reads of the nested series draw differently (#1438)", 
         shading, basis: { previews, items: new Map(), subtree: new Map(), paths, ...basis },
     });
     const sorted = (moved: PlanNestedMoved | undefined) => (moved === undefined ? undefined
-        : { at: [...moved.at.keys()].sort(), under: [...moved.under.keys()].sort() });
+        : { at: [...moved.at.keys()].sort(), under: [...moved.under.keys()].sort(), series: [...moved.series].sort() });
 
     test("the same runs, the same arrays, move nothing; a node's runs that are other arrays, or another number of them, move its path", () => {
         const was = readOf({ items: new Map([[text(...P1_PATH), [runA, runB]], [text(...L1_PATH), [runC]]]) });
         expect(sorted(nestedMoved(was, readOf({ items: new Map([[text(...P1_PATH), [runA, runB]], [text(...L1_PATH), [runC]]]) }))))
-            .toEqual({ at: [], under: [] });
+            .toEqual({ at: [], under: [], series: [] });
         // Equal entries in another array: the reader keeps a run's array while its tiles hold, so another is another read.
         expect(sorted(nestedMoved(was, readOf({ items: new Map([[text(...P1_PATH), [runA, [{ ik: "b" }]]], [text(...L1_PATH), [runC]]]) }))))
-            .toEqual({ at: [text(...P1_PATH)], under: [] });
+            .toEqual({ at: [text(...P1_PATH)], under: [], series: [] });
         expect(sorted(nestedMoved(was, readOf({ items: new Map([[text(...P1_PATH), [runA]], [text(...L1_PATH), [runC]]]) }))))
-            .toEqual({ at: [text(...P1_PATH)], under: [] });
+            .toEqual({ at: [text(...P1_PATH)], under: [], series: [] });
     });
 
     test("a node read before and not now, or now and not before, moves its path; a path keeps its keys beside its text", () => {
@@ -133,8 +136,8 @@ describe("which paths two reads of the nested series draw differently (#1438)", 
 
     test("a parent's subtree read that moves moves the path beneath which every row moved", () => {
         const was = readOf({ subtree: new Map([[text(...L1_PATH), [runA]]]) });
-        expect(sorted(nestedMoved(was, readOf({ subtree: new Map([[text(...L1_PATH), [runB]]]) })))).toEqual({ at: [], under: [text(...L1_PATH)] });
-        expect(sorted(nestedMoved(was, readOf({})))).toEqual({ at: [], under: [text(...L1_PATH)] });
+        expect(sorted(nestedMoved(was, readOf({ subtree: new Map([[text(...L1_PATH), [runB]]]) })))).toEqual({ at: [], under: [text(...L1_PATH)], series: [] });
+        expect(sorted(nestedMoved(was, readOf({})))).toEqual({ at: [], under: [text(...L1_PATH)], series: [] });
     });
 
     test("the drafts previewed into the cells moving is not known: they move the entries the runs hold", () => {
@@ -146,25 +149,40 @@ describe("which paths two reads of the nested series draw differently (#1438)", 
     test("a row's shading that moves, arrives or leaves moves its path while the series' largest value holds", () => {
         const was = readOf({}, shadingOf({ presses: { [text(...P1_PATH)]: [3, 9], [text(...L1_PATH)]: [1] } }));
         expect(sorted(nestedMoved(was, readOf({}, shadingOf({ presses: { [text(...P1_PATH)]: [3, 9], [text(...L1_PATH)]: [1] } })))))
-            .toEqual({ at: [], under: [] });
+            .toEqual({ at: [], under: [], series: [] });
         expect(sorted(nestedMoved(was, readOf({}, shadingOf({ presses: { [text(...P1_PATH)]: [4, 9], [text(...L1_PATH)]: [1] } })))))
-            .toEqual({ at: [text(...P1_PATH)], under: [] });
+            .toEqual({ at: [text(...P1_PATH)], under: [], series: [] });
         expect(sorted(nestedMoved(was, readOf({}, shadingOf({ presses: { [text(...P1_PATH)]: [3, 9], [text(...H1_PATH)]: [2] } })))))
-            .toEqual({ at: [text(...H1_PATH), text(...L1_PATH)].sort(), under: [] });
+            .toEqual({ at: [text(...H1_PATH), text(...L1_PATH)].sort(), under: [], series: [] });
     });
 
-    test("a series' largest shade moving, or the shading naming other series, is not known: every row of the series shades on it", () => {
+    test("a series' largest shade moving moves every row of the series, which each shades on: its rows alone, no path", () => {
+        const was = readOf({}, shadingOf({ presses: { [text(...P1_PATH)]: [3, 9] }, lines: { [text(...L1_PATH)]: [1] } }));
+        // The presses' largest shade moves, in the very row whose buckets moved: the series says it, and no path beside.
+        expect(sorted(nestedMoved(was, readOf({}, shadingOf({ presses: { [text(...P1_PATH)]: [3, 10] }, lines: { [text(...L1_PATH)]: [1] } })))))
+            .toEqual({ at: [], under: [], series: ["presses"] });
+        // A row's buckets moving under the same largest shade moves its path alone.
+        expect(sorted(nestedMoved(was, readOf({}, shadingOf({ presses: { [text(...P1_PATH)]: [4, 9] }, lines: { [text(...L1_PATH)]: [1] } })))))
+            .toEqual({ at: [text(...P1_PATH)], under: [], series: [] });
+    });
+
+    test("the shading coming to name a series, or naming it no more, moves every row of it: its rows draw their heat in place of what they draw, or the other way round", () => {
         const was = readOf({}, shadingOf({ presses: { [text(...P1_PATH)]: [3, 9] } }));
-        expect(nestedMoved(was, readOf({}, shadingOf({ presses: { [text(...P1_PATH)]: [3, 10] } })))).toBeUndefined();
-        expect(nestedMoved(was, readOf({}, shadingOf({ presses: { [text(...P1_PATH)]: [3, 9] }, lines: { [text(...L1_PATH)]: [1] } })))).toBeUndefined();
-        expect(nestedMoved(was, readOf({}, NO_SHADING))).toBeUndefined();
+        // A collection passes the cap: the lines shade now.
+        expect(sorted(nestedMoved(was, readOf({}, shadingOf({ presses: { [text(...P1_PATH)]: [3, 9] }, lines: { [text(...L1_PATH)]: [1] } })))))
+            .toEqual({ at: [], under: [], series: ["lines"] });
+        // One comes back under it: the presses draw their own again.
+        expect(sorted(nestedMoved(was, readOf({}, NO_SHADING)))).toEqual({ at: [], under: [], series: ["presses"] });
+        // One for another, with a node's items moving beside them.
+        const now = readOf({ items: new Map([[text(...H1_PATH), [runA]]]) }, shadingOf({ lines: { [text(...L1_PATH)]: [1] } }));
+        expect(sorted(nestedMoved(was, now))).toEqual({ at: [text(...H1_PATH)], under: [], series: ["lines", "presses"] });
     });
 });
 
 describe("the steps a window made reads ago takes (#1438)", () => {
-    const a = moveOf([["h1"]]);
-    const b = moveOf([["h2"]], [["h1", "l1"]]);
-    test("every step since, a path moved in any of them moved; nothing from a read to itself", () => {
+    const a = moveOf([["h1"]], [], ["halls"]);
+    const b = moveOf([["h2"]], [["h1", "l1"]], ["lines"]);
+    test("every step since, a path or a series moved in any of them moved; nothing from a read to itself", () => {
         const steps = new NestedMovedSteps();
         steps.record(1, undefined, undefined);
         steps.record(2, 1, a);
@@ -174,6 +192,7 @@ describe("the steps a window made reads ago takes (#1438)", () => {
         const both = steps.since(1, 5)!;
         expect([...both.at.keys()].sort()).toEqual([text("h1"), text("h2")].sort());
         expect([...both.under.keys()]).toEqual([text("h1", "l1")]);
+        expect([...both.series].sort()).toEqual(["halls", "lines"]);
     });
     test("a step not known, or not kept, is not known", () => {
         const steps = new NestedMovedSteps();
@@ -226,6 +245,39 @@ describe("what a window kept asks the seam's refill for (#1438)", () => {
     test("a path of another window's entries asks nothing; nothing moved here asks nothing", () => {
         expect(nestedRefillPlan(index, moveOf([["h9", "l1"]]))).toEqual({ kind: "kept" });
         expect(nestedRefillPlan(index, NOTHING_MOVED)).toEqual({ kind: "kept" });
+    });
+
+    test("a series all of whose rows moved: its rows alone, wherever they stand — none of another series at their paths or above them — each stepped down to", () => {
+        const plan = nestedRefillPlan(index, moveOf([], [], ["presses"]));
+        expect(askedOf(plan)).toEqual({
+            presses: { [text("h1", "l1", "p1")]: true, [text("h1", "l1", "p2")]: false, [text("h1", "l2", "p3")]: false },
+        });
+        if (plan.kind !== "refill") return;
+        expect([...plan.refill.at]).toEqual([text("h1", "l1", "p1"), text("h1", "l1", "p2"), text("h1", "l2", "p3")].sort());
+        expect([...plan.refill.through]).toEqual([text("h1"), text("h1", "l1"), text("h1", "l2")].sort());
+        expect(plan.count).toBe(3);
+        // The halls, at the top: nothing to step through, and the table's rows at their paths are none of theirs.
+        const halls = nestedRefillPlan(index, moveOf([], [], ["halls"]));
+        expect(askedOf(halls)).toEqual({ halls: { [text("h1")]: true, [text("h2")]: false } });
+        if (halls.kind === "refill") expect([...halls.refill.through]).toEqual([]);
+        // Rows beneath a landing that draws none: stepped down to through its path.
+        const steps = nestedRefillPlan(index, moveOf([], [], ["press_steps"]));
+        expect(askedOf(steps)).toEqual({ press_steps: { [text("h1", "l1", "p1", "main", "print")]: false, [text("h1", "l1", "p1", "main", "fold")]: false } });
+        if (steps.kind === "refill") {
+            expect([...steps.refill.through]).toEqual([text("h1"), text("h1", "l1"), text("h1", "l1", "p1"), text("h1", "l1", "p1", "main")].sort());
+        }
+    });
+
+    test("a series' rows beside a path whose cells moved: each row asked once; a series the window holds no row of asks nothing", () => {
+        const plan = nestedRefillPlan(index, moveOf([["h1", "l1", "p1"]], [], ["presses", "lines"]));
+        expect(askedOf(plan)).toEqual({
+            halls: { [text("h1")]: true },
+            hall_table: { [text("h1")]: false },
+            lines: { [text("h1", "l1")]: true, [text("h1", "l2")]: true },
+            presses: { [text("h1", "l1", "p1")]: true, [text("h1", "l1", "p2")]: false, [text("h1", "l2", "p3")]: false },
+        });
+        if (plan.kind === "refill") expect(plan.count).toBe(7);
+        expect(nestedRefillPlan(index, moveOf([], [], ["stores"]))).toEqual({ kind: "kept" });
     });
 
     test("a moved path of an entry the window holds that it holds no row at is made whole: the rows it was made with did not say so", () => {

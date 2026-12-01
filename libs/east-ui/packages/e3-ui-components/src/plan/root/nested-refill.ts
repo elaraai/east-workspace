@@ -20,8 +20,12 @@
  * an entry's value holds every entry beneath it. So a node whose items moved
  * moves the rows at its path and at each path above it; a parent whose subtree
  * read moved moves those, and every row beneath it. A series' shading moves
- * the rows at the paths whose buckets moved; its largest value moving moves
- * every row of the series, which the reader says as not known. Which rows
+ * the rows at the paths whose buckets moved. Every row of a series moves — its
+ * own, whatever stands above or beside it — where its largest shade moves,
+ * which each of its rows shades on, and where the shading comes to name the
+ * series or names it no more: its rows then draw their heat in place of what
+ * they draw, or the other way round, as a collection passes the cap or comes
+ * back under it when a row is folded or unfolded. Which rows
  * there are is the lean rows', the drafts' and what the viewer hides — none of
  * which a cell moves (a series' functions of the row read no collection a page
  * carries empty, `checkPlanNested`) — so a window made under the same of them
@@ -44,10 +48,15 @@ export interface PlanNestedMoved {
     readonly at: ReadonlyMap<string, readonly string[]>;
     /** The paths whose subtree's items moved: every row there, above it, and beneath it. */
     readonly under: ReadonlyMap<string, readonly string[]>;
+    /**
+     * The series every row of which moved, by their keys: one whose largest shade moved, and one the shading comes to
+     * name or names no more. Its own rows alone: a row's shading is its own, so none above or beside one moves with it.
+     */
+    readonly series: ReadonlySet<string>;
 }
 
 /** Nothing moved. */
-export const NOTHING_MOVED: PlanNestedMoved = { at: new Map(), under: new Map() };
+export const NOTHING_MOVED: PlanNestedMoved = { at: new Map(), under: new Map(), series: new Set() };
 
 const stringEqual = equalFor(StringType);
 const printPath = printFor(ArrayType(StringType));
@@ -68,12 +77,14 @@ export function movedUnion(steps: readonly (PlanNestedMoved | undefined)[]): Pla
     if (steps.length === 1) return steps[0];
     const at = new Map<string, readonly string[]>();
     const under = new Map<string, readonly string[]>();
+    const series = new Set<string>();
     for (const step of steps) {
         if (step === undefined) return undefined;
         for (const [text, path] of step.at) at.set(text, path);
         for (const [text, path] of step.under) under.set(text, path);
+        for (const key of step.series) series.add(key);
     }
-    return { at, under };
+    return { at, under, series };
 }
 
 /** How many of the latest steps of a reader's reads a wrapper keeps: a window made before them is made again whole. */
@@ -142,6 +153,8 @@ export interface PlanNestedWindowIndex {
     readonly at: ReadonlyMap<string, readonly Placed[]>;
     /** Each of those paths, by its text. */
     readonly paths: ReadonlyMap<string, readonly string[]>;
+    /** Each series' rows, by its key: the texts of the paths they stand at. */
+    readonly series: ReadonlyMap<string, readonly string[]>;
     /** The rows some row of the window names as its parent: its series' key and its path's text, `\u0000` between them. */
     readonly parents: ReadonlySet<string>;
     /** The texts of the one-key paths the window's rows start with: the entries of the rows' source it holds. */
@@ -162,6 +175,7 @@ const rowName = (series: string, text: string): string => `${series}\u0000${text
 export function nestedWindowIndex(blocks: readonly PlanWireBlock[]): PlanNestedWindowIndex {
     const at = new Map<string, Placed[]>();
     const paths = new Map<string, readonly string[]>();
+    const bySeries = new Map<string, string[]>();
     const parents = new Set<string>();
     const tops = new Set<string>();
     const topOf = new Map<string, string>();
@@ -178,6 +192,9 @@ export function nestedWindowIndex(blocks: readonly PlanWireBlock[]): PlanNestedW
             const there = at.get(text);
             if (there === undefined) { at.set(text, [{ series, block: b, row: r }]); paths.set(text, path); }
             else there.push({ series, block: b, row: r });
+            const mine = bySeries.get(series);
+            if (mine === undefined) bySeries.set(series, [text]);
+            else mine.push(text);
             const first = path[0];
             if (first !== undefined) {
                 let top = topOf.get(first);
@@ -189,7 +206,7 @@ export function nestedWindowIndex(blocks: readonly PlanWireBlock[]): PlanNestedW
             }
         });
     });
-    return { at, paths, parents, tops, named };
+    return { at, paths, series: bySeries, parents, tops, named };
 }
 
 /** Whether a path starts with another, key by key. */
@@ -216,7 +233,8 @@ export type PlanNestedRefillPlan =
 /**
  * What a window kept takes of a move (#1438, see the module docs): the rows at
  * each moved path it holds, at every path above them, and beneath each path
- * whose subtree moved — or nothing, where it holds none; a whole build where it
+ * whose subtree moved, and each row of a series all of whose rows moved — or
+ * nothing, where it holds none; a whole build where it
  * holds a row no refill names, or where a moved path is of an entry it holds
  * and it holds no row there (which the rows it was made with did not say).
  *
@@ -240,7 +258,6 @@ export function nestedRefillPlan(index: PlanNestedWindowIndex, moved: PlanNested
     };
     for (const [text, path] of moved.at) if (!take(text, path, false)) return { kind: "whole" };
     for (const [text, path] of moved.under) if (!take(text, path, true)) return { kind: "whole" };
-    if (targets.size === 0) return { kind: "kept" };
     // The paths the rows stand at, and every one above them: the entries stepped down through.
     const at = new SortedSet<string>([], compareString);
     const through = new SortedSet<string>([], compareString);
@@ -252,19 +269,35 @@ export function nestedRefillPlan(index: PlanNestedWindowIndex, moved: PlanNested
             through.add(above);
         }
     }
-    // Every row standing at one of them, told whether a row of the window nests beneath it.
+    // Each row asked for, once, told whether a row of the window nests beneath it.
     const rows: RefillValue["rows"] = new SortedMap([], compareString);
     const asked = new Map<string, Set<string>>();
     let count = 0;
-    for (const text of at) {
-        for (const placed of index.at.get(text) ?? []) {
-            let mine = rows.get(placed.series);
-            if (mine === undefined) { mine = new SortedMap<string, boolean>([], compareString); rows.set(placed.series, mine); }
-            mine.set(text, index.parents.has(rowName(placed.series, text)));
-            let names = asked.get(placed.series);
-            if (names === undefined) { names = new Set(); asked.set(placed.series, names); }
-            names.add(text);
-            count += 1;
+    const ask = (series: string, text: string): void => {
+        let names = asked.get(series);
+        if (names === undefined) { names = new Set(); asked.set(series, names); }
+        if (names.has(text)) return;
+        names.add(text);
+        let mine = rows.get(series);
+        if (mine === undefined) { mine = new SortedMap<string, boolean>([], compareString); rows.set(series, mine); }
+        mine.set(text, index.parents.has(rowName(series, text)));
+        count += 1;
+    };
+    // Every row standing at a path whose cells moved, or above one.
+    for (const text of at) for (const placed of index.at.get(text) ?? []) ask(placed.series, text);
+    // And each row of a series all of whose rows moved: its own alone, wherever it stands, stepped down to through the
+    // paths above it — the rows of other series standing at those are none of them.
+    for (const series of moved.series) {
+        for (const text of index.series.get(series) ?? []) {
+            ask(series, text);
+            at.add(text);
+            const path = index.paths.get(text)!;
+            for (let depth = path.length - 1; depth >= 1; depth--) {
+                const above = printPath(path.slice(0, depth));
+                // A path stepped through has every path above it stepped through already.
+                if (through.has(above)) break;
+                through.add(above);
+            }
         }
     }
     if (count === 0) return { kind: "kept" };

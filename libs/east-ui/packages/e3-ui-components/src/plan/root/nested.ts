@@ -152,8 +152,9 @@ export interface PlanNestedLead {
     readonly version: number;
     /**
      * Where what the windows are drawn with moved since the lead before this version (#1438): the paths whose own items
-     * or shading moved, and those whose subtree's items moved; `undefined` for a reader's first lead, and where it is not
-     * known — the drafts previewed into the cells moved, the shading names other series, or a series' largest value moved.
+     * or shading moved, those whose subtree's items moved, and the series every row of which moved — one whose largest
+     * shade moved, or that the shading comes to name or names no more; `undefined` for a reader's first lead, and where
+     * it is not known: the drafts previewed into the cells moved.
      * A parent's subtotals moving moves no path: no window is drawn with them.
      */
     readonly moved: PlanNestedMoved | undefined;
@@ -632,9 +633,10 @@ function sameRuns(a: readonly (readonly unknown[])[] | undefined, b: readonly (r
 /**
  * Where two reads draw the windows differently (#1438, `nested-refill.ts`): the paths whose own items' runs are other
  * arrays or other runs — a node read now and not before, or the other way round, among them — and those whose subtree's
- * are; and the paths a series' shading moved at, arrived at or left. Not known where the drafts previewed into the cells
- * moved — they move entries the runs hold — where the shading names other series, or where a series' largest value
- * moved, which every row of the series shades on. A parent's subtotals no window is drawn with: they move no path.
+ * are; the paths a series' shading moved at, arrived at or left; and the series every row of which moved — one whose
+ * largest value moved, which every row of it shades on, and one the shading comes to name or names no more, whose rows
+ * draw their heat in place of what they draw, or the other way round. Not known where the drafts previewed into the
+ * cells moved: they move entries the runs hold. A parent's subtotals no window is drawn with: they move no path.
  *
  * @param was - The read the last lead was made from
  * @param now - The read the next is
@@ -659,19 +661,24 @@ export function nestedMoved(was: NestedReadDrawn, now: NestedReadDrawn): PlanNes
         for (const [text, runs] of after) if (!sameRuns(before.get(text), runs) && !mark(into, text)) return undefined;
         for (const text of before.keys()) if (!after.has(text) && !mark(into, text)) return undefined;
     }
-    const series = [...was.shading.keys()];
-    if (series.length !== now.shading.size || series.some((key) => !now.shading.has(key))) return undefined;
+    // The series every row of which moved: one the shading names now and did not, or the other way round, and one whose
+    // largest shade moved — every row of a series the shading names is shaded, on the largest value it holds of the series.
+    const series = new Set<string>();
+    for (const key of now.shading.keys()) if (!was.shading.has(key)) series.add(key);
     for (const [key, before] of was.shading) {
-        const after = now.shading.get(key)!;
-        if (Object.is(before, after)) continue;
-        if (!floatEqual(shadingTop(before), shadingTop(after))) return undefined;
+        const after = now.shading.get(key);
+        if (after !== undefined && Object.is(before, after)) continue;
+        if (after === undefined || !floatEqual(shadingTop(before), shadingTop(after))) {
+            series.add(key);
+            continue;
+        }
         for (const [text, shades] of after) {
             const then = before.get(text);
             if ((then === undefined || !shadesEqual(then, shades)) && !mark(at, text)) return undefined;
         }
         for (const text of before.keys()) if (!after.has(text) && !mark(at, text)) return undefined;
     }
-    return { at, under };
+    return { at, under, series };
 }
 
 /** What {@link nestedMoved} compares of a read: its shading, and what its cells were made from. */
