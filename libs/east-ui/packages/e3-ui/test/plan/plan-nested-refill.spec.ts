@@ -163,17 +163,19 @@ function refillOf(full: readonly Row[], wanted: readonly RowId[]): Refill {
     const rows = new SortedMap<string, SortedMap<string, boolean>>([], compareFor(StringType));
     const at = new SortedSet<string>([], compareFor(StringType));
     const through = new SortedSet<string>([], compareFor(StringType));
+    const roots = new SortedSet<string>([], compareFor(StringType));
     for (const id of wanted) {
         if (id.type !== "entry") throw new Error(`only an entry's row is made again, not ${printId(id)}`);
         const { series, path } = id.value;
         const text = printPath(path);
+        roots.add(path[0]!);
         const own = rows.get(series) ?? new SortedMap<string, boolean>([], compareFor(StringType));
         own.set(text, parents.has(printId(id)));
         rows.set(series, own);
         at.add(text);
         for (let depth = 1; depth < path.length; depth++) through.add(printPath(path.slice(0, depth)));
     }
-    return { rows, at, through };
+    return { rows, at, through, roots };
 }
 
 /**
@@ -265,7 +267,10 @@ describe("Some rows of a window made again (#1438)", () => {
     });
 
     test("nothing asked, nothing made", () => {
-        const none: Refill = { rows: new SortedMap([], compareFor(StringType)), at: new SortedSet([], compareFor(StringType)), through: new SortedSet([], compareFor(StringType)) };
+        const none: Refill = {
+            rows: new SortedMap([], compareFor(StringType)), at: new SortedSet([], compareFor(StringType)), through: new SortedSet([], compareFor(StringType)),
+            roots: new SortedSet([], compareFor(StringType)),
+        };
         assert.equal(refilled(HALLS, hiding(), none).length, 0);
     });
 });

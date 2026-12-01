@@ -85,11 +85,16 @@ export type PlanNestedShadingType = typeof PlanNestedShadingType;
  * @property at - The path texts some row to make stands at, of any series: an entry at one of them is taken, and the
  *   series beneath it at the same path (a resource's own series) asked for theirs
  * @property through - The path texts some row to make stands beneath: the entries to step down through
+ * @property roots - The ids of the source's entries some row to make stands in — the first key of its path: the
+ *   entries of the window a refill reads its rows of, fills and runs the series over. Every other entry of the window
+ *   is left as it is, unread, so a refill costs what it makes: a window of twelve halls holding some twenty thousand
+ *   rows was read and filled whole, 80 to 150 ms, to make two of them again — or none
  */
 export const PlanRefillType = StructType({
     rows: DictType(StringType, DictType(StringType, BooleanType)),
     at: SetType(StringType),
     through: SetType(StringType),
+    roots: SetType(StringType),
 });
 
 /** Type representing {@link PlanRefillType}. */

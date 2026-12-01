@@ -140,6 +140,8 @@ export function orderedPlanSource(source: Ordered) {
      * {@link nestedRows} reads it — its lean rows, each drafted row whole in its place, filled with the items the cells
      * hold of it by the binding's fill — the series' refill run over them and the shading in place as it is in the
      * window's blocks. In the order the series make them: the reader patches them in by id, so no index order is laid.
+     * Of the window's entries only those the rows to make stand in (`refill.roots`) are filled and run: a row is made
+     * from its own entry, and the fill and the series cost by the entries they are given, never by the rows asked.
      *
      * @param refill - The canvas's series over a collection of its rows, the rows a refill names alone
      * @param fill - The binding's fill of a page, `(Dict<K, R>, Blob) → Dict<K, R>`
@@ -160,8 +162,9 @@ export function orderedPlanSource(source: Ordered) {
                 const bars = $.let(new Set(booked), SetType(StringType));
                 return read(offset, limit).match({
                     some: ($2, values) => {
-                        // Each drafted row whole in its lean row's place, as the window's own are made.
-                        const held = $2.let(lean(values).map((_$3, row, key) => drafted.tryGet(id(key)).match({
+                        // The entries the rows to make stand in, alone — each drafted row whole in its lean row's place,
+                        // as the window's own are made.
+                        const held = $2.let(lean(values).filter((_$3, _row, key) => wanted.roots.has(id(key))).map((_$3, row, key) => drafted.tryGet(id(key)).match({
                             some: (_$4, bytes) => bytes.decodeBeast(rowType, "v2"),
                             none: () => row,
                         })));

@@ -225,6 +225,8 @@ describe("what a window kept asks the seam's refill for (#1438)", () => {
         if (plan.kind !== "refill") return;
         expect([...plan.refill.at]).toEqual([text("h1"), text("h1", "l1"), text("h1", "l1", "p1")].sort());
         expect([...plan.refill.through]).toEqual([text("h1"), text("h1", "l1")].sort());
+        // The one entry they stand in: all the refill reads and fills of the window's two.
+        expect([...plan.refill.roots]).toEqual(["h1"]);
         expect(plan.count).toBe(4);
     });
 
@@ -260,6 +262,9 @@ describe("what a window kept asks the seam's refill for (#1438)", () => {
         const halls = nestedRefillPlan(index, moveOf([], [], ["halls"]));
         expect(askedOf(halls)).toEqual({ halls: { [text("h1")]: true, [text("h2")]: false } });
         if (halls.kind === "refill") expect([...halls.refill.through]).toEqual([]);
+        // Every entry a row of the series stands in: both halls; the presses', and the steps', the one hall.
+        if (halls.kind === "refill") expect([...halls.refill.roots]).toEqual(["h1", "h2"]);
+        expect([...plan.refill.roots]).toEqual(["h1"]);
         // Rows beneath a landing that draws none: stepped down to through its path.
         const steps = nestedRefillPlan(index, moveOf([], [], ["press_steps"]));
         expect(askedOf(steps)).toEqual({ press_steps: { [text("h1", "l1", "p1", "main", "print")]: false, [text("h1", "l1", "p1", "main", "fold")]: false } });

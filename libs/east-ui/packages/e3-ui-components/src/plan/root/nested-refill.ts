@@ -9,7 +9,8 @@
  * ({@link PlanNestedMoved}); the wrapper keeps each window it made, and, where
  * what it was made under holds, asks the seam's `refill` for the rows standing
  * at those paths alone and patches them in by id, every other row the very
- * object it was.
+ * object it was. The refill is told the entries those rows stand in, and
+ * reads and fills them alone: it costs what it makes, never the window.
  *
  * # Which rows a move reaches
  *
@@ -258,11 +259,14 @@ export function nestedRefillPlan(index: PlanNestedWindowIndex, moved: PlanNested
     };
     for (const [text, path] of moved.at) if (!take(text, path, false)) return { kind: "whole" };
     for (const [text, path] of moved.under) if (!take(text, path, true)) return { kind: "whole" };
-    // The paths the rows stand at, and every one above them: the entries stepped down through.
+    // The paths the rows stand at, and every one above them: the entries stepped down through — and the entries of the
+    // rows' source they stand in, the first key of each path, which are all a refill reads and fills.
     const at = new SortedSet<string>([], compareString);
     const through = new SortedSet<string>([], compareString);
+    const roots = new SortedSet<string>([], compareString);
     for (const [text, path] of targets) {
         at.add(text);
+        roots.add(path[0]!);
         for (let depth = 1; depth < path.length; depth++) {
             const above = printPath(path.slice(0, depth));
             at.add(above);
@@ -292,6 +296,7 @@ export function nestedRefillPlan(index: PlanNestedWindowIndex, moved: PlanNested
             ask(series, text);
             at.add(text);
             const path = index.paths.get(text)!;
+            roots.add(path[0]!);
             for (let depth = path.length - 1; depth >= 1; depth--) {
                 const above = printPath(path.slice(0, depth));
                 // A path stepped through has every path above it stepped through already.
@@ -301,7 +306,7 @@ export function nestedRefillPlan(index: PlanNestedWindowIndex, moved: PlanNested
         }
     }
     if (count === 0) return { kind: "kept" };
-    return { kind: "refill", refill: { rows, at, through }, asked, count };
+    return { kind: "refill", refill: { rows, at, through, roots }, asked, count };
 }
 
 /** A window patched: its blocks, and the rows replaced in them, by block. */
