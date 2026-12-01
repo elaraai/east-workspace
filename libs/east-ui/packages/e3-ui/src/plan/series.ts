@@ -1193,17 +1193,45 @@ export interface PlanResourcesSeriesConfig<
      * @remarks
      * A row with a summary takes no event: every event kind whose `resource.of` names the series names a `child` too,
      * landing on the rows beneath each resource, and a kind's `child` names no series with one. Any other use is refused
-     * as the Plan is built — how a row draws its events and a summary together is #1789's to settle — and so are `lanes`
-     * beside it. A heat row in `series` is not this: it is a row of its own beneath the resource's, which folds away
-     * with the rows beneath it.
+     * as the Plan is built — how a row draws its events and a summary together is #1789's to settle.
+     *
+     * The row is a group's band, and does what a group's does. A click on it folds or opens it and selects nothing, so
+     * neither the inspector nor a page reading the selection reaches the resource from its row. Its gutter draws its
+     * name, its `value` and its `status`. So `sub`, `stacked`, `id`, `expand` and `lanes` are refused beside it, and so
+     * is a tree (`children: field`), whose every row, a leaf's too, would be such a band. It needs rows beneath it,
+     * `children` or `series`, as a group needs its members.
+     *
+     * A heat row in `series` is not this: it is a row of its own beneath the resource's, which folds away with the rows
+     * beneath it.
      */
     summary?: PlanKindedAccessor<R, PlanHeatCellsInput<KS>, KT, PlanCaseValue<R, VF, VT>> | PlanValuesUse<"heat", R, KS, US, FO>;
     /**
      * The strip of the resource's own row worked out from the heat cells of the rows beneath it (#1827), as a group's
      * `summaryAggregate` is — `"mean"` / `"max"` / `"sum"`; exclusive with `summary`, and taken where `summary` is.
+     * Over rows read a page at a time it works out its strip from the heat rows of its `children` alone: the heat rows of
+     * its own `series` are read only while drawn, and the strip is drawn folded, so beside them it is refused as the
+     * Plan is built.
      */
     summaryAggregate?: SubtypeExprOrValue<PlanAggregateType> | A;
 }
+
+/**
+ * What a resource's own row with a summary leaves out, as its types say it (#1827): it is a group's band, whose gutter
+ * draws its name, its value and its status — no sub line, two-line layout, mono id or expand in place — and on which no
+ * event lands, so it takes no lanes; the rows beneath it are child rows, never a tree of more resources. Either a
+ * summary, or these.
+ */
+export type PlanSummaryRow =
+    | { readonly summary?: undefined; readonly summaryAggregate?: undefined }
+    | {
+        readonly sub?: undefined;
+        readonly stacked?: undefined;
+        readonly id?: undefined;
+        readonly expand?: undefined;
+        readonly lanes?: undefined;
+        /** Child rows, `Plan.children(field, [series…])`: never a tree's field. */
+        readonly children?: object;
+    };
 
 /** Whether a variant's cases are an Option's. */
 type PlanIsOption<C> = "none" extends keyof C ? ("some" extends keyof C ? true : false) : false;
@@ -1266,7 +1294,7 @@ export type PlanCaseAccessor<R extends EastType, T extends EastType, KT extends 
  * @typeParam KT - The entries' key type
  * @typeParam V - The case's value type
  */
-export type PlanKindsCase<R extends EastType, KT extends EastType, V extends EastType> = PlanKindsCaseOptions<R, KT, V> & (
+export type PlanKindsCase<R extends EastType, KT extends EastType, V extends EastType> = PlanKindsCaseOptions<R, KT, V> & PlanSummaryRow & (
     | {
         /** The resource's name, in the gutter. */
         label: PlanCaseAccessor<R, StringType, KT, V>;
@@ -1336,7 +1364,8 @@ export interface PlanKindsCaseOptions<R extends EastType, KT extends EastType, V
     /**
      * Its resources' own rows' strip (#1827), as a resources series' `summary` is: `Plan.heatCells(Plan.values(field,
      * draw))`, or a function of the row handed the case's value — each row then a group's row over the rows beneath it,
-     * on which no event lands directly; exclusive with `summaryAggregate`.
+     * on which no event lands directly, and which a click folds and never selects; exclusive with `summaryAggregate`.
+     * Refused beside what a group's row does not draw, as a resources series' is ({@link PlanResourcesSeriesConfig}).
      */
     summary?: PlanKindedAccessor<R, PlanHeatCellsInput<PlanAxisKindLiteral>, KT, V> | PlanValuesUse<"heat", R, PlanAxisKindLiteral, unknown, PlanFoldLiteral | undefined>;
     /** Its resources' own rows' strip worked out from the rows beneath each (#1827); exclusive with `summary`. */
@@ -3686,6 +3715,24 @@ function landingSpec(rowType: EastType, cfg: AnyLandingConfig, members: readonly
         throw new Error(`${where}: lanes are where events land on the resource's own row, and a row with a summary takes no event ` +
             "(#1789) — leave `lanes` out, or the summary");
     }
+    // The row is a group's band: its gutter its name, its value and its status, and nothing else is drawn.
+    for (const unread of ["sub", "stacked", "id", "expand"] as const) {
+        if (summarised && cfg[unread] !== undefined) {
+            throw new Error(`${where}: a row with a summary is a group's band, whose gutter draws its name, its value and its status — ` +
+                `\`${unread}\` is not drawn there: leave \`${unread}\` out, or the summary`);
+        }
+    }
+    // A tree's every row is a resource of the series, a leaf's too, its kinds landing on each: with a summary, each a band
+    // that takes no event, and a leaf's folding nothing.
+    if (summarised && tree !== undefined) {
+        throw new Error(`${where}: a tree's rows are each a resource its kinds land on, and a row with a summary takes no event (#1789) — ` +
+            "step down to the rows beneath with Plan.children(field, [series…]), or leave the summary out");
+    }
+    // A strip over nothing, as a group with no members: a band whose caret folds nothing.
+    if (summarised && cfg.children === undefined && members.length === 0) {
+        throw new Error(`${where}: a summary is drawn on the resource's row over the rows beneath it, and it has none — give it ` +
+            "`children` (Plan.children(field, [series…])) or `series`, or leave the summary out");
+    }
     const summary = consumerField(rowType, cfg.summary, "heat", where, "summary");
     const declared = summarised && summary === undefined ? groupSummary(undefined, cfg.summaryAggregate, where) : undefined;
     const host = cfg.children === undefined || tree !== undefined ? undefined : dataSpec(rowType, {
@@ -5386,7 +5433,8 @@ const LANDING_LABEL = "`label` is the resource's name in the gutter, a function 
  * @returns A series value, branded with its series' and its summary's kinds and what they and its children read
  * @throws {Error} Naming the option: a series that is no row over the resource's own row, a `children` that is
  *   neither a Dict field of its rows holding more of them nor `Plan.children(field, [series…])` step-downs, and a
- *   `summary` beside a `summaryAggregate`, beside `lanes`, or on a row not drawn
+ *   `summary` beside a `summaryAggregate`, beside `lanes`, `sub`, `stacked`, `id`, `expand` or a tree, on a row not
+ *   drawn, or over no rows beneath it
  */
 export function createSeriesResources<
     R extends EastType, K extends PlanAxisKindLiteral = never, KT extends EastType = StringType,
@@ -5396,7 +5444,7 @@ export function createSeriesResources<
     KS extends PlanAxisKindLiteral = never, US = unknown, FO extends PlanFoldLiteral | undefined = undefined, A extends PlanAggregateLiteral = never,
 >(
     rowType: R,
-    config: PlanResourcesSeriesConfig<R, KT, CT, VF, VT, CU, CF, CS, KS, US, FO, A> & { readonly series?: S & readonly PlanSeriesValue<K>[] },
+    config: PlanResourcesSeriesConfig<R, KT, CT, VF, VT, CU, CF, CS, KS, US, FO, A> & { readonly series?: S & readonly PlanSeriesValue<K>[] } & PlanSummaryRow,
 ): PlanSeriesValue<K | KS, PlanReadsNormal<([S] extends [never] ? unknown : PlanIntersect<PlanReadsOfSeries<S[number]>>) & US & PlanChildrenReads<CT, CU, CF, CS, A>>> {
     const given = config as unknown as AnyLandingConfig & { readonly series?: readonly PlanSeriesValue<PlanAxisKindLiteral>[] };
     const cfg = casedConfig(rowType, given, `Plan.series.resources "${given.key}"`);

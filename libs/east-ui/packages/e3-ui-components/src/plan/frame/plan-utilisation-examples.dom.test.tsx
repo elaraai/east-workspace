@@ -25,6 +25,7 @@
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
 import { fireEvent, waitFor } from "@testing-library/react";
 import type { TreePath } from "@elaraai/e3-types";
+import { formatters } from "@elaraai/east-ui-components";
 import * as ex from "@elaraai/e3-ui/examples/plan/plan-utilisation";
 import { boundFrame, frameScrolls } from "../../sheet/frame.test-utils.js";
 import { el as eventAt, entry, planHarness, rowAt, settle, slot } from "./harness.test-utils.js";
@@ -134,8 +135,8 @@ describe("a store's own row is its bays' total fill, on e3", () => {
 });
 
 describe("a press's own row is its utilisation, its jobs on its steps beneath it (#1827), on e3", () => {
-    /** A press's utilisation each day of the example's week, as a percent prints it. */
-    const percents = (press: string) => [...ex.planUtilisedPresses.default!.get(press)!.utilisation.values()].map((share) => `${Math.round(share * 100)}%`);
+    /** A press's utilisation each day of the example's week, as the strip prints it: a whole percent, by the locale's formatters. */
+    const percents = (press: string) => [...ex.planUtilisedPresses.default!.get(press)!.utilisation.values()].map((share) => formatters().percent(share));
     /** The jobs a root draws as bars, by their keys. */
     const jobsIn = (root: ParentNode | null | undefined, ...keys: string[]) => keys.filter((key) => (root?.querySelector(eventAt("data-run", "job", key)) ?? null) !== null);
 

@@ -181,11 +181,13 @@ describe("A Plan over paged rows, held to their nested series index as it is bui
     })] as unknown as PlanSeriesValue[];
 
     test("holds a resource's own row's strip to the index as a group's (#1827): its read as declared, its aggregate a rollup it keeps", () => {
+        // Each press's load beneath it, a row of its own.
+        const loadRow = () => [Plan.series.heat(Machine, { key: "load", title: "Load", cells: Plan.heatCells(Plan.values("load", (pct) => ({ value: some(pct) }))) })];
         admittedBoth([Plan.series.resources(Machine, {
-            key: "presses", title: "Presses", label: (m) => m.name, summary: Plan.heatCells(Plan.values("load", (pct) => ({ value: some(pct) }))),
+            key: "presses", title: "Presses", label: (m) => m.name, summary: Plan.heatCells(Plan.values("load", (pct) => ({ value: some(pct) }))), series: loadRow(),
         })] as unknown as PlanSeriesValue[], machines);
         refusedBoth([Plan.series.resources(Machine, {
-            key: "presses", title: "Presses", label: (m) => m.name, summary: Plan.heatCells(Plan.values("alarms", () => ({ value: some(1.0) }))),
+            key: "presses", title: "Presses", label: (m) => m.name, summary: Plan.heatCells(Plan.values("alarms", () => ({ value: some(1.0) }))), series: loadRow(),
         })] as unknown as PlanSeriesValue[], machines,
         'Plan: series "presses" reads "alarms" as values, and "machines_in_time" declares it items({ at: "at" }) — read it with ' +
             'Plan.items("alarms", { at: "at" }, draw)');
@@ -193,6 +195,21 @@ describe("A Plan over paged rows, held to their nested series index as it is bui
         refusedBoth(ledgerResources("mean", "mean"), ledgers,
             'Plan: series "readings" subtotals "measures.readings" by mean, and "ledgers_in_time" keeps it by sum — add the rollup: ' +
             'index.nestedSeries.values({ rollup: ["sum", "mean"] }), or subtotal it by sum');
+    });
+
+    test("refuses a resource's strip worked out from heat rows of its own series, which a folded row never reads, and takes it over rows read whole (#1827)", () => {
+        const ownHeat = (): PlanSeriesValue[] => [Plan.series.resources(Machine, {
+            key: "presses", title: "Presses", label: (m) => m.name, summaryAggregate: "mean", collapsed: true,
+            series: [Plan.series.heat(Machine, { key: "load", title: "Load", cells: Plan.heatCells(Plan.values("load", (pct) => ({ value: some(pct) }))) })],
+        })] as unknown as PlanSeriesValue[];
+        refusedBoth(ownHeat(), machines,
+            'Plan: series "presses" works its strip out of the heat rows beneath it (summaryAggregate), and its rows are paged — "load", one of ' +
+            "its own `series`, is read a cell at a time only while it is drawn, and the strip is drawn folded, so it would be empty: give the " +
+            "strip its own cells, summary: Plan.heatCells(Plan.values(field, draw)), step the heat rows down with Plan.children(field, " +
+            "[series…]), or read the rows whole");
+        // Read whole, the rows carry their own cells, folded or not.
+        const whole = new SortedMap([["M-000", ex.nestedMachine(0)]], compareFor(StringType));
+        assert.doesNotThrow(() => East.function([], UIComponentType, () => Plan({ axis: axisOf([]), data: whole, series: ownHeat() })));
     });
 
     /** The ledgers a table, subtotalling its measures' readings by its aggregate: their cells folding as the row declares, by their sum. */

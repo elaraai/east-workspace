@@ -329,6 +329,18 @@ function usesOf(facts: PlanSeriesNestFacts, level: Level, stepAggregate: string 
         out.push({ series: facts.key, ...at(nest.tree), field: nest.tree, read: undefined, kind: "recursive", subtotal: undefined, rolledUp: undefined, rowType: nest.rowType });
     }
     const nested = planNestedSeriesFacts(nest);
+    // A row working its strip out of the heat rows beneath it (a resource's summaryAggregate, #1827) is given only its
+    // step-downs' subtotals: its own series' heat rows are read a cell at a time only while they are drawn, and the strip
+    // is drawn folded, when none is. Read whole, their cells are the rows' own, so the strip would differ.
+    if (nest.aggregate !== undefined && !nest.subtotalsOwn) {
+        const own = nested.members.find((member) => member.arm === "heat" && member.reads.some((read) => read.read.kind === "values"));
+        if (own !== undefined) {
+            throw new Error(`Plan: series "${facts.key}" works its strip out of the heat rows beneath it (summaryAggregate), and its rows are ` +
+                `paged — "${own.key}", one of its own \`series\`, is read a cell at a time only while it is drawn, and the strip is drawn ` +
+                "folded, so it would be empty: give the strip its own cells, summary: Plan.heatCells(Plan.values(field, draw)), step " +
+                "the heat rows down with Plan.children(field, [series…]), or read the rows whole");
+        }
+    }
     for (const member of nested.members) usesOf(member, level, undefined, out, context);
     // A parent that is no tree derives its numbers from a step-down's by its aggregate.
     const childAggregate = nest.tree === undefined ? nest.aggregate : undefined;
@@ -435,7 +447,8 @@ function checkResolutions(series: string, index: PlanNestedIndex, resolutions: r
  *   cannot see into; a read by name with no nested series index; a read of a collection the index does not declare, by
  *   other times than it files by, or as values where it declares items or items where values; a subtotal by a rollup it
  *   does not keep, of values drawn as another number, or at a resolution finer than its tile; runs rolled up that it
- *   files under no parent; a read by name on an axis other than time; and an index keeping no totals
+ *   files under no parent; a strip worked out from the heat rows beneath it beside heat rows of its own series read by
+ *   name (#1827); a read by name on an axis other than time; and an index keeping no totals
  */
 export function checkPlanNested(series: unknown, context: PlanNestedContext): readonly PlanNestedRead[] {
     if (!Array.isArray(series)) return [];
