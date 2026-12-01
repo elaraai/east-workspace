@@ -35,7 +35,7 @@ e3-ui --no-mouse --ascii ./my-repo       # keyboard only, box-drawing off (also 
 e3-ui -j 8 --memory 16G ./my-repo        # the embedded server's budget, as for e3 dataflow run
 ```
 
-A local repository is served by an embedded `@elaraai/e3-api-server` for the session, whose runs go under the budget `-j` / `--memory` set (default: `E3_JOBS` / `E3_MEMORY`, else the machine's); a remote one is reached with the token `e3-ui auth login` saved (the same device flow and `~/.e3/credentials.json` store as `e3 auth`, so either login serves both). Everything is one screen at a time — repositories, workspaces, a workspace's dashboard, a task (`1 Output · 2 Stdout · 3 Stderr · 4 Runs`, plus `5 Reads` for a `ui()` task), an input, a record (`1 State · 2 History`) — with a **command box** along the bottom:
+A local repository is served by an embedded `@elaraai/e3-api-server` for the session, whose runs go under the budget `-j` / `--memory` set (default: `E3_JOBS` / `E3_MEMORY`, else the machine's); a remote one is reached with the token `e3-ui auth login` saved (the same device flow and `~/.e3/credentials.json` store as `e3 auth`, so either login serves both). A rack run another terminal runs on the same local repository (`e3 dataflow run . main --rack`) shows on the workspace's dashboard where each task runs (`on rack-a`, `local (<reason>)`, `◐ queued`) and a `RACK` line, from the placement record that run keeps in the repository's `rack/placement/`. Everything is one screen at a time — repositories, workspaces, a workspace's dashboard, a task (`1 Output · 2 Stdout · 3 Stderr · 4 Runs`, plus `5 Reads` for a `ui()` task), an input, a record (`1 State · 2 History`) — with a **command box** along the bottom:
 
 | Type | Effect |
 |---|---|
