@@ -31,7 +31,7 @@ import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faCaretDown } from "@fortawesome/free-solid-svg-icons";
 import { StringType, equalFor, type ValueTypeOf } from "@elaraai/east";
 import { Plan } from "@elaraai/e3-ui/internal";
-import { PlaceholderShape, useSlotClass } from "@elaraai/east-ui-components/internal";
+import { LoadingRowBar, PlaceholderShape, useSlotClass } from "@elaraai/east-ui-components/internal";
 import { NowLine } from "../../shared/time/now-line.js";
 import { usePlanDispatch, usePlanGeometry, usePlanScale } from "../context.js";
 import { timeInstant } from "../instant.js";
@@ -74,16 +74,23 @@ export function groupStrip(kind: GroupKindValue, derived: HeatCellsValue | undef
 /**
  * A band's plot cell: what the band draws over the plot, then the now line
  * across it. A group's band and a links focus's band (#1680's review) draw
- * their plots through it.
+ * their plots through it. A band whose strip is still to land lies a skeleton
+ * bar across the plot under what it holds, on the canvas's reveal clock, and
+ * the plot is busy (#1764) — as a row's plot is while its cells are on their
+ * way (`RowShell`), never an empty band.
  *
  * @param props.styles - The Plan's slot styles
+ * @param props.unread - Whether what the band draws in its plot is still to land
  * @param props.children - What the band draws in its plot, if anything
  */
-export function BandPlot({ styles, children }: { styles: Styles; children?: ReactNode }) {
+export function BandPlot({ styles, unread, children }: { styles: Styles; unread?: boolean | undefined; children?: ReactNode }) {
     const scale = usePlanScale();
     const slot = useSlotClass();
     return (
-        <div className={slot(styles.plot)} role="gridcell" data-plan-band-plot>
+        <div className={slot(styles.plot)} role="gridcell" data-plan-band-plot
+            aria-busy={unread === true ? true : undefined} data-plan-unread={unread === true ? "" : undefined}>
+            {/* Under everything the plot draws after it — the rules, the strip, the now line (#1764). */}
+            {unread === true && <LoadingRowBar />}
             {children}
             {scale.nowFrac !== undefined && <NowLine styles={styles} at={scale.nowFrac} data-plan-now />}
         </div>
@@ -201,10 +208,14 @@ export interface GroupRowProps {
     /** The band is the last visible member of the open group around it — it
      *  carries that group's closing rule (#949). */
     groupEnd?: boolean | undefined;
+    /** Its strip's cells are unread (#1398, CL2; #1764): they have not landed, or are read again. A band that draws a
+     *  strip — folded, over a summary of its own — lies a skeleton bar across its plot meanwhile, as a row does; an
+     *  open band, or one with no summary, draws no strip and so waits on none. */
+    unread?: boolean | undefined;
 }
 
 /** One group band — full-width strip on the shared template. */
-export function GroupRow({ row, kind, styles, gridTemplate, height, depth, collapsed, strip, memberCount, partial, diagnostic, grid, groupEnd }: GroupRowProps) {
+export function GroupRow({ row, kind, styles, gridTemplate, height, depth, collapsed, strip, memberCount, partial, diagnostic, grid, groupEnd, unread }: GroupRowProps) {
     const dispatch = usePlanDispatch();
     const geometry = usePlanGeometry();
     const words = usePlanWords();
@@ -215,6 +226,8 @@ export function GroupRow({ row, kind, styles, gridTemplate, height, depth, colla
     const value = row.gutter.value.type === "some" ? row.gutter.value.value : undefined;
     const statusTone = row.status.type === "some" ? row.status.value.type : undefined;
     const summary = collapsed && diagnostic === undefined ? groupStrip(kind, strip) : undefined;
+    // Its strip on its way (#1764): only where the band draws one — folded, over a summary of its own.
+    const waits = unread === true && collapsed && diagnostic === undefined && kind.summary.type !== "none";
     // The events beneath it, counted where it declares no summary of its own (#1716), open or collapsed — those read at the
     // period its columns take.
     const { drawn, fresh } = useGroupBandCounts(row.key, kind.summary.type === "none" && diagnostic === undefined);
@@ -253,7 +266,7 @@ export function GroupRow({ row, kind, styles, gridTemplate, height, depth, colla
                     {value !== undefined && <span className={slot(styles.gutterValue)} data-plan-gutter="value">{value}</span>}
                 </span>
             </div>
-            <BandPlot styles={styles}>
+            <BandPlot styles={styles} unread={waits}>
                 {diagnostic !== undefined && <RowDiagnostic diagnostic={diagnostic} styles={styles} />}
                 {summary !== undefined && (
                     <PlanPartBoundary part={{ kind: "group", label: row.gutter.label }} resetKey={summary} styles={styles}>

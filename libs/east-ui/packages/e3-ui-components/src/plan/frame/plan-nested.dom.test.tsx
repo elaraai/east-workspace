@@ -633,6 +633,35 @@ describe("a group's strip is its members' mean, as e3 keeps it (#1438)", () => {
         expect(paged).toEqual(halls.flatMap((key) => drawnStrip(whole, key)));
     });
 
+    test("a folded hall waiting on its strip draws a skeleton bar across its band, its plot busy, until the strip lands; an open hall, which draws no strip, draws none (#1764)", async () => {
+        onTestFinished(emulateWindowScroll());
+        const halls = ["H-101", "H-102", "H-103"];
+        const band = (c: HTMLElement, key: string) => slot(c, "main")!.querySelector<HTMLElement>(`[data-plan-group=${JSON.stringify(rowKeyOf(entry("halls", key)))}]`);
+        const waiting = (c: HTMLElement) => halls.filter((key) => band(c, key)?.querySelector("[data-plan-unread] > [data-loading-bar]") != null);
+        const strips = (request: E3Request) => request.kind === "find" && request.dataset === HALLS && (request.query.get("index") ?? undefined) === HALLS_IN_TIME.name;
+        // The strips' read held on the wire: each folded hall in view waits on it, never an empty band.
+        const read = h.e3.hold(strips);
+        const { container } = await h.mount(hallsPaged(true));
+        await read.holding;
+        await waitFor(() => expect(waiting(container)).toEqual(halls));
+        expect(band(container, "H-101")!.querySelector("[data-plan-unread]")!.getAttribute("aria-busy")).toBe("true");
+        read.release();
+        await settle();
+        await waitFor(() => expect(waiting(container)).toEqual([]));
+        expect(band(container, "H-101")!.querySelector("[data-plan-unread]")).toBeNull();
+        expect(halls.flatMap((key) => drawnStrip(container, key)).filter((line) => line.endsWith("no strip"))).toEqual([]);
+        // Open, a hall draws no strip: its band waits on nothing while its members' rows wait on their load.
+        const members = h.e3.hold(strips);
+        const { container: open } = await h.mount(hallsPaged(false), { storageKey: "open" });
+        await members.holding;
+        const member = () => slot(open, "main")!.querySelector(`${rowAt(entry("member-load", "H-101", "H-101-1"))} [data-plan-unread] > [data-loading-bar]`);
+        await waitFor(() => expect(member()).not.toBeNull());
+        expect(waiting(open)).toEqual([]);
+        members.release();
+        await settle();
+        await waitFor(() => expect(member()).toBeNull());
+    });
+
     test("an open hall reads each member's load, one range a member, and draws what its members read whole draw", async () => {
         onTestFinished(emulateWindowScroll());
         const { container } = await h.mount(hallsPaged(false));
