@@ -30,12 +30,14 @@ import {
 import { Reactive, Slice, UIComponentType } from "@elaraai/east-ui/internal";
 import { Data, Plan, Record, Schedule } from "@elaraai/e3-ui/internal";
 import e3 from "@elaraai/e3";
+import type { TreePath } from "@elaraai/e3-types";
+import type { E3Request } from "../../e3-web.test-utils.js";
 import { rowKeyOf } from "../model.js";
 import { setJoinedProbe } from "../root/events.js";
 import { setNestedPagedProbe, type PlanNestedPaged } from "../root/nested.js";
 import { emulateWindowScroll, scrollStopped } from "../window-scroll.test-utils.js";
 import { entry } from "../row-id.test-utils.js";
-import { act, pickDate, planHarness, settle, zoomTo } from "./harness.test-utils.js";
+import { act, pickDate, planHarness, settle, slot, zoomTo } from "./harness.test-utils.js";
 
 // ── The records ──────────────────────────────────────────────────────────────
 
@@ -294,5 +296,39 @@ describe("a Plan over rows paged beside their nested series index, each window m
         process.stdout.write(`\n### refill steps: ${JSON.stringify(Object.fromEntries(Object.entries(counts).map(([name, s]) =>
             [name, { how: s.how, built: s.built, rows: s.rows, joins: s.joins }])))}\n`);
         expect(mounted(container).length).toBeGreaterThan(0);
+    }, 600_000);
+
+    test("a read of the rows' nested series that e3 refuses is said on the footer's line with Retry, which asks it again, and the cells land (#1438)", async () => {
+        const restore = emulateWindowScroll();
+        onTestFinished(restore);
+        const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        onTestFinished(() => errors.mockRestore());
+        const halls = (refillHalls.path as TreePath).map((step) => step.value).join(".");
+        // Every key search of the halls' nested series index refused, as a gateway that gave up refuses.
+        const refused = (request: E3Request) => request.kind === "find" && request.dataset === halls
+            && (request.query.get("index") ?? undefined) === "refill_halls_in_time";
+        const stop = h.e3.fail(refused, { status: 500, type: "internal", message: "the gateway gave up" });
+        const { container } = await h.mount(page);
+        await waitFor(() => expect(container.querySelectorAll("[data-plan-row]").length).toBeGreaterThan(0), { timeout: 120_000 });
+        const line = () => slot(container, "footer")!.querySelector<HTMLElement>("[data-footer-line]")!;
+        await waitFor(() => expect(line().hasAttribute("data-failed")).toBe(true), { timeout: 60_000 });
+        expect(line().textContent).toContain("Couldn't read rows");
+        expect(h.requests().filter(refused).length).toBeGreaterThan(0);
+        // No cell read: the halls' shares were never asked for.
+        const runs = (request: E3Request) => request.kind === "runs" && request.dataset === halls
+            && (request.query.get("index") ?? undefined) === "refill_halls_in_time";
+        expect(h.requests().filter(runs)).toEqual([]);
+        // e3 answers again, and Retry asks at once: the line clears and the halls' shares draw.
+        stop();
+        const asked = h.requests().filter(refused).length;
+        await act(async () => { fireEvent.click(line().querySelector("[data-line-retry]")!); });
+        await settle();
+        await waitFor(() => expect(line().hasAttribute("data-failed")).toBe(false), { timeout: 60_000 });
+        expect(h.requests().filter(refused).length).toBeGreaterThan(asked);
+        await waitFor(() => expect(h.requests().filter(runs).length).toBeGreaterThan(0), { timeout: 60_000 });
+        // Folded, a hall draws its shares as read.
+        fireEvent.click(band(container, entry("halls", hallKey(0)))!);
+        await settle();
+        await waitFor(() => expect(band(container, entry("halls", hallKey(0)))!.querySelector("[data-plan-bucket]")).not.toBeNull(), { timeout: 60_000 });
     }, 600_000);
 });

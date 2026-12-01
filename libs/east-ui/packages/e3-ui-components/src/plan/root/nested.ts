@@ -1131,6 +1131,19 @@ export interface PlanNestedCells {
     readonly lead: PlanNestedLead | undefined;
     /** The rows waiting on a read in flight, by their keys: the same set while they are the same rows. */
     readonly waiting: ReadonlySet<string>;
+    /** Why the last read failed, and what asks it again; `undefined` while it has not. The same object while it fails alike. */
+    readonly failure: PlanNestedFailure | undefined;
+}
+
+/**
+ * A read of the rows' nested series that failed (#1438): said as a window that could not be read is, once, on the
+ * footer's line, with Retry — what was read before it standing.
+ */
+export interface PlanNestedFailure {
+    /** Why it failed, in the read's own words. */
+    readonly reason: string;
+    /** Asks every read of the rows' record that failed again, at once. */
+    readonly retry: () => void;
 }
 
 /**
@@ -1154,6 +1167,8 @@ export function usePlanNestedCells(args: PlanNestedArgs): PlanNestedCells {
     const { result } = useTrackedEvaluation(read);
     const last = useRef<{ read: Read; lead: PlanNestedLead } | undefined>(undefined);
     const waited = useRef(NOTHING_WAITING);
+    const failed = useRef<PlanNestedFailure | undefined>(undefined);
+    const source = seam.source;
     return useMemo((): PlanNestedCells => {
         if (!result.ok) console.error("[Plan] the rows' nested series could not be read:", result.error);
         const pending = result.ok && isWaiting(result.value) ? result.value.waiting : NOTHING_WAITING;
@@ -1162,21 +1177,29 @@ export function usePlanNestedCells(args: PlanNestedArgs): PlanNestedCells {
         waited.current = waiting;
         const was = last.current;
         if (!result.ok) {
-            if (was === undefined) return { lead: undefined, waiting };
-            if (!was.lead.reading) return { lead: was.lead, waiting };
+            // Said once, with Retry, which asks the failed reads of the rows' record again (#1438): the same failure while
+            // it fails alike, so the canvas is handed nothing new for it.
+            const reason = result.error instanceof Error ? result.error.message : String(result.error);
+            const held = failed.current;
+            const failure = held !== undefined && stringEqual(held.reason, reason) ? held
+                : { reason, retry: () => { indexedBindingOf(source)?.askAgain(); } };
+            failed.current = failure;
+            if (was === undefined) return { lead: undefined, waiting, failure };
+            if (!was.lead.reading) return { lead: was.lead, waiting, failure };
             const lead = { ...was.lead, reading: false };
             last.current = { read: was.read, lead };
-            return { lead, waiting };
+            return { lead, waiting, failure };
         }
+        failed.current = undefined;
         if (isWaiting(result.value)) {
-            return { lead: was === undefined ? undefined : was.lead.reading ? was.lead : { ...was.lead, reading: true }, waiting };
+            return { lead: was === undefined ? undefined : was.lead.reading ? was.lead : { ...was.lead, reading: true }, waiting, failure: undefined };
         }
         const next = result.value;
         if (was !== undefined && sameRead(was.read, next)) {
-            if (!was.lead.reading) return { lead: was.lead, waiting };
+            if (!was.lead.reading) return { lead: was.lead, waiting, failure: undefined };
             const lead = { ...was.lead, reading: false };
             last.current = { read: was.read, lead };
-            return { lead, waiting };
+            return { lead, waiting, failure: undefined };
         }
         // What moved since the read the last lead was made from (#1438): every read that bumps the version is compared with
         // the one before it, so a wrapper that takes each step misses none.
@@ -1186,8 +1209,8 @@ export function usePlanNestedCells(args: PlanNestedArgs): PlanNestedCells {
             moved: was === undefined ? undefined : nestedMoved(was.read, next), stamp: ++nestedStamps, after: was?.lead.stamp,
         };
         last.current = { read: next, lead };
-        return { lead, waiting };
-    }, [result]);
+        return { lead, waiting, failure: undefined };
+    }, [result, source]);
 }
 
 /** The stamps given to leads so far, by every reader: each lead's is one more. */
@@ -1211,6 +1234,8 @@ export interface PlanNestedReaderProps {
     onLead: (lead: PlanNestedLead | undefined) => void;
     /** Where the rows waiting on a read in flight go, by their keys: called only when they move, and with none as it unmounts. */
     onWaiting: (rows: ReadonlySet<string>) => void;
+    /** Where a read that failed goes, and `undefined` once one lands: called only when it moves, and with none as it unmounts. */
+    onFailure: (failure: PlanNestedFailure | undefined) => void;
     /** Where the span of the collections the series read, and the read of what those shown hold in each period, go (#1438): called only when they move. */
     onSpan: (span: PlanNestedSpanRead | typeof SPAN_READING | undefined) => void;
 }
@@ -1223,7 +1248,7 @@ export interface PlanNestedReaderProps {
  * @param props - What it reads over, and where it goes
  * @returns Nothing: it reads
  */
-export function PlanNestedReader({ seam, visible, index, scale, views, session, onLead, onWaiting, onSpan }: PlanNestedReaderProps): null {
+export function PlanNestedReader({ seam, visible, index, scale, views, session, onLead, onWaiting, onFailure, onSpan }: PlanNestedReaderProps): null {
     const view = useSyncExternalStore(views.subscribe, views.get);
     const rawRange = useMemo(() => eventReadRange(scale), [scale]);
     const range = useMemo(
@@ -1233,17 +1258,19 @@ export function PlanNestedReader({ seam, visible, index, scale, views, session, 
     const buckets = useMemo(() => (scale === undefined || rawRange === undefined ? undefined : bucketsOver(scale, rawRange.from, rawRange.to)), [scale, rawRange]);
     const handle = indexedBindingOf(seam.source)?.handle;
     const previews = useRecordDrafts(session === undefined ? undefined : handle, session);
-    const { lead, waiting } = usePlanNestedCells({ seam, visible, index, view, range, buckets, resolution: scale?.resolution, previews });
-    const reported = useRef<PlanNestedCells>({ lead: undefined, waiting: NOTHING_WAITING });
+    const { lead, waiting, failure } = usePlanNestedCells({ seam, visible, index, view, range, buckets, resolution: scale?.resolution, previews });
+    const reported = useRef<PlanNestedCells>({ lead: undefined, waiting: NOTHING_WAITING, failure: undefined });
     useLayoutEffect(() => {
         const was = reported.current;
-        if (was.lead === lead && was.waiting === waiting) return;
-        reported.current = { lead, waiting };
+        if (was.lead === lead && was.waiting === waiting && was.failure === failure) return;
+        reported.current = { lead, waiting, failure };
         if (was.lead !== lead) onLead(lead);
         if (was.waiting !== waiting) onWaiting(waiting);
+        if (was.failure !== failure) onFailure(failure);
     });
-    // Gone, no row waits on it.
+    // Gone, no row waits on it, and no read of it has failed.
     useLayoutEffect(() => () => onWaiting(NOTHING_WAITING), [onWaiting]);
+    useLayoutEffect(() => () => onFailure(undefined), [onFailure]);
     // The span of what the series shown read, apart: it moves with the series and a commit, never with the view.
     const span = usePlanNestedSpan(seam, index);
     useLayoutEffect(() => { onSpan(span); }, [span, onSpan]);

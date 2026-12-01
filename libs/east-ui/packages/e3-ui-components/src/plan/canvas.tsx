@@ -167,7 +167,7 @@ import { sessionEntryRefusals } from "../shared/schedule/refusals.js";
 import { NO_BREACHES, PlanBoundsReader, type PlanBreaches } from "./root/bounds.js";
 import {
     PlanNestedReader, createNestedViewStore, usePlanNestedRoot, usePlanWholeRows,
-    type PlanNestedLead, type PlanNestedSpanRead, type SPAN_READING,
+    type PlanNestedFailure, type PlanNestedLead, type PlanNestedSpanRead, type SPAN_READING,
 } from "./root/nested.js";
 import { usePlanFallback } from "./root/fallback.js";
 import { usePlanKeptRoot } from "./root/kept.js";
@@ -286,6 +286,9 @@ const keptGutter = (stored: unknown): number | null => (typeof stored === "numbe
 
 /** The gutter's width as the CSS variable the rows' template and its rule read. */
 const GUTTER_STYLE = (width: number): CSSProperties => ({ [PLAN_GUTTER_VAR]: `${width}px` } as CSSProperties);
+
+/** The seam a root carries over rows paged beside their nested series index (#1438); `undefined` for one carrying none. */
+const nestedSeamOf = (root: PlanRootValue) => (root.nested.type === "some" ? root.nested.value : undefined);
 
 /** Whether a vertical scroll container is the window itself. */
 function isWindowTarget(target: HTMLElement | Window): target is Window {
@@ -630,6 +633,8 @@ export function usePlanCanvas({
     const [nestedLead, setNestedLead] = useState<PlanNestedLead | undefined>(undefined);
     // The rows waiting on the nested series' read in flight (#1438): they wash as a paged kind's unread rows do.
     const [nestedWaiting, setNestedWaiting] = useState<ReadonlySet<RowKey>>(NO_ROWS_WAITING);
+    // A read of the nested series that failed (#1438): said on the footer's line, with Retry, as a window's is.
+    const [nestedFailure, setNestedFailure] = useState<PlanNestedFailure | undefined>(undefined);
     // The span of what every series reads (#1438), shown or not (#1440): the horizon a canvas holding its own window spans,
     // and what a zoom keeps that window inside — even with every series switched off.
     const [nestedSpan, setNestedSpan] = useState<PlanNestedSpanRead | typeof SPAN_READING | undefined>(undefined);
@@ -905,6 +910,10 @@ export function usePlanCanvas({
         const asked = failed.length === 0 ? kinds : kinds.filter((kind) => failed.some((slot) => stringEqual(slot, kind.key)));
         retryPeriod(asked.map((kind) => ({ entries: kind.entries, part: eventParts.find((p) => stringEqual(p.kind.key, kind.key))?.part })));
     }, [eventsFailure, kinds, eventParts]);
+    // A failed read of the rows' nested series (#1438) is said on the same line, after the windows' own failures and
+    // before the event kinds': in the rows' noun, with Retry, which asks the failed reads of the rows' record again.
+    const nestedFailed = nestedSeamOf(data) !== undefined ? nestedFailure : undefined;
+    const nestedNoun = useMemo(() => (nestedFailed === undefined ? undefined : words.m.eventsFailedNoun({ kinds: [] })), [nestedFailed, words]);
     const transport = useMemo<PlanTransport | undefined>(() => {
         // A canvas that reads neither a paged source nor event kinds has nothing to say on the line.
         if (!paged && events === undefined) return undefined;
@@ -912,19 +921,23 @@ export function usePlanCanvas({
         const rowsFailed = failed !== undefined || pagingError !== undefined;
         const loading: PagedLoading | undefined = failed !== undefined ? { kind: "failed", from: failed.from, to: failed.to, reason: failed.error }
             : pagingError !== undefined ? { kind: "failed", from: undefined, to: undefined, reason: pagingError }
-                : eventsFailure !== undefined ? { kind: "failed", from: undefined, to: undefined, reason: eventsFailure.reason }
-                    : paging.replacing ? { kind: "filtering" }
-                        : waits ? { kind: "loading", from: paging.reading?.from, to: paging.reading?.to }
-                            : cellsReading || awaits ? { kind: "loading", from: undefined, to: undefined }
-                                : undefined;
+                : nestedFailed !== undefined ? { kind: "failed", from: undefined, to: undefined, reason: nestedFailed.reason }
+                    : eventsFailure !== undefined ? { kind: "failed", from: undefined, to: undefined, reason: eventsFailure.reason }
+                        : paging.replacing ? { kind: "filtering" }
+                            : waits ? { kind: "loading", from: paging.reading?.from, to: paging.reading?.to }
+                                : cellsReading || awaits ? { kind: "loading", from: undefined, to: undefined }
+                                    : undefined;
+        // The nested series' read that failed, in the rows' noun, its Retry its own.
+        const cellsOfRowsFailed = !rowsFailed && nestedFailed !== undefined;
         // The event kinds' read that failed, in its own noun, its Retry its own.
-        const eventsFailed = !rowsFailed && eventsFailure !== undefined;
+        const eventsFailed = !rowsFailed && !cellsOfRowsFailed && eventsFailure !== undefined;
         // The events' noun while their cells are what the view waits for; the rows' while a run is.
         const cellsWaited = cellsReading || (narrow ? narrowCellsAwaits : !viewAwaits.run && viewAwaits.cells);
-        const noun = eventsFailed ? eventsNoun : loading?.kind === "loading" && !waits && cellsWaited ? cellsNoun : undefined;
-        return { partial: paged && !paging.complete, loading, retry: eventsFailed ? retryEvents : retryFailed, ...(noun === undefined ? {} : { noun }) };
-    }, [paged, events, failures, pagingError, eventsFailure, eventsNoun, retryEvents, paging.replacing, waits, paging.reading, paging.complete, retryFailed,
-        cellsReading, awaits, narrow, narrowCellsAwaits, viewAwaits, cellsNoun]);
+        const noun = cellsOfRowsFailed ? nestedNoun : eventsFailed ? eventsNoun : loading?.kind === "loading" && !waits && cellsWaited ? cellsNoun : undefined;
+        const retry = cellsOfRowsFailed ? nestedFailed.retry : eventsFailed ? retryEvents : retryFailed;
+        return { partial: paged && !paging.complete, loading, retry, ...(noun === undefined ? {} : { noun }) };
+    }, [paged, events, failures, pagingError, nestedFailed, nestedNoun, eventsFailure, eventsNoun, retryEvents, paging.replacing, waits, paging.reading,
+        paging.complete, retryFailed, cellsReading, awaits, narrow, narrowCellsAwaits, viewAwaits, cellsNoun]);
     const partial = transport?.partial;
     // Cold load (#1398, CL5): nothing of a paged source landed yet, and no failure to say — the frame's skeleton
     // covers the Plan. After it, a read the view waits for — a window, its rows' cells — leaves it live and busy.
@@ -2435,7 +2448,7 @@ export function usePlanCanvas({
     const nestedReader = nestedSeam !== undefined
         ? <PlanNestedReader seam={nestedSeam} visible={narrow ? narrowShown : laidOut} index={index} scale={scale} views={nestedViews}
             session={editing.enabled ? editing.session as never : undefined} onLead={setNestedLead} onWaiting={setNestedWaiting}
-            onSpan={takeNestedSpan} />
+            onFailure={setNestedFailure} onSpan={takeNestedSpan} />
         : null;
     // Where the columns' period shows nothing of what a reader holds in view — an event kind's events past the cap, the
     // items of the rows' own collections — the canvas takes the finest coarser period that shows it, itself, and says
