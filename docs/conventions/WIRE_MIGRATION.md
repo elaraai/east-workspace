@@ -2113,7 +2113,8 @@ Each wire changed under this rule, with the kind it is.
   in each, and prints as it did. It is the `unit` arm of `Format.Types.Tick`,
   which travels in east-ui's `UIComponentType` — a `Numeric`'s, a `Stat`'s and
   a `Table` column's format — and in e3-ui's payloads that carry a format — the
-  Plan's quantities, table rows and heat cells, a Sheet's quantity column and a
+  Plan's quantities, table rows, heat cells and link kinds, a Schedule kind's
+  quantity, a Sheet's quantity column and a group's quantity cell, and a
   decision's `format` — so a value of any type that holds it, whatever format
   it holds, encoded under either type does not decode under the other:
   packages are re-exported, and the dataflow computes each UI task's output
