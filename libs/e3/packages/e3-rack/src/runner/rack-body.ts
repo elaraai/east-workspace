@@ -119,7 +119,7 @@ export function createRackBody(options: RackDelegationOptions): TaskBodyExecutor
       leavingRack = true;
       await leaveLease(handle);
       const ids = handle === undefined ? request.ids : freshIds();
-      report.local(reason, detail, fetch);
+      report.local(reason, detail, fetch, handle?.leaseId);
       // What went wrong is in the task's log: a rack's attempt, or the build
       // of its environment for a rack, in the build tool's own words.
       const line = reason.startsWith('fallback:') ? `e3: rack attempt failed on ${report.rackLabel}: ${reason.slice(9)} — running locally\n`

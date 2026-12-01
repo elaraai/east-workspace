@@ -6,7 +6,8 @@
 import { afterEach, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -34,6 +35,7 @@ import { RackHeartbeatRequestType, type RackLeaseGrant } from '../protocol/rack-
 import { sameLeaseRefs } from '../testing/lease-refs.js';
 import { E3_RACK_VERSION } from '../version.js';
 import { describeRackSummary } from './summary.js';
+import { decodePlacementRecord } from '../protocol/placement-record.js';
 
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
@@ -96,6 +98,40 @@ it('runs a real dataflow on the rack with no local grant, caches it, and matches
   assert.equal(f.placements.filter((event) => event.where === 'rack').length, 1);
   const local = await new LocalTaskRunner(f.repo, f.budget).execute(f.storage, f.hash, f.inputs, { force: true });
   assert.equal(local.state, 'success', local.error); assert.equal(local.outputHash, remote.outputHash);
+});
+
+it('keeps a run\'s placement record from its id on: the rack that claimed its task while it runs, and final once it closes', async () => {
+  const f = await fixture(); const agent = await f.agent(); const rack = await f.open();
+  const file = join(f.repo, 'rack', 'placement', 'dev.beast2');
+  const read = async () => { try { return decodePlacementRecord(await readFile(file)); } catch { return null; } };
+  rack.record('run-1');
+  const running = rack.runner.execute(f.storage, f.hash, f.inputs, { taskName: 'length' });
+  const grant = await agent.claim(); assert(grant);
+  await until(async () => (await read())?.tasks.some((entry) => entry.task === 'length') === true);
+  const live = (await read())!;
+  assert.deepEqual([live.runId, live.workspace, live.final, live.owner.pid], ['run-1', 'dev', false, BigInt(process.pid)]);
+  const [entry] = live.tasks;
+  assert(entry?.where.type === 'rack');
+  assert.deepEqual([entry.task, entry.where.value.rack, entry.units.type], ['length', 'test rack', 'none'], 'on the agent\'s rack');
+  assert.deepEqual(live.racks.map((one) => one.label), ['test rack']);
+  assert.equal((await agent.execute(grant)).status, 'success');
+  assert.equal((await running).state, 'success');
+  await rack.close();
+  const ended = (await read())!;
+  assert.equal(ended.final, true, 'written final as the session closes');
+  assert.deepEqual(ended.summary.placed, [{ rackLabel: 'test rack', tasks: 1n, units: 0n, calls: 0n }]);
+  assert.equal(describeRackSummary(rack.takeSummary()), 'Rack summary: 1 task on test rack · 0 waited for capacity · 0 ran again · 0 transfers retried · 0 ran locally',
+    'the record peeks, and leaves the run\'s summary to its line');
+});
+
+it('keeps no placement record for a runner that opened no session', async () => {
+  const f = await fixture();
+  const unselected = await f.open({ policy: DEFAULT_RACK_POLICY });
+  assert.equal(unselected.unattached, 'the rack policy selects no task for a rack');
+  unselected.record('run-1');
+  assert.equal((await unselected.runner.execute(f.storage, f.hash, f.inputs, { taskName: 'length' })).state, 'success');
+  await unselected.close();
+  assert.equal(existsSync(join(f.repo, 'rack', 'placement')), false, 'no rack/placement directory');
 });
 
 it('keeps unselected tasks local and refreshes a previously empty fleet', async () => {
