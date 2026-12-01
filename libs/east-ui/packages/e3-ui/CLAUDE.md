@@ -205,8 +205,15 @@ carries what it reads as its `nested` seam (`src/plan/nested-read.ts`: the
 index, the binding by its id, the tiles, each series' place, levels, shade and
 parents, and the function that fills a window's lean rows with the cells read,
 through e3's own fill); a parent's subtotals and bands come from e3, never its
-children's cells. A drafted row is read whole; Save restates each listed
-collection's change by key (`src/plan/nested-patch.ts`). The Plan's
+children's cells. Where every series makes its rows by one walk (#1847,
+`series.ts`' `seriesWalkFn`: no tree, `views`, `section` or hand-built rows in
+the list), the canvas makes them by it, each series' row functions held once,
+and the seam carries a window's rows a refill names and those under the page's
+folds (`lazy`): a row made where the row above it shows, the page steps through
+its path or a series that can pin a row stands beneath it, and a row deriving
+from the rows beneath it with its whole subtree. A drafted row is read
+whole; Save restates each listed collection's change by key
+(`src/plan/nested-patch.ts`). The Plan's
 `plan-nested` example (#1439, `planNestedAll` in
 `test/plan/plan-nested.examples.tsx`, on the Plan's page) shows them on e3
 over the works: every series kind over ten years — span, heat, table and
@@ -228,8 +235,9 @@ it). It is empty at the top; a hall's line is handed `[hall]`, the line's press
 and a `kinds` block add no key, a resource's own `series` share its entry, and
 a case drawn `row: false` still stands in the path beneath it. It is the row
 id's path less the entry's own key, so every place a row is made — a window,
-a draft, one entry's rows, the nested seam's fill, all through the series'
-emitters — and a dropped card's `create` see the same path. The functions of
+a draft, one entry's rows, the nested seam's fill, all by the functions the
+series' emitters make rows with — and a dropped card's `create` see the same
+path. The functions of
 the row take it: the gutter's, `match`, `collapsed`, `lanes`, `pinned`, the
 elements and cells given as functions and `edit.create`; a `Plan.items` or
 `Plan.values` draw, `children` and `Plan.children.of` do not. Only an accessor

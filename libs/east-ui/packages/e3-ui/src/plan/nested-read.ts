@@ -101,6 +101,50 @@ export const PlanRefillType = StructType({
 export type PlanRefillType = typeof PlanRefillType;
 
 /**
+ * The folds a window's rows are made under (#1847): what the page holds of
+ * them, so that the rows beneath a folded row are made as it is opened. A row
+ * is folded as the viewer toggled it; else, where Collapse all or Expand all
+ * left levels standing, by its depth; else as it declares.
+ *
+ * @property toggled - Each row the viewer folded (true) or opened (false), by its key: East's print of its id
+ * @property standing - What Collapse all or Expand all left standing: how many levels are open from the top. `some(0)`
+ *   folds every row with rows beneath it, a number past the deepest level opens every one; `none`, each row follows what
+ *   it declares
+ * @property through - East's print of each path the page asks the walk to step beneath, whatever the folds say: what a
+ *   jump to a row beneath folded rows, or the rows a links focus gathers, reach without opening anything
+ */
+export const PlanFoldsType = StructType({
+    toggled: DictType(StringType, BooleanType),
+    standing: OptionType(IntegerType),
+    through: SetType(StringType),
+});
+
+/** Type representing {@link PlanFoldsType}. */
+export type PlanFoldsType = typeof PlanFoldsType;
+
+/**
+ * How a walk makes a window's rows (#1847): every row, as the series' emitters
+ * make them (`named` and `folds` none); the rows a refill names (#1438); or
+ * the rows that stand under the page's folds — a row is made where the row
+ * above it shows, or the folds step through its path. `named` and `folds` are
+ * never both `some`.
+ *
+ * @property named - The rows a refill names, where it makes them
+ * @property folds - The page's folds, where it makes the rows that stand under them
+ * @property depth - How many drawn rows stand above the rows this call makes
+ * @property shows - Whether the rows this call makes show: every row above them open
+ */
+export const PlanWalkType = StructType({
+    named: OptionType(PlanRefillType),
+    folds: OptionType(PlanFoldsType),
+    depth: IntegerType,
+    shows: BooleanType,
+});
+
+/** Type representing {@link PlanWalkType}. */
+export type PlanWalkType = typeof PlanWalkType;
+
+/**
  * What a Plan over paged rows reads of their nested series index (#1438): the
  * index, the binding it is read through, its tiles, what each series reads of
  * it, and the function that draws a window of lean rows with what was read.
@@ -128,6 +172,15 @@ export type PlanRefillType = typeof PlanRefillType;
  *   cells changed, patching them in by id, rather than the whole window. None where a series of the Plan cannot make
  *   its rows alone — a tree, a `views`, a `section` or hand-built rows, in any place — and the reader makes the window
  *   again with `rows`.
+ * @property lazy - A window's rows made a level at a time (#1847): `rows`, `(offset, limit, the cells read, the drafted
+ *   rows by id, the shading, the folds, only)` → the window read exactly as `rows` reads it, its rows those that stand
+ *   under the folds ({@link PlanFoldsType}) — a row made where the row above it shows, or the folds step through its
+ *   path, and wherever a series that can pin a row stands — in the index's order and shaded as `rows` shades them; `only`
+ *   empty, the whole window, holding entries' ids — the first key of a row's path — those entries alone, read, filled
+ *   and walked: what the page grafts in as a fold is opened. `series`, `()` → the keys of the series `uses` names that
+ *   the canvas shows as it is called, a series left out where what it hides holds its key or that of a series it is
+ *   nested in: what the horizon counts its bars over, where the rows held no longer hold a row of each. None where a
+ *   series of the Plan cannot make its rows a level at a time, as `refill`
  */
 export const PlanNestedType = StructType({
     index: StringType,
@@ -140,6 +193,12 @@ export const PlanNestedType = StructType({
     refill: OptionType(FunctionType(
         [IntegerType, IntegerType, BlobType, DictType(StringType, BlobType), PlanNestedShadingType, PlanRefillType],
         OptionType(PlanRowsCollectionType))),
+    lazy: OptionType(StructType({
+        rows: FunctionType(
+            [IntegerType, IntegerType, BlobType, DictType(StringType, BlobType), PlanNestedShadingType, PlanFoldsType, SetType(StringType)],
+            OptionType(PlanBlocksType)),
+        series: FunctionType([], SetType(StringType)),
+    })),
 });
 
 /** Type representing {@link PlanNestedType}. */

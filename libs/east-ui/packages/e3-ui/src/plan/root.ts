@@ -26,6 +26,7 @@ import {
     IntegerType,
     NullType,
     OptionType,
+    SetType,
     StringType,
     StructType,
     isTypeEqual,
@@ -91,15 +92,17 @@ import {
     type PlanBlocksValue,
 } from "./types.js";
 import { Record } from "../bind/record.js";
-import { orderedPlanSource, type PlanSeriesApply, type PlanSeriesRefill } from "./ordered-source.js";
+import { orderedPlanSource, type PlanSeriesApply } from "./ordered-source.js";
 import { PlanRootType } from "./ir.js";
 import { WINDOWLESS_AXES, axisKindOf, axisResolutionsOf } from "./builders.js";
 import { checkPlanNested, nestedPartOf, planNestedIndex, type PlanNestedIndex, type PlanNestedRead } from "./nested-checks.js";
 import { planNestedRestatement } from "./nested-patch.js";
-import { PlanNestedType, planNestedShaded, planNestedUses } from "./nested-read.js";
+import { PlanNestedType, PlanWalkType, planNestedShaded, planNestedUses } from "./nested-read.js";
 import { pickRefusal, planShown, type PlanShown } from "./pick.js";
 import { PlanCanDropType } from "./candidate.js";
-import { checkSeries, planLandings, seriesApplyFn, seriesRefillFn, seriesWriteFn, PlanCarriedType, PlanHiddenType, type PlanSeriesInput } from "./series.js";
+import {
+    checkSeries, planLandings, planSeriesWithin, seriesApplyFn, seriesWalkFn, seriesWriteFn, PlanCarriedType, PlanHiddenType, type PlanSeriesInput,
+} from "./series.js";
 
 
 // ============================================================================
@@ -579,15 +582,25 @@ export function buildPlanRoot(config: PlanCanvasOptions, extra: ExprType<PlanBlo
     // another session's write — and an entry read as a gesture runs is read at the revision now, on its way: arriving
     // with its window, it is at hand. Rows read lean beside their nested series index (#1438) hold no whole entry — a
     // gesture reads its row whole, by key — and rows held whole are read from as they are: neither carries any.
-    const carries = config.editing !== undefined && resolved.kind === "paged" && planNestedIndex(nested) === undefined;
+    const index = planNestedIndex(nested);
+    const carries = config.editing !== undefined && resolved.kind === "paged" && index === undefined;
     const entryId = planEntryId((resolved.collectionType as DictType<EastType, EastType>).key);
+    // Over rows read lean beside their nested series index, where every series makes its rows by one walk (#1847): the
+    // walk the canvas makes them by — whole — and a window some of them — those a refill names, those under the page's
+    // folds — each series' row functions held once.
+    const walkFn = index === undefined || ordered === undefined ? undefined : seriesWalkFn(seriesInput, resolved.collectionType);
     return Expr.block(($) => {
         // The series over a collection of the source's rows, written out once (#1541): a canvas makes its rows in
         // several places — each window, each window with the drafts in place, one drafted entry — and every one
         // calls this function, where the series written out at each would copy every series' code into each. What
-        // is hidden is read at each call, so a window read later sees what the viewer has switched since.
-        const applied = $.const(seriesApplyFn(seriesInput, resolved.collectionType));
-        const apply: PlanSeriesApply = (source) => applied(source, hidden ?? East.value(new Set<string>(), PlanHiddenType)) as PlanBlocksValue;
+        // is hidden is read at each call, so a window read later sees what the viewer has switched since. Over rows
+        // read lean it is the series' walk where they give one, made whole by the walk held beside it (#1847).
+        const walked = walkFn === undefined ? undefined : $.const(walkFn);
+        const applied = walked !== undefined ? undefined : $.const(seriesApplyFn(seriesInput, resolved.collectionType));
+        const whole = walked === undefined ? undefined : $.const(East.value({ named: none, folds: none, depth: 0n, shows: true }, PlanWalkType));
+        const apply: PlanSeriesApply = walked === undefined
+            ? (source) => applied!(source, hidden ?? East.value(new Set<string>(), PlanHiddenType)) as PlanBlocksValue
+            : (source) => walked(source, hidden ?? East.value(new Set<string>(), PlanHiddenType), whole!) as PlanBlocksValue;
         // The canvas's BLOCKS, in layout order (#823): inline, the whole source's;
         // paged, each window's share of every block — one read serves them all.
         // A Plan's `rows` follow as fixed blocks, which every window serves alike.
@@ -619,21 +632,21 @@ export function buildPlanRoot(config: PlanCanvasOptions, extra: ExprType<PlanBlo
             : buildPlanEditing(resolved, seriesInput, apply, config.editing, windowEntries, planNestedIndex(nested));
         // Paged beside their nested series index (#1438): the seam the reader reads the index's cells through, and the window
         // its rows are drawn from with what it read — the binding's, or the one the Slice's `rows` source narrows.
-        const index = planNestedIndex(nested);
         const binding = (rowsBinding ?? config.data) as unknown as { id: ExprType<StringType>; fill: { unwrap(): ExprType<EastType> } };
         const uses = index === undefined ? [] : planNestedUses(reads, index);
         // How each series' rows shade past the cap: the share booked, where they draw bars or chips; their values folded,
         // on the scale, ring and format each row's own heat declares (#1828); every other, how many.
         const booked = new Set(uses.filter((use) => use.shade.type === "booked").map((use) => use.series));
         const folded = new Set(uses.filter((use) => use.shade.type === "fold").map((use) => use.series));
-        // Some rows of a window made again, where every series can make its rows alone (#1438): the rows whose cells
-        // changed, which the reader patches in, rather than every row of every entry in the window.
-        const refillFn = index === undefined || ordered === undefined ? undefined : seriesRefillFn(seriesInput, resolved.collectionType);
-        const refill: PlanSeriesRefill | undefined = refillFn === undefined ? undefined
-            : (source, wanted) => refillFn(source, hidden ?? East.value(new Set<string>(), PlanHiddenType), wanted);
         // The shading, written out once (#1828): a window's `rows` and its `refill` both call this one function, where each
         // holding its own wrote it out twice in every such Plan's payload.
         const shade = index === undefined || ordered === undefined ? undefined : $.const(planNestedShaded);
+        // Where every series makes its rows by the walk (#1847), a window's rows by it: every row; some of them again, the
+        // rows whose cells changed, which the reader patches in, rather than every row of every entry in the window
+        // (#1438); and those that stand under the page's folds — the three reading the window through one reader.
+        const windows = walked === undefined || ordered === undefined || shade === undefined ? undefined
+            : ordered.nestedWalked($, apply, (source, walk) => walked(source, hidden ?? East.value(new Set<string>(), PlanHiddenType), walk) as PlanBlocksValue,
+                binding.fill.unwrap(), booked, folded, shade);
         const nestedSeam = index === undefined || ordered === undefined || shade === undefined ? undefined : East.value({
             index: index.name,
             source: binding.id,
@@ -643,8 +656,9 @@ export function buildPlanRoot(config: PlanCanvasOptions, extra: ExprType<PlanBlo
             summary: index.summary.map((period) => variant(period, null)),
             totals: index.totals.map((period) => variant(period, null)),
             uses,
-            rows: ordered.nestedRows(apply, binding.fill.unwrap(), booked, folded, shade),
-            refill: refill === undefined ? none : some(ordered.nestedRefill(refill, binding.fill.unwrap(), booked, folded, shade)),
+            rows: windows?.rows ?? ordered.nestedRows(apply, binding.fill.unwrap(), booked, folded, shade),
+            refill: windows === undefined ? none : some(windows.refill),
+            lazy: windows === undefined ? none : some({ rows: windows.lazy, series: shownSeries(seriesInput, uses.map((use) => use.series), hidden) }),
         } as never, PlanNestedType) as ExprType<PlanNestedType>;
         const sourceType = resolved.collectionType as DictType<EastType, EastType>;
         const entryType = sourceType.value;
@@ -658,7 +672,9 @@ export function buildPlanRoot(config: PlanCanvasOptions, extra: ExprType<PlanBlo
             const parse = $2.const(keyOf);
             const one = $2.let(new Map(), sourceType);
             $2(one.insert(parse(id), bytes.decodeBeast(entryType, "v2")));
-            return applied(one, East.value(new Set<string>(), PlanHiddenType)) as PlanBlocksValue;
+            return (walked === undefined
+                ? applied!(one, East.value(new Set<string>(), PlanHiddenType))
+                : walked(one, East.value(new Set<string>(), PlanHiddenType), whole!)) as PlanBlocksValue;
         });
         return rootOf(config, rowsValue, editing === undefined ? undefined : ordered?.editing(editing) ?? editing, chrome, nestedSeam, shown?.pick, unnarrowed,
             keyType, entryType, rowsOfEntry, windowEntries);
@@ -681,6 +697,29 @@ function planWindowEntries(paging: PlanConfig["paging"]): number {
             `a whole number of 1 or more, and this one is ${typeof entries === "number" ? `${entries}` : typeof entries}`);
     }
     return entries;
+}
+
+/**
+ * The series a canvas shows of those its nested seam reads (#1847): `() → Set<String>`, the keys of the series `uses`
+ * names that the canvas does not leave out as it is called — a series is left out where what is hidden holds its key, or
+ * that of any series it is nested in. What the page counts the horizon's bars over, where the rows it holds no longer
+ * hold a row of every series.
+ *
+ * @param series - The `series` input: a list written in place, each series a builder's
+ * @param used - The keys of the series the seam's `uses` name
+ * @param hidden - The keys the canvas leaves out, read where it is written: the pick's state, or the list `hidden` gave;
+ *   none where every series shows
+ * @returns The function
+ */
+function shownSeries(series: PlanSeriesInput, used: readonly string[], hidden: ExprType<PlanHiddenType> | undefined): ExprType<FunctionType<[], SetType<StringType>>> {
+    const within = planSeriesWithin(series) ?? new Map<string, readonly string[]>();
+    // Each series read, with the keys of the series it is nested in and its own.
+    const chains = new Map([...new Set(used)].map((key) => [key, [...(within.get(key) ?? []), key]]));
+    return East.function([], SetType(StringType), ($) => {
+        const off = $.let(hidden ?? East.value(new Set<string>(), PlanHiddenType), PlanHiddenType);
+        const read = $.const(chains, DictType(StringType, ArrayType(StringType)));
+        return read.filter((_$2, keys) => keys.every((_$3, key) => off.has(key).not())).keys();
+    });
 }
 
 /**

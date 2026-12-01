@@ -2120,3 +2120,20 @@ Each wire changed under this rule, with the kind it is.
   packages are re-exported, and the dataflow computes each UI task's output
   again under the new type. A UI task's output is not stored state, so no
   repository upgrade step ships with it.
+- **The Plan's seam over rows paged beside their nested series index makes a
+  window's rows a level at a time (#1847)** — package-borne. The seam a Plan's
+  root carries (`PlanNestedType`) gains `lazy`, after `refill`: an Option of a
+  struct of `rows`, a function `(offset, limit, cells, drafted, shading, folds,
+  only)` → an Option of the window's blocks, its rows those that stand under
+  `folds` (`PlanFoldsType`: the rows the viewer folded or opened by their key,
+  how many levels Collapse all or Expand all left open, and the paths the page
+  asks the walk to step beneath), of every entry of the window or of those
+  `only` names, and `series`, a function `()` → the keys of the series the seam
+  reads that the canvas shows; `none` where a series of the Plan cannot make
+  its rows a level at a time (a tree, a `views`, a `section`, hand-built rows),
+  as `refill`. The root's type holds the seam's, so every Plan's payload type
+  changes, its program otherwise the same where it carries no seam. A UI value
+  encoded under either type does not decode under the other: packages are
+  re-exported, and the dataflow computes each UI task's output again under the
+  new type. A UI task's output is not stored state, so no repository upgrade
+  step ships with it.

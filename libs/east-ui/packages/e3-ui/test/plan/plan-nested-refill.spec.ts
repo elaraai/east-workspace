@@ -9,12 +9,14 @@
  * path — and the seam's `refill` makes those alone, stepping down only through
  * the entries above them. Each must be the very row the window's whole build
  * makes with that id, in the whole build's order: compiled here over an
- * in-memory collection, the series' refill set beside their apply, for rows at
+ * in-memory collection, the series' walk asked for the rows a refill names
+ * (#1847) set beside their apply, for rows at
  * every depth of a print works — halls, lines, presses, a press's landing not
  * drawn and its step rows, a store's landing drawn with a series of its own at
  * its path — what is hidden left out of both. A series that cannot make its
  * rows alone — a tree, a `views`, a `section`, one bound as an East value — has
- * no refill, and a Plan of one carries none on its seam.
+ * no refill, and a Plan of one carries none on its seam. And the walk asked
+ * for every row makes the very blocks the apply makes, of every list here.
  */
 
 import { describe, test } from "node:test";
@@ -25,8 +27,8 @@ import {
 } from "@elaraai/east";
 import { Format, Slice } from "@elaraai/east-ui";
 import {
-    Data, Plan, PlanHiddenType, PlanNestedShadingType, PlanPayloadType, PlanRefillType, planNestedShaded, planNestedShadedRows, seriesApplyFn,
-    seriesRefillFn, type PlanSeriesInput,
+    Data, Plan, PlanHiddenType, PlanNestedShadingType, PlanPayloadType, PlanRefillType, PlanWalkType, planNestedShaded, planNestedShadedRows,
+    seriesApplyFn, seriesWalkFn, type PlanSeriesInput,
 } from "@elaraai/e3-ui/internal";
 import { refusingPlatform } from "../refusing-platform.js";
 import * as ex from "../bind/data/data-nested.fixtures.js";
@@ -141,12 +143,28 @@ const SERIES = [hallGroups(), hallRuns(), hallTable()] as unknown as PlanSeriesI
 
 type Hidden = ValueTypeOf<typeof PlanHiddenType>;
 type Refill = ValueTypeOf<typeof PlanRefillType>;
+type Walk = ValueTypeOf<typeof PlanWalkType>;
 type Block = ValueTypeOf<typeof Plan.Types.Block>;
+/** A series list's walk, compiled: `(data, hidden, walk) → blocks`. */
+type Walked = (data: typeof HALLS, hidden: Hidden, walk: Walk) => Block[];
+
+/** The walk that makes every row. */
+const WHOLE: Walk = { named: none, folds: none, depth: 0n, shows: true };
+
+/** A series list's walk, compiled; `undefined` where a series of it makes no walk. */
+function walkOf(series: PlanSeriesInput): Walked | undefined {
+    const fn = seriesWalkFn(series, Halls);
+    return fn === undefined ? undefined : East.compile(fn as never, []) as unknown as Walked;
+}
+
+/** The rows a refill names, as the seam's `refill` makes them: the walk asked for them, its blocks' rows in order. */
+const refillBy = (walked: Walked) => (data: typeof HALLS, hidden: Hidden, refill: Refill): Row[] =>
+    walked(data, hidden, { named: some(refill), folds: none, depth: 0n, shows: true }).flatMap((block) => block.rows);
 
 const applied = East.compile(seriesApplyFn(SERIES, Halls) as never, []) as unknown as (data: typeof HALLS, hidden: Hidden) => Block[];
-const refillFn = seriesRefillFn(SERIES, Halls);
-assert.ok(refillFn !== undefined, "every series of the works makes its rows alone");
-const refilled = East.compile(refillFn as never, []) as unknown as (data: typeof HALLS, hidden: Hidden, refill: Refill) => Row[];
+const walkedWorks = walkOf(SERIES);
+assert.ok(walkedWorks !== undefined, "every series of the works makes its rows alone");
+const refilled = refillBy(walkedWorks);
 
 const printPath = printFor(ArrayType(StringType));
 const printId = printFor(Plan.Types.RowId);
@@ -328,13 +346,13 @@ const PATHED = [Plan.series.group(Hall, {
         })]),
     })]),
 })] as unknown as PlanSeriesInput;
-const pathedRefill = seriesRefillFn(PATHED, Halls);
-assert.ok(pathedRefill !== undefined, "every series reading the path makes its rows alone");
+const pathedWalk = walkOf(PATHED);
+assert.ok(pathedWalk !== undefined, "every series reading the path makes its rows alone");
 const sameFlags = equalFor(ArrayType(BooleanType));
 const printLabels = printFor(ArrayType(StringType));
 const PATHED_BUILT = {
     applied: East.compile(seriesApplyFn(PATHED, Halls) as never, []) as unknown as (data: typeof HALLS, hidden: Hidden) => Block[],
-    refilled: East.compile(pathedRefill as never, []) as unknown as (data: typeof HALLS, hidden: Hidden, refill: Refill) => Row[],
+    refilled: refillBy(pathedWalk),
 };
 
 describe("A row made again is handed the path above its entry, as the whole build's is (#1831)", () => {
@@ -587,6 +605,26 @@ describe("A window's rows past the cap (#1438, #1828)", () => {
     });
 });
 
+// ── Every row, by the walk (#1847) ───────────────────────────────────────────
+
+describe("The walk asked for every row makes the very blocks the series' emitters make (#1847)", () => {
+    const sameBlocks = equalFor(ArrayType(Plan.Types.Block));
+    const lists: [string, PlanSeriesInput][] = [["the works", SERIES], ["the works reading the path", PATHED], ["the halls declaring their heat", DECLARED]];
+    for (const [what, list] of lists) {
+        test(`${what}: every series shown, and each series with rows hidden in turn`, () => {
+            const walked = walkOf(list);
+            assert.ok(walked !== undefined, `${what} make their rows by the walk`);
+            const apply = East.compile(seriesApplyFn(list, Halls) as never, []) as unknown as (data: typeof HALLS, hidden: Hidden) => Block[];
+            const full = apply(HALLS, hiding()).flatMap((block) => block.rows);
+            const series = [...new Set(full.flatMap((row) => (row.id.type === "entry" ? [row.id.value.series] : [])))];
+            assert.ok(series.length > 1);
+            for (const hidden of [hiding(), ...series.map((key) => hiding(key)), hiding(...series.slice(0, 2))]) {
+                assert.ok(sameBlocks(walked(HALLS, hidden, WHOLE), apply(HALLS, hidden)), `${what}, hiding ${[...hidden].join(", ") || "nothing"}`);
+            }
+        });
+    }
+});
+
 // ── What cannot make its rows alone ──────────────────────────────────────────
 
 const Part = RecursiveType((self) => StructType({ name: StringType, parts: DictType(StringType, self) }));
@@ -595,26 +633,26 @@ const Parts = DictType(StringType, Part);
 describe("A series that cannot make its rows alone has no refill", () => {
     test("a tree, a views, a section — at the top or beneath a step-down — and a list bound as an East value", () => {
         const tree = Plan.series.span(Part, { key: "parts", title: "Parts", label: (p) => p.name, runs: () => [], children: "parts" });
-        assert.equal(seriesRefillFn([tree] as unknown as PlanSeriesInput, Parts), undefined, "a tree");
+        assert.equal(seriesWalkFn([tree] as unknown as PlanSeriesInput, Parts), undefined, "a tree");
         const views = Plan.series.views(Hall, { key: "hall_views", title: "Halls" }, [
             Plan.series.span(Hall, { key: "hall_view_runs", title: "Runs", label: (h) => h.name, runs: () => [] }),
         ]);
-        assert.equal(seriesRefillFn([views] as unknown as PlanSeriesInput, Halls), undefined, "a views");
+        assert.equal(seriesWalkFn([views] as unknown as PlanSeriesInput, Halls), undefined, "a views");
         const section = Plan.series.section(Hall, { key: "hall_section", title: "Halls" }, [hallTable()]);
-        assert.equal(seriesRefillFn([section] as unknown as PlanSeriesInput, Halls), undefined, "a section");
+        assert.equal(seriesWalkFn([section] as unknown as PlanSeriesInput, Halls), undefined, "a section");
         const below = Plan.series.group(Hall, {
             key: "hall_over_views", title: "Halls", label: (h) => h.name,
             children: Plan.children("lines", [Plan.series.views(Line, { key: "line_views", title: "Lines" }, [
                 Plan.series.span(Line, { key: "line_view_runs", title: "Runs", label: (l) => l.name, runs: () => [] }),
             ])]),
         });
-        assert.equal(seriesRefillFn([below] as unknown as PlanSeriesInput, Halls), undefined, "a views beneath a step-down");
-        assert.equal(seriesRefillFn([hallTable(), section] as unknown as PlanSeriesInput, Halls), undefined, "one series of the list that cannot");
+        assert.equal(seriesWalkFn([below] as unknown as PlanSeriesInput, Halls), undefined, "a views beneath a step-down");
+        assert.equal(seriesWalkFn([hallTable(), section] as unknown as PlanSeriesInput, Halls), undefined, "one series of the list that cannot");
         let bound: unknown = "unbuilt";
         East.function([], NullType, ($) => {
             const table = $.const(hallTable());
-            bound = seriesRefillFn([table] as unknown as PlanSeriesInput, Halls);
-            bound = bound ?? seriesRefillFn($.const([hallTable()], ArrayType(Plan.Types.Series(Hall))) as unknown as PlanSeriesInput, Halls);
+            bound = seriesWalkFn([table] as unknown as PlanSeriesInput, Halls);
+            bound = bound ?? seriesWalkFn($.const([hallTable()], ArrayType(Plan.Types.Series(Hall))) as unknown as PlanSeriesInput, Halls);
             return null;
         });
         assert.equal(bound, undefined, "a list holding a series bound as an East value, and a list that is an East value");
