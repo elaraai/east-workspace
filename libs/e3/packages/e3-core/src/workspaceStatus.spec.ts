@@ -30,7 +30,7 @@ import { packageImport } from './package-files.js';
 import { workspaceCreate } from './workspaces.js';
 import { workspaceDeploy } from './workspace-files.js';
 import { workspaceGetDatasetHash } from './trees.js';
-import { workspaceGetTask } from './tasks.js';
+import { taskObjectsForget, workspaceGetTask } from './tasks.js';
 import { inputsHash } from './executions.js';
 import { LocalTaskRunner } from './execution/LocalTaskRunner.js';
 import { MockTaskRunner } from './execution/MockTaskRunner.js';
@@ -100,6 +100,9 @@ describe('workspaceStatus\'s reads', () => {
     const seed = e3.input('seed', IntegerType, variant('value', 1n));
     const storage = await deployedWith(t, Array.from({ length: 40 }, (_, i) =>
       e3.task(`t${i}`, [seed], East.function([IntegerType], IntegerType, ($, x) => x.add(1n)))));
+    // The deploy read every task object, keeping what each decoded to: the
+    // reads counted are those of a process that has read none
+    taskObjectsForget();
     const objects = peakOf(storage.objects, 'read');
     const running = peakOf(storage.refs, 'executionListRunningMany');
     const latest = peakOf(storage.refs, 'executionGetLatestMany');

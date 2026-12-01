@@ -330,9 +330,9 @@ export interface WorkspaceDeployOptions {
   /** What the deploy does with a record it cannot keep as it is (default
    *  `migrate`). */
   schema?: SchemaPolicy;
-  /** What the deploy does with an input someone set: give it the package's
-   *  value (`reset`, the default), or keep it while its type is the package's
-   *  (`keep-edited`). */
+  /** What the deploy does with an input someone set: keep it while its type
+   *  is the package's (`keep-edited`, the default), or give it the package's
+   *  value (`reset`). */
   inputs?: InputPolicy;
   /** Whether a record the package no longer declares may be dropped, with its
    *  state and history (default false). */
@@ -385,7 +385,7 @@ export async function workspaceDeploy(
     {
       packageRef,
       schema: variant(deployOptions.schema ?? 'migrate', null),
-      inputs: variant(deployOptions.inputs ?? 'reset', null),
+      inputs: variant(deployOptions.inputs ?? 'keep-edited', null),
       allowDropRecords: deployOptions.allowDropRecords ?? false,
       plan: deployOptions.plan ?? false,
     },

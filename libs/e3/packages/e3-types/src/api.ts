@@ -526,8 +526,11 @@ export const DeployProgressType = StructType({
  * @property indexes - What it decided for each index of the records it keeps
  * @property inputs - What it decided for each input, the package's first and
  *   then each it drops
- * @property warnings - The inputs it left unassigned, and why: a server never
- *   reads a `file` source, whose path is on the client's machine
+ * @property warnings - What the deploy could not do, each a line for whoever
+ *   deployed: the inputs it left unassigned, and why — a server never reads a
+ *   `file` source, whose path is on the client's machine — and a keep of the
+ *   task outputs it stopped short, how many tasks it left for the next run and
+ *   why
  */
 export const WorkspaceDeployResultType = StructType({
   records: ArrayType(RecordPlanType),

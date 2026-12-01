@@ -55,8 +55,8 @@ people set:
 | The input now | Its type | The deploy |
 |---|---|---|
 | holds the value the deployed package gave it, or is new | — | the new package's value (`package`) |
-| someone set it | — | the new package's value under `--inputs reset`, the default, and says it reset it (`reset`) |
-| someone set it | the new package's | kept, under `--inputs keep-edited` (`keep`) |
+| someone set it | the new package's | kept, under `--inputs keep-edited`, the default (`keep`) |
+| someone set it | — | the new package's value under `--inputs reset`, and says it reset it (`reset`) |
 | someone set it | changed | the new package's value, and says why (`reset`) |
 | the deployed package took it from a file, and it holds a value | — | the new package's value under either policy, since a value set since cannot be told from the file's, and says so (`reset`) |
 | the new package takes it from a file | — | its file, as every deploy does (`file`); a deploy that reads no file, a server's, leaves it unset for its client to send |

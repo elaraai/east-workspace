@@ -3,10 +3,30 @@
  * Licensed under BSL 1.1. See LICENSE for details.
  */
 
-import { describe, it } from 'node:test';
+import { describe, it, before, after, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { none, some, variant } from '@elaraai/east';
-import { inputPlanLine, remoteTaskStatus } from './workspace.js';
+import { join } from 'node:path';
+import { East, StringType, encodeBeast2For, none, some, variant } from '@elaraai/east';
+import e3 from '@elaraai/e3';
+import {
+  LocalStorage, inputsHash, packageImport, packageRead, uuidv7, workspaceCreate, workspaceDeploy, workspaceGetDataset,
+  workspaceGetDatasetHash, workspaceSetDataset,
+} from '@elaraai/e3-core';
+import { createTempDir, createTestRepo, removeTempDir, removeTestRepo } from '@elaraai/e3-core/test';
+import { inputPlanLine, outputsKeptLine, outputsStoppedLine, remoteDeployWarnings, remoteTaskStatus, workspaceCommand } from './workspace.js';
+
+/** Run `fn` with console.log captured: the lines it printed. */
+async function captured(fn: () => Promise<void>): Promise<string[]> {
+  const lines: string[] = [];
+  const origLog = console.log;
+  console.log = (...a: unknown[]) => { lines.push(a.map(String).join(' ')); };
+  try {
+    await fn();
+  } finally {
+    console.log = origLog;
+  }
+  return lines;
+}
 
 describe('inputPlanLine', () => {
   it('takes an input from its file when the deploy reads it', () => {
@@ -41,5 +61,113 @@ describe('remoteTaskStatus', () => {
     assert.deepEqual(remoteTaskStatus(variant('failed', { exitCode: 2n, completedAt: some(at) })), { type: 'failed', exitCode: 2, completedAt: at });
     assert.deepEqual(remoteTaskStatus(variant('error', { message: 'boom', completedAt: none })), { type: 'error', message: 'boom', completedAt: undefined });
     assert.deepEqual(remoteTaskStatus(variant('stale-running', { pid: none, startedAt: some(at) })), { type: 'stale-running', pid: undefined, startedAt: at });
+  });
+});
+
+describe('a local deploy\'s inputs', () => {
+  const note = [variant('field', 'inputs'), variant('field', 'note')];
+  let dir: string;
+  const zips = new Map<string, string>();
+
+  before(async () => {
+    dir = createTempDir();
+    for (const [version, value] of [['1.0.0', 'one'], ['2.0.0', 'two']] as const) {
+      const zip = join(dir, `notes-${version}.zip`);
+      await e3.export(e3.package('notes', version, e3.input('note', StringType, variant('value', value))), zip);
+      zips.set(version, zip);
+    }
+  });
+
+  after(() => removeTempDir(dir));
+
+  /** A repository with 1.0.0 deployed to `main`, and its note set there. */
+  const edited = async (t: TestContext): Promise<{ storage: LocalStorage; repo: string }> => {
+    const repo = createTestRepo();
+    t.after(() => removeTestRepo(repo));
+    const storage = new LocalStorage();
+    for (const zip of zips.values()) await packageImport(storage, repo, zip);
+    await workspaceCreate(storage, repo, 'main');
+    await workspaceDeploy(storage, repo, 'main', 'notes', '1.0.0');
+    await workspaceSetDataset(storage, repo, 'main', note, 'mine', StringType);
+    return { storage, repo };
+  };
+
+  it('a deploy without --inputs keeps an edited input and says how to reset it', async (t) => {
+    const { storage, repo } = await edited(t);
+    const lines = await captured(() => workspaceCommand.deploy(repo, 'main', 'notes@2.0.0', { quiet: true }));
+    assert.ok(lines.includes('  keep input inputs/note, as it was set in the workspace'), lines.join('\n'));
+    assert.ok(lines.includes("Kept the inputs people set; deploy with --inputs reset to give them the package's values."), lines.join('\n'));
+    assert.equal(await workspaceGetDataset(storage, repo, 'main', note), 'mine');
+  });
+
+  it('--inputs reset resets it and says how to keep it', async (t) => {
+    const { storage, repo } = await edited(t);
+    const lines = await captured(() => workspaceCommand.deploy(repo, 'main', 'notes@2.0.0', { inputs: 'reset', quiet: true }));
+    assert.ok(lines.some((line) => line.startsWith('  reset input inputs/note: it was set in the workspace')), lines.join('\n'));
+    assert.ok(lines.includes('Deploy without --inputs reset to keep the inputs people set.'), lines.join('\n'));
+    assert.ok(!lines.some((line) => line.startsWith('Kept the inputs people set')), 'it kept none');
+    assert.equal(await workspaceGetDataset(storage, repo, 'main', note), 'two');
+  });
+});
+
+describe('a local deploy\'s task outputs', () => {
+  const note = [variant('field', 'inputs'), variant('field', 'note')];
+  let dir: string;
+  let zip: string;
+
+  before(async () => {
+    dir = createTempDir();
+    zip = join(dir, 'echo.zip');
+    const input = e3.input('note', StringType, variant('value', 'one'));
+    await e3.export(e3.package('echo', '1.0.0', input, e3.task('echo', [input], East.function([StringType], StringType, ($, x) => x))), zip);
+  });
+
+  after(() => removeTempDir(dir));
+
+  it('names them, or says nothing when it kept none', () => {
+    assert.strictEqual(outputsKeptLine(['line_totals', 'week_totals', 'dashboard']), 'kept 3 task outputs from earlier runs: line_totals, week_totals, dashboard');
+    assert.strictEqual(outputsKeptLine(['echo']), 'kept 1 task output from earlier runs: echo');
+    assert.strictEqual(outputsKeptLine([]), null);
+  });
+
+  it('names the first ten of many, and counts the rest', () => {
+    const tasks = Array.from({ length: 1000 }, (_, i) => `t${i}`);
+    assert.strictEqual(outputsKeptLine(tasks), 'kept 1000 task outputs from earlier runs: t0, t1, t2, t3, t4, t5, t6, t7, t8, t9 and 990 more');
+    assert.strictEqual(outputsKeptLine(tasks.slice(0, 10)), 'kept 10 task outputs from earlier runs: t0, t1, t2, t3, t4, t5, t6, t7, t8, t9');
+  });
+
+  it('prints a server\'s warnings, a keep cut short among them, but those of the file sources it sends itself', () => {
+    const kept = 'kept 2 task outputs and no more (its host stopped it); 3 tasks left for the next run';
+    const file = 'input \'table\' is left unassigned: a file source (/d/table.beast2) is resolved by the deploying client, not by this server';
+    assert.deepEqual(remoteDeployWarnings([file, kept], ['table']), [kept]);
+    assert.deepEqual(remoteDeployWarnings([file], ['tables']), [file], 'a warning of an input the CLI sends nothing for');
+    assert.deepEqual(remoteDeployWarnings([], ['table']), []);
+  });
+
+  it('says in one line when it stopped short, and how many tasks it left for the next run', () => {
+    assert.strictEqual(outputsStoppedLine({ tasks: ['a'], left: 2, stopped: 'the store failed a write' }),
+      'kept no more task outputs (the store failed a write); 2 tasks left for the next run');
+    assert.strictEqual(outputsStoppedLine({ tasks: ['a'], left: 0, stopped: null }), null);
+  });
+
+  it('a local deploy says which outputs it kept', async (t) => {
+    const repo = createTestRepo();
+    t.after(() => removeTestRepo(repo));
+    const storage = new LocalStorage();
+    await packageImport(storage, repo, zip);
+    await workspaceCreate(storage, repo, 'main');
+    await workspaceDeploy(storage, repo, 'main', 'echo', '1.0.0');
+    // `echo`'s execution over the note, as a run records it
+    const noted = (await workspaceGetDatasetHash(storage, repo, 'main', note)).hash!;
+    const output = await storage.objects.write(repo, encodeBeast2For(StringType)('one'));
+    const taskHash = (await packageRead(storage, repo, 'echo', '1.0.0')).tasks.get('echo')!;
+    const executionId = uuidv7();
+    await storage.refs.executionWrite(repo, taskHash, inputsHash([noted]), executionId, variant('success', {
+      executionId, inputHashes: [noted], outputHash: output, startedAt: new Date(), completedAt: new Date(), peakBytes: none, plan: none, unit: false,
+    }));
+
+    const lines = await captured(() => workspaceCommand.deploy(repo, 'main', 'echo@1.0.0', { quiet: true }));
+    assert.ok(lines.includes('  kept 1 task output from earlier runs: echo'), lines.join('\n'));
+    assert.equal(await workspaceGetDataset(storage, repo, 'main', [variant('field', 'tasks'), variant('field', 'echo'), variant('field', 'output')]), 'one');
   });
 });

@@ -74,7 +74,7 @@ const MEMORY = ['--memory <size>', 'Memory those runner processes may reserve be
 const SCHEMA = ['--schema <policy>', "What to do with a record the deploy cannot keep as it is: migrate (run the migrations the workspace has not applied; the default), fail (run none, and refuse) or reset (reset it to the package's initial value)"] as const;
 
 // What a deploy does with an input someone set.
-const INPUTS = ['--inputs <policy>', "What to do with an input someone set in the workspace: reset (give it the package's value; the default) or keep-edited (keep it while its type is the package's, and give it the package's value when its type changed)"] as const;
+const INPUTS = ['--inputs <policy>', "What to do with an input someone set in the workspace: keep-edited (keep it while its type is the package's; the default) or reset (give it the package's value)"] as const;
 
 const program = new Command();
 

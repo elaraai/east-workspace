@@ -27,6 +27,7 @@ import {
   type Budget,
   type InputPlan,
   type InputPolicy,
+  type OutputsKept,
   type RecordIndexPlan,
   type RecordPlan,
   type SchemaPolicy,
@@ -469,8 +470,8 @@ interface DeployTarget {
   /** What the deploy does with a record it cannot keep as it is; its
    *  default, `migrate`, when absent. */
   schema?: SchemaPolicy;
-  /** What the deploy does with an input someone set; its default, `reset`,
-   *  when absent. */
+  /** What the deploy does with an input someone set; its default,
+   *  `keep-edited`, when absent. */
   inputs?: InputPolicy;
   /** Let the deploy drop a record the package no longer declares. */
   allowDropRecords: boolean;
@@ -556,6 +557,37 @@ export function inputPlanLine(plan: InputPlan): string {
   }
 }
 
+/** How many of the tasks whose outputs a deploy kept its line names. */
+const KEPT_NAMED = 10;
+
+/**
+ * What a deploy says of the task outputs it kept from earlier runs, as a line
+ * the CLI prints.
+ *
+ * @param tasks - The tasks whose outputs it kept, in dependency order
+ * @returns The line, or null when it kept none
+ */
+export function outputsKeptLine(tasks: readonly string[]): string | null {
+  if (tasks.length === 0) return null;
+  const named = tasks.length <= KEPT_NAMED ? tasks.join(', ')
+    : `${tasks.slice(0, KEPT_NAMED).join(', ')} and ${tasks.length - KEPT_NAMED} more`;
+  return `kept ${tasks.length} task ${tasks.length === 1 ? 'output' : 'outputs'} from earlier runs: ${named}`;
+}
+
+/**
+ * What a deploy says when it stopped short of keeping every task output it
+ * could have — its time ran out, or the store failed it — as a line the CLI
+ * prints. The deploy itself succeeded.
+ *
+ * @param kept - What the deploy kept
+ * @returns The line, or null when it did not stop short
+ */
+export function outputsStoppedLine(kept: OutputsKept): string | null {
+  if (kept.stopped === null) return null;
+  const left = kept.left === 1 ? '1 task' : `${kept.left} tasks`;
+  return `kept no more task outputs (${kept.stopped}); ${left} left for the next run`;
+}
+
 /**
  * What a deploy says about each record, index and input it decides for: every
  * decision under `--plan`, and otherwise the ones that change something or
@@ -565,9 +597,10 @@ export function inputPlanLine(plan: InputPlan): string {
  * A local deploy says each as it decides it, before the migration or index
  * build it names runs, since those are the parts of a deploy that take
  * minutes. A server's job reports them all once it has finished. Once it has
- * said them, an input someone set that only `--inputs reset` resets names the
- * flag that keeps it, and a record left unassigned, or sent back to it, names
- * how its first state is committed where the deploy went ({@link seedHint}).
+ * said them, a deploy that kept an input someone set names the flag that
+ * resets it, one under `--inputs reset` that reset one says how to keep it,
+ * and a record left unassigned, or sent back to it, names how its first state
+ * is committed where the deploy went ({@link seedHint}).
  *
  * @param target - The deploy
  * @returns Where the deploy's decisions go, the end of a deploy, and the end of
@@ -577,14 +610,21 @@ function deployReporter(target: DeployTarget): {
   onRecordPlan: (plan: RecordPlan) => void;
   onRecordIndex: (plan: RecordIndexPlan) => void;
   onInputPlan: (plan: InputPlan) => void;
+  onOutputsKept: (kept: OutputsKept) => void;
   endDeploy: () => void;
   endPlan: () => void;
 } {
   let refused = 0;
   let resetByPolicy = 0;
+  let kept = 0;
   const unassigned: string[] = [];
   const endDeploy = (): void => {
-    if (resetByPolicy > 0) console.log('Deploy with --inputs keep-edited to keep the inputs people set.');
+    if (resetByPolicy > 0) console.log('Deploy without --inputs reset to keep the inputs people set.');
+    if (kept > 0) {
+      console.log(target.plan
+        ? "The deploy keeps the inputs people set; deploy with --inputs reset to give them the package's values."
+        : "Kept the inputs people set; deploy with --inputs reset to give them the package's values.");
+    }
     for (const line of seedHint(target, unassigned)) console.log(line);
   };
   return {
@@ -602,7 +642,14 @@ function deployReporter(target: DeployTarget): {
     onInputPlan: (plan) => {
       const action = plan.action.type;
       if (plan.action.type === 'reset' && plan.action.value.policy) resetByPolicy++;
+      if (action === 'keep') kept++;
       if (target.plan || action === 'keep' || action === 'reset' || action === 'drop') console.log(`  ${inputPlanLine(plan)}`);
+    },
+    onOutputsKept: (kept) => {
+      const line = outputsKeptLine(kept.tasks);
+      if (line !== null) console.log(`  ${line}`);
+      const short = outputsStoppedLine(kept);
+      if (short !== null) console.log(`  ${short}`);
     },
     endDeploy,
     endPlan: () => {
@@ -615,9 +662,9 @@ function deployReporter(target: DeployTarget): {
 
 /**
  * Deploy an imported package to a LOCAL workspace, saying what the deploy
- * decides for each record, index and input; with `--plan`, only saying it. A plan's
- * package may be read through a view of a zip, which the repository does not
- * hold.
+ * decides for each record, index and input, and the task outputs it kept from
+ * earlier runs; with `--plan`, only saying what it decides. A plan's package
+ * may be read through a view of a zip, which the repository does not hold.
  *
  * @remarks
  * The package's `file` sources are taken in as many at a time as the budget
@@ -638,6 +685,7 @@ async function deployLocal(target: DeployTarget, storage: StorageBackend, repoPa
       onRecordPlan: report.onRecordPlan,
       onRecordIndex: report.onRecordIndex,
       onInputPlan: report.onInputPlan,
+      onOutputsKept: report.onOutputsKept,
       sourceConcurrency: target.budget?.cores ?? 1,
       onSourceProgress: (progress) => intake.report(progress),
     });
@@ -653,6 +701,21 @@ async function deployLocal(target: DeployTarget, storage: StorageBackend, repoPa
   if (target.skipFileSources) {
     reportSkippedFileSources(target, fileSourcesOf(await packageRead(storage, repoPath, name, version)));
   }
+}
+
+/**
+ * The warnings a server's deploy answered that the CLI prints: each, but one
+ * about an input of the package's `file` sources, which the CLI says itself
+ * as it sends the file, or as it leaves it unset under `--skip-file-sources`.
+ * A server's deploy warns, among others, when it stopped short of keeping
+ * every task output it could have.
+ *
+ * @param warnings - The deploy's warnings, as its result carries them
+ * @param fileSources - The names of the package's `file`-source inputs
+ * @returns The lines to print
+ */
+export function remoteDeployWarnings(warnings: readonly string[], fileSources: readonly string[]): string[] {
+  return warnings.filter((warning) => !fileSources.some((name) => warning.startsWith(`input '${name}' `)));
 }
 
 /** A package's path-initialised input, as a deploy completes it. */
@@ -782,6 +845,7 @@ async function deployRemote(target: DeployTarget, name: string, version: string)
     return;
   }
   report.endDeploy();
+  for (const line of remoteDeployWarnings(result.warnings, sources.map((source) => source.name))) console.log(`  ${line}`);
 
   if (target.skipFileSources) {
     reportSkippedFileSources(target, sources);

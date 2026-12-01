@@ -164,6 +164,7 @@ export function dataflowTests(setup: TestSetup<TestContext>): void {
   };
   const withNoExec = withDeployed(setup, createPackageZip, 'noexec-pkg', 'noexec-ws');
   const withCache = withDeployed(setup, createPackageZip, 'cache-pkg', 'cache-ws');
+  const withKept = withDeployed(setup, createDiamondPackageZip, 'kept-pkg', 'kept-ws');
   const withFilter = withDeployed(setup, createDiamondPackageZip, 'filter-pkg', 'filter-ws');
   const withForced = withDeployed(setup, createDiamondPackageZip, 'forced-pkg', 'forced-ws');
   const withGraph = withDeployed(setup, createDiamondPackageZip, 'graph-pkg', 'graph-ws');
@@ -1048,6 +1049,28 @@ export function dataflowTests(setup: TestSetup<TestContext>): void {
     });
 
     describe('cache behavior', { concurrency: false }, () => {
+      it('a deploy keeps the outputs the cache serves: a second workspace reads them at once, and its run executes nothing', async (t) => {
+        const ctx = await withKept(t);
+        const opts = await ctx.opts();
+        const ran = await dataflowExecute(ctx.config.baseUrl, ctx.repoName, 'kept-ws', { force: false }, opts);
+        assertDataflowSucceeded(ran, 'first execute');
+
+        await workspaceCreate(ctx.config.baseUrl, ctx.repoName, 'kept-two', opts);
+        await workspaceDeploy(ctx.config.baseUrl, ctx.repoName, 'kept-two', 'kept-pkg@1.0.0', opts);
+        const status = await workspaceStatus(ctx.config.baseUrl, ctx.repoName, 'kept-two', opts);
+        assert.ok(status.tasks.length > 1);
+        for (const task of status.tasks) assert.strictEqual(task.status.type, 'up-to-date', `${task.name} is up to date after the deploy`);
+        for (const dataset of status.datasets.filter((each) => each.isTaskOutput)) {
+          assert.strictEqual(dataset.status.type, 'up-to-date', `${dataset.path} holds its output after the deploy`);
+          assert.ok(dataset.hash.type === 'some', `${dataset.path} names its value`);
+        }
+
+        const next = await dataflowExecute(ctx.config.baseUrl, ctx.repoName, 'kept-two', { force: false }, opts);
+        assertDataflowSucceeded(next, 'run after the deploy');
+        assert.strictEqual(next.executed, 0n, describeDataflowResult(next));
+        assert.strictEqual(next.cached, BigInt(status.tasks.length));
+      });
+
       it('second execution uses cached results', async (t) => {
         const ctx = await withCache(t);
         const opts = await ctx.opts();

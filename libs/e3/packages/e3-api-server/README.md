@@ -432,12 +432,29 @@ A deploy that migrates a record, or builds an index over one, takes as long as
 the record is large, so it runs as a job, on the runner the server runs every
 record operation on. Its request names the package, what the deploy does with a
 record it cannot keep as it is (`schema`: `migrate`, `fail` or `reset`), what
-it does with an input someone set (`inputs`: `reset`, which gives it the
-package's value, or `keep-edited`, which keeps it while its type is the
-package's), whether it may drop a record the package no longer declares
+it does with an input someone set (`inputs`: `keep-edited`, which keeps it
+while its type is the package's and is what the client asks unless told
+otherwise, or `reset`, which gives it the package's value), whether it may drop a record the package no longer declares
 (`allowDropRecords`), and whether it only says what it would do (`plan`). The
 job's result says what it did with each input: gave it the package's value,
 kept it, reset it and why, took it from its file, or dropped it.
+
+The deploy keeps each task output the execution cache serves for the task's
+code and inputs as they are after it, executing nothing, so a reader of the
+outputs finds them at once. It reads no `file` source — the client sends each
+after the deploy — so it keeps nothing below one: those outputs wait for the
+next run. Keeping them stops once 30 s have passed, or once the job's signal
+aborts: the bound is asked after the graph is read, before each level of the
+graph and between batches of sixteen writes, so past it the keep adds at most
+the step in flight and one batch of writes. It writes in the levels' order,
+so what it has written is outputs a run would write, every one over outputs
+written before it. It never fails the deploy: a keep cut short, by its time,
+its host or the store, is a warning in the job's result, which the CLI
+prints. The deploy holds the workspace exclusively until the keep has ended,
+so meanwhile a dataset write, a record mutation or a run started on that
+workspace is refused at once, not queued. And a workspace a package that has
+run is deployed to again holds each output the cache serves at once, not
+none.
 
 While it runs, the job's `processing` says how far it has got: each file
 source's step, and each record's (waiting, migrating step n of m, building

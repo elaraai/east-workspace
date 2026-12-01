@@ -23,6 +23,12 @@ npm run deploy    # create the repo (if needed) and deploy without running
 
 The package is the default export of `src/index.ts`; the e3 CLI deploys it straight from source.
 
+A deploy keeps an input you set in the workspace (with `e3 dataset set`, or from a UI) while its
+type is the package's, so a value you entered survives a save; an input you never set takes the
+package's value, so a default you change in source lands. To give every input the package's value
+again, deploy with `--inputs reset`. A deploy also keeps each task output whose code and inputs
+have not changed since it last ran, so those read at once; the rest wait for the next run.
+
 ## Test
 
 ```bash

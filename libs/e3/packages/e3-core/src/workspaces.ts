@@ -52,6 +52,7 @@ import type { TaskRunner } from './execution/interfaces.js';
 import { buildDeployIndexes, commitDeployIndexes, commitDeployRecords, recordLeafType } from './records.js';
 import { planRecordDeployments, recordDeployCommits, runRecordMigrations, type PriorDeployment } from './record-deploy.js';
 import { planInputDeployments, refsKeepingInputs } from './input-deploy.js';
+import { restoreCachedOutputs, type OutputsKept } from './dataflow.js';
 import { withRunningWork } from './running-work.js';
 
 /**
@@ -518,14 +519,15 @@ export interface WorkspaceDeployOptions {
   schema?: SchemaPolicy;
   /**
    * What the deploy does with an input someone set — one whose value in the
-   * workspace is not the value the deployed package gave it: give it the new
-   * package's value (`reset`), or keep it while its type is the new package's
-   * (`keep-edited`). An input the new package takes from a file takes its
-   * file under either, and one the deployed package took from a file takes
-   * the new package's value under either, since a value set since cannot be
-   * told from the file's.
+   * workspace is not the value the deployed package gave it: keep it while its
+   * type is the new package's (`keep-edited`), or give it the new package's
+   * value (`reset`). An input nobody set takes the new package's value under
+   * either, and so does one whose type changed. An input the new package takes
+   * from a file takes its file under either, and one the deployed package took
+   * from a file takes the new package's value under either, since a value set
+   * since cannot be told from the file's.
    *
-   * @defaultValue 'reset'
+   * @defaultValue 'keep-edited'
    */
   inputs?: InputPolicy;
   /**
@@ -576,6 +578,24 @@ export interface WorkspaceDeployOptions {
    * loses what a person typed.
    */
   onInputPlan?: (plan: InputPlan) => void;
+  /**
+   * Called once the deploy has written everything, with what it kept of the
+   * task outputs ({@link restoreCachedOutputs}, which a deploy runs whether or
+   * not this is given): the tasks whose outputs it set, each one the
+   * execution cache serves for its code and inputs as they are after the
+   * deploy, in dependency order; how many tasks it left for the next run; and
+   * why it stopped short, when it did — its time ran out, or the store failed
+   * it. A deploy that stopped short of keeping every output has still
+   * succeeded. Never called for a plan, which keeps nothing.
+   */
+  onOutputsKept?: (kept: OutputsKept) => void;
+  /**
+   * Aborted when the caller's time is nearly up, as a host whose deploy jobs
+   * run on compute with a time limit aborts it: the deploy then decides no
+   * more task outputs to keep, writes those it has decided, and succeeds. It
+   * stops nothing else of the deploy.
+   */
+  keepSignal?: AbortSignal;
   /**
    * External workspace lock to use. If provided, the caller is responsible
    * for releasing the lock after the operation. If not provided, workspaceDeploy
@@ -730,9 +750,23 @@ const NO_FILES: DeployFiles = {
  *
  * Creates the workspace if it doesn't exist. Writes state file atomically
  * containing deployment info. Initializes per-dataset ref files from the
- * package's data/ directory: each input takes the package's value, or under
- * `inputs: 'keep-edited'` keeps the one someone set while its type is the
- * package's.
+ * package's data/ directory: an input someone set keeps its value while its
+ * type is the package's, and every other input takes the package's value, or
+ * under `inputs: 'reset'` every input does.
+ *
+ * It keeps each task output the execution cache serves for the task's code
+ * and inputs as they are after the deploy: the output a run would take from
+ * the cache is set as that run would set it, executing nothing
+ * ({@link restoreCachedOutputs}), and {@link WorkspaceDeployOptions.onOutputsKept}
+ * hears which. A task whose code or inputs changed is left unset for the next
+ * run, and so is every task below it. Keeping them stops once 30 s have
+ * passed, or once {@link WorkspaceDeployOptions.keepSignal} aborts — past
+ * that it adds at most the step in flight and one batch of sixteen writes
+ * ({@link restoreCachedOutputs}) — and never fails the deploy. The deploy
+ * holds the workspace exclusively until it has ended, so meanwhile a dataset
+ * write, a record mutation or a run started on the workspace is refused at
+ * once, not queued. A deploy that reads no file — a server's — keeps nothing
+ * below a `file` source, which its client sends after the deploy.
  *
  * Acquires a workspace lock to prevent conflicts with running dataflows
  * or concurrent deploys. Throws WorkspaceLockError if the workspace is
@@ -819,7 +853,7 @@ export async function workspaceDeployWith(
     // Each input someone set is read now, under the lock, before the wipe
     // below takes the workspace's refs with it.
     const inputs = await planInputDeployments(
-      storage, repo, name, pkg, prior?.package ?? null, options.inputs ?? 'reset', options.resolveFileSources ?? true,
+      storage, repo, name, pkg, prior?.package ?? null, options.inputs ?? 'keep-edited', options.resolveFileSources ?? true,
     );
     for (const input of inputs) options.onInputPlan?.(input.plan);
     const refusals = deployments.flatMap(({ plan }) =>
@@ -972,6 +1006,20 @@ export async function workspaceDeployWith(
             new Map([[refPathToKeypath(refPath), hash]]),
           );
         }
+
+        // Each task output a run would take from the execution cache, now
+        // that every input holds what it holds after the deploy, is set as
+        // that run would set it, and nothing is executed: a reader of the
+        // outputs finds what is still right at once. The rest wait for the
+        // next run. The deploy has happened by now, so the keep never fails
+        // it: one cut short by its time or by the store says so, and the next
+        // run sets what it did not.
+        // A host that stopped it before it began is told how many tasks are
+        // left for the run, which the keep, reading no graph, cannot say
+        const kept = options.keepSignal?.aborted === true
+          ? { tasks: [], left: pkg.tasks.size, stopped: 'its host stopped it' }
+          : await restoreCachedOutputs(storage, repo, name, options.keepSignal);
+        options.onOutputsKept?.(kept);
       } finally {
         // Nothing is reported once the deploy has returned: a job's status is
         // its own from then on.

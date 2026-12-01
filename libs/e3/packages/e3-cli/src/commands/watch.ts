@@ -34,7 +34,7 @@ import { openRepo, formatError, exitError } from '../utils.js';
 import { loadPackageFile } from './load-package.js';
 import { readFunctionManifests } from './function-manifests.js';
 import { commandBudget, type BudgetFlags } from './budget.js';
-import { inputPlanLine, inputPolicy, recordPlanLine, schemaPolicy } from './workspace.js';
+import { inputPlanLine, inputPolicy, outputsStoppedLine, recordPlanLine, schemaPolicy } from './workspace.js';
 import { describeUnset } from './start.js';
 import { formatSize } from '../format.js';
 import type { RackRunnerHandle } from '@elaraai/e3-rack';
@@ -49,6 +49,28 @@ interface WatchOptions extends BudgetFlags, RackFlags {
   inputs?: string;
   /** Function manifests resolving `East.importFunction` references (#628). */
   functions?: string[];
+}
+
+/**
+ * The hints a watch prints after each save's deploy about the inputs people
+ * set: that the deploy reset some under `--inputs reset`, on each save that
+ * resets one, since each loses what someone set; and that it kept them, once a
+ * watch, since every save keeps them alike.
+ *
+ * @returns What a save's deploy says: given how many inputs it reset by its
+ *   policy and how many it kept, the lines to print
+ */
+export function watchInputHints(): (save: { readonly resetByPolicy: number; readonly kept: number }) => string[] {
+  let keptSaid = false;
+  return ({ resetByPolicy, kept }) => {
+    const lines: string[] = [];
+    if (resetByPolicy > 0) lines.push('Restart the watch without --inputs reset to keep the inputs people set.');
+    if (kept > 0 && !keptSaid) {
+      keptSaid = true;
+      lines.push("Kept the inputs people set; restart the watch with --inputs reset to give them the package's values.");
+    }
+    return lines;
+  };
 }
 
 /**
@@ -80,6 +102,7 @@ export async function watchCommand(
   // deploy's index builds take from it.
   const budget = commandBudget(options);
   const runner = new LocalTaskRunner(repoPath, budget);
+  const inputHints = watchInputHints();
 
   // Validate source file exists
   if (!fs.existsSync(absoluteSourcePath)) {
@@ -168,6 +191,7 @@ export async function watchCommand(
 
     // Deploy to workspace
     let resetByPolicy = 0;
+    let kept = 0;
     try {
       await workspaceDeploy(deployStorage, repoPath, workspace, pkg.name, pkg.version, {
         runner,
@@ -186,14 +210,21 @@ export async function watchCommand(
           if (plan.action.type !== 'keep') console.log(`[${timestamp()}] ${plan.action.type} index ${plan.record}.${plan.index}`);
         },
         // An input someone set that this save resets or drops loses what
-        // they set, so it is said too.
+        // they set, so it is said too; one it keeps is counted, and said once
+        // a watch.
         onInputPlan: (plan) => {
           if (plan.action.type === 'reset' && plan.action.value.policy) resetByPolicy++;
+          if (plan.action.type === 'keep') kept++;
           if (plan.action.type === 'reset' || plan.action.type === 'drop') console.log(`[${timestamp()}] ${inputPlanLine(plan)}`);
+        },
+        // A keep of the task outputs cut short leaves the rest to the run
+        onOutputsKept: (kept) => {
+          const short = outputsStoppedLine(kept);
+          if (short !== null) console.log(`[${timestamp()}] ${short}`);
         },
       });
       console.log(`[${timestamp()}] Deployed to workspace: ${workspace}`);
-      if (resetByPolicy > 0) console.log(`  Restart the watch with --inputs keep-edited to keep the inputs people set.`);
+      for (const line of inputHints({ resetByPolicy, kept })) console.log(`  ${line}`);
     } catch (err) {
       console.log(`[${timestamp()}] Error deploying:`);
       console.log(`  ${formatError(err)}`);
