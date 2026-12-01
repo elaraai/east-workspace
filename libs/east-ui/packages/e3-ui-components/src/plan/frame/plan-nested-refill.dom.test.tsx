@@ -36,6 +36,7 @@ import { rowKeyOf } from "../model.js";
 import { setJoinedProbe } from "../root/events.js";
 import { setNestedPagedProbe, type PlanNestedPaged } from "../root/nested.js";
 import { emulateWindowScroll, scrollStopped } from "../window-scroll.test-utils.js";
+import { SCHEDULE_CELL_BLOCK } from "../../shared/schedule/cells.js";
 import { entry } from "../row-id.test-utils.js";
 import { act, pickDate, planHarness, settle, slot, zoomTo } from "./harness.test-utils.js";
 
@@ -60,7 +61,8 @@ const Jobs = DictType(StringType, Job);
 
 const HALLS = 3;
 const LINES = 2;
-const PRESSES = 4;
+/** Presses a line: the first hall's lines long — a hall of hundreds of rows — the others' short. */
+const pressesIn = (h: number) => (h === 0 ? 40 : 4);
 const STEPS = ["fold", "print", "trim"];
 const hallKey = (h: number) => `H${h}`;
 const lineKey = (h: number, l: number) => `H${h}L${l}`;
@@ -77,7 +79,7 @@ function halls(): ValueTypeOf<typeof Halls> {
         const lines = new Map<string, ValueTypeOf<typeof Line>>();
         for (let l = 0; l < LINES; l++) {
             const presses = new Map<string, ValueTypeOf<typeof Press>>();
-            for (let p = 0; p < PRESSES; p++) {
+            for (let p = 0; p < pressesIn(h); p++) {
                 const code = pressKey(h, l, p);
                 presses.set(code, {
                     capacity: 1000 + p, utilisation: shares(h * 100 + l * 10 + p),
@@ -95,7 +97,7 @@ function halls(): ValueTypeOf<typeof Halls> {
 function jobs(): ValueTypeOf<typeof Jobs> {
     const out = new Map<string, ValueTypeOf<typeof Job>>();
     let n = 0;
-    for (let h = 0; h < HALLS; h++) for (let l = 0; l < LINES; l++) for (let p = 0; p < PRESSES; p++) {
+    for (let h = 0; h < HALLS; h++) for (let l = 0; l < LINES; l++) for (let p = 0; p < pressesIn(h); p++) {
         STEPS.forEach((step, s) => {
             for (let k = 0; k < 3; k++) {
                 const at = new Date(FIRST.getTime() + ((n * 5 + k * 17) % 35 - 7) * DAY + (8 + s) * 3_600_000);
@@ -330,5 +332,49 @@ describe("a Plan over rows paged beside their nested series index, each window m
         fireEvent.click(band(container, entry("halls", hallKey(0)))!);
         await settle();
         await waitFor(() => expect(band(container, entry("halls", hallKey(0)))!.querySelector("[data-plan-bucket]")).not.toBeNull(), { timeout: 60_000 });
+    }, 600_000);
+
+    test("a hall of hundreds of rows unfolded asks cells for no more rows than the view held and the block read ahead, before the view is told again", async () => {
+        const restore = emulateWindowScroll();
+        onTestFinished(restore);
+        const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        onTestFinished(() => errors.mockRestore());
+        const halls = (refillHalls.path as TreePath).map((step) => step.value).join(".");
+        const { container } = await h.mount(page);
+        await waitFor(() => expect(container.querySelectorAll("[data-plan-row]").length).toBeGreaterThan(0), { timeout: 120_000 });
+        await settle();
+        // The first hall folded: the view rests over the halls after it.
+        const first = entry("halls", hallKey(0));
+        fireEvent.click(band(container, first)!);
+        await settle();
+        await waitFor(() => expect(band(container, first)!.getAttribute("aria-expanded")).toBe("false"));
+        await scrollStopped();
+        await settle();
+        // Weeks, while it is folded: the cells of its rows, read by the day, are held for none of the weeks' tiles.
+        await zoomTo(container, "week");
+        await settle();
+        await scrollStopped();
+        await settle();
+        // Unfolded: hundreds of its rows now stand between the view's first row and its last as last told.
+        const from = h.requests().length;
+        fireEvent.click(band(container, first)!);
+        await settle();
+        await scrollStopped();
+        await settle();
+        // Each run asked of the nested index — a row's collection at a level — by its literals but its tiles'.
+        const asked = new Set(h.requests().slice(from)
+            .filter((request) => request.kind === "find" && request.dataset === halls && (request.query.get("index") ?? undefined) === "refill_halls_in_time")
+            .flatMap((request) => request.searches.map((search) => ("from" in search && search.from !== undefined ? search.from.slice(0, -1).join("\u0001") : ""))));
+        // The rows laid out from the hall down, in order: the hall, then each line and each press with its steps beneath.
+        const laidOut: boolean[] = [true];
+        for (let l = 0; l < LINES; l++) {
+            laidOut.push(true);
+            for (let p = 0; p < pressesIn(0); p++) laidOut.push(true, ...STEPS.map(() => false));
+        }
+        // At most the blocks the view's rows meet — the view's first row the hall's — and the block read ahead: the rows
+        // drawing a share among them, each read at one level.
+        const bound = laidOut.slice(0, 2 * SCHEDULE_CELL_BLOCK).filter((reads) => reads).length;
+        expect(asked.size).toBeGreaterThan(0);
+        expect(asked.size).toBeLessThanOrEqual(bound);
     }, 600_000);
 });

@@ -169,10 +169,15 @@ export interface PlanNestedLead {
 // The rows in view
 // ============================================================================
 
-/** The rows the view shows as its scroll rests: the first and the last, by their keys. */
+/** The rows the view shows as its scroll rests: the first and the last, by their keys, and how many it shows. */
 export interface PlanNestedView {
     readonly first: string;
     readonly last: string;
+    /**
+     * How many rows it shows: the most the reader takes from the first. The view is told again only as the scroll rests,
+     * so rows an unfold lays out between its first and its last are none of those it showed.
+     */
+    readonly count: number;
 }
 
 /** Where the canvas's rows in view are, as it reports them to the reader: a store of one view. */
@@ -199,7 +204,8 @@ export function createNestedViewStore(): PlanNestedViewStore {
     return {
         get: () => view,
         set(next) {
-            if (next === view || (next !== undefined && view !== undefined && stringEqual(next.first, view.first) && stringEqual(next.last, view.last))) return;
+            if (next === view || (next !== undefined && view !== undefined && stringEqual(next.first, view.first) && stringEqual(next.last, view.last)
+                && next.count === view.count)) return;
             view = next;
             for (const listener of [...listeners]) listener();
         },
@@ -394,12 +400,25 @@ interface Derives {
 }
 const DERIVES_NOTHING: Derives = { subtotals: false, rollsUp: false };
 
-/** The rows in view, as places among the rows laid out; the first block's before the canvas reports any. */
-function viewOf(view: PlanNestedView | undefined, visible: readonly PlanRowValue[]): { first: number; last: number } {
+/**
+ * The rows in view, as places among the rows laid out; the first block's before the canvas reports any, and where its
+ * first row is laid out no more. Never more rows from the first than the view showed: the view is told again only as
+ * the scroll rests, and an unfold read before then lays out rows between its first and its last — every row of a group
+ * of hundreds, or of every group at Expand all — that it never showed. Its last row laid out no more, or before its
+ * first, as many rows as it showed from the first.
+ *
+ * @param view - The rows in view, as the canvas last told them
+ * @param visible - The rows laid out now, in order
+ * @returns The places of the first and the last row in view
+ * @internal
+ */
+export function nestedViewOf(view: PlanNestedView | undefined, visible: readonly { readonly key: string }[]): { first: number; last: number } {
     if (view === undefined) return { first: 0, last: 0 };
     const first = visible.findIndex((row) => stringEqual(row.key, view.first));
+    if (first < 0) return { first: 0, last: 0 };
+    const most = Math.min(visible.length - 1, first + Math.max(1, view.count) - 1);
     const last = visible.findIndex((row) => stringEqual(row.key, view.last));
-    return first < 0 || last < first ? { first: 0, last: 0 } : { first, last };
+    return { first, last: last < first ? most : Math.min(last, most) };
 }
 
 /**
@@ -480,7 +499,7 @@ function wantedCells(args: PlanNestedArgs, lit: Literals, capped: ReadonlySet<st
             }
         });
     };
-    const view = viewOf(args.view, visible);
+    const view = nestedViewOf(args.view, visible);
     for (const block of wantedBlocks(view, visible.length, way)) {
         for (let i = block * SCHEDULE_CELL_BLOCK; i < Math.min((block + 1) * SCHEDULE_CELL_BLOCK, visible.length); i++) want(visible[i]!);
     }

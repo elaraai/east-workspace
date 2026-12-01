@@ -1436,7 +1436,7 @@ export function usePlanCanvas({
         cellSpans.set(shownCellSpan(inView, notRead, cellSpans.get(), pagingOrigin, pagingNarrowing));
         bandSpans.set(bands);
         // And the rows whose nested series the reader reads around them (#1438): a view showing none stays as it was.
-        if (rows.length > 0) nestedViews.set({ first: rows[0]!.key, last: rows[rows.length - 1]!.key });
+        if (rows.length > 0) nestedViews.set({ first: rows[0]!.key, last: rows[rows.length - 1]!.key, count: rows.length });
         // What the view waits for now, as it rests (#1398, CL3): a run on its way, or rows whose cells have not landed. A
         // run is held here only where its rows' cells are read after it; elsewhere the driver's own `viewLoading` says it,
         // in the commit that lands it, so a window landing stays one commit.
@@ -2430,7 +2430,9 @@ export function usePlanCanvas({
     const nestedSeam = data.nested.type === "some" ? data.nested.value : undefined;
     const laidOut = useMemo(() => visible.map((v) => v.row), [visible]);
     useEffect(() => {
-        if (narrow && narrowShown.length > 0) nestedViews.set({ first: narrowShown[0]!.key, last: narrowShown[narrowShown.length - 1]!.key });
+        if (narrow && narrowShown.length > 0) {
+            nestedViews.set({ first: narrowShown[0]!.key, last: narrowShown[narrowShown.length - 1]!.key, count: narrowShown.length });
+        }
     }, [narrow, narrowShown, nestedViews]);
     // The narrow list has no VirtualRows (`onRangeChange`), so it reports the cards it draws to the cell span store here
     // (#1813): opening a hall from the Groups tab immediately asks the cell reader for that hall's resources, and viewing
