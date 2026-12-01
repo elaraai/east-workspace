@@ -28,7 +28,8 @@ import type { PlanRootValue, PlanWireBlock } from "../model.js";
 import type { PlanPagedSourceValue } from "../use-plan-paging.js";
 import { usePlanEventRoot, type PlanEventLead, type PlanEventPlacedValue, type PlanEventRows } from "./events.js";
 import { KEPT_WINDOWS, usePlanKeptRoot } from "./kept.js";
-import { usePlanNestedRoot, type PlanNestedLead } from "./nested.js";
+import { NESTED_WINDOWS_KEPT, usePlanNestedRoot, type PlanNestedLead } from "./nested.js";
+import { NOTHING_MOVED } from "./nested-refill.js";
 
 const compareString = compareFor(StringType);
 
@@ -316,6 +317,96 @@ describe("over the nested series' wrapper, read by the event kinds' wrapper and 
         rerender({ cells: readAt(1), drafts: draftedAt(0), lead: leadAt(2) });
         pass();
         rerender({ cells: readAt(1), drafts: draftedAt(0), lead: leadAt(3) });
+        pass();
+        expect(made).toHaveLength(held.length);
+    });
+
+    test("what the driver holds is said on to the source under the layer, which keeps what it made for each by the same rule (#1438)", () => {
+        const said: (readonly bigint[])[] = [];
+        const src = { ...pinnedSource([]), retain: (offsets: readonly bigint[]) => { said.push(offsets); } };
+        const root = rootOf(variant("pinned", src));
+        const { result } = renderHook(() => usePlanKeptRoot(root, root, true));
+        const held = [0n, 200n, 400n];
+        sourceOf(result.current.data).retain!(held);
+        expect(said).toEqual([held]);
+    });
+});
+
+describe("the nested series' wrapper keeps each window it made, to make only some of its rows again (#1438)", () => {
+    /** What the nested reader read at a version: its first read, then reads that moved no row of any window. */
+    const steppedAt = (version: number) => ({
+        cells: new Uint8Array(), shading: new SortedMap([], compareString), parents: new Map(), notices: [], version, reading: false,
+        stamp: 9_000 + version, after: version > 1 ? 9_000 + version - 1 : undefined, moved: version > 1 ? NOTHING_MOVED : undefined,
+    }) as unknown as PlanNestedLead;
+    const drafted = { drafts: new Map<string, Uint8Array>(), version: 0 };
+    /** A source of rows, and a seam whose series make their rows alone: the windows it made whole listed. */
+    const nestedRootOf = (made: number[]) => {
+        const src = {
+            id: "rows-refilled", page: () => some({ rows: BLOCKS, entries: [] }), total: () => some(8_000n), seek: none,
+            revision: () => some("R1"), refresh: () => null,
+        };
+        const seam = { rows: (offset: bigint) => { made.push(Number(offset)); return some(BLOCKS); }, refill: some(() => some([])) };
+        return { rows: variant("pinned", src), links: [], nested: some(seam), pick: none } as unknown as PlanRootValue;
+    };
+    const windows = (from: number, count: number) => Array.from({ length: count }, (_x, i) => BigInt((from + i) * 200));
+
+    test("the windows its reader says it holds are kept however many they are — each read again at a new read, in order, and none made whole — and of those let go no more than it keeps beside them", () => {
+        const made: number[] = [];
+        const root = nestedRootOf(made);
+        const { result, rerender } = renderHook(({ cells }) => usePlanNestedRoot(root, root, cells, drafted), { initialProps: { cells: steppedAt(1) } });
+        // The paging driver's pass at a revision: what it holds, said first, then each window of it, in order.
+        const pass = (held: readonly bigint[]) => {
+            const driver = sourceOf(result.current.data);
+            driver.retain!(held);
+            for (const offset of held) driver.page(offset, 200n);
+        };
+        const run = windows(0, NESTED_WINDOWS_KEPT + 4);
+        pass(run);
+        expect(made).toHaveLength(run.length);
+        // The reader reads again, twice, moving no row: every window the driver holds is asked again, in order, and none
+        // is made whole — a wrapper keeping fewer than the driver holds would have let each go before it was asked again.
+        rerender({ cells: steppedAt(2) });
+        pass(run);
+        rerender({ cells: steppedAt(3) });
+        pass(run);
+        expect(made).toHaveLength(run.length);
+        // The view goes far on: those it held are let go, and as many again are held in their place.
+        const next = windows(run.length, run.length);
+        pass(next);
+        expect(made).toHaveLength(2 * run.length);
+        // Of those let go, the ones asked longest ago are made whole again; the last few are kept still.
+        const driver = sourceOf(result.current.data);
+        driver.page(0n, 200n);
+        expect(made.filter((offset) => offset === 0)).toHaveLength(2);
+        const asked = made.length;
+        driver.page(BigInt((run.length - 1) * 200), 200n);
+        expect(made).toHaveLength(asked);
+    });
+
+    test("under the kept layer and the event kinds' wrapper, what the driver holds reaches it: more windows than it keeps beside them are made once each, however the reader reads on", () => {
+        const made: number[] = [];
+        const root = nestedRootOf(made);
+        const events: PlanEventRows = { seam: { placed: () => none, place: (blocks) => blocks }, landings: [], paged: true };
+        const lead: PlanEventLead = {
+            placed: { on: new SortedMap([], compareString), lost: new SortedMap([], compareString) } as unknown as PlanEventPlacedValue,
+            shading: new SortedMap([], compareString), cells: undefined, version: 1, error: undefined, period: "day", cellsPeriod: "day",
+        };
+        const { result, rerender } = renderHook(({ cells }) => {
+            const nested = usePlanNestedRoot(root, root, cells, drafted);
+            const kept = usePlanKeptRoot(nested.value, nested.data, true);
+            return usePlanEventRoot(kept.value, kept.data, lead, events);
+        }, { initialProps: { cells: steppedAt(1) } });
+        const held = windows(0, NESTED_WINDOWS_KEPT + 4);
+        const pass = () => {
+            const driver = sourceOf(result.current.data);
+            driver.retain!(held);
+            for (const offset of held) driver.page(offset, 200n);
+        };
+        pass();
+        // Each new read is a new revision of the nested series' wrapper: the kept layer asks it for every window again.
+        rerender({ cells: steppedAt(2) });
+        pass();
+        rerender({ cells: steppedAt(3) });
         pass();
         expect(made).toHaveLength(held.length);
     });

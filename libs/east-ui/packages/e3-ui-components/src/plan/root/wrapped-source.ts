@@ -113,6 +113,27 @@ export function ownSnapshot(latest: () => { readonly src: PlanPagedSourceValue |
 }
 
 /**
+ * Lets go of the windows a layer keeps beyond those it may (#1712): the windows its reader says it holds stay, however
+ * many — the paging driver reads every one of them again at each new revision, in order, so a layer that kept fewer
+ * would keep none of them — and of the rest no more than `loose`, the one asked longest ago going first.
+ *
+ * @typeParam W - A kept window, which says its offset as East prints it: what the reader names a window it holds by
+ * @param kept - The windows kept, the one asked last at the end
+ * @param held - The offsets of the windows the reader says it holds, as East prints them
+ * @param loose - How many windows are kept beside those
+ */
+export function trimKept<W extends { readonly offset: string }>(kept: Map<string, W>, held: ReadonlySet<string>, loose: number): void {
+    let beside = 0;
+    for (const window of kept.values()) if (!held.has(window.offset)) beside += 1;
+    for (const [at, window] of kept) {
+        if (beside <= loose) break;
+        if (held.has(window.offset)) continue;
+        kept.delete(at);
+        beside -= 1;
+    }
+}
+
+/**
  * How a window's blocks were made from another's (#1438): the blocks it was patched from, and the rows patched in, by
  * their block's place — every other row the very object it was there.
  */
@@ -127,8 +148,17 @@ export interface PlanRefilled {
 const refilled = new WeakMap<readonly PlanWireBlock[], PlanRefilled>();
 
 /**
+ * How many patches back a window's blocks are followed to the blocks a layer over kept its work for (#1438), and so how
+ * many earlier ones the latest keeps alive: each names the blocks it was patched from, which name theirs, so unless the
+ * line is cut every blocks a window ever had — and whatever a layer over kept by them — would live as long as its latest.
+ */
+export const REFILLS_FOLLOWED = 4;
+
+/**
  * Says a window's blocks were patched from another's (#1438): the nested series' wrapper, which makes some rows of a
- * window again, says so to the layers over it — the event kinds' join joins again only those rows.
+ * window again, says so to the layers over it — the event kinds' join joins again only those rows. The blocks
+ * {@link REFILLS_FOLLOWED} patches back are named by none after this: what they were patched from goes once nothing
+ * else holds it.
  *
  * @param blocks - The blocks patched
  * @param from - The blocks they were patched from: the same number, in the same order
@@ -136,6 +166,9 @@ const refilled = new WeakMap<readonly PlanWireBlock[], PlanRefilled>();
  */
 export function noteRefilled(blocks: readonly PlanWireBlock[], from: readonly PlanWireBlock[], replaced: ReadonlyMap<number, readonly number[]>): void {
     refilled.set(blocks, { from, replaced });
+    let oldest: readonly PlanWireBlock[] | undefined = blocks;
+    for (let step = 0; step < REFILLS_FOLLOWED && oldest !== undefined; step++) oldest = refilled.get(oldest)?.from;
+    if (oldest !== undefined) refilled.delete(oldest);
 }
 
 /**

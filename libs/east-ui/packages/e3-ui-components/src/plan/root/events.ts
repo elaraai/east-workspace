@@ -148,7 +148,7 @@ import {
 import { meetsInstantWindow } from "../../shared/schedule/window.js";
 import { usePlanCells, type PlanCellSpanStore, type PlanCellsArgs } from "./cells.js";
 import { landingRowId, landingRowSeries, type PlanLandingValue } from "./landings.js";
-import { ownRefresh, ownSnapshot, refilledFrom, usePagedWrapper, wrappedRows } from "./wrapped-source.js";
+import { REFILLS_FOLLOWED, ownRefresh, ownSnapshot, refilledFrom, usePagedWrapper, wrappedRows } from "./wrapped-source.js";
 
 /** The payload's seam, decoded: the events of a range, filed, and how they join any rows (#1541). */
 export type PlanEventSeamValue = ValueTypeOf<typeof PlanEventSeamType>;
@@ -1279,11 +1279,9 @@ function sameMade(id: PlanRowId, out: readonly PlanWireRow[], at: number, count:
     return true;
 }
 
-/** How many patches back a window's blocks are followed to blocks a join was kept for (#1438). */
-const REFILLS_FOLLOWED = 4;
-
 /**
- * The join kept for the blocks a window's blocks were patched from (#1438), a few patches back, and every row patched in
+ * The join kept for the blocks a window's blocks were patched from (#1438), a few patches back — as far as the blocks
+ * name what they were patched from (`wrapped-source.ts`' {@link REFILLS_FOLLOWED}) — and every row patched in
  * since: the same places, so the rows patched are joined again over it.
  *
  * @param blocks - The window's blocks

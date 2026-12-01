@@ -102,7 +102,7 @@ import { eventReadRange } from "./events.js";
 import {
     NestedMovedSteps, nestedPatched, nestedRefillPlan, nestedWindowIndex, type PlanNestedMoved, type PlanNestedWindowIndex,
 } from "./nested-refill.js";
-import { noteRefilled, ownRefresh, ownSnapshot, usePagedRoots, usePagedWrapper } from "./wrapped-source.js";
+import { noteRefilled, ownRefresh, ownSnapshot, trimKept, usePagedRoots, usePagedWrapper } from "./wrapped-source.js";
 
 /** The seam a Plan's root carries over paged rows beside their nested series index, decoded. */
 export type PlanNestedValue = ValueTypeOf<typeof PlanNestedType>;
@@ -1614,8 +1614,14 @@ const NOTHING_DRAFTED = { drafts: new Map<string, Uint8Array>(), version: 0 };
 /** No rows read whole for their links. */
 const NO_ROWS_WHOLE: ReadonlyMap<string, Uint8Array> = new Map();
 
-/** How many windows the wrapper keeps, each with what it was made under: the one asked longest ago is let go first. */
-export const NESTED_WINDOWS_KEPT = 32;
+/**
+ * How many windows the wrapper keeps beside those its reader says it holds (`retain`, #1712), each with what it was made
+ * under: the one asked longest ago is let go first. As many as the layer over it keeps beside them (`kept.ts`).
+ */
+export const NESTED_WINDOWS_KEPT = 8;
+
+/** No window held: before a reader has said which it holds. */
+const NONE_HELD: ReadonlySet<string> = new Set();
 
 const printInteger = printFor(IntegerType);
 /** Whether two of a source's texts are one: none being none. */
@@ -1652,6 +1658,8 @@ interface NestedKept {
     readonly under: NestedUnder;
     readonly stamp: number;
     readonly blocks: readonly PlanWireBlock[];
+    /** Its offset, as East prints it: what the reader names a window it holds by. */
+    readonly offset: string;
     index: PlanNestedWindowIndex | undefined;
 }
 
@@ -1692,7 +1700,9 @@ export function setNestedPagedProbe(fn: ((paged: PlanNestedPaged) => void) | und
  * ({@link usePlanWholeRows}).
  *
  * Where every series can make its rows alone (the seam's `refill`), the
- * wrapper keeps each window it made — the latest {@link NESTED_WINDOWS_KEPT} —
+ * wrapper keeps each window it made — those its reader says it holds
+ * (`retain`, #1712), however many, since the paging driver reads every one of
+ * them again at each new revision, and {@link NESTED_WINDOWS_KEPT} beside them —
  * with what it was made under and the read it was made at; asked for it again
  * under the same, it takes what moved since from the reader's steps and makes
  * only the rows at the paths that moved, patched in by id
@@ -1728,10 +1738,12 @@ export function usePlanNestedRoot(value: PlanRootValue, data: PlanRootValue, lea
     const wrapped = usePagedWrapper(paged, { lead, seam, rows, version: drafted.version, whole, picked, pick }, (_source, latest) => {
         // Each window made, by its offset and size, the one asked last at the end: dropped with the wrapper.
         const kept = new Map<string, NestedKept>();
+        // The windows the reader says it holds, by their offsets: kept while it names them.
+        let reading = NONE_HELD;
         const keep = (at: string, window: NestedKept): void => {
             kept.delete(at);
             kept.set(at, window);
-            if (kept.size > NESTED_WINDOWS_KEPT) kept.delete(kept.keys().next().value!);
+            trimKept(kept, reading, NESTED_WINDOWS_KEPT);
         };
         return {
             page: (offset, limit) => {
@@ -1752,7 +1764,8 @@ export function usePlanNestedRoot(value: PlanRootValue, data: PlanRootValue, lea
                 // A seam whose series cannot make their rows alone makes each window whole, as ever.
                 if (nested.refill.type !== "some") return made();
                 steps.record(now.stamp, now.after, now.moved);
-                const at = `${printInteger(offset)}\u0000${printInteger(limit)}`;
+                const place = printInteger(offset);
+                const at = `${place}\u0000${printInteger(limit)}`;
                 const r = l.src?.revision?.();
                 const under: NestedUnder = {
                     seam: nested, src: l.src, revision: r?.type === "some" ? r.value : undefined, query: l.src?.query?.(), version: l.version,
@@ -1761,7 +1774,7 @@ export function usePlanNestedRoot(value: PlanRootValue, data: PlanRootValue, lea
                 const madeWhole = (): ReturnType<NestedSource["page"]> => {
                     const read = nested.rows(offset, limit, now.cells, l.rows, now.shading);
                     if (read.type !== "some") return none;
-                    keep(at, { under, stamp: now.stamp, blocks: read.value, index: undefined });
+                    keep(at, { under, stamp: now.stamp, blocks: read.value, offset: place, index: undefined });
                     return handed("whole", read.value.reduce((n, block) => n + block.rows.length, 0), read.value);
                 };
                 const held = kept.get(at);
@@ -1786,8 +1799,15 @@ export function usePlanNestedRoot(value: PlanRootValue, data: PlanRootValue, lea
                 const patched = nestedPatched(held.blocks, held.index, plan, refilled.value);
                 if (patched === undefined) return madeWhole();
                 if (patched.replaced.size > 0) noteRefilled(patched.blocks, held.blocks, patched.replaced);
-                keep(at, { under, stamp: now.stamp, blocks: patched.blocks, index: held.index });
+                keep(at, { under, stamp: now.stamp, blocks: patched.blocks, offset: place, index: held.index });
                 return handed("refilled", refilled.value.length, patched.blocks);
+            },
+            // What the reader holds now (#1712): those kept while it names them, the rest as many as the wrapper keeps beside
+            // them — and said on to the source under it, where that one keeps what it made for each.
+            retain: (offsets) => {
+                reading = new Set(offsets.map((offset) => printInteger(offset)));
+                trimKept(kept, reading, NESTED_WINDOWS_KEPT);
+                latest().src?.retain?.(offsets);
             },
             // What was read moving is a new revision: the driver reads its windows again, the rows it holds standing in.
             revision: () => {
