@@ -11,7 +11,8 @@
  * resolved (`$E3_REPO`, local path, `https://host/repos/<repo>`), the
  * credential store and OAuth2 device flow behind `e3 auth`, the `auth`
  * command group itself, the dataset path resolver, the progress reporter,
- * and the formatters the CLI prints with. `@elaraai/e3-ui-cli` mounts these
+ * the formatters the CLI prints with, and the reader of the placement record
+ * a local rack run keeps. `@elaraai/e3-ui-cli` mounts these
  * so `e3-ui auth login` and `e3 auth login` are one code path and one
  * store, and so a repository opened in the terminal UI resolves the way
  * every `e3` command resolves it.
@@ -79,3 +80,8 @@ export { createProgress, formatBytes, type Progress, type StepHandle, type Progr
 export { formatSize } from './format.js';
 
 export { formatTaskStatus } from './commands/workspace.js';
+
+// Where a local repository's latest rack run placed its work, which e3-ui
+// reads from the repository's files
+export { readRackPlacement } from './commands/rack-options.js';
+export type { RackPlacementRecord, RackPlacementTask } from '@elaraai/e3-rack/protocol';

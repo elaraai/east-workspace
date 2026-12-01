@@ -8,8 +8,10 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Budget, LocalStorage, repoInit } from '@elaraai/e3-core';
-import { commandPlacement, openCommandRack, rackAsked, rackEnvironmentLine, rackPlacementLine, unattachedLine } from './rack-options.js';
+import { none, variant } from '@elaraai/east';
+import { Budget, LocalStorage, atomicWriteFile, processOwner, repoInit } from '@elaraai/e3-core';
+import { encodePlacementRecord, type RackPlacementRecord } from '@elaraai/e3-rack/protocol';
+import { commandPlacement, openCommandRack, rackAsked, rackEnvironmentLine, rackPlacementLine, readRackPlacement, unattachedLine } from './rack-options.js';
 
 const task = { taskName: 'train', role: 'task' as const };
 const unit = { taskName: 'score', role: 'unit' as const };
@@ -116,6 +118,34 @@ it('takes a rack as asked for by --rack or --rack-only, and not by --no-rack or 
   assert.equal(rackAsked({ rackOnly: true }), true);
   assert.equal(rackAsked({ rack: false }), false);
   assert.equal(rackAsked({}), false);
+});
+
+it('reads a rack run\'s placement record: none for no file or bytes of no record, a final one, and one not final while its writer lives', async () => {
+  const repoPath = mkdtempSync(join(tmpdir(), 'e3-cli-placement-'));
+  try {
+    const file = join(repoPath, 'rack', 'placement', 'main.beast2');
+    const at = new Date('2026-11-30T10:00:00.000Z');
+    const me = await processOwner();
+    // A pid no process has (past Linux's and macOS's highest), on this boot
+    const dead = { pid: 2_147_483_646n, pidStartTime: 1n, bootId: me.bootId };
+    const record = (owner: RackPlacementRecord['owner'], final: boolean): RackPlacementRecord => ({
+      runId: 'run-1', workspace: 'main', owner, final, at, racks: [], claimed: 1n,
+      tasks: [{ task: 'train', where: variant('rack', { rack: 'rack-a', since: at }), units: none }],
+      summary: { placed: [{ rackLabel: 'rack-a', tasks: 1n, units: 0n, calls: 0n }], waited: 0n, longestWaitMs: 0n, ranAgain: 0n, transfersRetried: 0n, ranLocally: 0n },
+    });
+    assert.equal(await readRackPlacement(repoPath, 'main'), null, 'no file');
+    await atomicWriteFile(file, new TextEncoder().encode('not a record'));
+    assert.equal(await readRackPlacement(repoPath, 'main'), null, 'bytes of no record');
+    await atomicWriteFile(file, encodePlacementRecord(record(dead, true)));
+    assert.deepEqual(await readRackPlacement(repoPath, 'main'), record(dead, true), 'a final record, whoever wrote it');
+    await atomicWriteFile(file, encodePlacementRecord(record(me, false)));
+    assert.deepEqual(await readRackPlacement(repoPath, 'main'), record(me, false), 'a live run\'s record: its writer is this process');
+    await atomicWriteFile(file, encodePlacementRecord(record(dead, false)));
+    assert.equal(await readRackPlacement(repoPath, 'main'), null, 'a record whose writer died before its final write');
+    assert.equal(await readRackPlacement(repoPath, 'other'), null, 'another workspace has none');
+  } finally {
+    rmSync(repoPath, { recursive: true, force: true });
+  }
 });
 
 it('throws a command\'s interrupt when it stopped the rack session\'s opening, so its work is never said to run here', async () => {

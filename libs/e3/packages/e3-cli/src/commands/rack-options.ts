@@ -3,10 +3,11 @@
  * Licensed under BSL 1.1. See LICENSE for details.
  */
 
-import type { DetachedSpec, StorageBackend } from '@elaraai/e3-core';
+import { join } from 'node:path';
+import { isProcessAlive, readReplacedFile, type DetachedSpec, type StorageBackend } from '@elaraai/e3-core';
 import type { OpenRackRunnerOptions, RackEnvironmentEvent, RackPlacementEvent, RackPolicy, RackRunnerHandle } from '@elaraai/e3-rack';
 // The protocol's entry alone, which loads no hub, route or TLS
-import { leaseReserve, ranLocally } from '@elaraai/e3-rack/protocol';
+import { PLACEMENT_RECORD_DIR, decodePlacementRecord, leaseReserve, placementRecordFile, ranLocally, type RackPlacementRecord } from '@elaraai/e3-rack/protocol';
 import { formatSize } from '../format.js';
 
 /** Rack flags shared by dataflow run and watch, and by run and call, which take `--rack` alone. */
@@ -270,6 +271,38 @@ export function printRackEnvironment(event: RackEnvironmentEvent): void {
 export function printRackPlacement(event: RackPlacementEvent): void {
   const line = rackPlacementLine(event);
   if (line !== undefined) console.log(line);
+}
+
+/**
+ * Where a local repository's latest rack run of a workspace placed its work:
+ * the placement record that run keeps in `rack/placement/<workspace>.beast2`,
+ * which e3-ui reads to say where each task runs.
+ *
+ * @remarks
+ * A record is the run's while its writer lives, or once it says it is final;
+ * one that is not final whose writer has exited is no record: that run was
+ * killed before it could say how it ended. Which run a record is of is the
+ * reader's to match (`runId`). The file is read as e3-core reads every file
+ * it replaces, in its turn ({@link readReplacedFile}); nothing is written.
+ *
+ * @param repoPath - The local repository
+ * @param workspace - The workspace
+ * @returns The record, or null when there is none, it does not read as a
+ *   record, or its writer died before its final write; never throws
+ * @example
+ * const record = await readRackPlacement(repoPath, 'main');
+ * if (record !== null && record.runId === state.runId) draw(record);
+ */
+export async function readRackPlacement(repoPath: string, workspace: string): Promise<RackPlacementRecord | null> {
+  try {
+    const record = decodePlacementRecord(await readReplacedFile(join(repoPath, ...PLACEMENT_RECORD_DIR, placementRecordFile(workspace))));
+    if (record === null || record.final) return record;
+    const { pid, pidStartTime, bootId } = record.owner;
+    return await isProcessAlive(Number(pid), Number(pidStartTime), bootId) ? record : null;
+  } catch {
+    // No file (ENOENT), or one that cannot be read: no record
+    return null;
+  }
 }
 
 /** Prints what the run's rack work came to, when any went to a rack or came back from one. */
