@@ -20,12 +20,16 @@
  * in them together each day — and its row reads them a cell at a time, as its
  * bays read theirs (`planPagedUtilisation`).
  *
+ * A resource's own row takes a summary as a group's does (#1827): a press's
+ * row its utilisation a day, its steps beneath it the rows its jobs land on
+ * (`planPressUtilisation`).
+ *
  * @packageDocumentation
  */
 
-import { DateTimeType, DictType, East, IntegerType, StringType, StructType, example, none, some } from "@elaraai/east";
-import { Box, Format, Reactive, UIComponentType } from "@elaraai/east-ui";
-import { Data, Plan } from "@elaraai/e3-ui";
+import { DateTimeType, DictType, East, FloatType, IntegerType, SortedMap, StringType, StructType, compareFor, example, none, some, variant } from "@elaraai/east";
+import { Box, EventStateType, Format, Reactive, UIComponentType } from "@elaraai/east-ui";
+import { Data, Plan, Record, Schedule } from "@elaraai/e3-ui";
 import e3 from "@elaraai/e3";
 
 // ============================================================================
@@ -300,6 +304,122 @@ export const planPagedUtilisation = example({
                         })]),
                     }),
                 ]}
+                style={{ height: "fill" }} />
+            </Box>;
+        }}</Reactive>
+    )),
+    inputs: [],
+});
+
+// ============================================================================
+// The presses — each its utilisation a day, its steps, and the jobs on them
+// ============================================================================
+
+/** A step of a press's work — make-ready, printing, wash-up: a row its jobs land on. */
+export const PressStep = StructType({ name: StringType });
+/** A press: its name, the share of its hours it is busy each day, and its steps by key. */
+export const UtilisedPress = StructType({ name: StringType, utilisation: DictType(DateTimeType, FloatType), steps: DictType(StringType, PressStep) });
+/** The presses, by key. */
+export const UtilisedPresses = DictType(StringType, UtilisedPress);
+/** A job on one of a press's steps: when it runs, its press and its step, and its lifecycle. */
+export const PressStepJob = StructType({
+    title: StringType, start: DateTimeType, end: DateTimeType, press: StringType, step: StringType, state: EventStateType,
+});
+
+/** Every press's steps, in their keys' order. */
+const PRESS_STEPS = new Map([["make-ready", { name: "Make-ready" }], ["printing", { name: "Printing" }], ["wash-up", { name: "Wash-up" }]]);
+
+/** Two presses, read whole: each busy a share of its hours each day of the week from Monday 5 October 2026. */
+export const planUtilisedPresses = e3.record("plan_utilised_presses", UtilisedPresses, {
+    initial: new Map([
+        ["P1", { name: "Press A1", steps: PRESS_STEPS, utilisation: new SortedMap([
+            [new Date("2026-10-05T00:00:00Z"), 0.62], [new Date("2026-10-06T00:00:00Z"), 0.95], [new Date("2026-10-07T00:00:00Z"), 0.88],
+            [new Date("2026-10-08T00:00:00Z"), 0.71], [new Date("2026-10-09T00:00:00Z"), 0.54], [new Date("2026-10-10T00:00:00Z"), 0.0],
+            [new Date("2026-10-11T00:00:00Z"), 0.0],
+        ], compareFor(DateTimeType)) }],
+        ["P2", { name: "Press A2", steps: PRESS_STEPS, utilisation: new SortedMap([
+            [new Date("2026-10-05T00:00:00Z"), 0.4], [new Date("2026-10-06T00:00:00Z"), 0.45], [new Date("2026-10-07T00:00:00Z"), 0.92],
+            [new Date("2026-10-08T00:00:00Z"), 0.97], [new Date("2026-10-09T00:00:00Z"), 0.66], [new Date("2026-10-10T00:00:00Z"), 0.1],
+            [new Date("2026-10-11T00:00:00Z"), 0.0],
+        ], compareFor(DateTimeType)) }],
+    ]),
+});
+
+/** The presses' jobs, a record of their own: each on its press's step. */
+export const planPressStepJobs = e3.record("plan_press_step_jobs", DictType(StringType, PressStepJob), {
+    initial: new Map([
+        ["J-1", { title: "Market flyers", start: new Date("2026-10-05T06:00:00Z"), end: new Date("2026-10-05T08:00:00Z"), press: "P1", step: "make-ready", state: variant("actual", null) }],
+        ["J-2", { title: "Market flyers", start: new Date("2026-10-05T08:00:00Z"), end: new Date("2026-10-05T14:00:00Z"), press: "P1", step: "printing", state: variant("actual", null) }],
+        ["J-3", { title: "Market flyers", start: new Date("2026-10-05T14:00:00Z"), end: new Date("2026-10-05T15:00:00Z"), press: "P1", step: "wash-up", state: variant("actual", null) }],
+        ["J-4", { title: "Season programme", start: new Date("2026-10-06T06:00:00Z"), end: new Date("2026-10-06T18:00:00Z"), press: "P1", step: "printing", state: variant("confirmed", null) }],
+        ["J-5", { title: "Trail maps", start: new Date("2026-10-07T06:00:00Z"), end: new Date("2026-10-07T08:00:00Z"), press: "P2", step: "make-ready", state: variant("confirmed", null) }],
+        ["J-6", { title: "Trail maps", start: new Date("2026-10-07T08:00:00Z"), end: new Date("2026-10-08T12:00:00Z"), press: "P2", step: "printing", state: variant("confirmed", null) }],
+    ]),
+    mutations: (mutation) => ({
+        // The jobs' patch door: every Save commits through it.
+        patch: mutation.patch(),
+    }),
+});
+
+// ============================================================================
+// planPressUtilisation — a press's own row its utilisation, its steps beneath it
+// ============================================================================
+
+/**
+ * A resource's own row showing its utilisation (#1827): each press a
+ * resource (`Plan.series.resources`), folded to start, its own row its
+ * `summary` — the share of its hours it is busy each day, as a group's strip
+ * is — and beneath it a row for each of its steps, where its jobs land: each
+ * job on its press (`resource`), then on its step's row (`child`). The press's
+ * row is a group's row: its name, how many rows it holds, its strip while it
+ * is folded. No job lands on the press's own row, and none may: a row with a
+ * summary takes no event.
+ *
+ * No group wraps the press, and no one-entry collection of it hangs beneath one
+ * to give its jobs a resource to land beneath. A heat row in the press's
+ * `series` would be a row of its own beneath the press's, folding away with
+ * its steps.
+ */
+export const planPressUtilisation = example({
+    keywords: [
+        "Plan", "Plan.series.resources", "summary", "a resource's own row", "resource summary", "group's row", "utilisation",
+        "utilization", "how busy", "folded", "collapsed", "Plan.heatCells", "Plan.values", "Plan.children", "child", "child rows",
+        "rows beneath a resource", "steps", "presses", "jobs", "Schedule.events", "Format.Percent", "warnAt", "Data.bind",
+        "Record.bind", "e3.record", "#1827",
+    ],
+    description: "A resource's own row showing its utilisation — each press a resource (Plan.series.resources) whose own row takes a summary as a group's does (summary: Plan.heatCells(Plan.values(\"utilisation\", draw))), folded to start: its name, how many rows it holds, and its utilisation a day as a percent, ringed at 90%; beneath it a row for each of its steps, where its print jobs land, each on its press and then its step's row (child: { field, of }) — no group around the press, and no job on its own row",
+    fn: East.function([], UIComponentType, (_$) => (
+        <Reactive>{$ => {
+            // The presses read whole, and their jobs, a record of their own bound with its patch door.
+            const presses = $.let(Data.bind(planUtilisedPresses));
+            const jobs = $.let(Record.bind(planPressStepJobs));
+            return <Box width="100%" height="440px"><Plan id="planPressUtilisation" data={presses}
+                axis={Plan.axis({
+                    window: { min: new Date("2026-10-05T00:00:00Z"), max: new Date("2026-10-12T00:00:00Z") },
+                    resolution: "day", now: new Date("2026-10-07T09:00:00Z"),
+                })}
+                series={[
+                    // Each press a resource, folded to start: its own row its utilisation a day, a group's strip.
+                    Plan.series.resources(UtilisedPress, {
+                        key: "presses", title: "Presses", icon: "print", label: (press) => press.name, collapsed: true,
+                        summary: Plan.heatCells(
+                            Plan.values("utilisation", (share) => ({ value: some(share) })),
+                            { min: 0, max: 1, warnAt: 0.9, format: Format.Percent({ maximumFractionDigits: 0n }) },
+                        ),
+                        // Beneath each press, a row for each of its steps: the rows its jobs land on.
+                        children: Plan.children("steps", [Plan.series.resources(PressStep, {
+                            key: "press_steps", title: "Steps", label: (step) => step.name,
+                        })]),
+                    }),
+                ]}
+                // Each job on its press, then on its step's row beneath it: never on the press's own row.
+                events={{
+                    job: Schedule.events(jobs, {
+                        name: "Print job", icon: "file-lines", title: "title", start: "start", end: "end", state: "state",
+                        resource: { field: "press", of: "presses" },
+                        child: { field: "step", of: "press_steps" },
+                    }),
+                }}
                 style={{ height: "fill" }} />
             </Box>;
         }}</Reactive>

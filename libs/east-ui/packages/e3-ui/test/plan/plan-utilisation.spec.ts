@@ -13,12 +13,16 @@
  * page at a time, never whole. What they draw, on e3 — each store's folded
  * row its bays' pallets over the pallets they hold, not the mean of their
  * fills — is e3-ui-components' (`plan/frame/plan-utilisation-examples`).
+ *
+ * And the presses (#1827): each job on a step its press holds, and the Plan
+ * over them, whose rows `plan-resources.spec.ts` holds to the first cut.
  */
 
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { DateTimeType, East, IntegerType, compareFor, decodeBeast2For, encodeBeast2For, equalFor, type EastIR } from "@elaraai/east";
 import { UIComponentType } from "@elaraai/east-ui";
+import { TreePathType } from "@elaraai/e3-types";
 import { deriveManifest } from "@elaraai/e3-ui/internal";
 import * as ex from "./plan-utilisation.examples.js";
 
@@ -84,6 +88,27 @@ describe("the Plan over them", () => {
         assert.equal(manifest.paths.length, 0, "the Plan never reads the stores whole");
         assert.deepEqual(manifest.records, []);
         const component = (ex.planPagedUtilisation.fn.toIR() as EastIR<[], typeof UIComponentType>).compile([])();
+        assert.equal(decodeBeast2For(UIComponentType)(encodeBeast2For(UIComponentType)(component)).type, component.type);
+    });
+});
+
+describe("the presses, each its own row its utilisation (#1827)", () => {
+    test("each job is on a press the record holds, and on a step that press holds: the rows it lands on", () => {
+        const presses = ex.planUtilisedPresses.default!;
+        for (const [key, job] of ex.planPressStepJobs.default!) {
+            const press = presses.get(job.press);
+            assert.ok(press !== undefined, `${key}: its press`);
+            assert.ok(press.steps.has(job.step), `${key}: its step`);
+        }
+        for (const press of presses.values()) assert.equal(press.utilisation.size, 7, `${press.name}: a share a day of the week`);
+    });
+
+    test(ex.planPressUtilisation.description, () => {
+        const manifest = deriveManifest(ex.planPressUtilisation.fn);
+        // The presses and their jobs are read whole, never a page at a time.
+        assert.ok(manifest.paths.some((path) => equalFor(TreePathType)(path, ex.planUtilisedPresses.path)), "the presses read whole");
+        assert.equal(manifest.pages.length, 0, "the Plan reads no page of the presses or the jobs");
+        const component = (ex.planPressUtilisation.fn.toIR() as EastIR<[], typeof UIComponentType>).compile([])();
         assert.equal(decodeBeast2For(UIComponentType)(encodeBeast2For(UIComponentType)(component)).type, component.type);
     });
 });

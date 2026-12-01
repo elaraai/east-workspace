@@ -1136,11 +1136,16 @@ export interface PlanViewsSeriesConfig<
  * @typeParam CU - One step-down's reads, as `children` gives it
  * @typeParam CF - The folds of its cells, by collection
  * @typeParam CS - Several step-downs' reads, in order
+ * @typeParam KS - The axis kind its `summary` cells ride
+ * @typeParam US - What its `summary` reads
+ * @typeParam FO - How a bucket folds its summary cells
+ * @typeParam A - Its `summaryAggregate`, as written
  */
 export interface PlanResourcesSeriesConfig<
     R extends EastType, KT extends EastType = StringType, CT extends PlanTreeField<R> = never,
     VF extends PlanVariantField<R> = never, VT extends PlanCaseTag<R, VF> = never,
     CU = unknown, CF = unknown, CS extends readonly unknown[] = never,
+    KS extends PlanAxisKindLiteral = never, US = unknown, FO extends PlanFoldLiteral | undefined = undefined, A extends PlanAggregateLiteral = never,
 > extends PlanSeriesIdentity {
     /** The East type of the entries' keys, as the accessors receive them (default `StringType`): what an event's `resource` field holds. */
     keyType?: KT;
@@ -1180,6 +1185,24 @@ export interface PlanResourcesSeriesConfig<
     rollup?: SubtypeExprOrValue<PlanRollupType> | PlanRollupLiteral;
     /** Whether a resource with rows beneath it starts folded — a constant, or per entry. */
     collapsed?: boolean | PlanAccessor<R, BooleanType, KT, PlanCaseValue<R, VF, VT>>;
+    /**
+     * The resource's own row's strip (#1827), as a group's `summary` is: its cells — `Plan.heatCells(Plan.values(field,
+     * draw))`, or a function of the row — drawn on its row while it is folded; exclusive with `summaryAggregate`. Its row
+     * is then a group's row — its band, its name, how many rows it holds, its strip — over the rows beneath it.
+     *
+     * @remarks
+     * A row with a summary takes no event: every event kind whose `resource.of` names the series names a `child` too,
+     * landing on the rows beneath each resource, and a kind's `child` names no series with one. Any other use is refused
+     * as the Plan is built — how a row draws its events and a summary together is #1789's to settle — and so are `lanes`
+     * beside it. A heat row in `series` is not this: it is a row of its own beneath the resource's, which folds away
+     * with the rows beneath it.
+     */
+    summary?: PlanKindedAccessor<R, PlanHeatCellsInput<KS>, KT, PlanCaseValue<R, VF, VT>> | PlanValuesUse<"heat", R, KS, US, FO>;
+    /**
+     * The strip of the resource's own row worked out from the heat cells of the rows beneath it (#1827), as a group's
+     * `summaryAggregate` is — `"mean"` / `"max"` / `"sum"`; exclusive with `summary`, and taken where `summary` is.
+     */
+    summaryAggregate?: SubtypeExprOrValue<PlanAggregateType> | A;
 }
 
 /** Whether a variant's cases are an Option's. */
@@ -1258,6 +1281,10 @@ export type PlanKindsCase<R extends EastType, KT extends EastType, V extends Eas
         row: false;
         /** The resource's name: unread, its row not being drawn. */
         label?: PlanCaseAccessor<R, StringType, KT, V>;
+        /** None: a summary draws on the case's own row, which is not drawn. */
+        summary?: undefined;
+        /** None: a summary draws on the case's own row, which is not drawn. */
+        summaryAggregate?: undefined;
     }
 );
 
@@ -1306,6 +1333,14 @@ export interface PlanKindsCaseOptions<R extends EastType, KT extends EastType, V
     rollup?: SubtypeExprOrValue<PlanRollupType> | PlanRollupLiteral;
     /** Whether a resource with rows beneath it starts folded — a constant, or per entry. */
     collapsed?: boolean | PlanCaseAccessor<R, BooleanType, KT, V>;
+    /**
+     * Its resources' own rows' strip (#1827), as a resources series' `summary` is: `Plan.heatCells(Plan.values(field,
+     * draw))`, or a function of the row handed the case's value — each row then a group's row over the rows beneath it,
+     * on which no event lands directly; exclusive with `summaryAggregate`.
+     */
+    summary?: PlanKindedAccessor<R, PlanHeatCellsInput<PlanAxisKindLiteral>, KT, V> | PlanValuesUse<"heat", R, PlanAxisKindLiteral, unknown, PlanFoldLiteral | undefined>;
+    /** Its resources' own rows' strip worked out from the rows beneath each (#1827); exclusive with `summary`. */
+    summaryAggregate?: SubtypeExprOrValue<PlanAggregateType> | PlanAggregateLiteral;
 }
 
 /**
@@ -1531,6 +1566,8 @@ export interface PlanLanding {
     readonly series: readonly string[];
     /** Whether its own row is drawn: a case with `row: false` draws none, so nothing lands on it (U2). */
     readonly row: boolean;
+    /** Whether its own row draws a summary, a group's row (#1827): no event lands on it directly. Left out, none. */
+    readonly summary?: boolean;
 }
 
 /**
@@ -3599,6 +3636,10 @@ type AnyLandingConfig = Omit<PlanResourcesSeriesConfig<EastType, EastType>, "chi
  * the events of those beneath it. A gesture on one of its series' rows is
  * written by that series, at any depth of the tree.
  *
+ * Given a `summary` or a `summaryAggregate` (#1827), its row is a group's row
+ * instead, its strip read as a group's is: a row no event lands on directly,
+ * which the Plan holds its event kinds to as it is built.
+ *
  * Step-downs (#1541, U2) follow its `series` instead of a tree: each one's
  * child rows, laid out by its own series under the landing row, as a `views`'
  * are — a resources series among them the rows an event kind's `child` lands
@@ -3630,6 +3671,23 @@ function landingSpec(rowType: EastType, cfg: AnyLandingConfig, members: readonly
     if (tree !== undefined) checkTree(rowType, tree, where);
     // `row: false` (#1541, U2): the entry's own row is not drawn, and its series and children stand at its level.
     const drawn = cfg.row !== false;
+    // Its own row's strip (#1827), read as a group's is: the row is then a group's, on which no event lands directly — the
+    // Plan holds its event kinds to that as it is built.
+    const summarised = cfg.summary !== undefined || cfg.summaryAggregate !== undefined;
+    if (cfg.summary !== undefined && cfg.summaryAggregate !== undefined) {
+        throw new Error(
+            `${where}: give \`summary\` (explicit strip cells) OR \`summaryAggregate\` (cells derived from the rows beneath it) — ` +
+            "its row shows one or the other");
+    }
+    if (summarised && !drawn) {
+        throw new Error(`${where}: a summary is drawn on the resource's own row, and its row is not drawn (row: false) — draw the row, or leave the summary out`);
+    }
+    if (summarised && cfg.lanes !== undefined) {
+        throw new Error(`${where}: lanes are where events land on the resource's own row, and a row with a summary takes no event ` +
+            "(#1789) — leave `lanes` out, or the summary");
+    }
+    const summary = consumerField(rowType, cfg.summary, "heat", where, "summary");
+    const declared = summarised && summary === undefined ? groupSummary(undefined, cfg.summaryAggregate, where) : undefined;
     const host = cfg.children === undefined || tree !== undefined ? undefined : dataSpec(rowType, {
         key: cfg.key, title: cfg.title, label: () => "",
         ...(cfg.keyType !== undefined ? { keyType: cfg.keyType } : {}),
@@ -3661,11 +3719,16 @@ function landingSpec(rowType: EastType, cfg: AnyLandingConfig, members: readonly
                     ...(cfg.sub !== undefined ? { sub: cfg.sub(entry, key) } : {}),
                     ...(cfg.value !== undefined ? { value: cfg.value(entry, key) } : {}),
                 }),
-                // Its tiles' lanes, where it declares them: every one drawn from the start. Otherwise the row of bars the
-                // Plan fills, or leaves empty.
-                kind: cfg.lanes !== undefined
-                    ? bucketsKind({ lanes: cfg.lanes(entry, key), events: [] })
-                    : spanKind({ runs: [] }, bands),
+                // A group's row, where it declares a summary (#1827): its strip, the cells it gives or the aggregate it
+                // declares. Else its tiles' lanes, where it declares them: every one drawn from the start. Otherwise the row
+                // of bars the Plan fills, or leaves empty.
+                kind: summarised
+                    ? groupKind(declared ?? East.value(
+                        variant("cells", East.value(summary!.at(entry, key, value) as SubtypeExprOrValue<PlanHeatCellsType>, PlanHeatCellsType)),
+                        PlanGroupSummaryType))
+                    : cfg.lanes !== undefined
+                        ? bucketsKind({ lanes: cfg.lanes(entry, key), events: [] })
+                        : spanKind({ runs: [] }, bands),
                 collapsed,
                 ...(cfg.status !== undefined ? { status: cfg.status(entry, key) } : {}),
                 ...(cfg.expand !== undefined ? { expand: cfg.expand(entry, key) } : {}),
@@ -3781,7 +3844,8 @@ function landingSpec(rowType: EastType, cfg: AnyLandingConfig, members: readonly
         nested: host === undefined ? memberSpecs : [...memberSpecs, ...host.nested],
         nests: cfg.children !== undefined,
         charts,
-        reads: [],
+        // Its summary's read, as a group's (#1827).
+        reads: summary?.reads ?? [],
         // Its series read its own entries; its tree's field is more of them, and its step-downs' are the envelope's (#1435).
         nest: {
             rowType,
@@ -3790,13 +3854,14 @@ function landingSpec(rowType: EastType, cfg: AnyLandingConfig, members: readonly
             tree,
             steps: host?.nest!.steps ?? [],
             members: memberSpecs,
-            aggregate: undefined,
+            // Its strip derives the numbers of the rows beneath it by its summaryAggregate, as a group's does (#1827).
+            aggregate: cfg.summaryAggregate !== undefined ? tagOf(cfg.summaryAggregate, "mean") : undefined,
             subtotalsOwn: false,
             rollup: tree !== undefined ? tagOf(cfg.rollup, "union") : undefined,
         },
         landing: {
             key: cfg.key, title: cfg.title, icon: cfg.icon, keyType: cfg.keyType ?? StringType, rowType, lanes: cfg.lanes !== undefined,
-            series: memberSpecs.map((m) => m.key), row: drawn,
+            series: memberSpecs.map((m) => m.key), row: drawn, summary: summarised,
         },
         emitter(collection, at) {
             return emitters.get(collection, () => {
@@ -5296,6 +5361,12 @@ const LANDING_LABEL = "`label` is the resource's name in the gutter, a function 
  * same way: a gesture on one of its series' rows writes that row's entry,
  * through the Plan's `record`.
  *
+ * Given a `summary` or a `summaryAggregate` (#1827), each resource's own row
+ * is a group's row over the rows beneath it — its strip read as a group's is —
+ * on which no event lands directly: every kind naming the series names a
+ * `child` too, landing on the rows beneath. The page needs no group around the
+ * resource to draw its strip.
+ *
  * @typeParam R - The entry type
  * @typeParam K - The union of its series' axis kinds (inferred; `never` when all are erased)
  * @typeParam KT - The entries' key type: what an event's resource field holds
@@ -5306,25 +5377,31 @@ const LANDING_LABEL = "`label` is the resource's name in the gutter, a function 
  * @typeParam CU - One step-down's reads, as `children` gives it
  * @typeParam CF - The folds of its cells, by collection
  * @typeParam CS - Several step-downs' reads, in order
+ * @typeParam KS - The axis kind its `summary` cells ride
+ * @typeParam US - What its `summary` reads
+ * @typeParam FO - How a bucket folds its summary cells
+ * @typeParam A - Its `summaryAggregate`, as written
  * @param rowType - The entry type
- * @param config - Its name, gutter, lanes, series, and its tree or step-downs ({@link PlanResourcesSeriesConfig})
- * @returns A series value, branded with its series' kinds and what they and its children read
- * @throws {Error} Naming the option: a series that is no row over the resource's own row, or a `children` that is
- *   neither a Dict field of its rows holding more of them nor `Plan.children(field, [series…])` step-downs
+ * @param config - Its name, gutter, lanes, series, summary, and its tree or step-downs ({@link PlanResourcesSeriesConfig})
+ * @returns A series value, branded with its series' and its summary's kinds and what they and its children read
+ * @throws {Error} Naming the option: a series that is no row over the resource's own row, a `children` that is
+ *   neither a Dict field of its rows holding more of them nor `Plan.children(field, [series…])` step-downs, and a
+ *   `summary` beside a `summaryAggregate`, beside `lanes`, or on a row not drawn
  */
 export function createSeriesResources<
     R extends EastType, K extends PlanAxisKindLiteral = never, KT extends EastType = StringType,
     const S extends readonly unknown[] = never, CT extends PlanTreeField<R> = never,
     VF extends PlanVariantField<R> = never, VT extends PlanCaseTag<R, VF> = never,
     CU = unknown, CF = unknown, CS extends readonly unknown[] = never,
+    KS extends PlanAxisKindLiteral = never, US = unknown, FO extends PlanFoldLiteral | undefined = undefined, A extends PlanAggregateLiteral = never,
 >(
     rowType: R,
-    config: PlanResourcesSeriesConfig<R, KT, CT, VF, VT, CU, CF, CS> & { readonly series?: S & readonly PlanSeriesValue<K>[] },
-): PlanSeriesValue<K, PlanReadsNormal<([S] extends [never] ? unknown : PlanIntersect<PlanReadsOfSeries<S[number]>>) & PlanChildrenReads<CT, CU, CF, CS>>> {
+    config: PlanResourcesSeriesConfig<R, KT, CT, VF, VT, CU, CF, CS, KS, US, FO, A> & { readonly series?: S & readonly PlanSeriesValue<K>[] },
+): PlanSeriesValue<K | KS, PlanReadsNormal<([S] extends [never] ? unknown : PlanIntersect<PlanReadsOfSeries<S[number]>>) & US & PlanChildrenReads<CT, CU, CF, CS, A>>> {
     const given = config as unknown as AnyLandingConfig & { readonly series?: readonly PlanSeriesValue<PlanAxisKindLiteral>[] };
     const cfg = casedConfig(rowType, given, `Plan.series.resources "${given.key}"`);
     const spec = landingSpec(rowType, cfg, cfg.series ?? []);
-    return seriesValue(rowType, cfg.keyType, spec, cfg) as PlanSeriesValue<K, PlanReadsNormal<([S] extends [never] ? unknown : PlanIntersect<PlanReadsOfSeries<S[number]>>) & PlanChildrenReads<CT, CU, CF, CS>>>;
+    return seriesValue(rowType, cfg.keyType, spec, cfg) as PlanSeriesValue<K | KS, PlanReadsNormal<([S] extends [never] ? unknown : PlanIntersect<PlanReadsOfSeries<S[number]>>) & US & PlanChildrenReads<CT, CU, CF, CS, A>>>;
 }
 
 /**
@@ -5340,7 +5417,9 @@ export function createSeriesResources<
  * tree as every series' is: `resource.of`, `hidden` and the Series tab name a
  * case by it. Every accessor of a case is handed the case's value after the
  * row and its key: `(row, key, value)`. A case's `match` narrows its entries
- * further, by that value.
+ * further, by that value. A case's `summary` or `summaryAggregate` draws its
+ * resources' own rows as a resources series' does (#1827): a group's row each,
+ * on which no event lands directly.
  *
  * @typeParam R - The entry type
  * @typeParam F - The variant field
@@ -5409,6 +5488,9 @@ export function createSeriesKinds<
             ...(c.children !== undefined ? { children: c.children } : {}),
             ...(c.row === false ? { row: false as const } : {}),
             ...(c.rollup !== undefined ? { rollup: c.rollup } : {}),
+            // Its own row's strip (#1827): a function of the row handed the case's value, or a read of the row's own values.
+            ...(c.summary !== undefined ? { summary: typeof c.summary === "function" ? over(c.summary as never) : c.summary } : {}),
+            ...(c.summaryAggregate !== undefined ? { summaryAggregate: c.summaryAggregate } : {}),
             ...(c.collapsed !== undefined ? { collapsed: typeof c.collapsed === "boolean" ? c.collapsed : over(c.collapsed)! } : {}),
         } as AnyLandingConfig;
         return { tag, spec: landingSpec(rowType, cfg, c.series ?? []) };

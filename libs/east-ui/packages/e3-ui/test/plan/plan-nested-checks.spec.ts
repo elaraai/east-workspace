@@ -171,6 +171,30 @@ describe("A Plan over paged rows, held to their nested series index as it is bui
             'week up — declare tile: "day", or drop "auto" from the axis\'s resolutions', ["auto"]);
     });
 
+    /** The ledgers as resources, each one's own row its measures' readings by its strip's aggregate, as a group's (#1827). */
+    const ledgerResources = (aggregate: "sum" | "mean", fold: "sum" | "mean"): PlanSeriesValue[] => [Plan.series.resources(ex.NestedLedger, {
+        key: "ledgers", title: "Ledgers", label: (l) => l.name, summaryAggregate: aggregate,
+        children: Plan.children("measures", [Plan.series.heat(ex.NestedMeasure, {
+            key: "readings", title: "Readings", label: (m) => m.name,
+            cells: Plan.heatCells(Plan.values("readings", (v) => ({ value: some(v) })), { fold }),
+        })]),
+    })] as unknown as PlanSeriesValue[];
+
+    test("holds a resource's own row's strip to the index as a group's (#1827): its read as declared, its aggregate a rollup it keeps", () => {
+        admittedBoth([Plan.series.resources(Machine, {
+            key: "presses", title: "Presses", label: (m) => m.name, summary: Plan.heatCells(Plan.values("load", (pct) => ({ value: some(pct) }))),
+        })] as unknown as PlanSeriesValue[], machines);
+        refusedBoth([Plan.series.resources(Machine, {
+            key: "presses", title: "Presses", label: (m) => m.name, summary: Plan.heatCells(Plan.values("alarms", () => ({ value: some(1.0) }))),
+        })] as unknown as PlanSeriesValue[], machines,
+        'Plan: series "presses" reads "alarms" as values, and "machines_in_time" declares it items({ at: "at" }) — read it with ' +
+            'Plan.items("alarms", { at: "at" }, draw)');
+        admittedBoth(ledgerResources("sum", "sum"), ledgers, ["week", "month"]);
+        refusedBoth(ledgerResources("mean", "mean"), ledgers,
+            'Plan: series "readings" subtotals "measures.readings" by mean, and "ledgers_in_time" keeps it by sum — add the rollup: ' +
+            'index.nestedSeries.values({ rollup: ["sum", "mean"] }), or subtotal it by sum');
+    });
+
     /** The ledgers a table, subtotalling its measures' readings by its aggregate: their cells folding as the row declares, by their sum. */
     const ledgerTable = (aggregate: "sum" | "mean"): PlanSeriesValue[] => [Plan.series.table(ex.NestedLedger, {
         key: "ledgers", title: "Ledgers", label: (l) => l.name, aggregate,
