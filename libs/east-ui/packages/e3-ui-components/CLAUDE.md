@@ -2160,7 +2160,16 @@ window through the seam with what it read:
   itself, as it does for event kinds past the cap (#1799, above): the rows
   shade there. Where the axis offers none, the rows are hatched, and the
   frame's one line says there are too many items to show
-  (`data-plan-banner="over"`).
+  (`data-plan-banner="over"`). A row shaded stays the row it was (#1828,
+  e3-ui's `planNestedShaded`): a group's band keeps its height, its name and
+  its count, the shading its strip's cells — a heat row in its place stood
+  taller than the band, so every row of the view moved each time a series
+  crossed the cap, as a hall was opened or a scroll brought more of its rows
+  into view. And a row of a series that shades its values folded keeps what its
+  own heat declares: the scale's `min` and `max`, its `warnAt` ring and its
+  `format`, so an occupancy out of 100 reads the same number on the same depth
+  either side of the cap; what it leaves out is the shading's own, from 0 to
+  the series' largest value held, printed compact.
 - **What it hands on.** The cells, encoded as the binding's fill takes them;
   the shading; each parent's subtotals by row key, which `derivePlan` draws in
   place of its children's, unfolded; a version the canvas's paged source names
@@ -2168,7 +2177,10 @@ window through the seam with what it read:
   rows waiting on it — each row with a run not held, as a pan, a zoom, a
   scroll or a commit asks — which draw one skeleton bar across their plot as a
   paged kind's unread rows do (the plot busy, #1398 CL2, a card's body too;
-  #1764) until their cells land: never a blank plot that fills. The frame
+  #1764) until their cells land: never a blank plot that fills. A folded
+  group's band waiting on its strip draws the bar across its band too
+  (`GroupRow`'s `unread`): an open band, and one whose group declares no
+  summary, has no strip to wait for, and draws none. The frame
   waits on them as on any read its view waits for — main busy, the footer's
   line saying so, the bar shown on the reveal clock: the rows in view the
   canvas reports at rest, or, narrow, the
