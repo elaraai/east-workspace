@@ -51,12 +51,12 @@ export function useSheetGestures(host: SheetHost, sheetDecode: SheetDecode, shee
     } = sheetDecode;
     const {
         canEdit, childField, dispatchStore, draftType, editingState, locked, mintAmong, recordGesture, rows, runLayout, session,
-        store, takenKeys, ui,
+        sourceRows, store, takenKeys, ui,
     } = sheetSession;
     // Where a row a gesture made stands now: stable, so the ring's placing below runs as the rows move, never each draw.
     const { under } = editingState;
     const { endPosition, rowAt, rowOf, rowSpace } = sheetBody;
-    const { ctxRef, dispatch, uiRef } = sheetMachine;
+    const { ctxRef, dispatch, rowSpaceSlots, seenRows, uiRef } = sheetMachine;
     const { failed } = sheetWrites;
     const { cardRef, runEffects, setScrollTarget } = sheetEffects;
     const pendingHistoryAction = useRef<HistoryAction | undefined>(undefined);
@@ -206,6 +206,11 @@ export function useSheetGestures(host: SheetHost, sheetDecode: SheetDecode, shee
             return;
         }
         pendingInsertFocus.current = undefined;
+        // The ring and the editor land in these rows: nothing follows them here from the rows before the gesture
+        // (east-workspace#1834). A gesture that put a row under another key (`rowKey`) has the rows' change follow every
+        // place from the layout it last saw — where a new row standing first, as an empty key builds, left the row it
+        // stands before at this index, so the editor went to that row.
+        seenRows.current = { source: sourceRows, slots: rowSpaceSlots };
         const item = rowAt(r);
         // The view on the row, whatever the ring does: a row put where the ring stood — the ring keeps its place as the
         // sheet's own rows move under it — leaves the ring no move to make, and so no scroll of its own to ask for. A
@@ -239,7 +244,7 @@ export function useSheetGestures(host: SheetHost, sheetDecode: SheetDecode, shee
         const driverC = columns.list.findIndex(col => col.editable && col.key === driverColumn);
         const c = item?.kind === "group" ? 0 : driverC >= 0 ? driverC : Math.max(0, columns.list.findIndex(col => col.editable));
         dispatch({ t: "cell.dbl", r, c });
-    }, [rows, rowOf, rowAt, columns, driverColumn, dispatch, ctxRef, uiRef, rowSpace, setScrollTarget, runEffects, under]);
+    }, [rows, rowOf, rowAt, columns, driverColumn, dispatch, ctxRef, uiRef, rowSpace, setScrollTarget, runEffects, under, seenRows, sourceRows, rowSpaceSlots]);
     return { actedRef, anchorFor, insertWhenClosed, onHistoryAction, onInsert, onRowDiscard, pendingInsertFocus };
 }
 

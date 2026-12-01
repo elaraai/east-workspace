@@ -15,7 +15,10 @@
  * refused, the rack marked where it stands, again each time; and a rack stored
  * apart from the key its row builds stays where it is until its code changes.
  * A rack moved and then discarded is one change dropped; moved, it is the rack
- * it was, edited, and one change pending.
+ * it was, edited, and one change pending. And the editor Add opens is in the
+ * rack it drafts, standing first under the key its empty code builds — never
+ * in the rack after it, whose code what is typed would change
+ * (east-workspace#1834).
  */
 
 import { describe, expect, test } from "vitest";
@@ -137,6 +140,25 @@ describe("a record whose rows' keys are built from them", () => {
         const saved = await h.read(racks);
         expect(rackEqual(saved.get("R-3")!, { code: "R-3", bay: "Dock" }), printRacks(saved)).toBe(true);
         await waitFor(() => expect(ids(c)).toEqual(["OLD", "R-1", "R-2", "R-3"]));
+    });
+
+    test("east-workspace#1834 — the editor Add opens is in the rack it drafts, standing first under the key its empty code builds — never in the rack after it — and what is typed there is the new rack's code", async () => {
+        const { container: c } = await h.mount({ fn: racksKeyed }, { storageKey: "record-built-key-add-editor" });
+        expect(ids(c)).toEqual(["OLD", "R-1", "R-2"]);
+        await add(c);
+        expect(ids(c)).toEqual(["", "OLD", "R-1", "R-2"]);
+        // The editor is open in the new rack's row: the rows' change, a rack put under the key its row builds, moved it
+        // onto the rack after it, as though it were placed in the rows before the Add.
+        const editor = document.activeElement as HTMLInputElement;
+        expect([editor.tagName, editor.closest('[data-slot="row"]')?.getAttribute("data-row-id")]).toEqual(["INPUT", ""]);
+        await act(async () => {
+            fireEvent.change(editor, { target: { value: "R-3" } });
+            fireEvent.keyDown(editor, { key: "Enter" });
+        });
+        await settle();
+        // The new rack has its code, and the rack stored first keeps its own.
+        expect(ids(c)).toEqual(["OLD", "R-1", "R-2", "R-3"]);
+        expect([cell(c, "R-3", "code"), cell(c, "R-3", "bay"), cell(c, "OLD", "code")]).toEqual(["R-3", "Dock", "R-9"]);
     });
 
     test("ruling 1 — a code typed over moves its rack under the key it builds; a code another rack has is refused, saying so in the danger tone, the rack marked where it stands; a rack stored apart from the key its row builds stays until its code changes", async () => {
