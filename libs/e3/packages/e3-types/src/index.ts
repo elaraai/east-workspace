@@ -373,6 +373,37 @@ export {
   type DatasetTypeMismatch,
 } from './dataset-type.js';
 
+// A dataset's batch reads: each batch's request body, and the answers whose
+// type the dataset's does not decide
+export {
+  DatasetRunType,
+  type DatasetRun,
+  DatasetKeySearchType,
+  type DatasetKeySearchValue,
+  DatasetFindKeysRequestType,
+  type DatasetFindKeysRequestValue,
+  DatasetKeyFoundType,
+  type DatasetKeyFound,
+  DatasetFindKeysAnswerType,
+  type DatasetFindKeysAnswer,
+  DatasetRowsKeysOfType,
+  type DatasetRowsKeysOfValue,
+  DatasetRowsRequestType,
+  type DatasetRowsRequestValue,
+  DatasetRunsRequestType,
+  type DatasetRunsRequestValue,
+  DatasetPlaceRequestType,
+  type DatasetPlaceRequestValue,
+  DatasetPlaceSegmentType,
+  type DatasetPlaceSegment,
+  DatasetPlaceAnswerType,
+  type DatasetPlaceAnswer,
+  DatasetWithinRequestType,
+  type DatasetWithinRequestValue,
+  DatasetWithinAnswerType,
+  type DatasetWithinAnswer,
+} from './dataset-batch.js';
+
 // Wire format constants
 export { BEAST2_CONTENT_TYPE } from './constants.js';
 

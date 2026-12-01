@@ -38,7 +38,7 @@ import { RecordSliceStateType, Slice, type RecordSliceWhereType } from "@elaraai
 import { StateRuntime, editingMessages, formatters } from "@elaraai/east-ui-components";
 import { Data, Flowchart } from "@elaraai/e3-ui/internal";
 import * as ex from "@elaraai/e3-ui/examples/flowchart/flowchart";
-import type { E3Request } from "../e3-web.test-utils.js";
+import { batchBodyOf, type E3Request } from "../e3-web.test-utils.js";
 import { programOf, reloadPage, slot } from "../e3-web-mount.test-utils.js";
 import { countBuilds } from "../shared/builds.test-utils.js";
 import { act, flowchartHarness, press, settle } from "./flowchart.test-utils.js";
@@ -92,8 +92,7 @@ async function narrow(rail: string, source: string, next: Where): Promise<void> 
 const whereOf = (rail: string, source: string): Where => decodeBeast2For(RecordSliceStateType)(StateRuntime.getStore().read(`${rail}.${source}`)!).where;
 
 /** A read by key's body, as the request log holds it: the keys it reads, each as East prints it, in East's order. */
-const keysOf = (request: E3Request): string[] =>
-    [...((JSON.parse(new TextDecoder().decode(request.body)) as { keys?: string[] }).keys ?? [])].sort(compareString);
+const keysOf = (request: E3Request): string[] => [...(batchBodyOf(request).keys ?? [])].sort(compareString);
 
 // ── Reading the flowchart ─────────────────────────────────────────────────
 

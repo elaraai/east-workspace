@@ -29,8 +29,12 @@
  * @packageDocumentation
  */
 
-import { none, some } from "@elaraai/east";
-import { workspaceRecordMutate } from "@elaraai/e3-api-client";
+import { decodeBeast2For, none, some } from "@elaraai/east";
+import { workspaceRecordMutate, type DatasetKeySearch } from "@elaraai/e3-api-client";
+import {
+    DatasetFindKeysRequestType, DatasetPlaceRequestType, DatasetRowsRequestType, DatasetRunsRequestType, DatasetWithinRequestType,
+    pathToString, type DatasetRun,
+} from "@elaraai/e3-types";
 import type { WebE3 } from "@elaraai/e3-web";
 
 /** What a spec sets on the window, before the page loads, to install the hook: `true`. */
@@ -85,6 +89,26 @@ export interface FaultMatch {
 /** How a fault answers: as e3 answers a failure — its HTTP status, its error's type and message — or as a network fails. */
 export type FaultFailure = { readonly status?: number; readonly type?: string; readonly message?: string } | "network";
 
+/**
+ * What a batch read's body asks, decoded from the beast2 e3's client sends
+ * (e3-types' `dataset-batch`) into plain data a spec reads across the page's
+ * boundary, its runs as `[row, count]` and its numbers as numbers: a search
+ * batch's `queries`; a read of rows' `keys`, or the `keysOf` that name them
+ * (the record's path as a status names it, `.records.x`); a read of runs'
+ * `runs`; a placement's `index`, `runs`, `offset` and `limit`; a membership
+ * read's `index`, `runs` and `keys`. Each field the body does not carry is
+ * absent.
+ */
+export interface FaultBatchBody {
+    readonly queries?: readonly DatasetKeySearch[];
+    readonly keys?: readonly string[];
+    readonly keysOf?: { readonly path: string; readonly index: string; readonly hash: string; readonly runs: readonly [number, number][] };
+    readonly runs?: readonly [number, number][];
+    readonly index?: string;
+    readonly offset?: number;
+    readonly limit?: number;
+}
+
 /** One request the page made of its e3, as the hook logged it. */
 export interface FaultRequest {
     readonly kind: FaultKind;
@@ -92,8 +116,8 @@ export interface FaultRequest {
     readonly method: string;
     /** Whether its caller gave it up. */
     readonly aborted: boolean;
-    /** What a batch read sent, the JSON naming what it reads — its keys, or the runs that name them; none for any other request. */
-    readonly body: string | undefined;
+    /** What a batch read's body asks — its keys, or the runs that name them; none for any other request. */
+    readonly body: FaultBatchBody | undefined;
 }
 
 /** The hook's controls, on the window once it is installed. */
@@ -158,11 +182,65 @@ interface Logged {
     readonly dataset: string | undefined;
     readonly method: string;
     readonly signal: AbortSignal;
-    readonly body: string | undefined;
+    /** A batch read's body as it was sent, decoded only as a spec asks for the log. */
+    readonly body: Uint8Array | undefined;
 }
 
-/** The kinds of a batch read: a POST whose JSON body names what it reads. */
+/** The kinds of a batch read: a POST whose beast2 body names what it reads. */
 const BATCHES: readonly FaultKind[] = ["find", "rows", "runs", "place", "within"];
+
+const decodeFindKeysRequest = decodeBeast2For(DatasetFindKeysRequestType);
+const decodeRowsRequest = decodeBeast2For(DatasetRowsRequestType);
+const decodeRunsRequest = decodeBeast2For(DatasetRunsRequestType);
+const decodePlaceRequest = decodeBeast2For(DatasetPlaceRequestType);
+const decodeWithinRequest = decodeBeast2For(DatasetWithinRequestType);
+
+/** Runs as a batch's body carries them, as `[row, count]`. */
+const runPairs = (runs: readonly DatasetRun[]): [number, number][] => runs.map((run) => [Number(run.row), Number(run.count)]);
+
+/**
+ * What a batch read's body asks, decoded by the batch its kind names.
+ *
+ * @param kind - The batch's kind
+ * @param body - Its body, beast2 of the batch's request type
+ * @returns What it asks
+ */
+function batchBodyOf(kind: FaultKind, body: Uint8Array): FaultBatchBody {
+    switch (kind) {
+        case "find":
+            return {
+                queries: decodeFindKeysRequest(body).queries.map((query) => ({
+                    ...(query.key.type === "some" && { key: query.key.value }),
+                    ...(query.prefix.type === "some" && { prefix: query.prefix.value }),
+                    ...(query.fields.type === "some" && { fields: query.fields.value }),
+                    ...(query.from.type === "some" && { from: query.from.value }),
+                    ...(query.to.type === "some" && { to: query.to.value }),
+                }) as DatasetKeySearch),
+            };
+        case "rows": {
+            const asked = decodeRowsRequest(body);
+            if (asked.type === "keys") return { keys: asked.value };
+            const of = asked.value;
+            return { keysOf: { path: pathToString(of.path), index: of.index, hash: of.hash, runs: runPairs(of.runs) } };
+        }
+        case "runs":
+            return { runs: runPairs(decodeRunsRequest(body).runs) };
+        case "place": {
+            const asked = decodePlaceRequest(body);
+            return {
+                index: asked.index, runs: runPairs(asked.runs),
+                ...(asked.offset.type === "some" && { offset: Number(asked.offset.value) }),
+                ...(asked.limit.type === "some" && { limit: Number(asked.limit.value) }),
+            };
+        }
+        case "within": {
+            const asked = decodeWithinRequest(body);
+            return { index: asked.index, runs: runPairs(asked.runs), keys: asked.keys };
+        }
+        default:
+            throw new Error(`a ${kind} request is no batch read`);
+    }
+}
 
 /**
  * What a request asks e3 and the dataset it names, read from its route.
@@ -248,7 +326,9 @@ export function withFaults(e3: WebE3, repo: string, workspaceOf: (area: string) 
             for (const go of rule.parked.splice(0)) go();
         },
         held: (id) => rules.find((candidate) => candidate.id === id)?.parked.length ?? 0,
-        requests: () => log.map(({ kind, dataset, method, signal, body }) => ({ kind, dataset, method, aborted: signal.aborted, body })),
+        requests: () => log.map(({ kind, dataset, method, signal, body }) => ({
+            kind, dataset, method, aborted: signal.aborted, body: body === undefined ? undefined : batchBodyOf(kind, body),
+        })),
         async mutate(area, record, mutation, args) {
             const bytes = args.map((arg) => Uint8Array.from(atob(arg), (char) => char.charCodeAt(0)));
             const result = await workspaceRecordMutate(e3.apiUrl, repo, workspaceOf(area), record, mutation,
@@ -263,7 +343,7 @@ export function withFaults(e3: WebE3, repo: string, workspaceOf: (area: string) 
         const url = new URL(request.url);
         const { kind, dataset } = classify(request.method, url);
         // A batch read's body names what it reads: read from a copy, so the request goes on whole.
-        const body = request.method === "POST" && BATCHES.includes(kind) ? await request.clone().text() : undefined;
+        const body = request.method === "POST" && BATCHES.includes(kind) ? new Uint8Array(await request.clone().arrayBuffer()) : undefined;
         log.push({ kind, dataset, method: request.method, signal: request.signal, body });
         // A slowing: the request waits its own time, from when it was made — or until its caller gives it up.
         const slowing = rules.find((rule) => rule.live && rule.delay !== undefined && takes(rule.match, kind, dataset));

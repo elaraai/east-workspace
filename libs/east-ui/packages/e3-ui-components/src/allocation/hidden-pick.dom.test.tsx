@@ -22,7 +22,7 @@ import { StringType, decodeBeast2For, encodeBeast2For, equalFor, none, printFor,
 import { RecordSliceStateType, RecordSliceWhereType } from "@elaraai/east-ui/internal";
 import { StateRuntime, UIStore } from "@elaraai/east-ui-components";
 import * as ex from "@elaraai/e3-ui/examples/allocation/allocation";
-import type { E3Request } from "../e3-web.test-utils.js";
+import { batchBodyOf, type E3Request } from "../e3-web.test-utils.js";
 import { act, allocationHarness, settle, slot, type Example } from "./harness.test-utils.js";
 
 const h = allocationHarness();
@@ -76,7 +76,7 @@ async function enter(c: HTMLElement) {
 const tableRow = (c: HTMLElement, key: string) => c.querySelector<HTMLElement>(`[data-allocation-row="${key}"]`);
 const card = (c: HTMLElement, key: string) => c.querySelector<HTMLElement>(`[data-allocation-card="${key}"]`);
 /** A membership read's body: the index whose runs it asks of, and the entry keys `(ik=…, k=…)` it asks. */
-const withinOf = (request: E3Request) => JSON.parse(new TextDecoder().decode(request.body)) as { index: string; keys: string[] };
+const withinOf = (request: E3Request) => batchBodyOf(request);
 /** The row an entry key names: its record key. */
 const rowOf = (entry: string) => /k="([^"]+)"\)$/.exec(entry)![1];
 
@@ -99,7 +99,7 @@ test("Search Records names the choice that hides a bin as the rail words it — 
     // Area alone, through the bays' index by area: one request, asking of B-1 and B-2 — the lanes the hidden bins stand on.
     const reads = h.requests("within", BAYS).slice(before).map(withinOf);
     expect(reads.map(read => read.index)).toEqual(["yard_bays_by_area"]);
-    expect(reads[0]!.keys.map(rowOf).sort()).toEqual(["B-1", "B-2"]);
+    expect((reads[0]!.keys ?? []).map(rowOf).sort()).toEqual(["B-1", "B-2"]);
     // Listed again, the same rows: named at once, nothing asked again.
     await act(async () => { fireEvent.click(searchBox(c).querySelector("button[aria-label='Clear search']")!); });
     await typeIntoSearch(c, "3004");

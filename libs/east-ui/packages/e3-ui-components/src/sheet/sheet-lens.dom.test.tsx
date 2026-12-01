@@ -23,13 +23,14 @@
 
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { fireEvent, waitFor } from "@testing-library/react";
-import { ArrayType, East, IntegerType, NullType, StringType, decodeBeast2For, equalFor, none, printFor, variant, type ValueTypeOf } from "@elaraai/east";
+import { ArrayType, East, IntegerType, NullType, StringType, decodeBeast2For, encodeBeast2For, equalFor, none, printFor, variant, type ValueTypeOf } from "@elaraai/east";
+import { DatasetPlaceAnswerType, DatasetWithinAnswerType } from "@elaraai/e3-types";
 import { Data, Record, Sheet } from "@elaraai/e3-ui/internal";
 import { RecordSlicesChromeType, RecordSliceWhereType, Reactive, Slice, State, UIComponentType, recordSlicesChrome } from "@elaraai/east-ui/internal";
 import { StateImpl, getRegisteredPlatformImplementations } from "@elaraai/east-ui-components";
 import { getStore, keptName } from "@elaraai/east-ui-components/internal";
 import * as ex from "@elaraai/e3-ui/examples/sheet/sheet-records";
-import type { E3Request } from "../e3-web.test-utils.js";
+import { batchBodyOf, type E3Request } from "../e3-web.test-utils.js";
 import { frameScrolls } from "./frame.test-utils.js";
 import { act, searchRecords, settle, sheetHarness } from "./frame/harness.test-utils.js";
 import { setSheetRowRenderProbe } from "./Rows.js";
@@ -68,9 +69,14 @@ const QUANTITY_700: Where = new Map([["quantity", variant("values", [printIntege
 /** The orders ready, as the example opens: every third, from the first. */
 const READY: Where = new Map([["status", variant("values", [printString("Ready")])]]);
 /** A membership read's entry keys, `(ik=…, k=…)`, as its body names them. */
-const keysOf = (request: E3Request) => (JSON.parse(new TextDecoder().decode(request.body)) as { keys: string[] }).keys;
+const keysOf = (request: E3Request) => batchBodyOf(request).keys ?? [];
+/** A placement's answer, as e3 sends it: beast2 of its answer type. */
+const decodePlacement = decodeBeast2For(DatasetPlaceAnswerType);
+/** A membership read's answer, as e3 sends it: beast2 of its answer type. */
+const decodeWithin = decodeBeast2For(DatasetWithinAnswerType);
+const encodeWithin = encodeBeast2For(DatasetWithinAnswerType);
 /** How many of the narrowing's rows a placement's answer placed. */
-const placedOf = (body: Uint8Array) => (JSON.parse(new TextDecoder().decode(body)) as { placed: number }).placed;
+const placedOf = (body: Uint8Array) => Number(decodePlacement(body).placed);
 /** A record segment holds at most this many rows: the segments near the view start well short of three of them on. */
 const SEGMENT_ROWS = 4_096;
 /** Where the example keeps its saved views: a State bind handle, per viewer. */
@@ -176,9 +182,9 @@ test("the hit check: a segment whose rows disagree with where e3 placed the narr
     h.e3.fail((request) => !altered && request.kind === "within" && request.dataset === ORDERS && keysOf(request).some((key) => key.endsWith(said)), {
         alter: (body, request) => {
             altered = true;
-            const answer = JSON.parse(new TextDecoder().decode(body)) as { within: boolean[] };
-            answer.within[keysOf(request).findIndex((key) => key.endsWith(said))] = true;
-            return new TextEncoder().encode(JSON.stringify(answer));
+            const answer = decodeWithin(body);
+            answer[keysOf(request).findIndex((key) => key.endsWith(said))] = true;
+            return encodeWithin(answer) as Uint8Array<ArrayBuffer>;
         },
     });
     const ui = await setup();
@@ -240,8 +246,8 @@ test("a view meeting more segments of matches than one turn of reads takes reads
     expect(ui.container.querySelector('[data-frame-slot="main"] [data-slot="band"][data-band="reading"]')).toBeNull();
     expect(ui.container.querySelector('[data-slot="toolbarCount"]')?.textContent).toBe("20 matches");
     // e3 placed the matches in twenty segments: more than one turn reads.
-    const segments = placements.flatMap((answer) => (JSON.parse(new TextDecoder().decode(answer.body)) as { segments: { rows: number }[] }).segments)
-        .filter((segment) => segment.rows > 0);
+    const segments = placements.flatMap((answer) => decodePlacement(answer.body).segments)
+        .filter((segment) => Number(segment.rows) > 0);
     expect(segments.length).toBe(20);
     expect(segments.length).toBeGreaterThan(LENS_BUDGET);
     // No row asked of twice, and never the record whole, a row by its key or the narrowing's runs.

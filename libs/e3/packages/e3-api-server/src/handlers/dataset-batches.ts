@@ -21,29 +21,36 @@
 import {
   encodeBeast2For, fromEastTypeValue, isTypeValueEqual, none, parseFor, printType, some, type EastTypeValue, type option,
 } from '@elaraai/east';
-import { BEAST2_CONTENT_TYPE, datasetRowsType, treePathToRefPath, type TreePath } from '@elaraai/e3-types';
+import {
+  BEAST2_CONTENT_TYPE, DatasetFindKeysAnswerType, datasetRowsType, treePathToRefPath, type TreePath,
+} from '@elaraai/e3-types';
 import { workspaceGetDatasetStatus, type DatasetSegments, type StorageBackend } from '@elaraai/e3-core/portable';
 import { sendJsonError } from '../errors.js';
 import {
   PAGE_BYTE_BUDGET_DEFAULT, PAGE_MAX_LIMIT, cachedSegments, collectionOf, corruptRefusal, elementsOf, indexOf, openForRead,
   openTarget, pageError, readDataset, rowsByKey, searchTarget, type RowSpan,
 } from './dataset-reads.js';
-import { compileKeySearch, locateAll, type KeySearch, type KeySearchQuery, type Located } from './key-search.js';
+import { compileKeySearch, keySearchMemo, locateAll, type KeySearch, type KeySearchQuery, type Located } from './key-search.js';
 import { comparators, decodedSegments, rowUnder } from './segments.js';
 
 /** The most queries, keys or runs one batch read takes: 10,000, a page's cap. */
 export const DATASET_BATCH_MAX = PAGE_MAX_LIMIT;
 
 /**
- * The most bytes a batch read's JSON body holds: 16 MiB.
+ * The most bytes a batch read's beast2 body holds: 16 MiB on the wire, and
+ * 16 MiB once its frames are inflated.
  *
  * @remarks
  * A batch names at most {@link DATASET_BATCH_MAX} queries, keys or runs, so a
  * batch of the most it names has some 1.6 KB of `.east` literals for each,
- * and the cap is four times a page's byte budget, the most an answer holds. A
- * body past it is refused 413 `payload_too_large` as soon as its length says
- * so, or as its bytes pass the cap, the rest never read: no request makes the
- * server hold more of its body than this.
+ * and the cap is four times a page's byte budget, the most an answer holds.
+ * The body's beast2 frames are deflated, so its wire bytes are a fraction of
+ * what it holds: the cap bounds both. A body past it on the wire is refused
+ * 413 `payload_too_large` as soon as its length says so, or as its bytes pass
+ * the cap, the rest never read; one whose frames declare more than the cap
+ * once inflated is refused 413 the same way, from the frames' headers, before
+ * any is inflated. So no request makes the server hold more of its body than
+ * this, read or decoded.
  */
 export const DATASET_BATCH_BODY_MAX = 16 * 1024 * 1024;
 
@@ -58,6 +65,8 @@ export interface DatasetFindKeysRequest {
    *  409. The content the dataset holds now when absent. */
   hash?: string;
 }
+
+const encodeFindKeysAnswer = encodeBeast2For(DatasetFindKeysAnswerType);
 
 /** One search's answer: as {@link findDatasetKey} answers it. */
 export interface DatasetFindKeysResult {
@@ -77,9 +86,15 @@ export interface DatasetFindKeysResult {
  * keeps, and each bound's row is a binary search of its segment's keys. So a
  * window's searches decode its few segments, never a segment a search.
  *
- * Responds with JSON `{ results: [{ found, row, count }, …] }`. A batch of more
- * than {@link DATASET_BATCH_MAX} queries is refused, and so is any query a
- * single search would refuse, naming it by its place in the batch.
+ * Each distinct literal at each place of the key is parsed once for the whole
+ * batch, so a window's searches, whose bounds share most of their texts, parse
+ * each text once; a literal that does not parse is refused naming the first
+ * query that holds it, as it is without the memo.
+ *
+ * Responds with beast2 of `DatasetFindKeysAnswerType` (e3-types): each query's
+ * `{ found, row, count }`, in order. A batch of more than
+ * {@link DATASET_BATCH_MAX} queries is refused, and so is any query a single
+ * search would refuse, naming it by its place in the batch.
  *
  * @param storage - Storage backend
  * @param repoPath - Repository identifier
@@ -104,9 +119,12 @@ export async function findDatasetKeys(
     const target = await searchTarget(storage, repoPath, workspace, treePath, dataset, request.index);
     if (target instanceof Response) return target;
 
+    // Each distinct literal at each place of the key is parsed once for the
+    // whole batch: a window's searches share most of their bounds' texts.
+    const memo = keySearchMemo();
     const searches: KeySearch[] = [];
     for (const [i, query] of request.queries.entries()) {
-      const search = compileKeySearch(query, target);
+      const search = compileKeySearch(query, target, memo);
       if ('type' in search) return pageError(search.type, `query ${i}: ${search.message}`);
       searches.push(search);
     }
@@ -126,12 +144,14 @@ export async function findDatasetKeys(
       results.push(search.answer(located.slice(at, at + search.bounds.length), segments.elementCount));
       at += search.bounds.length;
     }
-    return new Response(JSON.stringify({ results }), {
+    const body = encodeFindKeysAnswer(results.map(({ found, row, count }) => ({ found, row: BigInt(row), count: BigInt(count) })));
+    return new Response(body, {
       status: 200,
       headers: {
-        'Content-Type': 'application/json',
+        'Content-Type': BEAST2_CONTENT_TYPE,
         'Cache-Control': 'no-store',
         'X-Content-SHA256': dataset.hash,
+        'Content-Length': String(body.byteLength),
       },
     });
   } catch (err) {
@@ -304,7 +324,7 @@ async function rowsOfRuns(
     return pageError('bad_request', `A read of rows by runs takes at most ${DATASET_BATCH_MAX} runs; this one has ${keysOf.runs.length}`);
   }
   if (keysOf.path.length === 0) {
-    return pageError('bad_request', 'A read of rows by runs names the record its runs are of: { "keysOf": { "path": ".<record>", … } }');
+    return pageError('bad_request', 'A read of rows by runs names the record its runs are of: keysOf\'s path is empty');
   }
   const dataset = await readDataset(storage, repoPath, workspace, treePath, request.hash, 'a read of rows by key');
   if (dataset instanceof Response) return dataset;

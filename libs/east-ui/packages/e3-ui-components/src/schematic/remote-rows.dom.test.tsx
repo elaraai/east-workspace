@@ -37,7 +37,7 @@ import { Reactive, RecordSliceStateType, Slice, UIComponentType } from "@elaraai
 import { StateRuntime } from "@elaraai/east-ui-components";
 import { Data, Record, Schematic } from "@elaraai/e3-ui/internal";
 import * as ex from "@elaraai/e3-ui/examples/schematic/schematic";
-import type { E3Request } from "../e3-web.test-utils.js";
+import { batchBodyOf, type E3Request } from "../e3-web.test-utils.js";
 import { e3Harness, settle, slot } from "../e3-web-mount.test-utils.js";
 import { removedHere, removedHereAtSave, removedOnBothSides, removedThere, removedThereAtSave } from "../shared/remote-rows.test-utils.js";
 import { at, card, fitted, layOutCanvas } from "./schematic.test-utils.js";
@@ -145,7 +145,7 @@ async function chosen(container: HTMLElement, owner: string): Promise<void> {
 
 /** The keys a read by key asks for, each as East prints it. */
 const keysOf = (request: E3Request): readonly string[] =>
-    (request.body === undefined ? undefined : (JSON.parse(new TextDecoder().decode(request.body)) as { keys?: string[] }).keys) ?? [];
+    (request.body === undefined ? undefined : batchBodyOf(request).keys) ?? [];
 
 /** What the shared checks take of the Schematic, over rack A03 of a floor. */
 const rack = (floor: Floor, container: HTMLElement) => ({

@@ -515,11 +515,11 @@ does not declare, or an object left out that the repository does not hold,
 | GET | `/api/repos/:repo/workspaces/:ws/datasets/*path?segments=true` | A collection answers JSON `{ manifest }`, the manifest to download it by; any other value as above |
 | GET | `/api/repos/:repo/workspaces/:ws/datasets/*path?page=true` | A window of a collection (`offset`, `limit`, or a writer's `segment`), or of one of a record's indexes (`index`, `join`), as BEAST2 of its type, placed by its `X-*` headers; pinned with `hash` |
 | GET | `/api/repos/:repo/workspaces/:ws/datasets/*path?find=true` | Locate a key (`key`), a prefix (`prefix`), leading fields (`field`, repeated) or a range (`from`, `to`) in a Set's or a Dict's order, or an index's (`index`): JSON `{ found, row, count }`; pinned with `hash` |
-| POST | `/api/repos/:repo/workspaces/:ws/datasets/*path?findKeys=true` | Several key searches of one collection or index (`index`), `{ queries: [...] }`, each in one of `find`'s forms, at most 10,000: JSON `{ results: [{ found, row, count }, …] }`, in order; pinned with `hash` |
-| POST | `/api/repos/:repo/workspaces/:ws/datasets/*path?rows=true` | The rows of several keys of a Dict, `{ keys: [<.east>, …] }`, at most 10,000 — or of the keys the entries of some runs of another record's index name, `{ keysOf: { path: ".<record>", index, hash, runs: [[row, count], …] } }`, which the server reads from the index, so none is sent: BEAST2 of `datasetRowsType(K, V)` — each key, its row or none, and its position in the Dict's order, in the order asked or the runs' — for the first `X-Page-Count` keys the page budget and a page's 10,000 entries reach (read by runs, of the `X-Run-Entries` the runs hold); pinned with `hash`, the runs with `keysOf.hash`, a stale one refused 409 `runs_hash_mismatch` naming the record's content (`X-Content-SHA256`) |
-| POST | `/api/repos/:repo/workspaces/:ws/datasets/*path?runs=true&hash=` | The entries of several runs of a collection's rows, or of an index's (`index`, `join`), `{ runs: [[row, count], …] }`, ascending and disjoint, at most 10,000: one window of the dataset's type, or the index's window type, holding the first `X-Page-Count` of the runs' `X-Run-Entries` entries a page's bounds reach |
-| POST | `/api/repos/:repo/workspaces/:ws/datasets/*path?place=true&hash=` | Where a narrowing's rows sit in a record: `{ index, runs: [[row, count], …], offset?, limit? }`, the runs of one of its indexes, at most 10,000, a window of their entries from `offset`: JSON `{ segments: [{ segment, offset, count, rows }], placed }` — each record segment the window's entries fall in, its first row, its row count and how many of them it holds — for the first `placed` entries a page's bounds reach; `X-Total-Elements` the record's rows, `X-Run-Entries` the runs' |
-| POST | `/api/repos/:repo/workspaces/:ws/datasets/*path?within=true&hash=` | Which of some index entries a narrowing's runs hold: `{ index, runs: [[row, count], …], keys: ["(ik=…, k=…)", …] }`, each key an entry's index key beside its row's key, at most 10,000 runs and 10,000 keys: JSON `{ within: [boolean, …] }`, in order |
+| POST | `/api/repos/:repo/workspaces/:ws/datasets/*path?findKeys=true` | Several key searches of one collection or index (`index`), BEAST2 of `DatasetFindKeysRequestType` (`{ queries }`), each in one of `find`'s forms, at most 10,000: BEAST2 of `DatasetFindKeysAnswerType`, each search's `{ found, row, count }`, in order; pinned with `hash` |
+| POST | `/api/repos/:repo/workspaces/:ws/datasets/*path?rows=true` | The rows of several keys of a Dict, BEAST2 of `DatasetRowsRequestType`: `keys`, their `.east` literals, at most 10,000 — or `keysOf`, `{ path, index, hash, runs }`, the keys the entries of some runs of another record's index name, its path a `TreePath`, which the server reads from the index, so none is sent: BEAST2 of `datasetRowsType(K, V)` — each key, its row or none, and its position in the Dict's order, in the order asked or the runs' — for the first `X-Page-Count` keys the page budget and a page's 10,000 entries reach (read by runs, of the `X-Run-Entries` the runs hold); pinned with `hash`, the runs with `keysOf.hash`, a stale one refused 409 `runs_hash_mismatch` naming the record's content (`X-Content-SHA256`) |
+| POST | `/api/repos/:repo/workspaces/:ws/datasets/*path?runs=true&hash=` | The entries of several runs of a collection's rows, or of an index's (`index`, `join`), BEAST2 of `DatasetRunsRequestType` (`{ runs }`, each `{ row, count }`), ascending and disjoint, at most 10,000: one window of the dataset's type, or the index's window type, holding the first `X-Page-Count` of the runs' `X-Run-Entries` entries a page's bounds reach |
+| POST | `/api/repos/:repo/workspaces/:ws/datasets/*path?place=true&hash=` | Where a narrowing's rows sit in a record: BEAST2 of `DatasetPlaceRequestType`, `{ index, runs, offset, limit }`, the runs of one of its indexes, at most 10,000, a window of their entries from `offset`: BEAST2 of `DatasetPlaceAnswerType`, `{ segments: [{ segment, offset, count, rows }], placed }` — each record segment the window's entries fall in, its first row, its row count and how many of them it holds — for the first `placed` entries a page's bounds reach; `X-Total-Elements` the record's rows, `X-Run-Entries` the runs' |
+| POST | `/api/repos/:repo/workspaces/:ws/datasets/*path?within=true&hash=` | Which of some index entries a narrowing's runs hold: BEAST2 of `DatasetWithinRequestType`, `{ index, runs, keys }`, each key an entry's index key beside its row's key, `(ik=…, k=…)`, at most 10,000 runs and 10,000 keys: BEAST2 of `DatasetWithinAnswerType`, whether each key is held, in order |
 | PUT | `/api/repos/:repo/workspaces/:ws/datasets/*path` | Set dataset value (BEAST2) |
 
 A collection is streamed as the splice of its segments. A client whose host
@@ -528,11 +528,21 @@ through the objects route and splices them itself, as e3-api-client's
 `datasetGet` does; see
 [`design/e3-data-architecture.md`](https://github.com/elaraai/east-workspace/blob/main/libs/e3/design/e3-data-architecture.md#dataset-download).
 
-A batch's body is at most 16 MiB (`DATASET_BATCH_BODY_MAX`): some 1.6 KB of
-`.east` literals for each of the most queries, keys or runs a batch names. A
-larger one is refused 413 `payload_too_large` as soon as its `Content-Length`
-says so, or as its bytes pass the cap, and the rest is never read, so no
-request makes the server hold more of its body than that.
+A batch's body is BEAST2 of its request type, which e3-types declares
+(`dataset-batch`), a run in each a `DatasetRunType`, `{ row, count }`; the
+client encodes it with `encodeBeast2For`, whose frames are deflated. A body of
+another content type — the JSON body a client of an earlier release sends — is
+refused 415 `batch_body_not_beast2`, unread, naming the request type and the
+fix: reload the page, or update e3-api-client. A BEAST2 body that does not
+decode as the request type is refused 400 `bad_request`. Refusals are JSON.
+
+A batch's body is at most 16 MiB (`DATASET_BATCH_BODY_MAX`), on the wire and
+once inflated: some 1.6 KB of `.east` literals for each of the most queries,
+keys or runs a batch names. A larger one is refused 413 `payload_too_large` as
+soon as its `Content-Length` says so, or as its bytes pass the cap, and the
+rest is never read; one whose frames declare more than the cap once inflated,
+read from their headers before any is inflated, is refused 413 too. So no
+request makes the server hold more of its body than that, read or decoded.
 
 A window's reads are a few requests, never one a search, a run or a row: its
 key searches in one `findKeys`, the runs they select in one `runs`, the rows of

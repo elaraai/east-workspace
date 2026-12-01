@@ -14,10 +14,13 @@
  * runs to a read by the keys the runs' entries name, a run's entries to the
  * pages of its rows by offset — at one content hash, and refused 409 at
  * another, as a pinned page is. A batch read of a dataset whose path ends as
- * an upload's init does is a batch still, and a body past the bytes a batch
- * holds is refused 413. What a batch costs a server — each segment read once —
- * is measured in e3-api-server's own specs; this suite pins what a client
- * sees.
+ * an upload's init does is a batch still. A batch's body is beast2 of its
+ * request type (e3-types' `DatasetFindKeysRequestType` and its siblings): a
+ * JSON body, which a client of an earlier release sends, is refused 415, one
+ * that is not beast2 of its type 400, and one past the bytes a batch holds —
+ * on the wire, or once its frames are inflated — 413. What a batch costs a
+ * server — each segment read once — is measured in e3-api-server's own specs;
+ * this suite pins what a client sees.
  */
 
 import { describe, it } from 'node:test';
@@ -28,9 +31,12 @@ import {
   ArrayType, IntegerType, NullType, OptionType, StringType, decodeBeast2For, encodeBeast2For, equalFor, none, printFor, some, variant,
   type ValueTypeOf,
 } from '@elaraai/east';
-import { datasetRowsType, indexWindowType } from '@elaraai/e3-types';
+import {
+  BEAST2_CONTENT_TYPE, DatasetFindKeysRequestType, datasetRowsType, indexWindowType,
+} from '@elaraai/e3-types';
 import {
   ApiError,
+  fetchWithAuth,
   DatasetHashMismatchError,
   RunsHashMismatchError,
   packageImport,
@@ -66,6 +72,21 @@ const uploadPath = [variant('field', 'inputs'), variant('field', 'upload')];
 /** The most bytes a batch read's body holds: e3-api-server's
  *  `DATASET_BATCH_BODY_MAX`, a bound every server keeps. */
 const BATCH_BODY_MAX = 16 * 1024 * 1024;
+
+/**
+ * ~`length` characters of printable ASCII that deflate cannot shrink,
+ * deterministic across runs: a body that is past a bound on the wire, as one
+ * letter repeated is not.
+ */
+function incompressible(length: number): string {
+  let seed = 0x2545f491 >>> 0;
+  const chars = new Array<string>(length);
+  for (let i = 0; i < length; i++) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    chars[i] = String.fromCharCode(97 + ((seed >>> 16) % 26));
+  }
+  return chars.join('');
+}
 
 /** The most bytes a client sets a dataset with inline: a larger value goes
  *  through the transfer routes, its init a POST to `<path>/upload`. */
@@ -384,22 +405,77 @@ export function datasetBatchTests(setup: TestSetup<TestContext>): void {
         'the batch reads what the upload set');
     });
 
-    it('a batch read whose body passes the bytes a batch holds is refused 413, naming the bound', async (t) => {
+    it('a batch read whose body passes the bytes a batch holds, on the wire or once inflated, is refused 413, naming the bound', async (t) => {
       const { opts, base } = await withUploadNamed(t);
-      // One key literal past the bound: a server never reads such a body whole.
-      const literal = JSON.stringify('x'.repeat(BATCH_BODY_MAX));
-      await assert.rejects(() => datasetFindKeys(...base, { queries: [{ key: literal }] }, opts), (err: unknown) => {
-        assert.ok(err instanceof ApiError, `expected the body refused, got ${String(err)}`);
-        // Behind a gateway whose own bound is smaller, the gateway refuses it
-        // first: 413, in its own words.
-        if (err.code === 'http_413') return true;
-        assert.equal(err.code, 'payload_too_large', `expected the body refused, got ${err.code}: ${String(err.details)}`);
-        assert.match(String(err.details), new RegExp(`past the ${BATCH_BODY_MAX} .*: split it into smaller batches`));
-        return true;
-      });
+      // One key literal past the bound: a server never reads such a body whole,
+      // nor inflates one whose frames say they hold more. One letter repeated
+      // deflates to a fraction of the bound on the wire; letters deflate cannot
+      // shrink are past it there too.
+      for (const literal of [JSON.stringify('x'.repeat(BATCH_BODY_MAX)), JSON.stringify(incompressible(BATCH_BODY_MAX))]) {
+        await assert.rejects(() => datasetFindKeys(...base, { queries: [{ key: literal }] }, opts), (err: unknown) => {
+          assert.ok(err instanceof ApiError, `expected the body refused, got ${String(err)}`);
+          // Behind a gateway whose own bound is smaller, the gateway refuses it
+          // first: 413, in its own words.
+          if (err.code === 'http_413') return true;
+          assert.equal(err.code, 'payload_too_large', `expected the body refused, got ${err.code}: ${String(err.details)}`);
+          assert.match(String(err.details), new RegExp(`past the ${BATCH_BODY_MAX} .*: split it into smaller batches`));
+          return true;
+        });
+      }
       // The same search, its key a short one, is answered.
       const answered = await datasetFindKeys(...base, { queries: [{ key: '"a"' }] }, opts);
       assert.deepEqual(answered.results, [{ found: true, row: 0, count: 1 }]);
+    });
+
+    it('a batch read\'s body is beast2 of its request type: a JSON body, as a client of an earlier release sends, is refused 415 for every batch, naming the fix, and one that is not beast2 of its type 400', async (t) => {
+      const { ctx, hash } = await withItems(t);
+      const opts = await ctx.opts();
+      const at = `${ctx.config.baseUrl}/api/repos/${encodeURIComponent(ctx.repoName)}/workspaces/${WS}/datasets/records/items`;
+      const send = (query: string, contentType: string, body: string | Uint8Array) =>
+        fetchWithAuth(`${at}?${query}`, { method: 'POST', headers: { 'Content-Type': contentType }, body }, opts);
+      /** A refusal's status, and its JSON error's type and message. */
+      const refusal = async (response: Response) => {
+        const { error } = await response.json() as { error: { type: string; message: string } };
+        return { status: response.status, type: error.type, message: error.message };
+      };
+      for (const [query, body] of [
+        ['findKeys=true', { queries: [{ key: '"item-1"' }] }],
+        [`rows=true&hash=${hash}`, { keys: ['"item-1"'] }],
+        [`runs=true&hash=${hash}`, { runs: [[0, 1]] }],
+        [`place=true&hash=${hash}`, { index: 'by_group', runs: [[0, 1]] }],
+        [`within=true&hash=${hash}`, { index: 'by_group', runs: [[0, 1]], keys: [] }],
+      ] as const) {
+        const refused = await refusal(await send(query, 'application/json', JSON.stringify(body)));
+        assert.deepEqual([refused.status, refused.type], [415, 'batch_body_not_beast2'], `${query}: ${refused.message}`);
+        assert.match(refused.message, new RegExp(`^A batch read's body is beast2 \\(Content-Type: ${BEAST2_CONTENT_TYPE.replace('/', '\\/')}\\) of its request type`));
+        assert.match(refused.message, /reload the page, or update @elaraai\/e3-api-client/);
+      }
+      const junk = await refusal(await send('findKeys=true', BEAST2_CONTENT_TYPE, new TextEncoder().encode('{"queries":[]}')));
+      assert.deepEqual([junk.status, junk.type], [400, 'bad_request']);
+      assert.match(junk.message, /^The body is not beast2 of DatasetFindKeysRequestType: /);
+      // The same body, beast2 of its type, is answered.
+      const body = encodeBeast2For(DatasetFindKeysRequestType)({ queries: [{ key: some('"item-1"'), prefix: none, fields: none, from: none, to: none }] });
+      const answered = await send('findKeys=true', BEAST2_CONTENT_TYPE, body);
+      assert.equal(answered.status, 200, await answered.clone().text());
+      assert.equal(answered.headers.get('Content-Type'), BEAST2_CONTENT_TYPE);
+    });
+
+    it('refuses a search a single search refuses, naming its place, and more than a batch takes', async (t) => {
+      const { ctx } = await withItems(t);
+      const opts = await ctx.opts();
+      const base = [ctx.config.baseUrl, ctx.repoName, WS, itemsPath] as const;
+      for (const [queries, code, words] of [
+        [[{ key: '"item-1"' }, { key: 'item-1' }], 'key_parse_error', /^query 1: /],
+        [[{ key: '"item-1"' }, { key: '"a"', prefix: 'a' } as unknown as DatasetKeySearch], 'bad_request', /^query 1: .*exactly one form$/],
+        [Array.from({ length: 10_001 }, () => ({ key: '"item-1"' })), 'bad_request', /at most 10000 queries; this one has 10001/],
+      ] as const) {
+        await assert.rejects(() => datasetFindKeys(...base, { queries }, opts), (err: unknown) => {
+          assert.ok(err instanceof ApiError, `expected the batch refused, got ${String(err)}`);
+          assert.equal(err.code, code, String(err.details));
+          assert.match(String(err.details), words);
+          return true;
+        });
+      }
     });
   });
 }

@@ -5,11 +5,14 @@
 
 import {
   ArrayType, IntegerType, NullType, SortedMap, SortedSet, StringType, compareFor, decodeBeast2For, encodeBeast2For, equalFor,
-  isCollectionManifestType, printFor, readBeast2Type, spliceBeast2Segments, type EastTypeValue,
+  isCollectionManifestType, none, printFor, readBeast2Type, some, spliceBeast2Segments, variant, type EastTypeValue,
 } from '@elaraai/east';
 import type { TreePath } from '@elaraai/e3-types';
 import {
-  BEAST2_CONTENT_TYPE, E3_RELEASE, TRANSFER_PROTOCOL_VERSION, decodeCollectionManifest, pathToString, transferPartCount, transferPartRange,
+  BEAST2_CONTENT_TYPE, DatasetFindKeysAnswerType, DatasetFindKeysRequestType, DatasetPlaceRequestType, DatasetPlaceAnswerType,
+  DatasetRowsRequestType, DatasetRunsRequestType, DatasetWithinAnswerType, DatasetWithinRequestType, E3_RELEASE,
+  TRANSFER_PROTOCOL_VERSION, decodeCollectionManifest, transferPartCount, transferPartRange, type DatasetKeySearchValue,
+  type DatasetRun,
 } from '@elaraai/e3-types';
 import { computeHash } from './util.js';
 import {
@@ -899,20 +902,27 @@ export async function datasetFindKey(
 export const DATASET_BATCH_MAX = 10_000;
 
 /**
- * POST a batch read: its JSON body names what it reads, and a retry sends it
- * again as a GET's is sent — a read changes nothing, so it is safe to — with a
- * refusal raised as a page's is, and a read by runs whose record moved as a
- * {@link RunsHashMismatchError}.
+ * POST a batch read: its body, beast2 of the batch's request type (e3-types'
+ * `DatasetFindKeysRequestType` and its siblings), names what it reads, and a
+ * retry sends it again as a GET's is sent — a read changes nothing, so it is
+ * safe to — with a refusal raised as a page's is, and a read by runs whose
+ * record moved as a {@link RunsHashMismatchError}.
+ *
+ * @remarks
+ * `encodeBeast2For` writes beast2 v5, whose frames it deflates itself, in
+ * every runtime: a batch of thousands of searches whose literals repeat
+ * travels in a fraction of its logical bytes, with no compression of the
+ * request's own that a server, a gateway or a page's worker must undo.
  */
-async function postRead(target: string, body: unknown, accept: string, options: RequestOptions): Promise<globalThis.Response> {
+async function postRead(target: string, body: Uint8Array, options: RequestOptions): Promise<globalThis.Response> {
   const response = await fetchWithRetry(target, {
     method: 'POST',
     headers: {
-      'Content-Type': 'application/json',
-      'Accept': accept,
+      'Content-Type': BEAST2_CONTENT_TYPE,
+      'Accept': BEAST2_CONTENT_TYPE,
       ...(options.token ? { 'Authorization': `Bearer ${options.token}` } : {}),
     },
-    body: JSON.stringify(body),
+    body,
   }, { idempotent: true, retry: options.retry, fetch: options.fetch });
   if (response.ok) return response;
   const text = await response.text();
@@ -927,6 +937,31 @@ async function postRead(target: string, body: unknown, accept: string, options: 
     throw new RunsHashMismatchError(error.details, response.headers.get('X-Content-SHA256'));
   }
   throw error;
+}
+
+const encodeFindKeys = encodeBeast2For(DatasetFindKeysRequestType);
+const decodeFindKeys = decodeBeast2For(DatasetFindKeysAnswerType);
+const encodeRows = encodeBeast2For(DatasetRowsRequestType);
+const encodeRuns = encodeBeast2For(DatasetRunsRequestType);
+const encodePlace = encodeBeast2For(DatasetPlaceRequestType);
+const decodePlacement = decodeBeast2For(DatasetPlaceAnswerType);
+const encodeWithin = encodeBeast2For(DatasetWithinRequestType);
+const decodeWithin = decodeBeast2For(DatasetWithinAnswerType);
+
+/** A key search as its batch's body carries it: each form it does not name, none. */
+function keySearchValue(search: DatasetKeySearch): DatasetKeySearchValue {
+  return {
+    key: 'key' in search ? some(search.key) : none,
+    prefix: 'prefix' in search && search.prefix !== undefined ? some(search.prefix) : none,
+    fields: 'fields' in search ? some([...search.fields]) : none,
+    from: 'from' in search && search.from !== undefined ? some([...search.from]) : none,
+    to: 'to' in search && search.to !== undefined ? some([...search.to]) : none,
+  };
+}
+
+/** Runs, `[row, count]`, as a batch's body carries them. */
+function runValues(runs: readonly (readonly [number, number])[]): DatasetRun[] {
+  return runs.map(([row, count]) => ({ row: BigInt(row), count: BigInt(count) }));
 }
 
 /** A dataset's URL with its batch read's query. */
@@ -990,9 +1025,13 @@ export async function datasetFindKeys(
   const params = new URLSearchParams({ findKeys: 'true' });
   if (query.index !== undefined) params.set('index', query.index);
   if (query.hash !== undefined) params.set('hash', query.hash);
-  const response = await postRead(batchUrl(url, repo, workspace, path, params), { queries: query.queries }, 'application/json', options);
-  const body = await response.json() as { results: { found: boolean; row: number; count: number }[] };
-  return { results: body.results, hash: response.headers.get('X-Content-SHA256') ?? '' };
+  const response = await postRead(batchUrl(url, repo, workspace, path, params),
+    encodeFindKeys({ queries: query.queries.map(keySearchValue) }), options);
+  const answers = decodeFindKeys(new Uint8Array(await response.arrayBuffer()));
+  return {
+    results: answers.map(({ found, row, count }) => ({ found, row: Number(row), count: Number(count) })),
+    hash: response.headers.get('X-Content-SHA256') ?? '',
+  };
 }
 
 /**
@@ -1101,9 +1140,11 @@ export async function datasetGetRows(
   const params = new URLSearchParams({ rows: 'true' });
   if (query.hash !== undefined) params.set('hash', query.hash);
   const body = 'keysOf' in query
-    ? { keysOf: { path: pathToString(query.keysOf.path), index: query.keysOf.index, hash: query.keysOf.hash, runs: query.keysOf.runs } }
-    : { keys: query.keys };
-  const response = await postRead(batchUrl(url, repo, workspace, path, params), body, BEAST2_CONTENT_TYPE, options);
+    ? variant('keysOf', {
+      path: query.keysOf.path, index: query.keysOf.index, hash: query.keysOf.hash, runs: runValues(query.keysOf.runs),
+    })
+    : variant('keys', [...query.keys]);
+  const response = await postRead(batchUrl(url, repo, workspace, path, params), encodeRows(body), options);
   const intHeader = (name: string): number => Number(response.headers.get(name) ?? '0');
   const runEntries = response.headers.get('X-Run-Entries');
   return {
@@ -1185,7 +1226,7 @@ export async function datasetGetRuns(
   const params = new URLSearchParams({ runs: 'true', hash: query.hash });
   if (query.index !== undefined) params.set('index', query.index);
   if (query.join === true) params.set('join', 'true');
-  const response = await postRead(batchUrl(url, repo, workspace, path, params), { runs: query.runs }, BEAST2_CONTENT_TYPE, options);
+  const response = await postRead(batchUrl(url, repo, workspace, path, params), encodeRuns({ runs: runValues(query.runs) }), options);
   const intHeader = (name: string): number => Number(response.headers.get(name) ?? '0');
   return {
     data: new Uint8Array(await response.arrayBuffer()),
@@ -1281,17 +1322,19 @@ export async function datasetPlace(
   options: RequestOptions,
 ): Promise<DatasetPlacement> {
   const params = new URLSearchParams({ place: 'true', hash: query.hash });
-  const response = await postRead(batchUrl(url, repo, workspace, path, params), {
+  const response = await postRead(batchUrl(url, repo, workspace, path, params), encodePlace({
     index: query.index,
-    runs: query.runs,
-    ...(query.offset !== undefined && { offset: query.offset }),
-    ...(query.limit !== undefined && { limit: query.limit }),
-  }, 'application/json', options);
-  const body = await response.json() as { segments: DatasetPlacedSegment[]; placed: number };
+    runs: runValues(query.runs),
+    offset: query.offset !== undefined ? some(BigInt(query.offset)) : none,
+    limit: query.limit !== undefined ? some(BigInt(query.limit)) : none,
+  }), options);
+  const body = decodePlacement(new Uint8Array(await response.arrayBuffer()));
   const intHeader = (name: string): number => Number(response.headers.get(name) ?? '0');
   return {
-    segments: body.segments,
-    placed: body.placed,
+    segments: body.segments.map(({ segment, offset, count, rows }) => ({
+      segment: Number(segment), offset: Number(offset), count: Number(count), rows: Number(rows),
+    })),
+    placed: Number(body.placed),
     runEntries: intHeader('X-Run-Entries'),
     totalElements: intHeader('X-Total-Elements'),
     hash: response.headers.get('X-Content-SHA256') ?? '',
@@ -1360,9 +1403,9 @@ export async function datasetWithin(
 ): Promise<DatasetWithin> {
   const params = new URLSearchParams({ within: 'true', hash: query.hash });
   const response = await postRead(batchUrl(url, repo, workspace, path, params),
-    { index: query.index, runs: query.runs, keys: query.keys }, 'application/json', options);
-  const body = await response.json() as { within: boolean[] };
-  return { within: body.within, hash: response.headers.get('X-Content-SHA256') ?? '' };
+    encodeWithin({ index: query.index, runs: runValues(query.runs), keys: [...query.keys] }), options);
+  const within = decodeWithin(new Uint8Array(await response.arrayBuffer()));
+  return { within, hash: response.headers.get('X-Content-SHA256') ?? '' };
 }
 
 const SIZE_THRESHOLD = 1 * 1024 * 1024; // 1 MB

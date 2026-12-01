@@ -47,7 +47,7 @@ import { MAX_LANDED_SEARCHES, RecordSliceSource, levelRuns, type RecordSlicePlan
 import { datasetGetStatus, type DatasetFindQuery } from "@elaraai/e3-api-client";
 import { RecordLevelType, datasetRowsType, indexWindowType, type TreePath } from "@elaraai/e3-types";
 import * as ex from "@elaraai/e3-ui/examples/bind/data/data";
-import type { E3Request } from "../src/e3-web.test-utils.js";
+import { batchBodyOf, type E3Request } from "../src/e3-web.test-utils.js";
 import { noise } from "../src/noise.test-utils.js";
 import {
     CUTS_BETWEEN_LOOKS,
@@ -1408,7 +1408,7 @@ describe("PagedRuntime — a read no reader waits on any longer is aborted (#139
         const { runtime, source } = await queued(new PagedRuntime());
         const RUN: readonly PagedRun[] = [[0, 20_000]];
         /** Where in the runs a placement's window starts, from its body. */
-        const from = (request: E3Request) => (JSON.parse(new TextDecoder().decode(request.body)) as { offset?: number }).offset ?? 0;
+        const from = (request: E3Request) => batchBodyOf(request).offset ?? 0;
         // The first window lands; the second is held on its way to e3.
         const later = h.e3.hold((request) => request.kind === "place" && from(request) > 0);
         const reader = readOnce(runtime, () => runtime.placeAll(source, RUN));
@@ -1471,8 +1471,8 @@ describe("PagedRuntime — several reads in one request (#1351)", () => {
         for (const key of runtime.disableTracking().keys()) runtime.subscribe(key, reader);
         return { value, fired: () => fired };
     };
-    /** A batch read's JSON body. */
-    const bodyOf = (request: E3Request) => JSON.parse(new TextDecoder().decode(request.body)) as { keys?: string[]; runs?: number[][] };
+    /** A batch read's body, decoded. */
+    const bodyOf = (request: E3Request) => batchBodyOf(request);
     /** The batch reads of the counts asked so far, by their kind. */
     const reads = (kind: E3Request["kind"], dataset = "inputs.preview_counts") => h.requests(kind, dataset);
     /** Each read of rows by key or of runs, as `[kind, pin]`, in order. */
@@ -1912,7 +1912,7 @@ describe("PagedRuntime — which entries a narrowing's runs hold, kept for each 
     /** The membership reads of the work orders asked so far. */
     const asked = () => h.requests("within", "records.work_orders");
     /** The keys a membership read asked of, from its body. */
-    const keysOf = (request: E3Request) => (JSON.parse(new TextDecoder().decode(request.body)) as { keys: string[] }).keys;
+    const keysOf = (request: E3Request) => batchBodyOf(request).keys ?? [];
     /** Four readers whose batches have landed: each reader's keys asked in one batch, every answer kept for its reader. */
     const landed = async () => {
         const R1 = await hashOf(orders);

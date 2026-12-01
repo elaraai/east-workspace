@@ -2096,3 +2096,28 @@ Each wire changed under this rule, with the kind it is.
     the first time it is asked for, so no step ships. A file it cannot read
     stops the hub starting, naming the file and that removing it costs only
     what racks kept sealed. An earlier release ignores the file.
+- **A dataset's batch reads take a BEAST2 body, and three of them answer
+  BEAST2 (#1351)** — neither package-borne nor stored: the dataset routes'
+  request and answer. The five batch reads, a `POST` to a dataset's path
+  naming `findKeys`, `rows`, `runs`, `place` or `within`, each took a JSON
+  body, and `findKeys`, `place` and `within` answered JSON. Each body is now
+  BEAST2 of its batch's request type in e3-types (`dataset-batch.ts`:
+  `DatasetFindKeysRequestType`, `DatasetRowsRequestType`,
+  `DatasetRunsRequestType`, `DatasetPlaceRequestType`,
+  `DatasetWithinRequestType`), a run in each a `DatasetRunType`, `{ row,
+  count }`, and a rows read's `keysOf` naming its record by a `TreePath`
+  where it named a keypath; the three answer BEAST2 of
+  `DatasetFindKeysAnswerType`, `DatasetPlaceAnswerType` and
+  `DatasetWithinAnswerType`. A rows and a runs read answered BEAST2 already,
+  of the types they did. The query parameters and the headers keep their
+  forms, and a refusal is JSON, as it was. No reader keeps a decoder for the
+  JSON form: a server refuses a body whose content type is not BEAST2's —
+  the JSON a client of an earlier release sends, a page open on an earlier
+  bundle among them — `415 batch_body_not_beast2`, unread, naming the
+  request type and the fix, to reload the page or update e3-api-client, so
+  such a client is told and never misread. It is refused before any answer,
+  so no earlier client reads an answer of the new form. An earlier server
+  reads a client of this release's body as no JSON, and refuses it 400
+  `bad_request`: e3-api-client and the server it calls are of one release.
+  No form is stored in these types, and none is carried in a package, so no
+  package is re-exported and no repository upgrade step ships.
