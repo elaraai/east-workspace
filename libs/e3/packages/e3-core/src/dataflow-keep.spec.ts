@@ -195,6 +195,20 @@ describe('the time a deploy\'s keep of its task outputs takes', () => {
   });
 });
 
+describe('the third of its time a keep leaves for its writes', () => {
+  it('stops deciding at two thirds of its time, and writes every output it decided in the third left', async (t) => {
+    const chain = Array.from({ length: 40 }, (_, i) => `c${String(i).padStart(2, '0')}`);
+    const { storage, repo, ran } = await ranThenWiped(t, chain);
+    // 0 as it starts, once the graph is read and before each of the first
+    // twenty levels; then 25 s, past its deciding but inside its 30 s
+    let read = 0;
+    const kept = await restoreCachedOutputs(storage, repo, 'ws', undefined, () => (read++ < 22 ? 0 : 25_000));
+    assert.deepEqual(kept, { tasks: chain.slice(0, 20), left: 20, stopped: `its ${KEEP_OUTPUTS_MS / 1000} s ran out` });
+    const after = await outputs(storage, repo, chain);
+    for (const name of chain.slice(0, 20)) assert.deepEqual(after.get(name), ran.get(name), `${name} as the run left it`);
+  });
+});
+
 describe('a prediction over an output ref that holds a value', () => {
   /** `first`'s identity over the workspace's `a`. */
   const firstOver = async (storage: StorageBackend, repo: string): Promise<{ taskHash: string; inputs: string[] }> => {

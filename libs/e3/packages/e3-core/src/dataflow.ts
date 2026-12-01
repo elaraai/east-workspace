@@ -893,6 +893,14 @@ async function predictOver(
  */
 export const KEEP_OUTPUTS_MS = 30_000;
 
+/**
+ * How long {@link restoreCachedOutputs} goes on deciding levels, in ms: two
+ * thirds of {@link KEEP_OUTPUTS_MS}, so that what it decided has the last
+ * third to be written in, a batch of sixteen writes being a round trip as a
+ * level's read is.
+ */
+const KEEP_DECIDING_MS = (KEEP_OUTPUTS_MS * 2) / 3;
+
 /** What {@link restoreCachedOutputs} kept. */
 export interface OutputsKept {
   /** The tasks whose outputs it set, in dependency order: a level at a time,
@@ -935,12 +943,13 @@ export interface OutputsKept {
  *
  * Its time is bounded: it stops once {@link KEEP_OUTPUTS_MS} has passed, or
  * once `signal` has aborted — a host whose job has a time limit aborts it as
- * that time nears its end. It asks after reading the graph, before each level
- * and between batches of writes, so past the bound it adds at most the step
- * in flight — the graph read, which in a fresh process reads every task object
- * sixteen at a time and is not cut short, or one level's read — and one batch
- * of writes: the first, of the outputs it decided first, which it writes
- * whatever the bound. What it has written when it stops is a prefix of the levels'
+ * that time nears its end. It decides levels for two thirds of that time,
+ * leaving the last third for the writes, and asks after reading the graph,
+ * before each level and between batches of writes, so past the bound it adds
+ * at most the step in flight — the graph read, which in a fresh process reads
+ * every task object sixteen at a time and is not cut short, or one level's
+ * read — and one batch of writes: the first, of the outputs it decided first,
+ * which it writes whatever the bound. What it has written when it stops is a prefix of the levels'
  * order, so each output written sits on outputs written before it, each one a
  * run would take; the rest is left for the next run. A write that fails stops
  * the batches after it, and each output of its batch written over one left
@@ -995,6 +1004,8 @@ export async function restoreCachedOutputs(
   const messageOf = (err: unknown): string => err instanceof Error ? err.message : String(err);
   /** Whether its time has passed, or its host has stopped it. */
   const halted = (): boolean => signal?.aborted === true || now() - started >= KEEP_OUTPUTS_MS;
+  /** Whether its time for deciding has passed, or its host has stopped it. */
+  const doneDeciding = (): boolean => signal?.aborted === true || now() - started >= KEEP_DECIDING_MS;
   /** Why it stopped short, once {@link halted}. */
   const haltedBy = (): string => signal?.aborted === true ? 'its host stopped it' : `its ${KEEP_OUTPUTS_MS / 1000} s ran out`;
   let graph: DataflowGraph;
@@ -1005,12 +1016,12 @@ export async function restoreCachedOutputs(
   }
   // The graph read is not cut short — in a fresh process it reads every task
   // object — so the bound is asked once it is in
-  if (halted()) return { tasks: [], left: graph.tasks.length, stopped: haltedBy() };
+  if (doneDeciding()) return { tasks: [], left: graph.tasks.length, stopped: haltedBy() };
   let refs: ReadonlyMap<string, DatasetRef>;
   let prediction: Awaited<ReturnType<typeof predictOver>>;
   try {
     refs = await predictionRefs(storage, repo, ws, graph.tasks);
-    prediction = await predictOver(storage, repo, ws, graph, {}, refs, halted);
+    prediction = await predictOver(storage, repo, ws, graph, {}, refs, doneDeciding);
   } catch (err) {
     return { tasks: [], left: graph.tasks.length, stopped: messageOf(err) };
   }
