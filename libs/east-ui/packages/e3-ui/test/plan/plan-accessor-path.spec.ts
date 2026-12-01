@@ -26,7 +26,7 @@ import {
     variant, withLocationCapture, type ValueTypeOf,
 } from "@elaraai/east";
 import { Plan, type PlanSeriesValue } from "@elaraai/e3-ui/internal";
-import { entry, ids, labels, rowsOf, sameIds, sameLabels, type Root } from "./plan-rows.fixtures.js";
+import { entry, ids, labels, rowsOf, sameIds, sameLabels, type Root, type RowId } from "./plan-rows.fixtures.js";
 
 const W27 = new Date("2026-06-29T00:00:00Z");
 const axis = Plan.axis({ window: { min: W27, max: new Date("2026-09-21T00:00:00Z") }, resolution: "week" });
@@ -345,6 +345,165 @@ describe("an accessor that declares no path is handed none (#1831)", () => {
         }));
         assert.ok(!sameBytes(encodeEastIR(one), encodeEastIR(three)));
         assert.ok(equalFor(ArrayType(Plan.Types.Row))(rowsOf(three.compile([])()), rowsOf(root)));
+    });
+});
+
+// ── An accessor given as an East function ───────────────────────────────────
+
+const W28 = new Date("2026-07-06T00:00:00Z");
+const PathText = ArrayType(StringType);
+
+/**
+ * The halls' lines drawn by East functions of a line's row and its key — its runs' row, its shifts' lanes, its load's
+ * pin and a dropped card's job — given as they are, or through an arrow of two parameters calling each: the page's IR,
+ * built with no source locations.
+ */
+const eastLines = (direct: boolean) => withLocationCapture(false, () => East.function([], Plan.Types.Root, ($) => {
+    const data = $.const(HALLS, Halls);
+    const label = East.function([Line, StringType], StringType, (_$, _line, id) => East.str`line ${id}`);
+    const sub = East.function([Line, StringType], OptionType(StringType), (_$, line, _id) => some(East.print(line.presses.size())));
+    const match = East.function([Line, StringType], BooleanType, (_$, _line, id) => id.notEqual("l2"));
+    const collapsed = East.function([Line, StringType], BooleanType, (_$, _line, id) => id.equal("l1"));
+    const runs = East.function([Line, StringType], ArrayType(Plan.Types.Run), () => []);
+    const lanes = East.function([Line, StringType], ArrayType(Plan.Types.Lane), (_$, _line, id) => [Plan.lane({ key: id, label: "Shift" })]);
+    const pinned = East.function([Line, StringType], BooleanType, (_$, _line, id) => id.equal("l1"));
+    const create = East.function([Plan.Types.Drop, Line, StringType], Job, (_$, drop, _line, id) =>
+        ({ start: drop.at.unwrap("time"), end: drop.at.unwrap("time").addHours(1n), hall: id }));
+    return Plan.Root({
+        axis, data, editing: {},
+        series: [Plan.series.group(Hall, {
+            key: "halls", title: "Halls", label: (_hall, id) => id,
+            children: Plan.children("lines", [
+                Plan.series.span(Line, {
+                    key: "line-runs", title: "Runs",
+                    label: direct ? label : (l, k) => label(l, k), sub: direct ? sub : (l, k) => sub(l, k),
+                    match: direct ? match : (l, k) => match(l, k), collapsed: direct ? collapsed : (l, k) => collapsed(l, k),
+                    runs: direct ? runs : (l, k) => runs(l, k),
+                }),
+                Plan.series.buckets(Line, { key: "line-shifts", title: "Shifts", label: (_l, id) => id, lanes: direct ? lanes : (l, k) => lanes(l, k), events: () => [] }),
+                Plan.series.chart(Line, { key: "line-load", title: "Load", label: (_l, id) => id, pinned: direct ? pinned : (l, k) => pinned(l, k), layers: () => [] }),
+                Plan.series.span(Line, {
+                    key: "line-jobs", title: "Jobs", label: (_l, id) => id,
+                    runs: Plan.items("jobs", { from: "start", to: "end" }, (_job, id) => ({ label: id, state: "confirmed" })),
+                    edit: { create: direct ? create : (d, l, k) => create(d, l, k) },
+                }),
+            ]),
+        })],
+    });
+}).toIR());
+
+/**
+ * The halls, their lines and their presses, each depth's functions East functions taking the path above their entry —
+ * a line's runs, its shifts' lanes, its load's pin and a dropped card's job too.
+ */
+const pathLines = () => East.function([], Plan.Types.Root, ($) => {
+    const data = $.const(HALLS, Halls);
+    const hallLabel = East.function([Hall, StringType, PathText], StringType, (_$, _hall, id, above) => East.str`${East.print(above.size())}:${id}`);
+    const label = East.function([Line, StringType, PathText], StringType, (_$, _line, id, above) => East.str`${above.stringJoin("/")}/${id}`);
+    const match = East.function([Line, StringType, PathText], BooleanType, (_$, _line, id, above) => above.get(0n).equal("south").or(() => id.equal("l1")));
+    const collapsed = East.function([Line, StringType, PathText], BooleanType, (_$, _line, _id, above) => above.get(0n).equal("south"));
+    const runs = East.function([Line, StringType, PathText], ArrayType(Plan.Types.Run), (_$, _line, id, above) =>
+        [Plan.run({ key: id, start: W27, end: W28, label: above.get(0n), state: variant("confirmed", null) })]);
+    const lanes = East.function([Line, StringType, PathText], ArrayType(Plan.Types.Lane), (_$, _line, _id, above) => [Plan.lane({ key: above.get(0n), label: "Shift" })]);
+    const pinned = East.function([Line, StringType, PathText], BooleanType, (_$, _line, _id, above) => above.get(0n).equal("north"));
+    const create = East.function([Plan.Types.Drop, Line, StringType, PathText], Job, (_$, drop, _line, _id, above) =>
+        ({ start: drop.at.unwrap("time"), end: drop.at.unwrap("time").addHours(1n), hall: above.get(0n) }));
+    const pressLabel = East.function([Press, StringType, PathText], StringType, (_$, press, _id, above) => East.str`${above.stringJoin("/")}/${press.name}`);
+    return Plan.Root({
+        axis, data, editing: {},
+        series: [Plan.series.group(Hall, {
+            key: "halls", title: "Halls", label: hallLabel,
+            children: Plan.children("lines", [
+                Plan.series.group(Line, {
+                    key: "line-runs", title: "Runs", label, match, collapsed,
+                    children: Plan.children("presses", [Plan.series.span(Press, { key: "presses", title: "Presses", label: pressLabel, runs: () => [] })]),
+                }),
+                Plan.series.span(Line, { key: "line-bars", title: "Bars", label: (_l, id) => id, runs }),
+                Plan.series.buckets(Line, { key: "line-shifts", title: "Shifts", label: (_l, id) => id, lanes, events: () => [] }),
+                Plan.series.chart(Line, { key: "line-load", title: "Load", label: (_l, id) => id, pinned, layers: () => [] }),
+                Plan.series.span(Line, {
+                    key: "line-jobs", title: "Jobs", label: (_l, id) => id,
+                    runs: Plan.items("jobs", { from: "start", to: "end" }, (_job, id) => ({ label: id, state: "confirmed" })), edit: { create },
+                }),
+            ]),
+        })],
+    });
+}).toIR().compile([])();
+
+/** The rows of a series, in order. */
+const rowsIn = (root: Root, ...wanted: RowId[]) => rowsOf(root).filter((r) => wanted.some((id) => sameIds([r.id], [id])));
+
+/** A drop of a card on a line's jobs row, written into its hall. */
+const dropOnLine = (root: Root, hall: string, line: string) => {
+    if (root.editing.type !== "some") return assert.fail("the canvas edits");
+    const at = new Date("2026-07-06T06:00:00Z");
+    const row = entry("line-jobs", hall, line);
+    const [out] = root.editing.value.write([{
+        id: hall, entry: encodeBeast2For(Hall)(HALLS.get(hall)!), rows: [row],
+        gesture: variant("drop", { from: { library: "jobs", key: "card" }, row, at: variant("time", at), duplicate: false, id: "minted" }),
+    }]);
+    if (out?.type !== "some") return assert.fail("the drop writes its entry");
+    return decodeBeast2For(Hall)(out.value).lines.get(line)!.jobs.get("minted")!.hall;
+};
+
+describe("an accessor given as an East function is called as it declares (#1831)", () => {
+    test("of two parameters, it is called with the row and its key alone, as before: the bytes an arrow calling it builds", () => {
+        const direct = eastLines(true);
+        assert.ok(sameBytes(encodeEastIR(direct), encodeEastIR(eastLines(false))), "an East function and an arrow calling it build the same page");
+        const root = direct.compile([])();
+        const runs = rowsIn(root, entry("line-runs", "north", "l1"), entry("line-runs", "south", "l1"), entry("line-runs", "south", "l2"));
+        assert.ok(sameIds(runs.map((r) => r.id), [entry("line-runs", "north", "l1"), entry("line-runs", "south", "l1")]));
+        assert.ok(sameLabels(runs.map((r) => r.gutter.label), ["line l1", "line l1"]), printLabels(runs.map((r) => r.gutter.label)));
+        assert.ok(sameSubs(runs.map((r) => r.gutter.sub), [some("2"), some("1")]));
+        assert.ok(sameFlags(runs.map((r) => r.collapsed), [true, true]));
+        const shifts = rowsIn(root, entry("line-shifts", "south", "l2"))[0]!.kind;
+        assert.ok(shifts.type === "buckets" && sameLabels(shifts.value.lanes.map((lane) => lane.key), ["l2"]));
+        assert.ok(sameFlags(rowsIn(root, entry("line-load", "south", "l1"), entry("line-load", "south", "l2")).map((r) => r.pinned), [true, false]));
+        assert.ok(equalFor(StringType)(dropOnLine(root, "south", "l2"), "l2"), "a dropped card's job, made by an East function of the drop, the row and its key");
+    });
+
+    test("of three parameters, it is handed the path above its entry at every depth: its row, its tests, its elements, its lanes, its pin and a dropped card's job", () => {
+        const root = pathLines();
+        const lines = rowsIn(root, entry("halls", "north"), entry("line-runs", "north", "l1"), entry("presses", "north", "l1", "p1"),
+            entry("halls", "south"), entry("line-runs", "south", "l1"), entry("line-runs", "south", "l2"));
+        assert.ok(sameLabels(lines.map((r) => r.gutter.label), ["0:north", "north/l1", "north/l1/P1", "0:south", "south/l1", "south/l2"]),
+            printLabels(lines.map((r) => r.gutter.label)));
+        assert.ok(sameFlags(lines.map((r) => r.collapsed), [false, false, false, false, true, true]));
+        const bars = rowsIn(root, entry("line-bars", "south", "l2"))[0]!.kind;
+        assert.ok(bars.type === "span" && sameLabels(bars.value.runs.map((run) => run.label), ["south"]));
+        const shifts = rowsIn(root, entry("line-shifts", "north", "l1"))[0]!.kind;
+        assert.ok(shifts.type === "buckets" && sameLabels(shifts.value.lanes.map((lane) => lane.key), ["north"]));
+        assert.ok(sameFlags(rowsIn(root, entry("line-load", "north", "l1"), entry("line-load", "south", "l1")).map((r) => r.pinned), [true, false]));
+        assert.ok(equalFor(StringType)(dropOnLine(root, "south", "l2"), "south"), "a dropped card's job, made with the path above its row");
+    });
+
+    test("a case series' function and a kinds case's, of the row, its key and the case's value, and with the path after them", () => {
+        const PressCase = Kind.cases.press;
+        const root = drawMachines(() => [
+            Plan.series.kinds(Machine, "kind", {
+                press: false,
+                crew: { title: "Crews", label: East.function([Machine, StringType, NullType, PathText], StringType, (_$, row, _k, _crew, above) => East.str`${row.name} at ${East.print(above.size())}`) },
+            }),
+            Plan.series.span(Machine, {
+                key: "press-jobs", title: "Jobs", case: ["kind", "press"],
+                label: East.function([Machine, StringType, PressCase], StringType, (_$, row, _k, press) => East.str`${row.name} · ${press.hall}`),
+                sub: East.function([Machine, StringType, PressCase, PathText], OptionType(StringType), (_$, _row, _k, _press, above) => some(East.print(above.size()))),
+                runs: Plan.items("jobs", { from: "start", to: "end" }, (_job, id) => ({ label: id, state: "confirmed" })),
+                edit: { create: East.function([Plan.Types.Drop, Machine, StringType, PressCase, PathText], Job, (_$, drop, _row, _k, press, above) =>
+                    ({ start: drop.at.unwrap("time"), end: drop.at.unwrap("time").addHours(1n), hall: East.str`${press.hall} at ${East.print(above.size())}` })) },
+            }),
+        ], true);
+        assert.ok(sameLabels(labels(root), ["Day crew at 0", "Heidelberg 3 · North"]), printLabels(labels(root)));
+        assert.ok(sameSubs(rowsIn(root, entry("press-jobs", "P03")).map((r) => r.gutter.sub), [some("0")]));
+        if (root.editing.type !== "some") return assert.fail("the canvas edits");
+        const at = new Date("2026-07-06T06:00:00Z");
+        const row = entry("press-jobs", "P03");
+        const [out] = root.editing.value.write([{
+            id: "P03", entry: encodeBeast2For(Machine)(MACHINES.get("P03")!), rows: [row],
+            gesture: variant("drop", { from: { library: "jobs", key: "card" }, row, at: variant("time", at), duplicate: false, id: "minted" }),
+        }]);
+        if (out?.type !== "some") return assert.fail("the drop writes its entry");
+        assert.ok(equalFor(StringType)(decodeBeast2For(Machine)(out.value).jobs.get("minted")!.hall, "North at 0"));
     });
 });
 

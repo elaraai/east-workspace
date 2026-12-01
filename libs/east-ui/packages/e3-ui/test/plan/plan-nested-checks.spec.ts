@@ -14,7 +14,7 @@
 
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { DictType, East, RecursiveType, SortedMap, StringType, StructType, compareFor, some, variant } from "@elaraai/east";
+import { ArrayType, DictType, East, RecursiveType, SortedMap, StringType, StructType, compareFor, some, variant } from "@elaraai/east";
 import { Slice, UIComponentType } from "@elaraai/east-ui";
 import * as e3 from "@elaraai/e3";
 import { Data, Plan, type PlanSeriesValue as BrandedSeries } from "@elaraai/e3-ui/internal";
@@ -113,6 +113,15 @@ describe("A Plan over paged rows, held to their nested series index as it is bui
             children: Plan.children("measures", [Plan.series.heat(ex.NestedMeasure, {
                 key: "readings", title: "Readings", label: (m, _id, above) => East.str`${above.get(0n)} ${m.name}`,
                 collapsed: (_m, _id, above) => above.size().equal(1n),
+                cells: Plan.heatCells(Plan.values("readings", (v) => ({ value: some(v) }))),
+            })]),
+        })], ledgers);
+        // East functions given as they are: one of the row and its key called with them alone, one taking the path handed it.
+        admittedBoth([Plan.series.group(ex.NestedLedger, {
+            key: "ledgers", title: "Ledgers", label: East.function([ex.NestedLedger, StringType], StringType, (_$, l) => l.name),
+            children: Plan.children("measures", [Plan.series.heat(ex.NestedMeasure, {
+                key: "readings", title: "Readings",
+                label: East.function([ex.NestedMeasure, StringType, ArrayType(StringType)], StringType, (_$, m, _id, above) => East.str`${above.get(0n)} ${m.name}`),
                 cells: Plan.heatCells(Plan.values("readings", (v) => ({ value: some(v) }))),
             })]),
         })], ledgers);

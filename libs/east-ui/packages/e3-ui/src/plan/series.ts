@@ -317,9 +317,12 @@ export type PlanEntryExpr<R extends EastType> =
  * the path the canvas's row is. `collapsed: (_line, _id, above) =>
  * above.get(0n).notEqual("north")` opens the lines of one hall alone.
  *
- * Only an accessor that declares a parameter for the path is handed it, and a
- * series none of whose accessors declares one is built as it was before the
- * path was offered. `Plan.children.of` is not this: it computes a step-down's
+ * Only an accessor that declares a parameter for the path is handed it, and
+ * one that declares none is called with exactly the arguments it was called
+ * with before, so a series none of whose accessors declares one is built as
+ * it was. An East function (`East.function`) declares its inputs; any other
+ * function the parameters JavaScript counts, so `(...args)`, and a path
+ * parameter after one with a default, are handed none. `Plan.children.of` is not this: it computes a step-down's
  * child rows from their parent, which puts the parent's data into them, but
  * those rows are read with their parent, never through the rows' nested series
  * index, so e3 keeps no rollup of them, and they are read only. The path leaves
@@ -1803,16 +1806,41 @@ function building<T>(where: string, keyType: EastType, fn: () => T): T {
  * Whether a function of the row takes the path above its entry (#1831): it
  * declares a parameter past the ones it is always handed — the row and its
  * key, the case's value after them in a series that names a case, a dropped
- * card before them in `create`. One that declares none is called as it was,
- * so a series none of whose functions takes the path builds what it built
- * before the path was offered.
+ * card before them in `create`. An East function (`East.function`) declares
+ * its inputs, which its type holds; any other function the parameters
+ * JavaScript counts, those before a rest parameter or the first with a
+ * default. One that declares none is called as it was ({@link callOfRow}), so
+ * a series none of whose functions takes the path builds what it built before
+ * the path was offered.
  *
  * @param fn - The function, as given; anything else takes nothing
  * @param handed - How many arguments it is handed before the path
  * @returns Whether it takes the path
  */
 function takesPath(fn: unknown, handed: number): boolean {
-    return typeof fn === "function" && fn.length > handed;
+    if (typeof fn !== "function") return false;
+    // An East function is called through a wrapper that declares no parameter of its own: its type says what it takes.
+    if (fn instanceof Expr) return (Expr.type(fn) as unknown as { inputs: readonly EastType[] }).inputs.length > handed;
+    return fn.length > handed;
+}
+
+/**
+ * Calls a function of the row as it declares (#1831): with the path above its
+ * entry after the arguments it is always handed, where it takes the path —
+ * and with those arguments alone where it does not, exactly as it was called
+ * before the path was offered. An East function among them is called with as
+ * many arguments as it has inputs.
+ *
+ * @typeParam T - What it returns
+ * @param fn - The function, as given
+ * @param handed - The arguments it is always handed: the row and its key, and the case's value or the drop where it is handed them
+ * @param above - The path above the entry; none where no function beside it takes the path
+ * @returns What it returns
+ * @internal
+ */
+export function callOfRow<T>(fn: (...args: never[]) => T, handed: readonly unknown[], above: ExprType<ArrayType<StringType>> | undefined): T {
+    const call = fn as unknown as (...args: unknown[]) => T;
+    return above !== undefined && takesPath(fn, handed.length) ? call(...handed, above) : call(...handed);
 }
 
 /**
@@ -1848,13 +1876,6 @@ function aboveIn(path: ExprType<ArrayType<StringType>>): ExprType<ArrayType<Stri
 }
 
 /**
- * What a function of the row that takes no path is handed in its place
- * (#1831): nothing. It declares no parameter for it, so nothing reads it, and
- * its function is written as it was.
- */
-const NOT_HANDED = undefined as unknown as ExprType<ArrayType<StringType>>;
-
-/**
  * A test of an entry reified for entries keyed by `kt` (#1831):
  * `(value, key) → Boolean`, or, where `accessor` takes the path above the
  * entry, `(value, key, above) → Boolean`.
@@ -1862,17 +1883,17 @@ const NOT_HANDED = undefined as unknown as ExprType<ArrayType<StringType>>;
  * @param rowType - The entry type
  * @param kt - The entries' key type
  * @param accessor - The accessor the test reads, as given: whether it takes the path decides the test's parameters
- * @param body - The test, from the entry as stored, its key and the path above it
+ * @param body - The test, from the entry as stored, its key and the path above it — none where the accessor takes none
  * @returns The test
  */
 function entryTest(
     rowType: EastType, kt: EastType, accessor: unknown,
-    body: (value: ExprType<EastType>, key: ExprType<EastType>, above: ExprType<ArrayType<StringType>>) => SubtypeExprOrValue<BooleanType>,
+    body: (value: ExprType<EastType>, key: ExprType<EastType>, above: ExprType<ArrayType<StringType>> | undefined) => SubtypeExprOrValue<BooleanType>,
 ): EntryTest {
     const above = takesPath(accessor, 2);
     const fn = above
         ? East.function([rowType, kt, PathType], BooleanType, (_$, value, key, path) => body(value, key, path))
-        : East.function([rowType, kt], BooleanType, (_$, value, key) => body(value, key, NOT_HANDED));
+        : East.function([rowType, kt], BooleanType, (_$, value, key) => body(value, key, undefined));
     return { fn: fn as unknown as TestFn, above };
 }
 
@@ -1983,13 +2004,14 @@ function collectionOps(collection: EastType): {
 interface KindRecipe {
     arm: PlanSeriesArm;
     /** The row's kind, from the entry (a recursive entry's node), its key, whether it has child rows, the entry as stored,
-     *  and the path above the entry, which its functions of the row are handed where they take it (#1831). */
+     *  and the path above the entry, which its functions of the row are handed where they take it (#1831) — none where
+     *  none of them takes it. */
     kind(
         node: ExprType<EastType>, key: ExprType<EastType>, hasChildren: ExprType<BooleanType>, value: ExprType<EastType>,
-        above: ExprType<ArrayType<StringType>>,
+        above: ExprType<ArrayType<StringType>> | undefined,
     ): ExprType<PlanRowKindType>;
     /** The row's `pinned`, when the kind reads one (chart). */
-    pinned?(value: ExprType<EastType>, key: ExprType<EastType>, above: ExprType<ArrayType<StringType>>): SubtypeExprOrValue<BooleanType>;
+    pinned?(value: ExprType<EastType>, key: ExprType<EastType>, above: ExprType<ArrayType<StringType>> | undefined): SubtypeExprOrValue<BooleanType>;
     /** Gutter legend chips (chart). */
     swatches?: PlanGutterFields["swatches"];
     /** What a gesture writes (#880, #825, #1436) — the kinds holding things people drag: the declaration, and the
@@ -2383,7 +2405,7 @@ function buildRead(rowType: EastType, read: PlanReadSpec, kind: PlanLookKind, wh
 interface RowField {
     /** The field's value for one row — from the entry (its node), its key, the entry as stored, and the path above the
      *  entry, which a function of the row is handed where it takes it (#1831). */
-    readonly at: (node: ExprType<EastType>, key: ExprType<EastType>, value: ExprType<EastType>, above: ExprType<ArrayType<StringType>>) => unknown;
+    readonly at: (node: ExprType<EastType>, key: ExprType<EastType>, value: ExprType<EastType>, above: ExprType<ArrayType<StringType>> | undefined) => unknown;
     /** The named reads it makes. */
     readonly reads: readonly PlanSeriesRead[];
 }
@@ -2416,7 +2438,7 @@ function elementField(rowType: EastType, input: unknown, kind: PlanLookKind, whe
     if (input === undefined) return undefined;
     if (typeof input === "function") {
         const accessor = input as (node: ExprType<EastType>, key: ExprType<EastType>, above: ExprType<ArrayType<StringType>>) => unknown;
-        return { at: (node, key, _value, above) => accessor(node, key, above), reads: [] };
+        return { at: (node, key, _value, above) => callOfRow(accessor, [node, key], above), reads: [] };
     }
     const read = planReadOf(input);
     if (read === undefined) {
@@ -2482,7 +2504,7 @@ function consumerField(rowType: EastType, input: unknown, makes: PlanValuesUseSp
     if (input === undefined) return undefined;
     if (typeof input === "function") {
         const accessor = input as (node: ExprType<EastType>, key: ExprType<EastType>, above: ExprType<ArrayType<StringType>>) => unknown;
-        return { at: (node, key, _value, above) => accessor(node, key, above), reads: [] };
+        return { at: (node, key, _value, above) => callOfRow(accessor, [node, key], above), reads: [] };
     }
     const use = planUseOf(input);
     if (use !== undefined) return useField(rowType, use, makes, where, via);
@@ -2509,7 +2531,7 @@ function listField(rowType: EastType, input: unknown, makes: PlanValuesUseSpec["
     if (input === undefined) return undefined;
     if (typeof input === "function") {
         const accessor = input as (node: ExprType<EastType>, key: ExprType<EastType>, above: ExprType<ArrayType<StringType>>) => unknown;
-        return { at: (node, key, _value, above) => accessor(node, key, above), reads: [] };
+        return { at: (node, key, _value, above) => callOfRow(accessor, [node, key], above), reads: [] };
     }
     if (!Array.isArray(input)) throw new Error(`${where}: ${via} is a function of the row, or a list of ${CONSUMER_HINTS[makes]}`);
     const members = input.map((member: unknown, i) => {
@@ -2858,23 +2880,23 @@ function dataSpec(rowType: EastType, cfg: AnyRowConfig, recipe: KindRecipe): Pla
             // The node every accessor reads, unwrapped once.
             const entry = recursive ? $.let(nodeOf(value)) : value;
             // The path above the entry (#1831), where a function of its row takes it: its row's path, its key left off.
-            const above = rowAbove ? $.let(aboveIn(id.unwrap("entry").path), PathType) : NOT_HANDED;
+            const above = rowAbove ? $.let(aboveIn(id.unwrap("entry").path), PathType) : undefined;
             return planRow({
                 id, parent,
                 gutter: planGutter({
                     // Beneath a resource, a series given no label names each row by its title (#1541).
-                    label: cfg.label !== undefined ? cfg.label(entry, key, above) : cfg.title,
+                    label: cfg.label !== undefined ? callOfRow(cfg.label, [entry, key], above) : cfg.title,
                     ...(cfg.id !== undefined ? { id: cfg.id } : {}),
                     ...(cfg.stacked !== undefined ? { stacked: cfg.stacked } : {}),
-                    ...(cfg.sub !== undefined ? { sub: cfg.sub(entry, key, above) } : {}),
-                    ...(cfg.value !== undefined ? { value: cfg.value(entry, key, above) } : {}),
+                    ...(cfg.sub !== undefined ? { sub: callOfRow(cfg.sub, [entry, key], above) } : {}),
+                    ...(cfg.value !== undefined ? { value: callOfRow(cfg.value, [entry, key], above) } : {}),
                     ...(recipe.swatches !== undefined ? { swatches: recipe.swatches } : {}),
                 }),
                 kind:      recipe.kind(entry, key, hasChildren, value, above),
                 collapsed,
                 ...(recipe.pinned !== undefined ? { pinned: recipe.pinned(entry, key, above) } : {}),
-                ...(cfg.status !== undefined ? { status: cfg.status(entry, key, above) } : {}),
-                ...(cfg.expand !== undefined ? { expand: cfg.expand(entry, key, above) } : {}),
+                ...(cfg.status !== undefined ? { status: callOfRow(cfg.status, [entry, key], above) } : {}),
+                ...(cfg.expand !== undefined ? { expand: callOfRow(cfg.expand, [entry, key], above) } : {}),
                 ...(edits !== undefined ? { edits } : {}),
             });
         },
@@ -2883,7 +2905,7 @@ function dataSpec(rowType: EastType, cfg: AnyRowConfig, recipe: KindRecipe): Pla
     const matchFor = (kt: EastType): EntryTest | undefined => matches.get(kt, () => {
         const match = cfg.match;
         if (match === undefined) return undefined;
-        return building(where, kt, () => entryTest(rowType, kt, match, (value, key, above) => match(nodeOf(value), key, above)));
+        return building(where, kt, () => entryTest(rowType, kt, match, (value, key, above) => callOfRow(match, [nodeOf(value), key], above)));
     });
 
     const collapsedFor = (kt: EastType): EntryTest | undefined => collapses.get(kt, () => {
@@ -2892,7 +2914,7 @@ function dataSpec(rowType: EastType, cfg: AnyRowConfig, recipe: KindRecipe): Pla
         return building(where, kt, () => entryTest(rowType, kt, collapsed, (value, key, above) =>
             typeof collapsed === "boolean"
                 ? East.value(collapsed, BooleanType)
-                : East.value(collapsed(nodeOf(value), key, above), BooleanType)));
+                : East.value(callOfRow(collapsed, [nodeOf(value), key], above), BooleanType)));
     });
 
     /** The tree's children, built for entries keyed by `kt` — the child collection's type is its output. */
@@ -3006,10 +3028,10 @@ function dataSpec(rowType: EastType, cfg: AnyRowConfig, recipe: KindRecipe): Pla
     const createFor = (kt: EastType, make: NonNullable<typeof create>) => building(where, kt, () => (createAbove
         ? East.function(
             [PlanDropType, rowType, kt, PathType], itemType!,
-            (_$, drop, value, key, above) => make(drop, nodeOf(value), key, above) as SubtypeExprOrValue<EastType>)
+            (_$, drop, value, key, above) => callOfRow(make, [drop, nodeOf(value), key], above) as SubtypeExprOrValue<EastType>)
         : East.function(
             [PlanDropType, rowType, kt], itemType!,
-            (_$, drop, value, key) => make(drop, nodeOf(value), key, NOT_HANDED) as SubtypeExprOrValue<EastType>)
+            (_$, drop, value, key) => callOfRow(make, [drop, nodeOf(value), key], undefined) as SubtypeExprOrValue<EastType>)
     ) as unknown as ExprType<FunctionType<[PlanDropType, EastType, EastType], EastType>>);
 
     /**
@@ -3930,32 +3952,32 @@ function landingSpec(rowType: EastType, cfg: AnyLandingConfig, members: readonly
         ($, value, key, id, parent, rolls, collapsed) => {
             const entry = recursive ? $.let(nodeOf(value)) : value;
             // The path above the entry (#1831), where a function of its row takes it: its row's path, its key left off.
-            const above = rowAbove ? $.let(aboveIn(id.unwrap("entry").path), PathType) : NOT_HANDED;
+            const above = rowAbove ? $.let(aboveIn(id.unwrap("entry").path), PathType) : undefined;
             const bands = $.let(rolls.ifElse(() => East.value(some(rollup), RollupOpt), () => East.value(none, RollupOpt)), RollupOpt);
             return planRow({
                 id, parent,
                 gutter: planGutter({
-                    label: cfg.label(entry, key, above),
+                    label: callOfRow(cfg.label, [entry, key], above),
                     ...(cfg.id !== undefined ? { id: cfg.id } : {}),
                     ...(cfg.stacked !== undefined ? { stacked: cfg.stacked } : {}),
-                    ...(cfg.sub !== undefined ? { sub: cfg.sub(entry, key, above) } : {}),
-                    ...(cfg.value !== undefined ? { value: cfg.value(entry, key, above) } : {}),
+                    ...(cfg.sub !== undefined ? { sub: callOfRow(cfg.sub, [entry, key], above) } : {}),
+                    ...(cfg.value !== undefined ? { value: callOfRow(cfg.value, [entry, key], above) } : {}),
                 }),
                 // Its tiles' lanes, where it declares them: every one drawn from the start. Otherwise the row of bars the
                 // Plan fills, or leaves empty.
                 kind: cfg.lanes !== undefined
-                    ? bucketsKind({ lanes: cfg.lanes(entry, key, above), events: [] })
+                    ? bucketsKind({ lanes: callOfRow(cfg.lanes, [entry, key], above), events: [] })
                     : spanKind({ runs: [] }, bands),
                 collapsed,
-                ...(cfg.status !== undefined ? { status: cfg.status(entry, key, above) } : {}),
-                ...(cfg.expand !== undefined ? { expand: cfg.expand(entry, key, above) } : {}),
+                ...(cfg.status !== undefined ? { status: callOfRow(cfg.status, [entry, key], above) } : {}),
+                ...(cfg.expand !== undefined ? { expand: callOfRow(cfg.expand, [entry, key], above) } : {}),
             });
         },
     ) as unknown as EntryRowFn));
     const matchFor = (kt: EastType): EntryTest | undefined => matches.get(kt, () => {
         const match = cfg.match;
         if (match === undefined) return undefined;
-        return building(where, kt, () => entryTest(rowType, kt, match, (value, key, above) => match(nodeOf(value), key, above)));
+        return building(where, kt, () => entryTest(rowType, kt, match, (value, key, above) => callOfRow(match, [nodeOf(value), key], above)));
     });
     const collapsedFor = (kt: EastType): EntryTest | undefined => collapses.get(kt, () => {
         const collapsed = cfg.collapsed;
@@ -3963,7 +3985,7 @@ function landingSpec(rowType: EastType, cfg: AnyLandingConfig, members: readonly
         return building(where, kt, () => entryTest(rowType, kt, collapsed, (value, key, above) =>
             typeof collapsed === "boolean"
                 ? East.value(collapsed, BooleanType)
-                : East.value(collapsed(nodeOf(value), key, above), BooleanType)));
+                : East.value(callOfRow(collapsed, [nodeOf(value), key], above), BooleanType)));
     });
     /** Its series' rows for one entry, built for entries keyed by `kt`: each over a collection of that entry alone. */
     const membersFor = (kt: EastType): { readonly single: DictType<EastType, EastType>; readonly emits: readonly EmitFn[] } => {
@@ -5172,9 +5194,9 @@ function overCase(fn: CaseFn, field: string, tag: string): (node: ExprType<EastT
 function caseMatch(field: string, tag: string, own: CaseFn | undefined): (node: ExprType<EastType>, key: ExprType<EastType>, above: ExprType<ArrayType<StringType>>) => ExprType<BooleanType> {
     if (own === undefined) return (node) => holdsCase(node, field, tag);
     const of = overCase(own, field, tag);
-    return takesPath(own, 3)
-        ? (node, key, above) => holdsCase(node, field, tag).and(() => East.value(of(node, key, above) as SubtypeExprOrValue<BooleanType>, BooleanType))
-        : (node, key) => holdsCase(node, field, tag).and(() => East.value(of(node, key, NOT_HANDED) as SubtypeExprOrValue<BooleanType>, BooleanType));
+    const holds = (node: ExprType<EastType>, key: ExprType<EastType>, above: ExprType<ArrayType<StringType>> | undefined) =>
+        holdsCase(node, field, tag).and(() => East.value(callOfRow(of, [node, key], above) as SubtypeExprOrValue<BooleanType>, BooleanType));
+    return takesPath(own, 3) ? (node, key, above) => holds(node, key, above) : (node, key) => holds(node, key, undefined);
 }
 
 /** The options of a series that are functions of the row: what a `case` hands its value to. */
@@ -5436,7 +5458,7 @@ export function createSeriesBuckets<
     const spec = dataSpec(rowType, cfg as AnyRowConfig, {
         arm: "buckets",
         kind: (node, key, _hasChildren, value, above) => bucketsKind({
-            ...(cfg.lanes !== undefined ? { lanes: cfg.lanes(node, key, above) } : {}),
+            ...(cfg.lanes !== undefined ? { lanes: callOfRow(cfg.lanes, [node, key], above) } : {}),
             events: events.at(node, key, value, above) as PlanElementsInput<PlanBucketEventType, PlanAxisKindLiteral>,
             ...(markers !== undefined ? { markers: markers.at(node, key, value, above) as PlanElementsInput<typeof PlanCellMarkerType, PlanAxisKindLiteral> } : {}),
         }),
@@ -5568,7 +5590,7 @@ export function createSeriesChart<
             ...(cfg.tooltip !== undefined ? { tooltip: cfg.tooltip } : {}),
         }),
         ...(cfg.pinned !== undefined
-            ? { pinned: (value: ExprType<EastType>, key: ExprType<EastType>, above: ExprType<ArrayType<StringType>>) => East.value(cfg.pinned!(value, key, above), BooleanType) }
+            ? { pinned: (value: ExprType<EastType>, key: ExprType<EastType>, above: ExprType<ArrayType<StringType>> | undefined) => East.value(callOfRow(cfg.pinned!, [value, key], above), BooleanType) }
             : {}),
         ...(cfg.swatches !== undefined ? { swatches: cfg.swatches } : {}),
         reads: layers.reads,

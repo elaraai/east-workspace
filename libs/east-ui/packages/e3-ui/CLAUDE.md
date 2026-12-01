@@ -233,10 +233,12 @@ emitters — and a dropped card's `create` see the same path. The functions of
 the row take it: the gutter's, `match`, `collapsed`, `lanes`, `pinned`, the
 elements and cells given as functions and `edit.create`; a `Plan.items` or
 `Plan.values` draw, `children` and `Plan.children.of` do not. Only an accessor
-that declares a parameter for it is handed it (`series.ts`' `takesPath`, by the
-function's declared parameters), so a page none of whose accessors declares
-one builds what it built before, byte for byte
-(`test/plan/plan-accessor-path.spec.ts`). `Plan.children.of` is not this: its
+that declares a parameter for it is handed it (`series.ts`' `takesPath`: an
+East function by its inputs, any other by the parameters JavaScript counts),
+and one that declares none is called with exactly the arguments it was before
+(`callOfRow`) — an East function given as an accessor throws on any other
+count — so a page none of whose accessors declares one builds what it built
+before, byte for byte (`test/plan/plan-accessor-path.spec.ts`). `Plan.children.of` is not this: its
 rows are computed from their parent and read with it, never through the nested
 series index, and are read only, where the path leaves the record's own child
 rows as they are. The entries above, typed, are not handed on.
