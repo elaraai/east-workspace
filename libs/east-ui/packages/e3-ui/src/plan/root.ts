@@ -96,7 +96,7 @@ import { PlanRootType } from "./ir.js";
 import { WINDOWLESS_AXES, axisKindOf, axisResolutionsOf } from "./builders.js";
 import { checkPlanNested, nestedPartOf, planNestedIndex, type PlanNestedIndex, type PlanNestedRead } from "./nested-checks.js";
 import { planNestedRestatement } from "./nested-patch.js";
-import { PlanNestedType, planNestedUses } from "./nested-read.js";
+import { PlanNestedType, planNestedShaded, planNestedUses } from "./nested-read.js";
 import { pickRefusal, planShown, type PlanShown } from "./pick.js";
 import { PlanCanDropType } from "./candidate.js";
 import { checkSeries, planLandings, seriesApplyFn, seriesRefillFn, seriesWriteFn, PlanCarriedType, PlanHiddenType, type PlanSeriesInput } from "./series.js";
@@ -631,7 +631,10 @@ export function buildPlanRoot(config: PlanCanvasOptions, extra: ExprType<PlanBlo
         const refillFn = index === undefined || ordered === undefined ? undefined : seriesRefillFn(seriesInput, resolved.collectionType);
         const refill: PlanSeriesRefill | undefined = refillFn === undefined ? undefined
             : (source, wanted) => refillFn(source, hidden ?? East.value(new Set<string>(), PlanHiddenType), wanted);
-        const nestedSeam = index === undefined || ordered === undefined ? undefined : East.value({
+        // The shading, written out once (#1828): a window's `rows` and its `refill` both call this one function, where each
+        // holding its own wrote it out twice in every such Plan's payload.
+        const shade = index === undefined || ordered === undefined ? undefined : $.const(planNestedShaded);
+        const nestedSeam = index === undefined || ordered === undefined || shade === undefined ? undefined : East.value({
             index: index.name,
             source: binding.id,
             tile: variant(index.tile, null),
@@ -640,8 +643,8 @@ export function buildPlanRoot(config: PlanCanvasOptions, extra: ExprType<PlanBlo
             summary: index.summary.map((period) => variant(period, null)),
             totals: index.totals.map((period) => variant(period, null)),
             uses,
-            rows: ordered.nestedRows(apply, binding.fill.unwrap(), booked, folded),
-            refill: refill === undefined ? none : some(ordered.nestedRefill(refill, binding.fill.unwrap(), booked, folded)),
+            rows: ordered.nestedRows(apply, binding.fill.unwrap(), booked, folded, shade),
+            refill: refill === undefined ? none : some(ordered.nestedRefill(refill, binding.fill.unwrap(), booked, folded, shade)),
         } as never, PlanNestedType) as ExprType<PlanNestedType>;
         const sourceType = resolved.collectionType as DictType<EastType, EastType>;
         const entryType = sourceType.value;
