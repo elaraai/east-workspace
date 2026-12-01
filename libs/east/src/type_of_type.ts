@@ -472,7 +472,6 @@ export function canonicalTypeValue(type: EastTypeValue): EastTypeValue {
  *
  * @param t1 - The potential subtype
  * @param t2 - The potential supertype
- * @param visited - Internal parameter for tracking recursive type pairs (cycle detection)
  * @returns `true` if t1 is a subtype of t2, `false` otherwise
  *
  * @remarks
@@ -484,14 +483,14 @@ export function canonicalTypeValue(type: EastTypeValue): EastTypeValue {
  * - {@link RecursiveType} is invariant for heap-to-heap, but allows head covariance for stack-to-heap
  * - {@link FunctionType} and {@link AsyncFunctionType} use contravariant inputs and covariant outputs (and FunctionType is a subtype of AsyncFunctionType if their signatures match)
  */
-// Cache for memoizing isSubtypeValue results (top-level calls only)
+// Cache for memoizing isSubtypeValue results. A `ref` names its wrapper by id
+// wherever it sits, so the answer for two stamped values does not depend on
+// where in a type they are met.
 const isSubtypeValueCache = new Map<number, Map<number, boolean>>();
 
 export function isSubtypeValue(
   t1: EastTypeValue | string,
   t2: EastTypeValue | string,
-  stack1: EastTypeValue[] = [],
-  stack2: EastTypeValue[] = [],
 ): boolean {
   // Handle string type parameters (used for generics)
   if (typeof t1 === "string" || typeof t2 === "string") {
@@ -506,15 +505,14 @@ export function isSubtypeValue(
   const tid2 = getTypeId(t2);
   if (tid1 !== undefined && tid1 === tid2) return true;
 
-  // Memoization for top-level calls (empty stacks)
-  const isTopLevel = stack1.length === 0 && stack2.length === 0;
-  if (isTopLevel && tid1 !== undefined && tid2 !== undefined) {
+  // Memoization, for values stamped with a type id
+  if (tid1 !== undefined && tid2 !== undefined) {
     const innerCache = isSubtypeValueCache.get(tid1);
     if (innerCache) {
       const cached = innerCache.get(tid2);
       if (cached !== undefined) return cached;
     }
-    const result = isSubtypeValueImpl(t1, t2, stack1, stack2);
+    const result = isSubtypeValueImpl(t1, t2);
     let cache = isSubtypeValueCache.get(tid1);
     if (!cache) {
       cache = new Map();
@@ -524,27 +522,19 @@ export function isSubtypeValue(
     return result;
   }
 
-  return isSubtypeValueImpl(t1, t2, stack1, stack2);
+  return isSubtypeValueImpl(t1, t2);
 }
 
 function isSubtypeValueImpl(
   t1: EastTypeValue,
   t2: EastTypeValue,
-  stack1: EastTypeValue[],
-  stack2: EastTypeValue[],
 ): boolean {
-  // Recursive wrappers: push inner to context map, recurse into inner type
+  // Recursive wrappers: compare the inner type
   if (t1.type === "Recursive" && t1.value.type === "wrapper") {
-    stack1.push(t1);
-    const result = isSubtypeValueImpl(t1.value.value.inner, t2, stack1, stack2);
-    stack1.pop();
-    return result;
+    return isSubtypeValueImpl(t1.value.value.inner, t2);
   }
   if (t2.type === "Recursive" && t2.value.type === "wrapper") {
-    stack2.push(t2);
-    const result = isSubtypeValueImpl(t1, t2.value.value.inner, stack1, stack2);
-    stack2.pop();
-    return result;
+    return isSubtypeValueImpl(t1, t2.value.value.inner);
   }
 
   // Equi-recursive type subtyping for self-references (id-based)
@@ -609,18 +599,11 @@ function isSubtypeValueImpl(
     const fields1 = t1.value;
     const fields2 = t2.value;
     if (fields1.length !== fields2.length) return false;
-    stack1.push(t1);
-    stack2.push(t2);
-    try {
-      for (let i = 0; i < fields1.length; i++) {
-        if (fields1[i]!.name !== fields2[i]!.name) return false;
-        if (!isSubtypeValue(fields1[i]!.type, fields2[i]!.type, stack1, stack2)) return false;
-      }
-      return true;
-    } finally {
-      stack1.pop();
-      stack2.pop();
+    for (let i = 0; i < fields1.length; i++) {
+      if (fields1[i]!.name !== fields2[i]!.name) return false;
+      if (!isSubtypeValue(fields1[i]!.type, fields2[i]!.type)) return false;
     }
+    return true;
   }
 
   // Variant type - width subtyping (t1 can have more cases than t2)
@@ -629,23 +612,16 @@ function isSubtypeValueImpl(
     const cases2 = t2.value;
     // For each case in t1, there must be a corresponding case in t2
     // and the payload type must be a subtype
-    stack1.push(t1);
-    stack2.push(t2);
-    try {
-      for (const case1 of cases1) {
-        const case2 = cases2.find(c => c.name === case1.name);
-        if (!case2) {
-          // t2 doesn't have this case, so it can't accept all values of t1
-          // (unless t2's corresponding case would be Never, but we don't model that explicitly)
-          return false;
-        }
-        if (!isSubtypeValue(case1.type, case2.type, stack1, stack2)) return false;
+    for (const case1 of cases1) {
+      const case2 = cases2.find(c => c.name === case1.name);
+      if (!case2) {
+        // t2 doesn't have this case, so it can't accept all values of t1
+        // (unless t2's corresponding case would be Never, but we don't model that explicitly)
+        return false;
       }
-      return true;
-    } finally {
-      stack1.pop();
-      stack2.pop();
+      if (!isSubtypeValue(case1.type, case2.type)) return false;
     }
+    return true;
   }
 
   // Function type - contravariant inputs, covariant output
@@ -653,38 +629,24 @@ function isSubtypeValueImpl(
     const inputs1 = t1.value.inputs;
     const inputs2 = t2.value.inputs;
     if (inputs1.length !== inputs2.length) return false;
-    stack1.push(t1);
-    stack2.push(t2);
-    try {
-      // Contravariant inputs: t2's inputs must be subtypes of t1's inputs
-      for (let i = 0; i < inputs1.length; i++) {
-        if (!isSubtypeValue(inputs2[i], inputs1[i], stack2, stack1)) return false;
-      }
-      // Covariant output
-      return isSubtypeValue(t1.value.output, t2.value.output, stack1, stack2);
-    } finally {
-      stack1.pop();
-      stack2.pop();
+    // Contravariant inputs: t2's inputs must be subtypes of t1's inputs
+    for (let i = 0; i < inputs1.length; i++) {
+      if (!isSubtypeValue(inputs2[i], inputs1[i])) return false;
     }
+    // Covariant output
+    return isSubtypeValue(t1.value.output, t2.value.output);
   }
 
   if (t1.type === "AsyncFunction" && t2.type === "AsyncFunction") {
     const inputs1 = t1.value.inputs;
     const inputs2 = t2.value.inputs;
     if (inputs1.length !== inputs2.length) return false;
-    stack1.push(t1);
-    stack2.push(t2);
-    try {
-      // Contravariant inputs: t2's inputs must be subtypes of t1's inputs
-      for (let i = 0; i < inputs1.length; i++) {
-        if (!isSubtypeValue(inputs2[i], inputs1[i], stack2, stack1)) return false;
-      }
-      // Covariant output
-      return isSubtypeValue(t1.value.output, t2.value.output, stack1, stack2);
-    } finally {
-      stack1.pop();
-      stack2.pop();
+    // Contravariant inputs: t2's inputs must be subtypes of t1's inputs
+    for (let i = 0; i < inputs1.length; i++) {
+      if (!isSubtypeValue(inputs2[i], inputs1[i])) return false;
     }
+    // Covariant output
+    return isSubtypeValue(t1.value.output, t2.value.output);
   }
 
   // Different type constructors - not subtypes
@@ -698,18 +660,14 @@ function isSubtypeValueImpl(
  * Data types have a total ordering, can be fully serialized and transmitted between runtimes.
  *
  * @param type - The type value to check
- * @param depth - Internal parameter for tracking recursion depth
  * @returns `true` if the type is a data type (no functions), `false` otherwise
  */
-export function isDataTypeValue(
-  type: EastTypeValue,
-  depth: number = 0,
-): boolean {
+export function isDataTypeValue(type: EastTypeValue): boolean {
   // Handle recursive type references - back-reference means we've already
   // checked this type in the current path, so it's safe (would have returned
   // false already if it contained functions)
   if (type.type === "Recursive") {
-    if (type.value.type === "wrapper") return isDataTypeValue(type.value.value.inner, depth);
+    if (type.value.type === "wrapper") return isDataTypeValue(type.value.value.inner);
     return true; // Self-reference — already checked in current path
   }
 
@@ -727,11 +685,11 @@ export function isDataTypeValue(
 
   // Container types - recursively check contents
   if (type.type === "Ref") {
-    return isDataTypeValue(type.value, depth + 1);
+    return isDataTypeValue(type.value);
   }
 
   if (type.type === "Array") {
-    return isDataTypeValue(type.value, depth + 1);
+    return isDataTypeValue(type.value);
   }
 
   if (type.type === "Vector" || type.type === "Matrix") {
@@ -745,12 +703,12 @@ export function isDataTypeValue(
 
   if (type.type === "Dict") {
     // Dict keys are checked at construction time
-    return isDataTypeValue(type.value.value, depth + 1);
+    return isDataTypeValue(type.value.value);
   }
 
   if (type.type === "Struct") {
     for (const field of type.value) {
-      if (!isDataTypeValue(field.type, depth + 1)) {
+      if (!isDataTypeValue(field.type)) {
         return false;
       }
     }
@@ -759,7 +717,7 @@ export function isDataTypeValue(
 
   if (type.type === "Variant") {
     for (const case_ of type.value) {
-      if (!isDataTypeValue(case_.type, depth + 1)) {
+      if (!isDataTypeValue(case_.type)) {
         return false;
       }
     }
