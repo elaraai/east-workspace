@@ -2110,7 +2110,8 @@ Each wire changed under this rule, with the kind it is.
   root carries (`PlanNestedType`) gains `refill`, after `rows`: an Option of a
   function `(offset, limit, cells, drafted, shading, refill)` → an Option of the
   rows `refill` (`PlanRefillType`: the rows to make by their series' key and
-  their path's text, the paths they stand at and the paths above them) names,
+  their path's text, the paths they stand at, the paths above them, and the
+  entries they stand in, which are all the seam reads and fills) names,
   each the row `rows` makes with that id, in the order it makes them; `none`
   where a series of the Plan cannot make its rows alone (a tree, a `views`, a
   `section`, hand-built rows). The root's type holds the seam's, so every Plan's
