@@ -691,7 +691,13 @@ code and inputs as they are after the deploy; the rest wait for the next run.
 A task whose code or inputs changed is left unset, and so is every task below
 it; nothing is executed. A local deploy names the outputs it kept
 (`kept 3 task outputs from earlier runs: …`), and a run after it serves each
-of them from the cache.
+of them from the cache. So a workspace a package that has run is deployed to
+again holds each output the cache serves at once, not none. Keeping them
+takes at most 30 s past the graph's read, and a batch of writes; a keep cut
+short keeps what it wrote, says so, and leaves the rest to the next run, and
+the deploy succeeds. The deploy holds the workspace until the keep has ended:
+meanwhile `e3 dataset set`, `e3 mutate` or `e3 dataflow run` on that
+workspace is refused at once, not queued.
 
 `workspace copy` makes `<to>` the workspace `<from>` is now: its package and
 every input, record and task output, so nothing needs to run again. Within a

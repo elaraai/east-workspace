@@ -759,9 +759,14 @@ const NO_FILES: DeployFiles = {
  * the cache is set as that run would set it, executing nothing
  * ({@link restoreCachedOutputs}), and {@link WorkspaceDeployOptions.onOutputsKept}
  * hears which. A task whose code or inputs changed is left unset for the next
- * run, and so is every task below it. Keeping them is bounded in time, and
- * never fails the deploy. A deploy that reads no file — a server's — keeps
- * nothing below a `file` source, which its client sends after the deploy.
+ * run, and so is every task below it. Keeping them stops once 30 s have
+ * passed, or once {@link WorkspaceDeployOptions.keepSignal} aborts — past
+ * that it adds at most the step in flight and one batch of sixteen writes
+ * ({@link restoreCachedOutputs}) — and never fails the deploy. The deploy
+ * holds the workspace exclusively until it has ended, so meanwhile a dataset
+ * write, a record mutation or a run started on the workspace is refused at
+ * once, not queued. A deploy that reads no file — a server's — keeps nothing
+ * below a `file` source, which its client sends after the deploy.
  *
  * Acquires a workspace lock to prevent conflicts with running dataflows
  * or concurrent deploys. Throws WorkspaceLockError if the workspace is
