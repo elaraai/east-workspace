@@ -13,7 +13,7 @@ import {
   workspaceGetDatasetHash, workspaceSetDataset,
 } from '@elaraai/e3-core';
 import { createTempDir, createTestRepo, removeTempDir, removeTestRepo } from '@elaraai/e3-core/test';
-import { inputPlanLine, outputsKeptLine, outputsStoppedLine, remoteTaskStatus, workspaceCommand } from './workspace.js';
+import { inputPlanLine, outputsKeptLine, outputsStoppedLine, remoteDeployWarnings, remoteTaskStatus, workspaceCommand } from './workspace.js';
 
 /** Run `fn` with console.log captured: the lines it printed. */
 async function captured(fn: () => Promise<void>): Promise<string[]> {
@@ -128,6 +128,14 @@ describe('a local deploy\'s task outputs', () => {
     assert.strictEqual(outputsKeptLine(['line_totals', 'week_totals', 'dashboard']), 'kept 3 task outputs from earlier runs: line_totals, week_totals, dashboard');
     assert.strictEqual(outputsKeptLine(['echo']), 'kept 1 task output from earlier runs: echo');
     assert.strictEqual(outputsKeptLine([]), null);
+  });
+
+  it('prints a server\'s warnings, a keep cut short among them, but those of the file sources it sends itself', () => {
+    const kept = 'kept 2 task outputs and no more (its host stopped it); 3 tasks left for the next run';
+    const file = 'input \'table\' is left unassigned: a file source (/d/table.beast2) is resolved by the deploying client, not by this server';
+    assert.deepEqual(remoteDeployWarnings([file, kept], ['table']), [kept]);
+    assert.deepEqual(remoteDeployWarnings([file], ['tables']), [file], 'a warning of an input the CLI sends nothing for');
+    assert.deepEqual(remoteDeployWarnings([], ['table']), []);
   });
 
   it('says in one line when it stopped short, and how many tasks it left for the next run', () => {

@@ -698,6 +698,21 @@ async function deployLocal(target: DeployTarget, storage: StorageBackend, repoPa
   }
 }
 
+/**
+ * The warnings a server's deploy answered that the CLI prints: each, but one
+ * about an input of the package's `file` sources, which the CLI says itself
+ * as it sends the file, or as it leaves it unset under `--skip-file-sources`.
+ * A server's deploy warns, among others, when it stopped short of keeping
+ * every task output it could have.
+ *
+ * @param warnings - The deploy's warnings, as its result carries them
+ * @param fileSources - The names of the package's `file`-source inputs
+ * @returns The lines to print
+ */
+export function remoteDeployWarnings(warnings: readonly string[], fileSources: readonly string[]): string[] {
+  return warnings.filter((warning) => !fileSources.some((name) => warning.startsWith(`input '${name}' `)));
+}
+
 /** A package's path-initialised input, as a deploy completes it. */
 interface FileSource {
   /** The input's name (`table`), as `<ws>.<name>` paths spell it. */
@@ -825,6 +840,7 @@ async function deployRemote(target: DeployTarget, name: string, version: string)
     return;
   }
   report.endDeploy();
+  for (const line of remoteDeployWarnings(result.warnings, sources.map((source) => source.name))) console.log(`  ${line}`);
 
   if (target.skipFileSources) {
     reportSkippedFileSources(target, sources);

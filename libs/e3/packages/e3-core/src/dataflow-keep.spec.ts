@@ -9,17 +9,18 @@
  * the graph and writes what it decided. Its clock is given, so a case stops it
  * between any two levels; the levels decided are closed under their
  * dependencies, so what it writes is what a run would write, and a run after
- * it sets the rest.
+ * it sets the rest. So does the deploy's own signal, which a host whose job
+ * has a time limit aborts.
  */
 
 import { describe, it, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { East, IntegerType, decodeBeast2For, encodeBeast2For, none, variant } from '@elaraai/east';
+import { DateTimeType, East, IntegerType, compareFor, decodeBeast2For, encodeBeast2For, none, variant } from '@elaraai/east';
 import e3 from '@elaraai/e3';
 import type { DatasetRef } from '@elaraai/e3-types';
 import { InMemoryStateStore } from './dataflow/state-store/InMemoryStateStore.js';
-import { KEEP_OUTPUTS_MS, restoreCachedOutputs } from './dataflow.js';
+import { KEEP_OUTPUTS_MS, restoreCachedOutputs, type OutputsKept } from './dataflow.js';
 import { LocalOrchestrator } from './execution/local-orchestrator.js';
 import type { TaskExecuteOptions, TaskResult } from './execution/interfaces.js';
 import { MockTaskRunner } from './execution/MockTaskRunner.js';
@@ -29,7 +30,7 @@ import type { StorageBackend } from './storage/interfaces.js';
 import { InMemoryStorage } from './storage/in-memory/InMemoryStorage.js';
 import { createTempDir, removeTempDir } from './test-helpers.js';
 import { uuidv7 } from './uuid.js';
-import { workspaceCreate } from './workspaces.js';
+import { workspaceCreate, workspaceGetState } from './workspaces.js';
 import { workspaceDeploy } from './workspace-files.js';
 
 const encodeInteger = encodeBeast2For(IntegerType);
@@ -99,7 +100,7 @@ function clockRunningOutAfter(reads: number): () => number {
 describe('the time a deploy\'s keep of its task outputs takes', () => {
   it('keeps every output while its time lasts', async (t) => {
     const { storage, repo, ran } = await ranThenWiped(t);
-    const kept = await restoreCachedOutputs(storage, repo, 'ws', () => 0);
+    const kept = await restoreCachedOutputs(storage, repo, 'ws', undefined, () => 0);
     assert.deepEqual(kept, { tasks: ['beside', 'first', 'second', 'third'], left: 0, stopped: null });
     assert.deepEqual(await outputs(storage, repo), ran);
   });
@@ -108,7 +109,7 @@ describe('the time a deploy\'s keep of its task outputs takes', () => {
     const { storage, repo, runner, ran } = await ranThenWiped(t);
     // Read as it starts and before the first level: the time runs out
     // before the second
-    const kept = await restoreCachedOutputs(storage, repo, 'ws', clockRunningOutAfter(2));
+    const kept = await restoreCachedOutputs(storage, repo, 'ws', undefined, clockRunningOutAfter(2));
     assert.deepEqual(kept, { tasks: ['beside', 'first'], left: 2, stopped: `its ${KEEP_OUTPUTS_MS / 1000} s ran out` });
     const after = await outputs(storage, repo);
     for (const name of ['beside', 'first']) assert.deepEqual(after.get(name), ran.get(name), `${name} as the run left it`);
@@ -121,9 +122,37 @@ describe('the time a deploy\'s keep of its task outputs takes', () => {
     assert.deepEqual(await outputs(storage, repo), ran);
   });
 
+  it('decides no more levels once its host\'s signal has aborted, and writes the levels it decided', async (t) => {
+    const { storage, repo, ran } = await ranThenWiped(t);
+    // The host's time runs out as the first level is decided: the clock is
+    // read as the keep starts, then before each level
+    const host = new AbortController();
+    let reads = 0;
+    const kept = await restoreCachedOutputs(storage, repo, 'ws', host.signal, () => {
+      if (++reads === 2) host.abort();
+      return 0;
+    });
+    assert.deepEqual(kept, { tasks: ['beside', 'first'], left: 2, stopped: 'its host stopped it' });
+    const after = await outputs(storage, repo);
+    for (const name of ['beside', 'first']) assert.deepEqual(after.get(name), ran.get(name), `${name} as the run left it`);
+    for (const name of ['second', 'third']) assert.equal(after.get(name)?.type, 'unassigned', `${name} left for the next run`);
+  });
+
+  it('a deploy whose signal has aborted keeps no outputs, and succeeds', async (t) => {
+    const { storage, repo } = await ranThenWiped(t);
+    const host = new AbortController();
+    host.abort();
+    const before = (await workspaceGetState(storage, repo, 'ws'))!.deployedAt;
+    let kept: OutputsKept | null = null;
+    await workspaceDeploy(storage, repo, 'ws', 'levels', '1.0.0', { keepSignal: host.signal, onOutputsKept: (outcome) => { kept = outcome; } });
+    assert.deepEqual(kept, { tasks: [], left: TASKS.length, stopped: 'its host stopped it' });
+    assert.ok(compareFor(DateTimeType)((await workspaceGetState(storage, repo, 'ws'))!.deployedAt, before) > 0, 'the deploy happened');
+    for (const [name, ref] of await outputs(storage, repo)) assert.equal(ref?.type, 'unassigned', `${name} left for the next run`);
+  });
+
   it('keeps nothing when its time has passed before the first level', async (t) => {
     const { storage, repo } = await ranThenWiped(t);
-    const kept = await restoreCachedOutputs(storage, repo, 'ws', clockRunningOutAfter(1));
+    const kept = await restoreCachedOutputs(storage, repo, 'ws', undefined, clockRunningOutAfter(1));
     assert.deepEqual(kept, { tasks: [], left: TASKS.length, stopped: `its ${KEEP_OUTPUTS_MS / 1000} s ran out` });
   });
 });

@@ -351,7 +351,9 @@ export interface ProcessDeployDeps {
    * with a time limit does before a long deploy has finished. A deploy that
    * throws once it has aborted leaves the job `processing` rather than
    * `failed`: its steps run before it writes a ref, and the call that runs it
-   * again is served the ones that finished from the execution cache.
+   * again is served the ones that finished from the execution cache. Once the
+   * deploy has written, it stops the keep of the task outputs deciding
+   * more, and the job completes.
    */
   signal?: AbortSignal;
 }
@@ -413,6 +415,9 @@ export async function handleProcessDeploy(
       onRecordPlan: (plan) => { records.push(plan); },
       onRecordIndex: (plan) => { indexes.push(plan); },
       onInputPlan: (plan) => { inputs.push(plan); },
+      // As this call's time nears its end, the deploy keeps no more task
+      // outputs, so the job completes inside the call.
+      ...(signal !== undefined && { keepSignal: signal }),
       // A keep of the task outputs cut short is no failure of the deploy,
       // which has happened: the result says so among its warnings.
       onOutputsKept: (kept) => {

@@ -590,6 +590,13 @@ export interface WorkspaceDeployOptions {
    */
   onOutputsKept?: (kept: OutputsKept) => void;
   /**
+   * Aborted when the caller's time is nearly up, as a host whose deploy jobs
+   * run on compute with a time limit aborts it: the deploy then decides no
+   * more task outputs to keep, writes those it has decided, and succeeds. It
+   * stops nothing else of the deploy.
+   */
+  keepSignal?: AbortSignal;
+  /**
    * External workspace lock to use. If provided, the caller is responsible
    * for releasing the lock after the operation. If not provided, workspaceDeploy
    * will acquire and release a lock internally.
@@ -1002,7 +1009,7 @@ export async function workspaceDeployWith(
         // next run. The deploy has happened by now, so the keep never fails
         // it: one cut short by its time or by the store says so, and the next
         // run sets what it did not.
-        const kept = await restoreCachedOutputs(storage, repo, name);
+        const kept = await restoreCachedOutputs(storage, repo, name, options.keepSignal);
         options.onOutputsKept?.(kept);
       } finally {
         // Nothing is reported once the deploy has returned: a job's status is

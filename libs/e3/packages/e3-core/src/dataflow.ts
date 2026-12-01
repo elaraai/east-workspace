@@ -903,8 +903,9 @@ export interface OutputsKept {
    *  failed, and every task of the graph when a read failed (none when the
    *  graph itself did not read). */
   readonly left: number;
-  /** Why it stopped short — its time ran out, or what failed — or `null` when
-   *  it decided every task and wrote every output it kept. */
+  /** Why it stopped short — its time ran out, its host stopped it, or what
+   *  failed — or `null` when it decided every task and wrote every output it
+   *  kept. */
   readonly stopped: string | null;
 }
 
@@ -930,13 +931,18 @@ export interface OutputsKept {
  * from the one read of the refs, so the outputs written, and their order, do
  * not depend on the timing.
  *
- * It decides no more levels once {@link KEEP_OUTPUTS_MS} has passed, and
- * writes what it decided: the levels decided are closed under their
- * dependencies, so each output written is still one a run would take. A
- * write that fails stops the writes not yet started; each output written
- * before it is one a run would take, since an output below one left unset is
- * the cached output of a task whose inputs the run makes again as they were.
- * A read that fails leaves every output unset. Whatever stops it, it
+ * It decides no more levels once {@link KEEP_OUTPUTS_MS} has passed, or once
+ * `signal` has aborted — a host whose job has a time limit aborts it as that
+ * time nears its end — and writes what it decided: the levels decided are
+ * closed under their dependencies, so each output written is still one a run
+ * would take. A write that fails stops the writes not yet started; each
+ * output written before it is one a run would take, since an output below one
+ * left unset is the cached output of a task whose inputs the run makes again
+ * as they were. The writes run sixteen at once, so such a failure can leave
+ * an output set below one left unset: until the next run, which takes the
+ * upper task from its cache and derives each output below it again, the
+ * workspace's status reads the upper task waiting and the lower one up to
+ * date. A read that fails leaves every output unset. Whatever stops it, it
  * answers what it kept, how many tasks it left, and why it stopped, and
  * never throws: what it keeps only sets early what the next run sets anyway.
  *
@@ -968,6 +974,8 @@ export interface OutputsKept {
  * @param storage - Storage backend
  * @param repo - Repository identifier
  * @param ws - Workspace name
+ * @param signal - Aborted when its caller's time is nearly up: it decides no
+ *   more levels once it has
  * @param now - The clock its time is measured by, in ms
  * @returns What it kept
  * @internal
@@ -976,6 +984,7 @@ export async function restoreCachedOutputs(
   storage: StorageBackend,
   repo: string,
   ws: string,
+  signal?: AbortSignal,
   now: () => number = () => Date.now(),
 ): Promise<OutputsKept> {
   const started = now();
@@ -990,12 +999,13 @@ export async function restoreCachedOutputs(
   let prediction: Awaited<ReturnType<typeof predictOver>>;
   try {
     refs = await predictionRefs(storage, repo, ws, graph.tasks);
-    prediction = await predictOver(storage, repo, ws, graph, {}, refs, () => now() - started >= KEEP_OUTPUTS_MS);
+    prediction = await predictOver(storage, repo, ws, graph, {}, refs, () => signal?.aborted === true || now() - started >= KEEP_OUTPUTS_MS);
   } catch (err) {
     return { tasks: [], left: graph.tasks.length, stopped: messageOf(err) };
   }
   const { answered, levels, undecided } = prediction;
-  const stopped = undecided.length === 0 ? null : `its ${KEEP_OUTPUTS_MS / 1000} s ran out`;
+  const stopped = undecided.length === 0 ? null
+    : signal?.aborted === true ? 'its host stopped it' : `its ${KEEP_OUTPUTS_MS / 1000} s ran out`;
 
   const byName = new Map(graph.tasks.map((task) => [task.name, task]));
   const made = new Set(graph.tasks.map((task) => task.output));
