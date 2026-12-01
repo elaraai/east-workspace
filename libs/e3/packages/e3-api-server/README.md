@@ -514,7 +514,7 @@ does not declare, or an object left out that the repository does not hold,
 | GET | `/api/repos/:repo/workspaces/:ws/datasets/*path` | Get dataset value (BEAST2); a value over 1 MB that is not a collection answers JSON `{ url }` to download it from |
 | GET | `/api/repos/:repo/workspaces/:ws/datasets/*path?segments=true` | A collection answers JSON `{ manifest }`, the manifest to download it by; any other value as above |
 | GET | `/api/repos/:repo/workspaces/:ws/datasets/*path?page=true` | A window of a collection (`offset`, `limit`, or a writer's `segment`), or of one of a record's indexes (`index`, `join`), as BEAST2 of its type, placed by its `X-*` headers; pinned with `hash` |
-| GET | `/api/repos/:repo/workspaces/:ws/datasets/*path?find=true` | Locate a key (`key`), a prefix (`prefix`), leading fields (`field`, repeated) or a range (`from`, `to`) in a Set's or a Dict's order, or an index's (`index`): JSON `{ found, row, count }`; pinned with `hash` |
+| GET | `/api/repos/:repo/workspaces/:ws/datasets/*path?find=true` | Locate a key (`key`), a prefix (`prefix`), leading fields (`field`, repeated) or a range (`from`, `to`) in a Set's or a Dict's order, or an index's (`index`): BEAST2 of `DatasetKeyFoundType`, `{ found, row, count }`; pinned with `hash` |
 | POST | `/api/repos/:repo/workspaces/:ws/datasets/*path?findKeys=true` | Several key searches of one collection or index (`index`), BEAST2 of `DatasetFindKeysRequestType` (`{ queries }`), each in one of `find`'s forms, at most 10,000: BEAST2 of `DatasetFindKeysAnswerType`, each search's `{ found, row, count }`, in order; pinned with `hash` |
 | POST | `/api/repos/:repo/workspaces/:ws/datasets/*path?rows=true` | The rows of several keys of a Dict, BEAST2 of `DatasetRowsRequestType`: `keys`, their `.east` literals, at most 10,000 — or `keysOf`, `{ path, index, hash, runs }`, the keys the entries of some runs of another record's index name, its path a `TreePath`, which the server reads from the index, so none is sent: BEAST2 of `datasetRowsType(K, V)` — each key, its row or none, and its position in the Dict's order, in the order asked or the runs' — for the first `X-Page-Count` keys the page budget and a page's 10,000 entries reach (read by runs, of the `X-Run-Entries` the runs hold); pinned with `hash`, the runs with `keysOf.hash`, a stale one refused 409 `runs_hash_mismatch` naming the record's content (`X-Content-SHA256`) |
 | POST | `/api/repos/:repo/workspaces/:ws/datasets/*path?runs=true&hash=` | The entries of several runs of a collection's rows, or of an index's (`index`, `join`), BEAST2 of `DatasetRunsRequestType` (`{ runs }`, each `{ row, count }`), ascending and disjoint, at most 10,000: one window of the dataset's type, or the index's window type, holding the first `X-Page-Count` of the runs' `X-Run-Entries` entries a page's bounds reach |
@@ -534,7 +534,11 @@ client encodes it with `encodeBeast2For`, whose frames are deflated. A body of
 another content type — the JSON body a client of an earlier release sends — is
 refused 415 `batch_body_not_beast2`, unread, naming the request type and the
 fix: reload the page, or update e3-api-client. A BEAST2 body that does not
-decode as the request type is refused 400 `bad_request`. Refusals are JSON.
+decode as the request type is refused 400 `bad_request`. A key search
+(`find`) answers BEAST2 alone: a request whose `Accept` takes none — the
+`application/json` a client of an earlier release asks for — is refused 406
+`beast2_not_accepted`, naming the type and the same fix; one with no `Accept`
+is answered BEAST2. Refusals are JSON.
 
 A batch's body is at most 16 MiB (`DATASET_BATCH_BODY_MAX`), on the wire and
 once inflated: some 1.6 KB of `.east` literals for each of the most queries,

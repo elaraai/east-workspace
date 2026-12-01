@@ -103,6 +103,16 @@ export function createDatasetRoutes(
     if (list)                        return listDatasets(storage, repoPath, ws, treePath);
     if (status)                      return getDatasetStatus(storage, repoPath, ws, treePath);
     if (find) {
+      // A key search answers beast2 alone: a request that takes none — the
+      // JSON an earlier client asks for — is told so, never answered bytes it
+      // would misread.
+      const accept = c.req.header('Accept');
+      if (!acceptsBeast2(accept)) {
+        return wireRefusal(406, 'beast2_not_accepted',
+          `A key search answers beast2 (Content-Type: ${BEAST2_CONTENT_TYPE}) of DatasetKeyFoundType in @elaraai/e3-types, `
+          + `and this server (e3 ${E3_RELEASE}) answers no other; this request accepts ${accept}. `
+          + 'A client of an earlier release asks for JSON: reload the page, or update @elaraai/e3-api-client to this release');
+      }
       const hash = c.req.query('hash');
       const key = c.req.query('key');
       const prefix = c.req.query('prefix');
@@ -276,6 +286,38 @@ const RUNS = batchBodyOf(DatasetRunsRequestType, 'DatasetRunsRequestType');
 const PLACE = batchBodyOf(DatasetPlaceRequestType, 'DatasetPlaceRequestType');
 const WITHIN = batchBodyOf(DatasetWithinRequestType, 'DatasetWithinRequestType');
 
+/**
+ * The refusal of a request in a form this server no longer reads or answers —
+ * a JSON body, or an `Accept` that takes no beast2 — which a client of an
+ * earlier release makes: an error body as every refusal of these routes is,
+ * so that client reads it as it reads any refusal, and is told what to do.
+ *
+ * @param status - 415 for a body, 406 for an answer
+ * @param type - The error's type
+ * @param message - What the server reads or answers, and what to do
+ * @returns The refusal
+ */
+function wireRefusal(status: 406 | 415, type: string, message: string): Response {
+  return new Response(JSON.stringify({ error: { type, message } }), {
+    status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+  });
+}
+
+/**
+ * Whether a request's `Accept` takes beast2: none given, or a range naming it
+ * — `application/beast2`, `application/*` or `*\/*` — that it does not weigh
+ * at `q=0`.
+ */
+function acceptsBeast2(accept: string | undefined): boolean {
+  if (accept === undefined || accept.trim() === '') return true;
+  return accept.split(',').some((range) => {
+    const [type, ...params] = range.split(';').map((part) => part.trim().toLowerCase());
+    const weight = params.find((param) => param.startsWith('q='));
+    if (weight !== undefined && Number(weight.slice(2)) === 0) return false;
+    return type === BEAST2_CONTENT_TYPE || type === 'application/*' || type === '*/*';
+  });
+}
+
 /** The media type a request names, without its parameters. */
 function mediaType(contentType: string | null): string | null {
   return contentType === null ? null : contentType.split(';')[0]!.trim().toLowerCase();
@@ -303,14 +345,10 @@ async function batchBody<T extends EastType>(request: Request, cap: number, batc
   const contentType = request.headers.get('Content-Type');
   if (mediaType(contentType) !== BEAST2_CONTENT_TYPE) {
     await request.body?.cancel().catch(() => { /* the body may already be errored */ });
-    return new Response(JSON.stringify({
-      error: {
-        type: 'batch_body_not_beast2',
-        message: `A batch read's body is beast2 (Content-Type: ${BEAST2_CONTENT_TYPE}) of its request type, ${batch.name} in @elaraai/e3-types, `
-          + `and this server (e3 ${E3_RELEASE}) reads no other; this one is ${contentType ?? 'of no content type'}. `
-          + 'A client of an earlier release sends JSON: reload the page, or update @elaraai/e3-api-client to this release',
-      },
-    }), { status: 415, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
+    return wireRefusal(415, 'batch_body_not_beast2',
+      `A batch read's body is beast2 (Content-Type: ${BEAST2_CONTENT_TYPE}) of its request type, ${batch.name} in @elaraai/e3-types, `
+      + `and this server (e3 ${E3_RELEASE}) reads no other; this one is ${contentType ?? 'of no content type'}. `
+      + 'A client of an earlier release sends JSON: reload the page, or update @elaraai/e3-api-client to this release');
   }
   const declared = request.headers.get('Content-Length');
   if (declared !== null && Number(declared) > cap) {

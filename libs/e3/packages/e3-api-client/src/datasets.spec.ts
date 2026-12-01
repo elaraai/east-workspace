@@ -8,8 +8,8 @@
  *
  * `datasetFindKey` is the client half of the fence-backed find endpoint:
  * these tests pin the request shape (the `find` query and its exactly-one
- * of key/prefix parameters, hash pinning), the JSON result decoding with
- * the content hash lifted off the headers, and the error mapping the
+ * of key/prefix parameters, hash pinning), the beast2 answer it asks for and
+ * decodes, with the content hash lifted off the headers, and the error mapping the
  * paged preview relies on (typed ApiError codes, AuthError on 401).
  *
  * `datasetGet` downloads a collection as the objects its manifest names and
@@ -45,7 +45,7 @@ import {
   encodeBeast2For, encodeBeast2PagedFor, encodeCollectionManifest, equalFor, isTypeValueEqual, printFor, sha256Hex, toEastTypeValue, variant,
   type Beast2ElementOf, type EastType, type ValueTypeOf,
 } from '@elaraai/east';
-import { BEAST2_CONTENT_TYPE } from '@elaraai/e3-types';
+import { BEAST2_CONTENT_TYPE, DatasetKeyFoundType } from '@elaraai/e3-types';
 import { datasetFindKey, datasetGet, datasetGetPage, datasetGetStream } from './datasets.js';
 import { ApiError, AuthError, DatasetHashMismatchError } from './http.js';
 // Through the root entry, as a host reaches them.
@@ -67,24 +67,31 @@ function refuseGlobalFetch(): void {
   }) as typeof fetch;
 }
 
-/** Installs a fetch mock returning `respond()` and recording request URLs. */
-function mockFetch(respond: () => globalThis.Response): { urls: string[] } {
-  const state = { urls: [] as string[] };
-  globalThis.fetch = (async (input: string | URL | Request) => {
+/** Installs a fetch mock returning `respond()` and recording request URLs and what each accepts. */
+function mockFetch(respond: () => globalThis.Response): { urls: string[]; accepts: (string | null)[] } {
+  const state = { urls: [] as string[], accepts: [] as (string | null)[] };
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     state.urls.push(input instanceof Request ? input.url : String(input));
+    state.accepts.push(new Headers(init?.headers).get('Accept'));
     return respond();
   }) as typeof fetch;
   return state;
 }
 
+/** A key search's answer as a server sends it: beast2 of `DatasetKeyFoundType`, with the content hash it is of. */
+function foundAnswer(found: boolean, row: bigint, count: bigint): globalThis.Response {
+  return new Response(encodeBeast2For(DatasetKeyFoundType)({ found, row, count }), {
+    status: 200,
+    headers: { 'Content-Type': BEAST2_CONTENT_TYPE, 'X-Content-SHA256': HASH },
+  });
+}
+
 describe('datasetFindKey', () => {
-  it('addresses the find endpoint and returns the row placement plus content hash', async () => {
-    const m = mockFetch(() => new Response(JSON.stringify({ found: true, row: 150, count: 1 }), {
-      status: 200,
-      headers: { 'Content-Type': 'application/json', 'X-Content-SHA256': HASH },
-    }));
+  it('addresses the find endpoint, asking for beast2, and returns the row placement plus content hash', async () => {
+    const m = mockFetch(() => foundAnswer(true, 150n, 1n));
     const result = await datasetFindKey(BASE, 'my repo', 'ws', lookupPath, { key: '"k0150"', hash: HASH }, { token: null });
     assert.deepEqual(result, { found: true, row: 150, count: 1, hash: HASH });
+    assert.deepEqual(m.accepts, [BEAST2_CONTENT_TYPE], 'it asks for the beast2 a server answers');
 
     const url = new URL(m.urls[0]!);
     assert.equal(url.pathname, '/api/repos/my%20repo/workspaces/ws/datasets/inputs/lookup');
@@ -95,10 +102,7 @@ describe('datasetFindKey', () => {
   });
 
   it('sends prefix queries without a key parameter', async () => {
-    const m = mockFetch(() => new Response(JSON.stringify({ found: true, row: 100, count: 27 }), {
-      status: 200,
-      headers: { 'Content-Type': 'application/json', 'X-Content-SHA256': HASH },
-    }));
+    const m = mockFetch(() => foundAnswer(true, 100n, 27n));
     const result = await datasetFindKey(BASE, 'r', 'ws', lookupPath, { prefix: 'k01' }, { token: null });
     assert.equal(result.row, 100);
     assert.equal(result.count, 27);
@@ -110,10 +114,7 @@ describe('datasetFindKey', () => {
   });
 
   it('sends struct leading-field literals as repeated field params, with an optional prefix', async () => {
-    const m = mockFetch(() => new Response(JSON.stringify({ found: true, row: 120, count: 10 }), {
-      status: 200,
-      headers: { 'Content-Type': 'application/json', 'X-Content-SHA256': HASH },
-    }));
+    const m = mockFetch(() => foundAnswer(true, 120n, 10n));
     const result = await datasetFindKey(BASE, 'r', 'ws', lookupPath, { fields: ['"press"', '"L2"'], prefix: 'x' }, { token: null });
     assert.equal(result.row, 120);
 

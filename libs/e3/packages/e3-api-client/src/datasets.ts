@@ -9,7 +9,7 @@ import {
 } from '@elaraai/east';
 import type { TreePath } from '@elaraai/e3-types';
 import {
-  BEAST2_CONTENT_TYPE, DatasetFindKeysAnswerType, DatasetFindKeysRequestType, DatasetPlaceRequestType, DatasetPlaceAnswerType,
+  BEAST2_CONTENT_TYPE, DatasetFindKeysAnswerType, DatasetFindKeysRequestType, DatasetKeyFoundType, DatasetPlaceRequestType, DatasetPlaceAnswerType,
   DatasetRowsRequestType, DatasetRunsRequestType, DatasetWithinAnswerType, DatasetWithinRequestType, E3_RELEASE,
   TRANSFER_PROTOCOL_VERSION, decodeCollectionManifest, transferPartCount, transferPartRange, type DatasetKeySearchValue,
   type DatasetRun,
@@ -876,7 +876,7 @@ export async function datasetFindKey(
     `${url}/api/repos/${encodeURIComponent(repo)}/workspaces/${encodeURIComponent(workspace)}/datasets/${pathStr}?${params.toString()}`,
     {
       method: 'GET',
-      headers: { 'Accept': 'application/json' },
+      headers: { 'Accept': BEAST2_CONTENT_TYPE },
     },
     options
   );
@@ -893,9 +893,11 @@ export async function datasetFindKey(
     throw error;
   }
 
-  const body = await response.json() as { found: boolean; row: number; count: number };
-  return { ...body, hash: response.headers.get('X-Content-SHA256') ?? '' };
+  const { found, row, count } = decodeKeyFound(new Uint8Array(await response.arrayBuffer()));
+  return { found, row: Number(row), count: Number(count), hash: response.headers.get('X-Content-SHA256') ?? '' };
 }
+
+const decodeKeyFound = decodeBeast2For(DatasetKeyFoundType);
 
 /** The most queries, keys or runs one batch read takes (#1351): a server
  *  refuses a larger batch, and a caller splits one beyond it. */

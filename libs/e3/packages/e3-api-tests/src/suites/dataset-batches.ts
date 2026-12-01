@@ -32,7 +32,7 @@ import {
   type ValueTypeOf,
 } from '@elaraai/east';
 import {
-  BEAST2_CONTENT_TYPE, DatasetFindKeysRequestType, datasetRowsType, indexWindowType,
+  BEAST2_CONTENT_TYPE, DatasetFindKeysRequestType, DatasetKeyFoundType, datasetRowsType, indexWindowType,
 } from '@elaraai/e3-types';
 import {
   ApiError,
@@ -458,6 +458,27 @@ export function datasetBatchTests(setup: TestSetup<TestContext>): void {
       const answered = await send('findKeys=true', BEAST2_CONTENT_TYPE, body);
       assert.equal(answered.status, 200, await answered.clone().text());
       assert.equal(answered.headers.get('Content-Type'), BEAST2_CONTENT_TYPE);
+    });
+
+    it('a single key search answers beast2 to a request that takes it, and refuses one that takes none — the JSON a client of an earlier release asks for — 406, naming the fix', async (t) => {
+      const { ctx, hash } = await withItems(t);
+      const opts = await ctx.opts();
+      const at = `${ctx.config.baseUrl}/api/repos/${encodeURIComponent(ctx.repoName)}/workspaces/${WS}/datasets/records/items?find=true&key=${encodeURIComponent('"item-1"')}&hash=${hash}`;
+      const ask = (accept: string | undefined) =>
+        fetchWithAuth(at, { method: 'GET', headers: accept === undefined ? {} : { 'Accept': accept } }, opts);
+      for (const accept of [undefined, BEAST2_CONTENT_TYPE, '*/*']) {
+        const answered = await ask(accept);
+        assert.equal(answered.status, 200, `Accept: ${accept ?? 'none'}: ${await answered.clone().text()}`);
+        assert.equal(answered.headers.get('Content-Type'), BEAST2_CONTENT_TYPE);
+        const found = decodeBeast2For(DatasetKeyFoundType)(new Uint8Array(await answered.arrayBuffer()));
+        assert.ok(found.found, 'item-1 is held');
+      }
+      const refused = await ask('application/json');
+      assert.equal(refused.status, 406);
+      const { error } = await refused.json() as { error: { type: string; message: string } };
+      assert.equal(error.type, 'beast2_not_accepted');
+      assert.match(error.message, /^A key search answers beast2 .* of DatasetKeyFoundType in @elaraai\/e3-types/);
+      assert.match(error.message, /reload the page, or update @elaraai\/e3-api-client/);
     });
 
     it('refuses a search a single search refuses, naming its place, and more than a batch takes', async (t) => {

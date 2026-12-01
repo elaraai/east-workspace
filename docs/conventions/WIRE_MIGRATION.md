@@ -2121,3 +2121,20 @@ Each wire changed under this rule, with the kind it is.
   `bad_request`: e3-api-client and the server it calls are of one release.
   No form is stored in these types, and none is carried in a package, so no
   package is re-exported and no repository upgrade step ships.
+- **A dataset's single key search answers BEAST2** — neither package-borne
+  nor stored: the dataset routes' answer. A `GET` to a dataset's path naming
+  `find` answered JSON, `{ found, row, count }`, since #538. It now answers
+  BEAST2 of `DatasetKeyFoundType` in e3-types (`dataset-batch.ts`), the same
+  struct each answer of a `findKeys` batch is. The query parameters and the
+  headers keep their forms, and a refusal is JSON, as it was. No reader keeps
+  a decoder for the JSON form: a server refuses a request whose `Accept`
+  takes no BEAST2 — the `application/json` a client of an earlier release
+  asks with, a page open on an earlier bundle among them — `406
+  beast2_not_accepted`, a JSON error body naming the type and the fix, to
+  reload the page or update e3-api-client, so such a client is told and never
+  handed bytes it would misread. A request with no `Accept` is answered
+  BEAST2. An earlier server answers a client of this release JSON, which the
+  client cannot decode: e3-api-client and the server it calls are of one
+  release, as for the batch reads. No form is stored in this type, and none
+  is carried in a package, so no package is re-exported and no repository
+  upgrade step ships.

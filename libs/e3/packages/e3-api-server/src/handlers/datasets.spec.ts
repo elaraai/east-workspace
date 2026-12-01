@@ -32,7 +32,7 @@ import {
 import { computeHash, datasetWrite, InMemoryTransferBackend, readRecordState, writeRecordState } from '@elaraai/e3-core';
 import { InMemoryStorage, encodeInSegmentsOf, storeSegmentsOf } from '@elaraai/e3-core/test';
 import {
-  BEAST2_CONTENT_TYPE, DatasetFindKeysAnswerType, DatasetFindKeysRequestType, DatasetPlaceRequestType, DatasetPlaceAnswerType,
+  BEAST2_CONTENT_TYPE, DatasetFindKeysAnswerType, DatasetKeyFoundType, DatasetFindKeysRequestType, DatasetPlaceRequestType, DatasetPlaceAnswerType,
   DatasetRowsRequestType, DatasetRunsRequestType, DatasetWithinAnswerType, DatasetWithinRequestType, E3_RELEASE, PackageObjectType,
   RecordIndexObjectType, TRANSFER_PROTOCOL_VERSION, WorkspaceRecordType, datasetRowsType, decodeCollectionManifest, encodeCollectionManifest,
   indexCollectionType, indexWindowType, type DatasetKeySearchValue,
@@ -598,9 +598,12 @@ function lookupOf(n: number): Map<string, bigint> {
   return new Map(Array.from({ length: n }, (_, i) => [`k${String(i).padStart(4, '0')}`, BigInt(i)] as const));
 }
 
+/** A key search's beast2 answer, its numbers as numbers, asserting it is a 200 of beast2. */
 async function findJson(response: Response): Promise<{ found: boolean; row: number; count: number }> {
   assert.equal(response.status, 200, `find failed: ${await response.clone().text()}`);
-  return await response.json() as { found: boolean; row: number; count: number };
+  assert.equal(response.headers.get('Content-Type'), BEAST2_CONTENT_TYPE);
+  const { found, row, count } = decodeBeast2For(DatasetKeyFoundType)(new Uint8Array(await response.arrayBuffer()));
+  return { found, row: Number(row), count: Number(count) };
 }
 
 describe('findDatasetKey', () => {
@@ -1180,6 +1183,28 @@ describe('who may keep an answer pinned to a hash', () => {
     assert.deepEqual(await controls(), kept('private'));
     assert.deepEqual(await controls('private'), kept('private'));
     assert.deepEqual(await controls('public'), kept('public'));
+  });
+
+  it('answers a key search through its route in beast2 to a request that takes it, and refuses one that takes none, 406, naming the fix', async () => {
+    const storage = new InMemoryStorage();
+    await seedDataset(storage, encodeInSegmentsOf(LookupType, 97)(lookupOf(500)), 'lookup', LookupType);
+    const app = new Hono();
+    app.route('/api/repos/:repo/workspaces/:ws/datasets', createDatasetRoutes(storage, () => REPO));
+    const at = `/api/repos/${REPO}/workspaces/${WS}/datasets/inputs/lookup?find=true&key=${encodeURIComponent('"k0007"')}`;
+    for (const accept of [undefined, BEAST2_CONTENT_TYPE, '*/*', 'application/*', `application/json, ${BEAST2_CONTENT_TYPE};q=0.5`]) {
+      const answer = await app.request(at, accept === undefined ? {} : { headers: { Accept: accept } });
+      assert.deepEqual(await findJson(answer), { found: true, row: 7, count: 1 }, `Accept: ${accept ?? 'none'}`);
+    }
+    // An earlier client asks for JSON, and reads the answer with `response.json()`.
+    for (const accept of ['application/json', 'text/plain, application/json', `application/json, ${BEAST2_CONTENT_TYPE};q=0`]) {
+      const refused = await app.request(at, { headers: { Accept: accept } });
+      assert.equal(refused.status, 406, accept);
+      assert.equal(refused.headers.get('Content-Type'), 'application/json', 'an earlier client reads the refusal as it reads every refusal');
+      const { type, message } = await refusalOf(refused);
+      assert.equal(type, 'beast2_not_accepted');
+      assert.ok(message.startsWith(`A key search answers beast2 (Content-Type: ${BEAST2_CONTENT_TYPE}) of DatasetKeyFoundType in @elaraai/e3-types`), message);
+      assert.ok(message.includes(`this request accepts ${accept}. A client of an earlier release asks for JSON: reload the page, or update @elaraai/e3-api-client`), message);
+    }
   });
 
   it('is what the dataset routes\' options say', async () => {

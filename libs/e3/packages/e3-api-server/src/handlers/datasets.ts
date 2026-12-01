@@ -4,7 +4,7 @@
  */
 
 import { NullType, ArrayType, StringType, encodeBeast2For, some, none, variant, toEastTypeValue, isVariant, type EastTypeValue, type option } from '@elaraai/east';
-import { BEAST2_CONTENT_TYPE, type TreePath } from '@elaraai/e3-types';
+import { BEAST2_CONTENT_TYPE, DatasetKeyFoundType, type TreePath } from '@elaraai/e3-types';
 import {
   workspaceListTree,
   workspaceGetDatasetHash,
@@ -529,6 +529,8 @@ export interface DatasetFindQuery extends KeySearchQuery {
   hash?: string;
 }
 
+const encodeKeyFound = encodeBeast2For(DatasetKeyFoundType);
+
 /**
  * Locate a key (or string-prefix range) in a Set/Dict dataset by global
  * element row, without decoding the collection.
@@ -542,9 +544,10 @@ export interface DatasetFindQuery extends KeySearchQuery {
  * which is what an exact key is through an index: every entry under it), each
  * read once, through the segments the API process keeps, its keys alone decoded.
  *
- * Responds with JSON `{ found, row, count }`: `row` is the match's global
- * element index (for a prefix, the range's first row; for a miss, the
- * key's insertion row), `count` the number of matched rows. Hash-pinned
+ * Responds with beast2 of `DatasetKeyFoundType` (e3-types), `{ found, row,
+ * count }`: `row` is the match's global element index (for a prefix, the
+ * range's first row; for a miss, the key's insertion row), `count` the number
+ * of matched rows; a refusal is JSON, as every read's here is. Hash-pinned
  * queries are immutable-cacheable exactly like page windows, by the caches
  * `options.cache` lets keep them (`private` unless it says otherwise).
  */
@@ -575,10 +578,12 @@ export async function findDatasetKey(
       return corruptRefusal(err, 'dataset_not_canonical');
     }
     const { found, row, count } = search.answer(located, segments.elementCount);
-    return new Response(JSON.stringify({ found, row, count }), {
+    const body = encodeKeyFound({ found, row: BigInt(row), count: BigInt(count) });
+    return new Response(body, {
       status: 200,
       headers: {
-        'Content-Type': 'application/json',
+        'Content-Type': BEAST2_CONTENT_TYPE,
+        'Content-Length': String(body.byteLength),
         // Hash-pinned queries are content-addressed: same URL ⇒ same
         // answer, forever — as for page windows.
         'Cache-Control': query.hash !== undefined ? pinnedCacheControl(options.cache) : 'no-store',
