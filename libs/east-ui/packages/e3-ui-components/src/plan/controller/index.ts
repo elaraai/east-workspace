@@ -97,8 +97,8 @@ import {
     type PlanBodyItem, type PlanFocusCtx, type PlanRootValue, type PlanRowId, type PlanRowValue, type SkeletonUi,
 } from "../model.js";
 import {
-    initialPlanStore, planStoreReducer,
-    type PlanEvent, type PlanGrain, type PlanStore, type PlanUiState, type RowKey,
+    initialPlanStore, planStoreReducer, standingFolds,
+    type PlanEvent, type PlanGrain, type PlanStanding, type PlanStore, type PlanUiState, type RowKey,
 } from "../plan-state.js";
 import { type ResidencyOptions, windowedSourceOf } from "@elaraai/east-ui-components/internal";
 import type { PlanViewport } from "../use-plan-paging.js";
@@ -286,6 +286,43 @@ export interface PlanController {
      */
     setGroupsCollapsed(collapsed: boolean): void;
     /**
+     * How many levels of parents the canvas has: one more than the deepest
+     * parent's depth among the rows it holds (a top-level parent's is 0), so it
+     * may grow as deeper parents are read. Nothing more of the record is read
+     * for it.
+     *
+     * @returns The number of levels; 0 with no parent
+     */
+    levelCount(): number;
+    /**
+     * Each level's name, as its parents' series names it: the title the root's
+     * pick gives the one series every parent held at that depth belongs to.
+     *
+     * @returns One entry a level, top first — `undefined` where the parents
+     *   held at that depth belong to several series, or the pick names none
+     */
+    levelTitles(): readonly (string | undefined)[];
+    /**
+     * How many levels are open, as the rows held show them: one more than the
+     * depth of the deepest parent that is open with every parent above it open
+     * — 0 when every parent is folded, {@link PlanController.levelCount} when
+     * every one is open.
+     *
+     * @returns The number of open levels
+     */
+    openLevels(): number;
+    /**
+     * Open the parents to `open` levels in one action — every parent at a depth
+     * under `open` open, every deeper one folded — keeping the viewer's place as
+     * Collapse all does (#1817). It stands as Collapse all does (#1777): every
+     * parent read from then on arrives so, by its depth, but one the user
+     * toggles. 0 is Collapse all; {@link PlanController.levelCount} or more is
+     * Expand all.
+     *
+     * @param open - The number of levels to open
+     */
+    setOpenLevels(open: number): void;
+    /**
      * Register a live reader that returns the root group or row currently first
      * in view so bulk Collapse all and Expand all keep the viewer's place
      * (#1817).
@@ -456,6 +493,47 @@ function residentKeysOf(rows: readonly PlanRowValue[]): ReadonlySet<RowKey> {
     }
     return resident;
 }
+/** The parents among some rows, by their depths — a top-level parent's is 0. */
+interface PlanLevels {
+    /** Each parent's depth, by its key. */
+    readonly depths: ReadonlyMap<RowKey, number>;
+    /** How many depths they are at: one more than the deepest's; 0 with no parent. */
+    readonly count: number;
+    /** Each depth's parents' series, top first: the key of the one series they belong to; `undefined` where they belong to several, or none of them is held. */
+    readonly series: readonly (string | undefined)[];
+}
+const levelsCache = new WeakMap<readonly PlanRowValue[], PlanLevels>();
+function levelsOf(rows: readonly PlanRowValue[]): PlanLevels {
+    let levels = levelsCache.get(rows);
+    if (levels === undefined) {
+        const parents = parentOfMap(rows);
+        const depths = new Map(groupKeysOf(rows).map((key) => [key, depthIn(key, parents)] as const));
+        let count = 0;
+        for (const depth of depths.values()) count = Math.max(count, depth + 1);
+        const series: (string | undefined)[] = new Array<string | undefined>(count).fill(undefined);
+        const mixed = new Set<number>();
+        for (const row of rows) {
+            const depth = depths.get(row.key);
+            if (depth === undefined || mixed.has(depth)) continue;
+            const own = row.id.value.series;
+            const held = series[depth];
+            if (held === undefined) series[depth] = own;
+            else if (!sameSeries(held, own)) {
+                series[depth] = undefined;
+                mixed.add(depth);
+            }
+        }
+        levels = { depths, count, series };
+        levelsCache.set(rows, levels);
+    }
+    return levels;
+}
+/** How many rows `key` nests under, as far as `parents` knows them. */
+function depthIn(key: RowKey, parents: ReadonlyMap<RowKey, RowKey>): number {
+    let depth = 0;
+    for (let up = parents.get(key); up !== undefined && depth < parents.size; up = parents.get(up)) depth += 1;
+    return depth;
+}
 function hasCollapsedAncestor(key: RowKey, parents: ReadonlyMap<RowKey, RowKey>, collapsed: ReadonlySet<RowKey>): boolean {
     let cur = parents.get(key);
     let steps = 0;
@@ -467,6 +545,8 @@ function hasCollapsedAncestor(key: RowKey, parents: ReadonlyMap<RowKey, RowKey>,
     return false;
 }
 const refEqual = equalFor(Plan.Types.ElementRef);
+/** Whether two series keys are the same series. */
+const sameSeries = equalFor(StringType);
 /** Whether two record Slices narrow one record: its editing identity. */
 const sameSource = equalFor(StringType);
 /** Whether two narrowings, as a live source prints them, are the same one (#1354). */
@@ -644,15 +724,15 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
     /** The UI state a paged window's height reads (#823) — the store's grain
      *  and charts, and each row's collapse as the canvas draws it: a declared
      *  collapse not seeded yet is the collapse its landing will seed, and a
-     *  parent the user never toggled takes what Collapse all or Expand all left
-     *  standing as it lands (#1777), so a window measures the same before and
-     *  after its rows land. */
+     *  parent the user never toggled takes what Collapse all, Expand all or a
+     *  number of open levels left standing as it lands (#1777), so a window
+     *  measures the same before and after its rows land. */
     const skeletonUi: SkeletonUi = {
         get grain() { return store.ui.grain; },
-        collapsed: (key, declared, parent) => {
+        collapsed: (key, declared, parent, depth) => {
             const own = store.overrides.get(key);
             if (own !== undefined) return own;
-            if (parent && store.standing !== undefined) return store.standing;
+            if (parent && store.standing !== undefined) return standingFolds(store.standing, depth)!;
             return declared && !store.seeded.has(key) ? store.standing !== false : store.ui.collapsed.has(key);
         },
         get chartsExpanded() { return store.ui.chartsExpanded; },
@@ -665,7 +745,9 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
     const paging = createPagingDriver({
         // Each landed window's height facts, once (#823) — the axis kind says
         // which rows draw as diagnostics.
-        skeletonOf: (rows) => windowSkeleton(rows, value?.axis.type),
+        // A window's rows nesting under a row outside it — its block's section header — are a level under that
+        // row, which the canvas holds already but for the first window to land; it is then taken at the top.
+        skeletonOf: (rows) => windowSkeleton(rows, value?.axis.type, underOf(rows)),
         // What the window's rows draw at NOW — the ledger follows the canvas's
         // collapse, grain, charts and expand focus, so a band that stands for
         // evicted rows is exactly as tall as they would draw.
@@ -700,6 +782,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
             // (#1777), unless the user toggled it.
             store = planStoreReducer(store, {
                 t: "seed", declaredCollapsed: declaredCollapsedOf(landed.rows), parents: groupKeysOf(landed.rows),
+                depths: levelsOf(landed.rows).depths,
             }).store;
             // A window landing says nothing in the canvas's live region: what the source reads is the footer's
             // loading line's to say, once a load (#1398, CL12).
@@ -747,7 +830,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
 
     // What the paged windows' heights were last measured under (#823).
     let measuredUnder: {
-        grain: PlanGrain; overrides: PlanStore["overrides"]; standing: boolean | undefined; charts: ReadonlySet<RowKey>;
+        grain: PlanGrain; overrides: PlanStore["overrides"]; standing: PlanStanding; charts: ReadonlySet<RowKey>;
         expand: RowKey | undefined; dense: boolean;
     } | undefined;
 
@@ -858,11 +941,47 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         }
     }
 
+    /** The depth of the rows of a window that nest under a row outside it: one under that row, as the rows the canvas
+     *  holds place it. */
+    function underOf(windowRows: readonly PlanRowValue[]): number {
+        const inside = new Set(windowRows.map((r) => r.key));
+        for (const r of windowRows) {
+            if (r.parent.type === "some" && !inside.has(r.parent.value)) return depthIn(r.parent.value, parentOfMap(rows())) + 1;
+        }
+        return 1;
+    }
+
     /** The canvas's rows — inline, or the resident paged ones. Read through
      *  the data-stable root, so the inline rows are the canvas's own objects. */
     function rows(): readonly PlanRowValue[] {
         if (data === undefined) return NO_ROWS;
         return data.rows.type === "inline" ? canvasRowsOf(data.rows.value) : paging.getSnapshot().rows;
+    }
+
+    /** Fold or open every parent: Collapse all, or Expand all. */
+    function setGroupsCollapsed(collapsed: boolean): void {
+        // Include previously visited parents whose pages are evicted.
+        // Changing a fold never reads the rest of the record.
+        const keys = [...new Set([...groupKeysOf(rows()), ...store.overrides.keys(), ...store.seeded])];
+        if (keys.length > 0) foldGroups({ t: "groups.set", keys, collapsed });
+    }
+
+    /** Fold or open every parent in one action — Collapse all, Expand all, or a number of open levels — anchored on the
+     *  first group or row in view, so the viewer keeps their place (#1817). */
+    function foldGroups(e: Extract<PlanEvent, { t: "groups.set" | "groups.levels" }>): void {
+        batch(() => {
+            const anchorKey = readFoldAnchor?.();
+            const anchorOrigin = anchorKey === undefined
+                ? undefined
+                : paging.getSnapshot().origin.get(anchorKey) ?? paging.seenAt(anchorKey);
+            step(e);
+            persistToggles();
+            syncHeights(anchorOrigin);
+            if (anchorKey !== undefined) {
+                navSeq += 1;
+                scroll = { ...scroll, owner: "nav", nav: { key: rowItemKey(anchorKey), align: "start", seq: navSeq } };
+            }
+        });
     }
 
     /** Write the user's toggles, and what Collapse all or Expand all left
@@ -910,6 +1029,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
             declaredCollapsed: declaredCollapsedOf(current),
             declaredGrain: declaredGrainOf(v),
             parents: groupKeysOf(current),
+            depths: levelsOf(current).depths,
         }).store;
         persistToggles();
     }
@@ -1260,7 +1380,8 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
             if (store.ui.grain === "group") return true;
             const isPaged = data !== undefined && data.rows.type !== "inline";
             const incomplete = isPaged && !paging.getSnapshot().complete;
-            if (incomplete && store.standing === false) return false;
+            // Under Expand all, or a number of open levels, the top parents not read yet arrive open.
+            if (incomplete && (store.standing === false || typeof store.standing === "number")) return false;
             const collapsed = store.ui.collapsed;
             const parents = parentOfMap(current);
             for (const key of keys) {
@@ -1279,26 +1400,34 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
             }
             return true;
         },
-        setGroupsCollapsed(collapsed) {
-            batch(() => {
-                // Include previously visited parents whose pages are evicted.
-                // Changing a fold never reads the rest of the record.
-                const keys = [...new Set([...groupKeysOf(rows()), ...store.overrides.keys(), ...store.seeded])];
-                if (keys.length === 0) return;
-                // Anchor on the first group/row in view before folding so
-                // Collapse all and Expand all keep the viewer's place (#1817).
-                const anchorKey = readFoldAnchor?.();
-                const anchorOrigin = anchorKey === undefined
-                    ? undefined
-                    : paging.getSnapshot().origin.get(anchorKey) ?? paging.seenAt(anchorKey);
-                step({ t: "groups.set", keys, collapsed });
-                persistToggles();
-                syncHeights(anchorOrigin);
-                if (anchorKey !== undefined) {
-                    navSeq += 1;
-                    scroll = { ...scroll, owner: "nav", nav: { key: rowItemKey(anchorKey), align: "start", seq: navSeq } };
-                }
-            });
+        setGroupsCollapsed,
+        levelCount: () => levelsOf(rows()).count,
+        levelTitles() {
+            const items = value === undefined ? undefined : getSomeorUndefined(value.pick)?.items;
+            return levelsOf(rows()).series.map((series) =>
+                (series === undefined ? undefined : items?.find((item) => sameSeries(item.id, series))?.title));
+        },
+        openLevels() {
+            const current = rows();
+            const { depths } = levelsOf(current);
+            if (store.ui.grain === "group") return 0;
+            const parents = parentOfMap(current);
+            let open = 0;
+            for (const [key, depth] of depths) {
+                if (depth >= open && !store.ui.collapsed.has(key) && !hasCollapsedAncestor(key, parents, store.ui.collapsed)) open = depth + 1;
+            }
+            return open;
+        },
+        setOpenLevels(open) {
+            const { depths, count } = levelsOf(rows());
+            // No more than the levels there are: none open is Collapse all, every one open Expand all.
+            if (open <= 0 || open >= count) {
+                setGroupsCollapsed(open <= 0);
+                return;
+            }
+            // The parents held, by their depths. A parent not held — its depth unknown — loses its toggle, and arrives
+            // by its depth when it is read (`groups.levels`). Changing a fold never reads the rest of the record.
+            foldGroups({ t: "groups.levels", keys: [...depths.keys()], depths, open });
         },
         setFoldAnchorReader(reader) {
             readFoldAnchor = reader;
