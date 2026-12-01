@@ -538,7 +538,9 @@ decode as the request type is refused 400 `bad_request`. A key search
 (`find`) answers BEAST2 alone: a request whose `Accept` takes none — the
 `application/json` a client of an earlier release asks for — is refused 406
 `beast2_not_accepted`, naming the type and the same fix; one with no `Accept`
-is answered BEAST2. Refusals are JSON.
+is answered BEAST2. Its answer carries `Vary: Accept`, so a cache keeps it
+apart from the JSON an earlier release answered at the same URL. Refusals are
+JSON.
 
 A batch's body is at most 16 MiB (`DATASET_BATCH_BODY_MAX`), on the wire and
 once inflated: some 1.6 KB of `.east` literals for each of the most queries,
@@ -547,6 +549,18 @@ soon as its `Content-Length` says so, or as its bytes pass the cap, and the
 rest is never read; one whose frames declare more than the cap once inflated,
 read from their headers before any is inflated, is refused 413 too. So no
 request makes the server hold more of its body than that, read or decoded.
+
+A host that reads a batch's body ahead of the route — to authorize the record
+a `rows` read's `keysOf` names, say — decodes it with e3-types'
+`decodeDatasetBatchBody`, the decode the route itself calls, under the same
+bounds, never a decode of its own. Its `DatasetBatchBodyError` says which
+refusal it is: `payload_too_large`, which the route answers 413, or
+`not_beast2`, which it answers 400.
+
+In this release the batch reads' bodies, three of their answers and the single
+key search's answer changed form, so a client and the server it calls must be
+of one release (see
+[`WIRE_MIGRATION.md`](https://github.com/elaraai/east-workspace/blob/main/docs/conventions/WIRE_MIGRATION.md)).
 
 A window's reads are a few requests, never one a search, a run or a row: its
 key searches in one `findKeys`, the runs they select in one `runs`, the rows of

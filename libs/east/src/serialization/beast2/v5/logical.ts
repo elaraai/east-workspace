@@ -11,28 +11,34 @@
  */
 
 import { BufferReader } from "../../binary-utils.js";
-import { MAGIC_BYTES_V5, readIndex, readSourceMapSectionV5 } from "./codec.js";
+import { FOOTER_MAGIC_V5, MAGIC_BYTES_V5, readSourceMapSectionV5 } from "./codec.js";
 import { readFrameHeader } from "./frames.js";
-import { readU64LE } from "./range.js";
 import { readTypeSection } from "./type-section.js";
 
 /**
- * Reads the logical size of a beast2 blob's value: the bytes its value stream
- * holds once every frame is inflated, without inflating any.
+ * Reads the logical size of a beast2 blob's value: the bytes its frames hold
+ * once inflated, without inflating any.
  *
  * @remarks
- * A v5 blob's value stream is a run of frames, each of whose headers declares
- * the logical bytes it inflates to, and a decoder inflates each frame to
- * exactly that, so their sum bounds what a decode of the blob holds. This walks
- * the frames' headers from the end of the header sections to the end of the
- * value stream — the blob's end, or the index of a blob that carries one —
- * and sums the lengths they declare. A v4 blob is never compressed: its
- * logical size is its own length.
+ * Every byte of a v5 blob after its header sections must be a frame: the walk
+ * reads each frame's header from the end of the header sections, each frame
+ * ending inside the data and the last exactly at its end, and sums the logical
+ * lengths they declare. A decoder reads its frames in order from the same
+ * place, and inflates each to exactly the length its header declares, so no
+ * decode of the blob can inflate a frame the sum did not count: the sum bounds
+ * what a decode holds, whatever the blob's sender wrote.
+ *
+ * A blob that carries an index footer is refused: the footer is the sender's
+ * to write, and a walk that stopped where it says could leave a frame
+ * uncounted. An indexed collection's sizes are its extents'
+ * (`readBeast2Extents`, `readBeast2SegmentLogicalBytes`). A v4 blob is never
+ * compressed: its logical size is its own length.
  *
  * @param data - the blob
- * @returns the bytes its value stream holds once inflated
- * @throws {Error} When the data is not a beast2 container, or its header or a
- *   frame header is malformed or runs past the end of the data.
+ * @returns the bytes its frames hold once inflated
+ * @throws {Error} When the data is not a beast2 container, carries an index
+ *   footer, or its header, a frame header or a frame's extent is malformed — a
+ *   frame running past the data, or bytes after the header that are no frame.
  *
  * @example
  * ```ts
@@ -49,17 +55,20 @@ export function readBeast2LogicalBytes(data: Uint8Array): number {
   }
   if (data[7] === 0x04) return data.length;
   if (data[7] !== 0x05) throw new Error(`Unknown Beast2 version: 0x${data[7]!.toString(16)}`);
+  if (data.length >= 16 && FOOTER_MAGIC_V5.every((byte, i) => data[data.length - 8 + i] === byte)) {
+    throw new Error("beast2 v5: the blob carries an index footer; a blob's logical size is read from its frames alone — an indexed collection's from its extents");
+  }
 
   const reader = new BufferReader(data, MAGIC_BYTES_V5.length);
   readTypeSection(reader);
   readSourceMapSectionV5(reader);
-  // A blob that carries an index ends its value stream where the index starts.
-  const end = readIndex(data) === null ? data.length : readU64LE(data, data.length - 16);
   let logical = 0;
-  for (let at = reader.offset; at < end;) {
-    const header = readFrameHeader(data, at);
-    if (header.endOffset > end) {
-      throw new Error(`beast2 v5: frame at offset ${at} runs past the end of the value stream (${end})`);
+  for (let at = reader.offset; at < data.length;) {
+    let header: ReturnType<typeof readFrameHeader>;
+    try {
+      header = readFrameHeader(data, at);
+    } catch (err) {
+      throw new Error(`beast2 v5: the bytes at offset ${at} are no frame: ${err instanceof Error ? err.message : String(err)}`);
     }
     logical += header.uncompressedLen;
     at = header.endOffset;

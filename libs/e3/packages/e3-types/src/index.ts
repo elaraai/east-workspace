@@ -374,7 +374,8 @@ export {
 } from './dataset-type.js';
 
 // A dataset's batch reads: each batch's request body, and the answers whose
-// type the dataset's does not decide
+// type the dataset's does not decide; the bound on a body, and the one decode
+// of it the route and a host reading it ahead of the route share
 export {
   DatasetRunType,
   type DatasetRun,
@@ -402,6 +403,12 @@ export {
   type DatasetWithinRequestValue,
   DatasetWithinAnswerType,
   type DatasetWithinAnswer,
+  DATASET_BATCH_BODY_MAX,
+  DATASET_BATCH_REQUESTS,
+  type DatasetBatch,
+  type DatasetBatchRequestValue,
+  DatasetBatchBodyError,
+  decodeDatasetBatchBody,
 } from './dataset-batch.js';
 
 // Wire format constants

@@ -46,6 +46,8 @@ const POINTER = 'a pointer answer of a dataset or object GET — `{ url }` to do
 const QUOTED = 'quotes a value inside an error message\'s text';
 /** A JWT's parts, JSON by its standard (RFC 7519), and the key set it is checked by (RFC 7517). */
 const JWT = 'a JWT\'s header and payload, or the key set it is verified by: JSON by their standards (RFC 7519, RFC 7517)';
+/** The built-in identity provider's endpoints, JSON by the OAuth and OpenID standards. */
+const IDENTITY = 'the built-in identity provider\'s discovery document, key set, device-authorization and token answers and their errors: JSON by RFC 8414, RFC 7517, RFC 8628 and RFC 6749';
 
 /** Every JSON site the server keeps, by its file and kind. */
 const ALLOWED: readonly JsonSite[] = [
@@ -71,17 +73,8 @@ const ALLOWED: readonly JsonSite[] = [
   { file: 'auth/keys.ts', kind: 'JSON.parse(', count: 1, reason: JWT },
   { file: 'middleware/auth.ts', kind: 'JSON.parse(', count: 3, reason: JWT },
   { file: 'middleware/auth.ts', kind: '.json(', count: 1, reason: JWT },
-];
-
-/**
- * JSON sites that fit none of the kinds above, kept here, apart, until the
- * owner rules on them: the built-in OIDC provider's endpoints, whose wire the
- * OAuth and OpenID standards fix as JSON (RFC 8414 discovery, RFC 7517 key
- * set, RFC 8628 and RFC 6749 device flow and token answers and their errors).
- */
-const AWAITING_RULING: readonly JsonSite[] = [
-  { file: 'auth/discovery.ts', kind: '.json(', count: 2, reason: 'OIDC discovery and the JWKS document (RFC 8414, RFC 7517)' },
-  { file: 'auth/device.ts', kind: '.json(', count: 8, reason: 'the device authorization and token endpoints\' answers and errors (RFC 8628, RFC 6749)' },
+  { file: 'auth/discovery.ts', kind: '.json(', count: 2, reason: `${IDENTITY}: the discovery document and the key set` },
+  { file: 'auth/device.ts', kind: '.json(', count: 8, reason: `${IDENTITY}: the device-authorization and token answers and their errors` },
 ];
 
 /**
@@ -134,7 +127,7 @@ describe('the JSON the server reads and writes', () => {
         found.set(at, [...(found.get(at) ?? []), site.line]);
       }
     }
-    const listed = new Map([...ALLOWED, ...AWAITING_RULING].map((site) => [`${site.file} ${site.kind}`, site.count]));
+    const listed = new Map(ALLOWED.map((site) => [`${site.file} ${site.kind}`, site.count]));
     const faults: string[] = [];
     for (const [at, lines] of found) {
       const count = listed.get(at);
@@ -145,7 +138,7 @@ describe('the JSON the server reads and writes', () => {
       if (!found.has(at)) faults.push(`${at} is listed, and the source has none: take it off the list`);
     }
     assert.deepEqual(faults, []);
-    for (const site of [...ALLOWED, ...AWAITING_RULING]) assert.ok(site.reason.length > 0, `${site.file} ${site.kind} says why`);
+    for (const site of ALLOWED) assert.ok(site.reason.length > 0, `${site.file} ${site.kind} says why`);
   });
 
   it('finds each kind in code, inside a template too, and none in a comment', () => {

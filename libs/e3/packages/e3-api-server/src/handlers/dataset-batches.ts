@@ -37,22 +37,12 @@ import { comparators, decodedSegments, rowUnder } from './segments.js';
 export const DATASET_BATCH_MAX = PAGE_MAX_LIMIT;
 
 /**
- * The most bytes a batch read's beast2 body holds: 16 MiB on the wire, and
- * 16 MiB once its frames are inflated.
- *
- * @remarks
- * A batch names at most {@link DATASET_BATCH_MAX} queries, keys or runs, so a
- * batch of the most it names has some 1.6 KB of `.east` literals for each,
- * and the cap is four times a page's byte budget, the most an answer holds.
- * The body's beast2 frames are deflated, so its wire bytes are a fraction of
- * what it holds: the cap bounds both. A body past it on the wire is refused
- * 413 `payload_too_large` as soon as its length says so, or as its bytes pass
- * the cap, the rest never read; one whose frames declare more than the cap
- * once inflated is refused 413 the same way, from the frames' headers, before
- * any is inflated. So no request makes the server hold more of its body than
- * this, read or decoded.
+ * The most bytes a batch read's beast2 body holds, on the wire and once its
+ * frames are inflated: e3-types' own, declared beside the request types and
+ * the decode (`decodeDatasetBatchBody`) that holds a body to it, and named
+ * here for a host that takes the handlers' bounds from this entry.
  */
-export const DATASET_BATCH_BODY_MAX = 16 * 1024 * 1024;
+export { DATASET_BATCH_BODY_MAX } from '@elaraai/e3-types';
 
 /** Several key searches of one collection, for {@link findDatasetKeys}. */
 export interface DatasetFindKeysRequest {

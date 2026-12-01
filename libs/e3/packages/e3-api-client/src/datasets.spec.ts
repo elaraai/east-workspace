@@ -167,6 +167,41 @@ describe('datasetFindKey', () => {
     await assert.rejects(datasetFindKey(BASE, 'r', 'ws', lookupPath, { key: '"a"', hash: HASH }, { token: null }), moved);
     await assert.rejects(datasetGetPage(BASE, 'r', 'ws', lookupPath, { offset: 0, limit: 10, hash: HASH }, { token: null }), moved);
   });
+
+  /** A fetch answering each request in turn, recording what each asked of the HTTP cache. */
+  function answering(...answers: (() => globalThis.Response)[]): { fetch: typeof globalThis.fetch; caches: (string | undefined)[] } {
+    const caches: (string | undefined)[] = [];
+    const fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+      caches.push((init as { cache?: string } | undefined)?.cache);
+      const next = answers[caches.length - 1];
+      if (next === undefined) throw new Error(`request ${caches.length} was not expected`);
+      return next();
+    }) as typeof globalThis.fetch;
+    return { fetch, caches };
+  }
+  /** A pinned JSON answer an earlier release gave, as a browser's cache keeps and hands back. */
+  const keptJson = (): globalThis.Response => new Response('{"found":true,"row":150,"count":1}', {
+    status: 200,
+    headers: { 'Content-Type': 'application/json', 'X-Content-SHA256': HASH, 'Cache-Control': 'private, max-age=31536000, immutable' },
+  });
+
+  it('asks once more past the HTTP cache when it is handed an earlier release\'s JSON answer, and decodes the beast2 it is then answered', async () => {
+    const server = answering(keptJson, () => foundAnswer(true, 150n, 1n));
+    const result = await datasetFindKey(BASE, 'r', 'ws', lookupPath, { key: '"k0150"', hash: HASH }, { token: null, fetch: server.fetch });
+    assert.deepEqual(result, { found: true, row: 150, count: 1, hash: HASH });
+    assert.deepEqual(server.caches, [undefined, 'reload'], 'one more request, past the cache, replacing what it kept');
+  });
+
+  it('refuses a server that answers JSON even past the cache, never decoding it', async () => {
+    const server = answering(keptJson, keptJson);
+    await assert.rejects(datasetFindKey(BASE, 'r', 'ws', lookupPath, { key: '"k0150"', hash: HASH }, { token: null, fetch: server.fetch }), (err: unknown) => {
+      assert.ok(err instanceof ApiError, `expected ApiError, got ${String(err)}`);
+      assert.equal(err.code, 'answer_not_beast2');
+      assert.match(String(err.details), /^the server answered a key search as application\/json, not application\/beast2: it is of an earlier release/);
+      return true;
+    });
+    assert.deepEqual(server.caches, [undefined, 'reload'], 'asked twice, and no more');
+  });
 });
 
 /** A collection of `type` holding `elements` (a Dict's pairs), as a server

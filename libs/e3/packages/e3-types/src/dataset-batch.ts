@@ -18,7 +18,8 @@
  */
 
 import {
-  ArrayType, BooleanType, IntegerType, OptionType, StringType, StructType, VariantType, type ValueTypeOf,
+  ArrayType, BooleanType, IntegerType, OptionType, StringType, StructType, VariantType, decodeBeast2For, readBeast2LogicalBytes,
+  type ValueTypeOf,
 } from '@elaraai/east';
 import { TreePathType } from './structure.js';
 
@@ -200,3 +201,112 @@ export type DatasetWithinRequestValue = ValueTypeOf<typeof DatasetWithinRequestT
 /** A membership read's answer: whether each key lies in one of the runs, in the order asked. */
 export const DatasetWithinAnswerType = ArrayType(BooleanType);
 export type DatasetWithinAnswer = ValueTypeOf<typeof DatasetWithinAnswerType>;
+
+/**
+ * The most bytes a batch read's beast2 body holds: 16 MiB on the wire, and
+ * 16 MiB once its frames are inflated.
+ *
+ * @remarks
+ * A batch names at most 10,000 queries, keys or runs, so a batch of the most
+ * it names has some 1.6 KB of `.east` literals for each, and the cap is four
+ * times a page's byte budget, the most an answer holds. The body's frames are
+ * deflated, so its wire bytes are a fraction of what it holds: the cap bounds
+ * both. A route refuses a body past it on the wire before reading it whole,
+ * and {@link decodeDatasetBatchBody} one past it once inflated before
+ * inflating any frame.
+ */
+export const DATASET_BATCH_BODY_MAX = 16 * 1024 * 1024;
+
+/**
+ * Each batch read's request type, by the query flag that names the batch
+ * (`findKeys=true`, …), and the name a refusal gives it.
+ */
+export const DATASET_BATCH_REQUESTS = {
+  findKeys: { type: DatasetFindKeysRequestType, name: 'DatasetFindKeysRequestType' },
+  rows: { type: DatasetRowsRequestType, name: 'DatasetRowsRequestType' },
+  runs: { type: DatasetRunsRequestType, name: 'DatasetRunsRequestType' },
+  place: { type: DatasetPlaceRequestType, name: 'DatasetPlaceRequestType' },
+  within: { type: DatasetWithinRequestType, name: 'DatasetWithinRequestType' },
+} as const;
+
+/** A batch read, by the query flag that names it. */
+export type DatasetBatch = keyof typeof DATASET_BATCH_REQUESTS;
+
+/** The value a batch read's body decodes to. */
+export type DatasetBatchRequestValue<B extends DatasetBatch> = ValueTypeOf<(typeof DATASET_BATCH_REQUESTS)[B]['type']>;
+
+/**
+ * Why a batch read's body was refused: `payload_too_large`, its frames
+ * declaring more than the cap once inflated, or `not_beast2`, bytes that are
+ * no beast2 value of the batch's request type. Its message is the refusal's
+ * words, as a route answers them.
+ */
+export class DatasetBatchBodyError extends Error {
+  /** Which refusal it is: a route answers the first 413, the second 400. */
+  readonly refusal: 'payload_too_large' | 'not_beast2';
+
+  constructor(refusal: 'payload_too_large' | 'not_beast2', message: string) {
+    super(message);
+    this.name = 'DatasetBatchBodyError';
+    this.refusal = refusal;
+  }
+}
+
+const decoders = new Map<DatasetBatch, (bytes: Uint8Array) => unknown>();
+
+/**
+ * Decodes a batch read's body as its batch's request type, under the cap: the
+ * one decode of it, which the route and a host that reads the body ahead of
+ * the route — to authorize what it names — both call, so both read exactly
+ * the same value under the same bounds.
+ *
+ * @remarks
+ * The body's logical size is read from its frame headers first, before any
+ * frame is inflated (east's `readBeast2LogicalBytes`, which refuses bytes
+ * after the header that are no frame and a body that carries an index
+ * footer), and a body past `cap` there is refused; then it is decoded. The
+ * bytes on the wire are the caller's to bound as it reads them: a route
+ * refuses a body past the cap before it holds it whole.
+ *
+ * @param batch - The batch, by its query flag
+ * @param bytes - The body
+ * @param cap - The most bytes it may hold once inflated (default
+ *   {@link DATASET_BATCH_BODY_MAX})
+ * @returns The decoded body
+ * @throws {DatasetBatchBodyError} `payload_too_large` when its frames declare
+ *   more than `cap` bytes; `not_beast2` when it is no beast2 value of the
+ *   batch's request type
+ *
+ * @example
+ * ```ts
+ * const asked = decodeDatasetBatchBody('rows', bytes);
+ * if (asked.type === 'keysOf') authorize(asked.value.path);
+ * ```
+ */
+export function decodeDatasetBatchBody<B extends DatasetBatch>(
+  batch: B, bytes: Uint8Array, cap: number = DATASET_BATCH_BODY_MAX,
+): DatasetBatchRequestValue<B> {
+  const { type, name } = DATASET_BATCH_REQUESTS[batch];
+  const notBeast2 = (err: unknown): DatasetBatchBodyError =>
+    new DatasetBatchBodyError('not_beast2', `The body is not beast2 of ${name}: ${err instanceof Error ? err.message : String(err)}`);
+  let logical: number;
+  try {
+    logical = readBeast2LogicalBytes(bytes);
+  } catch (err) {
+    throw notBeast2(err);
+  }
+  if (logical > cap) {
+    throw new DatasetBatchBodyError('payload_too_large',
+      `A batch read's body inflates to ${logical} bytes, past the ${cap} a batch's body holds at most: split it into smaller batches`);
+  }
+  let decode = decoders.get(batch);
+  if (decode === undefined) {
+    decode = decodeBeast2For(type);
+    decoders.set(batch, decode);
+  }
+  try {
+    return decode(bytes) as DatasetBatchRequestValue<B>;
+  } catch (err) {
+    throw notBeast2(err);
+  }
+}

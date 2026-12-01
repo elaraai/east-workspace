@@ -1193,6 +1193,7 @@ describe('who may keep an answer pinned to a hash', () => {
     const at = `/api/repos/${REPO}/workspaces/${WS}/datasets/inputs/lookup?find=true&key=${encodeURIComponent('"k0007"')}`;
     for (const accept of [undefined, BEAST2_CONTENT_TYPE, '*/*', 'application/*', `application/json, ${BEAST2_CONTENT_TYPE};q=0.5`]) {
       const answer = await app.request(at, accept === undefined ? {} : { headers: { Accept: accept } });
+      assert.equal(answer.headers.get('Vary'), 'Accept', 'a cache keys the answer by what the request accepts');
       assert.deepEqual(await findJson(answer), { found: true, row: 7, count: 1 }, `Accept: ${accept ?? 'none'}`);
     }
     // An earlier client asks for JSON, and reads the answer with `response.json()`.
@@ -1200,6 +1201,7 @@ describe('who may keep an answer pinned to a hash', () => {
       const refused = await app.request(at, { headers: { Accept: accept } });
       assert.equal(refused.status, 406, accept);
       assert.equal(refused.headers.get('Content-Type'), 'application/json', 'an earlier client reads the refusal as it reads every refusal');
+      assert.equal(refused.headers.get('Cache-Control'), 'no-store', 'no cache keeps the refusal');
       const { type, message } = await refusalOf(refused);
       assert.equal(type, 'beast2_not_accepted');
       assert.ok(message.startsWith(`A key search answers beast2 (Content-Type: ${BEAST2_CONTENT_TYPE}) of DatasetKeyFoundType in @elaraai/e3-types`), message);
@@ -2120,6 +2122,16 @@ describe('the batch routes', () => {
     assert.match((await refused('findKeys=true', encodeRuns({ runs: [] }))).message, /^The body is not beast2 of DatasetFindKeysRequestType: /,
       'a body of another batch\'s type is refused');
     assert.match((await refused(`rows=true&hash=${state}`, encodeFind({ queries: [] }))).message, /^The body is not beast2 of DatasetRowsRequestType: /);
+    // A body of the right type with an index section and a footer naming it
+    // appended: the footer is the sender's, and a frame it hid would go
+    // uncounted, so a body that carries one is refused.
+    const body = encodeFind({ queries: [search({ key: '"p-000007"' })] });
+    const footer = new Uint8Array(16);
+    for (let i = 0, offset = body.length; i < 8; i++, offset = Math.floor(offset / 256)) footer[i] = offset % 256;
+    footer.set([0x89, 0x45, 0x61, 0x73, 0x74, 0x0D, 0x0A, 0xF5], 8);
+    const footed = await refused(`findKeys=true&hash=${state}`, new Uint8Array([...body, 0x00, 0x00, ...footer]));
+    assert.deepEqual([footed.status, footed.type], [400, 'bad_request']);
+    assert.match(footed.message, /^The body is not beast2 of DatasetFindKeysRequestType: .*carries an index footer/);
     // A search names one form, as a single search does.
     const twoForms = await refused(`findKeys=true&index=by_status&hash=${state}`, encodeFind({ queries: [search({ key: '(status="late", week=3)' }), search({ key: '"a"', prefix: 'a' })] }));
     assert.deepEqual([twoForms.status, twoForms.type], [400, 'bad_request']);

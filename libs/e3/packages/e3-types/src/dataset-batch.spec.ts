@@ -6,13 +6,16 @@
 /**
  * The batch reads' bodies and answers: each a beast2 value of its type, which
  * decodes as it was encoded, and a body of another batch's type is refused.
+ * The one decode of a body the route and a host share refuses a body past the
+ * cap once inflated, and one that is no beast2 of its batch's type, each in
+ * its own words.
  */
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { decodeBeast2For, encodeBeast2For, equalFor, none, some, variant, type EastType, type ValueTypeOf } from '@elaraai/east';
 import {
-  DatasetFindKeysAnswerType, DatasetFindKeysRequestType, DatasetPlaceRequestType, DatasetPlaceAnswerType, DatasetRowsRequestType,
+  DATASET_BATCH_BODY_MAX, DatasetBatchBodyError, decodeDatasetBatchBody, DatasetFindKeysAnswerType, DatasetFindKeysRequestType, DatasetPlaceRequestType, DatasetPlaceAnswerType, DatasetRowsRequestType,
   DatasetRunsRequestType, DatasetWithinAnswerType, DatasetWithinRequestType,
 } from './dataset-batch.js';
 
@@ -67,5 +70,42 @@ describe('the batch reads\' bodies and answers', () => {
     const deflated = encodeBeast2For(DatasetFindKeysRequestType)(value);
     const raw = encodeBeast2For(DatasetFindKeysRequestType, { codec: 'none' })(value);
     assert.ok(deflated.byteLength * 20 < raw.byteLength, `deflated ${deflated.byteLength} bytes of ${raw.byteLength}`);
+  });
+
+  it('the shared decode answers a body of its batch\'s type, and refuses one past the cap once inflated or no beast2 of the type, saying which', () => {
+    const keysOf = variant('keysOf', {
+      path: [variant('field', 'records'), variant('field', 'plans')], index: 'by_status', hash: 'a'.repeat(64), runs: [{ row: 0n, count: 10n }],
+    });
+    const decoded = decodeDatasetBatchBody('rows', encodeBeast2For(DatasetRowsRequestType)(keysOf));
+    assert.ok(equalFor(DatasetRowsRequestType)(decoded, keysOf), 'a host reads the record a keysOf names as the route does');
+
+    /** The refusal a decode throws: which it is, and its words. */
+    const refusal = (decode: () => unknown): { refusal: string; message: string } => {
+      try {
+        decode();
+      } catch (err) {
+        assert.ok(err instanceof DatasetBatchBodyError, `expected a DatasetBatchBodyError, got ${String(err)}`);
+        return { refusal: err.refusal, message: err.message };
+      }
+      assert.fail('the body was decoded');
+    };
+    // One letter repeated: small on the wire, past the cap once inflated.
+    const bomb = encodeBeast2For(DatasetRowsRequestType)(variant('keys', ['x'.repeat(DATASET_BATCH_BODY_MAX)]));
+    assert.ok(bomb.byteLength < DATASET_BATCH_BODY_MAX / 16);
+    const large = refusal(() => decodeDatasetBatchBody('rows', bomb));
+    assert.equal(large.refusal, 'payload_too_large');
+    assert.match(large.message, /^A batch read's body inflates to \d+ bytes, past the 16777216 a batch's body holds at most: split it into smaller batches$/);
+    assert.equal(refusal(() => decodeDatasetBatchBody('rows', encodeBeast2For(DatasetRowsRequestType)(keysOf), 10)).refusal, 'payload_too_large',
+      'a cap of the caller\'s own');
+
+    for (const [what, bytes] of [
+      ['JSON', new TextEncoder().encode('{"keys":[]}')],
+      ['another batch\'s body', encodeBeast2For(DatasetRunsRequestType)({ runs: [] })],
+      ['bytes after the body that are no frame', new Uint8Array([...encodeBeast2For(DatasetRowsRequestType)(keysOf), 0x07])],
+    ] as const) {
+      const refused = refusal(() => decodeDatasetBatchBody('rows', bytes));
+      assert.equal(refused.refusal, 'not_beast2', what);
+      assert.match(refused.message, /^The body is not beast2 of DatasetRowsRequestType: /, what);
+    }
   });
 });

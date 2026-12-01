@@ -549,7 +549,9 @@ const encodeKeyFound = encodeBeast2For(DatasetKeyFoundType);
  * range's first row; for a miss, the key's insertion row), `count` the number
  * of matched rows; a refusal is JSON, as every read's here is. Hash-pinned
  * queries are immutable-cacheable exactly like page windows, by the caches
- * `options.cache` lets keep them (`private` unless it says otherwise).
+ * `options.cache` lets keep them (`private` unless it says otherwise), and
+ * answer `Vary: Accept`: an earlier release answered the same URL with JSON,
+ * which a cache keyed by the URL alone would hand a client of this one.
  */
 export async function findDatasetKey(
   storage: StorageBackend,
@@ -587,6 +589,9 @@ export async function findDatasetKey(
         // Hash-pinned queries are content-addressed: same URL ⇒ same
         // answer, forever — as for page windows.
         'Cache-Control': query.hash !== undefined ? pinnedCacheControl(options.cache) : 'no-store',
+        // A cache keys the answer by what the request accepts: this answer is
+        // beast2, and an earlier release's at the same URL was JSON.
+        'Vary': 'Accept',
         'X-Content-SHA256': dataset.hash,
       },
     });

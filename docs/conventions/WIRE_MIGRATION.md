@@ -2097,7 +2097,7 @@ Each wire changed under this rule, with the kind it is.
     stops the hub starting, naming the file and that removing it costs only
     what racks kept sealed. An earlier release ignores the file.
 - **A dataset's batch reads take a BEAST2 body, and three of them answer
-  BEAST2 (#1351)** — neither package-borne nor stored: the dataset routes'
+  BEAST2 (#1351, #1843)** — neither package-borne nor stored: the dataset routes'
   request and answer. The five batch reads, a `POST` to a dataset's path
   naming `findKeys`, `rows`, `runs`, `place` or `within`, each took a JSON
   body, and `findKeys`, `place` and `within` answered JSON. Each body is now
@@ -2121,7 +2121,7 @@ Each wire changed under this rule, with the kind it is.
   `bad_request`: e3-api-client and the server it calls are of one release.
   No form is stored in these types, and none is carried in a package, so no
   package is re-exported and no repository upgrade step ships.
-- **A dataset's single key search answers BEAST2** — neither package-borne
+- **A dataset's single key search answers BEAST2 (#1843)** — neither package-borne
   nor stored: the dataset routes' answer. A `GET` to a dataset's path naming
   `find` answered JSON, `{ found, row, count }`, since #538. It now answers
   BEAST2 of `DatasetKeyFoundType` in e3-types (`dataset-batch.ts`), the same
@@ -2133,7 +2133,9 @@ Each wire changed under this rule, with the kind it is.
   beast2_not_accepted`, a JSON error body naming the type and the fix, to
   reload the page or update e3-api-client, so such a client is told and never
   handed bytes it would misread. A request with no `Accept` is answered
-  BEAST2. An earlier server answers a client of this release JSON, which the
+  BEAST2. Its answer carries `Vary: Accept`, and a client handed an earlier
+  release's JSON that a browser kept under the pinned URL asks once more past
+  the HTTP cache before it refuses the answer. An earlier server answers a client of this release JSON, which the
   client cannot decode: e3-api-client and the server it calls are of one
   release, as for the batch reads. No form is stored in this type, and none
   is carried in a package, so no package is re-exported and no repository

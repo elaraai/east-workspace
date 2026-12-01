@@ -839,6 +839,10 @@ export interface DatasetFindResult {
  *   dataset no longer holds; its `currentHash` names the one it does
  * @throws {ApiError} On application-level errors (non-keyed dataset,
  *   unparsable key literal, index-less blob)
+ * @throws {ApiError} `answer_not_beast2` when the server answers another form
+ *   than beast2, an earlier release's, even asked past the HTTP cache: a
+ *   browser keeps a pinned answer for good, so one an earlier release gave is
+ *   asked for again past the cache once before this is thrown
  * @throws {AuthError} On 401 Unauthorized
  */
 export async function datasetFindKey(
@@ -872,29 +876,49 @@ export async function datasetFindKey(
   if (query.index !== undefined) {
     params.set('index', query.index);
   }
-  const response = await fetchWithAuth(
-    `${url}/api/repos/${encodeURIComponent(repo)}/workspaces/${encodeURIComponent(workspace)}/datasets/${pathStr}?${params.toString()}`,
-    {
+  const target = `${url}/api/repos/${encodeURIComponent(repo)}/workspaces/${encodeURIComponent(workspace)}/datasets/${pathStr}?${params.toString()}`;
+  /** The search asked, its refusal raised as a page's is; `reload` past the HTTP cache, replacing what it held. */
+  const ask = async (cache?: 'reload'): Promise<globalThis.Response> => {
+    const response = await fetchWithAuth(target, {
       method: 'GET',
       headers: { 'Accept': BEAST2_CONTENT_TYPE },
-    },
-    options
-  );
+      ...(cache !== undefined && { cache }),
+    }, options);
+    if (!response.ok) {
+      const text = await response.text();
+      const error = parseErrorBody(text, `http_${response.status}`);
+      if (response.status === 401) {
+        throw new AuthError(error.details as string ?? 'Authentication required');
+      }
+      if (error.code === 'dataset_hash_mismatch') {
+        throw new DatasetHashMismatchError(error.details, response.headers.get('X-Content-SHA256'));
+      }
+      throw error;
+    }
+    return response;
+  };
 
-  if (!response.ok) {
-    const text = await response.text();
-    const error = parseErrorBody(text, `http_${response.status}`);
-    if (response.status === 401) {
-      throw new AuthError(error.details as string ?? 'Authentication required');
+  // A pinned answer is kept for good, and an earlier release answered the
+  // same URL with JSON: a browser that kept that hands it back unasked. Such
+  // an answer is asked for again past the cache, once, and never decoded.
+  let response = await ask();
+  if (!isBeast2Answer(response)) {
+    await discard(response);
+    response = await ask('reload');
+    if (!isBeast2Answer(response)) {
+      await discard(response);
+      throw new ApiError('answer_not_beast2',
+        `the server answered a key search as ${response.headers.get('Content-Type') ?? 'no content type'}, not ${BEAST2_CONTENT_TYPE}: `
+        + 'it is of an earlier release, whose answer this client does not read — update the server, or use the client of its release');
     }
-    if (error.code === 'dataset_hash_mismatch') {
-      throw new DatasetHashMismatchError(error.details, response.headers.get('X-Content-SHA256'));
-    }
-    throw error;
   }
-
   const { found, row, count } = decodeKeyFound(new Uint8Array(await response.arrayBuffer()));
   return { found, row: Number(row), count: Number(count), hash: response.headers.get('X-Content-SHA256') ?? '' };
+}
+
+/** Whether an answer is beast2, as its `Content-Type`'s media type says. */
+function isBeast2Answer(response: globalThis.Response): boolean {
+  return (response.headers.get('Content-Type') ?? '').split(';')[0]!.trim().toLowerCase() === BEAST2_CONTENT_TYPE;
 }
 
 const decodeKeyFound = decodeBeast2For(DatasetKeyFoundType);

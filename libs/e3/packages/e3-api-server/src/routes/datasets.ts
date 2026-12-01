@@ -4,11 +4,9 @@
  */
 
 import { Hono } from 'hono';
-import { decodeBeast2For, readBeast2LogicalBytes, type EastType, type ValueTypeOf } from '@elaraai/east';
 import {
-  BEAST2_CONTENT_TYPE, DatasetFindKeysRequestType, DatasetPlaceRequestType, DatasetRowsRequestType, DatasetRunsRequestType,
-  DatasetWithinRequestType, E3_RELEASE, urlPathToTreePath, type DatasetKeySearchValue, type DatasetRowsRequestValue,
-  type DatasetRun,
+  BEAST2_CONTENT_TYPE, DATASET_BATCH_REQUESTS, DatasetBatchBodyError, E3_RELEASE, decodeDatasetBatchBody, urlPathToTreePath,
+  type DatasetBatch, type DatasetBatchRequestValue, type DatasetKeySearchValue, type DatasetRowsRequestValue, type DatasetRun,
 } from '@elaraai/e3-types';
 import type { StorageBackend, TransferBackend } from '@elaraai/e3-core/portable';
 import {
@@ -181,7 +179,7 @@ export function createDatasetRoutes(
     const hash = nonEmpty(c.req.query('hash'));
     const limits = { ...(options?.pageByteBudget !== undefined && { byteBudget: options.pageByteBudget }) };
     if (findKeys) {
-      const read = await batchBody(c.req.raw, DATASET_BATCH_BODY_MAX, FIND_KEYS);
+      const read = await batchBody(c.req.raw, DATASET_BATCH_BODY_MAX, 'findKeys');
       if (read instanceof Response) return read;
       const index = nonEmpty(c.req.query('index'));
       return findDatasetKeys(storage, repoPath, ws, treePath, {
@@ -191,14 +189,14 @@ export function createDatasetRoutes(
       });
     }
     if (rows) {
-      const read = await batchBody(c.req.raw, DATASET_BATCH_BODY_MAX, ROWS);
+      const read = await batchBody(c.req.raw, DATASET_BATCH_BODY_MAX, 'rows');
       if (read instanceof Response) return read;
       const asked = rowsOf(read.body);
       if ('refusal' in asked) return pageError('bad_request', asked.refusal);
       return getDatasetRows(storage, repoPath, ws, treePath, { ...asked, ...(hash !== undefined && { hash }) }, limits);
     }
     if (place) {
-      const read = await batchBody(c.req.raw, DATASET_BATCH_BODY_MAX, PLACE);
+      const read = await batchBody(c.req.raw, DATASET_BATCH_BODY_MAX, 'place');
       if (read instanceof Response) return read;
       const refused = indexedRefusal('A placement', hash, read.body.index);
       if (refused !== undefined) return refused;
@@ -212,7 +210,7 @@ export function createDatasetRoutes(
       }, limits);
     }
     if (within) {
-      const read = await batchBody(c.req.raw, DATASET_BATCH_BODY_MAX, WITHIN);
+      const read = await batchBody(c.req.raw, DATASET_BATCH_BODY_MAX, 'within');
       if (read instanceof Response) return read;
       const refused = indexedRefusal('A membership read', hash, read.body.index);
       if (refused !== undefined) return refused;
@@ -220,7 +218,7 @@ export function createDatasetRoutes(
         index: read.body.index, runs: runsOf(read.body.runs), keys: read.body.keys, hash: hash!,
       });
     }
-    const read = await batchBody(c.req.raw, DATASET_BATCH_BODY_MAX, RUNS);
+    const read = await batchBody(c.req.raw, DATASET_BATCH_BODY_MAX, 'runs');
     if (read instanceof Response) return read;
     if (hash === undefined) return pageError('bad_request', 'A read of runs names the content hash its runs are positions at: hash=<state>');
     const index = nonEmpty(c.req.query('index'));
@@ -268,23 +266,6 @@ async function* bodyChunks(body: ReadableStream<Uint8Array> | null): AsyncGenera
     reader.releaseLock();
   }
 }
-
-/** A batch's request type, its decoder, and the name a refusal gives it. */
-interface BatchBody<T extends EastType> {
-  type: T;
-  name: string;
-  decode: (bytes: Uint8Array) => ValueTypeOf<T>;
-}
-
-function batchBodyOf<T extends EastType>(type: T, name: string): BatchBody<T> {
-  return { type, name, decode: decodeBeast2For(type) };
-}
-
-const FIND_KEYS = batchBodyOf(DatasetFindKeysRequestType, 'DatasetFindKeysRequestType');
-const ROWS = batchBodyOf(DatasetRowsRequestType, 'DatasetRowsRequestType');
-const RUNS = batchBodyOf(DatasetRunsRequestType, 'DatasetRunsRequestType');
-const PLACE = batchBodyOf(DatasetPlaceRequestType, 'DatasetPlaceRequestType');
-const WITHIN = batchBodyOf(DatasetWithinRequestType, 'DatasetWithinRequestType');
 
 /**
  * The refusal of a request in a form this server no longer reads or answers —
@@ -336,17 +317,21 @@ function mediaType(contentType: string | null): string | null {
  *   bytes once inflated, read from their headers before any is inflated;
  * - 400 `bad_request` for one that is not beast2 of the type.
  *
+ * The bytes read are decoded by e3-types' `decodeDatasetBatchBody`, the one
+ * decode a host that reads a batch's body ahead of the route calls too, so
+ * both read the same value under the same bounds.
+ *
  * @param request - The request
  * @param cap - The most bytes its body may hold, on the wire and inflated
- * @param batch - The batch's request type
+ * @param batch - The batch, by its query flag
  * @returns The decoded body, or the refusal
  */
-async function batchBody<T extends EastType>(request: Request, cap: number, batch: BatchBody<T>): Promise<{ body: ValueTypeOf<T> } | Response> {
+async function batchBody<B extends DatasetBatch>(request: Request, cap: number, batch: B): Promise<{ body: DatasetBatchRequestValue<B> } | Response> {
   const contentType = request.headers.get('Content-Type');
   if (mediaType(contentType) !== BEAST2_CONTENT_TYPE) {
     await request.body?.cancel().catch(() => { /* the body may already be errored */ });
     return wireRefusal(415, 'batch_body_not_beast2',
-      `A batch read's body is beast2 (Content-Type: ${BEAST2_CONTENT_TYPE}) of its request type, ${batch.name} in @elaraai/e3-types, `
+      `A batch read's body is beast2 (Content-Type: ${BEAST2_CONTENT_TYPE}) of its request type, ${DATASET_BATCH_REQUESTS[batch].name} in @elaraai/e3-types, `
       + `and this server (e3 ${E3_RELEASE}) reads no other; this one is ${contentType ?? 'of no content type'}. `
       + 'A client of an earlier release sends JSON: reload the page, or update @elaraai/e3-api-client to this release');
   }
@@ -371,20 +356,11 @@ async function batchBody<T extends EastType>(request: Request, cap: number, batc
     whole.set(chunk, at);
     at += chunk.byteLength;
   }
-  let logical: number;
   try {
-    logical = readBeast2LogicalBytes(whole);
+    return { body: decodeDatasetBatchBody(batch, whole, cap) };
   } catch (err) {
-    return pageError('bad_request', `The body is not beast2 of ${batch.name}: ${err instanceof Error ? err.message : String(err)}`);
-  }
-  if (logical > cap) {
-    return pageError('payload_too_large',
-      `A batch read's body inflates to ${logical} bytes, past the ${cap} a batch's body holds at most: split it into smaller batches`, 413);
-  }
-  try {
-    return { body: batch.decode(whole) };
-  } catch (err) {
-    return pageError('bad_request', `The body is not beast2 of ${batch.name}: ${err instanceof Error ? err.message : String(err)}`);
+    if (!(err instanceof DatasetBatchBodyError)) throw err;
+    return err.refusal === 'payload_too_large' ? pageError('payload_too_large', err.message, 413) : pageError('bad_request', err.message);
   }
 }
 
