@@ -5,7 +5,7 @@
 
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { none, some, variant } from '@elaraai/east';
@@ -28,9 +28,12 @@ const meta = { runId: 'run-1', workspace: 'main', owner, final: false, at: AT };
 function rack(label: string, overrides: Partial<SnapshotRack> = {}): SnapshotRack {
   return { rackId: label, label, tiers: ['node'], capacity: 4n, busy: 1n, healthy: true, bundledE3: some(E3_RACK_VERSION),
     pendingApproval: false, reported: true, features: ['resources'], target: none, problem: none,
-    resources: some({ cores: 16n, memoryBytes: BigInt(64 * GiB), gpus: 0n }), free: some({ cores: 3n, memoryBytes: BigInt(6 * GiB), gpus: 0n }),
-    tierManifests: [], ...overrides };
+    resources: some(allOfRackA), free: some(freeOfRackA), tierManifests: [], ...overrides };
 }
+
+/** All `rack()` has, and what of it is free. */
+const allOfRackA = { cores: 16n, memoryBytes: BigInt(64 * GiB), gpus: 0n };
+const freeOfRackA = { cores: 3n, memoryBytes: BigInt(6 * GiB), gpus: 0n };
 
 /** A snapshot of the racks, the run's leases a rack holds now being `claimed`. */
 function snapshot(racks: SnapshotRack[], claimed = 0n): CapacitySnapshot {
@@ -126,7 +129,7 @@ describe('the placement board', () => {
     assert.deepEqual(tasksOf(board), before);
   });
 
-  it('lists only the compatible racks of the snapshot: one that admits by its resources by its cores, one that admits by its slots by them', () => {
+  it('lists only the compatible racks of the snapshot: one that admits by its resources by them, one that admits by its slots by its slots', () => {
     const board = new RackPlacementBoard();
     const record = board.record(meta, snapshot([
       rack('rack-a'),
@@ -135,8 +138,8 @@ describe('the placement board', () => {
       rack('rack-d', { pendingApproval: true }),
     ], 6n));
     assert.deepEqual(record.racks, [
-      { label: 'rack-a', cores: some({ total: 16n, free: 3n }), slots: { total: 4n, busy: 1n } },
-      { label: 'rack-b', cores: none, slots: { total: 2n, busy: 1n } },
+      { label: 'rack-a', resources: some({ total: allOfRackA, free: freeOfRackA }), slots: { total: 4n, busy: 1n } },
+      { label: 'rack-b', resources: none, slots: { total: 2n, busy: 1n } },
     ]);
     assert.equal(record.claimed, 6n, 'the run\'s leases a rack holds now');
     assert.deepEqual([record.runId, record.workspace, record.owner, record.final, record.at], ['run-1', 'main', owner, false, AT]);
@@ -252,7 +255,7 @@ describe('the placement recorder', () => {
     recorder.start('run-1');
     await clock.advance(20_000);
     assert.deepEqual(written.map((write) => write.at - start), [0, 1, 2, 3, 4].map((n) => n * PLACEMENT_REFRESH_MS));
-    assert.deepEqual(written[0]!.record.racks, [{ label: 'rack-a', cores: some({ total: 16n, free: 3n }), slots: { total: 4n, busy: 1n } }]);
+    assert.deepEqual(written[0]!.record.racks, [{ label: 'rack-a', resources: some({ total: allOfRackA, free: freeOfRackA }), slots: { total: 4n, busy: 1n } }]);
     await recorder.close();
   });
 
@@ -297,17 +300,23 @@ describe('the placement recorder', () => {
     assert.equal(logged.length, 1);
   });
 
-  it('writes a file that decodes as the run\'s record, final once it closes', async () => {
+  it('writes a file that decodes as the run\'s record, final once it closes, first removing what a killed writer of the same record left staged', async () => {
     const repoPath = await mkdtemp(join(tmpdir(), 'e3-placement-'));
     dirs.push(repoPath);
+    const dir = join(repoPath, 'rack', 'placement');
+    // A writer of main's record killed between its write and its rename, and another workspace's stage and record
+    await atomicWriteFile(join(dir, 'main.beast2.k1ll3d00.partial'), 'cut short');
+    await atomicWriteFile(join(dir, 'other.beast2.0th3r000.partial'), 'another workspace\'s');
+    await atomicWriteFile(join(dir, 'other.beast2'), 'another workspace\'s record');
     const board = new RackPlacementBoard();
-    const recorder = new RackPlacementRecorder({ repoPath, workspace: 'main', board, capacity: () => snapshot([rack('rack-a')], 1n), write: atomicWriteFile });
+    const recorder = new RackPlacementRecorder({ repoPath, workspace: 'main', board, capacity: () => snapshot([rack('rack-a')], 1n) });
     board.add({ kind: 'placed', ...task('train'), where: 'rack', rackLabel: 'rack-a', leaseId: 'l1' }, AT);
     recorder.start('run-1');
     await recorder.close();
-    const record = decodePlacementRecord(await readFile(join(repoPath, 'rack', 'placement', 'main.beast2')));
+    const record = decodePlacementRecord(await readFile(join(dir, 'main.beast2')));
     assert(record !== null);
     assert.deepEqual([record.runId, record.workspace, record.final, record.tasks], ['run-1', 'main', true, [{ task: 'train', where: variant('rack', { rack: 'rack-a', since: AT }), units: none }]]);
     assert.equal(record.owner.pid, BigInt(process.pid), 'this process runs the run');
+    assert.deepEqual((await readdir(dir)).sort(), ['main.beast2', 'other.beast2', 'other.beast2.0th3r000.partial'], 'its own record\'s stage removed, nothing else');
   });
 });

@@ -35,6 +35,14 @@ export function placementRecordFile(workspace: string): string {
 }
 
 /**
+ * The most bytes a placement record is read at: one entry per task, so a
+ * record of a hundred thousand tasks is some tens of MB. A file larger than
+ * this at the record's path is no record a run wrote, and a reader takes it
+ * as none without reading it.
+ */
+export const PLACEMENT_RECORD_MAX_BYTES = 64 * 1024 * 1024;
+
+/**
  * Where one task of a rack run is, by the run's placement events:
  * - `rack`: a rack claimed it, or, for a split task, claimed one of its
  *   units, since `since`;
@@ -76,9 +84,12 @@ export const RackPlacementTaskType = StructType({
  *   not `final` whose owner has exited as no record: its writer died.
  * - `at` is when the record was written.
  * - `racks` are the compatible racks of the session's latest snapshot: each
- *   one's cores, total and free, when it admits by its resources, and its
- *   slots, total and busy.
- * - `claimed` is how many of the run's leases a rack holds now.
+ *   one's resources, all it has and what of them is free, when it admits by
+ *   its resources, and its slots, total and busy. A reader says what a queued
+ *   task's rack has free from this, refreshed with each write, rather than
+ *   from what the rack had free as the task's wait began.
+ * - `claimed` is how many of the run's leases a rack holds now, as `e3 rack
+ *   status` counts a session's claimed leases.
  * - `tasks` holds one entry per task a rack was to run.
  * - `summary` is what the run's rack work came to so far, as the run's
  *   `Rack summary:` line counts it.
@@ -97,7 +108,7 @@ export const RackPlacementRecordType = StructType({
   at: DateTimeType,
   racks: ArrayType(StructType({
     label: StringType,
-    cores: OptionType(StructType({ total: IntegerType, free: IntegerType })),
+    resources: OptionType(StructType({ total: RackResourcesType, free: RackResourcesType })),
     slots: StructType({ total: IntegerType, busy: IntegerType }),
   })),
   claimed: IntegerType,

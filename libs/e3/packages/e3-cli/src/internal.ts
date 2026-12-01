@@ -82,6 +82,7 @@ export { formatSize } from './format.js';
 export { formatTaskStatus } from './commands/workspace.js';
 
 // Where a local repository's latest rack run placed its work, which e3-ui
-// reads from the repository's files
-export { readRackPlacement } from './commands/rack-options.js';
-export type { RackPlacementRecord, RackPlacementTask } from '@elaraai/e3-rack/protocol';
+// reads from the repository's files, and its East type, which e3-ui compares
+// a record read with the one it holds by
+export { readRackPlacement, type ReadRackPlacementOptions } from './commands/rack-options.js';
+export { RackPlacementRecordType, type RackPlacementRecord, type RackPlacementTask } from '@elaraai/e3-rack/protocol';

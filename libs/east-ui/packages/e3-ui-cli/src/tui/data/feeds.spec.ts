@@ -367,6 +367,44 @@ describe('feeds', () => {
         feeds.stop();
     });
 
+    test('a placement record read again changes the store only when it differs from the one held: no file, read again, changes nothing', async () => {
+        const api = fakeRepo().local();
+        const at = new Date(0);
+        const record = (claimed: bigint): RackPlacementRecord => ({
+            runId: 'run-a', workspace: 'main', owner: { pid: 1n, pidStartTime: 1n, bootId: 'boot' }, final: false, at, racks: [], claimed, tasks: [],
+            summary: { placed: [], waited: 0n, longestWaitMs: 0n, ranAgain: 0n, transfersRetried: 0n, ranLocally: 0n },
+        });
+        // A live run without a rack: no file, read every tick
+        api.workspace('main', { execution: { id: 'run-a', status: 'running', startedAt: at, completedAt: null, events: [] } });
+        const store = createStore(initialState({ columns: 120, rows: 36 }, '/x'));
+        store.dispatch({ type: 'session', session });
+        store.dispatch({ type: 'view/root', view: { kind: 'dashboard', ws: 'main', list: { sel: 0, top: 0 } } });
+        const clock = fakeClock();
+        const feeds = createFeeds({ store, api: () => api, clock });
+        feeds.start();
+        await settle();
+        const reads = () => api.calls.filter(call => call === 'rackPlacement main').length;
+        const held = store.getState().data.placement;
+        assert.equal(held['main'], null, 'none, the first time');
+        await clock.advance(3_000);
+        assert.equal(reads(), 4);
+        assert.equal(store.getState().data.placement, held, 'none again changes nothing');
+        // A record, then the same record read again as a new value: the first is kept
+        api.placements['main'] = record(1n);
+        await clock.advance(1_000);
+        const first = store.getState().data.placement['main'];
+        assert.equal(first?.claimed, 1n);
+        const withFirst = store.getState().data.placement;
+        api.placements['main'] = record(1n);
+        await clock.advance(2_000);
+        assert.equal(store.getState().data.placement, withFirst, 'an equal record changes nothing');
+        // A record that differs is taken
+        api.placements['main'] = record(2n);
+        await clock.advance(1_000);
+        assert.equal(store.getState().data.placement['main']?.claimed, 2n);
+        feeds.stop();
+    });
+
     test('a remote session\'s execution feed reads no placement record', async () => {
         const api = fakeRepo();
         const at = new Date(0);

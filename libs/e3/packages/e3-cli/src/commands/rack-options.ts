@@ -3,11 +3,15 @@
  * Licensed under BSL 1.1. See LICENSE for details.
  */
 
+import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
+import { DateTimeType, equalFor } from '@elaraai/east';
 import { isProcessAlive, readReplacedFile, type DetachedSpec, type StorageBackend } from '@elaraai/e3-core';
+import { ExecutionOwnerType, type ExecutionOwner } from '@elaraai/e3-types';
 import type { OpenRackRunnerOptions, RackEnvironmentEvent, RackPlacementEvent, RackPolicy, RackRunnerHandle } from '@elaraai/e3-rack';
 // The protocol's entry alone, which loads no hub, route or TLS
-import { PLACEMENT_RECORD_DIR, decodePlacementRecord, leaseReserve, placementRecordFile, ranLocally, type RackPlacementRecord } from '@elaraai/e3-rack/protocol';
+import { PLACEMENT_RECORD_DIR, PLACEMENT_RECORD_MAX_BYTES, decodePlacementRecord, leaseReserve, placementRecordFile, ranLocally,
+  type RackPlacementRecord } from '@elaraai/e3-rack/protocol';
 import { formatSize } from '../format.js';
 
 /** Rack flags shared by dataflow run and watch, and by run and call, which take `--rack` alone. */
@@ -274,6 +278,33 @@ export function printRackPlacement(event: RackPlacementEvent): void {
 }
 
 /**
+ * How long the answer to whether a placement record's writer lives stands,
+ * in ms, while the record is the same one: a reader that reads every second
+ * asks it at most this often, and on each new record (on macOS each ask starts
+ * `ps` and `sysctl`). A writer killed since is taken as gone at most this much
+ * later.
+ */
+export const PLACEMENT_WRITER_CHECK_MS = 2_000;
+
+/** Whether two writers are the same process. */
+const sameWriter = equalFor(ExecutionOwnerType);
+/** Whether two records were written at the same instant. */
+const sameInstant = equalFor(DateTimeType);
+
+/** The last answer for each record file: of which writer and record, when it was asked, and what it was. */
+const writerChecks = new Map<string, { owner: ExecutionOwner; at: Date; checkedAt: number; alive: boolean }>();
+
+/** How {@link readRackPlacement} asks whether a writer lives, the time, and the most it reads; e3-core's, the clock's and {@link PLACEMENT_RECORD_MAX_BYTES} unless given. */
+export interface ReadRackPlacementOptions {
+  /** Whether the process of that pid, start time and boot id lives */
+  readonly alive?: (pid: number, pidStartTime: number, bootId: string) => Promise<boolean>;
+  /** Now, in ms since the epoch */
+  readonly now?: () => number;
+  /** The most bytes a record is read at; {@link PLACEMENT_RECORD_MAX_BYTES} unless given */
+  readonly maxBytes?: number;
+}
+
+/**
  * Where a local repository's latest rack run of a workspace placed its work:
  * the placement record that run keeps in `rack/placement/<workspace>.beast2`,
  * which e3-ui reads to say where each task runs.
@@ -281,24 +312,41 @@ export function printRackPlacement(event: RackPlacementEvent): void {
  * @remarks
  * A record is the run's while its writer lives, or once it says it is final;
  * one that is not final whose writer has exited is no record: that run was
- * killed before it could say how it ended. Which run a record is of is the
- * reader's to match (`runId`). The file is read as e3-core reads every file
- * it replaces, in its turn ({@link readReplacedFile}); nothing is written.
+ * killed before it could say how it ended. Whether the writer lives is asked
+ * once for each record it writes, and again once
+ * {@link PLACEMENT_WRITER_CHECK_MS} has passed. Which run a record is of is
+ * the reader's to match (`runId`). The file is read as e3-core reads every
+ * file it replaces, in its turn ({@link readReplacedFile}), unless it is
+ * larger than any record ({@link PLACEMENT_RECORD_MAX_BYTES}); nothing is
+ * written.
  *
  * @param repoPath - The local repository
  * @param workspace - The workspace
- * @returns The record, or null when there is none, it does not read as a
- *   record, or its writer died before its final write; never throws
+ * @param options - How a writer's life is asked, the time, and the most bytes read; for tests
+ * @returns The record, or null when there is none, the file cannot be read
+ *   (a directory at its path, say) or does not read as a record, it is larger
+ *   than any record, or its writer died before its final write; never throws
  * @example
  * const record = await readRackPlacement(repoPath, 'main');
  * if (record !== null && record.runId === state.runId) draw(record);
  */
-export async function readRackPlacement(repoPath: string, workspace: string): Promise<RackPlacementRecord | null> {
+export async function readRackPlacement(repoPath: string, workspace: string, options: ReadRackPlacementOptions = {}): Promise<RackPlacementRecord | null> {
+  const file = join(repoPath, ...PLACEMENT_RECORD_DIR, placementRecordFile(workspace));
   try {
-    const record = decodePlacementRecord(await readReplacedFile(join(repoPath, ...PLACEMENT_RECORD_DIR, placementRecordFile(workspace))));
+    if ((await stat(file)).size > (options.maxBytes ?? PLACEMENT_RECORD_MAX_BYTES)) return null;
+    const record = decodePlacementRecord(await readReplacedFile(file));
     if (record === null || record.final) return record;
-    const { pid, pidStartTime, bootId } = record.owner;
-    return await isProcessAlive(Number(pid), Number(pidStartTime), bootId) ? record : null;
+    const now = (options.now ?? Date.now)();
+    const held = writerChecks.get(file);
+    let alive: boolean;
+    if (held !== undefined && sameWriter(held.owner, record.owner) && sameInstant(held.at, record.at) && now - held.checkedAt < PLACEMENT_WRITER_CHECK_MS) {
+      alive = held.alive;
+    } else {
+      const { pid, pidStartTime, bootId } = record.owner;
+      alive = await (options.alive ?? isProcessAlive)(Number(pid), Number(pidStartTime), bootId);
+      writerChecks.set(file, { owner: record.owner, at: record.at, checkedAt: now, alive });
+    }
+    return alive ? record : null;
   } catch {
     // No file (ENOENT), or one that cannot be read: no record
     return null;

@@ -5,13 +5,14 @@
 
 import { it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, truncateSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { none, variant } from '@elaraai/east';
 import { Budget, LocalStorage, atomicWriteFile, processOwner, repoInit } from '@elaraai/e3-core';
-import { encodePlacementRecord, type RackPlacementRecord } from '@elaraai/e3-rack/protocol';
-import { commandPlacement, openCommandRack, rackAsked, rackEnvironmentLine, rackPlacementLine, readRackPlacement, unattachedLine } from './rack-options.js';
+import { PLACEMENT_RECORD_MAX_BYTES, encodePlacementRecord, type RackPlacementRecord } from '@elaraai/e3-rack/protocol';
+import { PLACEMENT_WRITER_CHECK_MS, commandPlacement, openCommandRack, rackAsked, rackEnvironmentLine, rackPlacementLine, readRackPlacement,
+  unattachedLine } from './rack-options.js';
 
 const task = { taskName: 'train', role: 'task' as const };
 const unit = { taskName: 'score', role: 'unit' as const };
@@ -143,6 +144,50 @@ it('reads a rack run\'s placement record: none for no file or bytes of no record
     await atomicWriteFile(file, encodePlacementRecord(record(dead, false)));
     assert.equal(await readRackPlacement(repoPath, 'main'), null, 'a record whose writer died before its final write');
     assert.equal(await readRackPlacement(repoPath, 'other'), null, 'another workspace has none');
+    // A path it cannot read as a file, and a file larger than any record (sparse: a record, then nothing)
+    mkdirSync(join(repoPath, 'rack', 'placement', 'dir.beast2'));
+    assert.equal(await readRackPlacement(repoPath, 'dir'), null, 'a directory at the record\'s path');
+    await atomicWriteFile(file, encodePlacementRecord(record(dead, true)));
+    const size = encodePlacementRecord(record(dead, true)).length;
+    assert.deepEqual(await readRackPlacement(repoPath, 'main', { maxBytes: size }), record(dead, true), 'a record at the most bytes read');
+    assert.equal(await readRackPlacement(repoPath, 'main', { maxBytes: size - 1 }), null, 'a file larger than the most bytes read is not read');
+    truncateSync(file, PLACEMENT_RECORD_MAX_BYTES + 1);
+    assert.equal(await readRackPlacement(repoPath, 'main'), null, 'nor one larger than any record');
+  } finally {
+    rmSync(repoPath, { recursive: true, force: true });
+  }
+});
+
+it('asks whether a record\'s writer lives once for each record it writes, and again once the answer is two seconds old', async () => {
+  const repoPath = mkdtempSync(join(tmpdir(), 'e3-cli-placement-'));
+  try {
+    const file = join(repoPath, 'rack', 'placement', 'main.beast2');
+    const writer = { pid: 4242n, pidStartTime: 1n, bootId: 'boot' };
+    const written = (at: Date): RackPlacementRecord => ({
+      runId: 'run-1', workspace: 'main', owner: writer, final: false, at, racks: [], claimed: 0n, tasks: [],
+      summary: { placed: [], waited: 0n, longestWaitMs: 0n, ranAgain: 0n, transfersRetried: 0n, ranLocally: 0n },
+    });
+    let asked = 0;
+    let lives = true;
+    let now = 0;
+    const options = { alive: async () => { asked++; return lives; }, now: () => now };
+    const first = written(new Date('2026-11-30T10:00:00.000Z'));
+    await atomicWriteFile(file, encodePlacementRecord(first));
+    assert.deepEqual(await readRackPlacement(repoPath, 'main', options), first);
+    now = PLACEMENT_WRITER_CHECK_MS - 1;
+    assert.deepEqual(await readRackPlacement(repoPath, 'main', options), first);
+    assert.equal(asked, 1, 'the same record, read again within two seconds, asks nothing');
+    // The writer dies: the answer stands until it is two seconds old
+    lives = false;
+    now = PLACEMENT_WRITER_CHECK_MS;
+    assert.equal(await readRackPlacement(repoPath, 'main', options), null);
+    assert.equal(asked, 2);
+    // A new record is asked about at once
+    lives = true;
+    const second = written(new Date('2026-11-30T10:00:00.500Z'));
+    await atomicWriteFile(file, encodePlacementRecord(second));
+    assert.deepEqual(await readRackPlacement(repoPath, 'main', options), second);
+    assert.equal(asked, 3);
   } finally {
     rmSync(repoPath, { recursive: true, force: true });
   }

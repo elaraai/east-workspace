@@ -19,7 +19,8 @@
  * record's newest commits 5 s on its History tab. A local repository's
  * execution feed also reads the placement record a rack run keeps in its
  * files: on every tick of a live run, and once for each run it sees
- * otherwise (again while that run's record is not yet final). Each result
+ * otherwise (again while that run's record is not yet final), and changes
+ * the store only when the record read differs from the one held. Each result
  * becomes a `data/*` action; the connection pill is derived from the
  * pollers after every result and failure.
  *
@@ -28,6 +29,7 @@
 
 import { IntegerType, StringType, equalFor, lessFor } from '@elaraai/east';
 import { dataflowEventsRemain, type DataflowEvent, type DataflowExecutionState } from '@elaraai/e3-api-client';
+import { RackPlacementRecordType } from '@elaraai/e3-cli/internal';
 import type { Api } from '../api.js';
 import { describeError, isApiCode } from '../api.js';
 import { createDatasetLoader, viewDataset, type DatasetLoader } from './dataset.js';
@@ -77,6 +79,7 @@ export interface FeedsDeps {
 const sameSeq = equalFor(IntegerType);
 const seqBefore = lessFor(IntegerType);
 const sameId = equalFor(StringType);
+const samePlacement = equalFor(RackPlacementRecordType);
 
 /** Whether a poll's cursor is before a run's first event, so the poll read from its first. */
 function isFirst(seq: bigint): boolean {
@@ -302,7 +305,11 @@ export function createFeeds(deps: FeedsDeps): Feeds {
                         if (live || read === undefined || !sameId(read.runId, result.runId) || read.pending) {
                             const record = await api.rackPlacement(ws);
                             placementRead.set(ws, { runId: result.runId, pending: record !== null && !record.final && sameId(record.runId, result.runId) });
-                            store.dispatch({ type: 'data/placement', ws, record });
+                            // The store changes only when the record does: no file, read again, is no change
+                            const held = store.getState().data.placement[ws];
+                            if (held === undefined || (held === null ? record !== null : record === null || !samePlacement(held, record))) {
+                                store.dispatch({ type: 'data/placement', ws, record });
+                            }
                         }
                     }
                 },

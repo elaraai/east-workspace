@@ -15,8 +15,9 @@ const at = new Date('2026-11-30T10:00:00.000Z');
 const record: RackPlacementRecord = {
   runId: 'run-1', workspace: 'main', owner: { pid: 4242n, pidStartTime: 1234n, bootId: 'boot' }, final: false, at,
   racks: [
-    { label: 'rack-a', cores: some({ total: 16n, free: 3n }), slots: { total: 4n, busy: 2n } },
-    { label: 'rack-b', cores: none, slots: { total: 2n, busy: 1n } },
+    { label: 'rack-a', resources: some({ total: { cores: 16n, memoryBytes: 64n * 1024n ** 3n, gpus: 0n }, free: { cores: 3n, memoryBytes: 6n * 1024n ** 3n, gpus: 0n } }),
+      slots: { total: 4n, busy: 2n } },
+    { label: 'rack-b', resources: none, slots: { total: 2n, busy: 1n } },
   ],
   claimed: 6n,
   tasks: [

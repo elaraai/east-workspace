@@ -29,7 +29,7 @@
  * @packageDocumentation
  */
 
-import { StringType, equalFor } from '@elaraai/east';
+import { StringType, equalFor, some } from '@elaraai/east';
 import type { DataflowEvent, DeployProgress, LockStatus, RecordCommitInfo, WorkspaceStatusResult } from '@elaraai/e3-api-client';
 import type { RackPlacementRecord, RackPlacementTask } from '@elaraai/e3-cli/internal';
 import type { WorkspaceState } from '@elaraai/e3-types';
@@ -359,6 +359,39 @@ function queuedWhole(entry: RackPlacementTask | undefined): entry is RackPlaceme
 }
 
 /**
+ * Where each task of a rack run is, as the dashboard draws it: the run's
+ * placement record's entries, less the waits the run's own newer word shows
+ * are over. The record is written at most twice a second and read once a
+ * second, so it can lag the run's events and its tasks' statuses. A task
+ * waits for no rack once it has ended (its latest event is no start), while
+ * its status says it is in progress, after the run, and while the run is
+ * stopping, which starts nothing more: such a task waiting whole has no
+ * entry, and such a split task's units count none queued.
+ *
+ * @param record - The run's placement record, or null for none
+ * @param waits - Whether a wait can still stand: the run is live and not stopping
+ * @param latest - Each task's latest event
+ * @param statuses - Each task's status
+ * @returns The entries, by task
+ */
+export function currentPlaces(record: RackPlacementRecord | null, waits: boolean, latest: ReadonlyMap<string, DataflowEvent>,
+    statuses: ReadonlyMap<string, TaskInfo['status']>): Places {
+    const places = new Map<string, RackPlacementTask>();
+    for (const entry of record?.tasks ?? []) {
+        const event = latest.get(entry.task);
+        const over = !waits || (event !== undefined && event.type !== 'start');
+        if (queuedWhole(entry)) {
+            if (over || statuses.get(entry.task)?.type === 'in-progress') continue;
+        } else if (over && entry.units.type === 'some' && Number(entry.units.value.queued) > 0) {
+            places.set(entry.task, { ...entry, units: some({ ...entry.units.value, queued: 0n }) });
+            continue;
+        }
+        places.set(entry.task, entry);
+    }
+    return places;
+}
+
+/**
  * A row of the execution panel: a task's latest event, a unit requeued, or a
  * task or unit waiting for room in the server's budget.
  *
@@ -395,10 +428,12 @@ function eventRow(event: DataflowEvent, g: Glyphs): FeedRow {
  * @param execution - The execution
  * @param latest - Each task's latest event
  * @param g - The glyph set
- * @param places - Where each task of the run is, by its rack run's placement record: none for a run without one
+ * @param places - Where each task of the run is, by its rack run's placement record ({@link currentPlaces}): none for a run without one
+ * @param racks - The record's racks, whose free resources a wait for a rack says
  * @returns The rows
  */
-export function liveRows(execution: ExecutionData, latest: readonly DataflowEvent[], g: Glyphs, places: Places = new Map()): FeedRow[] {
+export function liveRows(execution: ExecutionData, latest: readonly DataflowEvent[], g: Glyphs, places: Places = new Map(),
+    racks: RackPlacementRecord['racks'] = []): FeedRow[] {
     const state = execution.state;
     const budget = state !== null && state.budget.type === 'some' ? state.budget.value : null;
     const waiting = state?.waiting ?? [];
@@ -435,7 +470,7 @@ export function liveRows(execution: ExecutionData, latest: readonly DataflowEven
     for (const entry of places.values()) {
         if (!queuedWhole(entry) || ended.has(entry.task)) continue;
         const queued = entry.where.value;
-        rows.push({ cell: rackWaitCell(queued, g), task: entry.task, place: '', timestamp: queued.since, running: false, logs: false });
+        rows.push({ cell: rackWaitCell(queued, g, racks), task: entry.task, place: '', timestamp: queued.since, running: false, logs: false });
     }
     return rows.sort((a, c) => compareInstants(a.timestamp, c.timestamp));
 }
@@ -615,25 +650,28 @@ function buildModel(state: TuiState, ws: string, dctx: DashboardCtx, key: Dashbo
     // A rack run's placement record, drawn only for the run it names
     const runId = execution?.state?.runId;
     const record = key.placement !== undefined && key.placement !== null && runId !== undefined && sameRun(key.placement.runId, runId) ? key.placement : null;
-    const places: Places = new Map((record?.tasks ?? []).map(entry => [entry.task, entry] as const));
+    // Its entries, less the waits the run's own events and statuses show are over
+    const places = currentPlaces(record, live && execution?.stopping !== true, latest, new Map(status.tasks.map(task => [task.name, task.status] as const)));
+    const racks = record?.racks ?? [];
     // A requeue is a unit's, and ends no task.
     const done = execution === undefined ? 0 : execution.events.filter(e => e.type !== 'start' && e.type !== 'requeued').length;
     const feed = execution === undefined || execution.state === null ? []
-        : live ? liveRows(execution, latestEvents, g, places).slice(-MAX_EVENT_ROWS)
+        : live ? liveRows(execution, latestEvents, g, places, racks).slice(-MAX_EVENT_ROWS)
         : latestEvents.filter(opensLogs).map(event => {
             const row = eventRow(event, g);
             const place = places.get(row.task);
             return place === undefined ? row : { ...row, place: placementPlace(place, g.sep) };
         });
-    const rack = record === null ? [] : rackLineText(record, live, g.sep);
+    const rack = record === null ? [] : rackLineText(record, live, g.sep, places.values());
     const tasks: TaskRowModel[] = status.tasks.map(task => {
         const cell = taskStatusCell(task.status, g);
         // The reason / pid / cached detail lives in the last column; only a failure's exit code / message stays inline.
         const bare = task.status.type !== 'failed' && task.status.type !== 'error';
         const inputs = task.inputs.filter(p => p.startsWith('.inputs.')).map(p => p.slice('.inputs.'.length));
         const entry = entries.get(task.output);
-        // While a rack run is live, a task waiting whole for a rack reads `queued`, whatever its status
-        // (which finds no running attempt before a rack claims it)
+        // While a rack run is live, a task waiting whole for a rack reads `queued`: its status finds no
+        // running attempt before a rack claims it. One whose own status or events say it has moved on has
+        // no such entry ({@link currentPlaces}).
         const place = live ? places.get(task.name) : undefined;
         return {
             task,

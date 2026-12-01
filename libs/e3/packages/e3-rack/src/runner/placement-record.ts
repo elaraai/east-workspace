@@ -10,7 +10,8 @@
  * UI to read.
  */
 
-import { join } from 'node:path';
+import { readdir, rm } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
 import { none, some, variant } from '@elaraai/east';
 import { atomicWriteFile, processOwner } from '@elaraai/e3-core';
 import type { ExecutionOwner } from '@elaraai/e3-types';
@@ -135,7 +136,7 @@ export class RackPlacementBoard {
    * @param meta - The run, its owner, whether the record is final, and when
    *   it is written
    * @param capacity - The session's latest snapshot: its compatible racks, by
-   *   their cores when they admit by their resources, and by their slots; and
+   *   their resources when they admit by them, and by their slots; and
    *   how many of the session's leases a rack holds now
    * @returns The record
    */
@@ -154,8 +155,8 @@ export class RackPlacementBoard {
       ...meta,
       racks: compatibleRacks(capacity).map((rack) => ({
         label: rack.label,
-        cores: rack.resources.type === 'some'
-          ? some({ total: rack.resources.value.cores, free: rack.free.type === 'some' ? rack.free.value.cores : rack.resources.value.cores })
+        resources: rack.resources.type === 'some'
+          ? some({ total: rack.resources.value, free: rack.free.type === 'some' ? rack.free.value : rack.resources.value })
           : none,
         slots: { total: rack.capacity, busy: rack.busy },
       })),
@@ -208,7 +209,8 @@ export interface RackPlacementRecorderOptions {
   readonly log?: (line: string) => void;
   /** The timers it writes by; the process's own unless given */
   readonly clock?: PlacementRecorderClock;
-  /** Writes the file; e3-core's `atomicWriteFile` unless given */
+  /** Writes the file; unless given, e3-core's `atomicWriteFile`, the first
+   *  time after removing a killed writer's stage of the same record */
   readonly write?: (file: string, bytes: Uint8Array) => Promise<void>;
   /** Names the process that runs the run; e3-core's `processOwner` unless given */
   readonly owner?: () => Promise<ExecutionOwner>;
@@ -229,6 +231,10 @@ export interface RackPlacementRecorderOptions {
  * closes, `final`. Nothing is written before the run's id is known; what was
  * placed before then is on the board, and in the first write. A write that
  * fails is told once, and never fails the run; the next is tried as usual.
+ * The first write removes first what a writer of the same workspace's record
+ * killed between its write and its rename left staged (`<file>.<rand>.partial`),
+ * which nothing else sweeps: a workspace has one run at a time, so no stage
+ * of it is in use then.
  *
  * @example
  * const recorder = new RackPlacementRecorder({ repoPath, workspace: 'main', board, capacity: () => session.capacity(), log: console.log });
@@ -249,6 +255,7 @@ export class RackPlacementRecorder {
   private again = false;
   private closed = false;
   private told = false;
+  private swept = false;
 
   /** @param options - The repository, the workspace, the board and the session's snapshot */
   constructor(private readonly options: RackPlacementRecorderOptions) {
@@ -318,12 +325,29 @@ export class RackPlacementRecorder {
     });
   }
 
+  /** Removes what a killed writer of this workspace's record left staged: once, before the first write. */
+  private async sweep(): Promise<void> {
+    if (this.swept) return;
+    this.swept = true;
+    const dir = dirname(this.file);
+    const prefix = `${basename(this.file)}.`;
+    for (const name of await readdir(dir).catch(() => [] as string[])) {
+      if (name.startsWith(prefix) && name.endsWith('.partial')) await rm(join(dir, name), { force: true }).catch(() => {});
+    }
+  }
+
+  /** The file writer unless one is given: a killed writer's stage removed, then e3-core's `atomicWriteFile`. */
+  private readonly writeFile = async (file: string, bytes: Uint8Array): Promise<void> => {
+    await this.sweep();
+    await atomicWriteFile(file, bytes);
+  };
+
   private async write(final: boolean): Promise<void> {
     try {
       const owner = await this.owner!;
       const record = this.options.board.record({ runId: this.runId!, workspace: this.options.workspace, owner, final, at: new Date(this.clock.now()) },
         this.options.capacity());
-      await (this.options.write ?? atomicWriteFile)(this.file, encodePlacementRecord(record));
+      await (this.options.write ?? this.writeFile)(this.file, encodePlacementRecord(record));
     } catch (error) {
       if (this.told) return;
       this.told = true;

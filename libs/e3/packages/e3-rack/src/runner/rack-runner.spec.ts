@@ -124,6 +124,41 @@ it('keeps a run\'s placement record from its id on: the rack that claimed its ta
     'the record peeks, and leaves the run\'s summary to its line');
 });
 
+it('closes a unit\'s wait in the placement record when the unit leaves its lease to run here', async () => {
+  const MiB = 1024 ** 2;
+  const f = await fixture();
+  // A rack of one core: one unit at a time, and nothing spills, so a second unit's lease waits
+  const agent = await f.agent({ resources: { cores: 1, memoryBytes: 1024 * MiB, gpus: 0 } });
+  const rack = await f.open({ policy: { ...f.policy, spill: false, claimTimeoutSeconds: 1n } });
+  const file = join(f.repo, 'rack', 'placement', 'dev.beast2');
+  const read = async () => { try { return decodePlacementRecord(await readFile(file)); } catch { return null; } };
+  /** The split task's unit counts, as the record last written says them. */
+  const units = async () => { const counted = (await read())?.tasks[0]?.units; return counted?.type === 'some' ? counted.value : null; };
+  rack.record('run-1');
+  const options = { taskName: 'length', expectedPeakBytes: 100 * MiB };
+  const first = rack.runner.executeUnit(f.storage, f.hash, { inputs: f.inputs, merge: null, own: false }, options);
+  const a = await agent.claim(); assert(a);
+  await rack.refreshSlots();
+  const other = [await datasetWrite(f.storage, f.repo, 'another', StringType)];
+  const second = rack.runner.executeUnit(f.storage, f.hash, { inputs: other, merge: null, own: false }, options);
+  await until(async () => f.placements.some((event) => event.kind === 'waiting'));
+  await until(async () => (await units())?.queued === 1n);
+  // The rack stops being healthy, and says it caps no unit: the waiting unit's claim times out and it runs here, leaving its lease
+  const unhealthy = await agent.raw('heartbeat', RackHeartbeatRequestType, { healthy: false, freeCapacity: 0n, runningLeases: [{ repo: a.repo, leaseId: a.leaseId }],
+    agentVersion: `0.5.0+e3.${E3_RACK_VERSION}`, bootId: agent.bootId, cacheBytes: 0n, report: JSON.stringify({ features: [] }) });
+  assert.equal(unhealthy.status, 200); await unhealthy.arrayBuffer();
+  assert.equal((await second).state, 'success');
+  const waited = f.placements.find((event) => event.kind === 'waiting'); assert(waited?.kind === 'waiting');
+  const local = f.placements.find((event) => event.kind === 'placed' && event.where === 'local'); assert(local?.kind === 'placed' && local.where === 'local');
+  assert.match(local.reason, /^fallback:/, 'a rack\'s work run here');
+  assert.equal(local.leaseId, waited.leaseId, 'the local placement names the lease it leaves');
+  await until(async () => (await units())?.fellBack === 1n);
+  assert.deepEqual(await units(), { rack: 1n, queued: 0n, fellBack: 1n }, 'no wait is left open');
+  await agent.heartbeat();
+  await agent.execute(a);
+  assert.equal((await first).state, 'success');
+});
+
 it('keeps no placement record for a runner that opened no session', async () => {
   const f = await fixture();
   const unselected = await f.open({ policy: DEFAULT_RACK_POLICY });
