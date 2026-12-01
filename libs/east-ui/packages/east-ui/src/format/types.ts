@@ -428,12 +428,24 @@ export type CompactFormatType = typeof CompactFormatType;
 /**
  * Unit format configuration.
  *
+ * @remarks
+ * The value prints in its unit as it is: `percent` prints 42.5 as `42.5%`,
+ * where {@link PercentFormatType} reads a fraction and multiplies it by 100.
+ * With the fraction digits left out a value prints with up to three decimals,
+ * as `Intl.NumberFormat` does by default.
+ *
  * @property unit - The unit to format
  * @property display - How to display the unit
+ * @property minimumFractionDigits - Minimum decimal places
+ * @property maximumFractionDigits - Maximum decimal places
+ * @property signDisplay - How to display sign
  */
 export const UnitFormatType = StructType({
     unit: UnitType,
     display: OptionType(UnitDisplayType),
+    minimumFractionDigits: OptionType(IntegerType),
+    maximumFractionDigits: OptionType(IntegerType),
+    signDisplay: OptionType(SignDisplayType),
 });
 export type UnitFormatType = typeof UnitFormatType;
 

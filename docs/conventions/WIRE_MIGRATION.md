@@ -2105,3 +2105,21 @@ Each wire changed under this rule, with the kind it is.
   upgrade step ships, now or when its type changes. A local placement event
   gains `leaseId`, in TypeScript alone. No stored run state, event, API type,
   route, rack protocol or policy file changes.
+- **east-ui's unit format takes fraction digits and a sign display (#1829)** —
+  package-borne. `Format.Types.Unit` (`UnitFormatType`) gains
+  `minimumFractionDigits`, `maximumFractionDigits` and `signDisplay`, after
+  `display`, each an Option, as `Format.Types.Number`'s and
+  `Format.Types.Percent`'s are: a unit format that leaves them out holds `none`
+  in each, and prints as it did. It is the `unit` arm of `Format.Types.Tick`,
+  which travels in east-ui's `UIComponentType` — a `Numeric`'s, a `Stat`'s and
+  a `Table` column's format — and in e3-ui's payloads that carry a format — the
+  Plan's quantities, table rows and heat cells, a Sheet's quantity column and a
+  decision's `format` — so a value of any type that holds it, whatever format
+  it holds, encoded under either type does not decode under the other:
+  packages are re-exported, and the dataflow computes each UI task's output
+  again under the new type. A UI task's output is not stored state, so no
+  repository upgrade step ships with it. An application's input or record that
+  holds a format — decisions a `Decision.bind` reads, among them — changes type
+  with it: a deploy resets an input that holds one to its package's value, and
+  refuses a record that holds one until the record declares the migration that
+  carries it across, as with any record whose type an application changes.
