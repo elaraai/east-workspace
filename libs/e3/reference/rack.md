@@ -55,7 +55,8 @@ and its summary so far, rewritten whole as its work is placed (at most twice a
 second) and written final at its end. `e3-ui` on the same local repository
 reads it, and draws a `RACK` line and where each task runs on the workspace's
 dashboard. It is no state: the workspace's next rack run rewrites it, a run
-without a rack writes none, and a record whose run was killed is not drawn. On a rack that admits by
+without a rack writes none, a record whose run was killed is not drawn, and a run's
+first write removes what a killed writer of the same record left staged. On a rack that admits by
 its resources a split task's pieces are queued together, booked by what each
 reserves, and the rack's guard keeps them from running its host out of memory;
 a first run's piece reserves e3's estimate, as a local run does, so it is as
