@@ -19,6 +19,13 @@
  * them is a step of it and Save sends the record one request. A Plan takes
  * them; the Calendar, the Roster and the Allocation take none yet.
  *
+ * A Plan draws them from the copies a series index holds of the record's events
+ * (#1725) where the copy holds the variant field, under the row's name and of
+ * its type (#1826): each kind is held to its case by the copy's field, and a copy
+ * that leaves it out is refused, naming it. The copies' index is then the only
+ * series index the kinds' source lists, as for any kind drawn from copies: a
+ * source listing another beside it is refused first.
+ *
  * @packageDocumentation
  */
 
