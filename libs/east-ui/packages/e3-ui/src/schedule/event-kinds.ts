@@ -22,7 +22,10 @@
  * A Plan draws them from the copies a series index holds of the record's events
  * (#1725) where the copy holds the variant field, under the row's name and of
  * its type (#1826): each kind is held to its case by the copy's field, and a copy
- * that leaves it out is refused, naming it. The copies' index is then the only
+ * that leaves it out is refused, naming it. The index's `value` copies the field
+ * as the row holds it (`kind: step.kind`): an event whose copy holds another case
+ * than its row is drawn by one kind and read whole — by its inspector, a gesture,
+ * a draft — by the other. The copies' index is then the only
  * series index the kinds' source lists, as for any kind drawn from copies: a
  * source listing another beside it is refused first.
  *

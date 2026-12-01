@@ -913,9 +913,12 @@ export interface ScheduleKindCase {
  * bound (`countExact`). A Calendar, a Roster and an Allocation take no kind of one case, nor a kind given `source`. A
  * Plan draws one from a series index's copies (#1725) as it draws any kind, where the copy holds the variant field
  * under the row's name and of its type (#1826): each stored event is held to the case by its copy's field, a draft by
- * its row's, with the same test its rows get. A copy that leaves the field out is refused, naming it. As for every kind
- * drawn from copies, the copies' index is the only series index its source lists: a source listing another beside it
- * is refused first.
+ * its row's, with the same test its rows get. A copy that leaves the field out is refused, naming it. The index's
+ * `value` copies the field as the row holds it (`kind: step.kind`), as it does every role's: which case it holds is the
+ * value's to decide, which no build can see, and an event whose copy holds another case than its row is drawn by the
+ * copy's kind and found by the row's — its inspector, a gesture on it, a draft of it. As for every kind drawn from
+ * copies, the copies' index is the only series index its source lists: a source listing another beside it is refused
+ * first.
  *
  * @param record - The record, `Record.bind(record)`
  * @param input - The kind's options, as `Schedule.events` takes them
