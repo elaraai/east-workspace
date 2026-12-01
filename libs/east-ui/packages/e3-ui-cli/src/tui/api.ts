@@ -9,10 +9,12 @@
  * views and feeds never see transport details, and so the frame specs can
  * substitute an in-memory fake (`api.fake.ts`).
  *
- * Transport is always the e3 HTTP API: an embedded `@elaraai/e3-api-server`
+ * Transport is the e3 HTTP API: an embedded `@elaraai/e3-api-server`
  * for local repositories, `getValidToken()` per request for remote ones —
  * paging, key search and byte budgets come from the server, not a second
- * implementation.
+ * implementation. One read goes past it, for a local repository alone: the
+ * placement record a rack run another process runs keeps in the
+ * repository's files (`rackPlacement`), which no route serves.
  *
  * @packageDocumentation
  */
@@ -65,7 +67,7 @@ import {
     type WorkspaceStatusResult,
 } from '@elaraai/e3-api-client';
 import { urlPathToTreePath, type TreePath, type WorkspaceState } from '@elaraai/e3-types';
-import { formatError } from '@elaraai/e3-cli/internal';
+import { formatError, type RackPlacementRecord } from '@elaraai/e3-cli/internal';
 
 /**
  * A dotted dataset path (`.inputs.sales`, `inputs.sales`, `.tasks.forecast.output`)
@@ -124,6 +126,13 @@ export interface Api {
     recordDescribe(ws: string, record: string): Promise<RecordSignature>;
     /** A page of a record's commits, newest first: from its newest, or from the commit `from`. */
     recordHistory(ws: string, record: string, page: { limit: number; from?: string }): Promise<RecordHistoryResult>;
+    /**
+     * Where a local repository's latest rack run placed its work: its record,
+     * read from the repository's files; absent for a remote session. Null
+     * when there is none, it does not read, or its writer died before its
+     * final write.
+     */
+    rackPlacement?(ws: string): Promise<RackPlacementRecord | null>;
     /** The same origin bound to another repository (the repositories view's lazy facts). */
     withRepo(repo: string): Api;
 }

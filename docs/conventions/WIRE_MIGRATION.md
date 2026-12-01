@@ -2096,3 +2096,12 @@ Each wire changed under this rule, with the kind it is.
     the first time it is asked for, so no step ships. A file it cannot read
     stops the hub starting, naming the file and that removing it costs only
     what racks kept sealed. An earlier release ignores the file.
+- **A rack run keeps a placement record, `rack/placement/<ws>.beast2`** — of a
+  local repository's own layout, never state: e3-rack's
+  `RackPlacementRecordType`, beast2, which `e3 dataflow run` with a rack
+  writes and `e3-ui` reads to show where the run's work is. Each rack run of
+  the workspace rewrites it whole; a reader that does not decode it, or whose
+  run it does not name, ignores it; and nothing upgrades it. So no repository
+  upgrade step ships, now or when its type changes. A local placement event
+  gains `leaseId`, in TypeScript alone. No stored run state, event, API type,
+  route, rack protocol or policy file changes.

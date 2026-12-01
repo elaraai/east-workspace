@@ -10,8 +10,9 @@
  * record. Otherwise, the TASKS / DATASETS counts with the accounted bar, the execution panel
  * (the last run's failures; while it runs, the budget in use and the live
  * feed: each task's latest event, the units requeued and what waits for
- * room), the tasks table, the inputs table and, when the workspace holds
- * records, the records table. `⏎` opens the task, the input, the record,
+ * room; and, for a local repository's rack run, a `RACK` line and where each
+ * task runs, from the run's placement record), the tasks table, the inputs
+ * table and, when the workspace holds records, the records table. `⏎` opens the task, the input, the record,
  * or a failed task's logs. Status detail is inline
  * (`✗ failed · exit 2`, `◐ waiting`, `◔ in-progress`).
  *
@@ -28,7 +29,9 @@
  * @packageDocumentation
  */
 
+import { StringType, equalFor, some } from '@elaraai/east';
 import type { DataflowEvent, DeployProgress, LockStatus, RecordCommitInfo, WorkspaceStatusResult } from '@elaraai/e3-api-client';
+import type { RackPlacementRecord, RackPlacementTask } from '@elaraai/e3-cli/internal';
 import type { WorkspaceState } from '@elaraai/e3-types';
 import type { Glyphs } from '../../render/glyphs.js';
 import { breakpoint, columnPlan, scrollIntoView, type Breakpoint, type ColumnSpec } from '../../render/layout.js';
@@ -38,8 +41,8 @@ import type { DataState, ExecutionData, NavOp, TuiState } from '../../state/acti
 import { layoutOf, registerListModel } from '../../model/index.js';
 import { datasetEntries } from '../../model/catalogue.js';
 import {
-    datasetStatusCell, eventCell, executionDuration, executionStatusCell, intakeCell, recordDeployCell, splitPlace, statusText, taskStatusCell, unitPlace,
-    waitCell, type StatusCell,
+    datasetStatusCell, eventCell, executionDuration, executionStatusCell, intakeCell, placementPlace, placementWord, rackLineText, rackWaitCell, recordDeployCell,
+    splitPlace, statusText, taskStatusCell, unitPlace, waitCell, type StatusCell,
 } from '../../model/status.js';
 import { registerViewHooks, type Controller } from '../../controller.js';
 import { isRunLive, lockHolderText } from '../../data/dataflow.js';
@@ -344,6 +347,50 @@ function opensLogs(event: DataflowEvent): boolean {
     return event.type === 'failed' || event.type === 'error';
 }
 
+/** Whether two run ids name the same run. */
+const sameRun = equalFor(StringType);
+
+/** Each task's entry of a rack run's placement record, by its name. */
+export type Places = ReadonlyMap<string, RackPlacementTask>;
+
+/** Whether an entry is a whole task queued for a rack: its wait has a row of its own, and its STATUS reads `queued`. */
+function queuedWhole(entry: RackPlacementTask | undefined): entry is RackPlacementTask & { where: { type: 'queued' } } {
+    return entry !== undefined && entry.units.type === 'none' && entry.where.type === 'queued';
+}
+
+/**
+ * Where each task of a rack run is, as the dashboard draws it: the run's
+ * placement record's entries, less the waits the run's own newer word shows
+ * are over. The record is written at most twice a second and read once a
+ * second, so it can lag the run's events and its tasks' statuses. A task
+ * waits for no rack once it has ended (its latest event is no start), while
+ * its status says it is in progress, after the run, and while the run is
+ * stopping, which starts nothing more: such a task waiting whole has no
+ * entry, and such a split task's units count none queued.
+ *
+ * @param record - The run's placement record, or null for none
+ * @param waits - Whether a wait can still stand: the run is live and not stopping
+ * @param latest - Each task's latest event
+ * @param statuses - Each task's status
+ * @returns The entries, by task
+ */
+export function currentPlaces(record: RackPlacementRecord | null, waits: boolean, latest: ReadonlyMap<string, DataflowEvent>,
+    statuses: ReadonlyMap<string, TaskInfo['status']>): Places {
+    const places = new Map<string, RackPlacementTask>();
+    for (const entry of record?.tasks ?? []) {
+        const event = latest.get(entry.task);
+        const over = !waits || (event !== undefined && event.type !== 'start');
+        if (queuedWhole(entry)) {
+            if (over || statuses.get(entry.task)?.type === 'in-progress') continue;
+        } else if (over && entry.units.type === 'some' && Number(entry.units.value.queued) > 0) {
+            places.set(entry.task, { ...entry, units: some({ ...entry.units.value, queued: 0n }) });
+            continue;
+        }
+        places.set(entry.task, entry);
+    }
+    return places;
+}
+
 /**
  * A row of the execution panel: a task's latest event, a unit requeued, or a
  * task or unit waiting for room in the server's budget.
@@ -372,16 +419,21 @@ function eventRow(event: DataflowEvent, g: Glyphs): FeedRow {
 
 /**
  * The rows of the live panel, in the order each happened or began: each
- * task's latest event, a split task's start naming its progress; each unit's
- * latest requeue; and each task or unit waiting for room, whose wait takes the
- * place of the start of a task that waits whole.
+ * task's latest event, a split task's start naming its progress, and, in a
+ * rack run, where the task is; each unit's latest requeue; each task or unit
+ * waiting for room, whose wait takes the place of the start of a task that
+ * waits whole; and each task waiting whole for a rack with room, whose wait
+ * takes the place of its start too.
  *
  * @param execution - The execution
  * @param latest - Each task's latest event
  * @param g - The glyph set
+ * @param places - Where each task of the run is, by its rack run's placement record ({@link currentPlaces}): none for a run without one
+ * @param racks - The record's racks, whose free resources a wait for a rack says
  * @returns The rows
  */
-export function liveRows(execution: ExecutionData, latest: readonly DataflowEvent[], g: Glyphs): FeedRow[] {
+export function liveRows(execution: ExecutionData, latest: readonly DataflowEvent[], g: Glyphs, places: Places = new Map(),
+    racks: RackPlacementRecord['racks'] = []): FeedRow[] {
     const state = execution.state;
     const budget = state !== null && state.budget.type === 'some' ? state.budget.value : null;
     const waiting = state?.waiting ?? [];
@@ -389,9 +441,11 @@ export function liveRows(execution: ExecutionData, latest: readonly DataflowEven
     const waitsWhole = new Set(waiting.filter(wait => wait.unit.type === 'none').map(wait => wait.task));
     const rows: FeedRow[] = [];
     for (const event of latest) {
-        if (event.type === 'start' && waitsWhole.has(event.value.task)) continue;
+        if (event.type === 'start' && (waitsWhole.has(event.value.task) || queuedWhole(places.get(event.value.task)))) continue;
         const split = event.type === 'start' ? splits.get(event.value.task) : undefined;
-        rows.push({ ...eventRow(event, g), place: split === undefined ? '' : splitPlace(split, g.sep) });
+        const entry = places.get(event.value.task);
+        const place = [split === undefined ? '' : splitPlace(split, g.sep), entry === undefined ? '' : placementPlace(entry, g.sep)].filter(part => part !== '');
+        rows.push({ ...eventRow(event, g), place: place.join(` ${g.sep} `) });
     }
     // A unit requeued more than once shows its latest.
     const requeues = new Map<string, FeedRow>();
@@ -411,6 +465,13 @@ export function liveRows(execution: ExecutionData, latest: readonly DataflowEven
             logs: false,
         });
     }
+    // A task waiting whole for a rack, while it has not ended
+    const ended = new Set(latest.filter(event => event.type !== 'start').map(event => event.value.task));
+    for (const entry of places.values()) {
+        if (!queuedWhole(entry) || ended.has(entry.task)) continue;
+        const queued = entry.where.value;
+        rows.push({ cell: rackWaitCell(queued, g, racks), task: entry.task, place: '', timestamp: queued.since, running: false, logs: false });
+    }
     return rows.sort((a, c) => compareInstants(a.timestamp, c.timestamp));
 }
 
@@ -423,6 +484,8 @@ export interface TaskRowModel {
     size: string;
     /** The task's latest dataflow event, if any. */
     event: DataflowEvent | undefined;
+    /** While a rack run is live, where its placement record says the task is. */
+    place: RackPlacementTask | undefined;
 }
 
 /** A record's row: the cells the data decides, and the newest commit the `LAST COMMIT` cell is stamped from per frame. */
@@ -445,6 +508,7 @@ export interface RecordRowModel {
  * @property live - Whether the panel shows the live feed
  * @property done - Tasks the run has ended (the live feed's `N of M tasks`)
  * @property feed - The rows the panel lists: while live, the last of the rows {@link liveRows} gives; after, each task's failure
+ * @property rack - The panel's `RACK` line, longest first ({@link rackLineText}): none for a run its rack placement record does not name
  * @property latest - The latest event per task
  * @property taskPlan - The tasks table's fitted column plan
  * @property tasks - The task rows
@@ -469,6 +533,7 @@ export interface DashboardModel {
     live: boolean;
     done: number;
     feed: FeedRow[];
+    rack: string[];
     latest: ReadonlyMap<string, DataflowEvent>;
     taskPlan: ColumnSpec[];
     tasks: TaskRowModel[];
@@ -495,6 +560,8 @@ interface DashboardKey {
     /** What holds the workspace: while a deploy does, the column is the deploy. */
     lock: LockStatus | null | undefined;
     execution: ExecutionData | undefined;
+    /** Where a local rack run placed its work, as its record last read says. */
+    placement: RackPlacementRecord | null | undefined;
     datasets: DataState['datasets'][string] | undefined;
     taskList: DataState['taskList'][string] | undefined;
     records: DataState['records'][string] | undefined;
@@ -507,15 +574,15 @@ let cached: { key: DashboardKey; model: DashboardModel } | null = null;
 
 function sameKey(a: DashboardKey, b: DashboardKey): boolean {
     return a.ws === b.ws && a.status === b.status && a.statusError === b.statusError && a.workspaceState === b.workspaceState
-        && a.lock === b.lock && a.execution === b.execution && a.datasets === b.datasets && a.taskList === b.taskList && a.records === b.records
-        && a.columns === b.columns && a.bp === b.bp && a.g === b.g;
+        && a.lock === b.lock && a.execution === b.execution && a.placement === b.placement && a.datasets === b.datasets && a.taskList === b.taskList
+        && a.records === b.records && a.columns === b.columns && a.bp === b.bp && a.g === b.g;
 }
 
 /**
  * The dashboard model for a workspace — built once per data change and
- * returned as the same object until the status, the execution, the
- * dataset list, the task list, the records read, the width or the
- * breakpoint changes. The
+ * returned as the same object until the status, the execution, the rack
+ * placement record read, the dataset list, the task list, the records read,
+ * the width or the breakpoint changes. The
  * clock, the spinner and the selection are not inputs: they restyle lines
  * at render ({@link dashboardLines}).
  *
@@ -532,6 +599,7 @@ export function dashboardModel(state: TuiState, ws: string, dctx: DashboardCtx):
         workspaceState: state.data.workspaceState[ws],
         lock: state.data.lock[ws],
         execution: state.data.execution[ws],
+        placement: state.data.placement[ws],
         datasets: state.data.datasets[ws],
         taskList: state.data.taskList[ws],
         records: state.data.records[ws],
@@ -552,7 +620,7 @@ function buildModel(state: TuiState, ws: string, dctx: DashboardCtx, key: Dashbo
     const status = key.status;
     const execution = key.execution;
     const empty: DashboardModel = {
-        status, placeholder: [], counts: [], execution, live: false, done: 0, feed: [], latest: new Map(),
+        status, placeholder: [], counts: [], execution, live: false, done: 0, feed: [], rack: [], latest: new Map(),
         taskPlan: [], tasks: [], inputPlan: [], inputs: [], inputNames: [], recordPlan: [], records: [], recordNames: [],
         rows: [], total: 0, panelAt: 0, tasksAt: 0, inputsAt: 0, recordsAt: -1,
     };
@@ -579,24 +647,41 @@ function buildModel(state: TuiState, ws: string, dctx: DashboardCtx, key: Dashbo
     const latestEvents = latestPerTask(execution?.events ?? []);
     const latest = new Map(latestEvents.map(e => [e.value.task, e] as const));
     const live = isLive(execution);
+    // A rack run's placement record, drawn only for the run it names
+    const runId = execution?.state?.runId;
+    const record = key.placement !== undefined && key.placement !== null && runId !== undefined && sameRun(key.placement.runId, runId) ? key.placement : null;
+    // Its entries, less the waits the run's own events and statuses show are over
+    const places = currentPlaces(record, live && execution?.stopping !== true, latest, new Map(status.tasks.map(task => [task.name, task.status] as const)));
+    const racks = record?.racks ?? [];
     // A requeue is a unit's, and ends no task.
     const done = execution === undefined ? 0 : execution.events.filter(e => e.type !== 'start' && e.type !== 'requeued').length;
     const feed = execution === undefined || execution.state === null ? []
-        : live ? liveRows(execution, latestEvents, g).slice(-MAX_EVENT_ROWS)
-        : latestEvents.filter(opensLogs).map(event => eventRow(event, g));
+        : live ? liveRows(execution, latestEvents, g, places, racks).slice(-MAX_EVENT_ROWS)
+        : latestEvents.filter(opensLogs).map(event => {
+            const row = eventRow(event, g);
+            const place = places.get(row.task);
+            return place === undefined ? row : { ...row, place: placementPlace(place, g.sep) };
+        });
+    const rack = record === null ? [] : rackLineText(record, live, g.sep, places.values());
     const tasks: TaskRowModel[] = status.tasks.map(task => {
         const cell = taskStatusCell(task.status, g);
         // The reason / pid / cached detail lives in the last column; only a failure's exit code / message stays inline.
         const bare = task.status.type !== 'failed' && task.status.type !== 'error';
         const inputs = task.inputs.filter(p => p.startsWith('.inputs.')).map(p => p.slice('.inputs.'.length));
         const entry = entries.get(task.output);
+        // While a rack run is live, a task waiting whole for a rack reads `queued`: its status finds no
+        // running attempt before a rack claims it. One whose own status or events say it has moved on has
+        // no such entry ({@link currentPlaces}).
+        const place = live ? places.get(task.name) : undefined;
         return {
             task,
             event: latest.get(task.name),
+            place,
             size: entry?.size != null ? formatSize(entry.size) : '—',
             cells: {
                 name: task.name,
-                status: { text: bare ? `${cell.glyph} ${cell.word}` : statusText(cell), tone: cell.tone },
+                status: queuedWhole(place) ? { text: `${g.half} queued`, tone: 'warn' as const }
+                    : { text: bare ? `${cell.glyph} ${cell.word}` : statusText(cell), tone: cell.tone },
                 dependsOn: task.dependsOn.length > 0 ? task.dependsOn.join(', ') : '—',
                 inputs: inputs.length > 0 ? inputs.join(', ') : '—',
                 output: entry?.type ?? '—',
@@ -644,10 +729,12 @@ function buildModel(state: TuiState, ws: string, dctx: DashboardCtx, key: Dashbo
     let line = counts.length + 1;
     const panelAt = line;
     const shown = feed.slice(0, MAX_EVENT_ROWS);
+    // The RACK line, when there is one, follows the panel's header
+    const rackLine = rack.length > 0 ? 1 : 0;
     shown.forEach((row, i) => {
-        if (row.logs) rows.push({ kind: 'logs', name: row.task, line: panelAt + 1 + i });
+        if (row.logs) rows.push({ kind: 'logs', name: row.task, line: panelAt + 1 + rackLine + i });
     });
-    line += 1 + shown.length + (feed.length > shown.length ? 1 : 0) + 1;
+    line += 1 + rackLine + shown.length + (feed.length > shown.length ? 1 : 0) + 1;
     const tasksAt = line;
     line += 2;
     status.tasks.forEach((task, i) => rows.push({ kind: 'task', name: task.name, line: line + i }));
@@ -666,7 +753,7 @@ function buildModel(state: TuiState, ws: string, dctx: DashboardCtx, key: Dashbo
         line += records.length;
     }
     return {
-        ...empty, counts, live, done, feed, latest, taskPlan, tasks, inputPlan, inputs, inputNames, recordPlan, records, recordNames,
+        ...empty, counts, live, done, feed, rack, latest, taskPlan, tasks, inputPlan, inputs, inputNames, recordPlan, records, recordNames,
         rows, total: line, panelAt, tasksAt, inputsAt, recordsAt,
     };
 }
@@ -722,6 +809,11 @@ function executionLines(model: DashboardModel, sel: DashboardRow | undefined, dc
         right = [b(`${cell.glyph} ${cell.word}`, cell.tone), d(detail)];
     }
     lines.push(lrLine([t(' '), b(title)], [...right, t(' ')], width));
+    // Where a rack run's work is, or what it came to: short of room, the racks give way to the counts
+    if (model.rack.length > 0) {
+        const text = model.rack.find(candidate => lineWidth([t(' '), b('RACK'), t(` ${candidate} `)]) <= width) ?? model.rack[model.rack.length - 1]!;
+        lines.push(lrLine([t(' '), b('RACK')], [d(text), t(' ')], width));
+    }
     const shown = model.feed.slice(0, MAX_EVENT_ROWS);
     for (const row of shown) {
         const selected = row.logs && sel?.kind === 'logs' && sel.name === row.task;
@@ -747,10 +839,16 @@ function executionLines(model: DashboardModel, sel: DashboardRow | undefined, dc
     return lines;
 }
 
-/** The `SIZE · LAST RUN` cell of a task row. */
-function lastRunText(task: TaskInfo, event: DataflowEvent | undefined, size: string, dctx: DashboardCtx): string {
+/** The `SIZE · LAST RUN` cell of a task row: while a rack run is live, a task in progress or waiting for a rack says where it is (`⠸ 30s · rack-a`). */
+function lastRunText(task: TaskInfo, event: DataflowEvent | undefined, size: string, place: RackPlacementTask | undefined, dctx: DashboardCtx): string {
     const g = dctx.g;
     const spin = g.spinner[dctx.spinner % g.spinner.length]!;
+    if (place !== undefined && (task.status.type === 'in-progress' || queuedWhole(place))) {
+        const since = task.status.type === 'in-progress' && task.status.value.startedAt.type === 'some' ? task.status.value.startedAt.value
+            : event?.type === 'start' ? event.value.timestamp
+            : place.where.type === 'fell_back' ? null : place.where.value.since;
+        return `${spin} ${since !== null ? ageBare(since, dctx.now) : 'running'} ${g.sep} ${placementWord(place)}`;
+    }
     switch (task.status.type) {
         case 'in-progress': {
             const since = task.status.value.startedAt.type === 'some' ? task.status.value.startedAt.value : event?.type === 'start' ? event.value.timestamp : null;
@@ -813,7 +911,7 @@ export function dashboardLines(model: DashboardModel, dctx: DashboardCtx, sel: n
         else if (i < model.inputsAt - 1) {
             const row = model.tasks[i - tasksFirst];
             if (row === undefined) out.push([t('  '), d('no tasks')]);
-            else out.push(tableLine(model.taskPlan, { cells: { ...row.cells, size: lastRunText(row.task, row.event, row.size, dctx) } }, i - tasksFirst === taskSel, width, g));
+            else out.push(tableLine(model.taskPlan, { cells: { ...row.cells, size: lastRunText(row.task, row.event, row.size, row.place, dctx) } }, i - tasksFirst === taskSel, width, g));
         }
         else if (i < model.inputsAt) out.push(blank(width));
         else if (i === model.inputsAt) out.push(sectionLine('INPUTS', '', width));

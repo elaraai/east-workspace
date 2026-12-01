@@ -225,6 +225,8 @@ async function executeLocal(
         console.log(`  [REQUEUE] ${task} ${formatRequeue(unit, requeue.reason, requeue.peak, requeue.reserves)}`);
       },
     });
+    // Where the run's work is, kept for e3-ui under the run's id
+    rack?.record(handle.id);
 
     const result = await orchestrator.wait(handle);
 

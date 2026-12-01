@@ -34,6 +34,7 @@ import type {
     WorkspaceStatusResult,
 } from '@elaraai/e3-api-client';
 import type { WorkspaceState } from '@elaraai/e3-types';
+import type { RackPlacementRecord } from '@elaraai/e3-cli/internal';
 import type { ValueTree, ValueTreePagedRow } from '@elaraai/east-ui/internal';
 import type { ConnectionState } from './poll.js';
 import type { Size } from '../render/layout.js';
@@ -350,6 +351,10 @@ export interface DataState {
     execution: Record<string, ExecutionData>;
     /** Per workspace: the budget a run gets (the server's), or null when its runners hold none. */
     budget: Record<string, DataflowBudget | null>;
+    /** Per workspace of a local repository: where its latest rack run placed its work, as that run's
+     *  placement record says, or null when there is none to draw; the dashboard draws it only for the
+     *  run it names. */
+    placement: Record<string, RackPlacementRecord | null>;
     /** Per workspace: every dataset with its type / hash / size. */
     datasets: Record<string, ListEntry[]>;
     /** Per workspace: the task list (with roles). */
@@ -378,6 +383,7 @@ export const emptyData = (): DataState => ({
     lock: {},
     execution: {},
     budget: {},
+    placement: {},
     datasets: {},
     taskList: {},
     taskDetails: {},
@@ -521,6 +527,7 @@ export type Action =
     | { type: 'data/execution'; ws: string; state: DataflowExecutionState | null; events: DataflowEvent[]; startedAt: Date | null }
     | { type: 'data/executionFlag'; ws: string; settling?: boolean; stopping?: boolean }
     | { type: 'data/budget'; ws: string; budget: DataflowBudget | null }
+    | { type: 'data/placement'; ws: string; record: RackPlacementRecord | null }
     | { type: 'data/datasets'; ws: string; entries: ListEntry[] }
     | { type: 'data/taskList'; ws: string; tasks: TaskListItem[] }
     | { type: 'data/taskDetails'; ws: string; task: string; details: TaskDetails }
