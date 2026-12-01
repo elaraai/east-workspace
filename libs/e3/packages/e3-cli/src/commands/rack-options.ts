@@ -298,7 +298,7 @@ const writerChecks = new Map<string, { owner: ExecutionOwner; at: Date; checkedA
 export interface ReadRackPlacementOptions {
   /** Whether the process of that pid, start time and boot id lives */
   readonly alive?: (pid: number, pidStartTime: number, bootId: string) => Promise<boolean>;
-  /** Now, in ms since the epoch */
+  /** A clock in ms that only moves forward, by which an answer's age is told; the process's monotonic clock unless given */
   readonly now?: () => number;
   /** The most bytes a record is read at; {@link PLACEMENT_RECORD_MAX_BYTES} unless given */
   readonly maxBytes?: number;
@@ -336,7 +336,7 @@ export async function readRackPlacement(repoPath: string, workspace: string, opt
     if ((await stat(file)).size > (options.maxBytes ?? PLACEMENT_RECORD_MAX_BYTES)) return null;
     const record = decodePlacementRecord(await readReplacedFile(file));
     if (record === null || record.final) return record;
-    const now = (options.now ?? Date.now)();
+    const now = (options.now ?? (() => performance.now()))();
     const held = writerChecks.get(file);
     let alive: boolean;
     if (held !== undefined && sameWriter(held.owner, record.owner) && sameInstant(held.at, record.at) && now - held.checkedAt < PLACEMENT_WRITER_CHECK_MS) {

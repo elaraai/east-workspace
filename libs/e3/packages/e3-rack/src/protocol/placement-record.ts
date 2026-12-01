@@ -36,11 +36,13 @@ export function placementRecordFile(workspace: string): string {
 
 /**
  * The most bytes a placement record is read at: one entry per task, so a
- * record of a hundred thousand tasks is some tens of MB. A file larger than
- * this at the record's path is no record a run wrote, and a reader takes it
- * as none without reading it.
+ * record of ten thousand tasks is some tens of KB and one of two hundred
+ * thousand under 2 MiB. A file larger than this at the record's path is no
+ * record a run wrote, and a reader takes it as none without reading it: a
+ * reader decodes the record on each of its ticks, so the bound is kept near
+ * the largest real record.
  */
-export const PLACEMENT_RECORD_MAX_BYTES = 64 * 1024 * 1024;
+export const PLACEMENT_RECORD_MAX_BYTES = 4 * 1024 * 1024;
 
 /**
  * Where one task of a rack run is, by the run's placement events:
