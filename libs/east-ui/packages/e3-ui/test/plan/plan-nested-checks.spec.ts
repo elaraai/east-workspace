@@ -107,6 +107,22 @@ describe("A Plan over paged rows, held to their nested series index as it is bui
             "read the row's own fields in label");
     });
 
+    test("walks a function that reads the path above its entry (#1831): admitted, and held to the index as any other", () => {
+        admittedBoth([Plan.series.group(ex.NestedLedger, {
+            key: "ledgers", title: "Ledgers", label: (l) => l.name,
+            children: Plan.children("measures", [Plan.series.heat(ex.NestedMeasure, {
+                key: "readings", title: "Readings", label: (m, _id, above) => East.str`${above.get(0n)} ${m.name}`,
+                collapsed: (_m, _id, above) => above.size().equal(1n),
+                cells: Plan.heatCells(Plan.values("readings", (v) => ({ value: some(v) }))),
+            })]),
+        })], ledgers);
+        refusedBoth([Plan.series.span(Machine, {
+            key: "presses", title: "Presses", label: (m, _id, above) => East.str`${above.stringJoin("/")} ${East.print(m.jobs.size())}`, runs: () => [],
+        })], machines,
+        'Plan: series "presses" reads "jobs" in a function (label), and its rows are paged — a page carries each row without its collections: ' +
+            "read the row's own fields in label");
+    });
+
     test("refuses a read of a collection the index does not declare, and by other times than it files by", () => {
         refusedBoth([Plan.series.span(Machine, {
             key: "presses", title: "Presses", label: (m) => m.name, runs: () => [],

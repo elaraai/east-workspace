@@ -219,6 +219,28 @@ and the ledgers (subtotals by two rollups, typed readings) — are fixtures
 (`test/plan/plan-nested.fixtures.ts`, exported as `@elaraai/e3-ui/fixtures/*`),
 on no page of the showcase.
 
+Every accessor of a series is handed the path above its entry (#1831): one
+more argument after the row and its key — after the case's value in a series
+that names a case — holding the keys of the entries its row is nested under,
+outermost first, each as text (a String key as it is, any other as East prints
+it). It is empty at the top; a hall's line is handed `[hall]`, the line's press
+`[hall, line]`, and a tree's entry its ancestors' keys. A `views`, a `section`
+and a `kinds` block add no key, a resource's own `series` share its entry, and
+a case drawn `row: false` still stands in the path beneath it. It is the row
+id's path less the entry's own key, so every place a row is made — a window,
+a draft, one entry's rows, the nested seam's fill, all through the series'
+emitters — and a dropped card's `create` see the same path. The functions of
+the row take it: the gutter's, `match`, `collapsed`, `lanes`, `pinned`, the
+elements and cells given as functions and `edit.create`; a `Plan.items` or
+`Plan.values` draw, `children` and `Plan.children.of` do not. Only an accessor
+that declares a parameter for it is handed it (`series.ts`' `takesPath`, by the
+function's declared parameters), so a page none of whose accessors declares
+one builds what it built before, byte for byte
+(`test/plan/plan-accessor-path.spec.ts`). `Plan.children.of` is not this: its
+rows are computed from their parent and read with it, never through the nested
+series index, and are read only, where the path leaves the record's own child
+rows as they are. The entries above, typed, are not handed on.
+
 The Schematic (#1386) takes `slice={{ slice: Slice.bindRecords(key, { … })
 }}`. Each of its kinds — `Schematic.items`, `zones`, `links` and `nets`, keyed
 by its slot — is bound as it is read. Read whole, an editable kind binds

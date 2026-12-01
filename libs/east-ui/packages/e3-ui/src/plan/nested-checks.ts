@@ -28,7 +28,7 @@
  * @packageDocumentation
  */
 
-import type { EastType, ExprType } from "@elaraai/east";
+import { ArrayType, StringType, type EastType, type ExprType } from "@elaraai/east";
 import { reifyAccessor } from "@elaraai/east-ui/internal";
 import {
     drawsAsStored, planNestedSeriesFacts, planSeriesNestOf,
@@ -161,15 +161,18 @@ export function nestedPartOf(source: EastType | undefined): EastType | undefined
  *
  * @param rowType - The entry type
  * @param keyType - Its key type
- * @param fn - The function of the row (its node, when recursive) and its key
+ * @param fn - The function of the row (its node, when recursive), its key and the path above the entry (#1831), which
+ *   the walk hands every function: one that takes none ignores it
  * @param fields - The fields a page of lean rows carries empty
  * @returns What it found; `undefined` for nothing
  */
-function findInFunction(rowType: EastType, keyType: EastType, fn: (node: ExprType<EastType>, key: ExprType<EastType>) => unknown,
+function findInFunction(rowType: EastType, keyType: EastType,
+    fn: (node: ExprType<EastType>, key: ExprType<EastType>, above: ExprType<ArrayType<StringType>>) => unknown,
     fields: ReadonlySet<string>): RowRead | undefined {
     const recursive = rowType.type === "Recursive";
     const node = (row: ExprType<EastType>) => (recursive ? (row as unknown as { unwrap(): ExprType<EastType> }).unwrap() : row);
-    return rowReadIn(reifyAccessor([rowType, keyType], (row: ExprType<EastType>, key: ExprType<EastType>) => fn(node(row), key)), fields);
+    return rowReadIn(reifyAccessor([rowType, keyType, ArrayType(StringType)],
+        (row: ExprType<EastType>, key: ExprType<EastType>, above: ExprType<ArrayType<StringType>>) => fn(node(row), key, above)), fields);
 }
 
 // ============================================================================
