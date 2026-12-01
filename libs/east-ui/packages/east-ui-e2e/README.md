@@ -48,6 +48,44 @@ The repository, the generated files and the built page live under
 94 MB file, a workspace of them made in under three minutes; ten million,
 twice that.
 
+## The plan-nested lab
+
+One Plan over rows nested three deep, and far more rows than a screen shows:
+forty groups (the finishing room, the presses no hall holds, the shared store
+and thirty-seven halls), the lines in each, the presses on each line, and
+beneath each press a row for each kind of step its jobs land on. Every hall,
+line and press stores a share a day over six years, drawn on its own row
+through the rows' nested series index, a day a cell and a week's or a month's
+column its days' mean. The jobs are one record of 600,000, three kinds of them
+by the kind of row they land on, read a cell at a time through a series index
+in the rows' order. Every group starts folded.
+
+It is the shape a page of nested rows takes at scale, and what a fold, an
+unfold, a change of range or period and "Expand all" cost on it is what it is
+for measuring.
+
+```bash
+make plan-nested WS=nested SEED_FLAGS="-j 4"   # generate, deploy, seed, run
+make page && make serve-api && make serve-page
+```
+
+Then open `http://<host>:4300/?task=plan_nested#nested`.
+
+Seeding builds the records' indexes with a runner a core unless `SEED_FLAGS`
+says otherwise: about nine minutes here, and some gigabytes a runner.
+
+`plan-nested/gateway.ts` stands a hosted gateway's time limit in front of the
+lab's server, to see what a page does when a read runs past it:
+
+```bash
+pnpm exec tsx plan-nested/gateway.ts 3301 3300 30000    # 30 s, as a hosted gateway
+```
+
+and the page reads through it with `?api=http://<host>:3301`. A request the
+server has not answered in time is answered 504, while the server works on.
+Given a size and a part of an address, it holds every such request until the
+limit, never passing it on: a read that cannot finish.
+
 ## Adding a lab
 
 A lab is a directory holding an e3 package whose `ui()` task the page draws
