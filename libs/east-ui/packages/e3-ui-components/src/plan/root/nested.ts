@@ -76,7 +76,7 @@
 
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
-    ArrayType, BlobType, SortedMap, StringType, applyFor, compareFor, encodeBeast2For, equalFor, none, printFor, some, variant,
+    ArrayType, BlobType, FloatType, IntegerType, SortedMap, StringType, applyFor, compareFor, encodeBeast2For, equalFor, none, printFor, some, variant,
     type EastType, type StructType, type ValueTypeOf, type option,
 } from "@elaraai/east";
 import type { SeekQueryType } from "@elaraai/east-ui";
@@ -84,18 +84,25 @@ import { levelRuns, summaryRun, tileNext, type RecordTile } from "@elaraai/east-
 import { nestedPathCases, nestedPathValue, nestedSpanName } from "@elaraai/e3-types";
 import { Plan, PlanNestedShadingType, SCHEDULE_EVENT_CAP, type PlanNestedType } from "@elaraai/e3-ui/internal";
 import { useSliceReactivity, useTrackedEvaluation } from "@elaraai/east-ui-components";
-import { recordSliceBatchesAsked, windowedSourceOf } from "@elaraai/east-ui-components/internal";
+import { getStore, recordSliceBatchesAsked, windowedSourceOf } from "@elaraai/east-ui-components/internal";
 import { indexedBindingOf, type IndexedBindingRead } from "../../platform/indexed-paged.js";
 import { keyReaderOf } from "../../platform/key-text.js";
 import { useRecordDrafts, type PreviewedRow, type RecordDraftsSession } from "../../shared/records/drafts.js";
 import type { EditSession } from "@elaraai/east-ui-components";
 import { SCHEDULE_CELL_BLOCK, dividingTiles, wantedBlocks, type ScheduleCellBucket, type ScheduleCellTravel } from "../../shared/schedule/cells.js";
 import { scheduleSpansKept } from "../../shared/schedule/kept-spans.js";
-import { pinnedRows, type PlanParentSubtotal, type PlanParentSubtotals, type PlanRootValue, type PlanRowIndex, type PlanRowValue } from "../model.js";
+import {
+    pinnedRows, type PlanParentSubtotal, type PlanParentSubtotals, type PlanRootValue, type PlanRowIndex, type PlanRowValue, type PlanWireBlock,
+} from "../model.js";
 import type { PlanResolution, PlanScale } from "../scale.js";
+import type { PlanPagedSourceValue } from "../use-plan-paging.js";
+import { pagedSourceEquivalent } from "../controller/paging.js";
 import { bucketsOver } from "./cells.js";
 import { eventReadRange } from "./events.js";
-import { ownRefresh, ownSnapshot, usePagedRoots, usePagedWrapper } from "./wrapped-source.js";
+import {
+    NestedMovedSteps, nestedPatched, nestedRefillPlan, nestedWindowIndex, type PlanNestedMoved, type PlanNestedWindowIndex,
+} from "./nested-refill.js";
+import { noteRefilled, ownRefresh, ownSnapshot, usePagedRoots, usePagedWrapper } from "./wrapped-source.js";
 
 /** The seam a Plan's root carries over paged rows beside their nested series index, decoded. */
 export type PlanNestedValue = ValueTypeOf<typeof PlanNestedType>;
@@ -143,6 +150,17 @@ export interface PlanNestedLead {
     readonly resolution: PlanResolution | undefined;
     /** Moves each time the cells, the shading or the subtotals do: the canvas reads its windows again then. */
     readonly version: number;
+    /**
+     * Where what the windows are drawn with moved since the lead before this version (#1438): the paths whose own items
+     * or shading moved, and those whose subtree's items moved; `undefined` for a reader's first lead, and where it is not
+     * known — the drafts previewed into the cells moved, the shading names other series, or a series' largest value moved.
+     * A parent's subtotals moving moves no path: no window is drawn with them.
+     */
+    readonly moved: PlanNestedMoved | undefined;
+    /** This version's stamp: a number no lead of any reader had before, moving with {@link PlanNestedLead.version}. */
+    readonly stamp: number;
+    /** The stamp of the lead before this version, which {@link PlanNestedLead.moved} counts from; `undefined` for a reader's first. */
+    readonly after: number | undefined;
     /** Whether a read is in flight: what stands was read before it. */
     readonly reading: boolean;
 }
@@ -497,6 +515,23 @@ interface Read {
     readonly parents: PlanParentSubtotals;
     readonly notices: readonly PlanNestedNotice[];
     readonly resolution: PlanResolution | undefined;
+    /** What the cells were made from, by path: what tells which rows two reads draw differently (#1438). */
+    readonly basis: ReadBasis;
+}
+
+/**
+ * What a read's cells were made from, by the path of the node each is filled into (#1438): the drafts previewed into
+ * them, and the entries each node's runs held — the very arrays, which the reader keeps while a run's tiles hold.
+ */
+export interface ReadBasis {
+    /** The drafts' Saves previewed into the cells. */
+    readonly previews: PlanNestedArgs["previews"];
+    /** Each node's own items, by its path's text: every run's entries, in the order the runs were wanted. */
+    readonly items: ReadonlyMap<string, readonly (readonly unknown[])[]>;
+    /** Each parent's subtree's items, by its path's text, which the fill puts back in its descendants. */
+    readonly subtree: ReadonlyMap<string, readonly (readonly unknown[])[]>;
+    /** Each path named here or in the shading, by its text. */
+    readonly paths: ReadonlyMap<string, readonly string[]>;
 }
 
 /** The tiles held of a run: their span, and their entries. */
@@ -554,6 +589,76 @@ function sameRead(a: Read, b: Read): boolean {
             return n.items === m.items && n.shades.length === m.shades.length && n.shades.every((tile, t) => tile === m.shades[t])
                 && samePlace(n.place, m.place);
         });
+}
+
+const shadesEqual = equalFor(PlanNestedShadingType.value.value);
+const compareFloat = compareFor(FloatType);
+const floatEqual = equalFor(FloatType);
+
+/** A series' largest shade, as the seam works it out (`planNestedShaded`): every row of the series shades on it. */
+function shadingTop(byRow: ValueTypeOf<typeof PlanNestedShadingType.value>): number {
+    let top = 0;
+    for (const shades of byRow.values()) {
+        for (const shade of shades) if (shade.value.type === "some" && compareFloat(shade.value.value, top) > 0) top = shade.value.value;
+    }
+    return top;
+}
+
+/** Whether two lists of a node's runs' entries are the very same arrays, in order: what the reader keeps while their tiles hold. */
+function sameRuns(a: readonly (readonly unknown[])[] | undefined, b: readonly (readonly unknown[])[] | undefined): boolean {
+    if (a === undefined || b === undefined) return a === b;
+    return a.length === b.length && a.every((runs, i) => Object.is(runs, b[i]));
+}
+
+/**
+ * Where two reads draw the windows differently (#1438, `nested-refill.ts`): the paths whose own items' runs are other
+ * arrays or other runs — a node read now and not before, or the other way round, among them — and those whose subtree's
+ * are; and the paths a series' shading moved at, arrived at or left. Not known where the drafts previewed into the cells
+ * moved — they move entries the runs hold — where the shading names other series, or where a series' largest value
+ * moved, which every row of the series shades on. A parent's subtotals no window is drawn with: they move no path.
+ *
+ * @param was - The read the last lead was made from
+ * @param now - The read the next is
+ * @returns What moved; `undefined` where it is not known
+ * @internal
+ */
+export function nestedMoved(was: NestedReadDrawn, now: NestedReadDrawn): PlanNestedMoved | undefined {
+    const a = was.basis;
+    const b = now.basis;
+    if (!Object.is(a.previews, b.previews)) return undefined;
+    const pathOf = (text: string): readonly string[] | undefined => b.paths.get(text) ?? a.paths.get(text);
+    const at = new Map<string, readonly string[]>();
+    const under = new Map<string, readonly string[]>();
+    const mark = (into: Map<string, readonly string[]>, text: string): boolean => {
+        const path = pathOf(text);
+        if (path === undefined) return false;
+        into.set(text, path);
+        return true;
+    };
+    for (const [own, into] of [[[a.items, b.items], at], [[a.subtree, b.subtree], under]] as const) {
+        const [before, after] = own;
+        for (const [text, runs] of after) if (!sameRuns(before.get(text), runs) && !mark(into, text)) return undefined;
+        for (const text of before.keys()) if (!after.has(text) && !mark(into, text)) return undefined;
+    }
+    const series = [...was.shading.keys()];
+    if (series.length !== now.shading.size || series.some((key) => !now.shading.has(key))) return undefined;
+    for (const [key, before] of was.shading) {
+        const after = now.shading.get(key)!;
+        if (Object.is(before, after)) continue;
+        if (!floatEqual(shadingTop(before), shadingTop(after))) return undefined;
+        for (const [text, shades] of after) {
+            const then = before.get(text);
+            if ((then === undefined || !shadesEqual(then, shades)) && !mark(at, text)) return undefined;
+        }
+        for (const text of before.keys()) if (!after.has(text) && !mark(at, text)) return undefined;
+    }
+    return { at, under };
+}
+
+/** What {@link nestedMoved} compares of a read: its shading, and what its cells were made from. */
+export interface NestedReadDrawn {
+    readonly shading: PlanNestedShadingValue;
+    readonly basis: ReadBasis;
 }
 
 /** A tile's totals, as numbers: how many items touch it, the ms of it they cover, and their values' sum, least, greatest and last. */
@@ -922,6 +1027,29 @@ class NestedCellsReader {
         const bytes = last !== undefined && Object.is(last.previews, args.previews) && last.from.length === from.length
             && last.from.every((part, i) => Object.is(part, from[i])) ? last.bytes : lit.encode(itemCells.flatMap(entriesOf));
         this.encoded = { from, previews: args.previews, bytes };
+        // What each node's items were made from, by its path (#1438): the fill puts a run's items in the node at its row's
+        // path, and a subtree's in the descendants of that row's.
+        const paths = new Map<string, readonly string[]>();
+        const textOf = new Map<string, string>();
+        const pathOf = (row: PlanRowValue & { readonly id: { readonly type: "entry" } }): string => {
+            let text = textOf.get(row.key);
+            if (text === undefined) {
+                text = printPathText(row.id.value.path);
+                textOf.set(row.key, text);
+                paths.set(text, row.id.value.path);
+            }
+            return text;
+        };
+        const own = new Map<string, (readonly Entry[])[]>();
+        const subtree = new Map<string, (readonly Entry[])[]>();
+        itemCells.forEach((cell, i) => {
+            if (cell.row.id.type !== "entry") return;
+            const byPath = cell.kind === "items" ? own : subtree;
+            const text = pathOf(cell.row as PlanRowValue & { readonly id: { readonly type: "entry" } });
+            const runs = byPath.get(text);
+            if (runs === undefined) byPath.set(text, [from[i]!]);
+            else runs.push(from[i]!);
+        });
         // Each parent's subtotals: a series a use, in the uses' order.
         const byRow = new Map<string, Map<number, PlanParentSubtotal[]>>();
         for (const cell of cells) {
@@ -944,7 +1072,7 @@ class NestedCellsReader {
             series.set(key, use);
             let rows = shades.get(key);
             if (rows === undefined) { rows = new Map(); shades.set(key, rows); }
-            const path = printPathText(cell.row.id.value.path);
+            const path = pathOf(cell.row as PlanRowValue & { readonly id: { readonly type: "entry" } });
             let tiles = rows.get(path);
             if (tiles === undefined) { tiles = new Map(); rows.set(path, tiles); }
             for (const entry of entriesOf(cell)) {
@@ -975,7 +1103,9 @@ class NestedCellsReader {
                 notices.push({ place: use.place, items: items.get(place) ?? 0, shades: kept });
                 const rows = shading.get(use.series) ?? new SortedMap<string, Shade[]>([], compareString);
                 for (const row of shown) {
-                    if (row.id.type === "entry" && stringEqual(row.id.value.series, use.series)) rows.set(printPathText(row.id.value.path), hatchOf(buckets));
+                    if (row.id.type === "entry" && stringEqual(row.id.value.series, use.series)) {
+                        rows.set(pathOf(row as PlanRowValue & { readonly id: { readonly type: "entry" } }), hatchOf(buckets));
+                    }
                 }
                 shading.set(use.series, rows);
             }
@@ -988,7 +1118,10 @@ class NestedCellsReader {
             }
         }
         this.shadedRows = shadedRows;
-        return { cells: bytes, shading: shading as unknown as PlanNestedShadingValue, parents, notices, resolution: args.resolution };
+        return {
+            cells: bytes, shading: shading as unknown as PlanNestedShadingValue, parents, notices, resolution: args.resolution,
+            basis: { previews: args.previews, items: own, subtree, paths },
+        };
     }
 }
 
@@ -1045,11 +1178,20 @@ export function usePlanNestedCells(args: PlanNestedArgs): PlanNestedCells {
             last.current = { read: was.read, lead };
             return { lead, waiting };
         }
-        const lead: PlanNestedLead = { ...next, version: (was?.lead.version ?? 0) + 1, reading: false };
+        // What moved since the read the last lead was made from (#1438): every read that bumps the version is compared with
+        // the one before it, so a wrapper that takes each step misses none.
+        const { basis: _basis, ...drawn } = next;
+        const lead: PlanNestedLead = {
+            ...drawn, version: (was?.lead.version ?? 0) + 1, reading: false,
+            moved: was === undefined ? undefined : nestedMoved(was.read, next), stamp: ++nestedStamps, after: was?.lead.stamp,
+        };
         last.current = { read: next, lead };
         return { lead, waiting };
     }, [result]);
 }
+
+/** The stamps given to leads so far, by every reader: each lead's is one more. */
+let nestedStamps = 0;
 
 /** Props of {@link PlanNestedReader}. */
 export interface PlanNestedReaderProps {
@@ -1426,6 +1568,73 @@ const NOTHING_DRAFTED = { drafts: new Map<string, Uint8Array>(), version: 0 };
 /** No rows read whole for their links. */
 const NO_ROWS_WHOLE: ReadonlyMap<string, Uint8Array> = new Map();
 
+/** How many windows the wrapper keeps, each with what it was made under: the one asked longest ago is let go first. */
+export const NESTED_WINDOWS_KEPT = 32;
+
+const printInteger = printFor(IntegerType);
+/** Whether two of a source's texts are one: none being none. */
+const sameText = (a: string | undefined, b: string | undefined): boolean => (a === undefined || b === undefined ? a === b : stringEqual(a, b));
+
+/** The paged source under the nested series' wrapper. */
+type NestedSource = PlanPagedSourceValue;
+
+/**
+ * What a window was made under (#1438): everything its rows are made from but the cells and the shading — the seam, the
+ * source under the wrapper, its revision and narrowing, the drafted rows and the rows read whole, and which series the
+ * viewer shows, as the store holds it when the window is asked.
+ */
+interface NestedUnder {
+    readonly seam: PlanNestedValue;
+    readonly src: NestedSource | undefined;
+    readonly revision: string | undefined;
+    readonly query: string | undefined;
+    readonly version: number;
+    readonly rows: object;
+    readonly whole: string;
+    readonly picked: number;
+}
+
+/** Whether a window made under one may be patched under another: the same in all of it, the source deriving the same rows. */
+function sameUnder(a: NestedUnder, b: NestedUnder): boolean {
+    const sources = a.src === undefined || b.src === undefined ? a.src === b.src : Object.is(a.src, b.src) || pagedSourceEquivalent(a.src, b.src);
+    return Object.is(a.seam, b.seam) && sources && sameText(a.revision, b.revision) && sameText(a.query, b.query) && a.version === b.version
+        && Object.is(a.rows, b.rows) && stringEqual(a.whole, b.whole) && a.picked === b.picked;
+}
+
+/** A window the wrapper made, what it was made under, the stamp of the read it was made at, and its rows' index once made. */
+interface NestedKept {
+    readonly under: NestedUnder;
+    readonly stamp: number;
+    readonly blocks: readonly PlanWireBlock[];
+    index: PlanNestedWindowIndex | undefined;
+}
+
+/** How the wrapper made a window: whole through the seam's `rows`, kept as it was, or some of its rows made again. */
+export type PlanNestedPagedHow = "whole" | "kept" | "refilled";
+
+/** A window the wrapper handed on, and what it was made from: what a test holds equal to a whole build of the same. */
+export interface PlanNestedPaged {
+    readonly offset: bigint;
+    readonly limit: bigint;
+    readonly how: PlanNestedPagedHow;
+    /** How many rows the seam made for it. */
+    readonly built: number;
+    readonly blocks: readonly PlanWireBlock[];
+    readonly seam: PlanNestedValue;
+    readonly lead: PlanNestedLead;
+    readonly rows: ReadonlyMap<string, Uint8Array>;
+}
+
+/**
+ * Test-only probe of each window the nested series' wrapper hands on — lets "every window equals a whole build of the
+ * same, and a fold makes only the rows at the paths it moved" be asserted. `undefined` outside tests.
+ */
+let pagedProbe: ((paged: PlanNestedPaged) => void) | undefined;
+/** Install (or clear) the test probe of the windows the nested series' wrapper hands on. Test use only. */
+export function setNestedPagedProbe(fn: ((paged: PlanNestedPaged) => void) | undefined): void {
+    pagedProbe = fn;
+}
+
 /**
  * The root with its paged rows drawn through the seam (#1438): ONE wrapper per
  * source, as the event kinds' is (`wrapped-source.ts`), each window its lean rows filled with the
@@ -1435,6 +1644,18 @@ const NO_ROWS_WHOLE: ReadonlyMap<string, Uint8Array> = new Map();
  * standing in. A window carries no entries (`CarriedWindowType`): its rows are
  * lean, and a gesture drafts from the row read whole by its key
  * ({@link usePlanWholeRows}).
+ *
+ * Where every series can make its rows alone (the seam's `refill`), the
+ * wrapper keeps each window it made — the latest {@link NESTED_WINDOWS_KEPT} —
+ * with what it was made under and the read it was made at; asked for it again
+ * under the same, it takes what moved since from the reader's steps and makes
+ * only the rows at the paths that moved, patched in by id
+ * (`nested-refill.ts`): a window nothing moved in is the same blocks, and a
+ * window patched is new blocks only where a row of theirs was made again, every
+ * other row the object it was — said to the event kinds' join
+ * (`noteRefilled`), which joins again only those rows. Made under something
+ * else, a step not kept or not known, a row the refill cannot name, or a refill
+ * that makes other rows than asked, the window is made whole.
  *
  * @param value - The latest root
  * @param data - Its data-stable twin
@@ -1453,24 +1674,85 @@ export function usePlanNestedRoot(value: PlanRootValue, data: PlanRootValue, lea
     // Which rows are read whole for their links names the revision too, so the windows are read again as they land.
     const whole = useMemo(() => [...readWhole.keys()].join("|"), [readWhole]);
     // A pick's series switched on or off names it too: the window function reads which are on as it draws a window.
-    const picked = useSliceReactivity(data.pick.type === "some" ? data.pick.value.key : undefined);
-    const wrapped = usePagedWrapper(paged, { lead, seam, rows, version: drafted.version, whole, picked }, (_source, latest) => ({
-        page: (offset, limit) => {
-            const l = latest();
-            if (l.seam === undefined || l.lead === undefined) return none;
-            const read = l.seam.rows(offset, limit, l.lead.cells, l.rows, l.lead.shading);
-            // A window of lean rows carries no entry: none of them is a row whole, and an edit reads its row whole by key.
-            return read.type === "some" ? some({ rows: read.value, entries: [] }) : none;
-        },
-        // What was read moving is a new revision: the driver reads its windows again, the rows it holds standing in.
-        revision: () => {
-            const l = latest();
-            const r = l.src?.revision?.() ?? none;
-            return some(`${r.type === "some" ? r.value : ""}#nested-${l.lead?.version ?? 0}-${l.version}-${l.whole}-${l.picked}`);
-        },
-        refresh: ownRefresh(latest),
-        // The snapshot of the rows themselves, which what is read of them leaves.
-        snapshot: ownSnapshot(latest),
-    }));
+    const pick = data.pick.type === "some" ? data.pick.value.key : undefined;
+    const picked = useSliceReactivity(pick);
+    // The reader's steps, each kept as its lead is handed on, so a window made reads ago takes every step since (#1438).
+    const [steps] = useState(() => new NestedMovedSteps());
+    if (lead !== undefined) steps.record(lead.stamp, lead.after, lead.moved);
+    const wrapped = usePagedWrapper(paged, { lead, seam, rows, version: drafted.version, whole, picked, pick }, (_source, latest) => {
+        // Each window made, by its offset and size, the one asked last at the end: dropped with the wrapper.
+        const kept = new Map<string, NestedKept>();
+        const keep = (at: string, window: NestedKept): void => {
+            kept.delete(at);
+            kept.set(at, window);
+            if (kept.size > NESTED_WINDOWS_KEPT) kept.delete(kept.keys().next().value!);
+        };
+        return {
+            page: (offset, limit) => {
+                const l = latest();
+                if (l.seam === undefined || l.lead === undefined) return none;
+                const now = l.lead;
+                const nested = l.seam;
+                const handed = (how: PlanNestedPagedHow, built: number, blocks: readonly PlanWireBlock[]) => {
+                    pagedProbe?.({ offset, limit, how, built, blocks, seam: nested, lead: now, rows: l.rows });
+                    // A window of lean rows carries no entry: none of them is a row whole, and an edit reads its row whole by key.
+                    return some({ rows: blocks as PlanWireBlock[], entries: [] });
+                };
+                const made = (): ReturnType<NestedSource["page"]> => {
+                    const read = nested.rows(offset, limit, now.cells, l.rows, now.shading);
+                    if (read.type !== "some") return none;
+                    return handed("whole", read.value.reduce((n, block) => n + block.rows.length, 0), read.value);
+                };
+                // A seam whose series cannot make their rows alone makes each window whole, as ever.
+                if (nested.refill.type !== "some") return made();
+                steps.record(now.stamp, now.after, now.moved);
+                const at = `${printInteger(offset)}\u0000${printInteger(limit)}`;
+                const r = l.src?.revision?.();
+                const under: NestedUnder = {
+                    seam: nested, src: l.src, revision: r?.type === "some" ? r.value : undefined, query: l.src?.query?.(), version: l.version,
+                    rows: l.rows, whole: l.whole, picked: l.pick === undefined ? 0 : getStore().getKeyVersion(l.pick),
+                };
+                const madeWhole = (): ReturnType<NestedSource["page"]> => {
+                    const read = nested.rows(offset, limit, now.cells, l.rows, now.shading);
+                    if (read.type !== "some") return none;
+                    keep(at, { under, stamp: now.stamp, blocks: read.value, index: undefined });
+                    return handed("whole", read.value.reduce((n, block) => n + block.rows.length, 0), read.value);
+                };
+                const held = kept.get(at);
+                if (held === undefined || !sameUnder(held.under, under)) return madeWhole();
+                const moved = steps.since(held.stamp, now.stamp);
+                if (moved === undefined) return madeWhole();
+                held.index ??= nestedWindowIndex(held.blocks);
+                const plan = nestedRefillPlan(held.index, moved);
+                if (plan.kind === "whole") return madeWhole();
+                if (plan.kind === "kept") {
+                    keep(at, { ...held, stamp: now.stamp });
+                    return handed("kept", 0, held.blocks);
+                }
+                let refilled;
+                try {
+                    refilled = nested.refill.value(offset, limit, now.cells, l.rows, now.shading, plan.refill);
+                } catch {
+                    // Whatever made it throw, the whole build says it as it would have.
+                    return madeWhole();
+                }
+                if (refilled.type !== "some") return none;
+                const patched = nestedPatched(held.blocks, held.index, plan, refilled.value);
+                if (patched === undefined) return madeWhole();
+                if (patched.replaced.size > 0) noteRefilled(patched.blocks, held.blocks, patched.replaced);
+                keep(at, { under, stamp: now.stamp, blocks: patched.blocks, index: held.index });
+                return handed("refilled", refilled.value.length, patched.blocks);
+            },
+            // What was read moving is a new revision: the driver reads its windows again, the rows it holds standing in.
+            revision: () => {
+                const l = latest();
+                const r = l.src?.revision?.() ?? none;
+                return some(`${r.type === "some" ? r.value : ""}#nested-${l.lead?.version ?? 0}-${l.version}-${l.whole}-${l.picked}`);
+            },
+            refresh: ownRefresh(latest),
+            // The snapshot of the rows themselves, which what is read of them leaves.
+            snapshot: ownSnapshot(latest),
+        };
+    });
     return usePagedRoots(value, data, wrapped);
 }

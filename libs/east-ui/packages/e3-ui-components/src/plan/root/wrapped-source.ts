@@ -33,7 +33,7 @@ import { useMemo, useRef } from "react";
 import { none, some, variant } from "@elaraai/east";
 import { snapshotOf } from "@elaraai/east-ui-components/internal";
 import { pagedSourceEquivalent } from "../controller/paging.js";
-import type { PlanRootValue } from "../model.js";
+import type { PlanRootValue, PlanWireBlock } from "../model.js";
 import { windowedArm, type PlanPagedSourceValue } from "../use-plan-paging.js";
 
 /** What a wrapper reads as it is asked: the source under it now, and what else its layer drew with at the canvas's last render. */
@@ -110,6 +110,42 @@ export function ownSnapshot(latest: () => { readonly src: PlanPagedSourceValue |
         const src = latest().src;
         return src === undefined ? none : snapshotOf(src) ?? none;
     };
+}
+
+/**
+ * How a window's blocks were made from another's (#1438): the blocks it was patched from, and the rows patched in, by
+ * their block's place — every other row the very object it was there.
+ */
+export interface PlanRefilled {
+    /** The blocks patched. */
+    readonly from: readonly PlanWireBlock[];
+    /** The rows replaced, by their block's place among the blocks: their places in its rows, ascending. */
+    readonly replaced: ReadonlyMap<number, readonly number[]>;
+}
+
+/** Each window patched from another, by its blocks, while they live: what the nested series' wrapper says to the joins over it. */
+const refilled = new WeakMap<readonly PlanWireBlock[], PlanRefilled>();
+
+/**
+ * Says a window's blocks were patched from another's (#1438): the nested series' wrapper, which makes some rows of a
+ * window again, says so to the layers over it — the event kinds' join joins again only those rows.
+ *
+ * @param blocks - The blocks patched
+ * @param from - The blocks they were patched from: the same number, in the same order
+ * @param replaced - The rows replaced, by their block's place
+ */
+export function noteRefilled(blocks: readonly PlanWireBlock[], from: readonly PlanWireBlock[], replaced: ReadonlyMap<number, readonly number[]>): void {
+    refilled.set(blocks, { from, replaced });
+}
+
+/**
+ * How a window's blocks were patched from another's, where they were (#1438).
+ *
+ * @param blocks - The blocks
+ * @returns What they were patched from; `undefined` for blocks made whole
+ */
+export function refilledFrom(blocks: readonly PlanWireBlock[]): PlanRefilled | undefined {
+    return refilled.get(blocks);
 }
 
 /**
