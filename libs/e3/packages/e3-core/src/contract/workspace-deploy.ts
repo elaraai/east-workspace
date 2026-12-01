@@ -20,10 +20,11 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  DictType, East, IntegerType, SortedMap, StringType, compareFor, decodeBeast2For, encodeBeast2For, none, variant, type EastType,
+  DictType, East, IntegerType, OptionType, SortedMap, StringType, compareFor, decodeBeast2For, encodeBeast2For, equalFor, none, some, variant,
+  type EastType,
 } from '@elaraai/east';
 import e3 from '@elaraai/e3';
-import type { DatasetRef, InputPlan, InputPolicy, TreePath } from '@elaraai/e3-types';
+import { DatasetRefType, type DatasetRef, type InputPlan, type InputPolicy, type TreePath } from '@elaraai/e3-types';
 import { InMemoryStateStore } from '../dataflow/state-store/InMemoryStateStore.js';
 import type { FinalizeResult } from '../dataflow/types.js';
 import { LocalOrchestrator } from '../execution/local-orchestrator.js';
@@ -36,7 +37,7 @@ import { workspaceGetDataset, workspaceGetDatasetHash, workspaceSetDataset } fro
 import { uuidv7 } from '../uuid.js';
 import { workspaceCreate, workspaceGetPackage, type WorkspaceDeployOptions } from '../workspaces.js';
 import type { OutputsKept } from '../dataflow.js';
-import { workspaceDeploy } from '../workspace-files.js';
+import { workspaceDeploy, workspaceExport } from '../workspace-files.js';
 import type { StorageBackend } from '../storage/interfaces.js';
 import type { BackendContext, BackendSetup } from './setup.js';
 
@@ -418,6 +419,84 @@ export function workspaceDeployTests(setup: BackendSetup): void {
       assert.equal(next.success, true);
       assert.deepEqual([...runner.executed].sort(), [...unset(after)].sort(), 'the run executes only what the keep left');
       assert.deepEqual(await outputs(context, WS), before);
+    });
+
+    it('sets back every output below a failed write, however many levels down, and a run sets them again', async (t) => {
+      const context = await setup(t);
+      const { storage, repo } = context;
+      const add = East.function([IntegerType], IntegerType, ($, x) => x.add(1n));
+      const a = e3.input('a', IntegerType, variant('value', 1n));
+      const c0 = e3.task('c0', [a], add);
+      const c1 = e3.task('c1', [c0.output], add);
+      const c2 = e3.task('c2', [c1.output], add);
+      const zip = join(dir, 'chain-writeback.zip');
+      await e3.export(e3.package('chain', '1.0.0', a, c0, c1, c2, e3.task('beside', [a], add)), zip);
+      await packageImport(storage, repo, zip);
+      await workspaceCreate(storage, repo, WS);
+      await workspaceDeploy(storage, repo, WS, 'chain', '1.0.0');
+      const runner = new StoreRunner(repo);
+      assert.equal((await run(context, WS, runner)).success, true);
+      const NAMES = ['beside', 'c0', 'c1', 'c2'];
+      const read = async () => new Map(await Promise.all(NAMES.map(async (name) => [name, await storage.datasets.read(repo, WS, `tasks/${name}/output`)] as const)));
+      const before = await read();
+      runner.executed.length = 0;
+      // The keep's write of `c0`, at the top of the chain, fails
+      const datasets = storage.datasets;
+      const write = datasets.write.bind(datasets);
+      datasets.write = async (r, ws, path, ref) => {
+        if (path === 'tasks/c0/output' && ref.type === 'value') throw new Error('the store failed a write');
+        return write(r, ws, path, ref);
+      };
+      t.after(() => { datasets.write = write; });
+
+      let kept: OutputsKept | null = null;
+      await workspaceDeploy(storage, repo, WS, 'chain', '1.0.0', { onOutputsKept: (outcome) => { kept = outcome; } });
+      datasets.write = write;
+      assert.deepEqual(kept, { tasks: ['beside'], left: 3, stopped: 'the store failed a write' });
+      const after = await read();
+      assert.deepEqual(after.get('beside'), before.get('beside'));
+      for (const name of ['c0', 'c1', 'c2']) assert.equal(after.get(name)?.type, 'unassigned', `${name} set back, or never written`);
+
+      assert.equal((await run(context, WS, runner)).success, true);
+      assert.deepEqual(runner.executed, ['c0', 'c1', 'c2'], 'the run sets what the keep left, in order');
+      assert.deepEqual(await read(), before);
+    });
+
+    it('sets an output below a failed write back to the ref the package gave it: one a package carries keeps its value', async (t) => {
+      const { context } = await ran(t);
+      const { storage, repo } = context;
+      const before = await outputs(context, WS);
+      // A package that carries the workspace's outputs, as a workspace's
+      // export makes one, deployed to another workspace
+      const zip = join(dir, `carried-${Math.random().toString(36).slice(2)}.zip`);
+      await workspaceExport(storage, repo, WS, zip, 'carried', '1.0.0');
+      await packageImport(storage, repo, zip);
+      await workspaceCreate(storage, repo, 'other');
+      const datasets = storage.datasets;
+      const write = datasets.write.bind(datasets);
+      let keeping = false;
+      datasets.write = async (r, ws, path, ref) => {
+        // The deploy writes the package's refs first; the keep's write of
+        // `first`'s output then fails
+        if (keeping && path === 'tasks/first/output') throw new Error('the store failed a write');
+        if (path === 'tasks/second/output') keeping = true;
+        return write(r, ws, path, ref);
+      };
+      t.after(() => { datasets.write = write; });
+
+      let kept: OutputsKept | null = null;
+      await workspaceDeploy(storage, repo, 'other', 'carried', '1.0.0', { onOutputsKept: (outcome) => { kept = outcome; } });
+      datasets.write = write;
+      assert.deepEqual((kept as OutputsKept | null)?.tasks, ['beside']);
+      // `both` and `second`, written over `first`, went back to the refs the
+      // package carries, not to unassigned: the run's, as the package carries
+      // them (a decoded vector is East's map, so the refs compare through East)
+      const sameRef = equalFor(OptionType(DatasetRefType));
+      const after = await outputs(context, 'other');
+      for (const name of ALL) {
+        const held = (ref: DatasetRef | null | undefined) => ref === null || ref === undefined ? none : some(ref);
+        assert.ok(sameRef(held(after.get(name)), held(before.get(name))), `${name} holds the package's ref`);
+      }
     });
 
     it('fails no deploy when the store fails a read of the keep: it keeps nothing, and a run sets every output', async (t) => {

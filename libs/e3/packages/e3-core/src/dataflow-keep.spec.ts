@@ -162,6 +162,23 @@ describe('the time a deploy\'s keep of its task outputs takes', () => {
     assert.deepEqual(kept, { tasks: [], left: TASKS.length, stopped: `its ${KEEP_OUTPUTS_MS / 1000} s ran out` });
   });
 
+  it('reads nothing at all when its host\'s signal has aborted before it begins', async (t) => {
+    const { storage, repo } = await ranThenWiped(t);
+    let calls = 0;
+    for (const store of [storage.refs, storage.datasets, storage.objects] as unknown as Array<Record<string, unknown>>) {
+      for (const key of new Set([...Object.getOwnPropertyNames(Object.getPrototypeOf(store)), ...Object.keys(store)])) {
+        const method = store[key];
+        if (key === 'constructor' || typeof method !== 'function') continue;
+        store[key] = (...args: unknown[]) => { calls++; return (method as (...a: unknown[]) => unknown).apply(store, args); };
+      }
+    }
+    const host = new AbortController();
+    host.abort();
+    const kept = await restoreCachedOutputs(storage, repo, 'ws', host.signal);
+    assert.deepEqual(kept, { tasks: [], left: 0, stopped: 'its host stopped it' });
+    assert.equal(calls, 0, 'not even the graph read');
+  });
+
   it('reads nothing more once its time has passed during the graph read', async (t) => {
     const { storage, repo } = await ranThenWiped(t);
     const reads = { refs: 0, attempts: 0 };

@@ -1014,7 +1014,11 @@ export async function workspaceDeployWith(
         // next run. The deploy has happened by now, so the keep never fails
         // it: one cut short by its time or by the store says so, and the next
         // run sets what it did not.
-        const kept = await restoreCachedOutputs(storage, repo, name, options.keepSignal);
+        // A host that stopped it before it began is told how many tasks are
+        // left for the run, which the keep, reading no graph, cannot say
+        const kept = options.keepSignal?.aborted === true
+          ? { tasks: [], left: pkg.tasks.size, stopped: 'its host stopped it' }
+          : await restoreCachedOutputs(storage, repo, name, options.keepSignal);
         options.onOutputsKept?.(kept);
       } finally {
         // Nothing is reported once the deploy has returned: a job's status is

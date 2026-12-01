@@ -885,7 +885,8 @@ async function predictOver(
  * @remarks
  * Each dependency level costs a call of the store, one after another, so a
  * deep graph on a store whose calls cross a network costs its depth in round
- * trips: about 3,000 levels at 10 ms a call. What is not decided in time is
+ * trips: it decides for two thirds of it, about 2,000 levels at 10 ms a call.
+ * What is not decided in time is
  * left for the next run, which decides it as it would have anyway, so the
  * bound costs nothing but how early an output is set. It keeps what a deploy
  * adds well inside the time a host gives a deploy job, and is long enough for
@@ -909,8 +910,9 @@ export interface OutputsKept {
   /** How many tasks it left for the next run to decide, which it would have
    *  decided had it gone on: those of the levels after its time ran out
    *  ({@link KEEP_OUTPUTS_MS}), those it would have kept had a write not
-   *  failed, and every task of the graph when a read failed (none when the
-   *  graph itself did not read). */
+   *  failed, and every task of the graph when a read failed (none when it
+   *  read no graph: the graph itself did not read, or its host had stopped it
+   *  before it began). */
   readonly left: number;
   /** Why it stopped short — its time ran out, its host stopped it, or what
    *  failed — or `null` when it decided every task and wrote every output it
@@ -938,8 +940,10 @@ export interface OutputsKept {
  * vector names the input itself, at the hash a run's snapshot takes for it
  * (its version vector's own entry — a record's commit — or its hash), and a
  * task output's is the merge of its own task's inputs'. Every vector comes
- * from the one read of the refs, so the outputs written, and their order, do
- * not depend on the timing.
+ * from the one read of the refs, so what each output is written with, and the
+ * order the outputs are written in, do not depend on the timing; how many
+ * levels are decided, and how many batches written, before the bound stops
+ * it do.
  *
  * Its time is bounded: it stops once {@link KEEP_OUTPUTS_MS} has passed, or
  * once `signal` has aborted — a host whose job has a time limit aborts it as
@@ -953,8 +957,11 @@ export interface OutputsKept {
  * order, so each output written sits on outputs written before it, each one a
  * run would take; the rest is left for the next run. A write that fails stops
  * the batches after it, and each output of its batch written over one left
- * unwritten goes back to the ref the deploy wrote, so the same holds (unless
- * that write back fails too: then the next run derives it again). A read that
+ * unwritten goes back to the ref the deploy wrote, so the same holds. Unless
+ * that write back fails too: then that output, and every output of the batch
+ * below it, stays set over the one left unwritten until the next run, which
+ * executes the unwritten task, or takes it from its cache, and derives each
+ * output below it again, as a run does. A read that
  * fails leaves every output unset. Whatever stops it, it answers what it
  * kept, how many tasks it left, and why it stopped, and never throws: what it
  * keeps only sets early what the next run sets anyway.
@@ -1008,6 +1015,8 @@ export async function restoreCachedOutputs(
   const doneDeciding = (): boolean => signal?.aborted === true || now() - started >= KEEP_DECIDING_MS;
   /** Why it stopped short, once {@link halted}. */
   const haltedBy = (): string => signal?.aborted === true ? 'its host stopped it' : `its ${KEEP_OUTPUTS_MS / 1000} s ran out`;
+  // A host that has stopped it already is spared even the graph's read
+  if (signal?.aborted === true) return { tasks: [], left: 0, stopped: haltedBy() };
   let graph: DataflowGraph;
   try {
     graph = await dataflowGetGraph(storage, repo, ws);
@@ -1085,7 +1094,8 @@ export async function restoreCachedOutputs(
     // A write of the batch failed: each output of the batch written over one
     // left unwritten goes back to the ref the deploy wrote, in the levels'
     // order, so what stays written sits on outputs written before it. One
-    // whose own write back fails stays as written.
+    // whose own write back fails stays as written, and so does each output of
+    // the batch below it: the next run derives them again.
     const unwritten = new Set(writes.filter(({ name }) => !written.has(name)).map(({ name }) => name));
     for (const { name, output } of batch) {
       if (!written.has(name) || !byName.get(name)!.dependsOn.some((dep) => unwritten.has(dep))) continue;
