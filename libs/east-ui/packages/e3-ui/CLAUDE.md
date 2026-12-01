@@ -844,11 +844,12 @@ all examples share the same recipe and selected treatment.
 
 Plan's toolbar offers Expand all / Collapse all over the existing per-row folds,
 including nested parents — and, where parents nest two or more levels deep, a
-level stepper in the toggle's place: Fold a level, a chip naming the deepest
-open level with a menu to any, and Open a level (e3-ui-components'
-`shell/Toolbar.tsx`). A level is named by the title of the one series its
-parents belong to where the Plan's library lists the Series tab, else by its
-number. Apply the change atomically, preserve selection and
+level stepper in the toggle's place: Fold a level, a chip naming the level the
+canvas is open down to with a menu to any, and Open a level (e3-ui-components'
+`shell/Toolbar.tsx`). A level is named by the title of the one series the rows
+it shows belong to: the root carries each series' title by its key
+(`seriesTitles`, `planSeriesTitles` in `plan/pick.ts`) — the Series tab's own
+lines, whether or not the Plan's library lists the tab. Apply the change atomically, preserve selection and
 drafts, and retain overrides for evicted pages. Do not relabel the old
 Group/Resource grain selector and leave its different behavior underneath.
 An automatic chart maximum stays beside its heading at every chart height;

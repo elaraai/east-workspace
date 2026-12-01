@@ -142,12 +142,14 @@ export interface PlanMessages extends EditingMessages, TimeMessages, PagedLoadin
     foldLevel: () => string;
     /** The button opening the next level — its accessible name. */
     openLevel: () => string;
-    /** The chip naming the deepest open level, whose menu lists every level — its accessible name. */
+    /** The chip naming the level the canvas is open down to, whose menu lists every level — its accessible name. */
     levelsLabel: () => string;
-    /** A level whose parents no one series title names — `Level 2`: `count` its number, the top level's 1, formatted. */
+    /** A level no one series' title names, between the first and the last — `Level 2`: `count` its number, the top level's 1, formatted. */
     levelName: (p: { n: number; count: string }) => string;
-    /** The chip's first entry, and its words while every parent is folded. */
+    /** The first level — every parent folded — where no one series' title names the rows it shows. */
     levelsFolded: () => string;
+    /** The last level — every parent open — where no one series' title names the rows it shows. */
+    levelsOpen: () => string;
     /** The resolution segment's (and its one-chip menu's) accessible name. */
     resolutionLabel: () => string;
     /** A time resolution's name — its segment and its one-chip menu. */
@@ -735,6 +737,7 @@ export const planMessages: PlanMessages = {
     levelsLabel: () => "Levels",
     levelName: ({ count }) => `Level ${count}`,
     levelsFolded: () => "All folded",
+    levelsOpen: () => "All open",
     resolutionLabel: () => "Resolution",
     resolutionName: ({ resolution }) => resolution.toUpperCase(),
     keySearch: () => "Search Records",

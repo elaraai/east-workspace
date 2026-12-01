@@ -17,9 +17,9 @@
  * fold toggle leaves stands (#1777): every parent read later arrives so, and
  * the toggle says Expand all only when every collapsible parent is folded
  * (#1817). Where parents nest two or more levels deep the toggle is a stepper
- * in its place: Fold a level, the deepest open level's name — a chip whose
- * menu goes straight to any level — and Open a level; what it leaves stands
- * as the toggle's does, by each parent's depth. The
+ * in its place: Fold a level, the name of the level the canvas is open down
+ * to — a chip whose menu goes straight to any level — and Open a level; what
+ * it leaves stands as the toggle's does, by each parent's depth. The
  * overlaps chip (#1198, PB52) counts the pairs of events that overlap in the
  * window; a click selects the first pair, earliest first, and brings it into
  * view.
@@ -93,17 +93,17 @@ const stringEqual = equalFor(StringType);
 /** Each tool's icon, Font Awesome's solid: the Schematic's for the same tools. */
 const TOOL_ICONS: { readonly [T in PlanTool]: IconDefinition } = { select: faArrowPointer, connect: faLink };
 
-/** How many levels of parents are open, and each level's title as its series gives it (`PlanController.levelTitles`). */
+/** How many levels of parents are open, and the name of each level the canvas can be open down to, as its rows' series gives it (`PlanController.levelNames`). */
 interface PlanLevelsShown {
     readonly open: number;
-    readonly titles: readonly (string | undefined)[];
+    readonly names: readonly (string | undefined)[];
 }
 
 /** Whether two readings of the levels say the same. */
-const sameLevels = (a: PlanLevelsShown, b: PlanLevelsShown): boolean => a.open === b.open && a.titles.length === b.titles.length
-    && a.titles.every((title, i) => {
-        const other = b.titles[i];
-        return title === undefined || other === undefined ? title === other : stringEqual(title, other);
+const sameLevels = (a: PlanLevelsShown, b: PlanLevelsShown): boolean => a.open === b.open && a.names.length === b.names.length
+    && a.names.every((name, i) => {
+        const other = b.names[i];
+        return name === undefined || other === undefined ? name === other : stringEqual(name, other);
     });
 
 /** No items: a Plan with no window draws none. */
@@ -157,9 +157,10 @@ export function usePlanToolbarItems(chrome: PlanChrome | undefined, overlaps?: P
         const keys = controller.groupKeys();
         return keys.length === 0 ? undefined : controller.allGroupsFolded(keys);
     });
-    // Where parents nest two or more levels deep, the stepper's levels: how many are open, and what names each.
-    const levels = usePlanSelector(() => ({ open: controller.openLevels(), titles: controller.levelTitles() }), sameLevels);
-    const stepped = levels.titles.length >= 2;
+    // The stepper's levels: how many are open, and what names each level the canvas can be open down to — one more than
+    // the depths its parents are at, so three or more where they nest two or more levels deep.
+    const levels = usePlanSelector(() => ({ open: controller.openLevels(), names: controller.levelNames() }), sameLevels);
+    const stepped = levels.names.length >= 3;
     const words = usePlanWords();
     const slices = chrome?.slices;
     const affordances = chrome?.affordances;
@@ -228,14 +229,18 @@ export function usePlanToolbarItems(chrome: PlanChrome | undefined, overlaps?: P
         <FontAwesomeIcon icon={folded ? faAnglesDown : faAnglesUp} />
         {!compact && (folded ? words.m.expandAll() : words.m.collapseAll())}
     </Button>, [folded, words, controller]);
-    // The stepper's menu: every parent folded, then each level by its name — its series' title, else its number.
-    const levelItems = useMemo(() => [
-        { key: "0", label: words.m.levelsFolded() },
-        ...levels.titles.map((title, i) => ({ key: String(i + 1), label: title ?? words.m.levelName({ n: i + 1, count: words.number(i + 1) }) })),
-    ], [levels, words]);
+    // The stepper's menu: each level the canvas can be open down to, by the name of the rows it shows — their series'
+    // title: `Halls` with every parent folded, `Lines` with the halls open. A level no one series names says where it
+    // is: the first every parent folded, the last every parent open, one between them its number.
+    const levelItems = useMemo(() => levels.names.map((name, i) => ({
+        key: String(i),
+        label: name ?? (i === 0 ? words.m.levelsFolded()
+            : i === levels.names.length - 1 ? words.m.levelsOpen()
+                : words.m.levelName({ n: i + 1, count: words.number(i + 1) })),
+    })), [levels, words]);
     // Fold a level, or open one: off — still focusable, as the shared buttons are — where there is none to fold or open.
     const levelButton = useCallback((fold: boolean) => {
-        const off = fold ? levels.open === 0 : levels.open >= levels.titles.length;
+        const off = fold ? levels.open === 0 : levels.open >= levels.names.length - 1;
         const label = fold ? words.m.foldLevel() : words.m.openLevel();
         return <Button size="xs" variant="ghost" data-plan-fold-level={fold ? "in" : "out"} aria-label={label} title={label}
             aria-disabled={off ? true : undefined} onClick={off ? undefined : () => controller.setOpenLevels(levels.open + (fold ? -1 : 1))}>

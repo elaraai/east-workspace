@@ -22,12 +22,12 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import {
-    ArrayType, BooleanType, DateTimeType, DictType, East, FloatType, IntegerType, NullType, OptionType, StringType, StructType,
-    decodeBeast2For, encodeBeast2For, equalFor, none, some, variant, walkIR,
+    ArrayType, BooleanType, DateTimeType, DictType, East, FloatType, IntegerType, NullType, OptionType, SortedMap, StringType, StructType,
+    compareFor, decodeBeast2For, encodeBeast2For, equalFor, none, some, variant, walkIR,
     type BlockBuilder, type ValueTypeOf,
 } from "@elaraai/east";
 import { PickItemType } from "@elaraai/east-ui";
-import { Plan, planKeys } from "@elaraai/e3-ui/internal";
+import { Plan, PlanPayloadType, planKeys } from "@elaraai/e3-ui/internal";
 import { blocksOf, entry, readings, rowsOf, sameIds, sameParents, type Root, type RowId } from "./plan-rows.fixtures.js";
 
 const W27 = new Date("2026-06-29T00:00:00Z");
@@ -223,6 +223,42 @@ describe("the series are picked where the library lists the Series tab (#1541, U
     test("the pick is kept under the Plan's `id`", () => {
         assert.equal(planKeys("ops").pick, "plan.ops.pick");
         assert.equal(planKeys(undefined).pick, "plan.pick");
+    });
+});
+
+describe("the root names each series by its key, the Series tab or none", () => {
+    const Titles = DictType(StringType, StringType);
+    const sameTitles = equalFor(Titles);
+    const titles = (...entries: [string, string][]): ValueTypeOf<typeof Titles> => new SortedMap(entries, compareFor(StringType));
+    const EVERY_TITLE = titles(["press-jobs", "Jobs"], ["press-load", "Load"], ["press-readings", "Readings"], ["parts", "Parts"],
+        ["notes", "Notes"], ["marks", "Marks"], ["works", "Works"]);
+
+    test("a list written in place: every series of the tree, a `views` as its members — the Series tab's lines, with no tab and whatever is hidden", () => {
+        const root = canvas();
+        assert.equal(root.pick.type, "none");
+        assert.ok(sameTitles(root.seriesTitles, EVERY_TITLE));
+        // Every row's series is named.
+        for (const row of rowsOf(root)) assert.ok(root.seriesTitles.has(row.id.value.series), row.id.value.series);
+        // A series off is still a series of the Plan: a viewer switches it back on under the same name.
+        assert.ok(sameTitles(canvas(["press-jobs", "notes"]).seriesTitles, EVERY_TITLE));
+    });
+
+    test("a list known only as it runs: each of its series whole, read off the value, a key two of them share keeping the first's title", () => {
+        const named = (repeat: boolean) => East.function([], Plan.Types.Root, ($) => {
+            const data = $.const(PRESSES, Presses);
+            const repeated = Plan.series.events(Press, { key: "notes", title: "Notes again", label: (_press, key) => key, marks: () => [] });
+            const all = $.const(repeat ? [...pressSeries(), repeated] : pressSeries(), ArrayType(Plan.Types.Series(Press)));
+            return Plan.Root({ axis, data, series: all });
+        }).toIR().compile([])().seriesTitles;
+        const whole = titles(["presses", "Presses"], ["notes", "Notes"], ["works", "Works"]);
+        assert.ok(sameTitles(named(false), whole));
+        assert.ok(sameTitles(named(true), whole));
+    });
+
+    test("a Plan of rows alone has no series to name", () => {
+        const payload = East.compile(East.function([], PlanPayloadType, () =>
+            Plan.Payload({ axis, rows: [Plan.events({ key: "ms", label: "Milestones" })] })), [])();
+        assert.equal(payload.plan.seriesTitles.size, 0);
     });
 });
 

@@ -295,13 +295,18 @@ export interface PlanController {
      */
     levelCount(): number;
     /**
-     * Each level's name, as its parents' series names it: the title the root's
-     * pick gives the one series every parent held at that depth belongs to.
+     * The name of each level the canvas can be open down to, as the series of
+     * the rows that level shows names it — the root's `seriesTitles`: the top
+     * rows' with every parent folded, then each level a fold opens, and last
+     * the rows beneath the deepest parents. A depth holding parents is named
+     * by the one series they belong to, the last by the one series the rows
+     * there belong to.
      *
-     * @returns One entry a level, top first — `undefined` where the parents
-     *   held at that depth belong to several series, or the pick names none
+     * @returns One entry a number of open levels, from none to
+     *   {@link PlanController.levelCount} — `undefined` where the rows belong
+     *   to several series, or the root names none of theirs; none with no parent
      */
-    levelTitles(): readonly (string | undefined)[];
+    levelNames(): readonly (string | undefined)[];
     /**
      * How many levels are open, as the rows held show them: one more than the
      * depth of the deepest parent that is open with every parent above it open
@@ -499,7 +504,11 @@ interface PlanLevels {
     readonly depths: ReadonlyMap<RowKey, number>;
     /** How many depths they are at: one more than the deepest's; 0 with no parent. */
     readonly count: number;
-    /** Each depth's parents' series, top first: the key of the one series they belong to; `undefined` where they belong to several, or none of them is held. */
+    /**
+     * The series of the rows at each depth the canvas can be open down to, top first — one more than `count`, none with
+     * no parent: at a depth holding parents, the key of the one series they belong to; at the depth beneath the deepest
+     * parents, of the one series the rows there belong to. `undefined` where they belong to several, or none is held.
+     */
     readonly series: readonly (string | undefined)[];
 }
 const levelsCache = new WeakMap<readonly PlanRowValue[], PlanLevels>();
@@ -510,11 +519,17 @@ function levelsOf(rows: readonly PlanRowValue[]): PlanLevels {
         const depths = new Map(groupKeysOf(rows).map((key) => [key, depthIn(key, parents)] as const));
         let count = 0;
         for (const depth of depths.values()) count = Math.max(count, depth + 1);
-        const series: (string | undefined)[] = new Array<string | undefined>(count).fill(undefined);
+        const series: (string | undefined)[] = count === 0 ? [] : new Array<string | undefined>(count + 1).fill(undefined);
         const mixed = new Set<number>();
         for (const row of rows) {
-            const depth = depths.get(row.key);
-            if (depth === undefined || mixed.has(depth)) continue;
+            // A parent names its own depth; a row beneath a deepest parent, the last. Any other row names none: a level
+            // is what a fold opens, and it opens the parents there.
+            let depth = depths.get(row.key);
+            if (depth === undefined) {
+                if (row.parent.type !== "some" || depths.get(row.parent.value) !== count - 1) continue;
+                depth = count;
+            }
+            if (mixed.has(depth)) continue;
             const own = row.id.value.series;
             const held = series[depth];
             if (held === undefined) series[depth] = own;
@@ -1400,10 +1415,9 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         },
         setGroupsCollapsed,
         levelCount: () => levelsOf(rows()).count,
-        levelTitles() {
-            const items = value === undefined ? undefined : getSomeorUndefined(value.pick)?.items;
-            return levelsOf(rows()).series.map((series) =>
-                (series === undefined ? undefined : items?.find((item) => sameSeries(item.id, series))?.title));
+        levelNames() {
+            const titles = value?.seriesTitles;
+            return levelsOf(rows()).series.map((series) => (series === undefined ? undefined : titles?.get(series)));
         },
         openLevels() {
             const current = rows();

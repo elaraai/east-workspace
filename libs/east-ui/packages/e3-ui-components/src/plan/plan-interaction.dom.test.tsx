@@ -507,15 +507,15 @@ describe("The toolbar's expand/collapse control", () => {
         const { container } = renderPlan(planRoot(grouped()), "plan-fold-levels");
         const user = userEvent.setup();
         const shown = (...keys: string[]) => keys.map((key) => container.querySelector(rowSel(key)) !== null);
-        // Every level open: the chip names the second, and there is none left to open.
-        expect(chip(container).textContent).toBe("Level 2");
+        // Every level open, no series named: the chip says so, and there is none left to open.
+        expect(chip(container).textContent).toBe("All open");
         expect([off(step(container, "in")), off(step(container, "out"))]).toEqual([false, true]);
         expect(markOf(step(container, "in"))).toBe("fas angle-up");
         expect(markOf(step(container, "out"))).toBe("fas angle-down");
         // A press folds a level: the nested parent folds, the halls stay open.
         fireEvent.click(step(container, "in"));
         expect(shown("m1", "job1", "m2")).toEqual([true, false, true]);
-        expect(chip(container).textContent).toBe("Level 1");
+        expect(chip(container).textContent).toBe("Level 2");
         // Another folds the halls; then nothing is open, and the fold is off — still a tab stop, its press doing nothing.
         act(() => step(container, "in").focus());
         await user.keyboard("{Enter}");
@@ -530,8 +530,8 @@ describe("The toolbar's expand/collapse control", () => {
         // The menu lists every level, the first folding all and the last opening all: it goes straight there.
         await user.click(chip(container));
         const menu = await screen.findByRole("menu");
-        expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["All folded", "Level 1", "Level 2"]);
-        await user.click(within(menu).getByRole("menuitem", { name: "Level 2" }));
+        expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["All folded", "Level 2", "All open"]);
+        await user.click(within(menu).getByRole("menuitem", { name: "All open" }));
         expect(shown("m1", "job1", "m2")).toEqual([true, true, true]);
         await user.click(chip(container));
         await user.click(await screen.findByRole("menuitem", { name: "All folded" }));
@@ -539,7 +539,34 @@ describe("The toolbar's expand/collapse control", () => {
         // A hall opened by hand opens no more than itself, and the chip says how far is open.
         fireEvent.click(container.querySelector(rowSel("hall1", "data-plan-group"))!);
         expect(shown("m1", "job1", "m2")).toEqual([true, false, false]);
-        expect(chip(container).textContent).toBe("Level 1");
+        expect(chip(container).textContent).toBe("Level 2");
+    });
+
+    test("the stepper names each level by the series of the rows it shows, as the root titles them: the level the canvas is open down to", async () => {
+        // A hall, its line, the line's step: three series, each titled by the root.
+        const of = (row: PlanWireRow, series: string, parent?: readonly [string, string]): PlanWireRow =>
+            ({ ...row, id: rowId(nameOf(row), series), parent: parent === undefined ? none : some(rowId(parent[0], parent[1])) }) as PlanWireRow;
+        const nameOf = (row: PlanWireRow) => row.id.value.path.join("/");
+        const rows = ["1", "2"].flatMap((n) => [
+            of(planRow(`hall${n}`, group()), "halls"),
+            of(planRow(`line${n}`, spanKind([])), "lines", [`hall${n}`, "halls"]),
+            of(planRow(`step${n}`, spanKind([])), "steps", [`line${n}`, "lines"]),
+        ]);
+        const titled = { ...planRoot(rows), seriesTitles: new Map([["halls", "Halls"], ["lines", "Lines"], ["steps", "Steps"]]) } as unknown as PlanRootValue;
+        const { container } = renderPlan(titled, "plan-fold-level-names");
+        const user = userEvent.setup();
+        const drawn = (key: string, series: string) => container.querySelector(rowSel(key, "data-plan-row", series)) !== null;
+        // Every level open: down to the steps.
+        expect(chip(container).textContent).toBe("Steps");
+        fireEvent.click(step(container, "in"));
+        expect([chip(container).textContent, drawn("line1", "lines"), drawn("step1", "steps")]).toEqual(["Lines", true, false]);
+        fireEvent.click(step(container, "in"));
+        expect([chip(container).textContent, drawn("line1", "lines")]).toEqual(["Halls", false]);
+        await user.click(chip(container));
+        const menu = await screen.findByRole("menu");
+        expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Halls", "Lines", "Steps"]);
+        await user.click(within(menu).getByRole("menuitem", { name: "Lines" }));
+        expect([chip(container).textContent, drawn("line2", "lines"), drawn("step2", "steps")]).toEqual(["Lines", true, false]);
     });
 
     test("each press of the stepper keeps the hall first in view where it was, as Collapse all does (#1817)", async () => {
@@ -575,7 +602,7 @@ describe("The toolbar's expand/collapse control", () => {
             }, 0);
             await press(async () => {
                 await user.click(chip(container));
-                await user.click(await screen.findByRole("menuitem", { name: "Level 3" }));
+                await user.click(await screen.findByRole("menuitem", { name: "All open" }));
             }, 3);
         } finally {
             restore();

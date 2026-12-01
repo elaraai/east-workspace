@@ -2406,14 +2406,19 @@ Plan's toolbar offers Expand all / Collapse all over the existing per-row folds,
 including nested parents. Where parents nest two or more levels deep — halls,
 their lines, the lines' presses — the toggle is a level stepper in its place
 (`shell/Toolbar.tsx`): Fold a level and Open a level either side of a chip
-naming the deepest open level, whose menu goes straight to any, `All folded`
-first. A level is a depth of parents (a top-level parent's is 0), counted from
-the rows the canvas holds and never read for, so the levels may grow as deeper
-parents are read; it is named by the title of the one series its parents
-belong to, where the root's pick gives it (the library's Series tab), else by
-its number (`Level 2`). The chip says how far the canvas is open as the rows
-held show it — one more than the depth of the deepest parent open with every
-parent above it open — so it follows a parent folded by hand. What a level
+naming the level the canvas is open down to, whose menu goes straight to any.
+A level is what a number of open depths of parents shows (a top-level
+parent's depth is 0): every parent folded, the top rows; each fold opened, the
+rows beneath; every parent open, the rows beneath the deepest. The depths are
+counted from the rows the canvas holds and never read for, so the levels may
+grow as deeper parents are read. A level is named by the title of the one
+series the rows it shows belong to — `Halls`, then `Lines`, then `Presses` —
+which the root carries for every series, the library's Series tab or none
+(`seriesTitles`, e3-ui's `planSeriesTitles`); one no single series names says
+where it is: `All folded` first, `All open` last, its number between them
+(`Level 2`). The chip says how far the canvas is open as the rows held show
+it — one more than the depth of the deepest parent open with every parent
+above it open — so it follows a parent folded by hand. What a level
 leaves stands as the toggle's does (#1777), by each parent's depth
 (`PlanStore.standing`, a number of open levels; `standingFolds`): a parent read
 later arrives at it, one the viewer toggles keeps its toggle until the next

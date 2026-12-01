@@ -1434,11 +1434,8 @@ describe("one level at a time", () => {
         c.search.jump(w * PLAN_PAGE_SIZE);
         c.committed(c.getSnapshot().paging);
     };
-    /** The pick a Series tab binds: each series by its key, with its title. */
-    const pickOf = (titles: Record<string, string>) => some({
-        key: "levels.pick", state: { read: () => [], write: () => null, has: () => true },
-        items: Object.entries(titles).map(([id, title]) => ({ id, title, subtitle: none, icon: none, count: none, narrowed: false })),
-    });
+    /** The root's titles: each series by its key. */
+    const TITLES = new Map([["halls", "Halls"], ["lines", "Lines"], ["presses", "Presses"], ["steps", "Steps"], ["bays", "Bays"]]);
 
     test("opening to one, two and three levels folds every parent at that depth and below, and opens every one above it; none open is Collapse all, every level Expand all", () => {
         const { c } = show(root(DEEP));
@@ -1515,22 +1512,31 @@ describe("one level at a time", () => {
         expect(c.openLevels()).toBe(0);
     });
 
-    test("the levels are the depths parents are held at, growing as deeper ones are read, each named by its parents' one series", () => {
-        const titles = pickOf({ halls: "Halls", lines: "Lines", presses: "Presses", bays: "Bays" });
-        const shallow = root(DEEP.filter((row) => /^[hl]/u.test(nameOf(row.id))), { pick: titles });
+    test("the levels are what the canvas can be open down to — one more than its parents' depths, growing as deeper ones are read — each named by the one series of the rows it shows", () => {
+        const shallow = root(DEEP.filter((row) => /^[hl]/u.test(nameOf(row.id))), { seriesTitles: TITLES });
         const { c } = show(shallow);
-        expect([c.levelCount(), c.levelTitles()]).toEqual([1, ["Halls"]]);
-        const deep = root(DEEP, { pick: titles });
+        // Halls over lines: every hall folded shows the halls, and open, the lines.
+        expect([c.levelCount(), c.levelNames()]).toEqual([1, ["Halls", "Lines"]]);
+        const deep = root(DEEP, { seriesTitles: TITLES });
         c.setValue(deep, deep);
-        expect([c.levelCount(), c.levelTitles()]).toEqual([3, ["Halls", "Lines", "Presses"]]);
-        // A bay among the lines: the second level's parents belong to two series, and no one title names it.
-        const mixed = root([...DEEP, nestedRow("b1", "h1"), nestedRow("s9", "b1")], { pick: titles });
+        expect([c.levelCount(), c.levelNames()]).toEqual([3, ["Halls", "Lines", "Presses", "Steps"]]);
+        // A bay among the lines: the second level's parents belong to two series, and no one title names it. The bay's
+        // step, beneath no deepest parent, names no level: the steps under the presses name the last.
+        const mixed = root([...DEEP, nestedRow("b1", "h1"), nestedRow("s9", "b1")], { seriesTitles: TITLES });
         c.setValue(mixed, mixed);
-        expect(c.levelTitles()).toEqual(["Halls", undefined, "Presses"]);
-        // With no pick, none is named.
-        const unpicked = root(DEEP);
-        c.setValue(unpicked, unpicked);
-        expect(c.levelTitles()).toEqual([undefined, undefined, undefined]);
+        expect(c.levelNames()).toEqual(["Halls", undefined, "Presses", "Steps"]);
+        // A bay beside a press's step: the rows beneath the deepest parents belong to two series.
+        const ragged = root([...DEEP, nestedRow("b2", "p1")], { seriesTitles: TITLES });
+        c.setValue(ragged, ragged);
+        expect(c.levelNames()).toEqual(["Halls", "Lines", "Presses", undefined]);
+        // A root naming no series names no level.
+        const unnamed = root(DEEP);
+        c.setValue(unnamed, unnamed);
+        expect(c.levelNames()).toEqual([undefined, undefined, undefined, undefined]);
+        // No parent, no level to open.
+        const flat = root([nestedRow("h1"), nestedRow("h2")], { seriesTitles: TITLES });
+        c.setValue(flat, flat);
+        expect([c.levelCount(), c.levelNames()]).toEqual([0, []]);
     });
 
     test("a window's rows measure at the level that stands, by their depths — rows under a row outside the window a level under it", () => {
