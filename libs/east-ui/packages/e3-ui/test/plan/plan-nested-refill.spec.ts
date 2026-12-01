@@ -21,12 +21,13 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import {
     ArrayType, DateTimeType, DictType, East, FloatType, NullType, OptionType, RecursiveType, SortedMap, SortedSet, StringType, StructType,
-    VariantType, compareFor, equalFor, printFor, some, variant, type ExprType, type ValueTypeOf,
+    VariantType, compareFor, equalFor, none, printFor, some, variant, type ExprType, type ValueTypeOf,
 } from "@elaraai/east";
 import { Slice } from "@elaraai/east-ui";
 import {
-    Data, Plan, PlanHiddenType, PlanPayloadType, PlanRefillType, seriesApplyFn, seriesRefillFn, type PlanSeriesInput,
+    Data, Plan, PlanHiddenType, PlanNestedShadingType, PlanPayloadType, PlanRefillType, seriesApplyFn, seriesRefillFn, type PlanSeriesInput,
 } from "@elaraai/e3-ui/internal";
+import { planNestedShaded, planNestedShadedRows } from "../../src/plan/nested-read.js";
 import { refusingPlatform } from "../refusing-platform.js";
 import * as ex from "../bind/data/data-nested.fixtures.js";
 import { entry, readings, type Row, type RowId } from "./plan-rows.fixtures.js";
@@ -276,6 +277,85 @@ describe("Some rows of a window made again (#1438)", () => {
             roots: new SortedSet([], compareFor(StringType)),
         };
         assert.equal(refilled(HALLS, hiding(), none).length, 0);
+    });
+});
+
+// ── The rows past the cap ────────────────────────────────────────────────────
+
+type Shading = ValueTypeOf<typeof PlanNestedShadingType>;
+type HeatCells = ValueTypeOf<typeof Plan.Types.HeatCells>;
+
+const shadedBlocks = East.compile(planNestedShaded as never, []) as unknown as (blocks: Block[], shading: Shading, booked: Hidden) => Block[];
+const shadedRows = East.compile(planNestedShadedRows as never, []) as unknown as (rows: Row[], shading: Shading, booked: Hidden) => Row[];
+const sameCells = equalFor(Plan.Types.HeatCells);
+const printCells = printFor(Plan.Types.HeatCells);
+
+/** A shading: each series' rows, by their paths, each row's buckets — a bucket with no value the no-data hatch. */
+const shadingOf = (...series: [string, [string[], [Date, number | undefined][]][]][]): Shading =>
+    new SortedMap(series.map(([key, rows]) => [key, new SortedMap(rows.map(([path, buckets]) =>
+        [printPath(path), buckets.map(([at, value]) => ({ at, value: value === undefined ? none : some(value) }))] as const), compareFor(StringType))] as const),
+    compareFor(StringType));
+
+/** The counts a shaded row draws: its buckets on one scale from none to the series' largest, printed compact. */
+const countCells = (top: number | undefined, ...buckets: [Date, number | undefined][]): HeatCells => variant("heat", {
+    cells: buckets.map(([at, value]) => ({ at: variant("time", at), value: value === undefined ? none : some(value), label: none })),
+    scale: { min: some(0), max: top === undefined ? none : some(top), warnAt: none },
+    fold: variant("sum", null),
+    format: some(variant("compact", { display: none })),
+});
+
+describe("A window's rows past the cap (#1438, #1828)", () => {
+    const blocks = applied(HALLS, hiding());
+    const before = blocks.flatMap((block) => block.rows);
+    const shading = shadingOf(
+        ["halls", [[["h1"], [[D1, 70], [D2, undefined]]], [["h3"], [[D1, 20]]]]],
+        ["hall_table", [[["h1"], [[D1, 3]]]]],
+    );
+    const rowOf = (rows: readonly Row[], id: RowId): Row => {
+        const row = rows.find((one) => printId(one.id) === printId(id));
+        assert.ok(row !== undefined, `a row ${printId(id)}`);
+        return row;
+    };
+    /** A group row's strip. */
+    const stripOf = (row: Row): HeatCells => {
+        assert.equal(row.kind.type, "group", `${printId(row.id)} is a group's row still`);
+        if (row.kind.type !== "group") throw new Error("unreachable");
+        const summary = row.kind.value.summary;
+        assert.equal(summary.type, "cells", `${printId(row.id)} draws cells in its strip`);
+        if (summary.type !== "cells") throw new Error("unreachable");
+        return summary.value;
+    };
+
+    test("a group's row stays its group's, the shading its strip's cells: nothing else of it moves, so a view crossing the cap moves no row", () => {
+        const after = shadedBlocks(blocks, shading, hiding()).flatMap((block) => block.rows);
+        assert.deepEqual(after.map((row) => printId(row.id)), before.map((row) => printId(row.id)), "every row, in its place");
+        // A hall the shading holds buckets of: its strip those buckets, on the scale of the series' largest.
+        const h1 = rowOf(after, entry("halls", "h1"));
+        assert.ok(sameCells(stripOf(h1), countCells(70, [D1, 70], [D2, undefined])), printCells(stripOf(h1)));
+        // But its strip, the row is the row it was: its name, its count, what it folds, its place.
+        assert.ok(sameRow({ ...h1, kind: rowOf(before, entry("halls", "h1")).kind }, rowOf(before, entry("halls", "h1"))), "the hall's row but its strip");
+        // A hall the shading holds no buckets of yet: a group's row all the same, its strip empty until they land.
+        const h2 = rowOf(after, entry("halls", "h2"));
+        assert.ok(sameCells(stripOf(h2), countCells(70)), printCells(stripOf(h2)));
+        assert.ok(sameCells(stripOf(rowOf(after, entry("halls", "h3"))), countCells(70, [D1, 20])));
+    });
+
+    test("a row that is no group's draws its shading as heat in place of what it drew, and a row of a series the shading does not name stands", () => {
+        const after = shadedBlocks(blocks, shading, hiding()).flatMap((block) => block.rows);
+        const table = rowOf(after, entry("hall_table", "h1"));
+        assert.equal(table.kind.type, "heat");
+        if (table.kind.type !== "heat") throw new Error("unreachable");
+        assert.ok(sameCells(table.kind.value.cells, countCells(3, [D1, 3])), printCells(table.kind.value.cells));
+        for (const id of [entry("lines", "h1", "l1"), entry("presses", "h1", "l1", "p1"), entry("hall_runs", "h1"), entry("line_load", "h2", "l3")]) {
+            assert.ok(sameRow(rowOf(after, id), rowOf(before, id)), `${printId(id)} stands`);
+        }
+    });
+
+    test("a row made again shades as its window's does", () => {
+        const after = shadedBlocks(blocks, shading, hiding()).flatMap((block) => block.rows);
+        const wanted = [entry("halls", "h1"), entry("halls", "h2"), entry("hall_table", "h1"), entry("lines", "h1", "l1")];
+        const made = shadedRows(wanted.map((id) => rowOf(before, id)), shading, hiding());
+        made.forEach((row, i) => assert.ok(sameRow(row, rowOf(after, wanted[i]!)), `${printId(row.id)} is the window's row`));
     });
 });
 

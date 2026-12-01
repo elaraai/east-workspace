@@ -29,7 +29,7 @@ import { RecordRollupType } from "@elaraai/e3-types";
 import { RecordSliceTileType } from "@elaraai/east-ui/internal";
 import { PlanEventShadeType, shadedKind } from "./shade.js";
 import type { PlanNestedIndex, PlanNestedRead } from "./nested-checks.js";
-import { PlanBlockType, PlanBlocksType, PlanFoldType, PlanRowsCollectionType } from "./types.js";
+import { PlanBlockType, PlanBlocksType, PlanFoldType, PlanRowKindType, PlanRowsCollectionType } from "./types.js";
 
 // ============================================================================
 // The seam's types
@@ -201,6 +201,12 @@ export function planNestedUses(reads: readonly PlanNestedRead[], index: PlanNest
  * holds no shading of yet draws none, at the height it will draw it at — the
  * counts of one series on one scale, the largest it holds. Every other row
  * stands.
+ *
+ * A group's row stays its group's (#1828): its band, its name and its count
+ * as they were, the shading its strip's cells. A heat row in its place stood
+ * taller than the band and dropped its count, so every row of a view moved
+ * each time a series crossed the cap — as a hall was opened or closed, or as
+ * a scroll brought more of the series' rows into view.
  */
 export const planNestedShaded = East.function([PlanBlocksType, PlanNestedShadingType, SetType(StringType)], PlanBlocksType, ($, blocks, shading, booked) => {
     const kindOf = $.const(shadedKind);
@@ -225,7 +231,13 @@ export const planNestedShaded = East.function([PlanBlocksType, PlanNestedShading
                 none: (_$5) => row,
                 some: ($5, byRow) => {
                     const heat = $5.let(kindOf(byRow.get(East.print(at.path), () => noShades), tops.get(at.series), booked.has(at.series)));
-                    return East.withField(row, "kind", heat);
+                    const kind = $5.let(heat, PlanRowKindType);
+                    $5.match(row.kind, {
+                        group: ($6, _group) => {
+                            $6.assign(kind, East.value(variant("group", { summary: variant("cells", heat.unwrap("heat").cells) }), PlanRowKindType));
+                        },
+                    });
+                    return East.withField(row, "kind", kind);
                 },
             }),
         })),
