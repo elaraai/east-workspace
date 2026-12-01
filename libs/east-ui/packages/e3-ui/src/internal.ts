@@ -480,8 +480,11 @@ export {
 } from './plan/event-rows.js';
 // What a Plan over paged rows reads of their nested series index (#1438): the
 // seam on its root, what each series reads of the index, and the rows'
-// shading past the cap.
-export { PlanNestedShadingType, PlanNestedType, PlanNestedUseType } from './plan/nested-read.js';
+// shading past the cap — and the rows of a window a reader asks to have made again.
+export { PlanNestedShadingType, PlanNestedType, PlanNestedUseType, PlanRefillType } from './plan/nested-read.js';
+// A canvas's series as the functions its rows are made by (#1541, #1438): every row of a collection, and the rows a
+// refill names alone, what is hidden left out of both.
+export { PlanHiddenType, seriesApplyFn, seriesRefillFn } from './plan/series.js';
 // A Save's patch over rows read beside their nested series index, restated by key (#1438), and the index a binding's
 // nested part declares.
 export { planNestedRestatement } from './plan/nested-patch.js';

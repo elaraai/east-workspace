@@ -12,7 +12,7 @@ import { CarriedEntryType, CarriedWindowType, type ResolvedRowSource } from "@el
 import { orderedRowSource } from "../utils/ordered-source.js";
 import { PlanBlocksType, PlanEditingType, PlanRowsCollectionType } from "./types.js";
 import type { PlanBlocksValue } from "./types.js";
-import { PlanNestedShadingType, planNestedShaded } from "./nested-read.js";
+import { PlanNestedShadingType, PlanRefillType, planNestedShaded, planNestedShadedRows } from "./nested-read.js";
 
 type Ordered = Extract<ResolvedRowSource, { kind: "ordered" }>;
 
@@ -22,6 +22,13 @@ type Ordered = Extract<ResolvedRowSource, { kind: "ordered" }>;
  * rows are made (`seriesApplyFn`, #1541).
  */
 export type PlanSeriesApply = (rows: ExprType<EastType>) => PlanBlocksValue;
+
+/**
+ * A canvas's series over a collection of its rows, some of their rows made
+ * again (#1438): the rows a refill names, of those {@link PlanSeriesApply}
+ * makes, what the canvas leaves out left out (`seriesRefillFn`).
+ */
+export type PlanSeriesRefill = (rows: ExprType<EastType>, refill: ExprType<PlanRefillType>) => ExprType<PlanRowsCollectionType>;
 
 /**
  * A window's blocks in its index's order: `(blocks, the texts of its entries'
@@ -128,6 +135,45 @@ export function orderedPlanSource(source: Ordered) {
             });
     };
     /**
+     * Some rows of a window over the rows' nested series index made again (#1438), the seam's `refill`: `(offset,
+     * limit, cells, drafted, shading, refill)` → the rows `refill` names, the window read exactly as
+     * {@link nestedRows} reads it — its lean rows, each drafted row whole in its place, filled with the items the cells
+     * hold of it by the binding's fill — the series' refill run over them and the shading in place as it is in the
+     * window's blocks. In the order the series make them: the reader patches them in by id, so no index order is laid.
+     *
+     * @param refill - The canvas's series over a collection of its rows, the rows a refill names alone
+     * @param fill - The binding's fill of a page, `(Dict<K, R>, Blob) → Dict<K, R>`
+     * @param booked - The keys of the series whose rows shade by the share booked
+     * @returns The function
+     */
+    const nestedRefill = (refill: PlanSeriesRefill, fill: ExprType<EastType>, booked: ReadonlySet<string>) => {
+        const rowType: EastType = resolved.elementType;
+        const filling = fill as unknown as ExprType<FunctionType<[DictType<EastType, EastType>, BlobType], DictType<EastType, EastType>>>;
+        return East.function([IntegerType, IntegerType, BlobType, DictType(StringType, BlobType), PlanNestedShadingType, PlanRefillType],
+            OptionType(PlanRowsCollectionType),
+            ($, offset, limit, cells, drafted, shading, wanted) => {
+                const read = $.const(window);
+                const lean = $.const(rows);
+                const id = $.const(idOf);
+                const fillPage = $.const(filling);
+                const shade = $.const(planNestedShadedRows);
+                const bars = $.let(new Set(booked), SetType(StringType));
+                return read(offset, limit).match({
+                    some: ($2, values) => {
+                        // Each drafted row whole in its lean row's place, as the window's own are made.
+                        const held = $2.let(lean(values).map((_$3, row, key) => drafted.tryGet(id(key)).match({
+                            some: (_$4, bytes) => bytes.decodeBeast(rowType, "v2"),
+                            none: () => row,
+                        })));
+                        const filled = $2.let(fillPage(held, cells));
+                        const made = $2.let(refill(filled, wanted));
+                        return $2.let(some(shade(made, shading, bars)), OptionType(PlanRowsCollectionType));
+                    },
+                    none: ($2) => $2.let(none, OptionType(PlanRowsCollectionType)),
+                });
+            });
+    };
+    /**
      * A window's stored entries, each under its id, in the index's order (#1599): what the canvas's windows carry
      * beside their rows where it edits rows it pages whole.
      *
@@ -135,5 +181,5 @@ export function orderedPlanSource(source: Ordered) {
      * @returns Each one's row as the record holds it, encoded, under its key's text
      */
     const carried = (values: ExprType<EastType>): ExprType<ArrayType<CarriedEntryType>> => carriedOf(values as ExprType<typeof _entries>);
-    return { resolved, make, editing, nestedRows, carried };
+    return { resolved, make, editing, nestedRows, nestedRefill, carried };
 }
