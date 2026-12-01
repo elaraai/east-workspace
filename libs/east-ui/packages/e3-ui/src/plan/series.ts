@@ -3359,10 +3359,11 @@ function dataSpec(rowType: EastType, cfg: AnyRowConfig, recipe: KindRecipe): Pla
         const seg = keyText(kt);
         return East.function([collection, PathType, IdOptType, PlanHiddenType, PlanRefillType], PlanRowsCollectionType,
             ($, coll, prefix, parent, hidden, refill) => {
-                // Every function the loop calls, bound ONCE (see the emitter).
+                // Every function the loop calls, bound ONCE (see the emitter). Its tests are handed `prefix`, the path
+                // above the entries, as the emitter's are (#1831).
                 const entryRow = $.const(row);
-                const member = match === undefined ? undefined : $.const(match);
-                const collapse = collapsed === undefined ? undefined : $.const(collapsed);
+                const member = match === undefined ? undefined : tested($.const(match.fn), match.above);
+                const collapse = collapsed === undefined ? undefined : tested($.const(collapsed.fn), collapsed.above);
                 const stepRows = below.steps === undefined ? undefined : $.const(below.steps);
                 const mine = $.let(refill.rows.get(cfg.key, () => East.value(new Map(), RefillRowsType)), RefillRowsType);
                 const out = $.let([], PlanRowsCollectionType);
@@ -3380,7 +3381,7 @@ function dataSpec(rowType: EastType, cfg: AnyRowConfig, recipe: KindRecipe): Pla
                                     some: ($5, kids) => {
                                         const fold = $5.let(collapse === undefined
                                             ? East.value(false, BooleanType)
-                                            : collapse(value, key), BooleanType);
+                                            : collapse(value, key, prefix), BooleanType);
                                         // With no children the emitter says none; with them, what the refill holds of the row.
                                         const has = $5.let(stepRows === undefined ? East.value(false, BooleanType) : kids, BooleanType);
                                         $5(out.pushLast(entryRow(value, key, id, parent, has, fold)));
@@ -3393,7 +3394,7 @@ function dataSpec(rowType: EastType, cfg: AnyRowConfig, recipe: KindRecipe): Pla
                                 }
                             };
                             if (member === undefined) emit($3);
-                            else $3.if(member(value, key), emit);
+                            else $3.if(member(value, key, prefix), emit);
                         });
                     });
                 });
@@ -4075,10 +4076,11 @@ function landingSpec(rowType: EastType, cfg: AnyLandingConfig, members: readonly
         const seg = keyText(kt);
         return East.function([collection, PathType, IdOptType, PlanHiddenType, PlanRefillType], PlanRowsCollectionType,
             ($, coll, prefix, parent, hidden, refill) => {
-                // Every function the loop calls, bound ONCE (see the emitter).
+                // Every function the loop calls, bound ONCE (see the emitter). Its tests are handed `prefix`, the path
+                // above the entries, as the emitter's are (#1831).
                 const entryRow = $.const(row);
-                const member = match === undefined ? undefined : $.const(match);
-                const collapse = collapsed === undefined ? undefined : $.const(collapsed);
+                const member = match === undefined ? undefined : tested($.const(match.fn), match.above);
+                const collapse = collapsed === undefined ? undefined : tested($.const(collapsed.fn), collapsed.above);
                 const memberRows = (made as RefillFn[]).map((fn) => $.const(fn));
                 const stepRows = below.steps === undefined ? undefined : $.const(below.steps);
                 const mine = drawn ? $.let(refill.rows.get(cfg.key, () => East.value(new Map(), RefillRowsType)), RefillRowsType) : undefined;
@@ -4098,7 +4100,7 @@ function landingSpec(rowType: EastType, cfg: AnyLandingConfig, members: readonly
                                 if (mine !== undefined) {
                                     $4.match(mine.tryGet(text), {
                                         some: ($5) => {
-                                            const fold = collapseOf($5 as never, collapse, value as ExprType<EastType>, key as ExprType<EastType>);
+                                            const fold = collapseOf($5 as never, collapse, value as ExprType<EastType>, key as ExprType<EastType>, prefix);
                                             $5(out.pushLast(entryRow(value, key, id, parent, East.value(false, BooleanType), fold)));
                                         },
                                     });
@@ -4115,7 +4117,7 @@ function landingSpec(rowType: EastType, cfg: AnyLandingConfig, members: readonly
                                 }
                             };
                             if (member === undefined) emit($3);
-                            else $3.if(member(value, key), emit);
+                            else $3.if(member(value, key, prefix), emit);
                         });
                     });
                 });
