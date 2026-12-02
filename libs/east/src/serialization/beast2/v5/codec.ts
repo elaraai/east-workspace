@@ -651,7 +651,9 @@ export function buildV5Encoder(type: EastTypeValue, typeCtx: Map<bigint, V5Encod
 /** Reads a container tag; resolves and returns the aliased container for REF,
  *  or `undefined` for NEW (the caller then defines the container, and tells
  *  the IR key being read, if any, where its content ends). In a projected
- *  decode, a REF must name a container decoded to the shape it is read as.
+ *  decode, a REF must name a container decoded to the shape it is read as; a
+ *  decode whose limits refuse back-references refuses a REF
+ *  ({@link DecodeLimits.backReference}).
  *  @internal */
 export function readContainerTag(reader: BufferReader, ctx: V5DecodeContext): any | undefined {
   const at = reader.offset;
@@ -668,6 +670,7 @@ export function readContainerTag(reader: BufferReader, ctx: V5DecodeContext): an
     throw new Error(`beast2 v5: container backref delta ${delta} out of range (${ctx.containers.length} definitions visible)`);
   }
   const def = ctx.containers.length - delta;
+  if (ctx.limits !== undefined) ctx.limits.backReference(def);
   ctx.irKey?.ref(at, reader.offset, def);
   const target = ctx.containers[def];
   if (ctx.projShapes !== undefined && (ctx.projShapes.get(target) ?? null) !== (ctx.curShape ?? null)) {

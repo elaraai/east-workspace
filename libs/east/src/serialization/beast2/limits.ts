@@ -44,6 +44,21 @@ export type Beast2DecodeLimits = {
    * behind, whether the decode reads the blob or refuses it.
    */
   maxTypeSectionBytes?: number;
+  /**
+   * Whether the blob may name a container it holds already, rather than write
+   * it again — a back-reference — so that one container stands at several
+   * places of the value, as a writer writes a value holding one container
+   * twice. Left out, or `true`, it may. `false` refuses one: a v5 blob's `REF`
+   * tag, and a v4 blob's naming one row of its value table a second time; and a
+   * v4 row must then be named as the type it is.
+   *
+   * @remarks
+   * A reader holding a value to {@link maxTotalEntries} sets it to `false`: an
+   * aliased container's entries are counted once, however often the value
+   * names it. So does a reader that changes what it decoded, which a change at
+   * one place must not show at another.
+   */
+  backReferences?: boolean;
 };
 
 /**
@@ -54,9 +69,11 @@ export class Beast2LimitError extends Error {
   /** The limit the blob passes. */
   readonly limit: keyof Beast2DecodeLimits;
   /** How much the decode had read when it refused: the entries one collection
-   *  holds by then (`maxEntries`), the entries in all (`maxTotalEntries`), or
-   *  the bytes the type section declares (`maxTypeSectionBytes`). A collection
-   *  whose content is several runs holds at least so many. */
+   *  holds by then (`maxEntries`), the entries in all (`maxTotalEntries`), the
+   *  bytes the type section declares (`maxTypeSectionBytes`), or the place of
+   *  the container named again, in the order the blob defines its containers
+   *  (`backReferences`). A collection whose content is several runs holds at
+   *  least so many. */
   readonly count: number;
   /** The collection's type, for `maxEntries`; `null` for the others. */
   readonly type: EastTypeValue | null;

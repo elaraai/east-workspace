@@ -36,6 +36,8 @@ import { writeSourceMapSection, readSourceMapSection } from "./sourcemap-table.j
 import type { SourceMap } from "../../../location.js";
 import { buildValueTable, buildIndexMap, isMutableType, type ValueTableEntry, TAG_ARRAY, TAG_DICT, TAG_SET, TAG_REF } from "./value-table.js";
 import { type Beast2DecodeOptions, type DecodeLimits, type PlatformDecodeContext, buildPlatformContext, checkDecodeType, decodeLimitsOf, describeNoIrValue, finishDecodedFunction, irTypeValue } from "../shared.js";
+import { isTypeValueEqual } from "../../../type_value_equal.js";
+import { printTypeValue } from "../../../compile/runtime.js";
 
 // v4: EastTypeType values are encoded as regular variants (no special type-table-index encoding).
 // This ensures uniform encoding across value stream and value table, and simplifies multi-runtime implementations.
@@ -84,6 +86,84 @@ interface DecodeContext extends PlatformDecodeContext {
   /** The limits the decode was given, and the entries read under them; absent
    *  in a decode given none. */
   limits?: DecodeLimits | undefined;
+  /** The value table's rows a decode reading no back-reference has named;
+   *  absent in any other decode, which names rows unchecked. */
+  rows?: RowsNamed | undefined;
+}
+
+/**
+ * The rows of a v4 value table that a decode reading no back-reference
+ * ({@link DecodeLimits.backReferences}) has named, in the value stream and in
+ * other rows: each may be named once, as the type it is, so no container
+ * stands at two places of the value, and none is read as a type it is not.
+ */
+class RowsNamed {
+  /** Each row's type, as its kind and the type table's entries name it. */
+  private readonly types: EastTypeValue[] = [];
+  /** One type object for each kind and entries, so a pair checked once is known. */
+  private readonly typeOf = new Map<string, EastTypeValue>();
+  /** Whether each row has been named: made once every row is read, as the
+   *  first is named, so it is as long as the rows the blob holds. */
+  private named: Uint8Array | undefined;
+  /** Pairs of a row's type and a type it was named as, found equal. */
+  private readonly matched = new Map<EastTypeValue, Set<EastTypeValue>>();
+  /** The decode's limits, which refuse a row named again. */
+  private readonly limits: DecodeLimits;
+
+  /** @param limits - the decode's limits, which refuse a row named again */
+  constructor(limits: DecodeLimits) {
+    this.limits = limits;
+  }
+
+  /**
+   * Records the next row's type.
+   *
+   * @param kind - its kind
+   * @param typeTable - the blob's type table
+   * @param first - the entry its kind names first: its element's, its key's or its inner type's
+   * @param second - a Dict's value's entry
+   */
+  define(kind: "Array" | "Set" | "Dict" | "Ref", typeTable: EastTypeValue[], first: number, second = -1): void {
+    const key = `${kind} ${first} ${second}`;
+    let type = this.typeOf.get(key);
+    if (type === undefined) {
+      if (first >= typeTable.length || second >= typeTable.length) {
+        throw new Error(`beast2 v4: a ${kind} row names type table entry ${Math.max(first, second)} of ${typeTable.length}`);
+      }
+      type = (kind === "Dict"
+        ? variant(kind, { key: typeTable[first]!, value: typeTable[second]! })
+        : variant(kind, typeTable[first]!)) as EastTypeValue;
+      this.typeOf.set(key, type);
+    }
+    this.types.push(type);
+  }
+
+  /**
+   * Names a row: the container a value or another row holds.
+   *
+   * @param row - the row
+   * @param as - the type it is named as
+   * @param values - the decoded rows
+   * @returns its container
+   * @throws {Beast2LimitError} When it was named before
+   * @throws {Error} When there is no such row, or it is not of the type it is named as
+   */
+  take(row: number, as: EastTypeValue, values: any[]): any {
+    const named = this.named ??= new Uint8Array(this.types.length);
+    if (row >= named.length) throw new Error(`Invalid mutable value table index ${row} (table has ${named.length} entries)`);
+    if (named[row] !== 0) this.limits.backReference(row);
+    named[row] = 1;
+    const type = this.types[row]!;
+    let matched = this.matched.get(type);
+    if (matched === undefined || !matched.has(as)) {
+      if (!isTypeValueEqual(type, as)) {
+        throw new Error(`beast2 v4: the value table's row ${row} is a ${printTypeValue(type)}, named as a ${printTypeValue(as)}`);
+      }
+      if (matched === undefined) this.matched.set(type, matched = new Set());
+      matched.add(as);
+    }
+    return values[row];
+  }
 }
 
 // =============================================================================
@@ -336,6 +416,7 @@ export function buildDecoder(type: EastTypeValue, typeCtx: Map<bigint, ValueDeco
       return (reader, ctx) => {
         const idx = reader.readVarint();
         if (idx >= ctx.mutableValues.length) throw new Error(`Invalid mutable value table index ${idx} (table has ${ctx.mutableValues.length} entries)`);
+        if (ctx.rows !== undefined) return ctx.rows.take(idx, type, ctx.mutableValues);
         return ctx.mutableValues[idx];
       };
     }
@@ -597,6 +678,9 @@ function readMutableValueTableSection(reader: BufferReader, ctx: DecodeContext):
   // before anything is allocated.
   const limits = ctx.limits;
   if (limits !== undefined) limits.table(entryCount, "containers");
+  // A decode reading no back-reference names each row once, as its type.
+  const rows = limits !== undefined && !limits.backReferences ? new RowsNamed(limits) : undefined;
+  ctx.rows = rows;
   const entryOffsets: number[] = new Array(entryCount);
   const entryLengths: number[] = new Array(entryCount);
 
@@ -610,6 +694,7 @@ function readMutableValueTableSection(reader: BufferReader, ctx: DecodeContext):
         const elemIdx = reader.readVarint();
         const count = reader.readVarint();
         if (limits !== undefined) limits.admit(count, count, () => variant("Array", ctx.typeTable[elemIdx]!) as EastTypeValue);
+        if (rows !== undefined) rows.define("Array", ctx.typeTable, elemIdx);
         ctx.mutableValues.push(new Array(count));
         break;
       }
@@ -624,6 +709,7 @@ function readMutableValueTableSection(reader: BufferReader, ctx: DecodeContext):
         const setElemIdx = reader.readVarint();
         const count = reader.readVarint(); // SortedSet doesn't pre-allocate
         if (limits !== undefined) limits.admit(count, count, () => variant("Set", ctx.typeTable[setElemIdx]!) as EastTypeValue);
+        if (rows !== undefined) rows.define("Set", ctx.typeTable, setElemIdx);
         ctx.mutableValues.push(new SortedSet<any>(undefined, compareFor(ctx.typeTable[setElemIdx]!)));
         break;
       }
@@ -634,11 +720,13 @@ function readMutableValueTableSection(reader: BufferReader, ctx: DecodeContext):
         if (limits !== undefined) {
           limits.admit(count, count, () => variant("Dict", { key: ctx.typeTable[dictKeyIdx]!, value: ctx.typeTable[dictValIdx]! }) as EastTypeValue);
         }
+        if (rows !== undefined) rows.define("Dict", ctx.typeTable, dictKeyIdx, dictValIdx);
         ctx.mutableValues.push(new SortedMap<any, any>(undefined, compareFor(ctx.typeTable[dictKeyIdx]!)));
         break;
       }
       case TAG_REF: {
-        reader.readVarint(); // inner type idx (skip)
+        const innerIdx = reader.readVarint();
+        if (rows !== undefined) rows.define("Ref", ctx.typeTable, innerIdx);
         ctx.mutableValues.push(ref(undefined as any));
         break;
       }
@@ -667,7 +755,6 @@ function readMutableValueTableSection(reader: BufferReader, ctx: DecodeContext):
     }
     return dec;
   };
-
   // Pass 2: fill elements in REVERSE order — children (higher indices) before parents.
   // The walker produces parents-before-children, so reversing ensures a parent's
   // element decoders (e.g., Function compilers) see fully-populated child entries.
@@ -684,7 +771,11 @@ function readMutableValueTableSection(reader: BufferReader, ctx: DecodeContext):
         const isMut = isMutableType(elemType);
         const dec = isMut ? null : getCachedDecoder(elemTypeIdx);
         for (let j = 0; j < count; j++) {
-          arr[j] = isMut ? ctx.mutableValues[r.readVarint()] : dec!(r, ctx);
+          // A row a row holds is read unchecked, as it always has been, unless
+          // the decode reads no back-reference.
+          arr[j] = isMut
+            ? (rows === undefined ? ctx.mutableValues[r.readVarint()] : rows.take(r.readVarint(), elemType, ctx.mutableValues))
+            : dec!(r, ctx);
         }
         break;
       }
@@ -696,7 +787,9 @@ function readMutableValueTableSection(reader: BufferReader, ctx: DecodeContext):
         const isMut = isMutableType(elemType);
         const dec = isMut ? null : getCachedDecoder(elemTypeIdx);
         for (let j = 0; j < count; j++) {
-          set.add(isMut ? ctx.mutableValues[r.readVarint()] : dec!(r, ctx));
+          set.add(isMut
+            ? (rows === undefined ? ctx.mutableValues[r.readVarint()] : rows.take(r.readVarint(), elemType, ctx.mutableValues))
+            : dec!(r, ctx));
         }
         break;
       }
@@ -712,8 +805,12 @@ function readMutableValueTableSection(reader: BufferReader, ctx: DecodeContext):
         const keyDec = keyMut ? null : getCachedDecoder(keyTypeIdx);
         const valDec = valMut ? null : getCachedDecoder(valTypeIdx);
         for (let j = 0; j < count; j++) {
-          const k = keyMut ? ctx.mutableValues[r.readVarint()] : keyDec!(r, ctx);
-          const v = valMut ? ctx.mutableValues[r.readVarint()] : valDec!(r, ctx);
+          const k = keyMut
+            ? (rows === undefined ? ctx.mutableValues[r.readVarint()] : rows.take(r.readVarint(), keyType, ctx.mutableValues))
+            : keyDec!(r, ctx);
+          const v = valMut
+            ? (rows === undefined ? ctx.mutableValues[r.readVarint()] : rows.take(r.readVarint(), valType, ctx.mutableValues))
+            : valDec!(r, ctx);
           map.set(k, v);
         }
         break;
@@ -723,7 +820,7 @@ function readMutableValueTableSection(reader: BufferReader, ctx: DecodeContext):
         const innerType = ctx.typeTable[innerTypeIdx]!;
         const rv = ctx.mutableValues[i]! as { value: any };
         if (isMutableType(innerType)) {
-          rv.value = ctx.mutableValues[r.readVarint()];
+          rv.value = rows === undefined ? ctx.mutableValues[r.readVarint()] : rows.take(r.readVarint(), innerType, ctx.mutableValues);
         } else {
           rv.value = getCachedDecoder(innerTypeIdx)(r, ctx);
         }

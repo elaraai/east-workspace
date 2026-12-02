@@ -259,8 +259,13 @@ const KEY_SEARCH_ENTRIES = 33;
  */
 const BATCH_TYPE_SECTION_BYTES = 1024;
 
-/** The limits every batch's body is decoded under, beside its total. */
-const BODY_LIMITS = { maxEntries: DATASET_BATCH_MAX, maxTypeSectionBytes: BATCH_TYPE_SECTION_BYTES } as const;
+/**
+ * The limits every batch's body is decoded under, beside its total: its lists,
+ * its type section, and no back-reference — a body names each of its lists
+ * once, so a list it names again is no client's, whose entries the total would
+ * count once however often it stands in the value.
+ */
+const BODY_LIMITS = { maxEntries: DATASET_BATCH_MAX, maxTypeSectionBytes: BATCH_TYPE_SECTION_BYTES, backReferences: false } as const;
 
 /**
  * Each batch read's request type, by the query flag that names the batch
@@ -275,7 +280,8 @@ const BODY_LIMITS = { maxEntries: DATASET_BATCH_MAX, maxTypeSectionBytes: BATCH_
  * rows and the segments of a `keysOf` path; the runs and the keys of a
  * membership read; and a batch of key searches' searches and
  * {@link KEY_SEARCH_ENTRIES} less one literals for each. Its type section
- * holds at most {@link BATCH_TYPE_SECTION_BYTES}.
+ * holds at most {@link BATCH_TYPE_SECTION_BYTES}, and it names no list twice
+ * (`backReferences: false`).
  */
 export const DATASET_BATCH_REQUESTS = {
   findKeys: {

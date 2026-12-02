@@ -53,6 +53,8 @@ export class DecodeLimits {
   /** The most bytes of the type section; `undefined` for none, so the section
    *  is read as a decode given no limits reads it. */
   readonly maxTypeSectionBytes: number | undefined;
+  /** Whether the blob may name a container it holds already. */
+  readonly backReferences: boolean;
   /** The entries read so far, in all. */
   private total = 0;
 
@@ -61,6 +63,21 @@ export class DecodeLimits {
     this.maxEntries = limitOf(limits.maxEntries, "maxEntries");
     this.maxTotalEntries = limitOf(limits.maxTotalEntries, "maxTotalEntries");
     this.maxTypeSectionBytes = limits.maxTypeSectionBytes === undefined ? undefined : limitOf(limits.maxTypeSectionBytes, "maxTypeSectionBytes");
+    this.backReferences = limits.backReferences !== false;
+  }
+
+  /**
+   * Reads a back-reference: the blob naming a container it holds already.
+   *
+   * @param def - the place of the container it names, in the order the blob
+   *   defines its containers
+   * @throws {Beast2LimitError} When the decode reads no back-reference
+   */
+  backReference(def: number): void {
+    if (!this.backReferences) {
+      throw new Beast2LimitError("backReferences", def, null,
+        `beast2: the value names its container ${def} again, and this decode reads no back-reference`);
+    }
   }
 
   /**

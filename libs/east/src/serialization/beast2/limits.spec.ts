@@ -299,3 +299,57 @@ describe("beast2 decode limits: the type section", () => {
     assert.throws(() => recursiveIdFromDigest(twin(digestOf(unbounded))), /Two recursive types have the id/);
   });
 });
+
+describe("beast2 decode limits: back-references", () => {
+  const Pair = StructType({ a: Ints, b: Ints });
+  const noBackReferences = limitsOf({ backReferences: false });
+
+  test("one container held twice is read as one container, under other limits too, and refused by a decode reading no back-reference", async () => {
+    const shared = [1n, 2n];
+    for (const version of [4, 5] as const) {
+      const bytes = encodeBeast2For(Pair, { version })({ a: shared, b: shared });
+      // Object identity is what a back-reference makes, so it is compared here.
+      const read = decodeBeast2For(Pair)(bytes);
+      assert.strictEqual(read.a, read.b, `v${version}: one container stands at both places`);
+      const limited = decodeBeast2For(Pair, limitsOf({ maxEntries: 10, maxTotalEntries: 10, backReferences: true }))(bytes);
+      assert.strictEqual(limited.a, limited.b, `v${version}: other limits read it as before`);
+      // Its first container, defined first (v5) or the table's first row (v4), is named again.
+      refuses(() => decodeBeast2For(Pair, noBackReferences)(bytes), "backReferences", 0);
+      refuses(() => decodeBeast2(bytes, noBackReferences), "backReferences", 0);
+    }
+    await assert.rejects(decodeBeast2ForAsync(Pair, noBackReferences)(encodeBeast2For(Pair)({ a: shared, b: shared })),
+      (err: unknown) => err instanceof Beast2LimitError && err.limit === "backReferences");
+  });
+
+  test("a container held twice by another is refused too: a v5 REF inside it, a v4 row naming a row twice", () => {
+    const Grid = ArrayType(Ints);
+    const shared = [1n];
+    for (const version of [4, 5] as const) {
+      const bytes = encodeBeast2For(Grid, { version })([shared, shared]);
+      const read = decodeBeast2For(Grid)(bytes);
+      assert.strictEqual(read[0], read[1]);
+      // The inner container is the second defined (v5) and the table's second row (v4).
+      refuses(() => decodeBeast2For(Grid, noBackReferences)(bytes), "backReferences", 1);
+    }
+  });
+
+  test("a value naming each container once decodes as a decode given none decodes it, in both containers", () => {
+    const pair = { a: [1n], b: [2n] };
+    const tagged = [{ name: "press", tags: ["a", "b"] }, { name: "hall", tags: [] }];
+    for (const version of [4, 5] as const) {
+      assert.deepEqual(decodeBeast2For(Pair, noBackReferences)(encodeBeast2For(Pair, { version })(pair)), pair);
+      assert.deepEqual(decodeBeast2For(ArrayType(Tagged), noBackReferences)(encodeBeast2For(ArrayType(Tagged), { version })(tagged)), tagged);
+    }
+  });
+
+  test("a v4 row named as a type it is not is refused by a decode reading no back-reference", () => {
+    // Field `a`, an Array of String, names row 0, an Array of Integer; `b` names row 1, an Array of String.
+    const Mixed = StructType({ a: ArrayType(StringType), b: Ints });
+    const bytes = v4Blob(Mixed, {
+      strings: ["press"],
+      rows: (typeIndex) => [[TAG_ARRAY, typeIndex(IntegerType), 1, 2], [TAG_ARRAY, typeIndex(StringType), 1, 0]],
+      value: [0, 1],
+    });
+    assert.throws(() => decodeBeast2For(Mixed, noBackReferences)(bytes), /the value table's row 0 is a .*, named as a /);
+  });
+});
