@@ -363,19 +363,27 @@ export interface BrushBar {
 }
 
 /**
- * The bars of a histogram on a track (#1438): every bar one width, the
- * narrowest bucket's between its whole-pixel edges less the gap — 1px, 2px
- * from 8px a bucket — at its slot's start; a short slot's bar, or an end bucket the
- * horizon clips, keeps the gap to the next slot's start. An end bucket sets no
- * width, as the horizon may clip it to a sliver: with no bucket between the two
- * ends, the wider end's does (#1732). Its height is
- * linear to the largest bucket, up to `barMax`, a non-zero bucket's at least
- * 2; a zero draws none.
+ * The bars of a histogram on a track (#1438). The pitch is the narrowest
+ * bucket's between its whole-pixel edges; an end bucket sets none, as the
+ * horizon may clip it to a sliver: with no bucket between the two ends, the
+ * wider end's does (#1732). Where the pitch has room for a bar and its gap —
+ * 1px, 2px from 8px a bucket — every bar is one width, the pitch less the gap,
+ * at its slot's start; a short slot's bar, or an end bucket the horizon clips,
+ * keeps the gap to the next slot's start. A bar's height is linear to the
+ * largest bucket, up to `barMax`, a non-zero bucket's at least 2; a zero draws
+ * none.
+ *
+ * A pitch under 2px has no room for a bar and its gap, and the whole track
+ * then draws flush ({@link flushBars}) — its wider buckets too, as months of
+ * about 2px each do once a February rounds to 1 — so a long horizon on a narrow
+ * track, six years by the week on a tablet's, still draws its outline: with
+ * every bar's width its pitch less the gap, such a track drew none.
  *
  * @param buckets - The buckets, in order along the track
  * @param trackPx - The track's width, px
  * @param barMax - The tallest a bar draws, px
- * @returns The bars, one for each bucket counting anything
+ * @returns The bars, in order along the track: one for each bucket counting anything that has room for one; drawn flush,
+ * one for each run of counting buckets on the same pixels
  */
 export function brushBars(buckets: readonly BrushBucketSpan[], trackPx: number, barMax: number): BrushBar[] {
     if (!(trackPx > 0) || buckets.length === 0) return [];
@@ -390,7 +398,8 @@ export function brushBars(buckets: readonly BrushBucketSpan[], trackPx: number, 
         ? buckets.slice(1, -1).reduce((least, b) => Math.min(least, slot(b)), Infinity)
         : buckets.reduce((most, b) => Math.max(most, slot(b)), 0);
     const gap = pitch >= 8 ? 2 : 1;
-    const width = Math.max(0, pitch - gap);
+    if (pitch - gap < 1) return flushBars(buckets, trackPx, barMax, max);
+    const width = pitch - gap;
     const bars: BrushBar[] = [];
     buckets.forEach((b, index) => {
         if (!(b.count > 0)) return;
@@ -405,16 +414,58 @@ export function brushBars(buckets: readonly BrushBucketSpan[], trackPx: number, 
 }
 
 /**
- * The bucket under the pointer (#1438): the one whose slot holds it, its
+ * The bars of buckets too close for a gap between them: each from its
+ * whole-pixel start to its slot's end, a pixel at least, so the bars stand
+ * flush and the histogram keeps its outline — as a histogram's bars too thin
+ * for their gap draw (ruled 4 Nov 2026). Buckets on the same pixels draw as
+ * one bar over them all, the largest count's: no count is added to another's,
+ * and no bar stands over another. Nothing is drawn past the track's last
+ * pixel: a last bucket the horizon clips to under half a pixel shares that
+ * pixel with the bar before it.
+ *
+ * @param buckets - The buckets, in order along the track
+ * @param trackPx - The track's width, px
+ * @param barMax - The tallest a bar draws, px
+ * @param max - The largest bucket's count, above zero
+ * @returns The bars, in order along the track: one for each run of counting buckets on the same pixels
+ */
+function flushBars(buckets: readonly BrushBucketSpan[], trackPx: number, barMax: number, max: number): BrushBar[] {
+    const last = Math.max(0, Math.ceil(trackPx) - 1);
+    const bars: BrushBar[] = [];
+    buckets.forEach((b, index) => {
+        if (!(b.count > 0)) return;
+        const x = Math.min(Math.round(b.from * trackPx), last);
+        const end = Math.max(x + 1, Math.round(b.to * trackPx));
+        const height = Math.max(2, Math.round((b.count / max) * barMax));
+        const before = bars[bars.length - 1];
+        if (before !== undefined && before.x + before.width > x) {
+            // The bar before already stands on this bucket's pixel: one bar over both, the larger count's — compared by
+            // the counts, as heights a 2px floor rounds alike would keep the smaller.
+            const width = Math.max(before.x + before.width, end) - before.x;
+            bars[bars.length - 1] = b.count > before.count ? { index, x: before.x, width, height, count: b.count } : { ...before, width };
+            return;
+        }
+        bars.push({ index, x, width: end - x, height, count: b.count });
+    });
+    return bars;
+}
+
+/**
+ * The bucket a pointer at `x` is over (#1438): the one whose bar is drawn
+ * there — where buckets share a pixel, the one its bar stands for, so the
+ * hover says the count the bar shows — else the one whose slot holds it, its
  * start in it and its end not.
  *
  * @param x - The pointer, px from the track's left edge
  * @param trackPx - The track's width, px
  * @param buckets - The buckets
+ * @param bars - The bars drawn of them ({@link brushBars}), at their places in px from the track's left edge
  * @returns Its place among the buckets; `undefined` off the track
  */
-export function brushBucketAt(x: number, trackPx: number, buckets: readonly BrushBucketSpan[]): number | undefined {
+export function brushBucketAt(x: number, trackPx: number, buckets: readonly BrushBucketSpan[], bars: readonly BrushBar[] = []): number | undefined {
     if (!(trackPx > 0) || x < 0 || x >= trackPx) return undefined;
+    const bar = bars.find((b) => x >= b.x && x < b.x + b.width);
+    if (bar !== undefined) return bar.index;
     const f = x / trackPx;
     const i = buckets.findIndex((b) => f >= b.from && f < b.to);
     return i < 0 ? undefined : i;

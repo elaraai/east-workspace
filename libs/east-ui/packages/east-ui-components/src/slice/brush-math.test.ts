@@ -359,6 +359,113 @@ describe("brushBars — the histogram's bars on whole pixels (#1438)", () => {
         expect(brushBars([{ from: 0, to: 1, count: 16 }], 320, 28).map((b) => [b.x, b.width])).toEqual([[0, 318]]);
     });
 
+    test("buckets with no room for a bar and its gap draw flush, a pixel at least: a long horizon on a narrow track still draws", () => {
+        // Six years by the week on a tablet's track, 1.29px a week: with each bar its pitch less a 1px gap, none was drawn.
+        const weeks = brushBars(equal(Array.from({ length: 314 }, (_, i) => 1 + (i % 7))), 404, 28);
+        expect(weeks).toHaveLength(314);
+        expect(new Set(weeks.map((b) => b.width))).toEqual(new Set([1, 2]));
+        // Flush: each ends where the next starts, the last at the track's end.
+        for (let i = 0; i + 1 < weeks.length; i++) expect(weeks[i]!.x + weeks[i]!.width).toBe(weeks[i + 1]!.x);
+        expect(weeks[0]!.x).toBe(0);
+        expect(weeks[313]!.x + weeks[313]!.width).toBe(404);
+        // Each its own bucket's height, as before.
+        expect(weeks.slice(0, 7).map((b) => b.height)).toEqual([4, 8, 12, 16, 20, 24, 28]);
+        // Two pixels a bucket still has room for a 1px bar and its gap: drawn apart, as it was.
+        const apart = brushBars(equal(Array.from({ length: 50 }, () => 1)), 100, 28);
+        expect(apart.map((b) => [b.x, b.width]).slice(0, 3)).toEqual([[0, 1], [2, 1], [4, 1]]);
+    });
+
+    test("buckets narrower than a pixel draw one bar a pixel, the tallest of those starting on it, none past the track's end", () => {
+        // Half a pixel a bucket: starts at 0, 0.5, 1, 1.5, 2, 2.5, 3 and 3.5px, on the pixels 0, 1, 1, 2, 2, 3, 3 and — past the end — 3.
+        const dense = brushBars(equal([1, 4, 2, 2, 8, 3, 0, 0]), 4, 28);
+        expect(dense.map((b) => [b.x, b.width, b.count, b.index])).toEqual([[0, 1, 1, 0], [1, 1, 4, 1], [2, 1, 8, 4], [3, 1, 3, 5]]);
+        expect(dense.map((b) => b.height)).toEqual([4, 14, 28, 11]);
+        // The last bucket alone counting: its bar on the track's last pixel, never past it.
+        const end = brushBars(equal([0, 0, 0, 0, 0, 0, 0, 5]), 4, 28);
+        expect(end.map((b) => [b.x, b.width])).toEqual([[3, 1]]);
+    });
+
+    test("buckets on one pixel draw as the largest count's bar, though their heights round alike", () => {
+        // Half a pixel a bucket, the largest 1,000: buckets 1 and 2 share pixel 1, their counts 1 and 3 both 2px tall.
+        const tied = brushBars(equal([1000, 1, 3, 0, 0, 0, 0, 0]), 4, 28);
+        expect(tied.map((b) => [b.x, b.width, b.height, b.count, b.index])).toEqual([[0, 1, 28, 1000, 0], [1, 1, 2, 3, 2]]);
+    });
+
+    test("a last bucket the horizon clips to under half a pixel shares the track's last pixel with the bar reaching it: one bar there, the larger count's", () => {
+        /** Buckets between edges in px on a track `track` wide, their counts given. */
+        const at = (edges: readonly number[], counts: readonly number[], track: number) =>
+            counts.map((count, i) => ({ from: edges[i]! / track, to: edges[i + 1]! / track, count }));
+        // On 4px: 0–1.2, 1.2–2.4, 2.4–3.6, and the last 3.6–4, starting past the track's last pixel. The third's bar runs
+        // over pixels 2 and 3, the last's pixel too.
+        const edges = [0, 1.2, 2.4, 3.6, 4];
+        const larger = brushBars(at(edges, [1, 2, 3, 5], 4), 4, 28);
+        expect(larger.map((b) => [b.x, b.width, b.count, b.index])).toEqual([[0, 1, 1, 0], [1, 1, 2, 1], [2, 2, 5, 3]]);
+        const smaller = brushBars(at(edges, [1, 2, 3, 1], 4), 4, 28);
+        expect(smaller.map((b) => [b.x, b.width, b.count, b.index])).toEqual([[0, 1, 1, 0], [1, 1, 2, 1], [2, 2, 3, 2]]);
+    });
+
+    test("flush bars stand on whole pixels inside the track, none over another, every bucket counting anything under a bar at least as tall: wherever the horizon clips its ends", () => {
+        // Weeks of 1.29px, as six years by the week are on a tablet's track, the first and the last clipped by the horizon.
+        for (let track = 380; track <= 420; track += 1) {
+            for (const head of [0.15, 0.5, 0.85, 1]) {
+                const edges = [0];
+                for (let e = head * 1.29; e < track; e += 1.29) edges.push(e);
+                edges.push(track);
+                const buckets = edges.slice(1).map((to, i) => ({ from: edges[i]! / track, to: to / track, count: (i * 37) % 11 === 0 ? 0 : 1 + ((i * 7) % 13) }));
+                const bars = brushBars(buckets, track, 28);
+                const where = `a ${track}px track, its first week clipped to ${head}`;
+                for (const [i, b] of bars.entries()) {
+                    expect(Number.isInteger(b.x) && Number.isInteger(b.width) && b.width >= 1, where).toBe(true);
+                    expect(b.x >= 0 && b.x + b.width <= track, where).toBe(true);
+                    if (i > 0) expect(bars[i - 1]!.x + bars[i - 1]!.width, where).toBeLessThanOrEqual(b.x);
+                }
+                buckets.forEach((bucket, i) => {
+                    if (bucket.count === 0) return;
+                    const pixel = Math.min(Math.round(bucket.from * track), track - 1);
+                    const bar = bars.find((b) => pixel >= b.x && pixel < b.x + b.width);
+                    expect(bar !== undefined && bar.count >= bucket.count, `${where}: bucket ${i}`).toBe(true);
+                });
+            }
+        }
+    });
+
+    test("where every bucket between the ends has room for a bar and its gap, the bars are those the gap path has always drawn", () => {
+        /** The gap path stated on its own: every bar the pitch less the gap, at its slot's start, inside its slot. */
+        const apart = (buckets: readonly { from: number; to: number; count: number }[], trackPx: number, barMax: number) => {
+            const max = buckets.reduce((m, b) => Math.max(m, b.count), 0);
+            const slot = (b: { from: number; to: number }) => Math.round(b.to * trackPx) - Math.round(b.from * trackPx);
+            const pitch = buckets.length > 2
+                ? buckets.slice(1, -1).reduce((least, b) => Math.min(least, slot(b)), Infinity)
+                : buckets.reduce((most, b) => Math.max(most, slot(b)), 0);
+            const gap = pitch >= 8 ? 2 : 1;
+            const width = Math.max(0, pitch - gap);
+            return buckets.flatMap((b, index) => {
+                const x = Math.round(b.from * trackPx);
+                const w = Math.min(width, Math.round(b.to * trackPx) - x - gap);
+                return b.count > 0 && w > 0 ? [{ index, x, width: w, height: Math.max(2, Math.round((b.count / max) * barMax)), count: b.count }] : [];
+            });
+        };
+        let compared = 0;
+        for (const track of [37, 120, 404, 403, 834, 1100, 1440]) {
+            for (const n of [1, 2, 3, 5, 12, 31, 52, 120, 160, 201, 260, 314, 400, 550, 700]) {
+                for (const [head, tail] of [[1, 1], [0.3, 1], [1, 0.04], [0.5, 0.5]] as const) {
+                    // n buckets, the first and the last clipped by the horizon to a part of one.
+                    const unit = 1 / (n - 2 + head + tail || 1);
+                    const buckets = Array.from({ length: n }, (_, i) => {
+                        const from = i === 0 ? 0 : Math.min(1, (head + i - 1) * unit);
+                        const to = i === n - 1 ? 1 : Math.min(1, (head + i) * unit);
+                        return { from, to, count: (i * 5) % 7 === 3 ? 0 : 1 + ((i * 11) % 17) };
+                    });
+                    const want = apart(buckets, track, 28);
+                    if (want.length === 0) continue;
+                    compared += 1;
+                    expect(brushBars(buckets, track, 28), `${n} buckets on ${track}px, clipped ${head} and ${tail}`).toEqual(want);
+                }
+            }
+        }
+        expect(compared).toBeGreaterThan(100);
+    });
+
     test("no bars on a track with no width, or with nothing counted", () => {
         expect(brushBars(equal([1, 2]), 0, 28)).toEqual([]);
         expect(brushBars(equal([0, 0]), 100, 28)).toEqual([]);
@@ -375,5 +482,18 @@ describe("brushBucketAt — the bucket under the pointer (#1438)", () => {
         expect(brushBucketAt(199, 200, buckets)).toBe(2);
         expect(brushBucketAt(200, 200, buckets)).toBeUndefined();
         expect(brushBucketAt(-1, 200, buckets)).toBeUndefined();
+    });
+
+    test("over a bar, the bucket it is drawn for — where buckets share a pixel, the one whose bar stands there; between bars, the slot's", () => {
+        // Half a pixel a bucket on 4px: pixel 1 draws bucket 1, pixel 2 bucket 4, pixel 3 bucket 5.
+        const dense = [1, 4, 2, 2, 8, 3, 0, 0].map((count, i) => ({ from: i / 8, to: (i + 1) / 8, count }));
+        const drawn = brushBars(dense, 4, 28);
+        expect([0, 1, 1.9, 2, 2.6, 3, 3.9].map((x) => brushBucketAt(x, 4, dense, drawn))).toEqual([0, 1, 1, 4, 4, 5, 5]);
+        // Bars a gap apart: the second bucket starts at 10.4px and its bar at pixel 10, which names it; the gap after
+        // its bar, and a bucket that counts nothing, name the slot that holds the pointer.
+        const apart = [{ from: 0, to: 0.104, count: 2 }, { from: 0.104, to: 0.5, count: 5 }, { from: 0.5, to: 1, count: 0 }];
+        const bars = brushBars(apart, 100, 28);
+        expect(bars.map((b) => [b.x, b.width])).toEqual([[0, 8], [10, 38]]);
+        expect([10, 10.2, 47, 49, 60, 99].map((x) => brushBucketAt(x, 100, apart, bars))).toEqual([1, 1, 1, 1, 2, 2]);
     });
 });
