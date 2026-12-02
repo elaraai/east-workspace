@@ -139,8 +139,15 @@
  * of the rows on screen, from the first down, as the view reports them; the
  * entry the keyboard's focus lands on, or a `focus` request's row's; and the
  * entries a fold or a path stepped through touches — and the window a seek
- * goes to whole; one the driver lets go waits no more, and is made as it is
- * read again. With no row in view as it is pressed, nothing is made in its
+ * goes to whole. While any window waits, the driver keeps every window it has
+ * read, whatever its row budget says (the narrow Groups tab's `keepLoaded`):
+ * a window trimmed before it is made would keep the height its rows made
+ * under the folds before draw at now — short of every row the new folds open
+ * beneath them — and its band would stand at that height until the window is
+ * read again. Once the opening ends the budget trims as before. One the
+ * driver lets go all the same — a new result, a new count — waits no more,
+ * and is made as it is read again. With no row in view as it is pressed,
+ * nothing is made in its
  * click: the view's next report opens what it shows. What stands anew while
  * one runs starts it again: an entry it opened whose rows cut to the folds
  * now stands under them, one whose rows cut back to its window's stands under
@@ -718,6 +725,12 @@ let aheadRows: number | undefined;
 export function setAheadRows(rows: number | undefined): void {
     aheadRows = rows;
 }
+/** The residency policy the tests set for every canvas created after, where one is set and none is given. */
+let testPolicy: ResidencyOptions | undefined;
+/** Read a canvas's paged windows under `policy` — a row budget a test's few rows overrun — or as the canvas does. Test use only. */
+export function setPagingPolicy(policy: ResidencyOptions | undefined): void {
+    testPolicy = policy;
+}
 /** The entries a paged snapshot holds: each one's window, and each window's, in their order — an entry by its key. */
 interface EntryPlaces {
     readonly windowOf: ReadonlyMap<string, number>;
@@ -1241,6 +1254,9 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
     } | undefined;
     // A landing's notification in progress: the windows are read again as it ends, never inside the read that landed.
     let landing = 0;
+    // Whether the narrow Groups tab asks the driver to keep the windows it has read (#1813): kept too while an opening has
+    // windows waiting (#1847, {@link keepNow}).
+    let keepGroups = false;
     // The links focus's family, as last derived: kept while its row and the links hold.
     let family: { key: RowKey; links: PlanRootValue["links"]; family: LinkFamily } | undefined;
 
@@ -1282,7 +1298,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         // Expand all left standing is rest (#1777): every window still to land
         // arrives under it, so the rate follows it.
         restHeightOf: (sk) => (value === undefined ? 0 : skeletonHeight(sk, restUi(declaredGrainOf(value), store.standing), denseOf(value))),
-        policy: options.policy,
+        policy: options.policy ?? testPolicy,
         // A landing's notification: the folds it moved are read under as it ends (#1847).
         onChange: () => landingBatch(() => {
             const landed = paging.getSnapshot();
@@ -1459,8 +1475,12 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
             return fn();
         } finally {
             // The folds the action, or a landing it served, moved: the windows of lean rows read again under them before
-            // anyone is told (#1847) — inside the batch, so what that read lands joins this notification.
-            if (depth === 1 && landing === 0) refold();
+            // anyone is told (#1847) — inside the batch, so what that read lands joins this notification. An opening that
+            // ended lets the driver trim its windows again first, never inside the read that landed.
+            if (depth === 1 && landing === 0) {
+                keepNow();
+                refold();
+            }
             depth -= 1;
             if (depth === 0) {
                 refresh();
@@ -1657,10 +1677,22 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         if (whole.length > 0) openWhole(whole);
     }
 
-    /** The opening let go: whatever still waits is made as it is read again. */
+    /** The opening let go: whatever still waits is made as it is read again. The driver trims its windows again as the
+     *  action ends ({@link keepNow}). */
     function endOpening(): void {
         if (opening?.timer !== undefined) clearTimeout(opening.timer);
         opening = undefined;
+    }
+
+    /**
+     * Whether the driver keeps every window it has read, past its row budget: while the narrow Groups tab asks it to
+     * (#1813), and while an opening has windows waiting (#1847) — a window trimmed before the opening makes it would
+     * keep the height its rows made under the folds before draw at now, short of every row the new folds open beneath
+     * them. Kept from the click that starts an opening, which trims nothing; let go as the action that ends it ends, as
+     * letting go trims at once.
+     */
+    function keepNow(): void {
+        paging.setKeepLoaded(keepGroups || opening !== undefined);
     }
 
     /** The entries of the rows toggled since the folds held, and of the paths stepped through that moved: opened now. */
@@ -1708,6 +1740,8 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         for (const o of p.origin.values()) waiting.set(o.w * p.windowEntries, NONE_OPENED);
         const near = anchor === undefined ? undefined : entryPathOf(anchor)?.[0];
         opening = { waiting, made: new Map(), view: first, near, timer: undefined };
+        // Every window kept until it is made: the heights synced in this click trim none of them.
+        keepNow();
     }
 
     /**
@@ -1855,7 +1889,8 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         }
         const p = paging.getSnapshot();
         const entries = p.windowEntries;
-        // Those the driver let go wait no more: read again, each is made as it is.
+        // Those the driver let go — a new result, a new count: it keeps every window read while one waits — wait no more:
+        // read again, each is made as it is.
         const gone: number[] = [];
         const held: number[] = [];
         for (const at of o.waiting.keys()) (paging.landedAt(at) ? held : gone).push(at / entries);
@@ -2797,7 +2832,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
             });
         },
         setKeepLoaded(keep) {
-            batch(() => paging.setKeepLoaded(keep));
+            batch(() => { keepGroups = keep; });
         },
         jumpToEdge(edge, from) {
             batch(() => {

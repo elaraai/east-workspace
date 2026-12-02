@@ -55,7 +55,7 @@ import { rowKeyOf, type PlanWireBlock, type PlanWireRow } from "../model.js";
 import { setJoinedProbe } from "../root/events.js";
 import { NESTED_EVERY_LEVEL, setNestedAheadProbe, setNestedEveryRow, setNestedPagedProbe, type PlanNestedAhead, type PlanNestedPaged } from "../root/nested.js";
 import { setPlanControllerProbe } from "../canvas.js";
-import { setAheadRows, setThroughWalkProbe, type PlanController } from "../controller/index.js";
+import { setAheadRows, setPagingPolicy, setThroughWalkProbe, type PlanController } from "../controller/index.js";
 import { conflictPlaceOf } from "../use-plan-editing.js";
 import { emulateWindowScroll, scrollStopped } from "../window-scroll.test-utils.js";
 import { patchRecord } from "../../e3-web.test-utils.js";
@@ -1708,6 +1708,84 @@ describe("the level stepper over a lean Plan's windows (#1847)", () => {
         expect(twin.after).toBe(lazy.before);
         // The end the twin's, row for row: what main draws once every read has landed.
         expect(parted([lazy.end], [twin.end])).toEqual([]);
+    }, 900_000);
+
+    test("two levels opened at once with the view off the rows' top, the windows they open first overrunning the row budget: every window held is kept until it is made, so the rows' height once it ends is the twin's — never a window's height drawn from the rows it was made with under every hall folded, which hold no press — and then the budget trims as the twin's does", async () => {
+        onTestFinished(emulateWindowScroll());
+        // A page as tall as every hall folded, so every window is read at rest; then a view a few halls tall.
+        let viewPx = 10_000;
+        const saved = Object.getOwnPropertyDescriptor(window, "innerHeight");
+        Object.defineProperty(window, "innerHeight", { configurable: true, get: () => viewPx });
+        onTestFinished(() => {
+            if (saved !== undefined) Object.defineProperty(window, "innerHeight", saved);
+            else delete (window as { innerHeight?: number }).innerHeight;
+        });
+        // A row budget every hall folded keeps within, and the presses of the halls two levels open overrun.
+        setPagingPolicy({ behind: 0, ahead: 0, rebaseGap: 3, maxRows: 60, evictTo: 0.75 });
+        onTestFinished(() => setPagingPolicy(undefined));
+        const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        onTestFinished(() => errors.mockRestore());
+        const seen: PlanController[] = [];
+        setPlanControllerProbe((controller) => { seen.push(controller); });
+        onTestFinished(() => setPlanControllerProbe(undefined));
+        const windowsHeld = (controller: PlanController) => {
+            const p = controller.getSnapshot().paging;
+            return new Set(p.rows.flatMap((row) => { const w = p.origin.get(row.key)?.w; return w === undefined ? [] : [w]; }));
+        };
+        const flow = async (twin: boolean, storageKey: string) => {
+            setNestedEveryRow(twin);
+            onTestFinished(() => setNestedEveryRow(false));
+            viewPx = 10_000;
+            window.scrollTo({ top: 0 });
+            const view = await h.mount(pageOf({ many: true, entries: 4 }), { storageKey });
+            const c = view.container;
+            await waitFor(() => expect(c.querySelectorAll("[data-plan-group]").length).toBeGreaterThan(0), { timeout: 120_000 });
+            await landedAll();
+            const controller = seen.at(-1)!;
+            const atRest = windowsHeld(controller).size;
+            // A view a few halls tall, a few halls down: the levels keep their place by the hall at the view's top. Presses
+            // picked from the menu, two levels down — rows no window made under every hall folded holds: a window's height
+            // drawn from the rows it held then lacks them.
+            viewPx = 240;
+            act(() => { window.scrollTo({ top: 120 }); });
+            await landedAll();
+            const presses = pickLevel("pick Presses", "Presses");
+            await presses.prepare!(c);
+            const held = windowsHeld(controller);
+            // Each window held as the levels are picked that the driver lets go while the opening runs.
+            const letGo = new Set<number>();
+            const look = () => { const now = windowsHeld(controller); for (const w of held) if (!now.has(w)) letGo.add(w); };
+            act(() => { presses.act(c); });
+            await presses.after!();
+            look();
+            for (let tasks = 0; tasks < 400 && controller.folds().waiting.size > 0; tasks++) {
+                await task();
+                if (controller.folds().waiting.size > 0) look();
+            }
+            await landedAll();
+            const extent = Number(slot(c, "main")!.querySelector("[data-virtual-extent]")!.getAttribute("data-virtual-extent"));
+            const waiting = controller.folds().waiting.size;
+            const stepper = stepperOf(c);
+            // The view taken to the foot: the budget trims the windows at the top behind it.
+            act(() => { toTheFoot(c); });
+            await landedAll();
+            const foot = [...windowsHeld(controller)].sort((a, b) => a - b);
+            view.unmount();
+            return { atRest, extent, foot, waiting, stepper, letGo: [...letGo].sort((a, b) => a - b) };
+        };
+        const lazy = await flow(false, "lazy-level-budget");
+        const twin = await flow(true, "twin-level-budget");
+        // Every window read at rest, every hall folded within the budget.
+        expect([lazy.atRest, twin.atRest]).toEqual([10, 10]);
+        expect(lazy.stepper).toBe("levels: Presses · in on · out on");
+        expect(lazy.waiting).toBe(0);
+        // No window held as the levels were picked let go before the opening made it.
+        expect(lazy.letGo).toEqual([]);
+        // The rows' height once the opening ends: the twin's, whose windows held every row from the first.
+        expect(lazy.extent).toBe(twin.extent);
+        // The budget trims again once it ends, as the twin's does: at the foot, the windows at the top are let go.
+        expect([lazy.foot.includes(0), lazy.foot.length < 10]).toEqual([false, true]);
+        expect([twin.foot.includes(0), twin.foot.length < 10]).toEqual([false, true]);
     }, 900_000);
 
     test("while windows wait to be opened: a level opened, another, one folded, Expand all picked and a data commit heard, the stepper right at each click; unmounted while a level opens, nothing made after; the end the twin's, row for row", async () => {
