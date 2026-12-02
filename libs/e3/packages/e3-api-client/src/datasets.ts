@@ -931,8 +931,9 @@ export const DATASET_BATCH_MAX = 10_000;
  * POST a batch read: its body, beast2 of the batch's request type (e3-types'
  * `DatasetFindKeysRequestType` and its siblings), names what it reads, and a
  * retry sends it again as a GET's is sent — a read changes nothing, so it is
- * safe to — with a refusal raised as a page's is, and a read by runs whose
- * record moved as a {@link RunsHashMismatchError}.
+ * safe to — with a refusal raised as a page's is, carrying its HTTP status
+ * ({@link ApiError.status}), and a read by runs whose record moved as a
+ * {@link RunsHashMismatchError}.
  *
  * @remarks
  * `encodeBeast2For` writes beast2 v5, whose frames it deflates itself, in
@@ -952,7 +953,7 @@ async function postRead(target: string, body: Uint8Array, options: RequestOption
   }, { idempotent: true, retry: options.retry, fetch: options.fetch });
   if (response.ok) return response;
   const text = await response.text();
-  const error = parseErrorBody(text, `http_${response.status}`);
+  const error = parseErrorBody(text, `http_${response.status}`, response.status);
   if (response.status === 401) {
     throw new AuthError(error.details as string ?? 'Authentication required');
   }

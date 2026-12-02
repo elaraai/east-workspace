@@ -33,6 +33,29 @@ export function pagedRevisionKey(workspace: string, path: TreePath): string {
     return `paged:${workspace}:${datasetPathToString(path)}#revision`;
 }
 
+/**
+ * A source's name across its revisions: its dataset and the rows it serves —
+ * what a batch's learned bound is kept by (#1838), as long as the runtime
+ * serves one host: another adapter installed drops every bound learned.
+ *
+ * A joined and a lean binding of one index are named apart (`+join`), as
+ * their channels are, and learn apart: a joined read of rows costs the server
+ * more a row than a lean one — each entry's record read beside it — so a
+ * bound a batch of joined reads learned would ask a lean batch in more parts
+ * than it needs. A key
+ * search asks e3 the same of either (`findKeys` names the index, never the
+ * join), so for batches of key searches, the only batch asked in parts yet,
+ * the two bindings each learn the same bound, each paying its own timeouts.
+ *
+ * @param workspace - The workspace
+ * @param path - The dataset's path
+ * @param selector - The rows the source serves
+ * @returns The source's key
+ */
+export function pagedSourceKey(workspace: string, path: TreePath, selector: PagedSelector): string {
+    return `paged:${workspace}:${datasetPathToString(path)}${selectorKey(selector)}`;
+}
+
 /** The family a window belongs to: its dataset, the rows it serves and its
  *  revision — every window one landed window can answer for (#1217). */
 export function pagedWindowFamily(workspace: string, path: TreePath, revision: string, selector: PagedSelector): string {

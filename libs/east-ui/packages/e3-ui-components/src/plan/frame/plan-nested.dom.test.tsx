@@ -463,9 +463,11 @@ describe("a Plan over paged rows reads their nested series a cell at a time (#14
         const before = askedOf(IN_TIME).length;
         await zoomTo(container, "year");
         const asked = askedOf(IN_TIME).slice(before);
-        // The cells' searches, counted past the cap; then the jobs' month totals, searched and read with the alarms'. (The
-        // view the zoomed rows report at rest is counted after.)
-        expect(asked.slice(0, 3).map((kind) => kind.replace(/\d+/, "n"))).toEqual(["find n", "find n", "runs"]);
+        // The cells' searches, counted past the cap — 1,500 of them, more than one request asks, so three near-equal
+        // requests (#1838); then the jobs' month totals, searched and read with the alarms'. (The view the zoomed rows
+        // report at rest is counted after.)
+        expect(asked.slice(0, 3)).toEqual(["find 500", "find 500", "find 500"]);
+        expect(asked.slice(3, 5).map((kind) => kind.replace(/\d+/, "n"))).toEqual(["find n", "runs"]);
         // A machine's jobs draw as its months booked: no run, and a weight a bucket.
         const row = slot(container, "main")!.querySelector<HTMLElement>(rowAt(entry("presses", "M-10090")))!;
         expect(row.querySelectorAll("[data-run]")).toHaveLength(0);

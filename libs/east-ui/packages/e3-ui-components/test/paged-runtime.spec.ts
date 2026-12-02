@@ -44,13 +44,17 @@ import {
 } from "@elaraai/east";
 import { PagedSourceType, PinnedSourceType, type SeekQueryType } from "@elaraai/east-ui";
 import { MAX_LANDED_SEARCHES, RecordSliceSource, levelRuns, type RecordSlicePlan } from "@elaraai/east-ui/internal";
-import { datasetGetStatus, type DatasetFindQuery } from "@elaraai/e3-api-client";
+import { datasetFindKeys, datasetGetStatus, type DatasetFindQuery, type RetryOptions } from "@elaraai/e3-api-client";
 import { RecordLevelType, datasetRowsType, indexWindowType, type TreePath } from "@elaraai/e3-types";
 import * as ex from "@elaraai/e3-ui/examples/bind/data/data";
 import { batchBodyOf, type E3Request } from "../src/e3-web.test-utils.js";
 import { noise } from "../src/noise.test-utils.js";
 import {
+    BATCH_BOUND,
+    BATCH_IN_FLIGHT,
+    BATCH_TIMEOUTS,
     CUTS_BETWEEN_LOOKS,
+    LONE_GAPS_MS,
     MAX_HELD_PLACEMENTS,
     MAX_RETAINED_CUTS,
     MAX_RETAINED_WINDOWS,
@@ -2192,6 +2196,375 @@ describe("PagedRuntime — what a revision keeps of the searches batches answer 
             setPagedRuntimeProbe(undefined);
         }
         await h.settle();
+    });
+});
+
+describe("PagedRuntime — a batch of more searches than one request asks (#1838)", () => {
+    // A hosted e3 cuts a request off at its time limit, and keeps nothing of it: a batch of searches too large to answer
+    // cold within it is asked in parts, a part cut off is halved, and the source learns how much a request may ask.
+    /** e3's answer to a request its host's time limit cut off. */
+    const TIMED_OUT = { status: 503, type: "timed_out", message: "the request ran past the host's time limit" } as const;
+    /** A gateway's answer to a request it gave up waiting on: a 504, whose code is not e3's. */
+    const GATEWAY = { status: 504, type: "gateway_timeout", message: "the gateway gave up waiting" } as const;
+    /** A 503 that is no timeout: an upstream not ready yet, which a retry of the same request may find ready. */
+    const UNAVAILABLE = { status: 503, type: "service_unavailable", message: "the store is starting" } as const;
+    /** How many keys the counts hold here: `k00000` to `k04095`, each at its own row. */
+    const ROWS = 4_096;
+    const literal = printFor(StringType);
+    const keyAt = (n: number) => `k${String(n).padStart(5, "0")}`;
+    /** Searches of `count` keys from the `from`th, each found at its own row. */
+    const searchesOf = (count: number, from = 0): DatasetFindQuery[] =>
+        Array.from({ length: count }, (_, n) => ({ key: literal(keyAt(from + n)) }));
+    /** What those searches answer at revision `R`, in order. */
+    const answersOf = (count: number, from: number, R: string) =>
+        Array.from({ length: count }, (_, n) => ({ found: true, row: from + n, count: 1, hash: R }));
+    /** The searches of the counts asked so far, a request each. */
+    const asked = () => h.requests("find", "inputs.preview_counts");
+    /** How many searches each request asked, in order. */
+    const sizes = () => asked().map((request) => request.searches.length);
+    /** Whether a request asks the search of the `n`th key. */
+    const asks = (n: number) => (request: E3Request) => finds("inputs.preview_counts")(request)
+        && request.searches.some((search) => "key" in search && search.key === literal(keyAt(n)));
+    /** A runtime that waits no gap before it asks one search again alone, and says each gap it would have waited. */
+    class GapRuntime extends TestPagedRuntime {
+        readonly gaps: number[] = [];
+        protected override wait(ms: number): Promise<void> {
+            this.gaps.push(ms);
+            return Promise.resolve();
+        }
+    }
+    /**
+     * A runtime whose counts, keyed `k00000` to `k04095`, it has looked the revision of up, over e3's paging API —
+     * the client's retry policy `retry` where given — the counts' source, and the API installed.
+     */
+    const counted = async <R extends PagedRuntime>(runtime: R, retry?: RetryOptions) => {
+        await h.write(counts, new SortedMap(Array.from({ length: ROWS }, (_, n) => [keyAt(n), BigInt(n)] as const), keys));
+        const R1 = await hashOf(counts);
+        const { cache } = h.cache();
+        const api = createDefaultPagedApi(h.e3.apiUrl, h.e3.repo, retry === undefined ? h.options : () => ({ ...h.options(), retry }), cache);
+        runtime.initialize(api, h.workspace);
+        handleOf(runtime, KeyedType, countsPath).revision!();
+        await h.settle();
+        const source = runtime.sourceOf(handleOf(runtime, KeyedType, countsPath).id);
+        assert.ok(source !== undefined, "the runtime serves the handle it built");
+        return { R1, runtime, source, api };
+    };
+    /** One reader's run, as a view's: read under tracking, then subscribed to what it read; how often it has heard since, and what lets it go. */
+    const readOnce = <T>(runtime: PagedRuntime, read: () => T) => {
+        runtime.enableTracking();
+        const value = read();
+        let heard = 0;
+        const unsubs = [...runtime.disableTracking().keys()].map((key) => runtime.subscribe(key, () => { heard += 1; }));
+        return { value, heard: () => heard, leave: () => { for (const unsub of unsubs) unsub(); } };
+    };
+
+    test("a batch of as many searches as one request asks is one request: the request the client makes of them, as the runtime always sent it", async () => {
+        const { R1, runtime, source } = await counted(new PagedRuntime());
+        const queries = searchesOf(BATCH_BOUND);
+        assert.equal(runtime.seekAll(source, queries).type, "none");
+        await h.settle();
+        assert.equal(asked().length, 1, "one request");
+        // What the runtime sent before #1838, for a batch of any size: the client's request of every search it does not
+        // hold, pinned, under the options the runtime is given. Made here, through the same fetch, it is logged beside it.
+        await datasetFindKeys(h.e3.apiUrl, h.e3.repo, h.workspace, countsPath, { queries, hash: R1 }, h.options());
+        const [sent, client] = asked();
+        assert.deepEqual([sent!.method, sent!.path, [...sent!.query], sent!.body], [client!.method, client!.path, [...client!.query], client!.body],
+            "the same method, path, query and body, byte for byte");
+        assert.deepEqual(runtime.seekAll(source, queries), some(answersOf(BATCH_BOUND, 0, R1)));
+    });
+
+    test("a batch of twice as many and one is three near-equal requests in the order asked, never more than two in flight, its readers told once, as the last lands, every answer in its place", async () => {
+        const { R1, runtime, source } = await counted(new PagedRuntime());
+        const count = 2 * BATCH_BOUND + 1;
+        const queries = searchesOf(count);
+        const held = h.e3.hold(finds("inputs.preview_counts"));
+        const reader = readOnce(runtime, () => runtime.seekAll(source, queries));
+        assert.equal(reader.value.type, "none");
+        await held.holding;
+        await h.settle();
+        assert.deepEqual([held.held, asked().length], [BATCH_IN_FLIGHT, 2], "two in flight, the third waiting");
+        held.releaseOne();
+        await h.settle();
+        assert.deepEqual([held.held, asked().length], [BATCH_IN_FLIGHT, 3], "the third asked as the first lands");
+        assert.equal(reader.heard(), 0, "no reader is told of a part");
+        assert.equal(runtime.seekAll(source, queries).type, "none", "nor reads one");
+        held.release();
+        await h.settle();
+        assert.equal(reader.heard(), 1, "told once, as the last part lands");
+        assert.deepEqual(sizes(), [342, 342, 341], "near-equal");
+        assert.deepEqual(asked().flatMap((request) => request.searches), queries, "in the order asked, each once");
+        assert.ok(asked().every((request) => request.method === "POST" && request.query.get("hash") === R1), "each pinned to the revision");
+        assert.deepEqual(runtime.seekAll(source, queries), some(answersOf(count, 0, R1)));
+        reader.leave();
+    });
+
+    test("a part the host's time limit cuts off is halved at once, its halves asked before the parts after it, and the parts still to ask are split to the bound it taught, never cut off each for itself; no search answered is asked again; the source's next batch starts from that bound", async () => {
+        const { R1, runtime, source } = await counted(new PagedRuntime());
+        const answers = h.e3.answers(finds("inputs.preview_counts"));
+        h.e3.fail((request) => finds("inputs.preview_counts")(request) && request.searches.length > 200, TIMED_OUT);
+        const count = 2 * BATCH_BOUND + 1;
+        const queries = searchesOf(count);
+        runtime.seekAll(source, queries);
+        await h.settle();
+        assert.deepEqual(runtime.seekAll(source, queries), some(answersOf(count, 0, R1)));
+        assert.deepEqual(sizes(), [342, 342, 171, 171, 171, 171, 171, 170],
+            "the first two parts cut off and halved, their halves asked before the third, which the first timeout split to 171 before it was sent");
+        assert.deepEqual(answers.filter((answer) => answer.status === 503).map((answer) => answer.request.searches.length), [342, 342],
+            "only the parts in flight as the first timeout came back are cut off, each once: the client never asked one again");
+        const answered = answers.filter((answer) => answer.status === 200).flatMap((answer) => answer.request.searches);
+        assert.equal(answered.length, count, "every search answered once");
+        assert.equal(new Set(answered.map((search) => ("key" in search ? search.key : ""))).size, count, "none answered is asked again");
+        // Half a part cut off: 171. The next batch of the source asks no more than that a request.
+        const next = searchesOf(400, 2_000);
+        runtime.seekAll(source, next);
+        await h.settle();
+        assert.deepEqual(sizes().slice(8), [134, 133, 133], "400 searches at 171 a request at most");
+        assert.deepEqual(runtime.seekAll(source, next), some(answersOf(400, 2_000, R1)));
+    });
+
+    test("the source's bound drops no lower than 64: a part of 64 cut off is still halved, but the next batch asks 64 a request", async () => {
+        const { R1, runtime, source } = await counted(new PagedRuntime());
+        const recover = h.e3.fail((request) => finds("inputs.preview_counts")(request) && request.searches.length > 32, TIMED_OUT);
+        const first = searchesOf(128);
+        runtime.seekAll(source, first);
+        await h.settle();
+        assert.deepEqual(sizes(), [128, 64, 64, 32, 32, 32, 32], "halved on below the floor within the batch");
+        assert.deepEqual(runtime.seekAll(source, first), some(answersOf(128, 0, R1)));
+        recover();
+        const next = searchesOf(200, 1_000);
+        runtime.seekAll(source, next);
+        await h.settle();
+        assert.deepEqual(sizes().slice(7), [50, 50, 50, 50], "200 searches at 64 a request at most: never 32");
+        assert.deepEqual(runtime.seekAll(source, next), some(answersOf(200, 1_000, R1)));
+    });
+
+    test("what a source learned stays with its host: the same adapter installed again keeps it, and another starts the next batch at 512 again", async () => {
+        const { R1, runtime, source, api } = await counted(new PagedRuntime());
+        const recover = h.e3.fail((request) => finds("inputs.preview_counts")(request) && request.searches.length > 200, TIMED_OUT);
+        const first = searchesOf(2 * BATCH_BOUND + 1);
+        runtime.seekAll(source, first);
+        await h.settle();
+        assert.deepEqual(runtime.seekAll(source, first), some(answersOf(2 * BATCH_BOUND + 1, 0, R1)), "the source learned 171");
+        recover();
+        // A provider mounting again installs the same adapter: what the source learned stands.
+        runtime.initialize(api, h.workspace);
+        let sent = asked().length;
+        const again = searchesOf(400, 2_000);
+        runtime.seekAll(source, again);
+        await h.settle();
+        assert.deepEqual(sizes().slice(sent), [134, 133, 133], "400 searches at 171 a request at most");
+        // Another adapter installed, as for another server: the runtime starts from nothing, the bound learned too.
+        const { cache } = h.cache();
+        runtime.initialize(createDefaultPagedApi(h.e3.apiUrl, h.e3.repo, h.options, cache), h.workspace);
+        handleOf(runtime, KeyedType, countsPath).revision!();
+        await h.settle();
+        sent = asked().length;
+        const next = searchesOf(400, 3_000);
+        runtime.seekAll(source, next);
+        await h.settle();
+        assert.deepEqual(sizes().slice(sent), [400], "one request: the bound the other adapter's host taught is not this one's");
+        assert.deepEqual(runtime.seekAll(source, next), some(answersOf(400, 3_000, R1)));
+    });
+
+    test("a batch already running sends no part larger than the bound another batch of its source taught meanwhile", async () => {
+        const { R1, runtime, source } = await counted(new PagedRuntime());
+        const later = 4 * BATCH_BOUND;
+        /** Whether a request asks the second batch's searches: from the `later`th key on. */
+        const ofSecond = (request: E3Request) => finds("inputs.preview_counts")(request)
+            && request.searches.every((search) => "key" in search && search.key >= literal(keyAt(later)));
+        // The first batch: four parts of 512, the two in flight held on their way to e3.
+        const first = searchesOf(later);
+        const held = h.e3.hold((request) => finds("inputs.preview_counts")(request) && !ofSecond(request));
+        runtime.seekAll(source, first);
+        await held.holding;
+        await h.settle();
+        assert.deepEqual(sizes(), [BATCH_BOUND, BATCH_BOUND]);
+        // A second batch of the source meanwhile, whose parts of 512 are cut off: the source learns 256.
+        h.e3.fail((request) => ofSecond(request) && request.searches.length > 256, TIMED_OUT);
+        const second = searchesOf(2 * BATCH_BOUND, later);
+        runtime.seekAll(source, second);
+        await h.settle();
+        assert.deepEqual(runtime.seekAll(source, second), some(answersOf(2 * BATCH_BOUND, later, R1)));
+        // The first batch's parts in flight answer: those it sends after hold no more than the bound the second taught.
+        held.release();
+        await h.settle();
+        assert.deepEqual(runtime.seekAll(source, first), some(answersOf(later, 0, R1)));
+        assert.deepEqual(asked().filter((request) => !ofSecond(request)).map((request) => request.searches.length),
+            [512, 512, 256, 256, 256, 256], "its two parts still to ask, each split to 256 before it was sent");
+    });
+
+    test("a 504 is a timeout whatever its code: the client hands it back at once, and its part is halved", async () => {
+        const { R1, runtime, source } = await counted(new PagedRuntime());
+        h.e3.fail((request) => finds("inputs.preview_counts")(request) && request.searches.length > 50, GATEWAY);
+        const queries = searchesOf(100);
+        runtime.seekAll(source, queries);
+        await h.settle();
+        assert.deepEqual(sizes(), [100, 50, 50], "asked once whole, then in halves");
+        assert.deepEqual(runtime.seekAll(source, queries), some(answersOf(100, 0, R1)));
+    });
+
+    test("a 503 that is no timeout is given every attempt the client gives any read, and then fails the batch, never halved; a read after the gap asks again", async () => {
+        // The client's own backoff, at no delay: its attempts are what count.
+        const { R1, runtime, source } = await counted(new TestPagedRuntime(), { baseDelayMs: 0, maxDelayMs: 0 });
+        const recover = h.e3.fail(finds("inputs.preview_counts"), UNAVAILABLE);
+        const queries = searchesOf(100);
+        runtime.seekAll(source, queries);
+        await h.settle();
+        assert.throws(() => runtime.seekAll(source, queries), /inputs\.preview_counts: service_unavailable: the store is starting/);
+        const batch = asked().length;
+        assert.deepEqual(sizes(), Array.from({ length: batch }, () => 100), "the same request every attempt: never halved");
+        // A single search's policy is the client's, as it always was: the batch is asked no fewer times.
+        const seek = handleOf(runtime, KeyedType, countsPath).seek;
+        assert.ok(seek.type === "some");
+        seek.value(variant("prefix", "k0"));
+        await h.settle();
+        assert.equal(asked().length - batch, batch, "as many attempts as a single search's");
+        assert.equal(batch, 4, "the client's four");
+        recover();
+        runtime.clockMs = 5_000;
+        assert.equal(runtime.seekAll(source, queries).type, "none", "asked again after the gap");
+        await h.settle();
+        assert.deepEqual(runtime.seekAll(source, queries), some(answersOf(100, 0, R1)));
+    });
+
+    test("one search the host's time limit cuts off alone is asked again after 2 s, then 4 s, and the third time fails the batch in words naming its path; a read after the gap asks it alone", async () => {
+        const { R1, runtime, source } = await counted(new GapRuntime());
+        const recover = h.e3.fail(asks(3), TIMED_OUT);
+        const queries = searchesOf(4);
+        runtime.seekAll(source, queries);
+        await h.settle();
+        assert.deepEqual(runtime.gaps, [...LONE_GAPS_MS], "after 2 s, then 4 s");
+        assert.deepEqual(sizes(), [4, 2, 2, 1, 1, 1, 1], "halved down to the one search, then it three times");
+        assert.throws(() => runtime.seekAll(source, queries),
+            /: Data\.bindPaged: inputs\.preview_counts: timed_out: key search 4 of 4 timed out 3 times, asked alone: the server could not answer it within its time limit\. It is asked again after the retry gap, or at Retry\.$/);
+        recover();
+        runtime.clockMs = 5_000;
+        assert.equal(runtime.seekAll(source, queries).type, "none", "asked again after the gap");
+        await h.settle();
+        assert.deepEqual(asked().at(-1)!.searches, [queries[3]], "the search still missing alone: the three answered are kept");
+        assert.deepEqual(runtime.seekAll(source, queries), some(answersOf(4, 0, R1)));
+    });
+
+    test("a launch the host has timed out eight times fails, sending no more, and keeps what was answered: the next asks only the rest", async () => {
+        const { R1, runtime, source } = await counted(new GapRuntime());
+        const answers = h.e3.answers(finds("inputs.preview_counts"));
+        // Fifteen parts would time out before every search is answered: 64, its two halves, their four, and their eight.
+        const recover = h.e3.fail((request) => finds("inputs.preview_counts")(request) && request.searches.length > 4, TIMED_OUT);
+        const queries = searchesOf(64);
+        runtime.seekAll(source, queries);
+        await h.settle();
+        assert.throws(() => runtime.seekAll(source, queries),
+            /: Data\.bindPaged: inputs\.preview_counts: timed_out: the server timed out 8 times on 64 key searches, the most one read takes, and no more are sent: what was answered is kept, and the rest is asked again after the retry gap, or at Retry\.$/);
+        const sent = asked().length;
+        const cutOff = answers.filter((answer) => answer.status === 503).length;
+        assert.ok(cutOff >= BATCH_TIMEOUTS && cutOff <= BATCH_TIMEOUTS + BATCH_IN_FLIGHT - 1,
+            `${cutOff} requests cut off: the eight the launch took, and at most the one other in flight as the last came back`);
+        assert.equal(answers.length, sent, "every request sent was answered: none still waits");
+        await h.settle();
+        assert.equal(asked().length, sent, "and no more sent");
+        const answered = new Set(answers.filter((answer) => answer.status === 200).flatMap((answer) => answer.request.searches)
+            .map((search) => ("key" in search ? search.key : "")));
+        assert.ok(answered.size > 0, "some parts were answered before the budget was spent");
+        recover();
+        runtime.clockMs = 5_000;
+        runtime.seekAll(source, queries);
+        await h.settle();
+        assert.deepEqual(asked().slice(sent).flatMap((request) => request.searches),
+            queries.filter((query) => !("key" in query && answered.has(query.key))), "only what was not answered");
+        assert.deepEqual(runtime.seekAll(source, queries), some(answersOf(64, 0, R1)));
+    });
+
+    test("a batch whose last part keeps failing keeps the other parts' answers on its channel, past the searches the revision holds apart from one: the next launch asks only the last part's", async () => {
+        const { R1, runtime, source } = await counted(new TestPagedRuntime());
+        const count = 3 * BATCH_BOUND + 1;
+        const queries = searchesOf(count);
+        // Four parts: 385, 384, 384 and 384 searches. The last fails as e3's store would.
+        const last = count - 384;
+        assert.ok(last > MAX_LANDED_SEARCHES, "more answered than the revision holds apart from a channel");
+        const recover = h.e3.fail(asks(last), DOWN);
+        runtime.seekAll(source, queries);
+        await h.settle();
+        assert.throws(() => runtime.seekAll(source, queries), /inputs\.preview_counts: internal: the store is down/);
+        assert.deepEqual(sizes(), [385, 384, 384, 384]);
+        recover();
+        runtime.clockMs = 5_000;
+        assert.equal(runtime.seekAll(source, queries).type, "none", "asked again after the gap");
+        await h.settle();
+        assert.deepEqual(asked().slice(4).map((request) => request.searches), [queries.slice(last)],
+            "the last part's searches alone: the channel kept every other answer");
+        assert.deepEqual(runtime.seekAll(source, queries), some(answersOf(count, 0, R1)));
+    });
+
+    test("a failed batch its last reader lets go keeps its failure, and lets go what its parts kept: a reader still holding it asks only the rest, one coming back what the revision no longer holds", async () => {
+        const { R1, runtime, source } = await counted(new TestPagedRuntime());
+        const count = 3 * BATCH_BOUND + 1;
+        const queries = searchesOf(count);
+        // Four parts: 385, 384, 384 and 384 searches. The last fails as e3's store would.
+        const last = count - 384;
+        const recover = h.e3.fail(asks(last), DOWN);
+        /** The batch read as a view reads it: its failure caught, to be said. */
+        const read = () => {
+            try {
+                return runtime.seekAll(source, queries);
+            } catch (err) {
+                return err;
+            }
+        };
+        let reader = readOnce(runtime, read);
+        await h.settle();
+        assert.throws(() => runtime.seekAll(source, queries), /inputs\.preview_counts: internal: the store is down/);
+        assert.deepEqual(sizes(), [385, 384, 384, 384]);
+        // Its reader runs again, saying the failure: it lets the batch go and holds it again, in one turn.
+        reader.leave();
+        reader = readOnce(runtime, read);
+        await h.settle();
+        // Read again after the gap, by the reader still holding it: only the rest is asked.
+        runtime.clockMs = 5_000;
+        assert.equal(runtime.seekAll(source, queries).type, "none");
+        await h.settle();
+        assert.deepEqual(asked().slice(4).map((request) => request.searches), [queries.slice(last)], "a reader still holding the batch asks only the rest");
+        // Its reader goes. The failure stays, read within the gap with nothing asked; what the parts kept goes.
+        reader.leave();
+        await h.settle();
+        assert.throws(() => runtime.seekAll(source, queries), /internal: the store is down/);
+        assert.equal(asked().length, 5, "nothing asked inside the gap");
+        recover();
+        runtime.clockMs = 10_000;
+        const again = readOnce(runtime, () => runtime.seekAll(source, queries));
+        assert.equal(again.value.type, "none");
+        await h.settle();
+        const sent = asked().slice(5).flatMap((request) => request.searches);
+        assert.equal(sent.length, count - MAX_LANDED_SEARCHES, "every search the revision does not hold apart from a channel");
+        assert.deepEqual(sent.slice(-384), queries.slice(last), "the last part's among them");
+        assert.deepEqual(runtime.seekAll(source, queries), some(answersOf(count, 0, R1)));
+        again.leave();
+    });
+
+    test("a batch its reader lets go mid-way aborts the parts in flight and sends none still to ask; what had landed stays only where the revision holds searches apart from a channel", async () => {
+        const { R1, runtime, source } = await counted(new PagedRuntime());
+        // Five parts: 410, 410, 410, 410 and 409 searches.
+        const count = 4 * BATCH_BOUND + 1;
+        const queries = searchesOf(count);
+        const held = h.e3.hold(finds("inputs.preview_counts"));
+        const reader = readOnce(runtime, () => runtime.seekAll(source, queries));
+        await held.holding;
+        await h.settle();
+        held.releaseOne();
+        await h.settle();
+        assert.deepEqual([held.held, sizes()], [2, [410, 410, 410]], "the first part landed, the second and third in flight");
+        reader.leave();
+        await h.settle();
+        // One signal a batch: the parts in flight are aborted with it, and wait on e3 no longer.
+        assert.deepEqual([held.held, asked().slice(1).map((request) => request.signal.aborted)], [0, [true, true]], "the parts in flight aborted");
+        held.release();
+        await h.settle();
+        assert.equal(asked().length, 3, "no part still to ask is sent");
+        assert.equal(reader.heard(), 0, "nothing landed for its reader");
+        // Asked again: the channel and what it kept went; the first part's answers are among the revision's searches.
+        assert.equal(runtime.seekAll(source, queries).type, "none");
+        await h.settle();
+        assert.deepEqual(asked().slice(3).flatMap((request) => request.searches), queries.slice(410));
+        assert.deepEqual(runtime.seekAll(source, queries), some(answersOf(count, 0, R1)));
     });
 });
 
