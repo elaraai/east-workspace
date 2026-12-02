@@ -17,7 +17,9 @@
  * issues button counts the warnings a collection hands it — an entry that
  * holds no Save but asks a look, a stored value outside its field's bounds
  * (#1585) — its words saying which are warnings; a press goes to the first
- * issue, else the first warning.
+ * issue, else the first warning. A session with nowhere to save — a reader's
+ * query, which runs and is never saved (east-workspace#1899) — has no Save
+ * (`saves: false`): Undo, Redo and Discard alone.
  *
  * What the session has to say beyond its buttons — an error, a refusal, drafts
  * a reload would lose or could not restore — is its banners' alone
@@ -190,6 +192,12 @@ export interface HistoryBarProps<W> {
      * it. None by default.
      */
     warnings?: readonly { readonly text: string; readonly go: () => void }[] | undefined;
+    /**
+     * Whether the bar has Save. `false` for a session with nowhere to save — a reader's query, which runs and is never
+     * saved (east-workspace#1899): Undo, Redo and Discard alone, in every form, with no Save, no chevron beside it and
+     * nothing in its place. `true` by default.
+     */
+    saves?: boolean | undefined;
 }
 
 /** No warning beside the issues. */
@@ -422,7 +430,7 @@ function AutosavingBar<W>({ choice, ...props }: HistoryBarProps<W> & { choice: A
 /** The bar itself, given its builder's choice of an automatic Save where it keeps one. */
 function Bar<W>({
     session, words, editing, onAction, onIssue, onConflict, conflictItem, conflictValue, where, issueText, buttonsOnly = false, locked = false, phone = false,
-    onOpenIssues, warnings = NO_WARNINGS, autosave,
+    onOpenIssues, warnings = NO_WARNINGS, saves = true, autosave,
 }: HistoryBarProps<W> & { autosave: AutosaveChoice | undefined }) {
     const buttonRecipe = useRecipe({ key: "button" });
     // A phone's Discard asks first (FR8), in the band under the row.
@@ -527,7 +535,7 @@ function Bar<W>({
                 <HistoryButton styles={styles} label={m.discard()} tip={m.discardTip()} icon={faXmark} disabled={discardOff} locked={locked} expanded={askingNow} buttonRef={discardRef}
                     holder={autosave === undefined ? undefined : styles.fits} onClick={() => setAsking(!asking)} />
                 {autosave !== undefined && <MoreControl choice={autosave} held={held} words={words} styles={styles} discardOff={discardOff} locked={locked} onDiscard={() => onAction("discard")} />}
-                {(() => {
+                {saves && (() => {
                     const save = status === "reconciling" && !saving ? <HistoryButton styles={styles} label={m.retryRefresh()} icon={faRotate} disabled={false} locked={locked} onClick={() => onAction("refresh")} />
                         : <HistoryButton styles={styles} label={status === "unknown" ? m.retryRequest() : m.apply()}
                             tip={waiting ? m.applySettleFirst({ n: unsettled, count: words.number(unsettled) }) : saving ? message : held ? m.applyHeld() : stepped ? m.applyStepped() : undefined}
@@ -555,7 +563,7 @@ function Bar<W>({
             <HistoryButton styles={styles} label={m.undo()} tip={m.undoTip()} icon={faArrowRotateLeft} disabled={!session.canUndo && !commitEditor} locked={locked} onClick={() => onAction("undo")} />
             <HistoryButton styles={styles} label={m.redo()} tip={m.redoTip()} icon={faArrowRotateRight} disabled={!session.canRedo} locked={locked} onClick={() => onAction("redo")} />
             <HistoryButton styles={styles} label={m.discard()} tip={m.discardTip()} icon={faXmark} disabled={discardOff} locked={locked} onClick={() => onAction("discard")} />
-            {(() => {
+            {saves && (() => {
                 const save = status === "reconciling" && !saving ? <HistoryButton styles={styles} label={m.retryRefresh()} icon={faRotate} disabled={false} locked={locked} onClick={() => onAction("refresh")} />
                     : <HistoryButton styles={styles} label={status === "unknown" ? m.retryRequest() : m.apply()}
                         tip={waiting ? m.applySettleFirst({ n: unsettled, count: words.number(unsettled) }) : saving ? message : held ? m.applyHeld() : stepped ? m.applyStepped() : undefined}

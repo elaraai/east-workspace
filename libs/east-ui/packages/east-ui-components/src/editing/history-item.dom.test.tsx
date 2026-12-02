@@ -19,6 +19,7 @@ import { Editing } from "@elaraai/east-ui/internal";
 import { system } from "../theme/index.js";
 import { formatters } from "../format/index.js";
 import { Toolbar, type ToolbarItem } from "../toolbar/index.js";
+import { HistoryBar } from "./HistoryBar.js";
 import { historyToolbarItem } from "./history-item.js";
 import { editingMessages, type EditingWords } from "./messages.js";
 import { EditSession } from "./session.js";
@@ -146,4 +147,25 @@ test("an entry beside the issues that holds no Save is counted as a warning, its
     expect(gone).toEqual(["J-1001"]);
     // Its width moves with the warnings: with none, it is measured again.
     expect(historyToolbarItem({ session, words: WORDS, editing: false, onAction: noop, onIssue: noop }).version).not.toBe(item.version);
+});
+
+test("a session with nowhere to save has no Save in any form of the item: Undo, Redo and Discard alone (east-workspace#1899)", () => {
+    row.px = 510;
+    const names = (within: HTMLElement) => [...within.querySelectorAll<HTMLButtonElement>("button")].map((button) => button.getAttribute("aria-label"));
+    const item = historyToolbarItem({ session: editSession(), words: WORDS, editing: false, onAction: noop, onIssue: noop, saves: false });
+    const full = render(<ChakraProvider value={system}><Toolbar items={[item]} /></ChakraProvider>);
+    expect(formOf(full.container)).toBe("full");
+    expect(names(full.container)).toEqual(["0 issues", "Undo", "Redo", "Discard"]);
+    cleanup();
+    // The buttons alone, and a phone's second row, have none either — nor the chevron that would stand beside it.
+    const buttons = render(<ChakraProvider value={system}><HistoryBar session={editSession()} words={WORDS} editing={false} onAction={noop} onIssue={noop} saves={false} buttonsOnly /></ChakraProvider>);
+    expect(names(buttons.container)).toEqual(["Undo", "Redo", "Discard"]);
+    cleanup();
+    const phone = render(<ChakraProvider value={system}><HistoryBar session={editSession()} words={WORDS} editing={false} onAction={noop} onIssue={noop} saves={false} phone /></ChakraProvider>);
+    expect(names(phone.container)).toEqual(["Undo", "Redo", "Discard"]);
+    expect(phone.container.querySelector("[data-history-save], [data-history-autosave]")).toBeNull();
+    cleanup();
+    // Given its Save, as every other session is, the last button is Save.
+    const saving = render(<ChakraProvider value={system}><HistoryBar session={editSession()} words={WORDS} editing={false} onAction={noop} onIssue={noop} buttonsOnly /></ChakraProvider>);
+    expect(names(saving.container)).toEqual(["Undo", "Redo", "Discard", "Save"]);
 });
