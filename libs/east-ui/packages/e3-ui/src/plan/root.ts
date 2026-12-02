@@ -101,7 +101,8 @@ import { PlanNestedType, PlanWalkType, planNestedShaded, planNestedUses } from "
 import { pickRefusal, planSeriesTitles, planShown, type PlanShown } from "./pick.js";
 import { PlanCanDropType } from "./candidate.js";
 import {
-    checkSeries, planLandings, planSeriesWithin, seriesApplyFn, seriesWalkFn, seriesWriteFn, PlanCarriedType, PlanHiddenType, type PlanSeriesInput,
+    checkSeries, planLandings, planSeriesDrawn, planSeriesWithin, seriesApplyFn, seriesWalkFn, seriesWriteFn, PlanCarriedType, PlanHiddenType,
+    type PlanSeriesInput,
 } from "./series.js";
 
 
@@ -658,7 +659,9 @@ export function buildPlanRoot(config: PlanCanvasOptions, extra: ExprType<PlanBlo
             uses,
             rows: windows?.rows ?? ordered.nestedRows(apply, binding.fill.unwrap(), booked, folded, shade),
             refill: windows === undefined ? none : some(windows.refill),
-            lazy: windows === undefined ? none : some({ rows: windows.lazy, series: shownSeries(seriesInput, uses.map((use) => use.series), hidden) }),
+            lazy: windows === undefined ? none : some({
+                rows: windows.lazy, series: shownSeries(seriesInput, uses.map((use) => use.series), hidden), levels: shownLevels(seriesInput, hidden),
+            }),
         } as never, PlanNestedType) as ExprType<PlanNestedType>;
         const sourceType = resolved.collectionType as DictType<EastType, EastType>;
         const entryType = sourceType.value;
@@ -719,6 +722,39 @@ function shownSeries(series: PlanSeriesInput, used: readonly string[], hidden: E
         const off = $.let(hidden ?? East.value(new Set<string>(), PlanHiddenType), PlanHiddenType);
         const read = $.const(chains, DictType(StringType, ArrayType(StringType)));
         return read.filter((_$2, keys) => keys.every((_$3, key) => off.has(key).not())).keys();
+    });
+}
+
+/** Each series drawn at one depth beneath the top: the series whose rows its rows nest under, and the keys that leave it out. */
+const PlanLevelSeriesType = DictType(StringType, StructType({ under: StringType, chain: ArrayType(StringType) }));
+
+/**
+ * The series of each level a canvas's rows stand at beneath the top, as it shows them (#1847): `() → Array<Dict<String,
+ * String>>`, for each depth from 1 down — as the walk counts it, the drawn rows above ({@link planSeriesDrawn}) — each
+ * series whose rows stand there that the canvas does not leave out as it is called, by its key, with the key of the
+ * series whose rows they nest under. A series is left out where what is hidden holds its key, or that of any series it
+ * is nested in. What a canvas whose rows are made a level at a time counts and names the levels it can be open down to
+ * by, before it holds the rows of any of them.
+ *
+ * @param series - The `series` input: a list written in place, each series a builder's
+ * @param hidden - The keys the canvas leaves out, read where it is written: the pick's state, or the list `hidden` gave;
+ *   none where every series shows
+ * @returns The function
+ */
+function shownLevels(series: PlanSeriesInput, hidden: ExprType<PlanHiddenType> | undefined): ExprType<FunctionType<[], ArrayType<DictType<StringType, StringType>>>> {
+    const drawn = planSeriesDrawn(series) ?? new Map<string, never>();
+    const within = planSeriesWithin(series) ?? new Map<string, readonly string[]>();
+    // Each depth from 1: each series drawn there, the series it nests under, and the keys above it with its own.
+    const beneath: Map<string, { under: string; chain: string[] }>[] = [];
+    for (const [key, at] of drawn) {
+        if (at.under === undefined) continue;
+        while (beneath.length < at.depth) beneath.push(new Map());
+        beneath[at.depth - 1]!.set(key, { under: at.under, chain: [...(within.get(key) ?? []), key] });
+    }
+    return East.function([], ArrayType(DictType(StringType, StringType)), ($) => {
+        const off = $.let(hidden ?? East.value(new Set<string>(), PlanHiddenType), PlanHiddenType);
+        const levels = $.const(beneath, ArrayType(PlanLevelSeriesType));
+        return levels.map((_$2, at) => at.filter((_$3, s) => s.chain.every((_$4, key) => off.has(key).not())).map((_$3, s) => s.under));
     });
 }
 

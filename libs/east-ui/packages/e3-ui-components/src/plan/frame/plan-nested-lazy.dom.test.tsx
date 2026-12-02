@@ -23,13 +23,21 @@
  * was made — or, still waiting for Expand all to open it, that window with the
  * rows of each entry it names opened as the seam's `lazy` makes them under the
  * folds now, where that entry's rows stood.
+ *
+ * The toolbar's level stepper over the same rows (#1847, #1853): what it says
+ * after every step, beside what main draws; its levels counted and named as a
+ * whole build's rows give them, at load with every hall folded; each level up
+ * and down and a row toggled by hand against the twin, row for row; a window
+ * read after a level stands; a level changed, Expand all, a data commit and an
+ * unmount while windows wait; a level restored from storage; a hall added under
+ * a level; and a Plan under a section's header, which keeps counting its rows.
  */
 
 import { describe, test, expect, vi, onTestFinished } from "vitest";
 import { fireEvent, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
-    BooleanType, DateTimeType, DictType, East, FloatType, NullType, OptionType, SortedSet, StringType, StructType, VariantType, compareFor,
+    BooleanType, DateTimeType, DictType, East, FloatType, IntegerType, NullType, OptionType, SortedSet, StringType, StructType, VariantType, compareFor,
     encodeBeast2For, equalFor, none, some, variant, type ValueTypeOf,
 } from "@elaraai/east";
 import { Reactive, Slice, State, UIComponentType } from "@elaraai/east-ui/internal";
@@ -38,11 +46,12 @@ import { Data, Plan, Record, Schedule } from "@elaraai/e3-ui/internal";
 import e3 from "@elaraai/e3";
 import { rowKeyOf, type PlanWireBlock, type PlanWireRow } from "../model.js";
 import { setJoinedProbe } from "../root/events.js";
-import { setNestedAheadProbe, setNestedEveryRow, setNestedPagedProbe, type PlanNestedAhead, type PlanNestedPaged } from "../root/nested.js";
+import { NESTED_EVERY_LEVEL, setNestedAheadProbe, setNestedEveryRow, setNestedPagedProbe, type PlanNestedAhead, type PlanNestedPaged } from "../root/nested.js";
 import { setPlanControllerProbe } from "../canvas.js";
 import { setAheadRows, setThroughWalkProbe, type PlanController } from "../controller/index.js";
 import { conflictPlaceOf } from "../use-plan-editing.js";
 import { emulateWindowScroll, scrollStopped } from "../window-scroll.test-utils.js";
+import { patchRecord } from "../../e3-web.test-utils.js";
 import { act, elementKey, entry, horizonLaidOut, planHarness, ribbonWidth, rowAt, settle, slot } from "./harness.test-utils.js";
 
 // ── The records ──────────────────────────────────────────────────────────────
@@ -78,8 +87,11 @@ function shares(seed: number): ValueTypeOf<typeof Hall>["occupancy"] {
     return new Map(Array.from({ length: SPAN_DAYS }, (_x, d) => [new Date(SPAN_FROM + d * DAY), ((seed * 37 + d * 11) % 100) as number] as const)) as never;
 }
 
-/** Three halls — or as many as asked — every one folded as it declares: two lines each, three presses a line, three steps a press. */
-function halls(count = HALLS): ValueTypeOf<typeof Halls> {
+/**
+ * Three halls — or as many as asked — every one folded as it declares: two lines each, three presses a line, three steps
+ * a press, or — `steps` false — none.
+ */
+function halls(count = HALLS, steps = true): ValueTypeOf<typeof Halls> {
     const out = new Map<string, ValueTypeOf<typeof Hall>>();
     for (let h = 0; h < count; h++) {
         const lines = new Map<string, ValueTypeOf<typeof Line>>();
@@ -89,7 +101,7 @@ function halls(count = HALLS): ValueTypeOf<typeof Halls> {
                 const code = pressKey(h, l, p);
                 presses.set(code, {
                     capacity: 1000 + h * 100 + l * 10 + p, utilisation: shares(h * 100 + l * 10 + p),
-                    landing: new Map([[code, { what: variant("press", null), steps: new Map(STEPS.map((step) => [step, {}] as const)) }]]) as never,
+                    landing: new Map([[code, { what: variant("press", null), steps: new Map((steps ? STEPS : []).map((step) => [step, {}] as const)) }]]) as never,
                 });
             }
             lines.set(lineKey(h, l), { name: `Line ${h}.${l}`, occupancy: shares(h * 10 + l), rows: presses as never });
@@ -116,6 +128,55 @@ export const lazyHalls = e3.record("lazy_halls", Halls, {
     indexes: (index) => ({
         lazy_halls_by_name: index.on(["name"]),
         lazy_halls_in_time: index.nestedSeries({
+            collections: {
+                occupancy: index.nestedSeries.values(),
+                lines: index.nestedSeries.rows({
+                    occupancy: index.nestedSeries.values(),
+                    rows: index.nestedSeries.rows({
+                        utilisation: index.nestedSeries.values(),
+                        landing: index.nestedSeries.rows({ steps: index.nestedSeries.rows({}) }),
+                    }),
+                }),
+            },
+            tile: "day",
+            summary: ["week", "month"],
+        }),
+    }),
+    // Another session's door: a hall added while the page shows them.
+    mutations: (mutation) => ({ patch: mutation.patch() }),
+});
+
+/**
+ * The same works, their index keeping each line's subtotal of its presses' utilisation by their mean (#1827): what a
+ * line's strip worked out from its presses is read from, a page at a time, never from its presses' cells.
+ */
+export const lazyHallsRolled = e3.record("lazy_halls_rolled", Halls, {
+    initial: halls(),
+    indexes: (index) => ({
+        lazy_halls_rolled_by_name: index.on(["name"]),
+        lazy_halls_rolled_in_time: index.nestedSeries({
+            collections: {
+                occupancy: index.nestedSeries.values(),
+                lines: index.nestedSeries.rows({
+                    occupancy: index.nestedSeries.values(),
+                    rows: index.nestedSeries.rows({
+                        utilisation: index.nestedSeries.values({ rollup: "mean" }),
+                        landing: index.nestedSeries.rows({ steps: index.nestedSeries.rows({}) }),
+                    }),
+                }),
+            },
+            tile: "day",
+            summary: ["week", "month"],
+        }),
+    }),
+});
+
+/** The same works, no press holding a step: the steps' level is one the series allow and no row fills. */
+export const lazyHallsBare = e3.record("lazy_halls_bare", Halls, {
+    initial: halls(HALLS, false),
+    indexes: (index) => ({
+        lazy_halls_bare_by_name: index.on(["name"]),
+        lazy_halls_bare_in_time: index.nestedSeries({
             collections: {
                 occupancy: index.nestedSeries.values(),
                 lines: index.nestedSeries.rows({
@@ -166,9 +227,11 @@ export const lazyHallsMany = e3.record("lazy_halls_many", Halls, {
             summary: ["week", "month"],
         }),
     }),
+    // Another session's door: a hall added while windows wait.
+    mutations: (mutation) => ({ patch: mutation.patch() }),
 });
 
-const h = planHarness({ "plan/nested-lazy": { lazyHalls, lazyJobs, lazyHallsMany } });
+const h = planHarness({ "plan/nested-lazy": { lazyHalls, lazyJobs, lazyHallsMany, lazyHallsRolled, lazyHallsBare } });
 
 // ── The pages ────────────────────────────────────────────────────────────────
 
@@ -197,11 +260,14 @@ const LINK_TO = { row: STEP_ROW(2, 1, 2, "fold"), run: elementKey("job", jobKey(
  * to one of the last's; with `ui`, its interaction state bound under that key; with `section`, its halls under a
  * section's header, which makes no walk; with `pinned`, its presses drawn as charts, the first line's first pinned, and
  * no jobs; with `many`, the works of {@link MANY_HALLS} halls, with no jobs unless `jobs` says so — the jobs of the
- * first halls'; with `entries`, that many halls a window.
+ * first halls'; with `entries`, that many halls a window; with `lines`, its lines resources whose own rows take a summary
+ * (#1827) — worked out from their presses' strips by their mean (`aggregate`), over the works whose index keeps each
+ * line's subtotal of them, or their own occupancy's cells (`summary`); with `bare`, the works no press of which holds a
+ * step, with no jobs.
  */
 const pageOf = (more: {
     readonly links?: boolean; readonly ui?: string; readonly section?: boolean; readonly pinned?: boolean; readonly many?: boolean;
-    readonly jobs?: boolean; readonly entries?: number;
+    readonly jobs?: boolean; readonly entries?: number; readonly lines?: "aggregate" | "summary"; readonly bare?: boolean;
 } = {}) => ({
     fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
         const record = $.let(Record.bind(lazyJobs, ["patch"]));
@@ -209,10 +275,14 @@ const pageOf = (more: {
         const rows = {
             source: more.many === true
                 ? Data.bindPaged(lazyHallsMany, { indexes: ["lazy_halls_many_by_name", "lazy_halls_many_in_time"] })
-                : Data.bindPaged(lazyHalls, { indexes: ["lazy_halls_by_name", "lazy_halls_in_time"] }),
+                : more.lines === "aggregate"
+                    ? Data.bindPaged(lazyHallsRolled, { indexes: ["lazy_halls_rolled_by_name", "lazy_halls_rolled_in_time"] })
+                    : more.bare === true
+                        ? Data.bindPaged(lazyHallsBare, { indexes: ["lazy_halls_bare_by_name", "lazy_halls_bare_in_time"] })
+                        : Data.bindPaged(lazyHalls, { indexes: ["lazy_halls_by_name", "lazy_halls_in_time"] }),
             fields: { name: { label: "Hall" } },
         };
-        const jobless = more.pinned === true || (more.many === true && more.jobs !== true);
+        const jobless = more.pinned === true || more.bare === true || (more.many === true && more.jobs !== true);
         const slice = $.let(jobless ? Slice.bindRecords(more.many === true ? "plan.nested.lazy.many" : "plan.nested.lazy.pinned", { rows }) : Slice.bindRecords(more.many === true ? "plan.nested.lazy.many.jobs" : "plan.nested.lazy", {
             rows,
             job: {
@@ -230,14 +300,26 @@ const pageOf = (more: {
                 summary: Plan.heatCells(Plan.values("utilisation", (u) => ({ value: some(u) })), share),
                 children: stepsOf(),
             });
+        const lineSeries = more.lines === "aggregate"
+            ? Plan.series.resources(Line, {
+                key: "lines", title: "Lines", label: (line) => line.name, collapsed: true, summaryAggregate: "mean",
+                children: Plan.children("rows", [presses]),
+            })
+            : more.lines === "summary"
+                ? Plan.series.resources(Line, {
+                    key: "lines", title: "Lines", label: (line) => line.name, collapsed: true,
+                    summary: Plan.heatCells(Plan.values("occupancy", (o) => ({ value: some(o) })), share),
+                    children: Plan.children("rows", [presses]),
+                })
+                : Plan.series.group(Line, {
+                    key: "lines", title: "Lines", label: (line) => line.name, collapsed: true,
+                    summary: Plan.heatCells(Plan.values("occupancy", (o) => ({ value: some(o) })), share),
+                    children: Plan.children("rows", [presses]),
+                });
         const hallSeries = Plan.series.group(Hall, {
             key: "halls", title: "Halls", label: (hall) => hall.name, collapsed: (hall) => hall.folded,
             summary: Plan.heatCells(Plan.values("occupancy", (o) => ({ value: some(o) })), share),
-            children: Plan.children("lines", [Plan.series.group(Line, {
-                key: "lines", title: "Lines", label: (line) => line.name, collapsed: true,
-                summary: Plan.heatCells(Plan.values("occupancy", (o) => ({ value: some(o) })), share),
-                children: Plan.children("rows", [presses]),
-            })]),
+            children: Plan.children("lines", [lineSeries]),
         });
         const ui = more.ui !== undefined ? $.let(State.bind([Plan.Types.UiState], more.ui, Plan.uiState())) : undefined;
         return Plan({
@@ -267,17 +349,22 @@ const pageOf = (more: {
 
 // ── What the canvas draws ────────────────────────────────────────────────────
 
-/** Each item main draws, in order: its key, whether it is open, its name and its count — a links focus's others' band's count left out. */
-function drawn(c: HTMLElement, { others = true }: { others?: boolean } = {}): string[] {
+/**
+ * Each item main draws, in order: its key, whether it is open, its name and its count — a links focus's others' band's
+ * count left out — and, with `strips`, a group's strip: each cell by its bucket, its level on the ramp and its words.
+ */
+function drawn(c: HTMLElement, { others = true, strips = false }: { others?: boolean; strips?: boolean } = {}): string[] {
     return [...slot(c, "main")!.querySelectorAll<HTMLElement>("[data-plan-item]")].map((item) => [
         item.getAttribute("data-plan-item"), item.getAttribute("aria-expanded") ?? "",
         item.querySelector('[data-plan-gutter="label"]')?.textContent ?? "",
         !others && item.getAttribute("data-plan-focusband") === "others" ? "" : item.querySelector('[data-plan-gutter="meta"]')?.textContent ?? "",
+        ...(strips ? [`strip [${[...item.querySelectorAll<HTMLElement>("[data-plan-bucket]")]
+            .map((cell) => `${cell.getAttribute("data-plan-bucket")} ${cell.getAttribute("data-level") ?? "-"} ${cell.textContent ?? ""}`).join(", ")}]`] : []),
     ].join(" · "));
 }
 
 /** The same, each with what it draws once its reads have landed: its marks and its cells — and last, the links' ribbons drawn, each by its route. */
-function landed(c: HTMLElement, options: { others?: boolean } = {}): string[] {
+function landed(c: HTMLElement, options: { others?: boolean; strips?: boolean } = {}): string[] {
     const items = [...slot(c, "main")!.querySelectorAll<HTMLElement>("[data-plan-item]")];
     const ribbons = [...slot(c, "main")!.querySelectorAll<SVGElement>("[data-plan-link]")]
         .map((ribbon) => `${ribbon.getAttribute("data-plan-link")} ${ribbon.getAttribute("data-plan-route") ?? ""}`).sort();
@@ -321,17 +408,7 @@ const foldAll = (name: "expand all" | "collapse all"): Step => {
     };
     return {
         name,
-        prepare: async (c) => {
-            const chip = levelsChip(c);
-            if (chip === null) return;
-            act(() => { fireEvent.click(chip); });
-            await vi.waitFor(() => {
-                if (levelsChip(c)?.getAttribute("aria-expanded") !== "true" || levelItems(c).length === 0) throw new Error("the level menu did not open");
-            });
-            // The pointer over the item, which the menu highlights: what its click then picks. No timer runs meanwhile.
-            await userEvent.setup({ delay: null }).hover(itemOf(c)!);
-            await vi.waitFor(() => { if (!itemOf(c)!.hasAttribute("data-highlighted")) throw new Error("the level is not highlighted"); });
-        },
+        prepare: (c) => openLevelMenu(c, itemOf),
         act: (c) => {
             const button = slot(c, "toolbar")!.querySelector<HTMLElement>("[data-plan-fold-all]");
             fireEvent.click(button ?? itemOf(c)!);
@@ -347,6 +424,65 @@ const pressFoldAll = async (c: HTMLElement, name: "expand all" | "collapse all")
     act(() => { step.act(c); });
     await step.after!();
 };
+
+/**
+ * The stepper's level menu opened — where the toolbar draws the stepper — and the pointer over the item `itemOf` finds,
+ * which the menu highlights: what its click then picks. No timer runs meanwhile.
+ */
+async function openLevelMenu(c: HTMLElement, itemOf: (c: HTMLElement) => HTMLElement | undefined): Promise<void> {
+    const chip = levelsChip(c);
+    if (chip === null) return;
+    act(() => { fireEvent.click(chip); });
+    await vi.waitFor(() => {
+        if (levelsChip(c)?.getAttribute("aria-expanded") !== "true" || levelItems(c).length === 0) throw new Error("the level menu did not open");
+    });
+    await userEvent.setup({ delay: null }).hover(itemOf(c)!);
+    await vi.waitFor(() => { if (!itemOf(c)!.hasAttribute("data-highlighted")) throw new Error("the level is not highlighted"); });
+}
+/** The level menu's items' names, in its order. */
+const labelsOf = (c: HTMLElement): string[] => levelItems(c).map((item) => item.textContent ?? "");
+/** The stepper's level menu opened, nothing picked: its items' names. */
+async function levelLabels(c: HTMLElement): Promise<string[]> {
+    act(() => { fireEvent.click(levelsChip(c)!); });
+    await vi.waitFor(() => { if (levelItems(c).length === 0) throw new Error("the level menu did not open"); });
+    return labelsOf(c);
+}
+/**
+ * A level picked by its name from the stepper's menu, the menu opened and the item pressed first, the click its own —
+ * and, given `menus`, the menu's names kept as it opened.
+ */
+const pickLevel = (name: string, label: string, menus?: string[][]): Step => {
+    const itemOf = (c: HTMLElement) => levelItems(c).find((item) => item.textContent === label);
+    return {
+        name,
+        prepare: async (c) => {
+            await openLevelMenu(c, itemOf);
+            menus?.push(labelsOf(c));
+        },
+        act: (c) => { fireEvent.click(itemOf(c)!); },
+        // The menu picks in a microtask of the click's task.
+        after: async () => { await Promise.resolve(); },
+    };
+};
+/** The stepper's Fold a level (`in`) or Open a level (`out`). */
+function levelButtonOf(c: HTMLElement, way: "in" | "out"): HTMLElement {
+    const button = slot(c, "toolbar")!.querySelector<HTMLElement>(`[data-plan-fold-levels] [data-plan-fold-level='${way}']`);
+    if (button === null) throw new Error(`the toolbar draws no stepper's ${way === "in" ? "Fold a level" : "Open a level"}`);
+    return button;
+}
+/** The stepper's Fold a level or Open a level pressed, a click of its own. */
+const level = (name: string, way: "in" | "out"): Step => ({ name, act: (c) => { fireEvent.click(levelButtonOf(c, way)); } });
+/**
+ * What the toolbar's fold control says: the stepper's chip — the level the canvas is open down to — and whether each of
+ * its buttons is off; or, where parents nest less deep, the toggle's label.
+ */
+function stepperOf(c: HTMLElement): string {
+    const chip = levelsChip(c);
+    if (chip === null) return `fold: ${slot(c, "toolbar")!.querySelector("[data-plan-fold-all]")?.getAttribute("aria-label") ?? "none"}`;
+    const buttons = [...chip.closest("[data-plan-fold-levels]")!.querySelectorAll<HTMLElement>("[data-plan-fold-level]")]
+        .map((button) => `${button.getAttribute("data-plan-fold-level")} ${button.getAttribute("aria-disabled") === "true" ? "off" : "on"}`);
+    return `levels: ${chip.textContent ?? ""} · ${buttons.join(" · ")}`;
+}
 
 /** A group's band, by its row: what a click toggles. */
 function groupOf(c: HTMLElement, id: ReturnType<typeof entry>): HTMLElement {
@@ -376,8 +512,33 @@ async function landedAll(): Promise<void> {
  * and reads ahead over them, which the windows under the folds do not hold.
  */
 function tallPage(): void {
+    pageHeight(10_000);
+}
+
+/**
+ * The page scrolled to the rows' foot: the view's top a view above where they end, as the frame lays them out now —
+ * never past them, where a page cannot scroll and the view would show no row.
+ */
+function toTheFoot(c: HTMLElement): void {
+    const extent = Number(slot(c, "main")!.querySelector("[data-virtual-extent]")!.getAttribute("data-virtual-extent"));
+    window.scrollTo({ top: Math.max(0, extent - window.innerHeight) });
+}
+
+/**
+ * The page scrolled to the first rows not read: the view's top where the frame — every item in its flow, from the rows'
+ * top — places the first item that draws no row, below the rows held, each as tall as it says (`data-plan-h`).
+ */
+function toTheUnread(c: HTMLElement): void {
+    const items = [...slot(c, "main")!.querySelector<HTMLElement>("[data-virtual-extent]")!.children] as HTMLElement[];
+    const first = items.findIndex((item) => !(item.getAttribute("data-plan-item") ?? "").startsWith("r:"));
+    if (first <= 0) throw new Error(`no rows held above an item that draws none: ${items.length} items, the first such at ${first}`);
+    window.scrollTo({ top: items.slice(0, first).reduce((px, item) => px + Number(item.getAttribute("data-plan-h")), 0) });
+}
+
+/** A page `px` tall for the test: the view as tall. */
+function pageHeight(px: number): void {
     const saved = Object.getOwnPropertyDescriptor(window, "innerHeight");
-    Object.defineProperty(window, "innerHeight", { configurable: true, get: () => 10_000 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, get: () => px });
     onTestFinished(() => {
         if (saved !== undefined) Object.defineProperty(window, "innerHeight", saved);
         else delete (window as { innerHeight?: number }).innerHeight;
@@ -392,16 +553,19 @@ interface Handed { readonly step: string; readonly paged: PlanNestedPaged; reado
 
 /**
  * Runs a script on a Plan mounted afresh: what it draws at rest, then after each step — in the first commit after the
- * gesture, and once its reads have landed — and every window the wrapper handed on, by the step it was handed in.
+ * gesture, and once its reads have landed — its fold control's words first ({@link stepperOf}), and every window the
+ * wrapper handed on, by the step it was handed in.
  *
  * @param twin - Whether every window is made through the seam's `rows`, as a whole build makes it
  * @param page - The Plan
  * @param steps - The script
  * @param storageKey - Where the Plan keeps its view: each mount's own
- * @param options - Whether a links focus's others' band's count is left out of what is compared
+ * @param options - Whether a links focus's others' band's count is left out of what is compared, whether each group's
+ *   strip is drawn into it, and what to read of the canvas once each step's reads have landed — at rest too
  * @returns What it drew, step by step, and what was handed on
  */
-async function run(twin: boolean, page: ReturnType<typeof pageOf>, steps: readonly Step[], storageKey: string, options: { others?: boolean } = {}) {
+async function run(twin: boolean, page: ReturnType<typeof pageOf>, steps: readonly Step[], storageKey: string,
+    options: { others?: boolean; strips?: boolean; each?: (c: HTMLElement, step: string) => void } = {}) {
     setNestedEveryRow(twin);
     onTestFinished(() => setNestedEveryRow(false));
     const handed: Handed[] = [];
@@ -415,15 +579,17 @@ async function run(twin: boolean, page: ReturnType<typeof pageOf>, steps: readon
     const c = view.container;
     await waitFor(() => expect(c.querySelectorAll("[data-plan-group]").length).toBeGreaterThan(0), { timeout: 120_000 });
     await landedAll();
-    const draws: string[][] = [["rest", ...landed(c, options)]];
+    options.each?.(c, "rest");
+    const draws: string[][] = [["rest", stepperOf(c), ...landed(c, options)]];
     for (const step of steps) {
         await step.prepare?.(c);
         now = step.name;
         act(() => { step.act(c); });
         await step.after?.();
-        draws.push([`${step.name}, first commit`, ...drawn(c, options)]);
+        draws.push([`${step.name}, first commit`, stepperOf(c), ...drawn(c, options)]);
         await landedAll();
-        draws.push([step.name, ...landed(c, options)]);
+        options.each?.(c, step.name);
+        draws.push([step.name, stepperOf(c), ...landed(c, options)]);
     }
     setNestedPagedProbe(undefined);
     return { draws, handed, c, view };
@@ -1143,3 +1309,560 @@ async function opened(twin: boolean, storageKey: string, between?: (on: Between)
     view.unmount();
     return { first, keys, ends: [top, foot], handed, slices, joins, waiting };
 }
+
+// ── The level stepper (#1847, #1853) ─────────────────────────────────────────
+
+/** A row a canvas holds, as its paging says it. */
+type HeldRow = ReturnType<PlanController["getSnapshot"]>["paging"]["rows"][number];
+
+/** The series' titles, as the Plan's root carries them: what the stepper names a level by. */
+const TITLES = new Map([["works", "Works"], ["halls", "Halls"], ["lines", "Lines"], ["presses", "Presses"], ["press_steps", "Steps"]]);
+
+/**
+ * The names a whole build's stepper gives its levels, worked out here from the rows it holds as the stepper's rule has
+ * it (#1853): a parent is a row some row nests under, at the level of how many rows it nests under; each level is named
+ * by the title of the one series its parents belong to, and the last by the one series of the rows beneath the deepest
+ * parents — by none (`undefined`) where they are several.
+ */
+function wholeLevelNames(rows: readonly HeldRow[]): (string | undefined)[] {
+    const parentOf = new Map(rows.flatMap((row) => (row.parent.type === "some" ? [[row.key, row.parent.value] as const] : [])));
+    const depthOf = (key: HeldRow["key"]): number => {
+        let depth = 0;
+        for (let up = parentOf.get(key); up !== undefined; up = parentOf.get(up)) depth += 1;
+        return depth;
+    };
+    const parents = new Set(parentOf.values());
+    let count = 0;
+    for (const key of parents) count = Math.max(count, depthOf(key) + 1);
+    if (count === 0) return [];
+    const series = Array.from({ length: count + 1 }, () => new Set<string>());
+    for (const row of rows) {
+        const beneath = row.parent.type === "some" && parents.has(row.parent.value) && depthOf(row.parent.value) === count - 1;
+        const depth = parents.has(row.key) ? depthOf(row.key) : beneath ? count : undefined;
+        if (depth !== undefined) series[depth]!.add(row.id.value.series);
+    }
+    return series.map((at) => (at.size === 1 ? TITLES.get([...at][0]!) : undefined));
+}
+
+/**
+ * What a canvas holds once a step's reads have landed, read through its controller: its rows, in order; how many windows
+ * still wait to be opened; the rows whose parent it holds in no window of theirs — none, where each window holds its
+ * entries whole: no row's depth is then worked out from rows held elsewhere (`underOf`); and the rows main draws, by key.
+ */
+interface Held {
+    readonly step: string;
+    readonly rows: readonly HeldRow[];
+    readonly waiting: number;
+    readonly apart: readonly string[];
+    readonly shown: ReadonlySet<string>;
+}
+
+/** What reads, into `out`, what a canvas holds after each step, through the controller the probe saw last. */
+const holding = (seen: readonly PlanController[], out: Held[]) => (c: HTMLElement, step: string): void => {
+    const controller = seen.at(-1)!;
+    const paging = controller.getSnapshot().paging;
+    const windowOf = (key: HeldRow["key"]) => paging.origin.get(key)?.w;
+    const keys = new Set(paging.rows.map((row) => row.key));
+    const apart = paging.rows.filter((row) => row.parent.type === "some"
+        && (!keys.has(row.parent.value) || windowOf(row.parent.value) !== windowOf(row.key))).map((row) => row.key);
+    const shown = new Set([...slot(c, "main")!.querySelectorAll<HTMLElement>("[data-plan-item]")]
+        .map((item) => item.getAttribute("data-plan-item") ?? "").filter((item) => item.startsWith("r:")).map((item) => item.slice(2)));
+    out.push({ step, rows: paging.rows, waiting: controller.folds().waiting.size, apart, shown });
+};
+
+/** The rows a lean canvas holds where the twin, holding every row, shows what it shows: each top row, and each row whose parent shows. */
+const standingIn = (twin: Held): string[] => twin.rows.filter((row) => row.parent.type !== "some" || twin.shown.has(row.parent.value)).map((row) => row.key);
+
+/** How many rows the windows were made with in each step, whole or grafted — not what a refill made again of what the cells moved. */
+const madeIn = (handed: readonly Handed[], steps: readonly string[]): number[] => steps.map((step) => handed
+    .filter((one) => one.step === step && (one.paged.how === "whole" || one.paged.how === "grafted")).reduce((n, one) => n + one.paged.built, 0));
+
+/** The series of the rows the windows handed on in a step held, in the order they first stood. */
+const seriesIn = (handed: readonly Handed[], step: string): string[] => [...new Set(handed.filter((one) => one.step === step)
+    .flatMap((one) => one.paged.blocks.flatMap((block) => block.rows.flatMap((row) => (row.id.type === "entry" ? [row.id.value.series] : [])))))];
+
+/** Whether a draw shows a row open: its line's `aria-expanded`, or `undefined` where it draws none. */
+const openIn = (draw: readonly string[], id: ReturnType<typeof entry>): string | undefined =>
+    draw.find((line) => line.startsWith(`r:${keyOf(id)} · `))?.split(" · ")[1];
+
+/** The first window handed on of each offset, in the order they came. */
+const firstOfEach = (handed: readonly Handed[]): Handed[] => [...new Map([...handed].reverse().map((one) => [String(one.paged.offset), one] as const)).values()].reverse();
+
+/** What `promise` gives, or — not given within `ms` — a failure saying what was waited on, never a wait for ever. */
+async function within<T>(promise: Promise<T>, ms: number, what: () => string): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => { reject(new Error(what())); }, ms); });
+    try {
+        return await Promise.race([promise, late]);
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+const sameStanding = equalFor(OptionType(IntegerType));
+/** Whether a window was made under so many levels open. */
+const madeAt = (one: Handed, levels: bigint): boolean => one.paged.folds !== undefined && sameStanding(one.paged.folds.standing, some(levels));
+
+describe("the level stepper over a lean Plan's windows (#1847)", () => {
+    const HALL_0 = entry("halls", hallKey(0));
+    const LINE_1_0 = entry("lines", hallKey(1), lineKey(1, 0));
+    const LINE_2_1 = entry("lines", hallKey(2), lineKey(2, 1));
+    const PRESS_100 = entry("presses", hallKey(1), lineKey(1, 0), pressKey(1, 0, 0));
+
+    test("every hall folded at load, the stepper counts and names its levels as a whole build's rows do; each level up and down, and a row toggled by hand until the next change of level, holds the rows that show and those beneath them as the twin draws them — the walk's depth the page's — a change of level making only the rows that stand", async () => {
+        onTestFinished(emulateWindowScroll());
+        tallPage();
+        const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        onTestFinished(() => errors.mockRestore());
+        const seen: PlanController[] = [];
+        setPlanControllerProbe((controller) => { seen.push(controller); });
+        onTestFinished(() => setPlanControllerProbe(undefined));
+        const menus: string[][] = [];
+        const script: readonly Step[] = [
+            level("open a level", "out"),
+            level("open another level", "out"),
+            toggle("fold hall 0 by hand", HALL_0),
+            toggle("fold line 1.0 by hand", LINE_1_0),
+            level("open every level", "out"),
+            level("fold a level", "in"),
+            toggle("open press 100 by hand", PRESS_100),
+            level("fold a level again", "in"),
+            level("fold another level", "in"),
+            toggle("open line 2.1 by hand", LINE_2_1),
+            level("fold a level once more", "in"),
+            pickLevel("pick Halls", "Halls", menus),
+            pickLevel("pick Presses", "Presses", menus),
+        ];
+        const steps = ["rest", ...script.map((step) => step.name)];
+        const lazyHeld: Held[] = [];
+        const twinHeld: Held[] = [];
+        const lazy = await run(false, pageOf(), script, "lazy-levels", { each: holding(seen, lazyHeld) });
+        lazy.view.unmount();
+        const lazyMenus = menus.splice(0);
+        const twin = await run(true, pageOf(), script, "twin-levels", { each: holding(seen, twinHeld) });
+        twin.view.unmount();
+        // At once after each click and once landed, the stepper and main draw the same.
+        expect(parted(lazy.draws, twin.draws)).toEqual([]);
+        // Every hall folded at load: the stepper, its levels as a whole build's rows count and name them — the twin
+        // holds every row.
+        expect(wholeLevelNames(twinHeld[0]!.rows)).toEqual(["Halls", "Lines", "Presses", "Steps"]);
+        expect(lazyMenus[0]).toEqual(wholeLevelNames(twinHeld[0]!.rows));
+        expect(lazy.draws.filter((draw) => !draw[0]!.endsWith(", first commit")).map((draw) => `${draw[0]}: ${draw[1]}`)).toEqual([
+            "rest: levels: Halls · in off · out on",
+            "open a level: levels: Lines · in on · out on",
+            "open another level: levels: Presses · in on · out on",
+            "fold hall 0 by hand: levels: Presses · in on · out on",
+            "fold line 1.0 by hand: levels: Presses · in on · out on",
+            "open every level: levels: Steps · in on · out off",
+            "fold a level: levels: Presses · in on · out on",
+            "open press 100 by hand: levels: Steps · in on · out off",
+            "fold a level again: levels: Presses · in on · out on",
+            "fold another level: levels: Lines · in on · out on",
+            "open line 2.1 by hand: levels: Presses · in on · out on",
+            "fold a level once more: levels: Lines · in on · out on",
+            "pick Halls: levels: Halls · in off · out on",
+            "pick Presses: levels: Presses · in on · out on",
+        ]);
+        // A row toggled by hand keeps its toggle until the next change of level, which sets every row by its depth.
+        const at = (step: string) => lazy.draws.find((draw) => draw[0] === step)!;
+        expect([
+            openIn(at("fold hall 0 by hand"), HALL_0), openIn(at("fold line 1.0 by hand"), HALL_0), openIn(at("open every level"), HALL_0),
+            openIn(at("open press 100 by hand"), PRESS_100), openIn(at("fold a level again"), PRESS_100),
+            openIn(at("open line 2.1 by hand"), LINE_2_1), openIn(at("fold a level once more"), LINE_2_1),
+        ]).toEqual(["false", "false", "true", "true", "false", "true", "false"]);
+        // At every step, landed: the rows that show and those directly beneath them, as the twin shows them, in its order —
+        // whatever the level a row's depth puts it at, on the page as in the walk, a press's steps beneath its landing,
+        // which draws no row. No window still waits, and every row's parent stands in its own window.
+        expect(lazyHeld.map((one) => `${one.step}: ${one.waiting} waiting, ${one.apart.length} apart`)).toEqual(steps.map((step) => `${step}: 0 waiting, 0 apart`));
+        lazyHeld.forEach((one, i) => expect(one.rows.map((row) => row.key), one.step).toEqual(standingIn(twinHeld[i]!)));
+        // A level opened from every hall folded makes the halls' lines' presses, no row deeper.
+        expect(seriesIn(lazy.handed, "open a level")).toEqual(["halls", "lines", "presses"]);
+        // What each step makes, in rows, on three halls three levels deep: a change of level the rows that stand under
+        // it, a fold by hand the entry it stands in. A level pressed where it already stood makes again each entry
+        // whose toggles it writes otherwise, whether or not its rows then draw otherwise: Presses pressed again ("fold a
+        // level again") names the parents it named before, press 100's toggle the one it writes otherwise, and makes hall
+        // 1 alone; Lines pressed again ("fold a level once more") names only the presses whose steps are held — line
+        // 2.1's — and drops the toggles the last Lines wrote on every other press, so it makes every hall, though halls 0
+        // and 1 draw the same. The twin made every row at load, and nothing since.
+        const made = madeIn(lazy.handed, steps);
+        expect(steps.map((step, i) => `${step}: ${made[i]}`)).toEqual([
+            "rest: 9", "open a level: 27", "open another level: 81", "fold hall 0 by hand: 3", "fold line 1.0 by hand: 18",
+            "open every level: 81", "fold a level: 81", "open press 100 by hand: 27", "fold a level again: 27", "fold another level: 27",
+            "open line 2.1 by hand: 18", "fold a level once more: 27", "pick Halls: 9", "pick Presses: 81",
+        ]);
+        expect(madeIn(twin.handed, steps)).toEqual([81, ...script.map(() => 0)]);
+    }, 900_000);
+
+    test("a window first read after a level stands is made at that level, its rows arriving by their depth: read once, and no window held made again for it; as the twin draws it", async () => {
+        onTestFinished(emulateWindowScroll());
+        // A view a few halls tall: the windows at the foot are not read at rest.
+        pageHeight(240);
+        const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        onTestFinished(() => errors.mockRestore());
+        const seen: PlanController[] = [];
+        setPlanControllerProbe((controller) => { seen.push(controller); });
+        onTestFinished(() => setPlanControllerProbe(undefined));
+        const script: readonly Step[] = [
+            level("open a level", "out"),
+            {
+                name: "scroll to the foot",
+                // The level stands: every window it opened has landed.
+                prepare: async () => {
+                    for (let tasks = 0; tasks < 400 && seen.at(-1)!.folds().waiting.size > 0; tasks++) await task();
+                    await landedAll();
+                },
+                act: toTheFoot,
+            },
+        ];
+        window.scrollTo({ top: 0 });
+        const lazy = await run(false, pageOf({ many: true, entries: 4 }), script, "lazy-after-level");
+        lazy.view.unmount();
+        window.scrollTo({ top: 0 });
+        const twin = await run(true, pageOf({ many: true, entries: 4 }), script, "twin-after-level");
+        twin.view.unmount();
+        // Once each step's reads have landed, the same, row for row. In the click's first commit the stepper says the
+        // same; its rows past the view are left out: the frame draws every row it holds — under 400 of them — and a level
+        // opened, as Expand all does, makes at once only the entries the view shows, the lines of a hall past it drawn
+        // until its turn without the presses beneath them (the frame's tests hold what the view shows in the click).
+        const settled = (draws: readonly (readonly string[])[]) => draws.map((draw) => (draw[0]!.endsWith(", first commit") ? draw.slice(0, 2) : draw));
+        expect(parted(settled(lazy.draws), settled(twin.draws))).toEqual([]);
+        const scrolled = lazy.handed.filter((one) => one.step === "scroll to the foot");
+        const before = new Set(lazy.handed.filter((one) => one.step !== "scroll to the foot").map((one) => String(one.paged.offset)));
+        const fresh = scrolled.filter((one) => !before.has(String(one.paged.offset)));
+        // The windows the view reached only once the level stood: each made whole at once, under one level open, as the
+        // seam's `lazy` makes it whole — and made once.
+        expect(fresh.length).toBeGreaterThan(0);
+        expect(firstOfEach(fresh).map((one) => `${one.paged.offset}: ${one.paged.how}, at 1 ${madeAt(one, 1n)}, ${one.whole}`))
+            .toEqual(firstOfEach(fresh).map((one) => `${one.paged.offset}: whole, at 1 true, true`));
+        const made = (one: Handed) => one.paged.how === "whole" || one.paged.how === "grafted";
+        expect(firstOfEach(fresh).map((one) => `${one.paged.offset}: ${fresh.filter((other) => String(other.paged.offset) === String(one.paged.offset) && made(other)).length}`))
+            .toEqual(firstOfEach(fresh).map((one) => `${one.paged.offset}: 1`));
+        // Nothing else: no window held before made again as the view reached the foot.
+        expect(scrolled.filter((one) => before.has(String(one.paged.offset)) && made(one)).map((one) => `${one.paged.offset} ${one.paged.how}`)).toEqual([]);
+        // The last hall, in a window read at the foot: open by its depth, its lines folded by theirs.
+        const foot = lazy.draws.at(-1)!;
+        expect([openIn(foot, entry("halls", hallKey(9))), openIn(foot, entry("lines", hallKey(9), lineKey(9, 0)))]).toEqual(["true", "false"]);
+    }, 900_000);
+
+    test("Expand all picked from the stepper's menu with the view on rows not read yet, their reads held: the stepper says every level open while the windows wait; the windows read after it made at it; the end the twin's, row for row", async () => {
+        onTestFinished(emulateWindowScroll());
+        pageHeight(240);
+        const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        onTestFinished(() => errors.mockRestore());
+        const seen: PlanController[] = [];
+        setPlanControllerProbe((controller) => { seen.push(controller); });
+        onTestFinished(() => setPlanControllerProbe(undefined));
+        const flow = async (twin: boolean, storageKey: string) => {
+            setNestedEveryRow(twin);
+            onTestFinished(() => setNestedEveryRow(false));
+            const handed: PlanNestedPaged[] = [];
+            setNestedPagedProbe((paged) => { handed.push(paged); });
+            onTestFinished(() => setNestedPagedProbe(undefined));
+            window.scrollTo({ top: 0 });
+            const view = await h.mount(pageOf({ many: true, entries: 4 }), { storageKey });
+            const c = view.container;
+            await waitFor(() => expect(c.querySelectorAll("[data-plan-group]").length).toBeGreaterThan(0), { timeout: 120_000 });
+            await landedAll();
+            const controller = seen.at(-1)!;
+            const held = new Set(controller.getSnapshot().paging.rows.flatMap((row) => { const w = controller.getSnapshot().paging.origin.get(row.key)?.w; return w === undefined ? [] : [w]; }));
+            // Every read of the record held — a nested Plan's window is read by its index's key searches, runs and rows,
+            // never a page of it — and the view taken to the rows past those held: it shows rows not read yet.
+            const reads = h.e3.hold((request) => request.dataset === "records.lazy_halls_many");
+            const asked = h.requests().length;
+            act(() => { toTheUnread(c); });
+            await scrollStopped();
+            await within(reads.holding, 30_000, () => `no read past the windows held was held; asked since the scroll: ${h.requests().slice(asked)
+                .map((request) => `${request.kind} ${request.dataset ?? request.record ?? request.path}`).join(", ")}`);
+            const expand = pickLevel("expand all", "Steps");
+            await expand.prepare!(c);
+            act(() => { expand.act(c); });
+            await expand.after!();
+            const click = { stepper: stepperOf(c), open: controller.openLevels(), waiting: controller.folds().waiting.size > 0 };
+            const from = handed.length;
+            act(() => { reads.release(); });
+            for (let tasks = 0; tasks < 400 && controller.folds().waiting.size > 0; tasks++) await task();
+            await landedAll();
+            const keys = controller.getSnapshot().paging.rows.map((row) => row.key);
+            view.unmount();
+            setNestedPagedProbe(undefined);
+            // The windows the reads held, as each was first handed on once they came.
+            const fresh = [...new Map(handed.slice(from).filter((paged) => !held.has(Math.floor(Number(paged.offset) / 4)))
+                .reverse().map((paged) => [String(paged.offset), paged] as const)).values()].reverse();
+            return { click, keys, fresh };
+        };
+        const lazy = await flow(false, "lazy-unread");
+        const twin = await flow(true, "twin-unread");
+        expect(lazy.click).toEqual({ stepper: "levels: Steps · in on · out off", open: 3, waiting: true });
+        // The windows read once their reads were let go: each made whole under every level open, at once.
+        expect(lazy.fresh.length).toBeGreaterThan(0);
+        expect(lazy.fresh.map((paged) => `${paged.offset}: ${paged.how}, every level ${paged.folds !== undefined && sameStanding(paged.folds.standing, some(NESTED_EVERY_LEVEL))}`))
+            .toEqual(lazy.fresh.map((paged) => `${paged.offset}: whole, every level true`));
+        expect(lazy.keys).toEqual(twin.keys);
+    }, 900_000);
+
+    test("while windows wait to be opened: a level opened, another, one folded, Expand all picked and a data commit heard, the stepper right at each click; unmounted while a level opens, nothing made after; the end the twin's, row for row", async () => {
+        onTestFinished(emulateWindowScroll());
+        const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        onTestFinished(() => errors.mockRestore());
+        setAheadRows(1);
+        onTestFinished(() => setAheadRows(undefined));
+        const seen: PlanController[] = [];
+        setPlanControllerProbe((controller) => { seen.push(controller); });
+        onTestFinished(() => setPlanControllerProbe(undefined));
+        const ADDED = hallKey(MANY_HALLS);
+        const flow = async (twin: boolean, storageKey: string) => {
+            setNestedEveryRow(twin);
+            onTestFinished(() => setNestedEveryRow(false));
+            const wrong: string[] = [];
+            // Whether each window holding the hall another session adds was still waiting as it was handed on.
+            const heard: boolean[] = [];
+            let handed = 0;
+            setNestedPagedProbe((paged) => {
+                handed += 1;
+                if (paged.folds !== undefined) {
+                    const expected = expectedOf(paged);
+                    if (expected === undefined || !blocksEqual(paged.blocks as never, expected as never)) wrong.push(`${paged.how} ${paged.offset}`);
+                }
+                if (paged.blocks.some((block) => block.rows.some((row) => { const of = entryOf(row); return of !== undefined && sameEntry(of, ADDED); }))) heard.push(paged.waiting);
+            });
+            onTestFinished(() => setNestedPagedProbe(undefined));
+            let slices = 0;
+            setNestedAheadProbe(() => { slices += 1; });
+            onTestFinished(() => setNestedAheadProbe(undefined));
+            window.scrollTo({ top: 0 });
+            const view = await h.mount(pageOf({ many: true, entries: ENTRIES }), { storageKey });
+            const c = view.container;
+            await waitFor(() => expect(c.querySelectorAll("[data-plan-group]").length).toBeGreaterThan(0), { timeout: 120_000 });
+            await landedAll();
+            const controller = seen.at(-1)!;
+            const said: string[] = [];
+            const say = (what: string) => { said.push(`${what}: ${stepperOf(c)}, ${controller.folds().waiting.size > 0 ? "waiting" : "none waiting"}`); };
+            const press = (way: "in" | "out") => { act(() => { fireEvent.click(levelButtonOf(c, way)); }); };
+            const pick = async (label: string) => {
+                const step = pickLevel(label, label);
+                await step.prepare!(c);
+                act(() => { step.act(c); });
+                await step.after!();
+            };
+            say("rest");
+            press("out");
+            say("open a level");
+            await task();
+            press("out");
+            say("open another level");
+            await task();
+            press("in");
+            say("fold a level");
+            press("out");
+            say("open it again");
+            await task();
+            await pick("Steps");
+            say("expand all");
+            // Another session adds a hall, which the page hears while the windows wait: its own polls parked meanwhile.
+            const polls = h.e3.hold((request) => request.kind === "status");
+            await patchRecord(h.e3, h.workspace, lazyHallsMany, halls(MANY_HALLS + 1));
+            await act(async () => { polls.release(); });
+            await h.poll();
+            for (let tasks = 0; tasks < 400 && controller.folds().waiting.size > 0; tasks++) await task();
+            await landedAll();
+            say("landed");
+            const keys = controller.getSnapshot().paging.rows.map((row) => row.key);
+            // Collapse all, then a level opened, and unmounted while it opens: nothing made or handed on after.
+            await pick("Halls");
+            press("out");
+            say("open a level, then unmount");
+            const made = { slices, handed };
+            view.unmount();
+            for (let i = 0; i < 5; i++) await task();
+            return { said, keys, wrong, heard, made, after: { slices, handed } };
+        };
+        const lazy = await flow(false, "lazy-level-opening");
+        // The record as it was, for the twin.
+        await h.patch(lazyHallsMany, halls(MANY_HALLS));
+        const twin = await flow(true, "twin-level-opening");
+        expect(lazy.said).toEqual([
+            "rest: levels: Halls · in off · out on, none waiting",
+            "open a level: levels: Lines · in on · out on, waiting",
+            "open another level: levels: Presses · in on · out on, waiting",
+            "fold a level: levels: Lines · in on · out on, none waiting",
+            "open it again: levels: Presses · in on · out on, waiting",
+            "expand all: levels: Steps · in on · out off, waiting",
+            "landed: levels: Steps · in on · out off, none waiting",
+            "open a level, then unmount: levels: Lines · in on · out on, waiting",
+        ]);
+        // The commit heard while the window holding the added hall still waited.
+        expect(lazy.heard).toContain(true);
+        expect(lazy.wrong).toEqual([]);
+        expect(lazy.keys).toEqual(twin.keys);
+        expect(lazy.keys.some((key) => key.includes(ADDED))).toBe(true);
+        expect(lazy.after).toEqual(lazy.made);
+    }, 900_000);
+
+    test("a number of open levels restored from storage: the first windows read are made at that level, and drawn at it, as the twin's are", async () => {
+        onTestFinished(emulateWindowScroll());
+        tallPage();
+        const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        onTestFinished(() => errors.mockRestore());
+        const leave: readonly Step[] = [level("open a level", "out"), level("open another level", "out")];
+        const restored = async (twin: boolean, key: string) => {
+            const left = await run(twin, pageOf(), leave, key);
+            left.view.unmount();
+            const back = await run(twin, pageOf(), [], key);
+            back.view.unmount();
+            return back;
+        };
+        const lazy = await restored(false, "lazy-level-restored");
+        const twin = await restored(true, "twin-level-restored");
+        expect(parted(lazy.draws, twin.draws)).toEqual([]);
+        expect(lazy.draws[0]![1]).toBe("levels: Presses · in on · out on");
+        // Each window made at two levels open from its first read: none made at another level first.
+        expect(lazy.handed.length).toBeGreaterThan(0);
+        expect(lazy.handed.filter((one) => !madeAt(one, 2n)).map((one) => `${one.paged.how} ${one.paged.offset}`)).toEqual([]);
+        expect(firstOfEach(lazy.handed).map((one) => one.paged.how)).toEqual(firstOfEach(lazy.handed).map(() => "whole"));
+        expect(madeIn(lazy.handed, ["rest"])).toEqual([81]);
+    }, 900_000);
+
+    test("a hall another session adds under a level left standing draws open from its first frame, by its depth — never folded first, as it declares — as in the twin", async () => {
+        onTestFinished(emulateWindowScroll());
+        tallPage();
+        const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        onTestFinished(() => errors.mockRestore());
+        const added = entry("halls", hallKey(HALLS));
+        const item = `r:${keyOf(added)}`;
+        // Every frame's word on the added hall's `aria-expanded`: as its item is added, and each change of it, from what.
+        const watching: { observer?: MutationObserver; seen: string[] } = { seen: [] };
+        onTestFinished(() => watching.observer?.disconnect());
+        const watch = (c: HTMLElement) => {
+            watching.observer?.disconnect();
+            watching.observer = new MutationObserver((records) => {
+                for (const record of records) {
+                    if (record.type === "attributes" && record.target instanceof HTMLElement && record.target.getAttribute("data-plan-item") === item) {
+                        watching.seen.push(`${record.oldValue ?? ""} to ${record.target.getAttribute("aria-expanded") ?? ""}`);
+                    }
+                    for (const node of record.addedNodes) {
+                        if (!(node instanceof HTMLElement)) continue;
+                        for (const one of [node, ...node.querySelectorAll<HTMLElement>("[data-plan-item]")]) {
+                            if (one.getAttribute("data-plan-item") === item) watching.seen.push(`added ${one.getAttribute("aria-expanded") ?? ""}`);
+                        }
+                    }
+                }
+            });
+            watching.observer.observe(slot(c, "main")!, { subtree: true, childList: true, attributes: true, attributeFilter: ["aria-expanded"], attributeOldValue: true });
+        };
+        const script: readonly Step[] = [
+            level("open a level", "out"),
+            {
+                name: "another session adds a hall",
+                prepare: async (c) => { watch(c); },
+                act: () => undefined,
+                after: async () => { await h.patch(lazyHalls, halls(HALLS + 1)); },
+            },
+        ];
+        const lazy = await run(false, pageOf(), script, "lazy-added");
+        watching.observer?.disconnect();
+        const lazySeen = watching.seen.splice(0);
+        lazy.view.unmount();
+        // The record as it was, for the twin.
+        await h.patch(lazyHalls, halls());
+        const twin = await run(true, pageOf(), script, "twin-added");
+        watching.observer?.disconnect();
+        const twinSeen = watching.seen.splice(0);
+        twin.view.unmount();
+        expect(parted(lazy.draws, twin.draws)).toEqual([]);
+        expect(openIn(lazy.draws.at(-1)!, added)).toBe("true");
+        // From the frame it is first drawn in, open: no frame draws it folded, as the hall declares it.
+        expect(lazySeen.length).toBeGreaterThan(0);
+        expect(lazySeen.filter((one) => one.includes("false"))).toEqual([]);
+        expect(twinSeen.filter((one) => one.includes("false"))).toEqual([]);
+    }, 900_000);
+
+    test("a level the series allow that no row fills — no press holding a step: the stepper counts and names it, as the series nest; every level open, it says so, Open a level off — never a press that opens nothing — and a level folded and opened again; as the twin draws it", async () => {
+        onTestFinished(emulateWindowScroll());
+        tallPage();
+        const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        onTestFinished(() => errors.mockRestore());
+        const menus: string[][] = [];
+        const script: readonly Step[] = [
+            pickLevel("pick Steps", "Steps", menus),
+            level("fold a level", "in"),
+            level("open a level", "out"),
+        ];
+        const lazy = await run(false, pageOf({ bare: true }), script, "lazy-bare");
+        lazy.view.unmount();
+        const lazyMenus = menus.splice(0);
+        const twin = await run(true, pageOf({ bare: true }), script, "twin-bare");
+        twin.view.unmount();
+        expect(parted(lazy.draws, twin.draws)).toEqual([]);
+        expect(lazyMenus[0]).toEqual(["Halls", "Lines", "Presses", "Steps"]);
+        // Every press open, no row beneath any: every level open, as Expand all left it — the chip at Steps, Open a level
+        // off. A level folded stands at the presses — no row beneath one to fold — and opened again is Expand all.
+        expect(lazy.draws.filter((draw) => !draw[0]!.endsWith(", first commit")).map((draw) => `${draw[0]}: ${draw[1]}`)).toEqual([
+            "rest: levels: Halls · in off · out on",
+            "pick Steps: levels: Steps · in on · out off",
+            "fold a level: levels: Presses · in on · out on",
+            "open a level: levels: Steps · in on · out off",
+        ]);
+    }, 900_000);
+
+    test("a Plan whose halls stand under a section's header — a group above the entries, which no walk makes — holds every row and counts its levels from them, the header's among them", async () => {
+        onTestFinished(emulateWindowScroll());
+        tallPage();
+        const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        onTestFinished(() => errors.mockRestore());
+        const seen: PlanController[] = [];
+        setPlanControllerProbe((controller) => { seen.push(controller); });
+        onTestFinished(() => setPlanControllerProbe(undefined));
+        const handed: PlanNestedPaged[] = [];
+        setNestedPagedProbe((paged) => { handed.push(paged); });
+        onTestFinished(() => setNestedPagedProbe(undefined));
+        const { container: c } = await h.mount(pageOf({ section: true }), { storageKey: "section-levels" });
+        await waitFor(() => expect(c.querySelectorAll("[data-plan-group]").length).toBeGreaterThan(0), { timeout: 120_000 });
+        await landedAll();
+        expect(handed.every((paged) => paged.seam.lazy.type === "none" && paged.folds === undefined)).toBe(true);
+        const rows = seen.at(-1)!.getSnapshot().paging.rows;
+        expect(await levelLabels(c)).toEqual(wholeLevelNames(rows));
+        expect(wholeLevelNames(rows)).toEqual(["Works", "Halls", "Lines", "Presses", "Steps"]);
+    }, 900_000);
+});
+
+// ── A resource whose own row takes a summary (#1827) ─────────────────────────
+
+describe("a resource whose own row takes a summary over a lean Plan's windows (#1827)", () => {
+    const HALL_1 = entry("halls", hallKey(1));
+    const LINE_1_0 = entry("lines", hallKey(1), lineKey(1, 0));
+    /** The cells of a row's strip, as a draw holds them. */
+    const stripIn = (draw: readonly string[], id: ReturnType<typeof entry>): string | undefined =>
+        draw.find((line) => line.startsWith(`r:${keyOf(id)} · `))?.split(" · ").at(-1);
+
+    for (const lines of ["aggregate", "summary"] as const) {
+        test(`its strip ${lines === "aggregate" ? "worked out from the rows beneath it by `summaryAggregate`" : "given by `summary`"}: folded, the twin's — its presses never made beneath a line that only shows — and opened, the twin's rows`, async () => {
+            onTestFinished(emulateWindowScroll());
+            tallPage();
+            const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+            onTestFinished(() => errors.mockRestore());
+            const script: readonly Step[] = [
+                toggle("open hall 1", HALL_1),
+                toggle("open line 1.0", LINE_1_0),
+                toggle("close line 1.0", LINE_1_0),
+                foldAll("expand all"),
+                foldAll("collapse all"),
+                toggle("open hall 1 again", HALL_1),
+            ];
+            const lazy = await run(false, pageOf({ lines }), script, `lazy-lines-${lines}`, { strips: true });
+            lazy.view.unmount();
+            const twin = await run(true, pageOf({ lines }), script, `twin-lines-${lines}`, { strips: true });
+            twin.view.unmount();
+            // At once after each click and once landed, every row and every strip as the twin draws them.
+            expect(parted(lazy.draws, twin.draws)).toEqual([]);
+            // A line folded under its hall opened draws a strip of cells once its reads have landed — in the click's first
+            // commit, its cells not yet read, it draws none, as the twin's: the strips compared are drawn.
+            const at = (step: string) => lazy.draws.find((draw) => draw[0] === step)!;
+            for (const step of ["open hall 1", "close line 1.0", "open hall 1 again"]) {
+                expect(stripIn(at(step), LINE_1_0), step).toMatch(/^strip \[.+\]$/);
+            }
+            // Folded at rest, under its hall folded, a line is not made beneath it; its hall opened makes its lines, and
+            // beneath each line only what shows or derives from it.
+            expect(madeIn(lazy.handed, ["rest"])).toEqual([9]);
+        }, 900_000);
+    }
+});

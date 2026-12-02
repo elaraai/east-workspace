@@ -104,8 +104,10 @@
  * of it runs for a Plan whose seam carries no `lazy`, nor below 480px, where
  * the narrow layout's cards walk every row a group nests.
  *
- * Expand all left standing anew opens the windows an entry at a time
- * (`waiting`): every window held waits, keeping the rows it was made under,
+ * Expand all, or a number of open levels greater than what stood, left
+ * standing anew opens the windows an entry at a time (`waiting`) — the one
+ * mechanism, the two differing only in the folds the rows are made under:
+ * every window held waits, keeping the rows it was made under,
  * and in the click's own batch only the entries the view shows are opened —
  * from the anchor's down until the rows made fill the view and the overscan
  * its frame mounts below it, and the one above while those above it do not
@@ -128,13 +130,26 @@
  * entries a fold or a path stepped through touches — and the window a seek
  * goes to whole; one the driver lets go waits no more, and is made as it is
  * read again. With no row in view as Expand all is pressed, nothing is made
- * in its click: the view's next report opens what it shows. Collapse all ends
- * it: every row it shows is held.
+ * in its click: the view's next report opens what it shows. Collapse all, or a
+ * number of open levels fewer than what stood, ends it: every row it shows is
+ * held, made at once.
+ *
+ * The levels the toolbar's stepper counts and names over lean rows are the
+ * series' (#1847): the rows held are only those that show and those directly
+ * beneath them, so the parents they name are not every level the canvas can be
+ * open down to. The seam says, as it is asked, which series stand at each depth
+ * beneath the top — as the walk counts a depth, the drawn rows above — and
+ * under which series, leaving out those the viewer hides (`lazy.levels`): the
+ * levels are those, named by their series as the rows held name them. Where
+ * every level the rows held show is open and the series nest deeper, the
+ * deeper levels are as what stands has them: a window waiting holds its rows
+ * as made before, their parents a level short, and a level the series allow
+ * may be one no row fills.
  *
  * @packageDocumentation
  */
 
-import { ArrayType, StringType, equalFor, none, printFor, some, type ValueTypeOf } from "@elaraai/east";
+import { ArrayType, DictType, StringType, equalFor, none, printFor, some, type ValueTypeOf } from "@elaraai/east";
 import { Plan } from "@elaraai/e3-ui/internal";
 import { getSomeorUndefined } from "@elaraai/east-ui-components";
 import type { PlanElementRefValue, PlanElementResolver } from "../context.js";
@@ -386,7 +401,8 @@ export interface PlanController {
      * How many levels of parents the canvas has: one more than the deepest
      * parent's depth among the rows it holds (a top-level parent's is 0), so it
      * may grow as deeper parents are read. Nothing more of the record is read
-     * for it.
+     * for it. Over lean rows (#1847), the levels its series nest to, as the
+     * seam says the canvas shows them (see the module docs).
      *
      * @returns The number of levels; 0 with no parent
      */
@@ -397,7 +413,8 @@ export interface PlanController {
      * rows' with every parent folded, then each level a fold opens, and last
      * the rows beneath the deepest parents. A depth holding parents is named
      * by the one series they belong to, the last by the one series the rows
-     * there belong to.
+     * there belong to. Over lean rows (#1847), by the series that stand at each
+     * depth, as the seam says.
      *
      * @returns One entry a number of open levels, from none to
      *   {@link PlanController.levelCount} — `undefined` where the rows belong
@@ -408,7 +425,11 @@ export interface PlanController {
      * How many levels are open, as the rows held show them: one more than the
      * depth of the deepest parent that is open with every parent above it open
      * — 0 when every parent is folded, {@link PlanController.levelCount} when
-     * every one is open.
+     * every one is open. Over lean rows (#1847), where every level the rows held
+     * show is open and the series nest deeper — a window waiting to be opened, a
+     * level no row fills — those are as what stands has them: a number of open
+     * levels by their depths, Collapse all folded, Expand all open, and open
+     * with nothing standing.
      *
      * @returns The number of open levels
      */
@@ -769,6 +790,14 @@ function depthIn(key: RowKey, parents: ReadonlyMap<RowKey, RowKey>): number {
     for (let up = parents.get(key); up !== undefined && depth < parents.size; up = parents.get(up)) depth += 1;
     return depth;
 }
+/** How many levels of parents what stands opens (#1847): none for Collapse all, or with nothing standing; every one for Expand all. */
+function levelsStood(standing: PlanStanding): number {
+    return standing === false ? Number.POSITIVE_INFINITY : typeof standing === "number" ? standing : 0;
+}
+/** The series at each depth beneath the top, as the seam says it (`lazy.levels`, #1847): each by its key, with the series it nests under. */
+const BeneathType = ArrayType(DictType(StringType, StringType));
+/** Whether two readings of the series at each depth beneath the top say the same. */
+const sameBeneath = equalFor(BeneathType);
 function hasCollapsedAncestor(key: RowKey, parents: ReadonlyMap<RowKey, RowKey>, collapsed: ReadonlySet<RowKey>): boolean {
     let cur = parents.get(key);
     let steps = 0;
@@ -943,8 +972,12 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
     let words: PlanWords = PLAN_WORDS;
     // Live reader returning the root group/row currently first in view before bulk folding (#1817), and the view's height.
     let readFoldAnchor: (() => PlanFoldAnchor | undefined) | undefined;
-    // How many levels were open when last asked, and the rows, folds and grain it was worked out from.
-    let openLevelsAt: { rows: readonly PlanRowValue[]; collapsed: ReadonlySet<RowKey>; grain: PlanGrain; open: number } | undefined;
+    // How many levels were open when last asked, and the rows, folds, grain, levels and standing it was worked out from.
+    let openLevelsAt: {
+        rows: readonly PlanRowValue[]; collapsed: ReadonlySet<RowKey>; grain: PlanGrain; count: number; standing: PlanStanding; open: number;
+    } | undefined;
+    // The levels lean rows' series nest to as the seam last said them, and what it said (#1847).
+    let nestedLevelsAt: { beneath: ValueTypeOf<typeof BeneathType>; levels: Pick<PlanLevels, "count" | "series"> } | undefined;
     // The snapshot of the paged source's data the canvas last showed (#821, #1199).
     let pagingSnapshot: string | undefined;
     // What storage holds — compared before every write, so nothing is written
@@ -1231,6 +1264,38 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
      *  draws its wide layout. */
     function lazyRows(): boolean {
         return value !== undefined && value.nested.type === "some" && value.nested.value.lazy.type === "some" && (options.wide?.() ?? true);
+    }
+
+    /**
+     * How many levels of parents the canvas has, and the series of each level it can be open down to (see the module
+     * docs): over lean rows, the levels their series nest to as the seam says it shows them as it is asked — at each depth
+     * beneath the top, the series that stand there, by the series they nest under: the parents at a depth are the rows of
+     * those, and the levels as many as the deepest depth a series shows at — the same object while it says the same; else
+     * the rows held's.
+     */
+    function levelsNow(): Pick<PlanLevels, "count" | "series"> {
+        const seam = value?.nested.type === "some" ? value.nested.value.lazy : undefined;
+        if (seam?.type !== "some" || !lazyRows()) return levelsOf(rows());
+        const beneath = seam.value.levels();
+        const held = nestedLevelsAt;
+        if (held !== undefined && sameBeneath(held.beneath, beneath)) return held.levels;
+        let count = 0;
+        beneath.forEach((at, i) => { if (at.size > 0) count = i + 1; });
+        // The one series of some, or none where they are several.
+        const one = (keys: Iterable<string>): string | undefined => {
+            let only: string | undefined;
+            for (const key of keys) {
+                if (only === undefined) only = key;
+                else if (!sameSeries(only, key)) return undefined;
+            }
+            return only;
+        };
+        // A depth holding parents is named by the series they belong to, the one the rows beneath it nest under; the last
+        // by the series the rows beneath the deepest parents belong to.
+        const series = count === 0 ? [] : [...beneath.slice(0, count).map((at) => one(at.values())), one(beneath[count - 1]!.keys())];
+        const levels = { count, series };
+        nestedLevelsAt = { beneath, levels };
+        return levels;
     }
 
     /** A path and every path above it, each as East prints it, beside its keys: what the walk steps beneath. */
@@ -1703,13 +1768,15 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
             const was = store.standing;
             step(e);
             persistToggles();
-            // Expand all left standing anew over lean rows opens the windows an entry at a time: those the view shows
-            // now, the rest made ahead a slice a task (#1847) — and, with no row in view, nothing now: the view's next
-            // report opens what it shows. Expand all pressed again while that runs leaves it running, the view filled
-            // again under the folds as they now stand. Collapse all holds every row it shows: each window made at once.
-            const expanding = e.t === "groups.set" && !e.collapsed;
-            if (!expanding || was !== false) endOpening();
-            if (expanding && was !== false && lazyRows()) startOpening(anchorOrigin?.w, anchorKey);
+            // What stands opening more levels than stood — Expand all, or a number of open levels raised — over lean rows
+            // opens the windows an entry at a time: those the view shows now, the rest made ahead a slice a task (#1847)
+            // — and, with no row in view, nothing now: the view's next report opens what it shows. The same pressed again
+            // while that runs leaves it running, the view filled again under the folds as they now stand. Fewer —
+            // Collapse all, a level folded — holds every row it shows: each window made at once.
+            if (store.standing !== was) {
+                endOpening();
+                if (levelsStood(store.standing) > levelsStood(was) && lazyRows()) startOpening(anchorOrigin?.w, anchorKey);
+            }
             // What now stands made again under it, before the heights follow (#1847): the view's entries opened first,
             // so the windows are read again with the first of them, not once more before it.
             if (opening !== undefined && view !== undefined) fillView(anchorKey, view.viewPx);
@@ -2168,17 +2235,21 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
             return true;
         },
         setGroupsCollapsed,
-        levelCount: () => levelsOf(rows()).count,
+        levelCount: () => levelsNow().count,
         levelNames() {
             const titles = value?.seriesTitles;
-            return levelsOf(rows()).series.map((series) => (series === undefined ? undefined : titles?.get(series)));
+            return levelsNow().series.map((series) => (series === undefined ? undefined : titles?.get(series)));
         },
         openLevels() {
             const current = rows();
             const { collapsed, grain } = store.ui;
-            // The toolbar asks as each action ends: worked out again only as the rows or their folds move.
+            // The levels there are: over lean rows, as many as their series nest to (#1847).
+            const known = levelsNow().count;
+            const standing = store.standing;
+            // The toolbar asks as each action ends: worked out again only as the rows, their folds or their levels move.
             const held = openLevelsAt;
-            if (held !== undefined && held.rows === current && held.collapsed === collapsed && held.grain === grain) return held.open;
+            if (held !== undefined && held.rows === current && held.collapsed === collapsed && held.grain === grain
+                && held.count === known && held.standing === standing) return held.open;
             let open = 0;
             if (grain !== "group") {
                 const { depths, count } = levelsOf(current);
@@ -2188,12 +2259,21 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
                     // Every level open: none deeper to find.
                     if (open === count) break;
                 }
+                // Every level the rows held show is open, and the series nest deeper (#1847): a window waiting to be opened
+                // holds its rows as made before, their parents a level short; and a level the series allow may be one no
+                // row fills. Those levels are as what stands has them — a number of open levels by their depths, Collapse
+                // all folded, Expand all open, and open with nothing standing. With no parent held, the rows say nothing.
+                if (count > 0 && open === count && count < known) {
+                    if (typeof standing === "number") open = Math.max(count, Math.min(standing, known));
+                    else if (standing !== true) open = known;
+                }
             }
-            openLevelsAt = { rows: current, collapsed, grain, open };
+            openLevelsAt = { rows: current, collapsed, grain, count: known, standing, open };
             return open;
         },
         setOpenLevels(open) {
-            const { depths, count } = levelsOf(rows());
+            // How many there are: over lean rows, as many as their series nest to (#1847).
+            const { count } = levelsNow();
             // No more than the levels there are: none open is Collapse all, every one open Expand all.
             if (open <= 0 || open >= count) {
                 setGroupsCollapsed(open <= 0);
@@ -2201,6 +2281,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
             }
             // The parents held, by their depths. A parent not held — its depth unknown — loses its toggle, and arrives
             // by its depth when it is read (`groups.levels`). Changing a fold never reads the rest of the record.
+            const { depths } = levelsOf(rows());
             foldGroups({ t: "groups.levels", keys: [...depths.keys()], depths, open });
         },
         setFoldAnchorReader(reader) {

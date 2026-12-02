@@ -211,7 +211,10 @@ the list), the canvas makes them by it, each series' row functions held once,
 and the seam carries a window's rows a refill names and those under the page's
 folds (`lazy`): a row made where the row above it shows, the page steps through
 its path or a series that can pin a row stands beneath it, and a row deriving
-from the rows beneath it with its whole subtree. A drafted row is read
+from the rows beneath it with its whole subtree — and, for the toolbar's level
+stepper, the series drawn at each depth by the series each nests under
+(`lazy.levels`, `planSeriesDrawn`), so the canvas counts and names its levels
+from no row. A drafted row is read
 whole; Save restates each listed collection's change by key
 (`src/plan/nested-patch.ts`). The Plan's
 `plan-nested` example (#1439, `planNestedAll` in

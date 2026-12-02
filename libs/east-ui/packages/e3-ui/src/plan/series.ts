@@ -5421,6 +5421,44 @@ export function planSeriesWithin(series: unknown): ReadonlyMap<string, readonly 
     return within;
 }
 
+/** Where a series' rows stand on the canvas ({@link planSeriesDrawn}). */
+export interface PlanSeriesDrawn {
+    /** How many drawn rows stand above its rows: a top series' rows' is 0. */
+    readonly depth: number;
+    /** The key of the series whose rows its rows nest under; `undefined` at the top. */
+    readonly under: string | undefined;
+}
+
+/**
+ * Where each series of a list's tree draws its rows (#1847), by its key: how many drawn rows stand above them, and the
+ * series whose rows they nest under — the level a canvas whose rows are made a level at a time counts them at before it
+ * holds them. The walk's own rule ({@link seriesWalkFn}, each series' walker): a series that draws a row makes it where
+ * the walk stands and walks the series it nests a level down, beneath that row; a `kinds` block, which deals its entries
+ * out among its cases, and a case that draws no row of its own (`row: false`) walk the series they nest where they stand,
+ * under the row above them. A series that draws no row is not listed. Read where the list makes its rows by one walk:
+ * no other holds the series a walk cannot make (a tree, a `views`, a `section`, hand-built rows).
+ *
+ * @param series - The `series` input
+ * @returns Each series that draws a row, by its key; `undefined` for an East expression list, or one holding a series no
+ *   `Plan.series.*` builder made in place, whose series are not known until it runs
+ * @internal
+ */
+export function planSeriesDrawn(series: unknown): ReadonlyMap<string, PlanSeriesDrawn> | undefined {
+    if (!Array.isArray(series)) return undefined;
+    const drawn = new Map<string, PlanSeriesDrawn>();
+    const walk = (spec: PlanSeriesSpec, depth: number, under: string | undefined): void => {
+        const draws = spec.arm !== "kinds" && spec.landing?.row !== false;
+        if (draws) drawn.set(spec.key, { depth, under });
+        for (const nested of spec.nested) walk(nested, draws ? depth + 1 : depth, draws ? spec.key : under);
+    };
+    for (const one of series) {
+        const spec = specOf(one);
+        if (spec === undefined) return undefined;
+        walk(spec, 0, undefined);
+    }
+    return drawn;
+}
+
 /** One series value's `write` (the exhaustive-arm read). */
 function seriesValueWrite(s: PlanSeriesValue<PlanAxisKindLiteral>): TopWriteFn {
     return s.match({

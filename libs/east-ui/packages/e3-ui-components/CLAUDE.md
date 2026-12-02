@@ -2220,12 +2220,18 @@ window through the seam with what it read:
   draws its wide layout, a window holds the rows that show and the rows
   directly beneath them, made under the page's folds as the controller holds
   them (`PlanFolds`: each row toggled, Collapse all or Expand all left
-  standing, the paths the walk is asked to step through, and a version the
-  wrapper's revision names), read as the window is asked: a fold moved in an
+  standing, or the number of levels the stepper left open, the paths the walk
+  is asked to step through, and a version the wrapper's revision names), read
+  as the window is asked — the walk's depth a row's depth on the page, a
+  `kinds` case drawn `row: false` passing its depth and its parent through to
+  the rows beneath it, so a level stands at the same rows in both: a fold moved in an
   action's batch is seen by the windows that batch reads again, before the
   heights are synced (the controller's `refold`), so the commit that first
   shows a row holds its chevron and its count. A window asked again after
-  Collapse all is made whole. Expand all makes in its own click only the
+  Collapse all, or a level folded, is made whole, and so is one first read
+  under a level, at it. A level opened is Expand all under other folds, one
+  mechanism (the controller's `foldGroups`): it opens the windows as below,
+  and a level folded ends that as Collapse all does. Expand all makes in its own click only the
   entries the view shows — from the anchor's down until the rows made fill
   the view and its overscan, and the one above while the overscan above is
   short (the controller's `fillView`), each grafted into its window — and no
@@ -2552,14 +2558,29 @@ A level is what a number of open depths of parents shows (a top-level
 parent's depth is 0): every parent folded, the top rows; each fold opened, the
 rows beneath; every parent open, the rows beneath the deepest. The depths are
 counted from the rows the canvas holds and never read for, so the levels may
-grow as deeper parents are read. A level is named by the title of the one
+grow as deeper parents are read — but over lean rows (#1847), whose windows
+hold only the rows that show and those beneath them, from the seam's
+`lazy.levels` (e3-ui's `planSeriesDrawn`): each depth of the rows the canvas
+draws, by the series drawn there and the series each nests under — a `kinds`
+case drawn `row: false` adding none, a series switched off in the Series tab
+left out — so with every parent folded at load the stepper counts and names
+the levels a whole build's rows give, and Open a level opens one level (the
+controller's `levelsNow`, worked out again only as the seam's answer moves).
+The two differ where the series nest deeper than any row: a depth no row
+fills is a level there and none in a whole build — every parent the rows hold
+open, the chip names it, Open a level off — and a depth where a series that
+holds no rows beneath it stands beside another names no one series there, so
+the chip says its number. A level is named by the title of the one
 series the rows it shows belong to — `Halls`, then `Lines`, then `Presses` —
 which the root carries for every series, the library's Series tab or none
 (`seriesTitles`, e3-ui's `planSeriesTitles`); one no single series names says
 where it is: `All folded` first, `All open` last, its number between them
 (`Level 2`). The chip says how far the canvas is open as the rows held show
 it — one more than the depth of the deepest parent open with every parent
-above it open — so it follows a parent folded by hand. What a level
+above it open — so it follows a parent folded by hand — and over lean rows,
+where every level the rows held show is open and the series nest deeper, as
+what stands has them: a window waiting to be opened holds its rows a level
+short, and a level may be one no row fills. What a level
 leaves stands as the toggle's does (#1777), by each parent's depth
 (`PlanStore.standing`, a number of open levels; `standingFolds`): a parent read
 later arrives at it, one the viewer toggles keeps its toggle until the next

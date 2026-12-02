@@ -2135,10 +2135,15 @@ Each wire changed under this rule, with the kind it is.
   struct of `rows`, a function `(offset, limit, cells, drafted, shading, folds,
   only)` → an Option of the window's blocks, its rows those that stand under
   `folds` (`PlanFoldsType`: the rows the viewer folded or opened by their key,
-  how many levels Collapse all or Expand all left open, and the paths the page
-  asks the walk to step beneath), of every entry of the window or of those
-  `only` names, and `series`, a function `()` → the keys of the series the seam
-  reads that the canvas shows; `none` where a series of the Plan cannot make
+  how many levels Collapse all, Expand all or the level stepper left open, and
+  the paths the page asks the walk to step beneath), of every entry of the
+  window or of those `only` names; `series`, a function `()` → the keys of the
+  series the seam reads that the canvas shows; and `levels`, a function `()` →
+  for each depth of the rows the canvas draws beneath the top, each series
+  drawn there by the key of the series it nests under (a `kinds` case drawn
+  `row: false` adding no depth), those switched off left out — what the
+  toolbar's level stepper counts and names its levels by over rows no window
+  holds; `none` where a series of the Plan cannot make
   its rows a level at a time (a tree, a `views`, a `section`, hand-built rows),
   as `refill`. The root's type holds the seam's, so every Plan's payload type
   changes, its program otherwise the same where it carries no seam. A UI value

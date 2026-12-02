@@ -572,4 +572,37 @@ describe("A Plan over rows read lean beside their nested series index carries it
         assert.deepEqual(shownBy(seamOf(LAB, { hidden: ["lines"] })), ["halls"], "through the lines they are nested in");
         assert.deepEqual(shownBy(seamOf(LAB, { hidden: ["store"] })), ["halls", "lines", "presses"], "through the store's landing");
     });
+
+    /** The series the seam says stand at each depth beneath the top, each `key < the series it nests under`: no depth past the last holding one. */
+    const levelsBy = (seam: ReturnType<typeof seamOf>): string[][] => {
+        assert.ok(seam.lazy.type === "some", "its window's rows a level at a time");
+        if (seam.lazy.type !== "some") return [];
+        const out = seam.lazy.value.levels().map((at) => [...at].map(([key, under]) => `${key} < ${under}`));
+        while (out.length > 0 && out.at(-1)!.length === 0) out.pop();
+        return out;
+    };
+    /** The same, worked out from a whole build's rows: each row a depth beneath the top by the rows above it, by its series and its parent's. */
+    const levelsOfRows = (rows: readonly Row[]): string[][] => {
+        const byId = new Map(rows.map((row) => [printId(row.id), row]));
+        const parentOf = (row: Row): Row | undefined => (row.parent.type === "some" ? byId.get(printId(row.parent.value)) : undefined);
+        const out: Set<string>[] = [];
+        for (const row of rows) {
+            const parent = parentOf(row);
+            if (parent === undefined) continue;
+            let depth = 1;
+            for (let above = parentOf(parent); above !== undefined; above = parentOf(above)) depth += 1;
+            while (out.length < depth) out.push(new Set());
+            out[depth - 1]!.add(`${seriesOf(row)} < ${seriesOf(parent)}`);
+        }
+        return out.map((at) => [...at].sort(compareFor(StringType)));
+    };
+
+    test("`levels`: the series at each depth beneath the top by the series they nest under, a depth counted by the drawn rows above as the whole build's rows place them — a landing not drawn adding none, one drawn and its own series one each — none switched off", () => {
+        for (const hidden of [[], ["store"], ["press_steps"], ["lines"]]) {
+            assert.deepEqual(levelsBy(seamOf(LAB, { hidden })), levelsOfRows(rowsIn(lab.applied(HALLS, hiding(...hidden)))), `hiding ${hidden.join(", ") || "nothing"}`);
+        }
+        assert.deepEqual(levelsBy(seamOf(LAB)), [
+            ["lines < halls"], ["presses < lines"], ["machine_steps < presses", "press_steps < presses", "store < presses"], ["store_load < store", "store_steps < store"],
+        ]);
+    });
 });

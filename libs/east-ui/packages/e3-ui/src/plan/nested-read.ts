@@ -179,8 +179,12 @@ export type PlanWalkType = typeof PlanWalkType;
  *   empty, the whole window, holding entries' ids — the first key of a row's path — those entries alone, read, filled
  *   and walked: what the page grafts in as a fold is opened. `series`, `()` → the keys of the series `uses` names that
  *   the canvas shows as it is called, a series left out where what it hides holds its key or that of a series it is
- *   nested in: what the horizon counts its bars over, where the rows held no longer hold a row of each. None where a
- *   series of the Plan cannot make its rows a level at a time, as `refill`
+ *   nested in: what the horizon counts its bars over, where the rows held no longer hold a row of each. `levels`, `()` →
+ *   for each depth beneath the top, as the walk counts it — how many drawn rows stand above — each series whose rows
+ *   stand there that the canvas shows as it is called, by its key, with the key of the series whose rows they nest
+ *   under: what the page counts and names the levels it can be open down to by, where the rows it holds are only those
+ *   that show and the rows directly beneath them. None where a series of the Plan cannot make its rows a level at a
+ *   time, as `refill`
  */
 export const PlanNestedType = StructType({
     index: StringType,
@@ -198,6 +202,7 @@ export const PlanNestedType = StructType({
             [IntegerType, IntegerType, BlobType, DictType(StringType, BlobType), PlanNestedShadingType, PlanFoldsType, SetType(StringType)],
             OptionType(PlanBlocksType)),
         series: FunctionType([], SetType(StringType)),
+        levels: FunctionType([], ArrayType(DictType(StringType, StringType))),
     })),
 });
 
