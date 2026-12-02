@@ -121,6 +121,8 @@ export function useSheetDecode(value: SheetRootValue, host: SheetHost) {
     const hidden = host.hidden;
     // A host draws the grid (#1531): its rows at its pitch, its lead before the columns, no gutter.
     const hostGrid = host.grid;
+    // Whether the toolbar holds Search Records, its author's word (#1889): on unless the host says it is left out.
+    const searchRecords = host.searchRecords ?? true;
     // The frame's width: inside it (`clientWidth`), the view a sub row's well
     // keeps its content to; its box (`offsetWidth`, which no scrollbar of its
     // own changes), what decides whether the gutter folds (#1215).
@@ -350,7 +352,7 @@ export function useSheetDecode(value: SheetRootValue, host: SheetHost) {
         driverColumn, fillColumns, folded, framePx, gridId, gridTemplate, group, gutterPx, hostGrid, hostLayout,
         inflight, keyOrder, keyed, lensWanted, loose, makeKey, minWidth, noun, numberPx, pagedColumns,
         pagerColumns, pagerRef, phoneColumns, phoneFrame, pinPx, pinned, readOnly, recordRows, registers, rowNumbers,
-        rowPx, setFramePx, setNumberPx, setRowNumbers, setViewPx, setViewport, setViewsState, size, slotPx, subRowPx,
+        rowPx, searchRecords, setFramePx, setNumberPx, setRowNumbers, setViewPx, setViewport, setViewsState, size, slotPx, subRowPx,
         suggestMemo, titleMeta, today, triggers, viewPx, viewport, words, ...named,
     };
 }

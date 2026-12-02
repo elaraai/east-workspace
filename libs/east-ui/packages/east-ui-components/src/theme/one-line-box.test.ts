@@ -226,12 +226,13 @@ describe("words that stand in a toolbar's row with no control around them", () =
         expect(at(history, "changes", "&[data-changes]").lineHeight).toBeUndefined();
     });
 
-    test("words in a face of their own take the row's line: the Snap grid's saved time and its readout, the Record's title, the Calendar's count", () => {
+    test("words in a face of their own take the row's line: the Snap grid's saved time and its readout, the Record's title, the Calendar's count, the Sheet's count", () => {
         expect(TOOLBAR_WORDS_LINE).toBe("28px");
         expect(at(snapGridSlotRecipe.base, "saved").lineHeight).toBe(TOOLBAR_WORDS_LINE);
         expect(at(snapGridSlotRecipe.base, "readout").lineHeight).toBe(TOOLBAR_WORDS_LINE);
         expect(at(recordSlotRecipe.base, "titleText").lineHeight).toBe(TOOLBAR_WORDS_LINE);
         expect(at(calendarSlotRecipe.base, "toolbarText").lineHeight).toBe(TOOLBAR_WORDS_LINE);
+        expect(at(sheetSlotRecipe.base, "toolbarCount").lineHeight).toBe(TOOLBAR_WORDS_LINE);
     });
 
     test("a part that stands elsewhere too takes the row's line in the row alone: a state's word, a filter group's name, the Library's grouping, secondary fact and caption", () => {

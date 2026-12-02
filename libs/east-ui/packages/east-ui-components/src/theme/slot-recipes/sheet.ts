@@ -180,7 +180,7 @@ import { wholeOrNone } from "../../style/whole-or-none.js";
 import { fieldInRingedControl } from "../field-chrome.js";
 import { centredLine, oneLineBox } from "../one-line-box.js";
 import { refusedRow } from "../refused-mark.js";
-import { toolbarControlBox } from "../toolbar-row.js";
+import { TOOLBAR_WORDS_LINE, toolbarControlBox } from "../toolbar-row.js";
 import { ACTION_LINE, ACTION_LINE_EVEN } from "./sheetAction.js";
 import { schedulePaneBase } from "./schedule-pane.js";
 
@@ -355,9 +355,12 @@ export const sheetSlotRecipe = defineSlotRecipe({
         // tab, and takes no gesture while its source resolves — the shared
         // Library pane's part.
         pane: schedulePaneBase.pane,
+        // The lens's count line: words with no control around them, drawn in the toolbar's row alone (a phone's row has
+        // none), on the row's own line (`toolbar-row.ts`, #1775), so they start a whole number of pixels under its top.
         toolbarCount: {
             fontFamily: "mono",
             fontSize: "10.5px",
+            lineHeight: TOOLBAR_WORDS_LINE,
             color: "fg.subtle",
             whiteSpace: "nowrap",
             flex: "none",

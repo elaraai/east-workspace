@@ -265,6 +265,7 @@ const NOT_A_RECORD_PROP: Readonly<Record<string, string>> = {
     suggest: "a Record proposes no rows",
     driver: "a Record has no driver",
     footer: "a Record's footer counts its rows",
+    searchRecords: "a Record's toolbar holds no Search Records",
     style: "a Record has no gutter",
     narrow: "a Record pins its title column on a phone",
     blanks: "a Record has no blank rows",

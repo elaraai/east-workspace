@@ -2234,3 +2234,16 @@ Each wire changed under this rule, with the kind it is.
   output again under the new type. A UI task's output is not stored state, no
   browser keeps a payload, and an application's records keep their types, so
   no repository upgrade step ships with it.
+- **e3-ui's `Sheet` says whether its toolbar holds Search Records (#1889)** —
+  package-borne. The Sheet's payload (`SheetPayloadType`) gains
+  `searchRecords`, a Boolean, after `autosave`, as the six payloads of #1885
+  (above) did. A tag left without the prop writes `true`, so a page's source
+  builds what it drew before and needs no change. The Record's payload
+  (`RecordPayloadType`) takes the fields of the Sheet's it keeps, and keeps
+  none of this one — the Record's toolbar holds no Search Records — so its type
+  does not change. The field travels in the `Sheet` extension's payload, so a
+  UI value encoded under either type does not decode under the other: packages
+  are re-exported, and the dataflow computes each UI task's output again under
+  the new type. A UI task's output is not stored state, no browser keeps a
+  payload, and an application's records keep their types, so no repository
+  upgrade step ships with it.
