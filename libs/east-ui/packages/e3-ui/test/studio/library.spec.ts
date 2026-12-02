@@ -4,16 +4,20 @@
  */
 
 /**
- * `<Studio.Library>` (#997, #1762): what it shows, computed in East — a
+ * `<Studio.Library>` (#997, #1762, #1890): what it shows, computed in East — a
  * layout's summary, a visual by its view and a text block as Text (#1669) —
  * and what a refused name write says (D5, D7); the interface the browser
- * draws: the rail's chrome over its `slice`, the record's patch write and
- * nothing else of it, the open page its host gives it and who it tells of
- * another (#1668); the surface's manifest, which binds the record to write and
- * pages it, never loading it whole (R4); and what it refuses where the page is
- * built: no `slice`, a slice that narrows no record's rows, one with no `rows`
- * source or a source beside its `templates`, a source of another record, and
- * a source not scoped by what an entry is.
+ * draws: the rail's chrome over its `slice`, the bound record its writes
+ * commit through, the open page its host gives it and who it tells of
+ * another (#1668), and — in place (#1893) — what the page and the builder it
+ * shows read, and what its frame shows; the surface's manifest, which binds
+ * the record to write and pages it, never loading it whole (R4), in place
+ * too; a readers' library (#1894), which takes no record to write and lists
+ * the published pages alone; and what it refuses where the page is built: no
+ * `slice`, a slice that narrows no record's rows, one with no `rows` source
+ * or a source beside its `templates`, a source of another record, a source
+ * not scoped by what an entry is, nowhere to open a page, a builder with no
+ * record to write, and what its frame shows with no in-place mode.
  */
 
 import { describe, test } from "node:test";
@@ -30,7 +34,9 @@ import { Slice } from "@elaraai/east-ui";
 import { Reactive, RecordSlicesChromeType, Text, UIComponentType } from "@elaraai/east-ui/internal";
 
 import { Data, Record, RecordOutcomeType, Studio, StudioPagesType, ui } from "@elaraai/e3-ui";
-import { StudioLibraryPayloadType, StudioPagesWriteType, layoutSummary, nameWriteRefusal } from "@elaraai/e3-ui/internal";
+import {
+    StudioLibraryInPlaceType, StudioLibraryPayloadType, StudioPagesWriteType, StudioShowsType, layoutSummary, nameWriteRefusal,
+} from "@elaraai/e3-ui/internal";
 import * as sheetEx from "../sheet/sheet.examples.js";
 
 
@@ -182,6 +188,8 @@ describeEast("<Studio.Library> — what it shows (#997)", (test) => {
 
 /** The indexes a pages record lists its entries by, each led by what an entry is. */
 const INDEXES = ["pages_by_kind", "pages_by_kind_project", "pages_by_kind_tag", "pages_by_kind_title"] as const;
+/** The indexes a readers' library lists the published pages by (#1894), each led by what an entry is and whether it is published. */
+const READER_INDEXES = ["pages_by_kind_published", "pages_by_kind_published_project", "pages_by_kind_published_title"] as const;
 
 /** The pages record, as a solution declares it: its one write, and the indexes a page lists its entries by. */
 const pagesRecord = e3.record("library_rail_pages", StudioPagesType, {
@@ -195,17 +203,24 @@ const pagesRecord = e3.record("library_rail_pages", StudioPagesType, {
         pages_by_kind_project: index.on(["kind", "project"]),
         pages_by_kind_tag: index.on(["kind", "tags"]),
         pages_by_kind_title: index.on(["kind", "title"]),
+        // A published page is found among the published by its key through the index on the two alone.
+        pages_by_kind_published: index.on(["kind", "published"]),
+        pages_by_kind_published_project: index.on(["kind", "published", "project"]),
+        pages_by_kind_published_title: index.on(["kind", "published", "title"]),
     }),
 });
 
 /** A host's `onOpen`: told the page asked for. */
 const heard = East.function([Studio.Types.Key], NullType, (_$, _key) => null);
+/** A host's `onShow`: told what the library's frame shows. */
+const shown = East.function([Studio.Types.Shows], NullType, (_$, _shows) => null);
 
-/** The surface's bindings, as a page writes them: the record to write, its rows paged, and the rail over the pages and the templates. */
+/** The surface's bindings, as a page writes them: the record to write, its rows paged through every index it lists, and the rail over the pages and the templates. */
 function bind($: BlockBuilder<UIComponentType>) {
     const components = $.let([revenueTrend, kpiRail]);
     const record = $.let(Record.bind(pagesRecord));
-    const rows = $.let(Data.bindPaged(pagesRecord, { indexes: [...INDEXES] }));
+    // Every index the record lists: the authors', and the readers' beside them.
+    const rows = $.let(Data.bindPaged(pagesRecord, { indexes: [...INDEXES, ...READER_INDEXES] }));
     const slice = $.let(Slice.bindRecords("spec.library", {
         rows: {
             source: rows, label: "Pages", scope: { kind: ["page"] }, search: ["title", "project", "tags"],
@@ -232,13 +247,25 @@ const libraryOver = ({ components, record }: Handles, slice: Options["slice"], m
     Studio.Library({ pages: record, components, project: "ops", slice, onOpen: heard, ...more });
 
 describe("<Studio.Library> — the surface (#997, #1762)", () => {
-    test("#1762: its payload is the record's patch write and nothing else of it, the rail's chrome, the components, the project a new page starts in, the open page, who to tell and the library's name", () => {
-        assert.deepEqual(Object.keys(StudioLibraryPayloadType.fields), ["pages", "slice", "components", "project", "page", "onOpen", "id"]);
+    test("#1762, #1890: its payload is the record's write where it writes — never its read — the rail's chrome, the components, the project a new page starts in, the open page, who to tell, its in-place mode, what its frame shows and the library's name", () => {
+        assert.deepEqual(Object.keys(StudioLibraryPayloadType.fields),
+            ["pages", "slice", "components", "project", "page", "onOpen", "inPlace", "shows", "onShow", "id"]);
         assert.ok(isTypeEqual(StudioLibraryPayloadType.fields.slice, RecordSlicesChromeType), "the rail's chrome, as every builder narrowed over records carries it");
-        // Of the bound record it takes its patch write alone: it never reads the record whole.
-        assert.deepEqual(Object.keys(StudioPagesWriteType.fields), ["commit"]);
+        // Of the bound record it takes its history and its patch write, and no read of it: it never reads the record whole.
+        // Or none: a readers' library writes nothing.
+        assert.ok(isTypeEqual(StudioLibraryPayloadType.fields.pages, OptionType(StudioPagesWriteType)));
+        assert.deepEqual(Object.keys(StudioPagesWriteType.fields), ["history", "commit"]);
         assert.deepEqual(Object.keys(StudioPagesWriteType.fields.commit.fields), ["patch"]);
         assert.ok(isTypeEqual(StudioLibraryPayloadType.fields.page, OptionType(Studio.Types.Key)));
+        assert.ok(isTypeEqual(StudioLibraryPayloadType.fields.inPlace, OptionType(StudioLibraryInPlaceType)));
+        assert.deepEqual(Object.keys(StudioLibraryInPlaceType.fields), ["sources", "alerts", "edit"]);
+        assert.ok(isTypeEqual(StudioLibraryPayloadType.fields.shows, OptionType(StudioShowsType)));
+    });
+
+    test("#1893: what a library's frame shows is the library, a page to read, or a page in the builder — each page by its key", () => {
+        assert.ok(isTypeEqual(Studio.Types.Shows, StudioShowsType));
+        assert.deepEqual(Object.keys(StudioShowsType.cases), ["edit", "library", "page"]);
+        assert.ok(isTypeEqual(StudioShowsType.cases.page, Studio.Types.Key) && isTypeEqual(StudioShowsType.cases.edit, Studio.Types.Key));
     });
 
     test("#1762: the tag builds over a slice whose `rows` source pages the pages and whose `templates` source the templates — or the pages alone — bare, and named with the open page", () => {
@@ -277,6 +304,99 @@ describe("<Studio.Library> — the surface (#997, #1762)", () => {
         })), /`templates` source lists the templates alone — scope it by what an entry is, scope: \{ kind: \["template"\] \}/);
     });
 
+    test("#1893: in place it builds with nobody to tell — with the builder, its publish preview's words, and what its frame shows held by its host or only told to it", () => {
+        const inPlace = ({ components, record, slice }: Handles, more: Partial<Options>) =>
+            Studio.Library({ pages: record, components, project: "ops", slice: { slice }, ...more });
+        assert.doesNotThrow(page((handles) => inPlace(handles, { inPlace: { edit: {} } })));
+        assert.doesNotThrow(page((handles) => inPlace(handles, { inPlace: { edit: { env: "Staging", audience: "Field ops", rollout: "Immediate" } }, onOpen: heard })));
+        assert.doesNotThrow(page((handles) => inPlace(handles, {
+            inPlace: { edit: {} }, shows: variant("page", { project: "ops", page: "b-overview" }), onShow: shown,
+        })));
+        // Told what its frame shows, and holding it itself.
+        assert.doesNotThrow(page((handles) => inPlace(handles, { inPlace: { edit: {} }, onShow: shown })));
+    });
+
+    test("#1893: it is refused with nowhere to open a page, with the builder and no record to write or the record and no builder, with what its frame shows and no in-place mode, and with `shows` and nobody to tell — each saying what to give", () => {
+        const over = ({ components, record, slice }: Handles, more: Partial<Options>) =>
+            Studio.Library({ pages: record, components, project: "ops", slice: { slice }, ...more });
+        assert.throws(page((handles) => over(handles, {})),
+            /Studio\.Library: a card's press must open its page somewhere — give `inPlace`, and the library shows it in its own frame; or `onOpen`/);
+        assert.throws(page(({ components, rows }) => Studio.Library({
+            components, project: "ops", inPlace: { edit: {} },
+            slice: { slice: Slice.bindRecords("spec.readers.edit", {
+                rows: { source: rows, scope: { kind: ["page"], published: [true] }, search: ["title"], fields: { title: { label: "Name" } } },
+            }) },
+        })), /Studio\.Library: `inPlace\.edit` shows a page in the builder, which saves and publishes through the pages record — give `pages`, `Record\.bind\(pages\)`/);
+        assert.throws(page((handles) => over(handles, { onOpen: heard, onShow: shown })),
+            /Studio\.Library: `shows` and `onShow` are what its frame shows in place — give `inPlace` with them/);
+        assert.throws(page((handles) => over(handles, { onOpen: heard, shows: variant("library", null) })),
+            /Studio\.Library: `shows` and `onShow` are what its frame shows in place — give `inPlace` with them/);
+        assert.throws(page((handles) => over(handles, { inPlace: { edit: {} }, shows: variant("library", null) })),
+            /Studio\.Library: `shows` is given, so its host holds what the frame shows — give `onShow` too/);
+        // In place, the record to write and the builder go together: a library given neither is its readers'.
+        assert.throws(page((handles) => over(handles, { inPlace: {} })),
+            /Studio\.Library: in place, `pages` is what the builder its frame shows saves and publishes through, and what a new page, a copy and a delete commit through — give `inPlace\.edit` with it, `\{\}` will do; or omit `pages`, and the library is its readers'/);
+    });
+
+    test("#1894: a readers' library takes no record to write, and its `rows` source lists the published pages alone — a `templates` source, and a `rows` source not scoped to the published, are refused, each saying the slice to write", () => {
+        const published = (handles: Handles) => ({
+            source: handles.rows, label: "Pages", scope: { kind: ["page" as const], published: [true] },
+            search: ["title" as const, "project" as const], fields: { title: { label: "Name" }, project: { label: "Project" } },
+        });
+        const readers = ({ components }: Handles, slice: Options["slice"], more: Partial<Options> = {}) =>
+            Studio.Library({ components, project: "ops", slice, inPlace: {}, ...more });
+        assert.doesNotThrow(page((handles) => readers(handles, { slice: Slice.bindRecords("spec.readers", { rows: published(handles) }) })));
+        // Joined to a page elsewhere, as a library with a record is.
+        assert.doesNotThrow(page(({ components, rows }) => Studio.Library({
+            components, project: "ops", onOpen: heard,
+            slice: { slice: Slice.bindRecords("spec.readers.joined", {
+                rows: { source: rows, scope: { kind: ["page"], published: [true] }, search: ["title"], fields: { title: { label: "Name" } } },
+            }) },
+        })));
+        const call = /slice=\{\{ slice: Slice\.bindRecords\(key, \{ rows: \{ source: Data\.bindPaged\(pages, \{ indexes: \[\.\.\.\] \}\), scope: \{ kind: \["page"\], published: \[true\] \}/;
+        const withTemplates = page((handles) => readers(handles, { slice: Slice.bindRecords("spec.readers.templates", {
+            rows: published(handles),
+            templates: { source: handles.rows, scope: { kind: ["template"] }, search: ["title"], fields: { title: { label: "Name" } } },
+        }) }));
+        assert.throws(withTemplates, /Studio\.Library: `slice` narrows the published pages — its source 'templates' is none of them/);
+        const everyPage = page((handles) => readers(handles, { slice: handles.slice }));
+        assert.throws(everyPage, /its source 'templates' is none of them/);
+        const drafts = page((handles) => readers(handles, { slice: Slice.bindRecords("spec.readers.drafts", {
+            rows: { source: handles.rows, scope: { kind: ["page"] }, search: ["title"], fields: { title: { label: "Name" } } },
+        }) }));
+        assert.throws(drafts, /Studio\.Library: with no `pages` it is its readers', who open published pages alone — scope its `rows` source to them, scope: \{ kind: \["page"\], published: \[true\] \}/);
+        assert.throws(drafts, call);
+    });
+
+    test("R4, #1892: in place, with the builder, its manifest still holds the record paged and never loaded whole — the page it shows is one entry read by key", () => {
+        const surface = ui("library_in_place_surface", [], East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
+            const { components, record, slice } = bind($);
+            return Studio.Library({ pages: record, components, project: "ops", slice: { slice }, inPlace: { edit: {} } });
+        }))));
+        const manifest = surface.role.value!;
+        assert.deepEqual([manifest.records, manifest.functions], [["library_rail_pages"], []]);
+        const recordPath: TreePath = [variant("field", "records"), variant("field", "library_rail_pages")];
+        assert.ok(paths(manifest.pages, [recordPath]), "the record's rows are read a window at a time");
+        assert.ok(paths(manifest.paths, [[variant("field", "inputs"), variant("field", "library_sales_daily")]]),
+            "what its components read is loaded whole, and the record never is");
+    });
+
+    test("R4, #1894: a readers' library's manifest binds no record to write: it pages the record, and nothing else of it", () => {
+        const surface = ui("library_readers_surface", [], East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
+            const components = $.let([revenueTrend, kpiRail]);
+            const rows = $.let(Data.bindPaged(pagesRecord, { indexes: [...READER_INDEXES] }));
+            const slice = $.let(Slice.bindRecords("spec.readers.surface", {
+                rows: { source: rows, label: "Pages", scope: { kind: ["page"], published: [true] }, search: ["title", "project"],
+                    fields: { title: { label: "Name" }, project: { label: "Project" } } },
+            }));
+            return Studio.Library({ components, project: "ops", slice: { slice }, inPlace: {} });
+        }))));
+        const manifest = surface.role.value!;
+        const recordPath: TreePath = [variant("field", "records"), variant("field", "library_rail_pages")];
+        assert.ok(paths(manifest.pages, [recordPath]), "the record's rows are read a window at a time");
+        assert.ok(paths(manifest.paths, [[variant("field", "inputs"), variant("field", "library_sales_daily")]]), "and the record is never loaded whole");
+    });
+
     test("R4, #1762: its manifest holds the record it writes, the record paged — never loaded whole — and what its components read", () => {
         const surface = ui("library_surface", [], East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
             const handles = bind($);
@@ -292,7 +412,7 @@ describe("<Studio.Library> — the surface (#997, #1762)", () => {
 
     test("#1759: the pages and the templates narrow apart through the record's indexes, each led by what an entry is — the pages by project and by tag, searched by the start of a title, a project or a tag; the templates by the start of a title", () => {
         const pages = pagesRecord;
-        assert.deepEqual(Object.keys(pages.indexes).sort(), [...INDEXES]);
+        assert.deepEqual(Object.keys(pages.indexes).sort(), [...INDEXES, ...READER_INDEXES].sort());
         // What the rail narrows by is checked where it is built, against the entry's fields and the record's indexes —
         // over the paged source alone: the record is read through its indexes, never whole beside them.
         const rail = (search: readonly string[]) => () => East.function([], StringType, ($) => {

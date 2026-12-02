@@ -13,10 +13,10 @@
 import { DataSourceType } from "../bind/sources.js";
 import { nameWriteRefusal } from "../studio/library.js";
 import { QueryBuilder, QueryBuilderComponent, QueryBuilderPayloadType, QueryResultViewType, QueryViewType } from "./builder.js";
-import { QueryLibrary, QueryLibraryComponent, QueryLibraryPayloadType } from "./library.js";
+import { QueryLibrary, QueryLibraryComponent, QueryLibraryPayloadType, QueryShowsType } from "./library.js";
 import { QueryMigrations } from "./migrations.js";
 import { QueryOpenType, openOnSource, queryOpen } from "./open.js";
-import { QueriesHandleType, QueryRootBoundType, querySources, queryTags, rootBound, saveQuery } from "./queries.js";
+import { QueriesHandleType, QueriesWriteType, QueryRootBoundType, deleteQuery, querySources, queryTags, rootBound, saveQuery } from "./queries.js";
 import { savedQueriesValue } from "./saved.js";
 import {
     QueryAggregateType,
@@ -54,8 +54,10 @@ export {
 } from "./types.js";
 export {
     QueriesHandleType,
+    QueriesWriteType,
     QueryRootBoundType,
     SavedQueriesPatchType,
+    deleteQuery,
     querySources,
     queryTags,
     rootBound,
@@ -74,7 +76,11 @@ export {
 export {
     QueryLibrary,
     QueryLibraryComponent,
+    QueryLibraryEditType,
+    QueryLibraryInPlaceType,
     QueryLibraryPayloadType,
+    QueryShowsType,
+    type QueryLibraryInPlaceOptions,
     type QueryLibraryOptions,
 } from "./library.js";
 export { QueryOpenType, openOnSource, queryOpen } from "./open.js";
@@ -115,6 +121,8 @@ export interface QueryTypes {
     ResultView: typeof QueryResultViewType;
     /** The query open in a builder: a saved query by its name, or a new query on a data source ({@link QueryOpenType}). */
     Open: typeof QueryOpenType;
+    /** What a query library's frame shows in place: the library, a saved query's result, or a query in the builder ({@link QueryShowsType}). */
+    Shows: typeof QueryShowsType;
 }
 
 /** The type of the {@link Query} namespace — what a solution mounts and declares. */
@@ -151,6 +159,7 @@ const types: QueryTypes = {
     View: QueryViewType,
     ResultView: QueryResultViewType,
     Open: QueryOpenType,
+    Shows: QueryShowsType,
 };
 
 /**
@@ -177,6 +186,8 @@ export const Query: QueryNamespace = {
 export interface QueryInternalNamespace extends Omit<QueryNamespace, "Types"> {
     /** Saves a query — the patch of the entries it writes ({@link saveQuery}). */
     save: typeof saveQuery;
+    /** Deletes a saved query as it was read by name — the patch that removes it ({@link deleteQuery}). */
+    delete: typeof deleteQuery;
     /** The names of the data sources a saved query reads — what its `sources` holds ({@link querySources}). */
     sources: typeof querySources;
     /** A saved query's tags as they are kept: each without the spaces around it, and none empty ({@link queryTags}). */
@@ -195,6 +206,8 @@ export interface QueryInternalNamespace extends Omit<QueryNamespace, "Types"> {
     Types: QueryTypes & {
         /** The saved queries record, bound with its patch ({@link QueriesHandleType}). */
         Handle: typeof QueriesHandleType;
+        /** The saved queries record's write, with no read of it ({@link QueriesWriteType}). */
+        Write: typeof QueriesWriteType;
         /** The `QueryBuilder` renderer's payload ({@link QueryBuilderPayloadType}). */
         BuilderPayload: typeof QueryBuilderPayloadType;
         /** The `QueryLibrary` renderer's payload ({@link QueryLibraryPayloadType}). */
@@ -217,6 +230,7 @@ export const QueryInternal: QueryInternalNamespace = {
     open: queryOpen,
     migrations: QueryMigrations,
     save: saveQuery,
+    delete: deleteQuery,
     sources: querySources,
     tags: queryTags,
     nameWriteRefusal,
@@ -227,6 +241,7 @@ export const QueryInternal: QueryInternalNamespace = {
     Types: {
         ...types,
         Handle: QueriesHandleType,
+        Write: QueriesWriteType,
         BuilderPayload: QueryBuilderPayloadType,
         LibraryPayload: QueryLibraryPayloadType,
         RootBound: QueryRootBoundType,

@@ -50,6 +50,7 @@ import {
     StringType,
     StructType,
     VariantType,
+    dictPatchOpsType,
     none,
     printFor,
     some,
@@ -257,6 +258,49 @@ export const saveAlerts = East.asyncFunction(
     ($, handle, batch) => {
         const apply = $.const(Record.onApply(handle));
         return apply(batch);
+    },
+);
+
+/**
+ * One alert's operation in a patch of the alerts record by name — the type
+ * `dictPatchOpsType` gives, which the patch system applies, typed.
+ */
+const StudioAlertOpType = dictPatchOpsType(StudioAlertType) as VariantType<{
+    delete: StudioAlertType;
+    insert: StudioAlertType;
+    update: PatchTypeOf<StudioAlertType>;
+}>;
+
+/**
+ * Deletes a page's alerts (east-workspace#1895): every alert set on one of its
+ * visuals, removed in one patch — what a page's delete commits after it, so no
+ * alert is left on a page the record no longer holds.
+ *
+ * @remarks
+ * The patch removes each alert by its name, as the record holds it, so one
+ * another write changed since is a conflict naming it, and nothing is
+ * deleted. A page with no alert gives a patch of no change. It is written by
+ * name, never as the diff of the page's alerts and none: East states that
+ * diff as a replacement of the whole record, which would take every other
+ * page's alerts with it.
+ *
+ * @example
+ * ```ts
+ * const patch = East.compile(deleteAlertsOf, [])(alerts.read(), { project: "Ops console", page: "Overview" });
+ * await alerts.commit.patch("", patch);
+ * ```
+ */
+export const deleteAlertsOf = East.function(
+    [StudioAlertsType, StudioKeyType],
+    StudioAlertsPatchType,
+    ($, alerts, page) => {
+        const ops = $.let(new Map(), DictType(StringType, StudioAlertOpType));
+        $.for(alerts, ($2, alert, name) => {
+            $2.if(East.equal(alert.page, page), ($3) => {
+                $3(ops.insert(name, variant("delete", alert)));
+            });
+        });
+        return variant("patch", ops);
     },
 );
 

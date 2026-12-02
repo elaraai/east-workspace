@@ -219,7 +219,8 @@ export const shiftRoster = Studio.component("shift_roster", {
  * and the other projects' pages. Its indexes are each led by what an entry is,
  * so the pages and the templates are read apart: by its kind alone — how one
  * is found among its kind's by its key — by project, by tag — an entry filed
- * once under each tag it holds — and by title.
+ * once under each tag it holds — and by title; and, for a readers' library,
+ * the same led by whether a page is published too (#1894).
  */
 export const studioPages = e3.record("studio_pages", Studio.Types.Pages, {
     initial: Studio.value([
@@ -376,10 +377,19 @@ export const studioPages = e3.record("studio_pages", Studio.Types.Pages, {
         pages_by_kind_project: index.on(["kind", "project"]),
         pages_by_kind_tag: index.on(["kind", "tags"]),
         pages_by_kind_title: index.on(["kind", "title"]),
+        // What a readers' library lists and narrows the published pages by (#1894), each led by what an entry is and whether
+        // it is published.
+        pages_by_kind_published: index.on(["kind", "published"]),
+        pages_by_kind_published_project: index.on(["kind", "published", "project"]),
+        pages_by_kind_published_tag: index.on(["kind", "published", "tags"]),
+        pages_by_kind_published_title: index.on(["kind", "published", "title"]),
     }),
-    // A record an earlier release wrote, its entries with no fields of their own, is carried by this step — listed
-    // alone: the record never listed one before it.
-    migrations: (migration) => [migration.rows("entry_fields", Studio.migrations.entryFields)],
+    // A record an earlier release wrote is carried by these steps, in order: its entries given fields of their own, then
+    // each saying whether it is published. The record never listed a step before them.
+    migrations: (migration) => [
+        migration.rows("entry_fields", Studio.migrations.entryFields),
+        migration.rows("entry_published", Studio.migrations.entryPublished),
+    ],
 });
 
 
@@ -455,15 +465,18 @@ export const studioConflictPages = e3.record("studio_conflict_pages", Studio.Typ
             return pages.map((_$2, entry) => entry.kind.match({
                 page: (_$3) => East.value({
                     kind: entry.kind, project: entry.project, title: entry.title, tags: entry.tags,
-                    draft: narrower(entry.draft), live: entry.live,
+                    draft: narrower(entry.draft), live: entry.live, published: entry.published,
                 }, Studio.Types.Entry),
                 template: (_$3) => entry,
             }));
         })),
     }),
-    // A record an earlier release wrote, its entries with no fields of their own, is carried by this step — listed
-    // alone: the record never listed one before it.
-    migrations: (migration) => [migration.rows("entry_fields", Studio.migrations.entryFields)],
+    // A record an earlier release wrote is carried by these steps, in order: its entries given fields of their own, then
+    // each saying whether it is published. The record never listed a step before them.
+    migrations: (migration) => [
+        migration.rows("entry_fields", Studio.migrations.entryFields),
+        migration.rows("entry_published", Studio.migrations.entryPublished),
+    ],
 });
 
 /**
@@ -574,8 +587,9 @@ const itemsReturned = Studio.visual.of("returns", Studio.visual.kpi({
  * steps carry a workspace's pages from the types earlier releases stored them
  * as: `cell_content`, for pages stored before a placement held content — each
  * component key becomes `component(key)` — then `entry_fields`, for entries
- * stored before one held what it is, its project, its title and its tags. A
- * workspace deployed fresh counts both applied.
+ * stored before one held what it is, its project, its title and its tags, then
+ * `entry_published`, for entries stored before one said whether it is
+ * published. A workspace deployed fresh counts all three applied.
  */
 export const studioContentPages = e3.record("studio_content_pages", Studio.Types.Pages, {
     initial: Studio.value([
@@ -604,6 +618,7 @@ export const studioContentPages = e3.record("studio_content_pages", Studio.Types
     migrations: (migration) => [
         migration.rows("cell_content", Studio.migrations.cellContent),
         migration.rows("entry_fields", Studio.migrations.entryFields),
+        migration.rows("entry_published", Studio.migrations.entryPublished),
     ],
 });
 
@@ -794,9 +809,12 @@ export const studioVisualPages = e3.record("studio_visual_pages", Studio.Types.P
         // The record's one write.
         patch: mutation.patch(),
     }),
-    // A record an earlier release wrote, its entries with no fields of their own, is carried by this step — listed
-    // alone: the record never listed one before it.
-    migrations: (migration) => [migration.rows("entry_fields", Studio.migrations.entryFields)],
+    // A record an earlier release wrote is carried by these steps, in order: its entries given fields of their own, then
+    // each saying whether it is published. The record never listed a step before them.
+    migrations: (migration) => [
+        migration.rows("entry_fields", Studio.migrations.entryFields),
+        migration.rows("entry_published", Studio.migrations.entryPublished),
+    ],
 });
 
 export const studioVisuals = example({
@@ -851,9 +869,12 @@ export const studioChartOptionPages = e3.record("studio_chart_option_pages", Stu
         // The record's one write.
         patch: mutation.patch(),
     }),
-    // A record an earlier release wrote, its entries with no fields of their own, is carried by this step — listed
-    // alone: the record never listed one before it.
-    migrations: (migration) => [migration.rows("entry_fields", Studio.migrations.entryFields)],
+    // A record an earlier release wrote is carried by these steps, in order: its entries given fields of their own, then
+    // each saying whether it is published. The record never listed a step before them.
+    migrations: (migration) => [
+        migration.rows("entry_fields", Studio.migrations.entryFields),
+        migration.rows("entry_published", Studio.migrations.entryPublished),
+    ],
 });
 
 export const studioChartOptions = example({
@@ -935,9 +956,12 @@ export const studioClickPages = e3.record("studio_click_pages", Studio.Types.Pag
         // The record's one write.
         patch: mutation.patch(),
     }),
-    // A record an earlier release wrote, its entries with no fields of their own, is carried by this step — listed
-    // alone: the record never listed one before it.
-    migrations: (migration) => [migration.rows("entry_fields", Studio.migrations.entryFields)],
+    // A record an earlier release wrote is carried by these steps, in order: its entries given fields of their own, then
+    // each saying whether it is published. The record never listed a step before them.
+    migrations: (migration) => [
+        migration.rows("entry_fields", Studio.migrations.entryFields),
+        migration.rows("entry_published", Studio.migrations.entryPublished),
+    ],
 });
 
 export const studioClicks = example({

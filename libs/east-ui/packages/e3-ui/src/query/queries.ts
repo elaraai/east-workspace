@@ -5,8 +5,8 @@
 
 /**
  * The saved queries (#935) — the record handle the builder and the query
- * library read and write through, the patch a save commits, and whether a
- * saved query's data sources are bound where it would open.
+ * library read and write through, the patch a save and a delete commit, and
+ * whether a saved query's data sources are bound where it would open.
  *
  * A save is one patch through the record's patch mutation, computed in East as
  * the diff of the entries it writes, before and after. A patch carries what it
@@ -71,6 +71,24 @@ export const QueriesHandleType = StructType({
 
 /** Type representing the bound saved queries record. */
 export type QueriesHandleType = typeof QueriesHandleType;
+
+/**
+ * The saved queries record's write, as a surface that reads the record a
+ * window at a time takes it from the record's `Record.bind` handle
+ * (east-workspace#1896): its patch write awaited, and its history. It holds
+ * no read of the record: such a surface reads the record through its slice
+ * alone, and a read of it whole fails on e3 beside a paged one.
+ *
+ * @property history - The record's commit chain, newest first — who changed a query last, for a conflict's words
+ * @property commit - The record's patch write, awaited: a request id and the patch, answered by the outcome
+ */
+export const QueriesWriteType = StructType({
+    history: QueriesHandleType.fields.history,
+    commit: QueriesHandleType.fields.commit,
+});
+
+/** Type representing the saved queries record's write. */
+export type QueriesWriteType = typeof QueriesWriteType;
 
 /**
  * The saved queries record as the builder's and the library's factories take
@@ -172,6 +190,35 @@ export const saveQuery = East.function(
         $.if(ops.has(next.name).not(), ($2) => {
             $2(ops.insert(next.name, variant("insert", next)));
         });
+        return variant("patch", ops);
+    },
+);
+
+/**
+ * Deletes a saved query, from the entry as its surface read it by name
+ * (east-workspace#1898).
+ *
+ * @remarks
+ * It reads nothing of the record. The patch removes the entry by its name, as
+ * it was read, so a delete that meets a newer save — every save writes
+ * `saved_at` — or another delete is a conflict naming the query, and nothing
+ * is deleted. It is by name, never a replacement of the whole record.
+ *
+ * A copy needs no write of its own: `saveQuery(new Map(), none, copy)` reads
+ * nothing and inserts, so a name another query holds is a conflict.
+ *
+ * @example
+ * ```ts
+ * const remove = East.compile(deleteQuery, []);
+ * await queries.commit.patch("", remove("Top shipped orders, 2026", entry));
+ * ```
+ */
+export const deleteQuery = East.function(
+    [StringType, SavedQueryType],
+    SavedQueriesPatchType,
+    ($, name, entry) => {
+        const ops = $.let(new Map(), DictType(StringType, SavedQueryOpType));
+        $(ops.insert(name, variant("delete", entry)));
         return variant("patch", ops);
     },
 );

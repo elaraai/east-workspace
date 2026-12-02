@@ -9,7 +9,8 @@
  * the writes: a Save, a pause, a delete and a firing are each one patch by
  * the alert's name, through a record that applies it as e3 does; one drafted
  * over an alert another write changed is refused naming it, and the other
- * stands.
+ * stands. A page's delete removes its alerts with it (#1895): every alert on
+ * the page in one patch, the other pages' as they were.
  */
 
 import { describe, test } from "node:test";
@@ -29,6 +30,7 @@ type Firing = ValueTypeOf<typeof Studio.Types.AlertFiring>;
 type Result = ValueTypeOf<typeof Editing.Types.ApplyResult>;
 
 const firingOf = East.compile(Studio.alertFiring, []);
+const deleteAlertsOf = East.compile(Studio.deleteAlertsOf, []);
 const save = East.compileAsync(Studio.saveAlerts, []) as unknown as (handle: unknown, batch: unknown) => Promise<Result>;
 const applyAlerts = applyFor(StudioAlertsType);
 const alertPatch = diffFor(OptionType(Studio.Types.Alert));
@@ -183,6 +185,39 @@ describe("saveAlerts (#1674)", () => {
         if (second.type !== "conflict") assert.fail(`expected a conflict, got ${second.type}`);
         assert.deepEqual(second.value.map((issue) => issue.entry), ["Region over 100"]);
         assert.ok(sameAlerts(record.state(), new Map([["Region over 100", OVER]])), "the first alert stands");
+    });
+});
+
+describe("deleteAlertsOf (#1895)", () => {
+    const VISUALS = { project: "Sales desk", page: "Visuals" };
+    /** A second alert on the Visuals page, and one on another page. */
+    const UNDER: Alert = { ...OVER, cell: "v-margin", condition: jq(".revenue < 20") };
+    const ELSEWHERE: Alert = { ...OVER, page: { project: "Sales desk", page: "Customers" } };
+    const ALERTS: Alerts = new Map([["Customers over 100", ELSEWHERE], ["Region over 100", OVER], ["Region under 20", UNDER]]);
+
+    test("a page's alerts are removed in one patch — every alert on one of its visuals — and the other pages' stand", () => {
+        const patch = deleteAlertsOf(ALERTS, VISUALS);
+        if (patch.type !== "patch") assert.fail(`expected a patch by name, got ${patch.type}`);
+        assert.deepEqual([...patch.value.entries()].map(([name, op]) => [name, op.type]), [["Region over 100", "delete"], ["Region under 20", "delete"]]);
+        assert.ok(sameAlerts(applyAlerts(ALERTS, patch), new Map([["Customers over 100", ELSEWHERE]])));
+    });
+
+    test("a page with no alert gives a patch of no change", () => {
+        const patch = deleteAlertsOf(ALERTS, { project: "Sales desk", page: "Region orders" });
+        assert.ok(sameAlerts(applyAlerts(ALERTS, patch), ALERTS));
+    });
+
+    test("it commits through the record's patch write, and one drafted over an alert another write changed since is refused, nothing deleted", async () => {
+        const record = recordOf(ALERTS);
+        const stale = deleteAlertsOf(record.handle.read(), VISUALS);
+        // Another reader pauses one of the page's alerts first.
+        const paused = { ...OVER, paused: true };
+        assert.equal((await save(record.handle, batchOf("Region over 100", OVER, paused))).type, "applied");
+        assert.equal((await record.handle.commit.patch("", stale)).type, "conflict");
+        assert.ok(sameAlerts(record.state(), new Map([["Customers over 100", ELSEWHERE], ["Region over 100", paused], ["Region under 20", UNDER]])), "the pause stands, and nothing was deleted");
+        // Read again, the delete lands whole.
+        assert.equal((await record.handle.commit.patch("", deleteAlertsOf(record.handle.read(), VISUALS))).type, "committed");
+        assert.ok(sameAlerts(record.state(), new Map([["Customers over 100", ELSEWHERE]])));
     });
 });
 

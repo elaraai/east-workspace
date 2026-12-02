@@ -33,7 +33,7 @@ import {
 import { studioPagesValue } from "./value.js";
 import { StudioPage, StudioVersionType } from "./page.js";
 import { StudioBuilder } from "./builder.js";
-import { StudioLibrary } from "./library.js";
+import { StudioLibrary, StudioShowsType } from "./library.js";
 import {
     StudioChartType,
     StudioClickType,
@@ -61,6 +61,7 @@ import {
     StudioAlertType,
     StudioAlertsType,
     alertFiring,
+    deleteAlertsOf,
     saveAlerts,
 } from "./alerts.js";
 
@@ -74,6 +75,7 @@ export {
     StudioAlertsPatchType,
     StudioAlertsType,
     alertFiring,
+    deleteAlertsOf,
     saveAlerts,
     studioAlertOpenedKey,
     type StudioAlertsHandle,
@@ -105,11 +107,19 @@ export {
     StudioPageFilterChangesType,
     StudioPageFilterType,
     StudioPageType,
+    StudioEntryReadType,
     StudioPagesHandleType,
     StudioPagesType,
+    StudioPagesWriteType,
     StudioStatusType,
+    deleteEntry,
+    newTemplate,
+    publishEntry,
+    revertEntry,
     saveCells,
+    saveCellsAt,
     saveFilters,
+    saveFiltersAt,
     studioEntry,
     type StudioPagesHandle,
 } from "./pages.js";
@@ -175,7 +185,10 @@ export {
     StudioPickType, StudioClickedType, StudioSelectionsType, studioSelectionsKey,
 } from "./filter.js";
 export { StudioFormatChoiceType, choiceFormat, editedFormatChoice, formatChoice, isCurrencyCode, type StudioFormatChoice } from "./format.js";
-export { StudioEntryV1Type, StudioEntryV2Type, StudioMigrations, cellContent, entryFields, type StudioMigrationsNamespace } from "./migrations.js";
+export {
+    StudioEntryV1Type, StudioEntryV2Type, StudioEntryV3Type, StudioMigrations, cellContent, entryFields, entryPublished,
+    type StudioMigrationsNamespace,
+} from "./migrations.js";
 export {
     StudioPage,
     StudioPageComponent,
@@ -208,10 +221,13 @@ export {
 export {
     StudioLibrary,
     StudioLibraryComponent,
+    StudioLibraryEditType,
+    StudioLibraryInPlaceType,
     StudioLibraryPayloadType,
-    StudioPagesWriteType,
+    StudioShowsType,
     layoutSummary,
     nameWriteRefusal,
+    type StudioLibraryInPlaceOptions,
     type StudioLibraryOptions,
 } from "./library.js";
 export {
@@ -293,6 +309,8 @@ export interface StudioTypes {
     PageFilter: typeof StudioPageFilterType;
     /** Which layout of a page to draw ({@link StudioVersionType}). */
     Version: typeof StudioVersionType;
+    /** What a page library's frame shows in place: the library, a page, or a page in the builder ({@link StudioShowsType}). */
+    Shows: typeof StudioShowsType;
     /** What a placement holds: a component's key, a visual or a text block ({@link StudioContentType}). */
     Content: StudioContentType;
     /** A visual: its source, its filter, its view, its click and the visual it follows ({@link StudioVisualType}). */
@@ -345,9 +363,10 @@ export interface StudioNamespace {
     value: typeof studioPagesValue;
     /**
      * The pages record's migration steps ({@link StudioMigrations}). A record lists the ones it has not applied:
-     * `migration.rows("entry_fields", Studio.migrations.entryFields)` alone where it was first declared once a placement held
-     * content, and after `migration.rows("cell_content", Studio.migrations.cellContent)` where it lists that step or still
-     * holds the form before it.
+     * `migration.rows("entry_fields", Studio.migrations.entryFields)` then
+     * `migration.rows("entry_published", Studio.migrations.entryPublished)` where it was first declared once a placement
+     * held content, and both after `migration.rows("cell_content", Studio.migrations.cellContent)` where it lists that
+     * step or still holds the form before it.
      */
     migrations: typeof StudioMigrations;
     /** `<Studio.Builder>` — the builder: the open page's canvas, the palette and the inspector beside it, and the publish preview. */
@@ -374,6 +393,7 @@ const types: StudioTypes = {
     Cell: StudioCellType,
     PageFilter: StudioPageFilterType,
     Version: StudioVersionType,
+    Shows: StudioShowsType,
     Content: StudioContentType,
     Visual: StudioVisualType,
     View: StudioViewType,
@@ -437,6 +457,20 @@ export interface StudioInternalNamespace extends Omit<StudioNamespace, "Types"> 
     newPage: typeof StudioPages.newPage;
     /** Saves a page's draft as a template: the patch that inserts it. */
     saveTemplate: typeof StudioPages.saveTemplate;
+    /** Saves a page's placements, checked against its entry as its surface read it by key (#1892). */
+    saveAt: typeof StudioPages.saveAt;
+    /** Saves a page's starting filters, checked against its entry as its surface read it by key (#1892). */
+    saveFiltersAt: typeof StudioPages.saveFiltersAt;
+    /** Publishes a page from its entry as read by key (#1892). */
+    publishEntry: typeof StudioPages.publishEntry;
+    /** Reverts a page from its entry as read by key (#1892). */
+    revertEntry: typeof StudioPages.revertEntry;
+    /** Starts a template from a layout: the patch that inserts it (#1895). */
+    newTemplate: typeof StudioPages.newTemplate;
+    /** Deletes an entry as it was read by key: the patch that removes it (#1895). */
+    deleteEntry: typeof StudioPages.deleteEntry;
+    /** Deletes a page's alerts: the patch that removes each (#1895). */
+    deleteAlertsOf: typeof deleteAlertsOf;
     /** The changes from one layout of a page to another. */
     changes: typeof StudioPages.changes;
     /** A page's status: live or draft. */
@@ -483,6 +517,13 @@ export const StudioInternal: StudioInternalNamespace = {
     revert: StudioPages.revert,
     newPage: StudioPages.newPage,
     saveTemplate: StudioPages.saveTemplate,
+    saveAt: StudioPages.saveAt,
+    saveFiltersAt: StudioPages.saveFiltersAt,
+    publishEntry: StudioPages.publishEntry,
+    revertEntry: StudioPages.revertEntry,
+    newTemplate: StudioPages.newTemplate,
+    deleteEntry: StudioPages.deleteEntry,
+    deleteAlertsOf,
     changes: StudioPages.changes,
     status: StudioPages.status,
     saveAlerts,

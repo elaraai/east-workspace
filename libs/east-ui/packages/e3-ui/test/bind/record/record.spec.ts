@@ -377,6 +377,125 @@ describeEast("Record.onApply", (test) => {
     });
 }, { platformFns: TestImpl });
 
+// `current` (east-workspace#1892): the one-entry form over a record its surface reads a window at a time. The entry is
+// the one the surface read by key, and the record's own read — which fails on e3 beside a paged read — is never made.
+describe("Record.onApply over one entry read by key", () => {
+    type PageValue = ValueTypeOf<typeof Page>;
+    const Pages = pages.type;
+    const CellBatch = Editing.Types.ChangeSet(Cell);
+    const cellChange = diffFor(OptionType(Cell));
+    const applyPages = (state: ValueTypeOf<typeof Pages>, patch: unknown) => East.compile(
+        East.function([Pages, PatchType(Pages)], Pages, (_$, held, change) => East.applyPatch(held, change)), [])(state, patch as never);
+    /** The pages' record as a handle typed by hand, as a function that takes one declares it. */
+    const PagesCommitHandle = StructType({
+        read: FunctionType([], Pages),
+        history: FunctionType([], OptionType(ArrayType(RecordCommitInfoType))),
+        commit: StructType({ patch: AsyncFunctionType([StringType, PatchType(Pages)], RecordOutcomeType) }),
+    });
+    const options = {
+        entry: "home",
+        get: East.function([Page], ArrayType(Cell), (_$, page) => page.cells),
+        set: East.function([Page, ArrayType(Cell)], Page, (_$, page, cells) => ({ title: page.title, cells })),
+        idField: "key",
+    } as const;
+    const saveAt = East.compileAsync(East.asyncFunction(
+        [PagesCommitHandle, FunctionType([], OptionType(Page)), CellBatch], Editing.Types.ApplyResult,
+        ($, handle, current, batch) => {
+            const apply = $.const(Record.onApply(handle, { ...options, current }));
+            return apply(batch);
+        }), []);
+
+    const HOME: PageValue = { title: "Home", cells: [{ key: "a", span: 6n }, { key: "b", span: 6n }] };
+    /** The cell `a` taken from 6 to 8, over the cells as the edit began. */
+    const WIDER: ValueTypeOf<typeof CellBatch> = {
+        requestId: "wider", base: variant("snapshot", [...HOME.cells]), label: "Resize",
+        changes: [{ id: "a", patch: cellChange(some(HOME.cells[0]!), some({ key: "a", span: 8n })), place: none }],
+    };
+    /** A bound record whose read of the whole record fails, as e3's does beside a paged read, and whose patch door keeps what it is sent. */
+    const recordOf = () => {
+        const commits: unknown[] = [];
+        return {
+            commits,
+            handle: {
+                read: (): never => { throw new Error("the record was read whole"); },
+                history: () => none,
+                commit: {
+                    patch: async (_requestId: string, patch: unknown) => {
+                        commits.push(patch);
+                        return variant("committed", { commitHash: `c${commits.length}`, stateHash: `s${commits.length}` });
+                    },
+                },
+            },
+        };
+    };
+
+    hostTest("the Save and its draft form take the collection's batch as without it; a `current` that answers no Option of the record's entry is refused where the Save is built, in its own name", () => {
+        const read = East.function([], OptionType(Page), (_$) => none);
+        const inside = typeOf($ => {
+            const record = $.let(Record.bind(pages));
+            return Record.onApply(record, { ...options, current: read });
+        });
+        assert.ok(isSaveOver(inside, CellBatch));
+        const draft = typeOf($ => {
+            const record = $.let(Record.bind(pages));
+            return Record.toDraft(record, { ...options, current: read });
+        });
+        assert.ok(isTypeEqual(draft, FunctionType([CellBatch], RecordToDraftResultType)));
+        assert.throws(() => typeOf($ => {
+            const record = $.let(Record.bind(pages));
+            return Record.onApply(record, { ...options, current: East.function([], Page, (_$) => ({ title: "", cells: [] })) as never });
+        }), /Record\.onApply: `current` must be an East function of no inputs answering the entry as it was last read by key — an Option of the record's entry, /);
+        assert.throws(() => typeOf($ => {
+            const record = $.let(Record.bind(pages));
+            return Record.toDraft(record, { ...options, current: East.function([StringType], OptionType(Page), (_$, _key) => none) as never });
+        }), /Record\.toDraft: `current` must be an East function of no inputs answering the entry as it was last read by key/);
+    });
+
+    hostTest("the batch is checked against the entry its surface read by key and committed as one patch of that entry's rows — the record is never read whole", async () => {
+        const record = recordOf();
+        const applied = await saveAt(record.handle, () => some(HOME), WIDER);
+        assert.equal(applied.type, "applied");
+        assert.equal(record.commits.length, 1);
+        // The patch reaches the entry's rows alone: among other entries they stand, and so does the entry's title.
+        const held = new SortedMap<string, PageValue>([["about", { title: "About", cells: [] }], ["home", HOME]], compareFor(StringType));
+        const after = applyPages(held, record.commits[0]);
+        assert.ok(equalFor(Pages)(after, new SortedMap<string, PageValue>([
+            ["about", { title: "About", cells: [] }],
+            ["home", { title: "Home", cells: [{ key: "a", span: 8n }, { key: "b", span: 6n }] }],
+        ], compareFor(StringType))));
+    });
+
+    hostTest("an entry read as another write left it is a conflict before any write; one that holds this edit's rows already — a retry — is applied with nothing written; one no longer held is said removed", async () => {
+        const moved = recordOf();
+        const elsewhere: PageValue = { title: "Home", cells: [{ key: "a", span: 4n }, { key: "b", span: 6n }] };
+        const conflict = await saveAt(moved.handle, () => some(elsewhere), WIDER);
+        if (conflict.type !== "conflict") assert.fail(`expected a conflict, got ${conflict.type}`);
+        assert.deepEqual(conflict.value.map((issue) => issue.message), ["The entry changed since this edit began"]);
+        assert.equal(moved.commits.length, 0);
+
+        const retried = recordOf();
+        const landed: PageValue = { title: "Home", cells: [{ key: "a", span: 8n }, { key: "b", span: 6n }] };
+        assert.equal((await saveAt(retried.handle, () => some(landed), WIDER)).type, "applied");
+
+        const gone = recordOf();
+        const removed = await saveAt(gone.handle, () => none, WIDER);
+        if (removed.type !== "conflict") assert.fail(`expected a conflict, got ${removed.type}`);
+        assert.deepEqual(removed.value.map((issue) => issue.message), ["The entry was removed since this edit began"]);
+        assert.equal(gone.commits.length, 0);
+    });
+
+    hostTest("a write the record refuses — another write landed between the read and the commit — is a conflict naming the entry, and the record is still not read", async () => {
+        const lost = {
+            read: (): never => { throw new Error("the record was read whole"); },
+            history: () => none,
+            commit: { patch: async (_requestId: string, _patch: unknown) => variant("conflict", { attempts: 1n, detail: none }) },
+        };
+        const refused = await saveAt(lost, () => some(HOME), WIDER);
+        if (refused.type !== "conflict") assert.fail(`expected a conflict, got ${refused.type}`);
+        assert.deepEqual(refused.value.map((issue) => issue.message), ["The entry changed since this edit began"]);
+    });
+});
+
 // The examples of `Record.toDraft` and of the draft form a Save carries run against the platform whose every read,
 // write and call refuses: over a record's own entries a draft is built from the batch alone.
 describeEast("Record.toDraft — its example, and the draft form a Save carries", (test) => {
