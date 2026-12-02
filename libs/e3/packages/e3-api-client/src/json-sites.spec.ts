@@ -11,7 +11,8 @@
  * ships is a beast2 value of a declared East type). JSON crept onto the wire
  * once unnoticed — a key search's answer, then the batch reads copied it — so
  * this spec reads the package's sources and fails on every `JSON.stringify(`,
- * `JSON.parse(`, `.json(` (a Hono `c.json(` or a `response.json()`) and
+ * `JSON.parse(` (`JSON['parse'](` too), `.json(` (a Hono `c.json(` or a
+ * `response.json()`, `['json'](` too), any other use of the `JSON` global and
  * `'application/json'` in code, comments aside, that the list does not name
  * with its reason. A new one fails until someone adds it, saying why it is not
  * beast2.
@@ -27,8 +28,9 @@ import ts from 'typescript';
 /** e3-api-client's sources: the spec runs from `dist/src`. */
 const SRC = fileURLToPath(new URL('../../src/', import.meta.url));
 
-/** What a JSON site is. */
-type JsonKind = 'JSON.stringify(' | 'JSON.parse(' | '.json(' | 'application/json';
+/** What a JSON site is: `JSON` alone is any other use of the global — aliased,
+ *  destructured, or passed as a value. */
+type JsonKind = 'JSON.stringify(' | 'JSON.parse(' | '.json(' | 'application/json' | 'JSON';
 
 /** A file's JSON sites of one kind, how many, and why each is JSON. */
 interface JsonSite {
@@ -59,15 +61,22 @@ const ALLOWED: readonly JsonSite[] = [
 function jsonSitesOf(file: string, text: string): { kind: JsonKind; line: number }[] {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
   const sites: { kind: JsonKind; line: number }[] = [];
+  // The `JSON` of a `JSON.stringify(` or `JSON.parse(` site, which is that site, not a use of its own.
+  const called = new Set<ts.Node>();
   const visit = (node: ts.Node): void => {
     let kind: JsonKind | undefined;
-    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+    if (ts.isCallExpression(node) && (ts.isPropertyAccessExpression(node.expression) || ts.isElementAccessExpression(node.expression))) {
       const callee = node.expression;
-      if (ts.isIdentifier(callee.expression) && callee.expression.text === 'JSON' && (callee.name.text === 'stringify' || callee.name.text === 'parse')) {
-        kind = callee.name.text === 'stringify' ? 'JSON.stringify(' : 'JSON.parse(';
-      } else if (callee.name.text === 'json') {
+      const name = ts.isPropertyAccessExpression(callee) ? callee.name.text
+        : ts.isStringLiteralLike(callee.argumentExpression) ? callee.argumentExpression.text : undefined;
+      if (ts.isIdentifier(callee.expression) && callee.expression.text === 'JSON' && (name === 'stringify' || name === 'parse')) {
+        kind = name === 'stringify' ? 'JSON.stringify(' : 'JSON.parse(';
+        called.add(callee.expression);
+      } else if (name === 'json') {
         kind = '.json(';
       }
+    } else if (ts.isIdentifier(node) && node.text === 'JSON' && !called.has(node) && isJsonGlobal(node)) {
+      kind = 'JSON';
     } else if ((ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateLiteralToken(node))
       && node.text.toLowerCase().includes('application/json')) {
       kind = 'application/json';
@@ -77,6 +86,17 @@ function jsonSitesOf(file: string, text: string): { kind: JsonKind; line: number
   };
   visit(source);
   return sites;
+}
+
+/** Whether an identifier `JSON` names the global, as a value: not a property's
+ *  or a binding's key, nor a type. */
+function isJsonGlobal(node: ts.Identifier): boolean {
+  const parent = node.parent;
+  const key = (ts.isPropertyAccessExpression(parent) && parent.name === node)
+    || ((ts.isPropertyAssignment(parent) || ts.isPropertySignature(parent) || ts.isPropertyDeclaration(parent) || ts.isMethodDeclaration(parent))
+      && parent.name === node)
+    || (ts.isBindingElement(parent) && parent.propertyName === node);
+  return !key && !ts.isTypeReferenceNode(parent);
 }
 
 /** The package's modules under `src`, but its specs and test helpers. */
@@ -122,6 +142,12 @@ describe('the JSON the client reads and writes', () => {
       'const e = `${JSON.stringify(f)} application/json`;',
       '// JSON.stringify(x), application/json, response.json()',
       '/** JSON.parse(y) */',
+      'const g = JSON[\'parse\'](t);',
+      'const { stringify } = JSON;',
+      'items.map(JSON.stringify);',
+      'const h = await response[\'json\']();',
+      'const i = holder.JSON;',
+      'type T = { JSON: number };',
     ].join('\n');
     assert.deepEqual(jsonSitesOf('planted.ts', planted), [
       { kind: 'JSON.stringify(', line: 1 },
@@ -131,6 +157,10 @@ describe('the JSON the client reads and writes', () => {
       { kind: 'application/json', line: 5 },
       { kind: 'JSON.stringify(', line: 6 },
       { kind: 'application/json', line: 6 },
+      { kind: 'JSON.parse(', line: 9 },
+      { kind: 'JSON', line: 10 },
+      { kind: 'JSON', line: 11 },
+      { kind: '.json(', line: 12 },
     ]);
   });
 });
