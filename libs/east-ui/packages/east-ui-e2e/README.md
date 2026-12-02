@@ -56,9 +56,11 @@ and thirty-seven halls), the lines in each, the presses on each line, and
 beneath each press a row for each kind of step its jobs land on. Every hall,
 line and press stores a share a day over six years, drawn on its own row
 through the rows' nested series index, a day a cell and a week's or a month's
-column its days' mean. The jobs are one record of 600,000, three kinds of them
-by the kind of row they land on, read a cell at a time through a series index
-in the rows' order. Every group starts folded.
+column its days' mean. The finishing room's machines state nothing they hold,
+so the room, its lines and its machines draw no share. The jobs are one record
+of 600,000, three kinds of them by the kind of row they land on, read a cell
+at a time through a series index in the rows' order. Every group but the
+shared store starts folded.
 
 It is the shape a page of nested rows takes at scale, and what a fold, an
 unfold, a change of range or period and "Expand all" cost on it is what it is
@@ -66,13 +68,18 @@ for measuring.
 
 ```bash
 make plan-nested WS=nested SEED_FLAGS="-j 4"   # generate, deploy, seed, run
-make page && make serve-api && make serve-page
+make page
+make serve-api                                 # leave running
+make serve-page                                # leave running, in another terminal
 ```
 
 Then open `http://<host>:4300/?task=plan_nested#nested`.
 
 Seeding builds the records' indexes with a runner a core unless `SEED_FLAGS`
-says otherwise: about nine minutes here, and some gigabytes a runner.
+says otherwise: about nine minutes here, and some gigabytes a runner. A
+workspace is seeded once: remove it (`e3 workspace remove`) to make it again,
+or to finish a run whose seeding failed part-way. The generator writes the
+same files for the same count on the same Node.
 
 `plan-nested/gateway.ts` stands a hosted gateway's time limit in front of the
 lab's server, to see what a page does when a read runs past it:
@@ -81,10 +88,11 @@ lab's server, to see what a page does when a read runs past it:
 pnpm exec tsx plan-nested/gateway.ts 3301 3300 30000    # 30 s, as a hosted gateway
 ```
 
-and the page reads through it with `?api=http://<host>:3301`. A request the
-server has not answered in time is answered 504, while the server works on.
-Given a size and a part of an address, it holds every such request until the
-limit, never passing it on: a read that cannot finish.
+and the page reads through it with `?api=http://<host>:3301`: it listens on
+every interface, as the server and the page do, unless a fourth argument names
+a host. A request the server has not answered in time is answered 504, while
+the server works on. Given a size and a part of an address, it holds every
+such request until the limit, never passing it on: a read that cannot finish.
 
 ## Adding a lab
 

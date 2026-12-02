@@ -13,9 +13,15 @@
  * thirty-seven halls of one to a dozen lines each — holding some thousands of presses, a few to a few dozen a line and
  * one line of them several hundred long. Every press states what it held on the days it held something over six
  * years, and that as a share of what it holds; every hall and line how many of its presses held something each day,
- * and that as a share. Beneath each press a row for each kind of step its jobs land on. The jobs (600,000 unless
- * asked otherwise) are shared over the presses' step rows, each a few hours to a few days long, carrying what an
- * inspector reads. The same counts write the same files.
+ * and that as a share. The finishing room's machines state nothing they hold, so they, their lines and the room draw
+ * no share: rows with no figures among rows that have them. Beneath each press a row for each kind of step its jobs
+ * land on. The jobs (600,000 unless asked otherwise, fewer than 100,000,000) are shared over the presses' step rows,
+ * each a few hours to a few days long, carrying what an inspector reads. A job that ended before the Plan's now is
+ * done; any other wears one of the four states, drawn, so the rail's State narrows the jobs across and after now to
+ * a share of them at every date.
+ *
+ * The same counts write the same files on the same Node: a press's kinds of step are drawn by sorting with a random
+ * comparator, whose draws follow the engine's sort.
  *
  * @packageDocumentation
  */
@@ -26,8 +32,9 @@ import type { ValueTypeOf } from "@elaraai/east";
 import { NEST_FROM, NEST_NOW, NEST_TO, NestHallKey, NestJobs, NestLanding, NestLine, NestLineKey, NestPress, NestRows, NestStep } from "./types.ts";
 
 const [rowsOut, jobsOut, count] = process.argv.slice(2);
-if (rowsOut === undefined || jobsOut === undefined || (count !== undefined && !/^\d+$/.test(count))) {
-    console.error("usage: tsx generate.ts <rows.beast2> <jobs.beast2> [jobs]");
+// An order's number is eight digits, so that the orders' keys come in the order they are written.
+if (rowsOut === undefined || jobsOut === undefined || (count !== undefined && !/^\d{1,8}$/.test(count))) {
+    console.error("usage: tsx generate.ts <rows.beast2> <jobs.beast2> [jobs, fewer than 100,000,000]");
     process.exit(2);
 }
 const totalJobs = Number(count ?? 600_000);
@@ -152,7 +159,7 @@ for (const hallKey of hallKeys) {
                 capacity: capacity === undefined ? none : some(capacity),
                 load,
                 landing: new SortedMap<string, ValueTypeOf<typeof NestLanding>>([[code, {
-                    what: on === "machine" ? variant("machine", `Kind ${lineKeys.indexOf(lineKey) + 1}`) : on === "shared" ? variant("shared", null) : variant("press", null),
+                    what: lineKey.type === "kind" ? variant("machine", lineKey.value) : on === "shared" ? variant("shared", null) : variant("press", null),
                     steps: new SortedMap(steps.map((s) => [s, {}] as const), compareStep),
                 }]], compareString),
                 utilisation,
@@ -197,6 +204,12 @@ const jobsWriter = new Beast2ElementWriter(NestJobs, (bytes) => { writeSync(jobs
 const span = NEST_TO.getTime() - from;
 const pick = <T>(xs: readonly T[]): T => xs[Math.floor(random() * xs.length)]!;
 const opt = <T>(x: T, p: number) => (random() < p ? some(x) : none);
+/**
+ * The state a job wears: done where it ended before now, as its lifecycle is actual; else any of the four, drawn. A
+ * job whose work is over but whose last quarter hour crosses now is running, as its lifecycle is in progress, and
+ * draws nothing, so the draws after it are the ones they were.
+ */
+const stateOf = (end: number, over: boolean): typeof STATES[number] => end <= now ? "done" : over ? "running" : pick(STATES);
 for (let j = 0; j < totalJobs; j++) {
     const press = presses[Math.floor(random() * presses.length)]!;
     const step = pick(press.steps);
@@ -210,7 +223,7 @@ for (let j = 0; j < totalJobs; j++) {
     const on = variant(press.on, press.code);
     jobsWriter.add([{ order: `O-${String(j).padStart(8, "0")}`, on }, {
         on, hall: press.hall, line: press.line, holder: press.code, step,
-        plan: `PL-${Math.floor(j / 40)}`, state: variant(start + hours * HOUR <= now ? "done" : pick(STATES), null),
+        plan: `PL-${Math.floor(j / 40)}`, state: variant(stateOf(end, start + hours * HOUR <= now), null),
         worktype: opt(work, 0.95), capability: opt(pick(CAPABILITIES), 0.8), team: opt(pick(TEAMS), 0.8),
         start: new Date(start), end: new Date(end), lifecycle: lifecycleOf(start, end),
         title: `${work} ${press.code}`, legs, others, sheets: opt(Math.round(random() * 100_000), 0.7), notes,

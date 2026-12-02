@@ -22,7 +22,7 @@ import { East, some } from "@elaraai/east";
 import { Box, Format, Reactive, Slice, UIComponentType, VStack } from "@elaraai/east-ui";
 import { Data, Plan, Record, Schedule, ui } from "@elaraai/e3-ui";
 import e3 from "@elaraai/e3";
-import { NestHall, NestHallKey, NestJobs, NestLanding, NestLine, NestLineKey, NestPress, NestRows, NestStep, NestStepRow, NEST_WORK } from "./types.ts";
+import { NestHall, NestHallKey, NestJobs, NestLanding, NestLine, NestLineKey, NestPress, NestRows, NestStep, NestStepRow, NEST_NOW, NEST_WORK } from "./types.ts";
 import { hallFolded, hallLines, hallName, hallPresses, lineFolded, lineName, pressName, stepName } from "./parts.ts";
 
 /** The rows: unassigned until `e3 seed` commits the generator's file. */
@@ -106,7 +106,7 @@ const planNested = ui("plan_nested", [], East.function([], UIComponentType, (_$)
         }));
         const axis = $.let(Plan.axis({
             window: { min: new Date("2026-11-18T00:00:00Z"), max: new Date("2026-12-02T00:00:00Z") },
-            resolution: "day", resolutions: ["day", "week", "month"], now: new Date("2026-11-25T09:00:00Z"),
+            resolution: "day", resolutions: ["day", "week", "month"], now: NEST_NOW,
         }));
         const share = { min: 0, max: 100, warnAt: 90, format: Format.Number({ maximumFractionDigits: 0n }) } as const;
         const tile = { draw: "buckets", title: "title", start: "start", end: "end", overlaps: "allow" } as const;

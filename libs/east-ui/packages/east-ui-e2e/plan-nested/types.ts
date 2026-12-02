@@ -111,5 +111,8 @@ export const NestJobs = DictType(NestJobId, NestJob);
 export const NEST_FROM = new Date("2021-01-01T00:00:00Z");
 export const NEST_TO = new Date("2027-01-01T00:00:00Z");
 
-/** The Plan's now: the jobs before it are done, the ones across it running, the ones after it planned. */
+/**
+ * The Plan's now, which the jobs' lifecycles are split by: actual before it, in progress across it, confirmed for a
+ * fortnight after it and estimated beyond. A job that ended before it is done; any other wears a state drawn at random.
+ */
 export const NEST_NOW = new Date("2026-11-25T09:00:00Z");
