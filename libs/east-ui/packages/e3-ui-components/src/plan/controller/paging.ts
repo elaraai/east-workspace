@@ -373,8 +373,11 @@ export interface PlanUnreadPlace {
 /** Options for {@link createPagingDriver}. */
 export interface PagingDriverOptions {
     /** One block's rows from one landed window, as the heights need them — its
-     *  skeleton, taken once per landing (#823). */
-    skeletonOf: (rows: readonly PlanRowValue[]) => WindowSkeleton;
+     *  skeleton, taken once per landing (#823) — with every block's rows that
+     *  read served: the row its top rows nest under, its section's header, is
+     *  among them, though the canvas holds it only once the first windows to
+     *  land are drawn. */
+    skeletonOf: (rows: readonly PlanRowValue[], read: readonly WindowRows[]) => WindowSkeleton;
     /** A skeleton's height under the CURRENT UI state — the body's own height
      *  arithmetic, so a band is exactly as tall as the rows it stands for. */
     heightOf: (sk: WindowSkeleton) => number;
@@ -485,6 +488,33 @@ export interface PagingDriver {
      *  what a request to bring it into view opens (#824). `undefined` for a
      *  row no window has shown. */
     seenAt(key: RowKey): PlanRowOrigin | undefined;
+    /**
+     * The depth on the canvas each of some rows was last seen at, resident or evicted — its window's skeleton's (#823):
+     * what a number of open levels sets a parent whose window has left by (#1853). Each window's skeleton is walked
+     * once, however many of its rows are asked.
+     *
+     * @param keys - The rows
+     * @returns Each row's depth, by its key — none for a row no window of this result has shown
+     */
+    depthsSeen(keys: Iterable<RowKey>): Map<RowKey, number>;
+    /**
+     * How many levels the rows of every window seen are open down to, resident or evicted (#1853): one more than the
+     * depth of the deepest row with rows under it that is open with every row above it open — a top-level row's depth
+     * is 0 — by each window's skeleton (#823), as a band is as tall as the rows it stands for. What the level stepper
+     * says is open where the windows that showed the deeper levels have left.
+     *
+     * @param folded - Whether a row with rows under it is folded as the canvas draws it now: its key, whether it
+     *   declares a collapse, and its depth
+     * @param shown - Whether the row a block's top rows nest under — its section's header, outside every window —
+     *   shows them: it is open, and every row above it
+     * @param drawn - Whether the canvas draws a row at all; left out, it draws every one. A row it does not draw
+     *   opens no level, and is no row under another
+     * @returns The number of open levels among them; 0 where no such row is open, or no window has been seen
+     */
+    openSeen(
+        folded: (key: RowKey, declared: boolean, depth: number) => boolean, shown: (parent: RowKey) => boolean,
+        drawn?: (key: RowKey) => boolean,
+    ): number;
     /** Whether a jump is pending (its window pinned). */
     jumping(): boolean;
     /**
@@ -918,11 +948,12 @@ export function createPagingDriver(options: PagingDriverOptions): PagingDriver {
     }
 
     /** Teach one block what one landed window of it draws at now. */
-    function observe(b: number, lane: Lane, w: number, rows: WindowRows): void {
+    function observe(b: number, lane: Lane, w: number, landed: WindowRead): void {
+        const rows = landed.blocks[b] ?? NO_ROWS;
         const read = readIdOf(rows);
         let held = lane.skeletons.get(w);
         if (held === undefined || held.read !== read) {
-            const sk = options.skeletonOf(rows);
+            const sk = options.skeletonOf(rows, landed.blocks);
             held = { read, sk, restPx: options.restHeightOf(sk), rows: rows.length };
             lane.skeletons.set(w, held);
             for (const key of sk.keys) located.set(key, { block: b, w });
@@ -985,7 +1016,7 @@ export function createPagingDriver(options: PagingDriverOptions): PagingDriver {
             read.shape.forEach((s, b) => {
                 if (s.fixed && !fixedRows.has(b)) fixedRows.set(b, read.blocks[b] ?? NO_ROWS);
             });
-            for (const [b, lane] of lanes) observe(b, lane, w, read.blocks[b] ?? NO_ROWS);
+            for (const [b, lane] of lanes) observe(b, lane, w, read);
         }
         // ── A pin protects the jump target until it SETTLES ───────────────
         // It lands, or its read fails (#811) — and the canvas commits that
@@ -1573,6 +1604,56 @@ export function createPagingDriver(options: PagingDriverOptions): PagingDriver {
             return { element, px: at - offsetOfWindow(ledger, Math.floor(element / windowEntries)) };
         },
         seenAt: (key) => located.get(key),
+        depthsSeen(keys) {
+            // The rows asked of each window's skeleton, so each is walked once.
+            const asked = new Map<WindowSkeleton, Set<RowKey>>();
+            for (const key of keys) {
+                const o = located.get(key);
+                const sk = o === undefined ? undefined : lanes.get(o.block)?.skeletons.get(o.w)?.sk;
+                if (sk === undefined) continue;
+                const of = asked.get(sk);
+                if (of === undefined) asked.set(sk, new Set([key]));
+                else of.add(key);
+            }
+            const depths = new Map<RowKey, number>();
+            for (const [sk, of] of asked) {
+                sk.keys.forEach((key, i) => {
+                    // A skeleton with no depths takes every row's as 0.
+                    if (of.has(key)) depths.set(key, sk.depths?.[i] ?? 0);
+                });
+            }
+            return depths;
+        },
+        openSeen(folded, shown, drawn) {
+            let open = 0;
+            for (const [b, lane] of lanes) {
+                const under = shape?.[b]?.parent;
+                const outside = under === undefined || shown(under);
+                for (const { sk } of lane.skeletons.values()) {
+                    // No row of the window has rows under it: it opens no level.
+                    if (sk.parent === undefined) continue;
+                    // Which rows have a row the canvas draws under them: every one that has rows, where it draws them all.
+                    let heads = sk.parent;
+                    if (drawn !== undefined) {
+                        const under = new Array<boolean>(sk.keys.length).fill(false);
+                        sk.parents.forEach((p, i) => { if (p >= 0 && drawn(sk.keys[i]!)) under[p] = true; });
+                        heads = under.map((has, i) => has && drawn(sk.keys[i]!));
+                    }
+                    // Whether each row is open and shows its rows — every row above it open too. A parent comes before
+                    // its rows in the stream, so its own is known first.
+                    const opens: boolean[] = [];
+                    for (let i = 0; i < sk.keys.length; i += 1) {
+                        const p = sk.parents[i]!;
+                        const showing = p >= 0 ? opens[p]! : sk.top[i]! || outside;
+                        const depth = sk.depths?.[i] ?? 0;
+                        const opened = heads[i]! && showing && !folded(sk.keys[i]!, sk.declared[i]!, depth);
+                        opens.push(opened);
+                        if (opened && depth >= open) open = depth + 1;
+                    }
+                }
+            }
+            return open;
+        },
         jumping: () => pinnedWindows().length > 0,
         setKeepLoaded(keep) {
             if (keep === keepLoaded) return;

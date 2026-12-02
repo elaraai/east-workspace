@@ -2505,19 +2505,65 @@ naming the level the canvas is open down to, whose menu goes straight to any.
 A level is what a number of open depths of parents shows (a top-level
 parent's depth is 0): every parent folded, the top rows; each fold opened, the
 rows beneath; every parent open, the rows beneath the deepest. The depths are
-counted from the rows the canvas holds and never read for, so the levels may
-grow as deeper parents are read. A level is named by the title of the one
-series the rows it shows belong to — `Halls`, then `Lines`, then `Presses` —
-which the root carries for every series, the library's Series tab or none
-(`seriesTitles`, e3-ui's `planSeriesTitles`); one no single series names says
-where it is: `All folded` first, `All open` last, its number between them
-(`Level 2`). The chip says how far the canvas is open as the rows held show
-it — one more than the depth of the deepest parent open with every parent
-above it open — so it follows a parent folded by hand. What a level
-leaves stands as the toggle's does (#1777), by each parent's depth
-(`PlanStore.standing`, a number of open levels; `standingFolds`): a parent read
-later arrives at it, one the viewer toggles keeps its toggle until the next
-level, and it is kept under the storage key with the folds. In the toolbar's
+counted from the rows the canvas draws — a block the viewer switches off in the
+Series tab adds none (`frame/hidden.ts`' `drawnRowsOf`, the one filter the
+canvas and its controller read) — and never read for, so the levels may grow as
+deeper parents are read. Over a paged source what each window's rows showed
+when it was last read stays known as the window leaves (the controller's
+`levels`), so a scroll away from the deep rows neither shrinks the menu nor
+turns the stepper back into the toggle, and a window read again — at a new
+revision, which a source the canvas composes over another names at every read
+of its cells — shows what its rows have now. They start again only where the
+windows away may hold other rows: another source, or the same one deriving its
+rows another way (`pagedSourceEquivalent`, the driver's own test); another
+narrowing, window size or count of entries, as the driver's record of its
+windows does; its blocks laid out another way — a section gone, or another in
+its place — a window being kept by its block's place (`sameLayout`, what the
+driver lays its own windows out again by); the pick showing other series; or
+other rows hidden — never a new reading that hides the same rows
+(`sameRowsHidden`). A pick's switch moves its state's version before it moves
+the rows, which are made again at the next revision the driver reads (the
+nested series' wrapper and the event kinds' name the pick in theirs): the
+levels start again there, and from the write until then the rows held are the
+last pick's — each window shows its levels while it is drawn and none is kept
+once it leaves, so the toolbar, told of the write first, never takes them for
+the new pick's. A window is kept past leaving only once it has been read since
+the levels started (the driver's `landedAt`): rows standing in from the
+revision before, gone before their window is read, leave nothing. The view a
+result leaves standing while another is read (the driver's `replacing`,
+`standing`) is never taken for the new one's levels. A level is
+named by the title of the one series the rows it
+shows belong to — `Halls`, then `Lines`, then `Presses` — which the root
+carries for every series, the library's Series tab or none (`seriesTitles`,
+e3-ui's `planSeriesTitles`); one no single series names, or one another level's
+name would repeat — a series nesting under itself — says where it is: `All
+folded` first, `All open` last, its number between them (`Level 2`). Of a
+series list known only as the page runs the root names each series whole, so
+the levels of the series nested in them, of a `views`' members and of a
+`kinds`' cases are numbered, where a list written in place names them. The chip
+says how far the canvas is open as the rows held show it — one more than the
+depth of the deepest parent open with every parent above it open — so it
+follows a parent folded by hand; with every level the rows held show open and
+deeper ones seen in windows that have left, those windows are read as they
+would draw now — the skeletons their bands are measured from, under what the
+viewer toggled, what was left standing and what each row declares (the paging
+driver's `openSeen`) — never guessed: parents folded by hand or by their
+declaration there are not said open. So too of a view over rows not read yet,
+which holds no parent: the stepper stays in the toolbar there, where the
+toggle, which acts on the parents held, draws only with one, and a level
+pressed there stands for the rows read next.
+What a level leaves stands as the toggle's
+does (#1777), by each parent's depth (`PlanStore.standing`, a number of open
+levels; `standingFolds`): a parent read later arrives at it, a value's first
+frame draws it so (the canvas's model carries each parent's depth,
+`planLevelDepths`), one the viewer toggles keeps its toggle until the next
+level, and it is kept under the storage key with the folds. A level sets the
+parents whose windows have left as Collapse all and Expand all do — each the
+viewer toggled or that declares a fold, at the depth its window showed it (the
+paging driver's `depthsSeen`) — so a bound `ui` state, which holds no level,
+draws them so after a remount; a toggle of a parent no window of this result
+has shown goes, as Collapse all and Expand all take every toggle for their
+own, and the parent arrives by its depth when it is read. In the toolbar's
 row it takes only the room the toggle had, so every other control stands as
 it does beside the toggle at every width (ruled 2 Dec 2026): its whole form
 gives way before every other step of the row, the rail's and a key search's

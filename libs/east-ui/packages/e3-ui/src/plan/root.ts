@@ -660,7 +660,7 @@ export function buildPlanRoot(config: PlanCanvasOptions, extra: ExprType<PlanBlo
             $2(one.insert(parse(id), bytes.decodeBeast(entryType, "v2")));
             return applied(one, East.value(new Set<string>(), PlanHiddenType)) as PlanBlocksValue;
         });
-        return rootOf(config, rowsValue, editing === undefined ? undefined : ordered?.editing(editing) ?? editing, chrome, nestedSeam, shown?.pick, unnarrowed,
+        return rootOf(config, rowsValue, editing === undefined ? undefined : ordered?.editing(editing) ?? editing, chrome, nestedSeam, shown, unnarrowed,
             keyType, entryType, rowsOfEntry, windowEntries);
     }) as ExprType<PlanRootType>;
 }
@@ -691,7 +691,8 @@ function planWindowEntries(paging: PlanConfig["paging"]): number {
  * @param editing - Its editing session over `data`, if it has one
  * @param chrome - The chrome of the Plan's `Slice.bindRecords`; `none` with no slice
  * @param nested - What its paged rows' reader reads of their nested series index, if it reads it (#1438)
- * @param pick - The pick over `data`'s series, where they are picked (#1541, U3)
+ * @param shown - What it shows of `data`'s series (#1541, U3): the pick over them, where they are picked, and each
+ *   series' title off the pick's lines, where it holds a list known only as it runs (#1853)
  * @param unnarrowed - Every row the Slice's `rows` source narrows, where it gives the canvas its rows (#1541)
  * @param rowsKeyType - The type of the keys `data` holds its entries by (east-workspace#1696); `undefined` with no `data`
  * @param rowsEntryType - The type of each entry of `data` (#1815); `undefined` with no `data`
@@ -701,9 +702,10 @@ function planWindowEntries(paging: PlanConfig["paging"]): number {
  */
 function rootOf(config: PlanCanvasOptions, rowsValue: ExprType<PlanRowsType>, editing: ExprType<PlanEditingType> | undefined,
     chrome: option<ExprType<RecordSlicesChromeType>>, nested: ExprType<PlanNestedType> | undefined,
-    pick: ExprType<PickBindType> | undefined, unnarrowed: ExprType<PlanRowsType> | undefined, rowsKeyType: EastType | undefined,
+    shown: PlanShown | undefined, unnarrowed: ExprType<PlanRowsType> | undefined, rowsKeyType: EastType | undefined,
     rowsEntryType: EastType | undefined, rowsOfEntry: ExprType<FunctionType<[StringType, BlobType], PlanBlocksType>> | undefined,
     windowEntries: number): ExprType<PlanRootType> {
+    const pick = shown?.pick;
     const style = config.style;
     const styleValue = style !== undefined
         ? some(East.value({
@@ -741,8 +743,9 @@ function rootOf(config: PlanCanvasOptions, rowsValue: ExprType<PlanRowsType>, ed
         // The library rides as chrome, like the slice rail: the non-generic
         // contract only, since the payload must stay a closed East type.
         pick:     pick !== undefined ? some(East.value(pick, PickBindType)) : none,
-        // Each series' title by its key, pick or no pick: what the canvas names a level of its rows by.
-        seriesTitles: planSeriesTitles(config.series as PlanSeriesInput | undefined),
+        // Each series' title by its key, pick or no pick: what the canvas names a level of its rows by — off the lines the
+        // pick holds, where it holds them, so they are made once (#1853).
+        seriesTitles: shown?.titles ?? planSeriesTitles(config.series as PlanSeriesInput | undefined),
         slice:    chrome,
         nested:   nested !== undefined ? some(nested) : none,
         footer:   (config.footer ?? []).map(f => East.value({

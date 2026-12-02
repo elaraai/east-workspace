@@ -19,7 +19,10 @@
  * (#1817). Where parents nest two or more levels deep the toggle is a stepper
  * in its place: Fold a level, the name of the level the canvas is open down
  * to — a chip whose menu goes straight to any level — and Open a level; what
- * it leaves stands as the toggle's does, by each parent's depth. The
+ * it leaves stands as the toggle's does, by each parent's depth. The stepper
+ * stays while the view holds no parent — over rows not read, a far scroll's —
+ * its levels known by the windows that showed them (#1853); the toggle draws
+ * only with a parent held. The
  * overlaps chip (#1198, PB52) counts the pairs of events that overlap in the
  * window; a click selects the first pair, earliest first, and brings it into
  * view.
@@ -235,21 +238,35 @@ export function usePlanToolbarItems(chrome: PlanChrome | undefined, overlaps?: P
     const selectFirst = useCallback(() => {
         if (firstKey !== undefined && secondKey !== undefined) selectEvents?.([firstKey, secondKey]);
     }, [firstKey, secondKey, selectEvents]);
+    // Every parent folded, as the toggle says it — or, where the view holds none, over rows not read, as the levels do:
+    // none open. Only the stepper draws then, by its icon form.
+    const closed = folded ?? levels.open === 0;
     const foldToggle = useCallback((compact = false) => <Button size="xs" variant="ghost" data-plan-fold-all=""
-        aria-label={folded ? words.m.expandAll() : words.m.collapseAll()} title={folded ? words.m.expandAll() : words.m.collapseAll()}
-        onClick={() => controller.setGroupsCollapsed(!folded)}>
-        <FontAwesomeIcon icon={folded ? faAnglesDown : faAnglesUp} />
-        {!compact && (folded ? words.m.expandAll() : words.m.collapseAll())}
-    </Button>, [folded, words, controller]);
+        aria-label={closed ? words.m.expandAll() : words.m.collapseAll()} title={closed ? words.m.expandAll() : words.m.collapseAll()}
+        onClick={() => controller.setGroupsCollapsed(!closed)}>
+        <FontAwesomeIcon icon={closed ? faAnglesDown : faAnglesUp} />
+        {!compact && (closed ? words.m.expandAll() : words.m.collapseAll())}
+    </Button>, [closed, words, controller]);
     // The stepper's menu: each level the canvas can be open down to, by the name of the rows it shows — their series'
     // title: `Halls` with every parent folded, `Lines` with the halls open. A level no one series names says where it
-    // is: the first every parent folded, the last every parent open, one between them its number.
-    const levelItems = useMemo(() => levels.names.map((name, i) => ({
-        key: String(i),
-        label: name ?? (i === 0 ? words.m.levelsFolded()
-            : i === levels.names.length - 1 ? words.m.levelsOpen()
-                : words.m.levelName({ n: i + 1, count: words.number(i + 1) })),
-    })), [levels, words]);
+    // is: the first every parent folded, the last every parent open, one between them its number. So does a level whose
+    // name another entry would read too — a series nesting under itself names every level alike — until no two read alike.
+    const levelItems = useMemo(() => {
+        const last = levels.names.length - 1;
+        const where = (i: number) => (i === 0 ? words.m.levelsFolded() : i === last ? words.m.levelsOpen()
+            : words.m.levelName({ n: i + 1, count: words.number(i + 1) }));
+        const names = [...levels.names];
+        for (let again = true; again;) {
+            const labels = names.map((name, i) => name ?? where(i));
+            again = false;
+            names.forEach((name, i) => {
+                if (name === undefined || !labels.some((label, j) => j !== i && stringEqual(label, name))) return;
+                names[i] = undefined;
+                again = true;
+            });
+        }
+        return names.map((name, i) => ({ key: String(i), label: name ?? where(i) }));
+    }, [levels, words]);
     // Fold a level, or open one: off — still focusable, as the shared buttons are — where there is none to fold or open.
     const levelButton = useCallback((fold: boolean) => {
         const off = fold ? levels.open === 0 : levels.open >= levels.names.length - 1;
@@ -288,8 +305,10 @@ export function usePlanToolbarItems(chrome: PlanChrome | undefined, overlaps?: P
     // form gives way first of all; its two buttons, no wider than the toggle's words, stand where they stood; and where
     // the toggle kept only its icon the stepper is that icon, Expand all or Collapse all. On a time axis its last step
     // folds it into the date navigator's View, as the toggle's does, and the View holds the stepper whole.
+    // The stepper stays while the view holds no parent — over rows not read, a far scroll's — where its levels are known
+    // still by the windows that showed them; the toggle, which acts on the parents held, draws only with one.
     const groupsItem = useMemo((): ToolbarItem | undefined => {
-        if (!drawn || folded === undefined) return undefined;
+        if (!drawn || (folded === undefined && !stepped)) return undefined;
         const inView = timeNavigation ? [null] : [];
         return stepped ? {
             key: "groups", rank: [PLAN_RANK.levels, PLAN_RANK.grain, PLAN_RANK.controls],
@@ -307,7 +326,7 @@ export function usePlanToolbarItems(chrome: PlanChrome | undefined, overlaps?: P
         if (!timeNavigation || scale === undefined || windowParts === undefined || moveWindow === undefined || knownTime === undefined) return undefined;
         const window = { scale, windowParts, lead, moveWindow, knownTime };
         const compactControls = <>
-            {folded !== undefined && (stepped ? levelStepper() : foldToggle())}
+            {(folded !== undefined || stepped) && (stepped ? levelStepper() : foldToggle())}
             {showResolution && <Seg label={words.m.resolutionLabel()} name="compact-resolution" items={resolutionItems}
                 active={resolution} onPick={pickResolution} fullWidth />}
             {toolStrip(true, true)}

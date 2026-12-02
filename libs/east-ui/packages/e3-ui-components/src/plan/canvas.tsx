@@ -146,7 +146,7 @@ import type { PlanDiagnostics } from "./shell/Diagnostics.js";
 import type { PlanTransport } from "./shell/transport.js";
 import { retryPeriod, type PagedLoading } from "../shared/loading.js";
 import {
-    createPlanController, declaredCollapsedOf, declaredGrainOf, denseOf, elementRowsOf,
+    createPlanController, declaredCollapsedOf, declaredGrainOf, denseOf, elementRowsOf, planLevelDepths,
     type PlanReconcileModel, type PlanSnapshot,
 } from "./controller/index.js";
 import { planRowKeys } from "./controller/seek.js";
@@ -171,7 +171,7 @@ import {
 } from "./root/nested.js";
 import { usePlanFallback } from "./root/fallback.js";
 import { usePlanKeptRoot } from "./root/kept.js";
-import { NONE_HIDDEN, hidesRow, type PlanRowsHidden } from "./frame/hidden.js";
+import { NONE_HIDDEN, drawnRowsOf, type PlanRowsHidden } from "./frame/hidden.js";
 import type { PlanCanvasParts, PlanSessionBanner } from "./root/chrome.js";
 import { useHostBound } from "./root/host-bound.js";
 import { PlanPlotWidthContext, createPlanPlotWidth } from "./root/plot-width.js";
@@ -697,6 +697,9 @@ export function usePlanCanvas({
     const shown = usePlanEventRoot(linked.value, linked.data, events !== undefined ? lead : undefined, events, hidden, pickVersion);
     const value = shown.value;
     const data = shown.data;
+    // What the viewer hides of the Plan's own rows, which the canvas draws none of (#1195): the levels its toolbar
+    // steps through are those of the rows it draws (#1853).
+    useLayoutEffect(() => { controller.setRowsHidden(rowsHidden); }, [controller, rowsHidden]);
     // Props sync. A new DATA identity reconciles the UI state (#610); the
     // render below already drew the reconciled view, so this commits what is
     // on screen and renders nothing more.
@@ -723,11 +726,10 @@ export function usePlanCanvas({
     // stream's order is the render order (#822) — keyed for the canvas once
     // per decoded array. The Plan's own `rows` the viewer hides in the Series
     // tab are left out, each with the rows under it (#1195): they ride fixed
-    // blocks, whole in every window, so inline or paged they leave alike.
-    const rows = useMemo(() => {
-        const all = data.rows.type === "inline" ? canvasRowsOf(data.rows.value) : paging.rows;
-        return rowsHidden === undefined ? all : all.filter((row) => !hidesRow(rowsHidden, row.id));
-    }, [data.rows, paging.rows, rowsHidden]);
+    // blocks, whole in every window, so inline or paged they leave alike — once per rows array, the array the
+    // controller counts the levels of (#1853).
+    const all = data.rows.type === "inline" ? canvasRowsOf(data.rows.value) : paging.rows;
+    const rows = drawnRowsOf(all, rowsHidden);
     const index = useMemo(() => indexRows(rows), [rows]);
     indexRef.current = index;
 
@@ -738,7 +740,9 @@ export function usePlanCanvas({
     // same transition (#815). A paged source's resident rows are not all its
     // rows, so its key set says nothing is gone (#813). A row with rows under it
     // takes what Collapse all or Expand all left standing as it is drawn, as
-    // the commit gives it (#1777). Selection is not in the view: each row
+    // the commit gives it (#1777) — under a number of open levels, by its depth
+    // among the rows the commit reconciles against, the same depths it takes
+    // (worked out once per rows array). Selection is not in the view: each row
     // reads its own, so a click renders two rows and never this.
     const reconcileModel = useMemo<PlanReconcileModel>(() => ({
         alive: new Set(index.byKey.keys()),
@@ -746,7 +750,8 @@ export function usePlanCanvas({
         declaredCollapsed: index.initiallyCollapsed,
         declaredGrain: declaredGrainOf(data),
         parents: [...index.children.keys()],
-    }), [index, paged, data]);
+        depths: planLevelDepths(all),
+    }), [index, paged, data, all]);
     const selectView = useCallback((s: PlanSnapshot) => uiViewOf(s, reconcileModel), [reconcileModel]);
     const view = useControllerSelector(controller, selectView, sameUiView);
     const seek = useControllerSelector(controller, selectSeek);
