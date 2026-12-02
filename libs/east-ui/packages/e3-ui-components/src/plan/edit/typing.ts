@@ -19,7 +19,8 @@
  *   values: its tooltip names the resolution they are at, and the Plan's zoom
  *   showing them apart, where it has one.
  * - **The text.** The value as its position's format reads it: a percent's
- *   `0.82` opens as `82`, and `82` or `82%` writes `0.82`; digit groups, the
+ *   `0.82` opens as `82`, and `82` or `82%` writes `0.82`; a value in the
+ *   percent unit opens as it is, and `82%` writes `82`; digit groups, the
  *   viewer's decimal separator and a `k` or `m` read as the Sheet's grammar
  *   reads them (#852). A position over Integers takes whole numbers only.
  *
@@ -195,6 +196,9 @@ export function usePlanTypingFocus(store: PlanTypingStore | undefined, rowKey: R
 /** A percent prints its value a hundred times over, so its text reads back divided. */
 const isPercent = (format: TickFormatOpt): boolean => format?.type === "percent";
 
+/** A value in the percent unit prints as it is, with the sign (#1829): its text reads back as it is, the sign let go. */
+const isPercentUnit = (format: TickFormatOpt): boolean => format?.type === "unit" && format.value.unit.type === "percent";
+
 /** A number to fifteen significant digits: a percent's `0.07` is `7`, never `7.000000000000001`. */
 const significant = (n: number): number => Number(n.toPrecision(15));
 
@@ -214,8 +218,9 @@ export function typedText(value: number | undefined, format: TickFormatOpt, word
 
 /**
  * What a cell's typed text writes: the number its format reads it as — a
- * percent's `82` or `82%` as `0.82` — through the Sheet's grammar in the
- * viewer's language (#852).
+ * percent's `82` or `82%` as `0.82`, and a value in the percent unit's `82`
+ * or `82%` as `82` — through the Sheet's grammar in the viewer's language
+ * (#852).
  *
  * @param text - The typed text
  * @param format - Its position's format
@@ -224,7 +229,7 @@ export function typedText(value: number | undefined, format: TickFormatOpt, word
  */
 export function readTyped(text: string, format: TickFormatOpt, words: Formatters): number | null | undefined {
     const percent = isPercent(format);
-    const n = parseQuantity(percent ? text.replace(/%/g, "") : text, words.separators);
+    const n = parseQuantity(percent || isPercentUnit(format) ? text.replace(/%/g, "") : text, words.separators);
     if (n === null || n === undefined) return n;
     return percent ? significant(n / 100) : n;
 }

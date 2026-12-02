@@ -15,14 +15,20 @@
  * store's row prints the same figures from the totals the store keeps beside
  * its bays, and each bay its own, all read a cell at a time through the rows'
  * nested series index.
+ *
+ * `planPressUtilisation` gives a resource's own row a summary (#1827): each
+ * press's row is a group's row, folded, its strip its utilisation a day and
+ * its meta the rows it holds; open, its steps' rows draw the jobs landing on
+ * them, and the press's own row draws none.
  */
 
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
 import { fireEvent, waitFor } from "@testing-library/react";
 import type { TreePath } from "@elaraai/e3-types";
+import { formatters } from "@elaraai/east-ui-components";
 import * as ex from "@elaraai/e3-ui/examples/plan/plan-utilisation";
 import { boundFrame, frameScrolls } from "../../sheet/frame.test-utils.js";
-import { entry, planHarness, rowAt, settle, slot } from "./harness.test-utils.js";
+import { el as eventAt, entry, planHarness, rowAt, settle, slot } from "./harness.test-utils.js";
 
 const h = planHarness({ "plan/plan-utilisation": ex });
 
@@ -125,5 +131,49 @@ describe("a store's own row is its bays' total fill, on e3", () => {
         printed(bay()).slice(0, WEEKS).forEach((text, week) =>
             expect(shows(text, weekOf(week, (day) => r1.stock[day]! / r1.capacity)), `R1, week ${week}: ${text}`).toBe(true));
         expect(h.readKinds(stores)).not.toContain("read");
+    });
+});
+
+describe("a press's own row is its utilisation, its jobs on its steps beneath it (#1827), on e3", () => {
+    /** A press's utilisation each day of the example's week, as the strip prints it: a whole percent, by the locale's formatters. */
+    const percents = (press: string) => [...ex.planUtilisedPresses.default!.get(press)!.utilisation.values()].map((share) => formatters().percent(share));
+    /** The jobs a root draws as bars, by their keys. */
+    const jobsIn = (root: ParentNode | null | undefined, ...keys: string[]) => keys.filter((key) => (root?.querySelector(eventAt("data-run", "job", key)) ?? null) !== null);
+
+    test("planPressUtilisation: folded, each press's own row is a group's row — its name, the rows it holds, its utilisation a day — drawing no job; open, its steps' rows draw its jobs, and folded again its strip is back", async () => {
+        const { container: c } = await h.mount(ex.planPressUtilisation);
+        await settle();
+        const main = slot(c, "main") ?? c;
+        expect([...c.querySelectorAll("[data-plan-diagnostic],[data-plan-error],[role='alert']")].map((el) => el.textContent ?? "")).toEqual([]);
+        // Folded to start: each press's row its utilisation a day of the week, its meta the three steps beneath it.
+        await waitFor(() => {
+            for (const name of ["Press A1", "Press A2"]) expect(printed(bandOf(main, name)).length, name).toBeGreaterThanOrEqual(7);
+        }, { timeout: 10_000 });
+        expect(printed(bandOf(main, "Press A1")).slice(0, 7)).toEqual(percents("P1"));
+        expect(printed(bandOf(main, "Press A2")).slice(0, 7)).toEqual(percents("P2"));
+        expect(bandOf(main, "Press A1")!.querySelector("[data-plan-gutter='meta']")?.textContent).toBe("3 rows");
+        expect(bandOf(main, "Press A1")!.getAttribute("aria-expanded")).toBe("false");
+        // A day 90% busy or more is ringed: Press A1's Tuesday.
+        expect([...bandOf(main, "Press A1")!.querySelectorAll("[data-warn] [data-plan-heat-label]")].map((label) => label.textContent)).toEqual(["95%"]);
+        // Folded, no step's row is drawn, and no job: none lands on the press's own row.
+        expect(main.querySelector(rowAt(entry("press_steps", "P1", "printing")))).toBeNull();
+        expect(jobsIn(main, "J-1", "J-2", "J-3", "J-4", "J-5", "J-6")).toEqual([]);
+        // Open, Press A1's row draws no strip, and each of its steps' rows draws the jobs on that step.
+        fireEvent.click(bandOf(main, "Press A1")!);
+        await settle();
+        await waitFor(() => expect(jobsIn(main.querySelector(rowAt(entry("press_steps", "P1", "printing"))), "J-2", "J-4")).toEqual(["J-2", "J-4"]), { timeout: 10_000 });
+        expect(bandOf(main, "Press A1")!.getAttribute("aria-expanded")).toBe("true");
+        expect(printed(bandOf(main, "Press A1"))).toEqual([]);
+        expect(jobsIn(main.querySelector(rowAt(entry("press_steps", "P1", "make-ready"))), "J-1")).toEqual(["J-1"]);
+        expect(jobsIn(main.querySelector(rowAt(entry("press_steps", "P1", "wash-up"))), "J-3")).toEqual(["J-3"]);
+        // Every job of the press on its step's row, and none on another: its make-ready's row draws its make-ready alone.
+        expect(jobsIn(main.querySelector(rowAt(entry("press_steps", "P1", "make-ready"))), "J-2", "J-3", "J-4")).toEqual([]);
+        // Press A2 stays folded: its jobs are not drawn.
+        expect(jobsIn(main, "J-5", "J-6")).toEqual([]);
+        // Folded again, its strip is back and its steps' rows gone.
+        fireEvent.click(bandOf(main, "Press A1")!);
+        await settle();
+        expect(printed(bandOf(main, "Press A1")).slice(0, 7)).toEqual(percents("P1"));
+        expect(main.querySelector(rowAt(entry("press_steps", "P1", "printing")))).toBeNull();
     });
 });

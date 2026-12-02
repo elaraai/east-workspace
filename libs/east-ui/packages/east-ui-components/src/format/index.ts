@@ -208,14 +208,22 @@ function numberOptions(format: Exclude<TickFormatOpt, undefined>): Intl.NumberFo
                 compactDisplay: getSomeorUndefined(format.value.display)?.type,
                 maximumFractionDigits: 1,
             };
-        case "unit":
+        case "unit": {
+            const cfg = format.value;
+            // An option left out is `undefined`, which `Intl` reads as not
+            // given: a spec with no digits or sign prints up to three
+            // decimals, as it always has.
             return {
                 style: "unit",
                 // The East `UnitType` tags are camelCase (`kilometerPerHour`);
                 // `Intl` wants the hyphenated identifier (`kilometer-per-hour`).
-                unit: format.value.unit.type.replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase(),
-                unitDisplay: getSomeorUndefined(format.value.display)?.type,
+                unit: cfg.unit.type.replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase(),
+                unitDisplay: getSomeorUndefined(cfg.display)?.type,
+                minimumFractionDigits: digits(getSomeorUndefined(cfg.minimumFractionDigits)),
+                maximumFractionDigits: digits(getSomeorUndefined(cfg.maximumFractionDigits)),
+                signDisplay: getSomeorUndefined(cfg.signDisplay)?.type,
             };
+        }
         case "scientific":
             return { notation: "scientific" };
         case "engineering":

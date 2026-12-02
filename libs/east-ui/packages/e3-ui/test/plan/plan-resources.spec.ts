@@ -466,6 +466,19 @@ export function planKindsTypeChecks(): void {
     // A field that holds no variant is no kinds block's.
     // @ts-expect-error — "name" holds a String
     Plan.series.kinds(Resource, "name", {});
+    // A case whose own row is not drawn draws no summary on it (#1827).
+    // @ts-expect-error — `row: false` takes no summary
+    Plan.series.kinds(Resource, "what", { press: { title: "Presses", row: false, summaryAggregate: "mean" }, crew: false, bay: false });
+    // A row with a summary is a group's band: what the band does not draw fails to compile beside it, as a tree does.
+    // @ts-expect-error — a summary's row draws no sub line
+    Plan.series.resources(Press, { key: "presses", title: "Presses", label: (p) => p.name, summaryAggregate: "mean", sub: () => none });
+    // @ts-expect-error — nor lanes, on which no event lands
+    Plan.series.resources(Press, { key: "presses", title: "Presses", label: (p) => p.name, summaryAggregate: "mean", lanes: () => [] });
+    const Line = RecursiveType((self) => StructType({ name: StringType, lines: DictType(StringType, self) }));
+    // @ts-expect-error — nor a tree, each of whose rows its kinds land on
+    Plan.series.resources(Line, { key: "lines", title: "Lines", label: (l) => l.name, children: "lines", summaryAggregate: "mean" });
+    // @ts-expect-error — a kinds case is held to it too
+    Plan.series.kinds(Resource, "what", { press: { title: "Presses", label: (r) => r.name, stacked: true, summaryAggregate: "mean" }, crew: false, bay: false });
 }
 
 // ── Child rows keyed by any type but a DateTime (#1540, E1) ─────────────────
@@ -714,5 +727,175 @@ describe("an event kind's `child`: its events on the rows beneath its resource (
         assert.equal(tasksRefusal({}, undrawn), "");
         assert.match(tasksRefusal({ child: undefined }, undrawn),
             /^Plan: events\.task lands on the rows of "press", and that series draws no row of its own \(row: false\) — give the kind `child`, the rows beneath each it lands on, or draw the series' rows$/);
+    });
+});
+
+// ── A resource's own row with a summary, as a group's (#1827) ───────────────
+
+describe("a resource's own row with a summary, as a group's (#1827)", () => {
+    const strip = equalFor(ArrayType(OptionType(FloatType)));
+
+    test("its row is a group's row, its strip the cells it gives, the rows beneath it nested under it as before", () => {
+        const root = East.function([], Plan.Types.Root, ($) => {
+            const data = $.const(MACHINES, Machines);
+            return Plan.Root({
+                axis, data,
+                series: [Plan.series.resources(Machine, {
+                    key: "machines", title: "Machines", label: (machine) => machine.name,
+                    // Each machine's readings as its row's strip: a cell a reading.
+                    summary: Plan.heatCells(Plan.values("readings", (v) => ({ value: some(v) })), { min: 0, max: 100, warnAt: 90 }),
+                    children: Plan.children("kinds", [kindRows()]),
+                })],
+            });
+        }).toIR().compile([])();
+        assert.ok(sameIds(ids(root), [
+            entry("machines", "F1"), entry("machines", "P03"), entry("kinds", "P03", "ink"), entry("kinds", "P03", "wash"), entry("machines", "P04"),
+        ]));
+        assert.ok(sameParents(parents(root), [none, none, some(entry("machines", "P03")), some(entry("machines", "P03")), none]));
+        const [, p03] = rowsOf(root);
+        if (p03!.kind.type !== "group") return assert.fail("expected a group's row");
+        const summary = p03!.kind.value.summary;
+        if (summary.type !== "cells" || summary.value.type !== "heat") return assert.fail("expected its strip's cells");
+        // Its one reading, a cell.
+        assert.ok(strip(summary.value.value.cells.map((cell) => cell.value), [some(10)]));
+    });
+
+    test("summaryAggregate makes its strip the rows beneath it aggregated; a kinds case takes either, its other cases' rows as they were", () => {
+        const root = East.function([], Plan.Types.Root, ($) => {
+            const data = $.const(MACHINES, Machines);
+            return Plan.Root({
+                axis, data,
+                series: [Plan.series.kinds(Machine, "what", {
+                    press: { title: "Presses", label: (press) => press.name, summaryAggregate: "max", children: Plan.children("kinds", [kindRows()]) },
+                    folder: { title: "Folders", label: (folder) => folder.name },
+                })],
+            });
+        }).toIR().compile([])();
+        const at = (series: string, key: string) => rowsOf(root).find((row) => sameIds([row.id], [entry(series, key)]))!;
+        const press = at("press", "P03").kind;
+        assert.ok(press.type === "group" && press.value.summary.type === "aggregate" && press.value.summary.value.type === "max");
+        // The folder's row is the row of bars it was.
+        assert.equal(at("folder", "F1").kind.type, "span");
+        // A case's summary may be a function of the row, as its other functions are.
+        const cells = East.function([], Plan.Types.Root, ($) => {
+            const data = $.const(MACHINES, Machines);
+            return Plan.Root({
+                axis, data,
+                series: [Plan.series.kinds(Machine, "what", {
+                    press: {
+                        title: "Presses", label: (press) => press.name,
+                        summary: (press) => Plan.heatCells(press.readings.toArray((_$, v, day) => East.value({
+                            at: Plan.at.time(day), value: some(v), label: none,
+                        }, Plan.Types.HeatCell))),
+                        children: Plan.children("kinds", [kindRows()]),
+                    },
+                    folder: false,
+                })],
+            });
+        }).toIR().compile([])();
+        const [p03] = rowsOf(cells);
+        if (p03!.kind.type !== "group" || p03!.kind.value.summary.type !== "cells" || p03!.kind.value.summary.value.type !== "heat") return assert.fail("expected its strip's cells");
+        assert.ok(strip(p03!.kind.value.summary.value.value.cells.map((cell) => cell.value), [some(10)]));
+    });
+
+    test("summary beside summaryAggregate, beside lanes, and on a row not drawn are refused, naming the series", () => {
+        assert.throws(() => Plan.series.resources(Machine, {
+            key: "machines", title: "Machines", label: (machine) => machine.name, summaryAggregate: "mean",
+            summary: Plan.heatCells(Plan.values("readings", (v) => ({ value: some(v) }))),
+        }), /^Error: Plan\.series\.resources "machines": give `summary` \(explicit strip cells\) OR `summaryAggregate` \(cells derived from the rows beneath it\) — its row shows one or the other$/);
+        assert.throws(() => Plan.series.resources(Machine, {
+            key: "machines", title: "Machines", label: (machine: { name: unknown }) => machine.name, summaryAggregate: "mean",
+            lanes: () => [Plan.lane({ key: "am", label: "AM" })],
+        } as never), /^Error: Plan\.series\.resources "machines": lanes are where events land on the resource's own row, and a row with a summary takes no event \(#1789\) — leave `lanes` out, or the summary$/);
+        assert.throws(() => Plan.series.kinds(Machine, "what", {
+            press: { title: "Press", row: false, summaryAggregate: "mean" as never, children: Plan.children("kinds", [kindRows()]) }, folder: false,
+        }), /^Error: Plan\.series\.resources "press": a summary is drawn on the resource's own row, and its row is not drawn \(row: false\) — draw the row, or leave the summary out$/);
+    });
+
+    test("what a group's band does not draw is refused beside a summary, each by its name; its name, value and status are drawn", () => {
+        const beside = (more: object) => () => Plan.series.resources(Machine, {
+            key: "machines", title: "Machines", label: (machine: { name: unknown }) => machine.name, summaryAggregate: "mean", children: Plan.children("kinds", [kindRows()]),
+            ...more,
+        } as never);
+        const unread: [string, object][] = [
+            ["sub", { sub: (machine: { name: unknown }) => some(machine.name) }], ["stacked", { stacked: true }], ["id", { id: true }],
+            ["expand", { expand: () => none }],
+        ];
+        for (const [name, more] of unread) {
+            assert.throws(beside(more), new RegExp(`^Error: Plan\\.series\\.resources "machines": a row with a summary is a group's band, whose gutter ` +
+                `draws its name, its value and its status — \`${name}\` is not drawn there: leave \`${name}\` out, or the summary$`), name);
+        }
+        // A kinds case is held to it too.
+        assert.throws(() => Plan.series.kinds(Machine, "what", {
+            press: { title: "Presses", label: (press: { name: unknown }) => press.name, stacked: true, summaryAggregate: "mean", children: Plan.children("kinds", [kindRows()]) } as never,
+            folder: false,
+        }), /^Error: Plan\.series\.resources "press": a row with a summary is a group's band, whose gutter draws its name, its value and its status — `stacked` is not drawn there/);
+        // What the band draws of its gutter is taken, and drawn.
+        const root = East.function([], Plan.Types.Root, ($) => {
+            const data = $.const(MACHINES, Machines);
+            return Plan.Root({
+                axis, data,
+                series: [Plan.series.resources(Machine, {
+                    key: "machines", title: "Machines", label: (machine) => machine.name, summaryAggregate: "mean",
+                    value: (_machine, key) => some(key), status: () => some(variant("warning", null)), children: Plan.children("kinds", [kindRows()]),
+                })],
+            });
+        }).toIR().compile([])();
+        const [f1] = rowsOf(root);
+        const f1Status = Plan.Types.Row.fields.status;
+        assert.equal(f1!.kind.type, "group");
+        assert.ok(equalFor(OptionType(StringType))(f1!.gutter.value, some("F1")));
+        assert.ok(equalFor(f1Status)(f1!.status, some(variant("warning", null))));
+    });
+
+    test("a tree beside a summary is refused, and so is a summary with no rows beneath it, as a group with no members is", () => {
+        const LineNode = RecursiveType((self) => StructType({ name: StringType, lines: DictType(StringType, self) }));
+        assert.throws(() => Plan.series.resources(LineNode, { key: "lines", title: "Lines", label: (l: { name: unknown }) => l.name, children: "lines", summaryAggregate: "mean" } as never),
+            /^Error: Plan\.series\.resources "lines": a tree's rows are each a resource its kinds land on, and a row with a summary takes no event \(#1789\) — step down to the rows beneath with Plan\.children\(field, \[series…\]\), or leave the summary out$/);
+        assert.throws(() => Plan.series.resources(Machine, {
+            key: "machines", title: "Machines", label: (machine) => machine.name,
+            summary: Plan.heatCells(Plan.values("readings", (v) => ({ value: some(v) }))),
+        }), /^Error: Plan\.series\.resources "machines": a summary is drawn on the resource's row over the rows beneath it, and it has none — give it `children` \(Plan\.children\(field, \[series…\]\)\) or `series`, or leave the summary out$/);
+        // Its own series are rows beneath it.
+        assert.doesNotThrow(() => Plan.series.resources(Machine, {
+            key: "machines", title: "Machines", label: (machine) => machine.name, summaryAggregate: "mean", series: [utilisation()],
+        }));
+    });
+
+    test("a kind landing beneath it by its `child` builds, and its events land on the rows beneath, the resource's own row a group's", () => {
+        const summarised = pressCase({ summaryAggregate: "mean" });
+        assert.equal(tasksRefusal({}, summarised), "");
+        const payload = East.compile(East.function([], PlanPayloadType, ($) => tasksPayload($ as never, {}, summarised)), [])();
+        if (payload.seam.type !== "some") return assert.fail("expected the event kinds' seam");
+        const rows = payload.plan.rows;
+        if (rows.type !== "inline") return assert.fail("expected the rows read whole");
+        const placed = payload.seam.value.placed(variant("time", W27), variant("time", W28), new Map(), [], new Map());
+        if (placed.type !== "some") return assert.fail("expected the tasks read");
+        const drawn = payload.seam.value.place(rows.value, placed.value, new Map(), [], true).flatMap((block) => block.rows);
+        const rowOf = (id: ValueTypeOf<typeof Plan.Types.RowId>) => drawn.find((one) => sameIds([one.id], [id]))!;
+        const printRef = printFor(Schedule.Types.EventRef);
+        const tiles = (id: ValueTypeOf<typeof Plan.Types.RowId>) => {
+            const row = rowOf(id);
+            return row.kind.type === "buckets" ? row.kind.value.events.map((tile) => tile.key) : [];
+        };
+        assert.ok(equalFor(ArrayType(StringType))(tiles(entry("kinds", "P03", "ink")), [printRef({ kind: "task", key: "T-1" }), printRef({ kind: "task", key: "T-3" })]));
+        assert.ok(equalFor(ArrayType(StringType))(tiles(entry("kinds", "P03", "wash")), [printRef({ kind: "task", key: "T-2" })]));
+        // The press's own row is its group's row, its strip as given: no event is placed on it.
+        const press = rowOf(entry("press", "P03")).kind;
+        assert.ok(press.type === "group" && press.value.summary.type === "aggregate");
+        assert.ok(sameParents([rowOf(entry("kinds", "P03", "ink")).parent], [some(entry("press", "P03"))]));
+    });
+
+    test("a kind landing on its own row is refused as the Plan is built, naming #1789 — directly, or by a `child` naming rows with one", () => {
+        assert.match(tasksRefusal({ child: undefined }, pressCase({ summaryAggregate: "mean" })),
+            /^Plan: events\.task lands on the rows of "press", and each draws a summary — a resource's row with a summary takes no event, its events and its summary on one row being still to design \(#1789\): give the kind `child`, the rows beneath each it lands on, or leave the summary out$/);
+        const summarisedKinds = pressCase({
+            children: Plan.children("kinds", [Plan.series.resources(TaskKindRow, {
+                key: "kinds", title: "Tasks", label: (kind) => kind.name, summaryAggregate: "mean",
+                series: [Plan.series.span(TaskKindRow, { key: "runs", title: "Runs", runs: () => [] })],
+            })]),
+        });
+        assert.match(tasksRefusal({}, summarisedKinds),
+            /^Plan: events\.task's child lands on the rows of "kinds", and each draws a summary — a resource's row with a summary takes no event, its events and its summary on one row being still to design \(#1789\): leave that series' summary out$/);
     });
 });

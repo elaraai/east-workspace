@@ -4,6 +4,7 @@
  */
 
 import { describeEast, Assert, TestImpl } from "@elaraai/east-node-std";
+import { none, variant } from "@elaraai/east";
 import { Format } from "@elaraai/east-ui/internal";
 
 describeEast("Format", (test) => {
@@ -52,6 +53,32 @@ describeEast("Format", (test) => {
         const cfg = $.let(f.unwrap("unit"));
         $(Assert.equal(cfg.unit.hasTag("meter"), true));
         $(Assert.equal(cfg.display.unwrap("some").hasTag("narrow"), true));
+    });
+
+    test("Unit round-trips fraction-digit + sign-display fields", $ => {
+        const f = $.let(Format.Unit({
+            unit: "percent",
+            minimumFractionDigits: 1n,
+            maximumFractionDigits: 1n,
+            signDisplay: "exceptZero",
+        }));
+        const cfg = $.let(f.unwrap("unit"));
+        $(Assert.equal(cfg.unit.hasTag("percent"), true));
+        $(Assert.equal(cfg.minimumFractionDigits.unwrap("some"), 1n));
+        $(Assert.equal(cfg.maximumFractionDigits.unwrap("some"), 1n));
+        $(Assert.equal(cfg.signDisplay.unwrap("some").hasTag("exceptZero"), true));
+    });
+
+    test("Unit left without fraction digits or sign display holds none in each", $ => {
+        const f = $.let(Format.Unit({ unit: "kilogram" }));
+        const expected = $.const({
+            unit: variant("kilogram", null),
+            display: none,
+            minimumFractionDigits: none,
+            maximumFractionDigits: none,
+            signDisplay: none,
+        }, Format.Types.Unit);
+        $(Assert.equal(f.unwrap("unit"), expected));
     });
 
     test("Scientific is a unit-tagged variant", $ => {
