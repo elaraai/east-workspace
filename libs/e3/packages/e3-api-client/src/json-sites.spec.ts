@@ -42,7 +42,10 @@ interface JsonSite {
 
 /** Every JSON site the client keeps, by its file and kind. */
 const ALLOWED: readonly JsonSite[] = [
-  { file: 'http.ts', kind: 'JSON.parse(', count: 1, reason: 'parseErrorBody: an error body of a route answering raw data, `{ error: { type, message } }` with its HTTP status' },
+  {
+    file: 'http.ts', kind: 'JSON.parse(', count: 2,
+    reason: 'an error body of a route answering raw data, `{ error: { type, message } }`: parseErrorBody raises it with its HTTP status, and answerCode reads its code from a copy of an answer whose code the caller may answer itself (#1838)',
+  },
   {
     file: 'datasets.ts', kind: '.json(', count: 2,
     reason: 'the pointer answers of a dataset GET (`{ manifest }`, `{ url }`) and of an object GET (`{ url }`), whose JSON content type tells the client the answer is not the value',
