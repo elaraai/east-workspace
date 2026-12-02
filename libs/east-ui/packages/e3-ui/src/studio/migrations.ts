@@ -357,17 +357,57 @@ export const entryFields = East.function(
 //
 // A copy, never edited once the step has shipped: the pages record's type the
 // release that ships `entry_published` reads. Until then it follows the
-// Studio's types, held to them by `migrations.spec.ts`. A layout and a
-// published version are as `cell_content` left them, and are read from its
-// copy.
+// Studio's types, held to them by `migrations.spec.ts`: a layout, a placement,
+// what it holds, a visual and its view are copied here as the Studio declares
+// them, and the step carries the form `entry_fields` left into them. What is
+// as `cell_content` left it — a key, an alignment, a value, a group, a
+// stack, a legend, a chart of series, a scatter, a pie, a table, a list, a
+// KPI, what a click does, what a visual follows, a text block and a starting
+// filter — is read from its copy.
+
+/** A chart, by its kind. */
+const ChartV3 = VariantType({
+    column: SeriesV1,
+    bar: SeriesV1,
+    line: SeriesV1,
+    area: SeriesV1,
+    combo: ViewV1.cases.chart.cases.combo,
+    scatter: ViewV1.cases.chart.cases.scatter,
+    pie: ViewV1.cases.chart.cases.pie,
+});
+/** What a visual draws. */
+const ViewV3 = VariantType({
+    kpi: ViewV1.cases.kpi,
+    chart: ChartV3,
+    table: ViewV1.cases.table,
+    list: ViewV1.cases.list,
+});
+/** A visual: its source, its own filter, its view, what a click does and what it follows. */
+const VisualV3 = StructType({ ...ContentV1.cases.visual.fields, view: ViewV3 });
+/** What a placement holds: a component's key, a visual or a text block. */
+const ContentV3 = VariantType({ component: StringType, visual: VisualV3, text: ContentV1.cases.text });
+/** One placement of a layout. */
+const CellV3 = StructType({
+    key: StringType,
+    row: StringType,
+    span: IntegerType,
+    height: OptionType(IntegerType),
+    align: AlignV1,
+    title: OptionType(StringType),
+    content: ContentV3,
+});
+/** A page's layout: its title, its placements and its starting filters. */
+const PageV3 = StructType({ title: StringType, cells: ArrayType(CellV3), filters: ArrayType(PageFilterV1) });
+/** A published version of a page. */
+const LiveV3 = StructType({ version: IntegerType, page: PageV3 });
 
 const EntryV3Impl = StructType({
     kind: VariantType({ page: NullType, template: NullType }),
     project: StringType,
     title: StringType,
     tags: SetType(StringType),
-    draft: PageV1,
-    live: OptionType(LiveV1),
+    draft: PageV3,
+    live: OptionType(LiveV3),
     published: BooleanType,
 });
 type EntryV3Impl = typeof EntryV3Impl;
@@ -394,8 +434,11 @@ export const StudioEntryV3Type: StudioEntryV3Type = EntryV3Impl;
 
 /**
  * Carries one entry of the pages record to the type whose entries say whether
- * they are published (#1894): published while it has a published version, and
- * nothing else changes. A template has none, so it is not.
+ * they are published (#1894): published while it has a published version. A
+ * template has none, so it is not. Its draft and its published version are
+ * carried placement by placement into the form the Studio declares them in —
+ * each placement, what it holds and a visual's view as they were — and
+ * nothing else changes.
  *
  * @remarks
  * A solution lists it as a rows step of its pages record,
@@ -410,15 +453,63 @@ export const StudioEntryV3Type: StudioEntryV3Type = EntryV3Impl;
 export const entryPublished = East.function(
     [KeyV1, StudioEntryV2Type],
     StudioEntryV3Type,
-    (_$, _key, entry) => East.value({
-        kind: entry.kind,
-        project: entry.project,
-        title: entry.title,
-        tags: entry.tags,
-        draft: entry.draft,
-        live: entry.live,
-        published: entry.live.hasTag("some"),
-    }, StudioEntryV3Type),
+    ($, _key, entry) => {
+        // A chart of each kind, as it was.
+        const chart = $.const(East.function([ViewV1.cases.chart], ChartV3, (_$2, drawn) => drawn.match({
+            column: (_$3, series) => East.value(variant("column", series), ChartV3),
+            bar: (_$3, series) => East.value(variant("bar", series), ChartV3),
+            line: (_$3, series) => East.value(variant("line", series), ChartV3),
+            area: (_$3, series) => East.value(variant("area", series), ChartV3),
+            combo: (_$3, combo) => East.value(variant("combo", combo), ChartV3),
+            scatter: (_$3, scatter) => East.value(variant("scatter", scatter), ChartV3),
+            pie: (_$3, pie) => East.value(variant("pie", pie), ChartV3),
+        })));
+        // A view of each kind, as it was: a chart carried by its kind.
+        const view = $.const(East.function([ViewV1], ViewV3, (_$2, drawn) => drawn.match({
+            kpi: (_$3, kpi) => East.value(variant("kpi", kpi), ViewV3),
+            chart: (_$3, held) => East.value(variant("chart", chart(held)), ViewV3),
+            table: (_$3, table) => East.value(variant("table", table), ViewV3),
+            list: (_$3, list) => East.value(variant("list", list), ViewV3),
+        })));
+        // What a placement holds, as it was: a visual's view carried.
+        const content = $.const(East.function([ContentV1], ContentV3, (_$2, held) => held.match({
+            component: (_$3, key) => East.value(variant("component", key), ContentV3),
+            visual: (_$3, visual) => East.value(variant("visual", {
+                source: visual.source,
+                where: visual.where,
+                view: view(visual.view),
+                click: visual.click,
+                follow: visual.follow,
+            }), ContentV3),
+            text: (_$3, text) => East.value(variant("text", text), ContentV3),
+        })));
+        // A layout, each placement carried and what it holds.
+        const page = $.const(East.function([PageV1], PageV3, (_$2, layout) => ({
+            title: layout.title,
+            cells: layout.cells.map((_$3, cell) => ({
+                key: cell.key,
+                row: cell.row,
+                span: cell.span,
+                height: cell.height,
+                align: cell.align,
+                title: cell.title,
+                content: content(cell.content),
+            })),
+            filters: layout.filters,
+        })));
+        return East.value({
+            kind: entry.kind,
+            project: entry.project,
+            title: entry.title,
+            tags: entry.tags,
+            draft: page(entry.draft),
+            live: entry.live.match({
+                some: (_$2, live) => East.value(some({ version: live.version, page: page(live.page) }), OptionType(LiveV3)),
+                none: (_$2) => East.value(none, OptionType(LiveV3)),
+            }),
+            published: entry.live.hasTag("some"),
+        }, StudioEntryV3Type);
+    },
 );
 
 /** The pages record's migration steps, on the `Studio` namespace. */

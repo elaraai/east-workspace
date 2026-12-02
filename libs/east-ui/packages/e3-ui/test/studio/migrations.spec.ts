@@ -28,9 +28,9 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-    ArrayType, DictType, East, Expr, SortedSet, StringType, StructType, VariantType, compareFor, equalFor, isTypeEqual, none, printFor, printType,
+    ArrayType, DictType, East, Expr, SortedSet, StringType, StructType, VariantType, compareFor, equalFor, isTypeEqual, none, parseJq, printFor, printType,
     some, variant,
-    type EastType, type ValueTypeOf,
+    type EastType, type JqNode, type ValueTypeOf,
 } from "@elaraai/east";
 import e3 from "@elaraai/e3";
 
@@ -62,6 +62,86 @@ const before = (key: string, component: string, span = 12n) =>
 /** The same placement, carried. */
 const after = (key: string, component: string, span = 12n) =>
     ({ key, row: "r1", span, height: some(96n), align: variant("stretch", null), title: some("Headline"), content: Studio.visual.component(component) });
+
+/** A jq condition over one row, parsed. */
+function jq(text: string): JqNode {
+    const parsed = parseJq(text);
+    if (parsed.program.type === "none") throw new Error(`does not parse: ${text}`);
+    return parsed.program.value;
+}
+
+/** A layout as `entry_fields` leaves it. */
+type FieldsPage = FieldsEntry["draft"];
+/** What a placement of such a layout holds. */
+type FieldsContent = FieldsPage["cells"][number]["content"];
+/** A visual's view in such a layout. */
+type FieldsView = Extract<FieldsContent, { type: "visual" }>["value"]["view"];
+/** What a placement holds, as the Studio declares it. */
+type Content = Page["cells"][number]["content"];
+
+/** A value as `entry_fields` leaves it: a field's total, over the page's range unless another period is given, its other options their defaults. */
+const total = (field: string, period: "current" | "previous" = "current") => ({
+    measure: variant("sum", field), label: none, period: variant(period, null), goal: none, better: variant("higher", null), format: none,
+});
+/** A group as `entry_fields` leaves it: a field, by month where asked, in its own order, every group kept. */
+const byField = (field: string, month = false) => ({
+    field, bucket: month ? some(variant("month", null)) : none, sort: variant("natural", null), top: none,
+});
+/** A visual over the orders as `entry_fields` leaves it: its view, and its click — a chart's and a KPI's filters; a table's and a list's selects. */
+const onOrders = (view: FieldsView, select = false): FieldsContent =>
+    variant("visual", { source: "orders", where: none, view, click: select ? variant("select", null) : variant("filter", null), follow: none });
+/** A placement as `entry_fields` leaves it, holding some content. */
+const heldBefore = (key: string, content: FieldsContent): FieldsPage["cells"][number] =>
+    ({ key, row: "r1", span: 6n, height: none, align: variant("top", null), title: none, content });
+/** The same placement, carried. */
+const heldAfter = (key: string, content: Content): Page["cells"][number] =>
+    ({ key, row: "r1", span: 6n, height: none, align: variant("top", null), title: none, content });
+
+/** A layout of one placement of every kind, as `entry_fields` leaves it: a visual of every view over the orders, a text block and a component. */
+const EVERY_KIND: FieldsPage = {
+    title: "Every kind",
+    cells: [
+        heldBefore("c-kpi", onOrders(variant("kpi", { value: total("revenue"), compare: some(total("revenue", "previous")), trend: some("ordered_at") }))),
+        heldBefore("c-column", onOrders(variant("chart", variant("column", {
+            x: byField("ordered_at", true), values: [total("revenue")], split: some("region"), stack: variant("stacked", null), legend: variant("auto", null),
+        })))),
+        heldBefore("c-combo", onOrders(variant("chart", variant("combo", {
+            x: byField("region"), columns: [{ value: total("revenue"), right: false }], lines: [{ value: total("units"), right: true }],
+            stack: variant("none", null), legend: variant("auto", null),
+        })))),
+        heldBefore("c-scatter", onOrders(variant("chart", variant("scatter", {
+            point: "sku", x: total("units"), y: total("revenue"), split: none, legend: variant("hidden", null),
+        })))),
+        heldBefore("c-pie", onOrders(variant("chart", variant("pie", { slice: byField("region"), value: total("revenue"), donut: true, legend: variant("names", null) })))),
+        heldBefore("c-records", onOrders(variant("table", variant("records", { columns: ["ordered_at", "region", "revenue"], sort: some("revenue"), descending: true })), true)),
+        heldBefore("c-summary", onOrders(variant("table", variant("summary", { rows: [byField("region")], values: [total("revenue"), total("units")], total: true })), true)),
+        heldBefore("c-pivot", onOrders(variant("table", variant("pivot", { rows: byField("region"), columns: byField("ordered_at", true), value: total("revenue"), heat: true })), true)),
+        heldBefore("c-list", onOrders(variant("list", { item: byField("sku"), caption: some("region"), values: [total("revenue")], bar: true }), true)),
+        heldBefore("c-text", variant("text", { heading: some("Notes"), body: "Read the month's revenue against the quarter's goal." })),
+        heldBefore("c-component", variant("component", "kpi_rail")),
+    ],
+    filters: [{ key: "f-region", source: "orders", where: jq(`.region == "North"`) }],
+};
+
+/** The same layout, carried: each placement as the Studio declares it, as its own builders build it. */
+const vis = Studio.visual;
+const EVERY_KIND_CARRIED: Page = {
+    title: "Every kind",
+    cells: [
+        heldAfter("c-kpi", vis.of("orders", vis.kpi({ value: vis.sum("revenue"), compare: vis.sum("revenue", { period: "previous" }), trend: "ordered_at" }))),
+        heldAfter("c-column", vis.of("orders", vis.column({ x: vis.group("ordered_at", { bucket: "month" }), values: [vis.sum("revenue")], split: "region", stack: "stacked" }))),
+        heldAfter("c-combo", vis.of("orders", vis.combo({ x: vis.group("region"), columns: [vis.left(vis.sum("revenue"))], lines: [vis.right(vis.sum("units"))] }))),
+        heldAfter("c-scatter", vis.of("orders", vis.scatter({ point: "sku", x: vis.sum("units"), y: vis.sum("revenue"), legend: "hidden" }))),
+        heldAfter("c-pie", vis.of("orders", vis.pie({ slice: vis.group("region"), value: vis.sum("revenue"), donut: true, legend: "names" }))),
+        heldAfter("c-records", vis.of("orders", vis.records({ columns: ["ordered_at", "region", "revenue"], sort: "revenue", descending: true }))),
+        heldAfter("c-summary", vis.of("orders", vis.summary({ rows: [vis.group("region")], values: [vis.sum("revenue"), vis.sum("units")], total: true }))),
+        heldAfter("c-pivot", vis.of("orders", vis.pivot({ rows: vis.group("region"), columns: vis.group("ordered_at", { bucket: "month" }), value: vis.sum("revenue"), heat: true }))),
+        heldAfter("c-list", vis.of("orders", vis.list({ item: vis.group("sku"), caption: "region", values: [vis.sum("revenue")], bar: true }))),
+        heldAfter("c-text", vis.text("Read the month's revenue against the quarter's goal.", "Notes")),
+        heldAfter("c-component", vis.component("kpi_rail")),
+    ],
+    filters: [{ key: "f-region", source: "orders", where: jq(`.region == "North"`) }],
+};
 
 /** The type a step takes its entries as, and the type it leaves them as. */
 function stepTypes(step: EastType): { key: EastType; takes: EastType; leaves: EastType } {
@@ -161,6 +241,18 @@ describe("Studio.migrations.entryPublished (#1894)", () => {
         assertCarried(withPublished(KEY, withFields(KEY, variant("page", { draft: OVERVIEW, live: none }))),
             build(KEY, variant("page", null), OVERVIEW, none, noTags()));
         assertCarried(withPublished(KEY, withFields(KEY, variant("template", STARTER))), build(KEY, variant("template", null), STARTER, none, noTags()));
+    });
+
+    test("each placement is carried, and what it holds as it was: a visual of every view, a text block and a component, in its draft and its published version", () => {
+        assertCarried(withPublished(KEY, {
+            kind: variant("page", null), project: "ops", title: "Every kind", tags: noTags(), draft: EVERY_KIND, live: some({ version: 2n, page: EVERY_KIND }),
+        }), {
+            kind: variant("page", null), project: "ops", title: "Every kind", tags: noTags(),
+            draft: EVERY_KIND_CARRIED, live: some({ version: 2n, page: EVERY_KIND_CARRIED }), published: true,
+        });
+        assertCarried(withPublished({ project: "ops", page: "tpl-every-kind" },
+            { kind: variant("template", null), project: "ops", title: "Every kind", tags: noTags(), draft: EVERY_KIND, live: none }),
+        { kind: variant("template", null), project: "ops", title: "Every kind", tags: noTags(), draft: EVERY_KIND_CARRIED, live: none, published: false });
     });
 
     test("the three steps chain — a record held before a placement held content is carried through all three", () => {
