@@ -55,7 +55,7 @@ import { InternalError } from "../../../error.js";
 import type { FunctionIR, AsyncFunctionIR, IR } from "../../../ir.js";
 import { mapLocIds } from "../../../ir_locations.js";
 import { SourceMap, type Location } from "../../../location.js";
-import { type Beast2DecodeOptions, type PlatformDecodeContext, buildPlatformContext, checkDecodeType, describeNoIrValue, finishDecodedFunction, irTypeValue } from "../shared.js";
+import { type Beast2DecodeOptions, type DecodeLimits, type PlatformDecodeContext, buildPlatformContext, checkDecodeType, decodeLimitsOf, describeNoIrValue, finishDecodedFunction, irTypeValue } from "../shared.js";
 import { writeTypeSection, readTypeSection, asTypeValue } from "./type-section.js";
 import { type Beast2Codec, FrameReader, type FrameInflate, writeFrame, preInflateFrames } from "./frames.js";
 import { BodyKeys, type IrKey } from "./body-key.js";
@@ -295,6 +295,9 @@ export interface V5DecodeContext extends PlatformDecodeContext {
   /** In a projected decode, the shape the container about to be read is
    *  decoded to: `null` within a subtree decoded whole. @internal */
   curShape?: object | null;
+  /** The limits the decode was given, and the entries read under them; absent
+   *  in a decode given none, which then checks nothing else. */
+  limits?: DecodeLimits | undefined;
 }
 
 /**
@@ -326,14 +329,25 @@ function writeStack(stack: readonly Location[], writer: BufferWriter): void {
   }
 }
 
+/**
+ * Reads one stack: `varint(frame_count)` and its frames.
+ *
+ * @remarks
+ * The stack grows as its frames are read, and is never sized by the count: the
+ * count is the blob's to declare, and a few bytes declaring millions of frames
+ * would have the reader allocate for them all before its first read ran off the
+ * end of the bytes. A frame takes three bytes at least, so a stack holds no
+ * more than the bytes after its count carry — in the header's section and in a
+ * function value's delta alike, in a decode given limits or none.
+ */
 function readStack(reader: BufferReader): Location[] {
   const frameCount = reader.readVarint();
-  const stack: Location[] = new Array(frameCount);
+  const stack: Location[] = [];
   for (let i = 0; i < frameCount; i++) {
     const filename = reader.readStringUtf8Varint();
     const line = reader.readVarint();
     const column = reader.readVarint();
-    stack[i] = { filename, line: BigInt(line), column: BigInt(column) };
+    stack.push({ filename, line: BigInt(line), column: BigInt(column) });
   }
   return stack;
 }
@@ -648,7 +662,9 @@ export function buildV5Encoder(type: EastTypeValue, typeCtx: Map<bigint, V5Encod
 /** Reads a container tag; resolves and returns the aliased container for REF,
  *  or `undefined` for NEW (the caller then defines the container, and tells
  *  the IR key being read, if any, where its content ends). In a projected
- *  decode, a REF must name a container decoded to the shape it is read as.
+ *  decode, a REF must name a container decoded to the shape it is read as; a
+ *  decode whose limits refuse back-references refuses a REF
+ *  ({@link DecodeLimits.backReference}).
  *  @internal */
 export function readContainerTag(reader: BufferReader, ctx: V5DecodeContext): any | undefined {
   const at = reader.offset;
@@ -665,6 +681,7 @@ export function readContainerTag(reader: BufferReader, ctx: V5DecodeContext): an
     throw new Error(`beast2 v5: container backref delta ${delta} out of range (${ctx.containers.length} definitions visible)`);
   }
   const def = ctx.containers.length - delta;
+  if (ctx.limits !== undefined) ctx.limits.backReference(def);
   ctx.irKey?.ref(at, reader.offset, def);
   const target = ctx.containers[def];
   if (ctx.projShapes !== undefined && (ctx.projShapes.get(target) ?? null) !== (ctx.curShape ?? null)) {
@@ -725,6 +742,9 @@ export function buildV5Decoder(type: EastTypeValue, typeCtx: Map<bigint, V5Decod
         for (;;) {
           const n = reader.readVarint();
           if (n === 0) break;
+          // A run is held to the decode's limits as its count is read, before
+          // any of its entries is built.
+          if (ctx.limits !== undefined) ctx.limits.admit(arr.length + n, n, type);
           for (let i = 0; i < n; i++) arr.push(elem(reader, ctx));
         }
         ctx.irKey?.close(reader.offset);
@@ -751,6 +771,7 @@ export function buildV5Decoder(type: EastTypeValue, typeCtx: Map<bigint, V5Decod
         for (;;) {
           const n = reader.readVarint();
           if (n === 0) break;
+          if (ctx.limits !== undefined) ctx.limits.admit(set.size + n, n, type);
           for (let i = 0; i < n; i++) {
             const item = elem(reader, ctx);
             if (has && cmp(prev, item) >= 0) {
@@ -785,6 +806,7 @@ export function buildV5Decoder(type: EastTypeValue, typeCtx: Map<bigint, V5Decod
         for (;;) {
           const n = reader.readVarint();
           if (n === 0) break;
+          if (ctx.limits !== undefined) ctx.limits.admit(map.size + n, n, type);
           for (let i = 0; i < n; i++) {
             const k = key(reader, ctx);
             if (has && cmpKey(prev, k) >= 0) {
@@ -1196,15 +1218,19 @@ export function readIndex(data: Uint8Array): Beast2Index | null {
     throw new Error(`beast2 v5: unknown index flags 0x${flags.toString(16)}`);
   }
   const segmentCount = reader.readVarint();
-  const offsets: number[] = new Array(segmentCount);
-  const counts: number[] = new Array(segmentCount);
+  // Grown as the segments are read, never sized by the count, as a stack is
+  // (`readStack`): the count is the blob's to declare, and a whole decode of a
+  // collection reads it (`verifyTrailing`), under limits or none.
+  const offsets: number[] = [];
+  const counts: number[] = [];
   let prev = 0;
   let totalCount = 0;
   for (let i = 0; i < segmentCount; i++) {
     prev += reader.readVarint();
-    offsets[i] = prev;
-    counts[i] = reader.readVarint();
-    totalCount += counts[i]!;
+    const count = reader.readVarint();
+    offsets.push(prev);
+    counts.push(count);
+    totalCount += count;
     if (prev >= offset) {
       throw new Error(`beast2 v5: index segment offset ${prev} overlaps the index section`);
     }
@@ -1228,8 +1254,9 @@ interface V5DecodeResult {
 /** Parses the v5 header and returns the wire root type, its source map, the
  *  offset of the map's section (what a decoded function's key holds of the
  *  map, #1353), and the offset of the first value-stream frame, where the
- *  section ends. */
-function readHeader(data: Uint8Array): { rootType: EastTypeValue; sourceMap: SourceMap; sourceMapAt: number; frameOffset: number } {
+ *  section ends. A decode given `maxTypeSectionBytes` reads the type section
+ *  under it ({@link readTypeSection}). */
+function readHeader(data: Uint8Array, maxTypeSectionBytes?: number): { rootType: EastTypeValue; sourceMap: SourceMap; sourceMapAt: number; frameOffset: number } {
   if (data.length < 8) {
     throw new Error(`Data too short for Beast2 format: ${data.length} bytes`);
   }
@@ -1239,7 +1266,7 @@ function readHeader(data: Uint8Array): { rootType: EastTypeValue; sourceMap: Sou
     }
   }
   const reader = new BufferReader(data, MAGIC_BYTES_V5.length);
-  const { rootType } = readTypeSection(reader);
+  const { rootType } = readTypeSection(reader, maxTypeSectionBytes);
   const sourceMapAt = reader.offset;
   const sourceMap = readSourceMapSectionV5(reader);
   return { rootType, sourceMap, sourceMapAt, frameOffset: reader.offset };
@@ -1248,7 +1275,8 @@ function readHeader(data: Uint8Array): { rootType: EastTypeValue; sourceMap: Sou
 /** Decodes a whole v5 blob with the given decode type (`null` = use the wire
  *  root type), enforcing whole-stream strictness. */
 function decodeV5(data: Uint8Array, decodeType: EastTypeValue | null, options: Beast2DecodeOptions | undefined, inflate?: FrameInflate): V5DecodeResult {
-  const { rootType, sourceMap, sourceMapAt, frameOffset } = readHeader(data);
+  const limits = decodeLimitsOf(options);
+  const { rootType, sourceMap, sourceMapAt, frameOffset } = readHeader(data, limits?.maxTypeSectionBytes);
   if (decodeType !== null) checkDecodeType(rootType, decodeType);
   const typeValue = decodeType ?? rootType;
   const ctx: V5DecodeContext = {
@@ -1260,6 +1288,7 @@ function decodeV5(data: Uint8Array, decodeType: EastTypeValue | null, options: B
     // one compiled body (#1353).
     bodyKeys: new BodyKeys(data, sourceMapAt, frameOffset),
     irKey: null,
+    limits,
   };
   const cursor = new FrameReader(data, frameOffset, inflate);
   const segmentCounts: number[] | null = isSegmentedRoot(typeValue) ? [] : null;
@@ -1340,6 +1369,7 @@ function decodeSegmentedRoot(typeValue: EastTypeValue, cursor: FrameReader, ctx:
     if (reader.offset === reader.buffer.length) reader = cursor.next();
     const n = reader.readVarint();
     if (n === 0) break;
+    if (ctx.limits !== undefined) ctx.limits.admit((kind === "Array" ? container.length : container.size) + n, n, typeValue);
     segmentCounts.push(n);
     if (kind === "Array") {
       for (let i = 0; i < n; i++) container.push(elemDec!(reader, ctx));
@@ -1429,7 +1459,7 @@ export function decodeBeast2V5For(type: EastTypeValue | EastType, options?: Beas
 export function decodeBeast2V5ForAsync(type: EastTypeValue | EastType, options?: Beast2DecodeOptions): (data: Uint8Array) => Promise<any> {
   const typeValue = asTypeValue(type);
   return async (data: Uint8Array) => {
-    const { frameOffset } = readHeader(data);
+    const { frameOffset } = readHeader(data, decodeLimitsOf(options)?.maxTypeSectionBytes);
     const inflate = await preInflateFrames(data, frameOffset);
     return decodeV5(data, typeValue, options, inflate).value;
   };

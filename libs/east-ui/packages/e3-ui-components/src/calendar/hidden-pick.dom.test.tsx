@@ -31,7 +31,7 @@ import { StateRuntime, UIStore } from "@elaraai/east-ui-components";
 import * as ops from "@elaraai/e3-ui/examples/calendar/calendar";
 import * as ex from "@elaraai/e3-ui/examples/calendar/calendar-records";
 import { act, e3Harness, settle, slot } from "../e3-web-mount.test-utils.js";
-import type { E3Request } from "../e3-web.test-utils.js";
+import { batchBodyOf, type E3Request } from "../e3-web.test-utils.js";
 import { eventKey } from "./model.js";
 import "./index.js";
 
@@ -105,7 +105,7 @@ async function enter(c: HTMLElement) {
     await settle();
 }
 /** A membership read's body: the index whose runs it asks of, and the entry keys `(ik=…, k=…)` it asks. */
-const withinOf = (request: E3Request) => JSON.parse(new TextDecoder().decode(request.body)) as { index: string; keys: string[] };
+const withinOf = (request: E3Request) => batchBodyOf(request);
 /** The job an entry key names: its record key. */
 const rowOf = (entry: string) => /k="([^"]+)"\)$/.exec(entry)![1]!;
 /** The jobs `production-10000` to `production-10009`, as a query of `production-1000` lists them: every third Done. */
@@ -127,7 +127,7 @@ test("Search Records names the choice that hides a job as the rail words it — 
     const reads = h.requests("within", EVENTS).slice(before).map(withinOf);
     expect(reads.length).toBeGreaterThan(0);
     expect(reads.every(read => read.index === "calendar_by_status_time")).toBe(true);
-    const asked = reads.flatMap(read => [...new Set(read.keys.map(rowOf))]);
+    const asked = reads.flatMap(read => [...new Set((read.keys ?? []).map(rowOf))]);
     expect(asked).toHaveLength(new Set(asked).size);
     expect(TEN.filter(key => !asked.includes(key))).toEqual([]);
     const listed = h.requests("within", EVENTS).length;
@@ -218,7 +218,7 @@ test("where the view lays resources out, an event its resource's source hides is
     ]), { timeout: 10_000 });
     const reads = h.requests("within", MACHINE_ROWS).slice(before).map(withinOf);
     expect(reads.length).toBeGreaterThan(0);
-    expect(reads.filter(read => read.index !== "calendar_machines_by_area" || read.keys.some(entry => !["lathe1", "lathe2"].includes(rowOf(entry))))).toEqual([]);
+    expect(reads.filter(read => read.index !== "calendar_machines_by_area" || (read.keys ?? []).some(entry => !["lathe1", "lathe2"].includes(rowOf(entry))))).toEqual([]);
     // Picked: the maintenance's Machine and the machines' Area cleared — its window, the timeline's, kept — and the
     // calibration drawn on Lathe 1's row, selected and given the keyboard.
     const window = whereOf(store, SERVICES).get("start");

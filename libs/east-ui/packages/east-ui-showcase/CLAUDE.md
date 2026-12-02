@@ -54,8 +54,8 @@ through it, and the spec holds, slows, fails and releases the page's requests by
 their kind and dataset (`holdE3`, `slowE3` — each request answered that long
 after it was asked, as a slow e3 answers, `sheet-far-moves.spec.ts` —
 `failE3`, `releaseE3`, `e3Requests`, which
-also gives what each batch read sent: the JSON naming its keys, or the runs
-that name them), and applies a record's mutation of the spec's own as another
+also gives what each batch read asked, its BEAST2 body decoded: the keys or
+searches it names, or the runs that name them), and applies a record's mutation of the spec's own as another
 session would (`mutateE3`: what the Schematic's budget run fills its floor
 of 50,000 racks through, past the hook's holds and its log). A
 page a person opens has it only where its address asks every read of its e3

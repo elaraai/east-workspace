@@ -65,6 +65,58 @@ export interface KeySearch {
   answer(located: readonly Located[], elementCount: number): { found: boolean; row: number; count: number };
 }
 
+/**
+ * The literals a batch's searches have parsed, by where in the key each is:
+ * the same text at the same place recurs in thousands of a batch's searches —
+ * the leading fields every bound of a window shares — and is parsed once.
+ *
+ * @remarks
+ * One memo serves the searches of one request against one collection
+ * ({@link KeySearchTarget}): a place names a type of that collection's key,
+ * so a memo is never kept past the request, nor shared between collections.
+ * A literal's parse, its failure among them, is the one a search without the
+ * memo makes, so a batch answers and refuses exactly as its searches alone do.
+ */
+export interface KeySearchMemo {
+  /**
+   * A literal parsed as a value of the type at a place of the key.
+   *
+   * @param place - Where in the key: `key`, `field <j>` or `leaf <i>`
+   * @param type - The type at that place
+   * @param literal - The `.east` text
+   * @returns The parse: the value, or why it is not one
+   */
+  parse(place: string, type: EastTypeValue, literal: string): ParsedLiteral;
+}
+
+/** A literal's parse, as East's `parseFor` answers it. */
+export type ParsedLiteral = { success: true; value: unknown } | { success: false; error: string };
+
+/**
+ * A memo for the searches of one request: each place's parser built once, and
+ * each distinct literal at it parsed once.
+ *
+ * @returns An empty memo
+ */
+export function keySearchMemo(): KeySearchMemo {
+  const places = new Map<string, { parse: (literal: string) => ParsedLiteral; parsed: Map<string, ParsedLiteral> }>();
+  return {
+    parse(place, type, literal) {
+      let at = places.get(place);
+      if (at === undefined) {
+        at = { parse: parseFor(type), parsed: new Map() };
+        places.set(place, at);
+      }
+      let parsed = at.parsed.get(literal);
+      if (parsed === undefined) {
+        parsed = at.parse(literal);
+        at.parsed.set(literal, parsed);
+      }
+      return parsed;
+    },
+  };
+}
+
 /** What a search is compiled against: the collection it searches. */
 export interface KeySearchTarget {
   /** The collection's key type: a Dict's key, a Set's element — for an index,
@@ -82,9 +134,14 @@ export interface KeySearchTarget {
  *
  * @param query - The search
  * @param target - The collection's key type, and whether it is an index
+ * @param memo - The literals the request's other searches of the same
+ *   collection have parsed: a batch passes one memo to every search it
+ *   compiles; a lone search parses its own
  * @returns The compiled search, or the refusal a route answers it with
  */
-export function compileKeySearch(query: KeySearchQuery, target: KeySearchTarget): KeySearch | KeySearchRefusal {
+export function compileKeySearch(
+  query: KeySearchQuery, target: KeySearchTarget, memo: KeySearchMemo = keySearchMemo(),
+): KeySearch | KeySearchRefusal {
   const { keyType: keyTypeValue, indexed, keysNoun } = target;
   // Through an index, the key, prefix and fields forms address the index key
   // `ik` — the key a client holds, as the record's signature names it — not
@@ -120,7 +177,7 @@ export function compileKeySearch(query: KeySearchQuery, target: KeySearchTarget)
     }
     const values: unknown[] = [];
     for (let i = 0; i < literals.length; i++) {
-      const parsed = parseFor(leaves[i]!.type)(literals[i]!);
+      const parsed = memo.parse(`leaf ${i}`, leaves[i]!.type, literals[i]!);
       if (!parsed.success) {
         return { type: 'key_parse_error', message: `${label} field '${leaves[i]!.path.join('.') || '(the key)'}': ${parsed.error}` };
       }
@@ -146,7 +203,7 @@ export function compileKeySearch(query: KeySearchQuery, target: KeySearchTarget)
   const fieldValues: unknown[] = [];
   if (fields !== undefined && structMeta !== null) {
     for (let j = 0; j < fields.length; j++) {
-      const parsed = parseFor(structMeta[j]!.type)(fields[j]!);
+      const parsed = memo.parse(`field ${j}`, structMeta[j]!.type, fields[j]!);
       if (!parsed.success) {
         return { type: 'key_parse_error', message: `field '${structMeta[j]!.name}': ${parsed.error}` };
       }
@@ -186,7 +243,7 @@ export function compileKeySearch(query: KeySearchQuery, target: KeySearchTarget)
   };
   let keyValue: unknown;
   if (query.key !== undefined) {
-    const parsed = parseFor(formKeyType)(query.key);
+    const parsed = memo.parse('key', formKeyType, query.key);
     if (!parsed.success) {
       return { type: 'key_parse_error', message: parsed.error };
     }

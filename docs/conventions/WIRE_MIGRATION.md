@@ -2148,3 +2148,46 @@ Each wire changed under this rule, with the kind it is.
   with it: a deploy resets an input that holds one to its package's value, and
   refuses a record that holds one until the record declares the migration that
   carries it across, as with any record whose type an application changes.
+- **A dataset's batch reads take a BEAST2 body, and its key searches,
+  placements and membership reads answer BEAST2 (#1351, #1843)** — neither
+  package-borne nor stored: the dataset routes' request and answer. The five
+  batch reads, a `POST` to a dataset's path naming `findKeys`, `rows`, `runs`,
+  `place` or `within`, each took a JSON body, and `findKeys`, `place` and
+  `within` answered JSON. Each body is now BEAST2 of its batch's request type
+  in e3-types (`dataset-batch.ts`: `DatasetFindKeysRequestType`,
+  `DatasetRowsRequestType`, `DatasetRunsRequestType`,
+  `DatasetPlaceRequestType`, `DatasetWithinRequestType`), a run in each a
+  `DatasetRunType`, `{ row, count }`, and a rows read's `keysOf` naming its
+  record by a `TreePath` where it named a keypath; the three answer BEAST2 of
+  `DatasetFindKeysAnswerType`, `DatasetPlaceAnswerType` and
+  `DatasetWithinAnswerType`. A rows and a runs read answered BEAST2 already,
+  of the types they did. The query parameters and the headers keep their
+  forms, and a refusal is JSON, as it was — a batch past its deadline's `503
+  timed_out` (#1836) among them. No reader keeps a decoder for the JSON form:
+  a server refuses a body whose content type is not BEAST2's — the JSON a
+  client of an earlier release sends, a page open on an earlier bundle among
+  them — `415 batch_body_not_beast2`, unread, naming the request type and the
+  fix, to reload the page or update e3-api-client, so such a client is told
+  and never misread. It is refused before any answer, so no earlier client
+  reads an answer of the new form. An earlier server reads a client of this
+  release's body as no JSON, and refuses it 400 `bad_request`: e3-api-client
+  and the server it calls are of one release.
+
+  The single key search, a `GET` to a dataset's path naming `find`, answered
+  JSON, `{ found, row, count }`, since #538. It now answers BEAST2 of
+  `DatasetKeyFoundType` in e3-types (`dataset-batch.ts`), the same struct each
+  answer of a `findKeys` batch is. Its query parameters and headers keep their
+  forms, and a refusal is JSON, as it was. A server refuses a request whose
+  `Accept` takes no BEAST2 — the `application/json` a client of an earlier
+  release asks with, a page open on an earlier bundle among them — `406
+  beast2_not_accepted`, a JSON error body naming the type and the fix, to
+  reload the page or update e3-api-client, so such a client is told and never
+  handed bytes it would misread. A request with no `Accept` is answered
+  BEAST2. Its answer carries `Vary: Accept`, and a client handed an earlier
+  release's JSON that a browser kept under the pinned URL asks once more past
+  the HTTP cache before it refuses the answer. An operator whose own cache
+  keeps pinned answers without honouring `Vary` purges it at the upgrade. An earlier server answers a
+  client of this release JSON, which the client cannot decode: e3-api-client
+  and the server it calls are of one release, as for the batch reads. No form
+  is stored in any of these types, and none is carried in a package, so no
+  package is re-exported and no repository upgrade step ships.

@@ -4,7 +4,10 @@
  */
 
 import { Hono } from 'hono';
-import { parseKeypath, urlPathToTreePath, type TreePath } from '@elaraai/e3-types';
+import {
+  BEAST2_CONTENT_TYPE, DATASET_BATCH_REQUESTS, DatasetBatchBodyError, E3_RELEASE, decodeDatasetBatchBody, urlPathToTreePath,
+  type DatasetBatch, type DatasetBatchRequestValue, type DatasetKeySearchValue, type DatasetRowsRequestValue, type DatasetRun,
+} from '@elaraai/e3-types';
 import type { StorageBackend, TransferBackend } from '@elaraai/e3-core/portable';
 import {
   listDatasets,
@@ -148,6 +151,16 @@ export function createDatasetRoutes(
     if (list)                        return listDatasets(storage, repoPath, ws, treePath);
     if (status)                      return getDatasetStatus(storage, repoPath, ws, treePath);
     if (find) {
+      // A key search answers beast2 alone: a request that takes none — the
+      // JSON an earlier client asks for — is told so, never answered bytes it
+      // would misread.
+      const accept = c.req.header('Accept');
+      if (!acceptsBeast2(accept)) {
+        return wireRefusal(406, 'beast2_not_accepted',
+          `A key search answers beast2 (Content-Type: ${BEAST2_CONTENT_TYPE}) of DatasetKeyFoundType in @elaraai/e3-types, `
+          + `and this server (e3 ${E3_RELEASE}) answers no other; this request accepts ${accept}. `
+          + 'A client of an earlier release asks for JSON: reload the page, or update @elaraai/e3-api-client to this release');
+      }
       const hash = c.req.query('hash');
       const key = c.req.query('key');
       const prefix = c.req.query('prefix');
@@ -189,14 +202,17 @@ export function createDatasetRoutes(
   });
 
   // POST /api/repos/:repo/workspaces/:ws/datasets/* - A dataset's reads in
-  // batches, their queries, keys or runs in a JSON body: several key searches
+  // batches, their queries, keys or runs in a beast2 body of the batch's
+  // request type (e3-types' `dataset-batch`): several key searches
   // (`findKeys=true`), the rows of several keys — or of the keys some runs of a
   // record's index name (`rows=true`) — the entries of several runs
   // (`runs=true`), and where a narrowing's runs of an index sit in its record
   // (`place=true`) and which entries they hold (`within=true`). Any other POST
   // is no route of these. The transfer routes, mounted first, pass on every
   // POST that names a batch, whatever its path ends in (`batchReadsNamed`). A
-  // body past DATASET_BATCH_BODY_MAX is refused 413, and never read whole.
+  // body that is not beast2 — a JSON body an earlier client sends among them —
+  // is refused 415 unread, and one past DATASET_BATCH_BODY_MAX, on the wire or
+  // once inflated, 413, never read or inflated whole.
   app.post('/*', async (c, next) => {
     const findKeys = c.req.query('findKeys') === 'true';
     const rows = c.req.query('rows') === 'true';
@@ -213,53 +229,56 @@ export function createDatasetRoutes(
     const ws = c.req.param('ws')!;
     const treePath = urlPathToTreePath(datasetPathOf(c));
     const hash = nonEmpty(c.req.query('hash'));
-    const read = await batchBody(c.req.raw, DATASET_BATCH_BODY_MAX);
-    if (read instanceof Response) return read;
-    const { body } = read;
     const limits = {
       ...(options?.pageByteBudget !== undefined && { byteBudget: options.pageByteBudget }),
       ...(deadline !== undefined && { deadline }),
     };
     if (findKeys) {
-      const queries = queriesOf(body);
-      if ('refusal' in queries) return pageError('bad_request', queries.refusal);
+      const read = await batchBody(c.req.raw, DATASET_BATCH_BODY_MAX, 'findKeys');
+      if (read instanceof Response) return read;
       const index = nonEmpty(c.req.query('index'));
       return findDatasetKeys(storage, repoPath, ws, treePath, {
-        queries,
+        queries: read.body.queries.map(queryOf),
         ...(index !== undefined && { index }),
         ...(hash !== undefined && { hash }),
       }, limits);
     }
     if (rows) {
-      const asked = rowsOf(body);
+      const read = await batchBody(c.req.raw, DATASET_BATCH_BODY_MAX, 'rows');
+      if (read instanceof Response) return read;
+      const asked = rowsOf(read.body);
       if ('refusal' in asked) return pageError('bad_request', asked.refusal);
       return getDatasetRows(storage, repoPath, ws, treePath, { ...asked, ...(hash !== undefined && { hash }) }, limits);
     }
-    if (hash === undefined) {
-      const what = place ? 'A placement' : within ? 'A membership read' : 'A read of runs';
-      return pageError('bad_request', `${what} names the content hash its runs are positions at: hash=<state>`);
+    if (place) {
+      const read = await batchBody(c.req.raw, DATASET_BATCH_BODY_MAX, 'place');
+      if (read instanceof Response) return read;
+      const refused = indexedRefusal('A placement', hash, read.body.index);
+      if (refused !== undefined) return refused;
+      const { index, offset, limit } = read.body;
+      return placeDatasetRuns(storage, repoPath, ws, treePath, {
+        index,
+        runs: runsOf(read.body.runs),
+        ...(offset.type === 'some' && { offset: Number(offset.value) }),
+        ...(limit.type === 'some' && { limit: Number(limit.value) }),
+        hash: hash!,
+      }, limits);
     }
-    if (place || within) {
-      const index = (body as { index?: unknown } | null)?.index;
-      if (typeof index !== 'string' || index === '') {
-        return pageError('bad_request', `${place ? 'A placement' : 'A membership read'} names the index its runs are rows of: { "index": "<name>", … }`);
-      }
-      const indexRuns = runsOf(body);
-      if ('refusal' in indexRuns) return pageError('bad_request', indexRuns.refusal);
-      if (within) {
-        const keys = stringsOf(body, 'keys');
-        if ('refusal' in keys) return pageError('bad_request', 'A membership read is { "index": "<name>", "runs": [[row, count], …], "keys": [ "<.east literal>", … ] }');
-        return withinDatasetRuns(storage, repoPath, ws, treePath, { index, runs: indexRuns, keys, hash }, limits);
-      }
-      const window = windowOf(body);
-      if ('refusal' in window) return pageError('bad_request', window.refusal);
-      return placeDatasetRuns(storage, repoPath, ws, treePath, { index, runs: indexRuns, ...window, hash }, limits);
+    if (within) {
+      const read = await batchBody(c.req.raw, DATASET_BATCH_BODY_MAX, 'within');
+      if (read instanceof Response) return read;
+      const refused = indexedRefusal('A membership read', hash, read.body.index);
+      if (refused !== undefined) return refused;
+      return withinDatasetRuns(storage, repoPath, ws, treePath, {
+        index: read.body.index, runs: runsOf(read.body.runs), keys: read.body.keys, hash: hash!,
+      }, limits);
     }
-    const spans = runsOf(body);
-    if ('refusal' in spans) return pageError('bad_request', spans.refusal);
+    const read = await batchBody(c.req.raw, DATASET_BATCH_BODY_MAX, 'runs');
+    if (read instanceof Response) return read;
+    if (hash === undefined) return pageError('bad_request', 'A read of runs names the content hash its runs are positions at: hash=<state>');
     const index = nonEmpty(c.req.query('index'));
     return getDatasetRuns(storage, repoPath, ws, treePath, {
-      runs: spans,
+      runs: runsOf(read.body.runs),
       hash,
       ...(index !== undefined && { index }),
       ...(c.req.query('join') === 'true' && { join: true }),
@@ -304,16 +323,73 @@ async function* bodyChunks(body: ReadableStream<Uint8Array> | null): AsyncGenera
 }
 
 /**
- * A batch read's body, parsed as JSON; or the refusal of one past `cap` bytes,
- * 413 `payload_too_large` — as soon as its `Content-Length` says so, or as its
- * bytes pass the cap, the rest never read and the body cancelled — or of one
- * that is not JSON, 400.
+ * The refusal of a request in a form this server no longer reads or answers —
+ * a JSON body, or an `Accept` that takes no beast2 — which a client of an
+ * earlier release makes: an error body as every refusal of these routes is,
+ * so that client reads it as it reads any refusal, and is told what to do.
+ *
+ * @param status - 415 for a body, 406 for an answer
+ * @param type - The error's type
+ * @param message - What the server reads or answers, and what to do
+ * @returns The refusal
+ */
+function wireRefusal(status: 406 | 415, type: string, message: string): Response {
+  return new Response(JSON.stringify({ error: { type, message } }), {
+    status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+  });
+}
+
+/**
+ * Whether a request's `Accept` takes beast2: none given, or a range naming it
+ * — `application/beast2`, `application/*` or `*\/*` — that it does not weigh
+ * at `q=0`.
+ */
+function acceptsBeast2(accept: string | undefined): boolean {
+  if (accept === undefined || accept.trim() === '') return true;
+  return accept.split(',').some((range) => {
+    const [type, ...params] = range.split(';').map((part) => part.trim().toLowerCase());
+    const weight = params.find((param) => param.startsWith('q='));
+    if (weight !== undefined && Number(weight.slice(2)) === 0) return false;
+    return type === BEAST2_CONTENT_TYPE || type === 'application/*' || type === '*/*';
+  });
+}
+
+/** The media type a request names, without its parameters. */
+function mediaType(contentType: string | null): string | null {
+  return contentType === null ? null : contentType.split(';')[0]!.trim().toLowerCase();
+}
+
+/**
+ * A batch read's body, decoded as beast2 of its batch's request type; or its
+ * refusal:
+ *
+ * - 415 `batch_body_not_beast2` for a body whose `Content-Type` is not
+ *   beast2's — a JSON body, which a client of an earlier release sends — never
+ *   read, saying what the server reads and what to do;
+ * - 413 `payload_too_large` for one past `cap` bytes on the wire — as soon as
+ *   its `Content-Length` says so, or as its bytes pass the cap, the rest never
+ *   read and the body cancelled — or whose frames declare more than `cap`
+ *   bytes once inflated, read from their headers before any is inflated;
+ * - 400 `bad_request` for one that is not beast2 of the type.
+ *
+ * The bytes read are decoded by e3-types' `decodeDatasetBatchBody`, the one
+ * decode a host that reads a batch's body ahead of the route calls too, so
+ * both read the same value under the same bounds.
  *
  * @param request - The request
- * @param cap - The most bytes its body may hold
- * @returns The parsed body, or the refusal
+ * @param cap - The most bytes its body may hold, on the wire and inflated
+ * @param batch - The batch, by its query flag
+ * @returns The decoded body, or the refusal
  */
-async function batchBody(request: Request, cap: number): Promise<{ body: unknown } | Response> {
+async function batchBody<B extends DatasetBatch>(request: Request, cap: number, batch: B): Promise<{ body: DatasetBatchRequestValue<B> } | Response> {
+  const contentType = request.headers.get('Content-Type');
+  if (mediaType(contentType) !== BEAST2_CONTENT_TYPE) {
+    await request.body?.cancel().catch(() => { /* the body may already be errored */ });
+    return wireRefusal(415, 'batch_body_not_beast2',
+      `A batch read's body is beast2 (Content-Type: ${BEAST2_CONTENT_TYPE}) of its request type, ${DATASET_BATCH_REQUESTS[batch].name} in @elaraai/e3-types, `
+      + `and this server (e3 ${E3_RELEASE}) reads no other; this one is ${contentType ?? 'of no content type'}. `
+      + 'A client of an earlier release sends JSON: reload the page, or update @elaraai/e3-api-client to this release');
+  }
   const declared = request.headers.get('Content-Length');
   if (declared !== null && Number(declared) > cap) {
     return pageError('payload_too_large',
@@ -336,9 +412,10 @@ async function batchBody(request: Request, cap: number): Promise<{ body: unknown
     at += chunk.byteLength;
   }
   try {
-    return { body: JSON.parse(new TextDecoder().decode(whole)) as unknown };
+    return { body: decodeDatasetBatchBody(batch, whole, cap) };
   } catch (err) {
-    return pageError('bad_request', `The body is not JSON: ${err instanceof Error ? err.message : String(err)}`);
+    if (!(err instanceof DatasetBatchBodyError)) throw err;
+    return err.refusal === 'payload_too_large' ? pageError('payload_too_large', err.message, 413) : pageError('bad_request', err.message);
   }
 }
 
@@ -347,102 +424,52 @@ function nonEmpty(value: string | undefined): string | undefined {
   return value === undefined || value === '' ? undefined : value;
 }
 
+/**
+ * The refusal of a placement or a membership read that names no content hash
+ * its runs are positions at, or no index they are rows of; `undefined` when it
+ * names both.
+ */
+function indexedRefusal(what: string, hash: string | undefined, index: string): Response | undefined {
+  if (hash === undefined) return pageError('bad_request', `${what} names the content hash its runs are positions at: hash=<state>`);
+  if (index === '') return pageError('bad_request', `${what} names the index its runs are rows of: its body's index is empty`);
+  return undefined;
+}
+
 /** Why a batch's body is not of its form. */
 interface Refusal {
   refusal: string;
 }
 
-/** Whether a JSON value is an array of strings. */
-function isStrings(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every((item) => typeof item === 'string');
+/** A key search as the handler takes it: the forms the search names, each absent when it names none. */
+function queryOf(search: DatasetKeySearchValue): KeySearchQuery {
+  return {
+    ...(search.key.type === 'some' && { key: search.key.value }),
+    ...(search.prefix.type === 'some' && { prefix: search.prefix.value }),
+    ...(search.fields.type === 'some' && { fields: search.fields.value }),
+    ...(search.from.type === 'some' && { from: search.from.value }),
+    ...(search.to.type === 'some' && { to: search.to.value }),
+  };
 }
 
 /**
- * The key searches a `findKeys` body holds: `{ "queries": [ … ] }`, each query
- * an object naming `key`, `prefix`, `fields`, `from` or `to` — strings, and
- * arrays of strings for `fields`, `from` and `to` — as a single search's query
- * parameters do. Which form a query takes is the handler's to check.
+ * What a `rows` body asks the rows of: its keys, or the keys some runs of a
+ * record's index name, the record's path a dataset's path (#1393), its index
+ * and its content hash each named.
  */
-function queriesOf(body: unknown): KeySearchQuery[] | Refusal {
-  const queries = (body as { queries?: unknown } | null)?.queries;
-  if (!Array.isArray(queries)) return { refusal: 'A batch of key searches is { "queries": [ … ] }' };
-  const out: KeySearchQuery[] = [];
-  for (const [i, query] of queries.entries()) {
-    if (query === null || typeof query !== 'object' || Array.isArray(query)) return { refusal: `query ${i} is not an object` };
-    const { key, prefix, fields, from, to, ...rest } = query as Record<string, unknown>;
-    const others = Object.keys(rest);
-    if (others.length > 0) return { refusal: `query ${i} names ${others.join(', ')}: a query names key, prefix, fields, from or to` };
-    if (key !== undefined && typeof key !== 'string') return { refusal: `query ${i}'s key is not a string` };
-    if (prefix !== undefined && typeof prefix !== 'string') return { refusal: `query ${i}'s prefix is not a string` };
-    for (const [name, value] of [['fields', fields], ['from', from], ['to', to]] as const) {
-      if (value !== undefined && !isStrings(value)) return { refusal: `query ${i}'s ${name} is not an array of strings` };
-    }
-    out.push({
-      ...(key !== undefined && { key: key as string }),
-      ...(prefix !== undefined && { prefix: prefix as string }),
-      ...(fields !== undefined && { fields: fields as string[] }),
-      ...(from !== undefined && { from: from as string[] }),
-      ...(to !== undefined && { to: to as string[] }),
-    });
+function rowsOf(body: DatasetRowsRequestValue): { keys: string[] } | { keysOf: DatasetRowsKeysOf } | Refusal {
+  if (body.type === 'keys') return { keys: body.value };
+  const of = body.value;
+  if (of.index === '' || of.hash === '') {
+    return { refusal: 'A read of rows by runs names the index its runs are rows of and the record\'s content hash they are positions at: keysOf\'s index and hash are each a name' };
   }
-  return out;
-}
-
-/** The strings a body holds under `name`: `{ "<name>": [ "…", … ] }`. */
-function stringsOf(body: unknown, name: string): string[] | Refusal {
-  const value = (body as Record<string, unknown> | null)?.[name];
-  return isStrings(value) ? value : { refusal: `A read of rows by key is { "${name}": [ "<.east literal>", … ] }` };
+  return { keysOf: { path: of.path, index: of.index, hash: of.hash, runs: runsOf(of.runs) } };
 }
 
 /**
- * What a `rows` body asks the rows of: its keys, `{ "keys": [ "<.east literal>",
- * … ] }`, or the keys some runs of a record's index name, `{ "keysOf": { "path":
- * ".<record>", "index": "<name>", "hash": "<state>", "runs": [[row, count], …] }
- * }` — the path a keypath, as a status names a dataset (#1393). One form, never
- * both.
+ * The runs a body holds, `[row, count]`: each a number the handler checks is
+ * a whole row and count, so one past what a number holds exactly is refused
+ * there, naming it.
  */
-function rowsOf(body: unknown): { keys: string[] } | { keysOf: DatasetRowsKeysOf } | Refusal {
-  const form = (body ?? {}) as { keys?: unknown; keysOf?: unknown };
-  if (form.keysOf === undefined) {
-    const keys = stringsOf(body, 'keys');
-    return 'refusal' in keys ? keys : { keys };
-  }
-  if (form.keys !== undefined) return { refusal: 'A read of rows names its keys or the runs that name them, not both: { "keys": … } or { "keysOf": … }' };
-  const shape = 'A read of rows by runs is { "keysOf": { "path": ".<record>", "index": "<name>", "hash": "<state>", "runs": [[row, count], …] } }';
-  const of = form.keysOf as { path?: unknown; index?: unknown; hash?: unknown } | null;
-  if (of === null || typeof of !== 'object' || Array.isArray(of)) return { refusal: shape };
-  if (typeof of.path !== 'string' || typeof of.index !== 'string' || of.index === '' || typeof of.hash !== 'string' || of.hash === '') {
-    return { refusal: shape };
-  }
-  let path: TreePath;
-  try {
-    path = parseKeypath(of.path);
-  } catch (err) {
-    return { refusal: `keysOf's path must be a dataset's path, as a status names it (.records.x), got ${JSON.stringify(of.path)}: ${err instanceof Error ? err.message : String(err)}` };
-  }
-  const runs = runsOf(of);
-  if ('refusal' in runs) return runs;
-  return { keysOf: { path, index: of.index, hash: of.hash, runs } };
-}
-
-/** The window a `place` body names beside its runs: `offset` and `limit`, each a number when given. */
-function windowOf(body: unknown): { offset?: number; limit?: number } | Refusal {
-  const { offset, limit } = (body as { offset?: unknown; limit?: unknown } | null) ?? {};
-  if (offset !== undefined && typeof offset !== 'number') return { refusal: 'A placement\'s offset is a number: the runs\' first entry it places' };
-  if (limit !== undefined && typeof limit !== 'number') return { refusal: 'A placement\'s limit is a number: how many of the runs\' entries it places' };
-  return { ...(offset !== undefined && { offset }), ...(limit !== undefined && { limit }) };
-}
-
-/** The runs a `runs`, `place` or `within` body holds: `{ "runs": [[row, count], …] }`. */
-function runsOf(body: unknown): [number, number][] | Refusal {
-  const runs = (body as { runs?: unknown } | null)?.runs;
-  if (!Array.isArray(runs)) return { refusal: 'A read of runs is { "runs": [[row, count], …] }' };
-  const out: [number, number][] = [];
-  for (const [i, run] of runs.entries()) {
-    if (!Array.isArray(run) || run.length !== 2 || typeof run[0] !== 'number' || typeof run[1] !== 'number') {
-      return { refusal: `run ${i} is not [row, count]` };
-    }
-    out.push([run[0], run[1]]);
-  }
-  return out;
+function runsOf(runs: readonly DatasetRun[]): [number, number][] {
+  return runs.map((run) => [Number(run.row), Number(run.count)]);
 }

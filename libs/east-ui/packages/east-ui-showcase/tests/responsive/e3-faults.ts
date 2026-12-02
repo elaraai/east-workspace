@@ -16,7 +16,7 @@
 import { expect, type Page } from "playwright/test";
 import { FAULTS_CONTROLS, FAULTS_FLAG, type FaultFailure, type FaultMatch, type FaultRequest, type ShowcaseE3Faults } from "../../showcase-e3-faults";
 
-export type { FaultFailure, FaultMatch, FaultRequest } from "../../showcase-e3-faults";
+export type { FaultBatchBody, FaultFailure, FaultMatch, FaultRequest } from "../../showcase-e3-faults";
 
 /** What a builder's reads of a record take: its pages, its key searches, its rows and runs by key, and a narrowing's placement and membership. */
 export const RECORD_READS = ["page", "find", "rows", "runs", "place", "within"] as const;

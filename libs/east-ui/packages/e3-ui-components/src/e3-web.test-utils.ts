@@ -52,7 +52,10 @@ import {
     dataflowExecute, datasetGet, datasetSet, packageImport, repoCreate, workspaceCopy, workspaceCreate, workspaceDeploy,
     workspaceRecordHistory, workspaceRecordMutate, type DatasetKeySearch, type MutationResult, type RecordHistoryResult, type RequestOptions,
 } from "@elaraai/e3-api-client";
-import { BEAST2_CONTENT_TYPE, type TreePath } from "@elaraai/e3-types";
+import {
+    BEAST2_CONTENT_TYPE, DatasetFindKeysRequestType, DatasetPlaceRequestType, DatasetRowsRequestType, DatasetRunsRequestType,
+    DatasetWithinRequestType, pathToString, type DatasetRun, type TreePath,
+} from "@elaraai/e3-types";
 import { exampleModule, examplesPackageZip } from "@elaraai/e3-ui/examples-package";
 import { createWebE3, inProcessUnits, type HostMessage, type UnitWorker, type WebE3, type WorkerMessage } from "@elaraai/e3-web";
 import { serveE3 } from "@elaraai/e3-web/worker";
@@ -454,8 +457,71 @@ export function readsRow(request: E3Request, key: string): boolean {
  * @returns Its keys; none for any other request
  */
 export function rowKeysOf(request: E3Request): readonly string[] {
-    if (request.kind !== "rows") return [];
-    return (JSON.parse(new TextDecoder().decode(request.body)) as { keys?: string[] }).keys ?? [];
+    if (request.kind !== "rows" || request.body === undefined) return [];
+    const asked = decodeRowsRequest(request.body);
+    return asked.type === "keys" ? asked.value : [];
+}
+
+/** A batch's body, as e3's client encodes it: beast2 of the batch's request type (e3-types' `dataset-batch`). */
+const decodeRowsRequest = decodeBeast2For(DatasetRowsRequestType);
+const decodeFindKeysRequest = decodeBeast2For(DatasetFindKeysRequestType);
+const decodeRunsRequest = decodeBeast2For(DatasetRunsRequestType);
+const decodePlaceRequest = decodeBeast2For(DatasetPlaceRequestType);
+const decodeWithinRequest = decodeBeast2For(DatasetWithinRequestType);
+
+/**
+ * What a batch read's body asks (#1351), decoded from the beast2 e3's client
+ * sends, its runs as `[row, count]` and its numbers as numbers: a search
+ * batch's `queries`; a read of rows' `keys`, or the `keysOf` that name them
+ * (the record's path as a status names it, `.records.x`); a read of runs'
+ * `runs`; a placement's `index`, `runs`, `offset` and `limit`; a membership
+ * read's `index`, `runs` and `keys`. Each field the body does not carry is
+ * absent.
+ */
+export interface E3BatchBody {
+    readonly queries?: readonly DatasetKeySearch[];
+    readonly keys?: readonly string[];
+    readonly keysOf?: { readonly path: string; readonly index: string; readonly hash: string; readonly runs: readonly [number, number][] };
+    readonly runs?: readonly [number, number][];
+    readonly index?: string;
+    readonly offset?: number;
+    readonly limit?: number;
+}
+
+/** Runs as a batch's body carries them, as `[row, count]`. */
+const runPairs = (runs: readonly DatasetRun[]): [number, number][] => runs.map((run) => [Number(run.row), Number(run.count)]);
+
+/**
+ * What a batch read asked, decoded from its body by the batch its query names.
+ *
+ * @param request - A batch read: a POST naming `findKeys`, `rows`, `runs`, `place` or `within`
+ * @returns What its body asks
+ * @throws {Error} When the request is no batch read, or sent no body
+ */
+export function batchBodyOf(request: E3Request): E3BatchBody {
+    const body = request.body;
+    if (body === undefined || request.method !== "POST") throw new Error(`${request.method} ${request.path} is no batch read with a body`);
+    if (request.query.get("findKeys") === "true") return { queries: batchSearches(body) };
+    if (request.query.get("rows") === "true") {
+        const asked = decodeRowsRequest(body);
+        if (asked.type === "keys") return { keys: asked.value };
+        const of = asked.value;
+        return { keysOf: { path: pathToString(of.path), index: of.index, hash: of.hash, runs: runPairs(of.runs) } };
+    }
+    if (request.query.get("runs") === "true") return { runs: runPairs(decodeRunsRequest(body).runs) };
+    if (request.query.get("place") === "true") {
+        const asked = decodePlaceRequest(body);
+        return {
+            index: asked.index, runs: runPairs(asked.runs),
+            ...(asked.offset.type === "some" && { offset: Number(asked.offset.value) }),
+            ...(asked.limit.type === "some" && { limit: Number(asked.limit.value) }),
+        };
+    }
+    if (request.query.get("within") === "true") {
+        const asked = decodeWithinRequest(body);
+        return { index: asked.index, runs: runPairs(asked.runs), keys: asked.keys };
+    }
+    throw new Error(`${request.method} ${request.path} names no batch read`);
 }
 
 /** A single key search, as its query names it. */
@@ -471,15 +537,22 @@ function searchOf(query: URLSearchParams): DatasetKeySearch {
     return from.length > 0 ? (to.length > 0 ? { from, to } : { from }) : { to };
 }
 
-/** The key searches a batch's body asks (`{ "queries": [ … ] }`); none for a body that is not one. */
+/** The key searches a batch's body asks (`DatasetFindKeysRequestType`), each with the forms it names; none for a body that is not one. */
 function batchSearches(body: Uint8Array | undefined): readonly DatasetKeySearch[] {
     if (body === undefined) return [];
+    let queries;
     try {
-        const parsed = JSON.parse(new TextDecoder().decode(body)) as { queries?: DatasetKeySearch[] };
-        return parsed.queries ?? [];
+        queries = decodeFindKeysRequest(body).queries;
     } catch {
         return [];
     }
+    return queries.map((query) => ({
+        ...(query.key.type === "some" && { key: query.key.value }),
+        ...(query.prefix.type === "some" && { prefix: query.prefix.value }),
+        ...(query.fields.type === "some" && { fields: query.fields.value }),
+        ...(query.from.type === "some" && { from: query.from.value }),
+        ...(query.to.type === "some" && { to: query.to.value }),
+    }) as DatasetKeySearch);
 }
 
 /** What a request's signal aborting rejects with, as `fetch` rejects. */

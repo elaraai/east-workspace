@@ -55,7 +55,7 @@ import { Button, RecordSliceStateType, Text, UIComponentType, type RecordSliceWh
 import { StateRuntime, editingMessages, formatters, getSomeorUndefined } from "@elaraai/east-ui-components";
 import { Data, Flowchart, Record } from "@elaraai/e3-ui/internal";
 import * as ex from "@elaraai/e3-ui/examples/flowchart/flowchart";
-import type { E3Request } from "../e3-web.test-utils.js";
+import { batchBodyOf, type E3Request } from "../e3-web.test-utils.js";
 import { reloadPage, slot } from "../e3-web-mount.test-utils.js";
 import { act, enabled, flowchartHarness, press, settle, toolbar, type FlowchartTestProps } from "./flowchart.test-utils.js";
 import { flowchartMessages } from "./messages.js";
@@ -118,7 +118,7 @@ const whereOf = (source: string): Where => decodeBeast2For(RecordSliceStateType)
 
 /** A read by key's body, as the request log holds it: the keys it reads, each as East prints it, in East's order. */
 const keysOf = (request: E3Request): string[] =>
-    [...((JSON.parse(new TextDecoder().decode(request.body)) as { keys?: string[] }).keys ?? [])].sort(compareString);
+    [...(batchBodyOf(request).keys ?? [])].sort(compareString);
 
 // ── Reading the flowchart ─────────────────────────────────────────────────
 
