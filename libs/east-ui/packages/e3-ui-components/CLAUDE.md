@@ -2508,11 +2508,20 @@ rows beneath; every parent open, the rows beneath the deepest. The depths are
 counted from the rows the canvas draws — a block the viewer switches off in the
 Series tab adds none (`frame/hidden.ts`' `drawnRowsOf`, the one filter the
 canvas and its controller read) — and never read for, so the levels may grow as
-deeper parents are read. Over a paged source what its rows have shown stays
-known as their windows leave, for that source, its narrowing, its revision and
-what is hidden (the controller's `levels`), so a scroll away from the deep rows
-neither shrinks the menu nor turns the stepper back into the toggle; another of
-them starts again. A level is named by the title of the one series the rows it
+deeper parents are read. Over a paged source what each window's rows showed
+when it was last read stays known as the window leaves (the controller's
+`levels`), so a scroll away from the deep rows neither shrinks the menu nor
+turns the stepper back into the toggle, and a window read again — at a new
+revision, which a source the canvas composes over another names at every read
+of its cells — shows what its rows have now. They start again only where the
+windows away may hold other rows: another source, or the same one deriving its
+rows another way (`pagedSourceEquivalent`, the driver's own test); another
+narrowing, window size or count of entries, as the driver's record of its
+windows does; the pick showing other series (its state's version); or other
+rows hidden — never a new reading that hides the same rows (`sameRowsHidden`).
+The view a result leaves standing while another is read (the driver's
+`replacing`, `standing`) is never taken for the new one's levels. A level is
+named by the title of the one series the rows it
 shows belong to — `Halls`, then `Lines`, then `Presses` — which the root
 carries for every series, the library's Series tab or none (`seriesTitles`,
 e3-ui's `planSeriesTitles`); one no single series names, or one another level's
@@ -2524,10 +2533,14 @@ the levels of the series nested in them, of a `views`' members and of a
 says how far the canvas is open as the rows held show it — one more than the
 depth of the deepest parent open with every parent above it open — so it
 follows a parent folded by hand; with every level the rows held show open and
-deeper ones seen, it says what was left standing — a number of open levels,
-those levels; Collapse all, the levels held alone; Expand all, or nothing,
-every level — and a view over rows not read yet, which holds no parent, says
-what the last one did.
+deeper ones seen in windows that have left, those windows are read as they
+would draw now — the skeletons their bands are measured from, under what the
+viewer toggled, what was left standing and what each row declares (the paging
+driver's `openSeen`) — never guessed: parents folded by hand or by their
+declaration there are not said open. So too of a view over rows not read yet,
+which holds no parent: the stepper stays in the toolbar there, where the
+toggle, which acts on the parents held, draws only with one, and a level
+pressed there stands for the rows read next.
 What a level leaves stands as the toggle's
 does (#1777), by each parent's depth (`PlanStore.standing`, a number of open
 levels; `standingFolds`): a parent read later arrives at it, a value's first
@@ -2536,8 +2549,10 @@ frame draws it so (the canvas's model carries each parent's depth,
 level, and it is kept under the storage key with the folds. A level sets the
 parents whose windows have left as Collapse all and Expand all do — each the
 viewer toggled or that declares a fold, at the depth its window showed it (the
-paging driver's `depthSeen`) — so a bound `ui` state, which holds no level,
-draws them so after a remount. In the toolbar's
+paging driver's `depthsSeen`) — so a bound `ui` state, which holds no level,
+draws them so after a remount; a toggle of a parent no window of this result
+has shown goes, as Collapse all and Expand all take every toggle for their
+own, and the parent arrives by its depth when it is read. In the toolbar's
 row it takes only the room the toggle had, so every other control stands as
 it does beside the toggle at every width (ruled 2 Dec 2026): its whole form
 gives way before every other step of the row, the rail's and a key search's

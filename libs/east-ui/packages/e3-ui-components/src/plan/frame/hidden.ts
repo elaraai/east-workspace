@@ -81,6 +81,27 @@ export function rowsHiddenOf(tab: PlanSeriesTabValue, hidden: readonly string[])
     return rows.size === 0 && series.size === 0 ? undefined : { rows, series };
 }
 
+/** Whether two sets hold the same keys. */
+function sameKeys(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+    if (a.size !== b.size) return false;
+    for (const key of a) if (!b.has(key)) return false;
+    return true;
+}
+
+/**
+ * Whether two readings of what a viewer hides of the Plan's own rows hide the same rows. The tab's ids give a new
+ * reading whenever any of them is switched — an event kind's, a measure's — and one that hides the same rows is no
+ * change to the canvas: it draws the rows it drew, and its levels are the ones it had (#1853).
+ *
+ * @param a - One reading; `undefined` for none hidden
+ * @param b - The other
+ * @returns Whether they hide the same rows
+ */
+export function sameRowsHidden(a: PlanRowsHidden | undefined, b: PlanRowsHidden | undefined): boolean {
+    if (a === undefined || b === undefined) return a === b;
+    return a === b || (sameKeys(a.rows, b.rows) && sameKeys(a.series, b.series));
+}
+
 /**
  * Whether a viewer hides a row of the canvas: a hand-built row's — its id's
  * series empty — by its key, else by its series' key.
@@ -100,8 +121,9 @@ const drawnCache = new WeakMap<readonly PlanRowValue[], { readonly hidden: PlanR
 
 /**
  * The rows the canvas draws of its rows: every one but those the viewer hides of the Plan's own
- * ({@link hidesRow}). Left out once per rows array and what is hidden, so the canvas and its controller — which counts
- * the levels of the rows drawn — read the one array.
+ * ({@link hidesRow}). Left out once per rows array and what is hidden — two readings that hide the same rows
+ * ({@link sameRowsHidden}) are one — so the canvas and its controller, which counts the levels of the rows drawn, read
+ * the one array.
  *
  * @param rows - The canvas's rows
  * @param hidden - What the viewer hides of the Plan's own rows; `undefined` for none
@@ -110,7 +132,8 @@ const drawnCache = new WeakMap<readonly PlanRowValue[], { readonly hidden: PlanR
 export function drawnRowsOf(rows: readonly PlanRowValue[], hidden: PlanRowsHidden | undefined): readonly PlanRowValue[] {
     if (hidden === undefined) return rows;
     const held = drawnCache.get(rows);
-    if (held !== undefined && held.hidden === hidden) return held.drawn;
+    // By what is hidden, never the reading's identity: the canvas and its controller may each hold a reading of their own.
+    if (held !== undefined && sameRowsHidden(held.hidden, hidden)) return held.drawn;
     const drawn = rows.filter((row) => !hidesRow(hidden, row.id));
     drawnCache.set(rows, { hidden, drawn });
     return drawn;

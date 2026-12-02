@@ -36,6 +36,7 @@ import type { PlanInstantValue } from "./instant.js";
 import type { PlanElementRefValue } from "./context.js";
 import { PLAN_GEOMETRY } from "./geometry.js";
 import { TEST_SERIES, blocksSource, oneBlock, keySurface, rowId, rowSel } from "./plan.test-utils.js";
+import { PLAN_PAGE_SIZE } from "./use-plan-paging.js";
 import { emulateWindowScroll, scrollStopped } from "./window-scroll.test-utils.js";
 import { RAIL_MODULES, bindRail, type Rail } from "./rail.test-utils.js";
 
@@ -759,6 +760,67 @@ describe("The toolbar's expand/collapse control", () => {
                 await user.click(chip(container));
                 await user.click(await screen.findByRole("menuitem", { name: "All open" }));
             }, 3);
+        } finally {
+            restore();
+        }
+    });
+
+    test("the stepper stays through a scroll over rows not read, where no parent is held: its levels are known by the windows that showed them, its chip says what is open there, and a press stands for the rows read next (#1853)", async () => {
+        const restore = emulateWindowScroll();
+        try {
+            // Fifty windows of a hall each — its line, the line's press, the press's step, each series titled — those
+            // from the twentieth on not read while `far.held`.
+            const far = { held: true };
+            const of = (key: string, series: string, parent?: readonly [string, string]): PlanWireRow =>
+                ({ ...planRow(key, series === "halls" ? group() : spanKind([])), id: rowId(key, series), parent: parent === undefined ? none : some(rowId(parent[0], parent[1])) }) as PlanWireRow;
+            const source = {
+                id: "plan-fold-levels-unread",
+                page: (offset: bigint) => {
+                    const w = Number(offset) / PLAN_PAGE_SIZE;
+                    if (w >= 20 && far.held) return none;
+                    return some([
+                        of(`hall${w}`, "halls"), of(`line${w}`, "lines", [`hall${w}`, "halls"]),
+                        of(`press${w}`, "presses", [`line${w}`, "lines"]), of(`step${w}`, "steps", [`press${w}`, "presses"]),
+                    ]);
+                },
+                total: () => some(BigInt(50 * PLAN_PAGE_SIZE)),
+                seek: none,
+            };
+            const titled = {
+                ...planRoot([], { source }),
+                windowEntries: BigInt(PLAN_PAGE_SIZE),
+                seriesTitles: new Map([["halls", "Halls"], ["lines", "Lines"], ["presses", "Presses"], ["steps", "Steps"]]),
+            } as unknown as PlanRootValue;
+            const { container } = renderPlan(titled, "plan-fold-levels-unread");
+            await settle();
+            const drawn = (key: string, series: string) => container.querySelector(rowSel(key, series === "halls" ? "data-plan-group" : "data-plan-row", series)) !== null;
+            const held = () => container.querySelectorAll("[data-plan-group], [data-plan-row]").length;
+            expect([drawn("hall0", "halls"), drawn("step0", "steps"), chip(container).textContent]).toEqual([true, true, "Steps"]);
+            fireEvent.click(step(container, "in"));
+            expect([drawn("press0", "presses"), drawn("step0", "steps"), chip(container).textContent]).toEqual([true, false, "Presses"]);
+            // Far down, over rows no window has brought: none is drawn, and no parent held.
+            const { group: groupPx, row: rowPx } = PLAN_GEOMETRY.default;
+            act(() => { window.scrollTo({ top: 35 * (groupPx + 2 * rowPx) }); });
+            await scrollStopped();
+            await settle();
+            expect(held()).toBe(0);
+            // The stepper is there still — it left the toolbar here, and the row folded again as the windows landed —
+            // saying the level that stands, a level to fold and one to open.
+            expect(container.querySelector("[data-frame-slot='toolbar'] [data-plan-fold-levels]")).not.toBeNull();
+            expect(toggle(container)).toBeNull();
+            expect([chip(container).textContent, off(step(container, "in")), off(step(container, "out"))]).toEqual(["Presses", false, false]);
+            // A level folded there stands, and the rows land at it: the halls open, their lines folded.
+            fireEvent.click(step(container, "in"));
+            expect(chip(container).textContent).toBe("Lines");
+            far.held = false;
+            act(() => { window.scrollTo({ top: 35 * (groupPx + 2 * rowPx) + 1 }); });
+            await scrollStopped();
+            await settle();
+            expect(held()).toBeGreaterThan(0);
+            const landed = [...container.querySelectorAll<HTMLElement>("[data-plan-row]")].map((row) => row.getAttribute("data-plan-row")!);
+            expect(landed.length).toBeGreaterThan(0);
+            expect(landed.every((key) => key.includes("line"))).toBe(true);
+            expect(chip(container).textContent).toBe("Lines");
         } finally {
             restore();
         }
