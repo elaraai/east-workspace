@@ -2105,6 +2105,21 @@ Each wire changed under this rule, with the kind it is.
   upgrade step ships, now or when its type changes. A local placement event
   gains `leaseId`, in TypeScript alone. No stored run state, event, API type,
   route, rack protocol or policy file changes.
+- **The Plan's seam over rows paged beside their nested series index makes
+  some of a window's rows again (#1438)** — package-borne. The seam a Plan's
+  root carries (`PlanNestedType`) gains `refill`, after `rows`: an Option of a
+  function `(offset, limit, cells, drafted, shading, refill)` → an Option of the
+  rows `refill` (`PlanRefillType`: the rows to make by their series' key and
+  their path's text, the paths they stand at, the paths above them, and the
+  entries they stand in, which are all the seam reads and fills) names,
+  each the row `rows` makes with that id, in the order it makes them; `none`
+  where a series of the Plan cannot make its rows alone (a tree, a `views`, a
+  `section`, hand-built rows). The root's type holds the seam's, so every Plan's
+  payload type changes, its program otherwise the same where it carries no
+  seam. A UI value encoded under either type does not decode under the other:
+  packages are re-exported, and the dataflow computes each UI task's output
+  again under the new type. A UI task's output is not stored state, so no
+  repository upgrade step ships with it.
 - **east-ui's unit format takes fraction digits and a sign display (#1829)** —
   package-borne. `Format.Types.Unit` (`UnitFormatType`) gains
   `minimumFractionDigits`, `maximumFractionDigits` and `signDisplay`, after

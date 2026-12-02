@@ -80,7 +80,7 @@ import { GridSeparators } from "../rows/RowShell.js";
 import { HeatCells } from "../rows/HeatRow.js";
 import { PlanPartBoundary } from "../rows/PartBoundary.js";
 import { RowDiagnostic } from "../rows/RowDiagnostic.js";
-import { LoadingFailedLine, PlaceholderCard, PlaceholderShape, loadingLineText, useSlotClass, useSurfaceGestures } from "@elaraai/east-ui-components/internal";
+import { LoadingFailedLine, LoadingRowBar, PlaceholderCard, PlaceholderShape, loadingLineText, useSlotClass, useSurfaceGestures } from "@elaraai/east-ui-components/internal";
 import { bandElements } from "../use-plan-paging.js";
 import {
     rowHeight, spansWindows,
@@ -508,6 +508,11 @@ export function PlanNarrow({
                         : (members !== undefined && members > 0 ? membersMeta(members, countPartial(row)) : undefined);
                     const value = row.gutter.value.type === "some" ? row.gutter.value.value : undefined;
                     const statusTone = row.status.type === "some" ? row.status.value.type : undefined;
+                    // Its strip's cells are unread (#1398, CL2; #1764, #1828): the bar lies across its strip, as across a
+                    // data card's body and the canvas's band — where its group declares a strip, drawn or still to land,
+                    // so the card never grows as its strip arrives.
+                    const waiting = unread?.(row) === true && row.kind.type === "group" && row.kind.value.summary.type !== "none"
+                        && !derived.diagnostics.has(row.key);
                     return (
                         <div key={row.key} ref={watch} className={slot(styles.narrowCard)} data-plan-groupcard={row.key}
                             onClick={() => openGroup(row.key)}>
@@ -520,12 +525,14 @@ export function PlanNarrow({
                                     {value !== undefined && <span className={slot(styles.gutterValue)}>{value}</span>}
                                 </div>
                             </div>
-                            {arm !== undefined && (
-                                <div className={slot(styles.narrowCardBody)} style={{ height: `${geometry.narrowStrip}px` }} data-plan-cardbody="group">
+                            {(arm !== undefined || waiting) && (
+                                <div className={slot(styles.narrowCardBody)} style={{ height: `${geometry.narrowStrip}px` }} data-plan-cardbody="group"
+                                    aria-busy={waiting ? true : undefined} data-plan-unread={waiting ? "" : undefined}>
+                                    {waiting && <LoadingRowBar />}
                                     <GridSeparators styles={styles} height={geometry.narrowStrip} />
                                     {derived.diagnostics.has(row.key) ? (
                                         <RowDiagnostic diagnostic={derived.diagnostics.get(row.key)!} styles={styles} />
-                                    ) : (
+                                    ) : arm !== undefined && (
                                         <PlanPartBoundary part={{ kind: "group", label: row.gutter.label }} resetKey={arm} styles={styles}>
                                             <HeatCells rowKey={row.key} cells={arm} styles={styles} onCellClick={() => openGroup(row.key)} />
                                         </PlanPartBoundary>

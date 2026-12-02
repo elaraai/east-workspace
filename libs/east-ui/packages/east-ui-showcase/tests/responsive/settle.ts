@@ -56,9 +56,10 @@ function sample(page: Page, holding: boolean, reading: boolean): Promise<{ start
             // example once e3 has started, or failed to; a builder once its
             // cold load is over and no read keeps its main busy (#1398) —
             // unless the spec holds that read on purpose — and, asked for, a
-            // Plan's rows and cards once none is reading its cells.
+            // Plan's rows, its groups' bands and its cards once none is
+            // reading its cells.
             const busy = (holding ? "" : ', [data-builder-frame] [data-frame-slot="main"][aria-busy="true"]')
-                + (reading ? ", [data-plan-plot][data-plan-unread], [data-plan-cardbody][data-plan-unread]" : "");
+                + (reading ? ", [data-plan-plot][data-plan-unread], [data-plan-band-plot][data-plan-unread], [data-plan-cardbody][data-plan-unread]" : "");
             const waiting = document.querySelectorAll(`[data-east-compiling], [data-e3-start="starting"], [data-builder-loading]${busy}`).length
                 + [...document.querySelectorAll("[data-example-deferred]")].filter(el => {
                     const box = el.getBoundingClientRect();

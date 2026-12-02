@@ -122,7 +122,8 @@ export interface PlanBodyRowProps {
     draft: PlanDraftMark | undefined;
     /** The row is the last visible member of an open group (#949). */
     groupEnd: boolean;
-    /** Its events are unread (#1398, CL2): its cells have not landed, or are read again — its plot washed under what it holds. */
+    /** Its events are unread (#1398, CL2): its cells have not landed, or are read again — a skeleton bar across its plot
+     *  under what it holds (#1764); a group's band the same, where it draws a strip. */
     unread: boolean;
     /** Focal-row extras (only ever passed to the focal row). */
     expandBody?: ReactNode;
@@ -215,7 +216,7 @@ export const PlanBodyRow = memo(function PlanBodyRow({
                 strip={derived.groupStrips.get(v.row.key)}
                 memberCount={derived.groupMembers.get(v.row.key)}
                 partial={partial === true && spansWindows(v.row)} diagnostic={diagnostic} grid={grid}
-                groupEnd={groupEnd} />
+                groupEnd={groupEnd} unread={unread} />
         );
     }
 

@@ -174,6 +174,22 @@ describe("the horizon brush's hover and gestures (#1438)", () => {
         expect(document.querySelector("[data-brush-tip]")).toBeNull();
     });
 
+    test("where buckets share a pixel, the hover says the bucket whose bar is drawn there, its count the bar's", () => {
+        // A third of a pixel a bucket on the 400px track: pixel p draws the largest of buckets 3p − 1, 3p and 3p + 1, the
+        // first, which starts a third of a pixel before it — where the pointer's place on the track never falls in it.
+        const thirds: BrushBucket[] = Array.from({ length: 1200 }, (_, i) => {
+            const count = i % 3 === 2 ? 10 : 1;
+            return { from: i / 1200, to: (i + 1) / 1200, count, label: `Bucket ${i + 1} · ${count} items` };
+        });
+        const { q, track } = strip({ buckets: () => thirds });
+        const drawn = [...q("[data-brush-bars=''] > [data-brush-bar]")].find((b) => declaredStyle(b, "left") === "101px");
+        expect([drawn?.getAttribute("data-count"), drawn !== undefined ? declaredStyle(drawn, "width") : undefined]).toEqual(["10", "1px"]);
+        fireEvent.pointerMove(track, { clientX: 101, pointerType: "mouse" });
+        expect(document.querySelector("[data-brush-tip]")?.textContent).toBe("Bucket 303 · 10 items");
+        fireEvent.pointerMove(track, { clientX: 101.9, pointerType: "mouse" });
+        expect(document.querySelector("[data-brush-tip]")?.textContent).toBe("Bucket 303 · 10 items");
+    });
+
     test("a touch shows no Tooltip", () => {
         const { track } = strip();
         fireEvent.pointerMove(track, { clientX: 220, pointerType: "touch" });
