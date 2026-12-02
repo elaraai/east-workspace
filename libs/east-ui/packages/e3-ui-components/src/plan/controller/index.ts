@@ -338,8 +338,9 @@ export interface PlanController {
      * under `open` open, every deeper one folded — keeping the viewer's place as
      * Collapse all does (#1817). It stands as Collapse all does (#1777): every
      * parent read from then on arrives so, by its depth, but one the user
-     * toggles. 0 is Collapse all; {@link PlanController.levelCount} or more is
-     * Expand all.
+     * toggles. A parent toggled, or declared folded, whose window has left is
+     * set by the depth it was seen at, as Collapse all sets it (#1853). 0 is
+     * Collapse all; {@link PlanController.levelCount} or more is Expand all.
      *
      * @param open - The number of levels to open
      */
@@ -1578,15 +1579,27 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         setOpenLevels(open) {
             // Every parent held, by its depth — those the viewer hides too, as Collapse all folds them — though the
             // levels there are, and so where Expand all begins, are those the rows drawn have shown (#1853).
-            const { depths } = levelsOf(rows());
+            const current = rows();
+            const held = levelsOf(current).depths;
             const count = levels().count;
             // No more than the levels there are: none open is Collapse all, every one open Expand all.
             if (open <= 0 || open >= count) {
                 setGroupsCollapsed(open <= 0);
                 return;
             }
-            // The parents held, by their depths. A parent not held — its depth unknown — loses its toggle, and arrives
-            // by its depth when it is read (`groups.levels`). Changing a fold never reads the rest of the record.
+            // The parents held, by their depths; and, as Collapse all keeps them, those the user toggled or that declared
+            // a fold whose windows have left, by the depths they were seen at (#1853). A parent of no depth known — never
+            // seen by this result — loses its toggle, and arrives by its depth when it is read (`groups.levels`).
+            // Changing a fold never reads the rest of the record.
+            let away: Map<RowKey, number> | undefined;
+            const resident = residentKeysOf(current);
+            for (const key of new Set([...store.overrides.keys(), ...store.seeded])) {
+                const depth = resident.has(key) ? undefined : paging.depthSeen(key);
+                if (depth === undefined) continue;
+                away ??= new Map(held);
+                away.set(key, depth);
+            }
+            const depths = away ?? held;
             foldGroups({ t: "groups.levels", keys: [...depths.keys()], depths, open });
         },
         setFoldAnchorReader(reader) {

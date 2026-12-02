@@ -488,6 +488,14 @@ export interface PagingDriver {
      *  what a request to bring it into view opens (#824). `undefined` for a
      *  row no window has shown. */
     seenAt(key: RowKey): PlanRowOrigin | undefined;
+    /**
+     * The depth on the canvas a row was last seen at, resident or evicted — its window's skeleton's (#823): what a
+     * number of open levels sets a parent whose window has left by (#1853).
+     *
+     * @param key - The row
+     * @returns Its depth; `undefined` for a row no window of this result has shown
+     */
+    depthSeen(key: RowKey): number | undefined;
     /** Whether a jump is pending (its window pinned). */
     jumping(): boolean;
     /**
@@ -1577,6 +1585,13 @@ export function createPagingDriver(options: PagingDriverOptions): PagingDriver {
             return { element, px: at - offsetOfWindow(ledger, Math.floor(element / windowEntries)) };
         },
         seenAt: (key) => located.get(key),
+        depthSeen(key) {
+            const o = located.get(key);
+            const sk = o === undefined ? undefined : lanes.get(o.block)?.skeletons.get(o.w)?.sk;
+            const i = sk === undefined ? -1 : sk.keys.indexOf(key);
+            // A skeleton with no depths takes every row's as 0.
+            return sk === undefined || i < 0 ? undefined : sk.depths?.[i] ?? 0;
+        },
         jumping: () => pinnedWindows().length > 0,
         setKeepLoaded(keep) {
             if (keep === keepLoaded) return;

@@ -1493,6 +1493,22 @@ describe("one level at a time", () => {
         expect(foldedOf(c, "h30", "l30", "p30")).toEqual([false, false, true]);
     });
 
+    test("a level action keeps the toggles of parents whose windows have left, as Collapse all keeps them, each set by the depth it was seen at: a remount given them with no level, as a bound `ui` state holds them, draws them so", () => {
+        const { c } = show(root([], { source: halls([]) }));
+        // A line and a press folded by hand, then their windows leave: the level opens the line and keeps the press folded.
+        c.dispatch({ t: "group.toggle", key: keyOf("l0") });
+        c.dispatch({ t: "group.toggle", key: keyOf("p1") });
+        jump(c, 30);
+        expect(c.getSnapshot().paging.rows.some((r) => r.key === keyOf("l0") || r.key === keyOf("p1"))).toBe(false);
+        c.setOpenLevels(2);
+        const toggles = c.getSnapshot().store.overrides;
+        expect([toggles.get(keyOf("l0")), toggles.get(keyOf("p1"))]).toEqual([false, true]);
+        const remount = createPlanController({ grain: "resource", collapsed: [], restored: { collapse: [...toggles], charts: [], anchor: null } });
+        const v = root([], { source: halls([]) });
+        remount.setValue(v, v);
+        expect(foldedOf(remount, "h0", "l0", "p1")).toEqual([false, false, true]);
+    });
+
     test("the open levels of a mixed state: one more than the deepest parent open with every parent above it open", () => {
         const { c } = show(root(DEEP));
         const toggle = (key: string) => c.dispatch({ t: "group.toggle", key: keyOf(key) });
