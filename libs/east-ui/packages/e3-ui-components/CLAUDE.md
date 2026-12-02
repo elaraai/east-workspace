@@ -730,10 +730,23 @@ send (500, 250, then 125 for 1,500 searches). No launch sends a part larger
 than the bound its source holds as the part is sent: before each part goes,
 the parts still queued are split to it, whichever launch of the source taught
 it — this one, or another running beside it — so only the parts in flight as a
-timeout comes back time out with it. A launch takes 8 timeouts (`BATCH_TIMEOUTS`), splitting
-spending none — about four of the host's limits with two in flight, some two
-minutes at 30 s — at which it fails and sends no more; any other failure the
-client retries as it retries every read. A failed
+timeout comes back time out with it. A launch takes 8 timeouts
+(`BATCH_TIMEOUTS`), splitting spending none, at which it sends no more and
+fails once its other request in flight has settled. Every request timing out,
+the two in flight time out together: about four of the host's limits, two
+minutes at 30 s. One stretch slow and the rest answering, the part holding it
+is halved on one slot while the other answers the rest: eight limits in a
+row, four minutes at 30 s, ending on the budget at a part of 4 from 512 (512,
+256, 128, 64, 32, 16, 8 and 4 each timing out once). Either waits at most one
+limit more, for the other request in flight. So a search cut off alone waits
+its gaps only in a chain from a small part: from 128 searches or more the
+budget always ends the launch first; from 64 or fewer it waits the 2 s gap at
+least, from 32 or fewer both, its third timeout failing the batch (between,
+where in the part it sits decides). The next launch asks only the rest, the
+part holding that search 64 or fewer — the bound a chain from 128 or more
+teaches, and a smaller launch's rest is smaller still — so it waits its first
+gap at least. Any other failure the client retries as it retries every read.
+A failed
 batch keeps what it holds while a reader holds it, so its next launch asks
 only the rest; let go by its last reader, it keeps its failure, read within
 the retry gap, and lets go what it kept, its answers staying among the 1,024

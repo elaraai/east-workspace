@@ -54,20 +54,35 @@ export const BATCH_IN_FLIGHT = 2;
  * item asked again alone, each spend the timeout that sent them.
  *
  * @remarks
- * Each timeout costs a whole time limit of the host's. With
- * {@link BATCH_IN_FLIGHT} requests in flight, a launch whose every request
- * times out waits out about four limits — some two minutes under a 30 s limit
- * — and at most one limit more for the request still in flight as the last
- * came back; one whose other request keeps answering, up to eight limits on
- * the one that times out. Besides, an item asked alone waits its gaps
- * ({@link LONE_GAPS_MS}). None of this grows with the items asked. Eight
- * halvings take one part of {@link BATCH_BOUND} down to two items.
+ * Each timeout costs a whole time limit of the host's, and how they fall
+ * decides how long a launch waits before it fails. Where every request times
+ * out, the {@link BATCH_IN_FLIGHT} in flight time out together: about four
+ * limits, some two minutes under a 30 s limit. Where one stretch of the items
+ * is slow and the rest answer, the part holding it is halved on one slot while
+ * the other answers the rest: a chain of eight limits in a row, four minutes
+ * under 30 s, which from a part of {@link BATCH_BOUND} ends on the budget at a
+ * part of 4 — 512, 256, 128, 64, 32, 16, 8 and 4 each timing out once. Either
+ * waits at most one limit more, for the other request still in flight as the
+ * last came back. None of this grows with the items asked.
+ *
+ * So an item cut off alone waits its gaps ({@link LONE_GAPS_MS}) only in a
+ * chain from a small part. From 128 items or more the budget always ends the
+ * launch first; from 64 or fewer the item waits its first gap at least, and
+ * from 32 or fewer both, its third timeout failing the batch — between those,
+ * where in the part it sits decides, a part's first half holding one item
+ * more than its second. The next launch asks only what is still missing, in
+ * parts no larger than the bound the source then holds — 64 after a chain from
+ * a part of 128 or more, and a smaller launch's rest is smaller still — so the
+ * part holding the item starts at 64 or fewer, and the item waits its first
+ * gap at least.
  */
 export const BATCH_TIMEOUTS = 8;
 
 /**
  * The gaps before one item that timed out, asked alone, is asked again, in
- * milliseconds: 2 s, then 4 s. Timed out once more, it fails the batch.
+ * milliseconds: 2 s, then 4 s. Timed out once more, it fails the batch. Each
+ * timeout counts towards the launch's {@link BATCH_TIMEOUTS}, which may end
+ * it first.
  */
 export const LONE_GAPS_MS: readonly number[] = [2_000, 4_000];
 
