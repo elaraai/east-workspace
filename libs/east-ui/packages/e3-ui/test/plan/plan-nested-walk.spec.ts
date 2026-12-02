@@ -200,6 +200,35 @@ const SUMMED = [Plan.series.resources(Hall, {
     })]),
 })] as unknown as PlanSeriesInput;
 
+/**
+ * The works with each line's runs rolling up the rows beneath it — its presses over their steps and, made with them, a
+ * chart of their use that pins a row; and its bays, which none does: rows made whole beneath a row that derives from
+ * them, the presses' and the chart's — and the steps beneath a press — however that row is folded.
+ */
+const DERIVED_PINNED = [Plan.series.group(Hall, {
+    key: "dp_halls", title: "Halls", label: (h) => h.name, collapsed: true,
+    children: Plan.children("lines", [Plan.series.span(Line, {
+        key: "dp_lines", title: "Line runs", label: (l) => l.name, runs: () => [], rollup: "union", collapsed: true,
+        children: [
+            Plan.children("rows", [
+                Plan.series.group(Press, {
+                    key: "dp_presses", title: "Presses", label: (_p, code) => code, collapsed: true,
+                    children: Plan.children("landing", [Plan.series.kinds(Landing, "what", {
+                        press: { key: "dp_press", title: "Press", row: false, children: Plan.children("steps", [stepRows("dp_press_steps")]) },
+                        store: { key: "dp_store", title: "Store", row: false, children: Plan.children("steps", [stepRows("dp_store_steps")]) },
+                        machine: { key: "dp_machine", title: "Machine", row: false, children: Plan.children("steps", [stepRows("dp_machine_steps")]) },
+                    })]),
+                }),
+                Plan.series.chart(Press, {
+                    key: "dp_use", title: "Use", label: (_p, code) => code, pinned: (p) => p.capacity.greater(0.0),
+                    layers: [Plan.line(Plan.values("utilisation", (v) => ({ y: v })))],
+                }),
+            ]),
+            Plan.children("bays", [Plan.series.events(Bay, { key: "dp_bays", title: "Bays", label: (b) => b.name, marks: () => [] })]),
+        ],
+    })]),
+})] as unknown as PlanSeriesInput;
+
 // ── The walk, compiled ───────────────────────────────────────────────────────
 
 type Hidden = ValueTypeOf<typeof PlanHiddenType>;
@@ -320,6 +349,7 @@ describe("A Plan's rows by one walk (#1847)", () => {
     test("made whole, the very blocks the series' emitters make: every series shown, and each series with rows hidden in turn", () => {
         for (const [what, list] of [
             ["the lab's works", LAB], ["rows that derive from beneath", DERIVED], ["a chart that pins", PINNED], ["a resource's strip from beneath", SUMMED],
+            ["rows that derive over a chart that pins", DERIVED_PINNED],
         ] as const) {
             const { walked, applied } = built(list);
             const series = [...new Set(rowsIn(applied(HALLS, hiding())).map(seriesOf))];
@@ -655,6 +685,10 @@ describe("A Plan over rows read lean beside their nested series index carries it
         assert.deepEqual(factsBy(seamOf(PINNED)), ["pin_lines < pin_halls pins", "pin_bays < pin_lines", "pin_presses < pin_lines pins"],
             "a chart that pins, and the lines above it; its sibling step");
         assert.deepEqual(factsBy(seamOf(SUMMED)), ["s_lines < s_halls", "s_presses < s_lines"], "a resource's summaryAggregate");
+        assert.deepEqual(factsBy(seamOf(DERIVED_PINNED)), [
+            "dp_lines < dp_halls pins", "dp_bays < dp_lines whole", "dp_presses < dp_lines whole pins", "dp_use < dp_lines whole pins",
+            "dp_machine_steps < dp_presses", "dp_press_steps < dp_presses", "dp_store_steps < dp_presses",
+        ], "a span's rollup over its presses, the chart made with them that pins and the bays beside them: each whole, the presses and the chart however folded");
     });
 });
 
@@ -718,6 +752,7 @@ const FIXTURES = [
     { what: "rows that derive from beneath", list: DERIVED, top: "d_halls" },
     { what: "a chart that pins", list: PINNED, top: "pin_halls" },
     { what: "a resource's strip from beneath", list: SUMMED, top: "s_halls" },
+    { what: "rows that derive over a chart that pins", list: DERIVED_PINNED, top: "dp_halls" },
 ].map((one) => ({ ...one, series: built(one.list), levels: levelsOf(seamOf(one.list)), states: new Map(statesOf(one.top)) }));
 const fixture = (top: string) => FIXTURES.find((one) => one.top === top)!;
 
@@ -783,6 +818,30 @@ describe("An entry's held rows cut to new folds, by the walk's rule and what the
         const levels = levelsOf(seamOf(PINNED, { hidden: ["pin_bays"] }));
         for (const [was, now] of [["none open", "one open"], ["none open", "every level open"]] as const) {
             assert.deepEqual(cutAll(`bays hidden, ${was} → ${now}`, pinned.series, levels, pinned.states.get(was)!, pinned.states.get(now)!, hiding("pin_bays")),
+                ["h1 cut", "h2 cut", "h3 cut"], `bays hidden: ${was} → ${now}`);
+        }
+    });
+
+    test("a row deriving from the rows beneath it, a chart among them that pins: a level folded over it keeps the chart's rows and those made with them, whole wherever it stands — the steps beneath a press too — and lets its bays go: cut, the row still holding rows beneath it; a level opened makes the entry, its bays not held — hidden, cut", () => {
+        for (const [was, now] of [["one open", "none open"], ["two open", "none open"], ["every level open", "none open"], ["every level open", "one open"]] as const) {
+            assert.deepEqual(cutFrom("dp_halls", was, now), ["h1 cut", "h2 cut", "h3 cut"], `${was} → ${now}`);
+        }
+        const one = fixture("dp_halls");
+        const held = rowsIn(one.series.walked(HALLS, hiding(), under(one.states.get("one open")!)));
+        const cut = [...byEntry(held).values()].flatMap((rows) => {
+            const made = planNestedCut(rows, one.levels, one.states.get("one open")!, one.states.get("none open")!);
+            return made.type === "cut" ? made.rows : [];
+        });
+        for (const key of ["dp_use", "dp_presses", "dp_press_steps", "dp_machine_steps", "dp_store_steps"]) {
+            assert.deepEqual(idsOf(cut, key), idsOf(held, key), `every row of ${key}, beneath a line that no longer descends`);
+            assert.ok(idsOf(held, key).length > 0, `rows of ${key}`);
+        }
+        assert.ok(idsOf(held, "dp_bays").length > 0);
+        assert.deepEqual(idsOf(cut, "dp_bays"), [], "the bays beside them");
+        assert.deepEqual(cutFrom("dp_halls", "none open", "one open"), ["h1 beneath", "h2 beneath", "h3 cut"], "a line opens over its bays");
+        const levels = levelsOf(seamOf(DERIVED_PINNED, { hidden: ["dp_bays"] }));
+        for (const [was, now] of [["none open", "one open"], ["none open", "every level open"], ["one open", "none open"]] as const) {
+            assert.deepEqual(cutAll(`bays hidden, ${was} → ${now}`, one.series, levels, one.states.get(was)!, one.states.get(now)!, hiding("dp_bays")),
                 ["h1 cut", "h2 cut", "h3 cut"], `bays hidden: ${was} → ${now}`);
         }
     });
