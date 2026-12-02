@@ -665,7 +665,11 @@ three checks of
 (the Plan's `plan/frame/plan-search-records.dom.test.tsx`, over its rail's
 `rows` source and over rows paged from `data`), on e3, at a desktop's width,
 the row's floor and a phone's, each proved to fail with the builder's gate
-taken out.
+taken out. Those check the row's lists, not its fit: in a browser, the
+showcase's `toolbar-fit.spec.ts` holds each builder's example with Search
+Records left out to its row fitting — every item inside the row, the history
+and Save in it and taking the pointer — at 1440, 1024, 768, 390 and 360 and
+in a 294px parent.
 
 Calendar preserves overlap `[from, to)`, including carry-in events, whole-window
 spans, overnight/multi-day events and instants at the lower boundary, once by
