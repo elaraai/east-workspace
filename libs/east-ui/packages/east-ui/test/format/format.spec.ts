@@ -7,11 +7,28 @@ import assert from "node:assert/strict";
 import { describeEast, Assert, TestImpl } from "@elaraai/east-node-std";
 import { East, IntegerType, none, variant, type ExprType } from "@elaraai/east";
 import { Format } from "@elaraai/east-ui/internal";
+import * as ex from "./format.examples.js";
 
 /** Builds a format as a page's program does, so a factory's refusal is thrown as the program is built. */
 const built = (format: () => ExprType<typeof Format.Types.Tick>) => () => East.function([], Format.Types.Tick, (_$) => format());
 
 describeEast("Format", (test) => {
+    Assert.examples(test, {
+        formatNumber: ex.formatNumber,
+        formatNumberGivenDigits: ex.formatNumberGivenDigits,
+        formatCurrency: ex.formatCurrency,
+        formatPercent: ex.formatPercent,
+        formatCompact: ex.formatCompact,
+        formatUnit: ex.formatUnit,
+        formatUnitPercentPoints: ex.formatUnitPercentPoints,
+        formatUnitMilligram: ex.formatUnitMilligram,
+        formatScientific: ex.formatScientific,
+        formatEngineering: ex.formatEngineering,
+        formatDate: ex.formatDate,
+        formatTime: ex.formatTime,
+        formatDateTime: ex.formatDateTime,
+    });
+
     test("Number round-trips fraction-digit + sign-display fields", $ => {
         const f = $.let(Format.Number({
             minimumFractionDigits: 1n,
