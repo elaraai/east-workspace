@@ -293,7 +293,9 @@ function AllocationFrame({ value, storageKey: key, window, rangeError, editing }
             focus: setBinFocus,
         },
     });
-    const finder = useAllocationFind({ value, domain, part: binsPart, words, hidden: hiddenBins, onPick: (bin: FoundBin, hidden) => {
+    // Where the author leaves Search Records out of the toolbar (#1885) it seeks no bin, so nothing of it is read or asked of
+    // e3: the toolbar stands as a board's with no bins to seek.
+    const finder = useAllocationFind({ value, domain, part: value.settings.searchRecords ? binsPart : undefined, words, hidden: hiddenBins, onPick: (bin: FoundBin, hidden) => {
         hiddenPick.pick(hidden, bin.key, () => { window.setView({ ...window.view, date: dayStart(bin.at).getTime() }); });
     } });
     const search = useMemo(() => (finder === undefined ? undefined : hiddenPick.search(finder)), [finder, hiddenPick]);

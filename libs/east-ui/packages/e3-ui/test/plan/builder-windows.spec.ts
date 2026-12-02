@@ -8,7 +8,8 @@
  * PB54–PB55) — what is checked of it without e3: the windows example runs,
  * its jobs read a cell at a time (#1039), as the halls example (#1344), its
  * presses a record the rail narrows, does, and the typed keys' sibling of it,
- * its jobs keyed by a variant (#1696);
+ * its jobs keyed by a variant (#1696), and the windows example with Search
+ * Records left out (#1885), reading what it reads;
  * the windows' types and their refusals at build — a window that is not an
  * index window of the kind's own record, a kind read by day whose backlog has
  * no window, a `window` without `entries`, `entries` without a `window` or
@@ -39,7 +40,10 @@ import * as ex from "./plan-windows.examples.js";
 import { PrintPress } from "./plan-events.examples.js";
 
 describeEast("Plan read a window at a time — the examples (#1199, #1039, #1344)", (test) => {
-    Assert.examples(test, { planWindows: ex.planWindows, planSeriesByHall: ex.planSeriesByHall, planTypedKeysPaged: ex.planTypedKeysPaged });
+    Assert.examples(test, {
+        planWindows: ex.planWindows, planWindowsNoSearchRecords: ex.planWindowsNoSearchRecords, planSeriesByHall: ex.planSeriesByHall,
+        planTypedKeysPaged: ex.planTypedKeysPaged,
+    });
 }, { platformFns: TestImpl });
 
 const at = (text: string): Date => new Date(text);
@@ -241,6 +245,14 @@ describe("the windows example's manifest: what a ui() task preloads and polls wh
         assert.ok(!texts(manifest.paths).includes(JOBS_PATH), "the jobs record is never preloaded");
         assert.ok(!texts(manifest.paths).includes(PRESSES_PATH), "the presses are never preloaded");
         assert.deepEqual(texts(manifest.paths), []);
+    });
+
+    test("the windows example with Search Records left out reads what the windows example reads, and no more (#1885)", () => {
+        const read = (fn: unknown) => {
+            const manifest = deriveManifest(fn as never);
+            return [manifest.records, manifest.paths.map(pathText), manifest.pages.map(pathText)];
+        };
+        assert.deepEqual(read(ex.planWindowsNoSearchRecords.fn), read(ex.planWindows.fn));
     });
 
     test("the halls example reads its presses' record a window at a time beside the jobs': neither preloaded nor polled whole (#1344)", () => {

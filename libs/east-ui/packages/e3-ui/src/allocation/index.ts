@@ -153,10 +153,11 @@ export type AllocationTableOptionsType = typeof AllocationTableOptionsType;
  * @property readOnly - No edits; a published day is always read-only
  * @property autosave - Whether the board's Autosave begins on
  * @property weekStart - The day a week starts on, where the board publishes a week at a time (#1550)
+ * @property searchRecords - Whether the toolbar holds Search Records (#1885)
  */
 export const AllocationSettingsType = StructType({
     layout: T.AllocationLayoutType, views: ArrayType(T.AllocationLayoutType), date: OptionType(DateTimeType), horizon: StructType({ before: TimeStepType, after: TimeStepType }),
-    title: StringType, readOnly: BooleanType, autosave: BooleanType, weekStart: VariantType({ monday: NullType, sunday: NullType }),
+    title: StringType, readOnly: BooleanType, autosave: BooleanType, weekStart: VariantType({ monday: NullType, sunday: NullType }), searchRecords: BooleanType,
 });
 
 /** Type representing {@link AllocationSettingsType}. */
@@ -354,6 +355,12 @@ export interface AllocationProps<R extends EastType = EastType, P extends EastTy
      * browser for the data set and the board, and stands over it.
      */
     autosave?: SubtypeExprOrValue<BooleanType>;
+    /**
+     * Whether the toolbar holds Search Records, the box that finds a bin by its key; on by default (#1885). Off, no box is
+     * drawn at any width, a phone's included, and nothing of the search is read or asked of e3: every other item of the
+     * toolbar stands where it stands on a board with no bins to search. A literal, or an expression data drives.
+     */
+    searchRecords?: SubtypeExprOrValue<BooleanType>;
     /** Where a week starts, for a board publishing a week at a time (`periods` every `"week"`); Monday by default. */
     week?: { start?: "monday" | "sunday" };
     /** Storage keys and drag-source ids, when a surface holds two boards. */
@@ -751,6 +758,7 @@ export function createAllocationPayload<R extends EastType, P extends EastType =
                 layout: variant(props.view?.layout ?? firstView(["timeline", "table"] as const, props.views), null), views, date: props.view?.date === undefined ? none : some(props.view.date),
                 horizon: { before: props.horizon?.before ?? variant("days", 3.0), after: props.horizon?.after ?? variant("days", 10.0) },
                 title: props.title ?? "Allocation", readOnly: props.readOnly ?? false, autosave: props.autosave ?? false, weekStart: variant(props.week?.start ?? "monday", null),
+                searchRecords: props.searchRecords ?? true,
             },
             id: props.id === undefined ? none : some(props.id),
             labels,

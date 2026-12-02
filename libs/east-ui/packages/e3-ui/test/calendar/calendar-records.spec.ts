@@ -9,7 +9,7 @@ import { UIComponentType } from "@elaraai/east-ui";
 import { deriveManifest } from "@elaraai/e3-ui/internal";
 import * as ex from "./calendar-records.examples.js";
 
-for (const example of [ex.calendarRecordIndexes, ex.calendarRecordIndexesMobile]) {
+for (const example of [ex.calendarRecordIndexes, ex.calendarRecordIndexesMobile, ex.calendarNoSearchRecords]) {
     test(example.description, () => {
         const manifest = deriveManifest(example.fn);
         assert.deepEqual(manifest.pages, [ex.indexedCalendarEvents.path]);

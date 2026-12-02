@@ -53,7 +53,9 @@ import e3 from "@elaraai/e3";
 //   steps and its stations by number, in their numbers' order, each move by
 //   the two steps it joins, built from the row as Connect makes it; and each
 //   step's portioning a variant, edited in the inspector as a block, a new
-//   step's a whole loaf.
+//   step's a whole loaf;
+// - `flowchartNoSearchRecords`, the depot in full with Find state left out of
+//   its toolbar (#1885): its states found through the rail alone.
 //
 // Every record but the bakery's is keyed by String. Each binds its records
 // from e3, so the showcase draws each on e3-web. A
@@ -1157,6 +1159,161 @@ export const flowchartBakery = example({
                         })}
                         lanes={Flowchart.lanes(stations, { label: "label", order: "seq" })}
                         name="bakery"
+                    />
+                </Box>
+            );
+        }}</Reactive>
+    )),
+    inputs: [],
+});
+
+export const flowchartNoSearchRecords = example({
+    keywords: [
+        "Flowchart", "searchRecords", "Search Records", "Find state", "key search", "toolbar", "leave out", "hide", "Slice.bindRecords",
+        "rail", "records", "Record.bind", "Data.bindPaged",
+    ],
+    description: "The depot of flowchartDepot with Find state left out of its toolbar (#1885): searchRecords={false}, so its states are found through the rail alone, by flow and by lane, and ⌘F finds nothing of the flowchart's. No box at any width — a phone's View holds the orientation, and no search — nothing of it asked of e3, and every other item of the toolbar where it stands when no state can be found. Left out, searchRecords is on; an expression the app's data drives may say it",
+    fn: East.function([], UIComponentType, (_$) => (
+        <Reactive>{$ => {
+            // The states and the transitions: editable through their patch doors, read through their sources of the rail.
+            const states = $.let(Record.bind(depotStates));
+            const stateEntries = $.let(Data.bindPaged(depotStates));
+            const transitions = $.let(Record.bind(depotTransitions));
+            const transitionEntries = $.let(Data.bindPaged(depotTransitions));
+            // The lanes and the decisions: small records, read whole.
+            const lanes = $.let(Record.bind(depotLanes));
+            const decisions = $.let(Record.bind(depotDecisions));
+            // The details, read by the drawn rows' keys, as their kinds are read through their sources. The states'
+            // evidence is bound once, its entries index listed: the rail's evidence source, and the details its picks weigh.
+            const evidence = $.let(Data.bindPaged(stateEvidence, { indexes: ["flowchart_evidence_by_service"] }));
+            const moveRows = $.let(Data.bindPaged(moveEvidence));
+            const steps = $.let(Data.bind(stepCards));
+            const moves = $.let(Data.bind(moveCards));
+            const laneRows = $.let(Data.bind(laneCards));
+            const owners = $.let(Data.bind(decisionOwners));
+            // One rail: the states and the transitions by their flow — the states by their lane too — and each list of
+            // cards by its group. The flowchart opens on the parcels' flow; a preset picks a flow for both at once.
+            const slice = $.let(Slice.bindRecords("flowchart.noSearchRecords", {
+                states: {
+                    source: Data.bindPaged(depotStates, { indexes: ["flowchart_states_by_flow", "flowchart_states_by_lane"] }),
+                    icon: { prefix: "fas", name: "circle-nodes" },
+                    fields: { flow: { label: "Flow", hints: ["Parcels", "Returns"] }, phase: { label: "Lane" } },
+                    initial: { flow: ["Parcels"] },
+                },
+                transitions: {
+                    source: Data.bindPaged(depotTransitions, { indexes: ["flowchart_transitions_by_flow"] }),
+                    icon: { prefix: "fas", name: "arrow-right-long" },
+                    fields: { flow: { label: "Flow", hints: ["Parcels", "Returns"] } },
+                    initial: { flow: ["Parcels"] },
+                },
+                evidence: {
+                    source: evidence,
+                    icon: { prefix: "fas", name: "boxes-stacked" },
+                    fields: { byService: { label: "Service", hints: ["Standard", "Priority", "Economy", "International"] } },
+                },
+                stepCards: { source: Data.bindPaged(stepCards, { indexes: ["flowchart_step_cards_by_group"] }), fields: { group: { label: "Group" } } },
+                moveCards: { source: Data.bindPaged(moveCards, { indexes: ["flowchart_move_cards_by_group"] }), fields: { group: { label: "Group" } } },
+                laneCards: { source: Data.bindPaged(laneCards, { indexes: ["flowchart_lane_cards_by_group"] }), fields: { group: { label: "Group" } } },
+            }, { presets: [
+                { id: "parcels", name: "Parcels", where: { states: { flow: ["Parcels"] }, transitions: { flow: ["Parcels"] } } },
+                { id: "returns", name: "Returns", where: { states: { flow: ["Returns"] }, transitions: { flow: ["Returns"] } } },
+            ] }));
+            return (
+                <Box height="640px">
+                    <Flowchart
+                        slice={{ slice }}
+                        // No Find state in the toolbar: the rail alone finds the states.
+                        searchRecords={false}
+                        states={Flowchart.states(states, {
+                            name: "State", icon: "circle-nodes", entries: stateEntries,
+                            label: "name", lane: "phase", order: "seq",
+                            members: (s) => s.slots,
+                            details: Flowchart.details(evidence, {
+                                source: "evidence",
+                                details: [
+                                    Flowchart.figure("parcels", { label: "Parcels", unit: "parcels" }),
+                                    Flowchart.figure("waiting", { label: "Still in state", show: "inspector" }),
+                                    Flowchart.tags("flags", {
+                                        label: "Flags",
+                                        colors: {
+                                            "Hazmat": { colorPalette: "danger", variant: "solid" },
+                                            "At risk": { colorPalette: "warning", variant: "subtle" },
+                                            "Customs": { colorPalette: "brand", variant: "outline" },
+                                            "Oversize": { colorPalette: "orange", variant: "subtle" },
+                                            "Fragile": { colorPalette: "purple", variant: "subtle" },
+                                            "Cold chain": { colorPalette: "info", variant: "subtle" },
+                                        },
+                                        legend: true,
+                                    }),
+                                    Flowchart.tags("equipment", {
+                                        label: "Equipment",
+                                        colors: {
+                                            "Conveyor": { colorPalette: "teal" },
+                                            "Scanner": { colorPalette: "blue" },
+                                            "Forklift": { colorPalette: "gray", variant: "outline" },
+                                            "Label printer": { colorPalette: "purple", variant: "outline" },
+                                            "X-ray": { colorPalette: "info", variant: "outline" },
+                                        },
+                                        legend: true,
+                                    }),
+                                    Flowchart.tags("shifts", {
+                                        label: "Shifts",
+                                        colors: {
+                                            "Early": { colorPalette: "yellow" },
+                                            "Late": { colorPalette: "orange" },
+                                            "Night": { colorPalette: "purple", variant: "solid" },
+                                            "Weekend": { colorPalette: "gray" },
+                                        },
+                                    }),
+                                    Flowchart.histogram("hours", {
+                                        unit: "hours", label: "Time in state", counts: "parcels",
+                                        bins: [0, 0.25, 0.5, 1, 2, 4, 8, 12, 24, 48, 96, 168],
+                                        ticks: [1, 12, 48, 168],
+                                    }),
+                                    Flowchart.list("service", { label: "Service", top: 2, unit: "parcels" }),
+                                    Flowchart.list("exceptions", { label: "Exceptions", unit: "parcels", show: "inspector" }),
+                                ],
+                            }),
+                            templates: Flowchart.templates(steps.read(), {
+                                name: (c) => c.name, group: (c) => some(c.group), values: (c) => c.values, source: "stepCards",
+                            }),
+                        })}
+                        transitions={Flowchart.transitions(transitions, {
+                            name: "Transition", icon: "arrow-right-long", entries: transitionEntries,
+                            from: "src", to: "dst", decision: "trigger",
+                            kind: (t) => t.kind,
+                            evidence: (t) => some({ volume: t.volume, count: t.n, measuredAt: t.at, unit: some("parcels") }),
+                            fields: { volume: Fields.hidden(), n: Fields.hidden(), at: Fields.hidden() },
+                            details: Flowchart.details(moveRows, {
+                                details: [
+                                    Flowchart.list("region", { label: "Region", top: 1, unit: "parcels" }),
+                                    Flowchart.list("service", { label: "Service", unit: "parcels", show: "inspector" }),
+                                    Flowchart.list("origins", { label: "Origin", unit: "parcels", show: "inspector" },
+                                        (o) => ({ value: o.parcels, note: some(East.str`${o.late} late`) })),
+                                ],
+                            }),
+                            templates: Flowchart.templates(moves.read(), {
+                                name: (c) => c.name, group: (c) => some(c.group), values: (c) => c.values, source: "moveCards",
+                            }),
+                        })}
+                        lanes={Flowchart.lanes(lanes, {
+                            label: "label", order: "seq",
+                            templates: Flowchart.templates(laneRows.read(), {
+                                name: (c) => c.name, group: (c) => some(c.group), values: (c) => c.values, source: "laneCards",
+                            }),
+                        })}
+                        decisions={Flowchart.decisions(decisions, { label: (d) => d.name, owner: (d) => some(d.owner) })}
+                        library={[
+                            Flowchart.library.states(),
+                            Flowchart.library.transitions(),
+                            Flowchart.library.lanes(),
+                            Flowchart.library.tab(owners.read(), {
+                                name: "Owners", icon: "user-tie", label: (o) => o.name, meta: (o) => some(o.desk),
+                                drop: (o) => Flowchart.patch(DepotDecision, { owner: o.name }),
+                            }),
+                        ]}
+                        freshness={{ label: "evidence-2026.06", date: new Date("2026-06-30T00:00:00Z") }}
+                        name="noSearchRecords"
                     />
                 </Box>
             );

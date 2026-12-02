@@ -53,8 +53,9 @@
  * kinds as Plan takes them (`PlanEventKindType`, #1190), the series they land
  * on (`landings`) and the seam that joins their events into those rows
  * (`seam`, #1541), the event kinds' drop veto, the settings — where it opens,
- * and whether its Autosave begins on — the library's tabs, whether it has an
- * inspector, and each source's narrowed keys. The
+ * whether its Autosave begins on, and whether its toolbar holds Search Records
+ * (#1885) — the library's tabs, whether it has an inspector, and each source's
+ * narrowed keys. The
  * `Plan` renderer in `@elaraai/e3-ui-components` draws it.
  *
  * @packageDocumentation
@@ -170,10 +171,12 @@ export function planKeys(id: string | undefined): {
  *
  * @property date - The date brought into view first; `none`, the axis's window from its start
  * @property autosave - Whether its Autosave begins on
+ * @property searchRecords - Whether its toolbar holds Search Records (#1885): off, no key search, over its `rows` source or over rows paged straight from `data`
  */
 export const PlanSettingsType = StructType({
     date: OptionType(DateTimeType),
     autosave: BooleanType,
+    searchRecords: BooleanType,
 });
 
 /** Type representing {@link PlanSettingsType}. */
@@ -224,7 +227,7 @@ export const PlanVocabularyType = StructType({
  * @property optimise - The app's optimiser, by its `e3.function`'s name and the records it lists in `drafts` (#1409, #1622):
  *   what the Elara eye calls over the plan window in view, the sessions' unsaved edits of those records sent with the call
  *   as drafts, its answer's patches one edit of the session; `none`, no eye
- * @property settings - The date brought into view first, and whether its Autosave begins on
+ * @property settings - The date brought into view first, whether its Autosave begins on, and whether its toolbar holds Search Records
  * @property library - The library pane's tabs, in the order `library` lists them; empty, no pane (#1195)
  * @property inspector - Whether the Plan has an inspector pane, showing what is selected (#1197)
  * @property vocabulary - The app's words for what the Plan draws of its own (#1516)
@@ -394,6 +397,15 @@ export interface PlanProps<K extends PlanAxisKindLiteral = PlanAxisKindLiteral, 
      * browser for the data set and the Plan, and stands over it.
      */
     autosave?: SubtypeExprOrValue<BooleanType>;
+    /**
+     * Whether the toolbar holds Search Records, the box that finds a row by its key — of the slice's `rows` source, or of
+     * rows paged straight from `data` (`Data.bindPaged`, its `seek`); on by default (#1885). Off, the toolbar holds no
+     * key search, over either: no box is drawn at any width, a phone's included, and nothing of a search is read or asked
+     * of e3, every other item of the toolbar standing where it stands on a Plan with no rows to search. The seeks the
+     * canvas makes itself stay — Go to issue, a row revealed, a card's row read by its key. A literal, or an expression
+     * data drives.
+     */
+    searchRecords?: SubtypeExprOrValue<BooleanType>;
     /**
      * The library pane's tabs, in order (#1195) — `Plan.library.events()`,
      * `Plan.library.backlog()`, `Plan.library.series()` and
@@ -746,7 +758,7 @@ function checkedRowsRange(config: ExprType<RecordSliceConfigType>): ExprType<Nul
  * @internal
  */
 export function createPlanPayload(props: PlanProps): ExprType<PlanPayloadType> {
-    const { events, rows, date, autosave, canDrop, canConnect, optimise, library, inspector, vocabulary, slice, record, onPatch, ready, links: linksProp, ...canvas } = props as PlanAnyProps;
+    const { events, rows, date, autosave, searchRecords, canDrop, canConnect, optimise, library, inspector, vocabulary, slice, record, onPatch, ready, links: linksProp, ...canvas } = props as PlanAnyProps;
     const words = planVocabulary(vocabulary);
     // The rows are the resources (#1541, U1): `resources` is refused by name, naming its replacement.
     if ("resources" in canvas) throw new Error(resourcesRefusal());
@@ -885,7 +897,7 @@ export function createPlanPayload(props: PlanProps): ExprType<PlanPayloadType> {
     // The one drop veto (#1541, U7), over what any drop would do: the canvas carries it, for its rows' gestures and
     // the event kinds' alike.
     const veto = canDrop === undefined ? undefined : checkedCanDrop(canDrop);
-    const settings = East.value({ date: date === undefined ? none : some(date), autosave: autosave ?? false } as never, PlanSettingsType);
+    const settings = East.value({ date: date === undefined ? none : some(date), autosave: autosave ?? false, searchRecords: searchRecords ?? true } as never, PlanSettingsType);
     // `data`'s series a viewer can hide are picked where the library lists the Series tab (#1541, U3), kept under the
     // Plan's `id`.
     const picked = canvas.series !== undefined && (library ?? []).some((tab) => tab.kind === "series");

@@ -215,7 +215,8 @@ export interface SchematicFindProps {
  *
  * @param props - The kinds, the words, each kind's hidden pick, the layers hidden, whether the narrowing dims, the pick,
  *   and the pick let go
- * @returns The source; `undefined` with no item kind, which the Schematic's payload never holds
+ * @returns The source; `undefined` with no item kind to find, as where the author leaves Find out of the toolbar
+ *   (`searchRecords`, #1885) and the frame hands it none
  */
 export function useSchematicFind({ kinds, words, picks, hiddenLayers, dim, onPick, onCleared }: SchematicFindProps): KeySearchSource | undefined {
     // What a line reads, and whom a pick tells: the latest — the box calls what it captured before the find answered.

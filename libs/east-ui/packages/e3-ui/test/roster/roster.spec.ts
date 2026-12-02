@@ -389,6 +389,13 @@ describe("the People layout's periods, its patterns and its display props (#1406
         assert.throws(() => payload(() => ({ autosave: "on" } as never)));
         assert.throws(() => payload(() => ({ autosave: East.value(1n) } as never)));
     });
+
+    test("`searchRecords` says whether the toolbar holds Search Records: left out, a literal, or an expression data drives — a Boolean, and nothing else (#1885)", () => {
+        assert.doesNotThrow(() => payload(() => ({ searchRecords: false })));
+        assert.doesNotThrow(() => payload(() => ({ searchRecords: East.value(1n).greater(0n) })));
+        assert.throws(() => payload(() => ({ searchRecords: "off" } as never)));
+        assert.throws(() => payload(() => ({ searchRecords: East.value(1n) } as never)));
+    });
 });
 
 describe("Roster.targets", () => {

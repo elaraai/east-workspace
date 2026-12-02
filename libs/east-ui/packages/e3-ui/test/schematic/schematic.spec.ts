@@ -933,6 +933,7 @@ describe("<Schematic>'s payload, through its carrier", () => {
         assert.equal(payload.inspector, false, "the inspector is opted into, as the Plan's, the Roster's and the Calendar's");
         assert.equal(payload.readOnly, false);
         assert.equal(payload.autosave, false, "Autosave begins off unless its author says otherwise");
+        assert.equal(payload.searchRecords, true, "the toolbar holds Search Records unless its author says otherwise (#1885)");
         assert.equal(payload.slice.type, "none");
         assert.equal(payload.shown.size, 0);
         assert.equal(payload.narrowed.show.type, "hide", "a narrowed-out row is hidden by default");
@@ -944,13 +945,13 @@ describe("<Schematic>'s payload, through its carrier", () => {
         }
     });
 
-    hostTest("`narrowed`, `inspector`, `readOnly`, `autosave`, `id`, the layers and the host's callbacks cross as given", () => {
+    hostTest("`narrowed`, `inspector`, `readOnly`, `autosave`, `searchRecords`, `id`, the layers and the host's callbacks cross as given", () => {
         const payload = carried(($) => {
             const systems = $.const(SYSTEMS, DictType(StringType, System));
             return floor($, {
                 narrowed: { show: "dim", opacity: 0.2, dot: true, emphasis: "pulse", frame: true, fit: true },
-                // Where Autosave begins is data's to drive: an expression, as a literal.
-                inspector: true, readOnly: true, autosave: systems.size().greater(0n), id: "hall-1",
+                // Where Autosave begins, and whether the toolbar holds Search Records, are data's to drive: an expression, as a literal.
+                inspector: true, readOnly: true, autosave: systems.size().greater(0n), searchRecords: systems.size().equal(0n), id: "hall-1",
                 layers: Schematic.layers(systems, { label: (s) => s.label, color: (s) => some(s.colour), order: (s) => s.order, locked: (s) => s.fixed }),
                 onSelect: East.function([ArrayType(Schematic.Types.Ref)], NullType, (_$, _selected) => null),
                 canConnect: East.function([Schematic.Types.Candidate], OptionType(StringType), (_$, c) =>
@@ -964,6 +965,7 @@ describe("<Schematic>'s payload, through its carrier", () => {
         assert.equal(payload.inspector, true);
         assert.equal(payload.readOnly, true);
         assert.equal(payload.autosave, true, "Autosave begins on, as the expression its author gave says");
+        assert.equal(payload.searchRecords, false, "Search Records left out of the toolbar, as the expression its author gave says (#1885)");
         assert.ok(equalFor(OptionType(StringType))(payload.id, some("hall-1")));
         assert.ok(equalFor(ArrayType(Schematic.Types.Layer))(payload.layers, [
             { key: "structure", label: "Structure", visible: none, locked: some(true), opacity: none, tone: none, color: some("fg.muted") },
@@ -974,6 +976,12 @@ describe("<Schematic>'s payload, through its carrier", () => {
         const words = equalFor(OptionType(StringType));
         assert.ok(words(payload.canConnect.value({ kind: "fibre", from: refOf("racks", "A01"), to: refOf("racks", "A02") }), some("A rack joins a frame")));
         assert.ok(words(payload.canConnect.value({ kind: "fibre", from: refOf("racks", "A01"), to: refOf("network", "ODF-1") }), none));
+    });
+
+    hostTest("`searchRecords` is a Boolean, a literal or an expression, and nothing else (#1885)", () => {
+        assert.equal(carried(($) => floor($, { searchRecords: false })).searchRecords, false);
+        assert.throws(() => carried(($) => floor($, { searchRecords: "off" })));
+        assert.throws(() => carried(($) => floor($, { searchRecords: East.value(1n) })));
     });
 
     hostTest("a kind's own `inspector` gives it Details, over bytes, beside the pane `inspector` opts into", () => {
