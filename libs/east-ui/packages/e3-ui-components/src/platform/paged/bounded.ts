@@ -305,7 +305,8 @@ export function waitFor(ms: number, signal: AbortSignal): Promise<void> {
  * of a batch of it times out, then half that part, never below
  * {@link BATCH_BOUND_FLOOR}, for the life of whatever holds it. It is never
  * raised: a bound raised again would pay a whole time limit every second
- * launch.
+ * launch. A part too small to say how many items a request holds teaches
+ * nothing ({@link LearnedBounds.timedOut}).
  */
 export class LearnedBounds {
     /** Each source's bound, by its key, once it has learned one. */
@@ -323,15 +324,33 @@ export class LearnedBounds {
 
     /**
      * A part of a batch of the source timed out: its bound drops to half the
-     * part, never below {@link BATCH_BOUND_FLOOR}, and never rises.
+     * part, never below {@link BATCH_BOUND_FLOOR}, and never rises — unless
+     * the part holds fewer items than twice the floor and than half the bound
+     * the source holds, whichever is fewer, when it teaches nothing.
+     *
+     * @remarks
+     * One item cut off alone, or a batch of a few dozen, says nothing of how
+     * many items a request can hold: a slow stretch of the source, which
+     * halving inside its launch deals with. Taught, it would drop a source
+     * that asked 512 a request to 64 for the runtime's life. Half the bound
+     * teaches, whatever its size, so a source learns on down to the floor
+     * through the parts its launches send: parts split near-equal to a bound
+     * each hold at least half of it, and the halves of one that timed out at
+     * least half the bound it taught. Twice the floor alone would stop a
+     * source between the floor and twice it: 1,500 items go in parts of 500,
+     * which teach 250, whose parts teach 125, and parts of 125 would teach
+     * nothing more — each part of 125 that times out then timing out for
+     * itself, every launch.
      *
      * @param source - The source's key
      * @param size - The part's size
      * @returns The source's bound now
      */
     timedOut(source: string, size: number): number {
+        const bound = this.of(source);
+        if (size < Math.min(2 * BATCH_BOUND_FLOOR, Math.floor(bound / 2))) return bound;
         const halved = Math.max(BATCH_BOUND_FLOOR, Math.floor(size / 2));
-        if (halved < this.of(source)) this.bounds.set(source, halved);
+        if (halved < bound) this.bounds.set(source, halved);
         return this.of(source);
     }
 }
