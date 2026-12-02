@@ -1,14 +1,14 @@
 {
   "version": 2,
   "stats": {
-    "totalEntries": 1434,
-    "totalFiles": 242,
+    "totalEntries": 1447,
+    "totalFiles": 243,
     "packages": {
       "east": 595,
       "east-node-std": 55,
       "east-node-io": 63,
       "east-py-datascience": 94,
-      "east-ui": 312,
+      "east-ui": 325,
       "e3-ui": 264,
       "e3": 37,
       "e3-ui-cli": 8,
@@ -36158,6 +36158,343 @@
         "tsx"
       ],
       "source": "// Status configurator — a value axis plus pulsing, rich-label and custom-icon switches on one live status\n// inputs: []\nEast.function([], UIComponentType, (_$) => (\n        <Reactive>{$ => {\n            const values = $.const([\n                variant(\"success\", null), variant(\"warning\", null), variant(\"danger\", null),\n                variant(\"info\", null), variant(\"neutral\", null),\n            ], ArrayType(Status.Types.Value));\n\n            const valueBind = $.let(State.bind([StringType], \"status_value\", \"success\"));\n            const pulsingBind = $.let(State.bind([BooleanType], \"status_pulsing\", false));\n            const richBind = $.let(State.bind([BooleanType], \"status_rich\", false));\n\n            const vKey = $.let(valueBind.read());\n            const value = $.let(values.filter((_$, v) => v.getTag().equal(vKey)).get(0n));\n            const pulsingOn = $.let(pulsingBind.read());\n            const richOn = $.let(richBind.read());\n\n            const onValue = $.const(East.function([StringType], NullType, ($, next) => { $(valueBind.write(next)); }));\n            const onPulsing = $.const(East.function([BooleanType], NullType, ($, next) => { $(pulsingBind.write(next)); }));\n            const onRich = $.const(East.function([BooleanType], NullType, ($, next) => { $(richBind.write(next)); }));\n\n            // The rich label is a UIComponent slot and the custom icon is\n            // label is a VALUE (string or UI) and icon composes on — ONE\n            // status; value + pulsing + rich-label stay live.\n            const richLabel = $.let((\n                <HStack gap=\"1\">\n                    <Text>Up to date</Text>\n                    <Text color=\"fg.muted\">· 14:32</Text>\n                </HStack>\n            ), UIComponentType);\n            const plainLabel = $.let(<Text>Syncing</Text>, UIComponentType);\n            const label = $.let(richOn.ifElse(_$ => richLabel, _$ => plainLabel));\n            const preview = $.const(\n                <Status value={value} pulsing={pulsingOn} icon={{ prefix: \"fas\", name: \"rotate\" }} label={label} />,\n            );\n\n            return (\n                <Configurator\n                    controls={[\n                        Configurator.Control(\"Value\", vKey,\n                            <Select value={vKey} onChange={onValue} size=\"sm\"\n                                items={values.map((_$, v) => Select.Item(v.getTag(), v.getTag()))} />),\n                        Configurator.Slot(\"Face\",\n                            <HStack gap=\"5\" align=\"center\" wrap=\"wrap\">\n                                <Switch checked={pulsingOn} label=\"Pulsing\" onChange={onPulsing} />\n                                <Switch checked={richOn} label=\"Rich label\" onChange={onRich} />\n                            </HStack>),\n                    ]}\n                    preview={preview}\n                    spec={[\n                        Configurator.Spec(\"Value\", vKey),\n                    ]}\n                />\n            );\n        }}</Reactive>\n    ))"
+    },
+    {
+      "id": "east-ui:format.examples.ts:formatNumber",
+      "skill": "east-ui",
+      "package": "east-ui",
+      "file": "east-ui/packages/east-ui/test/format/format.examples.ts",
+      "suite": "Numbers",
+      "test": "A plain number to two decimals, as a Numeric, a Stat or a Table column takes it: 1234.5 prints 1,234.50 in en-US and 1.234,50 in de-DE",
+      "keywords": [
+        "Format",
+        "Format.Number",
+        "number",
+        "decimal",
+        "fraction digits",
+        "minimumFractionDigits",
+        "maximumFractionDigits",
+        "decimal places",
+        "Format.Types.Tick"
+      ],
+      "imports": [
+        "import { East, IntegerType, example, none, some, variant } from \"@elaraai/east\";",
+        "import { Format } from \"@elaraai/east-ui\";"
+      ],
+      "languages": [
+        "typescript"
+      ],
+      "source": "// A plain number to two decimals, as a Numeric, a Stat or a Table column takes it: 1234.5 prints 1,234.50 in en-US and 1.234,50 in de-DE\n// inputs: []  returns: variant(\"number\", { minimumFractionDigits: some(2n), maximumFractionDigits: some(2n), signDisplay: none })\nEast.function([], Format.Types.Tick, (_$) => Format.Number({ minimumFractionDigits: 2n, maximumFractionDigits: 2n }))"
+    },
+    {
+      "id": "east-ui:format.examples.ts:formatNumberGivenDigits",
+      "skill": "east-ui",
+      "package": "east-ui",
+      "file": "east-ui/packages/east-ui/test/format/format.examples.ts",
+      "suite": "Numbers",
+      "test": "Fraction digits read from data, as East expressions: the format takes them as they come, and the renderer holds them to the 0 to 100 Intl.NumberFormat takes and lowers a minimum past its maximum to it (digits written as numbers outside that are refused as the format is built)",
+      "keywords": [
+        "Format",
+        "Format.Number",
+        "fraction digits",
+        "expression",
+        "data",
+        "precision",
+        "range",
+        "minimumFractionDigits",
+        "maximumFractionDigits"
+      ],
+      "imports": [
+        "import { East, IntegerType, example, none, some, variant } from \"@elaraai/east\";",
+        "import { Format } from \"@elaraai/east-ui\";"
+      ],
+      "languages": [
+        "typescript"
+      ],
+      "source": "// Fraction digits read from data, as East expressions: the format takes them as they come, and the renderer holds them to the 0 to 100 Intl.NumberFormat takes and lowers a minimum past its maximum to it (digits written as numbers outside that are refused as the format is built)\n// inputs: [1n, 3n]  returns: variant(\"number\", { minimumFractionDigits: some(1n), maximumFractionDigits: some(3n), signDisplay: none })\nEast.function([IntegerType, IntegerType], Format.Types.Tick, (_$, fewest, most) => Format.Number({ minimumFractionDigits: fewest, maximumFractionDigits: most }))"
+    },
+    {
+      "id": "east-ui:format.examples.ts:formatCurrency",
+      "skill": "east-ui",
+      "package": "east-ui",
+      "file": "east-ui/packages/east-ui/test/format/format.examples.ts",
+      "suite": "Numbers",
+      "test": "Australian dollars in short compact notation: 1842500 prints A$1.8M in en-US",
+      "keywords": [
+        "Format",
+        "Format.Currency",
+        "currency",
+        "money",
+        "ISO 4217",
+        "AUD",
+        "compact",
+        "short",
+        "Format.Types.Tick"
+      ],
+      "imports": [
+        "import { East, IntegerType, example, none, some, variant } from \"@elaraai/east\";",
+        "import { Format } from \"@elaraai/east-ui\";"
+      ],
+      "languages": [
+        "typescript"
+      ],
+      "source": "// Australian dollars in short compact notation: 1842500 prints A$1.8M in en-US\n// inputs: []  returns: variant(\"currency\", {\n        currency: variant(\"AUD\", null),\n        display: none,\n        compact: some(variant(\"short\", null)),\n        minimumFractionDigits: none,\n        maximumFractionDigits: none,\n    })\nEast.function([], Format.Types.Tick, (_$) => Format.Currency({ currency: \"AUD\", compact: \"short\" }))"
+    },
+    {
+      "id": "east-ui:format.examples.ts:formatPercent",
+      "skill": "east-ui",
+      "package": "east-ui",
+      "file": "east-ui/packages/east-ui/test/format/format.examples.ts",
+      "suite": "Numbers",
+      "test": "A fraction as a percentage to one decimal: 0.183 prints 18.3% (a percentage stored 0 to 100 takes Format.Unit's percent instead)",
+      "keywords": [
+        "Format",
+        "Format.Percent",
+        "percent",
+        "percentage",
+        "fraction",
+        "ratio",
+        "share",
+        "maximumFractionDigits"
+      ],
+      "imports": [
+        "import { East, IntegerType, example, none, some, variant } from \"@elaraai/east\";",
+        "import { Format } from \"@elaraai/east-ui\";"
+      ],
+      "languages": [
+        "typescript"
+      ],
+      "source": "// A fraction as a percentage to one decimal: 0.183 prints 18.3% (a percentage stored 0 to 100 takes Format.Unit's percent instead)\n// inputs: []  returns: variant(\"percent\", { minimumFractionDigits: none, maximumFractionDigits: some(1n), signDisplay: none })\nEast.function([], Format.Types.Tick, (_$) => Format.Percent({ maximumFractionDigits: 1n }))"
+    },
+    {
+      "id": "east-ui:format.examples.ts:formatCompact",
+      "skill": "east-ui",
+      "package": "east-ui",
+      "file": "east-ui/packages/east-ui/test/format/format.examples.ts",
+      "suite": "Numbers",
+      "test": "A large number in short compact notation, to one decimal: 1240000 prints 1.2M",
+      "keywords": [
+        "Format",
+        "Format.Compact",
+        "compact",
+        "short",
+        "abbreviated",
+        "thousands",
+        "millions",
+        "1K",
+        "1M"
+      ],
+      "imports": [
+        "import { East, IntegerType, example, none, some, variant } from \"@elaraai/east\";",
+        "import { Format } from \"@elaraai/east-ui\";"
+      ],
+      "languages": [
+        "typescript"
+      ],
+      "source": "// A large number in short compact notation, to one decimal: 1240000 prints 1.2M\n// inputs: []  returns: variant(\"compact\", { display: some(variant(\"short\", null)) })\nEast.function([], Format.Types.Tick, (_$) => Format.Compact({ display: \"short\" }))"
+    },
+    {
+      "id": "east-ui:format.examples.ts:formatUnit",
+      "skill": "east-ui",
+      "package": "east-ui",
+      "file": "east-ui/packages/east-ui/test/format/format.examples.ts",
+      "suite": "Units",
+      "test": "A speed in its unit, short: 88 prints 88 km/h",
+      "keywords": [
+        "Format",
+        "Format.Unit",
+        "unit",
+        "kilometerPerHour",
+        "speed",
+        "short",
+        "display",
+        "measurement"
+      ],
+      "imports": [
+        "import { East, IntegerType, example, none, some, variant } from \"@elaraai/east\";",
+        "import { Format } from \"@elaraai/east-ui\";"
+      ],
+      "languages": [
+        "typescript"
+      ],
+      "source": "// A speed in its unit, short: 88 prints 88 km/h\n// inputs: []  returns: variant(\"unit\", {\n        unit: variant(\"kilometerPerHour\", null),\n        display: some(variant(\"short\", null)),\n        minimumFractionDigits: none,\n        maximumFractionDigits: none,\n        signDisplay: none,\n    })\nEast.function([], Format.Types.Tick, (_$) => Format.Unit({ unit: \"kilometerPerHour\", display: \"short\" }))"
+    },
+    {
+      "id": "east-ui:format.examples.ts:formatUnitPercentPoints",
+      "skill": "east-ui",
+      "package": "east-ui",
+      "file": "east-ui/packages/east-ui/test/format/format.examples.ts",
+      "suite": "Units",
+      "test": "A percentage stored 0 to 100, to one decimal and signed but at zero: 42.46 prints +42.5%, never multiplied by 100 as Format.Percent's fraction is",
+      "keywords": [
+        "Format",
+        "Format.Unit",
+        "percent",
+        "percentage",
+        "0 to 100",
+        "points",
+        "fraction digits",
+        "signDisplay",
+        "exceptZero",
+        "change"
+      ],
+      "imports": [
+        "import { East, IntegerType, example, none, some, variant } from \"@elaraai/east\";",
+        "import { Format } from \"@elaraai/east-ui\";"
+      ],
+      "languages": [
+        "typescript"
+      ],
+      "source": "// A percentage stored 0 to 100, to one decimal and signed but at zero: 42.46 prints +42.5%, never multiplied by 100 as Format.Percent's fraction is\n// inputs: []  returns: variant(\"unit\", {\n        unit: variant(\"percent\", null),\n        display: none,\n        minimumFractionDigits: some(1n),\n        maximumFractionDigits: some(1n),\n        signDisplay: some(variant(\"exceptZero\", null)),\n    })\nEast.function([], Format.Types.Tick, (_$) => Format.Unit({ unit: \"percent\", minimumFractionDigits: 1n, maximumFractionDigits: 1n, signDisplay: \"exceptZero\" }))"
+    },
+    {
+      "id": "east-ui:format.examples.ts:formatUnitMilligram",
+      "skill": "east-ui",
+      "package": "east-ui",
+      "file": "east-ui/packages/east-ui/test/format/format.examples.ts",
+      "suite": "Units",
+      "test": "A unit Intl.NumberFormat does not sanction, milligram: the renderer prints the number as Intl does in the locale with the unit's English word, 12.5 as 12.5 milligrams (long), 12.5 mg (short) or 12.5mg (narrow)",
+      "keywords": [
+        "Format",
+        "Format.Unit",
+        "milligram",
+        "mg",
+        "mass",
+        "long",
+        "unit Intl lacks",
+        "English"
+      ],
+      "imports": [
+        "import { East, IntegerType, example, none, some, variant } from \"@elaraai/east\";",
+        "import { Format } from \"@elaraai/east-ui\";"
+      ],
+      "languages": [
+        "typescript"
+      ],
+      "source": "// A unit Intl.NumberFormat does not sanction, milligram: the renderer prints the number as Intl does in the locale with the unit's English word, 12.5 as 12.5 milligrams (long), 12.5 mg (short) or 12.5mg (narrow)\n// inputs: []  returns: variant(\"unit\", {\n        unit: variant(\"milligram\", null),\n        display: some(variant(\"long\", null)),\n        minimumFractionDigits: none,\n        maximumFractionDigits: none,\n        signDisplay: none,\n    })\nEast.function([], Format.Types.Tick, (_$) => Format.Unit({ unit: \"milligram\", display: \"long\" }))"
+    },
+    {
+      "id": "east-ui:format.examples.ts:formatScientific",
+      "skill": "east-ui",
+      "package": "east-ui",
+      "file": "east-ui/packages/east-ui/test/format/format.examples.ts",
+      "suite": "Notation",
+      "test": "Scientific notation: 12345.678 prints 1.235E4",
+      "keywords": [
+        "Format",
+        "Format.Scientific",
+        "scientific",
+        "notation",
+        "exponent",
+        "E"
+      ],
+      "imports": [
+        "import { East, IntegerType, example, none, some, variant } from \"@elaraai/east\";",
+        "import { Format } from \"@elaraai/east-ui\";"
+      ],
+      "languages": [
+        "typescript"
+      ],
+      "source": "// Scientific notation: 12345.678 prints 1.235E4\n// inputs: []  returns: variant(\"scientific\", null)\nEast.function([], Format.Types.Tick, (_$) => Format.Scientific())"
+    },
+    {
+      "id": "east-ui:format.examples.ts:formatEngineering",
+      "skill": "east-ui",
+      "package": "east-ui",
+      "file": "east-ui/packages/east-ui/test/format/format.examples.ts",
+      "suite": "Notation",
+      "test": "Engineering notation, the exponent a multiple of three: 12345.678 prints 12.346E3",
+      "keywords": [
+        "Format",
+        "Format.Engineering",
+        "engineering",
+        "notation",
+        "exponent",
+        "multiple of three"
+      ],
+      "imports": [
+        "import { East, IntegerType, example, none, some, variant } from \"@elaraai/east\";",
+        "import { Format } from \"@elaraai/east-ui\";"
+      ],
+      "languages": [
+        "typescript"
+      ],
+      "source": "// Engineering notation, the exponent a multiple of three: 12345.678 prints 12.346E3\n// inputs: []  returns: variant(\"engineering\", null)\nEast.function([], Format.Types.Tick, (_$) => Format.Engineering())"
+    },
+    {
+      "id": "east-ui:format.examples.ts:formatDate",
+      "skill": "east-ui",
+      "package": "east-ui",
+      "file": "east-ui/packages/east-ui/test/format/format.examples.ts",
+      "suite": "Dates",
+      "test": "A date through an East pattern, the value an epoch-millisecond instant printed in UTC: 1716301800000 prints 2024-05-21",
+      "keywords": [
+        "Format",
+        "Format.Date",
+        "date",
+        "pattern",
+        "YYYY-MM-DD",
+        "epoch",
+        "UTC"
+      ],
+      "imports": [
+        "import { East, IntegerType, example, none, some, variant } from \"@elaraai/east\";",
+        "import { Format } from \"@elaraai/east-ui\";"
+      ],
+      "languages": [
+        "typescript"
+      ],
+      "source": "// A date through an East pattern, the value an epoch-millisecond instant printed in UTC: 1716301800000 prints 2024-05-21\n// inputs: []  returns: variant(\"date\", { format: \"YYYY-MM-DD\" })\nEast.function([], Format.Types.Tick, (_$) => Format.Date(\"YYYY-MM-DD\"))"
+    },
+    {
+      "id": "east-ui:format.examples.ts:formatTime",
+      "skill": "east-ui",
+      "package": "east-ui",
+      "file": "east-ui/packages/east-ui/test/format/format.examples.ts",
+      "suite": "Dates",
+      "test": "A time of day through an East pattern, 24-hour, in UTC: 1716301800000 prints 14:30",
+      "keywords": [
+        "Format",
+        "Format.Time",
+        "time",
+        "pattern",
+        "HH:mm",
+        "24-hour",
+        "UTC"
+      ],
+      "imports": [
+        "import { East, IntegerType, example, none, some, variant } from \"@elaraai/east\";",
+        "import { Format } from \"@elaraai/east-ui\";"
+      ],
+      "languages": [
+        "typescript"
+      ],
+      "source": "// A time of day through an East pattern, 24-hour, in UTC: 1716301800000 prints 14:30\n// inputs: []  returns: variant(\"time\", { format: \"HH:mm\" })\nEast.function([], Format.Types.Tick, (_$) => Format.Time(\"HH:mm\"))"
+    },
+    {
+      "id": "east-ui:format.examples.ts:formatDateTime",
+      "skill": "east-ui",
+      "package": "east-ui",
+      "file": "east-ui/packages/east-ui/test/format/format.examples.ts",
+      "suite": "Dates",
+      "test": "A date and time through an East pattern, in UTC: 1716301800000 prints 2024-05-21 14:30:00",
+      "keywords": [
+        "Format",
+        "Format.DateTime",
+        "datetime",
+        "timestamp",
+        "pattern",
+        "YYYY-MM-DD HH:mm:ss",
+        "UTC"
+      ],
+      "imports": [
+        "import { East, IntegerType, example, none, some, variant } from \"@elaraai/east\";",
+        "import { Format } from \"@elaraai/east-ui\";"
+      ],
+      "languages": [
+        "typescript"
+      ],
+      "source": "// A date and time through an East pattern, in UTC: 1716301800000 prints 2024-05-21 14:30:00\n// inputs: []  returns: variant(\"datetime\", { format: \"YYYY-MM-DD HH:mm:ss\" })\nEast.function([], Format.Types.Tick, (_$) => Format.DateTime(\"YYYY-MM-DD HH:mm:ss\"))"
     },
     {
       "id": "east-ui:checkbox.examples.tsx:checkboxBasic",
