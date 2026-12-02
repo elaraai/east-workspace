@@ -164,6 +164,7 @@ import {
     type PlanChartParts,
 } from "./factories.js";
 import { keyText } from "../schedule/window.js";
+import { PlanRefillType } from "./nested-read.js";
 
 // ============================================================================
 // The series type — a constructor, instantiated per row type
@@ -1373,6 +1374,19 @@ type WriteFn = ExprType<FunctionType<[EastType, EastType, ArrayType<StringType>,
 type OwnEditFn = ExprType<FunctionType<[EastType, EastType, ArrayType<StringType>, PlanGestureType, PlanCarriedType], OptionType<EastType>>>;
 /** A series' write at the top of a canvas — the series value's `write`: `(entry, key, row, gesture, carried) → the entry written`. */
 type TopWriteFn = ExprType<FunctionType<[EastType, EastType, PlanRowIdType, PlanGestureType, PlanCarriedType], OptionType<EastType>>>;
+/**
+ * Some of a series' rows for entries of a collection, made again (#1438): `(collection, prefix path, parent id, hidden,
+ * refill) → rows` — the rows of this series and of the series beneath it that `refill` names, in the order its emitter
+ * makes them, each made as the emitter makes it. An entry at no path `refill` names stands at or beneath is passed by,
+ * and nothing beneath it made.
+ *
+ * @internal
+ */
+export type RefillFn = ExprType<FunctionType<[EastType, ArrayType<StringType>, OptionType<PlanRowIdType>, PlanHiddenType, PlanRefillType], PlanRowsCollectionType>>;
+/** An entry's step-downs' rows made again: `(value, key, parent, path, hidden, refill) → rows` — {@link StepsFn}'s, the rows `refill` names alone. */
+type StepsRefillFn = ExprType<FunctionType<[EastType, EastType, OptionType<PlanRowIdType>, ArrayType<StringType>, PlanHiddenType, PlanRefillType], PlanRowsCollectionType>>;
+/** The rows to make of one series, by their path's text: whether each has rows beneath it, as it was last made. */
+const RefillRowsType = DictType(StringType, BooleanType);
 
 /** One entry's row functions, built for one key type — what `views` calls per member. */
 interface EntryParts {
@@ -1443,6 +1457,16 @@ interface PlanSeriesSpec {
     ownFor?(key: EastType): OwnEditFn | undefined;
     /** Whether its own rows take gestures: a data series declaring `edit`, on its elements or its cells. */
     readonly edits?: boolean;
+    /**
+     * Some of this series' rows for entries of `collection`, made again (#1438): the rows a refill names, of it and of
+     * the series beneath it, each made by the function its emitter makes it with — `undefined` where it cannot make
+     * them alone, exactly as the emitter would: a tree (its walk), or a series beneath it that cannot. A series with no
+     * such member (a `views`, a `section`, hand-built rows) cannot.
+     */
+    refill?(collection: EastType, where: string): RefillFn | undefined;
+    /** A data series' step-downs' rows made again for entries keyed by `key`, under the row given (a resources series
+     *  reuses it): `steps` none where it steps down nowhere; `undefined` where a series beneath cannot make its rows alone. */
+    refillStepsFor?(key: EastType): { readonly steps: StepsRefillFn | undefined } | undefined;
 }
 
 /**
@@ -3130,6 +3154,97 @@ function dataSpec(rowType: EastType, cfg: AnyRowConfig, recipe: KindRecipe): Pla
             }) as unknown as WriteFn;
     });
 
+    // ── Some rows made again (#1438) ──────────────────────────────────────
+    // Beside the emitter, never through it: a Plan that makes no row alone builds what it built before.
+    const refills = new ByType<RefillFn | undefined>();
+    const stepRefills = new ByType<{ readonly steps: StepsRefillFn | undefined } | undefined>();
+
+    /** Its step-downs' rows made again for entries keyed by `kt`, as {@link stepsFor} makes them: each step's series' refill. */
+    const refillStepsFor = (kt: EastType): { readonly steps: StepsRefillFn | undefined } | undefined => stepRefills.get(kt, () => {
+        if (steps.length === 0) return { steps: undefined };
+        const parts: { of: ExprType<FunctionType<[EastType, EastType], EastType>>; cc: EastType; refills: RefillFn[] }[] = [];
+        for (const [i, step] of steps.entries()) {
+            const at = `${where} › children[${i}]`;
+            const of = building(at, kt, () => reifyAccessor([rowType, kt], onEntry(stepOf(step)))) as unknown as
+                ExprType<FunctionType<[EastType, EastType], EastType>>;
+            const cc = (Expr.type(of) as unknown as { output: EastType }).output;
+            const made = step.series.map((s) => nestedSpec(s, at).refill?.(cc, at));
+            if (made.some((fn) => fn === undefined)) return undefined;
+            parts.push({ of, cc, refills: made as RefillFn[] });
+        }
+        return {
+            steps: East.function([rowType, kt, IdOptType, PathType, PlanHiddenType, PlanRefillType], PlanRowsCollectionType,
+                ($, value, key, under, path, hidden, refill) => {
+                    const out = $.let([], PlanRowsCollectionType);
+                    for (const part of parts) {
+                        const coll = $.let(part.of(value, key), part.cc);
+                        for (const made of part.refills) $(out.append(made(coll, path, under, hidden, refill)));
+                    }
+                    return out;
+                }) as unknown as StepsRefillFn,
+        };
+    });
+
+    /**
+     * Its rows a refill names, for entries of `collection` (#1438): the emitter's loop, each entry at or above a row to
+     * make taken as the emitter takes it, its own row made by the same function when it is named — told whether it has
+     * rows beneath it by the refill, not by making them — and its step-downs' rows made again only beneath an entry the
+     * refill steps through. A tree walks its depth, which the refill does not: it makes none.
+     */
+    const refillFor = (collection: EastType, at: string): RefillFn | undefined => refills.get(collection, () => {
+        if (tree !== undefined) return undefined;
+        const { entry, key: kt } = shapeOf(collection, at);
+        assertEntry(entry, rowType, where);
+        const below = refillStepsFor(kt);
+        if (below === undefined) return undefined;
+        const row = rowFor(kt);
+        const match = matchFor(kt);
+        const collapsed = collapsedFor(kt);
+        const seg = keyText(kt);
+        return East.function([collection, PathType, IdOptType, PlanHiddenType, PlanRefillType], PlanRowsCollectionType,
+            ($, coll, prefix, parent, hidden, refill) => {
+                // Every function the loop calls, bound ONCE (see the emitter).
+                const entryRow = $.const(row);
+                const member = match === undefined ? undefined : $.const(match);
+                const collapse = collapsed === undefined ? undefined : $.const(collapsed);
+                const stepRows = below.steps === undefined ? undefined : $.const(below.steps);
+                const mine = $.let(refill.rows.get(cfg.key, () => East.value(new Map(), RefillRowsType)), RefillRowsType);
+                const out = $.let([], PlanRowsCollectionType);
+                // A series the canvas leaves out makes no row, and so none beneath one (#1541, U3).
+                $.if(hidden.has(cfg.key).not(), ($1) => {
+                    $1.for(coll as ExprType<ArrayType<EastType>>, ($2, value, key) => {
+                        const segs = $2.let(East.value([seg(key as ExprType<EastType>)], PathType), PathType);
+                        const path = $2.let(prefix.concat(segs), PathType);
+                        const text = $2.let(East.print(path), StringType);
+                        const down = $2.let(refill.through.has(text), BooleanType);
+                        $2.if(down.or(() => refill.at.has(text)), ($3) => {
+                            const emit = ($4: typeof $3) => {
+                                const id = $4.let(East.value(variant("entry", { series: cfg.key, path }), PlanRowIdType), PlanRowIdType);
+                                $4.match(mine.tryGet(text), {
+                                    some: ($5, kids) => {
+                                        const fold = $5.let(collapse === undefined
+                                            ? East.value(false, BooleanType)
+                                            : collapse(value, key), BooleanType);
+                                        // With no children the emitter says none; with them, what the refill holds of the row.
+                                        const has = $5.let(stepRows === undefined ? East.value(false, BooleanType) : kids, BooleanType);
+                                        $5(out.pushLast(entryRow(value, key, id, parent, has, fold)));
+                                    },
+                                });
+                                if (stepRows !== undefined) {
+                                    $4.if(down, ($5) => {
+                                        $5(out.append(stepRows(value, key, East.value(some(id), IdOptType), path, hidden, refill)));
+                                    });
+                                }
+                            };
+                            if (member === undefined) emit($3);
+                            else $3.if(member(value, key), emit);
+                        });
+                    });
+                });
+                return out;
+            }) as unknown as RefillFn;
+    });
+
     const spec: PlanSeriesSpec = {
         key: cfg.key,
         title: cfg.title,
@@ -3218,6 +3333,8 @@ function dataSpec(rowType: EastType, cfg: AnyRowConfig, recipe: KindRecipe): Pla
             return writerFor(kt);
         },
         ownFor,
+        refill: refillFor,
+        refillStepsFor,
     };
     return spec;
 }
@@ -3771,6 +3888,77 @@ function landingSpec(rowType: EastType, cfg: AnyLandingConfig, members: readonly
             return East.value(some(count), OptionType(IntegerType));
         });
 
+    // ── Some rows made again (#1438), beside the emitter ──────────────────
+    const refills = new ByType<RefillFn | undefined>();
+    /**
+     * Its rows a refill names, for entries of `collection`: the emitter's loop, each entry at or above a row to make
+     * taken as the emitter takes it — its landing row made when named, rolling nothing up as the emitter's rolls nothing
+     * with no tree; its series, at the entry's own path, asked for theirs; its step-downs' only beneath an entry the
+     * refill steps through. A tree walks its depth, which the refill does not: it makes none.
+     */
+    const refillFor = (collection: EastType, at: string): RefillFn | undefined => refills.get(collection, () => {
+        if (tree !== undefined) return undefined;
+        const { entry, key: kt } = shapeOf(collection, at);
+        assertEntry(entry, rowType, where);
+        const single = DictType(kt, rowType);
+        const made = memberSpecs.map((m) => m.refill?.(single, `${where} › ${nameOf(m)}`));
+        if (made.some((fn) => fn === undefined)) return undefined;
+        const below = host === undefined ? { steps: undefined } : host.refillStepsFor!(kt);
+        if (below === undefined) return undefined;
+        const row = rowFor(kt);
+        const match = matchFor(kt);
+        const collapsed = collapsedFor(kt);
+        const seg = keyText(kt);
+        return East.function([collection, PathType, IdOptType, PlanHiddenType, PlanRefillType], PlanRowsCollectionType,
+            ($, coll, prefix, parent, hidden, refill) => {
+                // Every function the loop calls, bound ONCE (see the emitter).
+                const entryRow = $.const(row);
+                const member = match === undefined ? undefined : $.const(match);
+                const collapse = collapsed === undefined ? undefined : $.const(collapsed);
+                const memberRows = (made as RefillFn[]).map((fn) => $.const(fn));
+                const stepRows = below.steps === undefined ? undefined : $.const(below.steps);
+                const mine = drawn ? $.let(refill.rows.get(cfg.key, () => East.value(new Map(), RefillRowsType)), RefillRowsType) : undefined;
+                const out = $.let([], PlanRowsCollectionType);
+                // A series the canvas leaves out makes no row, and so none beneath one (#1541, U3).
+                $.if(hidden.has(cfg.key).not(), ($1) => {
+                    $1.for(coll as ExprType<ArrayType<EastType>>, ($2, value, key) => {
+                        const segs = $2.let(East.value([seg(key as ExprType<EastType>)], PathType), PathType);
+                        const path = $2.let(prefix.concat(segs), PathType);
+                        const text = $2.let(East.print(path), StringType);
+                        const down = $2.let(refill.through.has(text), BooleanType);
+                        $2.if(down.or(() => refill.at.has(text)), ($3) => {
+                            const emit = ($4: typeof $3) => {
+                                const id = $4.let(East.value(variant("entry", { series: cfg.key, path }), PlanRowIdType), PlanRowIdType);
+                                // What stands beneath it nests under its row — or, its row not drawn, where it would have.
+                                const under = drawn ? $4.let(East.value(some(id), IdOptType), IdOptType) : parent;
+                                if (mine !== undefined) {
+                                    $4.match(mine.tryGet(text), {
+                                        some: ($5) => {
+                                            const fold = collapseOf($5 as never, collapse, value as ExprType<EastType>, key as ExprType<EastType>);
+                                            $5(out.pushLast(entryRow(value, key, id, parent, East.value(false, BooleanType), fold)));
+                                        },
+                                    });
+                                }
+                                // Its series stand at its own path, beneath it.
+                                if (memberRows.length > 0) {
+                                    const one = $4.let(new Map(), single);
+                                    $4(one.insert(key as ExprType<EastType>, value as ExprType<EastType>));
+                                    for (const rowsOf of memberRows) $4(out.append(rowsOf(one, prefix, under, hidden, refill)));
+                                }
+                                // Its step-downs' child rows, after its series (#1541, U2).
+                                if (stepRows !== undefined) {
+                                    $4.if(down, ($5) => { $5(out.append(stepRows(value, key, under, path, hidden, refill))); });
+                                }
+                            };
+                            if (member === undefined) emit($3);
+                            else $3.if(member(value, key), emit);
+                        });
+                    });
+                });
+                return out;
+            }) as unknown as RefillFn;
+    });
+
     const spec: PlanSeriesSpec = {
         key: cfg.key,
         title: cfg.title,
@@ -3918,6 +4106,7 @@ function landingSpec(rowType: EastType, cfg: AnyLandingConfig, members: readonly
                     }) as unknown as WriteFn;
             });
         },
+        refill: refillFor,
     };
     return spec;
 }
@@ -3939,6 +4128,38 @@ function kindsSpec(field: string, cases: readonly { readonly tag: string; readon
     const emitters = new ByType<EmitFn>();
     const blockLists = new ByType<BlocksFn>();
     const writerLists = new ByType<WriteFn | undefined>();
+    const refills = new ByType<RefillFn | undefined>();
+    /**
+     * Its rows a refill names, for entries of `collection` (#1438): the emitter's pass, each entry at or above a row to
+     * make — its case's rows stand at its own path, as a kinds block adds no segment — handed to its case's refill alone,
+     * every other entry passed by.
+     */
+    const refillFor = (collection: EastType, at: string): RefillFn | undefined => refills.get(collection, () => {
+        const { entry, key: kt } = shapeOf(collection, at);
+        const single = DictType(kt, entry);
+        const nodeOf = entryNodeOf(entry);
+        const made = cases.map((c) => ({ tag: c.tag, rows: c.spec.refill?.(single, `${at} › ${where}`) }));
+        if (made.some((m) => m.rows === undefined)) return undefined;
+        const seg = keyText(kt);
+        return East.function([collection, PathType, IdOptType, PlanHiddenType, PlanRefillType], PlanRowsCollectionType,
+            ($, coll, prefix, parent, hidden, refill) => {
+                const each = made.map((m) => ({ tag: m.tag, rows: $.const(m.rows!) }));
+                const out = $.let([], PlanRowsCollectionType);
+                $.for(coll as ExprType<ArrayType<EastType>>, ($2, value, k) => {
+                    const segs = $2.let(East.value([seg(k as ExprType<EastType>)], PathType), PathType);
+                    const text = $2.let(East.print(prefix.concat(segs)), StringType);
+                    $2.if(refill.at.has(text).or(() => refill.through.has(text)), ($3) => {
+                        const held = (nodeOf(value as ExprType<EastType>) as unknown as Record<string, ExprType<EastType>>)[field]!;
+                        $3.match(held as never, Object.fromEntries(each.map(({ tag, rows }) => [tag, ($4: typeof $3) => {
+                            const one = $4.let(new Map(), single);
+                            $4(one.insert(k as ExprType<EastType>, value as ExprType<EastType>));
+                            $4(out.append(rows(one, prefix, parent, hidden, refill)));
+                        }])) as never);
+                    });
+                });
+                return out;
+            }) as unknown as RefillFn;
+    });
     const spec: PlanSeriesSpec = {
         key,
         title: caseSpecs.map((c) => c.title).join(", "),
@@ -4001,6 +4222,7 @@ function kindsSpec(field: string, cases: readonly { readonly tag: string; readon
                     }) as unknown as WriteFn;
             });
         },
+        refill: refillFor,
     };
     return spec;
 }
@@ -4573,6 +4795,46 @@ export function applySeries(series: PlanSeriesInput, data: ExprType<EastType>, h
 export function seriesApplyFn(series: PlanSeriesInput, collection: EastType): ExprType<FunctionType<[EastType, PlanHiddenType], PlanBlocksType>> {
     return East.function([collection, PlanHiddenType], PlanBlocksType, (_$, data, hidden) => applySeries(series, data, hidden)) as unknown as
         ExprType<FunctionType<[EastType, PlanHiddenType], PlanBlocksType>>;
+}
+
+/**
+ * Some of a canvas's rows made again (#1438): `(collection, hidden, refill) →
+ * rows` — of the rows {@link seriesApplyFn} makes over the same collection
+ * with the same `hidden`, those `refill` names, in the order it makes them,
+ * each made by the same function and so equal to its row with the same id.
+ * Each series of the list lays out as `applySeries` lays it out, at the top
+ * with no parent, a series the canvas leaves out making none. What a reader
+ * holding a window's rows asks of the rows whose cells changed, where making
+ * the window again would make every row of every entry in it.
+ *
+ * @param series - The `series` input
+ * @param collection - The source's collection type (`Dict<K, R>`)
+ * @returns The function; `undefined` where a series cannot make its rows alone — a list given as an East expression or
+ *   holding a series bound elsewhere, or one holding, anywhere in its tree, a tree, a `views`, a `section` or
+ *   hand-built rows
+ * @internal
+ */
+export function seriesRefillFn(series: PlanSeriesInput, collection: EastType):
+    ExprType<FunctionType<[EastType, PlanHiddenType, PlanRefillType], PlanRowsCollectionType>> | undefined {
+    if (!Array.isArray(series)) return undefined;
+    const parts: { key: string; refill: RefillFn }[] = [];
+    for (const s of series) {
+        const spec = specOf(s);
+        if (spec === undefined) return undefined;
+        const refill = spec.refill?.(collection, `Plan.series.${spec.arm} "${spec.key}"`);
+        if (refill === undefined) return undefined;
+        parts.push({ key: spec.key, refill });
+    }
+    return East.function([collection, PlanHiddenType, PlanRefillType], PlanRowsCollectionType, ($, data, hidden, refill) => {
+        const out = $.let([], PlanRowsCollectionType);
+        // A series the canvas leaves out makes no block, so none of its rows (#1541, U3).
+        for (const part of parts) {
+            $.if(hidden.has(part.key).not(), ($2) => {
+                $2(out.append(part.refill(data, East.value([], PathType), East.value(none, IdOptType), hidden, refill)));
+            });
+        }
+        return out;
+    }) as unknown as ExprType<FunctionType<[EastType, PlanHiddenType, PlanRefillType], PlanRowsCollectionType>>;
 }
 
 /** One series value's `write` (the exhaustive-arm read). */

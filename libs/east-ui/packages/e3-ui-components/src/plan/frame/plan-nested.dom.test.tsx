@@ -1151,3 +1151,36 @@ describe("a link end the cells do not hold (#1438)", () => {
         await waitFor(() => expect(c.querySelector('[data-plan-link="0"] [data-plan-ribbon-band]')).not.toBeNull());
     });
 });
+
+// ── A links focus's gathered rows (#1438, #1680) ──────────────────────────────
+
+/** The first machine's job linked to one sixty rows down the walk: past the first block of cells the reader reads. */
+const farLinkPlan = { fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
+    const machines = $.const(Data.bindPaged(ex.machines, { indexes: ["machines_by_name", "machines_in_time"] }));
+    return Plan({
+        axis: axis(), data: machines,
+        series: [Plan.series.span(ex.Machine, {
+            key: "presses", title: "Presses", label: (m) => m.name,
+            runs: Plan.items("jobs", { from: "start", to: "end" }, (job) => ({ label: job.product, state: job.state })),
+        })],
+        links: [Plan.link({ key: "next", from: Plan.ref("presses", "M-10001"), fromRun: "J-10001-114", to: Plan.ref("presses", "M-10061"), toRun: "J-10061-114" })],
+    });
+}))) };
+
+describe("a links focus's gathered rows read their cells wherever the walk lays them out (#1438, #1680)", () => {
+    test("a row gathered from past the cells read is read by itself: its runs draw under the focus's band, and no block of the walk is read for it", async () => {
+        const { container: c } = await h.mount(farLinkPlan);
+        await settle();
+        // The first block's fifty machines alone are read: the far end's cells are none of them.
+        const before = askedOf(IN_TIME);
+        expect(before).toEqual(["find 200", "runs"]);
+        const far = () => c.querySelector<HTMLElement>(rowAt(entry("presses", "M-10061")));
+        await act(async () => { fireEvent.click(c.querySelector(`${rowAt(entry("presses", "M-10001"))} [data-plan-control="links"]`)!); });
+        await settle();
+        // Gathered under the focus's band, sixty rows from the focused row in the walk, it draws its runs.
+        await waitFor(() => expect(far()).not.toBeNull());
+        await waitFor(() => expect(far()!.querySelectorAll("[data-run]").length).toBeGreaterThan(0), { timeout: 10_000 });
+        // Its own cells' searches — its jobs at the four levels they are filed at — and never the block it stands in.
+        expect(askedOf(IN_TIME).slice(before.length)).toEqual(["find 4", "runs"]);
+    });
+});

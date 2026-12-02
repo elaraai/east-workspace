@@ -2173,6 +2173,33 @@ window through the seam with what it read:
   line saying so, the bar shown on the reveal clock: the rows in view the
   canvas reports at rest, or, narrow, the
   cards the list shows (`narrowShown`), since the list reports no range.
+- **How a window follows a read** (`root/nested-refill.ts`, #1438). The
+  canvas's paged source draws each window through the seam: whole through its
+  `rows` — the window's lean rows, each filled with the cells read, the series
+  run over them, the shading in place. Where every series can make its rows
+  alone (the seam's `refill`), the wrapper keeps each window it made — those
+  its reader holds, and a few beside them — with what it was made under and
+  the read it was made at. Asked for it again under the same, it takes what
+  moved between the two reads (`nestedMoved`, over every step the reader
+  kept): the paths whose own items' runs are other runs, whose subtree's are,
+  whose shading moved, and the series every row of which moved — its largest
+  shade, which each of its rows shades on, or the shading coming to name it or
+  naming it no more. The window asks the seam for the rows standing at those
+  paths, at each path above them, beneath a moved subtree, and each row of
+  such a series, alone (`nestedRefillPlan`), naming the entries they stand in
+  (`roots`) — all the seam reads and fills of the window, so a refill costs
+  what it makes, never the window — and patches the rows made in by id
+  (`nestedPatched`). A window nothing moved in is the same blocks; one patched
+  is new blocks only where a row was made again, every other row the object it
+  was, which the event kinds' join is told (`noteRefilled`) and joins again
+  only those rows. A window made under something else — other drafts, other
+  rows hidden, another source — or over a step the reader no longer keeps, one
+  holding a row no refill names (a section's, a repeated id), and one whose
+  refill makes other rows than it was asked for, is made whole. A window
+  refilled is what a whole build of it gives:
+  `plan/frame/plan-nested-refill.dom.test.tsx` holds every window to that, on
+  e3, through a fold, an unfold, a scroll, a change of range and of period,
+  and e3-ui's `plan-nested-refill.spec.ts` the seam's rows to the window's own.
 - **The span.** The collections every series of the canvas reads, shown or
   not (`usePlanNestedSpan`, #1440): their periods across the record's rows,
   each with the items and values touching it, as e3 keeps them in the index's

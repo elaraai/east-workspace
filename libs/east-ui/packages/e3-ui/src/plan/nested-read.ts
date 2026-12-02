@@ -22,14 +22,14 @@
  */
 
 import {
-    ArrayType, DictType, East, FloatType, NullType, OptionType, SetType, StringType, StructType, VariantType, none, some, variant,
+    ArrayType, BooleanType, DictType, East, FloatType, NullType, OptionType, SetType, StringType, StructType, VariantType, none, some, variant,
     type ValueTypeOf, BlobType, FunctionType, IntegerType,
 } from "@elaraai/east";
 import { RecordRollupType } from "@elaraai/e3-types";
 import { RecordSliceTileType } from "@elaraai/east-ui/internal";
 import { PlanEventShadeType, shadedKind } from "./shade.js";
 import type { PlanNestedIndex, PlanNestedRead } from "./nested-checks.js";
-import { PlanBlockType, PlanBlocksType, PlanFoldType } from "./types.js";
+import { PlanBlockType, PlanBlocksType, PlanFoldType, PlanRowsCollectionType } from "./types.js";
 
 // ============================================================================
 // The seam's types
@@ -71,6 +71,36 @@ export const PlanNestedShadingType = DictType(StringType, DictType(StringType, A
 export type PlanNestedShadingType = typeof PlanNestedShadingType;
 
 /**
+ * The rows of a window to make again (#1438): what a reader that keeps a
+ * window's rows asks for when some of their cells change — those rows alone,
+ * each made by the same series and the same East as the whole window's, so
+ * each is the row the window would make. A row is named by its series' key and
+ * its path, as East prints the path (`East.print` of its id's
+ * `Array<String>`), and a series steps down only through the entries `through`
+ * names, so the rows beneath every other entry are never made.
+ *
+ * @property rows - The rows to make, by their series' key, then by their path's text: whether the row has rows beneath
+ *   it, as it was last made — what a row with children draws by (a span's bands), so its children need not be made to
+ *   tell
+ * @property at - The path texts some row to make stands at, of any series: an entry at one of them is taken, and the
+ *   series beneath it at the same path (a resource's own series) asked for theirs
+ * @property through - The path texts some row to make stands beneath: the entries to step down through
+ * @property roots - The ids of the source's entries some row to make stands in — the first key of its path: the
+ *   entries of the window a refill reads its rows of, fills and runs the series over. Every other entry of the window
+ *   is left as it is, unread, so a refill costs what it makes: a window of twelve halls holding some twenty thousand
+ *   rows was read and filled whole, 80 to 150 ms, to make two of them again — or none
+ */
+export const PlanRefillType = StructType({
+    rows: DictType(StringType, DictType(StringType, BooleanType)),
+    at: SetType(StringType),
+    through: SetType(StringType),
+    roots: SetType(StringType),
+});
+
+/** Type representing {@link PlanRefillType}. */
+export type PlanRefillType = typeof PlanRefillType;
+
+/**
  * What a Plan over paged rows reads of their nested series index (#1438): the
  * index, the binding it is read through, its tiles, what each series reads of
  * it, and the function that draws a window of lean rows with what was read.
@@ -91,6 +121,13 @@ export type PlanNestedShadingType = typeof PlanNestedShadingType;
  *   the series run over them, in the index's order, and each row of a series past the cap shaded; `none` while the
  *   window is in flight. The cells are a beast2 Array of the index's `{ ik, value }` entries, each drafted row a
  *   beast2 of the record's row.
+ * @property refill - Some rows of a window made again: `(offset, limit, the cells read, the drafted rows by id, the
+ *   shading, the rows to make)` → the rows {@link PlanRefillType} names, in the order the window makes them, each made
+ *   from the window read as `rows` reads it and shaded as `rows` shades it, so each equals the row `rows` makes with
+ *   that id; `none` while the window is in flight. What a reader holding a window's rows makes again of the rows whose
+ *   cells changed, patching them in by id, rather than the whole window. None where a series of the Plan cannot make
+ *   its rows alone — a tree, a `views`, a `section` or hand-built rows, in any place — and the reader makes the window
+ *   again with `rows`.
  */
 export const PlanNestedType = StructType({
     index: StringType,
@@ -100,6 +137,9 @@ export const PlanNestedType = StructType({
     totals: ArrayType(RecordSliceTileType),
     uses: ArrayType(PlanNestedUseType),
     rows: FunctionType([IntegerType, IntegerType, BlobType, DictType(StringType, BlobType), PlanNestedShadingType], OptionType(PlanBlocksType)),
+    refill: OptionType(FunctionType(
+        [IntegerType, IntegerType, BlobType, DictType(StringType, BlobType), PlanNestedShadingType, PlanRefillType],
+        OptionType(PlanRowsCollectionType))),
 });
 
 /** Type representing {@link PlanNestedType}. */
@@ -191,3 +231,17 @@ export const planNestedShaded = East.function([PlanBlocksType, PlanNestedShading
         })),
     }, PlanBlockType));
 });
+
+/**
+ * Some rows of a window with the shading in place (#1438), `(rows, shading, the
+ * keys of the series that draw bars or chips)`: each shaded exactly as
+ * {@link planNestedShaded} shades it in its window's blocks — a row's heat reads
+ * its own buckets and its series' largest count, which the shading holds
+ * whatever rows stand beside it — so a row made again shades as the window's.
+ */
+export const planNestedShadedRows = East.function([PlanRowsCollectionType, PlanNestedShadingType, SetType(StringType)], PlanRowsCollectionType,
+    ($, rows, shading, booked) => {
+        const shade = $.const(planNestedShaded);
+        const one = $.let([{ fixed: false, parent: none, charts: none, rows }], PlanBlocksType);
+        return shade(one, shading, booked).get(0n).rows;
+    });
