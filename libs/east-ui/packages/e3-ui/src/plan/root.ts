@@ -596,9 +596,17 @@ export function buildPlanRoot(config: PlanCanvasOptions, extra: ExprType<PlanBlo
         // calls this function, where the series written out at each would copy every series' code into each. What
         // is hidden is read at each call, so a window read later sees what the viewer has switched since. Over rows
         // read lean it is the series' walk where they give one, made whole by the walk held beside it (#1847).
-        const walked = walkFn === undefined ? undefined : $.const(walkFn);
-        const applied = walked !== undefined ? undefined : $.const(seriesApplyFn(seriesInput, resolved.collectionType));
-        const whole = walked === undefined ? undefined : $.const(East.value({ named: none, folds: none, depth: 0n, shows: true }, PlanWalkType));
+        // Each is bound in a declaration of its own, which is what the payload names it by (#639): bound inside a
+        // conditional it is `_N`, and every Plan's payload would differ from what it was by that name alone.
+        const { applied, walked, whole } = (() => {
+            if (walkFn === undefined) {
+                const applied = $.const(seriesApplyFn(seriesInput, resolved.collectionType));
+                return { applied, walked: undefined, whole: undefined };
+            }
+            const walked = $.const(walkFn);
+            const whole = $.const(East.value({ named: none, folds: none, depth: 0n, shows: true }, PlanWalkType));
+            return { applied: undefined, walked, whole };
+        })();
         const apply: PlanSeriesApply = walked === undefined
             ? (source) => applied!(source, hidden ?? East.value(new Set<string>(), PlanHiddenType)) as PlanBlocksValue
             : (source) => walked(source, hidden ?? East.value(new Set<string>(), PlanHiddenType), whole!) as PlanBlocksValue;
