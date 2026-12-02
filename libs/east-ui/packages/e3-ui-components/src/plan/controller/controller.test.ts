@@ -27,14 +27,14 @@ import * as records from "@elaraai/e3-ui/examples/plan/plan-records";
 import { e3Harness } from "../../e3-web-mount.test-utils.js";
 import { PLAN_COLUMN_WIDTHS, PLAN_UNLAID_PLOT } from "../geometry.js";
 import { timeInstant } from "../instant.js";
-import type { PlanRootValue, PlanRowId, PlanWireRow } from "../model.js";
-import type { PlanPersisted } from "../persisted.js";
+import { GROUP_H, ROW_H, restUi, skeletonHeight, toCanvasRows, windowSkeleton, type PlanRootValue, type PlanRowId, type PlanWireRow } from "../model.js";
+import { persistedOf, type PlanPersisted } from "../persisted.js";
 import { createPlanWindowHold } from "../root/window.js";
 import type { PlanResolution } from "../scale.js";
 import { columnPeriod } from "../../shared/time/period.js";
 import { PLAN_PAGE_SIZE } from "../use-plan-paging.js";
 import { createPlanController, reconciledUi, type PlanController, type PlanUiBindValue, type PlanUiStateValue } from "./index.js";
-import { blocksSource, oneBlock, rowId, rowIdEqual, rowItem, rowKey } from "../plan.test-utils.js";
+import { blocksSource, oneBlock, rowId, rowIdEqual, rowItem, rowKey, testKeyOf } from "../plan.test-utils.js";
 import { RAIL_MODULES, bindRail } from "../rail.test-utils.js";
 
 // Each test a store of its own, and its own workspace of the Plan's records.
@@ -1400,5 +1400,180 @@ describe("paged heights follow the canvas (#823)", () => {
         // Windows 0–2 and 29–33 are evicted now; window 30 draws 26px.
         const head = c.getSnapshot().paging.blocks[0]!.head!;
         expect(head.px).toBe(44 * 346 - (346 - 26));
+    });
+});
+
+describe("one level at a time", () => {
+    /** Each test key's series, by its first letter: halls, their lines, the lines' presses, the presses' steps. */
+    const SERIES: Readonly<Record<string, string>> = { h: "halls", l: "lines", p: "presses", s: "steps", b: "bays" };
+    /** A test row's canvas key, in its series. */
+    const keyOf = (key: string) => rowKey(key, SERIES[key[0]!]);
+    /** A row of its series nesting under `parent` — a row of another series. */
+    const nestedRow = (key: string, parent?: string): PlanWireRow =>
+        ({ ...planRow(key, parent === undefined ? group() : span(), undefined, SERIES[key[0]!]), parent: parent === undefined ? none : some(rowId(parent, SERIES[parent[0]!])) }) as PlanWireRow;
+    /** Hall `n`'s rows: its line, the line's press, the press's step — parents at three depths, each its own series. */
+    const hall = (n: string): PlanWireRow[] => [nestedRow(`h${n}`), nestedRow(`l${n}`, `h${n}`), nestedRow(`p${n}`, `l${n}`), nestedRow(`s${n}`, `p${n}`)];
+    const DEEP = [...hall("1"), ...hall("2")];
+    /** The rows a controller holds folded, by their test keys. */
+    const folded = (c: PlanController) => [...c.getSnapshot().store.ui.collapsed].map(testKeyOf).sort();
+    /** Whether each row is folded. */
+    const foldedOf = (c: PlanController, ...keys: string[]) => keys.map((key) => c.getSnapshot().store.ui.collapsed.has(keyOf(key)));
+    /** Fifty windows of a hall each, and the windows read, in order. */
+    const halls = (read: number[]) => ({
+        id: "levels-paged",
+        page: (offset: bigint) => {
+            const w = Number(offset) / PLAN_PAGE_SIZE;
+            read.push(w);
+            return some(hall(String(w)));
+        },
+        total: () => some(BigInt(50 * PLAN_PAGE_SIZE)),
+        seek: none,
+    });
+    /** The view taken to window `w`, and its rows drawn. */
+    const jump = (c: PlanController, w: number) => {
+        c.search.jump(w * PLAN_PAGE_SIZE);
+        c.committed(c.getSnapshot().paging);
+    };
+    /** The root's titles: each series by its key. */
+    const TITLES = new Map([["halls", "Halls"], ["lines", "Lines"], ["presses", "Presses"], ["steps", "Steps"], ["bays", "Bays"]]);
+
+    test("opening to one, two and three levels folds every parent at that depth and below, and opens every one above it; none open is Collapse all, every level Expand all", () => {
+        const { c } = show(root(DEEP));
+        expect([c.levelCount(), c.openLevels()]).toEqual([3, 3]);
+        c.setOpenLevels(1);
+        expect(folded(c)).toEqual(["l1", "l2", "p1", "p2"]);
+        expect([c.openLevels(), c.getSnapshot().store.standing]).toEqual([1, 1]);
+        c.setOpenLevels(2);
+        expect(folded(c)).toEqual(["p1", "p2"]);
+        expect([c.openLevels(), c.getSnapshot().store.standing]).toEqual([2, 2]);
+        // Every level is Expand all, and none Collapse all: the folds, toggles and standing those actions leave.
+        const asAll = (open: number, collapsed: boolean) => {
+            c.setOpenLevels(open);
+            const { c: other } = show(root(DEEP));
+            other.setOpenLevels(2);
+            other.setGroupsCollapsed(collapsed);
+            const [a, b] = [c.getSnapshot().store, other.getSnapshot().store];
+            expect([a.ui.collapsed, a.overrides, a.standing]).toEqual([b.ui.collapsed, b.overrides, b.standing]);
+        };
+        asAll(3, false);
+        expect([folded(c), c.openLevels(), c.getSnapshot().store.standing]).toEqual([[], 3, false]);
+        asAll(0, true);
+        expect([folded(c), c.openLevels(), c.getSnapshot().store.standing]).toEqual([["h1", "h2", "l1", "l2", "p1", "p2"], 0, true]);
+    });
+
+    test("what a level leaves stands: a paged window read later arrives at it by its parents' depths, and nothing else is read for it", () => {
+        const read: number[] = [];
+        const { c } = show(root([], { source: halls(read) }));
+        expect(c.levelCount()).toBe(3);
+        const before = read.length;
+        c.setOpenLevels(2);
+        // The level is taken over the rows held: nothing is read for it.
+        expect(read.length).toBe(before);
+        expect(foldedOf(c, "h0", "l0", "p0")).toEqual([false, false, true]);
+        // Window 30's hall and line arrive open, its press folded — and no window short of it is read to get there.
+        jump(c, 30);
+        expect(foldedOf(c, "h30", "l30", "p30")).toEqual([false, false, true]);
+        expect(read.slice(before).every((w) => w >= 28)).toBe(true);
+        expect(c.openLevels()).toBe(2);
+    });
+
+    test("a parent the user toggles keeps its toggle as its window leaves and lands again, until the next level action", () => {
+        const { c } = show(root([], { source: halls([]) }));
+        c.setOpenLevels(2);
+        jump(c, 30);
+        c.dispatch({ t: "group.toggle", key: keyOf("l30") });
+        jump(c, 45);
+        expect(c.getSnapshot().paging.rows.some((r) => r.key === keyOf("l30"))).toBe(false);
+        jump(c, 30);
+        expect(foldedOf(c, "h30", "l30")).toEqual([false, true]);
+        // A level action while the line's window is away takes its toggle: it lands as its depth says.
+        jump(c, 45);
+        c.setOpenLevels(2);
+        jump(c, 30);
+        expect(foldedOf(c, "h30", "l30", "p30")).toEqual([false, false, true]);
+    });
+
+    test("the open levels of a mixed state: one more than the deepest parent open with every parent above it open", () => {
+        const { c } = show(root(DEEP));
+        const toggle = (key: string) => c.dispatch({ t: "group.toggle", key: keyOf(key) });
+        // Nothing stands, every parent open; then one hall folded, the other open to its press.
+        expect(c.openLevels()).toBe(3);
+        toggle("h1");
+        expect(c.openLevels()).toBe(3);
+        // Both halls folded: whatever is open under them is out of sight.
+        toggle("h2");
+        expect(c.openLevels()).toBe(0);
+        // A hall open, its line folded: the press open under the line is out of sight.
+        toggle("h1");
+        toggle("l1");
+        expect(c.openLevels()).toBe(1);
+        // The group grain folds every top group to its band.
+        c.dispatch({ t: "grain.set", grain: "group" });
+        expect(c.openLevels()).toBe(0);
+    });
+
+    test("the levels are what the canvas can be open down to — one more than its parents' depths, growing as deeper ones are read — each named by the one series of the rows it shows", () => {
+        const shallow = root(DEEP.filter((row) => /^[hl]/u.test(nameOf(row.id))), { seriesTitles: TITLES });
+        const { c } = show(shallow);
+        // Halls over lines: every hall folded shows the halls, and open, the lines.
+        expect([c.levelCount(), c.levelNames()]).toEqual([1, ["Halls", "Lines"]]);
+        const deep = root(DEEP, { seriesTitles: TITLES });
+        c.setValue(deep, deep);
+        expect([c.levelCount(), c.levelNames()]).toEqual([3, ["Halls", "Lines", "Presses", "Steps"]]);
+        // A bay among the lines: the second level's parents belong to two series, and no one title names it. The bay's
+        // step, beneath no deepest parent, names no level: the steps under the presses name the last.
+        const mixed = root([...DEEP, nestedRow("b1", "h1"), nestedRow("s9", "b1")], { seriesTitles: TITLES });
+        c.setValue(mixed, mixed);
+        expect(c.levelNames()).toEqual(["Halls", undefined, "Presses", "Steps"]);
+        // A bay beside a press's step: the rows beneath the deepest parents belong to two series.
+        const ragged = root([...DEEP, nestedRow("b2", "p1")], { seriesTitles: TITLES });
+        c.setValue(ragged, ragged);
+        expect(c.levelNames()).toEqual(["Halls", "Lines", "Presses", undefined]);
+        // A root naming no series names no level.
+        const unnamed = root(DEEP);
+        c.setValue(unnamed, unnamed);
+        expect(c.levelNames()).toEqual([undefined, undefined, undefined, undefined]);
+        // No parent, no level to open.
+        const flat = root([nestedRow("h1"), nestedRow("h2")], { seriesTitles: TITLES });
+        c.setValue(flat, flat);
+        expect([c.levelCount(), c.levelNames()]).toEqual([0, []]);
+    });
+
+    test("a window's rows measure at the level that stands, by their depths — rows under a row outside the window a level under it", () => {
+        const sk = windowSkeleton(toCanvasRows(hall("1")));
+        expect(sk.depths).toEqual([0, 1, 2, 3]);
+        // Two levels open: the hall, its line and its press drawn, the press folded on its step.
+        expect(skeletonHeight(sk, restUi("resource", 2), false)).toBe(GROUP_H + 2 * ROW_H);
+        expect(skeletonHeight(sk, restUi("resource", false), false)).toBe(GROUP_H + 3 * ROW_H);
+        // A window whose top row nests under a section header at the top, outside it.
+        expect(windowSkeleton(toCanvasRows(hall("1").slice(1))).depths).toEqual([1, 2, 3]);
+        // And under a header that itself nests a level down: asked for that header alone, once.
+        const asked: string[] = [];
+        expect(windowSkeleton(toCanvasRows(hall("1").slice(1)), undefined, (parent) => { asked.push(testKeyOf(parent)); return 2; }).depths).toEqual([2, 3, 4]);
+        expect(asked).toEqual(["h1"]);
+    });
+
+    test("what a level leaves is kept, and a remount opens its rows to it; Collapse all and Expand all, as the last release kept them, restore as they did", () => {
+        const writes: PlanPersisted[] = [];
+        const { c } = show(root(DEEP), (p) => writes.push(p));
+        c.setOpenLevels(2);
+        const stored = persistedOf(JSON.parse(JSON.stringify(writes.at(-1))));
+        expect(stored.standing).toBe(2);
+        /** A remount restoring what stands alone, its rows then read. */
+        const remount = (standing: PlanPersisted["standing"]) => {
+            const restored = createPlanController({ grain: "resource", collapsed: [], restored: { collapse: [], charts: [], anchor: null, ...(standing === undefined ? {} : { standing }) } });
+            const v = root(DEEP);
+            restored.setValue(v, v);
+            return restored;
+        };
+        expect(folded(remount(stored.standing))).toEqual(["p1", "p2"]);
+        for (const [standing, keys, open] of [[true, ["h1", "h2", "l1", "l2", "p1", "p2"], 0], [false, [], 3]] as const) {
+            const old = persistedOf({ collapse: [], charts: [], anchor: null, standing });
+            expect(old.standing).toBe(standing);
+            const restored = remount(old.standing);
+            expect([folded(restored), restored.openLevels()]).toEqual([keys, open]);
+        }
+        // Anything else is no number of levels.
+        for (const standing of [0, -1, 1.5, "2"]) expect(persistedOf({ collapse: [], charts: [], anchor: null, standing })).not.toHaveProperty("standing");
     });
 });

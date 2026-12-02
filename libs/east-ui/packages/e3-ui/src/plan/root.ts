@@ -97,7 +97,7 @@ import { WINDOWLESS_AXES, axisKindOf, axisResolutionsOf } from "./builders.js";
 import { checkPlanNested, nestedPartOf, planNestedIndex, type PlanNestedIndex, type PlanNestedRead } from "./nested-checks.js";
 import { planNestedRestatement } from "./nested-patch.js";
 import { PlanNestedType, planNestedShaded, planNestedUses } from "./nested-read.js";
-import { pickRefusal, planShown, type PlanShown } from "./pick.js";
+import { pickRefusal, planSeriesTitles, planShown, type PlanShown } from "./pick.js";
 import { PlanCanDropType } from "./candidate.js";
 import { checkSeries, planLandings, seriesApplyFn, seriesRefillFn, seriesWriteFn, PlanCarriedType, PlanHiddenType, type PlanSeriesInput } from "./series.js";
 
@@ -741,6 +741,8 @@ function rootOf(config: PlanCanvasOptions, rowsValue: ExprType<PlanRowsType>, ed
         // The library rides as chrome, like the slice rail: the non-generic
         // contract only, since the payload must stay a closed East type.
         pick:     pick !== undefined ? some(East.value(pick, PickBindType)) : none,
+        // Each series' title by its key, pick or no pick: what the canvas names a level of its rows by.
+        seriesTitles: planSeriesTitles(config.series as PlanSeriesInput | undefined),
         slice:    chrome,
         nested:   nested !== undefined ? some(nested) : none,
         footer:   (config.footer ?? []).map(f => East.value({

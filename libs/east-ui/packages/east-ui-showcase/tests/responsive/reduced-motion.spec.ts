@@ -70,7 +70,12 @@ function transitionsStarted(page: Page): Promise<Record<keyof typeof ASKS, numbe
         // Where each starts from, computed; then its place written inline, as a renderer writes one.
         for (const el of probes) void getComputedStyle(el).transform;
         for (const el of probes) el.style.transform = "translateY(40px)";
-        for (let frame = 0; frame < 4; frame++) await new Promise((next) => requestAnimationFrame(next));
+        const frame = () => new Promise((next) => requestAnimationFrame(next));
+        // The two a browser makes whatever the viewer asked say when the page has sent this change's events: a loaded
+        // runner takes more frames over it than a desk does, and a count of frames alone read the page too soon there.
+        // Then the frames in which any other's would have come. With neither sent in two seconds, the count stands.
+        for (let waited = 0; waited < 120 && (started["shortest"] === 0 || started["delayAlone"] === 0); waited++) await frame();
+        for (let more = 0; more < 4; more++) await frame();
         for (const el of probes) el.remove();
         return started;
     }, ASKS) as Promise<Record<keyof typeof ASKS, number>>;

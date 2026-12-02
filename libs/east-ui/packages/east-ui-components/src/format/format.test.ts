@@ -15,6 +15,7 @@
 import { describe, test, expect, afterEach, beforeEach, vi } from "vitest";
 import { DateTimeType, East, FloatType, equalFor, printFor, type ExprType } from "@elaraai/east";
 import { Chart, Format } from "@elaraai/east-ui";
+import type { UnitLiteral } from "@elaraai/east-ui/internal";
 import { formatters, formatPattern, parsePattern, tickFormatOf, type TickFormatOpt, type ValueFormat } from "./index.js";
 import { formatTick } from "../typography/numeric/format-tick.js";
 import { tickFormatter } from "../charts/spec/tick-format.js";
@@ -49,6 +50,10 @@ const WHOLE_PERCENT = tick(() => Format.Percent({ maximumFractionDigits: 0n }));
 const COMPACT = tick(() => Format.Compact());
 const COMPACT_LONG = tick(() => Format.Compact({ display: "long" }));
 const UNIT = tick(() => Format.Unit({ unit: "kilometerPerHour", display: "short" }));
+// A percentage stored 0 to 100, which `Format.Percent` would multiply by 100 (#1829).
+const POINTS = tick(() => Format.Unit({ unit: "percent", maximumFractionDigits: 0n }));
+const POINTS_TENTH = tick(() => Format.Unit({ unit: "percent", minimumFractionDigits: 1n, maximumFractionDigits: 1n }));
+const POINTS_SIGNED = tick(() => Format.Unit({ unit: "percent", maximumFractionDigits: 0n, signDisplay: "exceptZero" }));
 const SCIENTIFIC = tick(() => Format.Scientific());
 const ENGINEERING = tick(() => Format.Engineering());
 const DATE = tick(() => Format.Date("YYYY-MM-DD"));
@@ -68,6 +73,10 @@ const NUMBER_ARMS: { name: string; spec: Tick; n: number; options: Intl.NumberFo
     { name: "Compact long", spec: COMPACT_LONG, n: 1234567, options: { notation: "compact", compactDisplay: "long", maximumFractionDigits: 1 } },
     // The East unit tag is camelCase; Intl's identifier is hyphenated.
     { name: "Unit km/h", spec: UNIT, n: 88, options: { style: "unit", unit: "kilometer-per-hour", unitDisplay: "short" } },
+    // A unit takes the digits and the sign display a number does.
+    { name: "Unit percent (0 digits)", spec: POINTS, n: 42.4, options: { style: "unit", unit: "percent", maximumFractionDigits: 0 } },
+    { name: "Unit percent (1 digit)", spec: POINTS_TENTH, n: 42.46, options: { style: "unit", unit: "percent", minimumFractionDigits: 1, maximumFractionDigits: 1 } },
+    { name: "Unit percent (sign except zero)", spec: POINTS_SIGNED, n: 12.4, options: { style: "unit", unit: "percent", maximumFractionDigits: 0, signDisplay: "exceptZero" } },
     { name: "Scientific", spec: SCIENTIFIC, n: 12345.678, options: { notation: "scientific" } },
     { name: "Engineering", spec: ENGINEERING, n: 12345.678, options: { notation: "engineering" } },
 ];
@@ -98,6 +107,70 @@ describe("the one interpreter — every Format.* number arm, in every locale", (
             expect(f.value(LATE.getTime(), DATE)).toBe("2026-06-29");
             expect(f.value(LATE.getTime(), TIME)).toBe("22:30");
             expect(f.value(LATE.getTime(), DATETIME)).toBe("Mon 29 Jun 2026 22:30");
+        }
+    });
+});
+
+// ── A unit's digits and sign (#1829) ────────────────────────────────────────
+
+/** Every unit East names, by its tag, as `Intl` names it. */
+const INTL_UNITS: Record<UnitLiteral, string> = {
+    bit: "bit", byte: "byte", kilobit: "kilobit", kilobyte: "kilobyte", megabit: "megabit", megabyte: "megabyte",
+    gigabit: "gigabit", gigabyte: "gigabyte", terabit: "terabit", terabyte: "terabyte", petabyte: "petabyte",
+    nanosecond: "nanosecond", microsecond: "microsecond", millisecond: "millisecond", second: "second",
+    minute: "minute", hour: "hour", day: "day", week: "week", month: "month", year: "year",
+    millimeter: "millimeter", centimeter: "centimeter", meter: "meter", kilometer: "kilometer",
+    inch: "inch", foot: "foot", yard: "yard", mile: "mile",
+    gram: "gram", kilogram: "kilogram", milligram: "milligram", ounce: "ounce", pound: "pound", stone: "stone",
+    celsius: "celsius", fahrenheit: "fahrenheit",
+    milliliter: "milliliter", liter: "liter", gallon: "gallon", fluidOunce: "fluid-ounce",
+    acre: "acre", hectare: "hectare",
+    meterPerSecond: "meter-per-second", kilometerPerHour: "kilometer-per-hour", milePerHour: "mile-per-hour",
+    percent: "percent", degree: "degree",
+};
+
+/** What a print gives: its text, or the name of the error it throws — `Intl` refuses a unit it does not sanction
+ *  (`milligram`), with or without digits. */
+function printed(print: () => string): string {
+    try {
+        return print();
+    } catch (error) {
+        return error instanceof Error ? `throws ${error.name}` : "throws";
+    }
+}
+
+describe("a unit format's fraction digits and sign display (#1829)", () => {
+    test("a percentage stored 0 to 100 prints as it is, whole or to one digit, never multiplied by 100", () => {
+        const en = formatters("en-US");
+        expect([en.value(42.4, POINTS), en.value(99.6, POINTS)]).toEqual(["42%", "100%"]);
+        expect([en.value(42, POINTS_TENTH), en.value(42.46, POINTS_TENTH)]).toEqual(["42.0%", "42.5%"]);
+        const de = formatters("de-DE");
+        expect([de.value(42.4, POINTS), de.value(42.46, POINTS_TENTH)]).toEqual(["42\u00a0%", "42,5\u00a0%"]);
+    });
+
+    test("its sign display signs it, and wins over showSign", () => {
+        const en = formatters("en-US");
+        expect([en.value(12.4, POINTS_SIGNED), en.value(-3.4, POINTS_SIGNED), en.value(0, POINTS_SIGNED)]).toEqual(["+12%", "-3%", "0%"]);
+        // showSign signs everything but zero; a spec that signs zero keeps its own.
+        const always = tick(() => Format.Unit({ unit: "percent", maximumFractionDigits: 0n, signDisplay: "always" }));
+        expect([en.value(5, POINTS, true), en.value(0, POINTS, true), en.value(0, always, true)]).toEqual(["+5%", "0%", "+0%"]);
+    });
+
+    test("every unit, its digits and sign left out, prints as Intl prints the unit and its display alone, in every locale", () => {
+        const units = Object.keys(Format.Types.Unit_.cases) as UnitLiteral[];
+        expect(units.length).toBe(Object.keys(INTL_UNITS).length);
+        for (const unit of units) {
+            for (const display of [undefined, "short", "narrow", "long"] as const) {
+                const spec = tick(() => Format.Unit(display === undefined ? { unit } : { unit, display }));
+                const options: Intl.NumberFormatOptions = display === undefined
+                    ? { style: "unit", unit: INTL_UNITS[unit] }
+                    : { style: "unit", unit: INTL_UNITS[unit], unitDisplay: display };
+                // Many decimals, so the default of up to three shows.
+                for (const locale of LOCALES) {
+                    expect(printed(() => formatters(locale).value(1234.56789, spec)), `${locale} ${unit} ${display ?? "default"}`)
+                        .toBe(printed(() => new Intl.NumberFormat(locale, options).format(1234.56789)));
+                }
+            }
         }
     });
 });
