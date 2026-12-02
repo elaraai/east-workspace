@@ -99,6 +99,13 @@ describe("the layouts and periods a Calendar offers (#1589)", () => {
         assert.throws(() => offered({ autosave: "on" }));
         assert.throws(() => offered({ autosave: East.value(1n) }));
     });
+
+    test("`searchRecords` says whether the toolbar holds Search Records: left out, a literal, or an expression data drives — a Boolean, and nothing else (#1885)", () => {
+        assert.doesNotThrow(() => offered({ searchRecords: false }));
+        assert.doesNotThrow(() => offered({ searchRecords: East.value(1n).greater(0n) }));
+        assert.throws(() => offered({ searchRecords: "off" }));
+        assert.throws(() => offered({ searchRecords: East.value(1n) }));
+    });
 });
 
 describe("Calendar's narrowing is one Slice.bindRecords (#1343)", () => {

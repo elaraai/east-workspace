@@ -8,9 +8,10 @@
  * what `<Schematic>` hands the renderer through its `Schematic` carrier — the
  * drawing's extent and scale, its kinds by slot, its layers, its narrowing and
  * how a narrowed-out row draws, its library's tabs, whether it has an
- * inspector, whether it is read only, whether its Autosave begins on, its
- * `id`, the canvas's options, the connect veto and what the host hears — and
- * every refusal of its props, made when the surface is built.
+ * inspector, whether it is read only, whether its Autosave begins on, whether
+ * its toolbar holds Search Records, its `id`, the canvas's options, the connect
+ * veto and what the host hears — and every refusal of its props, made when the
+ * surface is built.
  *
  * Its props are the Plan's, the Roster's and the Calendar's (D31–D34): `id`
  * keeps its state apart, the inspector is opted into, the library's tabs cover
@@ -103,6 +104,7 @@ export const SchematicVocabularyType = StructType({
  * @property vocabulary - The app's words for what the Schematic draws of its own (#1516)
  * @property readOnly - No gesture, drop or inspector edit; selection stays
  * @property autosave - Whether its Autosave begins on
+ * @property searchRecords - Whether its toolbar holds Search Records, Find (#1885)
  * @property id - Keeps the Schematic's state apart, when a surface holds two
  * @property grid - The metric grid; on by default
  * @property minimap - The minimap; shown at 25 items or more by default
@@ -125,6 +127,7 @@ export const SchematicPayloadType = StructType({
     vocabulary: SchematicVocabularyType,
     readOnly: BooleanType,
     autosave: BooleanType,
+    searchRecords: BooleanType,
     id: OptionType(StringType),
     grid: OptionType(BooleanType),
     minimap: OptionType(BooleanType),
@@ -284,6 +287,14 @@ export interface SchematicProps {
      * set and the Schematic, and stands over it.
      */
     autosave?: SubtypeExprOrValue<BooleanType> | boolean;
+    /**
+     * Whether the toolbar holds Search Records — Find, the box that finds an item by its key; on by default (#1885). Off,
+     * no box is drawn at any width, a phone's View included, and nothing of the search is read or asked of e3: every other
+     * item of the toolbar stands where it stands on a Schematic with nothing to search: there is no View, so the tools fold
+     * to their chip and no further, and the zoom, Fit and the steps keep the row, a phone's included. Issues' Go to issue
+     * is not the search's, and stays. A literal, or an expression data drives.
+     */
+    searchRecords?: SubtypeExprOrValue<BooleanType> | boolean;
     /** Keeps this Schematic's panes, layers and tools apart when one surface holds two (`schematicKeys(id)`, D31). */
     id?: string;
     /** The metric grid; on by default. */
@@ -375,7 +386,7 @@ const REMOVED: Readonly<Record<string, string>> = {
 
 /** Every prop `<Schematic>` takes. */
 const PROPS: ReadonlySet<string> = new Set([
-    "extent", "scaleUnit", "items", "zones", "links", "nets", "layers", "slice", "narrowed", "library", "inspector", "vocabulary", "readOnly", "autosave", "id",
+    "extent", "scaleUnit", "items", "zones", "links", "nets", "layers", "slice", "narrowed", "library", "inspector", "vocabulary", "readOnly", "autosave", "searchRecords", "id",
     "grid", "minimap", "canConnect", "onSelect",
 ]);
 
@@ -647,6 +658,7 @@ export function createSchematicPayload(props: object): ExprType<SchematicPayload
             vocabulary,
             readOnly: given.readOnly ?? false,
             autosave: given.autosave ?? false,
+            searchRecords: given.searchRecords ?? true,
             id: id === undefined ? none : some(id),
             grid: optional(given.grid),
             minimap: optional(given.minimap),

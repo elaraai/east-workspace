@@ -37,6 +37,7 @@ describeEast("Allocation — inline bound examples", test => {
         allocationPublished: ex.allocationPublished, allocationWeekly: ex.allocationWeekly, allocationNoPublish: ex.allocationNoPublish, allocationSplit: ex.allocationSplit,
         allocationWindowed: ex.allocationWindowed, allocationMobile: ex.allocationMobile, allocationCustomBin: ex.allocationCustomBin,
         allocationFitRule: ex.allocationFitRule, allocationConflicts: ex.allocationConflicts, allocationDeliveries: ex.allocationDeliveries,
+        allocationNoSearchRecords: ex.allocationNoSearchRecords,
     });
 }, { platformFns: TestImpl });
 
@@ -137,6 +138,13 @@ describe("the board's settings", () => {
         assert.doesNotThrow(() => payload(() => ({ autosave: East.value(1n).greater(0n) })));
         assert.throws(() => payload(() => ({ autosave: "on" } as never)));
         assert.throws(() => payload(() => ({ autosave: East.value(1n) } as never)));
+    });
+
+    test("`searchRecords` says whether the toolbar holds Search Records: left out, a literal, or an expression data drives — a Boolean, and nothing else (#1885)", () => {
+        assert.doesNotThrow(() => payload(() => ({ searchRecords: false })));
+        assert.doesNotThrow(() => payload(() => ({ searchRecords: East.value(1n).greater(0n) })));
+        assert.throws(() => payload(() => ({ searchRecords: "off" } as never)));
+        assert.throws(() => payload(() => ({ searchRecords: East.value(1n) } as never)));
     });
 });
 

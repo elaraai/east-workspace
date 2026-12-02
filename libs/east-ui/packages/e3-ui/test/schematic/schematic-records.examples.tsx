@@ -255,3 +255,62 @@ export const schematicRecordIndexesMobile = example({
     )),
     inputs: [],
 });
+
+export const schematicNoSearchRecords = example({
+    keywords: [
+        "Schematic", "searchRecords", "Search Records", "Find", "key search", "toolbar", "leave out", "hide", "Slice.bindRecords", "rail",
+        "index.area", "area index", "window", "20,000",
+    ],
+    description: "The floor of schematicRecordIndexes with Find left out of its toolbar (#1885): searchRecords={false}, so its racks are found through the rail alone, by hall and by model, and ⌘F finds nothing of the Schematic's. No box at any width — a phone's View holds the tools, the zoom, Fit and the steps, and no search — nothing of it asked of e3, and every other item of the toolbar where it stands when no kind can be searched. Left out, searchRecords is on; an expression the app's data drives may say it",
+    fn: East.function([], UIComponentType, (_$) => (
+        <Reactive>{$ => {
+            const racks = $.let(Record.bind(schematicStressRacks));
+            const rackEntries = $.let(Data.bindPaged(schematicStressRacks));
+            const loads = $.let(Data.bindPaged(schematicStressRackLoads));
+            const halls = $.let(Data.bind(schematicStressHalls));
+            // One rail: the racks by hall, through the area index the hall leads, and by model, through the one led by nothing.
+            const slice = $.let(Slice.bindRecords("ex.schematicNoSearchRecords", {
+                racks: {
+                    source: Data.bindPaged(schematicStressRacks, { indexes: ["schematic_stress_racks_by_area", "schematic_stress_racks_by_hall_area", "schematic_stress_racks_by_model"] }),
+                    icon: { prefix: "fas", name: "server" },
+                    fields: {
+                        hall: { label: "Hall", hints: ["Hall 1", "Hall 2", "Hall 3", "Hall 4", "Hall 5", "Hall 6", "Hall 7", "Hall 8", "Hall 9", "Hall 10"] },
+                        model: { label: "Model", hints: ["42U · 8 kW", "48U · 12 kW", "24U · 4 kW"] },
+                    },
+                },
+            }));
+            return (
+                <Box height="640px">
+                    <Schematic
+                        id="noSearchRecords"
+                        // No Find in the toolbar: the rail alone finds the racks.
+                        searchRecords={false}
+                        library={[Schematic.library.index()]}
+                        extent={{ width: 382, height: 254 }}
+                        scaleUnit="m"
+                        slice={{ slice }}
+                        items={{
+                            racks: Schematic.items(racks, {
+                                name: "Rack", icon: "server", x: "x", y: "y", width: "w", height: "h", label: "name", entries: rackEntries,
+                                sublabel: (r) => r.model,
+                                details: Schematic.details(loads, {
+                                    meter: (l) => ({ value: l.kw, max: l.capacity }),
+                                    metric: (l) => some(East.str`${East.Float.printFixed(l.kw, 1n)} kW`),
+                                    status: { field: "alarm", cases: {
+                                        ok: { label: "OK", tone: variant("success", null), ring: false },
+                                        warm: { label: "Warm", tone: variant("warning", null), ring: false },
+                                        hot: { label: "Hot", tone: variant("danger", null), ring: false },
+                                    } },
+                                }),
+                            }),
+                        }}
+                        zones={{
+                            halls: Schematic.zones(halls, { name: "Hall", icon: "warehouse", x: "x", y: "y", width: "w", height: "h", label: "name" }),
+                        }}
+                    />
+                </Box>
+            );
+        }}</Reactive>
+    )),
+    inputs: [],
+});

@@ -252,3 +252,61 @@ export const rosterRecordIndexesMobile = example({
     }}</Reactive>),
 });
 
+export const rosterNoSearchRecords = example({
+    description: "The indexed roster of rosterRecordIndexes with Search Records left out of its toolbar (#1885): `searchRecords={false}`, so its 500 staff are found through the rail alone — their group, name, position, trainer, agency and skills, and its search by name and skill. No box at any width, a phone's included, nothing of it asked of e3, and every other item of the toolbar where it stands when the people cannot be searched. Left out, `searchRecords` is on; an expression the app's data drives may say it.",
+    keywords: ["Roster", "searchRecords", "Search Records", "key search", "toolbar", "leave out", "hide", "Slice", "Slice.bindRecords", "rail", "people", "records", "indexes"], inputs: [],
+    fn: East.function([], UIComponentType, _$ => <Reactive>{$ => {
+        const rota = $.let(Record.bind(indexedRosterDuties));
+        const entries = $.let(Data.bindPaged(indexedRosterDuties));
+        const byTime = $.let(Data.bindPaged(indexedRosterDuties, { indexes: ["indexed_roster_duties_by_time"] }));
+        const weeks = $.let(Record.bind(indexedRosterWeeks));
+        const weekEntries = $.let(Data.bindPaged(indexedRosterWeeks));
+        const cover = $.let(Record.bind(rosterCover));
+        // Complete staff is the calculation context; visibility is a separate indexed query.
+        const staff = $.let(Data.bind(indexedRosterStaff));
+        const acts = $.let(Data.bind(rosterActivities));
+        // One rail over the week's duties, the staff, opening on Inbound, and the activities (#1342).
+        const people = $.let(Data.bindPaged(indexedRosterStaff, { indexes: ["staff_by_name", "staff_by_team_name", "staff_by_position", "staff_by_trainer", "staff_by_agency", "staff_by_skill"] }));
+        const activities = $.let(Data.bindPaged(rosterActivities, { indexes: ["roster_activities_by_group"] }));
+        const slice = $.let(Slice.bindRecords("ex.rosterNoSearchRecords", {
+            duty: { source: byTime, range: "start" },
+            people: { source: people, icon: { prefix: "fas", name: "user" }, search: ["name", "skills"], initial: { team: ["inbound"] },
+                fields: { team: { label: "Group", hints: ["inbound", "picking", "dispatch"] }, name: { label: "Name" }, position: { label: "Position", hints: ["lead", "deputy", "acting", "crew"] },
+                    trainer: { label: "Trainer" }, agency: { label: "Agency" }, skills: { label: "Skills" } } },
+            activities: { source: activities, icon: { prefix: "fas", name: "list-check" }, fields: { group: { label: "Group", hints: ["inbound", "picking", "dispatch", null] } } },
+        }, { presets: [{ id: "trainers", name: "Trainers", where: { people: { trainer: [true] } } }] }));
+        const firms = $.let(Data.bind(rosterAgencies));
+        const times = $.let(Data.bind(rosterShiftTimes));
+        const teams = $.let(Data.bind(rosterTeams));
+        const roles = $.let(Data.bind(rosterPositions));
+        const ideas = $.let(Data.bind(rosterSuggestions));
+        const fit = $.let(Func.bind(indexedStaffFit));
+        return <Box width="100%" height="760px"><Roster id="rosterNoSearchRecords" week={{ start: "sunday" }} slice={{ slice }} fit={fit} inspector
+            // No Search Records in the toolbar: the rail alone finds the staff.
+            searchRecords={false}
+            view={{ layout: "shifts", period: "day", date: new Date("2028-03-09T00:00:00Z") }}
+            events={{ duty: Schedule.events(rota, {
+                name: "Duty", icon: "user-clock", entries,
+                start: "start", end: "end", resource: { field: "who", of: { staff: "people", agency: "agencies" } },
+                shift: "shift", group: "team", position: "role", activity: "task",
+                hours: d => d.start.durationMinutes(d.end).subtract(d.unpaidBreak).divide(60.0),
+            }) }}
+            resources={{
+                people: Schedule.resources(staff.read(), { name: "People", icon: "user", label: p => p.name, group: p => p.team,
+                    position: p => p.position, skills: p => p.skills, contract: p => p.contract, agency: p => p.agency,
+                    trainer: p => p.trainer, trainee: p => p.trainee, usual: p => p.usual }),
+                agencies: Schedule.resources(firms.read(), { name: "Agencies", icon: "building", label: a => a.name }),
+            }}
+            periods={Schedule.periods(weeks, { every: "week", status: { field: "state", draft: "open", published: "issued" }, dismissed: "dismissed", entries: weekEntries })}
+            targets={Roster.targets(cover, { day: "day", group: "team", shift: "shift", positions: "heads", hours: "hours" })}
+            shifts={Roster.shifts(times.read(), { label: s => s.label, code: s => s.code, start: s => s.start, hours: s => s.hours, order: s => s.order })}
+            groups={Roster.groups(teams.read(), { label: t => t.label, order: t => t.order })}
+            positions={Roster.positions(roles.read(), { label: p => p.label, code: p => p.code, lead: p => p.lead, order: p => p.order })}
+            activities={Roster.activities(acts.read(), { label: a => a.label, code: a => a.code, group: a => a.group, order: a => a.order })}
+            proposals={Roster.proposals(ideas.read(), { person: s => s.person, day: s => s.day, group: s => s.team, shift: s => s.shift, reason: s => s.why })}
+            rules={{ rest: 10.0 }}
+            library={[Roster.library.people(), Roster.library.activities()]} />
+        </Box>;
+    }}</Reactive>),
+});
+

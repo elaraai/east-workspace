@@ -55,6 +55,7 @@ describeEast("Flowchart", (test) => {
         flowchartTicketMinutes: ex.flowchartTicketMinutes,
         flowchartTicketMinutesLinear: ex.flowchartTicketMinutesLinear,
         flowchartBakery: ex.flowchartBakery,
+        flowchartNoSearchRecords: ex.flowchartNoSearchRecords,
     });
 }, { platformFns: TestImpl });
 
@@ -396,7 +397,7 @@ describe("<Flowchart>'s props: each kind by its prop, and every prop the flows t
 
     hostTest("a prop it doesn't take is refused, naming those it does — `id` among them, the Flowchart keeping its state apart by `name`", () => {
         refused(tag({ id: "depot" }), "Flowchart: `id` is not a prop of <Flowchart> — it takes states, transitions, lanes, decisions, slice, narrowed, library, inspector, " +
-            "vocabulary, readOnly, autosave, name, orientation, freshness, minimap, legend, onSelectState, onSelectLink, onSelectTrigger, onTracePath, canConnect, narrow");
+            "vocabulary, readOnly, autosave, searchRecords, name, orientation, freshness, minimap, legend, onSelectState, onSelectLink, onSelectTrigger, onTracePath, canConnect, narrow");
         refused(tag({ name: "" }), "Flowchart: `name` keeps the Flowchart's state apart — a string, needed only when one surface holds two");
         refused(tag({ narrowed: "fade" }), "Flowchart: `narrowed` is \"hide\" (the default), which leaves what the narrowing leaves out off the canvas, or \"dim\", which draws it as context");
         refused(tag({ inspector: { state: true } }), "Flowchart: `inspector` is true or false — on unless false — and a kind's own Details is its kind's `inspector`: " +
@@ -755,6 +756,7 @@ describe("<Flowchart>'s payload, through its carrier (R1)", () => {
         assert.ok(vocabularyEqual(payload.vocabulary, { planned: "Planned", observed: "Observed" }), "a transition's kinds in the Flowchart's own words");
         assert.equal(payload.readOnly, false);
         assert.equal(payload.autosave, false, "Autosave begins off unless its author says otherwise");
+        assert.equal(payload.searchRecords, true, "the toolbar holds Search Records unless its author says otherwise (#1885)");
         assert.equal(payload.name.type, "none");
         assert.equal(payload.slice.type, "none");
         assert.equal(payload.shown.size, 0);
@@ -769,7 +771,7 @@ describe("<Flowchart>'s payload, through its carrier (R1)", () => {
             transitions: Flowchart.transitions($.let(movesRecord()), { from: "src", to: "dst", decision: "trigger" }),
             lanes: Flowchart.lanes($.let(lanesData()), { label: "label" }),
             decisions: Flowchart.decisions($.let(decisionsRecord()), { label: (d) => d.name }),
-            inspector: false, readOnly: true, autosave: true, narrowed: "dim", name: "depot", orientation: "TD", legend: true, narrow: { lanes: 1 },
+            inspector: false, readOnly: true, autosave: true, searchRecords: false, narrowed: "dim", name: "depot", orientation: "TD", legend: true, narrow: { lanes: 1 },
             vocabulary: { planned: "Designed" },
         }));
         assert.equal(payload.states.name, "Step");
@@ -780,6 +782,7 @@ describe("<Flowchart>'s payload, through its carrier (R1)", () => {
         assert.ok(vocabularyEqual(payload.vocabulary, { planned: "Designed", observed: "Observed" }), "the app's word, and the default for the one it leaves out");
         assert.equal(payload.readOnly, true);
         assert.equal(payload.autosave, true, "Autosave begins on, as its author says");
+        assert.equal(payload.searchRecords, false, "Search Records left out of the toolbar, as its author says (#1885)");
         assert.equal(payload.narrowed.type, "dim");
         assert.ok(optionString(payload.name, some("depot")));
         if (payload.canvas.orientation.type !== "some") assert.fail("the orientation crosses");
@@ -791,6 +794,18 @@ describe("<Flowchart>'s payload, through its carrier (R1)", () => {
         for (const keyType of [payload.states.keyType, payload.transitions.value.keyType, payload.lanes.value.keyType, payload.decisions.value.keyType]) {
             assert.ok(isTypeEqual(fromEastTypeValue(keyType), StringType));
         }
+    });
+
+    hostTest("`searchRecords` says whether the toolbar holds Search Records: a literal, or an expression data drives — a Boolean, and nothing else (#1885)", () => {
+        const holds = (searchRecords: unknown) => carried(($) => PublicFlowchart({
+            states: Flowchart.states($.let(statesRecord()), { label: "name" }),
+            searchRecords,
+        } as never)).searchRecords;
+        assert.equal(holds(true), true);
+        assert.equal(holds(East.value(1n).greater(0n)), true, "an expression's true");
+        assert.equal(holds(East.value(1n).less(0n)), false, "an expression's false");
+        assert.throws(() => holds("off"));
+        assert.throws(() => holds(East.value(1n)));
     });
 
     hostTest("the payload is one type whatever the rows hold: it crosses beast2 and back", () => {

@@ -146,6 +146,7 @@ describe("the payload (PB8, PB11)", () => {
         assert.deepEqual(payload.plan.rows.type === "inline" ? payload.plan.rows.value.map((b) => b.rows.length) : [], [1]);
         assert.deepEqual([payload.landings.length, payload.events.length], [0, 0]);
         assert.equal(payload.settings.autosave, false, "Autosave begins off unless its author says otherwise");
+        assert.equal(payload.settings.searchRecords, true, "the toolbar holds Search Records unless its author says otherwise (#1885)");
     });
 
     test("`autosave` says where Autosave begins: a literal, or an expression data drives", () => {
@@ -161,6 +162,23 @@ describe("the payload (PB8, PB11)", () => {
         assert.equal(begins(true), true);
         assert.equal(begins(false), false);
         assert.equal(begins(East.value(1n).greater(0n)), true, "an expression: the app's data decides");
+    });
+
+    test("`searchRecords` says whether the toolbar holds Search Records: a literal, or an expression data drives — a Boolean, and nothing else (#1885)", () => {
+        const holds = (searchRecords: unknown): boolean => {
+            const ui = East.compile(East.function([], UIComponentType, (_$) => PublicPlan({
+                axis: Plan.axis({ window: WINDOW, resolution: "day" }),
+                rows: [Plan.events({ key: "ms", label: "Milestones", marks: [Plan.mark({ key: "go", at: FIRST, kind: "milestone" })] })],
+                searchRecords,
+            } as never)), [])();
+            if (ui.type !== "Extension") assert.fail(`expected the Plan extension, got the ${ui.type} arm`);
+            return decodeBeast2For(PlanPayloadType)(ui.value.payload).settings.searchRecords;
+        };
+        assert.equal(holds(true), true);
+        assert.equal(holds(false), false);
+        assert.equal(holds(East.value(1n).less(0n)), false, "an expression: the app's data decides");
+        assert.throws(() => holds("off"));
+        assert.throws(() => holds(East.value(1n)));
     });
 
     test("the keys a Plan keeps its viewer's state under follow its `id`", () => {

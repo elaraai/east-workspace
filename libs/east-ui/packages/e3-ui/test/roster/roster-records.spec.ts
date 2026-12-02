@@ -13,7 +13,7 @@ import { rosterStaffFit, rosterWarehouse, rosterWindowed, rosterDuties, rosterWe
 /** Whether a manifest's paths — what a UI task reads whole — or its pages — what it pages — name a record. */
 const names = (paths: readonly (readonly { value: string }[])[], record: { readonly name: string }) => paths.some(path => path.at(-1)?.value === record.name);
 
-for (const example of [ex.rosterRecordIndexes, ex.rosterRecordIndexesMobile]) {
+for (const example of [ex.rosterRecordIndexes, ex.rosterRecordIndexesMobile, ex.rosterNoSearchRecords]) {
     test(example.description, () => {
         const manifest = deriveManifest(example.fn);
         assert.ok(names(manifest.pages, ex.indexedRosterStaff), "the staff are paged for the rail");
