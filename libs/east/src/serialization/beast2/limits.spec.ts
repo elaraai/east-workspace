@@ -1,0 +1,210 @@
+/**
+ * Copyright (c) 2025 Elara AI Pty Ltd
+ * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
+ */
+
+/**
+ * The limits a reader of someone else's blob sets on a decode: each is checked
+ * as soon as the decode reads how much it would build, before it builds it, in
+ * both containers a reader accepts. The crafted blobs declare more than they
+ * carry — a run of a million entries holding three — so a decode that read on
+ * would fail for want of bytes: a refusal naming the declared count is one
+ * that came before any of them was built.
+ */
+
+import { describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { ArrayType, DictType, IntegerType, SetType, StringType, StructType, type EastType } from "../../types.js";
+import { toEastTypeValue } from "../../type_of_type.js";
+import { isTypeValueEqual } from "../../type_value_equal.js";
+import { SortedMap, SortedSet } from "../../index.js";
+import { compareFor } from "../../comparison.js";
+import { BufferWriter } from "../binary-utils.js";
+import {
+  Beast2LimitError, decodeBeast2, decodeBeast2For, decodeBeast2ForAsync, encodeBeast2For, type Beast2DecodeLimits,
+} from "./index.js";
+import { MAGIC_BYTES_V5, TAG_NEW, writeSourceMapSectionV5 } from "./v5/codec.js";
+import { writeFrame } from "./v5/frames.js";
+import { writeTypeSection } from "./v5/type-section.js";
+import { MAGIC_BYTES } from "./v4/container.js";
+import { TypeTableBuilder, writeTypeTableSection } from "./v4/type-table.js";
+import { writeStringTableSection } from "./v4/string-table.js";
+import { writeSourceMapSection } from "./v4/sourcemap-table.js";
+import { TAG_ARRAY } from "./v4/value-table.js";
+
+const Ints = ArrayType(IntegerType);
+const Tagged = StructType({ name: StringType, tags: ArrayType(StringType) });
+
+/** A varint's bytes. */
+function varint(n: number): number[] {
+  const w = new BufferWriter();
+  w.writeVarint(n);
+  return [...w.toUint8Array()];
+}
+
+/** A v5 blob of `type` whose one frame holds `logical` as given: what a writer of its own makes. */
+function v5Blob(type: EastType, logical: number[]): Uint8Array {
+  const w = new BufferWriter();
+  w.writeBytes(MAGIC_BYTES_V5);
+  writeTypeSection(type, w);
+  writeSourceMapSectionV5(null, w);
+  writeFrame(w, Uint8Array.from(logical), "none");
+  return w.toUint8Array();
+}
+
+/** A v4 blob of `type` holding `rows` in its value table, `value` as its value stream, and its
+ *  strings section as given (`strings`, or raw bytes). `typeIndex` names a type's place in its table. */
+function v4Blob(type: EastType, parts: {
+  strings?: string[] | number[];
+  rows: (typeIndex: (t: EastType) => number) => number[][];
+  value: number[];
+}): Uint8Array {
+  const builder = new TypeTableBuilder();
+  const root = builder.add(toEastTypeValue(type));
+  const rows = parts.rows((t) => builder.add(toEastTypeValue(t)));
+  const w = new BufferWriter();
+  w.writeBytes(MAGIC_BYTES);
+  writeTypeTableSection(root, builder.entries, w);
+  const strings = parts.strings ?? [];
+  if (strings.length > 0 && typeof strings[0] === "number") {
+    w.writeVarint(strings.length);
+    w.writeBytes(Uint8Array.from(strings as number[]));
+  } else {
+    writeStringTableSection(new Map((strings as string[]).map((s, i) => [s, i])), w);
+  }
+  writeSourceMapSection(null, new Map(), w);
+  const table = new BufferWriter();
+  table.writeVarint(rows.length);
+  for (const row of rows) {
+    table.writeVarint(row.length);
+    table.writeBytes(Uint8Array.from(row));
+  }
+  const tableBytes = table.toUint8Array();
+  w.writeVarint(tableBytes.length);
+  w.writeBytes(tableBytes);
+  w.writeBytes(Uint8Array.from(parts.value));
+  return w.toUint8Array();
+}
+
+/** Asserts `run` throws a {@link Beast2LimitError} of `limit` that read `count`. */
+function refuses(run: () => unknown, limit: keyof Beast2DecodeLimits, count: number): void {
+  assert.throws(run, (err: unknown) => {
+    assert.ok(err instanceof Beast2LimitError, `a Beast2LimitError, not ${String(err)}`);
+    assert.equal(err.limit, limit);
+    assert.equal(err.count, count);
+    return true;
+  });
+}
+
+const limitsOf = (limits: Beast2DecodeLimits) => ({ limits });
+
+describe("beast2 decode limits: entries", () => {
+  test("a decode given no limits reads a blob past any as it always has", () => {
+    const value = Array.from({ length: 10_001 }, (_, i) => BigInt(i));
+    for (const version of [4, 5] as const) {
+      const bytes = encodeBeast2For(Ints, { version })(value);
+      assert.deepEqual(decodeBeast2For(Ints)(bytes), value);
+    }
+  });
+
+  test("a value under the limits decodes as a decode given none decodes it, in both containers", () => {
+    const value = [{ name: "press", tags: ["a", "b"] }, { name: "hall", tags: [] }];
+    for (const version of [4, 5] as const) {
+      const bytes = encodeBeast2For(ArrayType(Tagged), { version })(value);
+      assert.deepEqual(decodeBeast2For(ArrayType(Tagged), limitsOf({ maxEntries: 2, maxTotalEntries: 4 }))(bytes), value);
+    }
+  });
+
+  test("a collection of one entry past maxEntries is refused, naming its type and count, in both containers", () => {
+    const value = Array.from({ length: 10_001 }, (_, i) => BigInt(i));
+    for (const version of [4, 5] as const) {
+      const bytes = encodeBeast2For(Ints, { version })(value);
+      assert.equal(decodeBeast2For(Ints, limitsOf({ maxEntries: 10_001 }))(bytes).length, 10_001);
+      assert.throws(() => decodeBeast2For(Ints, limitsOf({ maxEntries: 10_000 }))(bytes), (err: unknown) => {
+        assert.ok(err instanceof Beast2LimitError);
+        assert.equal(err.limit, "maxEntries");
+        assert.equal(err.count, 10_001);
+        assert.ok(err.type !== null && isTypeValueEqual(err.type, toEastTypeValue(Ints)), "the refusal names the collection's type");
+        return true;
+      });
+    }
+  });
+
+  test("a run declaring a million entries is refused as its count is read, before any entry is built (v5)", () => {
+    // Root, nested in a struct, a Set and a Dict: each run carries three entries of the million it declares.
+    refuses(() => decodeBeast2For(Ints, limitsOf({ maxEntries: 10_000 }))(v5Blob(Ints, [TAG_NEW, ...varint(1_000_000), 2, 4, 6])),
+      "maxEntries", 1_000_000);
+    refuses(() => decodeBeast2For(Tagged, limitsOf({ maxEntries: 10_000 }))(
+      v5Blob(Tagged, [1, 0x61, TAG_NEW, ...varint(1_000_000), 1, 0x61, 1, 0x62])), "maxEntries", 1_000_000);
+    const Keys = SetType(IntegerType);
+    refuses(() => decodeBeast2For(StructType({ keys: Keys }), limitsOf({ maxEntries: 10_000 }))(
+      v5Blob(StructType({ keys: Keys }), [TAG_NEW, ...varint(1_000_000), 2, 4])), "maxEntries", 1_000_000);
+    const Named = DictType(StringType, IntegerType);
+    refuses(() => decodeBeast2For(StructType({ named: Named }), limitsOf({ maxEntries: 10_000 }))(
+      v5Blob(StructType({ named: Named }), [TAG_NEW, ...varint(1_000_000), 1, 0x61, 2])), "maxEntries", 1_000_000);
+    // Without the limits the same bytes run out: the decode would have read on.
+    assert.throws(() => decodeBeast2For(Ints)(v5Blob(Ints, [TAG_NEW, ...varint(1_000_000), 2, 4, 6])),
+      (err: unknown) => !(err instanceof Beast2LimitError));
+  });
+
+  test("a collection's runs add up: the run that takes it past maxEntries is refused (v5)", () => {
+    const runs = [TAG_NEW, ...varint(6_000), ...new Array<number>(6_000).fill(2), ...varint(6_000), 2, 0x00];
+    refuses(() => decodeBeast2For(Ints, limitsOf({ maxEntries: 10_000 }))(v5Blob(Ints, runs)), "maxEntries", 12_000);
+  });
+
+  test("entries in all past maxTotalEntries are refused at the run that takes them past it (v5)", () => {
+    const Grid = ArrayType(Ints);
+    // Three rows of 400 entries each, each run held to 1,000 in all.
+    const row = [TAG_NEW, ...varint(400), ...new Array<number>(400).fill(2), 0x00];
+    const bytes = v5Blob(Grid, [TAG_NEW, 3, ...row, ...row, ...row, 0x00]);
+    assert.equal(decodeBeast2For(Grid, limitsOf({ maxTotalEntries: 1_203 }))(bytes).length, 3);
+    refuses(() => decodeBeast2For(Grid, limitsOf({ maxTotalEntries: 1_000 }))(bytes), "maxTotalEntries", 1_203);
+  });
+
+  test("Set and Dict entries are held to the limits as Array entries are (v5)", () => {
+    const cmp = compareFor(IntegerType);
+    const set = new SortedSet([1n, 2n, 3n], cmp);
+    const dict = new SortedMap<bigint, string>([[1n, "a"], [2n, "b"], [3n, "c"]], cmp);
+    refuses(() => decodeBeast2For(SetType(IntegerType), limitsOf({ maxEntries: 2 }))(encodeBeast2For(SetType(IntegerType))(set)),
+      "maxEntries", 3);
+    const Named = DictType(IntegerType, StringType);
+    refuses(() => decodeBeast2For(Named, limitsOf({ maxTotalEntries: 2 }))(encodeBeast2For(Named)(dict)), "maxTotalEntries", 3);
+  });
+
+  test("the async decode and the self-describing decode hold to the limits too", async () => {
+    const bytes = v5Blob(Ints, [TAG_NEW, ...varint(1_000_000), 2, 4, 6]);
+    await assert.rejects(decodeBeast2ForAsync(Ints, limitsOf({ maxEntries: 10_000 }))(bytes),
+      (err: unknown) => err instanceof Beast2LimitError && err.count === 1_000_000);
+    refuses(() => decodeBeast2(bytes, limitsOf({ maxEntries: 10_000 })), "maxEntries", 1_000_000);
+  });
+
+  test("a v4 container declaring a million entries is refused as its table is read, before it allocates them", () => {
+    const bytes = v4Blob(Ints, {
+      rows: (typeIndex) => [[TAG_ARRAY, typeIndex(IntegerType), ...varint(1_000_000), 2, 4, 6]],
+      value: [0],
+    });
+    refuses(() => decodeBeast2For(Ints, limitsOf({ maxEntries: 10_000 }))(bytes), "maxEntries", 1_000_000);
+    refuses(() => decodeBeast2For(Ints, limitsOf({ maxTotalEntries: 10_000 }))(bytes), "maxTotalEntries", 1_000_000);
+    refuses(() => decodeBeast2(bytes, limitsOf({ maxEntries: 10_000 })), "maxEntries", 1_000_000);
+  });
+
+  test("a v4 table of more rows than maxTotalEntries is refused before it is allocated", () => {
+    // A strings table declaring a million strings, holding one.
+    const strings = v4Blob(StringType, { strings: [...varint(1_000_000), 1, 0x61], rows: () => [], value: [0] });
+    refuses(() => decodeBeast2For(StringType, limitsOf({ maxTotalEntries: 10_000 }))(strings), "maxTotalEntries", 1_000_000);
+    // A value table of three empty arrays, under a limit of two.
+    const rows = v4Blob(Ints, {
+      rows: (typeIndex) => [0, 1, 2].map(() => [TAG_ARRAY, typeIndex(IntegerType), 0]),
+      value: [0],
+    });
+    assert.deepEqual(decodeBeast2For(Ints, limitsOf({ maxTotalEntries: 3 }))(rows), []);
+    refuses(() => decodeBeast2For(Ints, limitsOf({ maxTotalEntries: 2 }))(rows), "maxTotalEntries", 3);
+  });
+
+  test("a limit that is not a whole number at least 0 is refused as the decode starts", () => {
+    const bytes = encodeBeast2For(Ints)([1n]);
+    for (const maxEntries of [-1, 1.5, Number.NaN]) {
+      assert.throws(() => decodeBeast2For(Ints, limitsOf({ maxEntries }))(bytes), RangeError);
+    }
+  });
+});

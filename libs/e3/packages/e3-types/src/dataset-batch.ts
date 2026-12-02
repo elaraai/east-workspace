@@ -18,8 +18,8 @@
  */
 
 import {
-  ArrayType, BooleanType, IntegerType, OptionType, StringType, StructType, VariantType, decodeBeast2For, readBeast2LogicalBytes,
-  type ValueTypeOf,
+  ArrayType, Beast2LimitError, BooleanType, IntegerType, OptionType, StringType, StructType, VariantType, decodeBeast2For, isTypeValueEqual,
+  readBeast2LogicalBytes, toEastTypeValue, type Beast2DecodeLimits, type EastTypeValue, type ValueTypeOf,
 } from '@elaraai/east';
 import { TreePathType } from './structure.js';
 
@@ -218,15 +218,67 @@ export type DatasetWithinAnswer = ValueTypeOf<typeof DatasetWithinAnswerType>;
 export const DATASET_BATCH_BODY_MAX = 16 * 1024 * 1024;
 
 /**
+ * The most queries, keys or runs one batch read names: 10,000, the most rows a
+ * page holds (e3-api-server's `PAGE_MAX_LIMIT`), so a batch's answer is at most
+ * a page's worth of entries.
+ *
+ * @remarks
+ * {@link decodeDatasetBatchBody} holds every list of a body to it as the body
+ * is decoded, before the list is built, so a body naming more is refused before
+ * its value exists; e3-api-server's handlers hold a request handed to them as a
+ * value to it too.
+ */
+export const DATASET_BATCH_MAX = 10_000;
+
+/**
+ * The most literals one key search of a batch is counted as naming, for the
+ * entries a batch of key searches holds in all: a range whose both bounds name
+ * 16 leaves of the key, and the search itself.
+ *
+ * @remarks
+ * A search's literals are held to its key's own fields by the handler, which
+ * the body's decode does not know, so the decode holds the batch to this many
+ * entries for each of its {@link DATASET_BATCH_MAX} searches: a key of more
+ * than 16 leaves searched by both bounds in full in a batch of 10,000 is a
+ * batch to split.
+ */
+const KEY_SEARCH_ENTRIES = 33;
+
+/**
  * Each batch read's request type, by the query flag that names the batch
- * (`findKeys=true`, …), and the name a refusal gives it.
+ * (`findKeys=true`, …), the name a refusal gives it, and the limits its body's
+ * decode is held to.
+ *
+ * @remarks
+ * Every list of a body holds at most {@link DATASET_BATCH_MAX} entries — the
+ * queries, keys or runs the batch names, and each search's `fields`, `from` and
+ * `to` and a `keysOf` path alike — and the body at most `maxTotalEntries` in
+ * all: the runs of a read of runs or a placement; the keys or runs of a read of
+ * rows and the segments of a `keysOf` path; the runs and the keys of a
+ * membership read; and a batch of key searches' searches and
+ * {@link KEY_SEARCH_ENTRIES} less one literals for each.
  */
 export const DATASET_BATCH_REQUESTS = {
-  findKeys: { type: DatasetFindKeysRequestType, name: 'DatasetFindKeysRequestType' },
-  rows: { type: DatasetRowsRequestType, name: 'DatasetRowsRequestType' },
-  runs: { type: DatasetRunsRequestType, name: 'DatasetRunsRequestType' },
-  place: { type: DatasetPlaceRequestType, name: 'DatasetPlaceRequestType' },
-  within: { type: DatasetWithinRequestType, name: 'DatasetWithinRequestType' },
+  findKeys: {
+    type: DatasetFindKeysRequestType, name: 'DatasetFindKeysRequestType',
+    limits: { maxEntries: DATASET_BATCH_MAX, maxTotalEntries: DATASET_BATCH_MAX * KEY_SEARCH_ENTRIES },
+  },
+  rows: {
+    type: DatasetRowsRequestType, name: 'DatasetRowsRequestType',
+    limits: { maxEntries: DATASET_BATCH_MAX, maxTotalEntries: 2 * DATASET_BATCH_MAX },
+  },
+  runs: {
+    type: DatasetRunsRequestType, name: 'DatasetRunsRequestType',
+    limits: { maxEntries: DATASET_BATCH_MAX, maxTotalEntries: DATASET_BATCH_MAX },
+  },
+  place: {
+    type: DatasetPlaceRequestType, name: 'DatasetPlaceRequestType',
+    limits: { maxEntries: DATASET_BATCH_MAX, maxTotalEntries: DATASET_BATCH_MAX },
+  },
+  within: {
+    type: DatasetWithinRequestType, name: 'DatasetWithinRequestType',
+    limits: { maxEntries: DATASET_BATCH_MAX, maxTotalEntries: 2 * DATASET_BATCH_MAX },
+  },
 } as const;
 
 /** A batch read, by the query flag that names it. */
@@ -237,19 +289,68 @@ export type DatasetBatchRequestValue<B extends DatasetBatch> = ValueTypeOf<(type
 
 /**
  * Why a batch read's body was refused: `payload_too_large`, its frames
- * declaring more than the cap once inflated, or `not_beast2`, bytes that are
- * no beast2 value of the batch's request type. Its message is the refusal's
- * words, as a route answers them.
+ * declaring more than the cap once inflated; `too_many`, a list of it naming
+ * more than {@link DATASET_BATCH_MAX} entries, or all of them more than its
+ * batch's limits; or `not_beast2`, bytes that are no beast2 value of the
+ * batch's request type. Its message is the refusal's words, as a route answers
+ * them.
  */
 export class DatasetBatchBodyError extends Error {
-  /** Which refusal it is: a route answers the first 413, the second 400. */
-  readonly refusal: 'payload_too_large' | 'not_beast2';
+  /** Which refusal it is: a route answers the first 413, the others 400. */
+  readonly refusal: 'payload_too_large' | 'too_many' | 'not_beast2';
 
-  constructor(refusal: 'payload_too_large' | 'not_beast2', message: string) {
+  constructor(refusal: 'payload_too_large' | 'too_many' | 'not_beast2', message: string) {
     super(message);
     this.name = 'DatasetBatchBodyError';
     this.refusal = refusal;
   }
+}
+
+/** The words of the refusal of a list past {@link DATASET_BATCH_MAX}, as the handler words it. */
+const tooMany = (what: string, unit: string) => (count: number): string =>
+  `${what} takes at most ${DATASET_BATCH_MAX} ${unit}; this one has ${count}`;
+
+/**
+ * Each batch as its refusals name it, and the lists of its body whose refusal
+ * past {@link DATASET_BATCH_MAX} the handler words: by the list's type, which
+ * is the one list of that type in its batch's body.
+ */
+const BATCH_LISTS: { readonly [B in DatasetBatch]: { readonly noun: string; readonly lists: readonly { type: EastTypeValue; words: (count: number) => string }[] } } = {
+  findKeys: {
+    noun: 'a batch of key searches',
+    lists: [{ type: toEastTypeValue(ArrayType(DatasetKeySearchType)), words: tooMany('A batch of key searches', 'queries') }],
+  },
+  rows: {
+    noun: 'a read of rows',
+    lists: [
+      { type: toEastTypeValue(ArrayType(StringType)), words: tooMany('A read of rows by key', 'keys') },
+      { type: toEastTypeValue(ArrayType(DatasetRunType)), words: tooMany('A read of rows by runs', 'runs') },
+    ],
+  },
+  runs: { noun: 'a read of runs', lists: [{ type: toEastTypeValue(ArrayType(DatasetRunType)), words: tooMany('A read of runs', 'runs') }] },
+  place: { noun: 'a placement', lists: [{ type: toEastTypeValue(ArrayType(DatasetRunType)), words: tooMany('A placement', 'runs') }] },
+  within: {
+    noun: 'a membership read',
+    lists: [
+      { type: toEastTypeValue(ArrayType(DatasetRunType)), words: tooMany('A membership read', 'runs') },
+      { type: toEastTypeValue(ArrayType(StringType)), words: tooMany('A membership read', 'keys') },
+    ],
+  },
+};
+
+/** The refusal of a body the decode refused for a limit of its batch's. */
+function tooManyRefusal(batch: DatasetBatch, err: Beast2LimitError): DatasetBatchBodyError {
+  const { noun, lists } = BATCH_LISTS[batch];
+  const limits: Beast2DecodeLimits = DATASET_BATCH_REQUESTS[batch].limits;
+  if (err.limit === 'maxEntries') {
+    const collection = err.type;
+    const list = collection === null ? undefined : lists.find((l) => isTypeValueEqual(l.type, collection));
+    return new DatasetBatchBodyError('too_many', list !== undefined
+      ? list.words(err.count)
+      : `The body of ${noun} holds a list of ${err.count} entries, past the ${DATASET_BATCH_MAX} any list of it holds at most`);
+  }
+  return new DatasetBatchBodyError('too_many',
+    `The body of ${noun} holds at least ${err.count} entries in all, past the ${limits.maxTotalEntries} it holds at most: split it into smaller batches`);
 }
 
 const decoders = new Map<DatasetBatch, (bytes: Uint8Array) => unknown>();
@@ -264,9 +365,12 @@ const decoders = new Map<DatasetBatch, (bytes: Uint8Array) => unknown>();
  * The body's logical size is read from its frame headers first, before any
  * frame is inflated (east's `readBeast2LogicalBytes`, which refuses bytes
  * after the header that are no frame and a body that carries an index
- * footer), and a body past `cap` there is refused; then it is decoded. The
- * bytes on the wire are the caller's to bound as it reads them: a route
- * refuses a body past the cap before it holds it whole.
+ * footer), and a body past `cap` there is refused; then it is decoded under its
+ * batch's limits (`DATASET_BATCH_REQUESTS[batch].limits`), which refuse a list
+ * past {@link DATASET_BATCH_MAX} as its count is read, before it is built, in
+ * the words the handler refuses a request of one entry too many in. The bytes
+ * on the wire are the caller's to bound as it reads them: a route refuses a
+ * body past the cap before it holds it whole.
  *
  * @param batch - The batch, by its query flag
  * @param bytes - The body
@@ -274,8 +378,9 @@ const decoders = new Map<DatasetBatch, (bytes: Uint8Array) => unknown>();
  *   {@link DATASET_BATCH_BODY_MAX})
  * @returns The decoded body
  * @throws {DatasetBatchBodyError} `payload_too_large` when its frames declare
- *   more than `cap` bytes; `not_beast2` when it is no beast2 value of the
- *   batch's request type
+ *   more than `cap` bytes; `too_many` when a list of it names more than
+ *   {@link DATASET_BATCH_MAX} entries, or all of them more than its batch's
+ *   limits; `not_beast2` when it is no beast2 value of the batch's request type
  *
  * @example
  * ```ts
@@ -301,12 +406,13 @@ export function decodeDatasetBatchBody<B extends DatasetBatch>(
   }
   let decode = decoders.get(batch);
   if (decode === undefined) {
-    decode = decodeBeast2For(type);
+    decode = decodeBeast2For(type, { limits: DATASET_BATCH_REQUESTS[batch].limits });
     decoders.set(batch, decode);
   }
   try {
     return decode(bytes) as DatasetBatchRequestValue<B>;
   } catch (err) {
+    if (err instanceof Beast2LimitError && (err.limit === 'maxEntries' || err.limit === 'maxTotalEntries')) throw tooManyRefusal(batch, err);
     throw notBeast2(err);
   }
 }

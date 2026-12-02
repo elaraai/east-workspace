@@ -590,15 +590,27 @@ once inflated: some 1.6 KB of `.east` literals for each of the most queries,
 keys or runs a batch names. A larger one is refused 413 `payload_too_large` as
 soon as its `Content-Length` says so, or as its bytes pass the cap, and the
 rest is never read; one whose frames declare more than the cap once inflated,
-read from their headers before any is inflated, is refused 413 too. So no
-request makes the server hold more of its body than that, read or decoded.
+read from their headers before any is inflated, is refused 413 too. The body
+read is held twice at most while its pieces are joined, 32 MiB.
+
+Its decode holds every list of it — the queries, keys or runs it names, a
+search's `fields`, `from` and `to`, a `keysOf` path — to 10,000 entries
+(`DATASET_BATCH_MAX`), and all of them to its batch's total: 10,000 for
+`runs` and `place`, 20,000 for `rows` and `within`, and 330,000 for
+`findKeys`, a search and 32 literals for each. A list past them is refused as
+its count is read, before it is built, 400 `bad_request` in the words a
+request of one entry too many is refused in. So a body the server accepts holds
+its 16 MiB of text and at most those entries once decoded: a batch of key
+searches of 330,000 distinct literals, the worst, takes some 28 MB of heap, and
+29 MB with the route's copy of it; a read of rows, a placement or a membership
+read some 19 MB; a read of runs 2 MB.
 
 A host that reads a batch's body ahead of the route — to authorize the record
 a `rows` read's `keysOf` names, say — decodes it with e3-types'
 `decodeDatasetBatchBody`, the decode the route itself calls, under the same
 bounds, never a decode of its own. Its `DatasetBatchBodyError` says which
 refusal it is: `payload_too_large`, which the route answers 413, or
-`not_beast2`, which it answers 400.
+`too_many` or `not_beast2`, which it answers 400.
 
 In this release the batch reads' bodies, three of their answers and the single
 key search's answer changed form, so a client and the server it calls must be

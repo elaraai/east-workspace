@@ -404,6 +404,7 @@ export {
   DatasetWithinAnswerType,
   type DatasetWithinAnswer,
   DATASET_BATCH_BODY_MAX,
+  DATASET_BATCH_MAX,
   DATASET_BATCH_REQUESTS,
   type DatasetBatch,
   type DatasetBatchRequestValue,

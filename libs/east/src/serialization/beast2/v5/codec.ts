@@ -55,7 +55,7 @@ import { InternalError } from "../../../error.js";
 import type { FunctionIR, AsyncFunctionIR, IR } from "../../../ir.js";
 import { mapLocIds } from "../../../ir_locations.js";
 import { SourceMap, type Location } from "../../../location.js";
-import { type Beast2DecodeOptions, type PlatformDecodeContext, buildPlatformContext, checkDecodeType, describeNoIrValue, finishDecodedFunction, irTypeValue } from "../shared.js";
+import { type Beast2DecodeOptions, type DecodeLimits, type PlatformDecodeContext, buildPlatformContext, checkDecodeType, decodeLimitsOf, describeNoIrValue, finishDecodedFunction, irTypeValue } from "../shared.js";
 import { writeTypeSection, readTypeSection, asTypeValue } from "./type-section.js";
 import { type Beast2Codec, FrameReader, type FrameInflate, writeFrame, preInflateFrames } from "./frames.js";
 import { BodyKeys, type IrKey } from "./body-key.js";
@@ -295,6 +295,9 @@ export interface V5DecodeContext extends PlatformDecodeContext {
   /** In a projected decode, the shape the container about to be read is
    *  decoded to: `null` within a subtree decoded whole. @internal */
   curShape?: object | null;
+  /** The limits the decode was given, and the entries read under them; absent
+   *  in a decode given none, which then checks nothing else. */
+  limits?: DecodeLimits | undefined;
 }
 
 /**
@@ -725,6 +728,9 @@ export function buildV5Decoder(type: EastTypeValue, typeCtx: Map<bigint, V5Decod
         for (;;) {
           const n = reader.readVarint();
           if (n === 0) break;
+          // A run is held to the decode's limits as its count is read, before
+          // any of its entries is built.
+          if (ctx.limits !== undefined) ctx.limits.admit(arr.length + n, n, type);
           for (let i = 0; i < n; i++) arr.push(elem(reader, ctx));
         }
         ctx.irKey?.close(reader.offset);
@@ -751,6 +757,7 @@ export function buildV5Decoder(type: EastTypeValue, typeCtx: Map<bigint, V5Decod
         for (;;) {
           const n = reader.readVarint();
           if (n === 0) break;
+          if (ctx.limits !== undefined) ctx.limits.admit(set.size + n, n, type);
           for (let i = 0; i < n; i++) {
             const item = elem(reader, ctx);
             if (has && cmp(prev, item) >= 0) {
@@ -785,6 +792,7 @@ export function buildV5Decoder(type: EastTypeValue, typeCtx: Map<bigint, V5Decod
         for (;;) {
           const n = reader.readVarint();
           if (n === 0) break;
+          if (ctx.limits !== undefined) ctx.limits.admit(map.size + n, n, type);
           for (let i = 0; i < n; i++) {
             const k = key(reader, ctx);
             if (has && cmpKey(prev, k) >= 0) {
@@ -1260,6 +1268,7 @@ function decodeV5(data: Uint8Array, decodeType: EastTypeValue | null, options: B
     // one compiled body (#1353).
     bodyKeys: new BodyKeys(data, sourceMapAt, frameOffset),
     irKey: null,
+    limits: decodeLimitsOf(options),
   };
   const cursor = new FrameReader(data, frameOffset, inflate);
   const segmentCounts: number[] | null = isSegmentedRoot(typeValue) ? [] : null;
@@ -1340,6 +1349,7 @@ function decodeSegmentedRoot(typeValue: EastTypeValue, cursor: FrameReader, ctx:
     if (reader.offset === reader.buffer.length) reader = cursor.next();
     const n = reader.readVarint();
     if (n === 0) break;
+    if (ctx.limits !== undefined) ctx.limits.admit((kind === "Array" ? container.length : container.size) + n, n, typeValue);
     segmentCounts.push(n);
     if (kind === "Array") {
       for (let i = 0; i < n; i++) container.push(elemDec!(reader, ctx));

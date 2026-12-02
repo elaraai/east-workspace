@@ -26,7 +26,7 @@ import {
   encodeBeast2For, fromEastTypeValue, isTypeValueEqual, none, parseFor, printType, some, type EastTypeValue, type option,
 } from '@elaraai/east';
 import {
-  BEAST2_CONTENT_TYPE, DatasetFindKeysAnswerType, datasetRowsType, treePathToRefPath, type TreePath,
+  BEAST2_CONTENT_TYPE, DATASET_BATCH_MAX, DatasetFindKeysAnswerType, datasetRowsType, treePathToRefPath, type TreePath,
 } from '@elaraai/e3-types';
 import { workspaceGetDatasetStatus, type DatasetSegments, type StorageBackend } from '@elaraai/e3-core/portable';
 import { sendJsonError } from '../errors.js';
@@ -37,16 +37,16 @@ import {
 import { compileKeySearch, keySearchMemo, locateAll, type KeySearch, type KeySearchQuery, type Located } from './key-search.js';
 import { comparators, decodedSegments, firstPassDeadline, rowUnder } from './segments.js';
 
-/** The most queries, keys or runs one batch read takes: 10,000, a page's cap. */
-export const DATASET_BATCH_MAX = PAGE_MAX_LIMIT;
-
 /**
- * The most bytes a batch read's beast2 body holds, on the wire and once its
- * frames are inflated: e3-types' own, declared beside the request types and
- * the decode (`decodeDatasetBatchBody`) that holds a body to it, and named
- * here for a host that takes the handlers' bounds from this entry.
+ * The most queries, keys or runs one batch read takes — 10,000, a page's cap
+ * ({@link PAGE_MAX_LIMIT}) — and the most bytes a batch read's beast2 body
+ * holds, on the wire and once its frames are inflated: e3-types' own, declared
+ * beside the request types and the decode (`decodeDatasetBatchBody`) that holds
+ * a body to them, and named here for a host that takes the handlers' bounds
+ * from this entry. The handlers hold a request handed to them as a value to the
+ * first as well.
  */
-export { DATASET_BATCH_BODY_MAX } from '@elaraai/e3-types';
+export { DATASET_BATCH_BODY_MAX, DATASET_BATCH_MAX } from '@elaraai/e3-types';
 
 /** Several key searches of one collection, for {@link findDatasetKeys}. */
 export interface DatasetFindKeysRequest {

@@ -35,7 +35,7 @@ import { writeStringTableSection, readStringTableSection } from "./string-table.
 import { writeSourceMapSection, readSourceMapSection } from "./sourcemap-table.js";
 import type { SourceMap } from "../../../location.js";
 import { buildValueTable, buildIndexMap, isMutableType, type ValueTableEntry, TAG_ARRAY, TAG_DICT, TAG_SET, TAG_REF } from "./value-table.js";
-import { type Beast2DecodeOptions, type PlatformDecodeContext, buildPlatformContext, checkDecodeType, describeNoIrValue, finishDecodedFunction, irTypeValue } from "../shared.js";
+import { type Beast2DecodeOptions, type DecodeLimits, type PlatformDecodeContext, buildPlatformContext, checkDecodeType, decodeLimitsOf, describeNoIrValue, finishDecodedFunction, irTypeValue } from "../shared.js";
 
 // v4: EastTypeType values are encoded as regular variants (no special type-table-index encoding).
 // This ensures uniform encoding across value stream and value table, and simplifies multi-runtime implementations.
@@ -81,6 +81,9 @@ interface DecodeContext extends PlatformDecodeContext {
    *  decodes alike. Cleared around Function capture decoding — a closure
    *  owns its own state. */
   frozen: boolean;
+  /** The limits the decode was given, and the entries read under them; absent
+   *  in a decode given none. */
+  limits?: DecodeLimits | undefined;
 }
 
 // =============================================================================
@@ -589,7 +592,11 @@ function readMutableValueTableSection(reader: BufferReader, ctx: DecodeContext):
   // Two-pass decode: pre-allocate all containers, then fill elements.
   // Each entry is prefixed with varint(byte_length), enabling trivial skip in pass 1.
 
-  // Pass 1: read entry headers, pre-allocate empty containers, skip element data by byte length
+  // Pass 1: read entry headers, pre-allocate empty containers, skip element data by byte length.
+  // Under limits, the table's rows and each collection's count are held to them
+  // before anything is allocated.
+  const limits = ctx.limits;
+  if (limits !== undefined) limits.table(entryCount, "containers");
   const entryOffsets: number[] = new Array(entryCount);
   const entryLengths: number[] = new Array(entryCount);
 
@@ -600,8 +607,9 @@ function readMutableValueTableSection(reader: BufferReader, ctx: DecodeContext):
 
     switch (kindTag) {
       case TAG_ARRAY: {
-        reader.readVarint(); // elem type idx (skip)
+        const elemIdx = reader.readVarint();
         const count = reader.readVarint();
+        if (limits !== undefined) limits.admit(count, count, () => variant("Array", ctx.typeTable[elemIdx]!) as EastTypeValue);
         ctx.mutableValues.push(new Array(count));
         break;
       }
@@ -614,14 +622,18 @@ function readMutableValueTableSection(reader: BufferReader, ctx: DecodeContext):
         // than east-c, whose btrees always sort. That broke cross-runtime
         // byte parity, and with it content-addressing.
         const setElemIdx = reader.readVarint();
-        reader.readVarint(); // count (skip — SortedSet doesn't pre-allocate)
+        const count = reader.readVarint(); // SortedSet doesn't pre-allocate
+        if (limits !== undefined) limits.admit(count, count, () => variant("Set", ctx.typeTable[setElemIdx]!) as EastTypeValue);
         ctx.mutableValues.push(new SortedSet<any>(undefined, compareFor(ctx.typeTable[setElemIdx]!)));
         break;
       }
       case TAG_DICT: {
         const dictKeyIdx = reader.readVarint();
-        reader.readVarint(); // val type idx (skip)
-        reader.readVarint(); // count (skip)
+        const dictValIdx = reader.readVarint();
+        const count = reader.readVarint();
+        if (limits !== undefined) {
+          limits.admit(count, count, () => variant("Dict", { key: ctx.typeTable[dictKeyIdx]!, value: ctx.typeTable[dictValIdx]! }) as EastTypeValue);
+        }
         ctx.mutableValues.push(new SortedMap<any, any>(undefined, compareFor(ctx.typeTable[dictKeyIdx]!)));
         break;
       }
@@ -857,10 +869,11 @@ export function decodeBeast2V4For(type: EastTypeValue | EastType, options?: Beas
   return (data: Uint8Array) => {
     verifyMagic(data);
 
+    const limits = decodeLimitsOf(options);
     const reader = new BufferReader(data, MAGIC_BYTES.length);
     const { rootType, typeTable } = readTypeTableSection(reader);
     checkDecodeType(rootType, typeValue);
-    const stringTable = readStringTableSection(reader);
+    const stringTable = readStringTableSection(reader, limits);
     const sourceMap = readSourceMapSection(reader, stringTable);
 
     const ctx: DecodeContext = {
@@ -870,6 +883,7 @@ export function decodeBeast2V4For(type: EastTypeValue | EastType, options?: Beas
       sourceMap,
       frozen: options?.frozen ?? false,
       ...platformCtx,
+      limits,
     };
     readMutableValueTableSection(reader, ctx);
     const value = valueDecoder(reader, ctx);
@@ -946,9 +960,10 @@ export function readBeast2V4Type(data: Uint8Array): EastTypeValue {
 export function decodeBeast2V4(data: Uint8Array, options?: Beast2DecodeOptions): { type: EastTypeValue; value: any } {
   verifyMagic(data);
 
+  const limits = decodeLimitsOf(options);
   const reader = new BufferReader(data, MAGIC_BYTES.length);
   const { rootType, typeTable } = readTypeTableSection(reader);
-  const stringTable = readStringTableSection(reader);
+  const stringTable = readStringTableSection(reader, limits);
   const sourceMap = readSourceMapSection(reader, stringTable);
 
   const valueDecoder = buildDecoder(rootType);
@@ -959,6 +974,7 @@ export function decodeBeast2V4(data: Uint8Array, options?: Beast2DecodeOptions):
     sourceMap,
     frozen: options?.frozen ?? false,
     ...buildPlatformContext(options),
+    limits,
   };
   readMutableValueTableSection(reader, ctx);
   const value = valueDecoder(reader, ctx);

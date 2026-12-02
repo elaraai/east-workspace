@@ -13,10 +13,13 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { decodeBeast2For, encodeBeast2For, equalFor, none, some, variant, type EastType, type ValueTypeOf } from '@elaraai/east';
 import {
-  DATASET_BATCH_BODY_MAX, DatasetBatchBodyError, decodeDatasetBatchBody, DatasetFindKeysAnswerType, DatasetFindKeysRequestType, DatasetPlaceRequestType, DatasetPlaceAnswerType, DatasetRowsRequestType,
-  DatasetRunsRequestType, DatasetWithinAnswerType, DatasetWithinRequestType,
+  decodeBeast2For, encodeBeast2For, equalFor, none, readBeast2LogicalBytes, some, variant, type EastType, type ValueTypeOf,
+} from '@elaraai/east';
+import {
+  DATASET_BATCH_BODY_MAX, DATASET_BATCH_MAX, DATASET_BATCH_REQUESTS, DatasetBatchBodyError, decodeDatasetBatchBody, DatasetFindKeysAnswerType,
+  DatasetFindKeysRequestType, DatasetPlaceRequestType, DatasetPlaceAnswerType, DatasetRowsRequestType, DatasetRunsRequestType,
+  DatasetWithinAnswerType, DatasetWithinRequestType, type DatasetBatch,
 } from './dataset-batch.js';
 
 /** Encodes a value, decodes it again, and holds the two equal as East decides. */
@@ -24,6 +27,68 @@ function roundTrips<T extends EastType>(type: T, value: ValueTypeOf<T>, what: st
   const bytes = encodeBeast2For(type)(value);
   assert.ok(equalFor(type)(decodeBeast2For(type)(bytes), value), what);
 }
+
+/** The refusal a decode throws: which it is, and its words. */
+function refusal(decode: () => unknown): { refusal: string; message: string } {
+  try {
+    decode();
+  } catch (err) {
+    assert.ok(err instanceof DatasetBatchBodyError, `expected a DatasetBatchBodyError, got ${String(err)}`);
+    return { refusal: err.refusal, message: err.message };
+  }
+  assert.fail('the body was decoded');
+}
+
+/** A varint's bytes. */
+function varint(n: number): number[] {
+  const out: number[] = [];
+  while (n >= 0x80) {
+    out.push((n % 0x80) | 0x80);
+    n = Math.floor(n / 0x80);
+  }
+  out.push(n);
+  return out;
+}
+
+/**
+ * A v5 body of a batch's request type whose one frame holds `logical` as
+ * given: the header an encoding of the batch's `empty` value writes, then a
+ * frame of the bytes, uncompressed — what a writer of its own makes.
+ */
+function crafted(batch: DatasetBatch, empty: unknown, logical: readonly number[]): Uint8Array {
+  const plain = encodeBeast2For(DATASET_BATCH_REQUESTS[batch].type as EastType, { codec: 'none' })(empty as never);
+  const n = readBeast2LogicalBytes(plain);
+  const frame = [0, ...varint(n), ...varint(n)].length + n;
+  assert.deepEqual([...plain.subarray(plain.length - frame, plain.length - n)], [0, ...varint(n), ...varint(n)], 'the encoding ends in its one frame');
+  return Uint8Array.from([...plain.subarray(0, plain.length - frame), 0, ...varint(logical.length), ...varint(logical.length), ...logical]);
+}
+
+/** `n` runs, each of one row. */
+const runsOf = (n: number) => Array.from({ length: n }, (_, i) => ({ row: BigInt(i), count: 1n }));
+/** `n` key literals. */
+const keyLiterals = (n: number) => Array.from({ length: n }, (_, i) => `"p-${i}"`);
+const searchesOf = (n: number) => Array.from({ length: n }, () => ({ key: some('"a"'), prefix: none, fields: none, from: none, to: none }));
+
+/**
+ * Each list a batch's body names whose refusal past {@link DATASET_BATCH_MAX}
+ * the handler words, a body of it with `n` entries, and those words.
+ */
+const LISTS: readonly { batch: DatasetBatch; what: string; body: (n: number) => unknown; words: (n: number) => string }[] = [
+  { batch: 'findKeys', what: 'key searches', body: (n) => ({ queries: searchesOf(n) }),
+    words: (n) => `A batch of key searches takes at most 10000 queries; this one has ${n}` },
+  { batch: 'rows', what: 'rows by key', body: (n) => variant('keys', keyLiterals(n)),
+    words: (n) => `A read of rows by key takes at most 10000 keys; this one has ${n}` },
+  { batch: 'rows', what: 'rows by runs', body: (n) => variant('keysOf', { path: [variant('field', 'records')], index: 'by_hall', hash: 'a'.repeat(64), runs: runsOf(n) }),
+    words: (n) => `A read of rows by runs takes at most 10000 runs; this one has ${n}` },
+  { batch: 'runs', what: 'runs', body: (n) => ({ runs: runsOf(n) }),
+    words: (n) => `A read of runs takes at most 10000 runs; this one has ${n}` },
+  { batch: 'place', what: 'a placement', body: (n) => ({ index: 'by_due', runs: runsOf(n), offset: none, limit: none }),
+    words: (n) => `A placement takes at most 10000 runs; this one has ${n}` },
+  { batch: 'within', what: 'a membership read\'s runs', body: (n) => ({ index: 'by_hall', runs: runsOf(n), keys: [] }),
+    words: (n) => `A membership read takes at most 10000 runs; this one has ${n}` },
+  { batch: 'within', what: 'a membership read\'s keys', body: (n) => ({ index: 'by_hall', runs: [], keys: keyLiterals(n) }),
+    words: (n) => `A membership read takes at most 10000 keys; this one has ${n}` },
+];
 
 describe('the batch reads\' bodies and answers', () => {
   it('a body of each batch decodes as it was encoded', () => {
@@ -79,16 +144,6 @@ describe('the batch reads\' bodies and answers', () => {
     const decoded = decodeDatasetBatchBody('rows', encodeBeast2For(DatasetRowsRequestType)(keysOf));
     assert.ok(equalFor(DatasetRowsRequestType)(decoded, keysOf), 'a host reads the record a keysOf names as the route does');
 
-    /** The refusal a decode throws: which it is, and its words. */
-    const refusal = (decode: () => unknown): { refusal: string; message: string } => {
-      try {
-        decode();
-      } catch (err) {
-        assert.ok(err instanceof DatasetBatchBodyError, `expected a DatasetBatchBodyError, got ${String(err)}`);
-        return { refusal: err.refusal, message: err.message };
-      }
-      assert.fail('the body was decoded');
-    };
     // One letter repeated: small on the wire, past the cap once inflated.
     const bomb = encodeBeast2For(DatasetRowsRequestType)(variant('keys', ['x'.repeat(DATASET_BATCH_BODY_MAX)]));
     assert.ok(bomb.byteLength < DATASET_BATCH_BODY_MAX / 16);
@@ -107,5 +162,81 @@ describe('the batch reads\' bodies and answers', () => {
       assert.equal(refused.refusal, 'not_beast2', what);
       assert.match(refused.message, /^The body is not beast2 of DatasetRowsRequestType: /, what);
     }
+  });
+});
+
+/**
+ * Each list as {@link crafted} lays it out: `n` entries declared and one given,
+ * then the rest of the body, so a body of `n` 1 decodes and one of a million
+ * holds a few bytes.
+ */
+const LAID_OUT: readonly { batch: DatasetBatch; what: string; logical: (n: number) => number[] }[] = [
+  // A search by the whole key '"a"', naming none of the other forms.
+  { batch: 'findKeys', what: 'key searches', logical: (n) => [0, ...varint(n), 1, 3, 0x22, 0x61, 0x22, 0, 0, 0, 0, 0] },
+  { batch: 'rows', what: 'rows by key', logical: (n) => [0, 0, ...varint(n), 1, 0x61, 0] },
+  // A path of one field, an index 'i', a hash 'h', and one run [1, 1].
+  { batch: 'rows', what: 'rows by runs', logical: (n) => [1, 0, 1, 0, 1, 0x72, 0, 1, 0x69, 1, 0x68, 0, ...varint(n), 2, 2, 0] },
+  { batch: 'runs', what: 'runs', logical: (n) => [0, ...varint(n), 2, 2, 0] },
+  { batch: 'place', what: 'a placement', logical: (n) => [1, 0x69, 0, ...varint(n), 2, 2, 0, 0, 0] },
+  { batch: 'within', what: 'a membership read\'s runs', logical: (n) => [1, 0x69, 0, ...varint(n), 2, 2, 0, 0, 0] },
+  { batch: 'within', what: 'a membership read\'s keys', logical: (n) => [1, 0x69, 0, 0, 0, ...varint(n), 1, 0x61, 0] },
+];
+
+describe('a batch\'s body is held to its batch\'s limits as it is decoded', () => {
+  it('every batch holds each list of its body to the batch maximum, 10,000', () => {
+    for (const batch of Object.keys(DATASET_BATCH_REQUESTS) as DatasetBatch[]) {
+      assert.equal(DATASET_BATCH_REQUESTS[batch].limits.maxEntries, DATASET_BATCH_MAX, batch);
+    }
+    assert.equal(DATASET_BATCH_MAX, 10_000);
+  });
+
+  it('a list of the batch maximum is read, and one of an entry more is refused as the handler refuses it, in both containers', () => {
+    for (const { batch, what, body, words } of LISTS) {
+      const type = DATASET_BATCH_REQUESTS[batch].type as EastType;
+      for (const version of [4, 5] as const) {
+        const most = encodeBeast2For(type, { version })(body(DATASET_BATCH_MAX) as never);
+        assert.ok(equalFor(type)(decodeDatasetBatchBody(batch, most), body(DATASET_BATCH_MAX) as never), `${what}, v${version}: the most is read`);
+        const refused = refusal(() => decodeDatasetBatchBody(batch, encodeBeast2For(type, { version })(body(DATASET_BATCH_MAX + 1) as never)));
+        assert.deepEqual(refused, { refusal: 'too_many', message: words(DATASET_BATCH_MAX + 1) }, `${what}, v${version}`);
+      }
+    }
+  });
+
+  it('a list declaring a million entries is refused as its count is read: the body holds one, so none was built', () => {
+    for (const { batch, what, logical } of LAID_OUT) {
+      const empty = LISTS.find((l) => l.batch === batch && l.what === what)!;
+      // Laid out with one entry declared, the body decodes: the layout is the type's.
+      const one = decodeDatasetBatchBody(batch, crafted(batch, empty.body(0), logical(1)));
+      assert.ok(one !== undefined, what);
+      const million = crafted(batch, empty.body(0), logical(1_000_000));
+      assert.ok(million.byteLength < 400, `${what}: ${million.byteLength} bytes`);
+      assert.deepEqual(refusal(() => decodeDatasetBatchBody(batch, million)), { refusal: 'too_many', message: empty.words(1_000_000) }, what);
+    }
+  });
+
+  it('a list the handler counts in no words of its own — a search\'s literals, a keysOf path — is refused past the maximum too', () => {
+    // A search whose `from` declares a million literals, holding one.
+    const from = crafted('findKeys', { queries: [] }, [0, 1, 0, 0, 0, 1, 0, ...varint(1_000_000), 0]);
+    assert.deepEqual(refusal(() => decodeDatasetBatchBody('findKeys', from)), {
+      refusal: 'too_many', message: 'The body of a batch of key searches holds a list of 1000000 entries, past the 10000 any list of it holds at most',
+    });
+    // A keysOf path declaring a million segments, holding one.
+    const path = crafted('rows', variant('keys', []), [1, 0, ...varint(1_000_000), 0, 1, 0x72]);
+    assert.deepEqual(refusal(() => decodeDatasetBatchBody('rows', path)), {
+      refusal: 'too_many', message: 'The body of a read of rows holds a list of 1000000 entries, past the 10000 any list of it holds at most',
+    });
+  });
+
+  it('a batch of key searches is held to a search and 32 literals for each, in all', () => {
+    const searches = (leaves: number) => ({
+      queries: Array.from({ length: DATASET_BATCH_MAX }, () => ({
+        key: none, prefix: none, fields: none, from: some(new Array<string>(leaves).fill('')), to: some(new Array<string>(leaves).fill('')),
+      })),
+    });
+    const most = decodeDatasetBatchBody('findKeys', encodeBeast2For(DatasetFindKeysRequestType)(searches(16)));
+    assert.equal(most.queries.length, DATASET_BATCH_MAX);
+    const refused = refusal(() => decodeDatasetBatchBody('findKeys', encodeBeast2For(DatasetFindKeysRequestType)(searches(17))));
+    assert.equal(refused.refusal, 'too_many');
+    assert.match(refused.message, /^The body of a batch of key searches holds at least \d+ entries in all, past the 330000 it holds at most: split it into smaller batches$/);
   });
 });

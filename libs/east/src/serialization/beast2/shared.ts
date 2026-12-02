@@ -31,7 +31,140 @@ export type Beast2DecodeOptions = {
    *  decoded Function values stay mutable — a closure owns its own state.
    *  Defaults to `false`. */
   frozen?: boolean;
+  /** What the decode reads and builds at most, for a reader of a blob someone
+   *  else wrote ({@link Beast2DecodeLimits}). A decode given none reads every
+   *  blob as it always has. */
+  limits?: Beast2DecodeLimits;
 };
+
+/**
+ * What a decode reads and builds at most: the limits a reader sets on a blob
+ * someone else wrote — a request's body, say — so that a few kilobytes on the
+ * wire cannot make it build a value of a gigabyte. Each limit is checked as soon
+ * as the decode reads how much it would build, before it builds it: a blob past
+ * one is refused with a {@link Beast2LimitError}. A limit left out is no limit.
+ *
+ * @remarks
+ * A v5 collection's content is runs, each `varint(n)` and then its `n`
+ * entries, so a run is held to the limits as its count is read. A v4 container
+ * lists its containers, each with its count, and its strings in tables before
+ * its value, and allocates them as it reads them, so each container's count is
+ * held to {@link maxEntries} and added to the total as its table is read, and
+ * each table — its containers, its strings — holds at most
+ * {@link maxTotalEntries} rows.
+ */
+export type Beast2DecodeLimits = {
+  /** The most entries any one Array, Set or Dict may hold: a Dict's entries
+   *  are its pairs. */
+  maxEntries?: number;
+  /** The most entries every Array, Set and Dict of the value may hold
+   *  together. */
+  maxTotalEntries?: number;
+};
+
+/**
+ * Thrown by a decode whose blob passes a limit it was given
+ * ({@link Beast2DecodeLimits}), before the decode builds what is past it.
+ */
+export class Beast2LimitError extends Error {
+  /** The limit the blob passes. */
+  readonly limit: keyof Beast2DecodeLimits;
+  /** How much the decode had read when it refused: the entries one collection
+   *  holds by then (`maxEntries`), or the entries in all (`maxTotalEntries`). A
+   *  collection whose content is several runs holds at least so many. */
+  readonly count: number;
+  /** The collection's type, for `maxEntries`; `null` for the others. */
+  readonly type: EastTypeValue | null;
+
+  /**
+   * @param limit - the limit the blob passes
+   * @param count - how much the decode had read
+   * @param type - the collection's type, for `maxEntries`
+   * @param message - the refusal's words
+   */
+  constructor(limit: keyof Beast2DecodeLimits, count: number, type: EastTypeValue | null, message: string) {
+    super(message);
+    this.name = "Beast2LimitError";
+    this.limit = limit;
+    this.count = count;
+    this.type = type;
+  }
+}
+
+/**
+ * One decode's limits, and the entries it has read under them: a decode given
+ * limits makes one, and a decode given none makes none, so its only cost to
+ * the latter is the check that there is none.
+ *
+ * @internal
+ */
+export class DecodeLimits {
+  readonly maxEntries: number;
+  readonly maxTotalEntries: number;
+  /** The entries read so far, in all. */
+  private total = 0;
+
+  /** @param limits - the limits a decode was given */
+  constructor(limits: Beast2DecodeLimits) {
+    this.maxEntries = limitOf(limits.maxEntries, "maxEntries");
+    this.maxTotalEntries = limitOf(limits.maxTotalEntries, "maxTotalEntries");
+  }
+
+  /**
+   * Reads `added` more entries into a collection that then holds `held`.
+   *
+   * @param held - the entries the collection holds once they are read
+   * @param added - the entries read
+   * @param type - the collection's type, or what makes it, for a refusal
+   * @throws {Beast2LimitError} When the collection then holds more than
+   *   `maxEntries`, or the value more than `maxTotalEntries`
+   */
+  admit(held: number, added: number, type: EastTypeValue | (() => EastTypeValue)): void {
+    if (held > this.maxEntries) {
+      const collection = typeof type === "function" ? type() : type;
+      throw new Beast2LimitError("maxEntries", held, collection,
+        `beast2: a ${printTypeValue(collection)} holds ${held} entries, past the ${this.maxEntries} this decode reads into one collection`);
+    }
+    this.total += added;
+    if (this.total > this.maxTotalEntries) {
+      throw new Beast2LimitError("maxTotalEntries", this.total, null,
+        `beast2: the value holds ${this.total} entries, past the ${this.maxTotalEntries} this decode reads in all`);
+    }
+  }
+
+  /**
+   * Holds one of a v4 container's tables — its containers, its strings — to
+   * `maxTotalEntries` rows, before the decode allocates them.
+   *
+   * @param rows - the rows the table declares
+   * @param what - what its rows are, for a refusal
+   * @throws {Beast2LimitError} When it declares more than `maxTotalEntries`
+   */
+  table(rows: number, what: string): void {
+    if (rows > this.maxTotalEntries) {
+      throw new Beast2LimitError("maxTotalEntries", rows, null,
+        `beast2 v4: the container lists ${rows} ${what}, past the ${this.maxTotalEntries} entries this decode reads in all`);
+    }
+  }
+}
+
+/** A limit as given: a whole number at least 0, or no limit when left out. */
+function limitOf(limit: number | undefined, name: string): number {
+  if (limit === undefined) return Infinity;
+  if (!Number.isSafeInteger(limit) || limit < 0) throw new RangeError(`beast2: the decode limit ${name} must be a whole number at least 0, got ${limit}`);
+  return limit;
+}
+
+/**
+ * A decode's limits, or `undefined` when it was given none.
+ *
+ * @param options - the decode's options
+ * @returns its limits, fresh for this decode
+ * @internal
+ */
+export function decodeLimitsOf(options: Beast2DecodeOptions | undefined): DecodeLimits | undefined {
+  return options?.limits === undefined ? undefined : new DecodeLimits(options.limits);
+}
 
 /** The IRType schema as an EastTypeValue — module-level singleton shared by
  *  the function encoders/decoders of both codec versions. */
