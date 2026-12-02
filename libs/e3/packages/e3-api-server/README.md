@@ -399,6 +399,27 @@ app.route('/api/repos/:repo/workspaces/:ws/datasets', createDatasetRoutes(storag
 }));
 ```
 
+A host whose requests have a time limit gives the batch reads a deadline under
+it too, `batchDeadlineMs`, counted from the request's start; unset, as on this
+server and in e3-web, a batch reads all it is asked. Past it no segment read
+starts. A read of rows, of runs or a placement answers the entries the segments
+it read reach — `X-Page-Count`, or `placed`, short of what it asked, as a
+page's bounds cut it — and the client asks again for the rest; a key search
+(`findKeys`) or a membership read (`within`) that needs a segment it left
+unread, or a read that reached nothing, answers 503 `timed_out`, which
+e3-api-client asks again by itself. What it read is kept with the decoded
+segments either way, so the next request reads on from there — while they fit
+in what the server keeps: a batch of more segments than that may be cut short
+each time it is asked. The reads in flight at the deadline still land, at most
+eight, each one store read and one walk, so a host sets the deadline under its
+limit by that.
+
+```typescript
+app.route('/api/repos/:repo/workspaces/:ws/datasets', createDatasetRoutes(storage, getRepoPath, transferBackend, {
+  batchDeadlineMs: 20_000,  // under a 30 s gateway, less the reads in flight at it landing
+}));
+```
+
 ## API Endpoints
 
 All endpoints are prefixed with `/api/repos/:repo` where `:repo` is:

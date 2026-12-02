@@ -16,7 +16,8 @@
  * rows, never every row the segment holds.
  *
  * The routes read the segments a request touches here, several at a time,
- * each once, and each is kept by its content hash, bounded by its weight: the
+ * each once — a batch read starting none past its deadline — and each is kept
+ * by its content hash, bounded by its weight: the
  * bytes it holds its rows in, which is a fraction of what the rows weigh
  * built. So a pan, a repeated window or a second search of the same segment
  * fetches and walks nothing. A segment two requests ask for at once is read
@@ -355,23 +356,57 @@ async function decodedSegment(
  * read once, {@link SEGMENT_READ_CONCURRENCY} at a time, through the kept
  * segments.
  *
+ * @remarks
+ * Given a deadline (#1836), no read starts once it has passed: those started
+ * before it land, and are kept, and the answer holds only the segments read.
+ * The segments are then read in the order `indices` first names them, so what
+ * is read before the deadline is what the caller needs first. Without one,
+ * every segment is read, in the collection's order.
+ *
  * @param storage - The backend the collection is read through
  * @param repo - The repository it is in
  * @param segments - The opened collection
  * @param indices - The segments, in any order, repeats and all
+ * @param deadline - When no read may start, on `Date.now()`'s clock, if any
  * @returns Each segment's rows, by its index
  * @throws {SegmentCorruptError} When a segment does not hold what its manifest
  *   says of it
  */
 export async function decodedSegments(
-  storage: StorageBackend, repo: string, segments: DatasetSegments, indices: Iterable<number>,
+  storage: StorageBackend, repo: string, segments: DatasetSegments, indices: Iterable<number>, deadline?: number,
 ): Promise<Map<number, DecodedSegment>> {
-  const wanted = [...new Set(indices)].sort((a, b) => a - b);
+  const named = [...new Set(indices)];
+  const wanted = deadline === undefined ? named.sort((a, b) => a - b) : named;
   const out = new Map<number, DecodedSegment>();
   await eachAtMost(wanted, SEGMENT_READ_CONCURRENCY, async (i) => {
+    if (pastDeadline(deadline)) return;
     out.set(i, await decodedSegment(storage, repo, segments, i));
   });
   return out;
+}
+
+/**
+ * Whether a batch read's deadline has passed (#1836).
+ *
+ * @param deadline - The deadline, on `Date.now()`'s clock; none when undefined
+ * @returns Whether it is given and passed
+ */
+export function pastDeadline(deadline: number | undefined): boolean {
+  return deadline !== undefined && Date.now() >= deadline;
+}
+
+/**
+ * A batch read whose deadline passed before it read what its answer needs
+ * (#1836): a search's every bound, a membership read's every run, or the first
+ * row of any other. A route answers it 503 `timed_out`. What the read did walk
+ * is kept with the decoded segments, so the same read asked again reads only
+ * the rest.
+ */
+export class DeadlinePassedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'DeadlinePassedError';
+  }
 }
 
 /**
