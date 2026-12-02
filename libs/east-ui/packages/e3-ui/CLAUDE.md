@@ -51,6 +51,23 @@ Allocation, the Calendar, the Flowchart, the Plan, the Record, the Roster, the
 Schematic and the Sheet take it; the Calendar's `calendarAutosave` example
 reads it from an input.
 
+A builder whose toolbar searches its records takes `searchRecords` (#1885):
+whether the toolbar holds Search Records — the Schematic's Find, the
+Flowchart's Find state — taken as `autosave` is, a
+`SubtypeExprOrValue<BooleanType>` (the Schematic's and the Flowchart's a plain
+boolean too), on when left out, so every page built before reads as it did.
+Its payload carries the Boolean beside `autosave`: in the settings of the
+Plan, the Calendar, the Roster and the Allocation, beside it at the top of the
+Schematic's and the Flowchart's. Off, the box is drawn at no width, a phone's
+included, nothing of the search is read or asked of e3, and every other item
+of the toolbar stands where it stands with nothing to search; Issues' Go to
+issue and the Plan's own key search over `data` are not Search Records, and
+stay. The Allocation, the Calendar, the Flowchart, the Plan, the Roster and the
+Schematic take it, each with an example that leaves it out
+(`allocationNoSearchRecords`, `calendarNoSearchRecords`,
+`flowchartNoSearchRecords`, `planNoSearchRecords`, `rosterNoSearchRecords`,
+`schematicNoSearchRecords`), a copy of the example it is left out of.
+
 ### Bind data and Slice as Plan does
 
 Bind editable records with their mutation doors inside `Reactive`. Resources,

@@ -644,6 +644,23 @@ popover its icon opens — so the history and Save stay in the row (the shared
 key search's rule, east-ui-components' `foldsLast` and `keep`, ruled 26 Oct
 2026, "Find folds").
 
+An author may leave Search Records out (`searchRecords={false}`, #1885, the
+payload's Boolean): the Plan, the Calendar, the Roster, the Allocation, the
+Schematic and the Flowchart then hand their `find.ts` nothing to seek — no
+source, no kind, no one, no state — and no hidden pick of its own (the
+Calendar's `HideSources` over none, the Roster's people's part none), so the
+shared key search has no item, at any width, a phone's included, and nothing
+of it is read or asked of e3. The row is then what it is with nothing to
+search: its other items in their order and the ladder's and the floor's steps
+as with the box, less the box's own and those that would fold into its View —
+the Schematic's tools and zoom, the Flowchart's orientation and zoom keep
+their places. Issues' Go to issue is not the search's, nor the Plan's own
+key search over rows paged straight from `data`: both stay. Every builder runs
+the three checks of `shared/search-left-out.test-utils.ts` in its own
+`search-records.dom.test.tsx` (the Plan's `plan/frame/plan-search-records.dom.test.tsx`),
+on e3, at a desktop's width, the row's floor and a phone's, each proved to
+fail with the builder's gate taken out.
+
 Calendar preserves overlap `[from, to)`, including carry-in events, whole-window
 spans, overnight/multi-day events and instants at the lower boundary, once by
 primary identity. Reuse Schedule's record-window adapter and declared interval

@@ -2148,3 +2148,18 @@ Each wire changed under this rule, with the kind it is.
   with it: a deploy resets an input that holds one to its package's value, and
   refuses a record that holds one until the record declares the migration that
   carries it across, as with any record whose type an application changes.
+- **e3-ui's builders say whether their toolbar holds Search Records (#1885)** —
+  package-borne. Six payloads gain `searchRecords`, a Boolean, beside
+  `autosave`: the Plan's settings (`PlanSettingsType`) and the Calendar's
+  (`CalendarSettingsType`) after `autosave`, the Roster's settings
+  (`RosterPayloadType`'s `settings`) after `peopleBands`, the Allocation's
+  (`AllocationSettingsType`) after `weekStart`, and the Schematic's and the
+  Flowchart's payloads (`SchematicPayloadType`, `FlowchartPayloadType`) after
+  `autosave`. A tag left without the prop writes `true`, so a page's source
+  builds what it drew before and needs no change. They travel in the `Plan`,
+  `Calendar`, `Roster`, `Allocation`, `Schematic` and `Flowchart` extensions'
+  payloads, so a UI value encoded under either type does not decode under the
+  other: packages are re-exported, and the dataflow computes each UI task's
+  output again under the new type. A UI task's output is not stored state, no
+  browser keeps a payload, and an application's records keep their types, so
+  no repository upgrade step ships with it.
