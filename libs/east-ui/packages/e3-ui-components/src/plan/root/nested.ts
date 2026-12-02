@@ -76,14 +76,14 @@
 
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
-    ArrayType, BlobType, FloatType, IntegerType, SortedMap, StringType, applyFor, compareFor, encodeBeast2For, equalFor, equivalentFor, none, printFor, some,
-    variant,
+    ArrayType, BlobType, FloatType, IntegerType, SortedMap, SortedSet, StringType, applyFor, compareFor, encodeBeast2For, equalFor, equivalentFor, none,
+    printFor, some, variant,
     type EastType, type StructType, type ValueTypeOf, type option,
 } from "@elaraai/east";
 import type { SeekQueryType } from "@elaraai/east-ui";
 import { levelRuns, summaryRun, tileNext, type RecordTile } from "@elaraai/east-ui/internal";
 import { nestedPathCases, nestedPathValue, nestedSpanName } from "@elaraai/e3-types";
-import { Plan, PlanNestedShadingType, PlanNestedType, SCHEDULE_EVENT_CAP } from "@elaraai/e3-ui/internal";
+import { Plan, PlanNestedShadingType, PlanNestedType, SCHEDULE_EVENT_CAP, type PlanFoldsType } from "@elaraai/e3-ui/internal";
 import { useSliceReactivity, useTrackedEvaluation } from "@elaraai/east-ui-components";
 import { getStore, recordSliceBatchesAsked, windowedSourceOf } from "@elaraai/east-ui-components/internal";
 import { indexedBindingOf, type IndexedBindingRead } from "../../platform/indexed-paged.js";
@@ -93,15 +93,16 @@ import type { EditSession } from "@elaraai/east-ui-components";
 import { SCHEDULE_CELL_BLOCK, dividingTiles, wantedBlocks, type ScheduleCellBucket, type ScheduleCellTravel } from "../../shared/schedule/cells.js";
 import { scheduleSpansKept } from "../../shared/schedule/kept-spans.js";
 import {
-    pinnedRows, type PlanParentSubtotal, type PlanParentSubtotals, type PlanRootValue, type PlanRowIndex, type PlanRowValue, type PlanWireBlock,
+    pinnedRows, rowIdOfKey, type PlanParentSubtotal, type PlanParentSubtotals, type PlanRootValue, type PlanRowIndex, type PlanRowValue, type PlanWireBlock,
 } from "../model.js";
 import type { PlanResolution, PlanScale } from "../scale.js";
 import type { PlanPagedSourceValue } from "../use-plan-paging.js";
 import { pagedSourceEquivalent } from "../controller/paging.js";
+import type { PlanFolds } from "../controller/index.js";
 import { bucketsOver } from "./cells.js";
 import { eventReadRange } from "./events.js";
 import {
-    NestedMovedSteps, nestedPatched, nestedRefillPlan, nestedWindowIndex, type PlanNestedMoved, type PlanNestedWindowIndex,
+    NestedMovedSteps, nestedGrafted, nestedPatched, nestedRefillPlan, nestedWindowIndex, type PlanNestedMoved, type PlanNestedWindowIndex,
 } from "./nested-refill.js";
 import { noteRefilled, ownRefresh, ownSnapshot, trimKept, usePagedRoots, usePagedWrapper } from "./wrapped-source.js";
 
@@ -1525,8 +1526,14 @@ function sameSpanRead(a: PlanNestedSpanRead, b: PlanNestedSpanRead): boolean {
  * and moved with every drag. While a read again is in flight it is the last
  * read, so the horizon and its bars hold still until the new one lands.
  *
+ * The series shown are those the rows held are of; over lean rows whose series
+ * make their rows a level at a time (the seam's `lazy`, #1847), whose rows
+ * beneath a folded row are not made, those the seam says the canvas shows
+ * (`lazy.series`, a tracked read of what the viewer hides), so a series whose
+ * rows all stand beneath folded rows is counted still.
+ *
  * @param seam - The root's seam
- * @param index - Every row the canvas holds: its rows' series are the ones shown
+ * @param index - Every row the canvas holds: its rows' series are the ones shown, where the seam does not say them
  * @returns The span's read; {@link SPAN_READING} while the first read is in flight; undefined where no collection holds
  *   an item, or the index keeps the record's totals at no period
  */
@@ -1537,10 +1544,15 @@ export function usePlanNestedSpan(seam: PlanNestedValue, index: PlanRowIndex): P
         for (const use of seam.uses) out.set(placeKey(use.place), use.place);
         return [...out.values()];
     }, [seam]);
+    // The series the canvas shows, as the seam says them where it makes its rows a level at a time (#1847).
+    const lazy = seam.lazy.type === "some" ? seam.lazy.value : undefined;
+    const readShown = useCallback(() => (lazy === undefined ? undefined : [...lazy.series()]), [lazy]);
+    const { result: shownRead } = useTrackedEvaluation(readShown);
     // The places the shown series read, printed as their key: what the bars count.
     const shownKey = useMemo(() => {
         const series = new Set<string>();
-        for (const row of index.byKey.values()) if (row.id.type === "entry") series.add(row.id.value.series);
+        if (shownRead.ok && shownRead.value !== undefined) for (const key of shownRead.value) series.add(key);
+        else for (const row of index.byKey.values()) if (row.id.type === "entry") series.add(row.id.value.series);
         // In the uses' own order, which a seam keeps: the same places print the same key.
         const keys: string[] = [];
         for (const use of seam.uses) {
@@ -1548,7 +1560,7 @@ export function usePlanNestedSpan(seam: PlanNestedValue, index: PlanRowIndex): P
             if (series.has(use.series) && !keys.includes(key)) keys.push(key);
         }
         return keys.join("\u0002");
-    }, [seam, index]);
+    }, [seam, index, shownRead]);
     const shown = useMemo(() => new Set(shownKey === "" ? [] : shownKey.split("\u0002")), [shownKey]);
     // The periods the index keeps the record's totals at, finest first: the span is read by the finest.
     const periods = useMemo(() => {
@@ -1737,9 +1749,10 @@ const sameText = (a: string | undefined, b: string | undefined): boolean => (a =
 type NestedSource = PlanPagedSourceValue;
 
 /**
- * What a window was made under (#1438): everything its rows are made from but the cells and the shading — the seam, the
- * source under the wrapper, its revision and narrowing, the drafted rows and the rows read whole, and which series the
- * viewer shows, as the store holds it when the window is asked.
+ * What a window was made under (#1438): everything its rows are made from but the cells, the shading and the folds —
+ * the seam, the source under the wrapper, its revision and narrowing, the drafted rows and the rows read whole, which
+ * series the viewer shows, as the store holds it when the window is asked, and whether its rows were made under the
+ * page's folds (#1847).
  */
 interface NestedUnder {
     readonly seam: PlanNestedValue;
@@ -1750,13 +1763,14 @@ interface NestedUnder {
     readonly rows: object;
     readonly whole: string;
     readonly picked: number;
+    readonly lazy: boolean;
 }
 
 /** Whether a window made under one may be patched under another: the same in all of it, the source deriving the same rows. */
 function sameUnder(a: NestedUnder, b: NestedUnder): boolean {
     const sources = a.src === undefined || b.src === undefined ? a.src === b.src : Object.is(a.src, b.src) || pagedSourceEquivalent(a.src, b.src);
     return Object.is(a.seam, b.seam) && sources && sameText(a.revision, b.revision) && sameText(a.query, b.query) && a.version === b.version
-        && Object.is(a.rows, b.rows) && stringEqual(a.whole, b.whole) && a.picked === b.picked;
+        && Object.is(a.rows, b.rows) && stringEqual(a.whole, b.whole) && a.picked === b.picked && a.lazy === b.lazy;
 }
 
 /** A window the wrapper made, what it was made under, the stamp of the read it was made at, and its rows' index once made. */
@@ -1767,10 +1781,18 @@ interface NestedKept {
     /** Its offset, as East prints it: what the reader names a window it holds by. */
     readonly offset: string;
     index: PlanNestedWindowIndex | undefined;
+    /** The folds its rows were made under, where the seam's `lazy` made them (#1847); `undefined` where its `rows` did. */
+    readonly folds: PlanFolds | undefined;
+    /** The entries it holds, by their keys — the first key of each row's path — once asked. */
+    entries: ReadonlySet<string> | undefined;
 }
 
-/** How the wrapper made a window: whole through the seam's `rows`, kept as it was, or some of its rows made again. */
-export type PlanNestedPagedHow = "whole" | "kept" | "refilled";
+/** How the wrapper made a window: whole — through the seam's `rows`, or its `lazy` under the folds — kept as it was, some
+ *  of its rows made again, or the rows of the entries a fold moved made again under it (#1847). */
+export type PlanNestedPagedHow = "whole" | "kept" | "refilled" | "grafted";
+
+/** The folds a window's rows are made under, as the seam's `lazy` takes them (#1847). */
+export type PlanNestedFoldsValue = ValueTypeOf<PlanFoldsType>;
 
 /** A window the wrapper handed on, and what it was made from: what a test holds equal to a whole build of the same. */
 export interface PlanNestedPaged {
@@ -1783,6 +1805,11 @@ export interface PlanNestedPaged {
     readonly seam: PlanNestedValue;
     readonly lead: PlanNestedLead;
     readonly rows: ReadonlyMap<string, Uint8Array>;
+    /** The entries whose rows a fold moved made again under it, by their keys, where it did (#1847): none else. */
+    readonly grafted: readonly string[];
+    /** The folds its rows were made under, as the seam's `lazy` takes them (#1847); `undefined` where the seam's `rows` made
+     *  every row. */
+    readonly folds: PlanNestedFoldsValue | undefined;
 }
 
 /**
@@ -1793,6 +1820,73 @@ let pagedProbe: ((paged: PlanNestedPaged) => void) | undefined;
 /** Install (or clear) the test probe of the windows the nested series' wrapper hands on. Test use only. */
 export function setNestedPagedProbe(fn: ((paged: PlanNestedPaged) => void) | undefined): void {
     pagedProbe = fn;
+}
+
+/**
+ * Test-only: every window made whole through the seam's `rows`, whatever the seam offers (#1847) — the twin a Plan's
+ * windows made under the folds are held to. `false` outside tests.
+ */
+let everyRow = false;
+/** Make every window of lean rows through the seam's `rows`, or under the folds again (#1847). Test use only. */
+export function setNestedEveryRow(on: boolean): void {
+    everyRow = on;
+}
+
+/** Expand all, left standing (#1847): a number of levels past any depth a Plan's rows nest to, every one open. */
+export const NESTED_EVERY_LEVEL = 2n ** 32n;
+/** No entry named: a window under the folds made whole. */
+const NO_ENTRIES: readonly string[] = [];
+/** Every entry of a window: the seam's `lazy` asked for the whole of it. */
+const EVERY_ENTRY = new SortedSet<string>([], compareString);
+const rowIdEqual = equalFor(Plan.Types.RowId);
+
+/**
+ * The folds as the seam's `lazy` takes them (#1847): each row the viewer toggled by its key, what Collapse all or Expand
+ * all left standing as the levels it opens — none for Collapse all, {@link NESTED_EVERY_LEVEL} for Expand all — and the
+ * paths the walk steps beneath, by their texts.
+ *
+ * @param folds - The folds, as the controller holds them
+ * @returns Their value
+ */
+function foldsValueOf(folds: PlanFolds): PlanNestedFoldsValue {
+    return {
+        toggled: new SortedMap([...folds.overrides], compareString),
+        standing: folds.standing === undefined ? none : some(folds.standing ? 0n : NESTED_EVERY_LEVEL),
+        through: new SortedSet([...folds.through.keys()], compareString),
+    } as PlanNestedFoldsValue;
+}
+
+/** How many rows some blocks hold. */
+const rowsIn = (blocks: readonly PlanWireBlock[]): number => blocks.reduce((n, block) => n + block.rows.length, 0);
+
+/**
+ * The entries of a window made under the folds whose rows the folds moved (#1847): of each row toggled, folded or
+ * opened since — a toggle added, removed or changed — that the window holds, the entry it stands in; and of each path
+ * the walk steps beneath, or stepped beneath, the entry it stands in where the window holds it. A toggle naming no row
+ * of the window moves nothing here.
+ *
+ * @param kept - The window, and the entries it holds once asked
+ * @param was - The folds it was made under
+ * @param now - The folds now
+ * @returns The entries, by their keys
+ */
+function foldedEntries(kept: NestedKept, was: PlanFolds, now: PlanFolds): ReadonlySet<string> {
+    const entries = kept.entries ??= new Set(kept.blocks.flatMap((block) => block.rows.flatMap((row) => (row.id.type === "entry" && row.id.value.path.length > 0
+        ? [row.id.value.path[0]!] : []))));
+    const out = new Set<string>();
+    if (!Object.is(was.overrides, now.overrides)) {
+        for (const key of new Set([...was.overrides.keys(), ...now.overrides.keys()])) {
+            if (was.overrides.get(key) === now.overrides.get(key)) continue;
+            const id = rowIdOfKey(key);
+            const entry = id?.type === "entry" ? id.value.path[0] : undefined;
+            if (id === undefined || entry === undefined || out.has(entry) || !entries.has(entry)) continue;
+            if (kept.blocks.some((block) => block.rows.some((row) => rowIdEqual(row.id, id)))) out.add(entry);
+        }
+    }
+    for (const [from, to] of [[was.through, now.through], [now.through, was.through]] as const) {
+        for (const [text, path] of from) if (!to.has(text) && path[0] !== undefined && entries.has(path[0])) out.add(path[0]);
+    }
+    return out;
 }
 
 /**
@@ -1824,17 +1918,41 @@ export function setNestedPagedProbe(fn: ((paged: PlanNestedPaged) => void) | und
  * ({@link useDrawnSeam}, #1865): a series' function that moved — a `match` over a value the page's block read — makes
  * each window again, and a page evaluated again over the same values makes none.
  *
+ * Over lean rows whose series make their rows a level at a time (the seam's
+ * `lazy`, #1847), and while the canvas draws its wide layout, a window holds
+ * the rows that show and the rows directly beneath them, made under the page's
+ * folds as the controller holds them ({@link PlanFolds}, read as the window is
+ * asked: a fold moved in an action's batch is seen by the windows that batch
+ * reads again), each window kept with the folds it was made under, and the
+ * folds' version named in the revision. Asked again under the same of
+ * everything else: Collapse all or Expand all left standing anew makes it whole
+ * under them; a row toggled that it holds, or a path the walk steps beneath,
+ * makes the rows of the entries they stand in again alone, put where theirs
+ * stood ({@link nestedGrafted}), every other entry's rows the objects they were
+ * — a graft, which is no refill: rows change places, and the event kinds' join
+ * joins it whole — and then what the cells moved since is made again as above.
+ * What is known to differ from a whole build, and holds: a window let go by
+ * the paging driver keeps the heights of the rows it held, so after Expand all a
+ * band standing for it is as tall as it was until it is read again; a row's
+ * problems (another axis's instants, a repeated id) are found once the row above
+ * it is first opened; and the phone's cards, which walk every row a group nests,
+ * ask the seam's `rows`, as before — a change between the two layouts makes a
+ * window whole again.
+ *
  * @param value - The latest root: its seam draws the windows
  * @param data - Its data-stable twin
  * @param lead - What the reader read; `undefined` before it first lands, or for a root reading no nested series index
  * @param drafted - The session's drafted rows, whole, by id, and their version: each draws in its lean row's place
  * @param readWhole - Rows read whole for the link ends the cells do not hold, by id: each draws whole in its lean
  *   row's place, its runs where their times put them — a drafted row before it
+ * @param folds - What the windows of lean rows are made under, read as a window is asked (the controller's
+ *   {@link PlanFolds}); none, every row is made
  * @returns The two roots the canvas draws
  */
 export function usePlanNestedRoot(value: PlanRootValue, data: PlanRootValue, lead: PlanNestedLead | undefined,
     drafted: { readonly drafts: ReadonlyMap<string, Uint8Array>; readonly version: number } = NOTHING_DRAFTED,
-    readWhole: ReadonlyMap<string, Uint8Array> = NO_ROWS_WHOLE): { value: PlanRootValue; data: PlanRootValue } {
+    readWhole: ReadonlyMap<string, Uint8Array> = NO_ROWS_WHOLE,
+    folds?: () => PlanFolds): { value: PlanRootValue; data: PlanRootValue } {
     // The latest root's seam, held while it is the same by East's equivalence (#1865): a series' function that moved
     // is drawn with, and one evaluated again with nothing moved makes no window again.
     const { seam, count: seams } = useDrawnSeam(value.nested.type === "some" ? value.nested.value : undefined);
@@ -1845,7 +1963,7 @@ export function usePlanNestedRoot(value: PlanRootValue, data: PlanRootValue, lea
     // A pick's series switched on or off names it too: the window function reads which are on as it draws a window.
     const pick = data.pick.type === "some" ? data.pick.value.key : undefined;
     const picked = useSliceReactivity(pick);
-    const wrapped = usePagedWrapper(paged, { lead, seam, seams, rows, version: drafted.version, whole, picked, pick }, (_source, latest) => {
+    const wrapped = usePagedWrapper(paged, { lead, seam, seams, rows, version: drafted.version, whole, picked, pick, folds }, (_source, latest) => {
         // Each window made, by its offset and size, the one asked last at the end: dropped with the wrapper.
         const kept = new Map<string, NestedKept>();
         // Whether a refill that threw has been said: once a wrapper, however many windows it throws for.
@@ -1857,21 +1975,36 @@ export function usePlanNestedRoot(value: PlanRootValue, data: PlanRootValue, lea
             kept.set(at, window);
             trimKept(kept, reading, NESTED_WINDOWS_KEPT);
         };
+        // The folds as the seam's `lazy` takes them, made once a version (#1847).
+        let foldsMade: { readonly of: PlanFolds; readonly value: PlanNestedFoldsValue } | undefined;
+        /** The seam's `lazy` and the folds its rows are made under now, where it makes them so: the seam has it, the wide
+         *  layout draws, and no test asks for every row (#1847). */
+        const underFolds = (l: ReturnType<typeof latest>) => {
+            if (l.seam === undefined || l.seam.lazy.type !== "some" || everyRow) return undefined;
+            const now = l.folds?.();
+            if (now === undefined || !now.wide) return undefined;
+            if (foldsMade?.of !== now) foldsMade = { of: now, value: foldsValueOf(now) };
+            return { lazy: l.seam.lazy.value, folds: now, value: foldsMade.value };
+        };
         return {
             page: (offset, limit) => {
                 const l = latest();
                 if (l.seam === undefined || l.lead === undefined) return none;
                 const now = l.lead;
                 const nested = l.seam;
-                const handed = (how: PlanNestedPagedHow, built: number, blocks: readonly PlanWireBlock[]) => {
-                    pagedProbe?.({ offset, limit, how, built, blocks, seam: nested, lead: now, rows: l.rows });
+                const lazy = underFolds(l);
+                const handed = (how: PlanNestedPagedHow, built: number, blocks: readonly PlanWireBlock[], grafted: readonly string[] = NO_ENTRIES) => {
+                    pagedProbe?.({ offset, limit, how, built, blocks, seam: nested, lead: now, rows: l.rows, grafted, folds: lazy?.value });
                     // A window of lean rows carries no entry: none of them is a row whole, and an edit reads its row whole by key.
                     return some({ rows: blocks as PlanWireBlock[], entries: [] });
                 };
+                // The whole window: every row, or those that stand under the folds.
+                const build = () => (lazy === undefined ? nested.rows(offset, limit, now.cells, l.rows, now.shading)
+                    : lazy.lazy.rows(offset, limit, now.cells, l.rows, now.shading, lazy.value, EVERY_ENTRY));
                 const made = (): ReturnType<NestedSource["page"]> => {
-                    const read = nested.rows(offset, limit, now.cells, l.rows, now.shading);
+                    const read = build();
                     if (read.type !== "some") return none;
-                    return handed("whole", read.value.reduce((n, block) => n + block.rows.length, 0), read.value);
+                    return handed("whole", rowsIn(read.value), read.value);
                 };
                 // A seam whose series cannot make their rows alone makes each window whole, as ever.
                 if (nested.refill.type !== "some") return made();
@@ -1880,26 +2013,50 @@ export function usePlanNestedRoot(value: PlanRootValue, data: PlanRootValue, lea
                 const r = l.src?.revision?.();
                 const under: NestedUnder = {
                     seam: nested, src: l.src, revision: r?.type === "some" ? r.value : undefined, query: l.src?.query?.(), version: l.version,
-                    rows: l.rows, whole: l.whole, picked: l.pick === undefined ? 0 : getStore().getKeyVersion(l.pick),
+                    rows: l.rows, whole: l.whole, picked: l.pick === undefined ? 0 : getStore().getKeyVersion(l.pick), lazy: lazy !== undefined,
                 };
                 const madeWhole = (): ReturnType<NestedSource["page"]> => {
-                    const read = nested.rows(offset, limit, now.cells, l.rows, now.shading);
+                    const read = build();
                     if (read.type !== "some") return none;
-                    keep(at, { under, stamp: now.stamp, blocks: read.value, offset: place, index: undefined });
-                    return handed("whole", read.value.reduce((n, block) => n + block.rows.length, 0), read.value);
+                    keep(at, { under, stamp: now.stamp, blocks: read.value, offset: place, index: undefined, folds: lazy?.folds, entries: undefined });
+                    return handed("whole", rowsIn(read.value), read.value);
                 };
-                const held = kept.get(at);
+                let held = kept.get(at);
                 if (held === undefined || !sameUnder(held.under, under)) return madeWhole();
+                // The folds it was made under moved (#1847): Collapse all or Expand all left standing anew makes it whole; a
+                // row toggled, or a path stepped beneath, makes the rows of the entries it moved again alone, under them now
+                // and with the cells as they stand — what moved in the cells since it was made then made again over them.
+                let grafted = NO_ENTRIES;
+                let graftBuilt = 0;
+                if (lazy !== undefined && held.folds !== undefined && held.folds !== lazy.folds) {
+                    if (held.folds.standing !== lazy.folds.standing) return madeWhole();
+                    const entries = foldedEntries(held, held.folds, lazy.folds);
+                    if (entries.size > 0) {
+                        let read;
+                        try {
+                            read = lazy.lazy.rows(offset, limit, now.cells, l.rows, now.shading, lazy.value, new SortedSet([...entries], compareString));
+                        } catch {
+                            return madeWhole();
+                        }
+                        if (read.type !== "some") return none;
+                        const blocks = nestedGrafted(held.blocks, entries, read.value);
+                        if (blocks === undefined) return madeWhole();
+                        grafted = [...entries];
+                        graftBuilt = rowsIn(read.value);
+                        held = { ...held, blocks, index: blocks === held.blocks ? held.index : undefined, folds: lazy.folds };
+                    } else held = { ...held, folds: lazy.folds };
+                }
+                const how = (other: PlanNestedPagedHow): PlanNestedPagedHow => (grafted.length > 0 ? "grafted" : other);
                 // Every step from the read it was made at to this one, as the reader kept them: the leads between that the
                 // canvas was never handed among them.
                 const moved = now.since(held.stamp);
                 if (moved === undefined) return madeWhole();
                 held.index ??= nestedWindowIndex(held.blocks);
-                const plan = nestedRefillPlan(held.index, moved);
+                const plan = nestedRefillPlan(held.index, moved, lazy !== undefined);
                 if (plan.kind === "whole") return madeWhole();
                 if (plan.kind === "kept") {
                     keep(at, { ...held, stamp: now.stamp });
-                    return handed("kept", 0, held.blocks);
+                    return handed(how("kept"), graftBuilt, held.blocks, grafted);
                 }
                 let refilled;
                 try {
@@ -1917,8 +2074,8 @@ export function usePlanNestedRoot(value: PlanRootValue, data: PlanRootValue, lea
                 const patched = nestedPatched(held.blocks, held.index, plan, refilled.value);
                 if (patched === undefined) return madeWhole();
                 if (patched.replaced.size > 0) noteRefilled(patched.blocks, held.blocks, patched.replaced);
-                keep(at, { under, stamp: now.stamp, blocks: patched.blocks, offset: place, index: held.index });
-                return handed("refilled", refilled.value.length, patched.blocks);
+                keep(at, { ...held, under, stamp: now.stamp, blocks: patched.blocks });
+                return handed(how("refilled"), graftBuilt + refilled.value.length, patched.blocks, grafted);
             },
             // What the reader holds now (#1712): those kept while it names them, the rest as many as the wrapper keeps beside
             // them — and said on to the source under it, where that one keeps what it made for each.
@@ -1928,11 +2085,14 @@ export function usePlanNestedRoot(value: PlanRootValue, data: PlanRootValue, lea
                 latest().src?.retain?.(offsets);
             },
             // What was read moving is a new revision: the driver reads its windows again, the rows it holds standing in. So
-            // is a seam whose functions moved (#1865), as a source that derives its rows another way is (#809).
+            // is a seam whose functions moved (#1865), as a source that derives its rows another way is (#809) — and, made
+            // under the folds, the folds moving (#1847).
             revision: () => {
                 const l = latest();
                 const r = l.src?.revision?.() ?? none;
-                return some(`${r.type === "some" ? r.value : ""}#nested-${l.lead?.version ?? 0}-${l.version}-${l.whole}-${l.picked}-${l.seams}`);
+                const lazy = underFolds(l);
+                return some(`${r.type === "some" ? r.value : ""}#nested-${l.lead?.version ?? 0}-${l.version}-${l.whole}-${l.picked}-${l.seams}`
+                    + (lazy === undefined ? "" : `-folds-${lazy.folds.version}`));
             },
             refresh: ownRefresh(latest),
             // The snapshot of the rows themselves, which what is read of them leaves.

@@ -442,6 +442,9 @@ export function usePlanCanvas({
     // the canvas's own window the last session kept while the axis allows it, so the first paint draws it there. It
     // holds the plot's width too, and the period the window's columns take on it (#1740).
     const [windowHold] = useState(() => createPlanWindowHold(restoredWindow(restored.window, hostValue, PLAN_ROW_SOURCES)));
+    // Whether the canvas draws its wide layout, as this render lays it out (#1847): only there are the windows of lean
+    // rows made under the folds — the narrow layout's cards walk every row a group nests. Read as the controller asks.
+    const wideNow = useRef(true);
 
     // ── The controller — once per mount (#815) ────────────────────────────
     const [controller] = useState(() => createPlanController({
@@ -454,6 +457,7 @@ export function usePlanCanvas({
         ui: getSomeorUndefined(hostValue.ui),
         subscribeUi: (listener) => getStore().subscribe(listener),
         windowHold,
+        wide: () => wideNow.current,
     }));
     // What the live region speaks in (#820) — handed over before anything can
     // be said.
@@ -665,8 +669,10 @@ export function usePlanCanvas({
     }, [whole, linkEnds]);
     const { result: linkRowsResult } = useTrackedEvaluation(linkRowsRead);
     const linkRows = linkRowsResult.ok ? linkRowsResult.value : NO_LINK_ROWS;
+    // Over lean rows whose series make their rows a level at a time (#1847), each window made under the folds the
+    // controller holds, read as it is asked.
     const nested = usePlanNestedRoot(editing.value, editing.data, editing.data.nested.type === "some" ? nestedLead : undefined, editing.drafted,
-        linkRows);
+        linkRows, controller.folds);
     // Each window of those rows kept while what it is made from holds (#1712, #1713): the event kinds' wrapper reads every
     // window again as their events move, and the cells' reader each it wants as it reads — both through it, so neither
     // makes a window's rows again that would be the same.
@@ -837,6 +843,11 @@ export function usePlanCanvas({
     // signal is the CONTAINER the body renders in, never the viewport).
     const focusBodyRef = useRef<HTMLDivElement | null>(null);
     const narrow = useContainerBelow(focusBodyRef, PLAN_NARROW_BELOW);
+    wideNow.current = !narrow;
+    // A change of layout over lean rows made a level at a time (#1847): its windows read again, made whole under the other
+    // — every row for the narrow layout's cards, those under the folds for the wide one. Nothing for any other Plan.
+    const lazySeam = nestedSeamOf(data)?.lazy.type === "some";
+    useLayoutEffect(() => { if (lazySeam) controller.refreshSource(); }, [controller, narrow, lazySeam]);
     // The rows the narrow layout's cards draw, in order (#1438): kept while they are the same rows, so a list drawn again
     // over them asks for nothing again.
     const [narrowShown, setNarrowShown] = useState<readonly PlanRowValue[]>(NO_ROWS_IN_VIEW);
@@ -1644,6 +1655,9 @@ export function usePlanCanvas({
             cache: cacheable ? new WeakMap<object, readonly PlanRowValue[]>() : undefined,
         };
     }, [hostData.rowsEntryType, hostData.rowsOfEntry, hostData.rowsKeyType]);
+    // Under the folds (#1847) an entry's rows the canvas holds are those that show and those directly beneath them: every
+    // one of them is read whole by its key, as one not held is, where the rows can be read so.
+    const residentWhole = !(lazySeam && !narrow) || rowsPart === undefined || entryCodec === undefined;
     const entryRows = useCallback<PlanCanvasInspect["entryRows"]>((entryKeys) => {
         const out = new Map<string, readonly PlanRowValue[]>();
         const missing: string[] = [];
@@ -1651,7 +1665,7 @@ export function usePlanCanvas({
         for (const key of entryKeys) {
             if (seen.has(key)) continue;
             seen.add(key);
-            const resident = rowsByEntry.get(key);
+            const resident = residentWhole ? rowsByEntry.get(key) : undefined;
             if (resident !== undefined) out.set(key, resident);
             else missing.push(key);
         }
@@ -1688,7 +1702,7 @@ export function usePlanCanvas({
             }
         }
         return out;
-    }, [rowsByEntry, rowsPart, entryCodec, rowsDrawn, rowsUnnarrowed]);
+    }, [rowsByEntry, rowsPart, entryCodec, rowsDrawn, rowsUnnarrowed, residentWhole]);
     // What the inspector reads of the rows (#1197): a row, what it draws at a bucket — as the canvas draws it — and a
     // resource's landing row, a series' every one only where the canvas holds them all.
     const inspect = useMemo<PlanCanvasInspect>(() => ({

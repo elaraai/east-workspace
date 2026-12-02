@@ -2215,6 +2215,37 @@ window through the seam with what it read:
   `plan/frame/plan-nested-refill.dom.test.tsx` holds every window to that, on
   e3, through a fold, an unfold, a scroll, a change of range and of period,
   and e3-ui's `plan-nested-refill.spec.ts` the seam's rows to the window's own.
+  Over lean rows whose series make their rows a level at a time (the seam's
+  `lazy`, #1847) — every such Plan: it is no option — and while the canvas
+  draws its wide layout, a window holds the rows that show and the rows
+  directly beneath them, made under the page's folds as the controller holds
+  them (`PlanFolds`: each row toggled, Collapse all or Expand all left
+  standing, the paths the walk is asked to step through, and a version the
+  wrapper's revision names), read as the window is asked: a fold moved in an
+  action's batch is seen by the windows that batch reads again, before the
+  heights are synced (the controller's `refold`), so the commit that first
+  shows a row holds its chevron and its count. A window asked again after
+  Collapse all or Expand all is made whole; after a toggle of a row it holds,
+  or a path stepped through or let go, it makes the rows of the entries they
+  stand in again alone, put where theirs stood (`nestedGrafted`), every other
+  entry's rows the objects they were — a graft, which the event kinds' join
+  joins whole, its rows having changed places; and a moved path it holds no
+  row at moves the rows it holds above it (`nestedRefillPlan`'s `lazy`). A row
+  asked for that no window made — a conflict's Go to, the selected events'
+  row, a bound `ui` state's focus — is stepped through (`folds.through`, the
+  controller's `throughTo`) and gone to once the windows read again hold it;
+  so are the rows a links focus gathers, and the selected and the focused row
+  while a fold stands above them. What is known to differ from a whole build,
+  and holds: a window let go by the paging driver keeps the heights of the
+  rows it held, so after Expand all a band standing for it is as tall as it
+  was until it is read again; a row's problems (another axis's instants, a
+  repeated id) are found once the row above it is first opened; and below
+  480px the phone's cards, which walk every row a group nests, ask the seam's
+  `rows`, as before — a change between the two layouts makes a window whole
+  again. `plan/frame/plan-nested-lazy.dom.test.tsx` mounts each script twice,
+  as the Plan is and with the wrapper making every row (`setNestedEveryRow`),
+  and holds the two to drawing the same at every step, in the click's own
+  commit and once its reads have landed.
 - **The span.** The collections every series of the canvas reads, shown or
   not (`usePlanNestedSpan`, #1440): their periods across the record's rows,
   each with the items and values touching it, as e3 keeps them in the index's
