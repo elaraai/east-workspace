@@ -722,7 +722,11 @@ client hands back at once for these requests alone — is halved, its halves
 asked next, down to one search, which is asked again after 2 s, then 4 s
 (`LONE_GAPS_MS`), the third time failing the batch; and the source's bound
 drops to half that part for the runtime's life, never below 64
-(`BATCH_BOUND_FLOOR`) and never raised, and the launch's parts still queued
+(`BATCH_BOUND_FLOOR`) and never raised — but for a part of fewer than 128
+searches and than half the bound, which teaches nothing: one search, or a few
+dozen, cut off say nothing of how many a request holds, while half the bound
+keeps a source learning down to 64 through the near-equal parts its launches
+send (500, 250, then 125 for 1,500 searches) — and the launch's parts still queued
 are split to it at once, so only the parts in flight as a timeout comes back
 time out with it. A launch takes 8 timeouts (`BATCH_TIMEOUTS`), splitting
 spending none — about four of the host's limits with two in flight, some two
