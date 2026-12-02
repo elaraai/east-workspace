@@ -53,6 +53,17 @@ export function isPermanentPageError(err: unknown): boolean {
     return code !== undefined && PERMANENT_PAGE_ERRORS.has(code);
 }
 
+/**
+ * Whether a caught fetch error says the host's time limit cut the request off
+ * (#1838): a refusal whose code is `timed_out` (e3 answers one as a `503`), or
+ * a `504` whatever its body names (a gateway's names no code), as the client
+ * carries its status (the client's `ApiError.status`). The request was too large for the limit,
+ * so a batch asks less, never the same again.
+ */
+export function isTimedOut(err: unknown): boolean {
+    return errorCode(err) === "timed_out" || (err as { status?: unknown } | null)?.status === 504;
+}
+
 /** What a failed read throws: the server's code and message, or the error's own. */
 export function failureOf(path: TreePath, err: unknown): string {
     const code = errorCode(err);

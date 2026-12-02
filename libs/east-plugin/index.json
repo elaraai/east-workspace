@@ -1,15 +1,15 @@
 {
   "version": 2,
   "stats": {
-    "totalEntries": 1434,
-    "totalFiles": 242,
+    "totalEntries": 1450,
+    "totalFiles": 243,
     "packages": {
       "east": 595,
       "east-node-std": 55,
       "east-node-io": 63,
       "east-py-datascience": 94,
-      "east-ui": 312,
-      "e3-ui": 264,
+      "east-ui": 327,
+      "e3-ui": 265,
       "e3": 37,
       "e3-ui-cli": 8,
       "e3-create": 6
@@ -36160,6 +36160,396 @@
       "source": "// Status configurator — a value axis plus pulsing, rich-label and custom-icon switches on one live status\n// inputs: []\nEast.function([], UIComponentType, (_$) => (\n        <Reactive>{$ => {\n            const values = $.const([\n                variant(\"success\", null), variant(\"warning\", null), variant(\"danger\", null),\n                variant(\"info\", null), variant(\"neutral\", null),\n            ], ArrayType(Status.Types.Value));\n\n            const valueBind = $.let(State.bind([StringType], \"status_value\", \"success\"));\n            const pulsingBind = $.let(State.bind([BooleanType], \"status_pulsing\", false));\n            const richBind = $.let(State.bind([BooleanType], \"status_rich\", false));\n\n            const vKey = $.let(valueBind.read());\n            const value = $.let(values.filter((_$, v) => v.getTag().equal(vKey)).get(0n));\n            const pulsingOn = $.let(pulsingBind.read());\n            const richOn = $.let(richBind.read());\n\n            const onValue = $.const(East.function([StringType], NullType, ($, next) => { $(valueBind.write(next)); }));\n            const onPulsing = $.const(East.function([BooleanType], NullType, ($, next) => { $(pulsingBind.write(next)); }));\n            const onRich = $.const(East.function([BooleanType], NullType, ($, next) => { $(richBind.write(next)); }));\n\n            // The rich label is a UIComponent slot and the custom icon is\n            // label is a VALUE (string or UI) and icon composes on — ONE\n            // status; value + pulsing + rich-label stay live.\n            const richLabel = $.let((\n                <HStack gap=\"1\">\n                    <Text>Up to date</Text>\n                    <Text color=\"fg.muted\">· 14:32</Text>\n                </HStack>\n            ), UIComponentType);\n            const plainLabel = $.let(<Text>Syncing</Text>, UIComponentType);\n            const label = $.let(richOn.ifElse(_$ => richLabel, _$ => plainLabel));\n            const preview = $.const(\n                <Status value={value} pulsing={pulsingOn} icon={{ prefix: \"fas\", name: \"rotate\" }} label={label} />,\n            );\n\n            return (\n                <Configurator\n                    controls={[\n                        Configurator.Control(\"Value\", vKey,\n                            <Select value={vKey} onChange={onValue} size=\"sm\"\n                                items={values.map((_$, v) => Select.Item(v.getTag(), v.getTag()))} />),\n                        Configurator.Slot(\"Face\",\n                            <HStack gap=\"5\" align=\"center\" wrap=\"wrap\">\n                                <Switch checked={pulsingOn} label=\"Pulsing\" onChange={onPulsing} />\n                                <Switch checked={richOn} label=\"Rich label\" onChange={onRich} />\n                            </HStack>),\n                    ]}\n                    preview={preview}\n                    spec={[\n                        Configurator.Spec(\"Value\", vKey),\n                    ]}\n                />\n            );\n        }}</Reactive>\n    ))"
     },
     {
+      "id": "east-ui:format.examples.tsx:formatNumber",
+      "skill": "east-ui",
+      "package": "east-ui",
+      "file": "east-ui/packages/east-ui/test/format/format.examples.tsx",
+      "suite": "Numbers",
+      "test": "A plain number to two decimals, as a Numeric, a Stat or a Table column takes it: 1234.5 prints 1,234.50 in en-US and 1.234,50 in de-DE",
+      "keywords": [
+        "Format",
+        "Format.Number",
+        "number",
+        "decimal",
+        "fraction digits",
+        "minimumFractionDigits",
+        "maximumFractionDigits",
+        "decimal places",
+        "Format.Types.Tick"
+      ],
+      "imports": [
+        "import { East, IntegerType, example, none, some, variant } from \"@elaraai/east\";",
+        "import { Format, Numeric, UIComponentType } from \"@elaraai/east-ui\";"
+      ],
+      "languages": [
+        "tsx"
+      ],
+      "source": "// A plain number to two decimals, as a Numeric, a Stat or a Table column takes it: 1234.5 prints 1,234.50 in en-US and 1.234,50 in de-DE\n// inputs: []  returns: variant(\"number\", { minimumFractionDigits: some(2n), maximumFractionDigits: some(2n), signDisplay: none })\nEast.function([], Format.Types.Tick, (_$) => Format.Number({ minimumFractionDigits: 2n, maximumFractionDigits: 2n }))"
+    },
+    {
+      "id": "east-ui:format.examples.tsx:formatNumberInNumeric",
+      "skill": "east-ui",
+      "package": "east-ui",
+      "file": "east-ui/packages/east-ui/test/format/format.examples.tsx",
+      "suite": "Numbers",
+      "test": "A Numeric showing a number through Format.Number to two decimals: 1234.5 prints 1,234.50 in en-US",
+      "keywords": [
+        "Format",
+        "Format.Number",
+        "Numeric",
+        "number",
+        "decimal",
+        "fraction digits",
+        "format",
+        "JSX"
+      ],
+      "imports": [
+        "import { East, IntegerType, example, none, some, variant } from \"@elaraai/east\";",
+        "import { Format, Numeric, UIComponentType } from \"@elaraai/east-ui\";"
+      ],
+      "languages": [
+        "tsx"
+      ],
+      "source": "// A Numeric showing a number through Format.Number to two decimals: 1234.5 prints 1,234.50 in en-US\n// inputs: []\nEast.function([], UIComponentType, _$ => (\n        <Numeric value={1234.5} format={Format.Number({ minimumFractionDigits: 2n, maximumFractionDigits: 2n })} />\n    ))"
+    },
+    {
+      "id": "east-ui:format.examples.tsx:formatNumberGivenDigits",
+      "skill": "east-ui",
+      "package": "east-ui",
+      "file": "east-ui/packages/east-ui/test/format/format.examples.tsx",
+      "suite": "Numbers",
+      "test": "Fraction digits read from data, as East expressions: the format takes them as they come, and the renderer holds them to the 0 to 100 Intl.NumberFormat takes and lowers a minimum past its maximum to it (digits written as numbers outside that are refused as the format is built)",
+      "keywords": [
+        "Format",
+        "Format.Number",
+        "fraction digits",
+        "expression",
+        "data",
+        "precision",
+        "range",
+        "minimumFractionDigits",
+        "maximumFractionDigits"
+      ],
+      "imports": [
+        "import { East, IntegerType, example, none, some, variant } from \"@elaraai/east\";",
+        "import { Format, Numeric, UIComponentType } from \"@elaraai/east-ui\";"
+      ],
+      "languages": [
+        "tsx"
+      ],
+      "source": "// Fraction digits read from data, as East expressions: the format takes them as they come, and the renderer holds them to the 0 to 100 Intl.NumberFormat takes and lowers a minimum past its maximum to it (digits written as numbers outside that are refused as the format is built)\n// inputs: [1n, 3n]  returns: variant(\"number\", { minimumFractionDigits: some(1n), maximumFractionDigits: some(3n), signDisplay: none })\nEast.function([IntegerType, IntegerType], Format.Types.Tick, (_$, fewest, most) => Format.Number({ minimumFractionDigits: fewest, maximumFractionDigits: most }))"
+    },
+    {
+      "id": "east-ui:format.examples.tsx:formatCurrency",
+      "skill": "east-ui",
+      "package": "east-ui",
+      "file": "east-ui/packages/east-ui/test/format/format.examples.tsx",
+      "suite": "Numbers",
+      "test": "Australian dollars in short compact notation: 1842500 prints A$1.8M in en-US",
+      "keywords": [
+        "Format",
+        "Format.Currency",
+        "currency",
+        "money",
+        "ISO 4217",
+        "AUD",
+        "compact",
+        "short",
+        "Format.Types.Tick"
+      ],
+      "imports": [
+        "import { East, IntegerType, example, none, some, variant } from \"@elaraai/east\";",
+        "import { Format, Numeric, UIComponentType } from \"@elaraai/east-ui\";"
+      ],
+      "languages": [
+        "tsx"
+      ],
+      "source": "// Australian dollars in short compact notation: 1842500 prints A$1.8M in en-US\n// inputs: []  returns: variant(\"currency\", {\n        currency: variant(\"AUD\", null),\n        display: none,\n        compact: some(variant(\"short\", null)),\n        minimumFractionDigits: none,\n        maximumFractionDigits: none,\n    })\nEast.function([], Format.Types.Tick, (_$) => Format.Currency({ currency: \"AUD\", compact: \"short\" }))"
+    },
+    {
+      "id": "east-ui:format.examples.tsx:formatCurrencyInNumeric",
+      "skill": "east-ui",
+      "package": "east-ui",
+      "file": "east-ui/packages/east-ui/test/format/format.examples.tsx",
+      "suite": "Numbers",
+      "test": "A Numeric showing Australian dollars through Format.Currency in short compact notation: 1842500 prints A$1.8M in en-US",
+      "keywords": [
+        "Format",
+        "Format.Currency",
+        "Numeric",
+        "currency",
+        "money",
+        "AUD",
+        "compact",
+        "format",
+        "JSX"
+      ],
+      "imports": [
+        "import { East, IntegerType, example, none, some, variant } from \"@elaraai/east\";",
+        "import { Format, Numeric, UIComponentType } from \"@elaraai/east-ui\";"
+      ],
+      "languages": [
+        "tsx"
+      ],
+      "source": "// A Numeric showing Australian dollars through Format.Currency in short compact notation: 1842500 prints A$1.8M in en-US\n// inputs: []\nEast.function([], UIComponentType, _$ => (\n        <Numeric value={1842500} format={Format.Currency({ currency: \"AUD\", compact: \"short\" })} />\n    ))"
+    },
+    {
+      "id": "east-ui:format.examples.tsx:formatPercent",
+      "skill": "east-ui",
+      "package": "east-ui",
+      "file": "east-ui/packages/east-ui/test/format/format.examples.tsx",
+      "suite": "Numbers",
+      "test": "A fraction as a percentage to one decimal: 0.183 prints 18.3% (a percentage stored 0 to 100 takes Format.Unit's percent instead)",
+      "keywords": [
+        "Format",
+        "Format.Percent",
+        "percent",
+        "percentage",
+        "fraction",
+        "ratio",
+        "share",
+        "maximumFractionDigits"
+      ],
+      "imports": [
+        "import { East, IntegerType, example, none, some, variant } from \"@elaraai/east\";",
+        "import { Format, Numeric, UIComponentType } from \"@elaraai/east-ui\";"
+      ],
+      "languages": [
+        "tsx"
+      ],
+      "source": "// A fraction as a percentage to one decimal: 0.183 prints 18.3% (a percentage stored 0 to 100 takes Format.Unit's percent instead)\n// inputs: []  returns: variant(\"percent\", { minimumFractionDigits: none, maximumFractionDigits: some(1n), signDisplay: none })\nEast.function([], Format.Types.Tick, (_$) => Format.Percent({ maximumFractionDigits: 1n }))"
+    },
+    {
+      "id": "east-ui:format.examples.tsx:formatCompact",
+      "skill": "east-ui",
+      "package": "east-ui",
+      "file": "east-ui/packages/east-ui/test/format/format.examples.tsx",
+      "suite": "Numbers",
+      "test": "A large number in short compact notation, to one decimal: 1240000 prints 1.2M",
+      "keywords": [
+        "Format",
+        "Format.Compact",
+        "compact",
+        "short",
+        "abbreviated",
+        "thousands",
+        "millions",
+        "1K",
+        "1M"
+      ],
+      "imports": [
+        "import { East, IntegerType, example, none, some, variant } from \"@elaraai/east\";",
+        "import { Format, Numeric, UIComponentType } from \"@elaraai/east-ui\";"
+      ],
+      "languages": [
+        "tsx"
+      ],
+      "source": "// A large number in short compact notation, to one decimal: 1240000 prints 1.2M\n// inputs: []  returns: variant(\"compact\", { display: some(variant(\"short\", null)) })\nEast.function([], Format.Types.Tick, (_$) => Format.Compact({ display: \"short\" }))"
+    },
+    {
+      "id": "east-ui:format.examples.tsx:formatUnit",
+      "skill": "east-ui",
+      "package": "east-ui",
+      "file": "east-ui/packages/east-ui/test/format/format.examples.tsx",
+      "suite": "Units",
+      "test": "A speed in its unit, short: 88 prints 88 km/h",
+      "keywords": [
+        "Format",
+        "Format.Unit",
+        "unit",
+        "kilometerPerHour",
+        "speed",
+        "short",
+        "display",
+        "measurement"
+      ],
+      "imports": [
+        "import { East, IntegerType, example, none, some, variant } from \"@elaraai/east\";",
+        "import { Format, Numeric, UIComponentType } from \"@elaraai/east-ui\";"
+      ],
+      "languages": [
+        "tsx"
+      ],
+      "source": "// A speed in its unit, short: 88 prints 88 km/h\n// inputs: []  returns: variant(\"unit\", {\n        unit: variant(\"kilometerPerHour\", null),\n        display: some(variant(\"short\", null)),\n        minimumFractionDigits: none,\n        maximumFractionDigits: none,\n        signDisplay: none,\n    })\nEast.function([], Format.Types.Tick, (_$) => Format.Unit({ unit: \"kilometerPerHour\", display: \"short\" }))"
+    },
+    {
+      "id": "east-ui:format.examples.tsx:formatUnitPercentPoints",
+      "skill": "east-ui",
+      "package": "east-ui",
+      "file": "east-ui/packages/east-ui/test/format/format.examples.tsx",
+      "suite": "Units",
+      "test": "A percentage stored 0 to 100, to one decimal and signed but at zero: 42.46 prints +42.5%, never multiplied by 100 as Format.Percent's fraction is",
+      "keywords": [
+        "Format",
+        "Format.Unit",
+        "percent",
+        "percentage",
+        "0 to 100",
+        "points",
+        "fraction digits",
+        "signDisplay",
+        "exceptZero",
+        "change"
+      ],
+      "imports": [
+        "import { East, IntegerType, example, none, some, variant } from \"@elaraai/east\";",
+        "import { Format, Numeric, UIComponentType } from \"@elaraai/east-ui\";"
+      ],
+      "languages": [
+        "tsx"
+      ],
+      "source": "// A percentage stored 0 to 100, to one decimal and signed but at zero: 42.46 prints +42.5%, never multiplied by 100 as Format.Percent's fraction is\n// inputs: []  returns: variant(\"unit\", {\n        unit: variant(\"percent\", null),\n        display: none,\n        minimumFractionDigits: some(1n),\n        maximumFractionDigits: some(1n),\n        signDisplay: some(variant(\"exceptZero\", null)),\n    })\nEast.function([], Format.Types.Tick, (_$) => Format.Unit({ unit: \"percent\", minimumFractionDigits: 1n, maximumFractionDigits: 1n, signDisplay: \"exceptZero\" }))"
+    },
+    {
+      "id": "east-ui:format.examples.tsx:formatUnitMilligram",
+      "skill": "east-ui",
+      "package": "east-ui",
+      "file": "east-ui/packages/east-ui/test/format/format.examples.tsx",
+      "suite": "Units",
+      "test": "A unit Intl.NumberFormat does not sanction, milligram: the renderer prints the number as Intl does in the locale with the unit's English word, 12.5 as 12.5 milligrams (long), 12.5 mg (short) or 12.5mg (narrow)",
+      "keywords": [
+        "Format",
+        "Format.Unit",
+        "milligram",
+        "mg",
+        "mass",
+        "long",
+        "unit Intl lacks",
+        "English"
+      ],
+      "imports": [
+        "import { East, IntegerType, example, none, some, variant } from \"@elaraai/east\";",
+        "import { Format, Numeric, UIComponentType } from \"@elaraai/east-ui\";"
+      ],
+      "languages": [
+        "tsx"
+      ],
+      "source": "// A unit Intl.NumberFormat does not sanction, milligram: the renderer prints the number as Intl does in the locale with the unit's English word, 12.5 as 12.5 milligrams (long), 12.5 mg (short) or 12.5mg (narrow)\n// inputs: []  returns: variant(\"unit\", {\n        unit: variant(\"milligram\", null),\n        display: some(variant(\"long\", null)),\n        minimumFractionDigits: none,\n        maximumFractionDigits: none,\n        signDisplay: none,\n    })\nEast.function([], Format.Types.Tick, (_$) => Format.Unit({ unit: \"milligram\", display: \"long\" }))"
+    },
+    {
+      "id": "east-ui:format.examples.tsx:formatScientific",
+      "skill": "east-ui",
+      "package": "east-ui",
+      "file": "east-ui/packages/east-ui/test/format/format.examples.tsx",
+      "suite": "Notation",
+      "test": "Scientific notation: 12345.678 prints 1.235E4",
+      "keywords": [
+        "Format",
+        "Format.Scientific",
+        "scientific",
+        "notation",
+        "exponent",
+        "E"
+      ],
+      "imports": [
+        "import { East, IntegerType, example, none, some, variant } from \"@elaraai/east\";",
+        "import { Format, Numeric, UIComponentType } from \"@elaraai/east-ui\";"
+      ],
+      "languages": [
+        "tsx"
+      ],
+      "source": "// Scientific notation: 12345.678 prints 1.235E4\n// inputs: []  returns: variant(\"scientific\", null)\nEast.function([], Format.Types.Tick, (_$) => Format.Scientific())"
+    },
+    {
+      "id": "east-ui:format.examples.tsx:formatEngineering",
+      "skill": "east-ui",
+      "package": "east-ui",
+      "file": "east-ui/packages/east-ui/test/format/format.examples.tsx",
+      "suite": "Notation",
+      "test": "Engineering notation, the exponent a multiple of three: 12345.678 prints 12.346E3",
+      "keywords": [
+        "Format",
+        "Format.Engineering",
+        "engineering",
+        "notation",
+        "exponent",
+        "multiple of three"
+      ],
+      "imports": [
+        "import { East, IntegerType, example, none, some, variant } from \"@elaraai/east\";",
+        "import { Format, Numeric, UIComponentType } from \"@elaraai/east-ui\";"
+      ],
+      "languages": [
+        "tsx"
+      ],
+      "source": "// Engineering notation, the exponent a multiple of three: 12345.678 prints 12.346E3\n// inputs: []  returns: variant(\"engineering\", null)\nEast.function([], Format.Types.Tick, (_$) => Format.Engineering())"
+    },
+    {
+      "id": "east-ui:format.examples.tsx:formatDate",
+      "skill": "east-ui",
+      "package": "east-ui",
+      "file": "east-ui/packages/east-ui/test/format/format.examples.tsx",
+      "suite": "Dates",
+      "test": "A date through an East pattern, the value an epoch-millisecond instant printed in UTC: 1716301800000 prints 2024-05-21",
+      "keywords": [
+        "Format",
+        "Format.Date",
+        "date",
+        "pattern",
+        "YYYY-MM-DD",
+        "epoch",
+        "UTC"
+      ],
+      "imports": [
+        "import { East, IntegerType, example, none, some, variant } from \"@elaraai/east\";",
+        "import { Format, Numeric, UIComponentType } from \"@elaraai/east-ui\";"
+      ],
+      "languages": [
+        "tsx"
+      ],
+      "source": "// A date through an East pattern, the value an epoch-millisecond instant printed in UTC: 1716301800000 prints 2024-05-21\n// inputs: []  returns: variant(\"date\", { format: \"YYYY-MM-DD\" })\nEast.function([], Format.Types.Tick, (_$) => Format.Date(\"YYYY-MM-DD\"))"
+    },
+    {
+      "id": "east-ui:format.examples.tsx:formatTime",
+      "skill": "east-ui",
+      "package": "east-ui",
+      "file": "east-ui/packages/east-ui/test/format/format.examples.tsx",
+      "suite": "Dates",
+      "test": "A time of day through an East pattern, 24-hour, in UTC: 1716301800000 prints 14:30",
+      "keywords": [
+        "Format",
+        "Format.Time",
+        "time",
+        "pattern",
+        "HH:mm",
+        "24-hour",
+        "UTC"
+      ],
+      "imports": [
+        "import { East, IntegerType, example, none, some, variant } from \"@elaraai/east\";",
+        "import { Format, Numeric, UIComponentType } from \"@elaraai/east-ui\";"
+      ],
+      "languages": [
+        "tsx"
+      ],
+      "source": "// A time of day through an East pattern, 24-hour, in UTC: 1716301800000 prints 14:30\n// inputs: []  returns: variant(\"time\", { format: \"HH:mm\" })\nEast.function([], Format.Types.Tick, (_$) => Format.Time(\"HH:mm\"))"
+    },
+    {
+      "id": "east-ui:format.examples.tsx:formatDateTime",
+      "skill": "east-ui",
+      "package": "east-ui",
+      "file": "east-ui/packages/east-ui/test/format/format.examples.tsx",
+      "suite": "Dates",
+      "test": "A date and time through an East pattern, in UTC: 1716301800000 prints 2024-05-21 14:30:00",
+      "keywords": [
+        "Format",
+        "Format.DateTime",
+        "datetime",
+        "timestamp",
+        "pattern",
+        "YYYY-MM-DD HH:mm:ss",
+        "UTC"
+      ],
+      "imports": [
+        "import { East, IntegerType, example, none, some, variant } from \"@elaraai/east\";",
+        "import { Format, Numeric, UIComponentType } from \"@elaraai/east-ui\";"
+      ],
+      "languages": [
+        "tsx"
+      ],
+      "source": "// A date and time through an East pattern, in UTC: 1716301800000 prints 2024-05-21 14:30:00\n// inputs: []  returns: variant(\"datetime\", { format: \"YYYY-MM-DD HH:mm:ss\" })\nEast.function([], Format.Types.Tick, (_$) => Format.DateTime(\"YYYY-MM-DD HH:mm:ss\"))"
+    },
+    {
       "id": "east-ui:checkbox.examples.tsx:checkboxBasic",
       "skill": "east-ui",
       "package": "east-ui",
@@ -45137,9 +45527,9 @@
         "e3.record"
       ],
       "imports": [
-        "import { DateTimeType, DictType, East, IntegerType, StringType, StructType, example, none, some } from \"@elaraai/east\";",
-        "import { Box, Format, Reactive, UIComponentType } from \"@elaraai/east-ui\";",
-        "import { Data, Plan } from \"@elaraai/e3-ui\";",
+        "import { DateTimeType, DictType, East, FloatType, IntegerType, SortedMap, StringType, StructType, compareFor, example, none, some, variant } from \"@elaraai/east\";",
+        "import { Box, EventStateType, Format, Reactive, UIComponentType } from \"@elaraai/east-ui\";",
+        "import { Data, Plan, Record, Schedule } from \"@elaraai/e3-ui\";",
         "import e3 from \"@elaraai/e3\";"
       ],
       "languages": [
@@ -45199,15 +45589,62 @@
         "e3.record"
       ],
       "imports": [
-        "import { DateTimeType, DictType, East, IntegerType, StringType, StructType, example, none, some } from \"@elaraai/east\";",
-        "import { Box, Format, Reactive, UIComponentType } from \"@elaraai/east-ui\";",
-        "import { Data, Plan } from \"@elaraai/e3-ui\";",
+        "import { DateTimeType, DictType, East, FloatType, IntegerType, SortedMap, StringType, StructType, compareFor, example, none, some, variant } from \"@elaraai/east\";",
+        "import { Box, EventStateType, Format, Reactive, UIComponentType } from \"@elaraai/east-ui\";",
+        "import { Data, Plan, Record, Schedule } from \"@elaraai/e3-ui\";",
         "import e3 from \"@elaraai/e3\";"
       ],
       "languages": [
         "tsx"
       ],
       "source": "// A group's own row showing its members' total utilisation over rows read a page at a time — a print works' paper stores, each keeping its own totals beside its bays (the pallets they hold together, and the pallets in them together each day, worked out from its bays as e3 seeds the record), since a page carries each store without its collections: folded, a store's row is its own pallets a day over the pallets it holds, read a cell at a time through the rows' nested series index (Plan.series.group's summary as Plan.heatCells(Plan.values(...))), so a big bay weighs more than a small one; open, each bay its own fill read the same way (Plan.series.heat), the pallets it holds on its gutter's second line; each a percent through Format.Percent, ringed at 85% full, a week's column its days' mean\n// inputs: []\n/** A bay of a paper store: its name, the pallets it holds, and the pallets in it at the start of each day. */\nexport const StoreBay = StructType({ name: StringType, capacity: IntegerType, stock: DictType(DateTimeType, IntegerType) });\n\n/** A paper store: its name, and its bays by key. */\nexport const PaperStore = StructType({ name: StringType, bays: DictType(StringType, StoreBay) });\n\n/** The paper stores, by key. */\nexport const PaperStores = DictType(StringType, PaperStore);\n\n/**\n * How a bay is stocked, which the stores' seed works each day out from: its\n * name, the pallets it holds, the pallets in it as it is first restocked, the\n * pallets more each week after (fewer, below nought), the pallets a day takes\n * out, and the weekday it is restocked, Monday nought.\n */\nexport const BayStocking = StructType({\n    name: StringType, capacity: IntegerType, restocked: IntegerType, weekly: IntegerType, daily: IntegerType, weekday: IntegerType,\n});\n\n/** A store's name, and how each of its bays is stocked, by key. */\nexport const StoreStocking = StructType({ name: StringType, bays: DictType(StringType, BayStocking) });\n\n/**\n * The three stores: the reels the web presses run, a big bay running low beside\n * two small ones nearly full; the sheets the sheet-fed presses run, four bays of\n * two sizes; and the board, a big bay nearly full beside a small one running low.\n */\nconst STORE_STOCKING = new Map([\n    [\"S-1\", { name: \"Reel store\", bays: new Map([\n        [\"R1\", { name: \"R1\", capacity: 240n, restocked: 120n, weekly: 3n, daily: 10n, weekday: 0n }],\n        [\"R2\", { name: \"R2\", capacity: 60n, restocked: 58n, weekly: 0n, daily: 2n, weekday: 2n }],\n        [\"R3\", { name: \"R3\", capacity: 60n, restocked: 57n, weekly: -1n, daily: 3n, weekday: 4n }],\n    ]) }],\n    [\"S-2\", { name: \"Sheet store\", bays: new Map([\n        [\"S1\", { name: \"S1\", capacity: 120n, restocked: 110n, weekly: -2n, daily: 6n, weekday: 1n }],\n        [\"S2\", { name: \"S2\", capacity: 120n, restocked: 96n, weekly: 2n, daily: 5n, weekday: 3n }],\n        [\"S3\", { name: \"S3\", capacity: 40n, restocked: 38n, weekly: 0n, daily: 1n, weekday: 0n }],\n        [\"S4\", { name: \"S4\", capacity: 40n, restocked: 20n, weekly: 1n, daily: 2n, weekday: 2n }],\n    ]) }],\n    [\"S-3\", { name: \"Board store\", bays: new Map([\n        [\"B1\", { name: \"B1\", capacity: 200n, restocked: 190n, weekly: -3n, daily: 8n, weekday: 0n }],\n        [\"B2\", { name: \"B2\", capacity: 50n, restocked: 18n, weekly: 1n, daily: 2n, weekday: 3n }],\n    ]) }],\n]);\n\n/** Monday 5 October 2026: the stores' first day. */\nconst STOCK_START = new Date(\"2026-10-05T00:00:00Z\");\n\n/** How many days the stock runs over: thirteen weeks, to Sunday 3 January 2027. */\nconst STOCK_DAYS = 91n;\n\n/**\n * The paper stores over a number of days from Monday 5 October 2026: each bay\n * restocked once a week on its weekday and drawn down a day at a time between,\n * a little fuller or emptier each week. A function of the days alone.\n */\nexport const generatePaperStores = East.function([IntegerType], PaperStores, ($, days) => {\n    const start = $.const(STOCK_START);\n    const stores = $.const(STORE_STOCKING, DictType(StringType, StoreStocking));\n    return stores.map((_$2, store) => ({\n        name: store.name,\n        bays: store.bays.map((_$3, bay) => ({\n            name: bay.name,\n            capacity: bay.capacity,\n            stock: East.Array.range(0n, days).toDict(\n                (_$4, d) => start.addDays(d),\n                // As it was restocked, more or fewer each week, less what each day since its restocking took out.\n                (_$4, d) => bay.restocked.add(bay.weekly.multiply(d.divide(7n))).subtract(bay.daily.multiply(d.add(7n).subtract(bay.weekday).remainder(7n))),\n            ),\n        })),\n    }));\n});\n\n/**\n * A paper store that keeps its own totals beside its bays: its name, the\n * pallets its bays hold together, the pallets in them together at the start\n * of each day, and its bays by key.\n */\nexport const PaperStoreWithTotals = StructType({\n    name: StringType, capacity: IntegerType, stock: DictType(DateTimeType, IntegerType), bays: DictType(StringType, StoreBay),\n});\n\n/** The paper stores keeping their own totals, by key. */\nexport const PaperStoresWithTotals = DictType(StringType, PaperStoreWithTotals);\n\n/**\n * The paper stores over a number of days, as {@link generatePaperStores}\n * makes them, each keeping its own totals beside its bays: the pallets they\n * hold together, and the pallets in them together each day.\n */\nexport const generatePaperStoresWithTotals = East.function([IntegerType], PaperStoresWithTotals, ($, days) => {\n    const stores = $.let(generatePaperStores(days));\n    return stores.map((_$2, store) => ({\n        name: store.name,\n        capacity: store.bays.reduce((_$3, held, bay) => held.add(bay.capacity), 0n),\n        stock: store.bays.flattenToDict((_$3, bay) => bay.stock, (_$3, held, more) => held.add(more)),\n        bays: store.bays,\n    }));\n});\n\n/**\n * The stores, read a page at a time: each store's totals worked out from its\n * bays as e3 seeds the record, and every store's pallets a day and each bay's\n * read a day at a time through the rows' nested series index.\n */\nexport const planPaperStoresWithTotals = e3.record(\"plan_paper_stores_with_totals\", PaperStoresWithTotals, {\n    initial: () => East.compile(generatePaperStoresWithTotals, [])(STOCK_DAYS),\n    indexes: (index) => ({\n        // The order a page of the stores is read in.\n        plan_paper_stores_with_totals_by_name: index.on([\"name\"]),\n        // A store's own pallets a day, and each of its bays', kept a day at a time, and a week and a month at a time\n        // for a row shading past what a view draws.\n        plan_paper_stores_with_totals_in_time: index.nestedSeries({\n            collections: {\n                stock: index.nestedSeries.values(),\n                bays: index.nestedSeries.rows({ stock: index.nestedSeries.values() }),\n            },\n            tile: \"day\",\n            summary: [\"week\", \"month\"],\n        }),\n    }),\n});\n\nEast.function([], UIComponentType, (_$) => (\n        <Reactive>{$ => {\n            // The stores a page at a time, by name, beside their nested series index: each read without its collections,\n            // a store's own pallets and its bays' a day at a time.\n            const stores = $.let(Data.bindPaged(planPaperStoresWithTotals, {\n                indexes: [\"plan_paper_stores_with_totals_by_name\", \"plan_paper_stores_with_totals_in_time\"],\n            }));\n            return <Box width=\"100%\" height=\"440px\"><Plan id=\"planPagedUtilisation\" data={stores}\n                axis={Plan.axis({\n                    window: { min: new Date(\"2026-10-05T00:00:00Z\"), max: new Date(\"2026-11-02T00:00:00Z\") },\n                    resolution: \"week\", now: new Date(\"2026-10-19T09:00:00Z\"),\n                })}\n                series={[\n                    // Each store a group, folded to start: its own row is its bays' total fill, from the totals it keeps.\n                    Plan.series.group(PaperStoreWithTotals, {\n                        key: \"stores\", title: \"Paper stores\", label: (store) => store.name, collapsed: true,\n                        // Each day, the pallets in all its bays over the pallets they hold, from the store's own totals.\n                        summary: Plan.heatCells(\n                            Plan.values(\"stock\", (pallets, _at, store) => ({ value: some(pallets.toFloat().divide(store.capacity.toFloat())) })),\n                            { min: 0, max: 1, warnAt: 0.85, format: Format.Percent({ maximumFractionDigits: 0n }) },\n                        ),\n                        children: Plan.children(\"bays\", [Plan.series.heat(StoreBay, {\n                            key: \"bays\", title: \"Bays\", label: (bay) => bay.name, id: true,\n                            // The pallets it holds, on the gutter's second line.\n                            stacked: true, sub: (bay) => some(East.str`${bay.capacity} pallets`),\n                            // Each bay's own fill a day: the pallets in it over the pallets it holds.\n                            cells: Plan.heatCells(\n                                Plan.values(\"stock\", (pallets, _at, bay) => ({ value: some(pallets.toFloat().divide(bay.capacity.toFloat())) })),\n                                { min: 0, max: 1, warnAt: 0.85, format: Format.Percent({ maximumFractionDigits: 0n }) },\n                            ),\n                        })]),\n                    }),\n                ]}\n                style={{ height: \"fill\" }} />\n            </Box>;\n        }}</Reactive>\n    ))"
+    },
+    {
+      "id": "e3-ui:plan-utilisation.examples.tsx:planPressUtilisation",
+      "skill": "e3-ui",
+      "package": "e3-ui",
+      "file": "east-ui/packages/e3-ui/test/plan/plan-utilisation.examples.tsx",
+      "suite": "",
+      "test": "A resource's own row showing its utilisation — each press a resource (Plan.series.resources) whose own row takes a summary as a group's does (summary: Plan.heatCells(Plan.values(\"utilisation\", draw))), folded to start: its name, how many rows it holds, and its utilisation a day as a percent, ringed at 90%; beneath it a row for each of its steps, where its print jobs land, each on its press and then its step's row (child: { field, of }) — no group around the press, and no job on its own row",
+      "keywords": [
+        "Plan",
+        "Plan.series.resources",
+        "summary",
+        "a resource's own row",
+        "resource summary",
+        "group's row",
+        "utilisation",
+        "utilization",
+        "how busy",
+        "folded",
+        "collapsed",
+        "Plan.heatCells",
+        "Plan.values",
+        "Plan.children",
+        "child",
+        "child rows",
+        "rows beneath a resource",
+        "steps",
+        "presses",
+        "jobs",
+        "Schedule.events",
+        "Format.Percent",
+        "warnAt",
+        "Data.bind",
+        "Record.bind",
+        "e3.record",
+        "#1827"
+      ],
+      "imports": [
+        "import { DateTimeType, DictType, East, FloatType, IntegerType, SortedMap, StringType, StructType, compareFor, example, none, some, variant } from \"@elaraai/east\";",
+        "import { Box, EventStateType, Format, Reactive, UIComponentType } from \"@elaraai/east-ui\";",
+        "import { Data, Plan, Record, Schedule } from \"@elaraai/e3-ui\";",
+        "import e3 from \"@elaraai/e3\";"
+      ],
+      "languages": [
+        "tsx"
+      ],
+      "source": "// A resource's own row showing its utilisation — each press a resource (Plan.series.resources) whose own row takes a summary as a group's does (summary: Plan.heatCells(Plan.values(\"utilisation\", draw))), folded to start: its name, how many rows it holds, and its utilisation a day as a percent, ringed at 90%; beneath it a row for each of its steps, where its print jobs land, each on its press and then its step's row (child: { field, of }) — no group around the press, and no job on its own row\n// inputs: []\n/** A step of a press's work — make-ready, printing, wash-up: a row its jobs land on. */\nexport const PressStep = StructType({ name: StringType });\n\n/** A press: its name, the share of its hours it is busy each day, and its steps by key. */\nexport const UtilisedPress = StructType({ name: StringType, utilisation: DictType(DateTimeType, FloatType), steps: DictType(StringType, PressStep) });\n\n/** The presses, by key. */\nexport const UtilisedPresses = DictType(StringType, UtilisedPress);\n\n/** A job on one of a press's steps: when it runs, its press and its step, and its lifecycle. */\nexport const PressStepJob = StructType({\n    title: StringType, start: DateTimeType, end: DateTimeType, press: StringType, step: StringType, state: EventStateType,\n});\n\n/** Every press's steps, in their keys' order. */\nconst PRESS_STEPS = new Map([[\"make-ready\", { name: \"Make-ready\" }], [\"printing\", { name: \"Printing\" }], [\"wash-up\", { name: \"Wash-up\" }]]);\n\n/** Two presses, read whole: each busy a share of its hours each day of the week from Monday 5 October 2026. */\nexport const planUtilisedPresses = e3.record(\"plan_utilised_presses\", UtilisedPresses, {\n    initial: new Map([\n        [\"P1\", { name: \"Press A1\", steps: PRESS_STEPS, utilisation: new SortedMap([\n            [new Date(\"2026-10-05T00:00:00Z\"), 0.62], [new Date(\"2026-10-06T00:00:00Z\"), 0.95], [new Date(\"2026-10-07T00:00:00Z\"), 0.88],\n            [new Date(\"2026-10-08T00:00:00Z\"), 0.71], [new Date(\"2026-10-09T00:00:00Z\"), 0.54], [new Date(\"2026-10-10T00:00:00Z\"), 0.0],\n            [new Date(\"2026-10-11T00:00:00Z\"), 0.0],\n        ], compareFor(DateTimeType)) }],\n        [\"P2\", { name: \"Press A2\", steps: PRESS_STEPS, utilisation: new SortedMap([\n            [new Date(\"2026-10-05T00:00:00Z\"), 0.4], [new Date(\"2026-10-06T00:00:00Z\"), 0.45], [new Date(\"2026-10-07T00:00:00Z\"), 0.92],\n            [new Date(\"2026-10-08T00:00:00Z\"), 0.97], [new Date(\"2026-10-09T00:00:00Z\"), 0.66], [new Date(\"2026-10-10T00:00:00Z\"), 0.1],\n            [new Date(\"2026-10-11T00:00:00Z\"), 0.0],\n        ], compareFor(DateTimeType)) }],\n    ]),\n});\n\n/** The presses' jobs, a record of their own: each on its press's step. */\nexport const planPressStepJobs = e3.record(\"plan_press_step_jobs\", DictType(StringType, PressStepJob), {\n    initial: new Map([\n        [\"J-1\", { title: \"Market flyers\", start: new Date(\"2026-10-05T06:00:00Z\"), end: new Date(\"2026-10-05T08:00:00Z\"), press: \"P1\", step: \"make-ready\", state: variant(\"actual\", null) }],\n        [\"J-2\", { title: \"Market flyers\", start: new Date(\"2026-10-05T08:00:00Z\"), end: new Date(\"2026-10-05T14:00:00Z\"), press: \"P1\", step: \"printing\", state: variant(\"actual\", null) }],\n        [\"J-3\", { title: \"Market flyers\", start: new Date(\"2026-10-05T14:00:00Z\"), end: new Date(\"2026-10-05T15:00:00Z\"), press: \"P1\", step: \"wash-up\", state: variant(\"actual\", null) }],\n        [\"J-4\", { title: \"Season programme\", start: new Date(\"2026-10-06T06:00:00Z\"), end: new Date(\"2026-10-06T18:00:00Z\"), press: \"P1\", step: \"printing\", state: variant(\"confirmed\", null) }],\n        [\"J-5\", { title: \"Trail maps\", start: new Date(\"2026-10-07T06:00:00Z\"), end: new Date(\"2026-10-07T08:00:00Z\"), press: \"P2\", step: \"make-ready\", state: variant(\"confirmed\", null) }],\n        [\"J-6\", { title: \"Trail maps\", start: new Date(\"2026-10-07T08:00:00Z\"), end: new Date(\"2026-10-08T12:00:00Z\"), press: \"P2\", step: \"printing\", state: variant(\"confirmed\", null) }],\n    ]),\n    mutations: (mutation) => ({\n        // The jobs' patch door: every Save commits through it.\n        patch: mutation.patch(),\n    }),\n});\n\nEast.function([], UIComponentType, (_$) => (\n        <Reactive>{$ => {\n            // The presses read whole, and their jobs, a record of their own bound with its patch door.\n            const presses = $.let(Data.bind(planUtilisedPresses));\n            const jobs = $.let(Record.bind(planPressStepJobs));\n            return <Box width=\"100%\" height=\"440px\"><Plan id=\"planPressUtilisation\" data={presses}\n                axis={Plan.axis({\n                    window: { min: new Date(\"2026-10-05T00:00:00Z\"), max: new Date(\"2026-10-12T00:00:00Z\") },\n                    resolution: \"day\", now: new Date(\"2026-10-07T09:00:00Z\"),\n                })}\n                series={[\n                    // Each press a resource, folded to start: its own row its utilisation a day, a group's strip.\n                    Plan.series.resources(UtilisedPress, {\n                        key: \"presses\", title: \"Presses\", icon: \"print\", label: (press) => press.name, collapsed: true,\n                        summary: Plan.heatCells(\n                            Plan.values(\"utilisation\", (share) => ({ value: some(share) })),\n                            { min: 0, max: 1, warnAt: 0.9, format: Format.Percent({ maximumFractionDigits: 0n }) },\n                        ),\n                        // Beneath each press, a row for each of its steps: the rows its jobs land on.\n                        children: Plan.children(\"steps\", [Plan.series.resources(PressStep, {\n                            key: \"press_steps\", title: \"Steps\", label: (step) => step.name,\n                        })]),\n                    }),\n                ]}\n                // Each job on its press, then on its step's row beneath it: never on the press's own row.\n                events={{\n                    job: Schedule.events(jobs, {\n                        name: \"Print job\", icon: \"file-lines\", title: \"title\", start: \"start\", end: \"end\", state: \"state\",\n                        resource: { field: \"press\", of: \"presses\" },\n                        child: { field: \"step\", of: \"press_steps\" },\n                    }),\n                }}\n                style={{ height: \"fill\" }} />\n            </Box>;\n        }}</Reactive>\n    ))"
     },
     {
       "id": "e3-ui:plan-windows.examples.tsx:planWindows",

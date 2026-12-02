@@ -13,10 +13,10 @@
  */
 
 import { describe, test, expect, afterEach, beforeEach, vi } from "vitest";
-import { DateTimeType, East, FloatType, equalFor, printFor, type ExprType } from "@elaraai/east";
+import { DateTimeType, East, FloatType, IntegerType, equalFor, printFor, type ExprType } from "@elaraai/east";
 import { Chart, Format } from "@elaraai/east-ui";
 import type { UnitLiteral } from "@elaraai/east-ui/internal";
-import { formatters, formatPattern, parsePattern, tickFormatOf, type TickFormatOpt, type ValueFormat } from "./index.js";
+import { formatters, formatPattern, parsePattern, tickFormatOf, unitText, type TickFormatOpt, type ValueFormat } from "./index.js";
 import { formatTick } from "../typography/numeric/format-tick.js";
 import { tickFormatter } from "../charts/spec/tick-format.js";
 
@@ -129,15 +129,22 @@ const INTL_UNITS: Record<UnitLiteral, string> = {
     percent: "percent", degree: "degree",
 };
 
-/** What a print gives: its text, or the name of the error it throws — `Intl` refuses a unit it does not sanction
- *  (`milligram`), with or without digits. */
-function printed(print: () => string): string {
+/** Whether this engine's `Intl.NumberFormat` takes a unit: it refuses one it does not sanction (`milligram`). */
+function intlTakes(unit: string): boolean {
     try {
-        return print();
-    } catch (error) {
-        return error instanceof Error ? `throws ${error.name}` : "throws";
+        new Intl.NumberFormat("en-US", { style: "unit", unit });
+        return true;
+    } catch {
+        return false;
     }
 }
+
+/** The words a unit `Intl` lacks prints with, English in every locale (#1859). */
+const UNIT_WORDS: Partial<Record<UnitLiteral, { short: string; narrow: string; one: string; other: string }>> = {
+    milligram: { short: "mg", narrow: "mg", one: "milligram", other: "milligrams" },
+    microsecond: { short: "μs", narrow: "μs", one: "microsecond", other: "microseconds" },
+    nanosecond: { short: "ns", narrow: "ns", one: "nanosecond", other: "nanoseconds" },
+};
 
 describe("a unit format's fraction digits and sign display (#1829)", () => {
     test("a percentage stored 0 to 100 prints as it is, whole or to one digit, never multiplied by 100", () => {
@@ -156,21 +163,144 @@ describe("a unit format's fraction digits and sign display (#1829)", () => {
         expect([en.value(5, POINTS, true), en.value(0, POINTS, true), en.value(0, always, true)]).toEqual(["+5%", "0%", "+0%"]);
     });
 
-    test("every unit, its digits and sign left out, prints as Intl prints the unit and its display alone, in every locale", () => {
+    test("every unit prints in every display and locale: one Intl has as Intl prints it, one it lacks as Intl prints the number, with the unit's word (#1859)", () => {
         const units = Object.keys(Format.Types.Unit_.cases) as UnitLiteral[];
         expect(units.length).toBe(Object.keys(INTL_UNITS).length);
         for (const unit of units) {
+            const words = UNIT_WORDS[unit];
+            if (!intlTakes(INTL_UNITS[unit])) expect(words, `${unit} has words, as Intl lacks it`).toBeDefined();
             for (const display of [undefined, "short", "narrow", "long"] as const) {
                 const spec = tick(() => Format.Unit(display === undefined ? { unit } : { unit, display }));
-                const options: Intl.NumberFormatOptions = display === undefined
-                    ? { style: "unit", unit: INTL_UNITS[unit] }
-                    : { style: "unit", unit: INTL_UNITS[unit], unitDisplay: display };
-                // Many decimals, so the default of up to three shows.
-                for (const locale of LOCALES) {
-                    expect(printed(() => formatters(locale).value(1234.56789, spec)), `${locale} ${unit} ${display ?? "default"}`)
-                        .toBe(printed(() => new Intl.NumberFormat(locale, options).format(1234.56789)));
+                // Many decimals, so the default of up to three shows; and one, which the long form says in the singular.
+                for (const n of [1234.56789, 1]) {
+                    for (const locale of LOCALES) {
+                        const expected = words === undefined || intlTakes(INTL_UNITS[unit])
+                            ? new Intl.NumberFormat(locale, { style: "unit", unit: INTL_UNITS[unit], ...(display === undefined ? {} : { unitDisplay: display }) }).format(n)
+                            : display === "narrow"
+                                ? `${new Intl.NumberFormat(locale).format(n)}${words.narrow}`
+                                : `${new Intl.NumberFormat(locale).format(n)} ${display === "long" ? (n === 1 ? words.one : words.other) : words.short}`;
+                        expect(formatters(locale).value(n, spec), `${locale} ${unit} ${display ?? "default"} ${n}`).toBe(expected);
+                    }
                 }
             }
+        }
+    });
+});
+
+// ── A unit Intl lacks (#1859) ───────────────────────────────────────────────
+
+describe("a unit Intl lacks prints its number as Intl prints a number, with the unit's own English word (#1859)", () => {
+    const MG = tick(() => Format.Unit({ unit: "milligram" }));
+    const MG_SHORT = tick(() => Format.Unit({ unit: "milligram", display: "short" }));
+    const MG_NARROW = tick(() => Format.Unit({ unit: "milligram", display: "narrow" }));
+    const MG_LONG = tick(() => Format.Unit({ unit: "milligram", display: "long" }));
+
+    test("this engine lacks milligram, so what follows is the rule's", () => {
+        expect(intlTakes("milligram")).toBe(false);
+    });
+
+    test("short by default, the word after a space; narrow with none; long in the singular for one, the plural otherwise", () => {
+        const en = formatters("en-US");
+        expect([en.value(12.5, MG), en.value(12.5, MG_SHORT), en.value(12.5, MG_NARROW)]).toEqual(["12.5 mg", "12.5 mg", "12.5mg"]);
+        expect([en.value(1, MG_LONG), en.value(12.5, MG_LONG), en.value(0, MG_LONG), en.value(-1, MG_LONG)])
+            .toEqual(["1 milligram", "12.5 milligrams", "0 milligrams", "-1 milligram"]);
+    });
+
+    test("the number is the locale's, grouped and to up to three decimals as a unit's is; the word is English", () => {
+        expect(formatters("en-US").value(1234.56789, MG)).toBe("1,234.568 mg");
+        expect(formatters("de-DE").value(1234.56789, MG)).toBe("1.234,568 mg");
+        expect(formatters("de-DE").value(12.5, MG_LONG)).toBe("12,5 milligrams");
+        expect(formatters("fr-FR").value(12.5, MG_NARROW)).toBe("12,5mg");
+    });
+
+    test("its fraction digits and sign display are the number's, and the long word's plural follows the digits it prints", () => {
+        const en = formatters("en-US");
+        const tenth = tick(() => Format.Unit({ unit: "milligram", display: "long", minimumFractionDigits: 1n, maximumFractionDigits: 1n, signDisplay: "exceptZero" }));
+        expect([en.value(1, tenth), en.value(-2.25, tenth), en.value(0, tenth)]).toEqual(["+1.0 milligrams", "-2.3 milligrams", "0.0 milligrams"]);
+        const whole = tick(() => Format.Unit({ unit: "milligram", display: "long", maximumFractionDigits: 0n }));
+        // 1.4 prints as 1, so it is one milligram.
+        expect(en.value(1.4, whole)).toBe("1 milligram");
+        // showSign signs it, as it signs any unit.
+        expect(en.value(12.5, MG, true)).toBe("+12.5 mg");
+    });
+});
+
+describe("a number in a unit Intl lacks, printed with the unit's words: any unit, on any engine (#1859)", () => {
+    const en = (options: Intl.NumberFormatOptions) => new Intl.NumberFormat("en-US", options);
+    const asUnit = (unit: string, unitDisplay?: "short" | "narrow" | "long"): Intl.NumberFormatOptions =>
+        unitDisplay === undefined ? { style: "unit", unit } : { style: "unit", unit, unitDisplay };
+
+    test("microsecond and nanosecond, which an older engine may lack, print in each display, one and many, as this engine's Intl prints them in en-US", () => {
+        const expected: Record<string, Record<"short" | "narrow" | "long", [string, string]>> = {
+            microsecond: { short: ["1 μs", "12.5 μs"], narrow: ["1μs", "12.5μs"], long: ["1 microsecond", "12.5 microseconds"] },
+            nanosecond: { short: ["1 ns", "12.5 ns"], narrow: ["1ns", "12.5ns"], long: ["1 nanosecond", "12.5 nanoseconds"] },
+        };
+        for (const [unit, displays] of Object.entries(expected)) {
+            for (const [display, [one, many]] of Object.entries(displays) as ["short" | "narrow" | "long", [string, string]][]) {
+                expect([unitText(1, unit, asUnit(unit, display), en), unitText(12.5, unit, asUnit(unit, display), en)], `${unit} ${display}`).toEqual([one, many]);
+                // The same text this engine's Intl, which has the unit, prints.
+                expect(one, `${unit} ${display}`).toBe(en(asUnit(unit, display)).format(1));
+                expect(many, `${unit} ${display}`).toBe(en(asUnit(unit, display)).format(12.5));
+            }
+            // With no display, short.
+            expect(unitText(12.5, unit, asUnit(unit), en)).toBe(displays.short[1]);
+        }
+    });
+
+    test("a unit with no words prints its number and its Intl identifier after a space, in any display, and never throws", () => {
+        expect(() => en(asUnit("widget"))).toThrow(RangeError);
+        expect((["short", "narrow", "long", undefined] as const).map((display) => unitText(12.5, "widget", asUnit("widget", display), en)))
+            .toEqual(["12.5 widget", "12.5 widget", "12.5 widget", "12.5 widget"]);
+        // Its number is still the locale's, with its digits and sign.
+        const de = (options: Intl.NumberFormatOptions) => new Intl.NumberFormat("de-DE", options);
+        expect(unitText(1234.5, "widget", { ...asUnit("widget", "long"), minimumFractionDigits: 2, signDisplay: "always" }, de)).toBe("+1.234,50 widget");
+    });
+
+    test("a unit Intl takes never reads the words: microsecond, which this engine has, prints as Intl prints it in the locale", () => {
+        expect(intlTakes("microsecond")).toBe(true);
+        const long = tick(() => Format.Unit({ unit: "microsecond", display: "long" }));
+        // Intl's German, not the table's English.
+        expect(formatters("de-DE").value(12.5, long)).toBe(new Intl.NumberFormat("de-DE", asUnit("microsecond", "long")).format(12.5));
+        expect(formatters("de-DE").value(12.5, long)).not.toBe("12,5 microseconds");
+    });
+});
+
+// ── Fraction digits out of range (#1860) ────────────────────────────────────
+
+/** A spec whose fraction digits an East expression gives, known only as the page runs: the factory takes them as they come. */
+const givenDigits = (build: (minimum: ExprType<IntegerType>, maximum: ExprType<IntegerType>) => ExprType<typeof Format.Types.Tick>) =>
+    (minimum: bigint, maximum: bigint): Tick =>
+        East.compile(East.function([IntegerType, IntegerType], Format.Types.Tick, (_$, min, max) => build(min, max)), [])(minimum, maximum) as Tick;
+
+/** Each arm that takes fraction digits, and the `Intl` options it stands for but its digits. */
+const DIGITS_ARMS: { name: string; spec: (minimum: bigint, maximum: bigint) => Tick; options: Intl.NumberFormatOptions }[] = [
+    { name: "Number", spec: givenDigits((min, max) => Format.Number({ minimumFractionDigits: min, maximumFractionDigits: max })), options: {} },
+    {
+        name: "Currency", spec: givenDigits((min, max) => Format.Currency({ currency: "EUR", minimumFractionDigits: min, maximumFractionDigits: max })),
+        options: { style: "currency", currency: "EUR" },
+    },
+    { name: "Percent", spec: givenDigits((min, max) => Format.Percent({ minimumFractionDigits: min, maximumFractionDigits: max })), options: { style: "percent" } },
+    {
+        name: "Unit", spec: givenDigits((min, max) => Format.Unit({ unit: "kilogram", minimumFractionDigits: min, maximumFractionDigits: max })),
+        options: { style: "unit", unit: "kilogram" },
+    },
+];
+
+describe("fraction digits an expression gives are held to what Intl takes, never thrown (#1860)", () => {
+    test.each(DIGITS_ARMS)("$name: a minimum past its maximum is lowered to it, in every locale", ({ spec, options }) => {
+        for (const locale of LOCALES) {
+            expect(formatters(locale).value(1234.56789, spec(3n, 1n)), locale)
+                .toBe(new Intl.NumberFormat(locale, { ...options, minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(1234.56789));
+        }
+    });
+
+    test.each(DIGITS_ARMS)("$name: digits outside 0 to 100 are held to it, in every locale", ({ spec, options }) => {
+        for (const locale of LOCALES) {
+            const f = formatters(locale);
+            expect(f.value(0.5, spec(-1n, 101n)), locale).toBe(new Intl.NumberFormat(locale, { ...options, minimumFractionDigits: 0, maximumFractionDigits: 100 }).format(0.5));
+            // Both held, the minimum at 100 and the maximum at 0: then the minimum is lowered to the maximum.
+            expect(f.value(1234.56789, spec(200n, -5n)), locale)
+                .toBe(new Intl.NumberFormat(locale, { ...options, minimumFractionDigits: 0, maximumFractionDigits: 0 }).format(1234.56789));
         }
     });
 });

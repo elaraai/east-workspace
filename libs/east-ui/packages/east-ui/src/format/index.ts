@@ -6,9 +6,13 @@
 import {
     type ExprType,
     type SubtypeExprOrValue,
+    type ValueTypeOf,
     East,
     IntegerType,
     StringType,
+    isValueOf,
+    lessFor,
+    printFor,
     variant,
     some,
     none,
@@ -94,6 +98,56 @@ function toUnitDisplay(
     return typeof v === "string"
         ? East.value(variant(v, null), UnitDisplayType)
         : v as ExprType<UnitDisplayType>;
+}
+
+// ============================================================================
+// Fraction digits
+// ============================================================================
+
+/** The fewest fraction digits `Intl.NumberFormat` takes. */
+const FEWEST_FRACTION_DIGITS = 0n;
+/** The most fraction digits `Intl.NumberFormat` takes. */
+const MOST_FRACTION_DIGITS = 100n;
+
+const integerLess = lessFor(IntegerType);
+const printInteger = printFor(IntegerType);
+
+/**
+ * Whether fraction digits are written as a number, known as the format is built — an Integer value, as East tells
+ * one — rather than given by an expression, known only as the page runs, or left out.
+ *
+ * @param digits - The count as written, if given
+ * @returns Whether it is an Integer value
+ */
+function writtenAsNumber(digits: SubtypeExprOrValue<IntegerType> | undefined): digits is ValueTypeOf<IntegerType> {
+    return isValueOf(digits, IntegerType);
+}
+
+/**
+ * Refuses fraction digits written as numbers that `Intl.NumberFormat` takes none of, as the format is built
+ * (east-workspace#1860): a count outside 0 to 100, or a minimum past its maximum. Digits an expression gives are known
+ * only as the page runs, and pass as they come: the renderer holds those to what `Intl.NumberFormat` takes.
+ *
+ * @param subject - The factory, as a refusal names it: `Format.Number`
+ * @param minimum - The `minimumFractionDigits` as written, if given
+ * @param maximum - The `maximumFractionDigits` as written, if given
+ * @throws {Error} When a count written as a number is outside 0 to 100, or a minimum written as one is past a maximum written as one
+ */
+function checkFractionDigits(
+    subject: string,
+    minimum: SubtypeExprOrValue<IntegerType> | undefined,
+    maximum: SubtypeExprOrValue<IntegerType> | undefined,
+): void {
+    const checkCount = (name: string, digits: SubtypeExprOrValue<IntegerType> | undefined): void => {
+        if (writtenAsNumber(digits) && (integerLess(digits, FEWEST_FRACTION_DIGITS) || integerLess(MOST_FRACTION_DIGITS, digits))) {
+            throw new Error(`${subject} has ${name} ${printInteger(digits)} — a format's fraction digits run from 0 to 100, as Intl.NumberFormat takes them`);
+        }
+    };
+    checkCount("minimumFractionDigits", minimum);
+    checkCount("maximumFractionDigits", maximum);
+    if (writtenAsNumber(minimum) && writtenAsNumber(maximum) && integerLess(maximum, minimum)) {
+        throw new Error(`${subject} has minimumFractionDigits ${printInteger(minimum)} and maximumFractionDigits ${printInteger(maximum)} — its fraction digits run from its minimum to a maximum at or past it`);
+    }
 }
 
 // ============================================================================
@@ -191,6 +245,7 @@ export interface UnitFormatOptions {
 // ============================================================================
 
 function createNumber(options?: NumberFormatOptions): ExprType<TickFormatType> {
+    checkFractionDigits("Format.Number", options?.minimumFractionDigits, options?.maximumFractionDigits);
     const signValue = toSignDisplay(options?.signDisplay);
     const cfg = East.value({
         minimumFractionDigits: options?.minimumFractionDigits !== undefined ? some(options.minimumFractionDigits) : none,
@@ -201,6 +256,7 @@ function createNumber(options?: NumberFormatOptions): ExprType<TickFormatType> {
 }
 
 function createCurrency(options: CurrencyFormatOptions): ExprType<TickFormatType> {
+    checkFractionDigits("Format.Currency", options.minimumFractionDigits, options.maximumFractionDigits);
     const displayValue = toCurrencyDisplay(options.display);
     const compactValue = toCompactDisplay(options.compact);
     const cfg = East.value({
@@ -214,6 +270,7 @@ function createCurrency(options: CurrencyFormatOptions): ExprType<TickFormatType
 }
 
 function createPercent(options?: PercentFormatOptions): ExprType<TickFormatType> {
+    checkFractionDigits("Format.Percent", options?.minimumFractionDigits, options?.maximumFractionDigits);
     const signValue = toSignDisplay(options?.signDisplay);
     const cfg = East.value({
         minimumFractionDigits: options?.minimumFractionDigits !== undefined ? some(options.minimumFractionDigits) : none,
@@ -232,6 +289,7 @@ function createCompact(options?: CompactFormatOptions): ExprType<TickFormatType>
 }
 
 function createUnit(options: UnitFormatOptions): ExprType<TickFormatType> {
+    checkFractionDigits("Format.Unit", options.minimumFractionDigits, options.maximumFractionDigits);
     const displayValue = toUnitDisplay(options.display);
     const signValue = toSignDisplay(options.signDisplay);
     const cfg = East.value({
@@ -305,15 +363,19 @@ export const Format = {
      *
      * @param options - Optional `minimumFractionDigits` / `maximumFractionDigits` / `signDisplay`
      * @returns An East expression representing a number tick format
+     * @throws {Error} When a fraction-digit count written as a number is outside 0 to 100, as `Intl.NumberFormat` takes
+     * them, or a minimum written as one is past a maximum written as one. Counts an expression gives are held to that
+     * range by the renderer, a minimum past its maximum lowered to it.
      *
      * @example
-     * ```ts
+     * ```tsx
+     * // .tsx file with the `@jsxImportSource @elaraai/east-ui` pragma
      * import { East } from "@elaraai/east";
      * import { Numeric, Format, UIComponentType } from "@elaraai/east-ui";
      *
-     * const ui = East.function([], UIComponentType, _$ =>
-     *     Numeric.Root(1234.5, { format: Format.Number({ minimumFractionDigits: 2n, maximumFractionDigits: 2n }) }),
-     * );
+     * const ui = East.function([], UIComponentType, _$ => (
+     *     <Numeric value={1234.5} format={Format.Number({ minimumFractionDigits: 2n, maximumFractionDigits: 2n })} />
+     * ));
      * ```
      */
     Number: createNumber,
@@ -323,15 +385,17 @@ export const Format = {
      *
      * @param options - `currency` (required) plus `display` / `compact` / `minimumFractionDigits` / `maximumFractionDigits`
      * @returns An East expression representing a currency tick format
+     * @throws {Error} As `Format.Number` does, over the same fraction digits
      *
      * @example
-     * ```ts
+     * ```tsx
+     * // .tsx file with the `@jsxImportSource @elaraai/east-ui` pragma
      * import { East } from "@elaraai/east";
      * import { Numeric, Format, UIComponentType } from "@elaraai/east-ui";
      *
-     * const ui = East.function([], UIComponentType, _$ =>
-     *     Numeric.Root(1842500, { format: Format.Currency({ currency: "AUD", compact: "short" }) }),
-     * );
+     * const ui = East.function([], UIComponentType, _$ => (
+     *     <Numeric value={1842500} format={Format.Currency({ currency: "AUD", compact: "short" })} />
+     * ));
      * ```
      */
     Currency: createCurrency,
@@ -340,6 +404,7 @@ export const Format = {
      *
      * @param options - Optional `minimumFractionDigits` / `maximumFractionDigits` / `signDisplay`
      * @returns An East expression representing a percent tick format
+     * @throws {Error} As `Format.Number` does, over the same fraction digits
      */
     Percent: createPercent,
     /**
@@ -359,8 +424,18 @@ export const Format = {
      * `Format.Percent` reads a fraction and multiplies it by 100. With the
      * fraction digits left out a value prints with up to three decimals.
      *
+     * A unit an engine's `Intl.NumberFormat` does not sanction (`milligram`,
+     * which none does; `microsecond` and `nanosecond`, which an older engine
+     * may not) prints its number as `Intl` prints a number in the locale,
+     * with its digits and sign display, followed by the unit's own English
+     * word: `mg` after a space (short), `mg` with none (narrow), `milligram` /
+     * `milligrams` after a space (long). That the word follows the number is
+     * a simplification: a locale's own order for a unit is not followed. No
+     * unit throws, on any engine.
+     *
      * @param options - `unit` (required) plus `display` / `minimumFractionDigits` / `maximumFractionDigits` / `signDisplay`
      * @returns An East expression representing a unit tick format
+     * @throws {Error} As `Format.Number` does, over the same fraction digits
      */
     Unit: createUnit,
     /**

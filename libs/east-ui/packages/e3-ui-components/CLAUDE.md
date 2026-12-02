@@ -708,7 +708,53 @@ named by a digest of what it asks, never its text, and a read seeking a landed
 window that covers it, or one holding a key's row, looks at the landed windows
 alone, never every channel of the revision. A channel no reader holds goes once
 it holds nothing — aborted, evicted, or a batch whose answer is held elsewhere —
-and its version with it, as a move drops the old revision's (#1351). Record
+and its version with it, as a move drops the old revision's (#1351). A batch of
+key searches (`seekAll`) asks at most 512 a request (`BATCH_BOUND`, #1838): a
+cold hosted process reads about 40 segments a second, a search may need one of
+its own, and one cut off by the host's 30 s limit keeps nothing. Up to the
+bound a batch is one request, as it always was — wherever this file says a
+batch's searches go in one request, it means up to it; past it, near-equal
+parts in the order asked, at most two in flight (`BATCH_IN_FLIGHT`), each
+part's answers kept on the batch's channel, past the 1,024 the revision holds,
+and among them as it lands, its readers told once, when every search is held.
+A part the host's limit cut off — a 503 `timed_out`, or a 504, which the
+client hands back at once for these requests alone — is halved, its halves
+asked next, down to one search, which is asked again after 2 s, then 4 s
+(`LONE_GAPS_MS`), the third time failing the batch; and the source's bound
+drops to half that part while the runtime serves the host — another adapter
+or workspace installed drops it with all else the runtime holds — never below 64
+(`BATCH_BOUND_FLOOR`) and never raised — but for a part of fewer than 128
+searches and than half the bound, which teaches nothing: one search, or a few
+dozen, cut off say nothing of how many a request holds, while half the bound
+keeps a source learning down to 64 through the near-equal parts its launches
+send (500, 250, then 125 for 1,500 searches). No launch sends a part larger
+than the bound its source holds as the part is sent: before each part goes,
+the parts still queued are split to it, whichever launch of the source taught
+it — this one, or another running beside it — so only the parts in flight as a
+timeout comes back time out with it. A launch takes 8 timeouts
+(`BATCH_TIMEOUTS`), splitting spending none, at which it sends no more and
+fails once its other request in flight has settled. Every request timing out,
+the two in flight time out together: about four of the host's limits, two
+minutes at 30 s. One stretch slow and the rest answering, the part holding it
+is halved on one slot while the other answers the rest: eight limits in a
+row, four minutes at 30 s, ending on the budget at a part of 4 from 512 (512,
+256, 128, 64, 32, 16, 8 and 4 each timing out once). Either waits at most one
+limit more, for the other request in flight. So a search cut off alone fails
+its batch itself only in a chain from a small part: from 128 searches or more
+the budget always ends the launch, the search having waited the 2 s gap at
+most (from some places in a part of an odd size up to 253, whose larger half
+the bound it taught splits again at no timeout); from 64 or fewer it waits the
+2 s gap at least, from 32 or fewer both, its third timeout failing the batch
+(between, where in the part it sits decides). The next launch asks only the rest, the
+part holding that search 64 or fewer — the bound a chain from 128 or more
+teaches, and a smaller launch's rest is smaller still — so it waits its first
+gap at least. Any other failure the client retries as it retries every read.
+A failed
+batch keeps what it holds while a reader holds it, so its next launch asks
+only the rest; let go by its last reader, it keeps its failure, read within
+the retry gap, and lets go what it kept, its answers staying among the 1,024
+the revision holds. An abort starts none of the parts still to ask. The splitting is one helper
+(`paged/bounded.ts`), knowing nothing of what a batch reads. Record
 Slice retains 32 windows capped at 2,048 rows each, and the bounds of at most
 1,024 landed searches a revision, so a read again asks only the searches still
 pending (#1360); it keeps the counts of at most 1,024 cells a revision, and a

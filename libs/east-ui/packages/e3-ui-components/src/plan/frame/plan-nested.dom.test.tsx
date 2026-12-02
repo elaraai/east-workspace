@@ -29,7 +29,7 @@
 
 import { describe, test, expect, beforeEach, afterEach, onTestFinished, vi, type MockInstance } from "vitest";
 import { fireEvent, waitFor, within } from "@testing-library/react";
-import { DictType, East, PatchType, SortedMap, StringType, compareFor, decodeBeast2For, encodeBeast2For, none, printFor, some, variant, type ValueTypeOf } from "@elaraai/east";
+import { DictType, East, PatchType, SetType, SortedMap, StringType, compareFor, decodeBeast2For, encodeBeast2For, none, printFor, some, variant, type ExprType, type ValueTypeOf } from "@elaraai/east";
 import { editingMessages } from "@elaraai/east-ui-components";
 import { layOut } from "@elaraai/east-ui-components/testing";
 import { Editing, Reactive, RecordSliceStateType, Slice, UIComponentType } from "@elaraai/east-ui/internal";
@@ -464,9 +464,11 @@ describe("a Plan over paged rows reads their nested series a cell at a time (#14
         const before = askedOf(IN_TIME).length;
         await zoomTo(container, "year");
         const asked = askedOf(IN_TIME).slice(before);
-        // The cells' searches, counted past the cap; then the jobs' month totals, searched and read with the alarms'. (The
-        // view the zoomed rows report at rest is counted after.)
-        expect(asked.slice(0, 3).map((kind) => kind.replace(/\d+/, "n"))).toEqual(["find n", "find n", "runs"]);
+        // The cells' searches, counted past the cap — 1,500 of them, more than one request asks, so three near-equal
+        // requests (#1838); then the jobs' month totals, searched and read with the alarms'. (The view the zoomed rows
+        // report at rest is counted after.)
+        expect(asked.slice(0, 3)).toEqual(["find 500", "find 500", "find 500"]);
+        expect(asked.slice(3, 5).map((kind) => kind.replace(/\d+/, "n"))).toEqual(["find n", "runs"]);
         // A machine's jobs draw as its months booked: no run, and a weight a bucket.
         const row = slot(container, "main")!.querySelector<HTMLElement>(rowAt(entry("presses", "M-10090")))!;
         expect(row.querySelectorAll("[data-run]")).toHaveLength(0);
@@ -720,6 +722,89 @@ describe("a group's strip is its members' mean, as e3 keeps it (#1438)", () => {
         await settle();
         expect(paged).toEqual(members.flatMap((member) => drawnMember(whole, "H-101", member)));
     });
+});
+
+// ── A resource's strip over the members a page keeps, as a group's (#1827) ───
+
+/** The members a narrowed page keeps: two of Hall 101's, one of Hall 102's and none of Hall 103's. */
+const KEPT = ["H-101-1", "H-101-2", "H-102-3"];
+
+/** Each member's load: those a set keeps, every one where none is given. */
+const memberLoad = (kept: ExprType<SetType<StringType>> | undefined) => [kept === undefined
+    ? Plan.series.heat(ex.Member, {
+        key: "member-load", title: "Load", label: (m) => m.name,
+        cells: Plan.heatCells(Plan.values("load", (v) => ({ value: some(v) })), { min: 0, max: 1 }),
+    })
+    : Plan.series.heat(ex.Member, {
+        key: "member-load", title: "Load", label: (m) => m.name, match: (_m, key) => kept.has(key),
+        cells: Plan.heatCells(Plan.values("load", (v) => ({ value: some(v) })), { min: 0, max: 1 }),
+    })];
+
+/**
+ * The halls folded, each a group or a resource whose strip is its members' mean, its members those {@link KEPT}
+ * holds — the page's own set, bound in its block as a rail's choice is (#1830) — or every one; read a page at a time
+ * beside their nested series index, or whole.
+ */
+const keptHalls = (as: "group" | "resources", read: "paged" | "whole", narrowed: boolean) => ({ fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
+    const kept = narrowed ? $.const(new Set(KEPT), SetType(StringType)) : undefined;
+    const series = as === "group"
+        ? Plan.series.group(ex.Hall, {
+            key: "halls", title: "Halls", label: (hall) => hall.name, summaryAggregate: "mean", collapsed: true,
+            children: Plan.children("members", memberLoad(kept)),
+        })
+        : Plan.series.resources(ex.Hall, {
+            key: "halls", title: "Halls", label: (hall) => hall.name, summaryAggregate: "mean", collapsed: true,
+            children: Plan.children("members", memberLoad(kept)),
+        });
+    if (read === "whole") {
+        const halls = $.const(Data.bind(ex.halls));
+        return Plan({ axis: hallAxis(), data: halls.read(), series: [series] });
+    }
+    const halls = $.const(Data.bindPaged(ex.halls, { indexes: ["halls_by_site", "halls_in_time"] }));
+    return Plan({ axis: hallAxis(), data: halls, series: [series] });
+}))) });
+
+/**
+ * What a hall's folded strip draws: each cell, by its bucket, its level on the ramp and its words. A strip's cells
+ * name no instant (`data-cell` is a data row's): each carries its bucket, and its words in visually hidden text.
+ */
+function stripCells(c: HTMLElement, key: string): string[] {
+    const strip = slot(c, "main")!.querySelector<HTMLElement>(`[data-plan-group=${JSON.stringify(rowKeyOf(entry("halls", key)))}]`);
+    if (strip === null) return [`${key}: no strip`];
+    return [...strip.querySelectorAll<HTMLElement>("[data-plan-bucket]")].map((cell) =>
+        `${key} ${cell.getAttribute("data-plan-bucket")} ${cell.getAttribute("data-level") ?? "-"} ${cell.textContent}`);
+}
+
+describe("a resource's strip over the members a page keeps is a group's (#1827)", () => {
+    test("folded, a resource's strip is what a group's is over the same members — kept by a `match` or every one, read a page at a time or whole", async () => {
+        onTestFinished(emulateWindowScroll());
+        const halls = ["H-101", "H-102", "H-103"];
+        const strips = async (as: "group" | "resources", read: "paged" | "whole", narrowed: boolean) => {
+            const { container } = await h.mount(keptHalls(as, read, narrowed), { storageKey: `${as}-${read}-${narrowed ? "kept" : "all"}` });
+            await settle();
+            return halls.map((key) => stripCells(container, key));
+        };
+        const drawn = new Map<string, string[][]>();
+        for (const read of ["paged", "whole"] as const) {
+            for (const narrowed of [true, false]) {
+                const named = `${read} ${narrowed ? "kept" : "all"}`;
+                const group = await strips("group", read, narrowed);
+                const resource = await strips("resources", read, narrowed);
+                // A hall with a member kept draws a strip of six weeks, its two overscanned among them, never an
+                // empty one: the strips compared are drawn.
+                expect(group.slice(0, 2).map((cells) => cells.length), named).toEqual([6, 6]);
+                expect(resource, named).toEqual(group);
+                // The group's, as main draws it, holds the resource's to it: read whole, a hall's strip is the mean of
+                // the members its `match` keeps; a page at a time, of every member, which e3 keeps beside the hall —
+                // the `match` reaching no further than whether its subtotals are read — so a hall none of whose
+                // members is kept draws an empty strip either way.
+                if (narrowed) expect(resource[2], named).toEqual([]);
+                drawn.set(named, resource);
+            }
+        }
+        // Read whole, the `match` reaches the strip: Hall 101's mean of two members is not its mean of six.
+        expect(drawn.get("whole kept")![0]).not.toEqual(drawn.get("whole all")![0]);
+    }, 600_000);
 });
 
 // ── The assemblies: a span parent's bands (#1438) ─────────────────────────────
