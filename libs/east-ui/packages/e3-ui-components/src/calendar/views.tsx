@@ -1439,10 +1439,10 @@ const TimelinePlot = memo(function TimelinePlot({ ctx, row, layout, index }: Tim
     const rowShades = shadesOfRow(ctx, row);
     return <DropLane props={view} from={range.from} to={range.to} resource={row.resource} unassigned={row.resource.type === "none"} along="x" css={styles.rowPlot}
         style={{ minHeight: geometry.height, "--calendar-bar": `${geometry.bar}px` } as CSSProperties} draw={view.view.period !== "month"}>
-        {/* A period not read yet: a skeleton bar across the row's plot, under its shading and its now line (#1398, #1764). */}
-        {read.state === "pending" && <LoadingRowBar />}
-        {/* A paged kind's resource whose cells have not landed (#1424): the bar under what it holds, until they do. */}
-        {read.state === "held" && !rowDrawn(row, ctx.pagedKind, ctx.drawnRows) && <LoadingRowBar />}
+        {/* A period not read yet, or a paged kind's resource whose cells have not landed (#1424): a skeleton bar across the
+            row's plot, under what it holds, its shading and its now line (#1398, #1764) — one bar through both, so the period
+            landing before the row's cells keeps the bar shown, never draws another that waits out its delay again. */}
+        {(read.state === "pending" || (read.state === "held" && !rowDrawn(row, ctx.pagedKind, ctx.drawnRows))) && <LoadingRowBar />}
         {read.state === "held" && rowShades !== undefined && bucket !== undefined
             && <ShadeMarks shades={rowShades} bucket={bucket} from={range.from.getTime()} to={range.to.getTime()} along="x" styles={styles} format={view.format} />}
         {read.state === "failed" && says && <Box css={styles.readLine} data-calendar-read-line="">

@@ -1490,7 +1490,23 @@ Row virtualization via `@tanstack/react-virtual`:
   loading line show is the builder's one reveal clock (CL4, `LoadingReveal`
   around its frame, read where it shows with `useRevealed`): after 150 ms, held
   at least 300 ms; geometry draws at once, and a shape keeps its footprint,
-  unseen, until then (`data-unrevealed`). A failure is said once in place
+  unseen, until then (`data-unrevealed`). A row's bar the theme reveals too,
+  where the clock cannot (#1764): unrevealed, it is drawn at no opacity and
+  shown once the clock's delay has passed since it was drawn, by an animation
+  the compositor runs (`loading-reveal`, the `loading` recipe's
+  `ROW_BAR_REVEAL_MS`, which a test holds to the clock's delay; a reveal given
+  other `timings` hands its delay to its bars, `--loading-reveal-delay`) — so
+  it shows through a wait that holds the page's thread, a window's rows made
+  as their cells land, where the clock's timer would fire only after the wait
+  was over; the clock's own reveal, where it comes first, shows the bar at
+  once. A run's rows draw their bars at once for the same reason, unless their
+  host says the run is not filled (`filled={false}`) or its read failed; the
+  run's other shapes wait for the clock. Once shown, a bar stays shown while it
+  is drawn: the clock hiding again, its hold over and the row still unread,
+  marks it no more, since a mark put back starts the delay over and the bar
+  blinks out. So a host keeps one bar drawn through its row's wait, never one
+  bar taken away and another drawn — the Calendar's timeline row draws one
+  through a period not read and a resource whose cells have not landed. A failure is said once in place
   (`LoadingFailedLine` in a row, `LoadingFailedBox` where no row can hold
   one, CL11), and a region its read found empty once, only after the read, in
   the failed line's slot and shape (`LoadingEmptyLine`, CL13: one line, its
