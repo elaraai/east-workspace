@@ -23,10 +23,10 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import {
     ArrayType, BooleanType, DateTimeType, DictType, East, FloatType, IntegerType, NullType, OptionType, SortedMap, StringType, StructType,
-    compareFor, decodeBeast2For, encodeBeast2For, equalFor, none, some, variant, walkIR,
-    type BlockBuilder, type ValueTypeOf,
+    compareFor, decodeBeast2For, encodeBeast2For, equalFor, fromEastTypeValue, isTypeEqual, none, some, variant, walkIR,
+    type BlockBuilder, type EastTypeValue, type ValueTypeOf,
 } from "@elaraai/east";
-import { PickItemType } from "@elaraai/east-ui";
+import { IconType, PickItemType, State } from "@elaraai/east-ui";
 import { Plan, PlanPayloadType, planKeys } from "@elaraai/e3-ui/internal";
 import { blocksOf, entry, readings, rowsOf, sameIds, sameParents, type Root, type RowId } from "./plan-rows.fixtures.js";
 
@@ -253,6 +253,37 @@ describe("the root names each series by its key, the Series tab or none", () => 
         const whole = titles(["presses", "Presses"], ["notes", "Notes"], ["works", "Works"]);
         assert.ok(sameTitles(named(false), whole));
         assert.ok(sameTitles(named(true), whole));
+    });
+
+    /** `State.bind` answering each key's seed: a page's first visit, nothing switched since. */
+    const seeded = State.bind.implement((_type: EastTypeValue) => (_key: unknown, seed: unknown) => ({ read: () => seed, write: () => null, has: () => true }));
+    /** The canvas over a list known only as it runs, its series picked under the Plan's `id`, or not. */
+    const runtimeCanvas = (picked: boolean, hidden?: readonly string[]) => East.function([], Plan.Types.Root, ($) => {
+        const data = $.const(PRESSES, Presses);
+        const all = $.const(pressSeries(), ArrayType(Plan.Types.Series(Press)));
+        return Plan.Root({ axis, data, series: all, ...(hidden === undefined ? {} : { hidden }), ...(picked ? { picked: planKeys("ops").pick } : {}) });
+    });
+
+    test("a list known only as it runs, picked: the pick lists each of its series whole, the root names them by the same lines, and the rows leave out what the pick holds off", () => {
+        const root = runtimeCanvas(true, ["works"]).toIR().compile([seeded])();
+        if (root.pick.type !== "some") throw new Error("expected the canvas to carry its pick");
+        assert.deepEqual(root.pick.value.items.map((item) => item.id), ["presses", "notes", "works"]);
+        assert.ok(sameTitles(root.seriesTitles, titles(["presses", "Presses"], ["notes", "Notes"], ["works", "Works"])));
+        assert.ok(sameIds(rowsOf(root).map((row) => row.id), EVERY_ROW.slice(0, 9)));
+    });
+
+    test("a list known only as it runs writes the Series tab's lines into the program once, picked or not: the pick, its list and the names read them (#1853)", () => {
+        // A series' identity, which the one match over every series kind the lines are made with reads.
+        const Identity = StructType({ key: StringType, title: StringType, subtitle: OptionType(StringType), icon: OptionType(IconType) });
+        const identities = (picked: boolean): number => {
+            let matches = 0;
+            walkIR(runtimeCanvas(picked).toIR().ir, (node) => {
+                if (node.type === "Match" && isTypeEqual(fromEastTypeValue(node.value.type), Identity)) matches += 1;
+            });
+            return matches;
+        };
+        assert.equal(identities(false), 1);
+        assert.equal(identities(true), 1);
     });
 
     test("a Plan of rows alone has no series to name", () => {

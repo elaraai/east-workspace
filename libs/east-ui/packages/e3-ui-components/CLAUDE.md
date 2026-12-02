@@ -708,7 +708,53 @@ named by a digest of what it asks, never its text, and a read seeking a landed
 window that covers it, or one holding a key's row, looks at the landed windows
 alone, never every channel of the revision. A channel no reader holds goes once
 it holds nothing — aborted, evicted, or a batch whose answer is held elsewhere —
-and its version with it, as a move drops the old revision's (#1351). Record
+and its version with it, as a move drops the old revision's (#1351). A batch of
+key searches (`seekAll`) asks at most 512 a request (`BATCH_BOUND`, #1838): a
+cold hosted process reads about 40 segments a second, a search may need one of
+its own, and one cut off by the host's 30 s limit keeps nothing. Up to the
+bound a batch is one request, as it always was — wherever this file says a
+batch's searches go in one request, it means up to it; past it, near-equal
+parts in the order asked, at most two in flight (`BATCH_IN_FLIGHT`), each
+part's answers kept on the batch's channel, past the 1,024 the revision holds,
+and among them as it lands, its readers told once, when every search is held.
+A part the host's limit cut off — a 503 `timed_out`, or a 504, which the
+client hands back at once for these requests alone — is halved, its halves
+asked next, down to one search, which is asked again after 2 s, then 4 s
+(`LONE_GAPS_MS`), the third time failing the batch; and the source's bound
+drops to half that part while the runtime serves the host — another adapter
+or workspace installed drops it with all else the runtime holds — never below 64
+(`BATCH_BOUND_FLOOR`) and never raised — but for a part of fewer than 128
+searches and than half the bound, which teaches nothing: one search, or a few
+dozen, cut off say nothing of how many a request holds, while half the bound
+keeps a source learning down to 64 through the near-equal parts its launches
+send (500, 250, then 125 for 1,500 searches). No launch sends a part larger
+than the bound its source holds as the part is sent: before each part goes,
+the parts still queued are split to it, whichever launch of the source taught
+it — this one, or another running beside it — so only the parts in flight as a
+timeout comes back time out with it. A launch takes 8 timeouts
+(`BATCH_TIMEOUTS`), splitting spending none, at which it sends no more and
+fails once its other request in flight has settled. Every request timing out,
+the two in flight time out together: about four of the host's limits, two
+minutes at 30 s. One stretch slow and the rest answering, the part holding it
+is halved on one slot while the other answers the rest: eight limits in a
+row, four minutes at 30 s, ending on the budget at a part of 4 from 512 (512,
+256, 128, 64, 32, 16, 8 and 4 each timing out once). Either waits at most one
+limit more, for the other request in flight. So a search cut off alone fails
+its batch itself only in a chain from a small part: from 128 searches or more
+the budget always ends the launch, the search having waited the 2 s gap at
+most (from some places in a part of an odd size up to 253, whose larger half
+the bound it taught splits again at no timeout); from 64 or fewer it waits the
+2 s gap at least, from 32 or fewer both, its third timeout failing the batch
+(between, where in the part it sits decides). The next launch asks only the rest, the
+part holding that search 64 or fewer — the bound a chain from 128 or more
+teaches, and a smaller launch's rest is smaller still — so it waits its first
+gap at least. Any other failure the client retries as it retries every read.
+A failed
+batch keeps what it holds while a reader holds it, so its next launch asks
+only the rest; let go by its last reader, it keeps its failure, read within
+the retry gap, and lets go what it kept, its answers staying among the 1,024
+the revision holds. An abort starts none of the parts still to ask. The splitting is one helper
+(`paged/bounded.ts`), knowing nothing of what a batch reads. Record
 Slice retains 32 windows capped at 2,048 rows each, and the bounds of at most
 1,024 landed searches a revision, so a read again asks only the searches still
 pending (#1360); it keeps the counts of at most 1,024 cells a revision, and a
@@ -2557,34 +2603,81 @@ naming the level the canvas is open down to, whose menu goes straight to any.
 A level is what a number of open depths of parents shows (a top-level
 parent's depth is 0): every parent folded, the top rows; each fold opened, the
 rows beneath; every parent open, the rows beneath the deepest. The depths are
-counted from the rows the canvas holds and never read for, so the levels may
-grow as deeper parents are read — but over lean rows (#1847), whose windows
-hold only the rows that show and those beneath them, from the seam's
-`lazy.levels` (e3-ui's `planSeriesDrawn`): each depth of the rows the canvas
-draws, by the series drawn there and the series each nests under — a `kinds`
-case drawn `row: false` adding none, a series switched off in the Series tab
-left out — so with every parent folded at load the stepper counts and names
-the levels a whole build's rows give, and Open a level opens one level (the
-controller's `levelsNow`, worked out again only as the seam's answer moves).
-The two differ where the series nest deeper than any row: a depth no row
-fills is a level there and none in a whole build — every parent the rows hold
-open, the chip names it, Open a level off — and a depth where a series that
-holds no rows beneath it stands beside another names no one series there, so
-the chip says its number. A level is named by the title of the one
-series the rows it shows belong to — `Halls`, then `Lines`, then `Presses` —
-which the root carries for every series, the library's Series tab or none
-(`seriesTitles`, e3-ui's `planSeriesTitles`); one no single series names says
-where it is: `All folded` first, `All open` last, its number between them
-(`Level 2`). The chip says how far the canvas is open as the rows held show
-it — one more than the depth of the deepest parent open with every parent
-above it open — so it follows a parent folded by hand — and over lean rows,
-where every level the rows held show is open and the series nest deeper, as
-what stands has them: a window waiting to be opened holds its rows a level
-short, and a level may be one no row fills. What a level
-leaves stands as the toggle's does (#1777), by each parent's depth
-(`PlanStore.standing`, a number of open levels; `standingFolds`): a parent read
-later arrives at it, one the viewer toggles keeps its toggle until the next
-level, and it is kept under the storage key with the folds. In the toolbar's
+counted from the rows the canvas draws — a block the viewer switches off in the
+Series tab adds none (`frame/hidden.ts`' `drawnRowsOf`, the one filter the
+canvas and its controller read) — and never read for, so the levels may grow as
+deeper parents are read. Over a paged source what each window's rows showed
+when it was last read stays known as the window leaves (the controller's
+`levels`), so a scroll away from the deep rows neither shrinks the menu nor
+turns the stepper back into the toggle, and a window read again — at a new
+revision, which a source the canvas composes over another names at every read
+of its cells — shows what its rows have now. They start again only where the
+windows away may hold other rows: another source, or the same one deriving its
+rows another way (`pagedSourceEquivalent`, the driver's own test); another
+narrowing, window size or count of entries, as the driver's record of its
+windows does; its blocks laid out another way — a section gone, or another in
+its place — a window being kept by its block's place (`sameLayout`, what the
+driver lays its own windows out again by); the pick showing other series; or
+other rows hidden — never a new reading that hides the same rows
+(`sameRowsHidden`). A pick's switch moves its state's version before it moves
+the rows, which are made again at the next revision the driver reads (the
+nested series' wrapper and the event kinds' name the pick in theirs): the
+levels start again there, and from the write until then the rows held are the
+last pick's — each window shows its levels while it is drawn and none is kept
+once it leaves, so the toolbar, told of the write first, never takes them for
+the new pick's. A window is kept past leaving only once it has been read since
+the levels started (the driver's `landedAt`): rows standing in from the
+revision before, gone before their window is read, leave nothing. The view a
+result leaves standing while another is read (the driver's `replacing`,
+`standing`) is never taken for the new one's levels. Over lean rows (#1847),
+whose windows hold only the rows that show and those beneath them, the levels
+there are come from the seam's `lazy.levels` instead (e3-ui's
+`planSeriesDrawn`): each depth of the rows the canvas draws, by the series
+drawn there and the series each nests under — a `kinds` case drawn `row:
+false` adding none, a series switched off in the Series tab left out — so
+with every parent folded at load the stepper counts and names the levels a
+whole build's rows give, and Open a level opens one level (the controller's
+`levelsNow`, worked out again only as the seam's answer moves; with no seam,
+or below 480px, it is the controller's `levels`). The two differ where the
+series nest deeper than any row: a depth no row fills is a level there and
+none in a whole build — every parent the rows hold open, the chip names it,
+Open a level off — and a depth where a series that holds no rows beneath it
+stands beside another names no one series there, so the chip says its number.
+A level is named by the title of the one series the rows it
+shows belong to — `Halls`, then `Lines`, then `Presses` — which the root
+carries for every series, the library's Series tab or none (`seriesTitles`,
+e3-ui's `planSeriesTitles`); one no single series names, or one another level's
+name would repeat — a series nesting under itself — says where it is: `All
+folded` first, `All open` last, its number between them (`Level 2`). Of a
+series list known only as the page runs the root names each series whole, so
+the levels of the series nested in them, of a `views`' members and of a
+`kinds`' cases are numbered, where a list written in place names them. The chip
+says how far the canvas is open as the rows held show it — one more than the
+depth of the deepest parent open with every parent above it open — so it
+follows a parent folded by hand; with every level the rows held show open and
+deeper ones seen in windows that have left, those windows are read as they
+would draw now — the skeletons their bands are measured from, under what the
+viewer toggled, what was left standing and what each row declares (the paging
+driver's `openSeen`) — never guessed: parents folded by hand or by their
+declaration there are not said open. So too of a view over rows not read yet,
+which holds no parent: the stepper stays in the toolbar there, where the
+toggle, which acts on the parents held, draws only with one, and a level
+pressed there stands for the rows read next. Over lean rows, where every
+level the rows read have shown is open and the series nest deeper, the deeper
+levels are as what stands has them: a window waiting to be opened holds its
+rows a level short, and a level may be one no row fills.
+What a level leaves stands as the toggle's
+does (#1777), by each parent's depth (`PlanStore.standing`, a number of open
+levels; `standingFolds`): a parent read later arrives at it, a value's first
+frame draws it so (the canvas's model carries each parent's depth,
+`planLevelDepths`), one the viewer toggles keeps its toggle until the next
+level, and it is kept under the storage key with the folds. A level sets the
+parents whose windows have left as Collapse all and Expand all do — each the
+viewer toggled or that declares a fold, at the depth its window showed it (the
+paging driver's `depthsSeen`) — so a bound `ui` state, which holds no level,
+draws them so after a remount; a toggle of a parent no window of this result
+has shown goes, as Collapse all and Expand all take every toggle for their
+own, and the parent arrives by its depth when it is read. In the toolbar's
 row it takes only the room the toggle had, so every other control stands as
 it does beside the toggle at every width (ruled 2 Dec 2026): its whole form
 gives way before every other step of the row, the rail's and a key search's

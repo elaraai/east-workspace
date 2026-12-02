@@ -481,7 +481,11 @@ export class PagedChannels extends TrackedChannelStore<PageEntry> {
      * the cap leave no more than it behind (#1409, R24); a one-row cut stays
      * bounded by the cuts retained ({@link trimCuts}) as a window is by the
      * windows. A placement stays, bounded by the placements a revision holds
-     * ({@link MAX_HELD_PLACEMENTS}); and so do a failure and a total.
+     * ({@link MAX_HELD_PLACEMENTS}); and so do a failure, read within the
+     * retry gap by a reader coming back, and a total. What a batch asked in
+     * parts kept for a launch after its failure ({@link PageEntry.partial})
+     * goes: no reader is left to launch it, and its parts' answers stay among
+     * the searches the revision holds apart from a channel.
      *
      * @param key - The channel
      */
@@ -492,6 +496,7 @@ export class PagedChannels extends TrackedChannelStore<PageEntry> {
             this.forgetVersion(key);
             return;
         }
+        delete entry.partial;
         if (entry.status === "loaded" && entry.range !== undefined) {
             for (const owner of entry.owners ?? []) landSearch(owner, key, entry.range);
             this.dropChannel(key);

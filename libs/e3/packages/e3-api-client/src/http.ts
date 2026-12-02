@@ -47,6 +47,22 @@ export interface RetryOptions {
    * for 5 s while an upgrade it owes waits.
    */
   maxRetryAfterMs?: number;
+  /**
+   * The response statuses an idempotent request is retried on (default
+   * `[429, 502, 503, 504]`). An answer with a status left out is handed back
+   * at once, for the caller to read: a batch of key searches hands a `504`
+   * back to a reader that answers a timeout by asking less, rather than
+   * asking the same again.
+   */
+  statuses?: readonly number[];
+  /**
+   * Error codes — the `type` of an answer's JSON `{ error: { type } }` — on
+   * which an answer whose status is retried is handed back at once instead
+   * (default none). The code is read from a copy of the answer, so its body
+   * is left for the caller; with none named, no answer is read. A batch of
+   * key searches hands a `503` whose code is `timed_out` back so.
+   */
+  handBackCodes?: readonly string[];
 }
 
 /**
@@ -113,11 +129,16 @@ export class ApiError extends Error {
    *   it asks again, in milliseconds, as the refusal's `Retry-After` says:
    *   a workspace a run that is stopping still holds is refused with one
    *   ({@link retryingRefusal}); `undefined` when it names none
+   * @param status - The HTTP status of the answer that refused, where the
+   *   reader of it names one ({@link parseErrorBody}'s `status`): what tells a
+   *   gateway's `504`, whose body names no code, from another refusal;
+   *   `undefined` when it names none
    */
   constructor(
     public readonly code: string,
     public readonly details?: unknown,
     public readonly retryAfterMs?: number,
+    public readonly status?: number,
   ) {
     super(`API error: ${code}`);
     this.name = 'ApiError';
@@ -189,14 +210,15 @@ export class AuthError extends Error {
 // =============================================================================
 
 /**
- * Transient HTTP status codes that are safe to retry for an idempotent request.
+ * Transient HTTP status codes that are safe to retry for an idempotent request:
+ * the default of {@link RetryOptions.statuses}.
  *
  * These signal a temporary, server-side condition (rate limiting, a cold or
  * overloaded upstream) rather than a client error, so a second attempt commonly
  * succeeds. `500` is deliberately excluded — it can mask a real regression, so
  * it is surfaced immediately rather than retried.
  */
-const TRANSIENT_STATUS = new Set([429, 502, 503, 504]);
+const TRANSIENT_STATUS: readonly number[] = [429, 502, 503, 504];
 
 /**
  * `errno` codes for connection-level failures where the request never completed,
@@ -217,6 +239,8 @@ const DEFAULT_RETRY: Required<RetryOptions> = {
   baseDelayMs: 100,
   maxDelayMs: 2000,
   maxRetryAfterMs: 30_000,
+  statuses: TRANSIENT_STATUS,
+  handBackCodes: [],
 };
 
 /**
@@ -248,7 +272,25 @@ function resolveRetry(retry?: RetryOptions): Required<RetryOptions> {
     baseDelayMs: Math.max(0, retry?.baseDelayMs ?? DEFAULT_RETRY.baseDelayMs),
     maxDelayMs: Math.max(0, retry?.maxDelayMs ?? DEFAULT_RETRY.maxDelayMs),
     maxRetryAfterMs: Math.max(0, retry?.maxRetryAfterMs ?? DEFAULT_RETRY.maxRetryAfterMs),
+    statuses: retry?.statuses ?? DEFAULT_RETRY.statuses,
+    handBackCodes: retry?.handBackCodes ?? DEFAULT_RETRY.handBackCodes,
   };
+}
+
+/**
+ * The code an error answer's JSON body names — its `{ error: { type } }` —
+ * read from a copy of the answer, so its own body is left for the caller.
+ *
+ * @param response - The answer
+ * @returns Its code; `undefined` when its body names none
+ */
+async function answerCode(response: globalThis.Response): Promise<string | undefined> {
+  try {
+    const json = JSON.parse(await response.clone().text()) as ServerErrorResponse;
+    return typeof json.error?.type === 'string' ? json.error.type : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Whether the given headers carry an `Idempotency-Key` (case-insensitive). */
@@ -340,7 +382,7 @@ export function parseRetryAfter(value: string | null, nowMs: number): number | u
  */
 export function computeBackoffMs(
   attempt: number,
-  cfg: Required<RetryOptions>,
+  cfg: Pick<Required<RetryOptions>, 'baseDelayMs' | 'maxDelayMs' | 'maxRetryAfterMs'>,
   retryAfterMs: number | undefined,
   rng: () => number = Math.random,
 ): number {
@@ -377,8 +419,10 @@ export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
  * Retries:
  * - a thrown connection-level error — the request never completed, see
  *   {@link isRetryableNetworkError} — for **any** method;
- * - a transient response status (`429`/`502`/`503`/`504`) **only** when
- *   `idempotent` is set, honouring a `Retry-After` header when present.
+ * - a transient response status (`429`/`502`/`503`/`504`, or the policy's
+ *   {@link RetryOptions.statuses}) **only** when `idempotent` is set, honouring a
+ *   `Retry-After` header when present — unless its code is one of the policy's
+ *   {@link RetryOptions.handBackCodes}.
  *
  * Never retries a `4xx` other than `429`, a `500` (which may be a real
  * regression), or a transient status on a non-idempotent request — those are
@@ -421,9 +465,14 @@ export async function fetchWithRetry(
     }
     // Success, or a status we never retry (2xx/3xx, 4xx other than 429, 500):
     // hand it back for the caller to decode.
-    if (response.ok || !TRANSIENT_STATUS.has(response.status)) return response;
+    if (response.ok || !cfg.statuses.includes(response.status)) return response;
     // Transient status: retry only for idempotent requests, only if attempts remain.
     if (!opts.idempotent || attempt + 1 >= cfg.attempts) return response;
+    // A code the caller answers itself is handed back, its body unread.
+    if (cfg.handBackCodes.length > 0) {
+      const code = await answerCode(response);
+      if (code !== undefined && cfg.handBackCodes.includes(code)) return response;
+    }
     const retryAfterMs = parseRetryAfter(response.headers.get('retry-after'), Date.now());
     // Drain the discarded response so the socket can be reused. A half-broken
     // cold-start stream can make cancel() reject — that must not abort the retry.
@@ -486,21 +535,23 @@ interface ServerErrorResponse {
  * @param text - The answer's body
  * @param fallbackCode - The code when the body names none, such as one by the
  *   answer's HTTP status
+ * @param status - The answer's HTTP status, carried as the error's
+ *   {@link ApiError.status}; `undefined` to name none
  * @returns The error
  */
-export function parseErrorBody(text: string, fallbackCode: string): ApiError {
+export function parseErrorBody(text: string, fallbackCode: string, status?: number): ApiError {
   try {
     const json = JSON.parse(text) as ServerErrorResponse;
     if (json.error?.type) {
-      return new ApiError(json.error.type, json.error.message);
+      return new ApiError(json.error.type, json.error.message, undefined, status);
     }
     if (json.message) {
-      return new ApiError(fallbackCode, json.message);
+      return new ApiError(fallbackCode, json.message, undefined, status);
     }
   } catch {
     // Not JSON
   }
-  return new ApiError(fallbackCode, text || undefined);
+  return new ApiError(fallbackCode, text || undefined, undefined, status);
 }
 
 /** HTTP status code to error code mapping */

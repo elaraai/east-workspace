@@ -46,7 +46,7 @@
  */
 
 import { useLocale } from "@react-aria/i18n";
-import { variant, some, none, printFor, FloatType, IntegerType, type ValueTypeOf } from "@elaraai/east";
+import { variant, some, none, lessFor, printFor, FloatType, IntegerType, type ValueTypeOf } from "@elaraai/east";
 import { tokenizeDateTimeFormat, formatDateTime, parseDateTimeFormatted } from "@elaraai/east/internal";
 import type { Chart, CurrencyCodeLiteral, CurrencyCodeType, TickFormatType } from "@elaraai/east-ui/internal";
 import { getSomeorUndefined } from "../utils.js";
@@ -104,7 +104,11 @@ export interface Formatters {
     tick(n: number): string;
     /**
      * A number through a declared `Format.*` spec — the one interpreter. The
-     * date arms read `n` as an epoch-millisecond instant.
+     * date arms read `n` as an epoch-millisecond instant. A unit the engine's
+     * `Intl.NumberFormat` lacks (`milligram`; `microsecond` and `nanosecond`
+     * on an older engine) prints its number as `Intl` prints it, with the unit's
+     * own English word — or, with none, its identifier — and never throws
+     * (#1859).
      *
      * @param n - The value
      * @param format - The spec, or `undefined` for {@link Formatters.number}
@@ -165,6 +169,30 @@ function digits(value: bigint | undefined): number | undefined {
     return value === undefined ? undefined : Number(value);
 }
 
+const integerLess = lessFor(IntegerType);
+
+/** A fraction-digit count held to what `Intl.NumberFormat` takes: 0 to 100. */
+function heldDigits(value: bigint): bigint {
+    return integerLess(value, 0n) ? 0n : integerLess(100n, value) ? 100n : value;
+}
+
+/**
+ * The fraction-digit options an arm's digits stand for, held to what `Intl.NumberFormat` takes (#1860), which throws
+ * otherwise. A factory refuses digits written as numbers that it does not take; digits an East expression gives are
+ * known only as the page runs, so they are held here instead: each count to 0 to 100, and a minimum past its maximum
+ * lowered to it. The maximum wins because `Intl` resolves the same clash so itself when the minimum is its own default
+ * (a currency's two digits print none under a maximum of 0): the most digits asked for is the stronger word. Digits
+ * in range pass as they are, so a format that printed prints the same text, from the same cached formatter.
+ */
+function fractionDigits(minimum: bigint | undefined, maximum: bigint | undefined): Intl.NumberFormatOptions {
+    const max = maximum === undefined ? undefined : heldDigits(maximum);
+    const min = minimum === undefined ? undefined : heldDigits(minimum);
+    return {
+        minimumFractionDigits: digits(min !== undefined && max !== undefined && integerLess(max, min) ? max : min),
+        maximumFractionDigits: digits(max),
+    };
+}
+
 /** The `Intl.NumberFormat` options a `TickFormatType` number arm stands for.
  *  (The date arms are East patterns and take no options.) */
 function numberOptions(format: Exclude<TickFormatOpt, undefined>): Intl.NumberFormatOptions {
@@ -173,8 +201,7 @@ function numberOptions(format: Exclude<TickFormatOpt, undefined>): Intl.NumberFo
             const cfg = format.value;
             return {
                 style: "decimal",
-                minimumFractionDigits: digits(getSomeorUndefined(cfg.minimumFractionDigits)),
-                maximumFractionDigits: digits(getSomeorUndefined(cfg.maximumFractionDigits)),
+                ...fractionDigits(getSomeorUndefined(cfg.minimumFractionDigits), getSomeorUndefined(cfg.maximumFractionDigits)),
                 signDisplay: getSomeorUndefined(cfg.signDisplay)?.type,
             };
         }
@@ -187,16 +214,14 @@ function numberOptions(format: Exclude<TickFormatOpt, undefined>): Intl.NumberFo
                 currencyDisplay: getSomeorUndefined(cfg.display)?.type,
                 notation: compact !== undefined ? "compact" : undefined,
                 compactDisplay: compact,
-                minimumFractionDigits: digits(getSomeorUndefined(cfg.minimumFractionDigits)),
-                maximumFractionDigits: digits(getSomeorUndefined(cfg.maximumFractionDigits)),
+                ...fractionDigits(getSomeorUndefined(cfg.minimumFractionDigits), getSomeorUndefined(cfg.maximumFractionDigits)),
             };
         }
         case "percent": {
             const cfg = format.value;
             return {
                 style: "percent",
-                minimumFractionDigits: digits(getSomeorUndefined(cfg.minimumFractionDigits)),
-                maximumFractionDigits: digits(getSomeorUndefined(cfg.maximumFractionDigits)),
+                ...fractionDigits(getSomeorUndefined(cfg.minimumFractionDigits), getSomeorUndefined(cfg.maximumFractionDigits)),
                 signDisplay: getSomeorUndefined(cfg.signDisplay)?.type,
             };
         }
@@ -219,8 +244,7 @@ function numberOptions(format: Exclude<TickFormatOpt, undefined>): Intl.NumberFo
                 // `Intl` wants the hyphenated identifier (`kilometer-per-hour`).
                 unit: cfg.unit.type.replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase(),
                 unitDisplay: getSomeorUndefined(cfg.display)?.type,
-                minimumFractionDigits: digits(getSomeorUndefined(cfg.minimumFractionDigits)),
-                maximumFractionDigits: digits(getSomeorUndefined(cfg.maximumFractionDigits)),
+                ...fractionDigits(getSomeorUndefined(cfg.minimumFractionDigits), getSomeorUndefined(cfg.maximumFractionDigits)),
                 signDisplay: getSomeorUndefined(cfg.signDisplay)?.type,
             };
         }
@@ -233,6 +257,91 @@ function numberOptions(format: Exclude<TickFormatOpt, undefined>): Intl.NumberFo
         case "datetime":
             return {};
     }
+}
+
+/** A unit's own words, by `unitDisplay`; the long one by its plural category. */
+interface UnitWords {
+    readonly short: string;
+    readonly narrow: string;
+    readonly long: { readonly one: string; readonly other: string };
+}
+
+/**
+ * The words of each unit East names that an engine's `Intl.NumberFormat` may not sanction (#1859), by the unit's
+ * `Intl` identifier: `milligram`, which no engine sanctions, and `microsecond` and `nanosecond`, which an older
+ * engine may not; the words of those two are Node's `Intl`'s in `en-US`, `μs` with the Greek mu (U+03BC). The words
+ * are English in every locale: the number is the locale's, the word is not. A unit `Intl` takes never reads this
+ * table, so an engine that sanctions one prints it through `Intl` with no change here; and a unit `Intl` lacks that
+ * has no words here prints its identifier ({@link unitText}).
+ */
+const UNIT_WORDS: ReadonlyMap<string, UnitWords> = new Map([
+    ["milligram", { short: "mg", narrow: "mg", long: { one: "milligram", other: "milligrams" } }],
+    ["microsecond", { short: "μs", narrow: "μs", long: { one: "microsecond", other: "microseconds" } }],
+    ["nanosecond", { short: "ns", narrow: "ns", long: { one: "nanosecond", other: "nanoseconds" } }],
+]);
+
+/** Whether `Intl.NumberFormat` takes each unit, by its identifier, asked once: a unit it lacks is a `RangeError`. */
+const TAKES_UNIT = new Map<string, boolean>();
+
+/** Whether `Intl.NumberFormat` takes a unit, asked of `Intl` itself, as no list of its units can be: a compound unit
+ *  (`kilometer-per-hour`) is taken and is in no list `Intl` gives. Whether a unit is taken is the same in every locale. */
+function intlTakesUnit(unit: string): boolean {
+    let takes = TAKES_UNIT.get(unit);
+    if (takes === undefined) {
+        try {
+            new Intl.NumberFormat(undefined, { style: "unit", unit });
+            takes = true;
+        } catch (error) {
+            if (!(error instanceof RangeError)) throw error;
+            takes = false;
+        }
+        TAKES_UNIT.set(unit, takes);
+    }
+    return takes;
+}
+
+/** English plural rules, by the fraction digits a number prints with, built once each. */
+const ENGLISH_PLURALS = new Map<string, Intl.PluralRules>();
+
+/** The English plural category of a number as it prints with these fraction digits: `1` is one, `1.0` other. */
+function englishPlural(n: number, options: Intl.NumberFormatOptions): Intl.LDMLPluralRule {
+    const digits = { minimumFractionDigits: options.minimumFractionDigits, maximumFractionDigits: options.maximumFractionDigits };
+    const key = JSON.stringify(digits);
+    let rules = ENGLISH_PLURALS.get(key);
+    if (rules === undefined) {
+        rules = new Intl.PluralRules("en", digits);
+        ENGLISH_PLURALS.set(key, rules);
+    }
+    return rules.select(n);
+}
+
+/**
+ * A number in a unit `Intl.NumberFormat` lacks (#1859): the number as `Intl` prints it — its locale, digits, sign and
+ * grouping, given by `numberFormat` — and the unit's own word from {@link UNIT_WORDS} by its `unitDisplay` (`short`
+ * when none is given), the long word in the singular or the plural as English counts the number at its digits. The
+ * word follows the number, after a space but in the narrow form, whatever a locale does with a unit of its own: a
+ * simplification. A unit with no words in the table prints its `Intl` identifier after a space instead — a last
+ * resort, so that no unit East names throws as a page draws, on any engine.
+ *
+ * @param n - The number
+ * @param unit - The unit's `Intl` identifier (`milligram`, `kilometer-per-hour`)
+ * @param options - The unit format's `Intl` options: its `unitDisplay` picks the word, the rest print the number
+ * @param numberFormat - The formatter for a number's options, in the locale the number prints in
+ * @returns The number with its unit
+ * @internal
+ */
+export function unitText(
+    n: number,
+    unit: string,
+    options: Intl.NumberFormatOptions,
+    numberFormat: (options: Intl.NumberFormatOptions) => Intl.NumberFormat,
+): string {
+    const { style: _style, unit: _unit, unitDisplay = "short", ...number } = options;
+    const text = numberFormat(number).format(n);
+    const words = UNIT_WORDS.get(unit);
+    if (words === undefined) return `${text} ${unit}`;
+    if (unitDisplay === "narrow") return `${text}${words.narrow}`;
+    return `${text} ${unitDisplay === "long" ? words.long[englishPlural(n, number) === "one" ? "one" : "other"] : words.short}`;
 }
 
 /** Tokenized East date patterns — a pattern is static and printed often, and
@@ -428,7 +537,10 @@ function build(locale: string, zone: string | undefined): Formatters {
             if (format.type === "date" || format.type === "time" || format.type === "datetime") {
                 return formatPattern(format.value.format, new Date(n));
             }
-            return numberFormat(withSign(numberOptions(format), showSign)).format(n);
+            const options = withSign(numberOptions(format), showSign);
+            // A unit `Intl` lacks prints its number through `Intl`, with the unit's own word.
+            if (options.unit !== undefined && !intlTakesUnit(options.unit)) return unitText(n, options.unit, options, numberFormat);
+            return numberFormat(options).format(n);
         },
         date,
         numericDate: dateArm(utcFormat(locale, { day: "numeric", month: "numeric", year: "numeric" })),

@@ -140,11 +140,13 @@
  * open down to. The seam says, as it is asked, which series stand at each depth
  * beneath the top — as the walk counts a depth, the drawn rows above — and
  * under which series, leaving out those the viewer hides (`lazy.levels`): the
- * levels are those, named by their series as the rows held name them. Where
- * every level the rows held show is open and the series nest deeper, the
- * deeper levels are as what stands has them: a window waiting holds its rows
- * as made before, their parents a level short, and a level the series allow
- * may be one no row fills.
+ * levels are those, named by their series as the rows held name them. How far
+ * the canvas is open is read from the rows as over any paged source (#1853):
+ * those held, and, where every level they show is open, the windows that have
+ * left. Where every level the rows read have shown is open and the series nest
+ * deeper, the deeper levels are as what stands has them: a window waiting
+ * holds its rows as made before, their parents a level short, and a level the
+ * series allow may be one no row fills.
  *
  * @packageDocumentation
  */
@@ -161,14 +163,16 @@ import {
     initialPlanStore, planStoreReducer, standingFolds,
     type PlanEvent, type PlanGrain, type PlanStanding, type PlanStore, type PlanUiState, type RowKey,
 } from "../plan-state.js";
-import { type ResidencyOptions, windowedSourceOf } from "@elaraai/east-ui-components/internal";
-import type { PlanMadeAhead, PlanViewport } from "../use-plan-paging.js";
+import { type ResidencyOptions, getStore, windowedSourceOf } from "@elaraai/east-ui-components/internal";
+import type { PlanMadeAhead, PlanPagedSourceValue, PlanViewport } from "../use-plan-paging.js";
 import type { PlanSearch } from "../use-seek.js";
 import {
     NOT_PERSISTED, sameAnchor, sameKey, sameList, sameOwnWindow, sameToggle,
     type PlanAnchor, type PlanOwnWindow, type PlanPersisted,
 } from "../persisted.js";
-import { createPagingDriver, type PlanPagingSnapshot, type PlanRowOrigin, type PlanRowPlace } from "./paging.js";
+import {
+    createPagingDriver, pagedSourceEquivalent, type PlanPagedBlock, type PlanPagingSnapshot, type PlanRowOrigin, type PlanRowPlace,
+} from "./paging.js";
 import { createSeekDriver, firstAtOrAfter, planRowKeys, type PlanSeekSnapshot } from "./seek.js";
 import { STRING_KEYS, type KindKeys } from "../../shared/schedule/kind-keys.js";
 import { currentScale, runPlanEffects } from "./effects.js";
@@ -176,6 +180,7 @@ import { planPart, planSlices, planWindowParts, ROWS_SOURCE } from "../root/sour
 import type { PlanWindowHold } from "../root/window.js";
 import { announcementOf } from "../a11y.js";
 import { PLAN_WORDS, type PlanWords } from "../words.js";
+import { drawnRowsOf, hidesRow, sameRowsHidden, type PlanRowsHidden } from "../frame/hidden.js";
 
 /** A resolved overlay body (a resolver's some-value). */
 export type PlanOverlayBody = Extract<ReturnType<PlanElementResolver>, { type: "some" }>["value"];
@@ -329,6 +334,9 @@ export interface PlanSnapshot {
     scroll: PlanScrollTarget;
     nav: PlanNav;
     announce: PlanAnnouncement | null;
+    /** What the viewer hides of the Plan's own rows in the Series tab (#1195): the canvas draws none of them, and its
+     *  levels count none (#1853). `undefined` while it hides none. */
+    rowsHidden: PlanRowsHidden | undefined;
 }
 
 /** Options for {@link createPlanController}. */
@@ -394,22 +402,41 @@ export interface PlanController {
     /**
      * Fold or open every parent in one action, retaining offscreen overrides —
      * and it stands (#1777): every parent the canvas reads from then on
-     * arrives so, but one the user toggles, until the other is asked for.
+     * arrives so, but one the user toggles, until the other is asked for. It
+     * stands too where no parent is held and none was toggled — a view over
+     * rows not read — while the windows away have shown a level (#1853); with
+     * no level known, there is nothing to fold and nothing moves.
      */
     setGroupsCollapsed(collapsed: boolean): void;
     /**
+     * What the viewer hides of the Plan's own rows in the Series tab (#1195) —
+     * the canvas's `rowsHidden`, which it draws none of: the levels are those
+     * of the rows it draws (#1853).
+     *
+     * @param hidden - What is hidden; `undefined` for none
+     */
+    setRowsHidden(hidden: PlanRowsHidden | undefined): void;
+    /**
      * How many levels of parents the canvas has: one more than the deepest
-     * parent's depth among the rows it holds (a top-level parent's is 0), so it
-     * may grow as deeper parents are read. Nothing more of the record is read
-     * for it. Over lean rows (#1847), the levels its series nest to, as the
-     * seam says the canvas shows them (see the module docs).
+     * parent's depth among the rows it draws (a top-level parent's is 0) —
+     * those it holds but the ones the viewer hides in the Series tab — so it
+     * may grow as deeper parents are read. Over a paged source it never shrinks
+     * as their windows leave: what a window showed when it was last read stays
+     * known, its names too, and a window read again shows what its rows have
+     * now — until the windows away may hold other rows: the source, how it
+     * derives its rows, its narrowing or its count of entries moves, the
+     * Series tab shows other series, its sections are laid out another way —
+     * one gone, or come — or the viewer hides other rows (#1853). Nothing
+     * more of the record is read for it. Over lean rows (#1847), the levels
+     * its series nest to, as the seam says the canvas shows them (see the
+     * module docs).
      *
      * @returns The number of levels; 0 with no parent
      */
     levelCount(): number;
     /**
      * The name of each level the canvas can be open down to, as the series of
-     * the rows that level shows names it — the root's `seriesTitles`: the top
+     * the rows that level draws names it — the root's `seriesTitles`: the top
      * rows' with every parent folded, then each level a fold opens, and last
      * the rows beneath the deepest parents. A depth holding parents is named
      * by the one series they belong to, the last by the one series the rows
@@ -422,14 +449,20 @@ export interface PlanController {
      */
     levelNames(): readonly (string | undefined)[];
     /**
-     * How many levels are open, as the rows held show them: one more than the
+     * How many levels are open, as the rows drawn show them: one more than the
      * depth of the deepest parent that is open with every parent above it open
      * — 0 when every parent is folded, {@link PlanController.levelCount} when
-     * every one is open. Over lean rows (#1847), where every level the rows held
-     * show is open and the series nest deeper — a window waiting to be opened, a
-     * level no row fills — those are as what stands has them: a number of open
-     * levels by their depths, Collapse all folded, Expand all open, and open
-     * with nothing standing.
+     * every one is open. Where every level the rows held show is open and
+     * deeper ones were seen in windows that have left, those windows' rows are
+     * read as they would draw now — by the skeletons their heights are
+     * measured from, under what the viewer toggled, what was left standing and
+     * what each row declares — and the deepest level open among them is said:
+     * so too of a view over rows not read yet, which holds no parent. Over
+     * lean rows (#1847), where every level the rows read have shown is open
+     * and the series nest deeper — a window waiting to be opened, a level no
+     * row fills — those are as what stands has them: a number of open levels
+     * by their depths, Collapse all folded, Expand all open, and open with
+     * nothing standing.
      *
      * @returns The number of open levels
      */
@@ -439,8 +472,9 @@ export interface PlanController {
      * under `open` open, every deeper one folded — keeping the viewer's place as
      * Collapse all does (#1817). It stands as Collapse all does (#1777): every
      * parent read from then on arrives so, by its depth, but one the user
-     * toggles. 0 is Collapse all; {@link PlanController.levelCount} or more is
-     * Expand all.
+     * toggles. A parent toggled, or declared folded, whose window has left is
+     * set by the depth it was seen at, as Collapse all sets it (#1853). 0 is
+     * Collapse all; {@link PlanController.levelCount} or more is Expand all.
      *
      * @param open - The number of levels to open
      */
@@ -751,6 +785,8 @@ interface PlanLevels {
      * parents, of the one series the rows there belong to. `undefined` where they belong to several, or none is held.
      */
     readonly series: readonly (string | undefined)[];
+    /** The depths of `series` whose rows belong to several series — every other `undefined` there holds none. */
+    readonly mixed: ReadonlySet<number>;
 }
 const levelsCache = new WeakMap<readonly PlanRowValue[], PlanLevels>();
 function levelsOf(rows: readonly PlanRowValue[]): PlanLevels {
@@ -779,10 +815,163 @@ function levelsOf(rows: readonly PlanRowValue[]): PlanLevels {
                 mixed.add(depth);
             }
         }
-        levels = { depths, count, series };
+        levels = { depths, count, series, mixed };
         levelsCache.set(rows, levels);
     }
     return levels;
+}
+/** The levels a stepper offers: how many, and the series naming each — as {@link PlanLevels} has them. */
+type PlanLevelNames = Pick<PlanLevels, "count" | "series">;
+const NO_LEVELS: PlanLevelNames = { count: 0, series: [] };
+/** The levels one window of a paged result's rows shows, as the rows drawn last held it. */
+interface PlanWindowLevels {
+    /** One more than the depth of the deepest row its rows nest under; 0 where none of them nests. */
+    count: number;
+    /** The series of the rows its rows nest under, at each depth: their one series, or `null` where they belong to two. */
+    readonly parents: Map<number, string | null>;
+    /** The series of its rows that nest under a row and have none under them, at each depth — their own, one under the
+     *  row's they nest under: their one series, or `null` where they belong to two. The last level's name is among them. */
+    readonly beneath: Map<number, string | null>;
+}
+/** Where the levels the rows no window brought show are kept — a fixed block's: a section's header, the Plan's own rows. */
+const FIXED_ROWS = "fixed";
+/** Where one window of a paged block's levels are kept. */
+const windowLevelsKey = (block: number, w: number): string => `${block}|${w}`;
+/**
+ * What the levels of one paged result have shown as its windows came and went (#1853): each window's as the rows drawn
+ * last held it. A window read again — at a new revision, its rows made another way — is taken in again, so a level its
+ * rows no longer have goes with them; one that has left keeps what it showed, so the count and the names never shrink
+ * as the view moves. A level is shown by the rows that nest: a section's header heads a level by the rows of each
+ * window under it, so it is known still while no window is held.
+ */
+interface PlanLevelsSeen {
+    /** The result they are of — the source as it derives its rows, its narrowing, how many entries a window of it holds
+     *  and how many it counts, which of its series its pick shows, by the version of the pick's state, and how its blocks
+     *  are laid out, a window being kept by its block's place among them — and what the viewer hides of its rows:
+     *  another of any starts them again. */
+    source: PlanPagedSourceValue;
+    readonly narrowing: string | undefined;
+    readonly entries: number;
+    total: number | undefined;
+    readonly picked: number;
+    readonly hidden: PlanRowsHidden | undefined;
+    blocks: readonly PlanPagedBlock[];
+    /** The revision the rows last taken in were read at: a pick's switch starts the levels again at the next one. */
+    revision: string | undefined;
+    /** The rows last taken in. */
+    rows: readonly PlanRowValue[] | undefined;
+    /** Each window's levels ({@link windowLevelsKey}); under {@link FIXED_ROWS}, those the rows no window brought show. */
+    readonly windows: Map<string, PlanWindowLevels>;
+    /** The windows read since the levels started, under the pick they are of ({@link windowLevelsKey}): one that leaves
+     *  is kept only if it is among them. A window the revision before left standing in — its rows another pick's, or
+     *  another layout's — shows its levels while it is drawn, and none once it has left unread; and so every window
+     *  held from a switch of the pick until the rows are read again. */
+    readonly landed: Set<string>;
+    /** The levels as they stand: as many as the deepest window's, each named by the series there. */
+    levels: PlanLevelNames;
+}
+/** Take one depth's series in: the one series there, `null` once it holds two — `mixed`, or another's. */
+function seeSeries(seen: Map<number, string | null>, depth: number, series: string | undefined, mixed: boolean): void {
+    const held = seen.get(depth);
+    if (held === null) return;
+    if (mixed) seen.set(depth, null);
+    else if (series === undefined) return;
+    else if (held === undefined) seen.set(depth, series);
+    else if (!sameSeries(held, series)) seen.set(depth, null);
+}
+/**
+ * Take a rows array's levels in, once: each window the canvas holds as its rows show it now, in place of what that
+ * window showed when it was last drawn, and the levels of every window seen worked out again.
+ *
+ * @param seen - What the result's windows have shown
+ * @param rows - The rows drawn
+ * @param p - The paging snapshot they are drawn from: which block and window each paged row came from, and the windows
+ *   each block holds
+ * @param landed - Whether a window has been read at the revision the snapshot is of, under the pick the levels are of,
+ *   rather than standing in from the revision, or the pick, before
+ */
+function seeLevels(seen: PlanLevelsSeen, rows: readonly PlanRowValue[], p: PlanPagingSnapshot, landed: (w: number) => boolean): void {
+    // A window read is one whose levels are kept once it leaves — said before the rows are looked at: a read that
+    // brings the rows a window had draws the array it drew.
+    for (const block of p.blocks) {
+        if (block.fixed || block.resident === undefined) continue;
+        for (let w = Math.floor(block.resident.from / p.windowEntries); w * p.windowEntries < block.resident.to; w += 1) {
+            if (landed(w)) seen.landed.add(windowLevelsKey(block.index, w));
+        }
+    }
+    if (seen.rows === rows) return;
+    seen.rows = rows;
+    const now = new Map<string, PlanWindowLevels>();
+    const at = (key: string): PlanWindowLevels => {
+        let held = now.get(key);
+        if (held === undefined) {
+            held = { count: 0, parents: new Map(), beneath: new Map() };
+            now.set(key, held);
+        }
+        return held;
+    };
+    // The fixed blocks' rows are held whole, and every window a paged block holds is taken in again — one that draws no
+    // row that nests too: its rows gone at a new revision, or hidden. A window whose read failed shows nothing new.
+    at(FIXED_ROWS);
+    for (const block of p.blocks) {
+        if (block.fixed || block.resident === undefined) continue;
+        for (let w = Math.floor(block.resident.from / p.windowEntries); w * p.windowEntries < block.resident.to; w += 1) {
+            if (!block.failures.some((failure) => failure.w === w)) at(windowLevelsKey(block.index, w));
+        }
+    }
+    const { depths } = levelsOf(rows);
+    // Each row that rows nest under names its depth by its series, where it is among the rows drawn.
+    const seriesOf = new Map<RowKey, string>();
+    for (const row of rows) if (depths.has(row.key)) seriesOf.set(row.key, row.id.value.series);
+    for (const row of rows) {
+        if (row.parent.type !== "some") continue;
+        const depth = depths.get(row.parent.value);
+        if (depth === undefined) continue;
+        // A row that nests shows the level its parent heads, in the window that brought it; with none under it, it is
+        // among the rows the level under that shows.
+        const o = p.origin.get(row.key);
+        const held = at(o === undefined ? FIXED_ROWS : windowLevelsKey(o.block, o.w));
+        if (depth >= held.count) held.count = depth + 1;
+        const series = seriesOf.get(row.parent.value);
+        if (series !== undefined) seeSeries(held.parents, depth, series, false);
+        if (!depths.has(row.key)) seeSeries(held.beneath, depth + 1, row.id.value.series, false);
+    }
+    // A window that shows no level now is kept as none.
+    for (const [key, held] of now) {
+        if (held.count === 0) seen.windows.delete(key);
+        else seen.windows.set(key, held);
+    }
+    // One that has left is kept as it was read. Rows that stood in from the revision before, gone before their window
+    // was read, are none of this result's: they may be another pick's, or laid out as the blocks were.
+    for (const key of seen.windows.keys()) if (!now.has(key) && !seen.landed.has(key)) seen.windows.delete(key);
+    let count = 0;
+    for (const held of seen.windows.values()) count = Math.max(count, held.count);
+    if (count === 0) {
+        seen.levels = NO_LEVELS;
+        return;
+    }
+    // Each level but the last is named by the rows that head it, the last by the rows beneath the deepest of those.
+    const parents = new Map<number, string | null>();
+    const last = new Map<number, string | null>();
+    for (const held of seen.windows.values()) {
+        for (const [depth, series] of held.parents) seeSeries(parents, depth, series ?? undefined, series === null);
+        const beneath = held.beneath.get(count);
+        if (beneath !== undefined) seeSeries(last, count, beneath ?? undefined, beneath === null);
+    }
+    seen.levels = {
+        count,
+        series: Array.from({ length: count + 1 }, (_u, depth) => (depth < count ? parents.get(depth) : last.get(depth)) ?? undefined),
+    };
+}
+/**
+ * Each parent's depth among some rows — a top-level parent's is 0 — as a reconcile against them folds or opens it under
+ * a number of open levels left standing. Worked out with the rows' levels, once per rows array.
+ *
+ * @param rows - The rows
+ * @returns Each parent's depth, by its key
+ */
+export function planLevelDepths(rows: readonly PlanRowValue[]): ReadonlyMap<RowKey, number> {
+    return levelsOf(rows).depths;
 }
 /** How many rows `key` nests under, as far as `parents` knows them. */
 function depthIn(key: RowKey, parents: ReadonlyMap<RowKey, RowKey>): number {
@@ -815,6 +1004,19 @@ const sameSeries = equalFor(StringType);
 const sameSource = equalFor(StringType);
 /** Whether two narrowings, as a live source prints them, are the same one (#1354). */
 const sameNarrowing = equalFor(StringType);
+/** Whether two narrowings a paged source may leave unsaid are the same: both unsaid, or alike. */
+function sameSaid(a: string | undefined, b: string | undefined): boolean {
+    return a === undefined ? b === undefined : b !== undefined && sameNarrowing(a, b);
+}
+/** Whether two results' blocks are laid out alike: as many, each fixed or paged as the other's at its place, under the
+ *  same row — what the paging driver lays its own windows out again by. A block at a place is then the same block. */
+function sameLayout(a: readonly PlanPagedBlock[], b: readonly PlanPagedBlock[]): boolean {
+    if (a === b) return true;
+    return a.length === b.length && a.every((x, i) => {
+        const y = b[i]!;
+        return x.fixed === y.fixed && (x.parent === undefined ? y.parent === undefined : y.parent !== undefined && sameKey(x.parent, y.parent));
+    });
+}
 const uiStateEqual = equalFor(Plan.Types.UiState);
 /** A String key's `.east` literal — how an exact key search names it. */
 const printString = printFor(StringType);
@@ -858,6 +1060,10 @@ export interface PlanReconcileModel {
      *  or Expand all, left standing, folds or opens (#1777). The canvas always
      *  gives them; absent, none moves. */
     parents?: readonly RowKey[];
+    /** Each of `parents`' depth, as the commit's reconcile takes it ({@link planLevelDepths}): what a number of open
+     *  levels, left standing, folds or opens it by. The canvas always gives them; absent, a number of open levels
+     *  moves none. */
+    depths?: ReadonlyMap<RowKey, number>;
 }
 
 /** Each snapshot's element rows, once. */
@@ -972,12 +1178,19 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
     let words: PlanWords = PLAN_WORDS;
     // Live reader returning the root group/row currently first in view before bulk folding (#1817), and the view's height.
     let readFoldAnchor: (() => PlanFoldAnchor | undefined) | undefined;
-    // How many levels were open when last asked, and the rows, folds, grain, levels and standing it was worked out from.
+    // How many levels were open when last asked, and what it was worked out from: the rows drawn and the windows the
+    // driver has seen, the folds, the grain, the levels there are and those the rows read have shown, the toggles and
+    // what stands.
     let openLevelsAt: {
-        rows: readonly PlanRowValue[]; collapsed: ReadonlySet<RowKey>; grain: PlanGrain; count: number; standing: PlanStanding; open: number;
+        rows: readonly PlanRowValue[]; paging: PlanPagingSnapshot; collapsed: ReadonlySet<RowKey>; grain: PlanGrain; count: number; shown: number;
+        overrides: PlanStore["overrides"]; standing: PlanStanding; open: number;
     } | undefined;
+    // What the viewer hides of the Plan's own rows, as the canvas last said (#1853).
+    let rowsHidden: PlanRowsHidden | undefined;
+    // What the levels of the paged rows drawn have shown, their windows coming and going (#1853).
+    let levelsSeen: PlanLevelsSeen | undefined;
     // The levels lean rows' series nest to as the seam last said them, and what it said (#1847).
-    let nestedLevelsAt: { beneath: ValueTypeOf<typeof BeneathType>; levels: Pick<PlanLevels, "count" | "series"> } | undefined;
+    let nestedLevelsAt: { beneath: ValueTypeOf<typeof BeneathType>; levels: PlanLevelNames } | undefined;
     // The snapshot of the paged source's data the canvas last showed (#821, #1199).
     let pagingSnapshot: string | undefined;
     // What storage holds — compared before every write, so nothing is written
@@ -1046,8 +1259,9 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         // Each landed window's height facts, once (#823) — the axis kind says
         // which rows draw as diagnostics.
         // A window's rows nesting under a row outside it — its block's section header — are a level under that
-        // row, which the canvas holds already but for the first window to land; it is then taken at the top.
-        skeletonOf: (rows) => windowSkeleton(rows, value?.axis.type, underOf),
+        // row, as the read that brought them places it: every window's read serves the header, so the first windows
+        // to land, read before the canvas holds it, measure as every other does.
+        skeletonOf: (rows, read) => windowSkeleton(rows, value?.axis.type, (parent) => underOf(parent, read)),
         // What the window's rows draw at NOW — the ledger follows the canvas's
         // collapse, grain, charts and expand focus, so a band that stands for
         // evicted rows is exactly as tall as they would draw.
@@ -1085,6 +1299,8 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
                 t: "seed", declaredCollapsed: declaredCollapsedOf(landed.rows), parents: groupKeysOf(landed.rows),
                 depths: levelsOf(landed.rows).depths,
             }).store;
+            // The levels the rows show, taken in as they land: known still once their windows leave (#1853).
+            levels();
             // A window landing says nothing in the canvas's live region: what the source reads is the footer's
             // loading line's to say, once a load (#1398, CL12).
             // The source's data moved off the snapshot a search was answered
@@ -1127,6 +1343,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
 
     let snapshot: PlanSnapshot = {
         store, groups: groupKeysOf(NO_ROWS), paging: paging.getSnapshot(), seek: seek.getSnapshot(), overlay, anchor, scroll, nav, announce,
+        rowsHidden,
     };
 
     // What the paged windows' heights were last measured under (#823).
@@ -1197,12 +1414,12 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         quietStore = undefined;
         const othersSame = snapshot.groups === groups && snapshot.paging === p && snapshot.seek === s && snapshot.overlay === overlay
             && snapshot.anchor === anchor && snapshot.scroll === scroll && snapshot.nav === nav
-            && snapshot.announce === announce;
+            && snapshot.announce === announce && snapshot.rowsHidden === rowsHidden;
         if (snapshot.store === store && othersSame) return;
         // Only the store moved, and to what every reader already shows: no one
         // needs telling (see `setValue`).
         const drawn = quiet && othersSame;
-        snapshot = { store, groups, paging: p, seek: s, overlay, anchor, scroll, nav, announce };
+        snapshot = { store, groups, paging: p, seek: s, overlay, anchor, scroll, nav, announce, rowsHidden };
         if (!drawn) dirty = true;
     }
 
@@ -1271,11 +1488,11 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
      * docs): over lean rows, the levels their series nest to as the seam says it shows them as it is asked — at each depth
      * beneath the top, the series that stand there, by the series they nest under: the parents at a depth are the rows of
      * those, and the levels as many as the deepest depth a series shows at — the same object while it says the same; else
-     * the rows held's.
+     * those the rows drawn have shown ({@link levels}, #1853).
      */
-    function levelsNow(): Pick<PlanLevels, "count" | "series"> {
+    function levelsNow(): PlanLevelNames {
         const seam = value?.nested.type === "some" ? value.nested.value.lazy : undefined;
-        if (seam?.type !== "some" || !lazyRows()) return levelsOf(rows());
+        if (seam?.type !== "some" || !lazyRows()) return levels();
         const beneath = seam.value.levels();
         const held = nestedLevelsAt;
         if (held !== undefined && sameBeneath(held.beneath, beneath)) return held.levels;
@@ -1293,9 +1510,9 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         // A depth holding parents is named by the series they belong to, the one the rows beneath it nest under; the last
         // by the series the rows beneath the deepest parents belong to.
         const series = count === 0 ? [] : [...beneath.slice(0, count).map((at) => one(at.values())), one(beneath[count - 1]!.keys())];
-        const levels = { count, series };
-        nestedLevelsAt = { beneath, levels };
-        return levels;
+        const said: PlanLevelNames = { count, series };
+        nestedLevelsAt = { beneath, levels: said };
+        return said;
     }
 
     /** A path and every path above it, each as East prints it, beside its keys: what the walk steps beneath. */
@@ -1736,9 +1953,12 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
     }
 
     /** The depth of a window's row that nests under `parent`, a row outside the window: one under that row, as the
-     *  rows the canvas holds place it. */
-    function underOf(parent: RowKey): number {
-        return depthIn(parent, parentOfMap(rows())) + 1;
+     *  blocks of the window's read place it — never the rows the canvas holds, which lack it while the first windows
+     *  to land are measured. Asked once a window, as its skeleton is taken. */
+    function underOf(parent: RowKey, read: readonly (readonly PlanRowValue[])[]): number {
+        const parents = new Map<RowKey, RowKey>();
+        for (const block of read) for (const row of block) if (row.parent.type === "some") parents.set(row.key, row.parent.value);
+        return depthIn(parent, parents) + 1;
     }
 
     /** The canvas's rows — inline, or the resident paged ones. Read through
@@ -1748,12 +1968,73 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         return data.rows.type === "inline" ? canvasRowsOf(data.rows.value) : paging.getSnapshot().rows;
     }
 
+    /** The rows the canvas draws — its rows but those the viewer hides in the Series tab (#1853): the array the canvas
+     *  draws, left out once per rows array. */
+    function drawnRows(): readonly PlanRowValue[] {
+        return drawnRowsOf(rows(), rowsHidden);
+    }
+
+    /** The levels of the rows the canvas draws (#1853) — a paged source's as its windows have shown them: what a window
+     *  showed is known still once it leaves, so the count and the names never shrink as the view moves, and a window
+     *  read again shows what its rows have now. They start again where the windows away may hold other rows: another
+     *  source, or the same one deriving its rows another way (the paging driver's own test, #809); another narrowing,
+     *  windows of another size or another count of entries, as the driver's own record of its windows does; the pick
+     *  showing other series (#590), which a window's rows are made under; its blocks laid out another way — a section
+     *  gone, or come — a window being kept by its block's place; or other rows hidden. Never at a new revision alone —
+     *  a source the canvas composes over another names one at every read of its cells — whose windows are each taken in
+     *  again as they land. Each rows array is taken in once, over the levels worked out once for it. */
+    function levels(): PlanLevelNames {
+        const drawn = drawnRows();
+        const src = value === undefined ? undefined : windowedSourceOf(value.rows);
+        if (value === undefined || src === undefined) return levelsOf(drawn);
+        const p = paging.getSnapshot();
+        let seen = levelsSeen;
+        // The view the last result drew stands in while another is read (the driver's `replacing` and `standing`): the
+        // rows drawn are that result's, and so are the levels — none of them is the new one's to take in.
+        if (p.replacing || p.standing) return seen !== undefined && seen.hidden === rowsHidden ? seen.levels : levelsOf(drawn);
+        // Which of its series the pick shows moves its state's version, as the wrappers' revisions name it. The switch
+        // reaches the rows at the next revision the driver reads — every window read from then is made under it — so
+        // the levels start again there, never while the toolbar, told of the write first, asks over the rows as they
+        // were: those would be taken for the new pick's, and kept. A source naming no revision starts them at once.
+        const picked = value.pick.type === "some" ? getStore().getKeyVersion(value.pick.value.key) : 0;
+        const switched = seen !== undefined && seen.picked !== picked && (p.revision === undefined || p.revision !== seen.revision);
+        const same = seen !== undefined && (seen.source === src || pagedSourceEquivalent(seen.source, src))
+            && sameSaid(seen.narrowing, p.narrowing) && seen.entries === p.windowEntries
+            && (seen.total === undefined || p.total === undefined || seen.total === p.total)
+            && !switched && seen.hidden === rowsHidden && sameLayout(seen.blocks, p.blocks);
+        if (seen === undefined || !same) {
+            seen = {
+                source: src, narrowing: p.narrowing, entries: p.windowEntries, total: p.total, picked, hidden: rowsHidden,
+                blocks: p.blocks, revision: p.revision, rows: undefined, windows: new Map(), landed: new Set(), levels: NO_LEVELS,
+            };
+            levelsSeen = seen;
+        }
+        // The source handed now, where another one reads the same rows the same way; its count, once it is known; and
+        // the revision its rows are read at.
+        seen.source = src;
+        if (p.total !== undefined) seen.total = p.total;
+        seen.blocks = p.blocks;
+        seen.revision = p.revision;
+        // From the pick's switch until that revision the rows held are the last pick's, whose windows the next read
+        // makes again: each shows its levels while it is drawn, and none is kept once it leaves — those away already
+        // go now.
+        const waiting = seen.picked !== picked;
+        if (waiting && seen.landed.size > 0) {
+            seen.landed.clear();
+            seen.rows = undefined;
+        }
+        seeLevels(seen, drawn, p, (w) => !waiting && paging.landedAt(w * p.windowEntries));
+        return seen.levels;
+    }
+
     /** Fold or open every parent: Collapse all, or Expand all. */
     function setGroupsCollapsed(collapsed: boolean): void {
         // Include previously visited parents whose pages are evicted.
         // Changing a fold never reads the rest of the record.
         const keys = [...new Set([...groupKeysOf(rows()), ...store.overrides.keys(), ...store.seeded])];
-        if (keys.length > 0) foldGroups({ t: "groups.set", keys, collapsed });
+        // With no parent held and none toggled — a view over rows not read — it still stands, for the parents the
+        // windows away have shown (#1853), or, over lean rows, the levels their series nest to (#1847).
+        if (keys.length > 0 || levelsNow().count > 0) foldGroups({ t: "groups.set", keys, collapsed });
     }
 
     /** Fold or open every parent in one action — Collapse all, Expand all, or a number of open levels — anchored on the
@@ -2235,21 +2516,35 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
             return true;
         },
         setGroupsCollapsed,
+        setRowsHidden(hidden) {
+            // Another reading that hides the same rows is no change: the rows drawn, and their levels, are the ones held.
+            if (sameRowsHidden(hidden, rowsHidden)) return;
+            // A new snapshot, so whoever reads the levels reads them again — started again here, from the rows drawn now,
+            // whether or not anyone asks before their windows leave.
+            batch(() => {
+                rowsHidden = hidden;
+                levels();
+            });
+        },
         levelCount: () => levelsNow().count,
         levelNames() {
             const titles = value?.seriesTitles;
             return levelsNow().series.map((series) => (series === undefined ? undefined : titles?.get(series)));
         },
         openLevels() {
-            const current = rows();
+            const current = drawnRows();
             const { collapsed, grain } = store.ui;
             // The levels there are: over lean rows, as many as their series nest to (#1847).
             const known = levelsNow().count;
-            const standing = store.standing;
+            // Those the rows read have shown, their windows coming and going (#1853): every one there is, but over lean
+            // rows, whose series may nest deeper than any row read.
+            const shown = Math.min(known, levels().count);
+            const { overrides, standing } = store;
+            const p = paging.getSnapshot();
             // The toolbar asks as each action ends: worked out again only as the rows, their folds or their levels move.
             const held = openLevelsAt;
-            if (held !== undefined && held.rows === current && held.collapsed === collapsed && held.grain === grain
-                && held.count === known && held.standing === standing) return held.open;
+            if (held !== undefined && held.rows === current && held.paging === p && held.collapsed === collapsed && held.grain === grain
+                && held.count === known && held.shown === shown && held.overrides === overrides && held.standing === standing) return held.open;
             let open = 0;
             if (grain !== "group") {
                 const { depths, count } = levelsOf(current);
@@ -2259,29 +2554,54 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
                     // Every level open: none deeper to find.
                     if (open === count) break;
                 }
-                // Every level the rows held show is open, and the series nest deeper (#1847): a window waiting to be opened
-                // holds its rows as made before, their parents a level short; and a level the series allow may be one no
-                // row fills. Those levels are as what stands has them — a number of open levels by their depths, Collapse
-                // all folded, Expand all open, and open with nothing standing. With no parent held, the rows say nothing.
-                if (count > 0 && open === count && count < known) {
-                    if (typeof standing === "number") open = Math.max(count, Math.min(standing, known));
+                // Every level the rows held show is open, and deeper ones were seen in windows that have left (#1853):
+                // those are open as far as their rows would draw now — each window's skeleton, under the folds as they
+                // stand: what the viewer toggled, what was left standing, what a row declares — never guessed, and
+                // never past the levels shown. A row the viewer hides opens none, and is no row under another.
+                if (open === count && count < shown) {
+                    const hidden = rowsHidden;
+                    const draws = (key: RowKey): boolean => {
+                        const id = hidden === undefined ? undefined : rowIdOfKey(key);
+                        return hidden === undefined || id === undefined || !hidesRow(hidden, id);
+                    };
+                    const seen = paging.openSeen(
+                        (key, declared, depth) => skeletonUi.collapsed(key, declared, true, depth),
+                        (parent) => draws(parent) && !collapsed.has(parent) && !hasCollapsedAncestor(parent, parents, collapsed),
+                        hidden === undefined ? undefined : draws);
+                    open = Math.min(shown, Math.max(open, seen));
+                }
+                // Every level the rows read have shown is open, and the series nest deeper (#1847): a window waiting to be
+                // opened holds its rows as made before, their parents a level short; and a level the series allow may be
+                // one no row fills. Those levels are as what stands has them — a number of open levels by their depths,
+                // Collapse all folded, Expand all open, and open with nothing standing. With no parent shown, the rows
+                // say nothing.
+                if (shown > 0 && open === shown && shown < known) {
+                    if (typeof standing === "number") open = Math.max(shown, Math.min(standing, known));
                     else if (standing !== true) open = known;
                 }
             }
-            openLevelsAt = { rows: current, collapsed, grain, count: known, standing, open };
+            openLevelsAt = { rows: current, paging: p, collapsed, grain, count: known, shown, overrides, standing, open };
             return open;
         },
         setOpenLevels(open) {
-            // How many there are: over lean rows, as many as their series nest to (#1847).
+            // Every parent held, by its depth — those the viewer hides too, as Collapse all folds them — though the
+            // levels there are, and so where Expand all begins, are those the rows drawn have shown (#1853): over lean
+            // rows, as many as their series nest to (#1847).
+            const current = rows();
+            const held = levelsOf(current).depths;
             const { count } = levelsNow();
             // No more than the levels there are: none open is Collapse all, every one open Expand all.
             if (open <= 0 || open >= count) {
                 setGroupsCollapsed(open <= 0);
                 return;
             }
-            // The parents held, by their depths. A parent not held — its depth unknown — loses its toggle, and arrives
-            // by its depth when it is read (`groups.levels`). Changing a fold never reads the rest of the record.
-            const { depths } = levelsOf(rows());
+            // The parents held, by their depths; and, as Collapse all keeps them, those the user toggled or that declared
+            // a fold whose windows have left, by the depths they were seen at (#1853). A parent of no depth known — never
+            // seen by this result — is set as it is read, by its depth: the level takes its toggle, as Collapse all and
+            // Expand all take every toggle for their own (`groups.levels`). Changing a fold never reads the rest of the record.
+            const resident = residentKeysOf(current);
+            const away = paging.depthsSeen([...new Set([...store.overrides.keys(), ...store.seeded])].filter((key) => !resident.has(key)));
+            const depths = away.size === 0 ? held : new Map([...held, ...away]);
             foldGroups({ t: "groups.levels", keys: [...depths.keys()], depths, open });
         },
         setFoldAnchorReader(reader) {

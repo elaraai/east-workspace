@@ -207,6 +207,11 @@ function pickItemsOf(all: PlanSeriesInput): ExprType<ArrayType<PickItemType>> {
 /** Each series' title by its key, as the root carries them. */
 const PlanSeriesTitlesType = DictType(StringType, StringType);
 
+/** Each series' title by its key, off the Series tab's lines: a key two lines share keeps the first's title. */
+function titlesOf(lines: ExprType<ArrayType<PickItemType>>): ExprType<typeof PlanSeriesTitlesType> {
+    return lines.toDict((_$, line) => line.id, (_$, line) => line.title, (_$, first) => first);
+}
+
 /**
  * Each series' title by its key: what the canvas names a level of its rows by — the title of the one series the rows
  * at a depth belong to — whether or not the library lists the Series tab.
@@ -225,7 +230,7 @@ export function planSeriesTitles(all: PlanSeriesInput | undefined): ExprType<typ
     if (all === undefined) return East.value(new Map<string, string>(), PlanSeriesTitlesType);
     const lines = planPickables(all);
     if (lines !== undefined) return East.value(new Map(lines.map((line) => [line.key, line.title] as const)), PlanSeriesTitlesType);
-    return pickItemsOf(all).toDict((_$, line) => line.id, (_$, line) => line.title, (_$, first) => first);
+    return titlesOf(pickItemsOf(all));
 }
 
 /**
@@ -247,10 +252,13 @@ export function pickRefusal(): string {
  * @property pick - The pick the Series tab switches the series through, on the wire; none where nothing picks
  * @property hidden - The keys the canvas leaves out, read where it is written: the pick's state, or the list `hidden`
  *   gave; none where every series shows
+ * @property titles - Each series' title by its key, off the lines the pick holds, where the list is known only as it
+ *   runs (#1853); none where the root names the series itself: nothing picks, or the list is written in place
  */
 export interface PlanShown {
     readonly pick: ExprType<PickBindType> | undefined;
     readonly hidden: ExprType<PlanHiddenType> | undefined;
+    readonly titles: ExprType<typeof PlanSeriesTitlesType> | undefined;
 }
 
 /** Each name in quotes, in a list. */
@@ -301,7 +309,7 @@ function checkHidden(series: PlanSeriesInput, hidden: readonly string[]): void {
  * @param series - The Plan's `series`, when it has any
  * @param hidden - The keys of the series off to start
  * @param key - The State key the pick is kept under, where the library lists the Series tab; none, nothing picks
- * @returns The pick and the hidden set
+ * @returns The pick, the hidden set and, over a list known only as it runs, each series' title off the pick's lines
  * @throws {Error} When `hidden` is given with no `series`, or names a key no viewer could switch back on
  * @internal
  */
@@ -310,20 +318,24 @@ export function planShown<B extends EastType>($: BlockBuilder<B>, series: PlanSe
         if (hidden !== undefined) {
             throw new Error("Plan: `hidden` names series of `series`, and this Plan has none — give `series` with it, or leave `hidden` out");
         }
-        return { pick: undefined, hidden: undefined };
+        return { pick: undefined, hidden: undefined, titles: undefined };
     }
     if (hidden !== undefined) checkHidden(series, hidden);
     if (key === undefined) {
-        return { pick: undefined, hidden: hidden === undefined || hidden.length === 0 ? undefined : East.value(new Set(hidden), PlanHiddenType) };
+        return { pick: undefined, hidden: hidden === undefined || hidden.length === 0 ? undefined : East.value(new Set(hidden), PlanHiddenType), titles: undefined };
     }
     // The pick over the tab's lines themselves: the contract's own bind, its state the keys switched off. The list is the
-    // Plan's, which the Plan's own check refuses in its words.
-    const handle = $.const(createPickBind(key, pickItemsOf(series), {
+    // Plan's, which the Plan's own check refuses in its words. A list known only as it runs has its lines made here, once
+    // (#1853): the pick's items, its list and the levels' names all read them, where each made its own and wrote the
+    // match over every series kind out again. A list written in place is its lines, known as the Plan is built.
+    const runs = planPickables(series) === undefined;
+    const lines = runs ? $.const(pickItemsOf(series)) : pickItemsOf(series);
+    const handle = $.const(createPickBind(key, lines, {
         id: (line) => line.id,
         title: (line) => line.title,
         subtitle: (line) => line.subtitle,
         icon: (line) => line.icon,
         ...(hidden !== undefined ? { hidden } : {}),
     }));
-    return { pick: handle.pick, hidden: handle.pick.state.read().toSet() };
+    return { pick: handle.pick, hidden: handle.pick.state.read().toSet(), titles: runs ? titlesOf(lines) : undefined };
 }

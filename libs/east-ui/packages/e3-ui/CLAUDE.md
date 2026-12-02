@@ -906,7 +906,12 @@ canvas is open down to with a menu to any, and Open a level (e3-ui-components'
 `shell/Toolbar.tsx`). A level is named by the title of the one series the rows
 it shows belong to: the root carries each series' title by its key
 (`seriesTitles`, `planSeriesTitles` in `plan/pick.ts`) — the Series tab's own
-lines, whether or not the Plan's library lists the tab. Apply the change atomically, preserve selection and
+lines, whether or not the Plan's library lists the tab. A series list known
+only as the page runs is read as it runs, each of its series whole, so the
+levels of what nests in them — their nested series, a `views`' members, a
+`kinds`' cases — are numbered (`Level 2`); where the tab lists such a list, its
+lines are made once, in the block the pick is bound in, and the pick and the
+names both read them (`planShown`'s `titles`, #1853). Apply the change atomically, preserve selection and
 drafts, and retain overrides for evicted pages. Do not relabel the old
 Group/Resource grain selector and leave its different behavior underneath.
 An automatic chart maximum stays beside its heading at every chart height;

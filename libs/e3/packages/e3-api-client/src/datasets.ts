@@ -901,7 +901,8 @@ export const DATASET_BATCH_MAX = 10_000;
 /**
  * POST a batch read: its JSON body names what it reads, and a retry sends it
  * again as a GET's is sent — a read changes nothing, so it is safe to — with a
- * refusal raised as a page's is, and a read by runs whose record moved as a
+ * refusal raised as a page's is, carrying its HTTP status
+ * ({@link ApiError.status}), and a read by runs whose record moved as a
  * {@link RunsHashMismatchError}.
  */
 async function postRead(target: string, body: unknown, accept: string, options: RequestOptions): Promise<globalThis.Response> {
@@ -916,7 +917,7 @@ async function postRead(target: string, body: unknown, accept: string, options: 
   }, { idempotent: true, retry: options.retry, fetch: options.fetch });
   if (response.ok) return response;
   const text = await response.text();
-  const error = parseErrorBody(text, `http_${response.status}`);
+  const error = parseErrorBody(text, `http_${response.status}`, response.status);
   if (response.status === 401) {
     throw new AuthError(error.details as string ?? 'Authentication required');
   }

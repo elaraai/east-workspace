@@ -29,12 +29,14 @@ import { recordSliceWindow } from "@elaraai/east-ui-components/internal";
 import { Data } from "@elaraai/e3-ui/internal";
 import * as records from "@elaraai/e3-ui/examples/plan/plan-records";
 import { act, e3Harness, settle } from "../e3-web-mount.test-utils.js";
-import { EastChakraPlan, type PlanRootValue } from "./index.js";
-import type { PlanWireRow } from "./model.js";
+import { EastChakraPlan, type PlanRootValue, type PlanValue } from "./index.js";
+import { rowKeyOf, type PlanRowId, type PlanWireRow } from "./model.js";
+import { entry } from "./row-id.test-utils.js";
 import type { PlanInstantValue } from "./instant.js";
 import type { PlanElementRefValue } from "./context.js";
 import { PLAN_GEOMETRY } from "./geometry.js";
-import { blocksSource, oneBlock, keySurface, rowId, rowSel } from "./plan.test-utils.js";
+import { TEST_SERIES, blocksSource, oneBlock, keySurface, rowId, rowSel } from "./plan.test-utils.js";
+import { PLAN_PAGE_SIZE } from "./use-plan-paging.js";
 import { emulateWindowScroll, scrollStopped } from "./window-scroll.test-utils.js";
 import { RAIL_MODULES, bindRail, type Rail } from "./rail.test-utils.js";
 
@@ -542,6 +544,70 @@ describe("The toolbar's expand/collapse control", () => {
         expect(chip(container).textContent).toBe("Level 2");
     });
 
+    test("a hall folded by hand beside one open all the way: the chip names the level the open hall shows, and its own entry in the menu puts the folded hall back at that level", async () => {
+        // Two halls, each a line, its press and the press's step: parents at three depths.
+        const rows = ["1", "2"].flatMap((n) => [
+            planRow(`hall${n}`, group()),
+            planRow(`line${n}`, spanKind([]), { parent: `hall${n}` }),
+            planRow(`press${n}`, spanKind([]), { parent: `line${n}` }),
+            planRow(`step${n}`, spanKind([]), { parent: `press${n}` }),
+        ]);
+        const { container } = renderPlan(planRoot(rows), "plan-fold-level-by-hand");
+        const user = userEvent.setup();
+        const shown = (...keys: string[]) => keys.map((key) => container.querySelector(rowSel(key)) !== null);
+        const pick = async (name: string) => {
+            await user.click(chip(container));
+            await user.click(await screen.findByRole("menuitem", { name }));
+        };
+        // Every level open; hall 1 folded by hand. Hall 2 still shows every level, so the chip says so.
+        fireEvent.click(container.querySelector(rowSel("hall1", "data-plan-group"))!);
+        expect(shown("line1", "line2", "press2", "step2")).toEqual([false, true, true, true]);
+        expect(chip(container).textContent).toBe("All open");
+        // The level it names, picked: every hall at it, hall 1 back open.
+        await pick("All open");
+        expect(shown("line1", "press1", "step1", "step2")).toEqual([true, true, true, true]);
+        // A level folded, then hall 1 by hand: the chip names the level hall 2 is open to, and picking it opens hall 1 to it.
+        fireEvent.click(step(container, "in"));
+        expect([chip(container).textContent, ...shown("press1", "step1")]).toEqual(["Level 3", true, false]);
+        fireEvent.click(container.querySelector(rowSel("hall1", "data-plan-group"))!);
+        expect([chip(container).textContent, ...shown("line1", "press2", "step2")]).toEqual(["Level 3", false, true, false]);
+        await pick("Level 3");
+        expect(shown("line1", "press1", "step1", "press2", "step2")).toEqual([true, true, false, true, false]);
+    });
+
+    test("under a level standing, a parent a new value declares folded is drawn by its depth in the value's first frame: one commit, no frame folded (#815)", () => {
+        /** A hall, its line, the line's press and the press's step; the line declaring itself folded where `folded`. */
+        const hall = (n: string, folded = false) => [
+            planRow(`hall${n}`, group()),
+            planRow(`line${n}`, spanKind([]), { parent: `hall${n}`, collapsed: folded }),
+            planRow(`press${n}`, spanKind([]), { parent: `line${n}` }),
+            planRow(`step${n}`, spanKind([]), { parent: `press${n}` }),
+        ];
+        const key = "plan-fold-level-declared";
+        const commits: string[] = [];
+        const tree = (value: PlanRootValue) => (
+            <ChakraProvider value={system}>
+                <Profiler id="plan-levels-declared" onRender={(_id, phase) => { commits.push(phase); }}>
+                    <EastChakraPlan value={value} storageKey={key} />
+                </Profiler>
+            </ChakraProvider>
+        );
+        const { container, rerender } = render(tree(planRoot([...hall("1"), ...hall("2")])));
+        const shown = (...keys: string[]) => keys.map((k) => container.querySelector(rowSel(k)) !== null);
+        // A level folded: the halls and their lines open, the presses folded, and every parent read from now on so.
+        fireEvent.click(step(container, "in"));
+        expect(shown("line1", "press1", "step1")).toEqual([true, true, false]);
+        // A third hall: its press folds by its depth.
+        rerender(tree(planRoot([...hall("1"), ...hall("2"), ...hall("3")])));
+        expect(shown("line3", "press3", "step3")).toEqual([true, true, false]);
+        // Its line declares itself folded now. The level standing opens it by its depth, and the value's first frame
+        // draws it so: the reconcile is a view of the render, never a frame folded and a second one open.
+        commits.length = 0;
+        rerender(tree(planRoot([...hall("1"), ...hall("2"), ...hall("3", true)])));
+        expect(shown("line3", "press3", "step3")).toEqual([true, true, false]);
+        expect(commits).toEqual(["update"]);
+    });
+
     test("the stepper names each level by the series of the rows it shows, as the root titles them: the level the canvas is open down to", async () => {
         // A hall, its line, the line's step: three series, each titled by the root.
         const of = (row: PlanWireRow, series: string, parent?: readonly [string, string]): PlanWireRow =>
@@ -567,6 +633,96 @@ describe("The toolbar's expand/collapse control", () => {
         expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Halls", "Lines", "Steps"]);
         await user.click(within(menu).getByRole("menuitem", { name: "Lines" }));
         expect([chip(container).textContent, drawn("line2", "lines"), drawn("step2", "steps")]).toEqual(["Lines", true, false]);
+    });
+
+    test("a level whose name another level's repeats — a series nesting under itself — is named where it is, so no two entries of the menu read alike", async () => {
+        const user = userEvent.setup();
+        /** The menu's entries, read as it opens, and the one picked. */
+        const pickFrom = async (container: HTMLElement, name: string) => {
+            await user.click(chip(container));
+            const entries = within(await screen.findByRole("menu")).getAllByRole("menuitem").map((item) => item.textContent);
+            await user.click(screen.getByRole("menuitem", { name }));
+            return entries;
+        };
+        // One series under itself to any depth, the root titling it: every level its rows'.
+        const alike = renderPlan({ ...planRoot(grouped()), seriesTitles: new Map([[TEST_SERIES, "Resources"]]) } as unknown as PlanRootValue, "plan-fold-level-alike");
+        expect(chip(alike.container).textContent).toBe("All open");
+        fireEvent.click(step(alike.container, "in"));
+        expect(chip(alike.container).textContent).toBe("Level 2");
+        expect(await pickFrom(alike.container, "All folded")).toEqual(["All folded", "Level 2", "All open"]);
+        expect(chip(alike.container).textContent).toBe("All folded");
+        alike.unmount();
+        // Halls, their lines, the lines' lines and their steps: the two levels of lines are numbered, the others named. A
+        // title reading as a level's number is no name either.
+        const of = (key: string, series: string, parent?: readonly [string, string]): PlanWireRow =>
+            ({ ...planRow(key, spanKind([])), id: rowId(key, series), parent: parent === undefined ? none : some(rowId(parent[0], parent[1])) }) as PlanWireRow;
+        const rows = ["1", "2"].flatMap((n) => [
+            of(`hall${n}`, "halls"),
+            of(`line${n}`, "lines", [`hall${n}`, "halls"]),
+            of(`sub${n}`, "lines", [`line${n}`, "lines"]),
+            of(`step${n}`, "steps", [`sub${n}`, "lines"]),
+        ]);
+        for (const [steps, last] of [["Steps", "Steps"], ["Level 2", "All open"]] as const) {
+            const titled = { ...planRoot(rows), seriesTitles: new Map([["halls", "Halls"], ["lines", "Lines"], ["steps", steps]]) } as unknown as PlanRootValue;
+            const { container, unmount } = renderPlan(titled, `plan-fold-level-repeat-${last}`);
+            expect(chip(container).textContent).toBe(last);
+            expect(await pickFrom(container, "Level 3")).toEqual(["Halls", "Level 2", "Level 3", last]);
+            const drawn = (key: string, series: string) => container.querySelector(rowSel(key, "data-plan-row", series)) !== null;
+            expect([chip(container).textContent, drawn("sub1", "lines"), drawn("step1", "steps")]).toEqual(["Level 3", true, false]);
+            unmount();
+        }
+    });
+
+    test("the levels are the rows the canvas draws: a block the viewer switches off in the Series tab adds no level and names none, and switched back on counts again", async () => {
+        const user = userEvent.setup();
+        /** The menu's entries, read as it opens, and closed again. */
+        const entries = async (container: HTMLElement) => {
+            await user.click(chip(container));
+            const read = within(await screen.findByRole("menu")).getAllByRole("menuitem").map((item) => item.textContent);
+            await user.keyboard("{Escape}");
+            return read;
+        };
+        // Halls, their lines and the lines' steps, titled; beside them a block of the Plan's own rows — a milestone, its
+        // stage, the stage's gate and the gate's check: parents at three depths of no series, one line of the Series tab.
+        const of = (key: string, series: string, parent?: readonly [string, string]): PlanWireRow =>
+            ({ ...planRow(key, spanKind([])), id: rowId(key, series), parent: parent === undefined ? none : some(rowId(parent[0], parent[1])) }) as PlanWireRow;
+        const own = (...path: string[]): PlanWireRow =>
+            ({ ...planRow(path.join("/"), spanKind([])), id: entry("", ...path), parent: path.length === 1 ? none : some(entry("", ...path.slice(0, -1))) }) as PlanWireRow;
+        const rows = [
+            ...["1", "2"].flatMap((n) => [
+                of(`hall${n}`, "halls"), of(`line${n}`, "lines", [`hall${n}`, "halls"]), of(`step${n}`, "steps", [`line${n}`, "lines"]),
+            ]),
+            own("ms"), own("ms", "stage"), own("ms", "stage", "gate"), own("ms", "stage", "gate", "check"),
+        ];
+        const titled = { ...planRoot(rows), seriesTitles: new Map([["halls", "Halls"], ["lines", "Lines"], ["steps", "Steps"]]) } as unknown as PlanRootValue;
+        const library = [variant("series", {
+            kinds: [],
+            rows: [{ item: { id: "rows.ms", title: "Milestones", subtitle: none, icon: none, count: none, narrowed: false }, hides: variant("rows", "ms") }],
+        })] as unknown as PlanValue["library"];
+        const { container } = render(
+            <ChakraProvider value={system}>
+                <EastChakraPlan value={titled} storageKey="plan-fold-level-hidden" library={library} />
+            </ChakraProvider>,
+        );
+        const drawn = (id: PlanRowId) => container.querySelector(`[data-plan-row=${JSON.stringify(rowKeyOf(id))}]`) !== null;
+        const switchMilestones = async () => {
+            fireEvent.click(within(container).getByRole("tab", { name: /^Series/ }));
+            fireEvent.click(within(container).getByRole("button", { name: "Toggle Milestones" }));
+            await settle();
+        };
+        // The milestones drawn: four levels, each of two series, so none is named.
+        expect([drawn(entry("", "ms", "stage", "gate", "check")), chip(container).textContent]).toEqual([true, "All open"]);
+        expect(await entries(container)).toEqual(["All folded", "Level 2", "Level 3", "All open"]);
+        // Switched off, they leave the canvas, and the levels with them: three, each of one series, named.
+        await switchMilestones();
+        expect([drawn(entry("", "ms")), drawn(rowId("step1", "steps")), chip(container).textContent]).toEqual([false, true, "Steps"]);
+        expect(await entries(container)).toEqual(["Halls", "Lines", "Steps"]);
+        fireEvent.click(step(container, "in"));
+        expect([chip(container).textContent, drawn(rowId("line1", "lines")), drawn(rowId("step1", "steps"))]).toEqual(["Lines", true, false]);
+        // Back on: drawn open to the level standing, the milestone's stage folded, and counted again.
+        await switchMilestones();
+        expect([drawn(entry("", "ms", "stage")), drawn(entry("", "ms", "stage", "gate")), chip(container).textContent]).toEqual([true, false, "Level 2"]);
+        expect(await entries(container)).toEqual(["All folded", "Level 2", "Level 3", "All open"]);
     });
 
     test("each press of the stepper keeps the hall first in view where it was, as Collapse all does (#1817)", async () => {
@@ -604,6 +760,67 @@ describe("The toolbar's expand/collapse control", () => {
                 await user.click(chip(container));
                 await user.click(await screen.findByRole("menuitem", { name: "All open" }));
             }, 3);
+        } finally {
+            restore();
+        }
+    });
+
+    test("the stepper stays through a scroll over rows not read, where no parent is held: its levels are known by the windows that showed them, its chip says what is open there, and a press stands for the rows read next (#1853)", async () => {
+        const restore = emulateWindowScroll();
+        try {
+            // Fifty windows of a hall each — its line, the line's press, the press's step, each series titled — those
+            // from the twentieth on not read while `far.held`.
+            const far = { held: true };
+            const of = (key: string, series: string, parent?: readonly [string, string]): PlanWireRow =>
+                ({ ...planRow(key, series === "halls" ? group() : spanKind([])), id: rowId(key, series), parent: parent === undefined ? none : some(rowId(parent[0], parent[1])) }) as PlanWireRow;
+            const source = {
+                id: "plan-fold-levels-unread",
+                page: (offset: bigint) => {
+                    const w = Number(offset) / PLAN_PAGE_SIZE;
+                    if (w >= 20 && far.held) return none;
+                    return some([
+                        of(`hall${w}`, "halls"), of(`line${w}`, "lines", [`hall${w}`, "halls"]),
+                        of(`press${w}`, "presses", [`line${w}`, "lines"]), of(`step${w}`, "steps", [`press${w}`, "presses"]),
+                    ]);
+                },
+                total: () => some(BigInt(50 * PLAN_PAGE_SIZE)),
+                seek: none,
+            };
+            const titled = {
+                ...planRoot([], { source }),
+                windowEntries: BigInt(PLAN_PAGE_SIZE),
+                seriesTitles: new Map([["halls", "Halls"], ["lines", "Lines"], ["presses", "Presses"], ["steps", "Steps"]]),
+            } as unknown as PlanRootValue;
+            const { container } = renderPlan(titled, "plan-fold-levels-unread");
+            await settle();
+            const drawn = (key: string, series: string) => container.querySelector(rowSel(key, series === "halls" ? "data-plan-group" : "data-plan-row", series)) !== null;
+            const held = () => container.querySelectorAll("[data-plan-group], [data-plan-row]").length;
+            expect([drawn("hall0", "halls"), drawn("step0", "steps"), chip(container).textContent]).toEqual([true, true, "Steps"]);
+            fireEvent.click(step(container, "in"));
+            expect([drawn("press0", "presses"), drawn("step0", "steps"), chip(container).textContent]).toEqual([true, false, "Presses"]);
+            // Far down, over rows no window has brought: none is drawn, and no parent held.
+            const { group: groupPx, row: rowPx } = PLAN_GEOMETRY.default;
+            act(() => { window.scrollTo({ top: 35 * (groupPx + 2 * rowPx) }); });
+            await scrollStopped();
+            await settle();
+            expect(held()).toBe(0);
+            // The stepper is there still — it left the toolbar here, and the row folded again as the windows landed —
+            // saying the level that stands, a level to fold and one to open.
+            expect(container.querySelector("[data-frame-slot='toolbar'] [data-plan-fold-levels]")).not.toBeNull();
+            expect(toggle(container)).toBeNull();
+            expect([chip(container).textContent, off(step(container, "in")), off(step(container, "out"))]).toEqual(["Presses", false, false]);
+            // A level folded there stands, and the rows land at it: the halls open, their lines folded.
+            fireEvent.click(step(container, "in"));
+            expect(chip(container).textContent).toBe("Lines");
+            far.held = false;
+            act(() => { window.scrollTo({ top: 35 * (groupPx + 2 * rowPx) + 1 }); });
+            await scrollStopped();
+            await settle();
+            expect(held()).toBeGreaterThan(0);
+            const landed = [...container.querySelectorAll<HTMLElement>("[data-plan-row]")].map((row) => row.getAttribute("data-plan-row")!);
+            expect(landed.length).toBeGreaterThan(0);
+            expect(landed.every((key) => key.includes("line"))).toBe(true);
+            expect(chip(container).textContent).toBe("Lines");
         } finally {
             restore();
         }

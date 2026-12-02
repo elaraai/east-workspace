@@ -21,7 +21,7 @@ import { IntegerType, StringType, VariantType, equalFor, none, printFor, some, t
 import { SeekQueryType } from "@elaraai/east-ui";
 import { Slice } from "@elaraai/east-ui/internal";
 import { registerReactiveTracker, type ReactiveTracker } from "@elaraai/east-ui-components";
-import { recordSliceDomain, recordSliceWindow } from "@elaraai/east-ui-components/internal";
+import { getStore, recordSliceDomain, recordSliceWindow } from "@elaraai/east-ui-components/internal";
 import { Data } from "@elaraai/e3-ui/internal";
 import * as records from "@elaraai/e3-ui/examples/plan/plan-records";
 import { e3Harness } from "../../e3-web-mount.test-utils.js";
@@ -1493,6 +1493,22 @@ describe("one level at a time", () => {
         expect(foldedOf(c, "h30", "l30", "p30")).toEqual([false, false, true]);
     });
 
+    test("a level action keeps the toggles of parents whose windows have left, as Collapse all keeps them, each set by the depth it was seen at: a remount given them with no level, as a bound `ui` state holds them, draws them so", () => {
+        const { c } = show(root([], { source: halls([]) }));
+        // A line and a press folded by hand, then their windows leave: the level opens the line and keeps the press folded.
+        c.dispatch({ t: "group.toggle", key: keyOf("l0") });
+        c.dispatch({ t: "group.toggle", key: keyOf("p1") });
+        jump(c, 30);
+        expect(c.getSnapshot().paging.rows.some((r) => r.key === keyOf("l0") || r.key === keyOf("p1"))).toBe(false);
+        c.setOpenLevels(2);
+        const toggles = c.getSnapshot().store.overrides;
+        expect([toggles.get(keyOf("l0")), toggles.get(keyOf("p1"))]).toEqual([false, true]);
+        const remount = createPlanController({ grain: "resource", collapsed: [], restored: { collapse: [...toggles], charts: [], anchor: null } });
+        const v = root([], { source: halls([]) });
+        remount.setValue(v, v);
+        expect(foldedOf(remount, "h0", "l0", "p1")).toEqual([false, false, true]);
+    });
+
     test("the open levels of a mixed state: one more than the deepest parent open with every parent above it open", () => {
         const { c } = show(root(DEEP));
         const toggle = (key: string) => c.dispatch({ t: "group.toggle", key: keyOf(key) });
@@ -1539,6 +1555,420 @@ describe("one level at a time", () => {
         expect([c.levelCount(), c.levelNames()]).toEqual([0, []]);
     });
 
+    const ALL = ["Halls", "Lines", "Presses", "Steps"];
+    const SHALLOW = ["Halls", "Lines"];
+    /**
+     * Fifty windows: the first `deep()` — three, left out — a hall nesting three levels deep, its press declared folded
+     * where `declared`, every other a hall over a line; a window not read while `held` says so, one that cannot be read
+     * while `broken` does, and one whose hall holds nothing while `bare` does; and whatever else the source says of
+     * itself (`more`).
+     */
+    const ragged = (id: string, opts: {
+        deep?: () => number; declared?: boolean; held?: (w: number) => boolean; broken?: (w: number) => boolean; bare?: (w: number) => boolean; more?: object;
+    } = {}) => ({
+        id,
+        page: (offset: bigint) => {
+            const w = Number(offset) / PLAN_PAGE_SIZE;
+            if (opts.broken?.(w) === true) throw new Error("the window could not be read");
+            if (opts.held?.(w) === true) return none;
+            if (opts.bare?.(w) === true) return some([nestedRow(`h${w}`)]);
+            if (w >= (opts.deep?.() ?? 3)) return some([nestedRow(`h${w}`), nestedRow(`l${w}`, `h${w}`)]);
+            return some(hall(String(w)).map((row) => (opts.declared === true && nameOf(row.id).startsWith("p") ? { ...row, collapsed: true } as PlanWireRow : row)));
+        },
+        total: () => some(BigInt(50 * PLAN_PAGE_SIZE)),
+        seek: none,
+        ...opts.more,
+    });
+    /** What the stepper reads of a controller: how many levels, their names, and how many are open. */
+    const stepper = (c: PlanController) => [c.levelCount(), c.levelNames(), c.openLevels()];
+
+    test("the levels a paged record has shown stay known as its windows leave — the count, the names and the level that stands — and through a new revision of it, whose windows away showed what they showed; a window read again shows what its rows have now", () => {
+        const state = { revision: "A", bare: false };
+        const source = ragged("levels-seen", { bare: (w) => state.bare && w < 3, more: { revision: () => some(state.revision), refresh: () => null } });
+        const { c } = show(root([], { source, seriesTitles: TITLES }));
+        expect(stepper(c)).toEqual([3, ALL, 3]);
+        c.setOpenLevels(2);
+        // Far on, the deep halls' windows leave: what they showed is known still, and the level picked still stands.
+        jump(c, 30);
+        expect(c.getSnapshot().paging.rows.some((r) => r.key === keyOf("p0"))).toBe(false);
+        expect(stepper(c)).toEqual([3, ALL, 2]);
+        // The record at another revision, the windows held read again — a source the canvas composes over another names
+        // one at every read of its cells: the levels are the ones known, where a revision once started them again.
+        state.revision = "B";
+        c.refreshSource();
+        expect(c.getSnapshot().paging.revision).toBe("B");
+        expect(stepper(c)).toEqual([3, ALL, 2]);
+        // A revision at which the deep halls hold nothing: said once their three windows are read again — each shows
+        // no level then, where it showed three — and the one level left is the far halls', known by their windows.
+        state.revision = "C";
+        state.bare = true;
+        c.refreshSource();
+        expect(c.levelCount()).toBe(3);
+        jump(c, 1);
+        expect(c.getSnapshot().paging.rows.map((r) => testKeyOf(r.key))).toEqual(["h0", "h1", "h2"]);
+        expect([c.levelCount(), c.levelNames()]).toEqual([1, SHALLOW]);
+    });
+
+    test("a window whose read fails shows nothing new: what it showed when it was last read is known still", () => {
+        const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+        try {
+            // The second window alone nests three levels deep, between a hall that holds nothing and a hall over a line.
+            const state = { broken: false };
+            const source = ragged("levels-failed", { deep: () => 2, bare: (w) => w === 0, broken: (w) => state.broken && w === 1 });
+            const { c } = show(root([], { source, seriesTitles: TITLES }));
+            expect([c.levelCount(), c.levelNames()]).toEqual([3, ALL]);
+            // Away, and back to it unreadable: its band says so, between the windows that landed.
+            jump(c, 30);
+            state.broken = true;
+            jump(c, 1);
+            expect(c.getSnapshot().paging.failures.map((failure) => failure.w)).toEqual([1]);
+            expect(c.getSnapshot().paging.rows.map((r) => testKeyOf(r.key))).toEqual(["h0", "h2", "l2"]);
+            expect([c.levelCount(), c.levelNames()]).toEqual([3, ALL]);
+        } finally {
+            errors.mockRestore();
+        }
+    });
+
+    test("a new revision whose windows are still being read: the rows standing in are the last revision's, and the levels follow each window as it lands — never the stand-in's taken for the new one's", () => {
+        const state = { revision: "A", deep: 3, ready: true };
+        const source = ragged("levels-late", {
+            deep: () => state.deep, held: () => !state.ready, more: { revision: () => some(state.revision), refresh: () => null },
+        });
+        const { c } = show(root([], { source, seriesTitles: TITLES }));
+        expect(c.levelCount()).toBe(3);
+        // Revision B, at which no hall nests deeper than its line, none of its windows read yet: A's rows stand in.
+        state.revision = "B";
+        state.deep = 0;
+        state.ready = false;
+        c.refreshSource();
+        expect(c.getSnapshot().paging.rows.some((r) => r.key === keyOf("p0"))).toBe(true);
+        expect([c.levelCount(), c.levelNames()]).toEqual([3, ALL]);
+        // B's windows land: the levels are its rows'.
+        state.ready = true;
+        c.refreshSource();
+        expect(c.getSnapshot().paging.rows.some((r) => r.key === keyOf("p0"))).toBe(false);
+        expect([c.levelCount(), c.levelNames()]).toEqual([1, SHALLOW]);
+    });
+
+    test("the levels start again where the windows away may hold other rows — the same source deriving its rows another way, or another source — and stand where the same source is handed again", () => {
+        const rows = variant("paged", blocksSource(ragged("levels-derived")));
+        const { c } = show(root([], { rows, seriesTitles: TITLES }));
+        jump(c, 30);
+        expect([c.levelCount(), c.levelNames()]).toEqual([3, ALL]);
+        // The root made again over the same source — a callback's closure moved: the levels are the ones known.
+        const again = root([], { rows, seriesTitles: TITLES, onSelect: some(() => undefined) });
+        c.setValue(again, again);
+        expect([c.levelCount(), c.levelNames()]).toEqual([3, ALL]);
+        // Its page deriving other rows under the same id and no revision (#809) — the deeper series gone from it: the
+        // windows away are other rows now, and what they showed is no level of these.
+        const flat = root([], { source: ragged("levels-derived", { deep: () => 0 }), seriesTitles: TITLES });
+        c.setValue(flat, flat);
+        expect(c.getSnapshot().paging.rows.length).toBeGreaterThan(0);
+        expect([c.levelCount(), c.levelNames()]).toEqual([1, SHALLOW]);
+        // And so are another source's.
+        const { c: other } = show(root([], { source: ragged("levels-one"), seriesTitles: TITLES }));
+        jump(other, 30);
+        expect(other.levelCount()).toBe(3);
+        const next = root([], { source: ragged("levels-another", { deep: () => 0 }), seriesTitles: TITLES });
+        other.setValue(next, next);
+        expect([other.levelCount(), other.levelNames()]).toEqual([1, SHALLOW]);
+    });
+
+    test("they start again as the Series tab shows other series (#590) — every window's rows are made under the pick, whose state's version says it moved — and as the record counts other entries, as the driver's own record of its windows does", () => {
+        const PICK = "levels-pick";
+        const { c } = show(root([], { source: ragged("levels-picked"), seriesTitles: TITLES, pick: some({ key: PICK }) }));
+        jump(c, 30);
+        expect([c.levelCount(), c.levelNames()]).toEqual([3, ALL]);
+        // A series switched in the tab is a write of the pick's state.
+        getStore().write(PICK, new Uint8Array([1]));
+        expect([c.levelCount(), c.levelNames()]).toEqual([1, SHALLOW]);
+        // A window read under the pick as it stands shows its levels again.
+        jump(c, 0);
+        expect([c.levelCount(), c.levelNames()]).toEqual([3, ALL]);
+        // Another count of entries, at a new revision: the windows are other entries'.
+        const state = { revision: "A", windows: 50 };
+        const counted = ragged("levels-counted", {
+            more: { total: () => some(BigInt(state.windows * PLAN_PAGE_SIZE)), revision: () => some(state.revision), refresh: () => null },
+        });
+        const { c: other } = show(root([], { source: counted, seriesTitles: TITLES }));
+        jump(other, 30);
+        expect(other.levelCount()).toBe(3);
+        state.revision = "B";
+        state.windows = 51;
+        other.refreshSource();
+        expect(other.getSnapshot().paging.total).toBe(51 * PLAN_PAGE_SIZE);
+        expect([other.levelCount(), other.levelNames()]).toEqual([1, SHALLOW]);
+    });
+
+    /**
+     * Fifty windows of sections, at the revision `state` names: each hall of `halls` heads one — a fixed block, which
+     * every window serves — over four lines a window, a paged block under it; a hall among `deep` holds a press and a
+     * step under each line of its first three windows.
+     */
+    const sections = (id: string, state: { revision: string; halls: readonly string[]; deep: readonly string[] }) => ({
+        id,
+        page: (offset: bigint) => {
+            const w = Number(offset) / PLAN_PAGE_SIZE;
+            return some({
+                rows: state.halls.flatMap((h) => [
+                    { fixed: true, parent: none, charts: none, rows: [nestedRow(`h${h}`)] },
+                    {
+                        fixed: false, parent: some(rowId(`h${h}`, SERIES.h)), charts: none,
+                        rows: Array.from({ length: 4 }, (_u, i) => {
+                            const line = `l${h}_${w}_${i}`;
+                            return state.deep.includes(h) && w < 3
+                                ? [nestedRow(line, `h${h}`), nestedRow(`p${h}_${w}_${i}`, line), nestedRow(`s${h}_${w}_${i}`, `p${h}_${w}_${i}`)]
+                                : [nestedRow(line, `h${h}`)];
+                        }).flat(),
+                    },
+                ]),
+                entries: [],
+            });
+        },
+        total: () => some(BigInt(50 * PLAN_PAGE_SIZE)),
+        seek: none,
+        revision: () => some(state.revision),
+        refresh: () => null,
+    });
+
+    test("they start again as the result's blocks are laid out another way — a section gone at a new revision, or another in its place — a window being kept by its block's place: what a block's windows showed is no level of the block there now", () => {
+        // Two sections, the second nesting three levels deep in its first windows; then the second gone, its windows
+        // with it — where they were kept, a block no window brings never being read again, and Open a level opened nothing.
+        const state = { revision: "A", halls: ["1", "2"], deep: ["2"] };
+        const { c } = show(root([], { rows: variant("pinned", sections("levels-sections", state)), seriesTitles: TITLES }));
+        expect(stepper(c)).toEqual([3, ALL, 3]);
+        state.revision = "B";
+        state.halls = ["1"];
+        c.refreshSource();
+        expect(c.getSnapshot().paging.blocks).toHaveLength(2);
+        expect(stepper(c)).toEqual([1, SHALLOW, 1]);
+        // Far on, the deep section's windows away; then another section in the first's place, no hall nesting deeper
+        // than its lines: as many blocks, fixed and paged as they were, each under another hall.
+        const moved = { revision: "A", halls: ["1", "2"], deep: ["2"] };
+        const { c: other } = show(root([], { rows: variant("pinned", sections("levels-sections-moved", moved)), seriesTitles: TITLES }));
+        jump(other, 30);
+        expect(other.levelCount()).toBe(3);
+        moved.revision = "B";
+        moved.halls = ["2", "3"];
+        moved.deep = [];
+        other.refreshSource();
+        expect(other.getSnapshot().paging.blocks).toHaveLength(4);
+        expect([other.levelCount(), other.levelNames()]).toEqual([1, SHALLOW]);
+    });
+
+    test("a series switched in the tab reaches the rows at the next revision read, and the levels start again there: until then the rows held are the last pick's — each window shows its levels while it is drawn, and none is kept once it leaves — and a section the switch takes off the canvas takes its levels with it", () => {
+        const PICK = "levels-pick-revision";
+        // The deep halls' series switched off, as the sources a pick's rows are read through say it: a new revision, at
+        // which no hall nests deeper than its line.
+        const state = { revision: "A", deep: 3 };
+        const source = ragged("levels-pick-revision", { deep: () => state.deep, more: { revision: () => some(state.revision), refresh: () => null } });
+        const { c } = show(root([], { source, seriesTitles: TITLES, pick: some({ key: PICK }) }));
+        expect([c.levelCount(), c.levelNames()]).toEqual([3, ALL]);
+        // The write tells the toolbar first, which asks over the rows as they were: the last pick's, drawn still.
+        getStore().write(PICK, new Uint8Array([1]));
+        expect([c.levelCount(), c.levelNames()]).toEqual([3, ALL]);
+        // Away from them before the rows are read again: the last pick's windows are kept by nothing — where, taken for
+        // the new pick's as the toolbar asked, they were kept for good.
+        jump(c, 30);
+        expect([c.levelCount(), c.levelNames()]).toEqual([1, SHALLOW]);
+        state.revision = "B";
+        state.deep = 0;
+        c.refreshSource();
+        expect(c.getSnapshot().paging.revision).toBe("B");
+        expect([c.levelCount(), c.levelNames()]).toEqual([1, SHALLOW]);
+        // Read under the pick as it stands, the first windows show what their rows have now.
+        jump(c, 0);
+        expect(c.getSnapshot().paging.rows.some((r) => r.key === keyOf("l0"))).toBe(true);
+        expect([c.levelCount(), c.levelNames()]).toEqual([1, SHALLOW]);
+        // A section the switch takes off — its header and the rows under it, blocks of every window: asked between the
+        // write and the rows made again, the levels are the rows' as they were; made again, the section's are gone.
+        const SECTIONS = "levels-pick-sections";
+        const laid = { revision: "A", halls: ["1", "2"], deep: ["2"] };
+        const { c: sectioned } = show(root([], {
+            rows: variant("pinned", sections("levels-pick-sections", laid)), seriesTitles: TITLES, pick: some({ key: SECTIONS }),
+        }));
+        expect(stepper(sectioned)).toEqual([3, ALL, 3]);
+        getStore().write(SECTIONS, new Uint8Array([1]));
+        expect(stepper(sectioned)).toEqual([3, ALL, 3]);
+        laid.revision = "B";
+        laid.halls = ["1"];
+        sectioned.refreshSource();
+        expect(stepper(sectioned)).toEqual([1, SHALLOW, 1]);
+    });
+
+    test("rows standing in as a pick's switch is read — the last pick's, their windows not read again yet — show their levels while they are drawn, and none once they leave unread", () => {
+        const PICK = "levels-pick-late";
+        const state = { revision: "A", deep: 3, ready: true };
+        const source = ragged("levels-pick-late", {
+            deep: () => state.deep, held: () => !state.ready, more: { revision: () => some(state.revision), refresh: () => null },
+        });
+        const { c } = show(root([], { source, seriesTitles: TITLES, pick: some({ key: PICK }) }));
+        expect(c.levelCount()).toBe(3);
+        // The switch and its revision, at which no hall nests deeper than its line, none of its windows read yet: the
+        // last pick's rows stand in, and the levels are the ones drawn.
+        getStore().write(PICK, new Uint8Array([1]));
+        state.revision = "B";
+        state.deep = 0;
+        state.ready = false;
+        c.refreshSource();
+        expect(c.getSnapshot().paging.revision).toBe("B");
+        expect(c.getSnapshot().paging.rows.some((r) => r.key === keyOf("p0"))).toBe(true);
+        expect([c.levelCount(), c.levelNames()]).toEqual([3, ALL]);
+        // Far on before any is read: the rows that stood in are gone, and no window of this pick's has shown a level.
+        jump(c, 30);
+        expect(c.getSnapshot().paging.rows).toHaveLength(0);
+        expect(c.levelCount()).toBe(0);
+        // Its windows land: the levels are their rows'.
+        state.ready = true;
+        c.refreshSource();
+        expect(c.getSnapshot().paging.rows.some((r) => r.key === keyOf("l30"))).toBe(true);
+        expect([c.levelCount(), c.levelNames()]).toEqual([1, SHALLOW]);
+    });
+
+    test("what the viewer hides, handed again as another reading that hides the same rows, moves nothing: the levels stand and nobody is told; other rows hidden start them again", () => {
+        const { c, notified } = show(root([], { source: ragged("levels-hidden"), seriesTitles: TITLES }));
+        // One of the Plan's own rows hidden: none of these.
+        c.setRowsHidden({ rows: new Set(["own"]), series: new Set() });
+        jump(c, 30);
+        expect(stepper(c)).toEqual([3, ALL, 3]);
+        const n = notified();
+        // The tab's ids give another reading whenever any of them is switched — an event kind's, a measure's.
+        c.setRowsHidden({ rows: new Set(["own"]), series: new Set() });
+        expect(stepper(c)).toEqual([3, ALL, 3]);
+        expect(notified()).toBe(n);
+        // The presses hidden, their steps with them: the rows drawn are halls over lines, here and — once read again —
+        // in the windows that showed the presses.
+        c.setRowsHidden({ rows: new Set(), series: new Set(["presses", "steps"]) });
+        expect(notified()).toBe(n + 1);
+        expect(stepper(c)).toEqual([1, SHALLOW, 1]);
+        jump(c, 0);
+        expect(c.getSnapshot().paging.rows.some((r) => r.key === keyOf("p0"))).toBe(true);
+        expect(stepper(c)).toEqual([1, SHALLOW, 1]);
+    });
+
+    test("with the deeper levels' windows away, the levels open are those their rows would draw at now — what stands, what the viewer toggled, what a row declares — never every level for want of a row held; and so over rows not read yet, which hold no parent", () => {
+        const read = { far: true };
+        const unreadFar = (w: number) => w >= 20 && !read.far;
+        // Collapse all, then far on, every hall held opened by hand: the halls are open, and the deep halls' lines and
+        // presses, their windows away, are folded as Collapse all left them. One level is open, and two more are there to open.
+        const { c } = show(root([], { source: ragged("levels-standing-folded"), seriesTitles: TITLES }));
+        c.setGroupsCollapsed(true);
+        jump(c, 30);
+        expect([c.levelCount(), c.openLevels()]).toEqual([3, 0]);
+        for (const row of c.getSnapshot().paging.rows) if (testKeyOf(row.key).startsWith("h")) c.dispatch({ t: "group.toggle", key: row.key });
+        expect([c.levelCount(), c.openLevels()]).toEqual([3, 1]);
+        // Nothing standing, every press declaring a fold: two levels open with the deep halls held, and two with them
+        // away — where every level was said open, and Open a level off, over presses folded still.
+        const { c: declared } = show(root([], { source: ragged("levels-declared", { declared: true }), seriesTitles: TITLES }));
+        expect(stepper(declared)).toEqual([3, ALL, 2]);
+        jump(declared, 30);
+        expect(declared.getSnapshot().paging.rows.some((r) => r.key === keyOf("p0"))).toBe(false);
+        expect(stepper(declared)).toEqual([3, ALL, 2]);
+        // Expand all opens what a row declares too: every level, away as held.
+        declared.setGroupsCollapsed(false);
+        expect(declared.openLevels()).toBe(3);
+        // Nothing standing, the presses folded by hand: two open; one press left open among them, and its level is open.
+        for (const [id, presses, open] of [["levels-by-hand", ["p0", "p1", "p2"], 2], ["levels-by-hand-but-one", ["p0", "p1"], 3]] as const) {
+            const { c: byHand } = show(root([], { source: ragged(id), seriesTitles: TITLES }));
+            for (const press of presses) byHand.dispatch({ t: "group.toggle", key: keyOf(press) });
+            jump(byHand, 30);
+            expect(byHand.getSnapshot().paging.rows.some((r) => r.key === keyOf("p0"))).toBe(false);
+            expect([byHand.levelCount(), byHand.openLevels()]).toEqual([3, open]);
+        }
+        // A view over rows not read yet holds no parent. Under Collapse all none is open.
+        read.far = false;
+        const { c: collapsed } = show(root([], { source: ragged("levels-unread-folded", { held: unreadFar }), seriesTitles: TITLES }));
+        collapsed.setGroupsCollapsed(true);
+        jump(collapsed, 30);
+        expect(collapsed.getSnapshot().paging.rows).toHaveLength(0);
+        expect([collapsed.levelCount(), collapsed.openLevels()]).toEqual([3, 0]);
+        // With nothing standing, the lines folded by hand: the one level open where the windows read showed it.
+        const { c: lines } = show(root([], { source: ragged("levels-unread-by-hand", { held: unreadFar }), seriesTitles: TITLES }));
+        for (const line of ["l0", "l1", "l2"]) lines.dispatch({ t: "group.toggle", key: keyOf(line) });
+        expect(lines.openLevels()).toBe(1);
+        jump(lines, 30);
+        expect(lines.getSnapshot().paging.rows).toHaveLength(0);
+        expect([lines.levelCount(), lines.openLevels()]).toEqual([3, 1]);
+    });
+
+    test("the windows away are read as the canvas would draw them: a row the viewer hides is no row under another, so a press whose steps are hidden opens no level; and rows under a section's header show only while it, and every row above it, is open", () => {
+        // Hall 0 nests to a step, hall 1 to a bay under its press, every other hall holds a line. The steps hidden, the
+        // presses that head a level are those with a bay: hall 1's, folded by hand. Two levels are open — where hall 0's
+        // press, open over steps the canvas does not draw, was taken for a third.
+        const source = {
+            id: "levels-hidden-under",
+            page: (offset: bigint) => {
+                const w = Number(offset) / PLAN_PAGE_SIZE;
+                if (w === 0) return some(hall("0"));
+                if (w === 1) return some([...hall("1").slice(0, 3), nestedRow("b1", "p1")]);
+                return some([nestedRow(`h${w}`), nestedRow(`l${w}`, `h${w}`)]);
+            },
+            total: () => some(BigInt(50 * PLAN_PAGE_SIZE)),
+            seek: none,
+        };
+        const { c } = show(root([], { source, seriesTitles: TITLES }));
+        c.setRowsHidden({ rows: new Set(), series: new Set(["steps"]) });
+        expect([c.levelCount(), c.levelNames()]).toEqual([3, ["Halls", "Lines", "Presses", "Bays"]]);
+        c.dispatch({ t: "group.toggle", key: keyOf("p1") });
+        expect(c.openLevels()).toBe(2);
+        jump(c, 30);
+        expect(c.getSnapshot().paging.rows.some((r) => r.key === keyOf("p0") || r.key === keyOf("p1"))).toBe(false);
+        expect([c.levelCount(), c.openLevels()]).toEqual([3, 2]);
+        // A bay's hall heads every window, a fixed block; under the hall each window's ten lines, as their block says —
+        // a press and a step each in the first three windows — and the windows from the twentieth on not read.
+        const headers = [nestedRow("b1"), nestedRow("h1", "b1")];
+        const lines = (w: number) => Array.from({ length: 10 }, (_u, i) => (w < 3
+            ? [nestedRow(`l${w}_${i}`, "h1"), nestedRow(`p${w}_${i}`, `l${w}_${i}`), nestedRow(`s${w}_${i}`, `p${w}_${i}`)]
+            : [nestedRow(`l${w}_${i}`, "h1")])).flat();
+        const under = {
+            id: "levels-away-under-header",
+            page: (offset: bigint) => {
+                const w = Number(offset) / PLAN_PAGE_SIZE;
+                return w >= 20 ? none : some({
+                    rows: [
+                        { fixed: true, parent: none, charts: none, rows: headers },
+                        { fixed: false, parent: some(rowId("h1", SERIES.h)), charts: none, rows: lines(w) },
+                    ],
+                    entries: [],
+                });
+            },
+            total: () => some(BigInt(50 * PLAN_PAGE_SIZE)),
+            seek: none,
+        };
+        const { c: headed } = show(root([], { rows: variant("paged", under), seriesTitles: TITLES }));
+        expect([headed.levelCount(), headed.openLevels()]).toEqual([4, 4]);
+        // Over rows not read, the bay and its hall alone are held: every level is open in the windows read.
+        jump(headed, 30);
+        expect(headed.getSnapshot().paging.rows.map((r) => testKeyOf(r.key))).toEqual(["b1", "h1"]);
+        expect([headed.levelCount(), headed.openLevels()]).toEqual([4, 4]);
+        // The hall folded: the lines under it, in whatever window, show nothing. One level — the bay's — is open.
+        headed.dispatch({ t: "group.toggle", key: keyOf("h1") });
+        expect([headed.levelCount(), headed.openLevels()]).toEqual([4, 1]);
+        headed.dispatch({ t: "group.toggle", key: keyOf("h1") });
+        expect(headed.openLevels()).toBe(4);
+    });
+
+    test("over rows not read yet, no parent held and none toggled, a level pressed still stands — for the windows that showed the levels, and for the rows read next", () => {
+        const read = { far: false };
+        const { c } = show(root([], { source: ragged("levels-unread-stands", { held: (w) => w >= 20 && !read.far }), seriesTitles: TITLES }));
+        jump(c, 30);
+        expect([c.getSnapshot().paging.rows.length, c.groupKeys().length, c.getSnapshot().store.overrides.size]).toEqual([0, 0, 0]);
+        expect(stepper(c)).toEqual([3, ALL, 3]);
+        c.setOpenLevels(2);
+        expect([c.getSnapshot().store.standing, c.openLevels()]).toEqual([2, 2]);
+        c.setGroupsCollapsed(true);
+        expect([c.getSnapshot().store.standing, c.openLevels()]).toEqual([true, 0]);
+        // The rows under the view land folded, as Collapse all left every parent.
+        read.far = true;
+        c.refreshSource();
+        expect(foldedOf(c, "h30")).toEqual([true]);
+        // The windows that showed the presses, read again, land at the level pressed next.
+        c.setOpenLevels(2);
+        jump(c, 0);
+        expect(foldedOf(c, "h0", "l0", "p0")).toEqual([false, false, true]);
+        expect(c.openLevels()).toBe(2);
+    });
+
     test("a window's rows measure at the level that stands, by their depths — rows under a row outside the window a level under it", () => {
         const sk = windowSkeleton(toCanvasRows(hall("1")));
         expect(sk.depths).toEqual([0, 1, 2, 3]);
@@ -1551,6 +1981,37 @@ describe("one level at a time", () => {
         const asked: string[] = [];
         expect(windowSkeleton(toCanvasRows(hall("1").slice(1)), undefined, (parent) => { asked.push(testKeyOf(parent)); return 2; }).depths).toEqual([2, 3, 4]);
         expect(asked).toEqual(["h1"]);
+    });
+
+    test("the first windows to land, with the header their rows nest under a level down, measure those rows at their depths under it", () => {
+        // A bay's hall heads every window, a fixed block; under it the window's ten lines, a press and a step each.
+        const headers = [nestedRow("b1"), nestedRow("h1", "b1")];
+        const lines = (w: number) => Array.from({ length: 10 }, (_u, i) => [
+            nestedRow(`l${w}_${i}`, "h1"), nestedRow(`p${w}_${i}`, `l${w}_${i}`), nestedRow(`s${w}_${i}`, `p${w}_${i}`),
+        ]).flat();
+        const source = {
+            id: "levels-under-header",
+            page: (offset: bigint) => some({
+                rows: [
+                    { fixed: true, parent: none, charts: none, rows: headers },
+                    { fixed: false, parent: none, charts: none, rows: lines(Number(offset) / PLAN_PAGE_SIZE) },
+                ],
+                entries: [],
+            }),
+            total: () => some(BigInt(50 * PLAN_PAGE_SIZE)),
+            seek: none,
+        };
+        // Two levels open, as a remount restores them: the bay and the hall open, the lines folded.
+        const c = createPlanController({ grain: "resource", collapsed: [], restored: { collapse: [], charts: [], anchor: null, standing: 2 } });
+        const v = root([], { rows: variant("paged", source) });
+        c.setValue(v, v);
+        expect(foldedOf(c, "b1", "h1", "l0_0", "l1_0")).toEqual([false, false, true, true]);
+        // Windows 0–2, read as the canvas opened, leave with windows 3–28 into the head band: each as tall as its rows
+        // draw at that level, under the hall at its depth.
+        jump(c, 30);
+        const drawn = skeletonHeight(windowSkeleton(toCanvasRows(lines(0)), undefined, () => 2), restUi("resource", 2), false);
+        expect(drawn).toBe(10 * ROW_H);
+        expect(c.getSnapshot().paging.blocks[1]!.head!.px).toBe(29 * drawn);
     });
 
     test("what a level leaves is kept, and a remount opens its rows to it; Collapse all and Expand all, as the last release kept them, restore as they did", () => {
