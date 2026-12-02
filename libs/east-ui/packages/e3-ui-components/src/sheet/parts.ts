@@ -271,6 +271,12 @@ export interface SheetHost {
      */
     autosave?: boolean | undefined;
     /**
+     * Whether the toolbar holds Search Records, as the payload of the builder the sheet is laid in carries its author's
+     * word (#1889): off, the key search seeks no source, so the toolbar has no box at any width and nothing of it is
+     * read or asked of e3; Go to issue still asks where its key is. Absent, on.
+     */
+    searchRecords?: boolean | undefined;
+    /**
      * The root of the frame a host lays the sheet in itself, its inspector with it — a Record's: a field of that
      * inspector's form with the keyboard is an edit open on the sheet, which holds the day it reads and writes at
      * (east-workspace#1746). Absent, the frame is the Sheet's own.
