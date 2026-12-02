@@ -19,8 +19,9 @@
  *   bars: it shows in their gaps and under an empty bucket;
  * - the bars (`brushBars`), one width, each its bucket's count by its height,
  *   in the ink outside the window and in the brand inside it: the same bars
- *   again on a layer clipped to the window, so an edge can split a bar; flush,
- *   a pixel at least, where a bucket has no room for a bar and its gap;
+ *   again on a layer clipped to the window, so an edge can split a bar; every
+ *   bar flush, a pixel at least, once the narrowest bucket has no room for a
+ *   bar and its gap, buckets on the same pixels one bar, the largest count's;
  * - the now line, 1px of `brand.solid`, the track's full height;
  * - the handles: an outlined tab on each edge, in a zone 20 wide (24 on a
  *   coarse pointer); while the window is narrower than its two zones, each
@@ -32,7 +33,9 @@
  *   track — over the Plan's resource column's resize at its start — and a
  *   press anywhere on a tab grabs its edge;
  * - the hover's Tooltip, 8 above the track over the bucket under the
- *   pointer: its bucket, then its count.
+ *   pointer — the one whose bar is drawn there, else the one whose slot holds
+ *   it, so where buckets share a pixel it says the count its bar shows: its
+ *   bucket, then its count.
  *
  * It runs the draw / slide / resize pointer machine, reporting the result as
  * window fractions, and the keys: the start handle, the window and the end
@@ -308,12 +311,12 @@ export function BrushStrip({ buckets, window: win, nowFrac, height, barHeight, o
         const s = snapWindow !== undefined ? snapWindow(r.from, r.to, brushKeyHeld(target)) : r;
         if (s.from !== win.from || s.to !== win.to) onCommit(s.from, s.to);
     };
-    // The hover: a mouse over a bucket, never while a gesture is in hand.
+    // The hover: a mouse over a bucket — the one whose bar is drawn under it — never while a gesture is in hand.
     const hoverAt = (e: PointerEvent<HTMLElement>) => {
         const el = trackRef.current;
         if (el === null || drag !== null || e.pointerType === "touch") return;
         const rect = el.getBoundingClientRect();
-        const at = brushBucketAt(e.clientX - rect.left, rect.width, list);
+        const at = brushBucketAt(e.clientX - rect.left, rect.width, list, bars);
         if (at !== hover) setHover(at);
     };
     const handlers = bind();
