@@ -16,6 +16,7 @@ import {
     ArrayType,
     BlobType,
     BooleanType,
+    DictType,
     EastTypeType,
     FunctionType,
     IntegerType,
@@ -105,6 +106,11 @@ export const PlanRootType = StructType({
     // resized element (#825) is a draft, saved as one checked batch.
     editing: OptionType(PlanEditingType),
     pick: OptionType(PickBindType),
+    // Each series' title, by its key: what the canvas names a level of its rows by — the title of the one series the
+    // rows at a depth belong to — whether or not its library lists the Series tab. The tab's own lines'
+    // (`planSeriesTitles`): every series of the tree where the list is written in place, each of its series whole where
+    // it is known only as it runs. Empty where the canvas has no `series`.
+    seriesTitles: DictType(StringType, StringType),
     // The narrowing (#1344): the chrome of the Plan's one `Slice.bindRecords`,
     // one rail. Its `rows` source pages the canvas's rows; every source holding
     // a `range` holds the window with the others.

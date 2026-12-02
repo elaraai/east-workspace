@@ -13,7 +13,12 @@
  * the key search folds into its icon; the date navigator's arrows go only then
  * (#1740); the fold toggle and the resolution then
  * fold into the date navigator's View, as Calendar's and Roster's do, and the
- * overlaps chip with them; the history item folds last, to its buttons. The window is the date
+ * overlaps chip with them; the history item folds last, to its buttons. Where
+ * parents nest two levels deep the level stepper stands for the toggle and
+ * takes only the room the toggle had: its whole form gives way before every
+ * other step, to its two buttons, which stand where the toggle's words did;
+ * where the toggle keeps its icon the stepper is that icon; and the View holds
+ * it whole — so every other item stands as it does beside the toggle. The window is the date
  * navigator's on a time axis, so the range field of a source holding it is no
  * chip of the rail; on a number axis the leading source's range is, and
  * another source's range follows it. The canvas's rows' source holds no
@@ -46,7 +51,7 @@ import * as records from "@elaraai/e3-ui/examples/plan/plan-records";
 import * as planEvents from "@elaraai/e3-ui/examples/plan/plan-events";
 import { act, settle } from "../e3-web-mount.test-utils.js";
 import { boundFrame, frameScrolls } from "../sheet/frame.test-utils.js";
-import { entry, planHarness, rowAt, slot, zoomTo } from "./frame/harness.test-utils.js";
+import { entry, pickLevel, planHarness, rowAt, slot, zoomTo } from "./frame/harness.test-utils.js";
 import { PLAN_GEOMETRY } from "./geometry.js";
 import { rowKeyOf } from "./model.js";
 import { emulateWindowScroll, scrollStopped } from "./window-scroll.test-utils.js";
@@ -136,10 +141,29 @@ const FORM_PX: Record<string, readonly number[]> = {
     history: [220, 140],
 };
 
+/**
+ * The level stepper's forms (a Plan whose parents nest two levels deep): whole, its chip between its buttons — wider
+ * than the toggle's words; its two buttons — narrower than them; and the toggle's icon. In the theme its whole form is
+ * 134–176px by its chip's words, its two buttons 68.75px, the toggle's words 87.375px (`Expand all`) and its icon
+ * 32.375px: the proportions here.
+ */
+const LEVELS_PX: readonly number[] = [290, 130, 90];
+
+/** Each item's width in each of its forms, the fold control the level stepper. */
+const NESTED_PX: Record<string, readonly number[]> = { ...FORM_PX, groups: LEVELS_PX };
+
+/** The fold control's width, by what it draws: the stepper whole or its two buttons, else the toggle with its words or its icon alone. */
+function groupsPx(el: Element): number {
+    if (el.querySelector("[data-plan-fold-levels] [data-plan-segmenu='levels']") !== null) return LEVELS_PX[0]!;
+    if (el.querySelector("[data-plan-fold-levels]") !== null) return LEVELS_PX[1]!;
+    return el.querySelector("[data-plan-fold-all]")?.textContent === "" ? FORM_PX["groups"]![1]! : FORM_PX["groups"]![0]!;
+}
+
 function widthOf(el: Element): number {
     if (el.hasAttribute("data-toolbar")) return row.px;
     const key = el.getAttribute("data-toolbar-item");
     if (key === null) return 0;
+    if (key === "groups") return groupsPx(el);
     return FORM_PX[key]?.[Number(el.getAttribute("data-toolbar-form"))] ?? 0;
 }
 
@@ -214,17 +238,26 @@ function onePair(): PlanOverlaps {
 /** What a canvas's chrome hands the toolbar — nothing but the styles, until a test gives it more. */
 type ChromeParts = Partial<Omit<PlanChrome, "styles">>;
 
+/** The names of a Plan's levels whose parents nest two levels deep: its halls, their presses, and the presses' jobs. */
+const NESTED_LEVELS: readonly string[] = ["Halls", "Presses", "Jobs"];
+
 /**
  * The Plan's items on the frame's one row, as its frame lays them out — with the overlaps among its events, when a
- * test gives them, and what its items ask of the canvas told to `heard`, when a test listens.
+ * test gives them, what its items ask of the canvas told to `heard`, when a test listens, and the names of its levels,
+ * when a test nests its parents.
  */
-function Harness({ parts, overlaps, heard }: { parts: ChromeParts; overlaps?: PlanOverlaps; heard?: (event: PlanEvent) => void }) {
+function Harness({ parts, overlaps, heard, levels }: { parts: ChromeParts; overlaps?: PlanOverlaps; heard?: (event: PlanEvent) => void; levels?: readonly string[] }) {
     const controller = useMemo(() => {
         const value = createPlanController({ grain: parts.grain ?? "resource", collapsed: [] });
         // This layout fixture declares one parent; controller behavior has its own tests.
         value.groupKeys = () => parts.grain === undefined ? [] : [rowKey("group")];
+        // Or parents nesting as deep as the levels it names, the first level open: the toolbar's stepper reads no more.
+        if (levels !== undefined) {
+            value.levelNames = () => levels;
+            value.openLevels = () => 1;
+        }
         return value;
-    }, [parts.grain]);
+    }, [parts.grain, levels]);
     const items = <Items parts={parts} {...(overlaps === undefined ? {} : { overlaps })} />;
     return <PlanControllerContext.Provider value={controller}>
         {heard === undefined ? items : <PlanDispatchContext.Provider value={heard}>{items}</PlanDispatchContext.Provider>}
@@ -297,6 +330,14 @@ const LADDER: readonly LadderStep[] = [
  *  then the history's. */
 const SEEK_LADDER: readonly LadderStep[] = [[["seek", 1]], [["history", 1]]];
 
+/** A nested Plan's ladder (its parents two levels deep): the level stepper's whole form gives way first of all, the
+ *  rail's steps included, to its two buttons; then the one-level Plan's ladder, step for step, the stepper taking the
+ *  toggle's icon where the toggle does and folding into the navigator's View with the others. */
+const NESTED_LADDER: readonly LadderStep[] = [
+    [["groups", 1]],
+    ...LADDER.map((step) => step.map(([key, form]) => [key, key === "groups" ? form + 1 : form] as const)),
+];
+
 /** The Plan's ladder with an overlapping pair (#1198, #1344): the overlaps chip
  *  shortens after the date navigator's label does, and folds into its View with
  *  the fold toggle and the resolution, one move. */
@@ -309,18 +350,20 @@ const OVERLAPS_LADDER: readonly LadderStep[] = [
 
 /** Walks a ladder: each configuration on it holds in exactly the row it needs,
  *  and a pixel less takes the next step — and only that one — the overlaps
- *  among the events given, when a test gives them. */
-function walk(parts: ChromeParts, start: ReadonlyMap<string, number>, ladder: readonly LadderStep[], overlaps?: PlanOverlaps) {
+ *  among the events given, when a test gives them, and the levels it names,
+ *  when a test nests the Plan's parents. */
+function walk(parts: ChromeParts, start: ReadonlyMap<string, number>, ladder: readonly LadderStep[], { overlaps, levels }: { overlaps?: PlanOverlaps; levels?: readonly string[] } = {}) {
+    const px = levels === undefined ? FORM_PX : NESTED_PX;
     let forms = new Map(start);
-    row.px = needs(forms);
-    const ui = render(<ChakraProvider value={system}><Harness parts={parts} {...(overlaps === undefined ? {} : { overlaps })} /></ChakraProvider>);
+    row.px = needs(forms, px);
+    const ui = render(<ChakraProvider value={system}><Harness parts={parts} {...(overlaps === undefined ? {} : { overlaps })} {...(levels === undefined ? {} : { levels })} /></ChakraProvider>);
     expect(stateOf(ui.container)).toEqual(forms);
-    const at = (px: number) => {
-        resize(px);
+    const at = (width: number) => {
+        resize(width);
         return stateOf(ui.container);
     };
     for (const step of ladder) {
-        const room = needs(forms);
+        const room = needs(forms, px);
         expect(at(room), `${room}px`).toEqual(forms);
         forms = new Map(forms);
         for (const [key, form] of step) forms.set(key, form);
@@ -329,10 +372,10 @@ function walk(parts: ChromeParts, start: ReadonlyMap<string, number>, ladder: re
     return ui.container;
 }
 
-/** The row a configuration needs: every drawn form's width, and a 10px gap between drawn items. */
-function needs(forms: ReadonlyMap<string, number>): number {
+/** The row a configuration needs: every drawn form's width, each item's as `widths` gives it, and a 10px gap between drawn items. */
+function needs(forms: ReadonlyMap<string, number>, widths: Record<string, readonly number[]> = FORM_PX): number {
     const drawn = [...forms].flatMap(([key, form]) => {
-        const px = FORM_PX[key]![form];
+        const px = widths[key]![form];
         return px === undefined ? [] : [px];
     });
     return drawn.reduce((a, b) => a + b, 0) + 10 * Math.max(0, drawn.length - 1);
@@ -481,6 +524,53 @@ describe("the Plan's toolbar items (#952, #1193, #1344)", () => {
         expect(within(popover).getByRole("radiogroup", { name: "Resolution" }).getAttribute("data-plan-seg")).toBe("compact-resolution");
     });
 
+    test("where parents nest two levels deep, the level stepper's whole form gives way before every other step, the rail's included, to its two buttons; it takes the fold toggle's icon where the toggle does, and folds into the navigator's View with the others, which holds it whole", async () => {
+        const start = new Map([["record-slices", 0], ["record-summary", 0], ["groups", 0], ["time-navigation", 0], ["resolution", 0], ["history", 0]]);
+        const c = walk(await everything(), start, NESTED_LADDER, { levels: NESTED_LEVELS });
+        // Folded all the way: no fold control in the row; the View holds the stepper whole, its chip between its buttons.
+        expect(c.querySelector("[data-toolbar-item='groups'], [data-plan-fold-levels], [data-plan-fold-all]")).toBeNull();
+        await userEvent.setup().click(c.querySelector<HTMLElement>("[data-toolbar-item='time-navigation'] [data-time-trigger]")!);
+        const popover = await screen.findByRole("dialog");
+        expect(popover.querySelector("[data-plan-fold-all]")).toBeNull();
+        const stepper = popover.querySelector("[data-plan-fold-levels]")!;
+        expect([...stepper.querySelectorAll("[data-plan-fold-level]")].map((button) => button.getAttribute("aria-label"))).toEqual(["Fold a level", "Open a level"]);
+        expect(stepper.querySelector("[data-plan-segmenu='levels']")!.textContent).toBe("Presses");
+    });
+
+    test("the level stepper takes only the room the fold toggle had: at every width each other item stands in the form a one-level Plan's row gives it, or a fuller one; the stepper is whole only where nothing else has folded, and where it shortens past its two buttons it is the toggle's very icon", async () => {
+        const parts = await everything();
+        const start = new Map([["record-slices", 0], ["record-summary", 0], ["groups", 0], ["time-navigation", 0], ["resolution", 0], ["history", 0]]);
+        // Every width either ladder moves at: the row each configuration on it needs, and a pixel less.
+        const rows = (ladder: readonly LadderStep[], widths: Record<string, readonly number[]>) => {
+            let forms = new Map(start);
+            const out = [needs(forms, widths)];
+            for (const step of ladder) {
+                forms = new Map([...forms, ...step]);
+                out.push(needs(forms, widths));
+            }
+            return out;
+        };
+        const widths = [...new Set([...rows(LADDER, FORM_PX), ...rows(NESTED_LADDER, NESTED_PX)].flatMap((px) => [px, px - 1]))].sort((a, b) => b - a);
+        row.px = widths[0]!;
+        const one = render(<ChakraProvider value={system}><Harness parts={parts} /></ChakraProvider>);
+        const nested = render(<ChakraProvider value={system}><Harness parts={parts} levels={NESTED_LEVELS} /></ChakraProvider>);
+        const groups = (container: HTMLElement) => container.querySelector("[data-toolbar-item='groups']")?.innerHTML;
+        const stepperForms = new Set<number>();
+        for (const px of widths) {
+            resize(px);
+            const flat = stateOf(one.container);
+            const deep = stateOf(nested.container);
+            for (const [key, form] of deep) {
+                if (key !== "groups") expect(form, `${key} at ${px}px`).toBeLessThanOrEqual(flat.get(key)!);
+            }
+            if (deep.get("groups") === 0) expect([...deep].filter(([, form]) => form > 0), `${px}px`).toEqual([]);
+            if (deep.get("groups") === 2) expect(groups(nested.container), `${px}px`).toBe(groups(one.container));
+            stepperForms.add(deep.get("groups")!);
+        }
+        // Every form of the stepper's was met: whole, its two buttons, the toggle's icon, and in the View.
+        expect([...stepperForms].sort()).toEqual([0, 1, 2, 3]);
+    });
+
     test("the rail's summary folds after every step of the rail; its Filters editor keeps the count of what a narrowing hides (#1340, #1358)", async () => {
         // The rail at its icon, the summary folded: the Plan's own items at their widest; an owner chosen.
         const folded = new Map([["record-slices", 4], ["record-summary", 1], ["groups", 0], ["time-navigation", 0], ["resolution", 0], ["history", 0]]);
@@ -551,7 +641,7 @@ describe("the Plan's toolbar items (#952, #1193, #1344)", () => {
         const selected: (readonly string[])[] = [];
         const parts: ChromeParts = { ...await everything(), selectEvents: (keys) => { selected.push(keys); } };
         const start = new Map([["record-slices", 0], ["record-summary", 0], ["groups", 0], ["time-navigation", 0], ["resolution", 0], ["overlaps", 0], ["history", 0]]);
-        const c = walk(parts, start, OVERLAPS_LADDER, pair);
+        const c = walk(parts, start, OVERLAPS_LADDER, { overlaps: pair });
         // Folded all the way: no chip in the row; the View holds it, beside the fold toggle and the resolution.
         expect(c.querySelector("[data-toolbar-item='overlaps'], [data-plan-overlaps]")).toBeNull();
         await userEvent.setup().click(c.querySelector<HTMLElement>("[data-toolbar-item='time-navigation'] [data-time-trigger]")!);
@@ -740,8 +830,9 @@ describe("Esc clears the Plan selection from the toolbar too (#1817)", () => {
             await settle();
             expect(inspectorState()).toBe("event");
         }
-        // Now with focus on a toolbar button and no popover open, Esc clears the selection.
-        const fold = slot(container, "toolbar")!.querySelector<HTMLElement>("[data-plan-fold-all]")!;
+        // Now with focus on a toolbar button and no popover open, Esc clears the selection: the level stepper's, the
+        // print works' presses nesting under its halls.
+        const fold = slot(container, "toolbar")!.querySelector<HTMLElement>("[data-plan-fold-level='in']")!;
         fold.focus();
         await act(async () => { fireEvent.keyDown(fold, { key: "Escape" }); });
         await settle();
@@ -750,29 +841,32 @@ describe("Esc clears the Plan selection from the toolbar too (#1817)", () => {
 });
 
 describe("Expand all shows only when everything is folded (#1817, agreed 29 Nov 2026)", () => {
-    test("folding one press keeps the button as Collapse all; Collapse all flips to Expand all; opening one group flips back to Collapse all", async () => {
+    test("the print works' presses nest under its halls, so its stepper stands for the toggle: folding one press leaves every level open; its first level folds everything; opening one group opens a level; folding it back folds everything again", async () => {
         const { container } = await h.mount(planEvents.planPrintWorks);
         await settle();
-        const fold = () => slot(container, "toolbar")!.querySelector<HTMLElement>("[data-plan-fold-all]")!;
-        expect(fold().getAttribute("aria-label")).toBe("Collapse all");
-        // Fold one press (Press A1): other presses and halls stay open, so the toolbar keeps Collapse all.
+        expect(slot(container, "toolbar")!.querySelector("[data-plan-fold-all]")).toBeNull();
+        /** Whether Fold a level and Open a level are off: nothing left to fold, or to open. */
+        const ends = () => (["in", "out"] as const).map((way) =>
+            slot(container, "toolbar")!.querySelector(`[data-plan-fold-level="${way}"]`)!.getAttribute("aria-disabled") === "true");
+        await pickLevel(container, "last");
+        expect(ends()).toEqual([false, true]);
+        // Fold one press (Press A1): other presses and halls stay open, so every level is open still.
         const a1Caret = slot(container, "main")!.querySelector<HTMLElement>(`${rowAt(entry("presses", "1-presses-a", "a1"))} [data-plan-caret]`)!;
         await act(async () => { fireEvent.click(a1Caret); });
         await settle();
-        expect(fold().getAttribute("aria-label")).toBe("Collapse all");
-        // Collapse all folds everything and flips the button to Expand all.
-        await act(async () => { fireEvent.click(fold()); });
-        await settle();
-        expect(fold().getAttribute("aria-label")).toBe("Expand all");
-        // Opening one group flips the button back to Collapse all.
+        expect(ends()).toEqual([false, true]);
+        // The first level folds everything: nothing is left to fold.
+        await pickLevel(container, "first");
+        expect(ends()).toEqual([true, false]);
+        // Opening one group opens a level.
         const firstGroup = slot(container, "main")!.querySelector<HTMLElement>("[data-plan-group]")!;
         await act(async () => { fireEvent.click(firstGroup); });
         await settle();
-        expect(fold().getAttribute("aria-label")).toBe("Collapse all");
-        // Folding that group back by hand makes everything folded again -> Expand all.
+        expect(ends()).toEqual([false, false]);
+        // Folding that group back by hand makes everything folded again.
         await act(async () => { fireEvent.click(firstGroup); });
         await settle();
-        expect(fold().getAttribute("aria-label")).toBe("Expand all");
+        expect(ends()).toEqual([true, false]);
     });
 });
 
