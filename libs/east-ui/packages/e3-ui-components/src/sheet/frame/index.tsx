@@ -223,11 +223,12 @@ const SheetPayloadFrame = memo(function SheetPayloadFrame({ value, storageKey }:
     // The inspector's forms: the bounds a row's numbers are held to (#1585).
     const forms = getSomeorUndefined(value.inspector)?.forms;
     // What the frame hands the parts: the columns the viewer hid, the drops the sheet takes, the sources' nouns, the
-    // optimiser, a phone's cell editor, whether the grid is a phone's, the inspector's forms, and whether its Autosave
-    // begins on.
+    // optimiser, a phone's cell editor, whether the grid is a phone's, the inspector's forms, whether its Autosave
+    // begins on, and whether its toolbar holds Search Records (#1889).
     const autosave = value.autosave;
-    const host = useMemo((): SheetHost => ({ hidden, drop, nouns, optimise, cellEditor, phone, forms, autosave }),
-        [hidden, drop, nouns, optimise, cellEditor, phone, forms, autosave]);
+    const searchRecords = value.searchRecords;
+    const host = useMemo((): SheetHost => ({ hidden, drop, nouns, optimise, cellEditor, phone, forms, autosave, searchRecords }),
+        [hidden, drop, nouns, optimise, cellEditor, phone, forms, autosave, searchRecords]);
     return (
         <SheetProvider value={value.sheet} storageKey={storageKey} host={host}>
             <SheetFrame value={value} keys={keys} hidden={hidden} onToggleColumn={onToggleColumn} nouns={nouns} frameRef={frameRef} />

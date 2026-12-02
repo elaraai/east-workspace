@@ -34,6 +34,7 @@ import {
     type SheetLibraryTab,
 } from "@elaraai/e3-ui/internal";
 import e3 from "@elaraai/e3";
+import { refusingPlatform } from "../refusing-platform.js";
 import * as ex from "./sheet.examples.js";
 
 /** Run `build` inside a block, as a sheet's factory runs. */
@@ -235,6 +236,22 @@ describe("its panes, each an optional prop (#1216)", () => {
 
     test("`name` names the sheet", () => {
         assert.deepEqual(overJobs(() => ({ name: "jobs" })).name, some("jobs"));
+    });
+
+    test("`searchRecords` says whether the toolbar holds Search Records: left out, a literal, or an expression data drives — a Boolean, and nothing else (#1889)", () => {
+        assert.equal(overJobs(() => ({})).searchRecords, true, "the toolbar holds Search Records unless its author says otherwise");
+        assert.equal(overJobs(() => ({ searchRecords: true })).searchRecords, true);
+        assert.equal(overJobs(() => ({ searchRecords: false })).searchRecords, false);
+        assert.equal(overJobs(() => ({ searchRecords: East.value(1n).less(0n) })).searchRecords, false, "an expression: the app's data decides");
+        assert.throws(() => overJobs(() => ({ searchRecords: "off" })));
+        assert.throws(() => overJobs(() => ({ searchRecords: East.value(1n) })));
+        // Over a record read a window at a time, as over data: built and evaluated, the payload says what its author gave.
+        // The rail's `rows` source is under its narrowing, below.
+        const windowed = (props: Record<string, unknown>) => East.compile(East.function([], SheetPayloadType, () => Sheet.Payload({
+            record: Record.bind(ex.sheetJobs), window: Data.bindPaged(ex.sheetJobs), columns: JOB_COLUMNS, ...props,
+        })), refusingPlatform)() as Payload;
+        assert.equal(windowed({}).searchRecords, true, "over a record read a window at a time, left out");
+        assert.equal(windowed({ searchRecords: false }).searchRecords, false, "over a record read a window at a time, turned off");
     });
 });
 
@@ -725,6 +742,15 @@ describe("its narrowing (#1345)", () => {
         });
         // The columns are declared over the `rows` source's rows, as over any rows: over another type, refused.
         assert.throws(() => inBlock(() => sheet({ ...stressSlice(), columns: DATA_COLUMNS, readOnly: true })), /different row type/);
+    });
+
+    test("`searchRecords` over the `rows` source says whether the toolbar holds Search Records, as over a record or data: left out, on (#1889)", () => {
+        const railed = (props: Record<string, unknown>) => East.compile(East.function([], SheetPayloadType, () => Sheet.Payload({
+            ...stressSlice(), columns: STRESS_COLUMNS, readOnly: true, ...props,
+        })), refusingPlatform)() as Payload;
+        assert.equal(railed({}).searchRecords, true, "left out");
+        assert.equal(railed({ searchRecords: false }).searchRecords, false, "turned off");
+        assert.equal(railed({ searchRecords: East.value(1n).less(0n) }).searchRecords, false, "an expression: the app's data decides");
     });
 
     test("#1696 — the `rows` source over a record keyed by a variant — a composite's key — gives the sheet its rows, saved through the record handed beside the rail: the payload builds", () => {

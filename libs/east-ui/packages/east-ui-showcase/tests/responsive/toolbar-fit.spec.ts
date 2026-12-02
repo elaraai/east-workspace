@@ -27,7 +27,7 @@
  * showcase's own chrome takes its share — and in a 294px parent, in both
  * themes, over each builder's example and each optimiser example. Each
  * builder's example with Search Records left out of its toolbar
- * (`searchRecords={false}`, #1885) is measured the same way. One test an
+ * (`searchRecords={false}`, #1885, #1889) is measured the same way. One test an
  * area (#1397): its examples share a workspace, which the page makes once.
  *
  * The eye of the Roster's and the Allocation's optimiser examples, whose View
@@ -61,13 +61,14 @@ const AREAS: readonly { readonly name: string; readonly routes: readonly string[
     { name: "Studio", routes: ["e3/studio/studio/studioBuilder"] },
     { name: "Query", routes: ["e3/query/query/queryBuilder"] },
     { name: "Schematic", routes: ["e3/schematic/schematic/schematicDataCentre"] },
-    // Each builder's example with Search Records left out of its toolbar (#1885): the row holds what is left.
+    // Each builder's example with Search Records left out of its toolbar (#1885, #1889): the row holds what is left.
     { name: "Plan with Search Records left out", routes: ["e3/plan/plan-records/planNoSearchRecords", "e3/plan/plan-windows/planWindowsNoSearchRecords"] },
     { name: "Roster with Search Records left out", routes: ["e3/roster/roster-records/rosterNoSearchRecords"] },
     { name: "Calendar with Search Records left out", routes: ["e3/calendar/calendar-records/calendarNoSearchRecords"] },
     { name: "Allocation with Search Records left out", routes: ["e3/allocation/allocation/allocationNoSearchRecords"] },
     { name: "Flowchart with Search Records left out", routes: ["e3/flowchart/flowchart/flowchartNoSearchRecords"] },
     { name: "Schematic with Search Records left out", routes: ["e3/schematic/schematic-records/schematicNoSearchRecords"] },
+    { name: "Sheet with Search Records left out", routes: ["e3/sheet/sheet-records/sheetNoSearchRecords"] },
 ];
 
 /** The page's widths, widest first. */

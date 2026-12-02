@@ -64,6 +64,9 @@ const stringEqual = equalFor(StringType);
 /** A live source's rows under one narrowing, named apart (#1354): the source and its narrowing, as East prints them. */
 const printNarrowedSource = printFor(StructType({ source: StringType, narrowing: StringType }));
 
+/** Nothing to seek: what the box is handed where its author leaves Search Records out (#1889). */
+const NO_SOURCES: readonly PlacedSource<SheetFound>[] = [];
+
 /**
  * Takes the view where the key search, a key, a remount or an issue sends it (see the module docs).
  *
@@ -77,7 +80,7 @@ const printNarrowedSource = printFor(StructType({ source: StringType, narrowing:
  */
 export function useSheetJumps(value: SheetRootValue, sheetDecode: SheetDecode, sheetSession: SheetSession,
     sheetBody: SheetBody, sheetMachine: SheetMachine, sheetEffects: SheetEffects) {
-    const { chrome, columns, group, lensWanted, pagedSource, recordRows, rowsPart, rowsWhere, words } = sheetDecode;
+    const { chrome, columns, group, lensWanted, pagedSource, recordRows, rowsPart, rowsWhere, searchRecords, words } = sheetDecode;
     const {
         dispatchStore, lens, lensDrawn, paging, persist, persistedRef, restored, rows, rowsQuery, sourceRows,
         standingIn,
@@ -177,7 +180,9 @@ export function useSheetJumps(value: SheetRootValue, sheetDecode: SheetDecode, s
     }, [recordRows, rowsPart, keys, lensWanted, rowsPick, pagedSource]);
     const search = useSearchRecords<SheetFound>({
         // The box is the snapshot's: another source, narrowing or revision of the rows is another box, which starts empty.
-        name: "Sheet", resetKey: pagedSnapshotKey(snapshot), sources,
+        // Left out by its author (#1889), it seeks nothing: no box at any width, and nothing of it read or asked of e3 —
+        // Go to issue still seeks where its key is, below.
+        name: "Sheet", resetKey: pagedSnapshotKey(snapshot), sources: searchRecords ? sources : NO_SOURCES,
         // A line names its row by its key, and a row the narrowing hides by the filters that hide it, in the sheet's words.
         line: ({ item, hidden }) => ({
             text: item.id,
