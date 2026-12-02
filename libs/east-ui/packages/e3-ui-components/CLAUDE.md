@@ -2422,9 +2422,16 @@ above it open — so it follows a parent folded by hand. What a level
 leaves stands as the toggle's does (#1777), by each parent's depth
 (`PlanStore.standing`, a number of open levels; `standingFolds`): a parent read
 later arrives at it, one the viewer toggles keeps its toggle until the next
-level, and it is kept under the storage key with the folds. The row's short
-form is its two buttons; on a time axis's last step it joins the date
-navigator's View whole, as the toggle does. Apply the change atomically,
+level, and it is kept under the storage key with the folds. In the toolbar's
+row it takes only the room the toggle had, so every other control stands as
+it does beside the toggle at every width (ruled 2 Dec 2026): its whole form
+gives way before every other step of the row, the rail's and a key search's
+box included (`PLAN_RANK.levels`, below `SEARCH_BOX_RANK`), to its two
+buttons, no wider than the toggle's words, which stand where those stood;
+where the toggle keeps only its icon the stepper is that icon, Expand all or
+Collapse all; and on a time axis's last step it joins the date navigator's
+View whole, as the toggle does (`plan-toolbar.dom.test.tsx` holds every other
+control to its form beside the toggle). Apply the change atomically,
 preserve selection and drafts, and retain overrides for evicted pages. Do not
 relabel the old Group/Resource grain selector and leave its different behavior
 underneath.

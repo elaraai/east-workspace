@@ -37,10 +37,9 @@
  * 2026-09-27): the date navigator's label shortens and the overlaps chip keeps
  * its glyph and its count — words give way before a control does — then the
  * resolution segment folds into a one-chip menu, then the fold toggle keeps
- * only its icon — the stepper its two buttons. On a row narrower still the
- * key search folds into its icon, which opens the box in a popover (#1193):
- * with that, a phone's row holds every item. The date navigator's arrows go
- * only then (#1740, agreed 24 Nov
+ * only its icon. On a row narrower still the key search folds into its icon,
+ * which opens the box in a popover (#1193): with that, a phone's row holds
+ * every item. The date navigator's arrows go only then (#1740, agreed 24 Nov
  * 2026): they step the window a screenful, the control a viewer reaches for
  * most, so they are the last of the Plan's own the row gives up. The history
  * item folds last, to its buttons. Before that last step, a time-axis Plan
@@ -48,6 +47,15 @@
  * View, and its overlaps chip with them, one move, as Calendar and Roster fold
  * theirs (#1344: a phone's row has room for the rail's icon, the View and the
  * history item, and no more). Nothing wraps or goes to a second row.
+ *
+ * The level stepper takes only the room the toggle had, so nothing else in the
+ * row folds sooner beside it than beside the toggle (ruled 2 Dec 2026: what is
+ * there does not break): its whole form gives way before every other step, the
+ * rail's included, to its two buttons, which are no wider than the toggle's
+ * words and stand where they stood; where the toggle keeps only its icon, the
+ * stepper is that icon — Expand all or Collapse all — so a row short of room
+ * is what it was; and the date navigator's View, which it folds into at the
+ * toggle's step, holds it whole.
  */
 
 import { useCallback, useMemo } from "react";
@@ -76,8 +84,12 @@ import { PLAN_TOOLS, type PlanTool } from "../links/connect.js";
  *  navigator's label shortens and the overlaps chip keeps its glyph and its
  *  count, the resolution then the fold toggle shorten, the key search folds
  *  into its icon, and only then do the date navigator's arrows go (#1740). The
- *  history item's step (`DEFAULT_RANK`) comes after all of them. */
+ *  history item's step (`DEFAULT_RANK`) comes after all of them. The level
+ *  stepper's whole form gives way before any of them. */
 const PLAN_RANK = {
+    // Below every other step of the row: the rail's first (`RAIL_RANK.chips`, 0) and a key search's box over the rows'
+    // own record (`SEARCH_BOX_RANK`, -1).
+    levels: SEARCH_BOX_RANK - 1,
     overlapsShort: HOST_RANK,
     resolution: HOST_RANK + 1,
     grain: HOST_RANK + 2,
@@ -272,15 +284,25 @@ export function usePlanToolbarItems(chrome: PlanChrome | undefined, overlaps?: P
             ? <Seg label={words.m.connectDraws()} name="link" items={items} active={tools.held.link ?? ""} fullWidth onPick={pick} />
             : <SegMenu label={words.m.connectDraws()} name="link" items={items} active={tools.held.link ?? ""} onPick={pick} />;
     }, [tools, words]);
-    const groupsItem = useMemo((): ToolbarItem | undefined => (drawn && folded !== undefined ? {
-        key: "groups", rank: [PLAN_RANK.grain, PLAN_RANK.controls],
-        bundle: [undefined, "plan.controls"],
-        // The stepper's chip says another level's name as one opens: its widths are measured again.
-        version: stepped ? levelItems[levels.open]?.label : undefined,
-        forms: stepped
-            ? [levelStepper(), levelStepper(true), ...(timeNavigation ? [null] : [])]
-            : [foldToggle(), foldToggle(true), ...(timeNavigation ? [null] : [])],
-    } : undefined), [drawn, folded, foldToggle, stepped, levels, levelItems, levelStepper, timeNavigation]);
+    // The stepper takes only the room the toggle had, so every other item stands as it did beside the toggle: its whole
+    // form gives way first of all; its two buttons, no wider than the toggle's words, stand where they stood; and where
+    // the toggle kept only its icon the stepper is that icon, Expand all or Collapse all. On a time axis its last step
+    // folds it into the date navigator's View, as the toggle's does, and the View holds the stepper whole.
+    const groupsItem = useMemo((): ToolbarItem | undefined => {
+        if (!drawn || folded === undefined) return undefined;
+        const inView = timeNavigation ? [null] : [];
+        return stepped ? {
+            key: "groups", rank: [PLAN_RANK.levels, PLAN_RANK.grain, PLAN_RANK.controls],
+            bundle: [undefined, undefined, "plan.controls"],
+            // The stepper's chip says another level's name as one opens: its widths are measured again.
+            version: levelItems[levels.open]?.label,
+            forms: [levelStepper(), levelStepper(true), foldToggle(true), ...inView],
+        } : {
+            key: "groups", rank: [PLAN_RANK.grain, PLAN_RANK.controls],
+            bundle: [undefined, "plan.controls"],
+            forms: [foldToggle(), foldToggle(true), ...inView],
+        };
+    }, [drawn, folded, foldToggle, stepped, levels, levelItems, levelStepper, timeNavigation]);
     const timeItem = useMemo((): ToolbarItem | undefined => {
         if (!timeNavigation || scale === undefined || windowParts === undefined || moveWindow === undefined || knownTime === undefined) return undefined;
         const window = { scale, windowParts, lead, moveWindow, knownTime };
