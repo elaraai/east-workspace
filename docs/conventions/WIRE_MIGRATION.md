@@ -1997,6 +1997,15 @@ Each wire changed under this rule, with the kind it is.
   under the other: packages are re-exported, and the dataflow computes each UI
   task's output again under the new type. A UI task's output is not stored
   state, so no repository upgrade step ships with it.
+- **e3-ui's `Plan` root carries each series' title (#1853)** — package-borne.
+  `PlanRootType` gains `seriesTitles` (`Dict<String, String>`), after `pick`:
+  each series' title by its key — the Series tab's own lines, whether or not
+  the Plan's library lists the tab — which the canvas names a level of its
+  rows by. It travels in the `Plan` extension's payload, so a UI value encoded
+  under either type does not decode under the other: packages are re-exported,
+  and the dataflow computes each UI task's output again under the new type. A
+  UI task's output is not stored state, so no repository upgrade step ships
+  with it.
 - **e3-ui's `Plan` landings declare their nesting path and depth (#1716)** —
   package-borne. `PlanLandingType` gains `within` (`Array<String>`) and `depth`
   (`IntegerType`), after `under`: the series keys a landing series nests inside

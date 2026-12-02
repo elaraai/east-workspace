@@ -163,6 +163,31 @@ export async function zoomTo(container: HTMLElement, resolution: "day" | "week" 
 }
 
 /**
+ * Folds or opens a Plan's parents, nested two or more levels deep, through the first or the last entry of its toolbar's
+ * level menu — every parent folded, as Collapse all does, or every one open, as Expand all does; then lets what it starts
+ * settle.
+ *
+ * @param container - The render's container
+ * @param which - The menu's first entry, or its last
+ * @throws {Error} When the toolbar draws no level menu, or it does not open
+ */
+export async function pickLevel(container: HTMLElement, which: "first" | "last"): Promise<void> {
+    const chip = slot(container, "toolbar")?.querySelector<HTMLElement>("[data-plan-fold-levels] [data-plan-segmenu='levels']");
+    if (chip === null || chip === undefined) throw new Error("the toolbar draws no level menu");
+    await act(async () => { fireEvent.click(chip); });
+    const items = await vi.waitFor(() => {
+        const open = [...document.querySelectorAll<HTMLElement>("[role=menuitem]")];
+        if (open.length === 0) throw new Error("the level menu did not open");
+        return open;
+    });
+    const item = which === "first" ? items[0]! : items[items.length - 1]!;
+    await act(async () => { fireEvent.pointerDown(item); });
+    await act(async () => { fireEvent.click(item); });
+    await vi.waitFor(() => { if (document.querySelector("[role=menu]") !== null) throw new Error("the level menu did not close"); });
+    await settle();
+}
+
+/**
  * Picks a date in the date navigator's popover, as a planner does — its month browsed to, then its day, or its week
  * where the popover opens on weeks — so the window starts there, as long as it was; then lets what it starts settle. A
  * date picked is held to nothing, where the arrows, the keys and a pan stop at the ends of the time the canvas knows

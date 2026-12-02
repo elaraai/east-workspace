@@ -900,7 +900,8 @@ test.describe("Visual invariants — the Table, on touch", () => {
  * Every host with a slice rail (#952) or a toolbar row of its own, by an
  * example that mounts it, and the viewport widths it is swept across — each
  * host's own range: the flagship's wide layout holds down to 886px, its record
- * rail (#1344) folding first, its summary gone by 1000 and its date
+ * rail (#1344) folding first — after its level stepper's whole form, which
+ * gives way before anything — its summary gone by 1000 and its date
  * navigator's label short there, between its arrows still at 900 (#1740) —
  * narrower, its library's 44px rail leaves main under the 480px the narrow
  * layout takes over at, so the sweep stops at 900; its narrow layout is
@@ -954,14 +955,19 @@ type Ladder = (state: ToolbarState) => ReadonlyArray<readonly [string, number]>;
  *  navigator's arrows go — the last of its own the row gives up (#1740) — and
  *  the toggle, the navigator and the resolution fold into the navigator's
  *  View, one move; and the history item folds last, to its buttons — each
- *  step where its item has it to take. */
+ *  step where its item has it to take. Where parents nest two levels deep the
+ *  toggle is the level stepper, which has a form more — its whole form, which
+ *  gives way before the rail's steps, so is no step of this list: from its two
+ *  buttons it takes the toggle's steps, the toggle's icon and the View. */
 function planLadder(state: ToolbarState): ReadonlyArray<readonly [string, number]> {
     const navigates = state.has("time-navigation");
+    const stepped = state.get("groups")?.forms === (navigates ? 4 : 3);
+    const groups = (form: number) => ["groups", stepped ? form + 1 : form] as const;
     return [
         ["record-summary", 1],
-        ["time-navigation", 1], ["resolution", 1], ["groups", 1],
+        ["time-navigation", 1], ["resolution", 1], groups(1),
         ["seek", 1],
-        ...(navigates ? [["time-navigation", 2] as const, ["groups", 2] as const, ["time-navigation", 3] as const, ["resolution", 2] as const] : []),
+        ...(navigates ? [["time-navigation", 2] as const, groups(2), ["time-navigation", 3] as const, ["resolution", 2] as const] : []),
         ["history", 1],
     ];
 }

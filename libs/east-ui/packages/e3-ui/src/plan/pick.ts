@@ -37,6 +37,7 @@ import {
     type ExprType,
     type SubtypeExprOrValue,
     ArrayType,
+    DictType,
     East,
     Expr,
     OptionType,
@@ -201,6 +202,30 @@ function pickItemsOf(all: PlanSeriesInput): ExprType<ArrayType<PickItemType>> {
     const allExpr = East.value(all as SubtypeExprOrValue<ArrayType<EastType>>) as ExprType<ArrayType<EastType>>;
     const itemType: EastType = (Expr.type(allExpr) as ArrayType<EastType>).value;
     return Expr.block(($) => pickItems(allExpr, seriesAccessors($.const(seriesIdentity(itemType)))));
+}
+
+/** Each series' title by its key, as the root carries them. */
+const PlanSeriesTitlesType = DictType(StringType, StringType);
+
+/**
+ * Each series' title by its key: what the canvas names a level of its rows by — the title of the one series the rows
+ * at a depth belong to — whether or not the library lists the Series tab.
+ *
+ * @remarks
+ * The Series tab's lines' own ({@link createPlanPickItems}), so a level and the tab name a series alike: every series
+ * of the tree where the list is written in place, a `views` as its members and a `kinds` as its cases; each of its
+ * series whole where the list is known only as it runs, read off the value. A key two series of such a list share
+ * keeps the first's title: the rows repeating it are diagnosed where they are drawn.
+ *
+ * @param all - The Plan's `series`; `undefined` for a Plan of event kinds or `rows` alone
+ * @returns The titles, none where the Plan has no series
+ * @internal
+ */
+export function planSeriesTitles(all: PlanSeriesInput | undefined): ExprType<typeof PlanSeriesTitlesType> {
+    if (all === undefined) return East.value(new Map<string, string>(), PlanSeriesTitlesType);
+    const lines = planPickables(all);
+    if (lines !== undefined) return East.value(new Map(lines.map((line) => [line.key, line.title] as const)), PlanSeriesTitlesType);
+    return pickItemsOf(all).toDict((_$, line) => line.id, (_$, line) => line.title, (_$, first) => first);
 }
 
 /**
