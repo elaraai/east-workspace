@@ -75,6 +75,8 @@
  * holds under the same names, of the same types; its title may name a field
  * the copy works out, which is drawn and not edited; its `title` and `locked`
  * written as functions are given the copy. One event's row is read by its key.
+ * A kind of one case of its record (`Schedule.events.kinds`) is held to its case
+ * by the copy's own variant field, which the copy holds as the row does (#1826).
  *
  * A large record may also be read a window at a time (#1199, `window.ts`): given
  * `window`, a paged read of a day index keyed by `Schedule.days`, the kind's
@@ -908,8 +910,15 @@ export interface ScheduleKindCase {
  * event read by its key, the rows its window keeps standing, and an event a template or a card makes, which is refused
  * where its row holds another case. Its `resource.of` may name a slot for some of a variant field's cases alone: a row
  * holding another is on no resource. Its count through a source or a day index counts every case's events, an upper
- * bound (`countExact`). A Calendar, a Roster and an Allocation take no kind of one case, nor a kind given `source`; a
- * Plan draws a kind of one case from rows alone, never from a series index's copies (#1725).
+ * bound (`countExact`). A Calendar, a Roster and an Allocation take no kind of one case, nor a kind given `source`. A
+ * Plan draws one from a series index's copies (#1725) as it draws any kind, where the copy holds the variant field
+ * under the row's name and of its type (#1826): each stored event is held to the case by its copy's field, a draft by
+ * its row's, with the same test its rows get. A copy that leaves the field out is refused, naming it. The index's
+ * `value` copies the field as the row holds it (`kind: step.kind`), as it does every role's: which case it holds is the
+ * value's to decide, which no build can see, and an event whose copy holds another case than its row is drawn by the
+ * copy's kind and found by the row's — its inspector, a gesture on it, a draft of it. As for every kind drawn from
+ * copies, the copies' index is the only series index its source lists: a source listing another beside it is refused
+ * first.
  *
  * @param record - The record, `Record.bind(record)`
  * @param input - The kind's options, as `Schedule.events` takes them
@@ -1301,9 +1310,11 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
      * by its times. `fromHeld` makes an entry of a value held and `fromDraft` one of a drafted row: a draft deleted leaves
      * none, and one the session cannot read leaves the value held. A kind of one case (#1769) makes entries of the rows
      * holding its case alone — a draft by its own row's case, so one changing the case leaves this kind for the case's.
-     * Its values held are rows: a kind of one case never draws from copies (#1725), which hold no case.
+     * A value held is tested by what `drawnOf` gives of it, which holds the case's field: the value itself where it is a
+     * row, or the copy a series index holds of the event (#1826).
      */
-    const inPlaceOf = (heldType: EastType, entryType: StructType, fromHeld: EntryOf, fromDraft: EntryOf, narrowed: boolean) =>
+    const inPlaceOf = (heldType: EastType, entryType: StructType, fromHeld: EntryOf, fromDraft: EntryOf, narrowed: boolean,
+        drawnOf: (value: ExprType<EastType>) => ExprType<EastType> = (value) => value) =>
         East.function([DictType(keyType, heldType), ScheduleDraftsType], ArrayType(entryType), ($, held, drafts) => {
             const idText = $.const(idOf);
             const parse = $.const(keyOf);
@@ -1318,12 +1329,12 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                         },
                         invalid: ($4) => {
                             if (ofCase === undefined) $4(out.pushLast(fromHeld(id, key, value as ExprType<EastType>) as never));
-                            else $4.if(ofCase(value), ($5) => { $5(out.pushLast(fromHeld(id, key, value as ExprType<EastType>) as never)); });
+                            else $4.if(ofCase(drawnOf(value as ExprType<EastType>)), ($5) => { $5(out.pushLast(fromHeld(id, key, value as ExprType<EastType>) as never)); });
                         },
                     });
                 }).else(($3) => {
                     if (ofCase === undefined) $3(out.pushLast(fromHeld(id, key, value as ExprType<EastType>) as never));
-                    else $3.if(ofCase(value), ($4) => { $4(out.pushLast(fromHeld(id, key, value as ExprType<EastType>) as never)); });
+                    else $3.if(ofCase(drawnOf(value as ExprType<EastType>)), ($4) => { $4(out.pushLast(fromHeld(id, key, value as ExprType<EastType>) as never)); });
                 });
             });
             $.for(drafts, ($2, bytes, id, label) => {
@@ -1782,8 +1793,9 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
         readonly overWhole: (itemType: EastType, item: ExprType<FunctionType<[EastType], EastType>>) => ExprType<FunctionType<[EastType], EastType>>;
         /**
          * The entries a reader read by cells, named by its handle (#1771), held by key: the rows, or each copy with no row
-         * beside it — a kind of one case's (#1769) its own case's rows of them alone, and those the drafts given name, a
-         * draft moving one into the case: no other case's row is walked past that (#1793).
+         * beside it — a kind of one case's (#1769) its own case's of them alone, a copy's by the case its copy holds
+         * (#1826), and those the drafts given name, a draft moving one into the case: no other case's entry is walked
+         * past that (#1793).
          */
         readonly hold: ExprType<FunctionType<[StringType, typeof ScheduleDraftsType], DictType<EastType, EastType>>>;
         /** What {@link Drawn.hold} holds them as: the type of none held, where a reader holds none of the kind's events. */
@@ -1843,20 +1855,33 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
         const HeldCopy = StructType({ row: copy.type, whole: OptionType(rowType) });
         const Held = DictType(keyType, HeldCopy);
         const cellsType = ArrayType(StructType({ key: keyType, row: copy.type }));
-        // A copy holds no case (#1769): every entry is the kind's, whatever the drafts.
-        const hold = once(East.function([StringType, ScheduleDraftsType], Held, ($, cells, _drafts) => {
+        const hold = once(East.function([StringType, ScheduleDraftsType], Held, ($, cells, drafts) => {
             const entries = $.const(scheduleCellRows([cellsType], cells));
             const held = $.let(new Map(), Held);
+            if (ofCase === undefined) {
+                $.for(entries, ($2, entry) => {
+                    $2(held.insertOrUpdate(entry.key, { row: entry.row, whole: none } as never, (_$3, _was, now) => now));
+                });
+                return held;
+            }
+            // A kind of one case (#1826): each copy held to the case by its own field, which the copy holds as the row
+            // does, as a row is held by its own — and one a draft names, which may move it into the case.
+            const idText = $.const(idOf);
+            const drafted = $.const(drafts.size().greater(0n));
             $.for(entries, ($2, entry) => {
-                $2(held.insertOrUpdate(entry.key, { row: entry.row, whole: none } as never, (_$3, _was, now) => now));
+                $2.if(ofCase(entry.row).or(() => drafted.and(() => drafts.has(idText(entry.key)))), ($3) => {
+                    $3(held.insertOrUpdate(entry.key, { row: entry.row, whole: none } as never, (_$4, _was, now) => now));
+                });
             });
             return held;
         }));
         const holdRows = once(East.function([HeldType], Held, (_$, rows) => rows.map((_$2, row, key) => East.value({ row: make(key, row), whole: some(row) } as never, HeldCopy))));
-        // A drafted row is drawn as the copy its index will hold once it is saved.
+        // A drafted row is drawn as the copy its index will hold once it is saved. A copy held is held to a kind of one
+        // case by its own field (#1826).
         const inPlace = once(inPlaceOf(HeldCopy, entryType,
             (id, key, held) => East.value({ id, key, row: fieldOf(held, "row"), whole: fieldOf(held, "whole") } as never, entryType) as unknown as ExprType<EastType>,
-            (id, key, row) => East.value({ id, key, row: make(key, row), whole: some(row) } as never, entryType) as unknown as ExprType<EastType>, false));
+            (id, key, row) => East.value({ id, key, row: make(key, row), whole: some(row) } as never, entryType) as unknown as ExprType<EastType>, false,
+            (held) => fieldOf(held, "row") as ExprType<EastType>));
         const asCells = once(East.function([HeldType], cellsType, ($, rows) => {
             const out = $.let([], cellsType);
             $.for(rows, ($2, row, key) => { $2(out.pushLast({ key, row: make(key, row) } as never)); });
@@ -2214,15 +2239,16 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
      * Holds the kind's roles to the copy its source's series index holds of each event, as a Plan draws it from them
      * (#1725): each role's field the copy holds under its name, of the row's type — a drag writes `start`, `end`,
      * `resource`, `child` and `lane` into the row, and the inspector edits the others — and a title only the copy holds,
-     * a String field of it.
+     * a String field of it. A kind of one case of its record (#1826) adds the variant field its cases are of
+     * (`Schedule.events.kinds`' `field`), which holds each stored event to the kind's case.
      *
      * @throws {Error} Naming the role and the copy's fields
      */
     const checkCopyRoles = (copy: ScheduleCopy): void => {
         const held = copy.type.fields as Record<string, EastType>;
         const holds = `the copy the series index "${copy.index}" holds of each event (${Object.keys(held).join(", ")})`;
-        const roles: readonly RoleField[] = [...timeRoles, ["resource.field", resource?.field], ["child.field", child?.field], ["lane", laneField],
-            ["state", stateField], ["status.field", config.status?.field], ["quantity.field", quantityField], ["title", titleField]];
+        const roles: readonly RoleField[] = [["field", kindCase?.field], ...timeRoles, ["resource.field", resource?.field], ["child.field", child?.field],
+            ["lane", laneField], ["state", stateField], ["status.field", config.status?.field], ["quantity.field", quantityField], ["title", titleField]];
         for (const [prop, name] of roles) {
             if (name === undefined) continue;
             const type = held[name];
@@ -2894,11 +2920,7 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                     throw new Error(`Plan: events.${slot}'s source lists the series index "${copy.index}", whose entries are copies of its events, beside ` +
                         `${copy.beside.map((name) => `"${name}"`).join(", ")} — a kind drawn from copies reads every cell through their index: list "${copy.index}" alone`);
                 }
-                // A kind of one case is held to its case by its rows (#1769): a copy holds none.
-                if (copy !== undefined && kindCase !== undefined) {
-                    throw new Error(`Plan: events.${slot}'s source lists the series index "${copy.index}", whose entries are copies of its events — a kind of ` +
-                        "one case of its record draws from its rows, whose case says which kind's each is: list a series index declared with no `value` in its place");
-                }
+                // Its roles' fields held to the copy, a kind of one case's variant field among them (#1826).
                 if (copy === undefined) checkRowTitle();
                 else checkCopyRoles(copy);
                 // Its window through its source counted first, and read only within the cap (#1039): past it, no page is read.

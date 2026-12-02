@@ -200,7 +200,7 @@ export async function remount(page: Page, name: string, file: string): Promise<L
     return entry;
 }
 
-/** The rail of the Plan's one `Slice.bindRecords` (#1344): every step of it folds before any of the Plan's own, its summary first among them. */
+/** The rail of the Plan's one `Slice.bindRecords` (#1344): every step of it folds before any of the Plan's own — but the level stepper's whole form, which folds first of all — its summary first among them. */
 const RAIL = ["record-slices"];
 
 /**
@@ -208,8 +208,10 @@ const RAIL = ["record-slices"];
  * widest first — each a line saying what, at which width: at every width one
  * 44px row, every item inside the band, nothing scrolled and nothing past the
  * row's edge; each item at the form the ladder's first folds put it; the
- * rail's steps first and the history item's last; and never fewer folds at a
- * narrower frame holding the same items (the narrow layout drops the grain).
+ * level stepper's whole form first of all where the Plan has one — its
+ * parents nesting two levels deep — then the rail's steps, and the history
+ * item's last; and never fewer folds at a narrower frame holding the same
+ * items (the narrow layout drops the grain).
  */
 export async function toolbarLadderFaults(page: Page, entry: Locator, widths: readonly number[]): Promise<string[]> {
     const box = planBox(entry);
@@ -234,19 +236,26 @@ export async function toolbarLadderFaults(page: Page, entry: Locator, widths: re
         if (at.band !== 44 || !at.inBand || at.scrolls || !at.fits) {
             bad.push(`at ${width}px: band ${at.band}px, ${at.inBand ? "" : "an item out of the band, "}${at.scrolls ? "scrolled, " : ""}${at.fits ? "" : "past the row's edge"} — ${at.state}`);
         }
-        const state = new Map(at.state.split(";").filter((p) => p !== "").map((p) => {
+        const items = at.state.split(";").filter((p) => p !== "").map((p) => {
             const [key, of] = p.split("=");
-            return [key!, Number(of!.split("/")[0])] as const;
-        }));
+            const [form, forms] = of!.split("/").map(Number);
+            return { key: key!, form: form!, forms: forms! };
+        });
+        const state = new Map(items.map(({ key, form }) => [key, form] as const));
         const ladder = at.ladder.split(" ").filter((s) => s !== "").map((s) => s.split(">")[0]!);
         // What it folded is its ladder's first steps, each item at the form they put it.
         for (const [key, form] of state) {
             const want = ladder.slice(0, at.folds).filter((k) => k === key).length;
             if (form !== want) bad.push(`at ${width}px: ${key} at form ${form}, where the ladder's first ${at.folds} steps put it at ${want}`);
         }
-        // The rail's steps first; the history's last.
-        const firstOwn = ladder.findIndex((k) => !RAIL.includes(k));
-        if (firstOwn >= 0 && ladder.slice(firstOwn).some((k) => RAIL.includes(k))) bad.push(`at ${width}px: a rail step after the Plan's own — ${at.ladder}`);
+        // The level stepper's whole form first of all — the fold control with a form more than the toggle's: whole, its
+        // two buttons, the toggle's icon, and in the date navigator's View where there is one; then the rail's steps;
+        // the history's last.
+        const stepped = items.some(({ key, forms }) => key === "groups" && forms === (state.has("time-navigation") ? 4 : 3));
+        if (stepped && ladder[0] !== "groups") bad.push(`at ${width}px: the level stepper's whole form is not the first to fold — ${at.ladder}`);
+        const after = stepped ? ladder.slice(1) : ladder;
+        const firstOwn = after.findIndex((k) => !RAIL.includes(k));
+        if (firstOwn >= 0 && after.slice(firstOwn).some((k) => RAIL.includes(k))) bad.push(`at ${width}px: a rail step after the Plan's own — ${at.ladder}`);
         if (ladder.includes("history") && ladder[ladder.length - 1] !== "history") bad.push(`at ${width}px: the history item folds before the last step — ${at.ladder}`);
         // Never less folded at a narrower frame with the same items (the narrow layout drops the grain).
         const keys = [...state.keys()].join(",");

@@ -15,6 +15,10 @@
  * cache between keeps its answer: a client's own caches serve a batch asked
  * again.
  *
+ * A host whose requests have a time limit gives each batch a deadline
+ * ({@link DatasetBatchLimits.deadline}, #1836), so it answers before the host
+ * cuts it off, keeping what it walked.
+ *
  * @packageDocumentation
  */
 
@@ -26,10 +30,10 @@ import { workspaceGetDatasetStatus, type DatasetSegments, type StorageBackend } 
 import { sendJsonError } from '../errors.js';
 import {
   PAGE_BYTE_BUDGET_DEFAULT, PAGE_MAX_LIMIT, cachedSegments, collectionOf, corruptRefusal, elementsOf, indexOf, openForRead,
-  openTarget, pageError, readDataset, rowsByKey, searchTarget, type RowSpan,
+  openTarget, pageError, readDataset, reached, rowsByKey, searchTarget, type RowSpan,
 } from './dataset-reads.js';
 import { compileKeySearch, locateAll, type KeySearch, type KeySearchQuery, type Located } from './key-search.js';
-import { comparators, decodedSegments, rowUnder } from './segments.js';
+import { comparators, decodedSegments, firstPassDeadline, rowUnder } from './segments.js';
 
 /** The most queries, keys or runs one batch read takes: 10,000, a page's cap. */
 export const DATASET_BATCH_MAX = PAGE_MAX_LIMIT;
@@ -86,6 +90,8 @@ export interface DatasetFindKeysResult {
  * @param workspace - Workspace name
  * @param treePath - The dataset's path
  * @param request - The queries, the index they search and the pin
+ * @param limits - The deadline, past which the batch is answered 503
+ *   `timed_out`, its searches answering all together or none
  * @returns The answers, or a JSON refusal
  */
 export async function findDatasetKeys(
@@ -94,6 +100,7 @@ export async function findDatasetKeys(
   workspace: string,
   treePath: TreePath,
   request: DatasetFindKeysRequest,
+  limits: DatasetBatchLimits = {},
 ): Promise<Response> {
   try {
     if (request.queries.length > DATASET_BATCH_MAX) {
@@ -116,7 +123,7 @@ export async function findDatasetKeys(
 
     let located: Located[];
     try {
-      located = await locateAll(storage, repoPath, segments, searches.flatMap((search) => search.bounds));
+      located = await locateAll(storage, repoPath, segments, searches.flatMap((search) => search.bounds), limits.deadline);
     } catch (err) {
       return corruptRefusal(err, 'dataset_not_canonical');
     }
@@ -186,6 +193,22 @@ export interface DatasetBatchLimits {
   /** The byte budget an answer's rows are clamped to (default
    *  {@link PAGE_BYTE_BUDGET_DEFAULT}). */
   byteBudget?: number;
+  /**
+   * When the read stops reading, on `Date.now()`'s clock (#1836): a host whose
+   * requests have a time limit gives one under it. Past it no segment read
+   * starts: a read of rows or of runs answers the entries the segments it read
+   * reach, as a page's bounds cut it, and is asked again for the rest; a key
+   * search, a membership read or a placement that needs a segment it left
+   * unread, or a read that reached no entry, answers 503 `timed_out`, and is
+   * asked again whole. What it walked is kept with the decoded segments either
+   * way, and a segment kept is answered from whatever the time, since it costs
+   * no read. A read of two collections — a joined read of runs, a read of rows
+   * by runs — gives the first half the time it has left. Past the deadline the
+   * read still lands the segment reads it started — at most eight
+   * (`SEGMENT_READ_CONCURRENCY`), each one store read and one walk — and
+   * answers from them. Unset, the read reads all it is asked, as it always has.
+   */
+  deadline?: number;
 }
 
 /**
@@ -217,17 +240,19 @@ export interface DatasetBatchLimits {
  * and, read by runs, to a page's {@link PAGE_MAX_LIMIT} entries: past it, the
  * answer covers the keys it reached, in order, and says how many
  * (`X-Page-Count`, and of how many the runs hold, `X-Run-Entries`); the client
- * asks again for the rest. A batch of more than {@link DATASET_BATCH_MAX} keys
- * or runs is refused, and so is a key that is not a literal of the Dict's key
- * type, naming it by its place, and runs that are not ascending, disjoint and
- * inside the index.
+ * asks again for the rest. A deadline cuts it the same way, at the first key
+ * whose segment it left unread (#1836); read by runs, the entries are given
+ * half the time it has left and the rows the rest. A batch of more than
+ * {@link DATASET_BATCH_MAX} keys or runs is refused, and so is a key that is
+ * not a literal of the Dict's key type, naming it by its place, and runs that
+ * are not ascending, disjoint and inside the index.
  *
  * @param storage - Storage backend
  * @param repoPath - Repository identifier
  * @param workspace - Workspace name
  * @param treePath - The dataset's path: a Dict, or a record
  * @param request - The keys, or the runs that name them, and the pin
- * @param limits - The byte budget
+ * @param limits - The byte budget, and the deadline
  * @returns The rows, or a JSON refusal
  */
 export async function getDatasetRows(
@@ -268,7 +293,7 @@ export async function getDatasetRows(
 
     let answers: { key: unknown; row: option<unknown>; position: bigint }[];
     try {
-      answers = await rowsAt(storage, repoPath, segments, asked, keyType);
+      answers = await rowsAt(storage, repoPath, segments, asked, keyType, limits.deadline);
     } catch (err) {
       return corruptRefusal(err, 'dataset_not_canonical');
     }
@@ -356,8 +381,9 @@ async function rowsOfRuns(
 
   let answers: { key: unknown; row: option<unknown>; position: bigint }[];
   try {
-    const pairs = await elementsOf(storage, repoPath, index, spans) as [{ ik: unknown; k: unknown }, unknown][];
-    answers = await rowsAt(storage, repoPath, segments, pairs.map(([entry]) => entry.k), keyType);
+    // The entries take half the time left, so the rows they name have the rest.
+    const pairs = await elementsOf(storage, repoPath, index, spans, firstPassDeadline(limits.deadline)) as [{ ik: unknown; k: unknown }, unknown][];
+    answers = await rowsAt(storage, repoPath, segments, pairs.map(([entry]) => entry.k), keyType, limits.deadline);
   } catch (err) {
     return corruptRefusal(err, 'dataset_not_canonical');
   }
@@ -378,23 +404,29 @@ async function rowsOfRuns(
 }
 
 /** Each key's row, or its absence, and its position, from the segments that
- *  can hold the keys, each read once. */
+ *  can hold the keys, each read once: under a deadline, those of the first keys
+ *  the segments read reach, at least one, else a `DeadlinePassedError`. */
 async function rowsAt(
   storage: StorageBackend, repoPath: string, segments: DatasetSegments, keys: readonly unknown[], keyType: EastTypeValue,
+  deadline: number | undefined,
 ): Promise<{ key: unknown; row: option<unknown>; position: bigint }[]> {
   if (segments.segmentCount === 0) return keys.map((key) => ({ key, row: none, position: 0n }));
   const cmp = comparators(keyType);
   const owners = await Promise.all(keys.map((key) => segments.segmentFor(key)));
-  const decoded = await decodedSegments(storage, repoPath, segments, owners);
-  return keys.map((key, i) => {
+  const decoded = await decodedSegments(storage, repoPath, segments, owners, deadline);
+  const answers: { key: unknown; row: option<unknown>; position: bigint }[] = [];
+  for (const [i, key] of keys.entries()) {
     const owner = owners[i]!;
+    const segment = decoded.get(owner);
+    if (segment === undefined) return reached(answers, 'key');
     const base = owner === 0 ? 0 : segments.cumulative[owner - 1]!;
     // A key past the segment's last sits where the next segment begins.
-    const { at, pair } = rowUnder(decoded.get(owner)!, cmp, key);
-    return pair === undefined
+    const { at, pair } = rowUnder(segment, cmp, key);
+    answers.push(pair === undefined
       ? { key, row: none, position: BigInt(base + at) }
-      : { key: pair[0], row: some(pair[1]), position: BigInt(base + at) };
-  });
+      : { key: pair[0], row: some(pair[1]), position: BigInt(base + at) });
+  }
+  return answers;
 }
 
 /**
@@ -451,16 +483,19 @@ export interface DatasetRunsRequest {
  * the page byte budget by the average entry (and, joined, row) size: past
  * them, it holds the entries it completed, in order, and says how many
  * (`X-Page-Count`) of how many the runs hold (`X-Run-Entries`). The client asks
- * again for the rest, the runs it named less the entries it has. Runs that are
- * not ascending, disjoint and inside the collection are refused, as are more
- * than {@link DATASET_BATCH_MAX} of them.
+ * again for the rest, the runs it named less the entries it has. A deadline
+ * cuts it the same way, at the first entry whose segment — or, joined, whose
+ * row's — it left unread (#1836); joined, the entries are given half the time
+ * it has left and the rows the rest. Runs that are not ascending, disjoint and
+ * inside the collection are refused, as are more than
+ * {@link DATASET_BATCH_MAX} of them.
  *
  * @param storage - Storage backend
  * @param repoPath - Repository identifier
  * @param workspace - Workspace name
  * @param treePath - The dataset's path
  * @param request - The runs, the pin, and the index read through
- * @param limits - The byte budget
+ * @param limits - The byte budget, and the deadline
  * @returns The window, or a JSON refusal
  */
 export async function getDatasetRuns(
@@ -520,7 +555,9 @@ export async function getDatasetRuns(
     let answered: number;
     let windowType: EastTypeValue;
     try {
-      const elements = await elementsOf(storage, repoPath, collection, spans);
+      // A joined read's entries take half the time left, so the rows they name have the rest.
+      const elements = await elementsOf(storage, repoPath, collection, spans,
+        primary === null ? limits.deadline : firstPassDeadline(limits.deadline));
       answered = elements.length;
       if (resolved === undefined) {
         windowValue = collectionOf(dataset.typeValue, elements);
@@ -528,9 +565,11 @@ export async function getDatasetRuns(
       } else {
         const pairs = elements as [{ ik: unknown; k: unknown }, unknown][];
         const rows = primary !== null
-          ? await rowsByKey(storage, repoPath, primary, pairs.map(([entry]) => entry.k))
+          ? await rowsByKey(storage, repoPath, primary, pairs.map(([entry]) => entry.k), limits.deadline)
           : pairs.map((): option<unknown> => none);
-        windowValue = pairs.map(([entry, value], i) => ({ ik: entry.ik, key: entry.k, value, row: rows[i]! }));
+        // Under a deadline the record's rows may reach fewer of the entries than the index's segments did.
+        answered = rows.length;
+        windowValue = pairs.slice(0, answered).map(([entry, value], i) => ({ ik: entry.ik, key: entry.k, value, row: rows[i]! }));
         windowType = resolved.windowType;
       }
     } catch (err) {

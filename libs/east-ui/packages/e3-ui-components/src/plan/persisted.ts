@@ -64,9 +64,10 @@ export interface PlanPersisted {
     collapse: Array<[string, boolean]>;
     /** The chart rows the user expanded. */
     charts: string[];
-    /** What Collapse all (`true`) or Expand all (`false`) left standing for
-     *  the rows read later (#1777). Absent until either is pressed. */
-    standing?: boolean;
+    /** What Collapse all (`true`), Expand all (`false`) or a number of open
+     *  levels (a whole number, at least 1) left standing for the rows read
+     *  later (#1777). Absent until one is pressed. */
+    standing?: boolean | number;
     /** Where the scroll rests, once the user has scrolled a bounded frame. */
     anchor: PlanAnchor | null;
     /**
@@ -124,7 +125,7 @@ export function persistedOf(stored: unknown): PlanPersisted {
     return {
         collapse: okCollapse ? collapse as Array<[string, boolean]> : [],
         charts: okCharts ? charts as string[] : [],
-        ...(standing === true || standing === false ? { standing } : {}),
+        ...(typeof standing === "boolean" || (typeof standing === "number" && Number.isInteger(standing) && standing > 0) ? { standing } : {}),
         anchor: okAnchor ? { ...(a as PlanAnchor), block: a.block ?? null } : null,
         ...(own === undefined ? {} : { window: own }),
     };

@@ -88,6 +88,11 @@ export type PlanEvent =
     | { t: "group.toggle"; key: RowKey }
     /** One atomic fold of every parent, including nested parents. */
     | { t: "groups.set"; keys: readonly RowKey[]; collapsed: boolean }
+    /**
+     * One atomic fold of every parent to a number of open levels: a parent at a depth under `open` opens, every deeper
+     * one folds. `depths` holds the depth of each of `keys`.
+     */
+    | { t: "groups.levels"; keys: readonly RowKey[]; depths: ReadonlyMap<RowKey, number>; open: number }
     /** A row selected — `at`, the bucket a click on its plot named (#1197). */
     | { t: "row.select"; key: RowKey; at?: PlanInstantValue | undefined }
     /** An event's element selected on its row (#1197) — `additive` adds or removes it (Shift, ⌘ or Ctrl). */
@@ -200,18 +205,10 @@ export function planReducer(
                 effects: [{ t: "emit.groupToggle", key: e.key, expanded: !collapsed.has(e.key) }],
             };
         }
-        case "groups.set": {
-            const collapsed = new Set(s.collapsed);
-            const effects: PlanEffect[] = [];
-            for (const key of e.keys) {
-                if (collapsed.has(key) !== e.collapsed) effects.push({ t: "emit.groupToggle", key, expanded: !e.collapsed });
-                if (e.collapsed) collapsed.add(key); else collapsed.delete(key);
-            }
-            // The old grain can hide an otherwise opened parent. Bulk folding
-            // uses the real row folds, preserving selection, drafts and charts.
-            if (s.grain !== "resource") effects.push({ t: "emit.grainChange", grain: "resource" });
-            return { state: { ...s, grain: "resource", collapsed, focus: null }, effects };
-        }
+        case "groups.set":
+            return groupsFolded(s, e.keys, () => e.collapsed);
+        case "groups.levels":
+            return groupsFolded(s, e.keys, (key) => (e.depths.get(key) ?? 0) >= e.open);
         case "row.select": {
             // Selection is idempotent — re-clicking the selected row holds. A
             // row selected is the selection: the events selected on it go. A
@@ -304,6 +301,28 @@ export function planReducer(
     }
 }
 
+/**
+ * Fold or open each of `keys` at once — Collapse all, Expand all, or a number of open levels.
+ *
+ * @param s - The current UI state
+ * @param keys - The parents to fold or open
+ * @param folds - Whether a parent folds
+ * @returns The next state plus the effects the component must run
+ */
+function groupsFolded(s: PlanUiState, keys: readonly RowKey[], folds: (key: RowKey) => boolean): { state: PlanUiState; effects: PlanEffect[] } {
+    const collapsed = new Set(s.collapsed);
+    const effects: PlanEffect[] = [];
+    for (const key of keys) {
+        const fold = folds(key);
+        if (collapsed.has(key) !== fold) effects.push({ t: "emit.groupToggle", key, expanded: !fold });
+        if (fold) collapsed.add(key); else collapsed.delete(key);
+    }
+    // The old grain can hide an otherwise opened parent. Bulk folding
+    // uses the real row folds, preserving selection, drafts and charts.
+    if (s.grain !== "resource") effects.push({ t: "emit.grainChange", grain: "resource" });
+    return { state: { ...s, grain: "resource", collapsed, focus: null }, effects };
+}
+
 /** The keyboard map (§11) — esc runs the strict one-rung ladder. */
 function keyEvent(s: PlanUiState, key: "esc" | "n" | "[" | "]" | "g"): { state: PlanUiState; effects: PlanEffect[] } {
     switch (key) {
@@ -370,15 +389,34 @@ export interface PlanStore {
      * What Collapse all or Expand all left standing (#1777): `true`, every row
      * with rows under it that the canvas reads from then on arrives folded;
      * `false`, it arrives open, whatever it declares; `undefined` until either
-     * is pressed. A row the user toggled keeps its toggle, and the other button
-     * replaces what stands. A host's folds, written to a bound `ui` state,
-     * replace it too.
+     * is pressed. A number of open levels left standing is a number `n` (at
+     * least 1): such a row at a depth under `n` arrives open, a deeper one
+     * folded ({@link standingFolds}). A row the user toggled keeps its toggle,
+     * and the next of these actions replaces what stands. A host's folds,
+     * written to a bound `ui` state, replace it too.
      */
-    standing: boolean | undefined;
+    standing: PlanStanding;
     /** The declared initial grain, as of the last reconcile — a CHANGED
      *  declaration is adopted (it re-derives the rows, like `grain.set`);
      *  an unchanged one leaves the user's grain alone. */
     declaredGrain: PlanGrain;
+}
+
+/**
+ * What a fold of every parent left standing (#1777): Collapse all (`true`), Expand all (`false`), a number of open
+ * levels (at least 1), or nothing (`undefined`).
+ */
+export type PlanStanding = boolean | number | undefined;
+
+/**
+ * Whether what stands folds a parent at a depth — a top-level parent's is 0.
+ *
+ * @param standing - What stands
+ * @param depth - The parent's depth
+ * @returns Whether it folds; `undefined` while nothing stands
+ */
+export function standingFolds(standing: PlanStanding, depth: number): boolean | undefined {
+    return typeof standing === "number" ? depth >= standing : standing;
 }
 
 /** One store transition: the next store, and the effects its action must run. */
@@ -418,6 +456,8 @@ export type PlanAction =
         /** The keys of the rows among `alive` that have rows under them: what
          *  a fold left standing folds or opens (#1777). None, where absent. */
         parents?: readonly RowKey[];
+        /** The depth of each of `parents`: what a number of open levels left standing folds them by. */
+        depths?: ReadonlyMap<RowKey, number>;
     }
     /**
      * Rows arrived WITHOUT a data change (a paged window landed): seed
@@ -425,7 +465,7 @@ export type PlanAction =
      * fold left standing (#1777), and drop nothing — eviction must not erase
      * state the user still owns.
      */
-    | { t: "seed"; declaredCollapsed: ReadonlySet<RowKey>; parents?: readonly RowKey[] }
+    | { t: "seed"; declaredCollapsed: ReadonlySet<RowKey>; parents?: readonly RowKey[]; depths?: ReadonlyMap<RowKey, number> }
     /**
      * The host wrote the canvas's bound `ui` state (#824): its selection, the
      * rows it folds or opens against their declaration, and its expanded
@@ -449,8 +489,8 @@ export interface PlanRestored {
     collapse: Iterable<readonly [RowKey, boolean]>;
     /** The chart rows the user expanded. */
     charts: Iterable<RowKey>;
-    /** What Collapse all or Expand all left standing (#1777), when either was pressed. */
-    standing?: boolean | undefined;
+    /** What Collapse all, Expand all or a number of open levels left standing (#1777), when one was. */
+    standing?: PlanStanding;
 }
 
 /** Whether a row starts collapsed: the user's toggle if there is one, else
@@ -519,27 +559,38 @@ function grown(set: ReadonlySet<RowKey>, keys: readonly RowKey[]): ReadonlySet<R
 }
 
 /**
- * The collapsed rows with what Collapse all or Expand all left standing given
- * to each of `parents` the user never toggled (#1777): folded, or opened.
+ * The collapsed rows with what Collapse all, Expand all or a number of open
+ * levels left standing given to each of `parents` the user never toggled
+ * (#1777): folded, or opened.
  *
  * @param set - The collapsed rows
  * @param parents - The rows with rows under them that the canvas has just read; none, where absent
  * @param overrides - The user's toggles, which outrank what stands
  * @param standing - What stands; nothing moves while nothing does
+ * @param depths - Each parent's depth, which a number of open levels folds it by; a parent of no depth known is left as it is
  * @returns The collapsed rows — the same identity when no row moved
  */
 function withStanding(
     set: ReadonlySet<RowKey>,
     parents: readonly RowKey[] | undefined,
     overrides: ReadonlyMap<RowKey, boolean>,
-    standing: boolean | undefined,
+    standing: PlanStanding,
+    depths: ReadonlyMap<RowKey, number> | undefined,
 ): ReadonlySet<RowKey> {
     if (standing === undefined || parents === undefined) return set;
-    const moved = parents.filter((key) => !overrides.has(key) && set.has(key) !== standing);
+    const foldsOf = (key: RowKey): boolean | undefined => {
+        if (typeof standing === "boolean") return standing;
+        const depth = depths?.get(key);
+        return depth === undefined ? undefined : standingFolds(standing, depth);
+    };
+    const moved = parents.filter((key) => {
+        const folds = foldsOf(key);
+        return folds !== undefined && !overrides.has(key) && set.has(key) !== folds;
+    });
     if (moved.length === 0) return set;
     const next = new Set(set);
     for (const key of moved) {
-        if (standing) next.add(key);
+        if (foldsOf(key) === true) next.add(key);
         else next.delete(key);
     }
     return next;
@@ -563,7 +614,12 @@ export function planStoreReducer(store: PlanStore, a: PlanAction): PlanStoreStep
             let overrides = store.overrides;
             let standing = store.standing;
             if (a.e.t === "group.toggle") overrides = new Map(overrides).set(a.e.key, state.collapsed.has(a.e.key));
-            else if (a.e.t === "groups.set") {
+            else if (a.e.t === "groups.levels") {
+                // The parents it names take their fold as toggles, as Collapse all's do; a toggle of a parent it could
+                // not name — not read, its depth unknown — goes, and the parent arrives by its depth when it is read.
+                overrides = new Map(a.e.keys.map((key) => [key, state.collapsed.has(key)] as const));
+                standing = a.e.open;
+            } else if (a.e.t === "groups.set") {
                 const next = new Map(overrides);
                 for (const key of a.e.keys) next.set(key, a.e.collapsed);
                 overrides = next;
@@ -595,7 +651,7 @@ export function planStoreReducer(store: PlanStore, a: PlanAction): PlanStoreStep
             const seedCollapsed = store.standing === false ? [] : fresh.filter((key) => collapsedBy(store.overrides, key, true));
             const collapsed = withStanding(
                 grown(a.complete ? pruned(store.ui.collapsed, alive) : store.ui.collapsed, seedCollapsed),
-                a.parents, overrides, store.standing);
+                a.parents, overrides, store.standing, a.depths);
             const chartsExpanded = a.complete ? pruned(store.ui.chartsExpanded, alive) : store.ui.chartsExpanded;
             const grainChanged = a.declaredGrain !== store.declaredGrain;
             // Selection / focus follow their row out; a changed declared grain
@@ -637,7 +693,7 @@ export function planStoreReducer(store: PlanStore, a: PlanAction): PlanStoreStep
             // declares too (#1777).
             const seedCollapsed = store.standing === false ? [] : fresh.filter((key) => collapsedBy(store.overrides, key, true));
             // What Collapse all or Expand all left standing, on each landed row with rows under it (#1777).
-            const collapsed = withStanding(grown(store.ui.collapsed, seedCollapsed), a.parents, store.overrides, store.standing);
+            const collapsed = withStanding(grown(store.ui.collapsed, seedCollapsed), a.parents, store.overrides, store.standing, a.depths);
             const seeded = grown(store.seeded, fresh);
             if (collapsed === store.ui.collapsed && seeded === store.seeded) return { store, effects: NO_EFFECTS };
             return {

@@ -27,6 +27,7 @@
 
 import { describe, test, expect, vi, onTestFinished } from "vitest";
 import { fireEvent, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import {
     BooleanType, DateTimeType, DictType, East, FloatType, NullType, OptionType, SortedSet, StringType, StructType, VariantType, compareFor,
     encodeBeast2For, equalFor, none, some, variant, type ValueTypeOf,
@@ -285,16 +286,67 @@ function landed(c: HTMLElement, options: { others?: boolean } = {}): string[] {
     `ribbons: ${ribbons.join(", ")}`];
 }
 
-/** A step of a script: a gesture made at once, as a viewer's click is. */
+/**
+ * A step of a script: a gesture made at once, as a viewer's click is — what it opens to make it, such as a menu, opened
+ * first, and what its handling still runs in the click's own task, such as a menu's pick, let run after it.
+ */
 interface Step {
     readonly name: string;
+    readonly prepare?: (c: HTMLElement) => Promise<void>;
     readonly act: (c: HTMLElement) => void;
+    readonly after?: () => Promise<void>;
 }
 
 /** A click on a group's band, by its row. */
 const toggle = (name: string, id: ReturnType<typeof entry>): Step => ({ name, act: (c) => { fireEvent.click(groupOf(c, id)); } });
-/** The toolbar's Collapse all or Expand all, as it stands. */
-const foldAll = (name: string): Step => ({ name, act: (c) => { fireEvent.click(slot(c, "toolbar")!.querySelector<HTMLElement>("[data-plan-fold-all]")!); } });
+/** The stepper's level menu's chip, where the toolbar draws the stepper. */
+const levelsChip = (c: HTMLElement) => slot(c, "toolbar")!.querySelector<HTMLElement>("[data-plan-fold-levels] [data-plan-segmenu='levels']");
+/**
+ * The items of the level menu the chip opens: its own, by the menu it controls — a menu closed stays on the page, and
+ * another mount's may be there too.
+ */
+const levelItems = (c: HTMLElement) => {
+    const id = levelsChip(c)?.getAttribute("aria-controls");
+    const menu = id === null || id === undefined ? null : document.getElementById(id);
+    return menu === null ? [] : [...menu.querySelectorAll<HTMLElement>("[role=menuitem]")];
+};
+/**
+ * The toolbar's Collapse all or Expand all, as it stands: its toggle, or — parents nesting two levels deep or more — the
+ * stepper's level menu's first level or its last, the menu opened and the item pressed first, the click its own.
+ */
+const foldAll = (name: "expand all" | "collapse all"): Step => {
+    const itemOf = (c: HTMLElement) => {
+        const items = levelItems(c);
+        return name === "expand all" ? items.at(-1) : items[0];
+    };
+    return {
+        name,
+        prepare: async (c) => {
+            const chip = levelsChip(c);
+            if (chip === null) return;
+            act(() => { fireEvent.click(chip); });
+            await vi.waitFor(() => {
+                if (levelsChip(c)?.getAttribute("aria-expanded") !== "true" || levelItems(c).length === 0) throw new Error("the level menu did not open");
+            });
+            // The pointer over the item, which the menu highlights: what its click then picks. No timer runs meanwhile.
+            await userEvent.setup({ delay: null }).hover(itemOf(c)!);
+            await vi.waitFor(() => { if (!itemOf(c)!.hasAttribute("data-highlighted")) throw new Error("the level is not highlighted"); });
+        },
+        act: (c) => {
+            const button = slot(c, "toolbar")!.querySelector<HTMLElement>("[data-plan-fold-all]");
+            fireEvent.click(button ?? itemOf(c)!);
+        },
+        // The menu picks in a microtask of the click's task: the pick, and the render it brings, before any timer runs.
+        after: async () => { await Promise.resolve(); },
+    };
+};
+/** Expand all or Collapse all pressed in a click of its own: its menu opened, then the click. */
+const pressFoldAll = async (c: HTMLElement, name: "expand all" | "collapse all") => {
+    const step = foldAll(name);
+    await step.prepare!(c);
+    act(() => { step.act(c); });
+    await step.after!();
+};
 
 /** A group's band, by its row: what a click toggles. */
 function groupOf(c: HTMLElement, id: ReturnType<typeof entry>): HTMLElement {
@@ -365,8 +417,10 @@ async function run(twin: boolean, page: ReturnType<typeof pageOf>, steps: readon
     await landedAll();
     const draws: string[][] = [["rest", ...landed(c, options)]];
     for (const step of steps) {
+        await step.prepare?.(c);
         now = step.name;
         act(() => { step.act(c); });
+        await step.after?.();
         draws.push([`${step.name}, first commit`, ...drawn(c, options)]);
         await landedAll();
         draws.push([step.name, ...landed(c, options)]);
@@ -769,13 +823,16 @@ describe("a lean Plan's windows hold the rows that show (#1847)", () => {
         await landedAll();
         const controller = seen.at(-1)!;
         const rest = drawn(c);
-        act(() => { foldAll("expand all").act(c); });
+        await pressFoldAll(c, "expand all");
         await task();
         await task();
         expect(slices).toBeGreaterThan(0);
-        expect(controller.folds().waiting.size).toBeGreaterThan(0);
         // Collapse all: the opening ends in its own click, every row it shows drawn at once, as at rest.
-        act(() => { foldAll("collapse all").act(c); });
+        const collapse = foldAll("collapse all");
+        await collapse.prepare!(c);
+        expect(controller.folds().waiting.size).toBeGreaterThan(0);
+        act(() => { collapse.act(c); });
+        await collapse.after!();
         expect(controller.folds().waiting.size).toBe(0);
         expect(drawn(c)).toEqual(rest);
         const ended = slices;
@@ -783,7 +840,7 @@ describe("a lean Plan's windows hold the rows that show (#1847)", () => {
         await task();
         expect(slices).toBe(ended);
         // Expand all, and again while it opens: the one opening runs on, every entry it opened still opened.
-        act(() => { foldAll("expand all").act(c); });
+        await pressFoldAll(c, "expand all");
         await task();
         const waiting = controller.folds().waiting;
         expect(waiting.size).toBeGreaterThan(0);
@@ -855,7 +912,7 @@ describe("a lean Plan's windows hold the rows that show (#1847)", () => {
             await waitFor(() => expect(c.querySelectorAll("[data-plan-group]").length).toBeGreaterThan(0), { timeout: 120_000 });
             await landedAll();
             const controller = seen.at(-1)!;
-            act(() => { foldAll("expand all").act(c); });
+            await pressFoldAll(c, "expand all");
             await task();
             const waiting = controller.folds().waiting.size;
             await widthTo(360);
@@ -1058,8 +1115,11 @@ async function opened(twin: boolean, storageKey: string, between?: (on: Between)
     await waitFor(() => expect(c.querySelectorAll("[data-plan-group]").length).toBeGreaterThan(0), { timeout: 120_000 });
     await landedAll();
     const controller = seen.at(-1)!;
+    const expand = foldAll("expand all");
+    await expand.prepare!(c);
     phase = "click";
-    act(() => { foldAll("expand all").act(c); });
+    act(() => { expand.act(c); });
+    await expand.after!();
     const first = drawn(c);
     if (between !== undefined) {
         // A turn of its own, as a viewer's scroll is — no timer let run before it.

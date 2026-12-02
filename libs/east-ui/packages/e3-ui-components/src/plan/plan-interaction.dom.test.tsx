@@ -18,12 +18,13 @@
 
 import { describe, test, expect } from "vitest";
 import { Profiler } from "react";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ChakraProvider } from "@chakra-ui/react";
 import { variant, some, none } from "@elaraai/east";
 import { Slice, type RecordSliceAffordance } from "@elaraai/east-ui/internal";
 import { system } from "@elaraai/east-ui-components";
+import { markOf } from "@elaraai/east-ui-components/testing";
 import { recordSliceWindow } from "@elaraai/east-ui-components/internal";
 import { Data } from "@elaraai/e3-ui/internal";
 import * as records from "@elaraai/e3-ui/examples/plan/plan-records";
@@ -32,7 +33,9 @@ import { EastChakraPlan, type PlanRootValue } from "./index.js";
 import type { PlanWireRow } from "./model.js";
 import type { PlanInstantValue } from "./instant.js";
 import type { PlanElementRefValue } from "./context.js";
+import { PLAN_GEOMETRY } from "./geometry.js";
 import { blocksSource, oneBlock, keySurface, rowId, rowSel } from "./plan.test-utils.js";
+import { emulateWindowScroll, scrollStopped } from "./window-scroll.test-utils.js";
 import { RAIL_MODULES, bindRail, type Rail } from "./rail.test-utils.js";
 
 e3Harness(RAIL_MODULES, { measure: false });
@@ -432,7 +435,14 @@ describe("Plan keyboard rungs (#569)", () => {
 
 describe("The toolbar's expand/collapse control", () => {
     const group = (): PlanWireRow["kind"] => variant("group", { summary: variant("none", null) });
-    /** Two root groups, including a parent row nested inside the first. */
+    /** Two root groups, each a parent of rows that are none. */
+    const halls = () => [
+        planRow("hall1", group(), { gutter: gutter("Hall 1") }),
+        planRow("m1", spanKind([]), { parent: "hall1" }),
+        planRow("hall2", group(), { gutter: gutter("Hall 2") }),
+        planRow("m2", spanKind([]), { parent: "hall2" }),
+    ];
+    /** Two root groups, including a parent row nested inside the first: parents at two depths. */
     const grouped = () => [
         planRow("hall1", group(), { gutter: gutter("Hall 1") }),
         planRow("m1", spanKind([]), { parent: "hall1" }),
@@ -441,24 +451,37 @@ describe("The toolbar's expand/collapse control", () => {
         planRow("m2", spanKind([]), { parent: "hall2" }),
     ];
     const toggle = (container: HTMLElement) => container.querySelector<HTMLButtonElement>("[data-plan-fold-all]");
+    /** The stepper's Fold a level (`in`) or Open a level (`out`). */
+    const step = (container: HTMLElement, way: "in" | "out") => container.querySelector<HTMLButtonElement>(`[data-plan-fold-level="${way}"]`)!;
+    /** The stepper's chip: the deepest open level's name. */
+    const chip = (container: HTMLElement) => container.querySelector<HTMLElement>("[data-plan-fold-levels] [data-plan-segmenu='levels']")!;
+    /** Whether a stepper button is off. */
+    const off = (button: HTMLElement) => button.getAttribute("aria-disabled") === "true";
 
-    test("parents at any depth get one fold control; flat rows have nothing to fold", () => {
-        const { container } = renderPlan(planRoot(grouped()), "plan-fold-mount");
+    test("parents at one depth get the one fold toggle; parents at two or more depths the stepper in its place; flat rows have nothing to fold", () => {
+        const { container } = renderPlan(planRoot(halls()), "plan-fold-mount");
         expect(toggle(container)!.getAttribute("aria-label")).toBe("Collapse all");
+        expect(toggle(container)!.getAttribute("title")).toBe("Collapse all");
+        expect(markOf(toggle(container)!)).toBe("fas angles-up Collapse all");
         expect(toggle(container)!.tabIndex).toBe(0);
+        expect(container.querySelector("[data-plan-fold-levels]")).toBeNull();
         const flat = renderPlan(planRoot([planRow("f1", spanKind([])), planRow("f2", spanKind([]))]), "plan-fold-flat");
         expect(toggle(flat.container)).toBeNull();
         expect(flat.container.querySelector("[data-frame-slot='toolbar']")).toBeNull();
-        const nested = renderPlan(planRoot([
+        for (const [rows, key] of [[grouped(), "plan-fold-grouped"], [[
             planRow("p", spanKind([])),
             planRow("g", group(), { parent: "p" }),
             planRow("n1", spanKind([]), { parent: "g" }),
-        ]), "plan-fold-nested");
-        expect(toggle(nested.container)).not.toBeNull();
+        ], "plan-fold-nested"]] as const) {
+            const nested = renderPlan(planRoot([...rows]), key);
+            expect(toggle(nested.container)).toBeNull();
+            const stepper = nested.container.querySelector("[data-frame-slot='toolbar'] [data-plan-fold-levels]")!;
+            expect([...stepper.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"))).toEqual(["Fold a level", "Levels", "Open a level"]);
+        }
     });
 
-    test("keyboard activation folds every parent; opening a group leaves its nested parent folded and flips the toolbar back to Collapse all until all are folded (#1817)", async () => {
-        const { container } = renderPlan(planRoot(grouped()), "plan-fold-keys");
+    test("keyboard activation folds every parent; opening a group flips the toolbar back to Collapse all until all are folded (#1817)", async () => {
+        const { container } = renderPlan(planRoot(halls()), "plan-fold-keys");
         const user = userEvent.setup();
         act(() => toggle(container)!.focus());
         await user.keyboard("{Enter}");
@@ -467,7 +490,6 @@ describe("The toolbar's expand/collapse control", () => {
         expect(container.querySelector(rowSel("m2"))).toBeNull();
         fireEvent.click(container.querySelector(rowSel("hall1", "data-plan-group"))!);
         expect(container.querySelector(rowSel("m1"))).not.toBeNull();
-        expect(container.querySelector(rowSel("job1"))).toBeNull();
         // Hall 1 is open so not everything is folded: the button returns to Collapse all.
         expect(toggle(container)!.getAttribute("aria-label")).toBe("Collapse all");
         // The one toggle shares the disclosures' state and is a native button: Space collapses all again, then expands all.
@@ -477,8 +499,114 @@ describe("The toolbar's expand/collapse control", () => {
         expect(container.querySelector(rowSel("m1"))).toBeNull();
         await user.keyboard(" ");
         expect(toggle(container)!.getAttribute("aria-label")).toBe("Collapse all");
-        expect(container.querySelector(rowSel("job1"))).not.toBeNull();
+        expect(container.querySelector(rowSel("m1"))).not.toBeNull();
         expect(container.querySelector(rowSel("m2"))).not.toBeNull();
+    });
+
+    test("the stepper folds and opens a level a press, its chip naming the deepest open level and its menu going to any; at either end its button is off, still focusable", async () => {
+        const { container } = renderPlan(planRoot(grouped()), "plan-fold-levels");
+        const user = userEvent.setup();
+        const shown = (...keys: string[]) => keys.map((key) => container.querySelector(rowSel(key)) !== null);
+        // Every level open, no series named: the chip says so, and there is none left to open.
+        expect(chip(container).textContent).toBe("All open");
+        expect([off(step(container, "in")), off(step(container, "out"))]).toEqual([false, true]);
+        expect(markOf(step(container, "in"))).toBe("fas angle-up");
+        expect(markOf(step(container, "out"))).toBe("fas angle-down");
+        // A press folds a level: the nested parent folds, the halls stay open.
+        fireEvent.click(step(container, "in"));
+        expect(shown("m1", "job1", "m2")).toEqual([true, false, true]);
+        expect(chip(container).textContent).toBe("Level 2");
+        // Another folds the halls; then nothing is open, and the fold is off — still a tab stop, its press doing nothing.
+        act(() => step(container, "in").focus());
+        await user.keyboard("{Enter}");
+        expect(shown("m1", "m2")).toEqual([false, false]);
+        expect(chip(container).textContent).toBe("All folded");
+        expect([off(step(container, "in")), step(container, "in").tabIndex]).toEqual([true, 0]);
+        await user.keyboard("{Enter}");
+        expect(chip(container).textContent).toBe("All folded");
+        // A press opens a level: the halls, the nested parent still folded.
+        fireEvent.click(step(container, "out"));
+        expect(shown("m1", "job1")).toEqual([true, false]);
+        // The menu lists every level, the first folding all and the last opening all: it goes straight there.
+        await user.click(chip(container));
+        const menu = await screen.findByRole("menu");
+        expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["All folded", "Level 2", "All open"]);
+        await user.click(within(menu).getByRole("menuitem", { name: "All open" }));
+        expect(shown("m1", "job1", "m2")).toEqual([true, true, true]);
+        await user.click(chip(container));
+        await user.click(await screen.findByRole("menuitem", { name: "All folded" }));
+        expect(shown("m1", "m2")).toEqual([false, false]);
+        // A hall opened by hand opens no more than itself, and the chip says how far is open.
+        fireEvent.click(container.querySelector(rowSel("hall1", "data-plan-group"))!);
+        expect(shown("m1", "job1", "m2")).toEqual([true, false, false]);
+        expect(chip(container).textContent).toBe("Level 2");
+    });
+
+    test("the stepper names each level by the series of the rows it shows, as the root titles them: the level the canvas is open down to", async () => {
+        // A hall, its line, the line's step: three series, each titled by the root.
+        const of = (row: PlanWireRow, series: string, parent?: readonly [string, string]): PlanWireRow =>
+            ({ ...row, id: rowId(nameOf(row), series), parent: parent === undefined ? none : some(rowId(parent[0], parent[1])) }) as PlanWireRow;
+        const nameOf = (row: PlanWireRow) => row.id.value.path.join("/");
+        const rows = ["1", "2"].flatMap((n) => [
+            of(planRow(`hall${n}`, group()), "halls"),
+            of(planRow(`line${n}`, spanKind([])), "lines", [`hall${n}`, "halls"]),
+            of(planRow(`step${n}`, spanKind([])), "steps", [`line${n}`, "lines"]),
+        ]);
+        const titled = { ...planRoot(rows), seriesTitles: new Map([["halls", "Halls"], ["lines", "Lines"], ["steps", "Steps"]]) } as unknown as PlanRootValue;
+        const { container } = renderPlan(titled, "plan-fold-level-names");
+        const user = userEvent.setup();
+        const drawn = (key: string, series: string) => container.querySelector(rowSel(key, "data-plan-row", series)) !== null;
+        // Every level open: down to the steps.
+        expect(chip(container).textContent).toBe("Steps");
+        fireEvent.click(step(container, "in"));
+        expect([chip(container).textContent, drawn("line1", "lines"), drawn("step1", "steps")]).toEqual(["Lines", true, false]);
+        fireEvent.click(step(container, "in"));
+        expect([chip(container).textContent, drawn("line1", "lines")]).toEqual(["Halls", false]);
+        await user.click(chip(container));
+        const menu = await screen.findByRole("menu");
+        expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Halls", "Lines", "Steps"]);
+        await user.click(within(menu).getByRole("menuitem", { name: "Lines" }));
+        expect([chip(container).textContent, drawn("line2", "lines"), drawn("step2", "steps")]).toEqual(["Lines", true, false]);
+    });
+
+    test("each press of the stepper keeps the hall first in view where it was, as Collapse all does (#1817)", async () => {
+        const restore = emulateWindowScroll();
+        try {
+            // Thirty halls, each a line, its press and the press's step: parents at three depths.
+            const rows = Array.from({ length: 30 }, (_u, h) => [
+                planRow(`hall${h}`, group()),
+                planRow(`line${h}`, spanKind([]), { parent: `hall${h}` }),
+                planRow(`press${h}`, spanKind([]), { parent: `line${h}` }),
+                planRow(`step${h}`, spanKind([]), { parent: `press${h}` }),
+            ]).flat();
+            const { container } = renderPlan(planRoot(rows), "plan-fold-levels-place");
+            const { group: groupPx, row: rowPx } = PLAN_GEOMETRY.default;
+            /** Where hall 20's top is with `open` rows of each hall drawn under its band. */
+            const hall20 = (open: number) => 20 * (groupPx + open * rowPx);
+            // Into hall 20, its line's row at the top of the view.
+            act(() => { window.scrollTo({ top: hall20(3) + groupPx }); });
+            await scrollStopped();
+            const press = async (act0: () => void | Promise<void>, rowsUnder: number) => {
+                await act0();
+                await scrollStopped();
+                expect(window.scrollY).toBe(hall20(rowsUnder));
+                expect(container.querySelector(rowSel("hall20", "data-plan-group"))).not.toBeNull();
+            };
+            await press(() => { fireEvent.click(step(container, "in")); }, 2);
+            await press(() => { fireEvent.click(step(container, "in")); }, 1);
+            await press(() => { fireEvent.click(step(container, "out")); }, 2);
+            const user = userEvent.setup();
+            await press(async () => {
+                await user.click(chip(container));
+                await user.click(await screen.findByRole("menuitem", { name: "All folded" }));
+            }, 0);
+            await press(async () => {
+                await user.click(chip(container));
+                await user.click(await screen.findByRole("menuitem", { name: "All open" }));
+            }, 3);
+        } finally {
+            restore();
+        }
     });
 
     test("the resolution segment is the same radio group — → sets the next period's preset through the slice (#1740)", async () => {

@@ -18,7 +18,7 @@ import {
   DatasetSegments, recordIndexNames, resolveRecordIndex, workspaceGetDatasetStatus, type ResolvedRecordIndex, type StorageBackend,
 } from '@elaraai/e3-core/portable';
 import type { KeySearchTarget } from './key-search.js';
-import { backendIdOf, comparators, decodedSegments, rowUnder, SegmentCorruptError } from './segments.js';
+import { backendIdOf, comparators, DeadlinePassedError, decodedSegments, rowUnder, SegmentCorruptError } from './segments.js';
 
 /** Elements returned per page when the request names no limit. */
 export const PAGE_DEFAULT_LIMIT = 1_000;
@@ -119,7 +119,7 @@ export function pinnedCacheControl(cache: PinnedCache | undefined): string {
 export const BLOB_REFUSAL = /^the collection [0-9a-f]{64} is stored as one blob:/;
 
 /** A refusal, answered as JSON: its type, its message and its status. */
-export function pageError(type: string, message: string, status: 400 | 404 | 409 | 413 = 400, headers?: Record<string, string>): Response {
+export function pageError(type: string, message: string, status: 400 | 404 | 409 | 413 | 503 = 400, headers?: Record<string, string>): Response {
   return new Response(JSON.stringify({ error: { type, message } }), {
     status,
     headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...headers },
@@ -231,16 +231,26 @@ export interface RowSpan {
  * spans touch read once, several at a time, through the kept segments, and
  * the spans' rows alone decoded from them.
  *
+ * @remarks
+ * Given a deadline (#1836), no segment read starts past it, and the elements
+ * are those of the spans' first rows the segments read reach, up to the first
+ * row of a segment left unread: a batch answers them as a page's bounds cut
+ * it, and is asked again for the rest.
+ *
  * @param storage - The backend the collection is read through
  * @param repo - The repository it is in
  * @param segments - The opened collection
  * @param spans - The rows, each span inside the collection
- * @returns The elements, span after span
+ * @param deadline - When no segment read may start, on `Date.now()`'s clock, if any
+ * @returns The elements, span after span: all of them, or under a deadline the
+ *   first so many, at least one
  * @throws {SegmentCorruptError} When a segment does not hold what its manifest
  *   says of it
+ * @throws {DeadlinePassedError} When the deadline passed before the segment of
+ *   the spans' first row was read
  */
 export async function elementsOf(
-  storage: StorageBackend, repo: string, segments: DatasetSegments, spans: readonly RowSpan[],
+  storage: StorageBackend, repo: string, segments: DatasetSegments, spans: readonly RowSpan[], deadline?: number,
 ): Promise<unknown[]> {
   const { cumulative } = segments;
   const touched: number[] = [];
@@ -248,7 +258,7 @@ export async function elementsOf(
     if (to <= from) continue;
     for (let s = segmentOfRow(cumulative, from), last = segmentOfRow(cumulative, to - 1); s <= last; s++) touched.push(s);
   }
-  const decoded = await decodedSegments(storage, repo, segments, touched);
+  const decoded = await decodedSegments(storage, repo, segments, touched, deadline);
   const out: unknown[] = [];
   for (const { from, to } of spans) {
     let row = from;
@@ -256,7 +266,8 @@ export async function elementsOf(
       const s = segmentOfRow(cumulative, row);
       const base = s === 0 ? 0 : cumulative[s - 1]!;
       const end = Math.min(to, cumulative[s]!);
-      const segment = decoded.get(s)!;
+      const segment = decoded.get(s);
+      if (segment === undefined) return reached(out, 'row');
       for (let i = row - base; i < end - base; i++) out.push(segment.element(i));
       row = end;
     }
@@ -286,39 +297,72 @@ export function collectionOf(typeValue: EastTypeValue, elements: readonly unknow
  * places the key in, every such segment read once, several at a time, through
  * the kept segments, and searched by bisection.
  *
+ * @remarks
+ * Given a deadline (#1836), no segment read starts past it, and the rows are
+ * those of the first keys the segments read reach, up to the first key whose
+ * segment was left unread.
+ *
  * @param storage - The backend the Dict is read through
  * @param repo - The repository it is in
  * @param segments - The opened Dict
  * @param keys - The keys, in any order
- * @returns Each key's row, or none, in the keys' order
+ * @param deadline - When no segment read may start, on `Date.now()`'s clock, if any
+ * @returns Each key's row, or none, in the keys' order: every key's, or under a
+ *   deadline the first so many, at least one
  * @throws {SegmentCorruptError} When a segment does not hold what its manifest
  *   says of it
+ * @throws {DeadlinePassedError} When the deadline passed before the first key's
+ *   segment was read
  */
 export async function rowsByKey(
-  storage: StorageBackend, repo: string, segments: DatasetSegments, keys: readonly unknown[],
+  storage: StorageBackend, repo: string, segments: DatasetSegments, keys: readonly unknown[], deadline?: number,
 ): Promise<option<unknown>[]> {
   const owners = await Promise.all(keys.map((key) => segments.segmentFor(key)));
-  const decoded = await decodedSegments(storage, repo, segments, owners);
+  const decoded = await decodedSegments(storage, repo, segments, owners, deadline);
   const cmp = comparators(segmentKeyTypeOf(segments.typeValue)!);
-  return keys.map((key, i) => {
-    const { pair } = rowUnder(decoded.get(owners[i]!)!, cmp, key);
-    return pair === undefined ? none : some(pair[1]);
-  });
+  const rows: option<unknown>[] = [];
+  for (const [i, key] of keys.entries()) {
+    const segment = decoded.get(owners[i]!);
+    if (segment === undefined) return reached(rows, 'key');
+    const { pair } = rowUnder(segment, cmp, key);
+    rows.push(pair === undefined ? none : some(pair[1]));
+  }
+  return rows;
+}
+
+/**
+ * What a read reached before its deadline left a segment unread: its answers so
+ * far, which a batch answers as a page's bounds cut it, if there is any.
+ *
+ * @param answers - The answers so far, in order
+ * @param noun - What each answers: a row, a key
+ * @returns The answers, when there is one
+ * @throws {DeadlinePassedError} When there is none
+ */
+export function reached<T>(answers: T[], noun: string): T[] {
+  if (answers.length > 0) return answers;
+  throw new DeadlinePassedError(`the deadline passed before the segment of the first ${noun} asked was read`);
 }
 
 /**
  * A corrupt segment, answered as the refusal of the read that met it: a window
  * or a search over a collection that is not canonical (`dataset_not_canonical`),
  * or one writer segment that does not decode alone (`dataset_not_segmented`).
- * Any other failure — a store's — is raised as it is.
+ * A batch read whose deadline passed before it read what its answer needs
+ * (#1836) is answered 503 `timed_out`, which a client asks again. Any other
+ * failure — a store's — is raised as it is.
  *
  * @param err - What a read threw
  * @param type - The refusal's type
  * @returns The refusal
- * @throws The failure, when it is not a segment's
+ * @throws The failure, when it is neither a segment's nor a deadline's
  */
 export function corruptRefusal(err: unknown, type: 'dataset_not_canonical' | 'dataset_not_segmented'): Response {
   if (err instanceof SegmentCorruptError) return pageError(type, err.message);
+  if (err instanceof DeadlinePassedError) {
+    return pageError('timed_out',
+      `${err.message}: ask again — what it read is kept where this server keeps decoded segments, so the read goes on from there`, 503);
+  }
   throw err;
 }
 

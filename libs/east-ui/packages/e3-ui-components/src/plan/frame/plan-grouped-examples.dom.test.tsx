@@ -34,7 +34,7 @@ import type { E3Request } from "../../e3-web.test-utils.js";
 import { periodText } from "../../shared/time/scale.js";
 import { boundFrame, frameScrolls } from "../../sheet/frame.test-utils.js";
 import { rowKeyOf, type PlanRowId } from "../model.js";
-import { act, el, entry, horizonLaidOut, planHarness, rowAt, settle, slot, toggleSeries, zoomTo } from "./harness.test-utils.js";
+import { act, el, entry, horizonLaidOut, pickLevel, planHarness, rowAt, settle, slot, toggleSeries, zoomTo } from "./harness.test-utils.js";
 import { instants, periodCounts, spans, touched, type Span } from "./horizon.test-utils.js";
 
 const h = planHarness({ "plan/plan-grouped": ex });
@@ -306,13 +306,13 @@ describe("a group's own row counts the events beneath it, on e3 (#1716)", () => 
         await settle();
         expect(band().getAttribute("aria-expanded")).toBe("false");
         expect(countsOf(main, hall)).toEqual(open);
-        // Folding one hall leaves the others open, so the toolbar keeps Collapse all (#1817); pressing it folds every
-        // hall and flips to Expand all, and each hall's row the view now shows counts the events beneath it.
-        const fold = () => slot(c, "toolbar")!.querySelector<HTMLElement>("[data-plan-fold-all]")!;
-        expect(fold().getAttribute("aria-label")).toBe("Collapse all");
-        fireEvent.click(fold());
-        await settle();
-        expect(fold().getAttribute("aria-label")).toBe("Expand all");
+        // Folding one hall leaves the others open, so the level stepper has a level to fold (#1817); its first level, as
+        // Collapse all, folds every hall and leaves none to fold, and each hall's row the view now shows counts the events
+        // beneath it.
+        const foldLevel = () => slot(c, "toolbar")!.querySelector<HTMLElement>("[data-plan-fold-level='in']")!;
+        expect(foldLevel().getAttribute("aria-disabled")).toBeNull();
+        await pickLevel(c, "first");
+        expect(foldLevel().getAttribute("aria-disabled")).toBe("true");
         const halls = ["H-101", "H-102", "H-103", "H-104"];
         await waitFor(() => { for (const key of halls) expect(countsOf(main, entry("floors", key)).length, key).toBeGreaterThan(0); }, { timeout: 10_000 });
         for (const key of halls) expectCounts(countsOf(main, entry("floors", key)), beneathHall(key), "day");

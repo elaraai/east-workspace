@@ -1897,9 +1897,9 @@ const EVERY_ENTRY = new SortedSet<string>([], compareString);
 const rowIdEqual = equalFor(Plan.Types.RowId);
 
 /**
- * The folds as the seam's `lazy` takes them (#1847): each row the viewer toggled by its key, what Collapse all or Expand
- * all left standing as the levels it opens — none for Collapse all, {@link NESTED_EVERY_LEVEL} for Expand all — and the
- * paths the walk steps beneath, by their texts.
+ * The folds as the seam's `lazy` takes them (#1847): each row the viewer toggled by its key, what Collapse all, Expand
+ * all or a number of open levels left standing as the levels it opens — none for Collapse all, {@link NESTED_EVERY_LEVEL}
+ * for Expand all, the number itself for a number — and the paths the walk steps beneath, by their texts.
  *
  * @param folds - The folds, as the controller holds them
  * @returns Their value
@@ -1907,7 +1907,8 @@ const rowIdEqual = equalFor(Plan.Types.RowId);
 function foldsValueOf(folds: PlanFolds): PlanNestedFoldsValue {
     return {
         toggled: new SortedMap([...folds.overrides], compareString),
-        standing: folds.standing === undefined ? none : some(folds.standing ? 0n : NESTED_EVERY_LEVEL),
+        standing: folds.standing === undefined ? none
+            : some(folds.standing === true ? 0n : folds.standing === false ? NESTED_EVERY_LEVEL : BigInt(folds.standing)),
         through: new SortedSet([...folds.through.keys()], compareString),
     } as PlanNestedFoldsValue;
 }
