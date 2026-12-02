@@ -23,7 +23,7 @@ import { NOW_FIELD } from "../one-shot.js";
 import { binary, booleanLiteral, chain, pathNode, stringLiteral } from "../steps/jq.js";
 import { SEP, bindSegment } from "../steps/print.js";
 import { optionPayload } from "../steps/shape.js";
-import type { PrintSource, PrintWindow, VisualPage, VisualPeriod, VisualValue } from "./print.js";
+import type { ExtraRead, PrintSource, PrintWindow, ViewExtra, VisualPage, VisualPeriod, VisualValue } from "./print.js";
 
 /** What a visual groups by: a field, its bucket for a date, its sort and its first N. */
 export type PrintGroup = Extract<ValueTypeOf<typeof StudioVisualType>["view"], { type: "list" }>["value"]["item"];
@@ -433,22 +433,43 @@ export function unbucketed(source: PrintSource, groups: readonly PrintGroup[]): 
 }
 
 /**
+ * An extra field of a group (`.`, its rows; `$f`, its first row), as jq, by
+ * how it is read (#1879): its first row's value; its latest row's, by the
+ * source's date range field — every value, where the source has none; or
+ * every value its rows hold, each once, in order. A closed set of names is
+ * its case's name ({@link fieldRead}).
+ *
+ * @param source - The source the rows are of
+ * @param path - The field
+ * @param read - How it is read
+ * @returns The jq
+ */
+function extraOf(source: PrintSource, path: string, read: ExtraRead): string {
+    const field = fieldRead(source, path);
+    switch (read) {
+        case "first": return `$f${field}`;
+        case "latest": return source.range === undefined ? `(map(${field}) | unique)` : `(max_by(${fieldRead(source, source.range)}) | ${field})`;
+        case "values": return `(map(${field}) | unique)`;
+    }
+}
+
+/**
  * A group of `group_by` (`.`, its rows) made one row: its keys from its first
  * row (`$f`), its extras, its values' parts and its rows.
  *
  * @param source - The source
  * @param groups - What the program groups by
- * @param extras - Each extra's name and the field it reads from the first row
+ * @param extras - Each extra's name, the field it reads and how ({@link extraOf}): its first row's unless it says
  * @param values - The values
  * @param keys - What its keys are: a date bucket's period number, which a renderer orders and labels by ({@link keyOf}); or its first instant, a value of its own ({@link keyValueOf})
  * @returns The stage
  */
 export function groupRow(
-    source: PrintSource, groups: readonly PrintGroup[], extras: readonly [string, string][], values: readonly ValueAsk[], keys: "keys" | "values" = "keys",
+    source: PrintSource, groups: readonly PrintGroup[], extras: readonly ViewExtra[], values: readonly ValueAsk[], keys: "keys" | "values" = "keys",
 ): string {
     const key = keys === "keys" ? keyOf : keyValueOf;
     const firstRow = groups.map((group, i) => `g${i}: ($f | ${key(source, group)})`);
-    const extraParts = extras.map(([name, path]) => `${name}: $f${fieldRead(source, path)}`);
+    const extraParts = extras.map(([name, path, read]) => `${name}: ${extraOf(source, path, read ?? "first")}`);
     const parts = [...firstRow, ...extraParts, ...values.flatMap((ask) => valueParts(source, ask)), "n: length"];
     return `map((.[0] // error("empty")) as $f | {${parts.join(", ")}})`;
 }
@@ -461,13 +482,13 @@ export function groupRow(
  *
  * @param source - The source
  * @param groups - What the program groups by
- * @param extras - Each extra's name and the field it reads
+ * @param extras - Each extra's name, the field it reads and how
  * @param values - The values
  * @param keys - What each group's keys are in its row ({@link groupRow})
  * @returns The stages
  */
 export function groupStages(
-    source: PrintSource, groups: readonly PrintGroup[], extras: readonly [string, string][], values: readonly ValueAsk[], keys: "keys" | "values" = "keys",
+    source: PrintSource, groups: readonly PrintGroup[], extras: readonly ViewExtra[], values: readonly ValueAsk[], keys: "keys" | "values" = "keys",
 ): string[] {
     const by = groups.map((group, i) => `g${i}: ${keyOf(source, group)}`);
     return [...unbucketed(source, groups), `group_by({${by.join(", ")}})`, groupRow(source, groups, extras, values, keys)];
@@ -480,12 +501,12 @@ export function groupStages(
  * @param rows - The stages that read its rows
  * @param source - The source
  * @param groups - What it groups by
- * @param extras - Each extra's name and the field it reads
+ * @param extras - Each extra's name, the field it reads and how
  * @param values - The values
  * @param ending - Its last stage
  * @returns The program
  */
-export function groupedProgram(rows: string[], source: PrintSource, groups: readonly PrintGroup[], extras: readonly [string, string][], values: readonly ValueAsk[], ending: string): string {
+export function groupedProgram(rows: string[], source: PrintSource, groups: readonly PrintGroup[], extras: readonly ViewExtra[], values: readonly ValueAsk[], ending: string): string {
     const stages = [...rows, ...groupStages(source, groups, extras, values)];
     const sort = groups[0] === undefined ? undefined : sortOf(groups[0], values[0]);
     if (sort !== undefined) stages.push(sort);

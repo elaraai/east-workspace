@@ -310,8 +310,9 @@ export function groupWords(group: VisualGroup, source: VisualSource, m: StudioMe
  * what it groups by (`Revenue by month`, `Revenue by region and category`);
  * a combo by its first column and its first line (`Units and revenue per
  * unit by month`); a pivot by its value and both its groups (`Late
- * dispatches by region · month`); a scatter or a list by what a point or a
- * row stands for (`Customers`); records by their source (`Orders`).
+ * dispatches by region · month`); a scatter, a list or a deck by what a
+ * point, a row or a card stands for (`Customers`); records by their source
+ * (`Orders`).
  *
  * @param view - What the visual draws
  * @param source - Its source
@@ -361,6 +362,7 @@ export function visualName(view: VisualView, source: VisualSource, m: StudioMess
             break;
         }
         case "list": return items(view.value.item.field);
+        case "deck": return items(view.value.item.field);
     }
     return undefined;
 }
@@ -370,7 +372,8 @@ export function visualName(view: VisualView, source: VisualSource, m: StudioMess
  * groups by (`by week`, `by region · month`), its first value's unit (`AUD`),
  * and what it holds of how many (`7 of 46`), joined — whichever its view
  * has. A KPI, a scatter and a records table have none of the first two: a
- * KPI's unit stands beside its number, and a scatter's axes say theirs.
+ * KPI's unit stands beside its number, and a scatter's axes say theirs; a
+ * deck says what its cards are grouped by, each metric its own unit.
  *
  * @param view - What the visual draws
  * @param source - Its source
@@ -410,6 +413,7 @@ export function visualMeta(view: VisualView, source: VisualSource, m: StudioMess
             break;
         }
         case "list": unit(view.value.values[0]); break;
+        case "deck": by(view.value.group.type === "some" ? midSentence(fieldLabel(source, view.value.group.value)) : undefined); break;
         case "kpi": break;
     }
     if (shown !== undefined) parts.push(m.metaShown(shown));

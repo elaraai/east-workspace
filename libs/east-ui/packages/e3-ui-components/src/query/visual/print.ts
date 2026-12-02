@@ -57,7 +57,7 @@ type Group = PrintGroup;
 /** A period a value is measured over. */
 export type VisualPeriod = VisualValue["period"]["type"];
 
-/** The most groups a grouped program answers that draws every group: a chart never draws more (CHT-9), and says so when it cuts; nor a pivot more columns. */
+/** The most groups a grouped program answers that draws every group: a chart never draws more (CHT-9), and says so when it cuts; nor a pivot more columns, nor a deck more cards (#1879). */
 export const VISUAL_GROUP_LIMIT = 500;
 
 /** The rows a page holds: a records table's (TBL-1), and a list's items, a summary's groups of its first field and a pivot's rows. */
@@ -283,6 +283,20 @@ interface Paging {
 }
 
 /**
+ * How an extra field of a group is read from its rows (#1879): its first
+ * row's value; its latest row's, by its source's date range field — every
+ * value, where its source has none; or every value its rows hold, each once,
+ * in order.
+ */
+export type ExtraRead = "first" | "latest" | "values";
+
+/**
+ * An extra field a grouped view reads of each group: its name in the group's
+ * row, the field, and how it is read — its first row's unless given.
+ */
+export type ViewExtra = readonly [name: string, field: string, read?: ExtraRead];
+
+/**
  * What a grouped view reads: its groups — a pivot's rows, then its columns —
  * its values, its extra fields, the fields it reads, its wells that are
  * empty, whether it draws a total, and how it pages.
@@ -292,8 +306,12 @@ export interface ViewShape {
     readonly groups: readonly Group[];
     /** Its values, in the order their indexes name them. */
     readonly values: readonly VisualValue[];
-    /** Each extra field's name in a group's row, and the field its group's first row gives it: a list's caption (`c`), a scatter's split (`s`). */
-    readonly extras: readonly [string, string][];
+    /**
+     * Each extra field's name in a group's row, the field, and how it is read: a list's caption (`c`) and a scatter's
+     * split (`s`), each its group's first row's; a deck's caption (`c`) and group (`p`) the same, and its status (`t`) its
+     * item's latest row's, or every value its rows hold (#1879).
+     */
+    readonly extras: readonly ViewExtra[];
     /** Every field it reads. */
     readonly fields: readonly string[];
     /** Its wells that must hold something and hold nothing. */
@@ -402,6 +420,21 @@ export function viewShape(view: View): ViewShape | { readonly records: RecordsVi
                 paging: { levels: 1, other: false, largest: list.bar, heat: false },
             };
         }
+        case "deck": {
+            // A card an item, every one in one program as a chart's groups are — the cards a deck draws, each group's count
+            // and its largest fill all of them — its metrics, then its fill (#1879).
+            const deck = view.value;
+            const values = [...deck.values.slice(0, 4), ...(deck.fill.type === "some" ? [deck.fill.value] : [])];
+            const extras: ViewExtra[] = [
+                ...(deck.caption.type === "some" ? [["c", deck.caption.value] as const] : []),
+                ...(deck.group.type === "some" ? [["p", deck.group.value] as const] : []),
+                ...(deck.status.type === "some" ? [["t", deck.status.value, deck.read.type === "latest" ? "latest" : "values"] as const] : []),
+            ];
+            return {
+                groups: [deck.item], values, extras, fields: [deck.item.field, ...extras.map(([, f]) => f), ...values.flatMap(valueFields)],
+                empty: emptyWells([["item", deck.item]], []), total: false, heads: false,
+            };
+        }
     }
 }
 
@@ -409,7 +442,7 @@ export function viewShape(view: View): ViewShape | { readonly records: RecordsVi
  * The values a view's programs answer, in the order their indexes name them:
  * what `v0`, `v1` read — a KPI's value then its compare; a chart's series, the
  * first alone when it is split; a combo's columns then its lines; a scatter's
- * x then its y; a list's first two.
+ * x then its y; a list's first two; a deck's first four, then its fill.
  *
  * @param view - The view
  * @returns Its values; none for a records table
@@ -621,7 +654,9 @@ function pagedAsks(shape: ViewShape, paging: Paging, source: PrintSource, reads:
  * - **Totals** are their own program: a KPI's value and what it is compared
  *   with, a pie's total, a summary's total row.
  * - **A chart** draws at most {@link VISUAL_GROUP_LIMIT} groups, and says so
- *   when it cuts (CHT-9).
+ *   when it cuts (CHT-9); and so does **a deck**, a card a group, in one
+ *   program, its status read from each item's latest row, or as every value
+ *   its rows hold (#1879).
  * - **A KPI's trend** is its value along its trend field, bucketed to fit the
  *   page's window: a day up to a month, a week up to half a year, else a
  *   month — as with no window.

@@ -37,15 +37,17 @@ function visualOf(cell: Cell | undefined): Visual | undefined {
  * visual that follows it may read of its selection (CHT-8, TBL-6, LST-3).
  *
  * @param view - What the visual draws
- * @returns The fields, each once: a list's item; a summary's groups; a
- *   pivot's rows and columns; a records table's first column; a chart's
- *   category and its split, a scatter's point, a pie's slice; none for a KPI
+ * @returns The fields, each once: a list's item, and a deck's; a summary's
+ *   groups; a pivot's rows and columns; a records table's first column; a
+ *   chart's category and its split, a scatter's point, a pie's slice; none
+ *   for a KPI
  */
 export function clickFields(view: Visual["view"]): string[] {
     const fields = ((): string[] => {
         switch (view.type) {
             case "kpi": return [];
             case "list": return [view.value.item.field];
+            case "deck": return [view.value.item.field];
             case "table":
                 switch (view.value.type) {
                     case "records": return view.value.value.columns.slice(0, 1);
