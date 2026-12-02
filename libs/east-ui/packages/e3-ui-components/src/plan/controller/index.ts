@@ -104,6 +104,18 @@
  * of it runs for a Plan whose seam carries no `lazy`, nor below 480px, where
  * the narrow layout's cards walk every row a group nests.
  *
+ * Expand all left standing anew opens the windows a window at a time
+ * (`waiting`): in the click's own batch only the window the view is anchored
+ * in, and the next while the rows made below the anchor do not yet fill the
+ * view and its overscan — or the one before, while those above it do not fill
+ * the overscan — each read again before the next is looked for; every other
+ * window it holds keeps the rows it was made under until its turn, a window a
+ * task (`setTimeout`, so input is taken between), nearest the view first. A
+ * window the view comes to show, the keyboard's focus lands in, a seek goes
+ * to, or a fold or a path stepped through touches is made at once; one the
+ * driver lets go waits no more, and is made as it is read again. Collapse all
+ * ends it: every row it shows is held.
+ *
  * @packageDocumentation
  */
 
@@ -112,7 +124,7 @@ import { Plan } from "@elaraai/e3-ui/internal";
 import { getSomeorUndefined } from "@elaraai/east-ui-components";
 import type { PlanElementRefValue, PlanElementResolver } from "../context.js";
 import {
-    bodyItemKey, canvasRowsOf, deriveLinkFamily, restUi, rowIdOfKey, rowItemKey, rowKeyOf, rowKeyWords, skeletonHeight, windowSkeleton,
+    bodyItemKey, canvasRowsOf, deriveLinkFamily, drawnHeights, restUi, rowIdOfKey, rowItemKey, rowKeyOf, rowKeyWords, skeletonHeight, windowSkeleton,
     type LinkFamily, type PlanBodyItem, type PlanFocusCtx, type PlanRootValue, type PlanRowId, type PlanRowValue, type SkeletonUi,
 } from "../model.js";
 import {
@@ -247,8 +259,24 @@ export interface PlanFolds {
      * focus gathers, the selected or focused row — so it is made.
      */
     readonly through: ReadonlyMap<string, readonly string[]>;
+    /**
+     * The windows Expand all has yet to open, by the offsets of their first entries (see the module docs): each keeps the
+     * rows it was made under, its folds with them, until its turn. None outside an opening.
+     */
+    readonly waiting: ReadonlySet<number>;
     /** Moves each time any of the above does. */
     readonly version: number;
+}
+
+/**
+ * Where the view stands as Collapse all or Expand all is pressed (#1817, #1847): the outermost row of the first row in
+ * view, none at the rows' top, and how tall the view is.
+ */
+export interface PlanFoldAnchor {
+    /** The row the view keeps its place by; `undefined` at the rows' top. */
+    readonly key: RowKey | undefined;
+    /** The view's height, in pixels: `0` where it cannot be read. */
+    readonly viewPx: number;
 }
 
 /** The live region's latest message (#819). `seq` counts up, so the same
@@ -341,12 +369,23 @@ export interface PlanController {
     /**
      * Register a live reader that returns the root group or row currently first
      * in view so bulk Collapse all and Expand all keep the viewer's place
-     * (#1817).
+     * (#1817), and how tall the view is: what Expand all makes in its own click
+     * over lean rows (#1847).
      *
-     * @param reader - Returns the topmost visible root key, or `undefined` when
-     *   at the top of the canvas or nothing is in view
+     * @param reader - Returns the topmost visible root key — none at the top of
+     *   the canvas — and the view's height, or `undefined` when nothing is in view
      */
-    setFoldAnchorReader(reader: (() => RowKey | undefined) | undefined): void;
+    setFoldAnchorReader(reader: (() => PlanFoldAnchor | undefined) | undefined): void;
+    /**
+     * Reveal the deepest row `find` finds among the rows held (#1847): where that row stands beneath a folded row of a
+     * window made under the folds, the walk steps beneath it — by the row's own path — and the rows are found again,
+     * until no deeper row is found; then the row found is opened under its folded rows, as {@link revealRow} opens one.
+     * One action. A conflict's Go to, whose row may stand levels beneath a row that shows.
+     *
+     * @param find - The row sought among the rows given; `undefined` for none
+     * @returns The row revealed; `undefined` where `find` found none
+     */
+    revealFound(find: (rows: readonly PlanRowValue[]) => PlanRowValue | undefined): PlanRowValue | undefined;
     /**
      * Select events from outside the canvas (#1198) — the overlaps chip's
      * first pair, a peer the inspector's banner names: the selection replaced
@@ -527,6 +566,53 @@ const printPath = printFor(ArrayType(StringType));
 /** How many times one notification reads the windows again for the folds an action or a landing moved: each read can
  *  serve a row revealed, which opens its ancestors, which moves the folds once more. */
 const REFOLDS = 4;
+/** No window waits to be opened (#1847). */
+const NO_WAITING: ReadonlySet<number> = new Set();
+/** How many rows the canvas's frame mounts beyond each edge of the view: `VirtualRows`' own overscan, which it keeps. */
+const VIEW_OVERSCAN = 4;
+/** What a row's item key starts with: a row's key follows it. */
+const ROW_ITEM = rowItemKey("");
+/** How many deeper rows a found row is stepped beneath at most: as deep as a Plan's rows nest, and more. */
+const FOUND_STEPS = 64;
+const entryWindowsCache = new WeakMap<readonly PlanRowValue[], ReadonlyMap<string, number>>();
+/** The window each entry a paged snapshot holds stands in, by the entry's key: the first key of each row's path. */
+function entryWindowsOf(p: PlanPagingSnapshot): ReadonlyMap<string, number> {
+    let byEntry = entryWindowsCache.get(p.rows);
+    if (byEntry === undefined) {
+        const built = new Map<string, number>();
+        for (const row of p.rows) {
+            const w = p.origin.get(row.key)?.w;
+            if (w !== undefined && row.id.type === "entry" && row.id.value.path.length > 0) built.set(row.id.value.path[0]!, w);
+        }
+        entryWindowsCache.set(p.rows, built);
+        byEntry = built;
+    }
+    return byEntry;
+}
+/**
+ * Whether rows of these heights, in order from a view's top, fill it and the overscan its frame mounts below it.
+ *
+ * @param heights - The heights of the rows that draw, px
+ * @param px - The view's height
+ * @returns Whether they reach past its foot by the overscan
+ */
+function fillsView(heights: readonly number[], px: number): boolean {
+    let sum = 0;
+    for (let i = 0; i < heights.length; i++) {
+        sum += heights[i]!;
+        if (sum >= px) return heights.length - (i + 1) >= VIEW_OVERSCAN;
+    }
+    return false;
+}
+/**
+ * Test-only probe of each walk the paths stepped through are worked out by (#1847) — lets "the folds asked again over
+ * the same rows and state walk nothing" be asserted. `undefined` outside tests.
+ */
+let throughProbe: (() => void) | undefined;
+/** Install (or clear) the test probe of the walks the paths stepped through are worked out by. Test use only. */
+export function setThroughWalkProbe(fn: (() => void) | undefined): void {
+    throughProbe = fn;
+}
 /**
  * The entry and the path of the row a key names (#1847): its id's path, of an entry's row.
  *
@@ -713,8 +799,8 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
     let edgeFrom: string | undefined;
     let announce: PlanAnnouncement | null = null;
     let words: PlanWords = PLAN_WORDS;
-    // Live reader returning the root group/row currently first in view before bulk folding (#1817).
-    let readFoldAnchor: (() => RowKey | undefined) | undefined;
+    // Live reader returning the root group/row currently first in view before bulk folding (#1817), and the view's height.
+    let readFoldAnchor: (() => PlanFoldAnchor | undefined) | undefined;
     // The snapshot of the paged source's data the canvas last showed (#821, #1199).
     let pagingSnapshot: string | undefined;
     // What storage holds — compared before every write, so nothing is written
@@ -729,11 +815,22 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
     let quietStore: PlanStore | undefined;
     // What the windows of lean rows are made under (#1847): the folds as last read, and the version of them the paging
     // driver last read its windows again at.
-    let foldsHeld: PlanFolds = { wide: true, overrides: store.overrides, standing: store.standing, through: NO_THROUGH, version: 0 };
+    let foldsHeld: PlanFolds = { wide: true, overrides: store.overrides, standing: store.standing, through: NO_THROUGH, waiting: NO_WAITING, version: 0 };
     let refolded = 0;
-    // The rows asked for that stand beneath a folded row, by their keys, each with its path and the version of the folds
-    // it was first asked under: the walk steps through it until it is revealed.
-    const revealing = new Map<RowKey, { readonly path: readonly string[]; readonly at: number }>();
+    // The rows asked for that stand beneath a folded row, by their keys, each with the deepest path the walk steps beneath
+    // for it and the version of the folds it was first asked under: the walk steps through it until it is revealed. Its
+    // count of changes says the paths stepped through may have moved.
+    const revealing = new Map<RowKey, { readonly beneath: readonly string[]; readonly at: number }>();
+    let revealingMoved = 0;
+    // The paths stepped through as last worked out, and what they were worked out from: held while all of it is the same.
+    let throughHeld: {
+        readonly rows: readonly PlanRowValue[]; readonly selected: RowKey | null; readonly focus: PlanStore["ui"]["focus"];
+        readonly collapsed: ReadonlySet<RowKey>; readonly links: PlanRootValue["links"] | undefined; readonly revealing: number;
+        readonly through: ReadonlyMap<string, readonly string[]>;
+    } | undefined;
+    // Expand all opening the windows a window at a time (#1847, see the module docs): those still waiting, by their
+    // offsets; the window the view was last in, which the next is the nearest to; and the task that makes it.
+    let opening: { waiting: ReadonlySet<number>; view: number; timer: ReturnType<typeof setTimeout> | undefined } | undefined;
     // A landing's notification in progress: the windows are read again as it ends, never inside the read that landed.
     let landing = 0;
     // The links focus's family, as last derived: kept while its row and the links hold.
@@ -981,23 +1078,43 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         return value !== undefined && value.nested.type === "some" && value.nested.value.lazy.type === "some" && (options.wide?.() ?? true);
     }
 
-    /** The paths above a row, each as East prints it, beside its keys: what the walk steps through to make it. */
-    function stepsTo(path: readonly string[], into: Map<string, readonly string[]>): void {
-        for (let depth = 1; depth < path.length; depth++) {
+    /** A path and every path above it, each as East prints it, beside its keys: what the walk steps beneath. */
+    function stepsBeneath(path: readonly string[], into: Map<string, readonly string[]>): void {
+        for (let depth = 1; depth <= path.length; depth++) {
             const above = path.slice(0, depth);
             into.set(printPath(above), above);
         }
+    }
+
+    /** The paths above a row: what the walk steps through to make it. */
+    function stepsTo(path: readonly string[], into: Map<string, readonly string[]>): void {
+        stepsBeneath(path.slice(0, -1), into);
     }
 
     /**
      * The paths the walk steps beneath whatever the folds say (#1847): above each row revealed; above each row a links
      * focus gathers, wherever it stands; and above the selected row and the focused one where they stand beneath a
      * folded row, or no window made them though one holds their entry — so a fold leaves them made, as a whole build
-     * holds them.
+     * holds them. Held while the rows, the selection, the focus, the folded rows, the links and the rows asked for are
+     * the same: the wrapper asks for the folds at every window it makes, and at every revision.
      */
     function throughNow(): ReadonlyMap<string, readonly string[]> {
+        const current = rows();
+        const ui = store.ui;
+        const links = data?.links;
+        const held = throughHeld;
+        if (held !== undefined && held.rows === current && held.selected === ui.selected && held.focus === ui.focus && held.collapsed === ui.collapsed
+            && Object.is(held.links, links) && held.revealing === revealingMoved) return held.through;
+        throughProbe?.();
+        const through = throughWalked(current);
+        throughHeld = { rows: current, selected: ui.selected, focus: ui.focus, collapsed: ui.collapsed, links, revealing: revealingMoved, through };
+        return through;
+    }
+
+    /** The paths the walk steps beneath, worked out over the rows held ({@link throughNow}). */
+    function throughWalked(current: readonly PlanRowValue[]): ReadonlyMap<string, readonly string[]> {
         const out = new Map<string, readonly string[]>();
-        for (const asked of revealing.values()) stepsTo(asked.path, out);
+        for (const asked of revealing.values()) stepsBeneath(asked.beneath, out);
         const focus = store.ui.focus;
         if (focus?.kind === "links" && data !== undefined) {
             if (family === undefined || family.key !== focus.key || !Object.is(family.links, data.links)) {
@@ -1010,7 +1127,6 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         }
         const named = [store.ui.selected, focus?.key].filter((key): key is RowKey => key !== null && key !== undefined);
         if (named.length > 0) {
-            const current = rows();
             const resident = residentKeysOf(current);
             const parents = parentOfMap(current);
             for (const key of named) {
@@ -1028,9 +1144,160 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         const wide = options.wide?.() ?? true;
         const through = throughNow();
         const held = foldsHeld;
-        if (held.wide === wide && held.overrides === store.overrides && held.standing === store.standing && sameThrough(held.through, through)) return held;
-        foldsHeld = { wide, overrides: store.overrides, standing: store.standing, through, version: held.version + 1 };
+        // A row toggled, or a path stepped through, while Expand all opens the windows: the windows they stand in now.
+        if (opening !== undefined && held.standing === store.standing) openTouched(held, through);
+        const waiting = opening?.waiting ?? NO_WAITING;
+        if (held.wide === wide && held.overrides === store.overrides && held.standing === store.standing && sameThrough(held.through, through)
+            && held.waiting === waiting) return held;
+        foldsHeld = { wide, overrides: store.overrides, standing: store.standing, through, waiting, version: held.version + 1 };
         return foldsHeld;
+    }
+
+    // ── Expand all, a window at a time (#1847, see the module docs) ────────
+
+    /**
+     * Windows still waiting under Expand all made now: read again with the next read of the windows, as the folds'
+     * version moves. The opening ends with its last.
+     *
+     * @param ws - The windows, by their numbers
+     */
+    function openNow(ws: Iterable<number>): void {
+        const o = opening;
+        if (o === undefined) return;
+        const entries = paging.getSnapshot().windowEntries;
+        let next: Set<number> | undefined;
+        for (const w of ws) {
+            const at = w * entries;
+            if (!o.waiting.has(at)) continue;
+            next ??= new Set(o.waiting);
+            next.delete(at);
+        }
+        if (next === undefined) return;
+        if (next.size > 0) o.waiting = next;
+        else endOpening();
+    }
+
+    /** The opening let go: whatever still waits is made as it is read again. */
+    function endOpening(): void {
+        if (opening?.timer !== undefined) clearTimeout(opening.timer);
+        opening = undefined;
+    }
+
+    /** The windows of the rows toggled since the folds held, and of the entries whose paths stepped through moved. */
+    function openTouched(held: PlanFolds, through: ReadonlyMap<string, readonly string[]>): void {
+        const p = paging.getSnapshot();
+        const ws: number[] = [];
+        if (held.overrides !== store.overrides) {
+            for (const key of new Set([...held.overrides.keys(), ...store.overrides.keys()])) {
+                if (held.overrides.get(key) === store.overrides.get(key)) continue;
+                const w = p.origin.get(key)?.w;
+                if (w !== undefined) ws.push(w);
+            }
+        }
+        if (!sameThrough(held.through, through)) {
+            const byEntry = entryWindowsOf(p);
+            for (const [from, to] of [[held.through, through], [through, held.through]] as const) {
+                for (const [text, path] of from) {
+                    const w = to.has(text) || path[0] === undefined ? undefined : byEntry.get(path[0]);
+                    if (w !== undefined) ws.push(w);
+                }
+            }
+        }
+        if (ws.length > 0) openNow(ws);
+    }
+
+    /**
+     * Expand all left standing anew over lean rows: every window held but the one the view is anchored in waits, its rows
+     * as they were made, to be opened a window at a time. Nothing where the view's height is not known: every window is
+     * made at once, as before.
+     *
+     * @param anchored - The window of the row the view keeps its place by; none at the rows' top
+     * @param viewPx - The view's height
+     */
+    function startOpening(anchored: number | undefined, viewPx: number): void {
+        const p = paging.getSnapshot();
+        let first = anchored;
+        for (let i = 0; first === undefined && i < p.rows.length; i++) first = p.origin.get(p.rows[i]!.key)?.w;
+        if (first === undefined || viewPx <= 0) return;
+        const waiting = new Set<number>();
+        for (const o of p.origin.values()) if (o.w !== first) waiting.add(o.w * p.windowEntries);
+        if (waiting.size > 0) opening = { waiting, view: first, timer: undefined };
+    }
+
+    /**
+     * The view Expand all lands, made in its click: from the row the view keeps its place by — the rows' first, at their
+     * top — down past the view's foot and the overscan its frame mounts there, and the overscan above it. A window those
+     * reach that is still waiting is made, and read again, before the next is looked for.
+     *
+     * @param anchor - The row the view keeps its place by; none at the rows' top
+     * @param viewPx - The view's height
+     */
+    function fillView(anchor: RowKey | undefined, viewPx: number): void {
+        const dense = value !== undefined && denseOf(value);
+        const drawn = (some: readonly PlanRowValue[]) => drawnHeights(windowSkeleton(some, value?.axis.type), skeletonUi, dense, expandFocus());
+        for (let step = 0; opening !== undefined && step < REFOLDS * REFOLDS; step++) {
+            const p = paging.getSnapshot();
+            const waiting = opening.waiting;
+            const waits = (row: PlanRowValue) => {
+                const o = p.origin.get(row.key);
+                return o !== undefined && waiting.has(o.w * p.windowEntries);
+            };
+            const all = p.rows;
+            const at = anchor === undefined ? 0 : Math.max(0, all.findIndex((row) => row.key === anchor));
+            let end = at;
+            while (end < all.length && !waits(all[end]!)) end++;
+            let start = at;
+            while (start > 0 && !waits(all[start - 1]!)) start--;
+            const short = end < all.length && !fillsView(drawn(all.slice(at, end)), viewPx) ? all[end]
+                : start > 0 && drawn(all.slice(start, at)).length < VIEW_OVERSCAN ? all[start - 1] : undefined;
+            if (short === undefined) return;
+            openNow([p.origin.get(short.key)!.w]);
+            refold();
+        }
+    }
+
+    /** The keyboard's focus landing on a row of a window still waiting: that window made now. */
+    function openFocused(item: string): void {
+        if (opening === undefined || !item.startsWith(ROW_ITEM)) return;
+        const w = paging.getSnapshot().origin.get(item.slice(ROW_ITEM.length))?.w;
+        if (w !== undefined) openNow([w]);
+    }
+
+    /** A seek going to a source element in a window still waiting: that window made first. */
+    function openAtElement(element: number): void {
+        if (opening !== undefined) openNow([Math.floor(Math.max(0, element) / paging.getSnapshot().windowEntries)]);
+    }
+
+    /** The view reported (#1398): a window still waiting that it shows made now, and the next opened nearest it. */
+    function openInView(at: PlanViewport): void {
+        const o = opening;
+        if (o === undefined) return;
+        const w = at.kind === "row" ? paging.getSnapshot().origin.get(at.key)?.w : at.kind === "window" ? at.w : undefined;
+        if (w !== undefined) o.view = w;
+        openNow(at.shows ?? []);
+    }
+
+    /** The next window Expand all opens, in a task of its own: the waiting one nearest the view. */
+    function openLater(): void {
+        const o = opening;
+        if (o === undefined || o.timer !== undefined || !connected) return;
+        o.timer = setTimeout(() => {
+            o.timer = undefined;
+            if (opening !== o) return;
+            batch(() => {
+                const entries = paging.getSnapshot().windowEntries;
+                // Those the driver let go wait no more: read again, each is made as it is.
+                const gone: number[] = [];
+                let next: number | undefined;
+                for (const at of o.waiting) {
+                    const w = at / entries;
+                    if (!paging.landedAt(at)) gone.push(w);
+                    else if (next === undefined || Math.abs(w - o.view) < Math.abs(next - o.view) || (Math.abs(w - o.view) === Math.abs(next - o.view) && w > next)) next = w;
+                }
+                openNow(next === undefined ? gone : [...gone, next]);
+            });
+            openLater();
+        }, 0);
     }
 
     /**
@@ -1064,24 +1331,53 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         if (asked !== undefined) {
             // Asked through before, and the windows read since without it: no such row.
             if (refolded > asked.at) {
-                revealing.delete(key);
+                revealed(key);
                 return undefined;
             }
             return "waiting";
         }
         const path = entryPathOf(key);
         if (path === undefined || path.length < 2 || !entriesOf(rows()).has(path[0]!)) return undefined;
-        revealing.set(key, { path, at: foldsNow().version });
+        revealing.set(key, { beneath: path.slice(0, -1), at: foldsNow().version });
+        revealingMoved += 1;
         refold();
         if (landing > 0) return "waiting";
         const made = rows().find((r) => r.key === key);
-        if (made === undefined) revealing.delete(key);
+        if (made === undefined) revealed(key);
         return made;
     }
 
     /** A row revealed: the walk need step through its path no more, its ancestors open (#1847). */
     function revealed(key: RowKey): void {
-        revealing.delete(key);
+        if (revealing.delete(key)) revealingMoved += 1;
+    }
+
+    /**
+     * The deepest row `find` finds, the rows beneath each row it finds made until it finds none deeper (#1847): the walk
+     * steps beneath the row found, by its own path, and the rows are found again. Where the rows are made under no folds
+     * the first row found is the one.
+     *
+     * @param find - The row sought among the rows given
+     * @returns The row; `undefined` where none is found
+     */
+    function foundDeepest(find: (rows: readonly PlanRowValue[]) => PlanRowValue | undefined): PlanRowValue | undefined {
+        let row = find(rows());
+        const stepped: RowKey[] = [];
+        for (let step = 0; row !== undefined && lazyRows() && landing === 0 && step < FOUND_STEPS; step++) {
+            const path = entryPathOf(row.key);
+            if (path === undefined) break;
+            revealing.set(row.key, { beneath: path, at: foldsNow().version });
+            revealingMoved += 1;
+            stepped.push(row.key);
+            refold();
+            const deeper = find(rows());
+            const depth = deeper === undefined ? undefined : entryPathOf(deeper.key)?.length;
+            if (deeper === undefined || depth === undefined || depth <= path.length) break;
+            row = deeper;
+        }
+        // Each row found stood beneath a folded row or above the one sought: opened as the one sought is revealed.
+        for (const key of stepped) revealed(key);
+        return row;
     }
 
     /** The canvas's rows — inline, or the resident paged ones. Read through
@@ -1323,6 +1619,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
                 const seen = paging.seenAt(req.key);
                 if (seen !== undefined) {
                     focusRequest = { ...req, phase: "opening" };
+                    openNow([seen.w]);
                     paging.openAt(seen.w * paging.getSnapshot().windowEntries, seen.block);
                     return;
                 }
@@ -1346,6 +1643,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
                             return;
                         }
                         focusRequest = { ...req, phase: "opening" };
+                        openAtElement(range.row);
                         paging.jumpToElement(range.row);
                         serveFocus();
                     }),
@@ -1369,6 +1667,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         if (goal === undefined || reading === undefined || !sameNarrowing(reading, goal.narrowing)) return;
         rowGoal = undefined;
         searchRequest = { key: goal.key, row: goal.row };
+        openAtElement(goal.row);
         paging.jumpToElement(goal.row);
     }
 
@@ -1404,6 +1703,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         // the search's row once that window lands.
         jump: (row) => batch(() => {
             const seq = ++searchJump;
+            openAtElement(row);
             paging.jumpToElement(row);
             if (seek.keyAt(row) !== undefined) requestSearch(row);
             else void seek.listRange(row, 1).then(() => batch(() => {
@@ -1534,23 +1834,43 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
                 if (keys.length === 0) return;
                 // Anchor on the first group/row in view before folding so
                 // Collapse all and Expand all keep the viewer's place (#1817).
-                const anchorKey = readFoldAnchor?.();
+                const view = readFoldAnchor?.();
+                const anchorKey = view?.key;
                 const anchorOrigin = anchorKey === undefined
                     ? undefined
                     : paging.getSnapshot().origin.get(anchorKey) ?? paging.seenAt(anchorKey);
+                const was = store.standing;
                 step({ t: "groups.set", keys, collapsed });
                 persistToggles();
+                // Expand all left standing anew over lean rows opens the windows a window at a time: those the view lands
+                // on now, the rest a task each (#1847). Collapse all holds every row it shows: each window made at once.
+                endOpening();
+                if (!collapsed && was !== false && lazyRows() && view !== undefined) startOpening(anchorOrigin?.w, view.viewPx);
                 // What now stands made again under it, before the heights follow (#1847).
                 refold();
+                if (opening !== undefined && view !== undefined) fillView(anchorKey, view.viewPx);
                 syncHeights(anchorOrigin);
                 if (anchorKey !== undefined) {
                     navSeq += 1;
                     scroll = { ...scroll, owner: "nav", nav: { key: rowItemKey(anchorKey), align: "start", seq: navSeq } };
                 }
             });
+            openLater();
         },
         setFoldAnchorReader(reader) {
             readFoldAnchor = reader;
+        },
+        revealFound(find) {
+            return batch(() => {
+                const row = foundDeepest(find);
+                if (row === undefined) return undefined;
+                reveal(row, new Map(rows().map((r) => [r.key, r])));
+                revealed(row.key);
+                persistToggles();
+                refold();
+                syncHeights();
+                return row;
+            });
         },
         selectEvents(keys, row) {
             batch(() => {
@@ -1601,6 +1921,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         focusItem(key, align) {
             batch(() => {
                 focusMoved(key);
+                openFocused(key);
                 navSeq += 1;
                 nav = { active: key, request: { key, seq: navSeq } };
                 if (align !== undefined) scroll = { ...scroll, owner: "nav", nav: { key, align, seq: navSeq } };
@@ -1616,6 +1937,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
             if (nav.active === key) return;
             batch(() => {
                 focusMoved(key);
+                openFocused(key);
                 nav = { ...nav, active: key };
             });
         },
@@ -1680,7 +2002,10 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
                 heldReport = { at, scrolling };
                 return;
             }
-            batch(() => paging.reportViewport(at, scrolling));
+            batch(() => {
+                paging.reportViewport(at, scrolling);
+                openInView(at);
+            });
         },
         setKeepLoaded(keep) {
             batch(() => paging.setKeepLoaded(keep));
@@ -1691,6 +2016,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
                 const element = edge === "first" ? 0 : total === undefined ? undefined : Math.max(0, total - 1);
                 if (element === undefined) return;
                 edgeFrom = from;
+                openAtElement(element);
                 paging.standTo(element);
             });
         },
@@ -1880,8 +2206,14 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
             // Each move of the canvas's own window — a key, the brush, the date navigator — kept as it lands (#813).
             const stopWindow = options.windowHold?.subscribe(persistWindow);
             batch(() => syncBound());
+            // An opening of Expand all goes on while the canvas listens (#1847).
+            openLater();
             return () => {
                 connected = false;
+                if (opening?.timer !== undefined) {
+                    clearTimeout(opening.timer);
+                    opening.timer = undefined;
+                }
                 stopUi?.();
                 stopWindow?.();
                 paging.disconnect();

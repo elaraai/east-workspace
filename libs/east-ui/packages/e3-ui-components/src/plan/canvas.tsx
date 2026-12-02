@@ -147,7 +147,7 @@ import type { PlanTransport } from "./shell/transport.js";
 import { retryPeriod, type PagedLoading } from "../shared/loading.js";
 import {
     createPlanController, declaredCollapsedOf, declaredGrainOf, denseOf, elementRowsOf,
-    type PlanReconcileModel, type PlanSnapshot,
+    type PlanController, type PlanFoldAnchor, type PlanReconcileModel, type PlanSnapshot,
 } from "./controller/index.js";
 import { planRowKeys } from "./controller/seek.js";
 import { PlanControllerContext, useControllerSelector } from "./controller/react.js";
@@ -360,6 +360,16 @@ export function setPlanRootRenderProbe(fn: (() => void) | undefined): void {
     planRootRenderProbe = fn;
 }
 
+/**
+ * Test-only probe of the controller each canvas mounts with — lets a controller's action be asked of a mounted Plan
+ * whose way to it a fixture cannot build cheaply (a conflict's Go to, #1847). `undefined` outside tests.
+ */
+let planControllerProbe: ((controller: PlanController) => void) | undefined;
+/** Install (or clear) the test probe of each canvas's controller. Test use only. */
+export function setPlanControllerProbe(fn: ((controller: PlanController) => void) | undefined): void {
+    planControllerProbe = fn;
+}
+
 /** What {@link usePlanCanvas} reads. */
 export interface PlanCanvasArgs {
     /** The Plan root value. */
@@ -459,6 +469,7 @@ export function usePlanCanvas({
         windowHold,
         wide: () => wideNow.current,
     }));
+    useLayoutEffect(() => { planControllerProbe?.(controller); }, [controller]);
     // What the live region speaks in (#820) — handed over before anything can
     // be said.
     useLayoutEffect(() => { controller.setWords(words); }, [controller, words]);
@@ -843,7 +854,9 @@ export function usePlanCanvas({
     // signal is the CONTAINER the body renders in, never the viewport).
     const focusBodyRef = useRef<HTMLDivElement | null>(null);
     const narrow = useContainerBelow(focusBodyRef, PLAN_NARROW_BELOW);
-    wideNow.current = !narrow;
+    // The layout the controller reads, set as the render that lays it out commits — before the windows are read again for
+    // it below — so a render React throws away moves nothing. Its first render reads `true`, as the hook's first answer is.
+    useLayoutEffect(() => { wideNow.current = !narrow; }, [narrow]);
     // A change of layout over lean rows made a level at a time (#1847): its windows read again, made whole under the other
     // — every row for the narrow layout's cards, those under the folds for the wide one. Nothing for any other Plan.
     const lazySeam = nestedSeamOf(data)?.lazy.type === "some";
@@ -1842,11 +1855,19 @@ export function usePlanCanvas({
         // A conflict's Go to: the row its path leads to among the canvas's rows (#1438) opened under its folded rows and
         // selected — a crew's, below its works' — the window moved over the instant its path names where it shows
         // another, as many buckets as it shows with the instant's in their middle, and the cell holding the instant
-        // focused as the row draws in it, as a zoom's landing focuses it.
-        const place = path === undefined ? undefined : conflictPlaceOf(indexRef.current?.rows ?? [], issue.entry, path);
-        const row = place?.rows[place.rows.length - 1] ?? rowOfIssueNow.current(issue);
+        // focused as the row draws in it, as a zoom's landing focuses it. Over windows made under the folds (#1847) the row
+        // may stand levels beneath a row that shows: the rows beneath each row found are made, and the place found again,
+        // until it is found no deeper — in the controller's one action, over the rows it holds, those the viewer hides left
+        // out as the canvas leaves them out.
+        const last: { place: ReturnType<typeof conflictPlaceOf> } = { place: undefined };
+        const found = path === undefined ? undefined : controller.revealFound((held) => {
+            last.place = conflictPlaceOf(rowsHidden === undefined ? held : held.filter((one) => !hidesRow(rowsHidden, one.id)), issue.entry, path);
+            return last.place?.rows[last.place.rows.length - 1];
+        });
+        const place = last.place;
+        const row = found ?? rowOfIssueNow.current(issue);
         if (row === undefined) return;
-        controller.revealRow(row.key);
+        if (found === undefined) controller.revealRow(row.key);
         const shown = scaleNow.current;
         if (place !== undefined && place.at !== undefined && shown !== undefined && shown.kind === "time" && shown.resolution !== undefined) {
             const at = timeInstant(place.at);
@@ -1860,9 +1881,11 @@ export function usePlanCanvas({
             return;
         }
         controller.focusItem(rowItemKey(row.key), "auto");
-    }, [history, kindSessions, askField, selectEvents, controller, typingStore]);
+    }, [history, kindSessions, askField, selectEvents, controller, typingStore, rowsHidden]);
     // A conflict below its entry's row named by the rows down to it — `Works 10001 / Crew 1`, never the crew's key —
-    // then any steps below them, in words; an event kind's as its banners name it.
+    // then any steps below them, in words; an event kind's as its banners name it. Named as the popover draws, from the
+    // rows the canvas holds: over windows made under the folds (#1847), a row standing beneath a folded row is not held
+    // until Go to makes it, and the steps from the deepest row held are named by the path's own words until then.
     const conflictItem = useCallback((issue: EditIssue, path: PatchPath, steps: readonly string[]) => {
         const source = history.sourceOf(issue);
         if (source === undefined || kindSessions.some((s) => stringEqual(s.key, source))) return undefined;
@@ -1944,7 +1967,7 @@ export function usePlanCanvas({
     const viewportRef = useRef<RowsViewport | null>(null);
     const onViewport = useCallback((vp: RowsViewport | null) => { viewportRef.current = vp; }, []);
     // Resolve the outermost root group/row currently first in view before bulk Collapse all / Expand all (#1817).
-    const readFoldAnchorRef = useRef<() => RowKey | undefined>(() => undefined);
+    const readFoldAnchorRef = useRef<() => PlanFoldAnchor | undefined>(() => undefined);
     readFoldAnchorRef.current = () => {
         if (narrow || body.items.length === 0) return undefined;
         let rawOffset: number;
@@ -1962,7 +1985,8 @@ export function usePlanCanvas({
             viewHeight = isWindowTarget(scroller) ? scroller.innerHeight : scroller.clientHeight;
         }
         // Still at (or above) the rows' top: item 0 stays first in view without scrolling any page header away.
-        if (rawOffset <= 0) return undefined;
+        const top: PlanFoldAnchor = { key: undefined, viewPx: viewHeight };
+        if (rawOffset <= 0) return top;
         let y = 0;
         let firstIndex = -1;
         for (let i = 0; i < body.items.length; i++) {
@@ -1994,7 +2018,7 @@ export function usePlanCanvas({
             root = parent;
             steps += 1;
         }
-        return root.key;
+        return { key: root.key, viewPx: viewHeight };
     };
     useLayoutEffect(() => {
         controller.setFoldAnchorReader(() => readFoldAnchorRef.current());

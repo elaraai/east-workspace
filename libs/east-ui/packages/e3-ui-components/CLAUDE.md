@@ -2225,24 +2225,44 @@ window through the seam with what it read:
   action's batch is seen by the windows that batch reads again, before the
   heights are synced (the controller's `refold`), so the commit that first
   shows a row holds its chevron and its count. A window asked again after
-  Collapse all or Expand all is made whole; after a toggle of a row it holds,
+  Collapse all is made whole. Expand all makes in its own click only the
+  window the view lands on — the anchor's, and the next while the rows made
+  below the anchor do not fill the view and its overscan (the controller's
+  `fillView`) — and the rest one a task, nearest the view first (`openLater`);
+  one the view is scrolled to, or a focus, seek or jump goes into, is made at
+  once. Until its turn a window is handed on as it was made, its folds with it
+  (`PlanFolds.waiting`, whose shrinking moves the version, so the revision
+  moves for each make). After a toggle of a row it holds,
   or a path stepped through or let go, it makes the rows of the entries they
   stand in again alone, put where theirs stood (`nestedGrafted`), every other
   entry's rows the objects they were — a graft, which the event kinds' join
   joins whole, its rows having changed places; and a moved path it holds no
   row at moves the rows it holds above it (`nestedRefillPlan`'s `lazy`). A row
-  asked for that no window made — a conflict's Go to, the selected events'
-  row, a bound `ui` state's focus — is stepped through (`folds.through`, the
-  controller's `throughTo`) and gone to once the windows read again hold it;
-  so are the rows a links focus gathers, and the selected and the focused row
-  while a fold stands above them. What is known to differ from a whole build,
-  and holds: a window let go by the paging driver keeps the heights of the
-  rows it held, so after Expand all a band standing for it is as tall as it
-  was until it is read again; a row's problems (another axis's instants, a
-  repeated id) are found once the row above it is first opened; and below
-  480px the phone's cards, which walk every row a group nests, ask the seam's
-  `rows`, as before — a change between the two layouts makes a window whole
-  again. `plan/frame/plan-nested-lazy.dom.test.tsx` mounts each script twice,
+  asked for that no window made — the selected events' row, a bound `ui`
+  state's focus — is stepped through (`folds.through`, the controller's
+  `throughTo`) and gone to once the windows read again hold it; so are the
+  rows a links focus gathers, and the selected and the focused row while a
+  fold stands above them. A conflict's Go to finds its row among the rows
+  held, and while the row found leads deeper down the conflict's path, steps
+  the walk beneath it by that row's own path and finds again, in one action
+  (`revealFound`); a conflict's name is found among the rows held as its
+  popover draws, so past the deepest row held it names the path's steps in
+  their own words. What is known to differ from a whole build, and holds: a
+  window let go by the paging driver keeps the heights of the rows it held,
+  so after Expand all a band standing for it is as tall as it was until it is
+  read again. A row's problems (another axis's instants, a repeated id) are
+  found once the row above it is first opened. Below 480px the phone's cards,
+  which walk every row a group nests, ask the seam's `rows`, as before — a
+  change between the two layouts makes a window whole again. A library card,
+  an Events or a Backlog card drags once a row that takes it is held — shown,
+  or directly beneath a row that shows (`takesCards`, `takesEvents`,
+  `patchKinds`) — where with every group folded a whole build let it drag
+  with nowhere to drop it. The event kinds count toward their cap the events
+  of the rows held, which are fewer. A links focus's "Other rows" band counts
+  the other rows held. An issue's or a warning's Go to that names an event and
+  no row (`selectEvents` with no row) opens the event's row only where a
+  window holds it and its events are read, as before; beneath folds the row
+  is not held. `plan/frame/plan-nested-lazy.dom.test.tsx` mounts each script twice,
   as the Plan is and with the wrapper making every row (`setNestedEveryRow`),
   and holds the two to drawing the same at every step, in the click's own
   commit and once its reads have landed.

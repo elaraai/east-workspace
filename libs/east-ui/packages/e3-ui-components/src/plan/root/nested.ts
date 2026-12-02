@@ -1810,6 +1810,9 @@ export interface PlanNestedPaged {
     /** The folds its rows were made under, as the seam's `lazy` takes them (#1847); `undefined` where the seam's `rows` made
      *  every row. */
     readonly folds: PlanNestedFoldsValue | undefined;
+    /** Whether it waits for Expand all to open it (#1847): its rows those it was made under, `folds` the folds it was made
+     *  under, not the page's now. */
+    readonly waiting: boolean;
 }
 
 /**
@@ -1926,7 +1929,9 @@ function foldedEntries(kept: NestedKept, was: PlanFolds, now: PlanFolds): Readon
  * reads again), each window kept with the folds it was made under, and the
  * folds' version named in the revision. Asked again under the same of
  * everything else: Collapse all or Expand all left standing anew makes it whole
- * under them; a row toggled that it holds, or a path the walk steps beneath,
+ * under them — but a window Expand all has yet to open ({@link PlanFolds}'
+ * `waiting`), which is handed on as it was made, its folds with it, until the
+ * folds no longer name it; a row toggled that it holds, or a path the walk steps beneath,
  * makes the rows of the entries they stand in again alone, put where theirs
  * stood ({@link nestedGrafted}), every other entry's rows the objects they were
  * — a graft, which is no refill: rows change places, and the event kinds' join
@@ -1966,8 +1971,9 @@ export function usePlanNestedRoot(value: PlanRootValue, data: PlanRootValue, lea
     const wrapped = usePagedWrapper(paged, { lead, seam, seams, rows, version: drafted.version, whole, picked, pick, folds }, (_source, latest) => {
         // Each window made, by its offset and size, the one asked last at the end: dropped with the wrapper.
         const kept = new Map<string, NestedKept>();
-        // Whether a refill that threw has been said: once a wrapper, however many windows it throws for.
+        // Whether a refill that threw has been said: once a wrapper, however many windows it throws for — and a graft's.
         let saidThrown = false;
+        let saidGraftThrown = false;
         // The windows the reader says it holds, by their offsets: kept while it names them.
         let reading = NONE_HELD;
         const keep = (at: string, window: NestedKept): void => {
@@ -1993,8 +1999,13 @@ export function usePlanNestedRoot(value: PlanRootValue, data: PlanRootValue, lea
                 const now = l.lead;
                 const nested = l.seam;
                 const lazy = underFolds(l);
+                // The folds a window was made under while it waits for Expand all to open it (#1847): none for any other.
+                let waitsUnder: PlanFolds | undefined;
                 const handed = (how: PlanNestedPagedHow, built: number, blocks: readonly PlanWireBlock[], grafted: readonly string[] = NO_ENTRIES) => {
-                    pagedProbe?.({ offset, limit, how, built, blocks, seam: nested, lead: now, rows: l.rows, grafted, folds: lazy?.value });
+                    pagedProbe?.({
+                        offset, limit, how, built, blocks, seam: nested, lead: now, rows: l.rows, grafted,
+                        folds: waitsUnder !== undefined ? foldsValueOf(waitsUnder) : lazy?.value, waiting: waitsUnder !== undefined,
+                    });
                     // A window of lean rows carries no entry: none of them is a row whole, and an edit reads its row whole by key.
                     return some({ rows: blocks as PlanWireBlock[], entries: [] });
                 };
@@ -2028,14 +2039,25 @@ export function usePlanNestedRoot(value: PlanRootValue, data: PlanRootValue, lea
                 // and with the cells as they stand — what moved in the cells since it was made then made again over them.
                 let grafted = NO_ENTRIES;
                 let graftBuilt = 0;
+                // Expand all opening the windows a window at a time: one still waiting keeps the rows it was made under, its
+                // folds with them, until its turn — made whole once it waits no more.
                 if (lazy !== undefined && held.folds !== undefined && held.folds !== lazy.folds) {
-                    if (held.folds.standing !== lazy.folds.standing) return madeWhole();
-                    const entries = foldedEntries(held, held.folds, lazy.folds);
+                    if (held.folds.standing !== lazy.folds.standing) {
+                        if (!lazy.folds.waiting.has(Number(offset))) return madeWhole();
+                        waitsUnder = held.folds;
+                    }
+                    const entries = waitsUnder !== undefined ? NONE_HELD : foldedEntries(held, held.folds, lazy.folds);
                     if (entries.size > 0) {
                         let read;
                         try {
                             read = lazy.lazy.rows(offset, limit, now.cells, l.rows, now.shading, lazy.value, new SortedSet([...entries], compareString));
-                        } catch {
+                        } catch (error) {
+                            // As a refill that throws: the whole build says it as it would have, and that the rows a fold
+                            // moved were made whole instead is said once a wrapper, however many windows it throws for.
+                            if (!saidGraftThrown) {
+                                saidGraftThrown = true;
+                                console.error("[Plan] the rows a fold moved could not be made again alone, so their window is made whole:", error);
+                            }
                             return madeWhole();
                         }
                         if (read.type !== "some") return none;
@@ -2044,7 +2066,7 @@ export function usePlanNestedRoot(value: PlanRootValue, data: PlanRootValue, lea
                         grafted = [...entries];
                         graftBuilt = rowsIn(read.value);
                         held = { ...held, blocks, index: blocks === held.blocks ? held.index : undefined, folds: lazy.folds };
-                    } else held = { ...held, folds: lazy.folds };
+                    } else if (waitsUnder === undefined) held = { ...held, folds: lazy.folds };
                 }
                 const how = (other: PlanNestedPagedHow): PlanNestedPagedHow => (grafted.length > 0 ? "grafted" : other);
                 // Every step from the read it was made at to this one, as the reader kept them: the leads between that the

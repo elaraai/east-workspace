@@ -35,6 +35,9 @@ import { Data, Plan, Record, Schedule } from "@elaraai/e3-ui/internal";
 import e3 from "@elaraai/e3";
 import { rowKeyOf, type PlanWireBlock } from "../model.js";
 import { setNestedEveryRow, setNestedPagedProbe, type PlanNestedPaged } from "../root/nested.js";
+import { setPlanControllerProbe } from "../canvas.js";
+import { setThroughWalkProbe, type PlanController } from "../controller/index.js";
+import { conflictPlaceOf } from "../use-plan-editing.js";
 import { emulateWindowScroll, scrollStopped } from "../window-scroll.test-utils.js";
 import { act, elementKey, entry, horizonLaidOut, planHarness, ribbonWidth, rowAt, settle, slot } from "./harness.test-utils.js";
 
@@ -71,10 +74,10 @@ function shares(seed: number): ValueTypeOf<typeof Hall>["occupancy"] {
     return new Map(Array.from({ length: SPAN_DAYS }, (_x, d) => [new Date(SPAN_FROM + d * DAY), ((seed * 37 + d * 11) % 100) as number] as const)) as never;
 }
 
-/** Three halls, every one folded as it declares: two lines each, three presses a line, three steps a press. */
-function halls(): ValueTypeOf<typeof Halls> {
+/** Three halls — or as many as asked — every one folded as it declares: two lines each, three presses a line, three steps a press. */
+function halls(count = HALLS): ValueTypeOf<typeof Halls> {
     const out = new Map<string, ValueTypeOf<typeof Hall>>();
-    for (let h = 0; h < HALLS; h++) {
+    for (let h = 0; h < count; h++) {
         const lines = new Map<string, ValueTypeOf<typeof Line>>();
         for (let l = 0; l < LINES; l++) {
             const presses = new Map<string, ValueTypeOf<typeof Press>>();
@@ -135,7 +138,33 @@ export const lazyJobs = e3.record("lazy_jobs", Jobs, {
     mutations: (mutation) => ({ patch: mutation.patch() }),
 });
 
-const h = planHarness({ "plan/nested-lazy": { lazyHalls, lazyJobs } });
+/**
+ * Halls enough that a window of sixteen, opened, is more rows than an unbounded frame draws whole (it draws those in
+ * view past 400), and three windows of them.
+ */
+const MANY_HALLS = 40;
+export const lazyHallsMany = e3.record("lazy_halls_many", Halls, {
+    initial: halls(MANY_HALLS),
+    indexes: (index) => ({
+        lazy_halls_many_by_name: index.on(["name"]),
+        lazy_halls_many_in_time: index.nestedSeries({
+            collections: {
+                occupancy: index.nestedSeries.values(),
+                lines: index.nestedSeries.rows({
+                    occupancy: index.nestedSeries.values(),
+                    rows: index.nestedSeries.rows({
+                        utilisation: index.nestedSeries.values(),
+                        landing: index.nestedSeries.rows({ steps: index.nestedSeries.rows({}) }),
+                    }),
+                }),
+            },
+            tile: "day",
+            summary: ["week", "month"],
+        }),
+    }),
+});
+
+const h = planHarness({ "plan/nested-lazy": { lazyHalls, lazyJobs, lazyHallsMany } });
 
 // ── The pages ────────────────────────────────────────────────────────────────
 
@@ -163,17 +192,23 @@ const LINK_TO = { row: STEP_ROW(2, 1, 2, "fold"), run: elementKey("job", jobKey(
  * share; a press's steps beneath its landing, the jobs' marks on them. With `links`, a step of the first hall's linked
  * to one of the last's; with `ui`, its interaction state bound under that key; with `section`, its halls under a
  * section's header, which makes no walk; with `pinned`, its presses drawn as charts, the first line's first pinned, and
- * no jobs.
+ * no jobs; with `many`, the works of {@link MANY_HALLS} halls, with no jobs; with `entries`, that many halls a window.
  */
-const pageOf = (more: { readonly links?: boolean; readonly ui?: string; readonly section?: boolean; readonly pinned?: boolean } = {}) => ({
+const pageOf = (more: {
+    readonly links?: boolean; readonly ui?: string; readonly section?: boolean; readonly pinned?: boolean; readonly many?: boolean;
+    readonly entries?: number;
+} = {}) => ({
     fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
         const record = $.let(Record.bind(lazyJobs, ["patch"]));
         const entries = $.let(Data.bindPaged(lazyJobs));
         const rows = {
-            source: Data.bindPaged(lazyHalls, { indexes: ["lazy_halls_by_name", "lazy_halls_in_time"] }),
+            source: more.many === true
+                ? Data.bindPaged(lazyHallsMany, { indexes: ["lazy_halls_many_by_name", "lazy_halls_many_in_time"] })
+                : Data.bindPaged(lazyHalls, { indexes: ["lazy_halls_by_name", "lazy_halls_in_time"] }),
             fields: { name: { label: "Hall" } },
         };
-        const slice = $.let(more.pinned === true ? Slice.bindRecords("plan.nested.lazy.pinned", { rows }) : Slice.bindRecords("plan.nested.lazy", {
+        const jobless = more.pinned === true || more.many === true;
+        const slice = $.let(jobless ? Slice.bindRecords(more.many === true ? "plan.nested.lazy.many" : "plan.nested.lazy.pinned", { rows }) : Slice.bindRecords("plan.nested.lazy", {
             rows,
             job: {
                 source: Data.bindPaged(lazyJobs, { indexes: ["lazy_jobs_by_time", "lazy_jobs_by_press_week", "lazy_jobs_by_press_day"] }),
@@ -203,9 +238,9 @@ const pageOf = (more: { readonly links?: boolean; readonly ui?: string; readonly
         return Plan({
             axis: Plan.axis({ window: { min: FIRST, max: LAST }, resolution: "day", resolutions: ["day", "week"] }),
             slice: { slice },
-            paging: { entries: 2 },
+            paging: { entries: more.entries ?? 2 },
             series: [more.section === true ? Plan.series.section(Hall, { key: "works", title: "Works" }, [hallSeries]) : hallSeries],
-            ...(more.pinned === true ? {} : {
+            ...(jobless ? {} : {
                 events: {
                     job: Schedule.events(record, {
                         name: "Job", icon: "list-check", draw: "marks", title: "title", start: "start", end: "end",
@@ -580,4 +615,172 @@ describe("a lean Plan's windows hold the rows that show (#1847)", () => {
         expect(parted(lazy.draws, twin.draws)).toEqual([]);
         expect(lazy.draws[0]!.some((line) => line.startsWith(`r:${keyOf(entry("presses", hallKey(0), lineKey(0, 0), pressKey(0, 0, 0)))}`))).toBe(true);
     }, 900_000);
+
+    test("Expand all makes in its click only the window the view lands on, the rest a window a task, nearest the view first, and once the last lands draws as the twin", async () => {
+        onTestFinished(emulateWindowScroll());
+        const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        onTestFinished(() => errors.mockRestore());
+        const lazy = await opened(false, "lazy-opening");
+        const twin = await opened(true, "twin-opening");
+        // The click's own commit draws what the twin's draws: every row the view and its overscan mount.
+        expect(lazy.first.length).toBeGreaterThan(0);
+        expect(lazy.first).toEqual(twin.first);
+        // In the click, the window the view is at the top of alone; then one a task, nearest the view first.
+        const made = madeIn(lazy.handed);
+        expect(made.map(({ phase, offset }) => [phase, offset])).toEqual([["click", "0"], ["later", "16"], ["later", "32"]]);
+        expect(new Set(made.map(({ turn }) => turn)).size).toBe(3);
+        // Every window handed on is the lean build under the folds it says it was made under: a waiting one, its own.
+        expect(lazy.handed.filter((one) => one.whole !== true).map((one) => `${one.phase}: ${one.paged.how} ${one.paged.offset}`)).toEqual([]);
+        expect(lazy.handed.some((one) => one.phase === "click" && one.paged.waiting)).toBe(true);
+        // Once the last has landed: every row the twin holds, in its order, and what the view draws at the top and at the foot.
+        expect(lazy.keys).toEqual(twin.keys);
+        expect(parted(lazy.ends, twin.ends)).toEqual([]);
+    }, 900_000);
+
+    test("a window still waiting that the view is scrolled to is made at once, before its turn", async () => {
+        onTestFinished(emulateWindowScroll());
+        const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        onTestFinished(() => errors.mockRestore());
+        const lazy = await opened(false, "lazy-scrolled", () => { window.scrollTo({ top: 100_000 }); });
+        const twin = await opened(true, "twin-scrolled", () => { window.scrollTo({ top: 100_000 }); });
+        // The last halls' window, its turn the second task's, made as the view reaches it; the one between after.
+        const made = madeIn(lazy.handed);
+        expect(made.map(({ phase, offset }) => [phase, offset])).toEqual([["click", "0"], ["scroll", "32"], ["later", "16"]]);
+        expect(new Set(made.map(({ turn }) => turn)).size).toBe(3);
+        expect(lazy.keys).toEqual(twin.keys);
+        expect(parted(lazy.ends, twin.ends)).toEqual([]);
+    }, 900_000);
+
+    test("a conflict's Go to, its row a press beneath a folded hall and line: the rows beneath each row found made until none deeper, the press revealed as in the twin", async () => {
+        onTestFinished(emulateWindowScroll());
+        tallPage();
+        const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        onTestFinished(() => errors.mockRestore());
+        const press = entry("presses", hallKey(1), lineKey(1, 0), pressKey(1, 0, 0));
+        // The press's capacity, as a conflict's path into its hall's draft names it: no middle level derives from beneath.
+        const path = [
+            { kind: "field", name: "lines" }, { kind: "key", key: lineKey(1, 0) }, { kind: "field", name: "rows" }, { kind: "key", key: pressKey(1, 0, 0) },
+            { kind: "field", name: "capacity" },
+        ] as unknown as Parameters<typeof conflictPlaceOf>[2];
+        const goTo = async (twin: boolean, key: string) => {
+            const seen: PlanController[] = [];
+            setPlanControllerProbe((controller) => { seen.push(controller); });
+            onTestFinished(() => setPlanControllerProbe(undefined));
+            let found: string | undefined;
+            const step: Step = {
+                name: "go to the conflict",
+                act: () => { found = seen.at(-1)!.revealFound((rows) => conflictPlaceOf(rows, hallKey(1), path)?.rows.at(-1))?.key; },
+            };
+            const done = await run(twin, pageOf(), [step], key);
+            done.view.unmount();
+            return { found, draws: done.draws };
+        };
+        const lazy = await goTo(false, "lazy-conflict");
+        const twin = await goTo(true, "twin-conflict");
+        expect(lazy.found).toBe(keyOf(press));
+        expect(twin.found).toBe(keyOf(press));
+        // In the click's own commit and once landed, as the twin draws it: the press shown, its hall and line opened.
+        expect(parted(lazy.draws, twin.draws)).toEqual([]);
+        expect(lazy.draws[1]!.some((line) => line.startsWith(`r:${keyOf(press)}`))).toBe(true);
+    }, 900_000);
+
+    test("the paths stepped through are worked out once for what they read, however often the windows' revisions and pages ask the folds", async () => {
+        onTestFinished(emulateWindowScroll());
+        tallPage();
+        const seen: PlanController[] = [];
+        setPlanControllerProbe((controller) => { seen.push(controller); });
+        onTestFinished(() => setPlanControllerProbe(undefined));
+        let walks = 0;
+        setThroughWalkProbe(() => { walks += 1; });
+        onTestFinished(() => setThroughWalkProbe(undefined));
+        const { view } = await run(false, pageOf(), [], "lazy-walks");
+        const controller = seen.at(-1)!;
+        let handed = 0;
+        setNestedPagedProbe(() => { handed += 1; });
+        onTestFinished(() => setNestedPagedProbe(undefined));
+        walks = 0;
+        // A line beneath its folded hall selected: one walk for the selection, which steps beneath the hall; one for the
+        // rows that made — though every window's revision and page asked the folds again, and the action itself twice.
+        act(() => { controller.dispatch({ t: "row.select", key: keyOf(entry("lines", hallKey(0), lineKey(0, 1))) }); });
+        expect(handed).toBeGreaterThan(0);
+        expect(walks).toBe(2);
+        // Asked twice more, as a revision and its page ask: the same answer, and no walk.
+        const first = controller.folds();
+        const second = controller.folds();
+        expect(walks).toBe(2);
+        expect(Object.is(first, second)).toBe(true);
+        view.unmount();
+    }, 900_000);
 });
+
+/**
+ * A window handed on while Expand all opened them: by the phase it was handed in, the turn of the event loop — the
+ * task, up to its microtasks — and whether it is the lean build under the folds it names.
+ */
+interface Opening { readonly phase: string; readonly turn: number; readonly paged: PlanNestedPaged; readonly whole: boolean | undefined }
+
+/** Each window made under Expand all — made whole, not waiting — the first time: its phase, its offset and its turn. */
+function madeIn(handed: readonly Opening[]): { phase: string; offset: string; turn: number }[] {
+    const out: { phase: string; offset: string; turn: number }[] = [];
+    for (const one of handed) {
+        if (one.phase === "rest" || one.paged.waiting || one.paged.how !== "whole" || out.some(({ offset }) => offset === String(one.paged.offset))) continue;
+        out.push({ phase: one.phase, offset: String(one.paged.offset), turn: one.turn });
+    }
+    return out;
+}
+
+/**
+ * Expand all on the works of {@link MANY_HALLS} halls, sixteen a window, at rest at the page's top in a view of jsdom's
+ * own height: what the click's own commit draws, each window handed on, by the phase — the click, what `between` does
+ * next, then what comes later — and its turn of the event loop; and once every read has landed, every row the canvas holds, by its key, and what the
+ * view draws at the top and at the foot.
+ */
+async function opened(twin: boolean, storageKey: string, between?: () => void) {
+    setNestedEveryRow(twin);
+    onTestFinished(() => setNestedEveryRow(false));
+    const seen: PlanController[] = [];
+    setPlanControllerProbe((controller) => { seen.push(controller); });
+    onTestFinished(() => setPlanControllerProbe(undefined));
+    const handed: Opening[] = [];
+    let phase = "rest";
+    // A turn ends at the first microtask checkpoint after a window is handed on in it: the task that handed it is over.
+    let turn = 0;
+    let turning = false;
+    setNestedPagedProbe((paged) => {
+        if (!turning) {
+            turning = true;
+            queueMicrotask(() => { turning = false; turn += 1; });
+        }
+        const whole = wholeUnderFolds(paged);
+        handed.push({ phase, turn, paged, whole: whole === undefined ? undefined : blocksEqual(paged.blocks as never, whole as never) });
+    });
+    onTestFinished(() => setNestedPagedProbe(undefined));
+    // At the page's top, whatever the run before left.
+    window.scrollTo({ top: 0 });
+    const view = await h.mount(pageOf({ many: true, entries: 16 }), { storageKey });
+    const c = view.container;
+    await waitFor(() => expect(c.querySelectorAll("[data-plan-group]").length).toBeGreaterThan(0), { timeout: 120_000 });
+    await landedAll();
+    phase = "click";
+    act(() => { foldAll("expand all").act(c); });
+    const first = drawn(c);
+    if (between !== undefined) {
+        // A turn of its own, as a viewer's scroll is — no timer let run before it.
+        await Promise.resolve();
+        phase = "scroll";
+        act(between);
+    }
+    phase = "later";
+    for (let task = 1; task <= 3; task++) await act(async () => { await new Promise<void>((resolve) => { setTimeout(resolve, 0); }); });
+    await landedAll();
+    const keys = seen.at(-1)!.getSnapshot().paging.rows.map((row) => row.key);
+    act(() => { window.scrollTo({ top: 0 }); });
+    await landedAll();
+    const top = ["top", ...landed(c)];
+    act(() => { window.scrollTo({ top: 100_000 }); });
+    await landedAll();
+    const foot = ["foot", ...landed(c)];
+    setNestedPagedProbe(undefined);
+    view.unmount();
+    return { first, keys, ends: [top, foot], handed };
+}
