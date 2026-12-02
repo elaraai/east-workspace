@@ -718,7 +718,8 @@ function checkedRowsRange(config: ExprType<RecordSliceConfigType>): ExprType<Nul
  * @returns An East expression of {@link PlanPayloadType}
  * @throws {Error} Naming the prop and the remedy: no rows from any source; `resources`, which is gone (#1541); event kinds
  *   over no rows, or over a `series` known only as it runs; an event kind's `resource.of` naming no resources series or
- *   kinds case, or one whose rows are not keyed by String; an event kind with no `title` (#1367); event kinds on a number
+ *   kinds case, or one whose rows are not keyed by String; an event kind landing on a row that draws a summary (#1827),
+ *   naming #1789; an event kind with no `title` (#1367); event kinds on a number
  *   or ordinal axis; a link naming an event kind `events` has not; a `links` that is neither a list of links nor link
  *   kinds by slot, or a slot holding neither; a link kind under an event kind's slot; a link kind's end naming no
  *   event kind, or holding another type than its kind is keyed by, naming the field and both types (#1541, U10); a
@@ -1044,9 +1045,10 @@ function resourcesRefusal(): string {
  * @returns The landings, in the series tree's order, a kinds block's cases in its variant's, each with the series it is
  *   nested in
  * @throws {Error} Naming the slot and the remedy: a `series` known only as it runs, an `of` naming no landing series,
- *   a landing series keyed by another type, a kind landing on a series that draws no row of its own with no `child`, and
- *   a `child` naming no landing series, one not among its resource's children, one keyed by another type than its field
- *   holds, or one another kind's resource names
+ *   a landing series keyed by another type, a kind landing on a series that draws no row of its own, or whose own row
+ *   draws a summary (#1827), with no `child`, and a `child` naming no landing series, one not among its resource's
+ *   children, one keyed by another type than its field holds, one another kind's resource names, or one whose rows draw
+ *   a summary
  */
 function eventLandings(series: unknown, events: readonly (readonly [string, ScheduleEventKind<EastType, EastType>])[]): readonly PlanTreeLanding[] {
     const landings = planLandings(series);
@@ -1070,6 +1072,12 @@ function eventLandings(series: unknown, events: readonly (readonly [string, Sche
             if (!landing.row && kind.child === undefined) {
                 throw new Error(`Plan: events.${slot} lands on the rows of "${taken}", and that series draws no row of its own (row: false) — ` +
                     "give the kind `child`, the rows beneath each it lands on, or draw the series' rows");
+            }
+            // A resource's own row with a summary takes no event on it (#1827): how a row draws both is #1789's to settle.
+            if (landing.summary === true && kind.child === undefined) {
+                throw new Error(`Plan: events.${slot} lands on the rows of "${taken}", and each draws a summary — a resource's row with a summary ` +
+                    "takes no event, its events and its summary on one row being still to design (#1789): give the kind `child`, the rows " +
+                    "beneath each it lands on, or leave the summary out");
             }
         }
         // A step down (#1541, U1): the rows beneath its resource, of a resources series among the resource's children, by
@@ -1101,6 +1109,11 @@ function eventLandings(series: unknown, events: readonly (readonly [string, Sche
         if (direct !== undefined) {
             throw new Error(`Plan: events.${slot}'s child and events.${direct[0]}'s resource both name "${child.of}" — a series' rows are a kind's resources, ` +
                 "or the rows beneath one, never both");
+        }
+        // The rows it lands on take its events, so they draw no summary (#1827, #1789).
+        if (landing.summary === true) {
+            throw new Error(`Plan: events.${slot}'s child lands on the rows of "${child.of}", and each draws a summary — a resource's row with a ` +
+                "summary takes no event, its events and its summary on one row being still to design (#1789): leave that series' summary out");
         }
     }
     return landings;
