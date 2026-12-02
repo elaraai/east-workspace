@@ -33,7 +33,7 @@ import {
     type EastType, type ValueTypeOf, type option,
 } from "@elaraai/east";
 import { Editing, EditingDraftFieldType } from "@elaraai/east-ui/internal";
-import { QueryStepType, SavedQueriesType, SavedQueryType, type QueriesHandleType } from "@elaraai/e3-ui/internal";
+import { QueryStepType, SavedQueriesType, SavedQueryType, type QueriesHandleType, type QueriesWriteType } from "@elaraai/e3-ui/internal";
 import { pathToString } from "@elaraai/e3-types";
 import type { BatchReadiness, EditIssue, EditSession, EntryVersion, Origin } from "@elaraai/east-ui-components";
 import type { UIStoreInterface } from "@elaraai/east-ui-components";
@@ -120,6 +120,8 @@ export type SavedQuery = ValueTypeOf<typeof SavedQueryType>;
 export type SavedQueries = ValueTypeOf<typeof SavedQueriesType>;
 /** The bound saved queries record. */
 export type QueriesHandle = ValueTypeOf<typeof QueriesHandleType>;
+/** The saved queries record's write — its history and its patch write, and no read of it: all a save, a copy and a delete use of it. */
+export type QueriesWrite = ValueTypeOf<typeof QueriesWriteType>;
 
 /**
  * No tags: what a query never saved holds, and a recent run.
@@ -442,8 +444,8 @@ export function queryReadiness(
 
 /** What a query's Apply needs. */
 export interface QueryApplyContext {
-    /** The saved queries record, bound with its patch. */
-    readonly handle: QueriesHandle;
+    /** The saved queries record's write: its patch write, and its history. Its Apply never reads the record. */
+    readonly handle: QueriesWrite;
     /** The open query. */
     readonly open: QueryOpen;
     /** The base its session began from. */
@@ -542,7 +544,7 @@ function compiledApply(): ApplyEntries {
 }
 
 /** The person who changed the record last, when its history is in and its last commit names one. */
-function latestActor(handle: QueriesHandle): string | undefined {
+function latestActor(handle: QueriesWrite): string | undefined {
     const history = handle.history();
     if (history.type !== "some") return undefined;
     const head = history.value[0];

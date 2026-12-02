@@ -19,13 +19,14 @@
  * @packageDocumentation
  */
 
-import { useCallback, useMemo, useRef, useState } from "react";
-import { ArrayType, SortedMap, SortedSet, StringType, compareFor, equalFor, isValueOf, none, printFor, variant, type ValueTypeOf } from "@elaraai/east";
+import { useCallback, useMemo, useRef } from "react";
+import { SortedMap, StringType, compareFor, equalFor, isValueOf, none, printFor, variant, type ValueTypeOf } from "@elaraai/east";
 import type { RecordSliceBindType, RecordSliceEntry, RecordSliceWhereType } from "@elaraai/east-ui/internal";
 import { StudioEntryType, StudioKeyType, type StudioPagesType } from "@elaraai/e3-ui/internal";
-import { useDataStable, useTrackedEvaluation } from "@elaraai/east-ui-components";
-import { recordSlicePage, recordSliceRows } from "@elaraai/east-ui-components/internal";
+import { useTrackedEvaluation } from "@elaraai/east-ui-components";
+import { recordSlicePage } from "@elaraai/east-ui-components/internal";
 import { entryRow } from "../shared/records/entry-row.js";
+import { useRowsByKey } from "../shared/records/rows-by-key.js";
 
 /** A source's part of a slice. */
 type Part = ValueTypeOf<RecordSliceBindType>;
@@ -36,10 +37,8 @@ type Entry = ValueTypeOf<typeof StudioEntryType>;
 /** The pages record: here, the entries read by key alone. */
 type Pages = ValueTypeOf<typeof StudioPagesType>;
 
-/** The record's key order: what its entries, and the keys asked of it, are collected in. */
+/** The record's key order: what its entries are collected in. */
 const keyOrder = compareFor(StudioKeyType);
-/** One list of keys told from another. */
-const keysEqual = equalFor(ArrayType(StudioKeyType));
 const textEqual = equalFor(StringType);
 /** A String field's value, as a narrowing holds it. */
 const printText = printFor(StringType);
@@ -63,44 +62,19 @@ export interface EntriesRead {
 
 /**
  * Reads the entries the pages record holds under some keys, through a source
- * of the library's slice: each key's entry, in one request, and again as the
- * record moves. The last complete read stands while a newer one is on its
- * way, so what is drawn from it never blinks.
+ * of the library's slice (`shared/records/rows-by-key.ts`): each key's entry,
+ * in one request, and again as the record moves. The last complete read
+ * stands while a newer one is on its way, so what is drawn from it never
+ * blinks.
  *
  * @param part - The source's part of the slice the entries are read through; `undefined`, nothing is read
  * @param keys - The keys asked: any order, a key more than once read once
  * @returns The entries read, whether they are all read, and what failed
  */
 export function useEntries(part: Part | undefined, keys: readonly Key[]): EntriesRead {
-    // The keys asked, each once and in the record's key order — a set of them, as East collects keys — and the same list
-    // while the keys asked are the same, so the same keys asked again read nothing again.
-    const asked = useDataStable(useMemo(() => [...new SortedSet<Key>(keys, keyOrder)], [keys]), keysEqual);
-    const [attempt, setAttempt] = useState(0);
-    const read = useCallback((): { readonly asked: readonly Key[]; readonly pages: Pages } | undefined => {
-        if (part === undefined || asked.length === 0) return { asked, pages: new SortedMap<Key, Entry>([], keyOrder) };
-        const rows = recordSliceRows(part, asked);
-        if (rows.type === "none") return undefined;
-        const held: [Key, Entry][] = [];
-        rows.value.forEach((row, at) => {
-            if (row.type === "some" && isValueOf(row.value, StudioEntryType)) held.push([asked[at]!, row.value as Entry]);
-        });
-        return { asked, pages: new SortedMap<Key, Entry>(held, keyOrder) };
-        // `attempt` asks again after a read that failed.
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [part, asked, attempt]);
-    const { result } = useTrackedEvaluation(read);
-    // The last complete read, and the list of keys it answered: what stands while those keys are read again.
-    const last = useRef<{ readonly asked: readonly Key[]; readonly pages: Pages } | undefined>(undefined);
-    if (result.ok && result.value !== undefined) last.current = result.value;
-    const standing = last.current !== undefined && Object.is(last.current.asked, asked) ? last.current : undefined;
-    const retry = useCallback(() => setAttempt((n) => n + 1), []);
-    const none = useMemo((): Pages => new SortedMap<Key, Entry>([], keyOrder), []);
-    return {
-        pages: standing?.pages ?? none,
-        ready: standing !== undefined,
-        error: result.ok || standing !== undefined ? undefined : result.error instanceof Error ? result.error.message : String(result.error),
-        retry,
-    };
+    // The shared read of a record's rows by key, over the pages record's own types.
+    const { rows, ready, error, retry } = useRowsByKey(part, keys, StudioKeyType, StudioEntryType);
+    return useMemo(() => ({ pages: rows, ready, error, retry }), [rows, ready, error, retry]);
 }
 
 /**

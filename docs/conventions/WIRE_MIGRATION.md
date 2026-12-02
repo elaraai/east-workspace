@@ -1966,6 +1966,55 @@ Each wire changed under this rule, with the kind it is.
   are re-exported, and the dataflow computes each UI task's output again under
   the new type. A UI task's output is not stored state, and the pages record
   keeps its type, so no repository upgrade step ships with it.
+- **e3-ui's Studio pages record's entry says whether it is published
+  (#1894)** — an application's record, and package-borne.
+  `Studio.Types.Entry` gains `published`, a Boolean: true for a page with a
+  live version, false for one never published and for a template. It is what
+  a readers' page library lists its pages by — an index led by `kind` and
+  `published`, its `rows` source scoped to both — since a published page was
+  told only by its `live`, an option, which no index is on. Every write sets
+  it: `Studio.value`, a new page, a template, a publish and a revert. A pages
+  record an earlier release wrote is carried by that record's own migration:
+  the release ships the step, `Studio.migrations.entryPublished` — listed as
+  `migration.rows("entry_published", …)`, its types frozen copies (`e3-ui`'s
+  `studio/migrations.ts`) — which a deploy runs, giving each entry
+  `published` from its `live`. A record lists the steps it has not applied
+  and no others, in order: `entry_published` after `entry_fields` where it
+  lists that step or still holds the form before it, and alone where it was
+  first declared once an entry held its own fields. A record declared at the
+  new type without the step is refused at the deploy, the workspace keeping
+  what it held; a seed written by hand writes the new form, or
+  `Studio.value`, which builds it. The type travels in the builder's, the
+  page library's and the page's payloads, as before, so a UI value encoded
+  under either type does not decode under the other: packages are
+  re-exported, and the dataflow computes each UI task's output again under
+  the new type.
+- **e3-ui's page library and query library show what a card opens in their
+  own frame (#1890)** — package-borne. The `StudioLibrary` extension's
+  payload: `pages`, the record's write, becomes an option of its history and
+  its patch write (`StudioPagesWriteType`) — none for a readers' library —
+  and `onOpen` an option; it gains `inPlace`, an option of the sources a
+  page's visuals read, the alerts record's handle and the builder's publish
+  preview's words, and `shows` and `onShow`, what its frame shows
+  (`StudioShowsType`: the library, a page, or a page in the builder) where
+  its host holds it. The `QueryLibrary` extension's payload gains `queries`,
+  an option of the saved queries record's write (`QueriesWriteType`), with
+  `onOpen` an option, `inPlace`, an option of the builder's views, and
+  `shows` and `onShow` (`QueryShowsType`: the library, a saved query's
+  result by its name, or a query in the builder). Neither carries a read of
+  its record: in place, a page and a saved query are read by key through the
+  library's `rows` source, so one `ui()` holds the library, the page or the
+  result, and the builder (#1779 stands for a `<Studio.Builder>` or a
+  `<Query.Builder>` placed apart, which read their record whole). A UI value
+  encoded under either payload type does not decode under the other:
+  packages are re-exported, and the dataflow computes each UI task's output
+  again under the new type. A UI task's output is not stored state, and the
+  saved queries record keeps its type, so no repository upgrade step ships
+  with it. What a browser keeps: a library in place keeps what its frame
+  shows under its own storage key, new with it; and this viewer's recent
+  runs each say whether they were a saved query's, so a deleted query's runs
+  leave Recent with it — a run kept before one said so is read as one never
+  saved, and stays.
 - **A rack runs a whole run for one lease (`rack-runs`)** — three wires, and
   no stored form. A lease's event, which is JSON, gains a fourth mode of its
   `runnerEvent`, `run`: the description of a selection as an object, what the

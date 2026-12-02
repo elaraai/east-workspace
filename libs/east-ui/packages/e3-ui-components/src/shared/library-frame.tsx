@@ -207,6 +207,26 @@ export function useUnsavedChanges<W>(history: EditHistory<W>): number {
 }
 
 // ============================================================================
+// What a card's, and a frame's, More holds
+// ============================================================================
+
+/**
+ * An entry's actions in a menu (east-workspace#1895, #1898) — Duplicate…,
+ * Delete… — as whoever holds the entry gives them to the menu that shows
+ * them: a card's More, and a frame's toolbar's.
+ */
+export interface LibraryActions {
+    /** The menu's items. */
+    readonly items: ReactNode;
+    /** Takes the pick of one of its items; a value that is none of them is left. */
+    readonly onSelect: (value: string) => void;
+    /** Hangs its popovers — the copy's name, the delete's question — from the menu's chip. */
+    readonly hang: (chip: ReactNode) => ReactNode;
+    /** Whether one of its popovers is open: its toolbar item keeps its form meanwhile. */
+    readonly open: boolean;
+}
+
+// ============================================================================
 // A card's quieter buttons
 // ============================================================================
 

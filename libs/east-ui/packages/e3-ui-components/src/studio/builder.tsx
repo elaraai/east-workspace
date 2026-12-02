@@ -82,7 +82,7 @@
  * @packageDocumentation
  */
 
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Box, Button as ChakraButton, Menu as ChakraMenu, useSlotRecipe, type SystemStyleObject } from "@chakra-ui/react";
 import { faDiagramNext, faEllipsis, faLink } from "@fortawesome/free-solid-svg-icons";
 import {
@@ -117,7 +117,7 @@ import {
 
 import { VisualAnswersProvider } from "../query/visual/answers.js";
 import { startingOf, type PageFilter, type StartingFilter } from "../query/visual/filters.js";
-import { useUnsavedChanges } from "../shared/library-frame.js";
+import { useUnsavedChanges, type LibraryActions } from "../shared/library-frame.js";
 import { openCodec, useOpen } from "../shared/open.js";
 import { StudioConfigure } from "./configure.js";
 import { sourcesRead, useStudioFilterItems } from "./filter-rail.js";
@@ -237,18 +237,10 @@ export interface StudioBuilderSource {
 /**
  * A page's actions in a menu (east-workspace#1895) — Duplicate…, Delete… —
  * as whoever holds the page gives them to the menu that shows them: a card's
- * More, and a frame's toolbar's.
+ * More, and a frame's toolbar's. The shape every library's entry gives its
+ * menu ({@link LibraryActions}).
  */
-export interface StudioPageActions {
-    /** The menu's items. */
-    readonly items: ReactNode;
-    /** Takes the pick of one of its items; a value that is none of them is left. */
-    readonly onSelect: (value: string) => void;
-    /** Hangs its popovers — the copy's name, the delete's question — from the menu's chip. */
-    readonly hang: (chip: ReactNode) => ReactNode;
-    /** Whether one of its popovers is open: its toolbar item keeps its form meanwhile. */
-    readonly open: boolean;
-}
+export type StudioPageActions = LibraryActions;
 
 /** A builder in a page library's frame (east-workspace#1893): the lead of its toolbar's row, and the page's actions. */
 export interface StudioBuilderInPlace {

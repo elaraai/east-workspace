@@ -17,6 +17,12 @@
  * alone, named Run, a rung of the row's floor (`FLOOR_RANK`, hand retest, 27
  * Oct 2026), so the row never runs past its end.
  *
+ * In a query library's frame (east-workspace#1897) the row leads with the
+ * frame's own items — Back to library, View · Edit — and the ⋯ chip always
+ * stands at its end, holding the query's actions, Duplicate… and Delete…;
+ * Copy jq and Save… fold into it over them, after a rule. A reader's new
+ * query has no Save…, and no ⋯ chip unless Copy jq folds into it.
+ *
  * **Visual · jq** is the Query tab's own ({@link viewToolbarItem}): the `seg`
  * strip Studio's canvas holds Desktop · Tablet in, at the top of the tab's
  * body, where a Library's band holds its search box, folding to its icons.
@@ -30,6 +36,7 @@ import { Box, Button, Kbd, Menu as ChakraMenu, chakra, useSlotRecipe } from "@ch
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faCheck, faCode, faCopy, faDiagramProject, faEllipsis, faPlay } from "@fortawesome/free-solid-svg-icons";
 import { ChipMenu, FLOOR_RANK, type ToolbarItem } from "@elaraai/east-ui-components";
+import type { LibraryActions } from "../shared/library-frame.js";
 import type { QueryWords } from "./model/words.js";
 import { Tip, type Styles } from "./parts.js";
 
@@ -57,18 +64,22 @@ export const COPIED_MS = 1600;
 
 /** What the builder's toolbar holds. */
 export interface QueryToolbarOptions {
+    /** The frame's own items at the start of the row, in a query library's frame: Back to library, View · Edit. None unless given. */
+    readonly lead?: readonly ToolbarItem[] | undefined;
     /** The history item (#935). */
     readonly history: ToolbarItem;
     /** The text Copy jq copies: the program, or the jq as typed in the jq view. */
     readonly copyText: () => string;
-    /** The save popover, its trigger the toolbar's Save…. */
-    readonly save: ReactNode;
+    /** The save popover, its trigger the toolbar's Save…; `undefined` for a query with nowhere to save — a reader's. */
+    readonly save: ReactNode | undefined;
     /** The save popover hanging from the ⋯ chip Copy jq and Save… fold into — given the chip, as its anchor. */
     readonly saveFrom: (anchor: ReactNode) => ReactNode;
     /** Opens the save popover — Save… in the ⋯ chip's menu. */
     readonly onSaveAs: () => void;
     /** Whether the save popover is open: the item it hangs from keeps its form. */
     readonly saving: boolean;
+    /** The query's actions, in a query library's frame: the ⋯ chip then always stands at the row's end, holding them. */
+    readonly actions?: LibraryActions | undefined;
     /** Whether a run goes. */
     readonly running: boolean;
     /** Runs the query. */
@@ -110,25 +121,47 @@ function CopyJq({ copyText, label, done, iconOnly, styles }: {
     );
 }
 
+/** Props of {@link QueryMore}. */
+interface QueryMoreProps {
+    /** The text Copy jq copies. */
+    readonly copyText: () => string;
+    /** Opens the save popover; `undefined` for a query with nowhere to save, whose menu holds no Save…. */
+    readonly onSaveAs: (() => void) | undefined;
+    /** Whether the menu holds the builder's own items — Copy jq, Save… — which have folded into it. */
+    readonly folded: boolean;
+    /** The query's actions, under the builder's own after a rule. */
+    readonly actions: LibraryActions | undefined;
+    /** The words. */
+    readonly words: QueryWords;
+}
+
 /**
  * The ⋯ chip Copy jq and Save… fold into (#1229): Copy jq copies — the menu
  * stays open, the item showing its check for a moment, as the button does —
- * and Save… opens the save popover, which hangs from the chip.
+ * and Save… opens the save popover, which hangs from the chip. In a query
+ * library's frame it holds the query's actions too, under them after a rule,
+ * and stands while the builder's own items have not folded, holding the
+ * actions alone.
  */
-function QueryMore({ copyText, onSaveAs, words }: { copyText: () => string; onSaveAs: () => void; words: QueryWords }) {
+function QueryMore({ copyText, onSaveAs, folded, actions, words }: QueryMoreProps) {
     const m = words.messages;
     const menu = useSlotRecipe({ key: "menu" })() as Styles;
     const { copied, copy } = useCopy(copyText);
     return (
         <ChipMenu label={m.more()} icon={faEllipsis} data="data-query-more" onSelect={(picked) => {
             if (picked === "copy") copy();
-            else if (picked === "save") onSaveAs();
+            else if (picked === "save") onSaveAs?.();
+            else actions?.onSelect(picked);
         }}>
-            <ChakraMenu.Item value="copy" closeOnSelect={false} data-copied={copied ? "" : undefined}>
-                <Box as="span" css={menu.itemIndicator}><FontAwesomeIcon icon={copied ? faCheck : faCopy} /></Box>
-                {copied ? m.copied() : m.copyJq()}
-            </ChakraMenu.Item>
-            <ChakraMenu.Item value="save">{m.saveAs()}</ChakraMenu.Item>
+            {folded && (
+                <ChakraMenu.Item value="copy" closeOnSelect={false} data-copied={copied ? "" : undefined}>
+                    <Box as="span" css={menu.itemIndicator}><FontAwesomeIcon icon={copied ? faCheck : faCopy} /></Box>
+                    {copied ? m.copied() : m.copyJq()}
+                </ChakraMenu.Item>
+            )}
+            {folded && onSaveAs !== undefined && <ChakraMenu.Item value="save">{m.saveAs()}</ChakraMenu.Item>}
+            {folded && actions !== undefined && <ChakraMenu.Separator />}
+            {actions?.items}
         </ChipMenu>
     );
 }
@@ -182,7 +215,7 @@ export function viewToolbarItem(options: ViewItemOptions): ToolbarItem {
  * @returns The items, in their order along the row
  */
 export function queryToolbarItems(options: QueryToolbarOptions): ToolbarItem[] {
-    const { history, copyText, save, saveFrom, onSaveAs, saving, running, onRun, words, styles } = options;
+    const { lead = [], history, copyText, save, saveFrom, onSaveAs, saving, actions, running, onRun, words, styles } = options;
     const m = words.messages;
     const run = (keys: boolean) => (
         <Tip label={m.runTip()}>
@@ -202,15 +235,21 @@ export function queryToolbarItems(options: QueryToolbarOptions): ToolbarItem[] {
     const copy = (iconOnly: boolean) => (
         <CopyJq copyText={copyText} label={m.copyJq()} done={m.copied()} iconOnly={iconOnly} styles={styles} />
     );
+    // The ⋯ chip: the builder's own items once they fold into it, and the query's actions, whose popovers hang from it too.
+    const more = (folded: boolean) => {
+        const chip = <QueryMore copyText={copyText} onSaveAs={save === undefined ? undefined : onSaveAs} folded={folded} actions={actions} words={words} />;
+        const hung = actions === undefined ? chip : actions.hang(chip);
+        return save === undefined ? hung : saveFrom(hung);
+    };
+    const held = saving || actions?.open === true;
     return [
+        ...lead,
         history,
         { key: "copy", side: "end", forms: [copy(false), copy(true), null], rank: [RANK_COPY, RANK_MORE], bundle: [undefined, MORE_BUNDLE] },
-        { key: "save", side: "end", forms: [save, null], rank: RANK_MORE, bundle: MORE_BUNDLE, held: saving },
-        // The save popover hangs from whichever of Save… and the ⋯ chip shows: open, it holds them both.
-        {
-            key: "more", side: "end", rank: RANK_MORE, bundle: MORE_BUNDLE, held: saving,
-            forms: [null, saveFrom(<QueryMore copyText={copyText} onSaveAs={onSaveAs} words={words} />)],
-        },
+        ...(save === undefined ? [] : [{ key: "save", side: "end" as const, forms: [save, null], rank: RANK_MORE, bundle: MORE_BUNDLE, held: saving }]),
+        // The save popover hangs from whichever of Save… and the ⋯ chip shows: open, it holds them both. In a query
+        // library's frame the chip stands from the first, holding the query's actions.
+        { key: "more", side: "end", rank: RANK_MORE, bundle: MORE_BUNDLE, held, forms: [actions === undefined ? null : more(false), more(true)] },
         { key: "run", side: "end", forms: [run(true), run(false), runIcon], rank: [RANK_RUN_KEYS, FLOOR_RANK], version: running },
     ];
 }

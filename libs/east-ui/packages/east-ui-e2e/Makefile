@@ -17,7 +17,7 @@ PAGE_PORT ?= 4300
 ## steps-<STEPS> unless given.
 STEPS ?= 5000000
 
-.PHONY: help plan-steps plan-number plan-nested page serve-api serve-page
+.PHONY: help plan-steps plan-number plan-nested studio query page serve-api serve-page
 
 help:
 	@echo "east-ui-e2e (e3-ui surfaces over a real e3)"
@@ -32,6 +32,10 @@ help:
 	@echo "                               of presses over six years, and n jobs (600,000) on their step rows: a nested"
 	@echo "                               Plan at scale (SEED_FLAGS=\"-j 4\" bounds the runners its seeding starts; a"
 	@echo "                               workspace is seeded once: remove it to make it again, or after a run that failed)"
+	@echo "  studio WS=name             - A page library in place: an author's (?task=studio_library) and a readers'"
+	@echo "                               (?task=studio_readers), over one pages record with an alert set on a page"
+	@echo "  query WS=name              - A query library in place: an author's (?task=query_library) and a readers'"
+	@echo "                               (?task=query_readers), over one saved queries record"
 	@echo "  page                       - Build the page into LAB_DIR"
 	@echo "  serve-api                 - e3's server over the repository, on :$(API_PORT), no sign-in"
 	@echo "  serve-page                - The built page on :$(PAGE_PORT); #<workspace> chooses one"
@@ -51,6 +55,19 @@ plan-number:
 	pnpm exec e3 repo create $(REPO) --exist-ok
 	pnpm exec e3 workspace deploy $(REPO) $(or $(WS),plan-number) --from-source plan-number/package.tsx
 	pnpm exec e3 dataflow run $(REPO) $(or $(WS),plan-number)
+
+## The libraries in place (east-workspace#1890): a page library, and a query library, each an author's and a readers'
+## over one record. A workspace keeps what is saved, published, copied and deleted in it: deploy it again to another
+## name, or remove it (`e3 workspace remove`), to start from the package's pages and queries.
+studio:
+	pnpm exec e3 repo create $(REPO) --exist-ok
+	pnpm exec e3 workspace deploy $(REPO) $(or $(WS),studio) --from-source studio/package.tsx
+	pnpm exec e3 dataflow run $(REPO) $(or $(WS),studio)
+
+query:
+	pnpm exec e3 repo create $(REPO) --exist-ok
+	pnpm exec e3 workspace deploy $(REPO) $(or $(WS),query) --from-source query/package.tsx
+	pnpm exec e3 dataflow run $(REPO) $(or $(WS),query)
 
 ## plan-nested: how many jobs its workspace holds, and what its seeding is run with: it builds the records' indexes
 ## with a runner a core unless told otherwise (`SEED_FLAGS="-j 4"`). Each record is seeded as its first state, so a

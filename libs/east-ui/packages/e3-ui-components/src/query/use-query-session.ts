@@ -31,14 +31,17 @@ import { querySourceId, type QueryOpen } from "./open-query.js";
 import {
     QUERY_DRAFT_TYPE, QUERY_ENTRY_TYPE, encodeBase, entriesQuery, entryId, queryApply, queryBase, queryReadiness, readBaseEntry,
     recordGesture,
-    type QueriesHandle, type QueryBase, type QueryEntry, type SavedQueries,
+    type QueriesWrite, type QueryBase, type QueryEntry, type SavedQueries,
 } from "./session.js";
 
 /** What the open query's session needs. */
 export interface QuerySessionOptions {
-    /** The saved queries record, bound with its patch. */
-    readonly handle: QueriesHandle;
-    /** The record as it reads now; `undefined` while it has not been read. */
+    /** The saved queries record's write: what a Save commits through. The session never reads the record through it. */
+    readonly handle: QueriesWrite;
+    /**
+     * The saved queries the builder holds, as they read now: the record whole, or — over a record read by key
+     * (east-workspace#1896) — the open query's entry alone. `undefined` while they have not been read.
+     */
     readonly record: SavedQueries | undefined;
     /** The root, or why it cannot be queried. */
     readonly root: QueryRoot | string;

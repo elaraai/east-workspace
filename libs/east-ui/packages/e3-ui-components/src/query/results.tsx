@@ -200,6 +200,11 @@ export interface QueryResultsProps {
     readonly storageKey: string;
     /** The result's controls, for the band ({@link resultToolbarItems}). */
     readonly controls: readonly ToolbarItem[];
+    /**
+     * Whether it draws its band, the row of the result's controls; `true` unless given. A result shown in a query
+     * library's frame draws none: the frame's own toolbar holds the controls (east-workspace#1897).
+     */
+    readonly controlsBand?: boolean | undefined;
     /** A phone's: no band and no footer, whose parts have moved to the first row and *This result* (QP3, QP4). */
     readonly phone?: boolean | undefined;
     /** A phone's strips, under the pager (QP14; the builder's banners hold them elsewhere). */
@@ -212,7 +217,7 @@ export interface QueryResultsProps {
  * @param props - The run, whether it is stale, the view, the words and the result's controls ({@link QueryResultsProps})
  * @returns The results
  */
-export const QueryResults = memo(function QueryResults({ state, stale, view, words, storageKey, controls, phone = false, strips }: QueryResultsProps) {
+export const QueryResults = memo(function QueryResults({ state, stale, view, words, storageKey, controls, controlsBand = true, phone = false, strips }: QueryResultsProps) {
     const m = words.messages;
     const styles = useSlotRecipe({ key: "queryResults" })() as Styles;
     // The band a Library draws over its cards: as tall as the pane's tab row, which it lines up with.
@@ -302,7 +307,7 @@ export const QueryResults = memo(function QueryResults({ state, stale, view, wor
 
     return (
         <Box ref={rootRef} css={styles.root} data-query-results="" data-query-results-view={output === undefined ? undefined : view} data-width={width}>
-            {!phone && <Box css={band.toolbar} role="toolbar" aria-label={m.resultControls()} data-slot="toolbar" data-query-results-bar="">
+            {!phone && controlsBand && <Box css={band.toolbar} role="toolbar" aria-label={m.resultControls()} data-slot="toolbar" data-query-results-bar="">
                 <Toolbar items={controls} />
             </Box>}
             <Box css={styles.body} data-phone={phone ? "" : undefined} data-stale={(stale || (phone && fresh === undefined)) && output !== undefined ? "" : undefined}>

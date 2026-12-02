@@ -842,3 +842,105 @@ export const queryLibrary = example({
     )),
     inputs: [],
 });
+
+/**
+ * The saved queries a query library runs and edits in place (#1890), as the
+ * library's start, in a record of their own so no other example's edits — a
+ * query deleted, renamed or copied here — meet them. Its indexes are the saved
+ * queries record's.
+ */
+export const placeQueries = e3.record("query_place_queries", Query.Types.Saved, {
+    initial: queries.default!,
+    mutations: (mutation) => ({
+        // The record's one write.
+        patch: mutation.patch(),
+    }),
+    indexes: (index) => ({
+        queries_by_source: index.on(["sources"]),
+        queries_by_tag: index.on(["tags"]),
+        queries_by_name: index.on(["name"]),
+        queries_by_saved_at: index.on(["saved_at"]),
+    }),
+    // Queries saved before one held its data sources' names and its tags are carried by this one step.
+    migrations: (migration) => [migration.rows("sources_and_tags", Query.migrations.sourcesAndTags)],
+});
+
+export const queryLibraryInPlace = example({
+    keywords: [
+        "Query", "Query.Library", "query library", "inPlace", "in place", "one frame", "Back to library", "Open", "View", "Edit", "result", "run",
+        "builder", "Duplicate", "Delete", "More", "shows", "onShow", "Query.Types.Shows", "breadcrumb", "route", "deep link", "Slice.bindRecords",
+        "Data.bindPaged", "Record.bind", "read by key", "saved queries", "cards", "New query",
+    ],
+    description: "The query library in place, for authors: one frame takes turns showing the cards, a saved query's result and the builder. A card's press runs its query once and shows the result — a Table or a Tree, with Download — under a toolbar that leads with Back to library; Edit, the pen at the card's foot or the View · Edit switch, shows the same query in the builder there, as New query and a copy open once made. More, on a card and in both views, duplicates a query in the builder's save popover and deletes it after asking in a popover; its runs leave Recent with it. The record is bound to save (`queries`) and paged through its indexes (`slice`): the library never reads it whole, and the query it shows is one entry read by key. `inPlace.edit` gives the frame its builder. What the frame shows is the surface's here (`shows`, `onShow`, a `Query.Types.Shows`), which draws its breadcrumb from it — the frame draws no title — as a host with routes holds it in its route",
+    fn: East.function([], UIComponentType, (_$) => (
+        <Reactive>{$ => {
+            const orderRows = $.let(Data.bind(orders));
+            const customerRows = $.let(Data.bind(customers));
+            const weekly = $.let(Data.bind(forecast));
+            const demand = $.let(Data.bind(model));
+            const parts = $.let(Data.bind(bom));
+            // The record bound to save, and its rows paged through its indexes: the library never reads it whole.
+            const saved = $.let(Record.bind(placeQueries));
+            const rows = $.let(Data.bindPaged(placeQueries, { indexes: ["queries_by_source", "queries_by_tag", "queries_by_name", "queries_by_saved_at"] }));
+            const slice = $.let(Slice.bindRecords("ex.query.place", {
+                rows: {
+                    source: rows, label: "Queries", range: "saved_at", search: ["name", "sources", "tags"],
+                    fields: { name: { label: "Name" }, sources: { label: "Data source" }, tags: { label: "Tag" }, saved_at: { label: "Saved" } },
+                },
+            }));
+            // What the frame shows is the surface's, which draws its breadcrumb from it. A host with routes holds it in its route.
+            const shows = $.let(State.bind([Query.Types.Shows], "ex.query.place.shows", variant("library", null)));
+            const go = $.const(East.function([Query.Types.Shows], NullType, ($2, next) => { $2(shows.write(next)); }));
+            const crumb = $.let(shows.read().match({
+                library: (_$2) => East.value("Saved queries"),
+                view: (_$2, name) => East.str`Saved queries / ${name}`,
+                edit: (_$2, open) => open.match({
+                    saved: (_$3, name) => East.str`Saved queries / ${name} / Edit`,
+                    new: (_$3, started) => East.str`Saved queries / New query on ${started.source}`,
+                }),
+            }));
+            return (
+                <VStack gap="2" align="stretch">
+                    <Text color="fg.muted">{crumb}</Text>
+                    <Box height="760px">
+                        <Query.Library queries={saved} id="place" slice={{ slice }} inPlace={{ edit: {} }} shows={shows.read()} onShow={go}
+                            datasets={{ orders: orderRows, customers: customerRows, forecast: weekly, model: demand, bom: parts }} />
+                    </Box>
+                </VStack>
+            );
+        }}</Reactive>
+    )),
+    inputs: [],
+});
+
+export const queryLibraryReaders = example({
+    keywords: [
+        "Query", "Query.Library", "query library", "readers", "read only", "inPlace", "in place", "Open", "result", "Download", "Back to library",
+        "New query", "never saves", "Recent", "no queries", "viewer", "Slice.bindRecords", "Data.bindPaged",
+    ],
+    description: "The query library for readers: given no `queries`, nothing saves — a card has no Edit and no More, and its press runs the saved query in the library's own frame and shows its result, to read and to download, under Back to library. Given the builder (`inPlace.edit`), New query starts a query of the reader's own in the frame, which runs and never saves: its toolbar has no Save…, its history no Save, and the builder's Recent brings it back. The library holds what its frame shows itself, kept for a reload",
+    fn: East.function([], UIComponentType, (_$) => (
+        <Reactive>{$ => {
+            const orderRows = $.let(Data.bind(orders));
+            const customerRows = $.let(Data.bind(customers));
+            const weekly = $.let(Data.bind(forecast));
+            const demand = $.let(Data.bind(model));
+            const parts = $.let(Data.bind(bom));
+            // The saved queries, read a window at a time through the record's indexes: a reader's library is given no write.
+            const rows = $.let(Data.bindPaged(placeQueries, { indexes: ["queries_by_source", "queries_by_tag", "queries_by_name", "queries_by_saved_at"] }));
+            const slice = $.let(Slice.bindRecords("ex.query.readers", {
+                rows: {
+                    source: rows, label: "Queries", range: "saved_at", search: ["name", "sources", "tags"],
+                    fields: { name: { label: "Name" }, sources: { label: "Data source" }, tags: { label: "Tag" }, saved_at: { label: "Saved" } },
+                },
+            }));
+            return (
+                <Box height="720px">
+                    <Query.Library id="readers" slice={{ slice }} inPlace={{ edit: {} }}
+                        datasets={{ orders: orderRows, customers: customerRows, forecast: weekly, model: demand, bom: parts }} />
+                </Box>
+            );
+        }}</Reactive>
+    )),
+    inputs: [],
+});

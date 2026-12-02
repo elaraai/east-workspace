@@ -30,6 +30,8 @@ describeEast("Query examples (#940)", (test) => {
         queryBuilderHistory: ex.queryBuilderHistory,
         queryBuilderSteps: ex.queryBuilderSteps,
         queryLibrary: ex.queryLibrary,
+        queryLibraryInPlace: ex.queryLibraryInPlace,
+        queryLibraryReaders: ex.queryLibraryReaders,
         queryConflicts: ex.queryConflicts,
     });
 }, { platformFns: TestImpl });

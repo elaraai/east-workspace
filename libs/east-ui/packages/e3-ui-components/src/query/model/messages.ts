@@ -906,4 +906,59 @@ export interface QueryMessages {
     noRecent: () => string;
     /** Under it. */
     runInBuilder: () => string;
+
+    // ── The query library in place (east-workspace#1890) ────────────────
+    /**
+     * A card's action where the query library shows the query in its own frame: it runs the query and shows its result.
+     * Its arrow is the card's own mark, never part of its words.
+     */
+    openAction: () => string;
+    /** A card's action's accessible name: the action, and its card — `Open Top shipped orders, 2026`. */
+    cardActionOf: (p: { action: string; name: string }) => string;
+    /** A card's Edit, named for its card — `Edit Top shipped orders, 2026`. */
+    editOf: (p: { name: string }) => string;
+    /** A card's More, named for its card — `More for Top shipped orders, 2026`. */
+    moreFor: (p: { name: string }) => string;
+    /** Back to library: the first of the toolbar where the query library shows a result, or the builder, in its own frame. */
+    backToLibrary: () => string;
+    /** View · Edit — the switch's name, for the keyboard. */
+    viewOrEdit: () => string;
+    /** The switch's View: the saved query's result. */
+    viewResult: () => string;
+    /** The switch's Edit: the query in the builder. */
+    editQuery: () => string;
+    /** Edit's name while changes wait unsaved — `Edit, 3 unsaved changes`; `count` is formatted. */
+    editUnsaved: (p: { n: number; count: string }) => string;
+    /** A query's result shown in the library's frame, as its toolbar's landmark names it. */
+    resultFrame: () => string;
+    /** The frame while the query it shows is read. */
+    queryLoading: () => string;
+    /** A query that could not be read — its banner's title. */
+    queryUnread: () => string;
+    /** Asks for a read that failed again. */
+    retry: () => string;
+    /** Under a query the record holds none of, in the library's frame: where to go. */
+    queryGoneBack: () => string;
+    /** More's Duplicate…, which names a copy. */
+    duplicateItem: () => string;
+    /** More's Delete…, which asks first. */
+    deleteItem: () => string;
+    /** The copy's popover's head, before the query's name, and its commit — `Duplicate`. */
+    duplicate: () => string;
+    /** The name a copy is offered — `Top shipped orders, 2026 copy`. */
+    copyNameFor: (p: { name: string }) => string;
+    /** A delete's question's head: what cannot be undone. */
+    cannotUndo: () => string;
+    /** What a delete asks — `Delete Top shipped orders, 2026?`. */
+    deleteAsk: (p: { name: string }) => string;
+    /** What goes with a query, always: it, for everyone, and the runs each viewer's Recent kept of it. */
+    deleteGoes: () => string;
+    /** What else goes, where its session holds drafts — `Its 3 unsaved changes go too.`; `count` is formatted. */
+    deleteUnsaved: (p: { n: number; count: string }) => string;
+    /** A delete's verb — `Delete query`. */
+    deleteVerb: () => string;
+    /** The library's notice once it is deleted — `Top shipped orders, 2026 deleted.`. */
+    deleted: (p: { name: string }) => string;
+    /** A delete that met a newer save — its refusal: nothing was deleted. */
+    deleteConflict: (p: { name: string }) => string;
 }
