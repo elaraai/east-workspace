@@ -2226,13 +2226,36 @@ window through the seam with what it read:
   heights are synced (the controller's `refold`), so the commit that first
   shows a row holds its chevron and its count. A window asked again after
   Collapse all is made whole. Expand all makes in its own click only the
-  window the view lands on — the anchor's, and the next while the rows made
-  below the anchor do not fill the view and its overscan (the controller's
-  `fillView`) — and the rest one a task, nearest the view first (`openLater`);
-  one the view is scrolled to, or a focus, seek or jump goes into, is made at
-  once. Until its turn a window is handed on as it was made, its folds with it
-  (`PlanFolds.waiting`, whose shrinking moves the version, so the revision
-  moves for each make). After a toggle of a row it holds,
+  entries the view shows — from the anchor's down until the rows made fill
+  the view and its overscan, and the one above while the overscan above is
+  short (the controller's `fillView`), each grafted into its window — and no
+  window whole. Every window it holds waits (`PlanFolds.waiting`: each by its
+  offset with the entries opened in it), handed on mixed: the entries opened
+  as the folds now make them, every other as the window was made, under the
+  folds kept with it. The rest of each window is made ahead a slice a task —
+  about 4,000 rows, an entry at least (`AHEAD_ROWS`), nearest the view first
+  (`openLater`, `openStep`) — by the driver's `ahead`, which the kept layer
+  and the event kinds' wrapper pass to the nested wrapper as they pass
+  `retain`: the wrapper keeps the rows beside the window and hands nothing
+  on, so a slice moves no version and costs no pass. A window all of whose
+  entries are made lands in a task of its own, once, taking what was made
+  ahead as it is (the version moves then, a pass over every window held); to
+  land every window at once at the end is a change to `openStep` alone. What
+  the view comes to show is opened at once by its entries (the view's report
+  names the first row on screen, `top`), and so is the entry the keyboard's
+  focus lands on, a `focus` request's row's, and an entry a fold or a path
+  stepped through touches; a seek's window, where only the window is known,
+  is opened whole, taking what was made ahead. With no row in view as Expand
+  all is pressed the click makes nothing, and the view's next report opens
+  what it shows. Collapse all ends the opening; Expand all pressed again
+  leaves it running. What was made ahead stays exact: made under folds that
+  moved since, it is made again (`aheadHolds`); the window's stamp is the
+  oldest of its pieces', so what the cells moved since is refilled over all;
+  a step not kept, a data commit or an entry no longer opened makes the
+  waiting window again under the folds kept with it, the entries opened
+  grafted in, its pieces dropped — never whole in one task. A conflict's Go
+  to (`revealFound`) stops at a row whose rows beneath are made already
+  (`madeBeneath`). After a toggle of a row it holds,
   or a path stepped through or let go, it makes the rows of the entries they
   stand in again alone, put where theirs stood (`nestedGrafted`), every other
   entry's rows the objects they were — a graft, which the event kinds' join
@@ -2265,7 +2288,9 @@ window through the seam with what it read:
   is not held. `plan/frame/plan-nested-lazy.dom.test.tsx` mounts each script twice,
   as the Plan is and with the wrapper making every row (`setNestedEveryRow`),
   and holds the two to drawing the same at every step, in the click's own
-  commit and once its reads have landed.
+  commit and once its reads have landed; and every window handed on to what
+  the seam's `lazy` makes of it — a waiting one mixed as it says, each entry
+  it names opened made under the folds now, where its rows stood.
 - **The span.** The collections every series of the canvas reads, shown or
   not (`usePlanNestedSpan`, #1440): their periods across the record's rows,
   each with the items and values touching it, as e3 keeps them in the index's

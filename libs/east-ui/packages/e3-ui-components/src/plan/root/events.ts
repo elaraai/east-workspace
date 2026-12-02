@@ -1434,6 +1434,11 @@ export function usePlanEventRoot(
             ...(under(source)?.retain === undefined ? {} : {
                 retain: (offsets: readonly bigint[]) => { under(latest().src)?.retain?.(offsets); },
             }),
+            // Rows made ahead of a window Expand all opens, handed on by nothing (#1847): the source's own, which moves no
+            // revision, so no window is joined again for them.
+            ...(under(source)?.ahead === undefined ? {} : {
+                ahead: (offset: bigint, limit: bigint, entries: readonly string[], rows: number) => under(latest().src)?.ahead?.(offset, limit, entries, rows),
+            }),
         };
     });
     const links = useMemo(

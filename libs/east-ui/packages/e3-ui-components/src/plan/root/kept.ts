@@ -35,7 +35,8 @@
  * which keeps its own by the same rule where it keeps any (the nested series'
  * wrapper, #1438). Everything else is the source's own, passed through as it has it: its
  * count, its key search, its revision and its refresh, its narrowing, its
- * snapshot, and how it redraws a window standing in (#1599).
+ * snapshot, how it redraws a window standing in (#1599), and the rows it makes
+ * ahead of a window Expand all opens (`ahead`, #1847).
  *
  * @packageDocumentation
  */
@@ -137,6 +138,9 @@ export function usePlanKeptRoot(value: PlanRootValue, data: PlanRootValue, activ
                 trim();
                 latest().src?.retain?.(offsets);
             },
+            // Rows made ahead, beside a window and handed on by nothing (#1847): the source's own, which moves no revision,
+            // so the window the layer kept stands.
+            ahead: (offset, limit, entries, rows) => latest().src?.ahead?.(offset, limit, entries, rows),
             // The source's own, where it has them: a pinned source stays pinned, a live one live.
             ...(source.revision === undefined ? {} : { revision: () => latest().src?.revision?.() ?? none }),
             ...(source.refresh === undefined ? {} : { refresh: ownRefresh(latest) }),

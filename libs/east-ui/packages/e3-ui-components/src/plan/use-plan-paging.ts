@@ -48,7 +48,34 @@ export type PlanPagedSourceValue = WindowedSourceValue<PlanRootValue["rows"]> & 
      * has none, and one the canvas composes over another says it on.
      */
     readonly retain?: ((offsets: readonly bigint[]) => void) | undefined;
+    /**
+     * Makes ahead the rows of some entries of a window it holds, under the page's folds now, and keeps them beside the
+     * window, handing nothing on (#1847): Expand all opening the windows of lean rows a slice at a time. The entries
+     * named first, in their order — then the window's others, in its own — each made alone, until `rows` rows are made,
+     * one entry at least. No revision moves for it: the window is handed on as it was until the page asks for those
+     * entries, or the whole of it. A source that makes no window under the folds has none, and one the canvas composes
+     * over another says it on.
+     *
+     * @param offset - The window's offset, as the driver reads it
+     * @param limit - Its size
+     * @param entries - The entries to make first, by their keys, nearest the view first
+     * @param rows - How many rows to make at most, past the first entry
+     * @returns What it holds of the window made under the folds now; `undefined` where it holds no such window, or
+     *   cannot make its rows a slice at a time
+     */
+    readonly ahead?: ((offset: bigint, limit: bigint, entries: readonly string[], rows: number) => PlanMadeAhead | undefined) | undefined;
 };
+
+/**
+ * What a source holds of a window made under the page's folds now, while Expand all opens it a slice at a time (#1847,
+ * {@link PlanPagedSourceValue}'s `ahead`).
+ */
+export interface PlanMadeAhead {
+    /** The entries whose rows it holds made under the folds now — opened, or made ahead and not handed on — by their keys. */
+    readonly made: ReadonlySet<string>;
+    /** How many of the window's entries it has still to make. */
+    readonly rest: number;
+}
 
 /**
  * The windowed arm a source the canvas composes over another rides: that
@@ -102,6 +129,12 @@ export type PlanViewport = PlanViewportAt & {
      * an entry a window — is all read. Absent, a block's demand keeps the reach it had: `behind` and `ahead` windows alone.
      */
     viewPx?: number | undefined;
+    /**
+     * The row at the top of the screen, by its key (#1847): where Expand all opening the windows of lean rows fills the
+     * view from — the entries of the rows on screen, down from it, until they fill it and the overscan the frame mounts.
+     * Absent, the windows the view shows are opened whole.
+     */
+    top?: string | undefined;
 };
 
 /** Where the view stands in one block: a row, a place in one of its bands, or a failed window. */

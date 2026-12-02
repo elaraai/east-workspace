@@ -325,8 +325,9 @@ export function besideAnchors(items: readonly PlanBodyItem[], range: { readonly 
  * row's, a run's nearest its rows and a failed window's, which the footer's
  * loading line and the frame's busy follow; and where the view stands in each
  * other block it shows ({@link besideAnchors}, #1710), and how tall the mounted
- * items are, which each block's demand reaches. No body-layout knowledge
- * crosses into the driver.
+ * items are, which each block's demand reaches — and the first row on screen,
+ * which Expand all opening the windows of lean rows fills the view from
+ * (#1847). No body-layout knowledge crosses into the driver.
  *
  * @param items - The body items
  * @param heights - Each item's height, as the frame draws it
@@ -362,18 +363,25 @@ export function usePlanRangeReport(
         // blocks it shows: never the rows mounted off screen, which would read on as each landing mounts more.
         const screen = shown ?? range;
         let viewPx = 0;
-        for (let i = screen.startIndex; i <= screen.endIndex; i++) if (items[i]?.kind === "row") viewPx += heights[i] ?? 0;
+        // The first row on screen (#1847): where Expand all opening the windows fills the view from.
+        let top: string | undefined;
+        for (let i = screen.startIndex; i <= screen.endIndex; i++) {
+            const it = items[i];
+            if (it?.kind !== "row") continue;
+            viewPx += heights[i] ?? 0;
+            top ??= it.row.row.key;
+        }
         const beside = besideAnchors(items, screen, at);
         if (item.kind === "band") {
             // `withinPx` is measured from the band's own top — the one origin
             // its block's ledger can place exactly, whatever the resident rows
             // above it rendered at.
-            controller.reportViewport({ kind: "band", block: item.band.block, at: item.band.at, px: center?.withinPx, shows, beside, viewPx }, isScrolling);
+            controller.reportViewport({ kind: "band", block: item.band.block, at: item.band.at, px: center?.withinPx, shows, beside, viewPx, top }, isScrolling);
         } else if (item.kind === "row") {
-            controller.reportViewport({ kind: "row", key: item.row.row.key, shows, beside, viewPx }, isScrolling);
+            controller.reportViewport({ kind: "row", key: item.row.row.key, shows, beside, viewPx, top }, isScrolling);
         } else if (item.kind === "failed") {
             // A failed window's band names its own block and window (#811).
-            controller.reportViewport({ kind: "window", block: item.failure.block, w: item.failure.w, shows, beside, viewPx }, isScrolling);
+            controller.reportViewport({ kind: "window", block: item.failure.block, w: item.failure.w, shows, beside, viewPx, top }, isScrolling);
         }
         // A links focus's band names no window — the demand stays where it is.
     }, [items, heights, controller, origin, windowEntries]);
