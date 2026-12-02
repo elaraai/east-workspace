@@ -60,13 +60,16 @@ Its payload carries the Boolean beside `autosave`: in the settings of the
 Plan, the Calendar, the Roster and the Allocation, beside it at the top of the
 Schematic's and the Flowchart's. Off, the box is drawn at no width, a phone's
 included, nothing of the search is read or asked of e3, and every other item
-of the toolbar stands where it stands with nothing to search; Issues' Go to
-issue and the Plan's own key search over `data` are not Search Records, and
-stay. The Allocation, the Calendar, the Flowchart, the Plan, the Roster and the
+of the toolbar stands where it stands with nothing to search. The Plan's
+toolbar then holds no key search at all, over its rail's `rows` source or over
+rows paged straight from `data`; the seeks a builder makes itself — Issues' Go
+to issue, a row revealed, a card's row read by its key — stay.
+The Allocation, the Calendar, the Flowchart, the Plan, the Roster and the
 Schematic take it, each with an example that leaves it out
 (`allocationNoSearchRecords`, `calendarNoSearchRecords`,
 `flowchartNoSearchRecords`, `planNoSearchRecords`, `rosterNoSearchRecords`,
-`schematicNoSearchRecords`), a copy of the example it is left out of.
+`schematicNoSearchRecords`), a copy of the example it is left out of — the
+Plan's two, `planWindowsNoSearchRecords` its rows paged from `data`.
 
 ### Bind data and Slice as Plan does
 

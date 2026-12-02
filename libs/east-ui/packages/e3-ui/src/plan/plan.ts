@@ -171,7 +171,7 @@ export function planKeys(id: string | undefined): {
  *
  * @property date - The date brought into view first; `none`, the axis's window from its start
  * @property autosave - Whether its Autosave begins on
- * @property searchRecords - Whether its toolbar holds Search Records over its `rows` source (#1885)
+ * @property searchRecords - Whether its toolbar holds Search Records (#1885): off, no key search, over its `rows` source or over rows paged straight from `data`
  */
 export const PlanSettingsType = StructType({
     date: OptionType(DateTimeType),
@@ -398,11 +398,12 @@ export interface PlanProps<K extends PlanAxisKindLiteral = PlanAxisKindLiteral, 
      */
     autosave?: SubtypeExprOrValue<BooleanType>;
     /**
-     * Whether the toolbar holds Search Records, the box that finds a row of the slice's `rows` source by its key; on by
-     * default (#1885). Off, no box is drawn at any width, a phone's included, and nothing of the search is read or asked of
-     * e3: every other item of the toolbar stands where it stands on a Plan with no rows source to search. The canvas's own
-     * key search over rows paged straight from `data` (`Data.bindPaged`, its `seek`) is not Search Records, and stays. A
-     * literal, or an expression data drives.
+     * Whether the toolbar holds Search Records, the box that finds a row by its key — of the slice's `rows` source, or of
+     * rows paged straight from `data` (`Data.bindPaged`, its `seek`); on by default (#1885). Off, the toolbar holds no
+     * key search, over either: no box is drawn at any width, a phone's included, and nothing of a search is read or asked
+     * of e3, every other item of the toolbar standing where it stands on a Plan with no rows to search. The seeks the
+     * canvas makes itself stay — Go to issue, a row revealed, a card's row read by its key. A literal, or an expression
+     * data drives.
      */
     searchRecords?: SubtypeExprOrValue<BooleanType>;
     /**
