@@ -25,8 +25,8 @@ import {
 } from "@elaraai/east";
 import { Format, Slice } from "@elaraai/east-ui";
 import {
-    Data, Plan, PlanHiddenType, PlanNestedShadingType, PlanPayloadType, PlanRefillType, planNestedShaded, planNestedShadedRows, seriesApplyFn,
-    seriesRefillFn, type PlanSeriesInput,
+    Data, Plan, PlanHiddenType, PlanNestedShadingType, PlanNestedUseType, PlanPayloadType, PlanRefillType, planNestedShaded, planNestedShadedRows,
+    seriesApplyFn, seriesRefillFn, type PlanSeriesInput,
 } from "@elaraai/e3-ui/internal";
 import { refusingPlatform } from "../refusing-platform.js";
 import * as ex from "../bind/data/data-nested.fixtures.js";
@@ -374,6 +374,88 @@ describe("A row made again is handed the path above its entry, as the whole buil
     });
 });
 
+// ── A resource's own row with a summary (#1827) ──────────────────────────────
+
+/**
+ * The works again, each resource's own row a group's row with a strip (#1827): a hall's its occupancy, its cells given;
+ * a line's a function of the row handed the path above it; a press's — beside its own series' row — and a store's
+ * landing, a kinds case's, worked out from the heat rows beneath each by its `summaryAggregate`. A hall with no line
+ * draws its strip over nothing beneath it, and an idle press is taken by none.
+ */
+const SUMMARISED = [Plan.series.resources(Hall, {
+    key: "sum_halls", title: "Halls", label: (h) => h.name, collapsed: (h) => h.lines.size().equal(0n),
+    summary: Plan.heatCells(Plan.values("occupancy", (o) => ({ value: some(o) }))),
+    children: Plan.children("lines", [Plan.series.resources(Line, {
+        key: "sum_lines", title: "Lines", label: (l) => l.name,
+        summary: (l, _k, above) => Plan.heatCells([{ at: Plan.at.time(D1), value: some(l.occupancy.size().toFloat()), label: some(above.stringJoin("/")) }]),
+        children: Plan.children("rows", [Plan.series.resources(Press, {
+            key: "sum_presses", title: "Presses", label: (_p, code) => code, collapsed: true, match: (p) => p.capacity.greater(0.0),
+            summaryAggregate: "max",
+            series: [Plan.series.heat(Press, { key: "sum_utilisation", title: "Utilisation", cells: Plan.heatCells(Plan.values("utilisation", (u) => ({ value: some(u) }))) })],
+            children: Plan.children("landing", [Plan.series.kinds(Landing, "what", {
+                press: { key: "sum_press", title: "Press", row: false, children: Plan.children("steps", [stepRows("sum_press_steps")]) },
+                shared: {
+                    key: "sum_shared", title: "Store", label: (_l, k) => k, summaryAggregate: "mean",
+                    series: [Plan.series.heat(Landing, { key: "sum_store_load", title: "Store load", cells: Plan.heatCells(Plan.values("load", (v) => ({ value: some(v) }))) })],
+                    children: Plan.children("steps", [stepRows("sum_store_steps")]),
+                },
+            })]),
+        })]),
+    })]),
+})] as unknown as PlanSeriesInput;
+const summarisedRefill = seriesRefillFn(SUMMARISED, Halls);
+assert.ok(summarisedRefill !== undefined, "every resource with a summary makes its rows alone");
+const SUMMARISED_BUILT = {
+    applied: East.compile(seriesApplyFn(SUMMARISED, Halls) as never, []) as unknown as (data: typeof HALLS, hidden: Hidden) => Block[],
+    refilled: East.compile(summarisedRefill as never, []) as unknown as (data: typeof HALLS, hidden: Hidden, refill: Refill) => Row[],
+};
+
+describe("A resource's own row with a summary is made again as the whole build makes it (#1827)", () => {
+    test("the whole build draws each form: a strip given, a function of the row handed its path, and worked out by an aggregate — a kinds case's too", () => {
+        const full = SUMMARISED_BUILT.applied(HALLS, hiding()).flatMap((block) => block.rows);
+        const summaryOf = (id: RowId) => {
+            const row = full.find((one) => printId(one.id) === printId(id));
+            assert.ok(row !== undefined && row.kind.type === "group", `${printId(id)} is a group's row`);
+            if (row.kind.type !== "group") throw new Error("unreachable");
+            return row.kind.value.summary;
+        };
+        assert.equal(summaryOf(entry("sum_halls", "h1")).type, "cells");
+        assert.equal(summaryOf(entry("sum_halls", "h3")).type, "cells");
+        const line = summaryOf(entry("sum_lines", "h2", "l3"));
+        assert.ok(line.type === "cells" && line.value.type === "heat"
+            && equalFor(ArrayType(OptionType(StringType)))(line.value.value.cells.map((cell) => cell.label), [some("h2")]), "a line's strip is handed its hall");
+        const press = summaryOf(entry("sum_presses", "h1", "l1", "p1"));
+        assert.ok(press.type === "aggregate" && press.value.type === "max");
+        const store = summaryOf(entry("sum_shared", "h2", "l3", "p4", "store"));
+        assert.ok(store.type === "aggregate" && store.value.type === "mean");
+        assert.equal(rowsOfSeries(full, "sum_presses", "h1", "l2").length, 0, "an idle press is taken by none");
+    });
+
+    test("each row a refill makes is the build's: a strip given, one handed its path, one worked out by an aggregate, with its series and the rows beneath", () => {
+        assertRefills("a hall's row, its strip given", hiding(), () => [entry("sum_halls", "h1")], SUMMARISED_BUILT);
+        assertRefills("a hall with no line, its strip over nothing", hiding(), () => [entry("sum_halls", "h3")], SUMMARISED_BUILT);
+        assertRefills("a line's row alone, its strip handed its hall", hiding(), () => [entry("sum_lines", "h2", "l3")], SUMMARISED_BUILT);
+        assertRefills("a press's row alone, its strip worked out by its aggregate", hiding(), () => [entry("sum_presses", "h1", "l1", "p2")], SUMMARISED_BUILT);
+        assertRefills("a press's row and its own series' row", hiding(), () => [entry("sum_presses", "h1", "l1", "p1"), entry("sum_utilisation", "h1", "l1", "p1")],
+            SUMMARISED_BUILT);
+        assertRefills("a step row beneath a press's landing not drawn", hiding(), (full) => rowsOfSeries(full, "sum_press_steps", "h1", "l1", "p1").slice(1, 2),
+            SUMMARISED_BUILT);
+        assertRefills("a store's landing, a kinds case's aggregate, its series and its steps", hiding(), (full) => [
+            entry("sum_shared", "h2", "l3", "p4", "store"), entry("sum_store_load", "h2", "l3", "p4", "store"), ...rowsOfSeries(full, "sum_store_steps", "h2"),
+        ], SUMMARISED_BUILT);
+        assertRefills("a press and its ancestors", hiding(), () => [
+            entry("sum_halls", "h2"), entry("sum_lines", "h2", "l3"), entry("sum_presses", "h2", "l3", "p4"),
+        ], SUMMARISED_BUILT);
+        assertRefills("every row", hiding(), (full) => full.map((row) => row.id), SUMMARISED_BUILT);
+    });
+
+    test("what is hidden is left out as the build leaves it out: a series beneath a summarised row, and a summarised series itself", () => {
+        assertRefills("every row, the presses' own series off", hiding("sum_utilisation"), (full) => full.map((row) => row.id), SUMMARISED_BUILT);
+        assertRefills("every row, the stores' load off", hiding("sum_store_load"), (full) => full.map((row) => row.id), SUMMARISED_BUILT);
+        assertRefills("every row, the lines off", hiding("sum_lines"), (full) => full.map((row) => row.id), SUMMARISED_BUILT);
+    });
+});
+
 // ── The rows past the cap ────────────────────────────────────────────────────
 
 type Shading = ValueTypeOf<typeof PlanNestedShadingType>;
@@ -585,6 +667,60 @@ describe("A window's rows past the cap (#1438, #1828)", () => {
         assert.equal(made.length, wanted.length);
         made.forEach((row, i) => assert.ok(sameRow(row, rowOf(after, wanted[i]!)), `${printId(row.id)} is the window's row`));
     });
+
+    // A resource's own row with a summary (#1827) is a group's row, and shades as one: its strip given, as the halls' share
+    // above; worked out by an aggregate, from the heat rows beneath it, which declare their heat as the share does.
+    const RESOURCES = [
+        Plan.series.resources(Hall, {
+            key: "res_share", title: "Hall share", label: (h) => h.name,
+            summary: Plan.heatCells(Plan.values("occupancy", (o) => ({ value: some(o) })), SHARE),
+            children: Plan.children("lines", [Plan.series.heat(Line, {
+                key: "res_line_share", title: "Line share", label: (l) => l.name, cells: Plan.heatCells(Plan.values("occupancy", (o) => ({ value: some(o) })), SHARE),
+            })]),
+        }),
+        Plan.series.resources(Hall, {
+            key: "res_mean", title: "Hall mean", label: (h) => h.name, summaryAggregate: "mean",
+            children: Plan.children("lines", [Plan.series.heat(Line, {
+                key: "res_line_mean", title: "Line mean", label: (l) => l.name, cells: Plan.heatCells(Plan.values("occupancy", (o) => ({ value: some(o) })), SHARE),
+            })]),
+        }),
+    ] as unknown as PlanSeriesInput;
+    const resourceBlocks = (East.compile(seriesApplyFn(RESOURCES, Halls) as never, []) as unknown as (data: typeof HALLS, hidden: Hidden) => Block[])(HALLS, hiding());
+    const resourceRows = resourceBlocks.flatMap((block) => block.rows);
+    /** The shading of the resources' strips given and of the heat rows beneath the aggregates, each shading its values folded. */
+    const resourcesShaded = shadingOf(
+        ["res_share", [[["h1"], [[D1, 62.5], [D2, undefined]]], [["h3"], [[D1, 20]]]]],
+        ["res_line_mean", [[["h1", "l1"], [[D1, 40]]]]],
+    );
+    const resourcesFolded = hiding("res_share", "res_line_mean");
+
+    test("a resource's own row with a strip given keeps its strip's scale, ring and format past the cap as a group's does, the shading its strip's cells (#1827)", () => {
+        const after = shadedBlocks(resourceBlocks, resourcesShaded, hiding(), resourcesFolded).flatMap((block) => block.rows);
+        assert.deepEqual(after.map((row) => printId(row.id)), resourceRows.map((row) => printId(row.id)), "every row, in its place");
+        // Its strip's fold and format are the share's, as the group's strip above holds them.
+        assert.ok(sameFormat(armOf(stripOf(rowOf(resourceRows, entry("res_share", "h1")))).format, declaredFormat), "the share's format");
+        const h1 = rowOf(after, entry("res_share", "h1"));
+        assert.ok(sameCells(stripOf(h1), shareCells([D1, 62.5], [D2, undefined])), printCells(stripOf(h1)));
+        assert.ok(sameRow({ ...h1, kind: rowOf(resourceRows, entry("res_share", "h1")).kind }, rowOf(resourceRows, entry("res_share", "h1"))), "the hall's row but its strip");
+        assert.ok(sameCells(stripOf(rowOf(after, entry("res_share", "h2"))), shareCells()));
+        assert.ok(sameCells(stripOf(rowOf(after, entry("res_share", "h3"))), shareCells([D1, 20])));
+        // A row made again shades as its window's does.
+        const wanted = [entry("res_share", "h1"), entry("res_share", "h2")];
+        shadedRows(wanted.map((id) => rowOf(resourceRows, id)), resourcesShaded, hiding(), resourcesFolded)
+            .forEach((row, i) => assert.ok(sameRow(row, rowOf(after, wanted[i]!)), `${printId(row.id)} is the window's row`));
+    });
+
+    test("a resource's strip worked out by its aggregate reads nothing of its own, so no shading names it: it stands, and the heat rows beneath it keep their heat (#1827)", () => {
+        const after = shadedBlocks(resourceBlocks, resourcesShaded, hiding(), resourcesFolded).flatMap((block) => block.rows);
+        for (const id of [entry("res_mean", "h1"), entry("res_mean", "h2"), entry("res_mean", "h3")]) {
+            const row = rowOf(after, id);
+            assert.ok(sameRow(row, rowOf(resourceRows, id)), `${printId(id)} stands`);
+            assert.ok(row.kind.type === "group" && row.kind.value.summary.type === "aggregate", `${printId(id)} works its strip out by its aggregate`);
+        }
+        // What it works its strip out of past the cap: the heat beneath it, on the share's scale and ring, printed as the share is.
+        const line = heatOf(rowOf(after, entry("res_line_mean", "h1", "l1")));
+        assert.ok(sameCells(line, shareCells([D1, 40])), printCells(line));
+    });
 });
 
 // ── What cannot make its rows alone ──────────────────────────────────────────
@@ -644,6 +780,38 @@ describe("A Plan over paged rows beside their nested series index carries its re
             Plan.series.heat(ex.NestedMachine, { key: "load", title: "Load", label: (m) => m.name, cells: Plan.heatCells(Plan.values("load", (pct) => ({ value: some(pct) }))) }),
         ], machines);
         assert.equal(seam.refill.type, "some");
+    });
+
+    test("a resource's own row with a summary reads as a group's (#1827): its strip given its own read, shaded folded; worked out by an aggregate, none — its children's subtotalled as a group's, and its refill some", () => {
+        const ledgers = () => Data.bindPaged(ex.nestedLedgers, { indexes: ["ledgers_by_name", "ledgers_in_time"] });
+        const asGroup = seamOf([Plan.series.group(ex.NestedLedger, {
+            key: "ledgers", title: "Ledgers", label: (l) => l.name, summaryAggregate: "sum",
+            children: Plan.children("measures", [Plan.series.heat(ex.NestedMeasure, {
+                key: "readings", title: "Readings", label: (m) => m.name, cells: Plan.heatCells(Plan.values("readings", (v) => ({ value: some(v) })), { fold: "sum" }),
+            })]),
+        })], ledgers);
+        const asResource = seamOf([Plan.series.resources(ex.NestedLedger, {
+            key: "ledgers", title: "Ledgers", label: (l) => l.name, summaryAggregate: "sum",
+            children: Plan.children("measures", [Plan.series.heat(ex.NestedMeasure, {
+                key: "readings", title: "Readings", label: (m) => m.name, cells: Plan.heatCells(Plan.values("readings", (v) => ({ value: some(v) })), { fold: "sum" }),
+            })]),
+        })], ledgers);
+        // What the reader reads is the group's: its children's readings, subtotalled by the aggregate — and nothing of the
+        // ledger's own, so no shading names its row past the cap.
+        assert.ok(equalFor(ArrayType(PlanNestedUseType))(asResource.uses, asGroup.uses), printFor(ArrayType(PlanNestedUseType))(asResource.uses));
+        assert.ok(asResource.uses.every((use) => !sameText(use.series, "ledgers")), "no use of its own");
+        assert.ok(asResource.uses.some((use) => use.parents.type === "some" && use.parents.value.type === "subtotals"), "its children's subtotalled");
+        assert.equal(asResource.refill.type, "some");
+        // Its strip given reads its own row's values, which shade folded on its own heat past the cap.
+        const machines = () => Data.bindPaged(ex.nestedMachines, { indexes: ["machines_by_site_status", "machines_in_time"] });
+        const given = seamOf([Plan.series.resources(ex.NestedMachine, {
+            key: "presses", title: "Presses", label: (m) => m.name, summary: Plan.heatCells(Plan.values("load", (pct) => ({ value: some(pct) }))),
+            series: [Plan.series.heat(ex.NestedMachine, { key: "load", title: "Load", cells: Plan.heatCells(Plan.values("load", (pct) => ({ value: some(pct) }))) })],
+        })], machines);
+        const own = given.uses.filter((use) => sameText(use.series, "presses"));
+        assert.equal(own.length, 1);
+        assert.equal(own[0]!.shade.type, "fold");
+        assert.equal(given.refill.type, "some");
     });
 
     test("a tree beneath a group over the assemblies: none, and the window is made again whole", () => {

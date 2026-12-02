@@ -23,10 +23,10 @@ import assert from "node:assert/strict";
 import {
     ArrayType, BlobType, BooleanType, DateTimeType, DictType, East, IntegerType, NullType, OptionType, RecursiveType, SortedMap,
     StringType, StructType, VariantType, compareFor, decodeBeast2For, encodeBeast2For, encodeEastIR, equalFor, printFor, some,
-    variant, withLocationCapture, type ValueTypeOf,
+    variant, withLocationCapture, type ExprType, type ValueTypeOf,
 } from "@elaraai/east";
 import { Plan, type PlanSeriesValue } from "@elaraai/e3-ui/internal";
-import { entry, ids, labels, rowsOf, sameIds, sameLabels, type Root, type RowId } from "./plan-rows.fixtures.js";
+import { entry, ids, labels, rowsOf, sameIds, sameLabels, type Root, type Row, type RowId } from "./plan-rows.fixtures.js";
 
 const W27 = new Date("2026-06-29T00:00:00Z");
 const axis = Plan.axis({ window: { min: W27, max: new Date("2026-09-21T00:00:00Z") }, resolution: "week" });
@@ -504,6 +504,92 @@ describe("an accessor given as an East function is called as it declares (#1831)
         }]);
         if (out?.type !== "some") return assert.fail("the drop writes its entry");
         assert.ok(equalFor(StringType)(decodeBeast2For(Machine)(out.value).jobs.get("minted")!.hall, "North at 0"));
+    });
+});
+
+// ── A strip's cells, a group's and a resource's own row's (#1827) ─────────────
+
+/** A strip of one cell, its label the path above the row and the row's key: what a test reads the path from. */
+const pathStrip = (id: ExprType<StringType>, above: ExprType<ArrayType<StringType>>) =>
+    Plan.heatCells([{ at: Plan.at.time(W27), value: some(1), label: some(East.str`${above.stringJoin("/")}/${id}`) }]);
+
+/** The labels of the cells each row draws in its strip, in the rows' order. */
+const stripLabels = (rows: readonly Row[]) => rows.map((r) => {
+    if (r.kind.type !== "group" || r.kind.value.summary.type !== "cells" || r.kind.value.summary.value.type !== "heat") {
+        return assert.fail("a group's row, its strip the cells it gives");
+    }
+    return r.kind.value.summary.value.value.cells.map((cell) => cell.label);
+});
+const sameStrips = equalFor(ArrayType(ArrayType(OptionType(StringType))));
+const printStrips = printFor(ArrayType(ArrayType(OptionType(StringType))));
+
+describe("a strip's cells given as a function are handed the path above the entry, a resource's own row's as a group's (#1827)", () => {
+    test("a hall's strip, a group's and a resource's, at the top; each line's beneath its hall — a group's, a resource's, and an East function's", () => {
+        const root = draw(() => [
+            Plan.series.group(Hall, {
+                key: "hall-groups", title: "Halls", label: (_hall, id) => id, summary: (_hall, id, above) => pathStrip(id, above),
+                children: Plan.children("lines", [
+                    Plan.series.group(Line, {
+                        key: "line-groups", title: "Lines", label: (_line, id) => id, summary: (_line, id, above) => pathStrip(id, above),
+                        children: Plan.children("presses", [Plan.series.span(Press, { key: "group-presses", title: "Presses", label: (press) => press.name, runs: () => [] })]),
+                    }),
+                    Plan.series.resources(Line, {
+                        key: "line-resources", title: "Lines", label: (_line, id) => id, summary: (_line, id, above) => pathStrip(id, above),
+                        children: Plan.children("presses", [Plan.series.span(Press, { key: "resource-presses", title: "Presses", label: (press) => press.name, runs: () => [] })]),
+                    }),
+                    Plan.series.resources(Line, {
+                        key: "line-east", title: "Lines", label: (_line, id) => id,
+                        summary: East.function([Line, StringType, PathText], Plan.Types.HeatCells, (_$, _line, id, above) => pathStrip(id, above)),
+                        children: Plan.children("presses", [Plan.series.span(Press, { key: "east-presses", title: "Presses", label: (press) => press.name, runs: () => [] })]),
+                    }),
+                ]),
+            }),
+            Plan.series.resources(Hall, {
+                key: "hall-resources", title: "Halls", label: (_hall, id) => id, summary: (_hall, id, above) => pathStrip(id, above),
+                children: Plan.children("lines", [Plan.series.span(Line, { key: "line-bars", title: "Bars", label: (_line, id) => id, runs: () => [] })]),
+            }),
+        ]);
+        const strips = (...wanted: RowId[]) => stripLabels(rowsIn(root, ...wanted));
+        const at = (...labels: string[]) => labels.map((label) => [some(label)]);
+        // At the top the path is empty, a group's and a resource's alike.
+        const halls = strips(entry("hall-groups", "north"), entry("hall-groups", "south"), entry("hall-resources", "north"), entry("hall-resources", "south"));
+        assert.ok(sameStrips(halls, at("/north", "/south", "/north", "/south")), printStrips(halls));
+        // Beneath a hall, its key: two halls that number their lines alike tell them apart.
+        for (const series of ["line-groups", "line-resources", "line-east"]) {
+            const lines = strips(entry(series, "north", "l1"), entry(series, "south", "l1"), entry(series, "south", "l2"));
+            assert.ok(sameStrips(lines, at("north/l1", "south/l1", "south/l2")), `${series}: ${printStrips(lines)}`);
+        }
+    });
+
+    test("a kinds case's strip, of the row, its key and the case's value, and the path after them — beneath a site, an arrow and an East function", () => {
+        const PressCase = Kind.cases.press;
+        const Site = StructType({ machines: Machines });
+        const Sites = DictType(StringType, Site);
+        const caseStrip = (row: ExprType<typeof Machine>, id: ExprType<StringType>, press: ExprType<typeof PressCase>, above: ExprType<ArrayType<StringType>>) =>
+            Plan.heatCells([{ at: Plan.at.time(W27), value: some(1), label: some(East.str`${above.stringJoin("/")}/${id}, ${row.parts.size()} part · ${press.hall}`) }]);
+        const sited = (summary: "arrow" | "east") => East.function([], Plan.Types.Root, ($) => {
+            const data = $.const(new Map([["west", { machines: MACHINES }]]), Sites);
+            return Plan.Root({
+                axis, data,
+                series: [Plan.series.group(Site, {
+                    key: "sites", title: "Sites", label: (_site, id) => id,
+                    children: Plan.children("machines", [Plan.series.kinds(Machine, "kind", {
+                        press: {
+                            title: "Presses", label: (row) => row.name,
+                            children: Plan.children("parts", [Plan.series.span(Part, { key: "press-parts", title: "Parts", label: (part) => part.name, runs: () => [] })]),
+                            summary: summary === "arrow"
+                                ? (row, id, press, above) => caseStrip(row, id, press, above)
+                                : East.function([Machine, StringType, PressCase, PathText], Plan.Types.HeatCells, (_$, row, id, press, above) => caseStrip(row, id, press, above)),
+                        },
+                        crew: false,
+                    })]),
+                })],
+            });
+        }).toIR().compile([])();
+        for (const form of ["arrow", "east"] as const) {
+            const strip = stripLabels(rowsIn(sited(form), entry("press", "west", "P03")));
+            assert.ok(sameStrips(strip, [[some("west/P03, 1 part · North")]]), `${form}: ${printStrips(strip)}`);
+        }
     });
 });
 
