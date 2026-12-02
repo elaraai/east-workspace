@@ -168,6 +168,8 @@ export { useMeasureAgain, type MeasureAgain } from "./hooks/useMeasureAgain.js";
 // Keyboard and sizing primitives, and a control's touch target on a coarse
 // pointer — its halo, the row's widths kept (#346, #1221).
 export { radioGroupKey } from "./primitives/radio-group.js";
+// What the focus can go to: where a library's frame sends it as the library shows again (east-workspace#1891).
+export { FOCUSABLE } from "./primitives/focusable.js";
 export { parseCssSize } from "./style/parse-size.js";
 export { coarseHitArea } from "./style/hit-area.js";
 // Where a popover opened inside a builder's frame keeps to (#1393): the frame's sides while it fits between them.

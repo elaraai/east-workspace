@@ -473,6 +473,71 @@ export interface StudioMessages {
     startFromTemplate: () => string;
     /** The mark on the card of the page open in the builder. */
     openNow: () => string;
+    /**
+     * A page's card's action where the page library shows the page in its own frame (east-workspace#1893): it opens the
+     * page to read. Its arrow is the card's own mark, never part of its words.
+     */
+    openAction: () => string;
+    /** A template's card's action there, which starts a new page from it. */
+    startPageAction: () => string;
+    /** A card's action's accessible name: the action, and its card — `Open Regional rollup`. */
+    cardActionOf: (p: { action: string; title: string }) => string;
+    /** A card's Edit, named for its card — `Edit Regional rollup`. */
+    editOf: (p: { title: string }) => string;
+    /** A card's More, named for its card — `More for Regional rollup`. */
+    moreFor: (p: { title: string }) => string;
+    /** Back to library: the first of the toolbar where the page library shows a page, or the builder, in its own frame. */
+    backToLibrary: () => string;
+    /** View · Edit — the switch's name, for the keyboard. */
+    viewOrEdit: () => string;
+    /** The switch's View: the page as its readers see it. */
+    viewPage: () => string;
+    /** The switch's Edit — the page in the builder — a card's Edit, and the action of the card of a page never published. */
+    editPage: () => string;
+    /** Edit's name while changes wait unsaved — `Edit, 3 unsaved changes`; `count` is formatted. */
+    editUnsaved: (p: { n: number; count: string }) => string;
+    /** A page shown in the library's frame, as its toolbar's landmark names it. */
+    pageFrame: () => string;
+    /** The frame while the page it shows is read. */
+    pageLoading: () => string;
+    /** A page that could not be read — its banner's title. */
+    pageUnread: () => string;
+    /** More's Duplicate…, which names a copy. */
+    duplicateItem: () => string;
+    /** More's Delete…, which asks first. */
+    deleteItem: () => string;
+    /** The copy's popover's head, before the entry's title, and its commit — `Duplicate`. */
+    duplicate: () => string;
+    /** The name a copy is offered — `Regional rollup copy`. */
+    copyNameFor: (p: { title: string }) => string;
+    /** Under the copy's name: what it copies, and how the copy starts. */
+    copyHint: (p: { template: boolean }) => string;
+    /** A delete's question's head: what cannot be undone. */
+    cannotUndo: () => string;
+    /** What a delete asks — `Delete Overview?`. */
+    deleteAsk: (p: { title: string }) => string;
+    /** What goes with a published page — `Readers lose it now, with its live version, v3.`; `version` is `v3`, as {@link StudioMessages.version} says it. */
+    deleteLive: (p: { version: string }) => string;
+    /**
+     * What else goes with a page, each named only where the page has it: a draft ahead of its live version, changes
+     * waiting unsaved, and alerts — `Its draft, 3 unsaved changes and its 2 alerts go too.`; `undefined` where it has
+     * none of them. The counts arrive formatted beside their numbers.
+     */
+    deleteAlso: (p: { draft: boolean; unsaved: number; unsavedCount: string; alerts: number; alertsCount: string }) => string | undefined;
+    /** A published page's last sentence: what a visual that opens it will show. */
+    deleteOpens: () => string;
+    /** A page never published: no reader loses it. */
+    deleteNeverPublished: () => string;
+    /** A template: what the pages started from it keep. */
+    deleteTemplateKeeps: () => string;
+    /** A delete's verb — `Delete page`, `Delete template`. */
+    deleteVerb: (p: { template: boolean }) => string;
+    /** The library's notice once it is deleted — `Overview deleted.`. */
+    deleted: (p: { title: string }) => string;
+    /** A delete that met a newer save — its refusal: nothing was deleted. */
+    deleteConflict: (p: { title: string }) => string;
+    /** The library's notice where a deleted page's alerts could not be deleted with it; `why` is the record's words. */
+    alertsKept: (p: { title: string; why: string }) => string;
     /** The inspector's selection block — its eyebrow. */
     selectedComponent: () => string;
     /** Its eyebrow while a visual is selected. */

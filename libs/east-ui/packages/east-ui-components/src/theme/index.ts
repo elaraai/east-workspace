@@ -166,6 +166,7 @@ import { queryBuilderSlotRecipe } from "./slot-recipes/queryBuilder.js";
 import { queryResultsSlotRecipe } from "./slot-recipes/queryResults.js";
 import { queryPhoneSlotRecipe } from "./slot-recipes/queryPhone.js";
 import { queryLibrarySlotRecipe } from "./slot-recipes/queryLibrary.js";
+import { libraryFrameSlotRecipe } from "./slot-recipes/libraryFrame.js";
 import { jqEditorSlotRecipe } from "./slot-recipes/jqEditor.js";
 import { stepperSlotRecipe } from "./slot-recipes/stepper.js";
 import { fieldFormSlotRecipe } from "./slot-recipes/fieldForm.js";
@@ -329,6 +330,7 @@ const config = defineConfig({
             queryResults:    queryResultsSlotRecipe,
             queryPhone:      queryPhoneSlotRecipe,
             queryLibrary:    queryLibrarySlotRecipe,
+            libraryFrame:    libraryFrameSlotRecipe,
             jqEditor:        jqEditorSlotRecipe,
             stepper:         stepperSlotRecipe,
             fieldForm:       fieldFormSlotRecipe,

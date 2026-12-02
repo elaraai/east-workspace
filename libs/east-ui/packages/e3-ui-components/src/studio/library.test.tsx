@@ -396,7 +396,7 @@ describe("<Studio.Library> — a new page (#1762 L10, L12)", () => {
         const key: Key = { project: "retail", page: "Q3 review" };
         const expected: Entry = {
             kind: variant("page", null), project: "retail", title: "Q3 review", tags: tagsOf("floor"),
-            draft: { title: "Q3 review", cells: [], filters: [] }, live: none,
+            draft: { title: "Q3 review", cells: [], filters: [] }, live: none, published: false,
         };
         expect(sameEntry((await readRecord()).get(key)!, expected)).toBe(true);
         expect([hostPage(), screen.getByText(/^open /).textContent]).toEqual([key, "open retail/Q3 review"]);

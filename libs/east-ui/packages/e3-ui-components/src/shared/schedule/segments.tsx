@@ -19,8 +19,15 @@ interface SegProps<K extends string> {
     name: string;
     /** Host name for DOM measurements. */
     scope?: string;
-    /** The segments, in order. */
-    items: ReadonlyArray<{ key: K; label: string; disabled?: boolean | undefined; hint?: string | undefined; icon?: IconDefinition | undefined }>;
+    /**
+     * The segments, in order. A segment may carry a `count` after its label (east-workspace#1891) — Edit's unsaved
+     * changes — which a strip showing icons alone leaves out; `name` is then its accessible name, saying what the count
+     * is of (`Edit, 3 unsaved changes`).
+     */
+    items: ReadonlyArray<{
+        key: K; label: string; disabled?: boolean | undefined; hint?: string | undefined; icon?: IconDefinition | undefined;
+        count?: string | undefined; name?: string | undefined;
+    }>;
     /** The checked segment's key — any other string checks none. */
     active: string;
     /** Fills the available strip width with equal segments; folded menus keep their intrinsic size. */
@@ -58,10 +65,11 @@ export function Seg<K extends string>({ label, name, scope = "plan", items, acti
                     <chakra.button key={it.key} type="button" css={ss.item} role="radio"
                         disabled={it.disabled} title={bare ? (it.hint ?? it.label) : it.hint} aria-checked={it.key === active} tabIndex={it.key === stop ? 0 : -1}
                         data-state={it.key === active ? "on" : undefined}
-                        {...(bare ? { "aria-label": it.label } : {})}
+                        {...(it.name !== undefined ? { "aria-label": it.name } : bare ? { "aria-label": it.label } : {})}
                         onClick={() => onPick(it.key)}>
                         {it.icon !== undefined && <FontAwesomeIcon icon={it.icon} aria-hidden="true" {...(bare ? {} : { "data-seg-icon": "" })} />}
                         {!bare && it.label}
+                        {!bare && it.count !== undefined && <span data-seg-count="">{it.count}</span>}
                     </chakra.button>
                 );
             })}

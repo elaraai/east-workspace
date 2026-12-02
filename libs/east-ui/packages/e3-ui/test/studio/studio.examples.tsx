@@ -9,7 +9,8 @@
  * its components read (`studio-data.ts`, each re-exported here), the
  * components it offers, the one pages record its
  * operators build, and the three surfaces it mounts: the builder, the page
- * library and a published page. The record holds the mock of record's resting
+ * library and a published page — and the page library in place (#1890), for
+ * authors and for readers, over a copy of the record of its own. The record holds the mock of record's resting
  * state: the Ops console's Overview, live as v3 and drafted since, and the page
  * library's projects, pages and templates — each entry written with
  * `Studio.value` (#1759), some of them tagged — and declares the indexes a
@@ -544,6 +545,109 @@ export const studioLibrary = example({
                         <Studio.Library pages={pages} components={components} project="Ops console" slice={{ slice }} page={open.read()} onOpen={go} />
                     </Box>
                 </VStack>
+            );
+        }}</Reactive>
+    )),
+    inputs: [],
+});
+
+/**
+ * The pages a page library reads and edits in place (#1890), as the page
+ * library's start, in a record of their own so no other example's edits — a
+ * page deleted, published or copied here — meet them. Its indexes are the
+ * pages record's: led by what an entry is for an author's library, and by
+ * whether a page is published too for a readers'.
+ */
+export const studioPlacePages = e3.record("studio_place_pages", Studio.Types.Pages, {
+    initial: studioPages.default!,
+    mutations: (mutation) => ({
+        // The record's one write.
+        patch: mutation.patch(),
+    }),
+    indexes: (index) => ({
+        pages_by_kind: index.on(["kind"]),
+        pages_by_kind_project: index.on(["kind", "project"]),
+        pages_by_kind_tag: index.on(["kind", "tags"]),
+        pages_by_kind_title: index.on(["kind", "title"]),
+        pages_by_kind_published: index.on(["kind", "published"]),
+        pages_by_kind_published_project: index.on(["kind", "published", "project"]),
+        pages_by_kind_published_tag: index.on(["kind", "published", "tags"]),
+        pages_by_kind_published_title: index.on(["kind", "published", "title"]),
+    }),
+    // A record an earlier release wrote is carried by these steps, in order: its entries given fields of their own, then
+    // each saying whether it is published. The record never listed a step before them.
+    migrations: (migration) => [
+        migration.rows("entry_fields", Studio.migrations.entryFields),
+        migration.rows("entry_published", Studio.migrations.entryPublished),
+    ],
+});
+
+export const studioLibraryInPlace = example({
+    keywords: [
+        "Studio", "Studio.Library", "page library", "inPlace", "in place", "one frame", "Back to library", "Open", "View", "Edit", "builder",
+        "Duplicate", "Save as template", "Delete", "More", "status", "Live", "Draft", "shows", "onShow", "Studio.Types.Shows", "breadcrumb", "route",
+        "deep link", "Slice.bindRecords", "Data.bindPaged", "Record.bind", "read by key", "pages", "templates", "cards",
+    ],
+    description: "The page library in place, for authors: one frame takes turns showing the cards, a page and the builder. A card's press opens its page to read — its published version, under a toolbar that leads with Back to library — and Edit, the pen at the card's foot or the View · Edit switch, shows the same page in the builder there; a page never published opens in the builder, as a new page and a copy do once made. More, on a card and in both views, duplicates a page, saves it as a template, and deletes it after asking in a popover. An author's card says where its page stands: Live, Live · edited or Draft. The record is bound to write (`pages`) and paged through its indexes (`slice`): the library never reads it whole, and the page it shows is one entry read by key. `inPlace.edit` gives the builder its publish preview's words. What the frame shows is the surface's here (`shows`, `onShow`, a `Studio.Types.Shows`), which draws its breadcrumb from it — the frame draws no title — as a host with routes holds it in its route",
+    fn: East.function([], UIComponentType, (_$) => (
+        <Reactive>{$ => {
+            const components = $.let([kpiRail, breakdownBars, revenueTrend, ordersByWeek, visitsSparkline, assignmentBoard, shiftRoster]);
+            // The record bound to write, and its rows paged through its indexes: the library never reads it whole.
+            const pages = $.let(Record.bind(studioPlacePages));
+            const rows = $.let(Data.bindPaged(studioPlacePages, { indexes: ["pages_by_kind", "pages_by_kind_project", "pages_by_kind_tag", "pages_by_kind_title"] }));
+            const slice = $.let(Slice.bindRecords("ex.studio.place", {
+                rows: {
+                    source: rows, label: "Pages", scope: { kind: ["page"] }, search: ["title", "project", "tags"],
+                    fields: { title: { label: "Name" }, project: { label: "Project" }, tags: { label: "Tag" } },
+                },
+                templates: { source: rows, label: "Templates", scope: { kind: ["template"] }, search: ["title"], fields: { title: { label: "Name" } } },
+            }));
+            // What the frame shows is the surface's, which draws its breadcrumb from it. A host with routes holds it in its route.
+            const shows = $.let(State.bind([Studio.Types.Shows], "ex.studio.place.shows", variant("library", null)));
+            const go = $.const(East.function([Studio.Types.Shows], NullType, ($2, next) => { $2(shows.write(next)); }));
+            const crumb = $.let(shows.read().match({
+                library: (_$2) => East.value("Library"),
+                page: (_$2, key) => East.str`Library / ${key.page}`,
+                edit: (_$2, key) => East.str`Library / ${key.page} / Edit`,
+            }));
+            return (
+                <VStack gap="2" align="stretch">
+                    <Text color="fg.muted">{crumb}</Text>
+                    <Box height="760px">
+                        <Studio.Library pages={pages} components={components} project="Ops console" slice={{ slice }}
+                            inPlace={{ edit: { env: "Staging", audience: "Field ops · 24 users", rollout: "Immediate" } }}
+                            shows={shows.read()} onShow={go} />
+                    </Box>
+                </VStack>
+            );
+        }}</Reactive>
+    )),
+    inputs: [],
+});
+
+export const studioLibraryReaders = example({
+    keywords: [
+        "Studio", "Studio.Library", "page library", "readers", "read only", "published", "inPlace", "in place", "Open", "Back to library",
+        "scope", "kind", "published pages", "indexes", "Slice.bindRecords", "Data.bindPaged", "no pages", "viewer",
+    ],
+    description: "The page library for readers: given no `pages`, nothing writes — no Templates, New page, Edit or More, and no status on a card — and its one source lists the published pages alone, scoped by what an entry is and whether it is published (`scope: { kind: [\"page\"], published: [true] }`) through indexes led by both. A card's press opens its page in the library's own frame, under Back to library alone; the library holds what its frame shows itself, kept for a reload",
+    fn: East.function([], UIComponentType, (_$) => (
+        <Reactive>{$ => {
+            const components = $.let([kpiRail, breakdownBars, revenueTrend, ordersByWeek, visitsSparkline, assignmentBoard, shiftRoster]);
+            // The published pages, paged through the indexes led by what an entry is and whether it is published.
+            const rows = $.let(Data.bindPaged(studioPlacePages, {
+                indexes: ["pages_by_kind_published", "pages_by_kind_published_project", "pages_by_kind_published_tag", "pages_by_kind_published_title"],
+            }));
+            const slice = $.let(Slice.bindRecords("ex.studio.readers", {
+                rows: {
+                    source: rows, label: "Pages", scope: { kind: ["page"], published: [true] }, search: ["title", "project", "tags"],
+                    fields: { title: { label: "Name" }, project: { label: "Project" }, tags: { label: "Tag" } },
+                },
+            }));
+            return (
+                <Box height="720px">
+                    <Studio.Library components={components} project="Ops console" slice={{ slice }} inPlace={{}} />
+                </Box>
             );
         }}</Reactive>
     )),

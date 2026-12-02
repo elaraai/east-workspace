@@ -287,6 +287,48 @@ export const studioMessages: StudioMessages = {
     openInBuilder: () => "Open in builder →",
     startFromTemplate: () => "Start a page →",
     openNow: () => "Open",
+    openAction: () => "Open",
+    startPageAction: () => "Start a page",
+    cardActionOf: ({ action, title }) => `${action} ${title}`,
+    editOf: ({ title }) => `Edit ${title}`,
+    moreFor: ({ title }) => `More for ${title}`,
+    backToLibrary: () => "Back to library",
+    viewOrEdit: () => "View or edit",
+    viewPage: () => "View",
+    editPage: () => "Edit",
+    editUnsaved: ({ n, count }) => `Edit, ${count} unsaved ${n === 1 ? "change" : "changes"}`,
+    pageFrame: () => "Page",
+    pageLoading: () => "Loading page",
+    pageUnread: () => "The page could not be read",
+    duplicateItem: () => "Duplicate…",
+    deleteItem: () => "Delete…",
+    duplicate: () => "Duplicate",
+    copyNameFor: ({ title }) => `${title} copy`,
+    copyHint: ({ template }) => (template ? "Copies it as another template." : "Copies it as last saved. The copy starts as a draft."),
+    cannotUndo: () => "Can't be undone",
+    deleteAsk: ({ title }) => `Delete ${title}?`,
+    deleteLive: ({ version }) => `Readers lose it now, with its live version, ${version}.`,
+    deleteAlso: ({ draft, unsaved, unsavedCount, alerts, alertsCount }) => {
+        // Each named only where the page has it; the first takes "its", and so do the alerts wherever they stand.
+        const changes = `${unsavedCount} unsaved ${unsaved === 1 ? "change" : "changes"}`;
+        const held = [
+            ...(draft ? ["its draft"] : []),
+            ...(unsaved > 0 ? [draft ? changes : `its ${changes}`] : []),
+            ...(alerts > 0 ? [alerts === 1 ? "its alert" : `its ${alertsCount} alerts`] : []),
+        ];
+        if (held.length === 0) return undefined;
+        const listed = held.length === 1 ? held[0]! : `${held.slice(0, -1).join(", ")} and ${held.at(-1)}`;
+        // One thing goes; several go.
+        const one = held.length === 1 && (draft || unsaved === 1 || alerts === 1);
+        return `${capitalised(listed)} ${one ? "goes" : "go"} too.`;
+    },
+    deleteOpens: () => "A visual that opens it will show No page.",
+    deleteNeverPublished: () => "It was never published: no reader loses it.",
+    deleteTemplateKeeps: () => "Pages started from it keep what they took.",
+    deleteVerb: ({ template }) => (template ? "Delete template" : "Delete page"),
+    deleted: ({ title }) => `${title} deleted.`,
+    deleteConflict: ({ title }) => `${title} changed since it was read, so it was not deleted. Review it and delete it again.`,
+    alertsKept: ({ title, why }) => `${title} deleted, but its alerts could not be: ${why}`,
     selectedComponent: () => "Selected component",
     selectedVisual: () => "Selected visual",
     selectedText: () => "Selected text",
