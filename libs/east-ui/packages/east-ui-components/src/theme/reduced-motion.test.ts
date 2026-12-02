@@ -9,8 +9,11 @@
  * however small, makes one of every change of every element, since
  * `transition-property` is `all` unless an element says otherwise, and on iOS
  * a place written inline then arrives late: a scrolled window's rows were
- * drawn where the window had stood (found on an iPad, 1 Dec 2026). A keyframe
- * animation still runs to its end at once, so what waits on its end hears it.
+ * drawn where the window had stood (found on an iPad, 1 Dec 2026). A delay
+ * makes one by itself, its value held and then put where it goes, so there is
+ * none either. A keyframe animation still runs to its end at once, so what
+ * waits on its end hears it. The showcase's `reduced-motion.spec.ts` holds the
+ * same in a browser, over what an element sets for itself.
  */
 
 import { describe, expect, test } from "vitest";
@@ -30,8 +33,11 @@ const REDUCED = at(globalCss, "@media (prefers-reduced-motion: reduce)");
 const EVERYTHING = ["*", "*::before", "*::after"];
 
 describe("under Reduce Motion a change is applied where it is made", () => {
-    test("no element is given a transition: its duration is none, never a short one", () => {
-        for (const selector of EVERYTHING) expect(at(REDUCED, selector).transitionDuration, selector).toBe("0s !important");
+    test("no element is given a transition: its duration is none, never a short one, and its delay none", () => {
+        for (const selector of EVERYTHING) {
+            expect(at(REDUCED, selector).transitionDuration, selector).toBe("0s !important");
+            expect(at(REDUCED, selector).transitionDelay, selector).toBe("0s !important");
+        }
     });
 
     test("a keyframe animation runs to its end at once, once: its end is still heard", () => {
@@ -43,7 +49,8 @@ describe("under Reduce Motion a change is applied where it is made", () => {
 
     test("nothing else of an element is touched: its transition's properties and its animation's delay are its own", () => {
         for (const selector of EVERYTHING) {
-            expect(Object.keys(at(REDUCED, selector)).sort()).toEqual(["animationDuration", "animationIterationCount", "transitionDuration"]);
+            expect(Object.keys(at(REDUCED, selector)).sort())
+                .toEqual(["animationDuration", "animationIterationCount", "transitionDelay", "transitionDuration"]);
         }
     });
 });
