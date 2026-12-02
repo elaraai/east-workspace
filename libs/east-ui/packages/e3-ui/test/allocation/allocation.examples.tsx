@@ -1246,3 +1246,67 @@ export const allocationDeliveries = example({
         </Box>;
     }}</Reactive>),
 });
+
+export const allocationNoSearchRecords = example({
+    description: "The kiln yard's Table with Search Records left out of its toolbar (#1885): `searchRecords={false}`, so the yard's bins are found through the rail alone — the bays' area or cover, the kilns' group, max or name, the loads' spec. The box is gone at every width, a phone's included, nothing of it is asked of e3, and every other item of the toolbar stands where it stands when the bins cannot be searched. Left out, `searchRecords` is on; an expression the app's data drives may say it.",
+    keywords: ["Allocation", "searchRecords", "Search Records", "key search", "search bins by key", "toolbar", "leave out", "hide", "Slice.bindRecords", "rail", "Table"], inputs: [],
+    fn: East.function([], UIComponentType, _$ => <Reactive>{$ => {
+        const bins = $.let(Record.bind(kilnBins));
+        const entries = $.let(Data.bindPaged(kilnBins));
+        const byTime = $.let(Data.bindPaged(kilnBins, { indexes: ["kiln_bins_by_time"] }));
+        const days = $.let(Record.bind(yardDays));
+        // Every bay, kiln and load is the calculation scope; the narrowing only chooses which show.
+        const yard = $.let(Data.bind(kilns));
+        const loads = $.let(Data.bind(arrivals));
+        const bays = $.let(Data.bind(yardBays));
+        const bayIndex = $.let(Data.bindPaged(yardBays, { indexes: ["yard_bays_by_area", "yard_bays_by_cover"] }));
+        const kilnIndex = $.let(Data.bindPaged(kilns, { indexes: ["kilns_by_group_max", "kilns_by_name"] }));
+        const loadIndex = $.let(Data.bindPaged(arrivals, { indexes: ["arrivals_by_spec"] }));
+        const slice = $.let(Slice.bindRecords("ex.allocationNoSearchRecords", {
+            bin: { source: byTime, range: "at" },
+            bays: { source: bayIndex, icon: { prefix: "fas", name: "warehouse" },
+                fields: { area: { label: "Area", hints: ["North", "South"] }, cover: { label: "Cover", hints: ["Covered", "Open"] } } },
+            kilns: { source: kilnIndex, icon: { prefix: "fas", name: "fire" },
+                fields: { group: { label: "Kiln group", hints: ["Hall A", "Hall B", "Compact", "Standard", "Large", "Bulk"] }, max: { label: "Max m³" }, name: { label: "Name" } } },
+            arrivals: { source: loadIndex, icon: { prefix: "fas", name: "truck" }, fields: { spec: { label: "Spec", hints: ["MC08", "MC10", "MC12", "MC14", "MC16", "MC18", "MC20", "MC22"] } } },
+        }, {
+            presets: [
+                { id: "halls", name: "Halls", where: { kilns: { group: ["Hall A", "Hall B"] } } },
+                { id: "small", name: "Compact and standard", where: { kilns: { group: ["Compact", "Standard"] } } },
+                { id: "large", name: "Large and bulk", where: { kilns: { group: ["Large", "Bulk"] } } },
+                { id: "north", name: "North bays, halls", where: { bays: { area: ["North"] }, kilns: { group: ["Hall A", "Hall B"] } } },
+            ],
+        }));
+        const fit = $.let(Func.bind(yardFit));
+        return <Box width="100%" height="900px"><Allocation id="allocationNoSearchRecords" title="Kiln loading" fit={fit} slice={{ slice }} inspector
+            // No Search Records in the toolbar: the rail alone finds the yard's bins.
+            searchRecords={false}
+            library={[Allocation.library.arrivals(), Allocation.library.resources()]} view={{ layout: "table", date: yardDay }}
+            events={{ bin: Schedule.events(bins, {
+                name: "Bin", icon: "box", entries,
+                at: "at", resource: { field: "bay", of: "bays" }, arrival: "load",
+                quantity: { field: "m3", unit: "m³" }, parts: { field: "kilns", of: "kilns" }, hold: "dryFor", kind: "spec",
+                fields: { specMeasured: Schedule.field.text({ label: "Spec measured" }), instruction: Schedule.field.text({ label: "Loading instruction" }) },
+            }) }}
+            resources={{
+                bays: Schedule.resources(bays.read(), { name: "Bays", icon: "warehouse", label: b => b.name, offset: b => b.offset }),
+                kilns: Schedule.resources(yard.read(), { name: "Kilns", icon: "fire", label: k => k.name, group: k => k.group,
+                    meta: k => some(East.str`${k.group} · ${East.Float.roundHalf(k.max)} m³`), note: k => k.note,
+                    min: k => k.min, max: k => k.max, hold: k => variant("days", k.days), jobs: k => k.charges }),
+            }}
+            arrivals={Allocation.arrivals(loads.read(), {
+                label: l => l.code, meta: l => some(East.str`${l.mill} · ${l.grade} · spec ${l.spec}`),
+                quantity: l => l.m3, hold: l => variant("days", l.dryingDays), kind: l => some(l.spec),
+                due: l => some(l.due), window: l => some({ from: l.from, to: l.to }),
+                details: l => [{ label: "Settings", value: l.schedule }],
+                values: l => ({ specBooked: l.spec, specMeasured: l.spec, gradeBooked: l.grade.substring(0n, 1n), gradeMeasured: l.grade, instruction: l.instruction }),
+            })}
+            periods={Schedule.periods(days, { every: "day", status: { field: "state", draft: "draft", published: "issued" } })}
+            columns={[
+                { key: "spec", label: "Spec", text: b => East.equal(b.specBooked, b.specMeasured).ifElse(() => b.specMeasured, () => East.str`booked ${b.specBooked} · measured ${b.specMeasured}`),
+                    tone: b => East.equal(b.specBooked, b.specMeasured).ifElse(() => none, () => some(variant("warning", null))) },
+                { key: "grade", label: "Grade", text: b => b.gradeMeasured.startsWith(b.gradeBooked).ifElse(() => b.gradeMeasured, () => East.str`booked ${b.gradeBooked} · measured ${b.gradeMeasured}`), table: false },
+            ]} />
+        </Box>;
+    }}</Reactive>),
+});

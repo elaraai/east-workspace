@@ -253,6 +253,61 @@ export const planRecordIndexesMobile = example({
     inputs: [],
 });
 
+/**
+ * The work orders Plan of `planRecordIndexes` with Search Records left out of
+ * its toolbar (#1885): `searchRecords={false}`, so the work orders are found
+ * through the rail alone — its fields, its presets and its search by Job. The
+ * toolbar holds no box at any width, a phone's included, the Plan asks e3
+ * nothing of one, and every other item stands where it stands on a Plan whose
+ * rows cannot be searched. Left out, `searchRecords` is on; an expression the
+ * app's data drives may say it.
+ */
+export const planNoSearchRecords = example({
+    keywords: [
+        "Plan", "searchRecords", "Search Records", "key search", "toolbar", "leave out", "hide", "rows source", "Slice", "Slice.bindRecords",
+        "rail", "Data.bindPaged", "work orders", "operations",
+    ],
+    description: "The work orders Plan of planRecordIndexes with Search Records left out of its toolbar — searchRecords={false} — so the work orders are found through the rail alone, its fields, presets and search by Job: no box at any width, a phone's included, nothing of it asked of e3, and every other item of the toolbar where it stands on a Plan whose rows cannot be searched; left out, searchRecords is on, and an expression the app's data drives may say it",
+    fn: East.function([], UIComponentType, (_$) => (
+        <Reactive>{$ => {
+            const operations = $.let(Record.bind(planOperations));
+            const operationEntries = $.let(Data.bindPaged(planOperations));
+            // The rail of planRecordIndexes: the work orders by their indexes, its rows, and the operations by cells, holding the window.
+            const slice = $.let(Slice.bindRecords("ex.planNoSearchRecords", {
+                rows: {
+                    source: Data.bindPaged(indexedWorkOrders, { indexes: ["by_status_due", "by_due", "by_job", "by_quantity", "by_urgent", "by_tag"] }),
+                    label: "Work orders", icon: { prefix: "fas", name: "clipboard-list" },
+                    fields: { status: { label: "Status", hints: ["Ready", "Scheduled", "Done"] }, due: { label: "Due" }, job: { label: "Job" }, quantity: { label: "Quantity" }, urgent: { label: "Urgent" }, tags: { label: "Tag", hints: ["Production", "Dispatch"] } },
+                    search: ["job"], initial: { status: ["Ready"], due: { from: new Date("2026-10-01T00:00:00Z"), to: new Date("2026-10-15T00:00:00Z") } },
+                },
+                operation: {
+                    source: Data.bindPaged(planOperations, {
+                        indexes: ["plan_operations_by_time", "plan_operations_by_work_week", "plan_operations_by_work_month"],
+                        // The operations' totals, which the horizon's bars read (#1732).
+                        totals: ["plan_operations_day_totals", "plan_operations_week_totals", "plan_operations_month_totals", "plan_operations_quarter_totals", "plan_operations_year_totals"],
+                    }),
+                    label: "Operations", fields: { start: { label: "Dates" } }, range: "start",
+                },
+            }, { presets: [{ id: "ready", name: "Ready", where: { rows: { status: ["Ready"] } } }, { id: "urgent", name: "Urgent", where: { rows: { urgent: [true] } } }] }));
+            return <Box width="100%" height="760px"><Plan id="planNoSearchRecords" slice={{ slice }}
+                // No Search Records in the toolbar: the rail alone finds the work orders.
+                searchRecords={false}
+                vocabulary={{ rows: { one: "Work order", other: "Work orders" } }}
+                axis={Plan.axis({ window: { min: new Date("2026-10-01T00:00:00Z"), max: new Date("2026-10-15T00:00:00Z") }, resolution: "day", resolutions: ["month", "week", "day"] })}
+                series={[Plan.series.resources(IndexedWork, { key: "orders", title: "Work orders", icon: "clipboard-list", label: (w) => w.reference, sub: (w) => some(w.status) })]}
+                events={{
+                    operation: Schedule.events(operations, {
+                        name: "Operation", icon: "gears", title: "label", start: "start", end: "end",
+                        resource: { field: "work", of: "orders" }, entries: operationEntries,
+                    }),
+                }}
+                style={{ height: "fill" }} />
+            </Box>;
+        }}</Reactive>
+    )),
+    inputs: [],
+});
+
 /** A job on a press: what it makes, when it runs, and its state. */
 export const PlanHallJob = StructType({ product: StringType, start: DateTimeType, end: DateTimeType, state: EventStateType });
 /** A press of a hall: its name, and its jobs by key. */

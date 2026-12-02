@@ -9,8 +9,8 @@
  * canvas, its kinds, its narrowing and how a narrowed-out row draws, its
  * library's tabs, whether it has an inspector, the app's own words for a
  * transition's kinds (#1516), whether it is read only, whether its Autosave
- * begins on, and its name — and every refusal of its props, made when the
- * surface is built. A kind's noun
+ * begins on, whether its toolbar holds Search Records (#1885), and its name —
+ * and every refusal of its props, made when the surface is built. A kind's noun
  * is its own `name`, wherever the Flowchart says it.
  *
  * Its kinds are the app's records (R1, `kinds.ts`): `states`, and beside them
@@ -91,6 +91,7 @@ export const FlowchartVocabularyType = StructType({ planned: StringType, observe
  * @property vocabulary - The app's words for a transition's kinds (#1516)
  * @property readOnly - No gesture, drop or inspector edit; selection stays
  * @property autosave - Whether its Autosave begins on
+ * @property searchRecords - Whether its toolbar holds Search Records, Find state (#1885)
  * @property name - Keeps the Flowchart's state apart, when a surface holds two
  */
 export const FlowchartPayloadType = StructType({
@@ -107,6 +108,7 @@ export const FlowchartPayloadType = StructType({
     vocabulary: FlowchartVocabularyType,
     readOnly: BooleanType,
     autosave: BooleanType,
+    searchRecords: BooleanType,
     name: OptionType(StringType),
 });
 
@@ -205,6 +207,14 @@ export interface FlowchartProps extends FlowchartCanvasOptions {
      * set and the Flowchart, and stands over it.
      */
     autosave?: SubtypeExprOrValue<BooleanType> | boolean;
+    /**
+     * Whether the toolbar holds Search Records — Find state, the box that finds a state by its key; on by default (#1885).
+     * Off, no box is drawn at any width, a phone's included, and nothing of the search is read or asked of e3: every other
+     * item of the toolbar stands where it stands on a Flowchart with no state to search: LR · TD folds to its chip and no
+     * further, and the zoom's strip keeps the row, a phone's included. Issues' Go to issue is not the search's, and stays.
+     * A literal, or an expression data drives.
+     */
+    searchRecords?: SubtypeExprOrValue<BooleanType> | boolean;
     /** Keeps this Flowchart's panes, library and orientation apart when one surface holds two (`flowchartKeys(name)`). */
     name?: string;
 }
@@ -266,7 +276,7 @@ const REMOVED: Readonly<Record<string, string>> = {
 
 /** Every prop `<Flowchart>` takes. */
 const PROPS: ReadonlySet<string> = new Set([
-    "states", "transitions", "lanes", "decisions", "slice", "narrowed", "library", "inspector", "vocabulary", "readOnly", "autosave", "name",
+    "states", "transitions", "lanes", "decisions", "slice", "narrowed", "library", "inspector", "vocabulary", "readOnly", "autosave", "searchRecords", "name",
     "orientation", "freshness", "minimap", "legend", "onSelectState", "onSelectLink", "onSelectTrigger", "onTracePath", "canConnect", "narrow",
 ]);
 
@@ -561,6 +571,7 @@ export function createFlowchartPayload(props: object): ExprType<FlowchartPayload
             vocabulary,
             readOnly: given.readOnly ?? false,
             autosave: given.autosave ?? false,
+            searchRecords: given.searchRecords ?? true,
             name: name === undefined ? none : some(name),
         } as never, FlowchartPayloadType);
     });

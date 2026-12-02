@@ -272,6 +272,12 @@ export interface EastChakraPlanProps {
     optimise?: ValueTypeOf<typeof FuncBindingType> | undefined;
     /** Whether the Plan's Autosave begins on — the payload carries its author's word; left out, off. */
     autosave?: boolean | undefined;
+    /**
+     * Whether the toolbar holds Search Records (#1885) — the payload carries its author's word; left out, on. Off, the
+     * toolbar holds no key search, over the `rows` source or over rows paged straight from `data`; the seeks the canvas
+     * makes itself stay.
+     */
+    searchRecords?: boolean | undefined;
     /** The link kinds (#1541, U10), whose links the canvas draws beside the root's own — the payload carries them; none, a Plan with none. */
     linkKinds?: PlanLinkKinds | undefined;
     /** The Plan's veto over the link a Connect would draw (#1541, U10): the payload's `canConnect`; none, every pair is allowed. */
@@ -281,12 +287,12 @@ export interface EastChakraPlanProps {
 /**
  * Renders the Plan in its frame — see the module docs.
  *
- * @param props - The root, its storage key, the event kinds and where they land, the series they land on, the library's tabs, whether it has its inspector, the event kinds' drop veto, what each source the frame follows shows, and whether its Autosave begins on
+ * @param props - The root, its storage key, the event kinds and where they land, the series they land on, the library's tabs, whether it has its inspector, the event kinds' drop veto, what each source the frame follows shows, whether its Autosave begins on, and whether its toolbar holds Search Records
  * @returns The Plan, in its frame
  */
 export const EastChakraPlan = memo(function EastChakraPlan({
-    value, storageKey, events, kinds, landings: givenLandings, library: given, inspector, followed = NONE_FOLLOWED, optimise, autosave, linkKinds,
-    canConnect,
+    value, storageKey, events, kinds, landings: givenLandings, library: given, inspector, followed = NONE_FOLLOWED, optimise, autosave, searchRecords,
+    linkKinds, canConnect,
 }: EastChakraPlanProps) {
     const library = useDataStable(given ?? NO_LIBRARY, libraryEqual);
     const id = getSomeorUndefined(value.id);
@@ -309,7 +315,8 @@ export const EastChakraPlan = memo(function EastChakraPlan({
     const landings = givenLandings ?? NO_LANDINGS;
     const canvas = usePlanCanvas({
         value, storageKey, events, hidden, rowsHidden, eventKinds, panel, kinds: kinds ?? NO_KINDS,
-        landings, tabs: library, optimise, autosave: autosave === true, linkKinds: linkKinds ?? NO_LINK_KINDS, canConnect,
+        landings, tabs: library, optimise, autosave: autosave === true, searchRecords: searchRecords !== false, linkKinds: linkKinds ?? NO_LINK_KINDS,
+        canConnect,
     });
     return <>{canvas.provide(
         <PlanFrame canvas={canvas} root={value} kinds={kinds ?? NO_KINDS} landings={landings} library={library}
@@ -319,6 +326,7 @@ export const EastChakraPlan = memo(function EastChakraPlan({
     && (prev.followed ?? NONE_FOLLOWED) === (next.followed ?? NONE_FOLLOWED)
     && (prev.inspector === true) === (next.inspector === true)
     && (prev.autosave === true) === (next.autosave === true)
+    && (prev.searchRecords !== false) === (next.searchRecords !== false)
     && (prev.optimise === undefined ? next.optimise === undefined : next.optimise !== undefined && optimiseEqual(prev.optimise, next.optimise))
     && sameEventRows(prev.events, next.events)
     && (prev.kinds === next.kinds || eventKindsEquivalent(prev.kinds ?? NO_KINDS, next.kinds ?? NO_KINDS))
@@ -638,7 +646,7 @@ function PlanPayloadFrame({ value, storageKey }: EastChakraPlanPayloadProps) {
                 <EastChakraPlan value={value.plan} storageKey={storageKey} events={events} kinds={value.events}
                     landings={value.landings} library={value.library} inspector={value.inspector}
                     followed={followed} optimise={getSomeorUndefined(value.optimise)}
-                    autosave={value.settings.autosave} linkKinds={value.linkKinds} canConnect={getSomeorUndefined(value.canConnect)} />
+                    autosave={value.settings.autosave} searchRecords={value.settings.searchRecords} linkKinds={value.linkKinds} canConnect={getSomeorUndefined(value.canConnect)} />
             )}
         </FollowSources>
     );

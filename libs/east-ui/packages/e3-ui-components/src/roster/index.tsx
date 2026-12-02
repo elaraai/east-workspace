@@ -61,7 +61,7 @@ import { publishChanges, rosterCommands } from "./actions.js";
 import { RosterDataReader, initialRosterData, type RosterData } from "./data.js";
 import { useRosterDrag } from "./drag.js";
 import { PERIODS, TARGETS, useRosterEditing, useRosterStanding, type RosterEditing } from "./editing.js";
-import { useRosterFind, type FoundPerson } from "./find.js";
+import { useRosterFind, type FoundPerson, type RosterFindProps } from "./find.js";
 import { sameFind, useRosterFit, type RosterFind } from "./fit.js";
 import { RosterFooter } from "./footer.js";
 import { useRosterInspector, type RosterRefusal } from "./inspector.js";
@@ -97,6 +97,8 @@ const NO_STORED_TARGETS: ReadonlyMap<string, StoredTarget> = new Map();
 /** A Roster that takes no edit holds no draft: the one object its fit's answers are kept for. */
 const NO_FIT_DRAFTS: object = {};
 const NO_ISSUES: readonly Issue[] = [];
+/** The people Search Records seeks where the author leaves it out of the toolbar (#1885): no one. */
+const NO_SOUGHT_PEOPLE: RosterFindProps["people"] = [];
 /** No week of the span's coverage: a month drawing no work requirement. */
 const NO_SPAN_COVERAGE: readonly ReadonlyMap<Slot, Coverage>[] = [];
 const sameContext = equalFor(RosterContextType);
@@ -560,8 +562,11 @@ function RosterFrame(props: FrameProps) {
             focus: (key) => setPicked(was => ({ key, seq: (was?.seq ?? 0) + 1 })),
         },
     });
-    const peopleHidden = useSourceHidden("Roster", useMemo(() => rosterPart(source, "people"), [source]));
-    const found = useRosterFind({ people: value.people, visible: value.visiblePeople, settled: !visibility.loading, groups: value.groups,
+    // Where the author leaves Search Records out of the toolbar (#1885) it seeks no one and asks nothing of the people's
+    // source: the toolbar stands as a Roster's with no one to seek.
+    const searches = value.settings.searchRecords;
+    const peopleHidden = useSourceHidden("Roster", useMemo(() => (searches ? rosterPart(source, "people") : undefined), [searches, source]));
+    const found = useRosterFind({ people: searches ? value.people : NO_SOUGHT_PEOPLE, visible: value.visiblePeople, settled: !visibility.loading, groups: value.groups,
         hidden: peopleHidden, words, onPick: (person: FoundPerson) => {
             pick.pick(person.hidden, person.person.key, () => { select({ type: "person", key: person.person.key }); });
         } });

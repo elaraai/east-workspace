@@ -114,3 +114,34 @@ export const calendarRecordIndexesMobile = example({
         </Box>;
     }}</Reactive>),
 });
+
+export const calendarNoSearchRecords = example({
+    description: "The indexed Calendar with Search Records left out of its toolbar (#1885): `searchRecords={false}`, so its jobs are found through the rail's fields and the dates alone. No box at any width, a phone's included, nothing of it asked of e3, and every other item of the toolbar where it stands when no kind can be searched. Left out, `searchRecords` is on; an expression the app's data drives may say it.",
+    keywords: ["Calendar", "searchRecords", "Search Records", "key search", "search events by key", "toolbar", "leave out", "hide", "Slice.bindRecords", "rail"],
+    inputs: [],
+    fn: East.function([], UIComponentType, _$ => <Reactive>{$ => {
+        const events = $.let(Record.bind(indexedCalendarEvents));
+        const entries = $.let(Data.bindPaged(indexedCalendarEvents));
+        const indexed = $.let(Data.bindPaged(indexedCalendarEvents, { indexes: ["calendar_by_time", "calendar_by_status_time", "calendar_by_machine_time"] }));
+        const slice = $.let(Slice.bindRecords("ex.calendarNoSearchRecords", {
+            job: { source: indexed, icon: { prefix: "fas", name: "print" },
+                fields: { status: { label: "Status", hints: ["Ready", "Done"] }, machine: { label: "Machine" }, start: { label: "Dates" } },
+                range: "start", search: ["machine"],
+                initial: { status: ["Ready"], start: { from: new Date("2026-10-02T00:00:00Z"), to: new Date("2026-10-03T00:00:00Z") } } },
+        }));
+        const machines = $.let(Record.bind(indexedCalendarMachines, []));
+        return <Box height="720px" width="100%"><Calendar id="calendarNoSearchRecords" inspector
+            // No Search Records in the toolbar: the rail and the dates alone find the jobs.
+            searchRecords={false}
+            events={{ job: Calendar.events(events, {
+                name: "Job", icon: "print", title: "title", start: "start", end: "end",
+                resource: { field: "machine", of: "machines" }, entries,
+                backlog: { duration: () => variant("hours", 3) },
+            }) }}
+            resources={{ machines: Calendar.resources(machines.read(), { name: "Machines", icon: "gears", label: row => row.name }) }}
+            library={[Calendar.library.backlog()]} slice={{ slice, affordances: ["fields", "summary"] }}
+            view={{ layout: "calendar", period: "day", date: new Date("2026-10-02T00:00:00Z") }}
+            now={new Date("2026-10-02T09:00:00Z")} />
+        </Box>;
+    }}</Reactive>),
+});

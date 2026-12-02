@@ -38,13 +38,16 @@ export const CalendarPeriodType = VariantType({ day: NullType, week: NullType, m
 export const CalendarViewType = StructType({ layout: CalendarLayoutType, period: CalendarPeriodType, date: DateTimeType });
 /** One library tab: templates, unscheduled events or author-defined cards. */
 export const CalendarLibraryTabType = VariantType({ templates: NullType, backlog: NullType, tab: ScheduleAuthorTabType });
-/** Initial view and working-time settings — every instant is shown in UTC — whether it takes edits (`readOnly`), and whether its Autosave begins on (`autosave`). */
+/**
+ * Initial view and working-time settings — every instant is shown in UTC — whether it takes edits (`readOnly`), whether
+ * its Autosave begins on (`autosave`), and whether its toolbar holds Search Records (`searchRecords`, #1885).
+ */
 export const CalendarSettingsType = StructType({
     layout: CalendarLayoutType, views: ArrayType(CalendarLayoutType), period: CalendarPeriodType, viewPeriods: ArrayType(CalendarPeriodType), date: OptionType(DateTimeType),
     hours: StructType({ from: IntegerType, to: IntegerType }),
     weekStart: VariantType({ monday: NullType, sunday: NullType }), weekends: BooleanType,
     density: VariantType({ compact: NullType, comfortable: NullType, spacious: NullType }),
-    now: OptionType(DateTimeType), readOnly: BooleanType, autosave: BooleanType,
+    now: OptionType(DateTimeType), readOnly: BooleanType, autosave: BooleanType, searchRecords: BooleanType,
 });
 /**
  * The app's own words for what the Calendar draws of its own (#1516), every one resolved.
@@ -174,6 +177,12 @@ export interface CalendarProps {
      * browser for the data set and the Calendar, and stands over it.
      */
     autosave?: SubtypeExprOrValue<BooleanType>;
+    /**
+     * Whether the toolbar holds Search Records, the box that finds an event by its key; on by default (#1885). Off, no
+     * box is drawn at any width, a phone's included, and nothing of the search is read or asked of e3: every other item
+     * of the toolbar stands where it stands on a Calendar with nothing to search. A literal, or an expression data drives.
+     */
+    searchRecords?: SubtypeExprOrValue<BooleanType>;
     /** Initial layout, period and date. Viewer changes persist under id. */
     view?: { layout?: "calendar" | "resources" | "timeline"; period?: "day" | "week" | "month"; date?: SubtypeExprOrValue<DateTimeType> };
     /**
@@ -301,7 +310,7 @@ export function createCalendarPayload(props: CalendarProps): ExprType<typeof Cal
                 date: props.view?.date === undefined ? none : some(props.view.date), hours,
                 weekStart: variant(props.week?.start ?? "monday", null), weekends: props.week?.weekends ?? true,
                 density: variant(props.density ?? "comfortable", null), now: props.now === undefined ? none : some(props.now),
-                readOnly: props.readOnly ?? false, autosave: props.autosave ?? false,
+                readOnly: props.readOnly ?? false, autosave: props.autosave ?? false, searchRecords: props.searchRecords ?? true,
             },
             library, inspector: props.inspector ?? false, vocabulary: calendarVocabulary(props.vocabulary),
             slice: narrowing.chrome,

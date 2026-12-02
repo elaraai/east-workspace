@@ -10,7 +10,7 @@ import { Plan, PlanPayloadType, deriveManifest } from "@elaraai/e3-ui/internal";
 import { indexedWorkOrders } from "../sheet/sheet-records.examples.js";
 import * as ex from "./plan-records.examples.js";
 
-for (const example of [ex.planRecordIndexes, ex.planRecordIndexesMobile]) {
+for (const example of [ex.planRecordIndexes, ex.planRecordIndexesMobile, ex.planNoSearchRecords]) {
     test(example.description, () => {
         const manifest = deriveManifest(example.fn);
         // The work orders and their operations are each read a page, a search or a cell at a time, never whole.

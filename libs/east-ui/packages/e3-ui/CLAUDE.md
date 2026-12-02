@@ -51,6 +51,27 @@ Allocation, the Calendar, the Flowchart, the Plan, the Record, the Roster, the
 Schematic and the Sheet take it; the Calendar's `calendarAutosave` example
 reads it from an input.
 
+The Plan, the Calendar, the Roster, the Allocation, the Schematic and the
+Flowchart take `searchRecords` (#1885): whether the toolbar holds Search
+Records — the Schematic's Find, the Flowchart's Find state — taken as
+`autosave` is, a `SubtypeExprOrValue<BooleanType>` (the Schematic's and the
+Flowchart's a plain boolean too), on when left out, so every page built before
+reads as it did. The Sheet's and the Record's Search Records, their toolbar's
+jump box, is not covered: neither takes the prop, and their box stays.
+Its payload carries the Boolean beside `autosave`: in the settings of the
+Plan, the Calendar, the Roster and the Allocation, beside it at the top of the
+Schematic's and the Flowchart's. Off, the box is drawn at no width, a phone's
+included, nothing of the search is read or asked of e3, and every other item
+of the toolbar stands where it stands with nothing to search. The Plan's
+toolbar then holds no key search at all, over its rail's `rows` source or over
+rows paged straight from `data`; the seeks a builder makes itself — Issues' Go
+to issue, a row revealed, a card's row read by its key — stay.
+Each of the six has an example that leaves it out
+(`allocationNoSearchRecords`, `calendarNoSearchRecords`,
+`flowchartNoSearchRecords`, `planNoSearchRecords`, `rosterNoSearchRecords`,
+`schematicNoSearchRecords`), a copy of the example it is left out of — the
+Plan's two, `planWindowsNoSearchRecords` its rows paged from `data`.
+
 ### Bind data and Slice as Plan does
 
 Bind editable records with their mutation doors inside `Reactive`. Resources,

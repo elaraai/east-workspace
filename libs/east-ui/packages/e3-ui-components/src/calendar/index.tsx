@@ -136,6 +136,8 @@ import {
 } from "./model.js";
 
 export type { CalendarValue } from "./model.js";
+/** The event kinds Search Records seeks where the author leaves it out of the toolbar (#1885): none. */
+const NO_SOUGHT_KINDS: CalendarValue["events"] = [];
 /** Props of the Calendar extension renderer. */
 export interface EastChakraCalendarProps { value: CalendarValue; storageKey: string }
 interface HostProps extends EastChakraCalendarProps {
@@ -697,8 +699,10 @@ function CalendarFrame(props: HostProps) {
     // One of each resource kind, as a line writes it — the kind's heading read back in the singular, `its press`: what an
     // event stands on where the kind's source's page does not hold it.
     const resourceWords = useMemo(() => new Map(value.resources.map(kind => [kind.key, kindSingular(lowerWord(kind.name))] as const)), [value.resources]);
-    const finder = useCalendarFind({ kinds: value.events, parts: dates.eventParts, editing, range, format: words, onPick: found, held: cellRows, picks,
-        resourcesShown, laysResources, resourceWords });
+    // Search Records seeks every event kind's record, unless the author leaves it out of the toolbar (#1885): then it seeks
+    // none, so nothing of it is read or asked of e3, and the toolbar stands as a Calendar's with nothing to seek.
+    const finder = useCalendarFind({ kinds: value.settings.searchRecords ? value.events : NO_SOUGHT_KINDS, parts: dates.eventParts, editing, range, format: words,
+        onPick: found, held: cellRows, picks, resourcesShown, laysResources, resourceWords });
     const search = useMemo(() => (finder === undefined ? undefined : hiddenPick.search(finder)), [finder, hiddenPick]);
     // The field an issue or a warning gone to names, asked of its event's form: it takes the keyboard as the form draws it,
     // and so comes into view (`../shared/schedule/field-ask.tsx`).
@@ -869,15 +873,16 @@ export function EastChakraCalendar({ value, storageKey }: EastChakraCalendarProp
     const nouns = useMemo(() => new Map(Object.entries(calendarNouns(value, locale))), [value, locale]);
     // The sources the hidden pick asks of, by the kind's slot: each event kind's — its choices but the range the Calendar's
     // navigation writes, which hides no event — and each resource kind's narrowed through its source of the slice, the paged
-    // kind's among them.
+    // kind's among them. Search Records alone asks them: where the author leaves it out of the toolbar (#1885), none is read.
     const chrome = dates.chrome;
-    const hiddenSources = useMemo((): HiddenSource[] => [
+    const searches = value.settings.searchRecords;
+    const hiddenSources = useMemo((): HiddenSource[] => (!searches ? [] : [
         ...dates.eventParts.map(({ kind, part }) => ({ key: kind.key, part, window: part.config.range.type === "some" ? part.config.range.value : undefined })),
         ...value.resources.flatMap((kind): HiddenSource[] => {
             const part = sourcePart(chrome, kind.key);
             return part === undefined ? [] : [{ key: kind.key, part }];
         }),
-    ], [dates.eventParts, value.resources, chrome]);
+    ]), [searches, dates.eventParts, value.resources, chrome]);
     // And each one's hidden pick, read through its source (one component each, as the sources are).
     return <FollowSources chrome={chrome} narrowed={value.narrowed} sources={sources} nouns={nouns} said={calendarSaid}>
         {followed => <HideSources name="Calendar" sources={hiddenSources}>

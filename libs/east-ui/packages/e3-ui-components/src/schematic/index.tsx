@@ -651,10 +651,13 @@ function SchematicFrame({ value, data, readAgain, storageKey, viewport, followed
         (pickedTemplate !== undefined && stringEqual(pickedTemplate.slot, slot) ? some(pickedTemplate.values) : none), [pickedTemplate]);
 
     // ── Find (§6.1, #1404): every item kind's record, by key — one read through its source sought through e3 ─────
-    const findKinds = useMemo((): FindKind[] => value.items.map((kind) => ({
+    // Where the author leaves Find out of the toolbar (#1885) it seeks no kind, so nothing of it is read or asked of e3; the
+    // picks Issues' Go to issue lands through stand.
+    const searches = value.searchRecords;
+    const findKinds = useMemo((): FindKind[] => (!searches ? [] : value.items.map((kind) => ({
         slot: kind.key, name: kind.name, part: sourcePart(chrome, kind.key), rows: kind.rows, read: kind.read, codec: rowCodec(kind.rowType),
         keys: keysOfType(kind.keyType),
-    })), [value.items, chrome]);
+    }))), [searches, value.items, chrome]);
     const reveal = useCallback((entity: string, avoid?: DOMRectReadOnly) => canvasRef.current?.reveal(entity, undefined, avoid), []);
     const hiddenLayers = useMemo(() => new Set(layersNow.flatMap((layer) => (getSomeorUndefined(layer.visible) === false ? [layer.key] : []))), [layersNow]);
     const drawnItems = useMemo(() => new Set(drawing.items.map((item) => item.key)), [drawing.items]);

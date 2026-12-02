@@ -417,6 +417,11 @@ and saves nothing. A draft that no longer fits its record ends the call
   the entry's panel shows the refusal over its form, the field ringed, an
   Issues tab lists it, and the history's warning button selects the entry.
   Save's menu holds Autosave, off unless `autosave` (a Boolean) begins it on.
+- **Search Records**, the toolbar's box that finds a row by its key (the
+  Schematic's Find, the Flowchart's Find state), is on unless
+  `searchRecords={false}` (a Boolean, or an expression) on the Plan, Calendar,
+  Roster, Allocation, Flowchart or Schematic: off, no box at any width and
+  nothing of it read (`e3-ui:allocation.examples.tsx:allocationNoSearchRecords`).
 - **A new row's key is decided the same way on every builder**, on what adds
   the row: the `<Sheet>` / `<Record>` tag, `Schedule.events`, `Roster.targets`,
   `Plan.links`, a Flowchart's or a Schematic's kind. `newKey` is the app's rule,

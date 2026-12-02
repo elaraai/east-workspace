@@ -408,6 +408,72 @@ export const planWindows = example({
     inputs: [],
 });
 
+/**
+ * The Plan of `planWindows` with Search Records left out of its toolbar
+ * (#1885): `searchRecords={false}`. Its rows are paged straight from `data`,
+ * not through the rail's `rows` source, and the toolbar holds no key search
+ * over them either: no box at any width, a phone's included, and nothing of
+ * one asked of e3. The seeks the canvas makes itself stay — Go to issue, a
+ * row revealed, a card's press read by its key — and the rows, the jobs' cells and
+ * every other item of the toolbar are as `planWindows`' are. Left out,
+ * `searchRecords` is on; an expression the app's data drives may say it.
+ */
+export const planWindowsNoSearchRecords = example({
+    keywords: [
+        "Plan", "searchRecords", "Search Records", "key search", "seek", "toolbar", "leave out", "hide", "Data.bindPaged", "paged",
+        "data", "window", "presses", "jobs",
+    ],
+    description: "The Plan of planWindows with Search Records left out of its toolbar — searchRecords={false} — its 2,000 presses paged straight from `data`, not through the rail's `rows` source, and no key search over them either: no box at any width, a phone's included, and nothing of one asked of e3, while the seeks the canvas makes itself stay (Go to issue, a row revealed, a card's press read by its key); the rows, the jobs read a cell at a time and every other item of the toolbar as planWindows' are; left out, searchRecords is on, and an expression the app's data drives may say it",
+    fn: East.function([], UIComponentType, (_$) => {
+        return (<Reactive>{$ => {
+            const presses = $.let(Data.bindPaged(planWindowPresses));
+            const jobs = $.let(Record.bind(planWindowJobs));
+            const jobEntries = $.let(Data.bindPaged(planWindowJobs));
+            // The rail of planWindows: its `job` source reads the jobs a cell at a time, its range the window in view.
+            const slice = $.let(Slice.bindRecords("ex.plan.windowsNoSearchRecords", {
+                job: {
+                    source: Data.bindPaged(planWindowJobs, {
+                        indexes: ["plan_window_jobs_by_time", "plan_window_jobs_by_press_week", "plan_window_jobs_by_press_month"],
+                        totals: ["plan_window_jobs_day_totals", "plan_window_jobs_week_totals", "plan_window_jobs_month_totals", "plan_window_jobs_quarter_totals", "plan_window_jobs_year_totals"],
+                    }),
+                    label: "Print jobs", fields: { start: { label: "Dates" } }, range: "start",
+                },
+            }));
+            const axis = $.let(Plan.axis({
+                window: { min: new Date("2026-10-05T00:00:00Z"), max: new Date("2026-10-19T00:00:00Z") },
+                resolution: "day", resolutions: ["day", "week", "month", "quarter"], now: new Date("2026-10-14T09:00:00Z"),
+            }));
+            return (
+                <Plan
+                    id="windowsNoSearchRecords"
+                    axis={axis}
+                    slice={{ slice }}
+                    // No key search in the toolbar: the presses are scrolled to, never sought by key.
+                    searchRecords={false}
+                    data={presses}
+                    series={[Plan.series.resources(PrintPress, {
+                        key: "presses", title: "Presses", icon: "print", label: p => p.name,
+                        sub: (p, key) => some(East.str`${key} · ${p.hall}`),
+                    })]}
+                    events={{
+                        job: Schedule.events(jobs, {
+                            name: "Print job", icon: "file-lines",
+                            title: "title", start: "start", end: "end",
+                            resource: { field: "press", of: "presses" },
+                            state: "state", quantity: { field: "sheets", unit: "sheets" },
+                            backlog: { duration: j => variant("hours", j.sheets.divide(8000.0)), due: j => j.due },
+                            entries: jobEntries,
+                        }),
+                    }}
+                    library={[Plan.library.backlog()]}
+                    style={{ height: "480px" }}
+                />
+            );
+        }}</Reactive>);
+    }),
+    inputs: [],
+});
+
 // ============================================================================
 // planSeriesByHall — the presses narrowed by hall through the rail (#1344)
 // ============================================================================

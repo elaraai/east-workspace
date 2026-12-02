@@ -400,6 +400,12 @@ export interface PlanCanvasArgs {
     /** Whether the Plan's Autosave begins on, as its author says: its one history's choice begins there. */
     autosave?: boolean | undefined;
     /**
+     * Whether the toolbar holds Search Records, as its author says (#1885): off, the toolbar holds no key search, over
+     * the `rows` source or over rows paged straight from `data` (`seek`) — it seeks nothing, reads nothing of what hides
+     * a row and asks e3 nothing. The seeks the canvas makes itself stay.
+     */
+    searchRecords?: boolean | undefined;
+    /**
      * The link kinds (#1541, U10): each a kind of link over the app's record, its links drawn beside the root's own and
      * saved in a session of its own, under the one history; none, a Plan of the root's links alone.
      */
@@ -417,12 +423,12 @@ const NO_PANEL: readonly string[] = [];
  * toolbar, banners and footer are drawn from — see the module docs. The
  * frame calls it once per render and places what it hands back.
  *
- * @param args - The root, its storage key, where the event kinds' events land, what the viewer hides, the panel's tabs whose cards land, the event kinds, the series they land on, the library's tabs, the optimiser, and whether its Autosave begins on
+ * @param args - The root, its storage key, where the event kinds' events land, what the viewer hides, the panel's tabs whose cards land, the event kinds, the series they land on, the library's tabs, the optimiser, whether its Autosave begins on, and whether its toolbar holds Search Records
  * @returns The canvas's parts: its contexts, main, its declared bound, and its chrome's facts
  */
 export function usePlanCanvas({
     value: hostValue, storageKey, events, hidden, rowsHidden, eventKinds, panel, kinds = NO_KINDS,
-    landings = NO_LANDINGS, tabs = NO_TABS, optimise, autosave = false, linkKinds = NO_LINK_KINDS, canConnect,
+    landings = NO_LANDINGS, tabs = NO_TABS, optimise, autosave = false, searchRecords = true, linkKinds = NO_LINK_KINDS, canConnect,
 }: PlanCanvasArgs): PlanCanvasParts {
     planRootRenderProbe?.();
     // Changes identity on a DATA change only — read data fields through it,
@@ -1008,7 +1014,10 @@ export function usePlanCanvas({
     // event kinds' rows again, a draft — move neither, so the search stands.
     // The source of the rows the canvas pages — its `rows` source — keeps its own Search Records, navigation over its
     // whole record (#1513, `find.ts`): the rail narrows, never the key search, and a pick clears what hides its row.
-    const seekable = rowsPart === undefined && data.rows.type !== "inline" && data.rows.value.seek.type === "some";
+    // Its author leaving Search Records out (#1885) leaves the toolbar no key search at all, over the `rows` source or
+    // over rows paged straight from `data`: nothing is handed to the chrome as `search`. The seeks the canvas makes
+    // itself — Go to issue, a row revealed, a card's row read by its key — are the controller's, and stay.
+    const seekable = searchRecords && rowsPart === undefined && data.rows.type !== "inline" && data.rows.value.seek.type === "some";
     const sourceId = data.rows.type !== "inline" ? data.rows.value.id : "";
     // A pick in it hands the keyboard to the canvas (#1398): the row it brings in takes the focus — the grid's one stop,
     // its ring — once the box has let the keyboard go (below); a step leaves it in the box.
@@ -1020,9 +1029,10 @@ export function usePlanCanvas({
     const seekSearch = useMemo<PlanSearch | undefined>(
         () => (seekable ? { ...picking, keyType: planRowKeys(hostData.rowsKeyType).keyType, resetKey: sourceId, requery: seek.again } : undefined),
         [seekable, picking, hostData.rowsKeyType, sourceId, seek.again]);
+    // Left out (#1885), the `rows` source is sought for nothing, and none of its rows asked what hides them.
     const findsRows = useMemo(
-        () => (data.rows.type !== "inline" ? planPart(slices, ROWS_SOURCE) : undefined),
-        [data.rows.type, slices]);
+        () => (searchRecords && data.rows.type !== "inline" ? planPart(slices, ROWS_SOURCE) : undefined),
+        [searchRecords, data.rows.type, slices]);
     // The keys the `rows` source holds its rows by, where it gives the canvas its rows (east-workspace#1696): what Search
     // Records reads a key typed into it at and orders the keys it finds by, and what its hidden pick reads a row's id at.
     const rowsKeys = useMemo(() => (findsRows === undefined ? undefined : planRowKeys(hostData.rowsKeyType)), [findsRows, hostData.rowsKeyType]);
