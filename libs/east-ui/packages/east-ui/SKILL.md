@@ -216,14 +216,15 @@ pre-formatted string.
 
 | Vocabulary | Where it plugs in | Specs |
 |---|---|---|
-| `Format.*` (`Format.Types.Tick`) | `<Numeric format>`, `<Stat format>`, `<Table>` columns' `format` (cells and subtotals), e3-ui's quantities | `Format.Number({ …FractionDigits?, signDisplay? })` · `Format.Currency({ currency, compact? })` · `Format.Percent({ maximumFractionDigits? })` · `Format.Compact()` · `Format.Unit({ unit })` · `Format.Date(pattern)` / `Time` / `DateTime` |
+| `Format.*` (`Format.Types.Tick`) | `<Numeric format>`, `<Stat format>`, `<Table>` columns' `format` (cells and subtotals), e3-ui's quantities | `Format.Number({ …FractionDigits?, signDisplay? })` · `Format.Currency({ currency, compact? })` · `Format.Percent({ maximumFractionDigits? })` · `Format.Compact()` · `Format.Unit({ unit, …FractionDigits?, signDisplay? })` · `Format.Date(pattern)` / `Time` / `DateTime` |
 | `Chart.format.*` | `<Chart>` axes' `format`, Slice fields, Deck metrics, e3-ui's `Plan.axis` | `number()` · `currency({ code?, compact? })` · `percent()` (0.42 → 42%) · `compact()` · `date(pattern)` / `time` / `datetime` |
 
-A percent spec takes a fraction (0.183 → 18.3%). An undeclared number prints
-every digit, ungrouped, with the locale's decimal separator. A host sets the
-locale with `<I18nProvider locale="de-DE">` (re-exported from
-`@elaraai/east-ui-components`). Date patterns use East's date tokens
-(`"ddd DD"` → Mon 30).
+A percent spec takes a fraction (0.183 → 18.3%); a percentage stored 0 to 100
+takes `Format.Unit({ unit: "percent" })`, which prints it as it is (18.3 →
+18.3%). An undeclared number prints every digit, ungrouped, with the locale's
+decimal separator. A host sets the locale with `<I18nProvider locale="de-DE">`
+(re-exported from `@elaraai/east-ui-components`). Date patterns use East's
+date tokens (`"ddd DD"` → Mon 30).
 
 **Status colour.** One semantic palette for state:
 `"success" | "warning" | "danger" | "info" | "neutral"` (`StatusTokenType`),

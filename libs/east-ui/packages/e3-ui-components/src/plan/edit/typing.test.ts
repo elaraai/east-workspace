@@ -20,6 +20,10 @@ import { PlanTypingStore, readTyped, resolutionOfValues, typedText, typesAt, zoo
 
 /** A percent, as a position's format decodes. */
 const PERCENT = East.compile(East.function([], TickFormatType, () => Format.Percent()), [])();
+/** A percentage stored 0 to 100, printed in the percent unit (#1829). */
+const POINTS = East.compile(East.function([], TickFormatType, () => Format.Unit({ unit: "percent", maximumFractionDigits: 0n })), [])();
+/** A value in another unit. */
+const KILOGRAMS = East.compile(East.function([], TickFormatType, () => Format.Unit({ unit: "kilogram" })), [])();
 const en = formatters("en-US");
 const de = formatters("de-DE");
 
@@ -27,6 +31,13 @@ describe("a table cell's typed text (#1438)", () => {
     it("reads through a percent: 82 and 82% write 0.82, and a value opens as the cell prints it", () => {
         expect([readTyped("82", PERCENT, en), readTyped("82%", PERCENT, en), readTyped("82 %", PERCENT, de)]).toEqual([0.82, 0.82, 0.82]);
         expect([typedText(0.82, PERCENT, en), typedText(0.07, PERCENT, en), typedText(0.125, PERCENT, de)]).toEqual(["82", "7", "12,5"]);
+    });
+
+    it("reads through the percent unit as it is: 82 and 82% write 82, and a value opens as it is (#1829)", () => {
+        expect([readTyped("82", POINTS, en), readTyped("82%", POINTS, en), readTyped("82,5 %", POINTS, de)]).toEqual([82, 82, 82.5]);
+        expect([typedText(82, POINTS, en), typedText(62.5, POINTS, de)]).toEqual(["82", "62,5"]);
+        // Any other unit's sign is none of its number: the percent sign is let go for the percent unit alone.
+        expect([readTyped("82", KILOGRAMS, en), readTyped("82%", KILOGRAMS, en)]).toEqual([82, null]);
     });
 
     it("reads a number in the viewer's language, its digit groups and a k or an m as the Sheet's grammar reads them", () => {

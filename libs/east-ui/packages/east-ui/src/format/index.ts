@@ -169,12 +169,21 @@ export interface CompactFormatOptions {
  *
  * @property unit - The unit to format (required)
  * @property display - How to display the unit
+ * @property minimumFractionDigits - Minimum decimal places
+ * @property maximumFractionDigits - Maximum decimal places (up to three when left out)
+ * @property signDisplay - How to display sign (`auto`, `always`, `never`, `exceptZero`)
  */
 export interface UnitFormatOptions {
     /** The unit to format */
     unit: SubtypeExprOrValue<UnitType> | UnitLiteral;
     /** How to display the unit */
     display?: SubtypeExprOrValue<UnitDisplayType> | UnitDisplayLiteral;
+    /** Minimum decimal places */
+    minimumFractionDigits?: SubtypeExprOrValue<IntegerType>;
+    /** Maximum decimal places (up to three when left out) */
+    maximumFractionDigits?: SubtypeExprOrValue<IntegerType>;
+    /** How to display sign */
+    signDisplay?: SubtypeExprOrValue<SignDisplayType> | SignDisplayLiteral;
 }
 
 // ============================================================================
@@ -224,9 +233,13 @@ function createCompact(options?: CompactFormatOptions): ExprType<TickFormatType>
 
 function createUnit(options: UnitFormatOptions): ExprType<TickFormatType> {
     const displayValue = toUnitDisplay(options.display);
+    const signValue = toSignDisplay(options.signDisplay);
     const cfg = East.value({
         unit: toUnit(options.unit),
         display: displayValue ? some(displayValue) : none,
+        minimumFractionDigits: options.minimumFractionDigits !== undefined ? some(options.minimumFractionDigits) : none,
+        maximumFractionDigits: options.maximumFractionDigits !== undefined ? some(options.maximumFractionDigits) : none,
+        signDisplay: signValue ? some(signValue) : none,
     }, UnitFormatType);
     return East.value(variant("unit", cfg), TickFormatType);
 }
@@ -278,7 +291,7 @@ function createDateTime(format: SubtypeExprOrValue<StringType>): ExprType<TickFo
  * Format.Currency({ currency: "AUD", compact: "short" });
  * Format.Percent({ maximumFractionDigits: 1n });
  * Format.Compact({ display: "short" });
- * Format.Unit({ unit: "kilometer-per-hour", display: "short" });
+ * Format.Unit({ unit: "kilometerPerHour", display: "short" });
  * Format.Scientific();
  * Format.Engineering();
  * Format.Date("YYYY-MM-DD");
@@ -337,9 +350,16 @@ export const Format = {
      */
     Compact: createCompact,
     /**
-     * Unit formatting (`bytes`, `meters`, `kilometer-per-hour` …).
+     * A value in a unit (`kilogram`, `meter`, `kilometerPerHour`, `percent` …)
+     * with optional decimal-place + sign-display configuration.
      *
-     * @param options - `unit` (required) + optional `display`
+     * @remarks
+     * The value prints in its unit as it is, so a percentage stored 0 to 100
+     * takes `Format.Unit({ unit: "percent", maximumFractionDigits: 0n })` —
+     * `Format.Percent` reads a fraction and multiplies it by 100. With the
+     * fraction digits left out a value prints with up to three decimals.
+     *
+     * @param options - `unit` (required) plus `display` / `minimumFractionDigits` / `maximumFractionDigits` / `signDisplay`
      * @returns An East expression representing a unit tick format
      */
     Unit: createUnit,
@@ -414,6 +434,9 @@ export const Format = {
          *
          * @property unit - The unit to format
          * @property display - How to display the unit
+         * @property minimumFractionDigits - Minimum decimal places
+         * @property maximumFractionDigits - Maximum decimal places
+         * @property signDisplay - How to display sign
          */
         Unit: UnitFormatType,
         /**
