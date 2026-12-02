@@ -21,6 +21,7 @@
  *   window), the same bars again in the brand on a layer clipped to the window.
  *   Each is solid: the card's translucent mixes, as the heat ramp's low steps
  *   before them, left a bar under 3:1 on the paper or the band in either theme.
+ *   Each layer clips its bars to the track.
  * - **now** — 1px of `brand.solid`, the track's full height, over the bars,
  *   under the handles.
  * - **window** — the window's own stop between the handles: it carries the
@@ -83,6 +84,9 @@ export const brushStripSlotRecipe = defineSlotRecipe({
         bars: {
             position: "absolute",
             inset: "0",
+            // The bars are placed on the track's width to the whole pixel: one drawn flush to its end may stand up to half
+            // a pixel past the track's own, which the layer clips.
+            overflow: "hidden",
             pointerEvents: "none",
         },
         bar: {

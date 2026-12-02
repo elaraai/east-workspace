@@ -39,6 +39,7 @@ const VALUE_EXPORTS: Record<string, string[]> = {
   progress: ['createProgress', 'formatBytes'],
   format: ['formatSize'],
   workspace: ['formatTaskStatus'],
+  rackOptions: ['readRackPlacement'],
 };
 
 describe('@elaraai/e3-cli/internal', () => {

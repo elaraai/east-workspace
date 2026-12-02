@@ -417,7 +417,10 @@ function defineChecks(theme: "light" | "dark", tag: "@desktop" | "@mobile"): voi
             await GESTURES[gesture](page, entry, narrow);
             await expect.poll(() => heldE3(page, held)).toBeGreaterThan(0);
             await settled(page, { holding: true });
-            const waiting = entry.locator(narrow ? "[data-plan-cardbody][data-plan-unread]" : "[data-plan-plot][data-plan-unread]");
+            // A row's plot, a folded group's band waiting on its strip (#1764) and, on a phone, a card's body — a group's
+            // card waiting on its strip among them (#1828).
+            const waiting = entry.locator(narrow ? "[data-plan-cardbody][data-plan-unread]"
+                : "[data-plan-plot][data-plan-unread], [data-plan-band-plot][data-plan-unread]");
             await expect(waiting.first()).toBeVisible();
             const skeletons = entry.locator("[data-loading-bar]");
             await expect(skeletons).toHaveCount(await waiting.count());

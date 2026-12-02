@@ -15,7 +15,9 @@
  * are passed through as it has them, a member it has not left out; and the two
  * roots a layer hands on are the ones given where it wraps none. What each
  * layer says of its own windows is its own test's (`kept.test.ts`,
- * `events.test.ts`).
+ * `events.test.ts`). Beside it, what the layers that keep windows share: which
+ * of them a layer lets go of (`trimKept`), and how far back a window's blocks
+ * name what they were patched from (`noteRefilled`, #1438).
  */
 
 import { describe, test, expect } from "vitest";
@@ -24,7 +26,7 @@ import { none, some, variant } from "@elaraai/east";
 import { windowedSourceOf } from "@elaraai/east-ui-components/internal";
 import type { PlanRootValue, PlanWireBlock } from "../model.js";
 import type { PlanPagedSourceValue } from "../use-plan-paging.js";
-import { ownRefresh, usePagedRoots, usePagedWrapper } from "./wrapped-source.js";
+import { REFILLS_FOLLOWED, noteRefilled, ownRefresh, refilledFrom, trimKept, usePagedRoots, usePagedWrapper } from "./wrapped-source.js";
 
 /** A window's rows: none are read here. */
 const BLOCKS = [] as unknown as PlanWireBlock[];
@@ -120,5 +122,60 @@ describe("the wrapper a layer reads its paged rows through", () => {
         const bare = renderHook(() => usePagedRoots(value, data, undefined));
         expect(bare.result.current.value).toBe(value);
         expect(bare.result.current.data).toBe(data);
+    });
+});
+
+describe("the windows a layer keeps", () => {
+    /** Windows kept, each under the text given, the one asked last at the end. */
+    const keptOf = (...offsets: string[]) => new Map(offsets.map((offset) => [`${offset}\u0000200`, { offset }] as const));
+
+    test("those its reader holds stay, however many; of the rest no more than it keeps beside them, the one asked longest ago going first (#1712)", () => {
+        const kept = keptOf("0", "200", "400", "600", "800", "1000");
+        // The reader holds four of the six: all four stay, and of the two it does not, the one asked last.
+        trimKept(kept, new Set(["0", "400", "600", "1000"]), 1);
+        expect([...kept.values()].map((window) => window.offset)).toEqual(["0", "400", "600", "800", "1000"]);
+        // It holds none of them now: as many as the layer keeps beside those it holds, the latest asked.
+        trimKept(kept, new Set(), 2);
+        expect([...kept.values()].map((window) => window.offset)).toEqual(["800", "1000"]);
+        // Within what it keeps, nothing goes.
+        trimKept(kept, new Set(), 2);
+        expect(kept.size).toBe(2);
+        trimKept(kept, new Set(["800", "1000"]), 0);
+        expect(kept.size).toBe(2);
+    });
+});
+
+describe("a window's blocks patched from another's (#1438)", () => {
+    /** A window's blocks: an array of its own, which is what names it. */
+    const blocksOf = () => [] as unknown as PlanWireBlock[];
+    const REPLACED = new Map([[0, [0]]]);
+
+    test("blocks made whole name none; blocks patched name what they were patched from, and the rows patched in", () => {
+        const whole = blocksOf();
+        const patched = blocksOf();
+        expect(refilledFrom(whole)).toBeUndefined();
+        noteRefilled(patched, whole, REPLACED);
+        expect(refilledFrom(patched)?.from).toBe(whole);
+        expect(refilledFrom(patched)?.replaced).toBe(REPLACED);
+        expect(refilledFrom(whole)).toBeUndefined();
+    });
+
+    test("a window patched over and over names its blocks only as far back as a join follows them: the ones before are named by none, and go with what was kept by them", () => {
+        // A window made whole, then patched ten times: each blocks from the one before.
+        const made = [blocksOf()];
+        for (let patch = 1; patch <= 10; patch++) {
+            made.push(blocksOf());
+            noteRefilled(made[patch]!, made[patch - 1]!, REPLACED);
+        }
+        // From the latest, as many steps back as a join follows.
+        let at: readonly PlanWireBlock[] = made[10]!;
+        for (let step = 1; step <= REFILLS_FOLLOWED; step++) {
+            const from = refilledFrom(at)?.from;
+            expect(from).toBe(made[10 - step]);
+            at = from!;
+        }
+        // And no further: the blocks that far back name nothing, nor does any before them, so nothing reaches the earlier
+        // ones through the latest — unless the line were cut, every blocks the window ever had would live as long as it.
+        for (let patch = 0; patch <= 10 - REFILLS_FOLLOWED; patch++) expect(refilledFrom(made[patch]!)).toBeUndefined();
     });
 });

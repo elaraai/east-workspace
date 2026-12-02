@@ -11,6 +11,14 @@
  * a slow one never blinks. The fill and the line share one clock: a builder
  * runs one {@link LoadingReveal} around its frame, and both read it.
  *
+ * A row's skeleton bar does not wait on the clock alone (`LoadingRowBar`,
+ * #1764): the wait it stands for is often the page's own work, which holds the
+ * clock's timer too. Drawn while the clock hides it, it shows once the clock's
+ * delay has passed since it was drawn, by an animation the compositor runs
+ * (the `loading` recipe's `rowBar`, its delay {@link useRevealDelay}'s); the
+ * clock's reveal, where it comes first, shows it at once; and once shown it
+ * stays shown for as long as it is drawn.
+ *
  * - A wait shorter than the delay shows nothing.
  * - A wait longer than the delay shows from the delay on, until the later of
  *   its end and the hold's — the hold counted from when it showed, which a
@@ -144,13 +152,16 @@ export function useLoadingReveal(waiting: boolean, timings: RevealTimings = TIMI
 /** The reveal a builder's parts show by: `undefined` outside a {@link LoadingReveal}. */
 const RevealContext = createContext<boolean | undefined>(undefined);
 
+/** The delay a builder's reveal was given, ms: `undefined` where it keeps CL4's. */
+const RevealDelayContext = createContext<number | undefined>(undefined);
+
 /** Props of {@link LoadingReveal}. */
 export interface LoadingRevealProps {
     /** Whether a read the view needs is in flight: what the builder's footer line says while it is. */
     readonly waiting: boolean;
     /** The builder's frame, which the clock's flips never render again. */
     readonly children?: ReactNode;
-    /** The delay and the hold; CL4's unless given. */
+    /** The delay and the hold; CL4's unless given. A row's bar, which shows itself once the delay has passed, takes the same delay. */
     readonly timings?: RevealTimings | undefined;
 }
 
@@ -169,7 +180,7 @@ export interface LoadingRevealProps {
  */
 export function LoadingReveal({ waiting, children, timings }: LoadingRevealProps): ReactNode {
     const shown = useLoadingReveal(waiting, timings);
-    return createElement(RevealContext.Provider, { value: shown }, children);
+    return createElement(RevealContext.Provider, { value: shown }, createElement(RevealDelayContext.Provider, { value: timings?.delay }, children));
 }
 
 /**
@@ -181,4 +192,15 @@ export function LoadingReveal({ waiting, children, timings }: LoadingRevealProps
  */
 export function useRevealed(): boolean | undefined {
     return useContext(RevealContext);
+}
+
+/**
+ * The delay the {@link LoadingReveal} around was given, ms — what a row's bar,
+ * which shows itself once the delay has passed, waits; `undefined` where the
+ * reveal keeps CL4's ({@link REVEAL_DELAY_MS}), or with none around.
+ *
+ * @returns The delay given, or `undefined`
+ */
+export function useRevealDelay(): number | undefined {
+    return useContext(RevealDelayContext);
 }

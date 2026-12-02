@@ -17,8 +17,10 @@
  * scroll stays where it was put, and a pan moves every bar once, all of them
  * by the same days. A job is edited and saved with its record never read
  * whole: the page preloads nothing of it, as a `ui()` task does not, so a
- * read of it whole would fail. Read at the desktop width; a phone's canvas is
- * its narrow list.
+ * read of it whole would fail. A row whose cells are on their way draws one
+ * skeleton bar, which the theme shows by itself once the reveal's delay has
+ * passed since it was drawn, the compositor running it (#1764). Read at the
+ * desktop width; a phone's canvas is its narrow list.
  *
  * Run: `make test-responsive` (libs/east-ui), or
  * `pnpm exec playwright test plan-windows`.
@@ -263,7 +265,7 @@ for (const theme of LAYOUT_THEMES) {
 const JOBS = "records.plan_window_jobs";
 
 for (const theme of LAYOUT_THEMES) {
-    test(`planWindows: presses scrolled into view whose cells are still on their way draw one skeleton bar across their plot and are busy, on the reveal clock, the footer's line reading the jobs — never an empty row, nor a washed one; landed, their bars draw and no skeleton bar is left (#1398, CL2, #1764) — ${theme} @desktop`, async ({ page }) => {
+    test(`planWindows: presses scrolled into view whose cells are still on their way draw one skeleton bar across their plot and are busy, on the reveal clock — or before it, by the compositor, once the reveal's delay has passed since the bar was drawn — the footer's line reading the jobs — never an empty row, nor a washed one; landed, their bars draw and no skeleton bar is left (#1398, CL2, #1764) — ${theme} @desktop`, async ({ page }) => {
         await installE3Faults(page);
         const entry = await openExample(page, "planWindows", WINDOWS, theme);
         // The cells' entries held: the presses scrolled to below are on their way, their counts landed.
@@ -284,12 +286,47 @@ for (const theme of LAYOUT_THEMES) {
             const p = el.getBoundingClientRect(), b = bar.getBoundingClientRect();
             const start = b.left - p.left, end = p.right - b.right;
             return {
-                visibility: s.visibility, height: b.height, centred: Math.abs(b.top + b.height / 2 - (p.top + p.height / 2)) <= 1,
+                visibility: s.visibility, opacity: s.opacity, height: b.height, centred: Math.abs(b.top + b.height / 2 - (p.top + p.height / 2)) <= 1,
                 inset: Math.abs(start - end) <= 1 && start > 0 && start <= 16, square: s.borderRadius === "0px",
                 painted: s.backgroundColor !== "rgba(0, 0, 0, 0)", busy: el.getAttribute("aria-busy"),
             };
         });
-        expect(drawn).toEqual({ visibility: "visible", height: 12, centred: true, inset: true, square: true, painted: true, busy: "true" });
+        expect(drawn).toEqual({ visibility: "visible", opacity: "1", height: 12, centred: true, inset: true, square: true, painted: true, busy: "true" });
+        // Before the clock says so, the theme shows the bar itself, by an animation the compositor runs (#1764) — measured
+        // on copies of this bar, its classes and attributes, put in the page outside its tree: marked unrevealed, a copy is
+        // unseen as it is drawn and shown once the reveal's delay has passed; unmarked, it shows at once, nothing to wait
+        // for; and marked inside a box kept unseen, it stays unseen, as a revealed bar there does.
+        const reveal = await plot.evaluate(async (el) => {
+            const real = el.querySelector<HTMLElement>("[data-loading-bar]")!;
+            const shown = document.createElement("div");
+            shown.style.cssText = "position: fixed; left: 0; top: 0; width: 200px";
+            const unseen = document.createElement("div");
+            unseen.style.visibility = "hidden";
+            document.body.append(shown, unseen);
+            const copy = (into: HTMLElement, marked: boolean) => {
+                const bar = real.cloneNode(false) as HTMLElement;
+                if (marked) bar.setAttribute("data-unrevealed", "");
+                into.append(bar);
+                return bar;
+            };
+            try {
+                const marked = copy(shown, true), unmarked = copy(shown, false), hidden = copy(unseen, true);
+                const s = getComputedStyle(marked);
+                const drawnAs = { opacity: s.opacity, animation: s.animationName, delay: s.animationDelay, fill: s.animationFillMode };
+                const atOnce = { opacity: getComputedStyle(unmarked).opacity, animations: unmarked.getAnimations().length };
+                const inUnseen = getComputedStyle(hidden).visibility;
+                const animations = marked.getAnimations();
+                await Promise.all(animations.map((animation) => animation.finished));
+                return { drawnAs, after: animations.length === 0 ? "no animation" : getComputedStyle(marked).opacity, atOnce, inUnseen };
+            } finally {
+                shown.remove();
+                unseen.remove();
+            }
+        });
+        expect(reveal).toEqual({
+            drawnAs: { opacity: "0", animation: "loading-reveal", delay: "0.15s", fill: "both" }, after: "1",
+            atOnce: { opacity: "1", animations: 0 }, inUnseen: "hidden",
+        });
         await expect(entry.locator("[data-frame-slot='main'] [data-loading-wash]")).toHaveCount(0);
         await expect(row.locator("[data-run]")).toHaveCount(0);
         const line = entry.locator("[data-frame-slot='footer'] [data-footer-line]");

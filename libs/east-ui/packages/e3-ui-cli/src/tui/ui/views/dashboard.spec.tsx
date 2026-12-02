@@ -9,19 +9,26 @@
  * budget in use, a split task's progress, a unit requeued and one waiting
  * for room), the tasks and inputs tables with each task's peak, `⏎` on each
  * row kind, a deploy in progress, scrolling a long column, and the narrow
- * layout.
+ * layout; and a local rack run, from its placement record: the `RACK` line,
+ * where each task runs, while it runs, while it stops and after it, and
+ * main's own frames (`rack-run.main-frames.ts`), byte for byte, with no
+ * record of the run.
  */
 
 import { test, describe, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { ArrayType, DictType, FloatType, StringType, StructType, none, some, toEastTypeValue, variant } from '@elaraai/east';
+import type { RackPlacementRecord } from '@elaraai/e3-cli/internal';
+import { MAIN_RACK_RUN_FRAMES } from '../../testing/rack-run.main-frames.js';
+import { rackRun } from '../../testing/rack-run.js';
+import { rackLineText } from '../../model/status.js';
 import type { Action, ExecutionData } from '../../state/actions.js';
 import { breakpoint } from '../../render/layout.js';
 import { initialState, type TuiState } from '../../state/actions.js';
 import { createStore } from '../../state/store.js';
 import { dashboardFixture } from '../../testing/fixtures.js';
 import { KEY, NOW, dashboardView, mountApp, type Mounted } from '../../testing/harness.js';
-import { accountedBar, dashboardLines, dashboardModel, latestPerTask, liveRows, type DashboardCtx } from './dashboard.js';
+import { accountedBar, currentPlaces, dashboardLines, dashboardModel, latestPerTask, liveRows, type DashboardCtx } from './dashboard.js';
 import { UNICODE } from '../../render/glyphs.js';
 
 let mounted: Mounted | null = null;
@@ -373,7 +380,183 @@ describe('the dashboard', () => {
     });
 });
 
+/**
+ * The panel's and the tasks table's lines of a frame, from the execution
+ * header to the last task row, without the scrollbar's column: the column's
+ * 99 cells, the spinner's frame read as the mock-ups draw it (`⠸`).
+ */
+function panelAndTasks(frame: string[]): string[] {
+    const lines = frame.map(line => line.replace(/\s*[│█▲▼]$/, '').trimEnd().replace(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/g, '⠸'));
+    const from = lines.findIndex(line => /^ (LAST )?EXECUTION /.test(line));
+    const tasks = lines.findIndex((line, i) => i > from && line === ' TASKS');
+    assert.ok(from >= 0 && tasks > from, frame.join('\n'));
+    return lines.slice(from, tasks + 2 + 7);
+}
+
+describe('a rack run on the dashboard', () => {
+    const at100 = { columns: 100, rows: 36 };
+    const withRecord = (run: { actions: Action[]; record: RackPlacementRecord }, record: RackPlacementRecord | null = run.record): Action[] =>
+        [...run.actions, { type: 'data/placement', ws: 'main', record }];
+
+    test('while it runs: the RACK line, where each task runs, the wait for a rack in place of its start, ◐ queued, and each cell\'s place (mock-up A)', async () => {
+        mounted = await mountApp({ view: dashboardView(), actions: withRecord(rackRun({ live: true })), size: at100 });
+        assert.deepEqual(panelAndTasks(mounted.lines()), [
+            ' EXECUTION     ◔ RUNNING · started 40s ago · 2 of 7 tasks · cores 0 of 8 · memory 0 B of 14 GB · ⠸',
+            ' RACK                 rack-a 3 of 16 cores free · 6 claimed · 2 waiting for a rack · 1 ran locally',
+            '   40s  ● cached      ingest',
+            '   31s  ● complete    features                                                  9.1s · peak 1.8 GB',
+            '   30s  ◔ start       train · on rack-a                                                      ⠸ 30s',
+            '   30s  ◔ start       forecast · 5 on a rack · 1 queued                                      ⠸ 30s',
+            '   12s  ◔ start       score · local (input-transfer-failed: connection reset)                ⠸ 12s',
+            '    4s  ◐ waiting     optimise           needs 4 cores and 8 GB · rack-a has 3 cores and 6 GB free',
+            '',
+            ' TASKS',
+            '  NAME      STATUS         DEPENDS ON     INPUTS         OUTPUT         SIZE · LAST R… PEAK',
+            ' ▌ingest    ● up-to-date   —              sales          Array<Struct>  12.1 MB · cac… 310 MB',
+            '  features  ● up-to-date   ingest         params         Struct         412.6 MB · 9.… 1.8 GB',
+            '  train     ◔ in-progress  features       —              Struct         ⠸ 30s · rack-a —',
+            '  forecast  ◔ in-progress  features       —              Dict<String, … ⠸ 30s · rack-a —',
+            '  optimise  ◐ queued       features       overrides      Array<Struct>  ⠸ 4s · queued  —',
+            '  score     ◔ in-progress  features       —              Struct         ⠸ 12s · local  —',
+            '  report    ◐ waiting      forecast, sco… —              String         — · waiting f… —',
+        ], mounted.frame());
+    });
+
+    test('after it: the RACK line is its rack summary, the failure row says where it ran, and ⏎ still opens its logs (mock-up B)', async () => {
+        mounted = await mountApp({ view: dashboardView(), actions: withRecord(rackRun({ live: false })), size: at100 });
+        const lines = panelAndTasks(mounted.lines());
+        assert.deepEqual(lines.slice(0, 3), [
+            ' LAST EXECUTION  ✗ FAILED · started 3m ago · 2m 14s · executed 5 · cached 1 · failed 1 · skipped 1',
+            ' RACK         2 tasks and 8 units on rack-a · 2 waited for capacity (longest 38 s) · 1 ran locally',
+            ' ▌  1m  ✗ failed      train · on rack-a                                  exit 1 · 41.9s     ⏎ logs',
+        ], mounted.frame());
+        await mounted.press(KEY.enter);
+        const view = mounted.store.getState().view;
+        assert.deepEqual(view.kind === 'task' ? [view.task, view.tab] : view.kind, ['train', 'stdout']);
+    });
+
+    test('with no record, a null one, or one of another run, the frames are main\'s, byte for byte, live and ended, at 80, 100 and 140 columns', async () => {
+        for (const live of [true, false]) {
+            for (const columns of [80, 100, 140]) {
+                const run = rackRun({ live });
+                const main = MAIN_RACK_RUN_FRAMES[`${live ? 'live' : 'ended'}@${columns}`];
+                assert.ok(main !== undefined);
+                const frameOf = async (actions: Action[]): Promise<string> => {
+                    mounted?.unmount();
+                    mounted = await mountApp({ view: dashboardView(), actions, size: { columns, rows: 36 } });
+                    return mounted.frame();
+                };
+                const at = `live: ${live}, ${columns} columns`;
+                assert.equal(await frameOf(run.actions), main, `no record, ${at}`);
+                assert.equal(await frameOf(withRecord(run, null)), main, `a null record, ${at}`);
+                assert.equal(await frameOf(withRecord(run, { ...run.record, runId: 'run-6' })), main, `another run's record, ${at}`);
+                assert.notEqual(await frameOf(withRecord(run)), main, `this run's record, ${at}`);
+            }
+        }
+    });
+
+    test('at 80 columns the RACK line drops the racks and keeps the counts', async () => {
+        mounted = await mountApp({ view: dashboardView(), actions: withRecord(rackRun({ live: true })), size: { columns: 80, rows: 36 } });
+        const rack = mounted.lines().find(line => line.startsWith(' RACK'));
+        assert.match(rack ?? '', /^ RACK\s+6 claimed · 2 waiting for a rack · 1 ran locally\s*[│█▲▼]?$/, mounted.frame());
+        assert.doesNotMatch(mounted.frame(), /cores free/);
+    });
+
+    test('a task the record still calls queued once its own events say it has run is drawn as it is, and not counted waiting', async () => {
+        mounted = await mountApp({ view: dashboardView(), actions: withRecord(rackRun({ live: true, optimiseDone: true })), size: at100 });
+        const lines = panelAndTasks(mounted.lines());
+        assert.equal(lines[1], ' RACK                 rack-a 3 of 16 cores free · 6 claimed · 1 waiting for a rack · 1 ran locally');
+        assert.ok(lines.includes('    1s  ● complete    optimise                                                                3.0s'), mounted.frame());
+        assert.ok(!lines.some(line => /◐ waiting\s+optimise|optimise\s+◐ queued|· queued /.test(line)), mounted.frame());
+        assert.match(lines.find(line => line.startsWith('  optimise'))!, /^ {2}optimise {2}● up-to-date {3}features/);
+    });
+
+    test('while the run is stopping, no task is drawn waiting for a rack or queued, and none is counted waiting', async () => {
+        mounted = await mountApp({ view: dashboardView(), actions: withRecord(rackRun({ live: true, stopping: true })), size: at100 });
+        const lines = panelAndTasks(mounted.lines());
+        assert.match(lines[0]!, /^ EXECUTION\s+■ STOPPING/);
+        assert.equal(lines[1], ' RACK                                        rack-a 3 of 16 cores free · 6 claimed · 1 ran locally');
+        assert.ok(lines.includes('    4s  ◔ start       optimise                                                                ⠸ 4s'), mounted.frame());
+        assert.ok(lines.includes('   30s  ◔ start       forecast · 5 on a rack                                                 ⠸ 30s'), mounted.frame());
+        assert.match(lines.find(line => line.startsWith('  optimise'))!, /^ {2}optimise {2}○ ready {8}features/);
+    });
+
+    test('the wait says what its rack has free now, as the RACK line above it does, not what it had as the wait began', async () => {
+        mounted = await mountApp({ view: dashboardView(), actions: withRecord(rackRun({ live: true, free: { cores: 9n, memoryBytes: BigInt(20 * GB) } })), size: at100 });
+        const lines = panelAndTasks(mounted.lines());
+        assert.equal(lines[1], ' RACK                 rack-a 9 of 16 cores free · 6 claimed · 2 waiting for a rack · 1 ran locally');
+        assert.equal(lines[7], '    4s  ◐ waiting     optimise          needs 4 cores and 8 GB · rack-a has 9 cores and 20 GB free');
+    });
+
+    test('after the run, a task the final record still calls queued is not drawn queued, though its latest event is its start', async () => {
+        const run = rackRun({ live: false });
+        const queued = rackRun({ live: true }).record.tasks.find(entry => entry.task === 'optimise')!;
+        const stale = { ...run.record, tasks: run.record.tasks.map(entry => entry.task === 'optimise' ? queued : entry) };
+        // As a run that ended while `optimise` waited for a rack leaves it: started, and never ended
+        const actions = run.actions.map(action => action.type !== 'data/execution' ? action
+            : { ...action, events: action.events.filter(event => !(event.type === 'complete' && event.value.task === 'optimise')) });
+        mounted = await mountApp({ view: dashboardView(), actions: withRecord({ actions, record: run.record }, stale), size: at100 });
+        const lines = mounted.lines();
+        assert.ok(!lines.some(line => /queued/.test(line)), mounted.frame());
+        assert.match(lines.find(line => /^ {2}optimise/.test(line))!, /^ {2}optimise {2}● up-to-date /);
+    });
+});
+
 describe('dashboard model', () => {
+    test('liveRows: a task waiting whole for a rack shows its wait in place of its start, and each event row says where its task runs', () => {
+        const run = rackRun({ live: true });
+        const execution = { ...(run.actions[5] as Extract<Action, { type: 'data/execution' }>), settling: false, stopping: false } as never as ExecutionData;
+        const places = new Map(run.record.tasks.map(entry => [entry.task, entry] as const));
+        const rows = liveRows(execution, latestPerTask(execution.events), UNICODE, places, run.record.racks);
+        assert.deepEqual(rows.map(r => [r.cell.word, r.task, r.place]), [
+            ['cached', 'ingest', ''],
+            ['complete', 'features', ''],
+            ['start', 'train', 'on rack-a'],
+            ['start', 'forecast', '5 on a rack · 1 queued'],
+            ['start', 'score', 'local (input-transfer-failed: connection reset)'],
+            ['waiting', 'optimise', ''],
+        ]);
+        assert.equal(rows.at(-1)?.cell.detail, 'needs 4 cores and 8 GB · rack-a has 3 cores and 6 GB free');
+        assert.deepEqual(liveRows(execution, latestPerTask(execution.events), UNICODE).map(r => [r.cell.word, r.task, r.place]).at(-1), ['start', 'optimise', ''],
+            'without a record, the start as today');
+        // A task the record still calls queued whose latest event is no start has no wait row
+        const ended = { ...execution, events: [...execution.events, variant('complete', { task: 'optimise', timestamp: iso(1_000), duration: 3_000, peakBytes: none })] } as never as ExecutionData;
+        assert.deepEqual(liveRows(ended, latestPerTask(ended.events), UNICODE, places, run.record.racks).filter(r => r.task === 'optimise').map(r => r.cell.word), ['complete']);
+    });
+
+    test('currentPlaces: a wait the run\'s own events or statuses show is over is dropped, and split tasks\' queued units are counted one each', () => {
+        const run = rackRun({ live: true });
+        const statuses = (optimise: string) => new Map([['optimise', variant(optimise, null) as never]]);
+        const start = new Map([['optimise', variant('start', { task: 'optimise', timestamp: iso(4_000) }) as never], ['forecast', variant('start', { task: 'forecast', timestamp: iso(30_000) }) as never]]);
+        const done = new Map([...start, ['optimise', variant('complete', { task: 'optimise', timestamp: iso(1_000), duration: 1, peakBytes: none }) as never], ['forecast', variant('complete', { task: 'forecast', timestamp: iso(1_000), duration: 1, peakBytes: none }) as never]]);
+        const waitsOf = (places: ReturnType<typeof currentPlaces>) => [...places.values()].map(entry => [entry.task, entry.where.type, entry.units.type === 'some' ? Number(entry.units.value.queued) : null]);
+        assert.deepEqual(waitsOf(currentPlaces(run.record, true, start, statuses('ready'))),
+            [['train', 'rack', null], ['forecast', 'rack', 1], ['optimise', 'queued', null], ['score', 'fell_back', null]]);
+        assert.deepEqual(waitsOf(currentPlaces(run.record, true, start, statuses('in-progress'))).map(([task]) => task), ['train', 'forecast', 'score'], 'a task its status says is running waits for no rack');
+        assert.deepEqual(waitsOf(currentPlaces(run.record, true, done, statuses('ready'))), [['train', 'rack', null], ['forecast', 'rack', 0], ['score', 'fell_back', null]], 'ended tasks wait for nothing');
+        assert.deepEqual(waitsOf(currentPlaces(run.record, false, start, statuses('ready'))), [['train', 'rack', null], ['forecast', 'rack', 0], ['score', 'fell_back', null]], 'nor after the run, or while it stops');
+        assert.equal(currentPlaces(null, true, start, statuses('ready')).size, 0);
+        // Each queued unit is a wait of its own
+        const units = { ...run.record, tasks: run.record.tasks.map(entry => entry.task === 'forecast' ? { ...entry, units: some({ rack: 5n, queued: 3n, fellBack: 0n }) } : entry) };
+        assert.deepEqual(rackLineText(units, true, '·', currentPlaces(units, true, start, statuses('ready')).values()),
+            ['rack-a 3 of 16 cores free · 6 claimed · 4 waiting for a rack · 1 ran locally', '6 claimed · 4 waiting for a rack · 1 ran locally']);
+    });
+
+    test('the model rebuilds on a new placement record, not on the same one read again', () => {
+        const store = createStore(initialState({ columns: 120, rows: 36 }, './demo-repo'));
+        store.dispatch({ type: 'view/root', view: dashboardView() });
+        const run = rackRun({ live: true });
+        for (const action of run.actions) store.dispatch(action);
+        const dctx = (state: TuiState): DashboardCtx => ({ g: UNICODE, now: NOW, columns: state.size.columns, bp: breakpoint(state.size), spinner: 0 });
+        store.dispatch({ type: 'data/placement', ws: 'main', record: run.record });
+        const m1 = dashboardModel(store.getState(), 'main', dctx(store.getState()));
+        assert.deepEqual(m1.rack, ['rack-a 3 of 16 cores free · 6 claimed · 2 waiting for a rack · 1 ran locally', '6 claimed · 2 waiting for a rack · 1 ran locally']);
+        store.dispatch({ type: 'data/placement', ws: 'main', record: run.record });
+        assert.equal(dashboardModel(store.getState(), 'main', dctx(store.getState())), m1, 'the same record hits');
+        store.dispatch({ type: 'data/placement', ws: 'main', record: { ...run.record } });
+        assert.notEqual(dashboardModel(store.getState(), 'main', dctx(store.getState())), m1, 'a new record rebuilds');
+    });
+
     test('latestPerTask keeps one event per task in first-seen order, and a unit\'s requeue stands for no task', () => {
         const events = [
             variant('start', { task: 'a', timestamp: new Date(1) }),

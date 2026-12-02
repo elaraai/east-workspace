@@ -5,9 +5,14 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { none, some, variant } from '@elaraai/east';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { East, StringType, none, some, variant } from '@elaraai/east';
+import e3 from '@elaraai/e3';
 import type { DataflowExecutionState } from '@elaraai/e3-api-client';
-import { followRemoteRun, forcedTasks, partitionLine, taskResultLine } from './start.js';
+import { LocalStorage, packageImport, workspaceCreate, workspaceDeploy } from '@elaraai/e3-core';
+import { createTempDir, createTestRepo, removeTempDir, removeTestRepo } from '@elaraai/e3-core/test';
+import { followRemoteRun, forcedTasks, partitionLine, startCommand, taskResultLine } from './start.js';
 
 describe('forcedTasks', () => {
   it('forces nothing unless told: --force every task, --force-task the tasks it names', () => {
@@ -86,6 +91,40 @@ describe('followRemoteRun', () => {
     const ended = await followRemoteRun(poll, () => false, async () => {});
     assert.equal(ended?.status.type, 'aborted');
     assert.equal(polls, 4);
+  });
+});
+
+describe('a local run without a rack', () => {
+  it('runs its tasks and keeps no placement record: no rack/placement directory', async (t) => {
+    const repo = createTestRepo();
+    const temp = createTempDir();
+    // No policy file: the policy is off, and no flag asks for a rack
+    const rackHome = process.env.E3_RACK_HOME;
+    process.env.E3_RACK_HOME = join(temp, 'rack-home');
+    const lines: string[] = [];
+    t.mock.method(console, 'log', (...args: unknown[]) => { lines.push(args.map(String).join(' ')); });
+    const exitCode = process.exitCode;
+    try {
+      // A custom task's command, which needs no East runner on this package's path
+      const input = e3.input('text', StringType, variant('value', 'four'));
+      const task = e3.customTask('length', [input], StringType, (_$, inputs, output) => East.str`cp ${inputs.get(0n)} ${output}`);
+      const zip = join(temp, 'package.zip');
+      await e3.export(e3.package('local', '1.0.0', task), zip);
+      const storage = new LocalStorage();
+      await packageImport(storage, repo, zip);
+      await workspaceCreate(storage, repo, 'dev');
+      await workspaceDeploy(storage, repo, 'dev', 'local', '1.0.0');
+      await startCommand(repo, 'dev', {});
+      assert.equal(process.exitCode, exitCode, lines.join('\n'));
+      assert.ok(lines.some((line) => /^ {2}\[DONE\] length/.test(line)), lines.join('\n'));
+      assert.ok(!lines.some((line) => line.startsWith('Rack')), 'no rack line');
+      assert.equal(existsSync(join(repo, 'rack', 'placement')), false);
+    } finally {
+      process.exitCode = exitCode;
+      if (rackHome === undefined) delete process.env.E3_RACK_HOME; else process.env.E3_RACK_HOME = rackHome;
+      removeTestRepo(repo);
+      removeTempDir(temp);
+    }
   });
 });
 

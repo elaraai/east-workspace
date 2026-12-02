@@ -5,7 +5,7 @@
  */
 
 import { Command } from 'commander';
-import { resolveBudget, type Budget } from '@elaraai/e3-core';
+import { parseMemory, resolveBudget, type Budget } from '@elaraai/e3-core';
 import { createServer, type DataflowRunnerFactory } from './server.js';
 import { resolveCallLimits, type CallLimits } from './call-limits.js';
 
@@ -33,6 +33,7 @@ program
   .option('--job-timeout <duration>', 'How long a split call\'s job, or a kept call of a workspace\'s function, may run, as 30m or 2h, which is also the longest timeout a one-shot call may ask for (default: 10m)')
   .option('--max-result <size>', 'The largest result a one-shot, split or kept call answers, as 8M (default: 1M). The server holds a result in memory while it answers it, so a larger limit takes more of it; a split call\'s larger result is read from its stored output, by its hash')
   .option('--max-log <size>', 'The most of each of a call\'s stdout and stderr its answer may carry, as 1M (default: 256K; a call that names no limit gets 64K)')
+  .option('--kept-segments <size>', 'The weight of walked segments kept between requests, as 2G (default: 64M): about the memory they take. One that holds the segments a view\'s reads land in walks none of them when the view is read again')
   .action(async (options: {
     repos?: string;
     repo?: string;
@@ -52,6 +53,7 @@ program
     jobTimeout?: string;
     maxResult?: string;
     maxLog?: string;
+    keptSegments?: string;
   }) => {
     // Validate mutually exclusive options
     if (options.repos && options.repo) {
@@ -68,11 +70,19 @@ program
 
     let budget: Budget;
     let calls: CallLimits;
+    let keptSegmentsBytes: number | undefined;
     try {
       budget = resolveBudget({ jobs: options.jobs, memory: options.memory });
       calls = resolveCallLimits({
         callDeadline: options.callDeadline, jobTimeout: options.jobTimeout, maxResult: options.maxResult, maxLog: options.maxLog,
       });
+      if (options.keptSegments !== undefined) {
+        const bytes = parseMemory(options.keptSegments);
+        if (bytes === null) {
+          throw new RangeError(`--kept-segments must be a size in bytes, or with a K, M, G or T suffix (binary units, as 2G), got '${options.keptSegments}'`);
+        }
+        keptSegmentsBytes = bytes;
+      }
     } catch (err) {
       console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
       process.exit(1);
@@ -121,6 +131,7 @@ program
       oidc,
       budget,
       calls,
+      keptSegmentsBytes,
       dataflowRunner,
     });
 

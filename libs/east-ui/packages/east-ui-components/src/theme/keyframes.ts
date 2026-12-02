@@ -26,6 +26,8 @@
  *    (`refused-mark.ts`): one flash, under two names.
  *  - `edge-grip-in`        — a resize edge's grip, drawn as the pointer comes
  *    over its element (`time/resize.ts`): in from none.
+ *  - `loading-reveal`      — a row's skeleton bar shown once the reveal's
+ *    delay has passed, whatever holds the page meanwhile (`loading.ts`).
  *
  * @packageDocumentation
  */
@@ -53,6 +55,12 @@ export const keyframes = defineKeyframes({
     // rule gives it, which no last step names.
     "edge-grip-in": {
         "0%": { opacity: 0 },
+    },
+    // A row's skeleton bar, unseen until its delay has passed and then there (`loading.ts`' `rowBar`): opacity alone,
+    // which the compositor runs while the page's own work holds it.
+    "loading-reveal": {
+        "0%":   { opacity: 0 },
+        "100%": { opacity: 1 },
     },
     // A banner's entrance (the design system's Banner: in over --dur-base, --ease-out): it fades in where it stands.
     "banner-in": {

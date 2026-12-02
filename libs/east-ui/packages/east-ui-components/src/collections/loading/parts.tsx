@@ -17,21 +17,24 @@
  * layouts' placeholder card ({@link PlaceholderCard}). Every placeholder is
  * `aria-hidden` (CL12) and states no value; the `loading` slot recipe owns
  * every style, and these set data attributes and geometry only. Inside a
- * builder's `LoadingReveal` a shape, a row's bar and a wash keep their footprint
- * unseen until the reveal says so (`data-unrevealed`, CL4), each reading the
- * clock itself, so its flip renders them again and never their builder.
+ * builder's `LoadingReveal` a shape and a wash keep their footprint unseen
+ * until the reveal says so (`data-unrevealed`, CL4), each reading the clock
+ * itself, so its flip renders them again and never their builder. A row's bar
+ * does not wait on the clock alone: drawn before the reveal, it shows once the
+ * reveal's delay has passed since it was drawn, by the theme, and once shown it
+ * stays shown while it is drawn ({@link LoadingRowBar}).
  *
  * @packageDocumentation
  */
 
-import { type CSSProperties, type ReactNode } from "react";
+import { useState, type CSSProperties, type ReactNode } from "react";
 import { Box, Button, type SystemStyleObject } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faCircleExclamation, type IconDefinition } from "@fortawesome/free-solid-svg-icons";
 import { useSlotStyles } from "../../theme/slot-styles.js";
 import { barShare } from "./run-rows.js";
 import { loadingMessages } from "./messages.js";
-import { useRevealed } from "./reveal.js";
+import { useRevealDelay, useRevealed } from "./reveal.js";
 
 type Styles = Record<string, SystemStyleObject>;
 
@@ -102,8 +105,9 @@ export interface PlaceholderShapeProps {
  * One value's placeholder, in the slot it will fill (see {@link PlaceholderKind}).
  * Its shapes are `aria-hidden`; a real row number is drawn as text. Inside a
  * builder's `LoadingReveal` a shape keeps its footprint unseen until the reveal
- * says so (`data-unrevealed`, CL4); a real row number is geometry, and shows at
- * once.
+ * says so (`data-unrevealed`, CL4) — a row's bar shows itself once the reveal's
+ * delay has passed, as {@link LoadingRowBar} does; a real row number is
+ * geometry, and shows at once.
  *
  * @param props - The kind, the row, and a real number or an overlay where the kind takes one
  * @returns The shape
@@ -161,7 +165,7 @@ export function PlaceholderShape({ kind, index, number, overlay, styles: given }
                 : <Box as="span" css={styles.bar} data-size="label" aria-hidden="true" data-shape={kind} data-length="rowNumber" data-unrevealed={hidden} />;
         case "rowBar":
             return <>
-                <Box as="span" css={styles.rowBar} aria-hidden="true" data-shape={kind} data-loading-bar="" data-unrevealed={hidden} />
+                <RowBar styles={styles} shape />
                 {overlay}
             </>;
         case "blank":
@@ -186,15 +190,42 @@ export interface LoadingWashProps {
  * read as a broken one — a Plan row's plot, a phone card's, a timeline row's.
  * It lies under what the plot draws after it — the rules and the now line — so
  * place it before them. `aria-hidden`; the plot it lies in is `aria-busy`.
- * Inside a builder's `LoadingReveal` it is unseen until the reveal says so
- * (`data-unrevealed`).
+ *
+ * Inside a builder's `LoadingReveal` it shows once the reveal's delay has passed
+ * since it was drawn, whatever holds the reveal's clock meanwhile: drawn before
+ * the reveal, it is marked (`data-unrevealed`), and the theme shows it by an
+ * animation the compositor runs, at the delay the reveal was given
+ * (`--loading-reveal-delay`). The reveal, where it comes first, shows it at once.
+ * Once shown it stays shown for as long as it is drawn: the mark never comes
+ * back as the reveal's hold ends, since a row still unread may outlast the
+ * reads the reveal waits on, and a bar marked again would wait out its delay
+ * unseen once more. So a host keeps one bar drawn while its row is unread,
+ * never one bar handed to another.
  *
  * @returns The bar
  */
 export function LoadingRowBar() {
     const styles = useLoadingStyles();
-    const hidden = useRevealed() === false ? "" : undefined;
-    return <Box as="span" css={styles.rowBar} aria-hidden="true" data-loading-bar="" data-unrevealed={hidden} />;
+    return <RowBar styles={styles} shape={false} />;
+}
+
+/**
+ * A row's bar, as {@link LoadingRowBar} draws it, and as a `rowBar` placeholder shape: marked only until it is shown,
+ * by the reveal or drawn after it — whether it has been is state a render adjusts as it renders, as the reveal's own is
+ * (`useLoadingReveal`), so the mark goes in the very render the reveal shows it and never comes back.
+ */
+function RowBar({ styles, shape }: { styles: Styles; shape: boolean }) {
+    const revealed = useRevealed();
+    const delay = useRevealDelay();
+    const [shown, setShown] = useState(revealed !== false);
+    if (!shown && revealed !== false) setShown(true);
+    return <Box as="span" css={styles.rowBar} style={delay === undefined ? undefined : revealDelay(delay)} aria-hidden="true"
+        data-shape={shape ? "rowBar" : undefined} data-loading-bar="" data-unrevealed={shown ? undefined : ""} />;
+}
+
+/** The delay a row's bar shows itself after, where its builder's reveal was given one: the `loading` recipe's `--loading-reveal-delay`. */
+function revealDelay(delay: number): CSSProperties {
+    return { "--loading-reveal-delay": `${delay}ms` } as CSSProperties;
 }
 
 /**

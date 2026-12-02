@@ -12,8 +12,10 @@
  * has a 9px tab 2 in from the track's top and bottom, centred on it — or,
  * where the edge is at an end of the track, inside it, flush with it; a bar's
  * hover stands its Tooltip 8 above the track, inside it; and the keys move
- * the window and clear it. jsdom lays nothing out, so what the strip's DOM
- * tests cannot see is measured here. And the Plan's horizon over a source
+ * the window and clear it. Narrowed until its buckets have no room for a bar
+ * and its gap, the strip draws its bars flush, on whole pixels, none over
+ * another and none drawn past the track. jsdom lays nothing out, so what the
+ * strip's DOM tests cannot see is measured here. And the Plan's horizon over a source
  * whose data fills a few days of the window (`planPressTasks`): it holds the
  * window the canvas shows, saying the navigator's dates — its four weeks
  * drawn as weeks, a week of them as days (#1740) — and keeps a window
@@ -84,6 +86,54 @@ test.describe("the horizon brush (#1438)", { tag: "@desktop" }, () => {
         expect(Math.abs(read.handles[0]!.centre - from)).toBeLessThan(0.75);
         expect(Math.abs(read.handles[1]!.right - to)).toBeLessThan(0.75);
         expect(read.handles[1]!.right).toBeLessThanOrEqual(read.trackWidth + 0.5);
+    });
+
+    test("sliceRail: a strip too narrow for a bar and its gap draws its bars flush — on whole pixels, a pixel at least, none over another, nothing drawn past the track", async ({ page }) => {
+        const strip = await openStrip(page);
+        /** The strip at a width of its own, its bars as drawn: each its place on the track, and what of it is drawn — clipped by what holds it. */
+        const at = (width: string) => strip.evaluate(async (track, width) => {
+            track.style.width = width;
+            const frames = () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+            await frames();
+            const t = track.getBoundingClientRect();
+            const bars = [...track.querySelectorAll<HTMLElement>("[data-brush-bars=''] > [data-brush-bar]")];
+            // What of each bar is drawn: its box clipped by every box holding it that clips, as an observer of the viewport sees it.
+            const drawn = bars.length === 0 ? [] : await new Promise<DOMRectReadOnly[]>((resolve) => {
+                const observer = new IntersectionObserver((entries) => {
+                    observer.disconnect();
+                    resolve(bars.map((bar) => entries.find((entry) => entry.target === bar)!.intersectionRect));
+                });
+                for (const bar of bars) observer.observe(bar);
+            });
+            return {
+                trackWidth: t.width,
+                state: track.getAttribute("data-state"),
+                bars: bars.map((bar) => {
+                    const r = bar.getBoundingClientRect();
+                    return { left: r.left - t.left, right: r.right - t.left, width: r.width };
+                }),
+                drawn: drawn.map((r) => ({ right: r.right - t.left, width: r.width })),
+            };
+        }, width);
+        try {
+            // 40.6px: 32 buckets of about 1.3px, each a bar of 1 or 2; 20.6px: about two buckets a pixel, one bar a pixel.
+            for (const width of ["40.6px", "20.6px"]) {
+                const read = await at(width);
+                const whole = (n: number) => Math.abs(n - Math.round(n)) < 0.01;
+                expect(read.trackWidth, width).toBeCloseTo(Number.parseFloat(width), 1);
+                expect(read.state, `${width}: the strip draws its bars`).toBe("drawn");
+                expect(read.bars.length, `${width}: the strip draws its bars`).toBeGreaterThan(3);
+                expect(read.bars.every((b) => whole(b.left) && whole(b.width) && b.width >= 1), `${width}: each on whole pixels, a pixel at least`).toBe(true);
+                const pairs = read.bars.slice(1).map((b, i) => b.left - read.bars[i]!.right);
+                expect(pairs.every((gap) => gap >= -0.01), `${width}: none over another`).toBe(true);
+                expect(pairs.some((gap) => Math.abs(gap) < 0.01), `${width}: flush, neighbours touching`).toBe(true);
+                expect(read.bars[0]!.left, `${width}: none before the track`).toBeGreaterThanOrEqual(0);
+                expect(read.drawn.every((d) => d.width > 0), `${width}: each bar in view`).toBe(true);
+                expect(Math.max(...read.drawn.map((d) => d.right)), `${width}: nothing drawn past the track`).toBeLessThanOrEqual(read.trackWidth + 0.01);
+            }
+        } finally {
+            await strip.evaluate((track) => { track.style.width = ""; });
+        }
     });
 
     test("sliceRail: a bar's hover stands its Tooltip 8 above the track, inside it, saying its bucket and its count; a gesture hides it", async ({ page }) => {

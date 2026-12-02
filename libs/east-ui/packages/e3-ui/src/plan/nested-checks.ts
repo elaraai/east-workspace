@@ -12,10 +12,12 @@
  * collections its record's nested series index declares, so:
  *
  * - no function of the row maps one of them: the walk reads each accessor's
- *   IR for a field read on its row (`utils/row-reads.ts`), following each
- *   East function it calls, and refuses a call it cannot follow (a platform
- *   function given the row, or a function value it cannot read) rather than
- *   guess;
+ *   expression where it stands for a field read on its row
+ *   (`utils/row-reads.ts`), following each East function it calls, and
+ *   refuses a call it cannot follow (a platform function given the row, or a
+ *   function value it cannot read) rather than guess. A value the function
+ *   reads that was bound in the page's block is no part of its row (#1864):
+ *   a `match` over the rail's choices, read there, is walked as any other;
  * - a read by name reads only what the index declares, as it declares it —
  *   items or values, by the times it files them by;
  * - a parent's subtotals are only those e3 keeps — a rollup the index
@@ -28,10 +30,10 @@
  * @packageDocumentation
  */
 
-import type { EastType, ExprType } from "@elaraai/east";
+import { ArrayType, StringType, type EastType, type ExprType } from "@elaraai/east";
 import { reifyAccessor } from "@elaraai/east-ui/internal";
 import {
-    drawsAsStored, planNestedSeriesFacts, planSeriesNestOf,
+    callOfRow, drawsAsStored, planNestedSeriesFacts, planSeriesNestOf,
     type PlanSeriesNestFacts, type PlanSeriesRead,
 } from "./series.js";
 import type { PlanValuesReadSpec } from "./reads.js";
@@ -157,19 +159,23 @@ export function nestedPartOf(source: EastType | undefined): EastType | undefined
 /**
  * Walks a function of the row (#1435) for a read of one of `fields` — the
  * collections a page of lean rows carries empty — or a call the walk cannot
- * follow given the row.
+ * follow given the row: its expression where it stands, so one reading a value
+ * bound in the page's block is walked too (#1864).
  *
  * @param rowType - The entry type
  * @param keyType - Its key type
- * @param fn - The function of the row (its node, when recursive) and its key
+ * @param fn - The function of the row (its node, when recursive), its key and the path above the entry (#1831), which
+ *   the walk hands a function that takes it, as the build does: one that takes none is called with the row and its key
  * @param fields - The fields a page of lean rows carries empty
  * @returns What it found; `undefined` for nothing
  */
-function findInFunction(rowType: EastType, keyType: EastType, fn: (node: ExprType<EastType>, key: ExprType<EastType>) => unknown,
+function findInFunction(rowType: EastType, keyType: EastType,
+    fn: (node: ExprType<EastType>, key: ExprType<EastType>, above: ExprType<ArrayType<StringType>>) => unknown,
     fields: ReadonlySet<string>): RowRead | undefined {
     const recursive = rowType.type === "Recursive";
     const node = (row: ExprType<EastType>) => (recursive ? (row as unknown as { unwrap(): ExprType<EastType> }).unwrap() : row);
-    return rowReadIn(reifyAccessor([rowType, keyType], (row: ExprType<EastType>, key: ExprType<EastType>) => fn(node(row), key)), fields);
+    return rowReadIn(reifyAccessor([rowType, keyType, ArrayType(StringType)],
+        (row: ExprType<EastType>, key: ExprType<EastType>, above: ExprType<ArrayType<StringType>>) => callOfRow(fn, [node(row), key], above)), fields);
 }
 
 // ============================================================================
