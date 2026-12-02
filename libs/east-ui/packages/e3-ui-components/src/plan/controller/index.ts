@@ -107,7 +107,9 @@ import {
     NOT_PERSISTED, sameAnchor, sameKey, sameList, sameOwnWindow, sameToggle,
     type PlanAnchor, type PlanOwnWindow, type PlanPersisted,
 } from "../persisted.js";
-import { createPagingDriver, pagedSourceEquivalent, type PlanPagingSnapshot, type PlanRowOrigin, type PlanRowPlace } from "./paging.js";
+import {
+    createPagingDriver, pagedSourceEquivalent, type PlanPagedBlock, type PlanPagingSnapshot, type PlanRowOrigin, type PlanRowPlace,
+} from "./paging.js";
 import { createSeekDriver, firstAtOrAfter, planRowKeys, type PlanSeekSnapshot } from "./seek.js";
 import { STRING_KEYS, type KindKeys } from "../../shared/schedule/kind-keys.js";
 import { currentScale, runPlanEffects } from "./effects.js";
@@ -309,8 +311,9 @@ export interface PlanController {
      * known, its names too, and a window read again shows what its rows have
      * now — until the windows away may hold other rows: the source, how it
      * derives its rows, its narrowing or its count of entries moves, the
-     * Series tab shows other series, or the viewer hides other rows (#1853).
-     * Nothing more of the record is read for it.
+     * Series tab shows other series, its sections are laid out another way —
+     * one gone, or come — or the viewer hides other rows (#1853). Nothing
+     * more of the record is read for it.
      *
      * @returns The number of levels; 0 with no parent
      */
@@ -598,18 +601,27 @@ const windowLevelsKey = (block: number, w: number): string => `${block}|${w}`;
  */
 interface PlanLevelsSeen {
     /** The result they are of — the source as it derives its rows, its narrowing, how many entries a window of it holds
-     *  and how many it counts, and which of its series its pick shows, by the version of the pick's state — and what the
-     *  viewer hides of its rows: another of any starts them again. */
+     *  and how many it counts, which of its series its pick shows, by the version of the pick's state, and how its blocks
+     *  are laid out, a window being kept by its block's place among them — and what the viewer hides of its rows:
+     *  another of any starts them again. */
     source: PlanPagedSourceValue;
     readonly narrowing: string | undefined;
     readonly entries: number;
     total: number | undefined;
     readonly picked: number;
     readonly hidden: PlanRowsHidden | undefined;
+    blocks: readonly PlanPagedBlock[];
+    /** The revision the rows last taken in were read at: a pick's switch starts the levels again at the next one. */
+    revision: string | undefined;
     /** The rows last taken in. */
     rows: readonly PlanRowValue[] | undefined;
     /** Each window's levels ({@link windowLevelsKey}); under {@link FIXED_ROWS}, those the rows no window brought show. */
     readonly windows: Map<string, PlanWindowLevels>;
+    /** The windows read since the levels started, under the pick they are of ({@link windowLevelsKey}): one that leaves
+     *  is kept only if it is among them. A window the revision before left standing in — its rows another pick's, or
+     *  another layout's — shows its levels while it is drawn, and none once it has left unread; and so every window
+     *  held from a switch of the pick until the rows are read again. */
+    readonly landed: Set<string>;
     /** The levels as they stand: as many as the deepest window's, each named by the series there. */
     levels: PlanLevelNames;
 }
@@ -630,8 +642,18 @@ function seeSeries(seen: Map<number, string | null>, depth: number, series: stri
  * @param rows - The rows drawn
  * @param p - The paging snapshot they are drawn from: which block and window each paged row came from, and the windows
  *   each block holds
+ * @param landed - Whether a window has been read at the revision the snapshot is of, under the pick the levels are of,
+ *   rather than standing in from the revision, or the pick, before
  */
-function seeLevels(seen: PlanLevelsSeen, rows: readonly PlanRowValue[], p: PlanPagingSnapshot): void {
+function seeLevels(seen: PlanLevelsSeen, rows: readonly PlanRowValue[], p: PlanPagingSnapshot, landed: (w: number) => boolean): void {
+    // A window read is one whose levels are kept once it leaves — said before the rows are looked at: a read that
+    // brings the rows a window had draws the array it drew.
+    for (const block of p.blocks) {
+        if (block.fixed || block.resident === undefined) continue;
+        for (let w = Math.floor(block.resident.from / p.windowEntries); w * p.windowEntries < block.resident.to; w += 1) {
+            if (landed(w)) seen.landed.add(windowLevelsKey(block.index, w));
+        }
+    }
     if (seen.rows === rows) return;
     seen.rows = rows;
     const now = new Map<string, PlanWindowLevels>();
@@ -674,6 +696,9 @@ function seeLevels(seen: PlanLevelsSeen, rows: readonly PlanRowValue[], p: PlanP
         if (held.count === 0) seen.windows.delete(key);
         else seen.windows.set(key, held);
     }
+    // One that has left is kept as it was read. Rows that stood in from the revision before, gone before their window
+    // was read, are none of this result's: they may be another pick's, or laid out as the blocks were.
+    for (const key of seen.windows.keys()) if (!now.has(key) && !seen.landed.has(key)) seen.windows.delete(key);
     let count = 0;
     for (const held of seen.windows.values()) count = Math.max(count, held.count);
     if (count === 0) {
@@ -729,6 +754,15 @@ const sameNarrowing = equalFor(StringType);
 /** Whether two narrowings a paged source may leave unsaid are the same: both unsaid, or alike. */
 function sameSaid(a: string | undefined, b: string | undefined): boolean {
     return a === undefined ? b === undefined : b !== undefined && sameNarrowing(a, b);
+}
+/** Whether two results' blocks are laid out alike: as many, each fixed or paged as the other's at its place, under the
+ *  same row — what the paging driver lays its own windows out again by. A block at a place is then the same block. */
+function sameLayout(a: readonly PlanPagedBlock[], b: readonly PlanPagedBlock[]): boolean {
+    if (a === b) return true;
+    return a.length === b.length && a.every((x, i) => {
+        const y = b[i]!;
+        return x.fixed === y.fixed && (x.parent === undefined ? y.parent === undefined : y.parent !== undefined && sameKey(x.parent, y.parent));
+    });
 }
 const uiStateEqual = equalFor(Plan.Types.UiState);
 /** A String key's `.east` literal — how an exact key search names it. */
@@ -1165,9 +1199,10 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
      *  read again shows what its rows have now. They start again where the windows away may hold other rows: another
      *  source, or the same one deriving its rows another way (the paging driver's own test, #809); another narrowing,
      *  windows of another size or another count of entries, as the driver's own record of its windows does; the pick
-     *  showing other series (#590), which a window's rows are made under; or other rows hidden. Never at a new revision
-     *  alone — a source the canvas composes over another names one at every read of its cells — whose windows are each
-     *  taken in again as they land. Each rows array is taken in once, over the levels worked out once for it. */
+     *  showing other series (#590), which a window's rows are made under; its blocks laid out another way — a section
+     *  gone, or come — a window being kept by its block's place; or other rows hidden. Never at a new revision alone —
+     *  a source the canvas composes over another names one at every read of its cells — whose windows are each taken in
+     *  again as they land. Each rows array is taken in once, over the levels worked out once for it. */
     function levels(): PlanLevelNames {
         const drawn = drawnRows();
         const src = value === undefined ? undefined : windowedSourceOf(value.rows);
@@ -1177,23 +1212,38 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         // The view the last result drew stands in while another is read (the driver's `replacing` and `standing`): the
         // rows drawn are that result's, and so are the levels — none of them is the new one's to take in.
         if (p.replacing || p.standing) return seen !== undefined && seen.hidden === rowsHidden ? seen.levels : levelsOf(drawn);
-        // Which of its series the pick shows moves its state's version, as the wrappers' revisions name it.
+        // Which of its series the pick shows moves its state's version, as the wrappers' revisions name it. The switch
+        // reaches the rows at the next revision the driver reads — every window read from then is made under it — so
+        // the levels start again there, never while the toolbar, told of the write first, asks over the rows as they
+        // were: those would be taken for the new pick's, and kept. A source naming no revision starts them at once.
         const picked = value.pick.type === "some" ? getStore().getKeyVersion(value.pick.value.key) : 0;
+        const switched = seen !== undefined && seen.picked !== picked && (p.revision === undefined || p.revision !== seen.revision);
         const same = seen !== undefined && (seen.source === src || pagedSourceEquivalent(seen.source, src))
             && sameSaid(seen.narrowing, p.narrowing) && seen.entries === p.windowEntries
             && (seen.total === undefined || p.total === undefined || seen.total === p.total)
-            && seen.picked === picked && seen.hidden === rowsHidden;
+            && !switched && seen.hidden === rowsHidden && sameLayout(seen.blocks, p.blocks);
         if (seen === undefined || !same) {
             seen = {
                 source: src, narrowing: p.narrowing, entries: p.windowEntries, total: p.total, picked, hidden: rowsHidden,
-                rows: undefined, windows: new Map(), levels: NO_LEVELS,
+                blocks: p.blocks, revision: p.revision, rows: undefined, windows: new Map(), landed: new Set(), levels: NO_LEVELS,
             };
             levelsSeen = seen;
         }
-        // The source handed now, where another one reads the same rows the same way; and its count, once it is known.
+        // The source handed now, where another one reads the same rows the same way; its count, once it is known; and
+        // the revision its rows are read at.
         seen.source = src;
         if (p.total !== undefined) seen.total = p.total;
-        seeLevels(seen, drawn, p);
+        seen.blocks = p.blocks;
+        seen.revision = p.revision;
+        // From the pick's switch until that revision the rows held are the last pick's, whose windows the next read
+        // makes again: each shows its levels while it is drawn, and none is kept once it leaves — those away already
+        // go now.
+        const waiting = seen.picked !== picked;
+        if (waiting && seen.landed.size > 0) {
+            seen.landed.clear();
+            seen.rows = undefined;
+        }
+        seeLevels(seen, drawn, p, (w) => !waiting && paging.landedAt(w * p.windowEntries));
         return seen.levels;
     }
 

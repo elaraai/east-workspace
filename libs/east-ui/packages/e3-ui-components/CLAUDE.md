@@ -2517,10 +2517,21 @@ of its cells — shows what its rows have now. They start again only where the
 windows away may hold other rows: another source, or the same one deriving its
 rows another way (`pagedSourceEquivalent`, the driver's own test); another
 narrowing, window size or count of entries, as the driver's record of its
-windows does; the pick showing other series (its state's version); or other
-rows hidden — never a new reading that hides the same rows (`sameRowsHidden`).
-The view a result leaves standing while another is read (the driver's
-`replacing`, `standing`) is never taken for the new one's levels. A level is
+windows does; its blocks laid out another way — a section gone, or another in
+its place — a window being kept by its block's place (`sameLayout`, what the
+driver lays its own windows out again by); the pick showing other series; or
+other rows hidden — never a new reading that hides the same rows
+(`sameRowsHidden`). A pick's switch moves its state's version before it moves
+the rows, which are made again at the next revision the driver reads (the
+nested series' wrapper and the event kinds' name the pick in theirs): the
+levels start again there, and from the write until then the rows held are the
+last pick's — each window shows its levels while it is drawn and none is kept
+once it leaves, so the toolbar, told of the write first, never takes them for
+the new pick's. A window is kept past leaving only once it has been read since
+the levels started (the driver's `landedAt`): rows standing in from the
+revision before, gone before their window is read, leave nothing. The view a
+result leaves standing while another is read (the driver's `replacing`,
+`standing`) is never taken for the new one's levels. A level is
 named by the title of the one series the rows it
 shows belong to — `Halls`, then `Lines`, then `Presses` — which the root
 carries for every series, the library's Series tab or none (`seriesTitles`,
