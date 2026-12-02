@@ -113,11 +113,16 @@
  * next is looked for. A window is handed on mixed: its entries opened made
  * under the folds now, the rest as they were made. The rest of each window is
  * made ahead a slice at a time, a task a slice (`setTimeout`, so input is taken
- * between), nearest the view first: the wrapper keeps what it makes beside the
- * window and hands nothing on (the driver's `ahead`), so no slice moves the
- * folds' version or costs the page a pass over its rows. A window all of whose
- * entries are made lands in a task of its own, once: it waits no more, and is
- * handed on whole. What the view comes to show is opened at once — the entries
+ * between), nearest the view first, a slice about `AHEAD_ROWS` rows: the
+ * wrapper keeps what it makes beside the window and hands nothing on (the
+ * driver's `ahead`), so no slice moves the folds' version or costs the page a
+ * pass over its rows — and the layers over it do to the slice what they do to a
+ * window's rows as it is made (the event kinds' join), and it is keyed for the
+ * canvas, so none of that is left for the landing. Once every window waiting is
+ * made, they all land together, in one task of their own: they wait no more,
+ * and are handed on whole — one read of the windows, one join of none of their
+ * rows, one render, where a landing a window paid each of those once a window.
+ * What the view comes to show is opened at once — the entries
  * of the rows on screen, from the first down, as the view reports them; the
  * entry the keyboard's focus lands on, or a `focus` request's row's; and the
  * entries a fold or a path stepped through touches — and the window a seek
@@ -134,7 +139,7 @@ import { Plan } from "@elaraai/e3-ui/internal";
 import { getSomeorUndefined } from "@elaraai/east-ui-components";
 import type { PlanElementRefValue, PlanElementResolver } from "../context.js";
 import {
-    bodyItemKey, canvasRowsOf, deriveLinkFamily, drawnHeights, restUi, rowIdOfKey, rowItemKey, rowKeyOf, rowKeyWords, skeletonHeight, windowSkeleton,
+    bodyItemKey, canvasRowsOf, deriveLinkFamily, drawnHeights, restUi, rowIdOfKey, rowItemKey, rowKeyOf, rowKeyWords, skeletonHeight, toCanvasRows, windowSkeleton,
     type LinkFamily, type PlanBodyItem, type PlanFocusCtx, type PlanRootValue, type PlanRowId, type PlanRowValue, type SkeletonUi,
 } from "../model.js";
 import {
@@ -592,10 +597,11 @@ const FILL_STEPS = 64;
 /** How many rows filling the view weighs at first, from where it stands: twice as many each time they fall short. */
 const FILL_ROWS = 64;
 /**
- * How many rows Expand all makes ahead in a task, past the first entry (#1847): a slice of the walk short enough that
- * input is taken between slices.
+ * About how many rows Expand all makes ahead in a task, one entry at least (#1847): a slice of the walk — the rows made,
+ * the event kinds' join of them and their keys — short enough that input is taken between slices. Counted in rows, so
+ * what a slice is does not hang on the device's speed.
  */
-const AHEAD_ROWS = 4_000;
+const AHEAD_ROWS = 1_000;
 /** The slice the tests make ahead, where one is set. */
 let aheadRows: number | undefined;
 /** Make ahead `rows` rows a slice while Expand all opens the windows, or as many as the canvas does (#1847). Test use only. */
@@ -1414,9 +1420,10 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
     }
 
     /**
-     * One task of Expand all's opening: a window all of whose entries the source holds made lands, whole — one landing a
-     * window, in a task of its own; else the window nearest the view has a slice of its entries made ahead, nearest the
-     * view first, handed on by nothing. A window the source cannot make ahead, or makes no more of, is made whole.
+     * One task of Expand all's opening: every window waiting, all of whose entries the source holds made, lands at once,
+     * whole — one landing for them all, in a task of its own; else the window nearest the view not yet made has a slice of
+     * its entries made ahead, nearest the view first, handed on by nothing, and keyed for the canvas as a window read is.
+     * A window the source cannot make ahead, or makes no more of, is made whole.
      *
      * @param o - The opening
      */
@@ -1435,13 +1442,12 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         if (gone.length > 0) openWhole(gone);
         // Nearest the view first; of two as near, the one below.
         held.sort((a, b) => Math.abs(a - o.view) - Math.abs(b - o.view) || b - a);
-        const ready = held.find((w) => o.made.get(w * entries)?.rest === 0);
-        if (ready !== undefined) {
-            openWhole([ready]);
+        // Every window made: they land together.
+        const w = held.find((one) => o.made.get(one * entries)?.rest !== 0);
+        if (w === undefined) {
+            openWhole(held);
             return;
         }
-        const w = held[0];
-        if (w === undefined) return;
         const at = w * entries;
         const opened = o.waiting.get(at) ?? NONE_OPENED;
         const before = o.made.get(at)?.made ?? NONE_OPENED;
@@ -1456,6 +1462,9 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
             order = [...left].sort((a, b) => Math.abs(place.get(a)! - near) - Math.abs(place.get(b)! - near) || place.get(b)! - place.get(a)!);
         }
         const made = paging.ahead(w, order, aheadRows ?? AHEAD_ROWS);
+        // Keyed now, as the driver keys a window it reads (`readWindow`), each block's rows at their block's place: the
+        // window's landing finds them keyed.
+        made?.blocks?.forEach((block, b) => { toCanvasRows(block.rows, b); });
         const more = made !== undefined && (made.rest === 0 || [...made.made].some((entry) => !opened.has(entry) && !before.has(entry)));
         if (made === undefined || !more) openWhole([w]);
         else o.made.set(at, made);

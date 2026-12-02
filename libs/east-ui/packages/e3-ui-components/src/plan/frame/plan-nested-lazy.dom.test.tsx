@@ -35,7 +35,8 @@ import { Reactive, Slice, State, UIComponentType } from "@elaraai/east-ui/intern
 import { getStore } from "@elaraai/east-ui-components/internal";
 import { Data, Plan, Record, Schedule } from "@elaraai/e3-ui/internal";
 import e3 from "@elaraai/e3";
-import { rowKeyOf, type PlanWireBlock } from "../model.js";
+import { rowKeyOf, type PlanWireBlock, type PlanWireRow } from "../model.js";
+import { setJoinedProbe } from "../root/events.js";
 import { setNestedAheadProbe, setNestedEveryRow, setNestedPagedProbe, type PlanNestedAhead, type PlanNestedPaged } from "../root/nested.js";
 import { setPlanControllerProbe } from "../canvas.js";
 import { setAheadRows, setThroughWalkProbe, type PlanController } from "../controller/index.js";
@@ -194,11 +195,12 @@ const LINK_TO = { row: STEP_ROW(2, 1, 2, "fold"), run: elementKey("job", jobKey(
  * share; a press's steps beneath its landing, the jobs' marks on them. With `links`, a step of the first hall's linked
  * to one of the last's; with `ui`, its interaction state bound under that key; with `section`, its halls under a
  * section's header, which makes no walk; with `pinned`, its presses drawn as charts, the first line's first pinned, and
- * no jobs; with `many`, the works of {@link MANY_HALLS} halls, with no jobs; with `entries`, that many halls a window.
+ * no jobs; with `many`, the works of {@link MANY_HALLS} halls, with no jobs unless `jobs` says so — the jobs of the
+ * first halls'; with `entries`, that many halls a window.
  */
 const pageOf = (more: {
     readonly links?: boolean; readonly ui?: string; readonly section?: boolean; readonly pinned?: boolean; readonly many?: boolean;
-    readonly entries?: number;
+    readonly jobs?: boolean; readonly entries?: number;
 } = {}) => ({
     fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
         const record = $.let(Record.bind(lazyJobs, ["patch"]));
@@ -209,8 +211,8 @@ const pageOf = (more: {
                 : Data.bindPaged(lazyHalls, { indexes: ["lazy_halls_by_name", "lazy_halls_in_time"] }),
             fields: { name: { label: "Hall" } },
         };
-        const jobless = more.pinned === true || more.many === true;
-        const slice = $.let(jobless ? Slice.bindRecords(more.many === true ? "plan.nested.lazy.many" : "plan.nested.lazy.pinned", { rows }) : Slice.bindRecords("plan.nested.lazy", {
+        const jobless = more.pinned === true || (more.many === true && more.jobs !== true);
+        const slice = $.let(jobless ? Slice.bindRecords(more.many === true ? "plan.nested.lazy.many" : "plan.nested.lazy.pinned", { rows }) : Slice.bindRecords(more.many === true ? "plan.nested.lazy.many.jobs" : "plan.nested.lazy", {
             rows,
             job: {
                 source: Data.bindPaged(lazyJobs, { indexes: ["lazy_jobs_by_time", "lazy_jobs_by_press_week", "lazy_jobs_by_press_day"] }),
@@ -673,16 +675,36 @@ describe("a lean Plan's windows hold the rows that show (#1847)", () => {
         const view = click.filter((one) => String(one.paged.offset) === "0").at(-1)!.paged.opened;
         expect(view.length).toBeGreaterThan(0);
         expect(view.length * 4).toBeLessThan(ENTRIES);
-        // The rest made ahead, a slice a task, each entry once: no slice in a turn that hands a window on.
+        // The rest made ahead, a slice a task, each entry once, nearest the view first: no slice in a turn that hands a
+        // window on.
         expect(sortedKeys([...madeAhead(lazy.slices, "0"), ...view])).toEqual(hallsIn(0));
         expect(sortedKeys(madeAhead(lazy.slices, "16"))).toEqual(hallsIn(16));
         expect(sortedKeys(madeAhead(lazy.slices, "32"))).toEqual(hallsIn(32));
+        expect(slicedFirst(lazy.slices)).toEqual(["0", "16", "32"]);
         const handing = new Set(lazy.handed.filter((one) => one.phase !== "rest").map((one) => one.turn));
-        expect(lazy.slices.filter((one) => handing.has(one.turn)).map((one) => `${one.ahead.offset} ${one.ahead.entry}`)).toEqual([]);
-        // Each window lands once, in a task of its own, nearest the view first.
+        expect(lazy.slices.filter((one) => handing.has(one.turn)).map((one) => `${one.ahead.offset} ${one.ahead.entries.join(" ")}`)).toEqual([]);
+        // A slice is about as many rows as asked, made by one call of the seam: never more than a slice's rows, many
+        // entries a slice once the window's first has said what an entry makes.
+        expect(Math.max(...lazy.slices.map((one) => one.ahead.built))).toBeLessThanOrEqual(SLICE_ROWS);
+        expect(lazy.slices.some((one) => one.ahead.entries.length > 1)).toBe(true);
+        // The windows land once, together, in one task of their own.
         const lands = landings(lazy.handed);
         expect(lands.map(({ phase, offset, count }) => [phase, offset, count])).toEqual([["later", "0", 1], ["later", "16", 1], ["later", "32", 1]]);
-        expect(new Set(lands.map(({ turn }) => turn)).size).toBe(3);
+        expect(new Set(lands.map(({ turn }) => turn)).size).toBe(1);
+        // The event kinds' join: once a slice, in its turn, of the rows made in it, none of which any join had before;
+        // no window joined whole once Expand all is pressed; and the landing joins anew no row but those it made anew — a
+        // refill of what the cells moved since a slice was made — each window put together from what joined its rows.
+        // Every join is what a whole join of its rows makes.
+        const ahead = lazy.joins.filter((one) => one.how === "ahead");
+        expect(ahead.map((one) => one.turn)).toEqual(lazy.slices.map((one) => one.turn));
+        expect(ahead.map((one) => one.rows)).toEqual(lazy.slices.map((one) => one.ahead.built));
+        expect(ahead.every((one) => one.fresh === one.rows)).toBe(true);
+        expect(lazy.joins.filter((one) => one.phase !== "rest" && one.how === "whole").map((one) => `${one.phase} ${one.rows}`)).toEqual([]);
+        const landed = lazy.joins.filter((one) => one.turn === lands[0]!.turn);
+        expect(landed.filter((one) => one.how === "grafted").length).toBe(3);
+        const remade = lazy.handed.filter((one) => one.turn === lands[0]!.turn).reduce((n, one) => n + one.paged.built, 0);
+        expect(landed.reduce((n, one) => n + one.fresh, 0)).toBeLessThanOrEqual(remade);
+        expect(lazy.joins.filter((one) => !one.whole).map((one) => `${one.phase}: ${one.how}`)).toEqual([]);
         // Every window handed on is what it says it is: a waiting one mixed, each entry opened as the folds now make it.
         expect(lazy.handed.filter((one) => one.whole !== true).map((one) => `${one.phase}: ${one.paged.how} ${one.paged.offset}`)).toEqual([]);
         // Once the last has landed: every row the twin holds, in its order, and what the view draws at the top and at the foot.
@@ -709,9 +731,11 @@ describe("a lean Plan's windows hold the rows that show (#1847)", () => {
         expect(reached.every((one) => one.paged.waiting)).toBe(true);
         expect(reached.at(-1)!.paged.opened).toContain(hallsIn(32).at(-1));
         expect(lazy.handed.filter((one) => one.phase === "scroll").reduce((n, one) => n + one.paged.built, 0) * 2).toBeLessThan(builtWhole(twin.handed, "32"));
+        // The rest made ahead nearest the view, the window it was scrolled to first; the windows land together.
+        expect(slicedFirst(lazy.slices)).toEqual(["32", "16", "0"]);
         const lands = landings(lazy.handed);
-        expect(lands.map(({ phase, offset, count }) => [phase, offset, count])).toEqual([["later", "32", 1], ["later", "16", 1], ["later", "0", 1]]);
-        expect(new Set(lands.map(({ turn }) => turn)).size).toBe(3);
+        expect(lands.map(({ phase, offset, count }) => [phase, offset, count])).toEqual([["later", "0", 1], ["later", "16", 1], ["later", "32", 1]]);
+        expect(new Set(lands.map(({ turn }) => turn)).size).toBe(1);
         expect(lazy.handed.filter((one) => one.whole !== true).map((one) => `${one.phase}: ${one.paged.how} ${one.paged.offset}`)).toEqual([]);
         expect(lazy.waiting).toBe(0);
         expect(lazy.keys).toEqual(twin.keys);
@@ -777,6 +801,86 @@ describe("a lean Plan's windows hold the rows that show (#1847)", () => {
         for (let i = 0; i < 5; i++) await task();
         expect({ slices, handed: handed.length }).toEqual(made);
         expect(wrong).toEqual([]);
+    }, 900_000);
+
+    test("the layout narrowed during an opening and widened again: narrow, the opening is let go and every window made for the cards; wide again, every window made under Expand all, the end the twin's, row for row", async () => {
+        onTestFinished(emulateWindowScroll());
+        const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        onTestFinished(() => errors.mockRestore());
+        // Every ResizeObserver the frame and the canvas make, fired as a browser fires them when their container resizes;
+        // jsdom measures nothing until the container is given a width.
+        const realRect = Element.prototype.getBoundingClientRect;
+        const realObserver = globalThis.ResizeObserver;
+        const observers = new Set<ResizeObserverProbe>();
+        class ResizeObserverProbe {
+            constructor(readonly callback: ResizeObserverCallback) {}
+            observe(): void { observers.add(this); }
+            unobserve(): void {}
+            disconnect(): void { observers.delete(this); }
+        }
+        (globalThis as { ResizeObserver?: unknown }).ResizeObserver = ResizeObserverProbe;
+        onTestFinished(() => {
+            Element.prototype.getBoundingClientRect = realRect;
+            (globalThis as { ResizeObserver?: unknown }).ResizeObserver = realObserver;
+        });
+        /** The container `px` wide: every element measures it, every observer fires, and the canvas measures again on the next frame. */
+        const widthTo = async (px: number) => {
+            Element.prototype.getBoundingClientRect = function () {
+                return { left: 0, top: 0, right: px, bottom: 600, width: px, height: 600, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
+            };
+            await act(async () => {
+                for (const ro of [...observers]) ro.callback([], ro as unknown as ResizeObserver);
+                await new Promise<void>((resolve) => { requestAnimationFrame(() => resolve()); });
+            });
+        };
+        const narrowed = async (twin: boolean, storageKey: string) => {
+            Element.prototype.getBoundingClientRect = realRect;
+            setNestedEveryRow(twin);
+            onTestFinished(() => setNestedEveryRow(false));
+            setAheadRows(SLICE_ROWS);
+            onTestFinished(() => setAheadRows(undefined));
+            const seen: PlanController[] = [];
+            setPlanControllerProbe((controller) => { seen.push(controller); });
+            onTestFinished(() => setPlanControllerProbe(undefined));
+            const wrong: string[] = [];
+            setNestedPagedProbe((paged) => {
+                if (paged.folds === undefined) return;
+                const expected = expectedOf(paged);
+                if (expected === undefined || !blocksEqual(paged.blocks as never, expected as never)) wrong.push(`${paged.how} ${paged.offset}`);
+            });
+            onTestFinished(() => setNestedPagedProbe(undefined));
+            window.scrollTo({ top: 0 });
+            const view = await h.mount(pageOf({ many: true, entries: ENTRIES }), { storageKey });
+            const c = view.container;
+            await waitFor(() => expect(c.querySelectorAll("[data-plan-group]").length).toBeGreaterThan(0), { timeout: 120_000 });
+            await landedAll();
+            const controller = seen.at(-1)!;
+            act(() => { foldAll("expand all").act(c); });
+            await task();
+            const waiting = controller.folds().waiting.size;
+            await widthTo(360);
+            await landedAll();
+            const narrow = { cards: c.querySelector("[data-plan-narrow]") !== null, waiting: controller.folds().waiting.size };
+            await widthTo(1200);
+            await landedAll();
+            for (let tasks = 0; tasks < 200 && controller.folds().waiting.size > 0; tasks++) await task();
+            await landedAll();
+            const wide = { cards: c.querySelector("[data-plan-narrow]") !== null, waiting: controller.folds().waiting.size };
+            const keys = seen.at(-1)!.getSnapshot().paging.rows.map((row) => row.key);
+            setNestedPagedProbe(undefined);
+            view.unmount();
+            return { waiting, narrow, wide, keys, wrong };
+        };
+        const lazy = await narrowed(false, "lazy-narrowed");
+        const twin = await narrowed(true, "twin-narrowed");
+        // Windows waiting as the layout narrowed: narrow, the cards walk every row, and the opening is let go.
+        expect(lazy.waiting).toBeGreaterThan(0);
+        expect(lazy.narrow).toEqual({ cards: true, waiting: 0 });
+        expect(lazy.wide).toEqual({ cards: false, waiting: 0 });
+        // Wide again under Expand all: every row the twin holds, in its order — every window handed on under the folds
+        // what the seam's `lazy` makes whole under them.
+        expect(lazy.keys).toEqual(twin.keys);
+        expect(lazy.wrong).toEqual([]);
     }, 900_000);
 
     test("a conflict's Go to, its row a press beneath a folded hall and line: the rows beneath each row found made until none deeper, the press revealed as in the twin", async () => {
@@ -857,8 +961,14 @@ const task = () => act(async () => { await new Promise<void>((resolve) => { setT
  * task, up to its microtasks — and whether it is what it says it is ({@link expectedOf}).
  */
 interface Opening { readonly phase: string; readonly turn: number; readonly paged: PlanNestedPaged; readonly whole: boolean | undefined }
-/** An entry's rows made ahead while Expand all opened the windows: by the phase and the turn it was made in. */
+/** Some entries' rows made ahead while Expand all opened the windows: by the phase and the turn they were made in. */
 interface Slice { readonly phase: string; readonly turn: number; readonly ahead: PlanNestedAhead }
+/**
+ * A join of the event kinds' events into some rows while Expand all opened the windows: by the phase and the turn it ran
+ * in, how, how many rows it was given and how many of those no join was given before, and whether it is what a whole
+ * join of them makes.
+ */
+interface Join { readonly phase: string; readonly turn: number; readonly how: string; readonly rows: number; readonly fresh: number; readonly whole: boolean }
 
 /**
  * Each window landing under Expand all — handed on made whole or grafted, waiting no more — the first time: its phase,
@@ -877,7 +987,11 @@ function landings(handed: readonly Opening[]): { phase: string; offset: string; 
 }
 
 /** The entries of a window made ahead, by its offset, as many times as each was made. */
-const madeAhead = (slices: readonly Slice[], offset: string) => slices.filter((one) => String(one.ahead.offset) === offset).map((one) => one.ahead.entry);
+const madeAhead = (slices: readonly Slice[], offset: string) => slices.filter((one) => String(one.ahead.offset) === offset).flatMap((one) => one.ahead.entries);
+/** The windows made ahead, by their offsets, in the order each was first made ahead of. */
+const slicedFirst = (slices: readonly Slice[]) => [...new Set(slices.map((one) => String(one.ahead.offset)))];
+/** How many rows a slice the tests make ahead is: about two halls opened (each a hall, two lines, six presses and eighteen steps). */
+const SLICE_ROWS = 60;
 
 /** The most rows a window was made whole with: the twin's, every row of it. */
 const builtWhole = (handed: readonly Opening[], offset: string) =>
@@ -889,16 +1003,17 @@ interface Between {
 }
 
 /**
- * Expand all on the works of {@link MANY_HALLS} halls, sixteen a window, at rest at the page's top in a view of jsdom's
- * own height, rows made ahead a few halls a slice: what the click's own commit draws; each window handed on and each
- * entry made ahead, by the phase — the click, what `between` names, then what comes later — and its turn of the event
- * loop; the page's tasks run until no window waits; and once every read has landed, every row the canvas holds, by its
- * key, and what the view draws at the top and at the foot.
+ * Expand all on the works of {@link MANY_HALLS} halls, sixteen a window, the first halls' jobs on their steps, at rest at
+ * the page's top in a view of jsdom's own height, rows made ahead a few halls a slice: what the click's own commit
+ * draws; each window handed on, each slice made ahead and each join of the jobs into rows, by the phase — the click,
+ * what `between` names, then what comes later — and its turn of the event loop; the page's tasks run until no window
+ * waits; and once every read has landed, every row the canvas holds, by its key, and what the view draws at the top and
+ * at the foot.
  */
 async function opened(twin: boolean, storageKey: string, between?: (on: Between) => Promise<void>) {
     setNestedEveryRow(twin);
     onTestFinished(() => setNestedEveryRow(false));
-    setAheadRows(60);
+    setAheadRows(SLICE_ROWS);
     onTestFinished(() => setAheadRows(undefined));
     const seen: PlanController[] = [];
     setPlanControllerProbe((controller) => { seen.push(controller); });
@@ -925,9 +1040,20 @@ async function opened(twin: boolean, storageKey: string, between?: (on: Between)
     onTestFinished(() => setNestedPagedProbe(undefined));
     setNestedAheadProbe((ahead) => { slices.push({ phase, turn: turnNow(), ahead }); });
     onTestFinished(() => setNestedAheadProbe(undefined));
+    // Every row any join was given, by its object: a row given again was joined before.
+    const given = new WeakSet<PlanWireRow>();
+    const joins: Join[] = [];
+    setJoinedProbe((blocks, out, how, with_) => {
+        const rows = blocks.flatMap((block) => block.rows);
+        const fresh = rows.filter((row) => !given.has(row)).length;
+        for (const row of rows) given.add(row);
+        const whole = with_.seam.place([...blocks], with_.placed, with_.shading, [...with_.hidden], false);
+        joins.push({ phase, turn: turnNow(), how, rows: rows.length, fresh, whole: blocksEqual(out as never, whole as never) });
+    });
+    onTestFinished(() => setJoinedProbe(undefined));
     // At the page's top, whatever the run before left.
     window.scrollTo({ top: 0 });
-    const view = await h.mount(pageOf({ many: true, entries: ENTRIES }), { storageKey });
+    const view = await h.mount(pageOf({ many: true, jobs: true, entries: ENTRIES }), { storageKey });
     const c = view.container;
     await waitFor(() => expect(c.querySelectorAll("[data-plan-group]").length).toBeGreaterThan(0), { timeout: 120_000 });
     await landedAll();
@@ -953,6 +1079,7 @@ async function opened(twin: boolean, storageKey: string, between?: (on: Between)
     const foot = ["foot", ...landed(c)];
     setNestedPagedProbe(undefined);
     setNestedAheadProbe(undefined);
+    setJoinedProbe(undefined);
     view.unmount();
-    return { first, keys, ends: [top, foot], handed, slices, waiting };
+    return { first, keys, ends: [top, foot], handed, slices, joins, waiting };
 }

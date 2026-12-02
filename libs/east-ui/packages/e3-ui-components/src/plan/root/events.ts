@@ -84,6 +84,15 @@
  * joined with — never comparing the two itself, so what an answer costs
  * follows the rows it moved, not the windows held. Events that hold under a
  * new shading are the object the canvas has, and are compared by no window.
+ * A window the source under the wrapper grafted (#1847, `noteGrafted`: the rows
+ * of some entries, made under new folds, put where theirs stood) is joined from
+ * the joins of what it was grafted from — the window as it was, and the rows
+ * made ahead of it, which the wrapper joins as they are made, a slice at a time,
+ * and hands on joined (`ahead`) — each brought to the events and the shading
+ * now as a window joined again is, every row the rows its join made of it; the
+ * rows none of them joined are joined in one `place`. A join is a row's own, so
+ * that is what a join of the whole window makes, and Expand all over lean rows
+ * joins each row once, as it is made: a window landing whole under it joins none.
  * The wrapper names the snapshot of the source's own data apart from that
  * revision (`snapshot`, #1199): new events over the same data read the windows
  * again and are no new snapshot of it, so a key search standing stays where it
@@ -148,7 +157,7 @@ import {
 import { meetsInstantWindow } from "../../shared/schedule/window.js";
 import { usePlanCells, type PlanCellSpanStore, type PlanCellsArgs } from "./cells.js";
 import { landingRowId, landingRowSeries, type PlanLandingValue } from "./landings.js";
-import { REFILLS_FOLLOWED, ownRefresh, ownSnapshot, refilledFrom, usePagedWrapper, wrappedRows } from "./wrapped-source.js";
+import { REFILLS_FOLLOWED, graftedFrom, ownRefresh, ownSnapshot, refilledFrom, usePagedWrapper, wrappedRows } from "./wrapped-source.js";
 
 /** The payload's seam, decoded: the events of a range, filed, and how they join any rows (#1541). */
 export type PlanEventSeamValue = ValueTypeOf<typeof PlanEventSeamType>;
@@ -963,14 +972,57 @@ interface PlacedWith {
  * moved (#1791).
  */
 interface PlacedWindow {
-    /** Each landing row's place among the window's blocks, by its landing series' key, then the key its events are filed under. */
-    readonly rowsOf: ReadonlyMap<string, ReadonlyMap<string, readonly (readonly [block: number, row: number])[]>>;
+    /**
+     * Each landing row's place among the window's blocks, by its landing series' key, then the key its events are filed
+     * under: worked out once a join again asks for it, where the join did not ({@link filedRows}).
+     */
+    rowsOf: PlacedRowsOf | undefined;
     /** Each row's place among its block's joined rows: its own first, the rows of its further ways of drawing after it. */
     readonly places: readonly (readonly number[])[];
     /** The window as last joined. */
     joined: PlanWireBlock[];
     /** What it was joined with. */
     with: PlacedWith;
+}
+
+/** Each landing row's place among a window's blocks, by its landing series' key, then the key its events are filed under. */
+type PlacedRowsOf = ReadonlyMap<string, ReadonlyMap<string, readonly (readonly [block: number, row: number])[]>>;
+
+/**
+ * Files a row of a window under the key its events are filed under, where it is a landing row (#1712): by its
+ * resource's key, as `place` reads it — a row a step beneath a resource's by the pair.
+ *
+ * @param rowsOf - The rows filed so far, by landing series, then key
+ * @param row - The row
+ * @param b - Its block's place among the window's
+ * @param r - Its place among its block's rows
+ * @param landings - The series the event kinds land on
+ */
+function fileRow(rowsOf: Map<string, Map<string, [number, number][]>>, row: PlanWireRow, b: number, r: number, landings: readonly PlanLandingValue[]): void {
+    if (row.id.type !== "entry") return;
+    const { series, path } = row.id.value;
+    const landing = landings.find((one) => one.draws.length > 0 && stringEqual(one.key, series));
+    if (landing === undefined) return;
+    const key = landing.under.type === "some" ? planChildRowKey(path[path.length - 2]!, path[path.length - 1]!) : path[path.length - 1]!;
+    let filed = rowsOf.get(series);
+    if (filed === undefined) rowsOf.set(series, (filed = new Map()));
+    const held = filed.get(key);
+    if (held === undefined) filed.set(key, [[b, r]]);
+    else held.push([b, r]);
+}
+
+/**
+ * Each landing row of a window, filed by the key its events are filed under (#1712): what a join again of the rows some
+ * events moved finds them by.
+ *
+ * @param blocks - The window's blocks, as the source gave them
+ * @param landings - The series the event kinds land on
+ * @returns The rows, by landing series, then key
+ */
+function filedRows(blocks: readonly PlanWireBlock[], landings: readonly PlanLandingValue[]): PlacedRowsOf {
+    const rowsOf = new Map<string, Map<string, [number, number][]>>();
+    blocks.forEach((block, b) => block.rows.forEach((row, r) => fileRow(rowsOf, row, b, r, landings)));
+    return rowsOf;
 }
 
 /**
@@ -999,17 +1051,7 @@ function placedIndex(blocks: readonly PlanWireBlock[], joined: readonly PlanWire
             if (j === out.length) return undefined;
             at.push(j);
             j += 1;
-            if (row.id.type !== "entry") continue;
-            const { series, path } = row.id.value;
-            const landing = landings.find((one) => one.draws.length > 0 && stringEqual(one.key, series));
-            if (landing === undefined) continue;
-            // Filed by its resource's key, as `place` reads it — a row a step beneath a resource's by the pair.
-            const key = landing.under.type === "some" ? planChildRowKey(path[path.length - 2]!, path[path.length - 1]!) : path[path.length - 1]!;
-            let filed = rowsOf.get(series);
-            if (filed === undefined) rowsOf.set(series, (filed = new Map()));
-            const held = filed.get(key);
-            if (held === undefined) filed.set(key, [[b, r]]);
-            else held.push([b, r]);
+            fileRow(rowsOf, row, b, r, landings);
         }
         places.push(at);
     }
@@ -1223,7 +1265,7 @@ function rejoined(blocks: readonly PlanWireBlock[], was: PlacedWindow, now: Plac
         else rows.add(r);
     };
     const take = (series: string, key: string): void => {
-        for (const [b, r] of was.rowsOf.get(series)?.get(key) ?? []) add(b, r);
+        for (const [b, r] of (was.rowsOf ??= filedRows(blocks, landings)).get(series)?.get(key) ?? []) add(b, r);
     };
     if (!Object.is(was.with.placed, now.placed)) {
         // What the reads since kept of each step (#1793); compared here only where a step between the two is not kept.
@@ -1233,7 +1275,7 @@ function rejoined(blocks: readonly PlanWireBlock[], was: PlacedWindow, now: Plac
     if (!Object.is(was.with.shading, now.shading)) {
         const moved = movedShading(was.with.shading, now.shading, landings);
         if (moved === undefined) return undefined;
-        for (const series of moved.every) for (const key of was.rowsOf.get(series)?.keys() ?? []) take(series, key);
+        for (const series of moved.every) for (const key of (was.rowsOf ??= filedRows(blocks, landings)).get(series)?.keys() ?? []) take(series, key);
         for (const [series, keys] of moved.keys) for (const key of keys) take(series, key);
     }
     // The rows patched in (#1438): each joined again, whatever moved.
@@ -1285,11 +1327,11 @@ function sameMade(id: PlanRowId, out: readonly PlanWireRow[], at: number, count:
  * since: the same places, so the rows patched are joined again over it.
  *
  * @param blocks - The window's blocks
- * @param windows - Each window as last joined, by its blocks
+ * @param joinOf - The join kept for some blocks — or put together for blocks grafted from others ({@link joinGrafted})
  * @returns The join and the rows patched since; `undefined` where the blocks were made whole, or no join is kept for
  *   those they were patched from within {@link REFILLS_FOLLOWED}
  */
-function joinRefilled(blocks: readonly PlanWireBlock[], windows: WeakMap<readonly PlanWireBlock[], PlacedWindow>):
+function joinRefilled(blocks: readonly PlanWireBlock[], joinOf: (blocks: readonly PlanWireBlock[]) => PlacedWindow | undefined):
     { readonly was: PlacedWindow; readonly replaced: ReadonlyMap<number, readonly number[]> } | undefined {
     const replaced = new Map<number, Set<number>>();
     let at = blocks;
@@ -1302,17 +1344,88 @@ function joinRefilled(blocks: readonly PlanWireBlock[], windows: WeakMap<readonl
             else for (const r of rows) held.add(r);
         }
         at = patched.from;
-        const was = windows.get(at);
+        const was = joinOf(at);
         if (was !== undefined) return { was, replaced: new Map([...replaced].map(([b, rows]) => [b, [...rows].sort((x, y) => x - y)] as const)) };
     }
     return undefined;
 }
 
 /**
- * Test-only probe of each window the event kinds' join hands on — lets "a window joined again over a patch is the window
- * joined whole" be asserted: the blocks, what it joined them into, how, and with what. `undefined` outside tests.
+ * A window whose blocks were grafted from others (#1847, `graftedFrom`) joined from their joins: each part's join kept,
+ * brought to what the window is joined with now as a window joined again is ({@link rejoined}), and each row of the
+ * window the rows its part's join made of it, as they are; the rows no part joined — made in the graft, or of a part
+ * no join is kept for — joined in one `place`. A join is a row's own (see {@link rejoined}): what a row makes is the
+ * row, the events filed under its key, its shading and the scale its way of drawing shades on, and what the viewer
+ * hides, never another row — so the rows put together are those a join of the whole window makes.
+ *
+ * @param blocks - The window's blocks
+ * @param parts - The blocks their rows were taken from, each in the same layout
+ * @param joinOf - The join kept for some blocks, where one is that joins as the window is joined now
+ * @param now - What the window is joined with
+ * @param landings - The series the event kinds land on
+ * @returns The window joined, and where its rows went; `undefined` where the rows no part joined are joined into rows
+ *   whose places cannot be told
  */
-let joinedProbe: ((blocks: readonly PlanWireBlock[], joined: readonly PlanWireBlock[], how: "whole" | "again" | "refilled",
+function joinGrafted(blocks: readonly PlanWireBlock[], parts: readonly (readonly PlanWireBlock[])[],
+    joinOf: (blocks: readonly PlanWireBlock[]) => PlacedWindow | undefined, now: PlacedWith, landings: readonly PlanLandingValue[]): PlacedWindow | undefined {
+    // Each part's join, and where each of its rows stands in it: by block, each row by its object.
+    const joins: PlacedWindow[] = [];
+    const where = blocks.map(() => new Map<PlanWireRow, readonly [part: number, row: number]>());
+    for (const part of parts) {
+        const was = part.length === blocks.length ? joinOf(part) : undefined;
+        if (was === undefined) continue;
+        if (!Object.is(was.with.placed, now.placed) || !Object.is(was.with.shading, now.shading)) {
+            // The rows the events or the shading moved since it was joined, joined again — kept for the part as for a
+            // window joined again.
+            const again = rejoined(part, was, now, landings);
+            if (again === undefined) continue;
+            was.joined = again;
+            was.with = now;
+            placedUnder(again, landings, now.period);
+        }
+        const p = joins.push(was) - 1;
+        part.forEach((block, b) => block.rows.forEach((row, r) => { if (!where[b]!.has(row)) where[b]!.set(row, [p, r]); }));
+    }
+    // The rows no part joined, joined together.
+    const lone = blocks.map((block, b) => block.rows.filter((row) => !where[b]!.has(row)));
+    let alone: { readonly joined: readonly PlanWireBlock[]; readonly places: readonly (readonly number[])[] } | undefined;
+    if (lone.some((rows) => rows.length > 0)) {
+        const given = blocks.map((block, b) => ({ ...block, rows: lone[b]! }));
+        const joined = now.seam.place(given, now.placed, now.shading, [...now.hidden], false);
+        const index = placedIndex(given, joined, landings);
+        if (index === undefined) return undefined;
+        placedUnder(joined, landings, now.period);
+        alone = { joined, places: index.places };
+    }
+    // Each row's rows, from its own first to the next row's: the rest of its block's after the last.
+    const span = (joined: readonly PlanWireBlock[], places: readonly (readonly number[])[], b: number, r: number): readonly PlanWireRow[] => {
+        const at = places[b]!;
+        const rows = joined[b]!.rows;
+        return rows.slice(at[r]!, r + 1 < at.length ? at[r + 1]! : rows.length);
+    };
+    const places: number[][] = [];
+    const joined = blocks.map((block, b) => {
+        const rows: PlanWireRow[] = [];
+        const at: number[] = [];
+        let k = 0;
+        for (const row of block.rows) {
+            at.push(rows.length);
+            const found = where[b]!.get(row);
+            appendAll(rows, found !== undefined ? span(joins[found[0]]!.joined, joins[found[0]]!.places, b, found[1]) : span(alone!.joined, alone!.places, b, k++));
+        }
+        places.push(at);
+        return { ...block, rows };
+    });
+    return { rowsOf: undefined, places, joined, with: now };
+}
+
+/**
+ * Test-only probe of each window the event kinds' join hands on — lets "a window joined again over a patch is the window
+ * joined whole" be asserted: the blocks, what it joined them into, how, and with what — a window grafted, put together
+ * from the joins of what it was grafted from; the rows made ahead of a window, joined as they are made. `undefined`
+ * outside tests.
+ */
+let joinedProbe: ((blocks: readonly PlanWireBlock[], joined: readonly PlanWireBlock[], how: "whole" | "again" | "refilled" | "grafted" | "ahead",
     with_: { readonly seam: PlanEventSeamValue; readonly placed: PlanEventPlacedValue; readonly shading: PlanEventShadingValue; readonly hidden: readonly string[] }) => void) | undefined;
 /** Install (or clear) the test probe of the windows the event kinds' join hands on. Test use only. */
 export function setJoinedProbe(fn: typeof joinedProbe): void {
@@ -1365,13 +1478,35 @@ export function usePlanEventRoot(
         // kept layer gives (`kept.ts`), so new events or a new shading alone join again only the rows they moved (#1712,
         // #1791).
         const windows = new WeakMap<readonly PlanWireBlock[], PlacedWindow>();
+        /** Some blocks joined whole now, kept by them. */
+        const joinWhole = (blocks: readonly PlanWireBlock[], now: PlacedWith, landings: readonly PlanLandingValue[]): PlanWireBlock[] => {
+            const joined = now.seam.place([...blocks], now.placed, now.shading, [...now.hidden], false);
+            placedUnder(joined, landings, now.period);
+            const index = placedIndex(blocks, joined, landings);
+            if (index === undefined) windows.delete(blocks);
+            else windows.set(blocks, { ...index, joined, with: now });
+            return joined;
+        };
         const joinedIn = (blocks: readonly PlanWireBlock[]): PlanWireBlock[] => {
             const l = latest();
             if (l.seam === undefined) return [...blocks];
             const now: PlacedWith = { seam: l.seam, placed: l.placed, shading: l.shading, hidden: l.hidden, period: l.period };
+            const landings = l.landings ?? NO_LANDINGS;
             const was = windows.get(blocks);
             const joinsWith = (one: PlacedWindow) => Object.is(one.with.seam, now.seam) && sameTexts(one.with.hidden, now.hidden)
                 && one.with.period === now.period;
+            // The join kept for some blocks that joins as now; else, for blocks grafted from others (#1847), one put
+            // together from theirs, kept under them.
+            const joinOf = (at: readonly PlanWireBlock[]): PlacedWindow | undefined => {
+                const kept = windows.get(at);
+                if (kept !== undefined) return joinsWith(kept) ? kept : undefined;
+                const note = graftedFrom(at);
+                const made = note === undefined ? undefined : joinGrafted(at, note.parts, joinOf, now, landings);
+                if (made === undefined) return undefined;
+                windows.set(at, made);
+                joinedProbe?.(at, made.joined, "grafted", now);
+                return made;
+            };
             if (was !== undefined && joinsWith(was)) {
                 const again = rejoined(blocks, was, now, l.landings ?? NO_LANDINGS);
                 if (again !== undefined) {
@@ -1382,9 +1517,12 @@ export function usePlanEventRoot(
                     return again;
                 }
             }
+            // Blocks grafted from others (#1847): put together from their joins.
+            const graft = was === undefined ? joinOf(blocks) : undefined;
+            if (graft !== undefined) return graft.joined;
             // Blocks patched from ones it joined (#1438): the rows patched in joined again with those the events moved, kept
             // under the new blocks — the join kept under the old left as it was, for them.
-            const patched = was === undefined ? joinRefilled(blocks, windows) : undefined;
+            const patched = was === undefined ? joinRefilled(blocks, joinOf) : undefined;
             if (patched !== undefined && joinsWith(patched.was)) {
                 const again = rejoined(blocks, patched.was, now, l.landings ?? NO_LANDINGS, patched.replaced);
                 if (again !== undefined) {
@@ -1394,11 +1532,7 @@ export function usePlanEventRoot(
                     return again;
                 }
             }
-            const joined = l.seam.place([...blocks], l.placed, l.shading, [...l.hidden], false);
-            placedUnder(joined, l.landings, l.period);
-            const index = placedIndex(blocks, joined, l.landings ?? NO_LANDINGS);
-            if (index === undefined) windows.delete(blocks);
-            else windows.set(blocks, { ...index, joined, with: now });
+            const joined = joinWhole(blocks, now, landings);
             joinedProbe?.(blocks, joined, "whole", now);
             return joined;
         };
@@ -1435,9 +1569,18 @@ export function usePlanEventRoot(
                 retain: (offsets: readonly bigint[]) => { under(latest().src)?.retain?.(offsets); },
             }),
             // Rows made ahead of a window Expand all opens, handed on by nothing (#1847): the source's own, which moves no
-            // revision, so no window is joined again for them.
+            // revision, so no window is joined again for them — each slice joined as it is made, kept by its blocks and
+            // handed back joined, so the window they are grafted into takes them as they are when it lands.
             ...(under(source)?.ahead === undefined ? {} : {
-                ahead: (offset: bigint, limit: bigint, entries: readonly string[], rows: number) => under(latest().src)?.ahead?.(offset, limit, entries, rows),
+                ahead: (offset: bigint, limit: bigint, entries: readonly string[], rows: number) => {
+                    const made = under(latest().src)?.ahead?.(offset, limit, entries, rows);
+                    const l = latest();
+                    if (made?.blocks === undefined || l.seam === undefined) return made;
+                    const now: PlacedWith = { seam: l.seam, placed: l.placed, shading: l.shading, hidden: l.hidden, period: l.period };
+                    const joined = joinWhole(made.blocks, now, l.landings ?? NO_LANDINGS);
+                    joinedProbe?.(made.blocks, joined, "ahead", now);
+                    return { ...made, blocks: joined };
+                },
             }),
         };
     });

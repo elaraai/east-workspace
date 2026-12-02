@@ -2233,14 +2233,29 @@ window through the seam with what it read:
   offset with the entries opened in it), handed on mixed: the entries opened
   as the folds now make them, every other as the window was made, under the
   folds kept with it. The rest of each window is made ahead a slice a task —
-  about 4,000 rows, an entry at least (`AHEAD_ROWS`), nearest the view first
+  about 1,000 rows, an entry at least (`AHEAD_ROWS`), nearest the view first
   (`openLater`, `openStep`) — by the driver's `ahead`, which the kept layer
   and the event kinds' wrapper pass to the nested wrapper as they pass
   `retain`: the wrapper keeps the rows beside the window and hands nothing
-  on, so a slice moves no version and costs no pass. A window all of whose
-  entries are made lands in a task of its own, once, taking what was made
-  ahead as it is (the version moves then, a pass over every window held); to
-  land every window at once at the end is a change to `openStep` alone. What
+  on, so a slice moves no version and costs no pass. A slice is one call of
+  the seam's `lazy` for as many entries as come to about its rows, by what
+  the window's entries made ahead came to (one at first): each call reads the
+  window, prints its every key and orders its every entry, whatever it makes,
+  so an entry a call made each row cost the window over again. The slice
+  comes back up the layers, each doing to it what it does to a window's rows:
+  the event kinds' wrapper joins it, keeps the join by its blocks and hands
+  it on joined, and the controller keys it for the canvas (`toCanvasRows`,
+  whose rows are kept by their objects). Once every window waiting is made,
+  they all land in one task of their own, taking what was made ahead as it
+  is: the graft is said to the event kinds' join (`noteGrafted`), which puts
+  each window's join together from the joins of what it was grafted from —
+  the window as it was and the slices — each brought to the events and the
+  shading now as a window joined again is, and joins only the rows none of
+  them joined; the wrapper keeps the window as it is where nothing moved,
+  without working out its rows' index; the driver's keys are found made. So
+  a landing is one read of the windows, one render, and no join of a row made
+  ahead, where a landing a window paid a join of the window, its keys and a
+  render each time. What
   the view comes to show is opened at once by its entries (the view's report
   names the first row on screen, `top`), and so is the entry the keyboard's
   focus lands on, a `focus` request's row's, and an entry a fold or a path
@@ -2259,7 +2274,8 @@ window through the seam with what it read:
   or a path stepped through or let go, it makes the rows of the entries they
   stand in again alone, put where theirs stood (`nestedGrafted`), every other
   entry's rows the objects they were — a graft, which the event kinds' join
-  joins whole, its rows having changed places; and a moved path it holds no
+  puts together from the joins of what it was grafted from, as above, its
+  rows having changed places; and a moved path it holds no
   row at moves the rows it holds above it (`nestedRefillPlan`'s `lazy`). A row
   asked for that no window made — the selected events' row, a bound `ui`
   state's focus — is stepped through (`folds.through`, the controller's

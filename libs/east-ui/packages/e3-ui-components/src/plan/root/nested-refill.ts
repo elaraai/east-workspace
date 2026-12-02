@@ -72,6 +72,17 @@ export interface PlanNestedMoved {
 /** Nothing moved. */
 export const NOTHING_MOVED: PlanNestedMoved = { at: new Map(), under: new Map(), series: new Set() };
 
+/**
+ * Whether a move moved nothing: no path, no subtree and no series — what a window kept takes as it is, whatever it holds
+ * (#1847), so its rows' index need not be worked out for it.
+ *
+ * @param moved - The move
+ * @returns Whether it moved nothing
+ */
+export function movedNothing(moved: PlanNestedMoved): boolean {
+    return moved.at.size === 0 && moved.under.size === 0 && moved.series.size === 0;
+}
+
 const stringEqual = equalFor(StringType);
 const printPath = printFor(ArrayType(StringType));
 const compareString = compareFor(StringType);
@@ -244,11 +255,14 @@ export type PlanNestedRefillPlan =
         readonly count: number;
     };
 
+/** A window kept as it is: what a move that moved nothing makes of any window ({@link movedNothing}). */
+export const KEPT_AS_IT_IS: PlanNestedRefillPlan = { kind: "kept" };
+
 /**
  * What a window kept takes of a move (#1438, see the module docs): the rows at
  * each moved path it holds, at every path above them, and beneath each path
  * whose subtree moved, and each row of a series all of whose rows moved — or
- * nothing, where it holds none; a whole build where it
+ * nothing, where it holds none or nothing moved; a whole build where it
  * holds a row no refill names, or where a moved path is of an entry it holds
  * and it holds no row there (which the rows it was made with did not say).
  * A window made under the page's folds (`lazy`, #1847) holds no row beneath a
@@ -261,6 +275,7 @@ export type PlanNestedRefillPlan =
  * @returns What it takes
  */
 export function nestedRefillPlan(index: PlanNestedWindowIndex, moved: PlanNestedMoved, lazy = false): PlanNestedRefillPlan {
+    if (movedNothing(moved)) return KEPT_AS_IT_IS;
     if (!index.named) return { kind: "whole" };
     // The paths whose rows are made again, by text.
     const targets = new Map<string, readonly string[]>();
@@ -388,7 +403,7 @@ export function nestedPatched(blocks: readonly PlanWireBlock[], index: PlanNeste
 }
 
 /** The entry a row stands in: the first key of its path; `undefined` for a row that is no entry's. */
-const entryOfRow = (row: PlanWireRow): string | undefined => (row.id.type === "entry" ? row.id.value.path[0] : undefined);
+export const entryOfRow = (row: PlanWireRow): string | undefined => (row.id.type === "entry" ? row.id.value.path[0] : undefined);
 /** An entry's row's place in its window, as {@link PlanNestedWindowIndex.parents} names one: its series' key and its path's text. */
 const nameOfRow = (row: PlanWireRow): string => (row.id.type === "entry" ? rowName(row.id.value.series, printPath(row.id.value.path)) : "");
 
