@@ -21,7 +21,10 @@
  *   in the ink outside the window and in the brand inside it: the same bars
  *   again on a layer clipped to the window, so an edge can split a bar; every
  *   bar flush, a pixel at least, once the narrowest bucket has no room for a
- *   bar and its gap, buckets on the same pixels one bar, the largest count's;
+ *   bar and its gap, buckets on the same pixels one bar, the largest count's.
+ *   A dense track draws a bar a pixel on each layer, so the bars are plain
+ *   elements of the bar slot's class, drawn again only as they move: a drag's
+ *   moves redraw the layers' clips and none of their bars;
  * - the now line, 1px of `brand.solid`, the track's full height;
  * - the handles: an outlined tab on each edge, in a zone 20 wide (24 on a
  *   coarse pointer); while the window is narrower than its two zones, each
@@ -45,10 +48,11 @@
  * is exactly what releases — and the hover's Tooltip hides.
  */
 
-import { useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
-import { Box, Portal, Tooltip, useSlotRecipe } from "@chakra-ui/react";
+import { memo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { Box, Portal, Tooltip } from "@chakra-ui/react";
 import { useDrag } from "@use-gesture/react";
 import { useCoarsePointer, useContainerWidth } from "../contracts/adaptive.js";
+import { useSlotClass, useSlotStyles, type SlotStyles } from "../theme/slot-styles.js";
 import {
     BRUSH_CLICK_PX, BRUSH_HANDLE_COARSE_PX, BRUSH_HANDLE_PX, brushBars, brushBucketAt, brushCursor, brushDragWindow, brushEndZones, brushHeld, brushHitTest, brushKey, brushKeyHeld,
     brushNarrow, brushRelease, brushZones, type BrushZone,
@@ -154,17 +158,39 @@ type DragState = BrushDrag & {
     preview?: { from: number; to: number };
 };
 
-type Styles = ReturnType<ReturnType<typeof useSlotRecipe>>;
+type Styles = SlotStyles;
+
+/** Whether two lists of bars draw alike: each bar its bucket's, at its place, of its size and count. */
+function sameBars(a: readonly BrushBar[], b: readonly BrushBar[]): boolean {
+    return a.length === b.length && a.every((bar, i) => {
+        const other = b[i]!;
+        return bar.index === other.index && bar.x === other.x && bar.width === other.width && bar.height === other.height && bar.count === other.count;
+    });
+}
+
+/**
+ * A layer's bars, plain elements of the bar slot's class: as many as the track has pixels where it draws flush, on each
+ * of two layers. Drawn again only as they move — never at a drag's every move, which draws the strip again — whatever
+ * list a host's buckets give each time.
+ */
+const BarList = memo(function BarList({ bars, className }: { bars: readonly BrushBar[]; className: string }) {
+    return (
+        <>
+            {bars.map((b) => (
+                <div key={b.index} className={className} data-brush-bar="" data-count={b.count}
+                    style={{ left: `${b.x}px`, width: `${b.width}px`, height: `${b.height}px` }} />
+            ))}
+        </>
+    );
+}, (prev, next) => prev.className === next.className && sameBars(prev.bars, next.bars));
 
 /** One layer of the histogram's bars, each at its whole-pixel place: the track's, drawn as outside the window under one, or clipped to it. */
 function Bars({ bars, styles, outside, clip }: { bars: readonly BrushBar[]; styles: Styles; outside?: boolean; clip?: string }) {
+    const bar = useSlotClass()(styles.bar);
     return (
         <Box css={styles.bars} data-brush-bars={clip === undefined ? "" : "in"} data-outside={outside ? "" : undefined}
             style={clip === undefined ? undefined : { clipPath: clip }}>
-            {bars.map((b) => (
-                <Box key={b.index} css={styles.bar} data-brush-bar="" data-count={b.count}
-                    style={{ left: `${b.x}px`, width: `${b.width}px`, height: `${b.height}px` }} />
-            ))}
+            <BarList bars={bars} className={bar} />
         </Box>
     );
 }
@@ -194,7 +220,8 @@ function Handle({ styles, edge, at, zone, pressed, name, text, onKeyDown }: {
  * resize, click-through threshold, keys, bars) live in `brush-math.ts`.
  */
 export function BrushStrip({ buckets, window: win, nowFrac, height, barHeight, onCommit, onClear, onEnd, snapWindow, onPreview, step, valueText, endText, words, clearOnCollapse = true }: BrushStripProps) {
-    const styles = useSlotRecipe({ key: "brushStrip" })();
+    // Made once for the theme: the strip draws again at a drag's every move.
+    const styles = useSlotStyles("brushStrip");
     const trackRef = useRef<HTMLDivElement | null>(null);
     const anchorRef = useRef<HTMLDivElement | null>(null);
     const [drag, setDrag] = useState<DragState | null>(null);
