@@ -20,6 +20,7 @@ import type { AnalyzedIR } from "../../analyze.js";
 import { markAsync } from "../../analyze_async.js";
 import type { PlatformFunction } from "../../platform.js";
 import { SourceMap, with_source_map } from "../../location.js";
+import { Beast2LimitError, type Beast2DecodeLimits } from "./limits.js";
 
 /** Options accepted by every beast2 decode entry point. */
 export type Beast2DecodeOptions = {
@@ -37,59 +38,7 @@ export type Beast2DecodeOptions = {
   limits?: Beast2DecodeLimits;
 };
 
-/**
- * What a decode reads and builds at most: the limits a reader sets on a blob
- * someone else wrote — a request's body, say — so that a few kilobytes on the
- * wire cannot make it build a value of a gigabyte. Each limit is checked as soon
- * as the decode reads how much it would build, before it builds it: a blob past
- * one is refused with a {@link Beast2LimitError}. A limit left out is no limit.
- *
- * @remarks
- * A v5 collection's content is runs, each `varint(n)` and then its `n`
- * entries, so a run is held to the limits as its count is read. A v4 container
- * lists its containers, each with its count, and its strings in tables before
- * its value, and allocates them as it reads them, so each container's count is
- * held to {@link maxEntries} and added to the total as its table is read, and
- * each table — its containers, its strings — holds at most
- * {@link maxTotalEntries} rows.
- */
-export type Beast2DecodeLimits = {
-  /** The most entries any one Array, Set or Dict may hold: a Dict's entries
-   *  are its pairs. */
-  maxEntries?: number;
-  /** The most entries every Array, Set and Dict of the value may hold
-   *  together. */
-  maxTotalEntries?: number;
-};
-
-/**
- * Thrown by a decode whose blob passes a limit it was given
- * ({@link Beast2DecodeLimits}), before the decode builds what is past it.
- */
-export class Beast2LimitError extends Error {
-  /** The limit the blob passes. */
-  readonly limit: keyof Beast2DecodeLimits;
-  /** How much the decode had read when it refused: the entries one collection
-   *  holds by then (`maxEntries`), or the entries in all (`maxTotalEntries`). A
-   *  collection whose content is several runs holds at least so many. */
-  readonly count: number;
-  /** The collection's type, for `maxEntries`; `null` for the others. */
-  readonly type: EastTypeValue | null;
-
-  /**
-   * @param limit - the limit the blob passes
-   * @param count - how much the decode had read
-   * @param type - the collection's type, for `maxEntries`
-   * @param message - the refusal's words
-   */
-  constructor(limit: keyof Beast2DecodeLimits, count: number, type: EastTypeValue | null, message: string) {
-    super(message);
-    this.name = "Beast2LimitError";
-    this.limit = limit;
-    this.count = count;
-    this.type = type;
-  }
-}
+export { Beast2LimitError, type Beast2DecodeLimits } from "./limits.js";
 
 /**
  * One decode's limits, and the entries it has read under them: a decode given
@@ -101,6 +50,9 @@ export class Beast2LimitError extends Error {
 export class DecodeLimits {
   readonly maxEntries: number;
   readonly maxTotalEntries: number;
+  /** The most bytes of the type section; `undefined` for none, so the section
+   *  is read as a decode given no limits reads it. */
+  readonly maxTypeSectionBytes: number | undefined;
   /** The entries read so far, in all. */
   private total = 0;
 
@@ -108,6 +60,7 @@ export class DecodeLimits {
   constructor(limits: Beast2DecodeLimits) {
     this.maxEntries = limitOf(limits.maxEntries, "maxEntries");
     this.maxTotalEntries = limitOf(limits.maxTotalEntries, "maxTotalEntries");
+    this.maxTypeSectionBytes = limits.maxTypeSectionBytes === undefined ? undefined : limitOf(limits.maxTypeSectionBytes, "maxTypeSectionBytes");
   }
 
   /**

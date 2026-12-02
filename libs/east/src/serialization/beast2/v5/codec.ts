@@ -1236,8 +1236,9 @@ interface V5DecodeResult {
 /** Parses the v5 header and returns the wire root type, its source map, the
  *  offset of the map's section (what a decoded function's key holds of the
  *  map, #1353), and the offset of the first value-stream frame, where the
- *  section ends. */
-function readHeader(data: Uint8Array): { rootType: EastTypeValue; sourceMap: SourceMap; sourceMapAt: number; frameOffset: number } {
+ *  section ends. A decode given `maxTypeSectionBytes` reads the type section
+ *  under it ({@link readTypeSection}). */
+function readHeader(data: Uint8Array, maxTypeSectionBytes?: number): { rootType: EastTypeValue; sourceMap: SourceMap; sourceMapAt: number; frameOffset: number } {
   if (data.length < 8) {
     throw new Error(`Data too short for Beast2 format: ${data.length} bytes`);
   }
@@ -1247,7 +1248,7 @@ function readHeader(data: Uint8Array): { rootType: EastTypeValue; sourceMap: Sou
     }
   }
   const reader = new BufferReader(data, MAGIC_BYTES_V5.length);
-  const { rootType } = readTypeSection(reader);
+  const { rootType } = readTypeSection(reader, maxTypeSectionBytes);
   const sourceMapAt = reader.offset;
   const sourceMap = readSourceMapSectionV5(reader);
   return { rootType, sourceMap, sourceMapAt, frameOffset: reader.offset };
@@ -1256,7 +1257,8 @@ function readHeader(data: Uint8Array): { rootType: EastTypeValue; sourceMap: Sou
 /** Decodes a whole v5 blob with the given decode type (`null` = use the wire
  *  root type), enforcing whole-stream strictness. */
 function decodeV5(data: Uint8Array, decodeType: EastTypeValue | null, options: Beast2DecodeOptions | undefined, inflate?: FrameInflate): V5DecodeResult {
-  const { rootType, sourceMap, sourceMapAt, frameOffset } = readHeader(data);
+  const limits = decodeLimitsOf(options);
+  const { rootType, sourceMap, sourceMapAt, frameOffset } = readHeader(data, limits?.maxTypeSectionBytes);
   if (decodeType !== null) checkDecodeType(rootType, decodeType);
   const typeValue = decodeType ?? rootType;
   const ctx: V5DecodeContext = {
@@ -1268,7 +1270,7 @@ function decodeV5(data: Uint8Array, decodeType: EastTypeValue | null, options: B
     // one compiled body (#1353).
     bodyKeys: new BodyKeys(data, sourceMapAt, frameOffset),
     irKey: null,
-    limits: decodeLimitsOf(options),
+    limits,
   };
   const cursor = new FrameReader(data, frameOffset, inflate);
   const segmentCounts: number[] | null = isSegmentedRoot(typeValue) ? [] : null;
@@ -1439,7 +1441,7 @@ export function decodeBeast2V5For(type: EastTypeValue | EastType, options?: Beas
 export function decodeBeast2V5ForAsync(type: EastTypeValue | EastType, options?: Beast2DecodeOptions): (data: Uint8Array) => Promise<any> {
   const typeValue = asTypeValue(type);
   return async (data: Uint8Array) => {
-    const { frameOffset } = readHeader(data);
+    const { frameOffset } = readHeader(data, decodeLimitsOf(options)?.maxTypeSectionBytes);
     const inflate = await preInflateFrames(data, frameOffset);
     return decodeV5(data, typeValue, options, inflate).value;
   };

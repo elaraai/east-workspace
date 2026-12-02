@@ -239,4 +239,19 @@ describe('a batch\'s body is held to its batch\'s limits as it is decoded', () =
     assert.equal(refused.refusal, 'too_many');
     assert.match(refused.message, /^The body of a batch of key searches holds at least \d+ entries in all, past the 330000 it holds at most: split it into smaller batches$/);
   });
+
+  it('a type section past 1 KiB is refused as its length is read, before it is parsed, in both containers', () => {
+    for (const batch of Object.keys(DATASET_BATCH_REQUESTS) as DatasetBatch[]) {
+      const empty = LISTS.find((l) => l.batch === batch)!.body(0);
+      for (const version of [4, 5] as const) {
+        const magic = [...encodeBeast2For(DATASET_BATCH_REQUESTS[batch].type as EastType, { version })(empty as never).subarray(0, 8)];
+        // A section of 1,025 bytes, all of them there, of no type: past the bound it is never parsed.
+        const section = [...varint(1025), ...new Array<number>(1025).fill(0)];
+        const bytes = Uint8Array.from(version === 5 ? [...magic, 0, ...section] : [...magic, ...section]);
+        const refused = refusal(() => decodeDatasetBatchBody(batch, bytes));
+        assert.equal(refused.refusal, 'not_beast2', `${batch}, v${version}`);
+        assert.match(refused.message, /: beast2: the type section holds 1025 bytes, past the 1024 this decode reads$/, `${batch}, v${version}`);
+      }
+    }
+  });
 });

@@ -871,7 +871,7 @@ export function decodeBeast2V4For(type: EastTypeValue | EastType, options?: Beas
 
     const limits = decodeLimitsOf(options);
     const reader = new BufferReader(data, MAGIC_BYTES.length);
-    const { rootType, typeTable } = readTypeTableSection(reader);
+    const { rootType, typeTable } = readTypeTableSection(reader, limits?.maxTypeSectionBytes);
     checkDecodeType(rootType, typeValue);
     const stringTable = readStringTableSection(reader, limits);
     const sourceMap = readSourceMapSection(reader, stringTable);
@@ -962,7 +962,7 @@ export function decodeBeast2V4(data: Uint8Array, options?: Beast2DecodeOptions):
 
   const limits = decodeLimitsOf(options);
   const reader = new BufferReader(data, MAGIC_BYTES.length);
-  const { rootType, typeTable } = readTypeTableSection(reader);
+  const { rootType, typeTable } = readTypeTableSection(reader, limits?.maxTypeSectionBytes);
   const stringTable = readStringTableSection(reader, limits);
   const sourceMap = readSourceMapSection(reader, stringTable);
 

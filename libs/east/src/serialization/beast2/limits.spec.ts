@@ -21,13 +21,14 @@ import { SortedMap, SortedSet } from "../../index.js";
 import { compareFor } from "../../comparison.js";
 import { BufferWriter } from "../binary-utils.js";
 import {
-  Beast2LimitError, decodeBeast2, decodeBeast2For, decodeBeast2ForAsync, encodeBeast2For, type Beast2DecodeLimits,
+  Beast2LimitError, decodeBeast2, decodeBeast2For, decodeBeast2ForAsync, encodeBeast2For, readBeast2LogicalBytes, type Beast2DecodeLimits,
 } from "./index.js";
 import { MAGIC_BYTES_V5, TAG_NEW, writeSourceMapSectionV5 } from "./v5/codec.js";
 import { writeFrame } from "./v5/frames.js";
-import { writeTypeSection } from "./v5/type-section.js";
+import { sha256Hex } from "./v5/sha256.js";
+import { TYPE_SECTION_STRUCTURAL, TYPE_SECTION_WELL_KNOWN_FALLBACK, writeTypeSection } from "./v5/type-section.js";
 import { MAGIC_BYTES } from "./v4/container.js";
-import { TypeTableBuilder, writeTypeTableSection } from "./v4/type-table.js";
+import { TypeTableBuilder, recursiveIdFromDigest, writeTypeTableSection } from "./v4/type-table.js";
 import { writeStringTableSection } from "./v4/string-table.js";
 import { writeSourceMapSection } from "./v4/sourcemap-table.js";
 import { TAG_ARRAY } from "./v4/value-table.js";
@@ -206,5 +207,95 @@ describe("beast2 decode limits: entries", () => {
     for (const maxEntries of [-1, 1.5, Number.NaN]) {
       assert.throws(() => decodeBeast2For(Ints, limitsOf({ maxEntries }))(bytes), RangeError);
     }
+  });
+});
+
+/** A v5 blob whose type section is `section` as given (`varint(len)` and the payload), then `logical` in one frame.
+ *  `kind` is the bytes before it: a structural section's kind, or a well-known one's kind, id and hash. */
+function v5WithSection(section: number[], logical: number[], kind: number[] = [TYPE_SECTION_STRUCTURAL]): Uint8Array {
+  const w = new BufferWriter();
+  w.writeBytes(MAGIC_BYTES_V5);
+  w.writeBytes(Uint8Array.from(kind));
+  w.writeBytes(Uint8Array.from(section));
+  writeSourceMapSectionV5(null, w);
+  writeFrame(w, Uint8Array.from(logical), "none");
+  return w.toUint8Array();
+}
+
+/** A struct type section's payload naming one field, `name`, an `Array` of itself: a recursive type no code builds. */
+function selfArray(name: string): number[] {
+  const nameBytes = [...new TextEncoder().encode(name)];
+  // root 0, 3 entries: the wrapper (its body entry 2), Array<ref 0>, Struct { name: entry 1 }.
+  const payload = [0, 3, 0x12, 2, 0x0a, 0, 0x09, 1, ...varint(nameBytes.length), ...nameBytes, 1];
+  return [...varint(payload.length), ...payload];
+}
+
+/** The SHA-256 a recursive type's id is the first 62 bits of, computed without naming the id. */
+function digestOf(type: Parameters<TypeTableBuilder["add"]>[0]): string {
+  const builder = new TypeTableBuilder();
+  const root = builder.add(type);
+  const w = new BufferWriter();
+  writeTypeTableSection(root, builder.entries, w);
+  return sha256Hex(w.toUint8Array());
+}
+
+describe("beast2 decode limits: the type section", () => {
+  test("a type section past maxTypeSectionBytes is refused as its length is read, before its bytes are, in both containers", () => {
+    // Each declares a million bytes and holds two.
+    const v5 = v5WithSection([...varint(1_000_000), 0, 1], [0]);
+    refuses(() => decodeBeast2For(Ints, limitsOf({ maxTypeSectionBytes: 1024 }))(v5), "maxTypeSectionBytes", 1_000_000);
+    refuses(() => decodeBeast2(v5, limitsOf({ maxTypeSectionBytes: 1024 })), "maxTypeSectionBytes", 1_000_000);
+    // A well-known id this runtime has not, whose structural fallback is the section read.
+    const fallback = v5WithSection([...varint(1_000_000), 0, 1], [0], [TYPE_SECTION_WELL_KNOWN_FALLBACK, ...varint(999), 0, 0, 0, 0, 0, 0, 0, 0]);
+    refuses(() => decodeBeast2For(Ints, limitsOf({ maxTypeSectionBytes: 1024 }))(fallback), "maxTypeSectionBytes", 1_000_000);
+    const v4 = Uint8Array.from([...MAGIC_BYTES, ...varint(1_000_000), 0, 1]);
+    refuses(() => decodeBeast2For(Ints, limitsOf({ maxTypeSectionBytes: 1024 }))(v4), "maxTypeSectionBytes", 1_000_000);
+    // Without the limit the read goes on, and fails for want of the bytes.
+    assert.throws(() => decodeBeast2For(Ints)(v5), (err: unknown) => !(err instanceof Beast2LimitError));
+  });
+
+  test("the async decode and the logical-size walk hold the type section to the limit too", async () => {
+    const v5 = v5WithSection([...varint(1_000_000), 0, 1], [0]);
+    await assert.rejects(decodeBeast2ForAsync(Ints, limitsOf({ maxTypeSectionBytes: 1024 }))(v5),
+      (err: unknown) => err instanceof Beast2LimitError && err.limit === "maxTypeSectionBytes");
+    refuses(() => readBeast2LogicalBytes(v5, { maxTypeSectionBytes: 1024 }), "maxTypeSectionBytes", 1_000_000);
+    assert.throws(() => readBeast2LogicalBytes(v5), (err: unknown) => !(err instanceof Beast2LimitError));
+  });
+
+  test("a section within the bound decodes as a decode given none decodes it", () => {
+    const value = [{ name: "press", tags: ["a"] }];
+    for (const version of [4, 5] as const) {
+      const bytes = encodeBeast2For(ArrayType(Tagged), { version })(value);
+      assert.deepEqual(decodeBeast2For(ArrayType(Tagged), limitsOf({ maxTypeSectionBytes: 1024 }))(bytes), value);
+    }
+  });
+
+  test("a bounded read holds the entries a section declares to its bytes before it allocates them", () => {
+    // Twelve bytes of payload declaring a million entries.
+    const section = [12, 0, ...varint(1_000_000), ...new Array<number>(12 - 1 - varint(1_000_000).length).fill(0)];
+    assert.throws(() => decodeBeast2(v5WithSection(section, [0]), limitsOf({ maxTypeSectionBytes: 1024 })),
+      /Type table declares 1000000 entries in 12 bytes/);
+  });
+
+  test("a bounded read keeps no section in the process's cache: each parses its own, and a read without the bound caches it", () => {
+    // Object identity is what the cache shares, so it is compared here, not the types' values.
+    const bytes = v5WithSection(selfArray("bounded_cache_hall"), [0, 0]);
+    const first = decodeBeast2(bytes, limitsOf({ maxTypeSectionBytes: 1024 })).type;
+    const second = decodeBeast2(bytes, limitsOf({ maxTypeSectionBytes: 1024 })).type;
+    assert.notStrictEqual(first, second, "a bounded read parses the section again: none was cached");
+    assert.ok(isTypeValueEqual(first, second));
+    const cached = decodeBeast2(bytes).type;
+    assert.strictEqual(decodeBeast2(bytes).type, cached, "a read without the bound caches it");
+    assert.strictEqual(decodeBeast2(bytes, limitsOf({ maxTypeSectionBytes: 1024 })).type, cached, "and a bounded read finds it there");
+  });
+
+  test("a bounded read registers no recursive type's id with the process; a read without the bound does", () => {
+    const bounded = decodeBeast2(v5WithSection(selfArray("bounded_id_press"), [0, 0]), limitsOf({ maxTypeSectionBytes: 1024 })).type;
+    const digest = digestOf(bounded);
+    // A digest sharing the id's bits is refused only when the first was registered.
+    const twin = (d: string) => `${d.slice(0, 16)}${d[16] === "0" ? "1" : "0"}${d.slice(17)}`;
+    assert.doesNotThrow(() => recursiveIdFromDigest(twin(digest)), "the bounded read left the id free");
+    const unbounded = decodeBeast2(v5WithSection(selfArray("unbounded_id_press"), [0, 0])).type;
+    assert.throws(() => recursiveIdFromDigest(twin(digestOf(unbounded))), /Two recursive types have the id/);
   });
 });

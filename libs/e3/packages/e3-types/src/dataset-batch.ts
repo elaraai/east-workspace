@@ -245,6 +245,24 @@ export const DATASET_BATCH_MAX = 10_000;
 const KEY_SEARCH_ENTRIES = 33;
 
 /**
+ * The most bytes a batch body's type section holds: 1 KiB.
+ *
+ * @remarks
+ * A batch's request type writes a section of 27 to 80 bytes (a read of runs',
+ * a batch of key searches'). The table is canonical in every runtime (#770),
+ * but the bound does not rest on that: a section of the batch's type in any
+ * form fits it twelve times over, and is parsed and checked as any is. One
+ * past it is no batch's, and is refused as its length is read, before it is
+ * parsed. A body's section is parsed apart from the process's type-section
+ * cache, and names no recursive type to the process, so a section a client
+ * sends — refused, of another type, or the batch's own — leaves nothing behind.
+ */
+const BATCH_TYPE_SECTION_BYTES = 1024;
+
+/** The limits every batch's body is decoded under, beside its total. */
+const BODY_LIMITS = { maxEntries: DATASET_BATCH_MAX, maxTypeSectionBytes: BATCH_TYPE_SECTION_BYTES } as const;
+
+/**
  * Each batch read's request type, by the query flag that names the batch
  * (`findKeys=true`, …), the name a refusal gives it, and the limits its body's
  * decode is held to.
@@ -256,28 +274,29 @@ const KEY_SEARCH_ENTRIES = 33;
  * all: the runs of a read of runs or a placement; the keys or runs of a read of
  * rows and the segments of a `keysOf` path; the runs and the keys of a
  * membership read; and a batch of key searches' searches and
- * {@link KEY_SEARCH_ENTRIES} less one literals for each.
+ * {@link KEY_SEARCH_ENTRIES} less one literals for each. Its type section
+ * holds at most {@link BATCH_TYPE_SECTION_BYTES}.
  */
 export const DATASET_BATCH_REQUESTS = {
   findKeys: {
     type: DatasetFindKeysRequestType, name: 'DatasetFindKeysRequestType',
-    limits: { maxEntries: DATASET_BATCH_MAX, maxTotalEntries: DATASET_BATCH_MAX * KEY_SEARCH_ENTRIES },
+    limits: { ...BODY_LIMITS, maxTotalEntries: DATASET_BATCH_MAX * KEY_SEARCH_ENTRIES },
   },
   rows: {
     type: DatasetRowsRequestType, name: 'DatasetRowsRequestType',
-    limits: { maxEntries: DATASET_BATCH_MAX, maxTotalEntries: 2 * DATASET_BATCH_MAX },
+    limits: { ...BODY_LIMITS, maxTotalEntries: 2 * DATASET_BATCH_MAX },
   },
   runs: {
     type: DatasetRunsRequestType, name: 'DatasetRunsRequestType',
-    limits: { maxEntries: DATASET_BATCH_MAX, maxTotalEntries: DATASET_BATCH_MAX },
+    limits: { ...BODY_LIMITS, maxTotalEntries: DATASET_BATCH_MAX },
   },
   place: {
     type: DatasetPlaceRequestType, name: 'DatasetPlaceRequestType',
-    limits: { maxEntries: DATASET_BATCH_MAX, maxTotalEntries: DATASET_BATCH_MAX },
+    limits: { ...BODY_LIMITS, maxTotalEntries: DATASET_BATCH_MAX },
   },
   within: {
     type: DatasetWithinRequestType, name: 'DatasetWithinRequestType',
-    limits: { maxEntries: DATASET_BATCH_MAX, maxTotalEntries: 2 * DATASET_BATCH_MAX },
+    limits: { ...BODY_LIMITS, maxTotalEntries: 2 * DATASET_BATCH_MAX },
   },
 } as const;
 
@@ -365,7 +384,9 @@ const decoders = new Map<DatasetBatch, (bytes: Uint8Array) => unknown>();
  * The body's logical size is read from its frame headers first, before any
  * frame is inflated (east's `readBeast2LogicalBytes`, which refuses bytes
  * after the header that are no frame and a body that carries an index
- * footer), and a body past `cap` there is refused; then it is decoded under its
+ * footer, and holds its type section to {@link BATCH_TYPE_SECTION_BYTES}
+ * before parsing it, keeping nothing of it), and a body past `cap` there is
+ * refused; then it is decoded under its
  * batch's limits (`DATASET_BATCH_REQUESTS[batch].limits`), which refuse a list
  * past {@link DATASET_BATCH_MAX} as its count is read, before it is built, in
  * the words the handler refuses a request of one entry too many in. The bytes
@@ -396,7 +417,7 @@ export function decodeDatasetBatchBody<B extends DatasetBatch>(
     new DatasetBatchBodyError('not_beast2', `The body is not beast2 of ${name}: ${err instanceof Error ? err.message : String(err)}`);
   let logical: number;
   try {
-    logical = readBeast2LogicalBytes(bytes);
+    logical = readBeast2LogicalBytes(bytes, DATASET_BATCH_REQUESTS[batch].limits);
   } catch (err) {
     throw notBeast2(err);
   }
