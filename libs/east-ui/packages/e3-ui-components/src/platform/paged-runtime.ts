@@ -74,8 +74,8 @@
  * does, bounded with them. A batch of more key searches than
  * {@link BATCH_BOUND} is asked in near-equal parts, at most
  * {@link BATCH_IN_FLIGHT} in flight, a part the host's time limit cuts off
- * halved, and the source's bound learned from it, which the parts still to
- * ask are split to at once (#1838): its channel keeps
+ * halved, and the source's bound learned from it, to which every batch of the
+ * source splits a part before it sends it (#1838): its channel keeps
  * each part's answers as they land, and re-fires its readers once, when the
  * last has. What it answers serves the single reads too: each
  * search's bounds are held at the revision — the last

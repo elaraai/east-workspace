@@ -2338,6 +2338,33 @@ describe("PagedRuntime — a batch of more searches than one request asks (#1838
         assert.deepEqual(runtime.seekAll(source, next), some(answersOf(200, 1_000, R1)));
     });
 
+    test("a batch already running sends no part larger than the bound another batch of its source taught meanwhile", async () => {
+        const { R1, runtime, source } = await counted(new PagedRuntime());
+        const later = 4 * BATCH_BOUND;
+        /** Whether a request asks the second batch's searches: from the `later`th key on. */
+        const ofSecond = (request: E3Request) => finds("inputs.preview_counts")(request)
+            && request.searches.every((search) => "key" in search && search.key >= literal(keyAt(later)));
+        // The first batch: four parts of 512, the two in flight held on their way to e3.
+        const first = searchesOf(later);
+        const held = h.e3.hold((request) => finds("inputs.preview_counts")(request) && !ofSecond(request));
+        runtime.seekAll(source, first);
+        await held.holding;
+        await h.settle();
+        assert.deepEqual(sizes(), [BATCH_BOUND, BATCH_BOUND]);
+        // A second batch of the source meanwhile, whose parts of 512 are cut off: the source learns 256.
+        h.e3.fail((request) => ofSecond(request) && request.searches.length > 256, TIMED_OUT);
+        const second = searchesOf(2 * BATCH_BOUND, later);
+        runtime.seekAll(source, second);
+        await h.settle();
+        assert.deepEqual(runtime.seekAll(source, second), some(answersOf(2 * BATCH_BOUND, later, R1)));
+        // The first batch's parts in flight answer: those it sends after hold no more than the bound the second taught.
+        held.release();
+        await h.settle();
+        assert.deepEqual(runtime.seekAll(source, first), some(answersOf(later, 0, R1)));
+        assert.deepEqual(asked().filter((request) => !ofSecond(request)).map((request) => request.searches.length),
+            [512, 512, 256, 256, 256, 256], "its two parts still to ask, each split to 256 before it was sent");
+    });
+
     test("a 504 is a timeout whatever its code: the client hands it back at once, and its part is halved", async () => {
         const { R1, runtime, source } = await counted(new PagedRuntime());
         h.e3.fail((request) => finds("inputs.preview_counts")(request) && request.searches.length > 50, GATEWAY);

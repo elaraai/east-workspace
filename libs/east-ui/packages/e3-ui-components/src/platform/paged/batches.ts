@@ -70,8 +70,8 @@ export class PagedBatches extends PagedReads {
      * source's bound — {@link BATCH_BOUND} until a request of it times out,
      * then what it learned ({@link LearnedBounds}) — they go in near-equal
      * parts, in the order asked, at most {@link BATCH_IN_FLIGHT} in flight, a
-     * part the host's time limit cuts off halved and the parts still to ask
-     * split to the bound it taught (#1838, {@link askBounded}).
+     * part the host's time limit cuts off halved, and each part split, as it
+     * is sent, to the bound the source holds then (#1838, {@link askBounded}).
      * As each part's answer lands, its bounds are kept on the batch's channel
      * — through a failure, so a launch after it asks only what is still
      * missing — and among those the revision holds — the last
@@ -131,8 +131,9 @@ export class PagedBatches extends PagedReads {
      * on the batch's channel and among the searches the revision holds as it
      * lands, and the batch landing once every part has, beside those held as
      * it launched. A part the host's time limit cuts off teaches the source a
-     * smaller bound, which this launch's parts still to ask are split to at
-     * once, and its next launches start from.
+     * smaller bound: no launch of the source sends a part larger than the
+     * bound it holds as the part is sent — this one, one already running, or
+     * one after.
      */
     protected launchSeekBatch(
         workspace: string,
@@ -161,7 +162,8 @@ export class PagedBatches extends PagedReads {
                 if (api === null) throw new Error("no PagedApi installed");
                 await askBounded({
                     items: asked,
-                    bound: this.learnedBounds.of(source),
+                    // Read before each part is sent: another batch of the source may have taught it a smaller bound since.
+                    bound: () => this.learnedBounds.of(source),
                     signal,
                     send: async (part, partSignal) => {
                         // A launch the channel no longer waits on — moved past, or replaced — asks nothing more.

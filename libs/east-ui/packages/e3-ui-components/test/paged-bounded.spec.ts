@@ -12,7 +12,9 @@
  *
  * - A bound learned from one timeout is what the launch's parts still to ask
  *   are split to at once: only the parts in flight as it came back time out,
- *   never each part still queued for itself.
+ *   never each part still queued for itself. So is one another launch of the
+ *   source learned while this one ran: no part is sent larger than the bound
+ *   its source holds as it is sent.
  * - A launch takes so many timeouts and no more, however many parts it splits
  *   into, and says how many in the words it fails with.
  * - The bound a source learns drops to half a part that timed out, never below
@@ -57,7 +59,7 @@ async function askOf(count: number, answers: number, bounds = new LearnedBounds(
     let failure: unknown;
     await askBounded({
         items,
-        bound: bounds.of("source"),
+        bound: () => bounds.of("source"),
         signal: new AbortController().signal,
         send: async (part) => {
             events.push(`send ${part.length}`);
@@ -111,6 +113,37 @@ describe("a batch asked in parts (#1838)", () => {
         assert.deepEqual(asked.events.slice(last! + 1).filter((event) => event.startsWith("send")), []);
         assert.ok(asked.timedOut.length <= BATCH_TIMEOUTS + BATCH_IN_FLIGHT - 1);
         assert.deepEqual(asked.landed, []);
+    });
+
+    test("a launch sends no part larger than the bound its source holds as the part is sent: a bound another launch of the source taught while it ran included", async () => {
+        const bounds = new LearnedBounds();
+        // The first launch: 2,048 items, each part held until the test answers it, none cut off.
+        const sent: number[] = [];
+        const waiting: (() => void)[] = [];
+        let done = false;
+        const first = askBounded({
+            items: Array.from({ length: 2_048 }, (_, i) => i),
+            bound: () => bounds.of("source"),
+            signal: new AbortController().signal,
+            send: async (part) => {
+                sent.push(part.length);
+                await new Promise<void>((resolve) => waiting.push(resolve));
+            },
+            timedOut: (err) => err instanceof CutOff,
+            onTimeout: (size) => bounds.timedOut("source", size),
+            wait: () => Promise.resolve(),
+        }).then(() => { done = true; });
+        assert.deepEqual(sent, [512, 512], "two parts in flight, at the bound it began under");
+        // A second launch of the source meanwhile, its parts of 512 cut off: the source learns 256.
+        const second = await askOf(1_024, 256, bounds);
+        assert.equal(second.bound, 256);
+        // The first launch's parts answer, one at a time: every part it sends from now on holds at most 256.
+        for (let turn = 0; !done && turn < 100; turn++) {
+            waiting.shift()?.();
+            await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+        await first;
+        assert.deepEqual(sent, [512, 512, 256, 256, 256, 256]);
     });
 });
 

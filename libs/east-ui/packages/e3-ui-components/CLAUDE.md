@@ -726,9 +726,11 @@ drops to half that part for the runtime's life, never below 64
 searches and than half the bound, which teaches nothing: one search, or a few
 dozen, cut off say nothing of how many a request holds, while half the bound
 keeps a source learning down to 64 through the near-equal parts its launches
-send (500, 250, then 125 for 1,500 searches) — and the launch's parts still queued
-are split to it at once, so only the parts in flight as a timeout comes back
-time out with it. A launch takes 8 timeouts (`BATCH_TIMEOUTS`), splitting
+send (500, 250, then 125 for 1,500 searches). No launch sends a part larger
+than the bound its source holds as the part is sent: before each part goes,
+the parts still queued are split to it, whichever launch of the source taught
+it — this one, or another running beside it — so only the parts in flight as a
+timeout comes back time out with it. A launch takes 8 timeouts (`BATCH_TIMEOUTS`), splitting
 spending none — about four of the host's limits with two in flight, some two
 minutes at 30 s — at which it fails and sends no more; any other failure the
 client retries as it retries every read. A failed
