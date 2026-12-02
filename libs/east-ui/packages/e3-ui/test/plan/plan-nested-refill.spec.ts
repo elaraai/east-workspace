@@ -21,11 +21,12 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import {
     ArrayType, DateTimeType, DictType, East, FloatType, NullType, OptionType, RecursiveType, SortedMap, SortedSet, StringType, StructType,
-    VariantType, compareFor, equalFor, printFor, some, variant, type ExprType, type ValueTypeOf,
+    VariantType, compareFor, equalFor, none, printFor, some, variant, type ExprType, type ValueTypeOf,
 } from "@elaraai/east";
-import { Slice } from "@elaraai/east-ui";
+import { Format, Slice } from "@elaraai/east-ui";
 import {
-    Data, Plan, PlanHiddenType, PlanPayloadType, PlanRefillType, seriesApplyFn, seriesRefillFn, type PlanSeriesInput,
+    Data, Plan, PlanHiddenType, PlanNestedShadingType, PlanPayloadType, PlanRefillType, planNestedShaded, planNestedShadedRows, seriesApplyFn,
+    seriesRefillFn, type PlanSeriesInput,
 } from "@elaraai/e3-ui/internal";
 import { refusingPlatform } from "../refusing-platform.js";
 import * as ex from "../bind/data/data-nested.fixtures.js";
@@ -276,6 +277,219 @@ describe("Some rows of a window made again (#1438)", () => {
             roots: new SortedSet([], compareFor(StringType)),
         };
         assert.equal(refilled(HALLS, hiding(), none).length, 0);
+    });
+});
+
+// ── The rows past the cap ────────────────────────────────────────────────────
+
+type Shading = ValueTypeOf<typeof PlanNestedShadingType>;
+type HeatCells = ValueTypeOf<typeof Plan.Types.HeatCells>;
+
+const shadedBlocks = East.compile(planNestedShaded as never, []) as unknown as (blocks: Block[], shading: Shading, booked: Hidden, folded: Hidden) => Block[];
+const shadedRows = East.compile(planNestedShadedRows as never, []) as unknown as (rows: Row[], shading: Shading, booked: Hidden, folded: Hidden) => Row[];
+const sameCells = equalFor(Plan.Types.HeatCells);
+const printCells = printFor(Plan.Types.HeatCells);
+
+/** A shading: each series' rows, by their paths, each row's buckets — a bucket with no value the no-data hatch. */
+const shadingOf = (...series: [string, [string[], [Date, number | undefined][]][]][]): Shading =>
+    new SortedMap(series.map(([key, rows]) => [key, new SortedMap(rows.map(([path, buckets]) =>
+        [printPath(path), buckets.map(([at, value]) => ({ at, value: value === undefined ? none : some(value) }))] as const), compareFor(StringType))] as const),
+    compareFor(StringType));
+
+/** The counts a shaded row draws: its buckets on one scale from none to the series' largest, printed compact. */
+const countCells = (top: number | undefined, ...buckets: [Date, number | undefined][]): HeatCells => variant("heat", {
+    cells: buckets.map(([at, value]) => ({ at: variant("time", at), value: value === undefined ? none : some(value), label: none })),
+    scale: { min: some(0), max: top === undefined ? none : some(top), warnAt: none },
+    fold: variant("sum", null),
+    format: some(variant("compact", { display: none })),
+});
+
+/** A hall's occupancy out of 100, rung at 90 and printed whole: what a series declares of its heat (#1828). */
+const SHARE = { min: 0, max: 100, warnAt: 90, format: Format.Number({ maximumFractionDigits: 0n }) } as const;
+/**
+ * The halls again, each series declaring its heat: a group whose strip is out of 100, its lines' heat out of 100 too, a
+ * heat row out of 100, and a heat row declaring its ring alone.
+ */
+const DECLARED = [
+    Plan.series.group(Hall, {
+        key: "hall_share", title: "Hall share", label: (h) => h.name,
+        summary: Plan.heatCells(Plan.values("occupancy", (o) => ({ value: some(o) })), SHARE),
+        children: Plan.children("lines", [Plan.series.heat(Line, {
+            key: "line_share", title: "Line share", label: (l) => l.name, cells: Plan.heatCells(Plan.values("occupancy", (o) => ({ value: some(o) })), SHARE),
+        })]),
+    }),
+    Plan.series.heat(Hall, {
+        key: "hall_heat", title: "Hall heat", label: (h) => h.name,
+        cells: Plan.heatCells(Plan.values("occupancy", (o) => ({ value: some(o) })), SHARE),
+    }),
+    Plan.series.heat(Hall, {
+        key: "hall_ring", title: "Hall ring", label: (h) => h.name,
+        cells: Plan.heatCells(Plan.values("occupancy", (o) => ({ value: some(o) })), { warnAt: 90 }),
+    }),
+] as unknown as PlanSeriesInput;
+const appliedDeclared = East.compile(seriesApplyFn(DECLARED, Halls) as never, []) as unknown as (data: typeof HALLS, hidden: Hidden) => Block[];
+
+describe("A window's rows past the cap (#1438, #1828)", () => {
+    const blocks = applied(HALLS, hiding());
+    const before = blocks.flatMap((block) => block.rows);
+    const shading = shadingOf(
+        ["halls", [[["h1"], [[D1, 70], [D2, undefined]]], [["h3"], [[D1, 20]]]]],
+        ["hall_table", [[["h1"], [[D1, 3]]]]],
+    );
+    /**
+     * Both shade their values folded, as a group's strip and a table's numerals do. The halls' strip is a heat of their
+     * own that gives no scale and no format; a table's row has no heat of its own.
+     */
+    const folded = hiding("halls", "hall_table");
+    const rowOf = (rows: readonly Row[], id: RowId): Row => {
+        const row = rows.find((one) => printId(one.id) === printId(id));
+        assert.ok(row !== undefined, `a row ${printId(id)}`);
+        return row;
+    };
+    /** A group row's strip. */
+    const stripOf = (row: Row): HeatCells => {
+        assert.equal(row.kind.type, "group", `${printId(row.id)} is a group's row still`);
+        if (row.kind.type !== "group") throw new Error("unreachable");
+        const summary = row.kind.value.summary;
+        assert.equal(summary.type, "cells", `${printId(row.id)} draws cells in its strip`);
+        if (summary.type !== "cells") throw new Error("unreachable");
+        return summary.value;
+    };
+
+    test("a group's row stays its group's, the shading its strip's cells: nothing else of it moves, so a view crossing the cap moves no row", () => {
+        const after = shadedBlocks(blocks, shading, hiding(), folded).flatMap((block) => block.rows);
+        assert.deepEqual(after.map((row) => printId(row.id)), before.map((row) => printId(row.id)), "every row, in its place");
+        // A hall the shading holds buckets of: its strip those buckets in its own heat — no scale and no format given, so
+        // its renderer resolves them from the row's own buckets and prints none, as under the cap; never the shading's 0
+        // to the series' largest, printed compact.
+        const ownStrip = (hall: string, ...buckets: [Date, number | undefined][]): HeatCells =>
+            variant("heat", { ...armOf(stripOf(rowOf(before, entry("halls", hall)))), cells: armOf(countCells(undefined, ...buckets)).cells });
+        const h1 = rowOf(after, entry("halls", "h1"));
+        assert.ok(sameCells(stripOf(h1), ownStrip("h1", [D1, 70], [D2, undefined])), printCells(stripOf(h1)));
+        assert.equal(armOf(stripOf(h1)).format.type, "none", "it gives no format, and prints none past the cap either");
+        // But its strip, the row is the row it was: its name, its count, what it folds, its place.
+        assert.ok(sameRow({ ...h1, kind: rowOf(before, entry("halls", "h1")).kind }, rowOf(before, entry("halls", "h1"))), "the hall's row but its strip");
+        // A hall the shading holds no buckets of yet: a group's row all the same, its strip empty until they land.
+        const h2 = rowOf(after, entry("halls", "h2"));
+        assert.ok(sameCells(stripOf(h2), ownStrip("h2")), printCells(stripOf(h2)));
+        assert.ok(sameCells(stripOf(rowOf(after, entry("halls", "h3"))), ownStrip("h3", [D1, 20])));
+    });
+
+    test("a row that is no group's draws its shading as heat in place of what it drew, and a row of a series the shading does not name stands", () => {
+        const after = shadedBlocks(blocks, shading, hiding(), folded).flatMap((block) => block.rows);
+        const table = rowOf(after, entry("hall_table", "h1"));
+        assert.equal(table.kind.type, "heat");
+        if (table.kind.type !== "heat") throw new Error("unreachable");
+        assert.ok(sameCells(table.kind.value.cells, countCells(3, [D1, 3])), printCells(table.kind.value.cells));
+        for (const id of [entry("lines", "h1", "l1"), entry("presses", "h1", "l1", "p1"), entry("hall_runs", "h1"), entry("line_load", "h2", "l3")]) {
+            assert.ok(sameRow(rowOf(after, id), rowOf(before, id)), `${printId(id)} stands`);
+        }
+    });
+
+    test("a row made again shades as its window's does", () => {
+        const after = shadedBlocks(blocks, shading, hiding(), folded).flatMap((block) => block.rows);
+        const wanted = [entry("halls", "h1"), entry("halls", "h2"), entry("hall_table", "h1"), entry("lines", "h1", "l1")];
+        const made = shadedRows(wanted.map((id) => rowOf(before, id)), shading, hiding(), folded);
+        made.forEach((row, i) => assert.ok(sameRow(row, rowOf(after, wanted[i]!)), `${printId(row.id)} is the window's row`));
+    });
+
+    // A series that declares its heat (#1828): what it declares holds either side of the cap.
+    const declaredBlocks = appliedDeclared(HALLS, hiding());
+    const declaredRows = declaredBlocks.flatMap((block) => block.rows);
+    const occupied = shadingOf(
+        ["hall_share", [[["h1"], [[D1, 62.5], [D2, undefined]]], [["h3"], [[D1, 20]]]]],
+        ["hall_heat", [[["h1"], [[D1, 62.5]]], [["h2"], [[D1, 20]]]]],
+        ["hall_ring", [[["h1"], [[D1, 62.5]]]]],
+    );
+    /** Each shades its values folded, as a group's strip and a heat row do. */
+    const foldedDeclared = hiding("hall_share", "hall_heat", "hall_ring");
+    /** A heat row's cells. */
+    const heatOf = (row: Row): HeatCells => {
+        assert.equal(row.kind.type, "heat", `${printId(row.id)} draws heat`);
+        if (row.kind.type !== "heat") throw new Error("unreachable");
+        return row.kind.value.cells;
+    };
+    /** The heat arm of some cells. */
+    const armOf = (cells: HeatCells) => {
+        assert.equal(cells.type, "heat", printCells(cells));
+        if (cells.type !== "heat") throw new Error("unreachable");
+        return cells.value;
+    };
+    const sameFormat = equalFor(Plan.Types.HeatCells.cases.heat.fields.format);
+    /** The format the halls' share declares, as its rows hold it before any shading. */
+    const declaredFormat = armOf(stripOf(rowOf(declaredRows, entry("hall_share", "h1")))).format;
+    /** The fold the halls' share declares, as its rows hold it before any shading. */
+    const declaredFold = armOf(stripOf(rowOf(declaredRows, entry("hall_share", "h1")))).fold;
+    /** The buckets a row of a series declaring its share draws past the cap: out of 100, rung at 90, folded and printed as declared. */
+    const shareCells = (...buckets: [Date, number | undefined][]): HeatCells => variant("heat", {
+        ...armOf(countCells(undefined, ...buckets)),
+        scale: { min: some(0), max: some(100), warnAt: some(90) },
+        fold: declaredFold,
+        format: declaredFormat,
+    });
+
+    test("a group that declares its strip's scale, ring and format keeps them past the cap, the shading its strip's cells", () => {
+        assert.equal(declaredFormat.type, "some", "the share declares a format");
+        assert.ok(!sameFormat(declaredFormat, some(variant("compact", { display: none }))), "the share's format is its own, not the shading's");
+        const after = shadedBlocks(declaredBlocks, occupied, hiding(), foldedDeclared).flatMap((block) => block.rows);
+        assert.deepEqual(after.map((row) => printId(row.id)), declaredRows.map((row) => printId(row.id)), "every row, in its place");
+        const h1 = rowOf(after, entry("hall_share", "h1"));
+        assert.ok(sameCells(stripOf(h1), shareCells([D1, 62.5], [D2, undefined])), printCells(stripOf(h1)));
+        assert.ok(sameRow({ ...h1, kind: rowOf(declaredRows, entry("hall_share", "h1")).kind }, rowOf(declaredRows, entry("hall_share", "h1"))), "the hall's row but its strip");
+        // A hall the shading holds no buckets of yet keeps them too.
+        assert.ok(sameCells(stripOf(rowOf(after, entry("hall_share", "h2"))), shareCells()));
+        assert.ok(sameCells(stripOf(rowOf(after, entry("hall_share", "h3"))), shareCells([D1, 20])));
+        // Its lines' rows, which the shading does not name, stand.
+        const line = entry("line_share", "h1", "l1");
+        assert.ok(sameRow(rowOf(after, line), rowOf(declaredRows, line)), `${printId(line)} stands`);
+    });
+
+    test("a heat row that declares its scale, ring and format keeps them; one declaring its ring alone keeps it, its scale and its print left out as under the cap", () => {
+        const after = shadedBlocks(declaredBlocks, occupied, hiding(), foldedDeclared).flatMap((block) => block.rows);
+        const h1 = heatOf(rowOf(after, entry("hall_heat", "h1")));
+        assert.ok(sameCells(h1, shareCells([D1, 62.5])), printCells(h1));
+        const h2 = heatOf(rowOf(after, entry("hall_heat", "h2")));
+        assert.ok(sameCells(h2, shareCells([D1, 20])), printCells(h2));
+        // The ring alone: its own heat but its buckets — no `min`, no `max` and no format, which its renderer resolves from
+        // the row's own buckets and leaves unprinted, as it does under the cap; never the shading's 0 to its largest.
+        const own = armOf(heatOf(rowOf(declaredRows, entry("hall_ring", "h1"))));
+        assert.ok(equalFor(Plan.Types.HeatCells.cases.heat.fields.scale)(own.scale, { min: none, max: none, warnAt: some(90) }), "it declares its ring alone");
+        assert.equal(own.format.type, "none", "and no format");
+        const ringOf = (...buckets: [Date, number | undefined][]): HeatCells => variant("heat", { ...own, cells: armOf(countCells(undefined, ...buckets)).cells });
+        const ring = heatOf(rowOf(after, entry("hall_ring", "h1")));
+        assert.ok(sameCells(ring, ringOf([D1, 62.5])), printCells(ring));
+        const unshaded = heatOf(rowOf(after, entry("hall_ring", "h2")));
+        assert.ok(sameCells(unshaded, ringOf()), printCells(unshaded));
+    });
+
+    test("a row that counts its values adds its buckets' counts up, where its fold would count the buckets; every other fold is its own", () => {
+        // A hall's readings counted a column, and averaged: each declares its fold alone.
+        const FOLDS = [
+            Plan.series.heat(Hall, { key: "hall_count", title: "Count", label: (h) => h.name, cells: Plan.heatCells(Plan.values("occupancy", (o) => ({ value: some(o) })), { fold: "count" }) }),
+            Plan.series.heat(Hall, { key: "hall_mean", title: "Mean", label: (h) => h.name, cells: Plan.heatCells(Plan.values("occupancy", (o) => ({ value: some(o) })), { fold: "mean" }) }),
+        ] as unknown as PlanSeriesInput;
+        const blocks = (East.compile(seriesApplyFn(FOLDS, Halls) as never, []) as unknown as (data: typeof HALLS, hidden: Hidden) => Block[])(HALLS, hiding());
+        const counted = shadingOf(["hall_count", [[["h1"], [[D1, 3]]]]], ["hall_mean", [[["h1"], [[D1, 60]]]]]);
+        const after = shadedBlocks(blocks, counted, hiding(), hiding("hall_count", "hall_mean")).flatMap((block) => block.rows);
+        const foldOf = (series: string) => armOf(heatOf(rowOf(after, entry(series, "h1")))).fold.type;
+        assert.equal(foldOf("hall_count"), "sum", "its buckets are counts: added up");
+        assert.equal(foldOf("hall_mean"), "mean", "its buckets are means: averaged, as its values are");
+    });
+
+    test("a series that does not shade its values folded shades as the shading says, whatever its heat declares", () => {
+        const after = shadedBlocks(declaredBlocks, occupied, hiding(), hiding()).flatMap((block) => block.rows);
+        const strip = stripOf(rowOf(after, entry("hall_share", "h1")));
+        assert.ok(sameCells(strip, countCells(62.5, [D1, 62.5], [D2, undefined])), printCells(strip));
+        const heat = heatOf(rowOf(after, entry("hall_heat", "h1")));
+        assert.ok(sameCells(heat, countCells(62.5, [D1, 62.5])), printCells(heat));
+    });
+
+    test("a row made again shades as its window's does, a series declaring its heat among them", () => {
+        const after = shadedBlocks(declaredBlocks, occupied, hiding(), foldedDeclared).flatMap((block) => block.rows);
+        const wanted = [entry("hall_share", "h1"), entry("hall_share", "h2"), entry("hall_heat", "h1"), entry("hall_ring", "h2"), entry("line_share", "h1", "l1")];
+        const made = shadedRows(wanted.map((id) => rowOf(declaredRows, id)), occupied, hiding(), foldedDeclared);
+        assert.equal(made.length, wanted.length);
+        made.forEach((row, i) => assert.ok(sameRow(row, rowOf(after, wanted[i]!)), `${printId(row.id)} is the window's row`));
     });
 });
 

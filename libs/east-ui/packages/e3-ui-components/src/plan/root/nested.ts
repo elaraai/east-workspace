@@ -874,7 +874,7 @@ class NestedCellsReader {
     /**
      * How each row derives its numbers from its children's, as it was last
      * drawn unshaded, by its key; and the rows the last read shaded. A row the
-     * reader shades is drawn as heat, so what it reads for the row as a parent
+     * reader shades is drawn as heat — a group's as its strip (#1828) — so what it reads for the row as a parent
      * — its subtree past the cap, its subtotals — is decided by what the row
      * was before it shaded: else it would read less, fall under the cap, and
      * shade no longer, over and over.

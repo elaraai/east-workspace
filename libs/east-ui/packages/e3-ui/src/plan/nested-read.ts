@@ -23,13 +23,13 @@
 
 import {
     ArrayType, BooleanType, DictType, East, FloatType, NullType, OptionType, SetType, StringType, StructType, VariantType, none, some, variant,
-    type ValueTypeOf, BlobType, FunctionType, IntegerType,
+    type BlockBuilder, type EastType, type ExprType, type ValueTypeOf, BlobType, FunctionType, IntegerType,
 } from "@elaraai/east";
 import { RecordRollupType } from "@elaraai/e3-types";
 import { RecordSliceTileType } from "@elaraai/east-ui/internal";
 import { PlanEventShadeType, shadedKind } from "./shade.js";
 import type { PlanNestedIndex, PlanNestedRead } from "./nested-checks.js";
-import { PlanBlockType, PlanBlocksType, PlanFoldType, PlanRowsCollectionType } from "./types.js";
+import { PlanBlockType, PlanBlocksType, PlanFoldType, PlanHeatCellsType, PlanRowKindType, PlanRowsCollectionType } from "./types.js";
 
 // ============================================================================
 // The seam's types
@@ -196,13 +196,34 @@ export function planNestedUses(reads: readonly PlanNestedRead[], index: PlanNest
 
 /**
  * A window's blocks with the shading in place (#1438), `(blocks, shading, the
- * keys of the series that draw bars or chips)`: every row of a series the
- * shading names draws its heat in place of its elements — one whose row it
- * holds no shading of yet draws none, at the height it will draw it at — the
- * counts of one series on one scale, the largest it holds. Every other row
- * stands.
+ * keys of the series that draw bars or chips, the keys of the series that
+ * shade their values folded)`: every row of a series the shading names draws
+ * its heat in place of its elements — one whose row it holds no shading of yet
+ * draws none, at the height it will draw it at — the counts of one series on
+ * one scale, the largest it holds. Every other row stands.
+ *
+ * A group's row stays its group's (#1828): its band, its name and its count
+ * as they were, the shading its strip's cells. A heat row in its place stood
+ * taller than the band and dropped its count, so every row of a view moved
+ * each time a series crossed the cap — as a hall was opened or closed, or as
+ * a scroll brought more of the series' rows into view.
+ *
+ * A row of a series that shades its values folded keeps its own heat (#1828)
+ * — a group's strip, or a heat row's cells — and takes the shading's buckets
+ * alone: its scale, its `warnAt` ring, its fold and its `format` as it gives
+ * them, so an occupancy out of 100 reads `63` on the same depth either side of
+ * the cap, ringed at 90, never `62.5` on a scale that moves with the largest
+ * value in view. What it leaves out is left out past the cap as under it: a
+ * `min` or a `max` it does not give is the least or the greatest of its own
+ * buckets, as its renderer resolves it, and with no `format` it prints none —
+ * the shading's `0` and its compact print would paint a row of 40 to 60 out of
+ * 100 at another depth than its own values do. Its buckets are folded already,
+ * one a column: a fold that counts its values adds the buckets' counts up
+ * where a zoom lays several in a column before they are read again, and every
+ * other fold folds them as it folds the values. A row of any other series, or
+ * one that declares no heat of its own, shades as the shading says.
  */
-export const planNestedShaded = East.function([PlanBlocksType, PlanNestedShadingType, SetType(StringType)], PlanBlocksType, ($, blocks, shading, booked) => {
+export const planNestedShaded = East.function([PlanBlocksType, PlanNestedShadingType, SetType(StringType), SetType(StringType)], PlanBlocksType, ($, blocks, shading, booked, folded) => {
     const kindOf = $.const(shadedKind);
     const noShades = $.const([], ArrayType(PlanEventShadeType));
     const tops = $.let(new Map(), DictType(StringType, FloatType));
@@ -225,7 +246,40 @@ export const planNestedShaded = East.function([PlanBlocksType, PlanNestedShading
                 none: (_$5) => row,
                 some: ($5, byRow) => {
                     const heat = $5.let(kindOf(byRow.get(East.print(at.path), () => noShades), tops.get(at.series), booked.has(at.series)));
-                    return East.withField(row, "kind", heat);
+                    // The heat the row's own series declares, where it shades its values folded: a group's strip, a heat row's cells.
+                    const declared = $5.let(none, OptionType(PlanHeatCellsType.cases.heat));
+                    $5.if(folded.has(at.series), ($6) => {
+                        $6.match(row.kind, {
+                            group: ($7, group) => {
+                                $7.match(group.summary, { cells: ($8, own) => { $8.match(own, { heat: ($9, arm) => { $9.assign(declared, some(arm)); } }); } });
+                            },
+                            heat: ($7, own) => { $7.match(own.cells, { heat: ($8, arm) => { $8.assign(declared, some(arm)); } }); },
+                        });
+                    });
+                    // The shaded buckets in its own heat: its scale, its ring and its format as it gives them, what it leaves
+                    // out resolved as under the cap. Its buckets are counted already where its fold counts: added up.
+                    const cells = $5.let(heat.unwrap("heat").cells, PlanHeatCellsType);
+                    $5.match(declared, {
+                        some: ($6, arm) => {
+                            $6.match(cells, {
+                                heat: ($7, shaded) => {
+                                    $7.assign(cells, East.value(variant("heat", {
+                                        cells: shaded.cells,
+                                        scale: arm.scale,
+                                        fold: arm.fold.hasTag("count").ifElse(() => shaded.fold, () => arm.fold),
+                                        format: arm.format,
+                                    }), PlanHeatCellsType));
+                                },
+                            });
+                        },
+                    });
+                    const kind = $5.let(East.value(variant("heat", East.withField(heat.unwrap("heat"), "cells", cells)), PlanRowKindType), PlanRowKindType);
+                    $5.match(row.kind, {
+                        group: ($6, _group) => {
+                            $6.assign(kind, East.value(variant("group", { summary: variant("cells", cells) }), PlanRowKindType));
+                        },
+                    });
+                    return East.withField(row, "kind", kind);
                 },
             }),
         })),
@@ -233,15 +287,41 @@ export const planNestedShaded = East.function([PlanBlocksType, PlanNestedShading
 });
 
 /**
- * Some rows of a window with the shading in place (#1438), `(rows, shading, the
- * keys of the series that draw bars or chips)`: each shaded exactly as
- * {@link planNestedShaded} shades it in its window's blocks — a row's heat reads
- * its own buckets and its series' largest count, which the shading holds
- * whatever rows stand beside it — so a row made again shades as the window's.
+ * Some rows of a window shaded through a shading function held elsewhere
+ * (#1438): the rows as one block, shaded exactly as {@link planNestedShaded}
+ * shades it in its window's blocks — a row's heat reads its own buckets, its
+ * series' largest count, which the shading holds whatever rows stand beside
+ * it, and what the row itself declares — so a row made again shades as the
+ * window's. A Plan's root holds the shading function once, and its window's
+ * `rows` and `refill` both call that one: each writing it out again made the
+ * largest example's program 372 nodes larger, and past what an example's may
+ * hold (`test/examples-package.spec.ts`).
+ *
+ * @param $ - The block the rows are shaded in
+ * @param shade - {@link planNestedShaded}, bound where both callers reach it
+ * @param rows - The rows
+ * @param shading - The rows' shading past the cap
+ * @param booked - The keys of the series that draw bars or chips
+ * @param folded - The keys of the series that shade their values folded
+ * @returns The rows, shaded
  */
-export const planNestedShadedRows = East.function([PlanRowsCollectionType, PlanNestedShadingType, SetType(StringType)], PlanRowsCollectionType,
-    ($, rows, shading, booked) => {
+export function planNestedShadedRowsWith<B extends EastType>(
+    $: BlockBuilder<B>, shade: typeof planNestedShaded, rows: ExprType<PlanRowsCollectionType>,
+    shading: ExprType<PlanNestedShadingType>, booked: ExprType<SetType<StringType>>, folded: ExprType<SetType<StringType>>,
+): ExprType<PlanRowsCollectionType> {
+    const one = $.let([{ fixed: false, parent: none, charts: none, rows }], PlanBlocksType);
+    return shade(one, shading, booked, folded).get(0n).rows;
+}
+
+/**
+ * Some rows of a window with the shading in place (#1438), `(rows, shading, the
+ * keys of the series that draw bars or chips, the keys of the series that shade
+ * their values folded)`: {@link planNestedShadedRowsWith} over
+ * {@link planNestedShaded} itself, as a function of its own — what a test holds
+ * a row made again to.
+ */
+export const planNestedShadedRows = East.function([PlanRowsCollectionType, PlanNestedShadingType, SetType(StringType), SetType(StringType)],
+    PlanRowsCollectionType, ($, rows, shading, booked, folded) => {
         const shade = $.const(planNestedShaded);
-        const one = $.let([{ fixed: false, parent: none, charts: none, rows }], PlanBlocksType);
-        return shade(one, shading, booked).get(0n).rows;
+        return planNestedShadedRowsWith($, shade, rows, shading, booked, folded);
     });
