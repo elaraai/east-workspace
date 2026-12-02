@@ -51,6 +51,12 @@ export interface PageEntry {
     /** A batch of key searches' answer (#1351): every search it asks's
      *  bounds, in the order asked — the answer on a `seekAll` channel. */
     ranges?: DatasetFindResult[];
+    /** What a batch of key searches asked in parts holds before every part has
+     *  answered (#1838): each search's bounds by its place in the batch, kept
+     *  as its part answers — through a failure, so a launch after it asks only
+     *  what is still missing. No reader is answered from it; it goes once the
+     *  batch has landed, and with the channel. */
+    partial?: (DatasetFindResult | undefined)[];
     /** A rows read's answer, every key asked's row in order — the answer on a
      *  rows batch's channel (#1351). */
     rows?: readonly PagedRow[];

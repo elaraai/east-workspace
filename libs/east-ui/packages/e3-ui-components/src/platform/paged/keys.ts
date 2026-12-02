@@ -33,6 +33,12 @@ export function pagedRevisionKey(workspace: string, path: TreePath): string {
     return `paged:${workspace}:${datasetPathToString(path)}#revision`;
 }
 
+/** A source's name across its revisions: its dataset and the rows it serves —
+ *  what a batch's learned bound is kept by (#1838). */
+export function pagedSourceKey(workspace: string, path: TreePath, selector: PagedSelector): string {
+    return `paged:${workspace}:${datasetPathToString(path)}${selectorKey(selector)}`;
+}
+
 /** The family a window belongs to: its dataset, the rows it serves and its
  *  revision — every window one landed window can answer for (#1217). */
 export function pagedWindowFamily(workspace: string, path: TreePath, revision: string, selector: PagedSelector): string {

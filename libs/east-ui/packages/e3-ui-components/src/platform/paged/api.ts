@@ -19,7 +19,7 @@ import {
     datasetGetPage, datasetFindKey, datasetFindKeys, datasetGetRows, datasetGetRuns, datasetGetStatus, datasetPlace, datasetWithin, type DatasetPage,
     type DatasetPlaceQuery, type DatasetPlacement, type DatasetWithin, type DatasetWithinQuery, type DatasetFindQuery, type DatasetFindResult,
     type DatasetFindKeysQuery, type DatasetFindKeysResult, type DatasetRows, type DatasetRowsQuery, type DatasetRuns, type DatasetRunsQuery,
-    type RequestOptions,
+    type RequestOptions, type RetryOptions,
 } from "@elaraai/e3-api-client";
 import type { TreePath } from "@elaraai/e3-types";
 
@@ -120,7 +120,10 @@ export interface PagedApi {
      *  element windows serve, which is what makes a hit addressable. */
     findKey(workspace: string, path: TreePath, query: DatasetFindQuery, signal?: AbortSignal): Promise<DatasetFindResult>;
     /** Locate several key queries of one source in one request (#1351), each
-     *  as {@link findKey} would, in order. */
+     *  as {@link findKey} would, in order. A timeout — a `503` whose code is
+     *  `timed_out`, or a `504` — is thrown at once, never asked again whole:
+     *  the request was too large for the host's limit, and the runtime asks
+     *  less (#1838). Any other failure is retried as {@link findKey}'s is. */
     findKeys(workspace: string, path: TreePath, query: DatasetFindKeysQuery, signal?: AbortSignal): Promise<DatasetFindKeysResult>;
     /** Read the rows a Dict dataset holds under several keys in one request —
      *  its own, or those the entries of some runs of a record's index name
@@ -198,6 +201,16 @@ function withSignal(options: RequestOptions, signal: AbortSignal | undefined): R
 }
 
 /**
+ * The retry policy of a batch of key searches (#1838), over the caller's: the
+ * client's own — its attempts, its backoff and a server's `Retry-After` — for
+ * a network error and a `429`, `502` or `503`, as every read has; but a `504`,
+ * and a `503` whose code is `timed_out`, handed back at once. Either says the
+ * host's time limit cut the request off: the same request asked again is cut
+ * off again, and the runtime asks less instead.
+ */
+const FIND_KEYS_RETRY: RetryOptions = { statuses: [429, 502, 503], handBackCodes: ["timed_out"] };
+
+/**
  * Build the default {@link PagedApi} that talks to a real e3 server via
  * `@elaraai/e3-api-client`.
  *
@@ -227,7 +240,8 @@ export function createDefaultPagedApi(
             return datasetFindKey(apiUrl, repo, workspace, path, query, withSignal(getOptions(), signal));
         },
         async findKeys(workspace, path, query, signal) {
-            return datasetFindKeys(apiUrl, repo, workspace, path, query, withSignal(getOptions(), signal));
+            const options = withSignal(getOptions(), signal);
+            return datasetFindKeys(apiUrl, repo, workspace, path, query, { ...options, retry: { ...options.retry, ...FIND_KEYS_RETRY } });
         },
         async getRows(workspace, path, query, signal) {
             return datasetGetRows(apiUrl, repo, workspace, path, query, withSignal(getOptions(), signal));

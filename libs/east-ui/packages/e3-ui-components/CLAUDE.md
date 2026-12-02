@@ -708,7 +708,26 @@ named by a digest of what it asks, never its text, and a read seeking a landed
 window that covers it, or one holding a key's row, looks at the landed windows
 alone, never every channel of the revision. A channel no reader holds goes once
 it holds nothing — aborted, evicted, or a batch whose answer is held elsewhere —
-and its version with it, as a move drops the old revision's (#1351). Record
+and its version with it, as a move drops the old revision's (#1351). A batch of
+key searches (`seekAll`) asks at most 512 a request (`BATCH_BOUND`, #1838): a
+cold hosted process reads about 40 segments a second, a search may need one of
+its own, and one cut off by the host's 30 s limit keeps nothing. Up to the
+bound a batch is one request, as it always was — wherever this file says a
+batch's searches go in one request, it means up to it; past it, near-equal
+parts in the order asked, at most two in flight (`BATCH_IN_FLIGHT`), each
+part's answers kept on the batch's channel, past the 1,024 the revision holds,
+and among them as it lands, its readers told once, when every search is held.
+A part the host's limit cut off — a 503 `timed_out`, or a 504, which the
+client hands back at once for these requests alone — is halved, its halves
+asked next, down to one search, which is asked again after 2 s, then 4 s
+(`LONE_GAPS_MS`), the third time failing the batch; and the source's bound
+drops to half that part for the runtime's life, never below 64
+(`BATCH_BOUND_FLOOR`) and never raised. A launch sends at most one request a
+part and 16 besides (`BATCH_SPARE_REQUESTS`), past which it fails and sends no
+more; any other failure the client retries as it retries every read. A failed
+batch keeps what it holds, so its next launch asks only the rest, and an abort
+starts none of the parts still to ask. The splitting is one helper
+(`paged/bounded.ts`), knowing nothing of what a batch reads. Record
 Slice retains 32 windows capped at 2,048 rows each, and the bounds of at most
 1,024 landed searches a revision, so a read again asks only the searches still
 pending (#1360); it keeps the counts of at most 1,024 cells a revision, and a
