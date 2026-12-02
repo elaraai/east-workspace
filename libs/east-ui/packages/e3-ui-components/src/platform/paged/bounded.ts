@@ -344,6 +344,11 @@ export class LearnedBounds {
         return this.bounds.get(source) ?? BATCH_BOUND;
     }
 
+    /** Forget every source's bound: each starts from {@link BATCH_BOUND} again, as at another host. */
+    clear(): void {
+        this.bounds.clear();
+    }
+
     /**
      * A part of a batch of the source timed out: its bound drops to half the
      * part, never below {@link BATCH_BOUND_FLOOR}, and never rises — unless

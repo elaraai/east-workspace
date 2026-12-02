@@ -48,10 +48,19 @@ const DROPPED = new Error("Data.bindPaged: the batch's channel no longer waits o
 export class PagedBatches extends PagedReads {
     /**
      * The bound each source's batches of key searches have learned (#1838):
-     * kept by the source across its revisions, for the runtime's life — a
-     * workspace installed again keeps it too, as the host's limit is the same.
+     * kept by the source across its revisions while the runtime serves one
+     * host — the same adapter installed again keeps it — and dropped with all
+     * else the runtime holds of a host as another adapter or workspace is
+     * installed, or the runtime is cleared ({@link reset}): another server's
+     * time limit and cold reads are its own.
      */
     private readonly learnedBounds = new LearnedBounds();
+
+    /** Start from nothing, as the channels' reset does, the bounds learned of the host included. */
+    protected override reset(): void {
+        super.reset();
+        this.learnedBounds.clear();
+    }
 
     // ----- batches (#1351) -------------------------------------------------
 

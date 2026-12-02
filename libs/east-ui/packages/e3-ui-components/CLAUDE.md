@@ -721,7 +721,8 @@ A part the host's limit cut off — a 503 `timed_out`, or a 504, which the
 client hands back at once for these requests alone — is halved, its halves
 asked next, down to one search, which is asked again after 2 s, then 4 s
 (`LONE_GAPS_MS`), the third time failing the batch; and the source's bound
-drops to half that part for the runtime's life, never below 64
+drops to half that part while the runtime serves the host — another adapter
+or workspace installed drops it with all else the runtime holds — never below 64
 (`BATCH_BOUND_FLOOR`) and never raised — but for a part of fewer than 128
 searches and than half the bound, which teaches nothing: one search, or a few
 dozen, cut off say nothing of how many a request holds, while half the bound

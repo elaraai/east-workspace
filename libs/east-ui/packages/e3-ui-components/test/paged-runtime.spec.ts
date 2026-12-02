@@ -2235,19 +2235,19 @@ describe("PagedRuntime — a batch of more searches than one request asks (#1838
     }
     /**
      * A runtime whose counts, keyed `k00000` to `k04095`, it has looked the revision of up, over e3's paging API —
-     * the client's retry policy `retry` where given — and the counts' source.
+     * the client's retry policy `retry` where given — the counts' source, and the API installed.
      */
     const counted = async <R extends PagedRuntime>(runtime: R, retry?: RetryOptions) => {
         await h.write(counts, new SortedMap(Array.from({ length: ROWS }, (_, n) => [keyAt(n), BigInt(n)] as const), keys));
         const R1 = await hashOf(counts);
         const { cache } = h.cache();
-        runtime.initialize(createDefaultPagedApi(h.e3.apiUrl, h.e3.repo, retry === undefined ? h.options : () => ({ ...h.options(), retry }), cache),
-            h.workspace);
+        const api = createDefaultPagedApi(h.e3.apiUrl, h.e3.repo, retry === undefined ? h.options : () => ({ ...h.options(), retry }), cache);
+        runtime.initialize(api, h.workspace);
         handleOf(runtime, KeyedType, countsPath).revision!();
         await h.settle();
         const source = runtime.sourceOf(handleOf(runtime, KeyedType, countsPath).id);
         assert.ok(source !== undefined, "the runtime serves the handle it built");
-        return { R1, runtime, source };
+        return { R1, runtime, source, api };
     };
     /** One reader's run, as a view's: read under tracking, then subscribed to what it read; how often it has heard since, and what lets it go. */
     const readOnce = <T>(runtime: PagedRuntime, read: () => T) => {
@@ -2336,6 +2336,34 @@ describe("PagedRuntime — a batch of more searches than one request asks (#1838
         await h.settle();
         assert.deepEqual(sizes().slice(7), [50, 50, 50, 50], "200 searches at 64 a request at most: never 32");
         assert.deepEqual(runtime.seekAll(source, next), some(answersOf(200, 1_000, R1)));
+    });
+
+    test("what a source learned stays with its host: the same adapter installed again keeps it, and another starts the next batch at 512 again", async () => {
+        const { R1, runtime, source, api } = await counted(new PagedRuntime());
+        const recover = h.e3.fail((request) => finds("inputs.preview_counts")(request) && request.searches.length > 200, TIMED_OUT);
+        const first = searchesOf(2 * BATCH_BOUND + 1);
+        runtime.seekAll(source, first);
+        await h.settle();
+        assert.deepEqual(runtime.seekAll(source, first), some(answersOf(2 * BATCH_BOUND + 1, 0, R1)), "the source learned 171");
+        recover();
+        // A provider mounting again installs the same adapter: what the source learned stands.
+        runtime.initialize(api, h.workspace);
+        let sent = asked().length;
+        const again = searchesOf(400, 2_000);
+        runtime.seekAll(source, again);
+        await h.settle();
+        assert.deepEqual(sizes().slice(sent), [134, 133, 133], "400 searches at 171 a request at most");
+        // Another adapter installed, as for another server: the runtime starts from nothing, the bound learned too.
+        const { cache } = h.cache();
+        runtime.initialize(createDefaultPagedApi(h.e3.apiUrl, h.e3.repo, h.options, cache), h.workspace);
+        handleOf(runtime, KeyedType, countsPath).revision!();
+        await h.settle();
+        sent = asked().length;
+        const next = searchesOf(400, 3_000);
+        runtime.seekAll(source, next);
+        await h.settle();
+        assert.deepEqual(sizes().slice(sent), [400], "one request: the bound the other adapter's host taught is not this one's");
+        assert.deepEqual(runtime.seekAll(source, next), some(answersOf(400, 3_000, R1)));
     });
 
     test("a batch already running sends no part larger than the bound another batch of its source taught meanwhile", async () => {
