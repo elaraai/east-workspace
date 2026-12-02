@@ -144,6 +144,7 @@ export {
     type StudioView,
     type StudioValue,
     type StudioGroup,
+    type StudioDeckStatusOptions,
     type StudioComponentMeta,
     type StudioFrameLiteral,
     type StudioPagesHandle,

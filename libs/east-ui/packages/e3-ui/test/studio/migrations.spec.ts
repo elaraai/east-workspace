@@ -28,14 +28,14 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-    ArrayType, DictType, East, Expr, SortedSet, StringType, StructType, VariantType, compareFor, equalFor, isTypeEqual, none, parseJq, printFor, printType,
-    some, variant,
+    ArrayType, DictType, East, Expr, SortedSet, StringType, StructType, VariantType, compareFor, equalFor, isTypeEqual, isValueOf, none, parseJq, printFor,
+    printType, some, variant,
     type EastType, type JqNode, type ValueTypeOf,
 } from "@elaraai/east";
 import e3 from "@elaraai/e3";
 
 import { Studio } from "@elaraai/e3-ui";
-import { Studio as StudioInternal, StudioEntryV2Type } from "@elaraai/e3-ui/internal";
+import { Studio as StudioInternal, StudioEntryV2Type, StudioEntryV3Type } from "@elaraai/e3-ui/internal";
 
 type Key = ValueTypeOf<typeof Studio.Types.Key>;
 type Entry = ValueTypeOf<typeof Studio.Types.Entry>;
@@ -59,9 +59,9 @@ const noTags = (): Entry["tags"] => new SortedSet<string>([], compareFor(StringT
 /** A placement as a record held it before a placement held content. */
 const before = (key: string, component: string, span = 12n) =>
     ({ key, row: "r1", span, height: some(96n), align: variant("stretch", null), title: some("Headline"), component });
-/** The same placement, carried. */
-const after = (key: string, component: string, span = 12n) =>
-    ({ key, row: "r1", span, height: some(96n), align: variant("stretch", null), title: some("Headline"), content: Studio.visual.component(component) });
+/** The same placement, carried: a component's, a form every step since has held. */
+const after = (key: string, component: string, span = 12n): FieldsPage["cells"][number] =>
+    ({ key, row: "r1", span, height: some(96n), align: variant("stretch", null), title: some("Headline"), content: variant("component", component) });
 
 /** A jq condition over one row, parsed. */
 function jq(text: string): JqNode {
@@ -172,9 +172,9 @@ describe("Studio.migrations.cellContent (#1669)", () => {
 });
 
 describe("Studio.migrations.entryFields (#1759)", () => {
-    const OVERVIEW: Page = { title: "Overview", cells: [after("c-kpi", "kpi_rail", 8n), after("c-trend", "revenue_trend", 4n)], filters: [] };
-    const PUBLISHED: Page = { title: "Overview (v3)", cells: [after("c-kpi", "kpi_rail")], filters: [] };
-    const STARTER: Page = { title: "Starter", cells: [after("t-kpi", "kpi_rail")], filters: [] };
+    const OVERVIEW: FieldsPage = { title: "Overview", cells: [after("c-kpi", "kpi_rail", 8n), after("c-trend", "revenue_trend", 4n)], filters: [] };
+    const PUBLISHED: FieldsPage = { title: "Overview (v3)", cells: [after("c-kpi", "kpi_rail")], filters: [] };
+    const STARTER: FieldsPage = { title: "Starter", cells: [after("t-kpi", "kpi_rail")], filters: [] };
 
     /** Holds a carried entry to the one expected, field for field. */
     const assertCarried = (carried: FieldsEntry, expected: FieldsEntry) =>
@@ -209,9 +209,10 @@ describe("Studio.migrations.entryFields (#1759)", () => {
 });
 
 describe("Studio.migrations.entryPublished (#1894)", () => {
-    const OVERVIEW: Page = { title: "Overview", cells: [after("c-kpi", "kpi_rail", 8n), after("c-trend", "revenue_trend", 4n)], filters: [] };
-    const PUBLISHED: Page = { title: "Overview (v3)", cells: [after("c-kpi", "kpi_rail")], filters: [] };
-    const STARTER: Page = { title: "Starter", cells: [after("t-kpi", "kpi_rail")], filters: [] };
+    // Layouts of the form `entry_fields` leaves, which the Studio's own types hold too.
+    const OVERVIEW: FieldsPage = { title: "Overview", cells: [after("c-kpi", "kpi_rail", 8n), after("c-trend", "revenue_trend", 4n)], filters: [] };
+    const PUBLISHED: FieldsPage = { title: "Overview (v3)", cells: [after("c-kpi", "kpi_rail")], filters: [] };
+    const STARTER: FieldsPage = { title: "Starter", cells: [after("t-kpi", "kpi_rail")], filters: [] };
 
     /** Holds a carried entry to the one expected, field for field. */
     const assertCarried = (carried: Entry, expected: Entry) =>
@@ -253,6 +254,15 @@ describe("Studio.migrations.entryPublished (#1894)", () => {
         assertCarried(withPublished({ project: "ops", page: "tpl-every-kind" },
             { kind: variant("template", null), project: "ops", title: "Every kind", tags: noTags(), draft: EVERY_KIND, live: none }),
         { kind: variant("template", null), project: "ops", title: "Every kind", tags: noTags(), draft: EVERY_KIND_CARRIED, live: none, published: false });
+    });
+
+    test("a placement holding a deck, a view no form before held, is one the entry it leaves holds (#1879)", () => {
+        const deck = vis.of("lines", vis.deck({
+            item: vis.group("line"), caption: "team", values: [vis.mean("temperature")], status: "state", read: "ranked",
+            statuses: [{ value: "fault", color: "danger", pulse: true }], fill: vis.mean("load", { goal: 1 }), group: "team", layout: "list",
+        }));
+        const lines: Page = { title: "Lines", cells: [heldAfter("c-deck", deck)], filters: [] };
+        assert.ok(isValueOf(build(KEY, variant("page", null), lines, some({ version: 1n, page: lines }), noTags()), StudioEntryV3Type));
     });
 
     test("the three steps chain — a record held before a placement held content is carried through all three", () => {

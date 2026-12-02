@@ -45,6 +45,7 @@ const FORMS = [
     { view: v.summary({ rows: [v.group("region")], values: [revenue] }), words: "Summary table", icon: "table" },
     { view: v.pivot({ rows: v.group("region"), columns: month, value: revenue }), words: "Pivot table", icon: "table-cells" },
     { view: v.list({ item: v.group("customer"), values: [revenue] }), words: "List", icon: "list" },
+    { view: v.deck({ item: v.group("customer"), values: [revenue] }), words: "Deck", icon: "layer-group" },
 ] as const;
 
 describe("Studio.visual — a visual's parts, each with its defaults (#1669)", () => {
@@ -91,7 +92,23 @@ describe("Studio.visual — a visual's parts, each with its defaults (#1669)", (
             variant("list", { item: v.group("customer"), caption: none, values: [revenue], bar: false }));
     });
 
-    test("a visual over a source keeps every row, follows none, and takes its view's click: a chart and a KPI filter, a table and a list select", () => {
+    test("a deck shows its status as its item's latest row has it, colours none of its values, draws no fill and groups none, as a grid (#1879)", () => {
+        assert.deepEqual(v.deck({ item: v.group("line"), values: [v.mean("temperature")] }), variant("deck", {
+            item: v.group("line"), caption: none, values: [v.mean("temperature")], status: none, read: variant("latest", null),
+            statuses: [], fill: none, group: none, layout: variant("grid", null),
+        }));
+        // Its statuses in the order given — their rank — each still unless it pulses.
+        assert.deepEqual(v.deck({
+            item: v.group("line"), caption: "team", values: [], status: "state", read: "ranked", fill: v.mean("load", { goal: 1 }), group: "team", layout: "list",
+            statuses: [{ value: "fault", color: "danger", pulse: true }, { value: "running", color: "success" }],
+        }), variant("deck", {
+            item: v.group("line"), caption: some("team"), values: [], status: some("state"), read: variant("ranked", null),
+            statuses: [{ value: "fault", color: variant("danger", null), pulse: true }, { value: "running", color: variant("success", null), pulse: false }],
+            fill: some(v.mean("load", { goal: 1 })), group: some("team"), layout: variant("list", null),
+        }));
+    });
+
+    test("a visual over a source keeps every row, follows none, and takes its view's click: a chart and a KPI filter, a table, a list and a deck select", () => {
         const click = (view: (typeof FORMS)[number]["view"]) => {
             const content = v.of("orders", view);
             if (content.type !== "visual") assert.fail("expected a visual");
@@ -101,7 +118,7 @@ describe("Studio.visual — a visual's parts, each with its defaults (#1669)", (
         assert.deepEqual(FORMS.map(({ view, words }) => [words, click(view)]), [
             ["KPI", "filter"], ["Column chart", "filter"], ["Bar chart", "filter"], ["Line chart", "filter"], ["Area chart", "filter"],
             ["Combo chart", "filter"], ["Scatter chart", "filter"], ["Pie chart", "filter"], ["Donut chart", "filter"],
-            ["Records table", "select"], ["Summary table", "select"], ["Pivot table", "select"], ["List", "select"],
+            ["Records table", "select"], ["Summary table", "select"], ["Pivot table", "select"], ["List", "select"], ["Deck", "select"],
         ]);
     });
 
@@ -128,7 +145,7 @@ describe("Studio.visual — a visual's parts, each with its defaults (#1669)", (
         assert.ok(isTypeEqual(Studio.Types.View, StudioViewType));
         // A variant's cases are held in name order.
         assert.deepEqual(Object.keys(Studio.Types.Content.cases), ["component", "text", "visual"]);
-        assert.deepEqual(Object.keys(Studio.Types.View.cases), ["chart", "kpi", "list", "table"]);
+        assert.deepEqual(Object.keys(Studio.Types.View.cases), ["chart", "deck", "kpi", "list", "table"]);
         // A page's filter: a jq condition on one source's rows, and the placement whose click made it.
         assert.deepEqual(Object.keys(Studio.Types.Filter.fields), ["source", "where", "from"]);
         assert.deepEqual(Object.keys(Studio.Types.Chart.cases), ["area", "bar", "column", "combo", "line", "pie", "scatter"]);

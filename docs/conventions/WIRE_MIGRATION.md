@@ -1978,7 +1978,11 @@ Each wire changed under this rule, with the kind it is.
   the release ships the step, `Studio.migrations.entryPublished` — listed as
   `migration.rows("entry_published", …)`, its types frozen copies (`e3-ui`'s
   `studio/migrations.ts`) — which a deploy runs, giving each entry
-  `published` from its `live`. A record lists the steps it has not applied
+  `published` from its `live`. The same release gives a visual's view a
+  `deck` case (#1879), which the step's own copies hold: a variant's cases are
+  indexed in name order, so `kpi`, `list` and `table` each move down one, and
+  the step carries every placement into its copies, each view as it was — no
+  form before held a deck, so none is made. A record lists the steps it has not applied
   and no others, in order: `entry_published` after `entry_fields` where it
   lists that step or still holds the form before it, and alone where it was
   first declared once an entry held its own fields. A record declared at the
@@ -2014,7 +2018,11 @@ Each wire changed under this rule, with the kind it is.
   shows under its own storage key, new with it; and this viewer's recent
   runs each say whether they were a saved query's, so a deleted query's runs
   leave Recent with it — a run kept before one said so is read as one never
-  saved, and stays.
+  saved, and stays. The Studio's builder's inspector payload changes with
+  them (#1879): the kinds a visual may be (`StudioKindType`) gain `deck`, and
+  the views' editors (`studioEditors`, `StudioViewEditorType`) a deck's; the
+  view every Studio payload carries gains it too, under the pages record's
+  step above.
 - **A rack runs a whole run for one lease (`rack-runs`)** — three wires, and
   no stored form. A lease's event, which is JSON, gains a fourth mode of its
   `runnerEvent`, `run`: the description of a selection as an object, what the

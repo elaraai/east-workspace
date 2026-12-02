@@ -38,6 +38,8 @@ import {
     StudioChartType,
     StudioClickType,
     StudioContentType,
+    StudioDeckStatusType,
+    StudioDeckType,
     StudioFollowType,
     StudioGroupType,
     StudioKpiType,
@@ -131,6 +133,9 @@ export {
     StudioClickType,
     StudioComboChartType,
     StudioContentType,
+    StudioDeckReadType,
+    StudioDeckStatusType,
+    StudioDeckType,
     StudioFollowType,
     StudioGroupType,
     StudioKpiType,
@@ -158,6 +163,8 @@ export {
     visualWords,
     type StudioAxisValue,
     type StudioContent,
+    type StudioDeckStatus,
+    type StudioDeckStatusOptions,
     type StudioGroup,
     type StudioGroupOptions,
     type StudioValue,
@@ -315,7 +322,7 @@ export interface StudioTypes {
     Content: StudioContentType;
     /** A visual: its source, its filter, its view, its click and the visual it follows ({@link StudioVisualType}). */
     Visual: StudioVisualType;
-    /** What a visual draws: a KPI, a chart, a table or a list ({@link StudioViewType}). */
+    /** What a visual draws: a KPI, a chart, a table, a list or a deck ({@link StudioViewType}). */
     View: StudioViewType;
     /** A KPI ({@link StudioKpiType}). */
     Kpi: typeof StudioKpiType;
@@ -325,6 +332,10 @@ export interface StudioTypes {
     Table: typeof StudioTableType;
     /** A list ({@link StudioListType}). */
     List: typeof StudioListType;
+    /** A deck: a card an item, as east-ui's `Deck` draws them (#1879, {@link StudioDeckType}). */
+    Deck: typeof StudioDeckType;
+    /** One value of a deck's status field and its colour ({@link StudioDeckStatusType}). */
+    DeckStatus: typeof StudioDeckStatusType;
     /** One value of a visual: a measure, and how it reads ({@link StudioValueType}). */
     Value: StudioValueType;
     /** What a value measures ({@link StudioMeasureType}). */
@@ -401,6 +412,8 @@ const types: StudioTypes = {
     Chart: StudioChartType,
     Table: StudioTableType,
     List: StudioListType,
+    Deck: StudioDeckType,
+    DeckStatus: StudioDeckStatusType,
     Value: StudioValueType,
     Measure: StudioMeasureType,
     Group: StudioGroupType,

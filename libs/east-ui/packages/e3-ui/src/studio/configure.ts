@@ -59,6 +59,7 @@ const EMPTY_VIEWS: { readonly [K in StudioKindLiteral]: StudioView } = {
     summary: StudioVisuals.summary({ rows: [], values: [] }),
     pivot: StudioVisuals.pivot({ rows: EMPTY_GROUP, columns: EMPTY_GROUP, value: COUNT }),
     list: StudioVisuals.list({ item: EMPTY_GROUP, values: [] }),
+    deck: StudioVisuals.deck({ item: EMPTY_GROUP, values: [] }),
 };
 
 /** Each kind, as the kind a view is. */
@@ -75,6 +76,7 @@ const HELD: { readonly [K in StudioKindLiteral]: StudioKind } = {
     summary: variant("summary", null),
     pivot: variant("pivot", null),
     list: variant("list", null),
+    deck: variant("deck", null),
 };
 
 /** The kind a view is. */
@@ -95,6 +97,7 @@ export const kindOfView = East.function([StudioViewType], StudioKindType, (_$, v
         pivot: (_$3) => East.value(HELD.pivot, StudioKindType),
     }),
     list: (_$2) => East.value(HELD.list, StudioKindType),
+    deck: (_$2) => East.value(HELD.deck, StudioKindType),
 }));
 
 /**
@@ -115,6 +118,7 @@ export const emptyView = East.function([StudioKindType], StudioViewType, (_$, ki
     summary: (_$2) => East.value(EMPTY_VIEWS.summary, StudioViewType),
     pivot: (_$2) => East.value(EMPTY_VIEWS.pivot, StudioViewType),
     list: (_$2) => East.value(EMPTY_VIEWS.list, StudioViewType),
+    deck: (_$2) => East.value(EMPTY_VIEWS.deck, StudioViewType),
 }));
 
 /**

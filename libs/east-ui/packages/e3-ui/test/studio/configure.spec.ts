@@ -64,6 +64,10 @@ const FULL: { readonly [K in StudioKindLiteral]: View } = {
     summary: v.summary({ rows: [region, month], values: [revenue, units], total: true }),
     pivot: v.pivot({ rows: region, columns: month, value: revenue, heat: true }),
     list: v.list({ item: v.group("region", { sort: "high", top: 5n }), caption: "ordered_at", values: [revenue, units], bar: true }),
+    deck: v.deck({
+        item: v.group("region", { sort: "high" }), caption: "ordered_at", values: [revenue, units], status: "region", read: "ranked",
+        statuses: [{ value: "NSW", color: "danger", pulse: true }], fill: v.sum("units", { goal: 40 }), group: "region", layout: "list",
+    }),
 };
 
 /** A kind's well, by its field. */
@@ -96,6 +100,7 @@ describe("Each kind's editor (#1672, EDT-2)", () => {
         assert.deepEqual(kinds, [
             ["kpi", "kpi", 3], ["chart", "column", 6], ["chart", "bar", 6], ["chart", "line", 6], ["chart", "area", 6], ["chart", "combo", 6],
             ["chart", "scatter", 6], ["chart", "pie", 6], ["table", "records", 6], ["table", "summary", 6], ["table", "pivot", 6], ["list", "list", 6],
+            ["deck", "deck", 6],
         ]);
     });
 
@@ -117,7 +122,7 @@ describe("Each kind's editor (#1672, EDT-2)", () => {
         }
     });
 
-    test("every option is a switch or a case of several, three at most; a line takes no stack, and every chart says of its legend", () => {
+    test("every option is a switch, a case of several or a deck's statuses, three at most; a line takes no stack, and every chart says of its legend", () => {
         for (const viewEditor of studioEditors) {
             for (const editor of viewEditor.kinds) {
                 assert.ok(editor.options.length <= 3, `${editor.kind.type} has at most three options`);
@@ -125,8 +130,9 @@ describe("Each kind's editor (#1672, EDT-2)", () => {
                 for (const option of editor.options) {
                     const type = (struct.fields as Record<string, EastType>)[option.field];
                     const cases = type?.type === "Variant" ? Object.values(type.cases as Record<string, EastType>) : [];
-                    assert.ok(type !== undefined && (isTypeEqual(type, BooleanType) || (cases.length > 0 && cases.every((c) => isTypeEqual(c, NullType)))),
-                        `${editor.kind.type}.${option.field} is a switch or a case of several`);
+                    const statuses = type !== undefined && isTypeEqual(type, ArrayType(Studio.Types.DeckStatus));
+                    assert.ok(type !== undefined && (isTypeEqual(type, BooleanType) || statuses || (cases.length > 0 && cases.every((c) => isTypeEqual(c, NullType)))),
+                        `${editor.kind.type}.${option.field} is a switch, a case of several or a deck's statuses`);
                 }
             }
         }
@@ -159,6 +165,11 @@ describe("Each kind's editor (#1672, EDT-2)", () => {
         // An option a declaration adds is drawn from it alone: a line's stack.
         const line = { ...kindEditor(FULL.line)!, options: [...kindEditor(FULL.column)!.options] };
         assert.deepEqual(optionSpecs(line).map((spec) => [spec.path.join("."), spec.label]), [["stack", "Stack"], ["legend", "Legend"]]);
+        // A deck's layout and which status it shows are choices; its statuses a list the Configure tab draws a row a value (#1879).
+        assert.deepEqual(optionSpecs(kindEditor(FULL.deck)!).map((spec) => [spec.path.join("."), spec.label]),
+            [["layout", "Layout"], ["read", "Status shown"], ["statuses", "Statuses"]]);
+        const shown = optionSpecs(kindEditor(FULL.deck)!).find((spec) => spec.path.join(".") === "read")!.editor;
+        assert.deepEqual(shown.type === "select" ? shown.value : [], [{ case: "latest", label: "Latest" }, { case: "ranked", label: "By rank" }]);
     });
 
     test("a well takes the kinds of field it accepts: a trend a date, a records table's columns any field, a value no struct (EDT-4)", () => {
@@ -166,6 +177,8 @@ describe("Each kind's editor (#1672, EDT-2)", () => {
         assert.deepEqual([fieldFits(wellOf("records", "columns"), ADDRESS), fieldFits(wellOf("list", "caption"), ADDRESS)], [true, true]);
         assert.deepEqual([fieldFits(wellOf("kpi", "value"), REGION), fieldFits(wellOf("kpi", "value"), ADDRESS)], [true, false]);
         assert.equal(fieldFits(wellOf("column", "x"), ADDRESS), false);
+        // A deck's status is a text field's value: never a number or a date (#1879).
+        assert.deepEqual([REGION, REVENUE, ORDERED].map((field) => fieldFits(wellOf("deck", "status"), field)), [true, false, false]);
     });
 });
 
@@ -207,11 +220,12 @@ describe("A well, read and written by its declaration (#1672)", () => {
         assert.throws(() => withKindField(FULL.pie, "heat", true), /no field/);
     });
 
-    test("a chart's values hold one pill while it is split (CHT-2); a summary's rows two; a list's values two", () => {
+    test("a chart's values hold one pill while it is split (CHT-2); a summary's rows two; a list's values two; a deck's metrics four", () => {
         assert.equal(wellMost(FULL.column, wellOf("column", "values")), 1);
         assert.equal(wellMost(FULL.bar, wellOf("bar", "values")), undefined);
         assert.equal(wellMost(FULL.summary, wellOf("summary", "rows")), 2);
         assert.equal(wellMost(FULL.list, wellOf("list", "values")), 2);
+        assert.equal(wellMost(FULL.deck, wellOf("deck", "values")), 4);
     });
 });
 
@@ -321,6 +335,7 @@ const EXPECTED = {
     countKpi: v.kpi({ value: v.count() }),
     emptyPivot: v.pivot({ rows: v.group(""), columns: v.group(""), value: v.count() }),
     emptyList: v.list({ item: v.group(""), values: [] }),
+    emptyDeck: v.deck({ item: v.group(""), values: [] }),
     columnAsLine: v.line({ x: month, values: [revenue], split: "region", stack: "stacked" }),
     lineAsArea: v.area({ x: month, values: [revenue], stack: "percent" }),
     areaAsCombo: v.combo({ x: month, columns: [v.left(revenue), v.left(units)], lines: [] }),
@@ -387,6 +402,8 @@ describeEast("The Configure tab's rules (#1672)", (test) => {
         $(Assert.equal(emptyView(variant("kpi", null)), EXPECTED.countKpi));
         $(Assert.equal(emptyView(variant("pivot", null)), EXPECTED.emptyPivot));
         $(Assert.equal(emptyView(variant("list", null)), EXPECTED.emptyList));
+        // A deck: no item, no metrics, its status uncoloured, as a grid (#1879).
+        $(Assert.equal(emptyView(variant("deck", null)), EXPECTED.emptyDeck));
     });
 
     test("between the four series kinds, x, values, split and stack carry over — a line keeps its stack for when it switches back (CHT-1)", $ => {
@@ -427,6 +444,9 @@ describeEast("The Configure tab's rules (#1672)", (test) => {
         $(Assert.equal(switchedView(FULL.combo, variant("combo", null), FIELDS), FULL.combo));
         $(Assert.equal(switchedView(FULL.column, variant("records", null), FIELDS), EXPECTED.emptyRecords));
         $(Assert.equal(switchedView(FULL.kpi, variant("list", null), FIELDS), EXPECTED.emptyList));
+        // A deck is a view of its own: a list switched to one starts it empty, as any other view does (#1879).
+        $(Assert.equal(switchedView(FULL.list, variant("deck", null), FIELDS), EXPECTED.emptyDeck));
+        $(Assert.equal(switchedView(FULL.deck, variant("deck", null), FIELDS), FULL.deck));
     });
 
     test("a dropped visual reads the source the page's visuals read most, the first listed of a tie, the first listed when none is read (BLD-2)", $ => {

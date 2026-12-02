@@ -5,8 +5,8 @@
 
 /**
  * What a placement holds (#1669): a developer's component, by its key; a
- * visual an operator builds — a KPI, a chart, a table or a list over a source
- * the surface lists; or a text block.
+ * visual an operator builds — a KPI, a chart, a table, a list or a deck over a
+ * source the surface lists; or a text block.
  *
  * A visual is data: the source it reads, a filter of its own, its view — what
  * it measures, groups by and draws — what a click on it does, and the visual
@@ -38,7 +38,7 @@ import {
     variant,
     type ValueTypeOf,
 } from "@elaraai/east";
-import { TimeResolutionType, type TimeResolutionLiteral } from "@elaraai/east-ui";
+import { Deck, StatusTokenType, TimeResolutionType, type StatusTokenLiteral, type TimeResolutionLiteral } from "@elaraai/east-ui";
 import { ValueFormatType, toValueFormat, type SliceFieldFormat } from "@elaraai/east-ui/internal";
 import { StudioKeyType } from "./key.js";
 import { sourceName } from "./source.js";
@@ -368,11 +368,72 @@ export const StudioListType = StructType({
 /** Type representing a list. */
 export type StudioListType = typeof StudioListType;
 
+/**
+ * One value of a deck's status field, and how its tag is drawn: in one of the
+ * theme's status colours, pulsing or still (#1879).
+ *
+ * @property value - The status field's value, as the field reads as text — a closed set's case's name
+ * @property color - The theme's status colour its tag, its card's wash and its fill bar are drawn in
+ * @property pulse - Whether its tag's dot pulses: a state that is under way
+ */
+export const StudioDeckStatusType = StructType({
+    value: StringType,
+    color: StatusTokenType,
+    pulse: BooleanType,
+});
+
+/** Type representing one value of a deck's status field. */
+export type StudioDeckStatusType = typeof StudioDeckStatusType;
+
+/**
+ * Which of an item's statuses its card shows, where its rows hold more than
+ * one (#1879).
+ *
+ * @property latest - Its latest row's, by its source's date range field; ranked where its source has none
+ * @property ranked - The first of the deck's statuses its rows hold, in the order the deck lists them
+ */
+export const StudioDeckReadType = VariantType({ latest: NullType, ranked: NullType });
+
+/** Type representing which of an item's statuses its card shows. */
+export type StudioDeckReadType = typeof StudioDeckReadType;
+
+/**
+ * A deck: one card an item, as east-ui's `Deck` draws them (#1879) — its
+ * item's name its title, a caption under it, its values as the card's
+ * metrics, a status tag, a fill bar — grouped by a field, as a grid or a
+ * list.
+ *
+ * @property item - What a card stands for
+ * @property caption - A field shown under the card's title; `none` shows none
+ * @property values - The card's metrics, four at most
+ * @property status - A text field whose value is the card's status; `none` draws no status
+ * @property read - Which of an item's statuses its card shows, where its rows hold more than one
+ * @property statuses - The status field's values the deck colours, in rank order; a value not listed draws a neutral tag of its own text
+ * @property fill - A value drawn as the card's fill bar, against its goal, or the largest card's where it has none; `none` draws none
+ * @property group - A field the cards are grouped by, each group headed with its count; `none` groups none
+ * @property layout - The cards as a wrapping grid, or a list of full-width rows
+ */
+export const StudioDeckType = StructType({
+    item: StudioGroupType,
+    caption: OptionType(StringType),
+    values: ArrayType(StudioValueType),
+    status: OptionType(StringType),
+    read: StudioDeckReadType,
+    statuses: ArrayType(StudioDeckStatusType),
+    fill: OptionType(StudioValueType),
+    group: OptionType(StringType),
+    layout: Deck.Types.Layout,
+});
+
+/** Type representing a deck. */
+export type StudioDeckType = typeof StudioDeckType;
+
 const StudioViewTypeImpl = VariantType({
     kpi: StudioKpiType,
     chart: StudioChartType,
     table: StudioTableType,
     list: StudioListType,
+    deck: StudioDeckType,
 });
 type StudioViewTypeImpl = typeof StudioViewTypeImpl;
 
@@ -395,6 +456,7 @@ export interface StudioViewType extends StudioViewTypeImpl {}
  * @property chart - A chart, by its kind
  * @property table - A table, by its kind
  * @property list - A list of items with their values
+ * @property deck - A card an item, grouped, as east-ui's `Deck` draws them
  */
 export const StudioViewType: StudioViewType = StudioViewTypeImpl;
 
@@ -526,6 +588,7 @@ export const viewWords = East.function([StudioViewType], StringType, (_$, view) 
         pivot: (_$3) => East.value("Pivot table"),
     }),
     list: (_$2) => East.value("List"),
+    deck: (_$2) => East.value("Deck"),
 }));
 
 /** A view's icon: a Font Awesome solid icon name. */
@@ -546,6 +609,7 @@ export const viewIcon = East.function([StudioViewType], StringType, (_$, view) =
         pivot: (_$3) => East.value("table-cells"),
     }),
     list: (_$2) => East.value("list"),
+    deck: (_$2) => East.value("layer-group"),
 }));
 
 /**
@@ -576,6 +640,7 @@ const viewCount = East.function([StudioViewType], ViewCountType, (_$, view) => v
         pivot: (_$3) => East.value({ noun: "values", count: 1n }, ViewCountType),
     }),
     list: (_$2, list) => East.value({ noun: "values", count: list.values.size() }, ViewCountType),
+    deck: (_$2, deck) => East.value({ noun: "values", count: deck.values.size().add(deck.fill.hasTag("some").ifElse(() => 1n, () => 0n)) }, ViewCountType),
 }));
 
 /** What a click does, in words: "select", "filter", "none", or the page it opens — "open Ops / Weekly". */
@@ -709,6 +774,8 @@ export type StudioValue = ValueTypeOf<StudioValueType>;
 export type StudioGroup = ValueTypeOf<StudioGroupType>;
 /** A combo chart's value, decoded. */
 export type StudioAxisValue = ValueTypeOf<StudioAxisValueType>;
+/** One value of a deck's status field and its colour, decoded. */
+export type StudioDeckStatus = ValueTypeOf<StudioDeckStatusType>;
 /** A view, decoded. */
 export type StudioView = ValueTypeOf<StudioViewType>;
 /** A visual, decoded. */
@@ -740,11 +807,21 @@ export interface StudioGroupOptions {
     top?: bigint;
 }
 
+/** One value of a deck's status field, and how its tag is drawn: still unless it pulses. */
+export interface StudioDeckStatusOptions {
+    /** The status field's value, as the field reads as text — a closed set's case's name. */
+    value: string;
+    /** The theme's status colour its tag, its card's wash and its fill bar are drawn in. */
+    color: StatusTokenLiteral;
+    /** Whether its tag's dot pulses; still unless given. */
+    pulse?: boolean;
+}
+
 /** What a visual has beside its view: each has a default. */
 export interface StudioVisualOptions {
     /** Its own filter: a checked jq condition over one row; every row unless given. */
     where?: ValueTypeOf<typeof JqType>;
-    /** What a click does; its view's default unless given — select for a table or a list, filter for a chart or a KPI. */
+    /** What a click does; its view's default unless given — select for a table, a list or a deck, filter for a chart or a KPI. */
     click?: ValueTypeOf<StudioClickType>;
     /** The visual it follows; none unless given. */
     follow?: ValueTypeOf<StudioFollowType>;
@@ -778,10 +855,10 @@ function groupOf(field: string, options: StudioGroupOptions = {}): StudioGroup {
     };
 }
 
-/** The click a view takes unless one is given: select for a table or a list, filter for a chart or a KPI. */
+/** The click a view takes unless one is given: select for a table, a list or a deck, filter for a chart or a KPI. */
 function defaultClick(view: StudioView): ValueTypeOf<StudioClickType> {
     switch (view.type) {
-        case "table": case "list": return variant("select", null);
+        case "table": case "list": case "deck": return variant("select", null);
         case "chart": case "kpi": return variant("filter", null);
     }
 }
@@ -910,5 +987,24 @@ export const StudioVisuals = {
     /** A list: a row an item, with a caption, its values, and a ranking bar when asked. */
     list: (list: { item: StudioGroup; caption?: string; values: readonly StudioValue[]; bar?: boolean }): StudioView => variant("list", {
         item: list.item, caption: list.caption === undefined ? none : some(list.caption), values: [...list.values], bar: list.bar ?? false,
+    }),
+    /**
+     * A deck (#1879): a card an item, its caption under its title, its values as metrics; its status — its latest row's
+     * unless `read` is `ranked` — coloured by `statuses`, in rank order; a fill bar against the fill value's goal, or
+     * the largest card's; grouped by `group`; as a `grid` unless `layout` is `list`.
+     */
+    deck: (deck: {
+        item: StudioGroup; caption?: string; values: readonly StudioValue[]; status?: string; read?: "latest" | "ranked";
+        statuses?: readonly StudioDeckStatusOptions[]; fill?: StudioValue; group?: string; layout?: "grid" | "list";
+    }): StudioView => variant("deck", {
+        item: deck.item,
+        caption: deck.caption === undefined ? none : some(deck.caption),
+        values: [...deck.values],
+        status: deck.status === undefined ? none : some(deck.status),
+        read: variant(deck.read ?? "latest", null),
+        statuses: (deck.statuses ?? []).map((status): StudioDeckStatus => ({ value: status.value, color: variant(status.color, null), pulse: status.pulse ?? false })),
+        fill: deck.fill === undefined ? none : some(deck.fill),
+        group: deck.group === undefined ? none : some(deck.group),
+        layout: variant(deck.layout ?? "grid", null),
     }),
 };
