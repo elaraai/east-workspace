@@ -329,14 +329,25 @@ function writeStack(stack: readonly Location[], writer: BufferWriter): void {
   }
 }
 
+/**
+ * Reads one stack: `varint(frame_count)` and its frames.
+ *
+ * @remarks
+ * The stack grows as its frames are read, and is never sized by the count: the
+ * count is the blob's to declare, and a few bytes declaring millions of frames
+ * would have the reader allocate for them all before its first read ran off the
+ * end of the bytes. A frame takes three bytes at least, so a stack holds no
+ * more than the bytes after its count carry — in the header's section and in a
+ * function value's delta alike, in a decode given limits or none.
+ */
 function readStack(reader: BufferReader): Location[] {
   const frameCount = reader.readVarint();
-  const stack: Location[] = new Array(frameCount);
+  const stack: Location[] = [];
   for (let i = 0; i < frameCount; i++) {
     const filename = reader.readStringUtf8Varint();
     const line = reader.readVarint();
     const column = reader.readVarint();
-    stack[i] = { filename, line: BigInt(line), column: BigInt(column) };
+    stack.push({ filename, line: BigInt(line), column: BigInt(column) });
   }
   return stack;
 }
@@ -1207,15 +1218,19 @@ export function readIndex(data: Uint8Array): Beast2Index | null {
     throw new Error(`beast2 v5: unknown index flags 0x${flags.toString(16)}`);
   }
   const segmentCount = reader.readVarint();
-  const offsets: number[] = new Array(segmentCount);
-  const counts: number[] = new Array(segmentCount);
+  // Grown as the segments are read, never sized by the count, as a stack is
+  // (`readStack`): the count is the blob's to declare, and a whole decode of a
+  // collection reads it (`verifyTrailing`), under limits or none.
+  const offsets: number[] = [];
+  const counts: number[] = [];
   let prev = 0;
   let totalCount = 0;
   for (let i = 0; i < segmentCount; i++) {
     prev += reader.readVarint();
-    offsets[i] = prev;
-    counts[i] = reader.readVarint();
-    totalCount += counts[i]!;
+    const count = reader.readVarint();
+    offsets.push(prev);
+    counts.push(count);
+    totalCount += count;
     if (prev >= offset) {
       throw new Error(`beast2 v5: index segment offset ${prev} overlaps the index section`);
     }

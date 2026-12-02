@@ -10,11 +10,16 @@
  * carry — a run of a million entries holding three — so a decode that read on
  * would fail for want of bytes: a refusal naming the declared count is one
  * that came before any of them was built.
+ *
+ * A count no limit holds — a source-map stack's frames, a footer's segments —
+ * is held by the bytes after it: the reader builds as it reads, so a blob
+ * declaring more than it carries fails for want of bytes, under limits or
+ * none, and never allocates for what it declared.
  */
 
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { ArrayType, DictType, IntegerType, SetType, StringType, StructType, type EastType } from "../../types.js";
+import { ArrayType, DictType, FunctionType, IntegerType, SetType, StringType, StructType, type EastType } from "../../types.js";
 import { toEastTypeValue } from "../../type_of_type.js";
 import { isTypeValueEqual } from "../../type_value_equal.js";
 import { SortedMap, SortedSet } from "../../index.js";
@@ -23,7 +28,7 @@ import { BufferWriter } from "../binary-utils.js";
 import {
   Beast2LimitError, decodeBeast2, decodeBeast2For, decodeBeast2ForAsync, encodeBeast2For, readBeast2LogicalBytes, type Beast2DecodeLimits,
 } from "./index.js";
-import { MAGIC_BYTES_V5, TAG_NEW, writeSourceMapSectionV5 } from "./v5/codec.js";
+import { FOOTER_MAGIC_V5, MAGIC_BYTES_V5, TAG_NEW, writeSourceMapSectionV5 } from "./v5/codec.js";
 import { writeFrame } from "./v5/frames.js";
 import { sha256Hex } from "./v5/sha256.js";
 import { TYPE_SECTION_STRUCTURAL, TYPE_SECTION_WELL_KNOWN_FALLBACK, writeTypeSection } from "./v5/type-section.js";
@@ -351,5 +356,69 @@ describe("beast2 decode limits: back-references", () => {
       value: [0, 1],
     });
     assert.throws(() => decodeBeast2For(Mixed, noBackReferences)(bytes), /the value table's row 0 is a .*, named as a /);
+  });
+});
+
+/** A count of 2^32: a reader that sized an array by it would throw `Invalid array length` before reading anything. */
+const TWO_TO_32 = 2 ** 32;
+
+/** Every limit set, as a server reads a body a client sent. */
+const everyLimit = limitsOf({ maxEntries: 10_000, maxTotalEntries: 10_000, maxTypeSectionBytes: 1024, backReferences: false });
+
+/** Asserts `run` fails with the reader's own error, matching `message`: never the `RangeError` that sizing an array by a count of 2^32 throws. */
+function runsOut(run: () => unknown, message: RegExp): void {
+  assert.throws(run, (err: unknown) => {
+    assert.ok(err instanceof Error && !(err instanceof RangeError), `the reader's own error, not ${String(err)}`);
+    assert.match(err.message, message);
+    return true;
+  });
+}
+
+/** A v5 header of `type` whose source map section holds one stack declaring `frames` frames, none of them there, and nothing after it. */
+function declaringStack(type: EastType, frames: number): Uint8Array {
+  const payload = [...varint(1), ...varint(frames)];
+  const w = new BufferWriter();
+  w.writeBytes(MAGIC_BYTES_V5);
+  writeTypeSection(type, w);
+  w.writeBytes(Uint8Array.from([...varint(payload.length), ...payload]));
+  return w.toUint8Array();
+}
+
+describe("beast2 decode limits: counts no limit holds", () => {
+  test("a header's stack declaring 2^32 frames is read frame by frame, and runs out of bytes at the first, under limits or none", async () => {
+    const bytes = declaringStack(Ints, TWO_TO_32);
+    const underflow = new RegExp(`^Buffer underflow reading varint at offset ${bytes.length}$`);
+    for (const options of [undefined, everyLimit]) {
+      runsOut(() => decodeBeast2For(Ints, options)(bytes), underflow);
+      runsOut(() => decodeBeast2(bytes, options), underflow);
+      // The walk a reader bounds a body by before decoding it reads the section too.
+      runsOut(() => readBeast2LogicalBytes(bytes, options?.limits), underflow);
+      await assert.rejects(decodeBeast2ForAsync(Ints, options)(bytes),
+        (err: unknown) => err instanceof Error && !(err instanceof RangeError) && underflow.test(err.message));
+    }
+  });
+
+  test("a function value's delta declaring a stack of 2^32 frames runs out of bytes at its first frame, under limits or none", () => {
+    const Fn = FunctionType([], IntegerType);
+    // One new stack, of 2^32 frames, none of them there: its first frame is read at offset 6 of the frame's logical bytes.
+    const bytes = v5Blob(Fn, [...varint(1), ...varint(TWO_TO_32)]);
+    for (const options of [undefined, everyLimit]) {
+      runsOut(() => decodeBeast2For(Fn, options)(bytes), /^Buffer underflow reading varint at offset 6$/);
+    }
+  });
+
+  test("a footer's index declaring 2^32 segments is read segment by segment, and its first is refused, under limits or none", () => {
+    // An empty Array, then an index section of no flags and 2^32 segments, none of them there, and a footer naming it.
+    const w = new BufferWriter();
+    w.writeBytes(v5Blob(Ints, [TAG_NEW, 0x00]));
+    const indexAt = w.size;
+    w.writeBytes(Uint8Array.from([0x00, ...varint(TWO_TO_32)]));
+    for (let i = 0, at = indexAt; i < 8; i++, at = Math.floor(at / 256)) w.writeUint8(at % 256);
+    w.writeBytes(FOOTER_MAGIC_V5);
+    const bytes = w.toUint8Array();
+    // The first segment is read from the footer, whose first byte is the index's own offset.
+    for (const options of [undefined, everyLimit]) {
+      runsOut(() => decodeBeast2For(Ints, options)(bytes), new RegExp(`index segment offset ${indexAt} overlaps the index section`));
+    }
   });
 });
