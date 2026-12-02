@@ -1539,6 +1539,41 @@ describe("one level at a time", () => {
         expect([c.levelCount(), c.levelNames()]).toEqual([0, []]);
     });
 
+    test("the levels a paged record has shown stay known as its windows leave — the count, the names and the level that stands — until a new revision or a new source starts them again", () => {
+        const ALL = ["Halls", "Lines", "Presses", "Steps"];
+        /** Fifty windows: the first three a hall nesting three levels deep, `deep` more, every other a hall over a line. */
+        const halls = (id: string, deep: number, revision?: { at: string }) => ({
+            id,
+            page: (offset: bigint) => {
+                const w = Number(offset) / PLAN_PAGE_SIZE;
+                return some(w < deep ? hall(String(w)) : [nestedRow(`h${w}`), nestedRow(`l${w}`, `h${w}`)]);
+            },
+            total: () => some(BigInt(50 * PLAN_PAGE_SIZE)),
+            seek: none,
+            ...(revision !== undefined ? { revision: () => some(revision.at), refresh: () => null } : {}),
+        });
+        const revision = { at: "A" };
+        const { c } = show(root([], { source: halls("levels-seen", 3, revision), seriesTitles: TITLES }));
+        expect([c.levelCount(), c.levelNames(), c.openLevels()]).toEqual([3, ALL, 3]);
+        c.setOpenLevels(2);
+        // Far on, the deep halls' windows leave: what they showed is known still, and the level picked still stands.
+        jump(c, 30);
+        expect(c.getSnapshot().paging.rows.some((r) => r.key === keyOf("p0"))).toBe(false);
+        expect([c.levelCount(), c.levelNames(), c.openLevels()]).toEqual([3, ALL, 2]);
+        // The record at another revision: the levels are its rows' again.
+        revision.at = "B";
+        c.refreshSource();
+        expect(c.getSnapshot().paging.revision).toBe("B");
+        expect([c.levelCount(), c.levelNames()]).toEqual([1, ["Halls", "Lines"]]);
+        // And so are another source's.
+        const { c: other } = show(root([], { source: halls("levels-seen", 3), seriesTitles: TITLES }));
+        jump(other, 30);
+        expect(other.levelCount()).toBe(3);
+        const shallow = root([], { source: halls("levels-seen-other", 0), seriesTitles: TITLES });
+        other.setValue(shallow, shallow);
+        expect([other.levelCount(), other.levelNames()]).toEqual([1, ["Halls", "Lines"]]);
+    });
+
     test("a window's rows measure at the level that stands, by their depths — rows under a row outside the window a level under it", () => {
         const sk = windowSkeleton(toCanvasRows(hall("1")));
         expect(sk.depths).toEqual([0, 1, 2, 3]);
