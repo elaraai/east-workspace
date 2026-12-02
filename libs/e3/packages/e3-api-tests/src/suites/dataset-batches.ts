@@ -17,7 +17,8 @@
  * an upload's init does is a batch still. A batch's body is beast2 of its
  * request type (e3-types' `DatasetFindKeysRequestType` and its siblings): a
  * JSON body, which a client of an earlier release sends, is refused 415, one
- * that is not beast2 of its type 400, and one past the bytes a batch holds —
+ * that is not beast2 of its type 400 — one naming a list twice, or whose type
+ * section passes 1 KiB, among them — and one past the bytes a batch holds —
  * on the wire, or once its frames are inflated — 413. What a batch costs a
  * server — each segment read once — is measured in e3-api-server's own specs;
  * this suite pins what a client sees.
@@ -453,6 +454,25 @@ export function datasetBatchTests(setup: TestSetup<TestContext>): void {
       const junk = await refusal(await send('findKeys=true', BEAST2_CONTENT_TYPE, new TextEncoder().encode('{"queries":[]}')));
       assert.deepEqual([junk.status, junk.type], [400, 'bad_request']);
       assert.match(junk.message, /^The body is not beast2 of DatasetFindKeysRequestType: /);
+      // Beast2 a writer could make, which a server reads no further than it must:
+      // two searches naming one list, which the encoder writes once and names
+      // again, and a type section past the 1 KiB a batch's body holds,
+      // refused as its length is read.
+      const fields = ['"g1"'];
+      const aliased = encodeBeast2For(DatasetFindKeysRequestType, { version: 5 })(
+        { queries: [0, 1].map(() => ({ key: none, prefix: none, fields: some(fields), from: none, to: none })) });
+      const magic = aliased.subarray(0, 8);
+      // A structural section (kind 0) of 1,025 bytes (a varint, 0x81 0x08), all there.
+      const wide = Uint8Array.from([...magic, 0, 0x81, 0x08, ...new Array<number>(1025).fill(0)]);
+      for (const [crafted, words] of [
+        [aliased, /names its container \d+ again, and this decode reads no back-reference$/],
+        [wide, /the type section holds 1025 bytes, past the 1024 this decode reads$/],
+      ] as const) {
+        const refused = await refusal(await send('findKeys=true', BEAST2_CONTENT_TYPE, crafted));
+        assert.deepEqual([refused.status, refused.type], [400, 'bad_request'], refused.message);
+        assert.match(refused.message, /^The body is not beast2 of DatasetFindKeysRequestType: /);
+        assert.match(refused.message, words);
+      }
       // The same body, beast2 of its type, is answered.
       const body = encodeBeast2For(DatasetFindKeysRequestType)({ queries: [{ key: some('"item-1"'), prefix: none, fields: none, from: none, to: none }] });
       const answered = await send('findKeys=true', BEAST2_CONTENT_TYPE, body);
