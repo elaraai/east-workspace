@@ -127,6 +127,9 @@ const readinessesEqual = equalFor(ArrayType(EditingBatchReadinessType));
 /** Where the zoom stands until the canvas is measured (R42): at the cards' own size, which is Fit — both ends. */
 const OPENS_ZOOMED: ZoomRange = { atFit: true, atLimit: true };
 
+/** The drawn states Find state lists where the author leaves it out of the toolbar (#1885): none. */
+const NO_FINDABLE: readonly FindableState[] = [];
+
 /** Props of {@link EastChakraFlowchart}. */
 export interface EastChakraFlowchartProps {
     /** The payload, decoded. */
@@ -551,8 +554,12 @@ function FlowchartFrame({ value, data, attempt, readAgain, storageKey, words, no
     const codec = useMemo(() => rowCodec(value.states.rowType), [value.states.rowType]);
     const findable = useMemo(() => model.nodes.filter((node) => !node.ghost)
         .map((node): FindableState => ({ key: node.key, label: node.label, dimmed: node.dimmed })), [model.nodes]);
+    // Where the author leaves Find state out of the toolbar (#1885) it seeks no state, drawn or through e3, so nothing of it is
+    // read or asked: the toolbar stands as a Flowchart's with no state to find. The picks Go to issue lands through stand.
+    const searches = value.searchRecords;
     const finder = useFlowchartFind({
-        part: statesPart, read: value.states.read, codec, keys: rowKeys.states, drawn: findable, stored: data.held.states, pick: picks.get("states"),
+        part: searches ? statesPart : undefined, read: value.states.read, codec, keys: rowKeys.states, drawn: searches ? findable : NO_FINDABLE,
+        stored: data.held.states, pick: picks.get("states"),
         dim: value.narrowed.type === "dim", words, onPick: onFound,
     });
     const find = useMemo(() => (finder === undefined ? undefined : pick.search(finder)), [finder, pick]);

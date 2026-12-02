@@ -33,7 +33,11 @@
  * the row can fold, and folds to its icon only once nothing else can, its
  * query and its pick in the popover the icon opens, so the history stays in
  * the row (the shared key search's rule, ruled 26 Oct 2026, "Find folds").
- * Nothing wraps, scrolls or goes to a second row, and on a coarse pointer
+ * A Schematic with nothing to find — its author leaving Find out of the
+ * toolbar (`searchRecords`, #1885) — has no View: its tools fold to their chip
+ * and no further, and the zoom, Fit and the steps keep the row, as the
+ * Flowchart's strip does with no state to find. Nothing wraps, scrolls or goes
+ * to a second row, and on a coarse pointer
  * every control is a 44px target by its halo, the row's height its own.
  *
  * @packageDocumentation
@@ -99,7 +103,7 @@ export interface SchematicToolbarProps {
     readonly links: readonly SchematicLinkChoice[];
     /** Picks a tool, or the link kind Connect draws. */
     readonly onTools: (next: SchematicToolsState) => void;
-    /** Find's source, over the item kinds' keys (`find.ts`); `undefined` with no item kind, which the payload never holds. */
+    /** Find's source, over the item kinds' keys (`find.ts`); `undefined` where the author leaves Find out of the toolbar (#1885). */
     readonly find: KeySearchSource | undefined;
     /** Zooms about the canvas's middle by a factor. */
     readonly onZoom: (factor: number) => void;
@@ -223,7 +227,9 @@ export function useSchematicToolbarItems(props: SchematicToolbarProps): Readonly
         ...(chrome === undefined ? {} : { affordances: chrome.affordances.map((a) => a.type) }),
         ...(chrome?.persist.type === "some" ? { persist: chrome.persist.value.type } : {}),
     });
-    // Find: its box, its icon, then the View popover holding the tools, the zoom, Fit and the steps over its box.
+    // Find: its box, its icon, then the View popover holding the tools, the zoom, Fit and the steps over its box. With
+    // nothing to find there is no View, and nothing folds into one: the tools keep their chip, the zoom and the steps the row.
+    const folds = find !== undefined;
     const seek = useKeySearchToolbarItem(find, {
         rank: SCHEMATIC_RANK.seek, label: words.m.findLabel(),
         compact: { label: words.m.viewLabel(), controls: (close) => <ViewControls props={props} close={close} />, phoneView: true },
@@ -237,11 +243,11 @@ export function useSchematicToolbarItems(props: SchematicToolbarProps): Readonly
             rank: [SCHEMATIC_RANK.labels, SCHEMATIC_RANK.chip, SCHEMATIC_RANK.view],
             bundle: [undefined, undefined, SCHEMATIC_VIEW],
             version: toolsVersion,
-            forms: [<Tools props={props} iconsOnly={false} />, <Tools props={props} iconsOnly />, <ToolChip props={props} />, null],
+            forms: [<Tools props={props} iconsOnly={false} />, <Tools props={props} iconsOnly />, <ToolChip props={props} />, ...(folds ? [null] : [])],
         },
-        { key: "zoom", rank: SCHEMATIC_RANK.view, bundle: SCHEMATIC_VIEW, forms: [<ZoomGroup props={props} />, null] },
+        { key: "zoom", rank: SCHEMATIC_RANK.view, bundle: SCHEMATIC_VIEW, forms: folds ? [<ZoomGroup props={props} />, null] : [<ZoomGroup props={props} />] },
         seek !== undefined && { ...seek, rank: [SCHEMATIC_RANK.seek, SCHEMATIC_RANK.view], bundle: [undefined, SCHEMATIC_VIEW] },
-        selected && { key: "step", rank: SCHEMATIC_RANK.view, bundle: SCHEMATIC_VIEW, forms: [<StepGroup props={props} />, null] },
+        selected && { key: "step", rank: SCHEMATIC_RANK.view, bundle: SCHEMATIC_VIEW, forms: folds ? [<StepGroup props={props} />, null] : [<StepGroup props={props} />] },
         history,
     ];
 }
