@@ -65,16 +65,18 @@ export const BATCH_IN_FLIGHT = 2;
  * waits at most one limit more, for the other request still in flight as the
  * last came back. None of this grows with the items asked.
  *
- * So an item cut off alone waits its gaps ({@link LONE_GAPS_MS}) only in a
- * chain from a small part. From 128 items or more the budget always ends the
- * launch first; from 64 or fewer the item waits its first gap at least, and
- * from 32 or fewer both, its third timeout failing the batch — between those,
- * where in the part it sits decides, a part's first half holding one item
- * more than its second. The next launch asks only what is still missing, in
- * parts no larger than the bound the source then holds — 64 after a chain from
- * a part of 128 or more, and a smaller launch's rest is smaller still — so the
- * part holding the item starts at 64 or fewer, and the item waits its first
- * gap at least.
+ * So an item cut off alone fails its batch itself ({@link LONE_GAPS_MS}) only
+ * in a chain from a small part. From 128 items or more the budget always ends
+ * the launch, the item having waited its first gap at most — which it does
+ * from some places in a part of an odd size up to 253, whose larger half the
+ * bound it taught splits again at no timeout; from 64 or fewer the item waits
+ * its first gap at least, and from 32 or fewer both, its third timeout failing
+ * the batch — between those, where in the part it sits decides, a part's
+ * first half holding one item more than its second. The next launch asks only
+ * what is still missing, in parts no larger than the bound the source then
+ * holds — 64 after a chain from a part of 128 or more, and a smaller launch's
+ * rest is smaller still — so the part holding the item starts at 64 or fewer,
+ * and the item waits its first gap at least.
  */
 export const BATCH_TIMEOUTS = 8;
 
@@ -359,7 +361,8 @@ export class LearnedBounds {
      * One item cut off alone, or a batch of a few dozen, says nothing of how
      * many items a request can hold: a slow stretch of the source, which
      * halving inside its launch deals with. Taught, it would drop a source
-     * that asked 512 a request to 64 for the runtime's life. Half the bound
+     * that asked 512 a request to 64 for as long as the runtime serves its
+     * host. Half the bound
      * teaches, whatever its size, so a source learns on down to the floor
      * through the parts its launches send: parts split near-equal to a bound
      * each hold at least half of it, and the halves of one that timed out at

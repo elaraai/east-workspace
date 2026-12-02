@@ -739,11 +739,13 @@ minutes at 30 s. One stretch slow and the rest answering, the part holding it
 is halved on one slot while the other answers the rest: eight limits in a
 row, four minutes at 30 s, ending on the budget at a part of 4 from 512 (512,
 256, 128, 64, 32, 16, 8 and 4 each timing out once). Either waits at most one
-limit more, for the other request in flight. So a search cut off alone waits
-its gaps only in a chain from a small part: from 128 searches or more the
-budget always ends the launch first; from 64 or fewer it waits the 2 s gap at
-least, from 32 or fewer both, its third timeout failing the batch (between,
-where in the part it sits decides). The next launch asks only the rest, the
+limit more, for the other request in flight. So a search cut off alone fails
+its batch itself only in a chain from a small part: from 128 searches or more
+the budget always ends the launch, the search having waited the 2 s gap at
+most (from some places in a part of an odd size up to 253, whose larger half
+the bound it taught splits again at no timeout); from 64 or fewer it waits the
+2 s gap at least, from 32 or fewer both, its third timeout failing the batch
+(between, where in the part it sits decides). The next launch asks only the rest, the
 part holding that search 64 or fewer — the bound a chain from 128 or more
 teaches, and a smaller launch's rest is smaller still — so it waits its first
 gap at least. Any other failure the client retries as it retries every read.
