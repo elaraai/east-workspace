@@ -208,14 +208,20 @@ export function planNestedUses(reads: readonly PlanNestedRead[], index: PlanNest
  * each time a series crossed the cap — as a hall was opened or closed, or as
  * a scroll brought more of the series' rows into view.
  *
- * A row of a series that shades its values folded keeps what its own heat
- * declares (#1828) — a group's strip, or a heat row's cells: the scale's `min`
- * and `max` where it declares them, its `warnAt` ring and its `format` where
- * it declares one, so an occupancy out of 100 reads `63` on the same depth
- * either side of the cap, ringed at 90, never `62.5` on a scale that moves with
- * the largest value in view. What it leaves out is the shading's own: from 0
- * to the largest, printed compact. A row of any other series, or one that
- * declares no heat of its own, shades as the shading says.
+ * A row of a series that shades its values folded keeps its own heat (#1828)
+ * — a group's strip, or a heat row's cells — and takes the shading's buckets
+ * alone: its scale, its `warnAt` ring, its fold and its `format` as it gives
+ * them, so an occupancy out of 100 reads `63` on the same depth either side of
+ * the cap, ringed at 90, never `62.5` on a scale that moves with the largest
+ * value in view. What it leaves out is left out past the cap as under it: a
+ * `min` or a `max` it does not give is the least or the greatest of its own
+ * buckets, as its renderer resolves it, and with no `format` it prints none —
+ * the shading's `0` and its compact print would paint a row of 40 to 60 out of
+ * 100 at another depth than its own values do. Its buckets are folded already,
+ * one a column: a fold that counts its values adds the buckets' counts up
+ * where a zoom lays several in a column before they are read again, and every
+ * other fold folds them as it folds the values. A row of any other series, or
+ * one that declares no heat of its own, shades as the shading says.
  */
 export const planNestedShaded = East.function([PlanBlocksType, PlanNestedShadingType, SetType(StringType), SetType(StringType)], PlanBlocksType, ($, blocks, shading, booked, folded) => {
     const kindOf = $.const(shadedKind);
@@ -250,7 +256,8 @@ export const planNestedShaded = East.function([PlanBlocksType, PlanNestedShading
                             heat: ($7, own) => { $7.match(own.cells, { heat: ($8, arm) => { $8.assign(declared, some(arm)); } }); },
                         });
                     });
-                    // The shaded buckets, on the scale and in the format it declares, each where it declares one.
+                    // The shaded buckets in its own heat: its scale, its ring and its format as it gives them, what it leaves
+                    // out resolved as under the cap. Its buckets are counted already where its fold counts: added up.
                     const cells = $5.let(heat.unwrap("heat").cells, PlanHeatCellsType);
                     $5.match(declared, {
                         some: ($6, arm) => {
@@ -258,13 +265,9 @@ export const planNestedShaded = East.function([PlanBlocksType, PlanNestedShading
                                 heat: ($7, shaded) => {
                                     $7.assign(cells, East.value(variant("heat", {
                                         cells: shaded.cells,
-                                        scale: {
-                                            min: arm.scale.min.hasTag("some").ifElse(() => arm.scale.min, () => shaded.scale.min),
-                                            max: arm.scale.max.hasTag("some").ifElse(() => arm.scale.max, () => shaded.scale.max),
-                                            warnAt: arm.scale.warnAt,
-                                        },
-                                        fold: shaded.fold,
-                                        format: arm.format.hasTag("some").ifElse(() => arm.format, () => shaded.format),
+                                        scale: arm.scale,
+                                        fold: arm.fold.hasTag("count").ifElse(() => shaded.fold, () => arm.fold),
+                                        format: arm.format,
                                     }), PlanHeatCellsType));
                                 },
                             });

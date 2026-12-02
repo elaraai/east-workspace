@@ -662,6 +662,49 @@ describe("a group's strip is its members' mean, as e3 keeps it (#1438)", () => {
         await waitFor(() => expect(member()).toBeNull());
     });
 
+    test("on a phone, a hall's card waiting on its strip draws the bar across its strip, its body busy, until the strip lands (#1764, #1828)", async () => {
+        // A phone's width: the canvas draws its cards.
+        const realRect = Element.prototype.getBoundingClientRect;
+        Element.prototype.getBoundingClientRect = function () {
+            return { left: 0, top: 0, right: 360, bottom: 600, width: 360, height: 600, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
+        };
+        onTestFinished(() => { Element.prototype.getBoundingClientRect = realRect; });
+        const strips = (request: E3Request) => request.kind === "find" && request.dataset === HALLS && (request.query.get("index") ?? undefined) === HALLS_IN_TIME.name;
+        const read = h.e3.hold(strips);
+        const { container } = await h.mount(hallsPaged(true), { storageKey: "phone" });
+        expect(container.querySelector("[data-plan-narrow]"), "the phone's layout").not.toBeNull();
+        // Each hall's card the Groups tab draws, its strip's body, and whether it waits: busy, the bar across it.
+        const bodies = () => [...container.querySelectorAll<HTMLElement>("[data-plan-groupcard]")].map((card) => card.querySelector<HTMLElement>('[data-plan-cardbody="group"]'));
+        const waits = (body: HTMLElement | null) => body !== null && body.hasAttribute("data-plan-unread") && body.getAttribute("aria-busy") === "true"
+            && body.querySelector(":scope > [data-loading-bar]") !== null;
+        await read.holding;
+        await settle();
+        // Its halls' tab: a page that opened before its rows landed opens on its rows.
+        const tab = await waitFor(() => {
+            const groups = container.querySelector<HTMLElement>("[data-plan-tab='groups']");
+            expect(groups).not.toBeNull();
+            return groups!;
+        }, { timeout: 10_000 });
+        fireEvent.click(tab);
+        // The strips' read held on the wire: every card drawn has its strip's body, at its height, waiting — never a card
+        // that grows as its strip lands.
+        await waitFor(() => {
+            expect(bodies().length).toBeGreaterThan(0);
+            expect(bodies().map(waits)).toEqual(bodies().map(() => true));
+        }, { timeout: 10_000 });
+        const held = bodies().length;
+        read.release();
+        await settle();
+        await waitFor(() => expect(bodies().map(waits)).toEqual(bodies().map(() => false)));
+        // Landed, each card draws its strip in the same body, and waits on nothing.
+        expect(bodies().length).toBe(held);
+        for (const body of bodies()) {
+            expect(body!.hasAttribute("data-plan-unread")).toBe(false);
+            expect(body!.getAttribute("aria-busy")).toBeNull();
+            expect(body!.querySelector("[data-loading-bar]")).toBeNull();
+        }
+    });
+
     test("an open hall reads each member's load, one range a member, and draws what its members read whole draw", async () => {
         onTestFinished(emulateWindowScroll());
         const { container } = await h.mount(hallsPaged(false));

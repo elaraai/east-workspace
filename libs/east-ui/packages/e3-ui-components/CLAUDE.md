@@ -2160,16 +2160,19 @@ window through the seam with what it read:
   itself, as it does for event kinds past the cap (#1799, above): the rows
   shade there. Where the axis offers none, the rows are hatched, and the
   frame's one line says there are too many items to show
-  (`data-plan-banner="over"`). A row shaded stays the row it was (#1828,
-  e3-ui's `planNestedShaded`): a group's band keeps its height, its name and
-  its count, the shading its strip's cells — a heat row in its place stood
-  taller than the band, so every row of the view moved each time a series
-  crossed the cap, as a hall was opened or a scroll brought more of its rows
-  into view. And a row of a series that shades its values folded keeps what its
-  own heat declares: the scale's `min` and `max`, its `warnAt` ring and its
-  `format`, so an occupancy out of 100 reads the same number on the same depth
-  either side of the cap; what it leaves out is the shading's own, from 0 to
-  the series' largest value held, printed compact.
+  (`data-plan-banner="over"`). A group's row shaded stays its group's (#1828,
+  e3-ui's `planNestedShaded`): its band keeps its height, its name and its
+  count, the shading its strip's cells — a heat row in its place stood taller
+  than the band, so every row of the view moved each time a series crossed the
+  cap, as a hall was opened or a scroll brought more of its rows into view. A
+  row of any other kind still draws as a one-line heat row past the cap, so a
+  table of several lines, a row of lanes or a chart is another height there.
+  And a row of a series that shades its values folded — a group's strip, a
+  heat row — keeps its own heat and takes the shading's buckets alone: its
+  scale, its `warnAt` ring, its fold and its `format` as it gives them, so an
+  occupancy out of 100 reads the same number on the same depth either side of
+  the cap; what it leaves out is resolved past the cap as under it, by its own
+  buckets. On a phone its card waits on its strip as the canvas's band does.
 - **What it hands on.** The cells, encoded as the binding's fill takes them;
   the shading; each parent's subtotals by row key, which `derivePlan` draws in
   place of its children's, unfolded; a version the canvas's paged source names
