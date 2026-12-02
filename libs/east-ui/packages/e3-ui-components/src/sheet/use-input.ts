@@ -23,7 +23,7 @@ import type { SheetDecode } from "./use-decode.js";
 import type { SheetSession } from "./use-session.js";
 import type { SheetBody } from "./use-body.js";
 import type { SheetMachine } from "./use-machine.js";
-import type { SheetEffects } from "./use-effects.js";
+import { searchesIn, type SheetEffects } from "./use-effects.js";
 import type { SheetGestures } from "./use-gestures.js";
 
 /** Where a press was: the box of what it pressed, on the page, as the press found it. */
@@ -77,7 +77,7 @@ export function useSheetInput(sheetDecode: SheetDecode, sheetSession: SheetSessi
     const { dispatchStore, setBarClosedAt, store } = sheetSession;
     const { body, cellAt, rowAt, rowSpace } = sheetBody;
     const { clearJump, ctxRef, dispatch, uiRef, viewportRef } = sheetMachine;
-    const { jumpBy, ringMoves, seekIntent } = sheetEffects;
+    const { jumpBy, ringMoves, seekIntent, toolbarRef } = sheetEffects;
     const { onHistoryAction, onInsert } = sheetGestures;
     // ── Controlled selection (§3.14) ──────────────────────────────────────
     const controlledRowId = selection !== undefined ? getSomeorUndefined(selection.rowId) : undefined;
@@ -232,7 +232,10 @@ export function useSheetInput(sheetDecode: SheetDecode, sheetSession: SheetSessi
         }
         const handled = ["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown", "Tab", "Enter", "F2", "Escape", "Backspace", "Delete"];
         const printable = e.key.length === 1 && !meta && !e.altKey;
-        const toSearch = meta && (e.key === "/" || e.key === "f");
+        // ⌘F and ⌘/ are the grid's only where its toolbar holds somewhere for them, as it is laid out now — the key search,
+        // else the rail's box. Where it holds neither — Search Records left out (#1889), and no box in the row — they are
+        // the browser's: its own find.
+        const toSearch = meta && (e.key === "/" || e.key === "f") && searchesIn(toolbarRef.current);
         if (!handled.includes(e.key) && !printable && !toSearch) return;
         // A Tab the sheet has no use for — the ring on the row's last column
         // (⇧: its first), nothing pending — is the browser's (#860): focus
@@ -249,7 +252,7 @@ export function useSheetInput(sheetDecode: SheetDecode, sheetSession: SheetSessi
             && sheetReducer(uiRef.current, event, ctxRef.current).effects.some((fx) => fx.t === "seek.step" || fx.t === "seek.edge");
         ringGesture(seeks);
         dispatch(event);
-    }, [dispatch, store.ui.edit, store.ui.sel.r, store.ui.sel.c, store.ui.selEnd, store.ui.ringless, columns, onHistoryAction, onInsert, ringGesture, phoneFrame, slotPx, pagerColumns, phoneColumns, ctxRef, seekIntent, uiRef, viewportRef]);
+    }, [dispatch, store.ui.edit, store.ui.sel.r, store.ui.sel.c, store.ui.selEnd, store.ui.ringless, columns, onHistoryAction, onInsert, ringGesture, phoneFrame, slotPx, pagerColumns, phoneColumns, ctxRef, seekIntent, toolbarRef, uiRef, viewportRef]);
     // A band never copies (G9): a whole-group selection copies its lines.
     const isBandRow = useCallback((r: number) => { const k = rowAt(r)?.kind; return k === "group"; }, [rowAt]);
     const onCopy = useCallback((e: ClipboardEvent<HTMLDivElement>) => {

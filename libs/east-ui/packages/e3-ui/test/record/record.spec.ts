@@ -385,6 +385,9 @@ describe("<Record> refuses", () => {
         assert.throws(() => Record.Payload({ record: Record.bind(ex.recordCrew), columns, registers, templates: [] }), /Record: takes no `templates`/);
         assert.throws(() => Record.Payload({ record: Record.bind(ex.recordCrew), columns, registers, narrow: { pin: "forklift" } }),
             /Record: takes no `narrow` — a Record pins its title column on a phone/);
+        // @ts-expect-error — nor do its props offer it, as they offer none of the Sheet's props it has no use for (#1889)
+        assert.throws(() => Record({ record: Record.bind(ex.recordCrew), columns, registers, searchRecords: false }),
+            /Record: takes no `searchRecords` — a Record's toolbar holds no Search Records/);
     });
 
     test("a column group naming no column, holding none, out of order, or overlapping another", () => {

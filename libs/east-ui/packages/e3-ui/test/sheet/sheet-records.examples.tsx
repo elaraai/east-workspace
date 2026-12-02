@@ -141,3 +141,44 @@ export const sheetRecordIndexesMobile = example({
     )),
     inputs: [],
 });
+
+/**
+ * The work orders sheet of `sheetRecordIndexes` with Search Records left out
+ * of its toolbar (#1889): `searchRecords={false}`, so the work orders are
+ * found through the rail alone — its fields, its presets and its search by
+ * Job. The toolbar holds no box at any width, a phone's included, the sheet
+ * asks e3 nothing of one, and every other item stands where it stands on a
+ * sheet whose rows cannot be searched: the views' chip, which folds last into
+ * the search's popover, stays in the row. Left out, `searchRecords` is on; an
+ * expression the app's data drives may say it.
+ */
+export const sheetNoSearchRecords = example({
+    keywords: [
+        "Sheet", "searchRecords", "Search Records", "key search", "toolbar", "leave out", "hide", "rows source", "Slice", "Slice.bindRecords",
+        "rail", "Data.bindPaged", "Record", "Record.bind", "record", "work orders",
+    ],
+    description: "The work orders sheet of sheetRecordIndexes with Search Records left out of its toolbar — searchRecords={false} — so the work orders are found through the rail alone, its fields, presets and search by Job: no box at any width, a phone's included, nothing of it asked of e3, and every other item of the toolbar where it stands on a sheet whose rows cannot be searched, the views' chip kept in the row; left out, searchRecords is on, and an expression the app's data drives may say it",
+    fn: East.function([], UIComponentType, (_$) => (
+        <Reactive>{($) => {
+            // The work orders' record, which the sheet is handed beside its rail and saves through.
+            const record = $.let(Record.bind(indexedWorkOrders));
+            // The rail of sheetRecordIndexes: its `rows` source narrows the work orders, and the sheet draws the narrowing over the record's rows.
+            const slice = $.let(Slice.bindRecords("ex.sheetNoSearchRecords", {
+                rows: {
+                    source: Data.bindPaged(indexedWorkOrders, { indexes: ["by_status_due", "by_due", "by_job", "by_quantity", "by_urgent", "by_tag"] }),
+                    fields: { status: { label: "Status", hints: ["Ready", "Scheduled", "Done"] }, due: { label: "Due" }, job: { label: "Job" }, quantity: { label: "Quantity" }, urgent: { label: "Urgent" }, tags: { label: "Tag", hints: ["Production", "Dispatch"] } },
+                    range: "due", search: ["job"], initial: { status: ["Ready"] },
+                },
+            }, { presets: [{ id: "ready", name: "Ready", where: { rows: { status: ["Ready"] } } }, { id: "urgent", name: "Urgent", where: { rows: { urgent: [true] } } }] }));
+            const views = $.let(State.bind([ArrayType(Sheet.Types.RecordView)], "ex.sheetNoSearchRecords.views", []));
+            return <Box width="100%" height="760px">
+                <Sheet name="sheetNoSearchRecords" slice={{ slice }} views={views}
+                    // No Search Records in the toolbar: the rail alone finds the work orders.
+                    searchRecords={false}
+                    columns={{ reference: Sheet.column.text(IndexedWork, { header: "Reference", width: "136px" }), job: Sheet.column.text(IndexedWork, { header: "Job", width: "180px" }), status: Sheet.column.text(IndexedWork, { header: "Status", width: "120px" }), due: Sheet.column.date(IndexedWork, { header: "Due", width: "144px" }), quantity: Sheet.column.integer(IndexedWork, { header: "Quantity", width: "112px" }) }}
+                    record={record} edits={{ insertRows: false }} />
+            </Box>;
+        }}</Reactive>
+    )),
+    inputs: [],
+});

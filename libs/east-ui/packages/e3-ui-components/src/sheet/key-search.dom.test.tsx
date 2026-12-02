@@ -7,8 +7,11 @@
  * toolbar item over the source's `seek` — its box, folded to its icon on a row
  * short of room — and ⌘F and ⌘/ in the grid reach it in either form: the box,
  * its text selected; folded, the box in its popover, opened, the focus in it.
- * jsdom lays nothing out, so the row's width and the item's are stubbed from
- * the form it shows: the box 200px, the icon 44.
+ * The grid takes the keys from the browser only where they go somewhere: with
+ * Search Records left out (#1889) its row holds no box, and they are the
+ * browser's, its own find. jsdom lays nothing out, so the row's width and the
+ * item's are stubbed from the form it shows: the box 200px, the icon 44; and
+ * the frame's, where a test sets it.
  */
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
@@ -26,19 +29,22 @@ import { boundFrame } from "./frame.test-utils.js";
 class ResizeObserverStub { observe() {} unobserve() {} disconnect() {} }
 (globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= ResizeObserverStub;
 
-/** The stubbed layout: the toolbar row's width. */
+/** The stubbed layout: the toolbar row's width, and the frame's — jsdom's own, 0, unless a test sets it. */
 const row = { px: 0 };
+const frame = { px: 0 };
 
 let restoreFrame: () => void = () => {};
 let restoreRect: () => void = () => {};
 beforeEach(() => {
     initializeStore(new UIStore());
     restoreFrame = boundFrame(2000);
+    frame.px = 0;
     const measured = Element.prototype.getBoundingClientRect;
     Element.prototype.getBoundingClientRect = function (this: Element) {
         const width = this.hasAttribute("data-toolbar") ? row.px
             : this.getAttribute("data-toolbar-item") === "seek" ? (this.querySelector('[data-key-search="icon"]') !== null ? 44 : 200)
-                : undefined;
+                : this.hasAttribute("data-builder-frame") && frame.px > 0 ? frame.px
+                    : undefined;
         if (width === undefined) return measured.call(this);
         return { x: 0, y: 0, left: 0, top: 0, width, height: 30, right: width, bottom: 30, toJSON() { return {}; } } as DOMRect;
     };
@@ -78,19 +84,27 @@ const program = East.function([], SheetPayloadType, ($) => {
     return Sheet.Payload({ data, columns: { task: Sheet.column.text(Job) } });
 }).toIR().compile(StateImpl);
 
-/** The sheet in a toolbar row `px` wide, once its rows are in. */
-async function mount(px: number) {
+/** The same sheet with Search Records left out of its toolbar (#1889): its row holds no box. */
+const unsearched = East.function([], SheetPayloadType, ($) => {
+    const data = $.const(SOURCE, Paged.Types.PinnedSource(JobsByKey));
+    return Sheet.Payload({ data, columns: { task: Sheet.column.text(Job) }, searchRecords: false });
+}).toIR().compile(StateImpl);
+
+/** The sheet — Search Records in its toolbar unless `compiled` leaves it out — in a toolbar row `px` wide, once its rows are in. */
+async function mount(px: number, compiled = program) {
     row.px = px;
-    const ui = render(<ChakraProvider value={system}><EastChakraSheet value={program()} storageKey="key-search" /></ChakraProvider>);
+    const ui = render(<ChakraProvider value={system}><EastChakraSheet value={compiled()} storageKey="key-search" /></ChakraProvider>);
     await waitFor(() => expect(ui.container.querySelectorAll('[data-slot="row"][data-row-id]')).toHaveLength(2));
     const seek = () => ui.container.querySelector<HTMLElement>('[data-builder-frame] [data-frame-slot="toolbar"] [data-toolbar-item="seek"]');
     const card = () => ui.container.querySelector<HTMLElement>("[data-sheet-card]")!;
-    /** A key pressed in the grid, ⌘ held. */
+    /** A key pressed in the grid, ⌘ held: whether the browser keeps it — its default not prevented. */
     const command = async (key: string) => {
         card().focus();
-        await act(async () => { fireEvent.keyDown(card(), { key, metaKey: true }); });
+        let browsers = true;
+        await act(async () => { browsers = fireEvent.keyDown(card(), { key, metaKey: true }); });
+        return browsers;
     };
-    return { ...ui, seek, command };
+    return { ...ui, seek, card, command };
 }
 
 /** The box in the key search's popover, once it is open. */
@@ -105,14 +119,14 @@ test("folded to its icon on a row short of room, the key search opens in its pop
     await waitFor(() => expect(ui.seek()?.getAttribute("data-toolbar-form")).toBe("1"));
     const icon = ui.seek()!.querySelector<HTMLElement>('[data-key-search="icon"]')!;
     expect(icon.getAttribute("aria-label")).toBe("Search Records");
-    await ui.command("f");
+    expect(await ui.command("f"), "the grid takes ⌘F from the browser").toBe(false);
     const box = await popoverBox();
     await waitFor(() => expect(document.activeElement).toBe(box));
     expect(icon.getAttribute("data-state")).toBe("open");
     // Closed again, ⌘/ opens it.
     await act(async () => { fireEvent.click(icon); });
     await waitFor(() => expect(icon.getAttribute("data-state")).toBe("closed"));
-    await ui.command("/");
+    expect(await ui.command("/"), "the grid takes ⌘/ from the browser").toBe(false);
     const again = await popoverBox();
     await waitFor(() => expect(document.activeElement).toBe(again));
     expect(icon.getAttribute("data-state")).toBe("open");
@@ -124,7 +138,31 @@ test("in its box on a row with room, ⌘F puts the focus in it, its text selecte
     const input = ui.seek()!.querySelector<HTMLInputElement>("input")!;
     await act(async () => { fireEvent.change(input, { target: { value: "J-0" } }); });
     input.blur();
-    await ui.command("f");
+    expect(await ui.command("f"), "the grid takes ⌘F from the browser").toBe(false);
     expect(document.activeElement).toBe(input);
     expect([input.selectionStart, input.selectionEnd]).toEqual([0, 3]);
+});
+
+test("with Search Records left out its row holds no box, and ⌘F and ⌘/ are the browser's, its own find — on a row with room, one short of it, and a phone's (#1889)", async () => {
+    for (const [name, px, framePx] of [["a row with room", 1000, 0], ["a row short of room", 100, 0], ["a phone's", 100, 390]] as const) {
+        frame.px = framePx;
+        const ui = await mount(px, unsearched);
+        expect(ui.container.querySelector("[data-builder-frame][data-phone]") !== null, `${name}: a phone's frame or not`).toBe(framePx > 0);
+        expect(ui.seek(), `${name}: no Search Records`).toBeNull();
+        expect(ui.container.querySelector('[data-frame-slot="toolbar"] input'), `${name}: no box in the row`).toBeNull();
+        for (const key of ["f", "/"]) {
+            expect(await ui.command(key), `${name}: the browser keeps ⌘${key}`).toBe(true);
+            expect(document.activeElement, `${name}: the focus stays in the grid on ⌘${key}`).toBe(ui.card());
+        }
+        cleanup();
+    }
+});
+
+test("with Search Records, on a phone too, the grid takes ⌘F from the browser, and the focus goes to its box (#1889)", async () => {
+    frame.px = 390;
+    const ui = await mount(100);
+    expect(ui.container.querySelector("[data-builder-frame][data-phone]")).not.toBeNull();
+    expect(await ui.command("f"), "the grid takes ⌘F from the browser").toBe(false);
+    const box = await popoverBox();
+    await waitFor(() => expect(document.activeElement).toBe(box));
 });

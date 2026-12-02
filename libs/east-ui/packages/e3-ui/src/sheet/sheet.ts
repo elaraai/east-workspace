@@ -36,8 +36,8 @@
  * its rows, its narrowing's chrome and its session ({@link SheetRootType}) —
  * beside the templates' cards and seeds, the library's tabs, each source's
  * narrowed keys, the inspector's pane, the record's history, whether its
- * Autosave begins on, and the sheet's name. The `Sheet` renderer in
- * `@elaraai/e3-ui-components` draws it.
+ * Autosave begins on, whether its toolbar holds Search Records, and the
+ * sheet's name. The `Sheet` renderer in `@elaraai/e3-ui-components` draws it.
  *
  * @packageDocumentation
  */
@@ -188,6 +188,7 @@ export const SheetVocabularyType = StructType({
  * @property missing - With `entry`, the entry's key while the record does not hold it: what the frame's banner names
  * @property vocabulary - The app's words for what the sheet draws of its own (#1516)
  * @property autosave - Whether its Autosave begins on
+ * @property searchRecords - Whether its toolbar holds Search Records (#1889): off, no key search, over its `rows` source or over rows paged from `record` or `data`
  * @property name - Names the sheet, when a surface holds two
  */
 export const SheetPayloadType = StructType({
@@ -201,6 +202,7 @@ export const SheetPayloadType = StructType({
     missing: OptionType(StringType),
     vocabulary: SheetVocabularyType,
     autosave: BooleanType,
+    searchRecords: BooleanType,
     name: OptionType(StringType),
 });
 
@@ -380,6 +382,15 @@ export interface SheetCommon<L extends StructType, G extends StructType = never>
      * set and the sheet, and stands over it.
      */
     autosave?: SubtypeExprOrValue<BooleanType>;
+    /**
+     * Whether the toolbar holds Search Records, the box that finds a row by its key — of the slice's `rows` source, or of
+     * rows paged from `record` (`window`) or `data` (`Data.bindPaged`, its `seek`); on by default (#1889). Off, the
+     * toolbar holds no key search over any of them: no box is drawn at any width, a phone's included, and nothing of a
+     * search is read or asked of e3, every other item of the toolbar standing where it stands on a sheet with no rows to
+     * search — the views' chip, which folds last into the search's popover, stays in the row. Go to issue, the pager and
+     * the rail are not the search's, and stay. A literal, or an expression data drives.
+     */
+    searchRecords?: SubtypeExprOrValue<BooleanType>;
     /** Names the sheet — needed only when one surface holds two. */
     name?: string;
 }
@@ -408,6 +419,7 @@ type SheetAnyProps = {
     views?: unknown;
     vocabulary?: SheetVocabularyProp;
     autosave?: SubtypeExprOrValue<BooleanType>;
+    searchRecords?: SubtypeExprOrValue<BooleanType>;
     name?: string;
     readOnly?: SubtypeExprOrValue<BooleanType> | boolean;
     newRow?: unknown;
@@ -430,7 +442,8 @@ const NarrowedType = DictType(StringType, RowSourceType(ArrayType(StringType)));
  * `Sheet` carrier — for the tests and the renderer's fixtures, which read it
  * whole: the sheet over its rows, its templates, its library's tabs, each
  * source's narrowed keys, its inspector pane, the record's history, the
- * missing entry's key, whether its Autosave begins on and the sheet's name.
+ * missing entry's key, whether its Autosave begins on, whether its toolbar
+ * holds Search Records and the sheet's name.
  *
  * @param props - The sheet's props, as `<Sheet>` takes them
  * @param internal - What only e3-ui's own builders pass: `recordKinds`, for `<Record>`'s columns, and `onTick`, its app's function over the ticked rows' keys
@@ -440,7 +453,7 @@ const NarrowedType = DictType(StringType, RowSourceType(ArrayType(StringType)));
  */
 export function createSheetPayload(props: { columns: unknown } & { [prop: string]: unknown }, internal: { recordKinds?: boolean; onTick?: unknown } = {}): ExprType<SheetPayloadType> {
     const recordKinds = internal.recordKinds === true ? { recordKinds: true, ...(internal.onTick !== undefined ? { onTick: internal.onTick } : {}) } : {};
-    const { record, entry, window, data, columns, slice, templates, library, fields, groupFields, inspector, optimise, views, vocabulary, autosave, name, keyField, rowKey, ...sheet } = props as SheetAnyProps;
+    const { record, entry, window, data, columns, slice, templates, library, fields, groupFields, inspector, optimise, views, vocabulary, autosave, searchRecords, name, keyField, rowKey, ...sheet } = props as SheetAnyProps;
     const words = sheetVocabulary(vocabulary);
     // The narrowing's props #1345 retired, refused by name for an app that still passes them.
     if (slice instanceof Expr || (slice !== undefined && (typeof slice !== "object" || slice === null || !("slice" in slice)))) {
@@ -546,7 +559,7 @@ export function createSheetPayload(props: { columns: unknown } & { [prop: string
         // is handed. A sheet handed none has no draft to send, and the host's own Save is named in the refusal.
         const own = "onApply" in sheet ? "onApply" as const : "onUpdate" in sheet ? "onUpdate" as const : undefined;
         const parts = {
-            templates: checked, library, sources: sources.names, narrowed, fields, groupFields, inspector, optimise, vocabulary: words, autosave, name,
+            templates: checked, library, sources: sources.names, narrowed, fields, groupFields, inspector, optimise, vocabulary: words, autosave, searchRecords, name,
             newRow: sheet.newRow, newGroup: sheet.newGroup, saves: undefined as SheetSaves | undefined, own,
         };
         if (pagesRows) {
@@ -607,7 +620,7 @@ export function createSheetPayload(props: { columns: unknown } & { [prop: string
 /** A `rows` source's part of the slice, as the sheet names the session over the rows its page holds by it: its record's identity. */
 type RecordRowsPart = ExprType<StructType<{ sourceId: StringType }>>;
 
-/** The payload around a built sheet: its templates, its library, each source's narrowed keys, its inspector pane, its history, whether its Autosave begins on and its name. */
+/** The payload around a built sheet: its templates, its library, each source's narrowed keys, its inspector pane, its history, whether its Autosave begins on, whether its toolbar holds Search Records and its name. */
 function payloadOf(built: SheetBuild, parts: {
     templates: readonly SheetTemplatesList[];
     library: SheetAnyProps["library"];
@@ -619,6 +632,7 @@ function payloadOf(built: SheetBuild, parts: {
     optimise: unknown;
     vocabulary: ValueTypeOf<typeof SheetVocabularyType>;
     autosave: SubtypeExprOrValue<BooleanType> | undefined;
+    searchRecords: SubtypeExprOrValue<BooleanType> | undefined;
     name: string | undefined;
     newRow: unknown;
     newGroup: unknown;
@@ -640,6 +654,7 @@ function payloadOf(built: SheetBuild, parts: {
         missing: parts.missing,
         vocabulary: parts.vocabulary,
         autosave: parts.autosave ?? false,
+        searchRecords: parts.searchRecords ?? true,
         name: parts.name === undefined ? none : some(parts.name),
     }, SheetPayloadType);
 }
