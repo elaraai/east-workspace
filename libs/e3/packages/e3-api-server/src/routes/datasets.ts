@@ -24,6 +24,7 @@ import {
 import { placeDatasetRuns, withinDatasetRuns } from '../handlers/dataset-place.js';
 import type { KeySearchQuery } from '../handlers/key-search.js';
 import { pageError } from '../handlers/dataset-reads.js';
+import { keepDecodedSegments } from '../handlers/segments.js';
 import { batchReadsNamed, datasetPathOf } from './dataset-path.js';
 
 /** Options for {@link createDatasetRoutes}. */
@@ -37,6 +38,13 @@ export interface DatasetRouteOptions {
    *  cache between it and the server as well, for a host whose data any
    *  caller may read. */
   cache?: PinnedCache;
+  /** The weight of walked segments the routes' backend keeps between
+   *  requests, in bytes ({@link keepDecodedSegments}): about the memory they
+   *  take. Unset, the backend's segments share 64 MiB with every other
+   *  backend's given none (`DECODED_SEGMENTS_MAX_WEIGHT`). A host with memory
+   *  to spare gives one that holds the segments its views' reads land in, so a
+   *  view read again walks none of them. */
+  keptSegmentsBytes?: number;
 }
 
 /** Parses an integer query param; `undefined` when absent, `NaN` when
@@ -46,12 +54,34 @@ function intParam(value: string | undefined): number | undefined {
   return Number(value);
 }
 
+/**
+ * Dataset routes, mounted at `/api/repos/:repo/workspaces/:ws/datasets`.
+ *
+ * @example
+ * ```ts
+ * // Mounted after the transfer routes, at the same prefix; the backend keeps 2 GiB of walked segments
+ * app.route('/api/repos/:repo/workspaces/:ws/datasets', createDatasetRoutes(storage, getRepoPath, transferBackend, {
+ *   keptSegmentsBytes: 2 * 1024 ** 3,
+ * }));
+ * // … and lets them go once the host is done with the backend: releaseDecodedSegments(storage)
+ * ```
+ *
+ * @param storage - Storage backend
+ * @param getRepoPath - A repository's identifier from its name
+ * @param transferBackend - Where a large value's download is staged
+ * @param options - The host's page budget, who may keep a pinned answer, and
+ *   the weight of walked segments its backend keeps
+ * @returns The routes
+ * @throws {RangeError} When `keptSegmentsBytes` is not a positive whole number
+ *   of bytes
+ */
 export function createDatasetRoutes(
   storage: StorageBackend,
   getRepoPath: (repo: string) => string,
   transferBackend?: TransferBackend,
   options?: DatasetRouteOptions,
 ) {
+  if (options?.keptSegmentsBytes !== undefined) keepDecodedSegments(storage, options.keptSegmentsBytes);
   const app = new Hono();
 
   // GET /api/repos/:repo/workspaces/:ws/datasets - List root fields
