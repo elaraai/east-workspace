@@ -272,7 +272,11 @@ export interface EastChakraPlanProps {
     optimise?: ValueTypeOf<typeof FuncBindingType> | undefined;
     /** Whether the Plan's Autosave begins on — the payload carries its author's word; left out, off. */
     autosave?: boolean | undefined;
-    /** Whether the toolbar holds Search Records over the `rows` source (#1885) — the payload carries its author's word; left out, on. */
+    /**
+     * Whether the toolbar holds Search Records (#1885) — the payload carries its author's word; left out, on. Off, the
+     * toolbar holds no key search, over the `rows` source or over rows paged straight from `data`; the seeks the canvas
+     * makes itself stay.
+     */
     searchRecords?: boolean | undefined;
     /** The link kinds (#1541, U10), whose links the canvas draws beside the root's own — the payload carries them; none, a Plan with none. */
     linkKinds?: PlanLinkKinds | undefined;

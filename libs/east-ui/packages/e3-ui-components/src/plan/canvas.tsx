@@ -390,9 +390,9 @@ export interface PlanCanvasArgs {
     /** Whether the Plan's Autosave begins on, as its author says: its one history's choice begins there. */
     autosave?: boolean | undefined;
     /**
-     * Whether the toolbar holds Search Records over the `rows` source, as its author says (#1885): off, it seeks nothing,
-     * reads nothing of what hides a row and asks e3 nothing, as a Plan whose rows are not the rail's; the canvas's own
-     * key search over rows paged straight from `data` (`seek`) is not Search Records, and stays.
+     * Whether the toolbar holds Search Records, as its author says (#1885): off, the toolbar holds no key search, over
+     * the `rows` source or over rows paged straight from `data` (`seek`) — it seeks nothing, reads nothing of what hides
+     * a row and asks e3 nothing. The seeks the canvas makes itself stay.
      */
     searchRecords?: boolean | undefined;
     /**
@@ -990,7 +990,10 @@ export function usePlanCanvas({
     // event kinds' rows again, a draft — move neither, so the search stands.
     // The source of the rows the canvas pages — its `rows` source — keeps its own Search Records, navigation over its
     // whole record (#1513, `find.ts`): the rail narrows, never the key search, and a pick clears what hides its row.
-    const seekable = rowsPart === undefined && data.rows.type !== "inline" && data.rows.value.seek.type === "some";
+    // Its author leaving Search Records out (#1885) leaves the toolbar no key search at all, over the `rows` source or
+    // over rows paged straight from `data`: nothing is handed to the chrome as `search`. The seeks the canvas makes
+    // itself — Go to issue, a row revealed, a card's row read by its key — are the controller's, and stay.
+    const seekable = searchRecords && rowsPart === undefined && data.rows.type !== "inline" && data.rows.value.seek.type === "some";
     const sourceId = data.rows.type !== "inline" ? data.rows.value.id : "";
     // A pick in it hands the keyboard to the canvas (#1398): the row it brings in takes the focus — the grid's one stop,
     // its ring — once the box has let the keyboard go (below); a step leaves it in the box.
@@ -1002,8 +1005,7 @@ export function usePlanCanvas({
     const seekSearch = useMemo<PlanSearch | undefined>(
         () => (seekable ? { ...picking, keyType: planRowKeys(hostData.rowsKeyType).keyType, resetKey: sourceId, requery: seek.again } : undefined),
         [seekable, picking, hostData.rowsKeyType, sourceId, seek.again]);
-    // Its author leaving Search Records out of the toolbar (#1885) leaves it a Plan whose rows are not the rail's: no
-    // source sought, none of its rows asked what hides them.
+    // Left out (#1885), the `rows` source is sought for nothing, and none of its rows asked what hides them.
     const findsRows = useMemo(
         () => (searchRecords && data.rows.type !== "inline" ? planPart(slices, ROWS_SOURCE) : undefined),
         [searchRecords, data.rows.type, slices]);

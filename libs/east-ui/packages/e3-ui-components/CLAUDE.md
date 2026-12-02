@@ -654,12 +654,18 @@ of it is read or asked of e3. The row is then what it is with nothing to
 search: its other items in their order and the ladder's and the floor's steps
 as with the box, less the box's own and those that would fold into its View —
 the Schematic's tools and zoom, the Flowchart's orientation and zoom keep
-their places. Issues' Go to issue is not the search's, nor the Plan's own
-key search over rows paged straight from `data`: both stay. Every builder runs
-the three checks of `shared/search-left-out.test-utils.ts` in its own
-`search-records.dom.test.tsx` (the Plan's `plan/frame/plan-search-records.dom.test.tsx`),
-on e3, at a desktop's width, the row's floor and a phone's, each proved to
-fail with the builder's gate taken out.
+their places. Off, the Plan's toolbar holds no key search, over its rail's
+`rows` source or over rows paged straight from `data`: `usePlanCanvas` hands
+the chrome no `search` (its `seek` box is made only where `searchRecords` is
+on), and the toolbar has no branch of its own. The seeks a builder makes
+itself, through no box, stay: Issues' Go to issue, and the Plan's row revealed
+and a card's row read by its key (the controller's). Every builder runs the
+three checks of
+`shared/search-left-out.test-utils.ts` in its own `search-records.dom.test.tsx`
+(the Plan's `plan/frame/plan-search-records.dom.test.tsx`, over its rail's
+`rows` source and over rows paged from `data`), on e3, at a desktop's width,
+the row's floor and a phone's, each proved to fail with the builder's gate
+taken out.
 
 Calendar preserves overlap `[from, to)`, including carry-in events, whole-window
 spans, overnight/multi-day events and instants at the lower boundary, once by
