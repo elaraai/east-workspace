@@ -8,7 +8,8 @@
  * seam that joins them in (#1541), and the Plan's own `rows`
  * leave the canvas here — a hand-built row and the rows under it by its key,
  * the one step of its id's path, and a `Plan.over` series' rows, its nested
- * series' with them, by the keys they carry. `data`'s series hide through
+ * series' with them, by the keys they carry — and so leave the levels the
+ * toolbar's stepper counts (#1853). `data`'s series hide through
  * their pick, in the Reactive that lays them out, the frame keeping what the
  * tab switches of them under the pick's key. An event kind hidden there
  * is no part of what the canvas shows, so it is in none of its figures — the
@@ -20,7 +21,7 @@
 
 import { StringType, equalFor, type ValueTypeOf } from "@elaraai/east";
 import type { PlanLibrarySeriesType } from "@elaraai/e3-ui/internal";
-import type { PlanRowId } from "../model.js";
+import type { PlanRowId, PlanRowValue } from "../model.js";
 
 /** The Series tab on the wire, decoded. */
 export type PlanSeriesTabValue = ValueTypeOf<typeof PlanLibrarySeriesType>;
@@ -80,6 +81,27 @@ export function rowsHiddenOf(tab: PlanSeriesTabValue, hidden: readonly string[])
     return rows.size === 0 && series.size === 0 ? undefined : { rows, series };
 }
 
+/** Whether two sets hold the same keys. */
+function sameKeys(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+    if (a.size !== b.size) return false;
+    for (const key of a) if (!b.has(key)) return false;
+    return true;
+}
+
+/**
+ * Whether two readings of what a viewer hides of the Plan's own rows hide the same rows. The tab's ids give a new
+ * reading whenever any of them is switched — an event kind's, a measure's — and one that hides the same rows is no
+ * change to the canvas: it draws the rows it drew, and its levels are the ones it had (#1853).
+ *
+ * @param a - One reading; `undefined` for none hidden
+ * @param b - The other
+ * @returns Whether they hide the same rows
+ */
+export function sameRowsHidden(a: PlanRowsHidden | undefined, b: PlanRowsHidden | undefined): boolean {
+    if (a === undefined || b === undefined) return a === b;
+    return a === b || (sameKeys(a.rows, b.rows) && sameKeys(a.series, b.series));
+}
+
 /**
  * Whether a viewer hides a row of the canvas: a hand-built row's — its id's
  * series empty — by its key, else by its series' key.
@@ -92,4 +114,27 @@ export function hidesRow(hidden: PlanRowsHidden, id: PlanRowId): boolean {
     const at = id.value;
     if (at.series.length === 0) return at.path.length > 0 && hidden.rows.has(at.path[0]!);
     return hidden.series.has(at.series);
+}
+
+/** Each rows array's rows drawn, under what the viewer hid as they were last asked for. */
+const drawnCache = new WeakMap<readonly PlanRowValue[], { readonly hidden: PlanRowsHidden; readonly drawn: readonly PlanRowValue[] }>();
+
+/**
+ * The rows the canvas draws of its rows: every one but those the viewer hides of the Plan's own
+ * ({@link hidesRow}). Left out once per rows array and what is hidden — two readings that hide the same rows
+ * ({@link sameRowsHidden}) are one — so the canvas and its controller, which counts the levels of the rows drawn, read
+ * the one array.
+ *
+ * @param rows - The canvas's rows
+ * @param hidden - What the viewer hides of the Plan's own rows; `undefined` for none
+ * @returns The rows drawn: `rows` itself where nothing is hidden
+ */
+export function drawnRowsOf(rows: readonly PlanRowValue[], hidden: PlanRowsHidden | undefined): readonly PlanRowValue[] {
+    if (hidden === undefined) return rows;
+    const held = drawnCache.get(rows);
+    // By what is hidden, never the reading's identity: the canvas and its controller may each hold a reading of their own.
+    if (held !== undefined && sameRowsHidden(held.hidden, hidden)) return held.drawn;
+    const drawn = rows.filter((row) => !hidesRow(hidden, row.id));
+    drawnCache.set(rows, { hidden, drawn });
+    return drawn;
 }

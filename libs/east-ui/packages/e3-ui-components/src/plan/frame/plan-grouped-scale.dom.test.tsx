@@ -78,7 +78,7 @@ import { getStore } from "@elaraai/east-ui-components/internal";
 import { Data, Plan, Record, Schedule } from "@elaraai/e3-ui/internal";
 import e3 from "@elaraai/e3";
 import type { TreePath } from "@elaraai/e3-types";
-import type { E3Request } from "../../e3-web.test-utils.js";
+import { batchBodyOf, type E3Request } from "../../e3-web.test-utils.js";
 import { SCHEDULE_CELL_BLOCK, setScheduleCellsFiledProbe } from "../../shared/schedule/cells.js";
 import { parseEventRef } from "../../shared/schedule/event-ref.js";
 import { PLAN_GEOMETRY } from "../geometry.js";
@@ -693,14 +693,11 @@ function report(step: string, from: number, cpu0: number, container: HTMLElement
 
 describe("a Plan over grouped rows at a page's size (#1710)", () => {
     /**
-     * Every row each read of the jobs' entries `picks` picks since `from` asked, by the runs its body names (#1797).
-     * Each read's runs are its body's, the wire's JSON, parsed as the test reads its log (the warning that flags
-     * `JSON.parse` at module scope is a deployed program's rule; no program reads this).
+     * Every row each read of the jobs' entries `picks` picks since `from` asked, by the runs its body names (#1797),
+     * decoded from its beast2 body (`batchBodyOf`).
      */
-    const rowsAsked = (from: number, picks: (request: E3Request) => boolean): number[][] => h.requests().slice(from).filter(picks).map((request) => {
-        const { runs } = JSON.parse(new TextDecoder().decode(request.body)) as { runs: [number, number][] };
-        return runs.flatMap(([row, count]) => Array.from({ length: count }, (_x, i) => row + i));
-    });
+    const rowsAsked = (from: number, picks: (request: E3Request) => boolean): number[][] => h.requests().slice(from).filter(picks).map((request) =>
+        (batchBodyOf(request).runs ?? []).flatMap(([row, count]) => Array.from({ length: count }, (_x, i) => row + i)));
 
     /**
      * The rows those reads asked that one before them asked too (#1797): what was asked of e3 again, a read given up

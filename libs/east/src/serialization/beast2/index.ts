@@ -42,7 +42,8 @@ import { BEAST2_WRITE_VERSION, type Beast2Version } from "./version.js";
 
 export { MAGIC_BYTES } from "./v4/container.js";
 export { MAGIC_BYTES_V5 } from "./v5/codec.js";
-export type { Beast2DecodeOptions } from "./shared.js";
+export type { Beast2DecodeOptions, Beast2DecodeLimits } from "./shared.js";
+export { Beast2LimitError } from "./shared.js";
 export type { Beast2Codec } from "./v5/frames.js";
 export {
   Beast2Writer,
@@ -160,6 +161,7 @@ export {
   decodeBeast2FenceFor,
 } from "./v5/boundary.js";
 export { fnv1a64 } from "./shared.js";
+export { readBeast2LogicalBytes } from "./v5/logical.js";
 import { readIndex, MAGIC_BYTES_V5 } from "./v5/codec.js";
 import type { Beast2SyncRangeReader } from "./v5/range.js";
 

@@ -23,8 +23,10 @@
  * @packageDocumentation
  */
 
-import { parseFor, segmentKeyTypeOf, type EastTypeValue } from '@elaraai/east';
-import { treePathToRefPath, type TreePath } from '@elaraai/e3-types';
+import { encodeBeast2For, parseFor, segmentKeyTypeOf, type EastTypeValue } from '@elaraai/east';
+import {
+  BEAST2_CONTENT_TYPE, DatasetPlaceAnswerType, DatasetWithinAnswerType, treePathToRefPath, type TreePath,
+} from '@elaraai/e3-types';
 import type { DatasetSegments, StorageBackend } from '@elaraai/e3-core/portable';
 import { sendJsonError } from '../errors.js';
 import { DATASET_BATCH_MAX, runsRefusal, type DatasetBatchLimits } from './dataset-batches.js';
@@ -32,6 +34,9 @@ import {
   PAGE_BYTE_BUDGET_DEFAULT, PAGE_MAX_LIMIT, cachedSegments, corruptRefusal, elementsOf, indexOf, pageError, readDataset, type RowSpan,
 } from './dataset-reads.js';
 import { comparators, DeadlinePassedError } from './segments.js';
+
+const encodePlacement = encodeBeast2For(DatasetPlaceAnswerType);
+const encodeWithin = encodeBeast2For(DatasetWithinAnswerType);
 
 /** What a placement places, for {@link placeDatasetRuns}. */
 export interface DatasetPlaceRequest {
@@ -73,8 +78,9 @@ export interface DatasetPlacedSegment {
  * record's fences, which come with its manifest: no record segment is read.
  *
  * The window is a page's at most: {@link PAGE_MAX_LIMIT} entries, and the page
- * byte budget by the index's average entry. Responds with JSON
- * `{ segments: [{ segment, offset, count, rows }], placed }`, the segments in
+ * byte budget by the index's average entry. Responds with beast2 of
+ * `DatasetPlaceAnswerType` (e3-types), `{ segments: [{ segment, offset, count,
+ * rows }], placed }`, the segments in
  * the record's order and only those that hold some of the window's entries,
  * `placed` how many entries it places: the caller asks again from `offset +
  * placed`. So `placed` is the window a page's bounds give, which a caller
@@ -150,14 +156,21 @@ export async function placeDatasetRuns(
     } catch (err) {
       return corruptRefusal(err, 'dataset_not_canonical');
     }
-    return new Response(JSON.stringify({ segments, placed }), {
+    const body = encodePlacement({
+      segments: segments.map((each) => ({
+        segment: BigInt(each.segment), offset: BigInt(each.offset), count: BigInt(each.count), rows: BigInt(each.rows),
+      })),
+      placed: BigInt(placed),
+    });
+    return new Response(body, {
       status: 200,
       headers: {
-        'Content-Type': 'application/json',
+        'Content-Type': BEAST2_CONTENT_TYPE,
         'Cache-Control': 'no-store',
         'X-Content-SHA256': hash,
         'X-Total-Elements': String(primary.elementCount),
         'X-Run-Entries': String(entries),
+        'Content-Length': String(body.byteLength),
       },
     });
   } catch (err) {
@@ -193,7 +206,8 @@ export interface DatasetWithinRequest {
  * comparator: nothing else is decoded, and nothing is evaluated over a row. A
  * row is in the narrowing when any of its entries is.
  *
- * Responds with JSON `{ within: [boolean, …] }`, one a key, in order. More than
+ * Responds with beast2 of `DatasetWithinAnswerType` (e3-types), whether each
+ * key lies in one of the runs, one a key, in order. More than
  * {@link DATASET_BATCH_MAX} keys or runs, runs that are not ascending, disjoint
  * and inside the index, and a key that is not a literal of the index's entry
  * key type are refused, naming what is wrong — and so is a summary index, whose
@@ -269,12 +283,14 @@ export async function withinDatasetRuns(
     } catch (err) {
       return corruptRefusal(err, 'dataset_not_canonical');
     }
-    return new Response(JSON.stringify({ within }), {
+    const body = encodeWithin(within);
+    return new Response(body, {
       status: 200,
       headers: {
-        'Content-Type': 'application/json',
+        'Content-Type': BEAST2_CONTENT_TYPE,
         'Cache-Control': 'no-store',
         'X-Content-SHA256': hash,
+        'Content-Length': String(body.byteLength),
       },
     });
   } catch (err) {

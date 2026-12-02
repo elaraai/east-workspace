@@ -51,7 +51,7 @@ import { Data, Plan, Record, Schedule } from "@elaraai/e3-ui/internal";
 import * as ex from "@elaraai/e3-ui/examples/plan/plan-windows";
 import { PrintPress, type PrintJob } from "@elaraai/e3-ui/examples/plan/plan-events";
 import type { TreePath } from "@elaraai/e3-types";
-import type { E3Request } from "../../e3-web.test-utils.js";
+import { batchBodyOf, type E3Request } from "../../e3-web.test-utils.js";
 import { act, el, entry, planHarness, rowAt, settle, slot } from "./harness.test-utils.js";
 import { system } from "@elaraai/east-ui-components";
 import { keptName } from "@elaraai/east-ui-components/internal";
@@ -101,11 +101,9 @@ const BACKLOG_PAGE = [["0", "4"]];
 /** The runs of the jobs' interval index read: a window's events, its runs' entries read in one request. */
 const windowRuns = () => h.requests("runs", JOBS).filter(through(BY_TIME));
 
-/** Every row index asked by each `runs` request matching `of` since `from`: decoded from the request's `{ runs }`. */
-const rowsAsked = (from: number, of: (request: E3Request) => boolean): number[][] => h.requests().slice(from).filter(of).map((request) => {
-    const runs = (JSON.parse(new TextDecoder().decode(request.body)) as { runs: number[][] }).runs;
-    return runs.flatMap(([row, count]) => Array.from({ length: count! }, (_x, i) => row! + i));
-});
+/** Every row index asked by each `runs` request matching `of` since `from`: decoded from the request's body's `runs` (`batchBodyOf`). */
+const rowsAsked = (from: number, of: (request: E3Request) => boolean): number[][] => h.requests().slice(from).filter(of).map((request) =>
+    (batchBodyOf(request).runs ?? []).flatMap(([row, count]) => Array.from({ length: count }, (_x, i) => row + i)));
 
 /** The rows asked of e3 more than once across the `runs` requests matching `of` since `from`. */
 const rowsAskedAgain = (from: number, of: (request: E3Request) => boolean): number[] => {

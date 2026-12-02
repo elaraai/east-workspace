@@ -46,7 +46,7 @@
 
 import { expect, type Locator } from "playwright/test";
 import { test } from "./kept-page";
-import { e3Requests, heldE3, holdE3, installE3Faults, releaseE3 } from "./e3-faults";
+import { e3Requests, heldE3, holdE3, installE3Faults, releaseE3, type FaultBatchBody } from "./e3-faults";
 import { recordField } from "./record-slice";
 import { RECORD_INDEXES, cardOverlaps, cardsIn, openSchematic, pressZoomIn, screenPoint, viewOf, zoomInto, type WorldBox } from "./schematic-page";
 import { settled } from "./settle";
@@ -340,7 +340,7 @@ test.describe("A tap on the density (#1393)", () => {
         /** The page's reads of the loads, each by what its body names. */
         const loadReads = async () => (await e3Requests(page))
             .filter((request) => request.kind === "rows" && request.dataset === LOADS)
-            .map((request) => JSON.parse(request.body ?? "{}") as { keys?: unknown; keysOf?: { index: string; runs: unknown[] } });
+            .map((request): FaultBatchBody => request.body ?? {});
         const read = await loadReads();
         expect(read.length, "the loads are read at the dots' zoom").toBeGreaterThan(0);
         for (const body of read) {

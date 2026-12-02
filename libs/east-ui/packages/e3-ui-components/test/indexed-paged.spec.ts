@@ -35,7 +35,7 @@ import {
 import { Data, deriveManifest } from "@elaraai/e3-ui/internal";
 import * as ex from "@elaraai/e3-ui/examples/bind/data/data";
 import * as nx from "@elaraai/e3-ui/fixtures/bind/data/data-nested";
-import { patchRecord, readDataset } from "../src/e3-web.test-utils.js";
+import { batchBodyOf, patchRecord, readDataset } from "../src/e3-web.test-utils.js";
 import { recordSliceBatchesOf } from "../src/platform/indexed-paged.js";
 import { PagedRuntime, createDefaultPagedApi, entriesByKeyOf } from "../src/platform/paged-runtime.js";
 import { e3Spec } from "./fixtures/e3.js";
@@ -474,9 +474,9 @@ test("a window's details are read by the runs its area index's cells are — the
     assert.ok(!first.has("far") && !first.has("unplaced") && !first.has("gone"), "only the window's racks");
     // One request of the loads, naming the area index's runs: no key travels, pinned to both records' content.
     assert.equal(joins().length, 1, "every cell in one request");
-    const body = JSON.parse(new TextDecoder().decode(joins()[0]!.body)) as { keys?: unknown; keysOf: { path: string; index: string; hash: string } };
+    const body = batchBodyOf(joins()[0]!);
     assert.equal(body.keys, undefined, "no key travels");
-    assert.deepEqual([body.keysOf.path, body.keysOf.index, body.keysOf.hash, joins()[0]!.query.get("hash")],
+    assert.deepEqual([body.keysOf?.path, body.keysOf?.index, body.keysOf?.hash, joins()[0]!.query.get("hash")],
         [".records.indexed_racks", "racks_by_area", R1, L1]);
     assert.equal(h.requests("read", `records.${loads.name}`).length, 0, "the loads are never read whole");
     // Read again, the runtime holds the answer: nothing is asked.
@@ -525,9 +525,9 @@ test("a record Slice places its narrowing's rows in the record, and asks which o
     assert.deepEqual(h.requests("place", `records.${people.name}`).map(request => [request.method, request.query.get("hash")]), [["POST", R1]]);
     const within = h.requests("within", `records.${people.name}`);
     assert.deepEqual(within.map(request => [request.method, request.query.get("hash")]), [["POST", R1]]);
-    const body = JSON.parse(new TextDecoder().decode(within[0]!.body)) as { index: string; keys: string[] };
+    const body = batchBodyOf(within[0]!);
     assert.equal(body.index, "by_skill");
-    assert.equal(body.keys.length, 3);
+    assert.equal(body.keys?.length, 3);
     assert.deepEqual(pagesOf(people).filter(request => !request.query.has("index")), [], "no page of the record's own rows");
     // Asked again, both answer from what the runtime holds.
     const before = h.requests("place", `records.${people.name}`).length + within.length;

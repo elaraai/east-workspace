@@ -32,14 +32,17 @@ import {
 import { computeHash, datasetWrite, InMemoryTransferBackend, readRecordState, writeRecordState } from '@elaraai/e3-core';
 import { InMemoryStorage, encodeInSegmentsOf, storeSegmentsOf } from '@elaraai/e3-core/test';
 import {
-  BEAST2_CONTENT_TYPE, E3_RELEASE, PackageObjectType, RecordIndexObjectType, TRANSFER_PROTOCOL_VERSION, WorkspaceRecordType, datasetRowsType,
-  decodeCollectionManifest, encodeCollectionManifest, indexCollectionType, indexWindowType,
+  BEAST2_CONTENT_TYPE, DatasetFindKeysAnswerType, DatasetKeyFoundType, DatasetFindKeysRequestType, DatasetPlaceRequestType, DatasetPlaceAnswerType,
+  DatasetRowsRequestType, DatasetRunsRequestType, DatasetWithinAnswerType, DatasetWithinRequestType, E3_RELEASE, PackageObjectType,
+  RecordIndexObjectType, TRANSFER_PROTOCOL_VERSION, WorkspaceRecordType, datasetRowsType, decodeCollectionManifest, encodeCollectionManifest,
+  indexCollectionType, indexWindowType, type DatasetKeySearchValue,
 } from '@elaraai/e3-types';
 import { Hono } from 'hono';
 import { ResponseType, TransferUploadRequestType, TransferUploadResponseType } from '../types.js';
 import { createDatasetRoutes } from '../routes/datasets.js';
 import { createTransferRoutes } from '../routes/transfer.js';
 import { findDatasetKey, getDataset, setDataset, type DatasetFindQuery } from './datasets.js';
+import { compileKeySearch, keySearchMemo } from './key-search.js';
 // The page and batch handlers through the handlers entry, as a host reaches them.
 import {
   DATASET_BATCH_BODY_MAX, decodedSegmentStats, findDatasetKeys, getDatasetPage, getDatasetRows, getDatasetRuns, getValuePage, placeDatasetRuns,
@@ -595,9 +598,12 @@ function lookupOf(n: number): Map<string, bigint> {
   return new Map(Array.from({ length: n }, (_, i) => [`k${String(i).padStart(4, '0')}`, BigInt(i)] as const));
 }
 
+/** A key search's beast2 answer, its numbers as numbers, asserting it is a 200 of beast2. */
 async function findJson(response: Response): Promise<{ found: boolean; row: number; count: number }> {
   assert.equal(response.status, 200, `find failed: ${await response.clone().text()}`);
-  return await response.json() as { found: boolean; row: number; count: number };
+  assert.equal(response.headers.get('Content-Type'), BEAST2_CONTENT_TYPE);
+  const { found, row, count } = decodeBeast2For(DatasetKeyFoundType)(new Uint8Array(await response.arrayBuffer()));
+  return { found, row: Number(row), count: Number(count) };
 }
 
 describe('findDatasetKey', () => {
@@ -1034,7 +1040,7 @@ describe('a summary index (#1039)', () => {
     }
 
     // A block: week 3's presses P-0010 to P-0019, one contiguous run of the summary.
-    const { results } = await batchJson<{ results: { found: boolean; row: number; count: number }[] }>(await findDatasetKeys(storage, REPO, WS, plansPath, {
+    const results = await foundOf(await findDatasetKeys(storage, REPO, WS, plansPath, {
       queries: [{ from: ['3', '"P-0010"'], to: ['3', '"P-0020"'] }], index: 'by_press_week', hash: state,
     }));
     assert.deepEqual(results, [{ found: true, row: 3 * 50 + 10, count: 10 }]);
@@ -1179,6 +1185,30 @@ describe('who may keep an answer pinned to a hash', () => {
     assert.deepEqual(await controls('public'), kept('public'));
   });
 
+  it('answers a key search through its route in beast2 to a request that takes it, and refuses one that takes none, 406, naming the fix', async () => {
+    const storage = new InMemoryStorage();
+    await seedDataset(storage, encodeInSegmentsOf(LookupType, 97)(lookupOf(500)), 'lookup', LookupType);
+    const app = new Hono();
+    app.route('/api/repos/:repo/workspaces/:ws/datasets', createDatasetRoutes(storage, () => REPO));
+    const at = `/api/repos/${REPO}/workspaces/${WS}/datasets/inputs/lookup?find=true&key=${encodeURIComponent('"k0007"')}`;
+    for (const accept of [undefined, BEAST2_CONTENT_TYPE, '*/*', 'application/*', `application/json, ${BEAST2_CONTENT_TYPE};q=0.5`]) {
+      const answer = await app.request(at, accept === undefined ? {} : { headers: { Accept: accept } });
+      assert.equal(answer.headers.get('Vary'), 'Accept', 'a cache keys the answer by what the request accepts');
+      assert.deepEqual(await findJson(answer), { found: true, row: 7, count: 1 }, `Accept: ${accept ?? 'none'}`);
+    }
+    // An earlier client asks for JSON, and reads the answer with `response.json()`.
+    for (const accept of ['application/json', 'text/plain, application/json', `application/json, ${BEAST2_CONTENT_TYPE};q=0`]) {
+      const refused = await app.request(at, { headers: { Accept: accept } });
+      assert.equal(refused.status, 406, accept);
+      assert.equal(refused.headers.get('Content-Type'), 'application/json', 'an earlier client reads the refusal as it reads every refusal');
+      assert.equal(refused.headers.get('Cache-Control'), 'no-store', 'no cache keeps the refusal');
+      const { type, message } = await refusalOf(refused);
+      assert.equal(type, 'beast2_not_accepted');
+      assert.ok(message.startsWith(`A key search answers beast2 (Content-Type: ${BEAST2_CONTENT_TYPE}) of DatasetKeyFoundType in @elaraai/e3-types`), message);
+      assert.ok(message.includes(`this request accepts ${accept}. A client of an earlier release asks for JSON: reload the page, or update @elaraai/e3-api-client`), message);
+    }
+  });
+
   it('is what the dataset routes\' options say', async () => {
     const storage = new InMemoryStorage();
     const hash = await seedDataset(storage, encodeInSegmentsOf(LookupType, 97)(lookupOf(500)), 'lookup', LookupType);
@@ -1211,10 +1241,36 @@ function spyReadsByObject(storage: InMemoryStorage, watched: Iterable<string>): 
   };
 }
 
-/** A batch's JSON answer, asserting it is a 200. */
-async function batchJson<T>(response: Response): Promise<T> {
+/** A batch's beast2 answer, decoded, asserting it is a 200 of beast2. */
+async function batchAnswer(response: Response): Promise<Uint8Array> {
   assert.equal(response.status, 200, `batch failed: ${await response.clone().text()}`);
-  return await response.json() as T;
+  assert.equal(response.headers.get('Content-Type'), BEAST2_CONTENT_TYPE);
+  return new Uint8Array(await response.arrayBuffer());
+}
+
+const decodeFound = decodeBeast2For(DatasetFindKeysAnswerType);
+const decodePlacement = decodeBeast2For(DatasetPlaceAnswerType);
+const decodeWithin = decodeBeast2For(DatasetWithinAnswerType);
+
+/** A batch of key searches' answer, each search's numbers as numbers, as `findJson` reads a single search's. */
+async function foundOf(response: Response): Promise<{ found: boolean; row: number; count: number }[]> {
+  return decodeFound(await batchAnswer(response)).map(({ found, row, count }) => ({ found, row: Number(row), count: Number(count) }));
+}
+
+/** A placement's answer, its numbers as numbers. */
+async function placedOf(response: Response): Promise<Placement> {
+  const { segments, placed } = decodePlacement(await batchAnswer(response));
+  return {
+    segments: segments.map((segment) => ({
+      segment: Number(segment.segment), offset: Number(segment.offset), count: Number(segment.count), rows: Number(segment.rows),
+    })),
+    placed: Number(placed),
+  };
+}
+
+/** A membership read's answer. */
+async function withinOf(response: Response): Promise<boolean[]> {
+  return decodeWithin(await batchAnswer(response));
 }
 
 /** A refusal's status, its JSON error and the content hash it names. */
@@ -1252,12 +1308,11 @@ describe('findDatasetKeys (several key searches in one request)', () => {
       { to: ['"done"', '2'] },
       { key: '(status="late", week=3)' },
     ];
-    const answer = await batchJson<{ results: { found: boolean; row: number; count: number }[] }>(
-      await findDatasetKeys(storage, REPO, WS, plansPath, { queries: byStatus, index: 'by_status', hash: state }));
+    const answer = await foundOf(await findDatasetKeys(storage, REPO, WS, plansPath, { queries: byStatus, index: 'by_status', hash: state }));
     const expected = [];
     for (const query of byStatus) expected.push(await findJson(await findDatasetKey(storage, REPO, WS, plansPath, { ...query, index: 'by_status' })));
-    assert.deepEqual(answer.results, expected);
-    assert.deepEqual(answer.results[0], { found: true, row: 5200, count: 400 }, 'a key through an index is every entry under it');
+    assert.deepEqual(answer, expected);
+    assert.deepEqual(answer[0], { found: true, row: 5200, count: 400 }, 'a key through an index is every entry under it');
 
     // The record's own keys: a key, a miss between keys, a prefix and a range.
     const byKey: KeySearchQuery[] = [{ key: '"p-000042"' }, { key: '"p-000042x"' }, { prefix: 'p-0001' }, { from: ['"p-000100"'], to: ['"p-000110"'] }];
@@ -1266,7 +1321,7 @@ describe('findDatasetKeys (several key searches in one request)', () => {
     assert.equal(own.headers.get('Cache-Control'), 'no-store', 'a POST is no cache\'s to keep');
     const ownExpected = [];
     for (const query of byKey) ownExpected.push(await findJson(await findDatasetKey(storage, REPO, WS, plansPath, query)));
-    assert.deepEqual((await batchJson<{ results: unknown[] }>(own)).results, ownExpected);
+    assert.deepEqual(await foundOf(own), ownExpected);
     assert.deepEqual(ownExpected[1], { found: false, row: 43, count: 0 }, 'a miss answers its insertion row');
   });
 
@@ -1277,14 +1332,13 @@ describe('findDatasetKeys (several key searches in one request)', () => {
     // Fifty searches, two bounds each, inside `late`'s weeks 3 and 4.
     const queries: KeySearchQuery[] = Array.from({ length: 50 }, (_, i) => ({ from: ['"late"', '3', `"p-${String(i * 7).padStart(6, '0')}"`], to: ['"late"', '4'] }));
     try {
-      const { results } = await batchJson<{ results: { found: boolean; row: number; count: number }[] }>(
-        await findDatasetKeys(storage, REPO, WS, plansPath, { queries, index: 'by_status' }));
+      const results = await foundOf(await findDatasetKeys(storage, REPO, WS, plansPath, { queries, index: 'by_status' }));
       assert.equal(results.length, 50);
       assert.ok(results.every((result) => result.found), 'every search names a run of `late` week 3');
       assert.deepEqual([...spy.reads.values()].filter((n) => n !== 1), [], 'every segment touched is read exactly once');
       assert.ok(spy.total() > 0 && spy.total() <= 3, `a hundred bounds in two weeks' entries read the few segments they lie in, read ${spy.total()}`);
       const before = spy.total();
-      await batchJson(await findDatasetKeys(storage, REPO, WS, plansPath, { queries, index: 'by_status' }));
+      await foundOf(await findDatasetKeys(storage, REPO, WS, plansPath, { queries, index: 'by_status' }));
       assert.equal(spy.total(), before, 'asked again, the batch reads nothing: its segments are kept');
     } finally {
       spy.restore();
@@ -1312,7 +1366,47 @@ describe('findDatasetKeys (several key searches in one request)', () => {
     assert.deepEqual([stale.status, stale.type, stale.sha], [409, 'dataset_hash_mismatch', state]);
     const missing = await refusalOf(await findDatasetKeys(storage, REPO, WS, plansPath, { queries: [], index: 'nope' }));
     assert.deepEqual([missing.status, missing.type], [404, 'index_not_found']);
-    assert.deepEqual(await batchJson(await findDatasetKeys(storage, REPO, WS, plansPath, { queries: [] })), { results: [] });
+    assert.deepEqual(await foundOf(await findDatasetKeys(storage, REPO, WS, plansPath, { queries: [] })), []);
+  });
+
+  it('parses each distinct literal at each place of the key once a batch, answering and refusing as each search alone does', async () => {
+    const storage = new InMemoryStorage();
+    await seedIndexedRecord(storage, 3000);
+    // A window's searches: every bound shares its leading texts, and the last differs.
+    const queries: KeySearchQuery[] = Array.from({ length: 40 }, (_, i) => ({
+      from: ['"late"', String(i % 10), `"p-${String(i * 61).padStart(6, '0')}"`], to: ['"late"', String(i % 10), `"p-${String(i * 61 + 30).padStart(6, '0')}"`],
+    }));
+    const batch = await foundOf(await findDatasetKeys(storage, REPO, WS, plansPath, { queries, index: 'by_status' }));
+    const alone = [];
+    for (const query of queries) alone.push(await findJson(await findDatasetKey(storage, REPO, WS, plansPath, { ...query, index: 'by_status' })));
+    assert.deepEqual(batch, alone, 'the memo answers as each search alone does');
+
+    // A literal that does not parse is refused naming the first query that holds it, though an earlier query parsed the same text at another place.
+    const refused = await refusalOf(await findDatasetKeys(storage, REPO, WS, plansPath, {
+      queries: [{ from: ['"late"', '3'] }, { from: ['"late"', '4'] }, { from: ['"late"', '"late"'] }, { from: ['"late"', '"late"'] }], index: 'by_status',
+    }));
+    assert.deepEqual([refused.status, refused.type], [400, 'key_parse_error']);
+    assert.match(refused.message, /^query 2: from field 'ik\.week': /);
+  });
+
+  it('a memo parses a literal once a place, and the same text at another place apart', () => {
+    const memo = keySearchMemo();
+    const status = toEastTypeValue(StringType);
+    const week = toEastTypeValue(IntegerType);
+    const first = memo.parse('leaf 0', status, '"late"');
+    assert.ok(first.success);
+    assert.equal(memo.parse('leaf 0', status, '"late"'), first, 'asked again, the parse is the one made');
+    const elsewhere = memo.parse('leaf 1', week, '"late"');
+    assert.ok(!elsewhere.success, 'at an Integer place the same text is no literal');
+    // A search compiled with a memo is the search compiled without one.
+    const target = { keyType: toEastTypeValue(StructType({ ik: PlanStatusKeyType, k: StringType })), indexed: true, keysNoun: 'the keys' };
+    const withMemo = compileKeySearch({ key: '(status="late", week=3)' }, target, memo);
+    const without = compileKeySearch({ key: '(status="late", week=3)' }, target);
+    assert.ok('bounds' in withMemo && 'bounds' in without);
+    assert.equal(withMemo.bounds.length, without.bounds.length);
+    const bad = compileKeySearch({ key: 'late' }, target, memo);
+    assert.ok('type' in bad && bad.type === 'key_parse_error');
+    assert.deepEqual(compileKeySearch({ key: 'late' }, target, memo), bad, 'a refusal is the same asked again');
   });
 });
 
@@ -1707,6 +1801,23 @@ function sumPlacements(placements: readonly DatasetPlacedSegment[][]): DatasetPl
 
 type Placement = { segments: DatasetPlacedSegment[]; placed: number };
 
+/** Each batch's body, as a client encodes it: beast2 of its request type. */
+const encodeFind = encodeBeast2For(DatasetFindKeysRequestType);
+const encodeRows = encodeBeast2For(DatasetRowsRequestType);
+const encodeRuns = encodeBeast2For(DatasetRunsRequestType);
+const encodePlace = encodeBeast2For(DatasetPlaceRequestType);
+const encodeWithin = encodeBeast2For(DatasetWithinRequestType);
+/** A key search as a batch's body carries it. */
+const search = (query: KeySearchQuery): DatasetKeySearchValue => ({
+  key: query.key === undefined ? none : some(query.key),
+  prefix: query.prefix === undefined ? none : some(query.prefix),
+  fields: query.fields === undefined ? none : some(query.fields),
+  from: query.from === undefined ? none : some(query.from),
+  to: query.to === undefined ? none : some(query.to),
+});
+/** Runs, `[row, count]`, as a batch's body carries them. */
+const runsOf = (runs: [number, number][]) => runs.map(([row, count]) => ({ row: BigInt(row), count: BigInt(count) }));
+
 describe('placeDatasetRuns (where a narrowing\'s runs of an index sit in its record)', () => {
   it('places each entry of the runs in the record segment that holds its row, reading each index segment once and no record segment', async () => {
     const storage = new InMemoryStorage();
@@ -1722,7 +1833,7 @@ describe('placeDatasetRuns (where a narrowing\'s runs of an index sit in its rec
       assert.equal(response.headers.get('Cache-Control'), 'no-store', 'a POST is no cache\'s to keep');
       assert.equal(response.headers.get('X-Run-Entries'), '1300');
       assert.equal(response.headers.get('X-Total-Elements'), '12000', 'the record\'s rows');
-      answer = await batchJson<Placement>(response);
+      answer = await placedOf(response);
       assert.deepEqual([...spy.reads.keys()].filter((hash) => primarySegments.includes(hash)), [], 'the record\'s fences place each row: no record segment is read');
       assert.ok(spy.total() > 0, 'the index\'s segments are read');
       assert.deepEqual([...spy.reads.values()].filter((n) => n !== 1), [], 'each index segment touched is read once');
@@ -1741,7 +1852,7 @@ describe('placeDatasetRuns (where a narrowing\'s runs of an index sit in its rec
     const { rows, primary } = await seedIndexedRecord(storage, 12_000);
     const state = await stateOf(storage);
     const place = async (runs: [number, number][], window: { offset?: number; limit?: number } = {}, byteBudget?: number) =>
-      batchJson<Placement>(await placeDatasetRuns(storage, REPO, WS, plansPath, { index: 'by_status', runs, hash: state, ...window },
+      placedOf(await placeDatasetRuns(storage, REPO, WS, plansPath, { index: 'by_status', runs, hash: state, ...window },
         byteBudget === undefined ? {} : { byteBudget }));
     // `late` is rows 4000..7999 of `by_status`, and `open`'s week 0 is 8000..8399.
     const runs: [number, number][] = [[4000, 4000], [8000, 400]];
@@ -1793,7 +1904,7 @@ describe('placeDatasetRuns (where a narrowing\'s runs of an index sit in its rec
     // Ten thousand runs, the most a placement takes, place as one.
     const big = new InMemoryStorage();
     await seedIndexedRecord(big, 12_000);
-    const most = await batchJson<Placement>(await placeDatasetRuns(big, REPO, WS, plansPath,
+    const most = await placedOf(await placeDatasetRuns(big, REPO, WS, plansPath,
       { index: 'by_due', runs: Array.from({ length: 10_000 }, (_, i) => [i, 1] as [number, number]), hash: await stateOf(big) }));
     assert.equal(most.placed, 10_000);
   });
@@ -1827,7 +1938,7 @@ describe('withinDatasetRuns (which entries a narrowing\'s runs of an index hold)
     try {
       const response = await withinDatasetRuns(fresh, REPO, WS, plansPath, { index: 'by_status', runs, keys, hash: await stateOf(fresh) });
       assert.equal(response.headers.get('Cache-Control'), 'no-store');
-      const { within } = await batchJson<{ within: boolean[] }>(response);
+      const within = await withinOf(response);
       assert.deepEqual(within, keys.map((key) => held.has(key)), 'each key is in the runs exactly when a read of them holds it');
       assert.deepEqual(within.slice(sampled.length), edges.map((row) => runs.some(([start, count]) => row >= start && row < start + count)),
         'each run holds its first and last entries, and not those beside it');
@@ -1856,8 +1967,8 @@ describe('withinDatasetRuns (which entries a narrowing\'s runs of an index hold)
     assert.deepEqual([missing.status, missing.type], [404, 'index_not_found']);
     const stale = await refused({ hash: '0'.repeat(64) });
     assert.deepEqual([stale.status, stale.type, stale.sha], [409, 'dataset_hash_mismatch', state]);
-    assert.deepEqual(await batchJson(await withinDatasetRuns(storage, REPO, WS, plansPath, { index: 'by_status', runs: [], keys: ['(ik=(status="late", week=1), k="p-000001")'], hash: state })),
-      { within: [false] }, 'no run holds anything');
+    assert.deepEqual(await withinOf(await withinDatasetRuns(storage, REPO, WS, plansPath, { index: 'by_status', runs: [], keys: ['(ik=(status="late", week=1), k="p-000001")'], hash: state })),
+      [false], 'no run holds anything');
   });
 });
 
@@ -1870,34 +1981,36 @@ describe('the batch routes', () => {
     app.route(prefix, createDatasetRoutes(storage, () => REPO, undefined, options));
     return app;
   }
-  const post = (app: Hono, query: string, body: unknown): Response | Promise<Response> =>
-    app.request(`/api/repos/${REPO}/workspaces/${WS}/datasets/records/plans?${query}`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: typeof body === 'string' ? body : JSON.stringify(body),
+  /** A POST of a body, beast2 unless another content type is named, to a dataset's path. */
+  const postTo = (app: Hono, path: string, query: string, body: Uint8Array | string, contentType = BEAST2_CONTENT_TYPE): Response | Promise<Response> =>
+    app.request(`/api/repos/${REPO}/workspaces/${WS}/datasets/${path}?${query}`, {
+      method: 'POST', headers: { 'Content-Type': contentType }, body,
     });
+  const post = (app: Hono, query: string, body: Uint8Array | string, contentType?: string): Response | Promise<Response> =>
+    postTo(app, 'records/plans', query, body, contentType);
 
   it('answer a POST naming its batch, past the transfer routes, as their handlers do', async () => {
     const storage = new InMemoryStorage();
     await seedIndexedRecord(storage, 300);
     const state = await stateOf(storage);
     const app = serverOf(storage);
-    const found = await batchJson<{ results: { found: boolean; row: number; count: number }[] }>(
-      await post(app, `findKeys=true&index=by_status&hash=${state}`, { queries: [{ fields: ['"late"'] }, { key: '(status="late", week=3)' }] }));
-    assert.deepEqual(found.results, (await batchJson<{ results: unknown[] }>(await findDatasetKeys(storage, REPO, WS, plansPath,
-      { queries: [{ fields: ['"late"'] }, { key: '(status="late", week=3)' }], index: 'by_status', hash: state }))).results);
+    const queries: KeySearchQuery[] = [{ fields: ['"late"'] }, { key: '(status="late", week=3)' }];
+    const found = await foundOf(await post(app, `findKeys=true&index=by_status&hash=${state}`, encodeFind({ queries: queries.map(search) })));
+    assert.deepEqual(found, await foundOf(await findDatasetKeys(storage, REPO, WS, plansPath, { queries, index: 'by_status', hash: state })));
 
-    const rows = await post(app, `rows=true&hash=${state}`, { keys: ['"p-000007"', '"nope"'] });
+    const rows = await post(app, `rows=true&hash=${state}`, encodeRows(variant('keys', ['"p-000007"', '"nope"'])));
     assert.equal(rows.status, 200, await rows.clone().text());
     assert.deepEqual(decodeRows(new Uint8Array(await rows.arrayBuffer())).map((answer) => [answer.key, answer.row.type]),
       [['p-000007', 'some'], ['nope', 'none']]);
 
-    const runs = await post(app, `runs=true&index=by_status&join=true&hash=${state}`, { runs: [[0, 5], [100, 5]] });
+    const runs = await post(app, `runs=true&index=by_status&join=true&hash=${state}`, encodeRuns({ runs: runsOf([[0, 5], [100, 5]]) }));
     assert.equal(runs.status, 200, await runs.clone().text());
     assert.equal(runs.headers.get('X-Page-Count'), '10');
     assert.equal(runs.headers.get('X-Window-Joined'), 'true');
 
     // A page's byte budget holds a batch's answer too.
     const tight = serverOf(storage, { pageByteBudget: 1 });
-    assert.equal((await post(tight, `rows=true&hash=${state}`, { keys: ['"p-000007"', '"p-000008"'] })).headers.get('X-Page-Count'), '1');
+    assert.equal((await post(tight, `rows=true&hash=${state}`, encodeRows(variant('keys', ['"p-000007"', '"p-000008"'])))).headers.get('X-Page-Count'), '1');
   });
 
   it('answer a batch read of a dataset named upload, whose own path ends as an upload\'s init does, and leave its upload to the transfer routes', async () => {
@@ -1908,12 +2021,9 @@ describe('the batch routes', () => {
     const storage = new InMemoryStorage();
     await seedDataset(storage, encodeBeast2PagedFor(LookupType)(lookupOf(10)), 'upload', LookupType);
     const app = serverOf(storage);
-    const response = await app.request(`/api/repos/${REPO}/workspaces/${WS}/datasets/inputs/upload?findKeys=true`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ queries: [{ key: '"k0003"' }] }),
-    });
-    const body = await response.clone().text();
-    assert.equal(response.headers.get('Content-Type'), 'application/json', `a batch read's JSON answer, not an upload's: got ${response.status} ${body.slice(0, 200)}`);
-    assert.deepEqual((await response.json() as { results: unknown[] }).results, [{ found: true, row: 3, count: 1 }]);
+    const response = await postTo(app, 'inputs/upload', 'findKeys=true', encodeFind({ queries: [search({ key: '"k0003"' })] }));
+    assert.equal(response.status, 200, `a batch read's answer, not an upload's: got ${response.status} ${(await response.clone().text()).slice(0, 200)}`);
+    assert.deepEqual(await foundOf(response), [{ found: true, row: 3, count: 1 }]);
 
     // Its upload's init, to its own `/upload`, names no batch: the transfer routes plan it.
     const init = await app.request(`/api/repos/${REPO}/workspaces/${WS}/datasets/inputs/upload/upload?protocol=${TRANSFER_PROTOCOL_VERSION}&release=${E3_RELEASE}`, {
@@ -1924,9 +2034,35 @@ describe('the batch routes', () => {
     assert.ok(planned.type === 'success' && planned.value.type === 'upload_parts', `the init is planned as an upload's: ${JSON.stringify(planned.type)}`);
   });
 
-  it('refuse a body past 16 MiB, 413, as its length says so or as its bytes pass it, never reading the rest', async () => {
+  it('refuse a JSON body, which a client of an earlier release sends, 415 unread, saying what the server reads and what to do — for every batch', async () => {
+    const storage = new InMemoryStorage();
+    await seedIndexedRecord(storage, 300);
+    const state = await stateOf(storage);
+    const app = serverOf(storage);
+    for (const [query, type, body] of [
+      [`findKeys=true&hash=${state}`, 'DatasetFindKeysRequestType', { queries: [{ key: '"p-000007"' }] }],
+      [`rows=true&hash=${state}`, 'DatasetRowsRequestType', { keys: ['"p-000007"'] }],
+      [`runs=true&hash=${state}`, 'DatasetRunsRequestType', { runs: [[0, 1]] }],
+      [`place=true&hash=${state}`, 'DatasetPlaceRequestType', { index: 'by_status', runs: [[0, 1]] }],
+      [`within=true&hash=${state}`, 'DatasetWithinRequestType', { index: 'by_status', runs: [[0, 1]], keys: [] }],
+    ] as const) {
+      const response = await post(app, query, JSON.stringify(body), 'application/json');
+      assert.equal(response.status, 415, `${query}: ${await response.clone().text()}`);
+      assert.equal(response.headers.get('Content-Type'), 'application/json', 'an earlier client reads the refusal as it reads every refusal');
+      const refused = await refusalOf(response);
+      assert.equal(refused.type, 'batch_body_not_beast2');
+      assert.ok(refused.message.includes(`beast2 (Content-Type: ${BEAST2_CONTENT_TYPE}) of its request type, ${type} in @elaraai/e3-types`), refused.message);
+      assert.match(refused.message, /this one is application\/json\. A client of an earlier release sends JSON: reload the page, or update @elaraai\/e3-api-client/);
+    }
+    // A body naming no content type is refused alike.
+    const bare = await app.request(`/api/repos/${REPO}/workspaces/${WS}/datasets/records/plans?findKeys=true`, { method: 'POST', body: new Uint8Array([1, 2]) });
+    assert.equal(bare.status, 415);
+  });
+
+  it('refuse a body past 16 MiB, 413, as its length says so, as its bytes pass it — never reading the rest — or as its frames would inflate past it', async () => {
     // A batch names at most 10,000 queries, keys or runs, and its body was
-    // read whole, however large, before anything looked at it.
+    // read whole, however large, before anything looked at it; its beast2
+    // frames are deflated, so a body small on the wire may hold far more.
     const storage = new InMemoryStorage();
     await seedIndexedRecord(storage, 300);
     const state = await stateOf(storage);
@@ -1934,22 +2070,22 @@ describe('the batch routes', () => {
     const at = `/api/repos/${REPO}/workspaces/${WS}/datasets/records/plans?findKeys=true&hash=${state}`;
     const cap = DATASET_BATCH_BODY_MAX;
     assert.equal(cap, 16 * 1024 * 1024);
-    // Declared: one query whose key literal alone is the cap's bytes.
-    const huge = JSON.stringify({ queries: [{ key: JSON.stringify('k'.repeat(cap)) }] });
+    // Declared: one query whose key literal, which deflate cannot shrink, is the cap's bytes.
+    const huge = encodeFind({ queries: [search({ key: JSON.stringify(incompressibleString(cap)) })] });
+    assert.ok(huge.byteLength > cap, `the body is past the cap on the wire: ${huge.byteLength} bytes`);
     const declared = await app.request(at, {
-      method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': String(huge.length) }, body: huge,
+      method: 'POST', headers: { 'Content-Type': BEAST2_CONTENT_TYPE, 'Content-Length': String(huge.byteLength) }, body: huge,
     });
     assert.equal(declared.status, 413, `a body its length says is past the cap is refused: got ${declared.status} ${(await declared.clone().text()).slice(0, 200)}`);
     const byLength = await refusalOf(declared);
     assert.equal(byLength.type, 'payload_too_large');
-    assert.equal(byLength.message, `A batch read's body is ${huge.length} bytes, past the ${cap} a batch's body holds at most: split it into smaller batches`);
-    // Undeclared, sent as it is made: whitespace to four times the cap, then a batch.
+    assert.equal(byLength.message, `A batch read's body is ${huge.byteLength} bytes, past the ${cap} a batch's body holds at most: split it into smaller batches`);
+    // Undeclared, sent as it is made: bytes to four times the cap.
     let made = 0;
     const chunk = new Uint8Array(64 * 1024).fill(0x20);
     const streamed = new ReadableStream<Uint8Array>({
       pull(controller) {
         if (made > 4 * cap) {
-          controller.enqueue(new TextEncoder().encode('{"queries":[]}'));
           controller.close();
           return;
         }
@@ -1958,83 +2094,112 @@ describe('the batch routes', () => {
       },
     });
     const undeclared = await app.request(at, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: streamed, duplex: 'half',
+      method: 'POST', headers: { 'Content-Type': BEAST2_CONTENT_TYPE }, body: streamed, duplex: 'half',
     } as RequestInit);
     assert.equal(undeclared.status, 413, `a body whose bytes pass the cap is refused: got ${undeclared.status} ${(await undeclared.clone().text()).slice(0, 200)}`);
     const byBytes = await refusalOf(undeclared);
     assert.equal(byBytes.type, 'payload_too_large');
     assert.equal(byBytes.message, `A batch read's body is past the ${cap} bytes a batch's body holds at most: split it into smaller batches`);
     assert.ok(made <= cap + 4 * chunk.byteLength, `the body is read no further than just past the cap: ${made} bytes made`);
+    // Inflated: the same literal of one letter deflates to a fraction of the cap, and its frame declares more than it.
+    const bomb = encodeFind({ queries: [search({ key: JSON.stringify('k'.repeat(cap)) })] });
+    assert.ok(bomb.byteLength < cap / 16, `a run of one letter is small on the wire: ${bomb.byteLength} bytes`);
+    const inflated = await refusalOf(await post(app, `findKeys=true&hash=${state}`, bomb));
+    assert.deepEqual([inflated.status, inflated.type], [413, 'payload_too_large']);
+    assert.match(inflated.message, new RegExp(`^A batch read's body inflates to \\d+ bytes, past the ${cap} a batch's body holds at most: split it into smaller batches$`));
     // A body within it is answered, as every other batch here is.
-    const small = await app.request(at, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '  {"queries":[{"key":"\\"p-000007\\""}]}' });
-    assert.deepEqual((await batchJson<{ results: unknown[] }>(small)).results, [{ found: true, row: 7, count: 1 }]);
+    const small = await post(app, `findKeys=true&hash=${state}`, encodeFind({ queries: [search({ key: '"p-000007"' })] }));
+    assert.deepEqual(await foundOf(small), [{ found: true, row: 7, count: 1 }]);
   });
 
-  it('refuse a body not of the batch\'s form, a read of runs pinned to nothing, and two batches at once, and leave every other POST to no route', async () => {
+  it('refuse a body that is not beast2 of the batch\'s type, a malformed search, a read of runs pinned to nothing, more than a batch takes and two batches at once, and leave every other POST to no route', async () => {
     const storage = new InMemoryStorage();
     await seedIndexedRecord(storage, 300);
+    const state = await stateOf(storage);
     const app = serverOf(storage);
-    const refused = async (query: string, body: unknown) => refusalOf(await post(app, query, body));
-    assert.match((await refused('findKeys=true', 'not json')).message, /^The body is not JSON/);
-    assert.match((await refused('findKeys=true', { keys: [] })).message, /is \{ "queries": \[ … \] \}/);
-    assert.match((await refused('findKeys=true', { queries: [{ key: 7 }] })).message, /query 0's key is not a string/);
-    assert.match((await refused('findKeys=true', { queries: [{ index: 'x' }] })).message, /query 0 names index/);
-    assert.match((await refused('rows=true', { keys: [1] })).message, /is \{ "keys": \[/);
-    assert.match((await refused('runs=true&hash=x', { runs: [[1]] })).message, /run 0 is not \[row, count\]/);
-    assert.match((await refused('runs=true', { runs: [] })).message, /names the content hash its runs are positions at/);
-    assert.match((await refused('rows=true&findKeys=true', { keys: [] })).message, /Ask for one batch/);
-    const other = await post(app, '', {});
+    const refused = async (query: string, body: Uint8Array | string) => refusalOf(await post(app, query, body));
+    const notBeast2 = await refused('findKeys=true', '{"queries":[]}');
+    assert.deepEqual([notBeast2.status, notBeast2.type], [400, 'bad_request']);
+    assert.match(notBeast2.message, /^The body is not beast2 of DatasetFindKeysRequestType: /);
+    assert.match((await refused('findKeys=true', encodeRuns({ runs: [] }))).message, /^The body is not beast2 of DatasetFindKeysRequestType: /,
+      'a body of another batch\'s type is refused');
+    assert.match((await refused(`rows=true&hash=${state}`, encodeFind({ queries: [] }))).message, /^The body is not beast2 of DatasetRowsRequestType: /);
+    // A body of the right type with an index section and a footer naming it
+    // appended: the footer is the sender's, and a frame it hid would go
+    // uncounted, so a body that carries one is refused.
+    const body = encodeFind({ queries: [search({ key: '"p-000007"' })] });
+    const footer = new Uint8Array(16);
+    for (let i = 0, offset = body.length; i < 8; i++, offset = Math.floor(offset / 256)) footer[i] = offset % 256;
+    footer.set([0x89, 0x45, 0x61, 0x73, 0x74, 0x0D, 0x0A, 0xF5], 8);
+    const footed = await refused(`findKeys=true&hash=${state}`, new Uint8Array([...body, 0x00, 0x00, ...footer]));
+    assert.deepEqual([footed.status, footed.type], [400, 'bad_request']);
+    assert.match(footed.message, /^The body is not beast2 of DatasetFindKeysRequestType: .*carries an index footer/);
+    // A search names one form, as a single search does.
+    const twoForms = await refused(`findKeys=true&index=by_status&hash=${state}`, encodeFind({ queries: [search({ key: '(status="late", week=3)' }), search({ key: '"a"', prefix: 'a' })] }));
+    assert.deepEqual([twoForms.status, twoForms.type], [400, 'bad_request']);
+    assert.match(twoForms.message, /^query 1: Pass a key literal, or a prefix and\/or leading fields, or a from\/to range — exactly one form$/);
+    const badLiteral = await refused(`findKeys=true&hash=${state}`, encodeFind({ queries: [search({ key: 'p-1' })] }));
+    assert.deepEqual([badLiteral.status, badLiteral.type], [400, 'key_parse_error']);
+    assert.match(badLiteral.message, /^query 0: /);
+    // More than a batch takes.
+    const many = await refused(`findKeys=true&hash=${state}`, encodeFind({ queries: Array.from({ length: 10_001 }, () => search({ key: '"p-000001"' })) }));
+    assert.match(many.message, /at most 10000 queries; this one has 10001/);
+    assert.match((await refused(`runs=true&hash=${state}`, encodeRuns({ runs: runsOf(Array.from({ length: 10_001 }, (_, i) => [i, 1])) }))).message,
+      /at most 10000 runs; this one has 10001/);
+    // A run past what a number holds exactly is named as any run that is no run.
+    assert.match((await refused(`runs=true&hash=${state}`, encodeRuns({ runs: [{ row: 2n ** 60n, count: 1n }] }))).message, /^run 0 is \[/);
+    assert.match((await refused('runs=true', encodeRuns({ runs: [] }))).message, /names the content hash its runs are positions at/);
+    assert.match((await refused('rows=true&findKeys=true', encodeRows(variant('keys', [])))).message, /Ask for one batch/);
+    const other = await post(app, '', new Uint8Array());
     assert.equal(other.status, 404, 'a POST naming no batch is no route');
   });
 
-  it('answer a placement and a membership read as their handlers do, and refuse their bodies\' wrong forms', async () => {
+  it('answer a placement and a membership read as their handlers do, and refuse one naming no pin or no index', async () => {
     const storage = new InMemoryStorage();
     await seedIndexedRecord(storage, 3000);
     const state = await stateOf(storage);
     const app = serverOf(storage);
-    const placed = await batchJson<Placement>(await post(app, `place=true&hash=${state}`, { index: 'by_status', runs: [[0, 100], [1000, 50]], offset: 20, limit: 70 }));
-    assert.deepEqual(placed, await batchJson<Placement>(await placeDatasetRuns(storage, REPO, WS, plansPath,
+    const placeBody = { index: 'by_status', runs: runsOf([[0, 100], [1000, 50]]), offset: some(20n), limit: some(70n) };
+    const placed = await placedOf(await post(app, `place=true&hash=${state}`, encodePlace(placeBody)));
+    assert.deepEqual(placed, await placedOf(await placeDatasetRuns(storage, REPO, WS, plansPath,
       { index: 'by_status', runs: [[0, 100], [1000, 50]], offset: 20, limit: 70, hash: state })));
     assert.equal(placed.placed, 70);
+    const unwindowed = await placedOf(await post(app, `place=true&hash=${state}`, encodePlace({ ...placeBody, offset: none, limit: none })));
+    assert.equal(unwindowed.placed, 150, 'no offset or limit places the runs from their first entry, a page\'s bounds holding it');
     const key = '(ik=(status="done", week=0), k="p-000000")';
-    const within = await batchJson<{ within: boolean[] }>(await post(app, `within=true&hash=${state}`, { index: 'by_status', runs: [[0, 100]], keys: [key] }));
-    assert.deepEqual(within, await batchJson(await withinDatasetRuns(storage, REPO, WS, plansPath, { index: 'by_status', runs: [[0, 100]], keys: [key], hash: state })));
+    const within = await withinOf(await post(app, `within=true&hash=${state}`, encodeWithin({ index: 'by_status', runs: runsOf([[0, 100]]), keys: [key] })));
+    assert.deepEqual(within, await withinOf(await withinDatasetRuns(storage, REPO, WS, plansPath, { index: 'by_status', runs: [[0, 100]], keys: [key], hash: state })));
 
-    const refused = async (query: string, body: unknown) => refusalOf(await post(app, query, body));
-    assert.match((await refused('place=true', { index: 'by_status', runs: [] })).message, /A placement names the content hash its runs are positions at/);
-    assert.match((await refused('within=true', { index: 'by_status', runs: [], keys: [] })).message, /A membership read names the content hash/);
-    assert.match((await refused(`place=true&hash=${state}`, { runs: [] })).message, /A placement names the index its runs are rows of/);
-    assert.match((await refused(`within=true&hash=${state}`, { index: '', runs: [], keys: [] })).message, /A membership read names the index/);
-    assert.match((await refused(`place=true&hash=${state}`, { index: 'by_status', runs: [[1]] })).message, /run 0 is not \[row, count\]/);
-    assert.match((await refused(`place=true&hash=${state}`, { index: 'by_status', runs: [], offset: '1' })).message, /offset is a number/);
-    assert.match((await refused(`within=true&hash=${state}`, { index: 'by_status', runs: [] })).message, /A membership read is \{ "index"/);
-    assert.match((await refused(`place=true&within=true&hash=${state}`, {})).message, /Ask for one batch/);
+    const refused = async (query: string, body: Uint8Array) => refusalOf(await post(app, query, body));
+    const noWindow = { offset: none, limit: none };
+    assert.match((await refused('place=true', encodePlace({ index: 'by_status', runs: [], ...noWindow }))).message, /A placement names the content hash its runs are positions at/);
+    assert.match((await refused('within=true', encodeWithin({ index: 'by_status', runs: [], keys: [] }))).message, /A membership read names the content hash/);
+    assert.match((await refused(`place=true&hash=${state}`, encodePlace({ index: '', runs: [], ...noWindow }))).message, /A placement names the index its runs are rows of/);
+    assert.match((await refused(`within=true&hash=${state}`, encodeWithin({ index: '', runs: [], keys: [] }))).message, /A membership read names the index/);
+    assert.match((await refused(`place=true&hash=${state}`, encodePlace({ index: 'by_status', runs: [], offset: some(-1n), limit: none }))).message,
+      /offset -1 is not a row at least 0/);
+    assert.match((await refused(`place=true&within=true&hash=${state}`, encodePlace({ index: 'by_status', runs: [], ...noWindow }))).message, /Ask for one batch/);
   });
 
-  it('answer a read of rows by runs as its handler does, the record named by its keypath, and refuse its body\'s wrong forms', async () => {
+  it('answer a read of rows by runs as its handler does, the record named by its path, and refuse one naming no record, index or pin', async () => {
     const storage = new InMemoryStorage();
     const { notesHash } = await seedPlanNotes(storage, 3000);
     const state = await stateOf(storage);
     const app = serverOf(storage);
-    const notes = (query: string, body: unknown) => app.request(`/api/repos/${REPO}/workspaces/${WS}/datasets/inputs/notes?${query}`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-    });
+    const notes = (query: string, body: Uint8Array) => postTo(app, 'inputs/notes', query, body);
     const runs: [number, number][] = [[0, 30], [1000, 20]];
-    const routed = await notes(`rows=true&hash=${notesHash}`, { keysOf: { path: '.records.plans', index: 'by_status', hash: state, runs } });
+    const of = { path: plansPath, index: 'by_status', hash: state, runs: runsOf(runs) };
+    const routed = await notes(`rows=true&hash=${notesHash}`, encodeRows(variant('keysOf', of)));
     assert.equal(routed.status, 200, await routed.clone().text());
     assert.equal(routed.headers.get('X-Run-Entries'), '50');
     const handled = await getDatasetRows(storage, REPO, WS, notesPath, { keysOf: { path: plansPath, index: 'by_status', runs, hash: state }, hash: notesHash });
     assert.deepEqual(new Uint8Array(await routed.arrayBuffer()), new Uint8Array(await handled.arrayBuffer()), 'the bytes its handler answers');
 
-    const refused = async (body: unknown) => refusalOf(await notes(`rows=true&hash=${notesHash}`, body));
-    const of = { path: '.records.plans', index: 'by_status', hash: state, runs };
-    assert.match((await refused({ keys: [], keysOf: of })).message, /names its keys or the runs that name them, not both/);
-    assert.match((await refused({ keysOf: 'records/plans' })).message, /^A read of rows by runs is \{ "keysOf": \{ "path"/);
-    assert.match((await refused({ keysOf: { ...of, hash: '' } })).message, /^A read of rows by runs is/);
-    assert.match((await refused({ keysOf: { ...of, index: 7 } })).message, /^A read of rows by runs is/);
-    assert.match((await refused({ keysOf: { ...of, path: 'records/plans' } })).message, /^keysOf's path must be a dataset's path, as a status names it/);
-    assert.match((await refused({ keysOf: { ...of, path: '' } })).message, /names the record its runs are of/);
-    assert.match((await refused({ keysOf: { ...of, runs: [[1]] } })).message, /run 0 is not \[row, count\]/);
+    const refused = async (keysOf: typeof of) => refusalOf(await notes(`rows=true&hash=${notesHash}`, encodeRows(variant('keysOf', keysOf))));
+    assert.match((await refused({ ...of, hash: '' })).message, /^A read of rows by runs names the index its runs are rows of and the record's content hash/);
+    assert.match((await refused({ ...of, index: '' })).message, /^A read of rows by runs names the index its runs are rows of and the record's content hash/);
+    assert.match((await refused({ ...of, path: [] })).message, /names the record its runs are of/);
+    assert.match((await refused({ ...of, runs: runsOf([[10, 5], [12, 3]]) })).message, /run 1 starts at row 12, before the run before it ends \(15\)/);
   });
 });
 
@@ -2142,10 +2307,10 @@ describe('a batch read given a deadline (#1836)', () => {
     return app;
   }
 
-  /** A batch POSTed to a dataset's own path. */
-  function postTo(app: Hono, path: string, query: string, body: unknown): Response | Promise<Response> {
+  /** A batch POSTed to a dataset's own path, its body beast2 of the batch's request type. */
+  function postTo(app: Hono, path: string, query: string, body: Uint8Array): Response | Promise<Response> {
     return app.request(`/api/repos/${REPO}/workspaces/${WS}/datasets/${path}?${query}`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      method: 'POST', headers: { 'Content-Type': BEAST2_CONTENT_TYPE }, body,
     });
   }
 
@@ -2153,31 +2318,34 @@ describe('a batch read given a deadline (#1836)', () => {
     const storage = new InMemoryStorage();
     const { notesHash } = await seedPlanNotes(storage, 3000);
     const state = await stateOf(storage);
-    const find = { queries: [{ fields: ['"late"'] }, { key: '(status="late", week=3)' }, { prefix: 'o' }, { to: ['"done"', '2'] }], index: 'by_status' };
+    const queries: KeySearchQuery[] = [{ fields: ['"late"'] }, { key: '(status="late", week=3)' }, { prefix: 'o' }, { to: ['"done"', '2'] }];
+    const find = { queries, index: 'by_status' };
     const keys = ['"p-002999"', '"p-000000"', '"nope"', '"p-001234"', '"p-000097"'];
     const keysOf = { index: 'by_due', runs: [[0, 40], [1000, 40]] as [number, number][], hash: state };
     const runs: [number, number][] = [[0, 400], [2000, 300]];
     const place = { index: 'by_due', runs, offset: 20, limit: 500 };
     const within = { index: 'by_status', runs: [[0, 100], [1000, 50]] as [number, number][],
       keys: ['(ik=(status="done", week=0), k="p-000000")', '(ik=(status="open", week=9), k="p-002999")'] };
-    // Each batch by its handler, given the limits a host gives it, and by its route.
-    const batches: [string, (limits: DatasetBatchLimits) => Promise<Response>, string, string, unknown][] = [
+    // Each batch by its handler, given the limits a host gives it, and by its route, its body as a client sends it.
+    const batches: [string, (limits: DatasetBatchLimits) => Promise<Response>, string, string, Uint8Array][] = [
       ['a key search', (limits) => findDatasetKeys(storage, REPO, WS, plansPath, { ...find, hash: state }, limits),
-        'records/plans', `findKeys=true&index=by_status&hash=${state}`, { queries: find.queries }],
+        'records/plans', `findKeys=true&index=by_status&hash=${state}`, encodeFind({ queries: queries.map(search) })],
       ['rows by keys', (limits) => getDatasetRows(storage, REPO, WS, plansPath, { keys, hash: state }, limits),
-        'records/plans', `rows=true&hash=${state}`, { keys }],
+        'records/plans', `rows=true&hash=${state}`, encodeRows(variant('keys', keys))],
       ['rows by runs', (limits) => getDatasetRows(storage, REPO, WS, notesPath, { keysOf: { path: plansPath, ...keysOf }, hash: notesHash }, limits),
-        'inputs/notes', `rows=true&hash=${notesHash}`, { keysOf: { path: '.records.plans', ...keysOf } }],
+        'inputs/notes', `rows=true&hash=${notesHash}`,
+        encodeRows(variant('keysOf', { path: plansPath, index: keysOf.index, hash: keysOf.hash, runs: runsOf(keysOf.runs) }))],
       ['runs of the rows', (limits) => getDatasetRuns(storage, REPO, WS, plansPath, { runs, hash: state }, limits),
-        'records/plans', `runs=true&hash=${state}`, { runs }],
+        'records/plans', `runs=true&hash=${state}`, encodeRuns({ runs: runsOf(runs) })],
       ['runs of an index', (limits) => getDatasetRuns(storage, REPO, WS, plansPath, { runs, hash: state, index: 'by_status' }, limits),
-        'records/plans', `runs=true&index=by_status&hash=${state}`, { runs }],
+        'records/plans', `runs=true&index=by_status&hash=${state}`, encodeRuns({ runs: runsOf(runs) })],
       ['joined runs', (limits) => getDatasetRuns(storage, REPO, WS, plansPath, { runs, hash: state, index: 'by_due', join: true }, limits),
-        'records/plans', `runs=true&index=by_due&join=true&hash=${state}`, { runs }],
+        'records/plans', `runs=true&index=by_due&join=true&hash=${state}`, encodeRuns({ runs: runsOf(runs) })],
       ['a placement', (limits) => placeDatasetRuns(storage, REPO, WS, plansPath, { ...place, hash: state }, limits),
-        'records/plans', `place=true&hash=${state}`, place],
+        'records/plans', `place=true&hash=${state}`,
+        encodePlace({ index: place.index, runs: runsOf(place.runs), offset: some(BigInt(place.offset)), limit: some(BigInt(place.limit)) })],
       ['a membership read', (limits) => withinDatasetRuns(storage, REPO, WS, plansPath, { ...within, hash: state }, limits),
-        'records/plans', `within=true&hash=${state}`, within],
+        'records/plans', `within=true&hash=${state}`, encodeWithin({ index: within.index, runs: runsOf(within.runs), keys: within.keys })],
     ];
     const unhurried = routesOf(storage);
     const hurried = routesOf(storage, { batchDeadlineMs: 60_000 });
@@ -2437,7 +2605,7 @@ describe('a batch read given a deadline (#1836)', () => {
     await seedIndexedRecord(calm, 12_000);
     const whole = await wholeOf(again);
     assert.deepEqual(whole, await wholeOf(await place(calm)), 'the placement an unhurried one gives');
-    assert.equal((JSON.parse(new TextDecoder().decode(whole.bytes)) as { placed: number }).placed, 6000, 'the whole window placed');
+    assert.ok(equalFor(IntegerType)(decodePlacement(whole.bytes).placed, 6000n), 'the whole window placed');
   });
 
   it('answers a membership read it cuts short, and any read it reached nothing of, 503 timed_out, and each asked again answers', async (t) => {
@@ -2485,12 +2653,15 @@ describe('a batch read given a deadline (#1836)', () => {
     const clock = segmentClock(t, storage, [...primarySegments, ...statusSegments]);
     const app = routesOf(storage, { batchDeadlineMs: 2 });
     const keys = Array.from({ length: 400 }, (_, i) => printKey(`p-${String((i * 6007) % 12_000).padStart(6, '0')}`));
-    const rows = await postTo(app, 'records/plans', `rows=true&hash=${state}`, { keys });
+    const rows = await postTo(app, 'records/plans', `rows=true&hash=${state}`, encodeRows(variant('keys', keys)));
     assert.equal(rows.status, 200, await rows.clone().text());
     assert.ok(Number(rows.headers.get('X-Page-Count')) < keys.length, 'the route cut the read short');
     assert.equal(clock.total(), 2);
     const queries = ['done', 'late', 'open'].map((status) => ({ key: `(status="${status}", week=5)` }));
-    const found = await refusalOf(await postTo(app, 'records/plans', `findKeys=true&index=by_status&hash=${state}`, { queries }));
+    const timedOut = await postTo(app, 'records/plans', `findKeys=true&index=by_status&hash=${state}`, encodeFind({ queries: queries.map(search) }));
+    // Its body was beast2 and its answer would have been: the refusal is JSON, as every refusal is (#1843).
+    assert.deepEqual([timedOut.headers.get('Content-Type'), timedOut.headers.get('Cache-Control')], ['application/json', 'no-store']);
+    const found = await refusalOf(timedOut);
     assert.deepEqual([found.status, found.type], [503, 'timed_out'], found.message);
     assert.equal(clock.total(), 4, 'each request\'s deadline is its own');
   });

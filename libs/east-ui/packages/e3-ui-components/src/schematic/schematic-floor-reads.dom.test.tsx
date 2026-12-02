@@ -35,7 +35,7 @@ import { StateRuntime } from "@elaraai/east-ui-components";
 import { Data, Schematic } from "@elaraai/e3-ui/internal";
 import * as ex from "@elaraai/e3-ui/examples/schematic/schematic-records";
 import { e3Harness, settle, slot } from "../e3-web-mount.test-utils.js";
-import type { E3Request } from "../e3-web.test-utils.js";
+import { batchBodyOf, type E3Request } from "../e3-web.test-utils.js";
 import { card, cameraOf, layOutCanvas, tap, zoomInto } from "./schematic.test-utils.js";
 import "./index.js";
 
@@ -160,8 +160,8 @@ async function open(example: { fn: { toIR(): unknown } } = floor) {
 /** The racks' canvas. */
 const canvasOf = (container: HTMLElement) => container.querySelector<HTMLElement>("[data-schematic-canvas]")!;
 
-/** A batch read's body, as the request log holds it: the JSON naming the keys it reads. */
-const bodyOf = (request: E3Request) => JSON.parse(new TextDecoder().decode(request.body)) as { keys?: string[] };
+/** A batch read's body, as the request log holds it, decoded: the keys it reads. */
+const bodyOf = (request: E3Request) => batchBodyOf(request);
 
 type Where = ValueTypeOf<typeof RecordSliceStateType>["where"];
 
