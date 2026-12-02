@@ -542,6 +542,37 @@ describe("The toolbar's expand/collapse control", () => {
         expect(chip(container).textContent).toBe("Level 2");
     });
 
+    test("a hall folded by hand beside one open all the way: the chip names the level the open hall shows, and its own entry in the menu puts the folded hall back at that level", async () => {
+        // Two halls, each a line, its press and the press's step: parents at three depths.
+        const rows = ["1", "2"].flatMap((n) => [
+            planRow(`hall${n}`, group()),
+            planRow(`line${n}`, spanKind([]), { parent: `hall${n}` }),
+            planRow(`press${n}`, spanKind([]), { parent: `line${n}` }),
+            planRow(`step${n}`, spanKind([]), { parent: `press${n}` }),
+        ]);
+        const { container } = renderPlan(planRoot(rows), "plan-fold-level-by-hand");
+        const user = userEvent.setup();
+        const shown = (...keys: string[]) => keys.map((key) => container.querySelector(rowSel(key)) !== null);
+        const pick = async (name: string) => {
+            await user.click(chip(container));
+            await user.click(await screen.findByRole("menuitem", { name }));
+        };
+        // Every level open; hall 1 folded by hand. Hall 2 still shows every level, so the chip says so.
+        fireEvent.click(container.querySelector(rowSel("hall1", "data-plan-group"))!);
+        expect(shown("line1", "line2", "press2", "step2")).toEqual([false, true, true, true]);
+        expect(chip(container).textContent).toBe("All open");
+        // The level it names, picked: every hall at it, hall 1 back open.
+        await pick("All open");
+        expect(shown("line1", "press1", "step1", "step2")).toEqual([true, true, true, true]);
+        // A level folded, then hall 1 by hand: the chip names the level hall 2 is open to, and picking it opens hall 1 to it.
+        fireEvent.click(step(container, "in"));
+        expect([chip(container).textContent, ...shown("press1", "step1")]).toEqual(["Level 3", true, false]);
+        fireEvent.click(container.querySelector(rowSel("hall1", "data-plan-group"))!);
+        expect([chip(container).textContent, ...shown("line1", "press2", "step2")]).toEqual(["Level 3", false, true, false]);
+        await pick("Level 3");
+        expect(shown("line1", "press1", "step1", "press2", "step2")).toEqual([true, true, false, true, false]);
+    });
+
     test("the stepper names each level by the series of the rows it shows, as the root titles them: the level the canvas is open down to", async () => {
         // A hall, its line, the line's step: three series, each titled by the root.
         const of = (row: PlanWireRow, series: string, parent?: readonly [string, string]): PlanWireRow =>
