@@ -105,10 +105,11 @@ describe("a row's bar through a wait that holds the page (#1764)", () => {
     const unrevealed = (slot: string) => ((loadingSlotRecipe.base as Record<string, Record<string, unknown>>)[slot]!)["&[data-unrevealed]"];
 
     test("not yet revealed, it is unseen by its opacity and shows itself once the reveal's delay has passed, whatever holds the clock", () => {
-        // The same delay as the clock's, which a page busy landing the row's cells cannot keep: its opacity alone moves,
-        // which the compositor runs.
+        // The same delay as the clock's, which a page busy landing the row's cells cannot keep — or the one its builder's
+        // reveal was given — its opacity alone moves, which the compositor runs. Its visibility is its parents', as a
+        // revealed bar's is: a bar in a box kept unseen stays unseen.
         expect(ROW_BAR_REVEAL_MS).toBe(REVEAL_DELAY_MS);
-        expect(unrevealed("rowBar")).toEqual({ visibility: "visible", opacity: 0, animation: `loading-reveal 1ms linear ${REVEAL_DELAY_MS}ms both` });
+        expect(unrevealed("rowBar")).toEqual({ opacity: 0, animation: `loading-reveal 1ms linear var(--loading-reveal-delay, ${REVEAL_DELAY_MS}ms) both` });
         expect((keyframes as Record<string, unknown>)["loading-reveal"]).toEqual({ "0%": { opacity: 0 }, "100%": { opacity: 1 } });
     });
 

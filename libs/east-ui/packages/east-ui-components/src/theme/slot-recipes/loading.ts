@@ -30,7 +30,9 @@
  *     opacity, which the compositor runs. The wait a row's bar stands for is
  *     often the page's own work — cells landing, a window made again — which
  *     holds the page, and the reveal's clock with it: a bar only the clock
- *     showed was never seen through such a wait, and the row stood empty.
+ *     showed was never seen through such a wait, and the row stood empty. The
+ *     part marks a bar only until it has been shown, so the mark never comes
+ *     back to start the animation again (`collections/loading/parts.tsx`).
  *   - fill: its host's own box, filled — its host's size and corners, a card's
  *     meter track or a status's dot, which the host gives no fill of its own
  *     while it holds one.
@@ -77,17 +79,19 @@ const FILL = { background: "bg.subtle", ...UNREVEALED } as const;
 
 /**
  * How long a wait passes before its placeholders show, ms: the reveal clock's delay (`collections/loading/reveal.ts`'
- * `REVEAL_DELAY_MS`, CL4), which a test holds this to.
+ * `REVEAL_DELAY_MS`, CL4), which a test holds this to. A builder's reveal given another delay hands it to its row bars
+ * as `--loading-reveal-delay`.
  */
 export const ROW_BAR_REVEAL_MS = 150;
 
 /**
  * A row's bar not yet revealed (CL4, #1764): unseen at its footprint, as every shape is, but by its opacity, and shown
  * once the reveal's delay has passed since it was drawn — an animation the compositor runs, so the bar shows through a
- * wait that holds the page. Once the reveal says so the mark goes, and the bar stands as drawn.
+ * wait that holds the page. Its visibility is its parents', as a revealed bar's is. Once the reveal says so the mark
+ * goes, and the bar stands as drawn.
  */
 const ROW_BAR_UNREVEALED = {
-    "&[data-unrevealed]": { visibility: "visible", opacity: 0, animation: `loading-reveal 1ms linear ${ROW_BAR_REVEAL_MS}ms both` },
+    "&[data-unrevealed]": { opacity: 0, animation: `loading-reveal 1ms linear var(--loading-reveal-delay, ${ROW_BAR_REVEAL_MS}ms) both` },
 } as const;
 
 /**

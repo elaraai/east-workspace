@@ -13,7 +13,8 @@
  * plot's skeleton bar under its grid and its now line, #1764) — the two parts it replaces.
  * In a frame it follows the view itself (`rows-scroll.ts`): drawn as it
  * mounts, and again only as a row comes into the view or leaves it; under a
- * builder's reveal its shapes wait for the reveal's word (CL4).
+ * builder's reveal its shapes wait for the reveal's word (CL4), and its rows'
+ * bars draw at once and show themselves, as a row's bar does (#1764).
  */
 
 import { Profiler } from "react";
@@ -320,6 +321,41 @@ describe("a run that follows the view of its frame (CL2)", () => {
             expect([run().hasAttribute("data-filled"), shapes(rows()[0]!)]).toEqual([false, ["rowNumber"]]);
             act(() => { vi.advanceTimersByTime(150); });
             expect([run().hasAttribute("data-filled"), shapes(rows()[0]!)]).toEqual([true, ["rowNumber", "text", "text", "enum", "date", "number"]]);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    test("under a builder's reveal a row's bar draws at once, marked, and shows itself as a row's bar does — the shapes wait for the reveal's word — and once shown it stays (#1764)", () => {
+        vi.useFakeTimers();
+        try {
+            const frame = frameScroll(0, 84);
+            const tree = (waiting: boolean) => (
+                <ChakraProvider value={system}>
+                    <LoadingReveal waiting={waiting}>
+                        <RowsScrollContext.Provider value={frame.scroll}>
+                            <UnloadedRun height={100 * 42} pitch={42} columns="128px 1fr" cells={PLAN_CELLS} first={0} />
+                        </RowsScrollContext.Provider>
+                    </LoadingReveal>
+                </ChakraProvider>
+            );
+            const view = render(tree(true));
+            /** Each drawn row: its shapes, and whether its bar is marked unrevealed. */
+            const drawn = () => rows().map((row) => ({ kinds: shapes(row).join(), marked: row.querySelector("[data-loading-bar]")?.hasAttribute("data-unrevealed") }));
+            /** Every drawn row alike. */
+            const each = (kinds: string, marked: boolean) => rows().map(() => ({ kinds, marked }));
+            expect(rows().length).toBeGreaterThan(0);
+            // Not yet revealed: the bar under the host's grid in every row, marked — the theme shows it once the delay has
+            // passed, whatever holds the clock — and no other shape.
+            expect(drawn()).toEqual(each("rowBar", true));
+            expect(rows().every((row) => row.querySelector("[data-loading-bar] + [data-host-grid]") !== null)).toBe(true);
+            act(() => { vi.advanceTimersByTime(150); });
+            expect(drawn()).toEqual(each("label2,rowBar", false));
+            // The wait ends and the reveal's hold with it, the run still unread: its shapes go, its bars stay, unmarked.
+            view.rerender(tree(false));
+            act(() => { vi.advanceTimersByTime(300); });
+            expect(run().hasAttribute("data-filled")).toBe(false);
+            expect(drawn()).toEqual(each("rowBar", false));
         } finally {
             vi.useRealTimers();
         }
