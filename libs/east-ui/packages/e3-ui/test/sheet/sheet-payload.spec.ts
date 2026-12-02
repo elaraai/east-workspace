@@ -236,6 +236,21 @@ describe("its panes, each an optional prop (#1216)", () => {
     test("`name` names the sheet", () => {
         assert.deepEqual(overJobs(() => ({ name: "jobs" })).name, some("jobs"));
     });
+
+    test("`searchRecords` says whether the toolbar holds Search Records: left out, a literal, or an expression data drives — a Boolean, and nothing else (#1889)", () => {
+        assert.equal(overJobs(() => ({})).searchRecords, true, "the toolbar holds Search Records unless its author says otherwise");
+        assert.equal(overJobs(() => ({ searchRecords: true })).searchRecords, true);
+        assert.equal(overJobs(() => ({ searchRecords: false })).searchRecords, false);
+        assert.equal(overJobs(() => ({ searchRecords: East.value(1n).less(0n) })).searchRecords, false, "an expression: the app's data decides");
+        assert.throws(() => overJobs(() => ({ searchRecords: "off" })));
+        assert.throws(() => overJobs(() => ({ searchRecords: East.value(1n) })));
+        // Over a record read a window at a time too (the slice's `rows` source: `sheetNoSearchRecords`).
+        inBlock(($) => {
+            const jobs = $.let(Record.bind(ex.sheetJobs));
+            const page = $.let(Data.bindPaged(ex.sheetJobs));
+            assert.ok(isTypeEqual(typeOf(Sheet.Payload({ record: jobs, window: page, columns: JOB_COLUMNS, searchRecords: false })), SheetPayloadType));
+        });
+    });
 });
 
 // A flat sheet over operations, and a grouped one over orders: what the

@@ -9,7 +9,7 @@ import { UIComponentType } from "@elaraai/east-ui";
 import { deriveManifest } from "@elaraai/e3-ui/internal";
 import * as ex from "./sheet-records.examples.js";
 
-for (const example of [ex.sheetRecordIndexes, ex.sheetRecordIndexesMobile]) {
+for (const example of [ex.sheetRecordIndexes, ex.sheetRecordIndexesMobile, ex.sheetNoSearchRecords]) {
     test(example.description, () => {
         const manifest = deriveManifest(example.fn);
         assert.deepEqual(manifest.pages, [ex.indexedWorkOrders.path]);
