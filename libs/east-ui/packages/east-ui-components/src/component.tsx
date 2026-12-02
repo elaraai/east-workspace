@@ -5,6 +5,7 @@
 
 import { memo, useMemo } from "react";
 import { match, equivalentFor, type ValueTypeOf } from "@elaraai/east";
+import type { PlatformFunction } from "@elaraai/east/internal";
 import { UIComponentType } from "@elaraai/east-ui/internal";
 
 // Import implemented components
@@ -118,6 +119,7 @@ import { EastChakraHotkey } from "./platform/hotkey";
 import { EastReactiveComponent } from "./reactive";
 import { EastChakraMatch } from "./reactive/match.js";
 import { EastChakraExtension } from "./extension/index.js";
+import { HostPlatform } from "./platform/host-platform.js";
 
 // The memo comparer is `equivalentFor`, not `equalFor` (#809): equalFor treats
 // every pair of functions as equal, so a value whose only change is a closure —
@@ -129,6 +131,18 @@ export interface EastChakraComponentProps {
     value: ValueTypeOf<UIComponentType>;
     /** Storage key prefix for persisting component state. Built up as the tree renders. */
     storageKey: string;
+    /**
+     * The platform the host compiled the page with, its own platform
+     * functions among them — its navigation, say — which it registers nowhere
+     * (#1870). Each extension's payload beneath is decoded with it, its
+     * implementations over the registered ones, so a callback in an e3-ui
+     * component's payload calls them as a callback in a core component's
+     * props does. A host gives it to the root it renders, from its first
+     * render, and every component beneath takes it from there. Omitted, a
+     * component takes what one above it was given, else payloads decode with
+     * the registered implementations alone.
+     */
+    platform?: readonly PlatformFunction[];
 }
 
 /** Build a child storage key by appending a segment to the parent key. */
@@ -139,8 +153,10 @@ function childKey(parentKey: string, segment: string): string {
 /**
  * Top-level component that renders any East UI component.
  * Matches on the variant type and delegates to the appropriate React component.
+ * Given a `platform`, it provides it to everything it renders
+ * ({@link EastChakraComponentProps.platform}).
  */
-export const EastChakraComponent = memo(function EastChakraComponent({ value, storageKey }: EastChakraComponentProps) {
+export const EastChakraComponent = memo(function EastChakraComponent({ value, storageKey, platform }: EastChakraComponentProps) {
     const rendered = useMemo(() => {
         return match(value, {
             // Typography
@@ -295,5 +311,7 @@ export const EastChakraComponent = memo(function EastChakraComponent({ value, st
         });
     }, [value, storageKey]);
 
+    // The host's platform, where it gives one, reaches every extension beneath (#1870).
+    if (platform !== undefined) return <HostPlatform.Provider value={platform}>{rendered}</HostPlatform.Provider>;
     return <>{rendered}</>;
-}, (prev, next) => uiComponentEqual(prev.value, next.value) && prev.storageKey === next.storageKey);
+}, (prev, next) => uiComponentEqual(prev.value, next.value) && prev.storageKey === next.storageKey && Object.is(prev.platform, next.platform));

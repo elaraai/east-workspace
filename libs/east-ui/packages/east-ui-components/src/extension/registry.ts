@@ -25,7 +25,9 @@ import type { ComponentType } from "react";
 import { type EastType, type ValueTypeOf, decodeBeast2For } from "@elaraai/east";
 import type { UIComponentDef } from "@elaraai/east-ui/internal";
 
-import { getRegisteredPlatformImplementations } from "../platform/registry.js";
+import type { PlatformFunction } from "@elaraai/east/internal";
+
+import { platformWith } from "../platform/host-platform.js";
 
 /**
  * The shape of the component renderer the dispatcher expects. The renderer
@@ -41,7 +43,16 @@ export interface ExtensionRendererProps<S extends EastType> {
 interface RegistryEntry {
     schema: EastType;
     renderer: ComponentType<{ value: unknown; storageKey: string }>;
-    decode: (bytes: Uint8Array) => unknown;
+    /**
+     * Decodes a payload of the component's schema, its functions compiled with
+     * the host's platform over the registered implementations (#1870).
+     *
+     * @param bytes - The payload, beast2-encoded
+     * @param host - The platform the host renders the page with; `undefined`
+     *   where it gives none, and the registered implementations alone serve
+     * @returns The decoded value
+     */
+    decode: (bytes: Uint8Array, host?: readonly PlatformFunction[]) => unknown;
 }
 
 const registry = new Map<string, RegistryEntry>();
@@ -78,9 +89,11 @@ export function implementUIComponent<S extends EastType>(
         // Decode against the live platform so any function-typed payload fields
         // (e.g. a `modify` callback) compile to invocable callables. The
         // platform set can grow as more impls register, so resolve it per
-        // decode rather than capturing it once at registration.
-        decode: (bytes: Uint8Array) =>
-            decodeBeast2For(def.schema, { platform: getRegisteredPlatformImplementations() })(bytes),
+        // decode rather than capturing it once at registration. A host's own
+        // platform functions — its navigation, say — are registered nowhere:
+        // the host's platform goes over the registered one (#1870).
+        decode: (bytes: Uint8Array, host?: readonly PlatformFunction[]) =>
+            decodeBeast2For(def.schema, { platform: platformWith(host) })(bytes),
     });
 }
 

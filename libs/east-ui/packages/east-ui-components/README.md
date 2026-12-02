@@ -52,6 +52,19 @@ function App() {
 }
 ```
 
+### A host's own platform functions
+
+A host that compiles its page with platform functions of its own — its navigation, say — hands the same platform to the renderer, so that the callbacks inside extension components (every e3-ui component's payload) are compiled with it too:
+
+```tsx
+const platform = [...getRegisteredPlatformImplementations(), ...myHostPlatform];
+const page = East.compile(MyPage, platform)();
+
+<EastChakraComponent value={page} storageKey="page" platform={platform} />
+```
+
+The host's implementations go over the registered ones. Give the same array on every render: a new one decodes each extension's payload again. Without `platform`, payloads decode with the registered implementations alone, and a callback in one that calls a host-only function throws `Platform function '…' is not available` when it runs.
+
 ## Brand fonts
 
 The theme sets text in DM Sans, Inter Tight and Chivo Mono. An app registers them once, in its entry module:

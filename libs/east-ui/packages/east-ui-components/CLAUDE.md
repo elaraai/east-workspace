@@ -1262,6 +1262,19 @@ the last step compiles fine but fails at render with
 For UI-bound impls inside a component module (`Toast`, `OverlayManager`),
 make sure the component is imported from `src/index.ts`.
 
+### A host's own platform functions (#1870)
+
+A host may compile a page with platform functions it registers nowhere (an
+app's navigation). A core component's callbacks were compiled with the page;
+an extension's payload is decoded as it renders (`extension/registry.ts`), so
+its callbacks are compiled then. The host passes its platform to
+`EastChakraComponent` as `platform`; the root provides it beneath
+(`platform/host-platform.ts`' `HostPlatform`), and the dispatcher decodes with
+`platformWith(host)`: the host's implementations over the registered ones, one
+list a host's array while the registrations stand, the decode memo keyed on
+it. With none given, the registered implementations alone, as before.
+`extension/host-platform.dom.test.tsx` holds it.
+
 ### Re-registering a pure impl shipped from `@elaraai/east-ui`
 
 Some pure-JS impls live in `@elaraai/east-ui` (e.g. `SliceApplyImpl`).
