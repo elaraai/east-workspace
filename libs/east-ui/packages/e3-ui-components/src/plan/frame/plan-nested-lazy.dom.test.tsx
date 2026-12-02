@@ -1600,6 +1600,103 @@ describe("the level stepper over a lean Plan's windows (#1847)", () => {
         expect(lazy.keys).toEqual(twin.keys);
     }, 900_000);
 
+    test("one level of three left standing, the view moved to the foot onto rows not read yet, their reads held, every window read gone from residency: the stepper says what it said for as long as the reads are held, as the twin's does; let go, the windows land at that level and it says it still; the end the twin's, row for row", async () => {
+        onTestFinished(emulateWindowScroll());
+        // A view a few halls tall: ten windows of four halls, those at the foot not read at rest.
+        pageHeight(240);
+        const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        onTestFinished(() => errors.mockRestore());
+        const seen: PlanController[] = [];
+        setPlanControllerProbe((controller) => { seen.push(controller); });
+        onTestFinished(() => setPlanControllerProbe(undefined));
+        const flow = async (twin: boolean, storageKey: string) => {
+            setNestedEveryRow(twin);
+            onTestFinished(() => setNestedEveryRow(false));
+            const handed: Handed[] = [];
+            let now = "rest";
+            setNestedPagedProbe((paged) => {
+                const whole = expectedOf(paged);
+                handed.push({ step: now, paged, whole: whole === undefined ? undefined : blocksEqual(paged.blocks as never, whole as never) });
+            });
+            onTestFinished(() => setNestedPagedProbe(undefined));
+            window.scrollTo({ top: 0 });
+            const view = await h.mount(pageOf({ many: true, entries: 4 }), { storageKey });
+            const c = view.container;
+            await waitFor(() => expect(c.querySelectorAll("[data-plan-group]").length).toBeGreaterThan(0), { timeout: 120_000 });
+            await landedAll();
+            const controller = seen.at(-1)!;
+            // Open a level from every hall folded: the halls open, their lines folded — one level of three — and it stands
+            // once every window it opened has landed.
+            now = "open a level";
+            act(() => { fireEvent.click(levelButtonOf(c, "out")); });
+            for (let tasks = 0; tasks < 400 && controller.folds().waiting.size > 0; tasks++) await task();
+            await landedAll();
+            const said = () => `${stepperOf(c)} · ${controller.openLevels()} open`;
+            const before = said();
+            const read = new Set(controller.getSnapshot().paging.rows.flatMap((row) => { const w = controller.getSnapshot().paging.origin.get(row.key)?.w; return w === undefined ? [] : [w]; }));
+            // Every read of the record held, and the view taken to the foot: the rows there not read yet.
+            now = "away";
+            const reads = h.e3.hold((request) => request.dataset === "records.lazy_halls_many");
+            const asked = h.requests().length;
+            act(() => { toTheFoot(c); });
+            const away = [said()];
+            await scrollStopped();
+            away.push(said());
+            await within(reads.holding, 30_000, () => `no read at the foot was held; asked since the scroll: ${h.requests().slice(asked)
+                .map((request) => `${request.kind} ${request.dataset ?? request.record ?? request.path}`).join(", ")}`);
+            away.push(said());
+            for (let tasks = 0; tasks < 5; tasks++) await task();
+            await scrollStopped();
+            away.push(said());
+            // What the canvas holds with the reads still held: no row of a window read, nor of any other.
+            const heldAway = controller.getSnapshot().paging.rows.length;
+            // Let go: the windows at the foot land.
+            now = "landed";
+            act(() => { reads.release(); });
+            for (let tasks = 0; tasks < 400 && controller.folds().waiting.size > 0; tasks++) await task();
+            await landedAll();
+            const after = said();
+            const end = landed(c);
+            const landedAt = controller.getSnapshot().paging.rows.flatMap((row) => { const w = controller.getSnapshot().paging.origin.get(row.key)?.w; return w === undefined ? [] : [w]; });
+            view.unmount();
+            setNestedPagedProbe(undefined);
+            // The windows the reads held, as each was first handed on once they came.
+            const fresh = firstOfEach(handed.filter((one) => one.step === "landed" && !read.has(Math.floor(Number(one.paged.offset) / 4))));
+            return { before, away, heldAway, read, after, end, landedAt, fresh };
+        };
+        const lazy = await flow(false, "lazy-level-away");
+        // The record at a revision of its own for the twin — one press's capacity, which nothing here draws, moved — so
+        // that what the lean run read at the foot is no answer to the twin's reads there, which the hold holds too.
+        const works = halls(MANY_HALLS);
+        const hall = works.get(hallKey(0))!;
+        const line = hall.lines.get(lineKey(0, 0))!;
+        const press = line.rows.get(pressKey(0, 0, 0))!;
+        const rows = new Map(line.rows).set(pressKey(0, 0, 0), { ...press, capacity: 999 });
+        const lines = new Map(hall.lines).set(lineKey(0, 0), { ...line, rows: rows as never });
+        await h.patch(lazyHallsMany, new Map(works).set(hallKey(0), { ...hall, lines: lines as never }) as never);
+        const twin = await flow(true, "twin-level-away");
+        // The record as it was.
+        await h.patch(lazyHallsMany, halls(MANY_HALLS));
+        // One level open of three: Fold a level and Open a level both on.
+        expect(lazy.before).toBe("levels: Lines · in on · out on · 1 open");
+        // The windows read were the top's, and with the reads held at the foot none of them, nor any other, is resident.
+        expect(lazy.read.size).toBeGreaterThan(0);
+        expect([lazy.heldAway, twin.heldAway]).toEqual([0, 0]);
+        // For as long as the reads are held, the stepper says what it said — as the twin's says it.
+        expect(lazy.away).toEqual(lazy.away.map(() => lazy.before));
+        expect(twin.before).toBe(lazy.before);
+        expect(twin.away).toEqual(lazy.away);
+        // Let go: the windows at the foot, none of them read before, land made whole at the level standing — and it says it.
+        expect(lazy.fresh.length).toBeGreaterThan(0);
+        expect(lazy.fresh.map((one) => `${one.paged.offset}: ${one.paged.how}, at 1 ${madeAt(one, 1n)}`))
+            .toEqual(lazy.fresh.map((one) => `${one.paged.offset}: whole, at 1 true`));
+        expect([...new Set(lazy.landedAt)].some((w) => !lazy.read.has(w))).toBe(true);
+        expect(lazy.after).toBe(lazy.before);
+        expect(twin.after).toBe(lazy.before);
+        // The end the twin's, row for row: what main draws once every read has landed.
+        expect(parted([lazy.end], [twin.end])).toEqual([]);
+    }, 900_000);
+
     test("while windows wait to be opened: a level opened, another, one folded, Expand all picked and a data commit heard, the stepper right at each click; unmounted while a level opens, nothing made after; the end the twin's, row for row", async () => {
         onTestFinished(emulateWindowScroll());
         const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
