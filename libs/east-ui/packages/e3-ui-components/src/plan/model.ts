@@ -35,7 +35,7 @@
 
 import { none, some, type OptionType, type StringType, type ValueTypeOf } from "@elaraai/east";
 import { Plan } from "@elaraai/e3-ui/internal";
-import type { PlanGrain, PlanUiState, RowKey } from "./plan-state.js";
+import { standingFolds, type PlanGrain, type PlanStanding, type PlanUiState, type RowKey } from "./plan-state.js";
 import type { PlanAxisKind } from "./instant.js";
 import { rowKeyOf } from "./row-key.js";
 import { derivePlan, type PlanDerived } from "./derive.js";
@@ -650,6 +650,10 @@ export interface WindowSkeleton {
      *  Expand all, left standing, folds or opens as the row lands (#1777).
      *  Absent, no row of the window has rows under it. */
     readonly parent?: readonly boolean[];
+    /** Each row's depth on the canvas — a top-level row's is 0: what a number
+     *  of open levels, left standing, folds or opens a row with rows under it
+     *  by. Absent, every row's is taken as 0. */
+    readonly depths?: readonly number[];
     /** Each row's height facts. */
     readonly facts: readonly RowHeightFacts[];
 }
@@ -668,9 +672,12 @@ export interface WindowSkeleton {
  * @param rows - One block's rows from one window, in stream order
  * @param axisKind - The axis kind — a row on another arm measures as the
  *   diagnostic row it renders as
+ * @param under - The depth of a row that nests under a row outside the
+ *   window (the section header its block sits under), given that row's key:
+ *   one more than its depth. Asked only for such a row; 1 where it is not given
  * @returns The skeleton
  */
-export function windowSkeleton(rows: readonly PlanRowValue[], axisKind?: PlanAxisKind): WindowSkeleton {
+export function windowSkeleton(rows: readonly PlanRowValue[], axisKind?: PlanAxisKind, under?: (parent: RowKey) => number): WindowSkeleton {
     const at = new Map<RowKey, number>();
     rows.forEach((r, i) => at.set(r.key, i));
     // Rows whose parent is outside the window root the derivation.
@@ -679,6 +686,19 @@ export function windowSkeleton(rows: readonly PlanRowValue[], axisKind?: PlanAxi
     const parents = rows.map((r) => (r.parent.type === "some" ? at.get(r.parent.value) ?? -1 : -1));
     const parent = rows.map(() => false);
     for (const p of parents) if (p >= 0) parent[p] = true;
+    // A parent comes before its rows in the stream, so its depth is known first. A block's top rows nest under one
+    // row outside the window, as a rule: its depth is asked once, and again only for another.
+    const depths: number[] = [];
+    let outside: { readonly parent: RowKey; readonly depth: number } | undefined;
+    rows.forEach((r, i) => {
+        const p = parents[i]!;
+        if (p >= 0) depths.push(depths[p]! + 1);
+        else if (r.parent.type === "none") depths.push(0);
+        else {
+            if (outside === undefined || outside.parent !== r.parent.value) outside = { parent: r.parent.value, depth: under?.(r.parent.value) ?? 1 };
+            depths.push(outside.depth);
+        }
+    });
     return {
         keys: rows.map((r) => r.key),
         parents,
@@ -686,6 +706,7 @@ export function windowSkeleton(rows: readonly PlanRowValue[], axisKind?: PlanAxi
         pinned: rows.map((r) => r.pinned),
         declared: rows.map((r) => r.collapsed),
         parent,
+        depths,
         facts: rows.map((r) => heightFactsOf(r, derived)),
     };
 }
@@ -696,9 +717,10 @@ export interface SkeletonUi {
     grain: PlanGrain;
     /** Whether a row's subtree is collapsed — given its key, whether it
      *  declares itself collapsed (a paged row may not have been seeded yet),
-     *  and whether rows nest under it (what Collapse all or Expand all left
-     *  standing folds or opens those as they land, #1777). */
-    collapsed: (key: RowKey, declared: boolean, parent: boolean) => boolean;
+     *  whether rows nest under it (what Collapse all or Expand all left
+     *  standing folds or opens those as they land, #1777), and its depth (what
+     *  a number of open levels left standing folds them by). */
+    collapsed: (key: RowKey, declared: boolean, parent: boolean, depth: number) => boolean;
     /** The chart rows the user expanded. */
     chartsExpanded: ReadonlySet<RowKey>;
 }
@@ -708,19 +730,19 @@ const NO_CHARTS: ReadonlySet<RowKey> = new Set();
 
 /**
  * The UI state a window rests at — its declared collapse, no chart expanded,
- * no focus — under a grain; and, while Collapse all or Expand all stands
- * (#1777), every row with rows under it folded or open as it stands, and a row
- * that declares itself folded open under Expand all: as a window read now
- * lands ({@link PlanStore.standing}).
+ * no focus — under a grain; and, while Collapse all, Expand all or a number
+ * of open levels stands (#1777), every row with rows under it folded or open
+ * as it stands, and a row that declares itself folded open under Expand all:
+ * as a window read now lands ({@link PlanStore.standing}).
  *
  * @param grain - The DECLARED grain
- * @param standing - What Collapse all (`true`) or Expand all (`false`) left standing; `undefined` for neither
+ * @param standing - What Collapse all (`true`), Expand all (`false`) or a number of open levels left standing; `undefined` for none
  * @returns The state
  */
-export function restUi(grain: PlanGrain, standing?: boolean): SkeletonUi {
+export function restUi(grain: PlanGrain, standing?: PlanStanding): SkeletonUi {
     return {
         grain,
-        collapsed: (_key, declared, parent) => (parent && standing !== undefined ? standing : declared && standing !== false),
+        collapsed: (_key, declared, parent, depth) => (parent && standing !== undefined ? standingFolds(standing, depth)! : declared && standing !== false),
         chartsExpanded: NO_CHARTS,
     };
 }
@@ -750,7 +772,8 @@ export function skeletonHeight(sk: WindowSkeleton, ui: SkeletonUi, dense: boolea
         }
         const key = sk.keys[i]!;
         const f = sk.facts[i]!;
-        const collapsed = ui.collapsed(key, sk.declared[i]!, sk.parent?.[i] === true) || (ui.grain === "group" && f.kind.t === "group" && sk.top[i]!);
+        const collapsed = ui.collapsed(key, sk.declared[i]!, sk.parent?.[i] === true, sk.depths?.[i] ?? 0)
+            || (ui.grain === "group" && f.kind.t === "group" && sk.top[i]!);
         sum += factsHeight(f, key, collapsed, dense, ui.chartsExpanded, focus?.kind === "expand" ? focus : undefined);
         if (collapsed) closed[i] = true;
     }

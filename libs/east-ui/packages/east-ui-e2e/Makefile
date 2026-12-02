@@ -17,7 +17,7 @@ PAGE_PORT ?= 4300
 ## steps-<STEPS> unless given.
 STEPS ?= 5000000
 
-.PHONY: help plan-steps plan-number page serve-api serve-page
+.PHONY: help plan-steps plan-number plan-nested page serve-api serve-page
 
 help:
 	@echo "east-ui-e2e (e3-ui surfaces over a real e3)"
@@ -28,6 +28,10 @@ help:
 	@echo "                               steps seeded and the dataflow run (a workspace is seeded once: remove it"
 	@echo "                               to make it again)"
 	@echo "  plan-number WS=name        - A workspace with event kinds (samples & treatments) on a numeric day axis"
+	@echo "  plan-nested JOBS=n WS=name - Rows nested hall, line, press, step, a share a day at each level, some thousands"
+	@echo "                               of presses over six years, and n jobs (600,000) on their step rows: a nested"
+	@echo "                               Plan at scale (SEED_FLAGS=\"-j 4\" bounds the runners its seeding starts; a"
+	@echo "                               workspace is seeded once: remove it to make it again, or after a run that failed)"
 	@echo "  page                       - Build the page into LAB_DIR"
 	@echo "  serve-api                 - e3's server over the repository, on :$(API_PORT), no sign-in"
 	@echo "  serve-page                - The built page on :$(PAGE_PORT); #<workspace> chooses one"
@@ -47,6 +51,28 @@ plan-number:
 	pnpm exec e3 repo create $(REPO) --exist-ok
 	pnpm exec e3 workspace deploy $(REPO) $(or $(WS),plan-number) --from-source plan-number/package.tsx
 	pnpm exec e3 dataflow run $(REPO) $(or $(WS),plan-number)
+
+## plan-nested: how many jobs its workspace holds, and what its seeding is run with: it builds the records' indexes
+## with a runner a core unless told otherwise (`SEED_FLAGS="-j 4"`). Each record is seeded as its first state, so a
+## workspace is seeded once: remove it (`e3 workspace remove`) to make it again, or to finish a run whose seeding
+## failed part-way, as a record that holds a state is not seeded again.
+JOBS ?= 600000
+SEED_FLAGS ?=
+
+plan-nested: $(LAB_DIR)/nested-rows-$(JOBS).beast2 $(LAB_DIR)/nested-jobs-$(JOBS).beast2
+	pnpm exec e3 repo create $(REPO) --exist-ok
+	pnpm exec e3 workspace deploy $(REPO) $(or $(WS),nested-$(JOBS)) --from-source plan-nested/package.tsx
+	pnpm exec e3 seed $(REPO) nest_rows $(LAB_DIR)/nested-rows-$(JOBS).beast2 -w $(or $(WS),nested-$(JOBS)) $(SEED_FLAGS)
+	pnpm exec e3 seed $(REPO) nest_jobs $(LAB_DIR)/nested-jobs-$(JOBS).beast2 -w $(or $(WS),nested-$(JOBS)) $(SEED_FLAGS)
+	pnpm exec e3 dataflow run $(REPO) $(or $(WS),nested-$(JOBS))
+
+## The rows and the jobs, written once for each count by one run of the generator: each is written beside its name
+## and moved into place whole, and a file that is missing is made again.
+$(LAB_DIR)/nested-rows-%.beast2 $(LAB_DIR)/nested-jobs-%.beast2:
+	mkdir -p $(LAB_DIR)
+	pnpm exec tsx plan-nested/generate.ts $(LAB_DIR)/nested-rows-$*.beast2.part $(LAB_DIR)/nested-jobs-$*.beast2.part $*
+	mv $(LAB_DIR)/nested-rows-$*.beast2.part $(LAB_DIR)/nested-rows-$*.beast2
+	mv $(LAB_DIR)/nested-jobs-$*.beast2.part $(LAB_DIR)/nested-jobs-$*.beast2
 
 ## A file of steps, written once for each count.
 $(LAB_DIR)/steps-%.beast2:
