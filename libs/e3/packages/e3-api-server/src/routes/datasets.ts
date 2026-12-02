@@ -57,6 +57,15 @@ function intParam(value: string | undefined): number | undefined {
 /**
  * Dataset routes, mounted at `/api/repos/:repo/workspaces/:ws/datasets`.
  *
+ * @example
+ * ```ts
+ * // Mounted after the transfer routes, at the same prefix; the backend keeps 2 GiB of walked segments
+ * app.route('/api/repos/:repo/workspaces/:ws/datasets', createDatasetRoutes(storage, getRepoPath, transferBackend, {
+ *   keptSegmentsBytes: 2 * 1024 ** 3,
+ * }));
+ * // … and lets them go once the host is done with the backend: releaseDecodedSegments(storage)
+ * ```
+ *
  * @param storage - Storage backend
  * @param getRepoPath - A repository's identifier from its name
  * @param transferBackend - Where a large value's download is staged

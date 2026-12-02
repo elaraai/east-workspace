@@ -30,7 +30,8 @@
  * budget of its own ({@link keepDecodedSegments}, the dataset routes'
  * `keptSegmentsBytes`): its segments are then kept apart, to that budget. A
  * host with memory to spare gives one that holds the segments its views'
- * reads land in, so a view read again walks none of them.
+ * reads land in, so a view read again walks none of them, and lets them go
+ * when it is done with the backend ({@link releaseDecodedSegments}).
  *
  * A row is decoded frozen, and anew for each read, so no request can change
  * what a later one is served. An entry is keyed by the backend it was read
@@ -135,14 +136,22 @@ class KeptSegments {
   ) {}
 
   /** Lets the least recently used landed segments go until the kept weight is
-   *  within the budget, keeping the one that just landed whatever it weighs. */
-  evict(landed: string): void {
+   *  within the budget, keeping `keep` — the one that just landed, or the one
+   *  used last — whatever it weighs. */
+  evict(keep: string | undefined): void {
     for (const [key, entry] of this.entries) {
       if (this.weight <= this.budget) return;
-      if (!entry.landed || key === landed) continue;
+      if (!entry.landed || key === keep) continue;
       this.entries.delete(key);
       this.weight -= entry.weight;
     }
+  }
+
+  /** The landed segment used last, if any. */
+  newest(): string | undefined {
+    let newest: string | undefined;
+    for (const [key, entry] of this.entries) if (entry.landed) newest = key;
+    return newest;
   }
 }
 
@@ -151,6 +160,10 @@ const shared = new KeptSegments(DECODED_SEGMENTS_MAX_WEIGHT);
 
 /** The segments of each backend whose host gave it a budget of its own. */
 const own = new WeakMap<StorageBackend, KeptSegments>();
+
+/** The same, while each backend lives: with the shared, every segment the
+ *  process keeps ({@link decodedSegmentStats}). */
+const pools = new Set<WeakRef<KeptSegments>>();
 
 /**
  * Keeps the segments read through a backend to a budget of its own: the
@@ -164,9 +177,13 @@ const own = new WeakMap<StorageBackend, KeptSegments>();
  * The weight is what the segments hold their rows in — each one's bytes as
  * stored, inflated, and four bytes a row; a Set's, or one whose rows hold a
  * function, its decoded weight — which is near all the memory they take: a
- * process that keeps them holds about that much more. The segment read last
- * always stays, whatever it weighs. Given again, the backend keeps to the
- * budget given last, from its next read on.
+ * process that keeps them holds about that much more. The segment used last
+ * always stays, whatever it weighs. A backend that has read before its first
+ * budget takes the segments it kept with every other backend's to its own; a
+ * read of one still in flight is not kept. Given again, the backend keeps to
+ * the budget given last at once: a lower one lets the least recently used go
+ * now. The segments stay for as long as the backend lives, or until the host
+ * lets them go ({@link releaseDecodedSegments}).
  *
  * @param storage - The backend
  * @param budget - The weight its segments may hold between them, in bytes
@@ -180,11 +197,56 @@ const own = new WeakMap<StorageBackend, KeptSegments>();
  */
 export function keepDecodedSegments(storage: StorageBackend, budget: number): void {
   if (!(Number.isSafeInteger(budget) && budget > 0)) {
-    throw new RangeError(`keptSegmentsBytes must be a positive whole number of bytes, got ${budget}`);
+    throw new RangeError(`the kept segments' budget must be a positive whole number of bytes, got ${budget}`);
   }
+  let kept = own.get(storage);
+  if (kept === undefined) {
+    kept = new KeptSegments(budget);
+    // What the backend kept with every other's moves to its own budget, in the
+    // order it was used. A read in flight lands in neither.
+    const prefix = `${backendIdOf(storage)}\u0000`;
+    for (const [key, entry] of shared.entries) {
+      if (!key.startsWith(prefix)) continue;
+      shared.entries.delete(key);
+      if (!entry.landed) continue;
+      shared.weight -= entry.weight;
+      kept.entries.set(key, entry);
+      kept.weight += entry.weight;
+    }
+    own.set(storage, kept);
+    pools.add(new WeakRef(kept));
+  } else {
+    kept.budget = budget;
+  }
+  kept.evict(kept.newest());
+}
+
+/**
+ * Lets go of every segment a backend keeps to a budget of its own, as a host
+ * does once it is done with the backend: a server, when it stops. The backend
+ * keeps its budget, and the segments it reads from then on. One given none
+ * has nothing of its own: its segments are kept with every other such
+ * backend's, which their reads let go of in turn.
+ *
+ * @remarks
+ * A backend's own segments are kept for as long as the backend lives, and the
+ * routes' opened datasets hold the backend they were read through, so a
+ * backend a host leaves behind keeps them until they are let go of here.
+ *
+ * @param storage - The backend
+ *
+ * @example
+ * ```ts
+ * keepDecodedSegments(storage, 2 * 1024 ** 3);
+ * // … serve its reads; then, done with it:
+ * releaseDecodedSegments(storage);
+ * ```
+ */
+export function releaseDecodedSegments(storage: StorageBackend): void {
   const kept = own.get(storage);
-  if (kept === undefined) own.set(storage, new KeptSegments(budget));
-  else kept.budget = budget;
+  if (kept === undefined) return;
+  kept.entries.clear();
+  kept.weight = 0;
 }
 
 /** What the cache has done, for {@link decodedSegmentStats}. */
@@ -415,16 +477,40 @@ export function rowUnder(
 }
 
 /**
- * What the kept segments have done, and what a backend's hold now.
+ * Says what the kept segments have done, and what they hold now: a backend's,
+ * or every one the process keeps.
  *
  * @param storage - The backend whose kept segments to describe: those it keeps
- *   to a budget of its own, or, given none — and when no backend is named —
- *   those every backend given none shares
+ *   to a budget of its own, or, for one given none, those every such backend
+ *   shares. Unnamed, every segment the process keeps, against every budget —
+ *   the shared one and each a backend that lives was given
  * @returns The segments read and walked (`decodes`) and the reads the kept
  *   segments served (`hits`), each through every backend; and the segments
  *   kept, their weight and their budget
+ *
+ * @example
+ * ```ts
+ * const { segments, weight, budget } = decodedSegmentStats(storage);
+ * console.log(`${segments} segments kept, ${weight} of ${budget} bytes`);
+ * ```
  */
 export function decodedSegmentStats(storage?: StorageBackend): { decodes: number; hits: number; segments: number; weight: number; budget: number } {
-  const kept = (storage === undefined ? undefined : own.get(storage)) ?? shared;
-  return { decodes, hits, segments: kept.entries.size, weight: kept.weight, budget: kept.budget };
+  if (storage !== undefined) {
+    const kept = own.get(storage) ?? shared;
+    return { decodes, hits, segments: kept.entries.size, weight: kept.weight, budget: kept.budget };
+  }
+  let segments = shared.entries.size;
+  let weight = shared.weight;
+  let budget = shared.budget;
+  for (const pool of pools) {
+    const kept = pool.deref();
+    if (kept === undefined) {
+      pools.delete(pool);
+      continue;
+    }
+    segments += kept.entries.size;
+    weight += kept.weight;
+    budget += kept.budget;
+  }
+  return { decodes, hits, segments, weight, budget };
 }

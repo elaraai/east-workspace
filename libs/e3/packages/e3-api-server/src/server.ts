@@ -20,7 +20,7 @@ import { createPackageRoutes } from './routes/packages.js';
 import { createWorkspaceRoutes } from './routes/workspaces.js';
 import { createWorkspaceBundleRoutes } from './routes/bundles.js';
 import { createDatasetRoutes } from './routes/datasets.js';
-import { keepDecodedSegments } from './handlers/segments.js';
+import { keepDecodedSegments, releaseDecodedSegments } from './handlers/segments.js';
 import { createTaskRoutes } from './routes/tasks.js';
 import { createExecutionRoutes } from './routes/executions.js';
 import { createRepositoryRoutes } from './routes/repository.js';
@@ -121,7 +121,8 @@ export interface ServerConfig {
 export interface Server {
   /** Start the server */
   start(): Promise<void>;
-  /** Stop the server */
+  /** Stop the server, and let go of the walked segments it kept to a budget
+   *  of its own (`keptSegmentsBytes`); a start again keeps to the same */
   stop(): Promise<void>;
   /** The underlying HTTP server */
   readonly httpServer: ServerType;
@@ -400,7 +401,7 @@ export async function createServer(config: ServerConfig): Promise<Server> {
     },
 
     async stop() {
-      return new Promise((resolve, reject) => {
+      const closed = new Promise<void>((resolve, reject) => {
         if (!httpServer) {
           resolve();
           return;
@@ -415,6 +416,13 @@ export async function createServer(config: ServerConfig): Promise<Server> {
           }
         });
       });
+      try {
+        await closed;
+      } finally {
+        // Its storage is held past its stop (the routes' opened datasets name
+        // it), and so would be the segments it kept to its own budget.
+        if (keptSegmentsBytes !== undefined) releaseDecodedSegments(storage);
+      }
     },
 
     get httpServer() {

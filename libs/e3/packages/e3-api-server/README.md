@@ -385,8 +385,12 @@ segments share 64 MiB with those of every backend given none. A host whose
 processes outlive their requests, with memory to spare, gives one that holds
 what its views' batches walk; one that calls the handlers itself gives its
 backend the same with `keepDecodedSegments(storage, bytes)`, and
-`decodedSegmentStats(storage)` says what the backend keeps. A value that is
-not a positive whole number of bytes is refused when the routes are mounted.
+`decodedSegmentStats(storage)` says what the backend keeps — naming no
+backend, every segment the process keeps. A value that is not a positive whole
+number of bytes is refused when the routes are mounted. A backend's own
+segments stay for as long as the backend lives, and the routes' opened datasets
+hold it, so a host done with a backend lets them go,
+`releaseDecodedSegments(storage)`, as this server's `stop` does.
 
 ```typescript
 app.route('/api/repos/:repo/workspaces/:ws/datasets', createDatasetRoutes(storage, getRepoPath, transferBackend, {

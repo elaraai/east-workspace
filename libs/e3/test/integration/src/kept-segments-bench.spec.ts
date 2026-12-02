@@ -67,8 +67,8 @@ function sizeOf(name: string, small: number, large: number): number {
 
 const PRESSES = sizeOf('E3_KEPT_BENCH_PRESSES', 40, 1_070);
 const JOBS = sizeOf('E3_KEPT_BENCH_JOBS', 12_000, 2_000_000);
-/** How many presses the view holds: every press at full scale. */
-const VIEW = sizeOf('E3_KEPT_BENCH_VIEW', 30, PRESSES);
+/** How many presses the view holds: every press at full scale, and at most the works' in the suite. */
+const VIEW = sizeOf('E3_KEPT_BENCH_VIEW', Math.min(30, PRESSES), PRESSES);
 assert.ok(VIEW <= PRESSES, `a view of ${VIEW} presses fits the works' ${PRESSES}`);
 /** The second server's budget: one that holds the view's segments. */
 const KEPT_TEXT = process.env.E3_KEPT_BENCH_KEPT ?? '2G';
