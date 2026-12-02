@@ -166,7 +166,7 @@ import { scheduleCellId, type ScheduleCellSpan } from "../shared/schedule/cells.
 import { sessionEntryRefusals } from "../shared/schedule/refusals.js";
 import { NO_BREACHES, PlanBoundsReader, type PlanBreaches } from "./root/bounds.js";
 import {
-    PlanNestedReader, createNestedViewStore, usePlanNestedRoot, usePlanWholeRows,
+    PlanNestedReader, createNestedViewStore, nestedViewShown, usePlanNestedRoot, usePlanWholeRows,
     type PlanNestedFailure, type PlanNestedLead, type PlanNestedSpanRead, type SPAN_READING,
 } from "./root/nested.js";
 import { usePlanFallback } from "./root/fallback.js";
@@ -1403,12 +1403,19 @@ export function usePlanCanvas({
         if (isScrolling) return;
         const inView: { key: string; path: readonly string[]; slot?: string | undefined }[] = [];
         const rows: PlanRowValue[] = [];
+        // The rows shown in their places in the walk, and those a links focus gathers apart from it (#1680).
+        const walked: PlanRowValue[] = [];
+        const apart: string[] = [];
         const bands: PlanBandInView[] = [];
         let notRead = false;
         let run = false;
         for (let i = shown?.startIndex ?? 0; shown !== undefined && i <= shown.endIndex; i++) {
             const item = body.items[i];
-            if (item?.kind === "row") rows.push(item.row.row);
+            if (item?.kind === "row") {
+                rows.push(item.row.row);
+                if (item.row.gathered === undefined) walked.push(item.row.row);
+                else apart.push(item.row.row.key);
+            }
             // Each row by the resource its events are read by: a row beneath a resource, by the one it stands beneath.
             if (item?.kind === "row" && item.row.row.id.type === "entry") {
                 const hit = readLandingOf(item.row.row, landings, (key) => indexRef.current?.byKey.get(key));
@@ -1435,8 +1442,12 @@ export function usePlanCanvas({
         }
         cellSpans.set(shownCellSpan(inView, notRead, cellSpans.get(), pagingOrigin, pagingNarrowing));
         bandSpans.set(bands);
-        // And the rows whose nested series the reader reads around them (#1438): a view showing none stays as it was.
-        if (rows.length > 0) nestedViews.set({ first: rows[0]!.key, last: rows[rows.length - 1]!.key, count: rows.length });
+        // And the rows whose nested series the reader reads around them (#1438): a view showing none stays as it was. A
+        // links focus's gathered rows it reads by themselves, wherever the walk lays them out; and the focus's other
+        // rows close over them, so the stretch of the walk shown counts the rows the walk lays out among them.
+        if (rows.length > 0) {
+            nestedViews.set(nestedViewShown(walked, apart, focusCtx?.kind === "links" ? visible.map((v) => v.row) : undefined));
+        }
         // What the view waits for now, as it rests (#1398, CL3): a run on its way, or rows whose cells have not landed. A
         // run is held here only where its rows' cells are read after it; elsewhere the driver's own `viewLoading` says it,
         // in the commit that lands it, so a window landing stays one commit.
@@ -1444,7 +1455,7 @@ export function usePlanCanvas({
         awaitInView(unread !== undefined && run, unread !== undefined && rows.some(unread));
         // What the view shows takes a focus a landing owes it.
         takeOwed.current(shown === undefined ? [] : body.items.slice(shown.startIndex, shown.endIndex + 1));
-    }, [reportRange, body.items, pagingOrigin, pagingNarrowing, cellSpans, bandSpans, nestedViews, unread, awaitInView, landings]);
+    }, [reportRange, body.items, pagingOrigin, pagingNarrowing, cellSpans, bandSpans, nestedViews, unread, awaitInView, landings, focusCtx, visible]);
     // Scroll anchoring (#878): the row at the top of the view keeps its place
     // when rows above it change height or count — a window landing above at a
     // height its estimate missed. An unloaded band never anchors: rows landing
@@ -2431,7 +2442,7 @@ export function usePlanCanvas({
     const laidOut = useMemo(() => visible.map((v) => v.row), [visible]);
     useEffect(() => {
         if (narrow && narrowShown.length > 0) {
-            nestedViews.set({ first: narrowShown[0]!.key, last: narrowShown[narrowShown.length - 1]!.key, count: narrowShown.length });
+            nestedViews.set(nestedViewShown(narrowShown, []));
         }
     }, [narrow, narrowShown, nestedViews]);
     // The narrow list has no VirtualRows (`onRangeChange`), so it reports the cards it draws to the cell span store here

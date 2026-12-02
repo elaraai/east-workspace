@@ -194,9 +194,13 @@ function assertRefills(what: string, hidden: Hidden, pick: (full: readonly Row[]
     made.forEach((row, i) => assert.ok(sameRow(row, expected[i]!), `${what}: ${printId(row.id)} is the build's row`));
 }
 
+/** Whether two keys are the same text. */
+const sameText = equalFor(StringType);
+
 /** The rows of a series, of the build. */
 const rowsOfSeries = (full: readonly Row[], series: string, ...prefix: string[]): RowId[] => full.map((row) => row.id).filter((id) =>
-    id.type === "entry" && id.value.series === series && prefix.every((seg, i) => id.value.path[i] === seg));
+    id.type === "entry" && sameText(id.value.series, series)
+    && prefix.every((seg, i) => { const at = id.value.path[i]; return at !== undefined && sameText(at, seg); }));
 
 describe("Some rows of a window made again (#1438)", () => {
     test("the whole build holds every row the tests ask for: idle presses taken by none, a landing not drawn, a store's drawn", () => {

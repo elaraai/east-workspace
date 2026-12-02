@@ -171,15 +171,59 @@ export interface PlanNestedLead {
 // The rows in view
 // ============================================================================
 
-/** The rows the view shows as its scroll rests: the first and the last, by their keys, and how many it shows. */
-export interface PlanNestedView {
+/** A stretch of the walk the view shows: its first and its last row, by their keys, and how many rows it takes of the walk. */
+export interface PlanNestedWalked {
     readonly first: string;
     readonly last: string;
     /**
-     * How many rows it shows: the most the reader takes from the first. The view is told again only as the scroll rests,
-     * so rows an unfold lays out between its first and its last are none of those it showed.
+     * How many rows the walk laid out from its first to its last as the view showed them: the most the reader takes
+     * from the first. The view is told again only as the scroll rests, so rows an unfold lays out between its first
+     * and its last are none of those it showed.
      */
     readonly count: number;
+}
+
+/** The rows the view shows as its scroll rests. */
+export interface PlanNestedView {
+    /** The stretch of the walk it shows; `undefined` where it shows none of the walk's rows in their places. */
+    readonly walked: PlanNestedWalked | undefined;
+    /**
+     * The rows it shows apart from the walk, by their keys: those a links focus gathers under its bands (#1680), which
+     * the walk lays out anywhere — hundreds of rows from one another — or, under a folded parent, nowhere. Each is
+     * read by itself, never by its place in the walk.
+     */
+    readonly apart: readonly string[];
+}
+
+/**
+ * The view the canvas reports as its scroll rests (#1438): the stretch of the walk it shows, and the rows it shows
+ * apart from the walk.
+ *
+ * @param walked - The rows it shows in their places in the walk, in order
+ * @param apart - The keys of the rows it shows apart from the walk: a links focus's gathered rows
+ * @param among - The walk, where it lays out rows among those shown that the view draws elsewhere — a links focus,
+ *   whose other rows close over the rows it gathers — so the stretch counts them; `undefined` where the rows shown are
+ *   next to one another in the walk
+ * @returns The view
+ * @internal
+ */
+export function nestedViewShown(
+    walked: readonly { readonly key: string }[], apart: readonly string[], among?: readonly { readonly key: string }[],
+): PlanNestedView {
+    if (walked.length === 0) return { walked: undefined, apart };
+    const first = walked[0]!.key;
+    const last = walked[walked.length - 1]!.key;
+    const from = among === undefined ? -1 : among.findIndex((row) => stringEqual(row.key, first));
+    const to = among === undefined ? -1 : among.findIndex((row) => stringEqual(row.key, last));
+    return { walked: { first, last, count: from >= 0 && to >= from ? to - from + 1 : walked.length }, apart };
+}
+
+/** Whether two views show the same rows. */
+function sameView(a: PlanNestedView, b: PlanNestedView): boolean {
+    const walked = a.walked === undefined || b.walked === undefined
+        ? a.walked === b.walked
+        : stringEqual(a.walked.first, b.walked.first) && stringEqual(a.walked.last, b.walked.last) && a.walked.count === b.walked.count;
+    return walked && a.apart.length === b.apart.length && a.apart.every((key, i) => stringEqual(key, b.apart[i]!));
 }
 
 /** Where the canvas's rows in view are, as it reports them to the reader: a store of one view. */
@@ -206,8 +250,7 @@ export function createNestedViewStore(): PlanNestedViewStore {
     return {
         get: () => view,
         set(next) {
-            if (next === view || (next !== undefined && view !== undefined && stringEqual(next.first, view.first) && stringEqual(next.last, view.last)
-                && next.count === view.count)) return;
+            if (next === view || (next !== undefined && view !== undefined && sameView(next, view))) return;
             view = next;
             for (const listener of [...listeners]) listener();
         },
@@ -403,23 +446,27 @@ interface Derives {
 const DERIVES_NOTHING: Derives = { subtotals: false, rollsUp: false };
 
 /**
- * The rows in view, as places among the rows laid out; the first block's before the canvas reports any, and where its
- * first row is laid out no more. Never more rows from the first than the view showed: the view is told again only as
- * the scroll rests, and an unfold read before then lays out rows between its first and its last — every row of a group
- * of hundreds, or of every group at Expand all — that it never showed. Its last row laid out no more, or before its
- * first, as many rows as it showed from the first.
+ * The stretch of the walk in view, as places among the rows laid out; the first block's before the canvas reports any,
+ * and where its first row is laid out no more. Never more rows from the first than the view showed: the view is told
+ * again only as the scroll rests, and an unfold read before then lays out rows between its first and its last — every
+ * row of a group of hundreds, or of every group at Expand all — that it never showed. Its last row laid out no more,
+ * or before its first, as many rows as it showed from the first. A view that shows none of the walk's rows in their
+ * places — a links focus's gathered rows alone, which the reader takes by themselves — has no place: its last is before
+ * its first.
  *
  * @param view - The rows in view, as the canvas last told them
  * @param visible - The rows laid out now, in order
- * @returns The places of the first and the last row in view
+ * @returns The places of the first and the last row of the walk in view
  * @internal
  */
 export function nestedViewOf(view: PlanNestedView | undefined, visible: readonly { readonly key: string }[]): { first: number; last: number } {
     if (view === undefined) return { first: 0, last: 0 };
-    const first = visible.findIndex((row) => stringEqual(row.key, view.first));
+    const walked = view.walked;
+    if (walked === undefined) return { first: 0, last: -1 };
+    const first = visible.findIndex((row) => stringEqual(row.key, walked.first));
     if (first < 0) return { first: 0, last: 0 };
-    const most = Math.min(visible.length - 1, first + Math.max(1, view.count) - 1);
-    const last = visible.findIndex((row) => stringEqual(row.key, view.last));
+    const most = Math.min(visible.length - 1, first + Math.max(1, walked.count) - 1);
+    const last = visible.findIndex((row) => stringEqual(row.key, walked.last));
     return { first, last: last < first ? most : Math.min(last, most) };
 }
 
@@ -504,6 +551,12 @@ function wantedCells(args: PlanNestedArgs, lit: Literals, capped: ReadonlySet<st
     const view = nestedViewOf(args.view, visible);
     for (const block of wantedBlocks(view, visible.length, way)) {
         for (let i = block * SCHEDULE_CELL_BLOCK; i < Math.min((block + 1) * SCHEDULE_CELL_BLOCK, visible.length); i++) want(visible[i]!);
+    }
+    // The rows in view apart from the walk — a links focus's gathered rows (#1680) — each by itself: the walk lays them
+    // out anywhere, or under a folded parent nowhere, so no stretch of it holds them.
+    for (const key of args.view?.apart ?? []) {
+        const row = index.byKey.get(key);
+        if (row !== undefined) want(row);
     }
     // A pinned row stands under the ruler wherever the view rests, and is none of the rows laid out: its cells are
     // always wanted.
@@ -840,10 +893,11 @@ class NestedCellsReader {
      * same row, or that row is laid out no more. A read made again over the same view is told the same.
      *
      * @returns The way; `undefined` for a view that has gone none — before the canvas reports one, the first it reports,
-     *   and one whose first row is laid out no more, which reads the first block alone
+     *   one whose first row is laid out no more, which reads the first block alone, and one that shows none of the
+     *   walk's rows in their places
      */
     private wayOf(args: PlanNestedArgs): ScheduleCellTravel | undefined {
-        const view = args.view;
+        const view = args.view?.walked;
         if (view === undefined) return undefined;
         const went = this.went;
         if (went !== undefined && stringEqual(went.first, view.first)) return went.way;
@@ -1194,11 +1248,13 @@ export function usePlanNestedCells(args: PlanNestedArgs): PlanNestedCells {
     const { result } = useTrackedEvaluation(read);
     const last = useRef<{ read: Read; lead: PlanNestedLead } | undefined>(undefined);
     const waited = useRef(NOTHING_WAITING);
-    const failed = useRef<PlanNestedFailure | undefined>(undefined);
+    // The failure last said, and the rows' binding its Retry asks again.
+    const failed = useRef<{ readonly failure: PlanNestedFailure; readonly source: string } | undefined>(undefined);
     // What each read moved from the one before it (#1438), kept as it is read: a lead answers what moved since any
     // earlier one from these, whichever of them the canvas was handed.
     const [steps] = useState(() => new NestedMovedSteps());
     const source = seam.source;
+    const refills = seam.refill.type === "some";
     return useMemo((): PlanNestedCells => {
         if (!result.ok) console.error("[Plan] the rows' nested series could not be read:", result.error);
         const pending = result.ok && isWaiting(result.value) ? result.value.waiting : NOTHING_WAITING;
@@ -1208,12 +1264,13 @@ export function usePlanNestedCells(args: PlanNestedArgs): PlanNestedCells {
         const was = last.current;
         if (!result.ok) {
             // Said once, with Retry, which asks the failed reads of the rows' record again (#1438): the same failure while
-            // it fails alike, so the canvas is handed nothing new for it.
+            // it fails alike over the same binding, so the canvas is handed nothing new for it. Rows bound to another
+            // source failing alike are another failure: its Retry asks that binding's reads again, never the last one's.
             const reason = result.error instanceof Error ? result.error.message : String(result.error);
             const held = failed.current;
-            const failure = held !== undefined && stringEqual(held.reason, reason) ? held
+            const failure = held !== undefined && stringEqual(held.source, source) && stringEqual(held.failure.reason, reason) ? held.failure
                 : { reason, retry: () => { indexedBindingOf(source)?.askAgain(); } };
-            failed.current = failure;
+            failed.current = { failure, source };
             if (was === undefined) return { lead: undefined, waiting, failure };
             if (!was.lead.reading) return { lead: was.lead, waiting, failure };
             const lead = { ...was.lead, reading: false };
@@ -1236,13 +1293,15 @@ export function usePlanNestedCells(args: PlanNestedArgs): PlanNestedCells {
         // was handed only some of the leads between.
         const { basis: _basis, ...drawn } = next;
         const stamp = ++nestedStamps;
-        steps.record(stamp, was?.lead.stamp, was === undefined ? undefined : nestedMoved(was.read, next));
+        // A seam whose series cannot make their rows alone makes every window whole, whatever moved: its steps are kept
+        // unknown, and the two reads are not compared a second time for it.
+        steps.record(stamp, was?.lead.stamp, was === undefined || !refills ? undefined : nestedMoved(was.read, next));
         const lead: PlanNestedLead = {
             ...drawn, version: (was?.lead.version ?? 0) + 1, reading: false, stamp, since: (from) => steps.since(from, stamp),
         };
         last.current = { read: next, lead };
         return { lead, waiting, failure: undefined };
-    }, [result, source, steps]);
+    }, [result, source, refills, steps]);
 }
 
 /** The stamps given to leads so far, by every reader: each lead's is one more. */
@@ -1749,6 +1808,8 @@ export function usePlanNestedRoot(value: PlanRootValue, data: PlanRootValue, lea
     const wrapped = usePagedWrapper(paged, { lead, seam, rows, version: drafted.version, whole, picked, pick }, (_source, latest) => {
         // Each window made, by its offset and size, the one asked last at the end: dropped with the wrapper.
         const kept = new Map<string, NestedKept>();
+        // Whether a refill that threw has been said: once a wrapper, however many windows it throws for.
+        let saidThrown = false;
         // The windows the reader says it holds, by their offsets: kept while it names them.
         let reading = NONE_HELD;
         const keep = (at: string, window: NestedKept): void => {
@@ -1803,8 +1864,13 @@ export function usePlanNestedRoot(value: PlanRootValue, data: PlanRootValue, lea
                 let refilled;
                 try {
                     refilled = nested.refill.value(offset, limit, now.cells, l.rows, now.shading, plan.refill);
-                } catch {
-                    // Whatever made it throw, the whole build says it as it would have.
+                } catch (error) {
+                    // Whatever made it throw, the whole build says it as it would have. That the windows are made whole
+                    // from here on is said once: they draw as they should, so nothing else shows the refill gave way.
+                    if (!saidThrown) {
+                        saidThrown = true;
+                        console.error("[Plan] a window's rows could not be made again alone, so each window is made whole:", error);
+                    }
                     return madeWhole();
                 }
                 if (refilled.type !== "some") return none;

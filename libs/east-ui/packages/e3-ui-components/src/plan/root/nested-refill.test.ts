@@ -24,7 +24,7 @@
 
 import { describe, expect, test } from "vitest";
 import { renderHook } from "@testing-library/react";
-import { ArrayType, SortedMap, StringType, compareFor, none, printFor, some, variant } from "@elaraai/east";
+import { ArrayType, SortedMap, StringType, compareFor, equalFor, none, printFor, some, variant } from "@elaraai/east";
 import { Plan } from "@elaraai/e3-ui/internal";
 import type { PlanRootValue, PlanRowId, PlanWireBlock, PlanWireRow } from "../model.js";
 import { entry } from "../row-id.test-utils.js";
@@ -35,6 +35,7 @@ import { NOTHING_MOVED, NestedMovedSteps, nestedPatched, nestedRefillPlan, neste
 import { noteRefilled, refilledFrom } from "./wrapped-source.js";
 
 const compareString = compareFor(StringType);
+const sameText = equalFor(StringType);
 const printPath = printFor(ArrayType(StringType));
 const printRowId = printFor(Plan.Types.RowId);
 const text = (...path: string[]) => printPath(path);
@@ -364,7 +365,7 @@ describe("the event kinds' join over a window patched (#1438)", () => {
         return blocks.map((block) => ({
             ...block,
             rows: block.rows.flatMap((one): PlanWireRow[] => {
-                if (one.id.type !== "entry" || one.id.value.series !== "presses") return [one];
+                if (one.id.type !== "entry" || !sameText(one.id.value.series, "presses")) return [one];
                 const key = one.id.value.path[one.id.value.path.length - 1]!;
                 const marks = (placed.on.get("presses")?.get("marks")?.get(key) ?? []).map((p) => ({ key: `job ${p.item.key}` }));
                 return [
