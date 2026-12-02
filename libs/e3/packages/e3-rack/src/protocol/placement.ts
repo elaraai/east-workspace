@@ -44,7 +44,7 @@ export interface RackFetchCost {
  *   environment it declares cannot go to a rack, `fetch-bound` when fetching
  *   its inputs would take longer than it last ran, with the `fetch` cost, or a
  *   `fallback:` with what went wrong, and the rack's `detail` when its result
- *   gave a reason);
+ *   gave a reason); with the lease it leaves (`leaseId`) when it had one;
  * - `retried`: a transfer of its lease failed a try and was given another;
  * - `waiting`: its lease is queued, and no rack has room for what it asks
  *   now. `rackLabel` is the rack with the most memory free, and `free` what
@@ -66,7 +66,7 @@ export type RackPlacementEvent =
   | { kind: 'outgrew'; taskName: string; role: 'task' | 'unit' | 'call'; where: 'rack'; rackLabel: string; leaseId: string; capBytes: number; againBytes?: number }
   | { kind: 'stopped'; taskName: string; role: 'task' | 'unit' | 'call'; where: 'rack'; rackLabel: string; leaseId: string; peakBytes: number; againBytes: number }
   | { kind: 'waiting'; taskName: string; role: 'task' | 'unit' | 'call'; where: 'rack'; rackLabel: string; leaseId: string; needs: RackLeaseResources; free?: RackResources }
-  | { kind: 'placed'; taskName: string; role: 'task' | 'unit' | 'call'; where: 'local'; reason: string; detail?: RackReason; fetch?: RackFetchCost }
+  | { kind: 'placed'; taskName: string; role: 'task' | 'unit' | 'call'; where: 'local'; reason: string; detail?: RackReason; fetch?: RackFetchCost; leaseId?: string }
   | { kind: 'retried'; taskName: string; role: 'task' | 'unit' | 'call'; where: 'rack'; rackLabel: string; leaseId: string; retry: RackTransferRetry };
 
 /**

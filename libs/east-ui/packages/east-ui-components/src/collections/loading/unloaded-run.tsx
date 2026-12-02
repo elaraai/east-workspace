@@ -23,7 +23,10 @@
  *   flat rows keep their real numbers ({@link UnloadedRunProps.rowNumber}).
  * - **Geometry first.** The rows, rules and numbers draw at once; the shapes
  *   only once the reveal says so (CL4): the builder's `LoadingReveal`, or
- *   `filled`.
+ *   `filled`. A row's bar (a `rowBar` cell) draws at once too, unless `filled`
+ *   says otherwise, and shows itself once the reveal's delay has passed since
+ *   it was drawn, as `LoadingRowBar` does — so a run's rows show their bars
+ *   through a wait that holds the page, the reveal's clock with it (#1764).
  * - **A grouped run** repeats a band — its chevron real, its key and its count
  *   placeholders — and its lines at the run's pitch.
  * - **A failed run** says so once, in its first row in view: the reason and
@@ -96,7 +99,8 @@ export interface UnloadedRunProps {
     readonly cells: readonly RunCell[];
     /**
      * Whether the placeholder shapes show: past the reveal's delay (CL4). The rows, rules and numbers draw either way.
-     * Absent, as the builder's `LoadingReveal` says, else at once.
+     * Absent, as the builder's `LoadingReveal` says, else at once — and a row's bar draws at once, showing itself once
+     * the reveal's delay has passed; `false` draws no bar either.
      */
     readonly filled?: boolean | undefined;
     /** The run's first element's place in the collection: what numbers its rows, and keys their bars. */
@@ -191,6 +195,9 @@ export const UnloadedRun = memo(function UnloadedRun(props: UnloadedRunProps) {
     const view = useRunInView(root, pitch, props.view);
     const revealed = useRevealed();
     const filled = props.filled ?? revealed ?? true;
+    // A row's bar draws whatever the reveal says, unless its host says otherwise: unrevealed, it shows itself once the
+    // reveal's delay has passed, where the fill waits for a clock the wait itself may hold.
+    const bars = props.filled !== false && failed === undefined;
     const slots = runRows({ height, pitch, group }, view, props.overscan ?? (props.view === undefined ? 1 : 0));
     // Said once, in the run's first row in view — never in a row the overscan draws above it.
     const said = failed === undefined ? undefined : slots.find((slot) => !slot.band && slot.top + slot.height > view.top);
@@ -234,7 +241,7 @@ export const UnloadedRun = memo(function UnloadedRun(props: UnloadedRunProps) {
                                 );
                             }
                             return <RunCellView key={c} cell={cell} c={c} slot={slot} index={index} number={number}
-                                shapes={filled && failed === undefined} styles={styles} />;
+                                shapes={filled && failed === undefined} bars={bars} styles={styles} />;
                         })}
                     </Box>
                 );
@@ -245,14 +252,16 @@ export const UnloadedRun = memo(function UnloadedRun(props: UnloadedRunProps) {
 
 /**
  * One cell of a run's row: the host's cell, and the shape its kind takes —
- * a real row number whatever the fill, the rest only once filled.
+ * a real row number whatever the fill, a row's bar as the run says, the rest
+ * only once filled.
  */
-function RunCellView({ cell, c, slot, index, number, shapes, styles }: {
-    cell: RunCell; c: number; slot: RunSlot; index: number; number: string | undefined; shapes: boolean; styles: Record<string, SystemStyleObject>;
+function RunCellView({ cell, c, slot, index, number, shapes, bars, styles }: {
+    cell: RunCell; c: number; slot: RunSlot; index: number; number: string | undefined; shapes: boolean; bars: boolean;
+    styles: Record<string, SystemStyleObject>;
 }) {
     const real = cell.kind === "rowNumber" && number !== undefined;
-    // A row's bar lies under the host's overlay, which draws at once: the bar as soon as the fill does.
-    const drawn = real || shapes;
+    // A row's bar lies under the host's overlay, which draws at once, the bar with it unless the run draws none.
+    const drawn = real || (cell.kind === "rowBar" ? bars : shapes);
     return (
         <Box as="span" css={[styles.cell, cell.css]} data-run-cell={c} data-kind={cell.kind} data-align={cell.align ?? placeholderAlign(cell.kind)}>
             {drawn && <PlaceholderShape kind={cell.kind} index={index + (slot.line > 0 ? slot.line : 0)} number={number} overlay={cell.overlay} styles={styles} />}

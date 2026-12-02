@@ -16,6 +16,8 @@
  * A `rowKey` that hands the row whole to a function that cannot be read where it
  * is declared may read the field unseen: beside a `keyField` it is refused too.
  * And one that hands it whole to a builtin — printing it — reads every field.
+ * One that reads a value bound in the block it is declared in is walked where
+ * it stands, as any other is (#1864).
  *
  * e3-ui's specs read and write no e3: each record is a handle made by hand
  * (`record-handles.ts`).
@@ -136,5 +138,22 @@ describe("a declaration whose `rowKey` reads the field its `keyField` names", ()
             refusal(laned, { keyField: "code", rowKey: (lane: ExprType<typeof Lane>) => lane.label }),
             refusal(laned, { keyField: "code", rowKey: (lane: ExprType<typeof Lane>) => lane.site.code }),
         ], ["", ""]);
+    });
+
+    test("#1864 — a `rowKey` that reads a value bound in the block it is declared in is walked where it stands: beside `keyField` it stands where it reads another field, and is refused where it reads the key field", () => {
+        /** What a declaration whose `rowKey` reads a prefix bound in its own block is refused with; empty where it is declared. */
+        const prefixed = (key: (lane: ExprType<typeof Lane>) => ExprType<StringType>): string => {
+            try {
+                East.function([], NullType, ($) => {
+                    const prefix = $.const("lane/");
+                    laned($, { keyField: "code", rowKey: (lane: ExprType<typeof Lane>) => prefix.concat(key(lane)) });
+                });
+            } catch (error) {
+                return error instanceof Error ? error.message : "";
+            }
+            return "";
+        };
+        assert.equal(prefixed((lane) => lane.label), "");
+        assert.match(prefixed((lane) => lane.code), /^Flowchart\.lanes: `rowKey` reads "code", the field `keyField` names/);
     });
 });

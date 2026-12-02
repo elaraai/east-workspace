@@ -15,6 +15,7 @@ import { createRackCall } from './rack-call.js';
 import { RackLayerBuilds } from './rack-lease.js';
 import type { RackEnvironmentEvent } from './environment.js';
 import { RackTally, type RackRunSummary } from './summary.js';
+import { RackPlacementBoard, RackPlacementRecorder } from './placement-record.js';
 import { RACK_RUNS } from '../protocol/rack-json.js';
 import { openRackRun, type RackRunHandle } from '../run/rack-run.js';
 import { sessionReplicaRun } from '../run/session-run.js';
@@ -104,7 +105,16 @@ export interface RackRunnerHandle {
   /** What the rack work since the last take came to: a run's summary, read
    *  with `describeRackSummary`. */
   takeSummary(): RackRunSummary;
-  /** Unsubscribes from shared work and closes the private data socket. */
+  /**
+   * Keeps this run's placement record in `rack/placement/<workspace>.beast2`
+   * from now until `close`: rewritten at most twice a second while
+   * placements change, and written final at close. A runner that opened no
+   * session keeps none.
+   * @param runId - The run's id, as its orchestrator's handle names it
+   */
+  record(runId: string): void;
+  /** Writes the run's placement record final, when it keeps one, then
+   *  unsubscribes from shared work and closes the private data socket. */
   close(): Promise<void>;
 }
 
@@ -136,7 +146,7 @@ export async function openRackRunner(options: OpenRackRunnerOptions): Promise<Ra
     // routes would wait for one. A command's flag selects its work itself.
     if (options.selected !== true && !policyTargetsRack(policy)) {
       return { runner: local, unattached: 'the rack policy selects no task for a rack', rackSlots: 0, describe: () => 'Rack policy selects no task for a rack; running locally',
-        refreshSlots: () => Promise.resolve(0), endRun: () => Promise.resolve(), takeSummary, close: () => Promise.resolve() };
+        refreshSlots: () => Promise.resolve(0), endRun: () => Promise.resolve(), takeSummary, record: () => {}, close: () => Promise.resolve() };
     }
     const client = await connectHub({ home: options.home, log: options.log, signal: options.signal });
     session = await RackSession.open(client, options);
@@ -178,11 +188,15 @@ export async function openRackRunner(options: OpenRackRunnerOptions): Promise<Ra
       if (slots > 0 || enrolled === 0 || attached.hubLost || options.signal?.aborted === true || Date.now() >= deadline) break;
       await delay(Math.min(250, deadline - Date.now()), undefined, { signal: options.signal }).catch(() => {});
     } while (Date.now() <= deadline);
+    // Where the run's work is, for its placement record: kept from the
+    // first placement, and written once the run's id is known (`record`)
+    const board = new RackPlacementBoard();
+    let recorder: RackPlacementRecorder | undefined;
     // A task's body and a call go to a rack alike, sharing the session's
     // environment builds and its run's tally
     const delegation = { session: attached, policy, workspace: options.workspace, rackOnly: options.rackOnly, selected: options.selected,
       unreachableWaitMs: options.unreachableWaitMs, onEnvironment: options.onEnvironment, layerBuilds,
-      onPlacement: (event: RackPlacementEvent) => { tally.add(event); options.onPlacement?.(event); } };
+      onPlacement: (event: RackPlacementEvent) => { tally.add(event); board.add(event); recorder?.changed(); options.onPlacement?.(event); } };
     const body = createRackBody(delegation);
     const detached = createRackCall(delegation);
     const runner = new LocalTaskRunner(options.repoPath, options.budget, { ...options.settings, body, detached });
@@ -237,7 +251,12 @@ export async function openRackRunner(options: OpenRackRunnerOptions): Promise<Ra
       refreshSlots: async () => { const refreshed = await refreshSlots(); await openRun(); return refreshed + (run?.rackSlots ?? 0); },
       endRun,
       takeSummary,
-      close: async () => { await run?.close().catch(() => undefined); await attached.close(); },
+      record: (runId) => {
+        recorder ??= new RackPlacementRecorder({ repoPath: options.repoPath, workspace: options.workspace, board, capacity: () => attached.capacity(),
+          ...(options.log !== undefined && { log: options.log }) });
+        recorder.start(runId);
+      },
+      close: async () => { await recorder?.close(); await run?.close().catch(() => undefined); await attached.close(); },
     };
   } catch (error) {
     await session?.close().catch(() => {});
@@ -246,6 +265,6 @@ export async function openRackRunner(options: OpenRackRunnerOptions): Promise<Ra
     // answers: nothing of the caller's runs on
     const stopped = options.signal?.aborted === true;
     return { runner: local, unattached: message, rackSlots: 0, describe: () => (stopped ? message : `${message}; running locally`),
-      refreshSlots: () => Promise.resolve(0), endRun: () => Promise.resolve(), takeSummary, close: () => Promise.resolve() };
+      refreshSlots: () => Promise.resolve(0), endRun: () => Promise.resolve(), takeSummary, record: () => {}, close: () => Promise.resolve() };
   }
 }

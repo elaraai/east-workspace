@@ -113,7 +113,9 @@ function boundedEvents(kinds: readonly BoundedKind[], editing: PlanEventEditing,
         if (cells.reads.has(kind.key)) {
             // Read by its cells — past the cap, they hold none of its events.
             // Each row as the page unpacked it (#1771): none packed for the check.
-            // Lean copies (#1725) may omit bounded fields, so only check fields present on the copy struct.
+            // Lean copies (#1725) may omit bounded fields, so only check fields present on the copy struct: a step into a
+            // struct by its field, and into a variant by its case, as the form reads a value (#1826) — a kind of one case's
+            // fields are under its case.
             const heldCells = cells.held.get(kind.key);
             let checkFields = fields;
             if (heldCells?.copy === true) {
@@ -123,8 +125,9 @@ function boundedEvents(kinds: readonly BoundedKind[], editing: PlanEventEditing,
                 const hasPath = (path: readonly string[]): boolean => {
                     let cur = rowType;
                     for (const seg of path) {
-                        if (cur?.type !== "Struct") return false;
-                        cur = (cur.fields as Record<string, EastType>)[seg];
+                        if (cur?.type === "Struct") cur = (cur.fields as Record<string, EastType>)[seg];
+                        else if (cur?.type === "Variant") cur = (cur.cases as Record<string, EastType>)[seg];
+                        else return false;
                     }
                     return cur !== undefined;
                 };

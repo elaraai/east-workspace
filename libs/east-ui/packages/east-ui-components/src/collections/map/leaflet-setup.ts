@@ -8,7 +8,8 @@
  * and its lazy Leaflet engine: the East value-type aliases, the CARTO / OSM
  * basemap presets, basemap resolution from a `MapTileType` value, the
  * tone / status → CSS-class mapping that drives the theme-owned area colours
- * and pulse, and the overlay anchor → inset mapping.
+ * and pulse, the overlay anchor → inset mapping, and what Leaflet is told of
+ * a viewer who asks for less motion.
  *
  * @packageDocumentation
  */
@@ -91,6 +92,36 @@ export function resolveTile(tile: MapTileValue): ResolvedTile {
         maxZoom: custom.maxZoom.type === "some" ? Number(custom.maxZoom.value) : 19,
         detectRetina: custom.detectRetina.type === "some" ? custom.detectRetina.value : false,
     };
+}
+
+/** What `L.map` is told of its own animations. */
+export interface MapMotionOptions {
+    /** Whether a zoom is animated: a transition Leaflet starts, and whose end it waits on. */
+    zoomAnimation: boolean;
+    /** Whether a tile, a popup and a tooltip fade in and out. */
+    fadeAnimation: boolean;
+}
+
+/**
+ * Leaflet's own animations, by whether the viewer asks for less motion
+ * (`prefers-reduced-motion: reduce`): on, as Leaflet has them unless told,
+ * or off.
+ *
+ * @param reduced - Whether the viewer asks for less motion
+ * @returns The options `L.map` takes
+ *
+ * @remarks
+ * Off is not a matter of looks alone. Leaflet animates a zoom with a
+ * transition and takes the zoom as over when the transition's end arrives.
+ * Under Reduce Motion the theme gives no element a transition
+ * (`theme/global-css.ts`), so none arrives: the zoom then ends only by
+ * Leaflet's own timer, 250 ms on, any zoom asked for meanwhile is dropped,
+ * and `zoomend` — the Map's `onZoom` and its detail labels — comes that much
+ * late. Told that nothing is animated, Leaflet applies a zoom where it is
+ * asked. A marker follows the zoom's setting.
+ */
+export function motionOptions(reduced: boolean): MapMotionOptions {
+    return { zoomAnimation: !reduced, fadeAnimation: !reduced };
 }
 
 /** The six Map tones. */

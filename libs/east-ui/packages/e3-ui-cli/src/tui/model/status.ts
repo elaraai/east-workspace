@@ -8,7 +8,8 @@
  * a task, a dataset, a file or a record a deploy is deploying, a workspace,
  * an execution or a connection: the cloud
  * UI's `formatStatusDetail` cases made inline, and the same words
- * `formatTaskStatus` (`e3 workspace status`) prints.
+ * `formatTaskStatus` (`e3 workspace status`) prints; and where a local rack
+ * run's task runs, in the words `e3 dataflow run` prints for it.
  *
  * @packageDocumentation
  */
@@ -17,6 +18,7 @@ import type {
     DataflowBudget, DataflowExecutionState, ExecutionHistoryStatus, ExecutionStatus, IntakeFile, RecordDeployState, TaskStatus, DataflowEvent,
     SplitProgress, StageUnit, UnitWait,
 } from '@elaraai/e3-api-client';
+import type { RackPlacementRecord, RackPlacementTask } from '@elaraai/e3-cli/internal';
 import type { Glyphs } from '../render/glyphs.js';
 import type { Tone } from '../render/theme.js';
 import { formatDuration, formatSize } from '../render/text.js';
@@ -258,6 +260,131 @@ export function waitCell(wait: UnitWait, budget: DataflowBudget | null, g: Glyph
         if (budget !== null) detail += ` ${g.sep} ${budget.coresInUse} of ${budget.cores} in use`;
     }
     return { glyph: g.half, tone: 'warn', word: 'waiting', detail };
+}
+
+/** A task queued for a rack, as its placement record says it. */
+export type RackQueued = Extract<RackPlacementTask['where'], { type: 'queued' }>['value'];
+
+/** `1 core` / `3 cores`, and so on for the other words. */
+function counted(n: number, one: string, many = `${one}s`): string {
+    return `${n} ${n === 1 ? one : many}`;
+}
+
+/**
+ * Where a task of a rack run is, as the feed says it after the task's name:
+ * `on rack-a`; `local (input-transfer-failed: connection reset)` for a rack's
+ * work this machine runs after all; and of a split task's units, the counts
+ * that are not 0 — `5 on a rack · 1 queued · 2 ran locally`, where `on a
+ * rack` counts the units a rack claimed, each once, as `units on rack-a` in
+ * the run's summary does: finished ones too. A whole task
+ * queued for a rack says nothing here: its wait has a row of its own
+ * ({@link rackWaitCell}).
+ *
+ * @param entry - The task's entry of the run's placement record
+ * @param sep - The separator
+ * @returns The text, `''` for none
+ */
+export function placementPlace(entry: RackPlacementTask, sep = '·'): string {
+    if (entry.units.type === 'some') {
+        const units = entry.units.value;
+        return ([[units.rack, 'on a rack'], [units.queued, 'queued'], [units.fellBack, 'ran locally']] as const)
+            .filter(([n]) => Number(n) > 0).map(([n, word]) => `${Number(n)} ${word}`).join(` ${sep} `);
+    }
+    switch (entry.where.type) {
+        case 'rack': return `on ${entry.where.value.rack}`;
+        case 'fell_back': return `local (${entry.where.value.reason})`;
+        case 'queued': return '';
+    }
+}
+
+/**
+ * Where a task of a rack run is, in a word, as the tasks table's `SIZE ·
+ * LAST RUN` cell ends: its rack's label, `queued`, or `local`.
+ *
+ * @param entry - The task's entry of the run's placement record
+ * @returns The word
+ */
+export function placementWord(entry: RackPlacementTask): string {
+    switch (entry.where.type) {
+        case 'rack': return entry.where.value.rack;
+        case 'queued': return 'queued';
+        case 'fell_back': return 'local';
+    }
+}
+
+/**
+ * A task waiting for a rack with room, as the feed shows it, in the words a
+ * run prints for it (`[RACK] optimise waiting: needs …`): what its lease
+ * asks — its cores, a GPU when it asks one, and what it reserves — and what
+ * the rack with the most memory free as the wait began has free, or that it
+ * has no free slot. What the rack has free is the record's racks' (`racks`),
+ * as the `RACK` line above says it, refreshed with each of the record's
+ * writes; only of a rack those do not list by its resources is it what the
+ * rack had free as the wait began.
+ *
+ * @param queued - Where the task's entry says it is
+ * @param g - The glyph set
+ * @param racks - The record's racks, as its last write found them
+ * @returns The cell: `◐ waiting`, `needs 4 cores and 8 GB · rack-a has 3 cores and 6 GB free`
+ */
+export function rackWaitCell(queued: RackQueued, g: Glyphs, racks: RackPlacementRecord['racks'] = []): StatusCell {
+    const needs = `needs ${counted(Number(queued.cores), 'core')}${queued.gpu ? ', a GPU' : ''} and ${formatSize(Number(queued.memory))}`;
+    const now = racks.find(rack => rack.label === queued.rack)?.resources;
+    const has = now !== undefined && now.type === 'some' ? now.value.free : queued.free.type === 'some' ? queued.free.value : null;
+    const free = has === null ? 'no free slot'
+        : `${counted(Number(has.cores), 'core')}${queued.gpu ? `, ${counted(Number(has.gpus), 'GPU')}` : ''} and ${formatSize(Number(has.memoryBytes))} free`;
+    return { glyph: g.half, tone: 'warn', word: 'waiting', detail: `${needs} ${g.sep} ${queued.rack} has ${free}` };
+}
+
+/**
+ * The text of the execution panel's `RACK` line, longest first, for a line
+ * short of room to take the first that fits:
+ * - while the run is live, each compatible rack's free cores (`rack-a 3 of
+ *   16 cores free`, or its free slots), then the run's leases a rack holds
+ *   now, as `e3 rack status` counts a session's (`6 claimed`), the tasks and
+ *   units waiting for a rack (`2 waiting for a rack`) and the work that ran
+ *   here after a rack (`1 ran locally`); and the same without the racks;
+ * - once it has ended, its rack summary in the words its `Rack summary:`
+ *   line ends with: `2 tasks and 8 units on rack-a · 2 waited for capacity
+ *   (longest 38 s) · 1 ran locally`.
+ *
+ * Counts of 0 are left out, but for `claimed` while the run is live. The
+ * waits counted are those of `tasks`, which its caller gives with any entry
+ * the run's own status shows has moved on taken out.
+ *
+ * @param record - The run's placement record
+ * @param live - Whether the run is live
+ * @param sep - The separator
+ * @param tasks - The entries whose waits count; the record's unless given
+ * @returns The texts; none for an ended run none of whose work went to a rack or came back from one
+ */
+export function rackLineText(record: RackPlacementRecord, live: boolean, sep = '·', tasks: Iterable<RackPlacementTask> = record.tasks): string[] {
+    const joined = (parts: string[]): string => parts.filter(part => part !== '').join(` ${sep} `);
+    const summary = record.summary;
+    const ranHere = Number(summary.ranLocally) > 0 ? `${Number(summary.ranLocally)} ran locally` : '';
+    if (live) {
+        const racks = record.racks.map(rack => rack.resources.type === 'some'
+            ? `${rack.label} ${Number(rack.resources.value.free.cores)} of ${Number(rack.resources.value.total.cores)} cores free`
+            : `${rack.label} ${Math.max(0, Number(rack.slots.total) - Number(rack.slots.busy))} of ${Number(rack.slots.total)} slots free`);
+        let waiting = 0;
+        for (const entry of tasks) waiting += entry.units.type === 'some' ? Number(entry.units.value.queued) : entry.where.type === 'queued' ? 1 : 0;
+        const counts = joined([`${Number(record.claimed)} claimed`, waiting > 0 ? `${waiting} waiting for a rack` : '', ranHere]);
+        return racks.length > 0 ? [joined([...racks, counts]), counts] : [counts];
+    }
+    const placed = summary.placed.map(rack => `${[
+        Number(rack.tasks) > 0 ? counted(Number(rack.tasks), 'task') : '',
+        Number(rack.units) > 0 ? counted(Number(rack.units), 'unit') : '',
+        Number(rack.calls) > 0 ? counted(Number(rack.calls), 'call') : '',
+    ].filter(part => part !== '').join(' and ')} on ${rack.rackLabel}`);
+    const waited = Number(summary.waited);
+    const text = joined([
+        ...placed,
+        waited > 0 ? `${waited} waited for capacity (longest ${Math.round(Number(summary.longestWaitMs) / 1000)} s)` : '',
+        Number(summary.ranAgain) > 0 ? `${Number(summary.ranAgain)} ran again` : '',
+        Number(summary.transfersRetried) > 0 ? `${counted(Number(summary.transfersRetried), 'transfer')} retried` : '',
+        ranHere,
+    ]);
+    return text === '' ? [] : [text];
 }
 
 /**

@@ -510,7 +510,7 @@ test.describe("Foundations — radii, shadows and motion", () => {
         expect(Number.parseFloat(moving.duration) * 1000).toBe(Number.parseFloat(LAYOUT.get("--dur-base")!));
         expect(moving.easing).toBe(LAYOUT.get("--ease-in-out")!.replace(/\s+/gu, " ").replace(/,\s*/gu, ", "));
         await page.emulateMedia({ reducedMotion: "reduce" });
-        const still = await read();
-        expect(Number.parseFloat(still.duration), `reduced: ${still.duration}`).toBeLessThan(0.001);
+        // None, never a short one: a duration above zero makes a transition of every change (`reduced-motion.spec.ts`).
+        expect((await read()).duration).toBe("0s");
     });
 });
