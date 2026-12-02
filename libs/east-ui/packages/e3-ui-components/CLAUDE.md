@@ -2217,14 +2217,16 @@ window through the seam with what it read:
   no event counted, and a pan, or a horizon widening within its years, reads
   nothing. A week's bucket starts on its Monday, as e3's week tiles do. A
   source that lists none, or whose totals do not serve its narrowing, leaves
-  the baseline alone. Every bar is one width, the narrowest bucket's between
-  the two ends, which the horizon may clip to a sliver — with none between
-  them, the wider end's (east-ui-components' `brushBars`). Buckets with no
-  room for a bar and its gap — under 2px each: six years by the week on a
-  tablet's strip, where the coarsest period kept is still too fine — draw
-  flush, each a pixel at least, the buckets starting on one pixel as the
-  tallest of them, so a long horizon on a narrow strip keeps its outline; with
-  every bar its pitch less the gap, such a strip drew none.
+  the baseline alone. Every bar is one width while the bucket that sets it
+  has room for a bar and its gap: the narrowest between the two ends, which
+  the horizon may clip to a sliver — with none between them, the wider end's
+  (east-ui-components' `brushBars`). Once it has none — under 2px: six years
+  by the week on a tablet's strip, where the coarsest period kept is still
+  too fine — the whole strip draws flush, its wider buckets too, as months of
+  about 2px each do once a February rounds to 1: each bar a pixel at least,
+  and buckets on the same pixels one bar, the largest count's, so a long
+  horizon on a narrow strip keeps its outline; with every bar its pitch less
+  the gap, such a strip drew none.
 - **Finding the binding.** The seam names the binding by id; the indexed
   runtime keeps each binding it built by id (`indexedBindingOf`).
 - **Drafting.** A gesture drafts each row it touches read whole by key
