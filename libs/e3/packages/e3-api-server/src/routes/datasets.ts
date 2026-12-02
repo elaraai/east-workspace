@@ -49,13 +49,13 @@ export interface DatasetRouteOptions {
    * How long a batch read (`findKeys`, `rows`, `runs`, `place`, `within`) reads
    * before it answers, in milliseconds from its request's start (#1836): a host
    * whose requests have a time limit gives one under it. Past it a read of
-   * rows, of runs or a placement answers what it has read, as a page's bounds
-   * cut it, and a key search or a membership read that needs a segment it left
+   * rows or of runs answers what it has read, as a page's bounds cut it, and a
+   * key search, a membership read or a placement that needs a segment it left
    * unread, or a read that reached nothing, answers 503 `timed_out`; each lands
    * first the segment reads it started, so the host leaves it a store read's
-   * time and a page's encoding beside. Unset,
-   * as on this server and in e3-web, whose requests have no time limit, a batch
-   * reads all it is asked. See `DatasetBatchLimits.deadline`.
+   * time and a page's encoding beside. Unset, as on this server and in e3-web,
+   * whose requests have no time limit, a batch reads all it is asked. See
+   * `DatasetBatchLimits.deadline`.
    */
   batchDeadlineMs?: number;
 }
@@ -86,7 +86,8 @@ function intParam(value: string | undefined): number | undefined {
  *   weight of walked segments its backend keeps, and the batch reads' deadline
  * @returns The routes
  * @throws {RangeError} When `keptSegmentsBytes` is not a positive whole number
- *   of bytes, or `batchDeadlineMs` not a positive number of milliseconds
+ *   of bytes, or `batchDeadlineMs` not a positive, finite number of
+ *   milliseconds
  */
 export function createDatasetRoutes(
   storage: StorageBackend,
@@ -98,7 +99,7 @@ export function createDatasetRoutes(
   // A deadline no read could meet would refuse every batch, so a host is told
   // when it mounts the routes.
   const batchDeadlineMs = options?.batchDeadlineMs;
-  if (batchDeadlineMs !== undefined && !(batchDeadlineMs > 0)) {
+  if (batchDeadlineMs !== undefined && !(typeof batchDeadlineMs === 'number' && Number.isFinite(batchDeadlineMs) && batchDeadlineMs > 0)) {
     throw new RangeError(`batchDeadlineMs must be a positive number of milliseconds, got ${batchDeadlineMs}`);
   }
   const app = new Hono();

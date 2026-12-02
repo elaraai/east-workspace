@@ -33,7 +33,7 @@ import {
   openTarget, pageError, readDataset, reached, rowsByKey, searchTarget, type RowSpan,
 } from './dataset-reads.js';
 import { compileKeySearch, locateAll, type KeySearch, type KeySearchQuery, type Located } from './key-search.js';
-import { comparators, decodedSegments, rowUnder } from './segments.js';
+import { comparators, decodedSegments, firstPassDeadline, rowUnder } from './segments.js';
 
 /** The most queries, keys or runs one batch read takes: 10,000, a page's cap. */
 export const DATASET_BATCH_MAX = PAGE_MAX_LIMIT;
@@ -196,13 +196,16 @@ export interface DatasetBatchLimits {
   /**
    * When the read stops reading, on `Date.now()`'s clock (#1836): a host whose
    * requests have a time limit gives one under it. Past it no segment read
-   * starts: a read of rows, of runs or a placement answers the entries the
-   * segments it read reach, as a page's bounds cut it, and is asked again for
-   * the rest; a key search or a membership read that needs a segment it left
+   * starts: a read of rows or of runs answers the entries the segments it read
+   * reach, as a page's bounds cut it, and is asked again for the rest; a key
+   * search, a membership read or a placement that needs a segment it left
    * unread, or a read that reached no entry, answers 503 `timed_out`, and is
    * asked again whole. What it walked is kept with the decoded segments either
-   * way. Past it the read still lands the segment reads it started — at most
-   * eight (`SEGMENT_READ_CONCURRENCY`), each one store read and one walk — and
+   * way, and a segment kept is answered from whatever the time, since it costs
+   * no read. A read of two collections — a joined read of runs, a read of rows
+   * by runs — gives the first half the time it has left. Past the deadline the
+   * read still lands the segment reads it started — at most eight
+   * (`SEGMENT_READ_CONCURRENCY`), each one store read and one walk — and
    * answers from them. Unset, the read reads all it is asked, as it always has.
    */
   deadline?: number;
@@ -238,7 +241,8 @@ export interface DatasetBatchLimits {
  * answer covers the keys it reached, in order, and says how many
  * (`X-Page-Count`, and of how many the runs hold, `X-Run-Entries`); the client
  * asks again for the rest. A deadline cuts it the same way, at the first key
- * whose segment it left unread (#1836). A batch of more than
+ * whose segment it left unread (#1836); read by runs, the entries are given
+ * half the time it has left and the rows the rest. A batch of more than
  * {@link DATASET_BATCH_MAX} keys or runs is refused, and so is a key that is
  * not a literal of the Dict's key type, naming it by its place, and runs that
  * are not ascending, disjoint and inside the index.
@@ -377,7 +381,8 @@ async function rowsOfRuns(
 
   let answers: { key: unknown; row: option<unknown>; position: bigint }[];
   try {
-    const pairs = await elementsOf(storage, repoPath, index, spans, limits.deadline) as [{ ik: unknown; k: unknown }, unknown][];
+    // The entries take half the time left, so the rows they name have the rest.
+    const pairs = await elementsOf(storage, repoPath, index, spans, firstPassDeadline(limits.deadline)) as [{ ik: unknown; k: unknown }, unknown][];
     answers = await rowsAt(storage, repoPath, segments, pairs.map(([entry]) => entry.k), keyType, limits.deadline);
   } catch (err) {
     return corruptRefusal(err, 'dataset_not_canonical');
@@ -480,7 +485,8 @@ export interface DatasetRunsRequest {
  * (`X-Page-Count`) of how many the runs hold (`X-Run-Entries`). The client asks
  * again for the rest, the runs it named less the entries it has. A deadline
  * cuts it the same way, at the first entry whose segment — or, joined, whose
- * row's — it left unread (#1836). Runs that are not ascending, disjoint and
+ * row's — it left unread (#1836); joined, the entries are given half the time
+ * it has left and the rows the rest. Runs that are not ascending, disjoint and
  * inside the collection are refused, as are more than
  * {@link DATASET_BATCH_MAX} of them.
  *
@@ -549,7 +555,9 @@ export async function getDatasetRuns(
     let answered: number;
     let windowType: EastTypeValue;
     try {
-      const elements = await elementsOf(storage, repoPath, collection, spans, limits.deadline);
+      // A joined read's entries take half the time left, so the rows they name have the rest.
+      const elements = await elementsOf(storage, repoPath, collection, spans,
+        primary === null ? limits.deadline : firstPassDeadline(limits.deadline));
       answered = elements.length;
       if (resolved === undefined) {
         windowValue = collectionOf(dataset.typeValue, elements);

@@ -21,7 +21,7 @@
 
 import { compareFor, keyAtOrPast, keyLeaves, parseFor, some, type EastTypeValue, type option } from '@elaraai/east';
 import type { DatasetSegments, StorageBackend } from '@elaraai/e3-core/portable';
-import { DeadlinePassedError, decodedSegments, firstWhere, pastDeadline } from './segments.js';
+import { DeadlinePassedError, decodedSegments, firstWhere } from './segments.js';
 
 /**
  * One key search: exactly one form — `key` (a whole-key `.east` literal),
@@ -300,12 +300,12 @@ export function compileKeySearch(query: KeySearchQuery, target: KeySearchTarget)
  * When the boundary is the first row of a later segment,
  * that segment's fence is the key there, and nothing more is read.
  *
- * Given a deadline (#1836), it is asked before each predicate's bisect of the
- * fences, and no segment read starts past it: a predicate whose segment it
- * left unread refuses the locations whole, as a search answers every bound or
- * none. Once every segment the predicates land in is read, they are searched
- * whatever the time: the searches read nothing more, and refusing what is in
- * hand would only make the batch ask again for it.
+ * Given a deadline (#1836), no segment read starts past it: a predicate whose
+ * segment it left unread refuses the locations whole, as a search answers
+ * every bound or none. The bisects of the fences, which read nothing, and the
+ * searches of the segments in hand — those read, and those the backend already
+ * kept — go on whatever the time: refusing what is in hand would only make the
+ * batch ask again for it.
  *
  * @param storage - The backend the collection is read through
  * @param repo - The repository it is in
@@ -313,8 +313,8 @@ export function compileKeySearch(query: KeySearchQuery, target: KeySearchTarget)
  * @param preds - The predicates, each false, then true, over the keys in order
  * @param deadline - When the searches stop, on `Date.now()`'s clock, if any
  * @returns Each predicate's location, in order
- * @throws {DeadlinePassedError} When the deadline passed before every
- *   predicate was located
+ * @throws {DeadlinePassedError} When the deadline left a segment a predicate
+ *   lands in unread, saying how many predicates are not located
  */
 export async function locateAll(
   storage: StorageBackend, repo: string, segments: DatasetSegments, preds: readonly ((key: unknown) => boolean)[], deadline?: number,
@@ -322,7 +322,6 @@ export async function locateAll(
   const located: (Located | number)[] = new Array(preds.length);
   const segmentCount = segments.segmentCount;
   for (let p = 0; p < preds.length; p++) {
-    if (pastDeadline(deadline)) throw searchesLeft(p, preds.length);
     const pred = preds[p]!;
     if (segmentCount === 0) {
       located[p] = { row: 0, key: undefined, hasKey: false };
@@ -345,6 +344,11 @@ export async function locateAll(
   }
   const decoded = await decodedSegments(storage, repo, segments,
     located.filter((entry): entry is number => typeof entry === 'number'), deadline);
+  // The predicates landing in a segment the deadline left unread.
+  const unread = located.filter((entry) => typeof entry === 'number' && !decoded.has(entry)).length;
+  if (unread > 0) {
+    throw new DeadlinePassedError(`the deadline passed with ${unread} of the batch's ${preds.length} search bounds not yet found`);
+  }
   const out: Located[] = new Array(preds.length);
   for (let p = 0; p < preds.length; p++) {
     const entry = located[p]!;
@@ -352,9 +356,7 @@ export async function locateAll(
       out[p] = entry;
       continue;
     }
-    const segment = decoded.get(entry);
-    // A segment the deadline left unread.
-    if (segment === undefined) throw searchesLeft(p, preds.length);
+    const segment = decoded.get(entry)!;
     const pred = preds[p]!;
     const at = firstWhere(segment.count, (row) => pred(segment.key(row)));
     const base = entry === 0 ? 0 : segments.cumulative[entry - 1]!;
@@ -367,9 +369,4 @@ export async function locateAll(
     }
   }
   return out;
-}
-
-/** What a deadline answers of searches it stopped at bound `at` of `total`. */
-function searchesLeft(at: number, total: number): DeadlinePassedError {
-  return new DeadlinePassedError(`the deadline passed with ${total - at} of the batch's ${total} search bounds not yet found`);
 }

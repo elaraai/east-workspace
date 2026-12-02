@@ -129,7 +129,7 @@ export function datasetBatchDeadlineTests(setup: TestSetup<TestContext>, host: B
     // The client asks a batch the host answered 503 again by itself: made
     // once, the suite sees each answer.
     const once: RequestOptions = { ...opts, retry: { attempts: 1 } };
-    return { base, opts, once };
+    return { ctx, base, opts, once };
   };
 
   describe('dataset batch reads under a deadline', { concurrency: false }, () => {
@@ -173,9 +173,21 @@ export function datasetBatchDeadlineTests(setup: TestSetup<TestContext>, host: B
     });
 
     it('a client asks a key search the host answered timed_out again by itself, and is answered whole', async (t) => {
-      const { base, opts } = await withLookup(t);
+      const { ctx, base, opts } = await withLookup(t);
       const queries: DatasetKeySearch[] = named.map((i) => ({ key: printKey(keyOf(i)) }));
-      const answer = await datasetFindKeys(...base, { queries }, opts);
+      // Each answer the host gives the one call, as the client's requests reach it.
+      const statuses: number[] = [];
+      const counted: RequestOptions = {
+        ...opts,
+        fetch: async (input, init) => {
+          const response = await ctx.fetch(input, init);
+          statuses.push(response.status);
+          return response;
+        },
+      };
+      const answer = await datasetFindKeys(...base, { queries }, counted);
+      assert.ok(statuses.length > 1 && statuses.slice(0, -1).every((status) => status === 503) && statuses[statuses.length - 1] === 200,
+        `the host answered 503 first, and the client asked again until it answered: ${statuses.join(', ')}`);
       assert.equal(answer.results.length, queries.length);
       assert.ok(answer.results.every((result) => result.found), 'every key named is held');
     });

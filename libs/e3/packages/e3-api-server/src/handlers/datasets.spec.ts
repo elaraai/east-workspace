@@ -2246,6 +2246,108 @@ describe('a batch read given a deadline (#1836)', () => {
       'searching what it holds reads nothing more, so it answers');
   });
 
+  it('says in a key search\'s refusal how many of its bounds lie in the segments it left unread, and no more', async (t) => {
+    const storage = new InMemoryStorage();
+    const { primary, primarySegments } = await seedIndexedRecord(storage, 12_000);
+    const state = await stateOf(storage);
+    const cumulative = await cumulativeOf(storage, primary);
+    assert.ok(cumulative.length >= 3 && cumulative[0]! > 7, 'the record has three segments at least, the first of more than seven rows');
+    // A key inside each of the first three segments, then another inside the first: a bound a search.
+    const inside = (segment: number, row: number): KeySearchQuery =>
+      ({ key: printKey(`p-${String((segment === 0 ? 0 : cumulative[segment - 1]!) + row).padStart(6, '0')}`) });
+    const queries = [inside(0, 5), inside(1, 5), inside(2, 5), inside(0, 7)];
+    const clock = segmentClock(t, storage, primarySegments);
+
+    const refused = await refusalOf(await findDatasetKeys(storage, REPO, WS, plansPath, { queries, hash: state }, { deadline: Date.now() + 2 }));
+    assert.deepEqual([refused.status, refused.type], [503, 'timed_out'], refused.message);
+    assert.equal(clock.total(), 2, 'the first two segments named are read');
+    assert.match(refused.message, /^the deadline passed with 1 of the batch's 4 search bounds not yet found: ask again/,
+      'the bound in the third segment alone: the fourth search\'s segment was read');
+  });
+
+  it('answers from the segments it keeps whatever the time, and waits on no read another request started', async (t) => {
+    const storage = new InMemoryStorage();
+    const { primarySegments } = await seedIndexedRecord(storage, 12_000);
+    const state = await stateOf(storage);
+    const clock = segmentClock(t, storage, primarySegments);
+    const keys = Array.from({ length: 400 }, (_, i) => printKey(`p-${String((i * 6007) % 12_000).padStart(6, '0')}`));
+    const rows = { keys, hash: state };
+    const find = { queries: keys.slice(0, 40).map((key): KeySearchQuery => ({ key })), hash: state };
+
+    // Read unhurried, every segment the two batches touch is kept.
+    const whole = await wholeOf(await getDatasetRows(storage, REPO, WS, plansPath, rows));
+    const found = await wholeOf(await findDatasetKeys(storage, REPO, WS, plansPath, find));
+    assert.deepEqual([whole.status, found.status], [200, 200]);
+    const read = clock.total();
+    assert.ok(read > 2, `the batches touch several segments, read ${read}`);
+
+    // Asked again with the deadline already passed, each answers whole: what is kept costs no read.
+    const passed = (): DatasetBatchLimits => ({ deadline: Date.now() });
+    assert.deepEqual(await wholeOf(await getDatasetRows(storage, REPO, WS, plansPath, rows, passed())), whole, 'the rows, whole');
+    assert.deepEqual(await wholeOf(await findDatasetKeys(storage, REPO, WS, plansPath, find, passed())), found, 'the searches, whole');
+    assert.equal(clock.total(), read, 'and nothing is read');
+
+    // A segment another request is still reading is that request's: a batch past its deadline does not wait on it.
+    const other = new InMemoryStorage();
+    const seeded = await seedIndexedRecord(other, 12_000);
+    const segmentHashes = new Set(seeded.primarySegments);
+    let started!: () => void;
+    const reading = new Promise<void>((resolve) => { started = resolve; });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const objects = other.objects;
+    const readObject = objects.read.bind(objects);
+    objects.read = async (repo: string, hash: string) => {
+      if (segmentHashes.has(hash)) {
+        started();
+        await held;
+      }
+      return readObject(repo, hash);
+    };
+    const one = { keys: [printKey('p-000001')], hash: await stateOf(other) };
+    const first = getDatasetRows(other, REPO, WS, plansPath, one);
+    await reading;
+    const hurried = getDatasetRows(other, REPO, WS, plansPath, one, passed());
+    let waited: ReturnType<typeof setTimeout> | undefined;
+    const outcome = await Promise.race([
+      hurried.then(() => 'answered' as const),
+      new Promise<'waiting'>((resolve) => { waited = setTimeout(() => resolve('waiting'), 2000); }),
+    ]);
+    clearTimeout(waited);
+    release();
+    assert.equal(outcome, 'answered', 'it answers while the other request\'s read is still in flight');
+    const refused = await refusalOf(await hurried);
+    assert.deepEqual([refused.status, refused.type], [503, 'timed_out'], refused.message);
+    assert.equal((await first).status, 200, 'and the request that started the read is answered by it');
+  });
+
+  it('gives the entries of a joined read of runs, and of a read of rows by runs, half the time it has left, so the rows they name are read too', async (t) => {
+    const W = 6000;
+    for (const form of ['joined runs', 'rows by runs'] as const) {
+      const storage = new InMemoryStorage();
+      const { notesHash, noteSegments, primarySegments, dueSegments } = await seedPlanNotes(storage, 12_000);
+      const state = await stateOf(storage);
+      const touched = (await indexCumulative(storage, state, 'by_due')).findIndex((end) => W <= end) + 1;
+      assert.ok(touched >= 4, `${form}: the runs' entries lie in four of the index's segments at least, got ${touched}`);
+      const rowSegments = form === 'joined runs' ? primarySegments : noteSegments;
+      const clock = segmentClock(t, storage, [...dueSegments, ...rowSegments]);
+      const readOf = (hashes: readonly string[]): number => hashes.reduce((sum, hash) => sum + (clock.reads.get(hash) ?? 0), 0);
+      const ask = (row: number, count: number, limits: DatasetBatchLimits = {}): Promise<Response> => (form === 'joined runs'
+        ? getDatasetRuns(storage, REPO, WS, plansPath, { runs: [[row, count]], hash: state, index: 'by_due', join: true }, limits)
+        : getDatasetRows(storage, REPO, WS, notesPath, { keysOf: { path: plansPath, index: 'by_due', runs: [[row, count]], hash: state }, hash: notesHash }, limits));
+
+      // Four reads' time, and the entries alone would take it all: they are given two, and the rows the other two.
+      const cut = await ask(0, W, { deadline: Date.now() + 4 });
+      assert.equal(cut.status, 200, `${form}: ${await cut.clone().text()}`);
+      assert.deepEqual([readOf(dueSegments), readOf(rowSegments)], [2, 2], `${form}: two of the index's segments read, then two of the rows'`);
+      const P = Number(cut.headers.get('X-Page-Count'));
+      assert.ok(P > 0 && P < W, `${form}: the entries whose rows the segments read hold, got ${P}`);
+      assert.deepEqual(new Uint8Array(await cut.arrayBuffer()), new Uint8Array(await (await ask(0, P)).arrayBuffer()),
+        `${form}: the bytes an unhurried read of the first ${P} entries answers`);
+      t.mock.timers.reset();
+    }
+  });
+
   it('answers runs it cuts short with the entries the segments it read reach — of the rows, of an index, and joined — and the rest reads on', async (t) => {
     const W = 6000;
     for (const form of [{}, { index: 'by_due' }, { index: 'by_due', join: true }]) {
@@ -2313,22 +2415,29 @@ describe('a batch read given a deadline (#1836)', () => {
       'the bytes an unhurried read of the first entries answers');
   });
 
-  it('places the entries it cuts short at the first segment left unread, as a window of them, and the rest places on', async (t) => {
+  it('answers a placement it cuts short 503 timed_out, its window placed whole or not at all, and asked again reads only what the first left', async (t) => {
     const storage = new InMemoryStorage();
     const { dueSegments } = await seedIndexedRecord(storage, 12_000);
     const state = await stateOf(storage);
-    const P = (await indexCumulative(storage, state, 'by_due'))[1]!;
     const clock = segmentClock(t, storage, dueSegments);
-    const place = (window: { offset?: number; limit?: number }, limits: DatasetBatchLimits = {}) =>
-      placeDatasetRuns(storage, REPO, WS, plansPath, { index: 'by_due', runs: [[0, 6000]], hash: state, ...window }, limits);
+    const place = (store: InMemoryStorage, limits: DatasetBatchLimits = {}) =>
+      placeDatasetRuns(store, REPO, WS, plansPath, { index: 'by_due', runs: [[0, 6000]], hash: state }, limits);
 
-    const cut = await place({}, { deadline: Date.now() + 2 });
-    assert.equal(cut.status, 200, await cut.clone().text());
+    // A caller sizes its next windows by `placed`, so a deadline never answers a window short.
+    const cut = await refusalOf(await place(storage, { deadline: Date.now() + 2 }));
+    assert.deepEqual([cut.status, cut.type], [503, 'timed_out'], cut.message);
+    assert.match(cut.message, /^the deadline passed with \d+ of the window's 6000 entries unread: ask again/);
     assert.equal(clock.total(), 2, 'no segment read starts past the deadline');
-    const rest = await place({ offset: P });
-    assert.equal(rest.status, 200, await rest.clone().text());
-    assert.deepEqual(eachReadOnce(clock), [], 'each segment read once over both');
-    assert.deepEqual(await wholeOf(cut), await wholeOf(await place({ limit: P })), `the placement of a window of the first ${P} entries, which the two segments hold`);
+
+    const again = await place(storage);
+    assert.equal(again.status, 200, await again.clone().text());
+    assert.ok(clock.total() > 2, `the window lies in more segments than the deadline let it read, read ${clock.total()}`);
+    assert.deepEqual(eachReadOnce(clock), [], 'asked again, it reads only the segments the first left: each is read once over both');
+    const calm = new InMemoryStorage();
+    await seedIndexedRecord(calm, 12_000);
+    const whole = await wholeOf(again);
+    assert.deepEqual(whole, await wholeOf(await place(calm)), 'the placement an unhurried one gives');
+    assert.equal((JSON.parse(new TextDecoder().decode(whole.bytes)) as { placed: number }).placed, 6000, 'the whole window placed');
   });
 
   it('answers a membership read it cuts short, and any read it reached nothing of, 503 timed_out, and each asked again answers', async (t) => {
@@ -2368,7 +2477,8 @@ describe('a batch read given a deadline (#1836)', () => {
     const storage = new InMemoryStorage();
     const { primarySegments, statusSegments } = await seedIndexedRecord(storage, 12_000);
     const state = await stateOf(storage);
-    for (const bad of [0, -1, Number.NaN]) {
+    // A number given as text would be joined to the clock's digits, a deadline never reached.
+    for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, '20000' as unknown as number]) {
       assert.throws(() => createDatasetRoutes(storage, () => REPO, undefined, { batchDeadlineMs: bad }),
         (err: unknown) => err instanceof RangeError && /^batchDeadlineMs must be a positive number of milliseconds/.test(err.message), String(bad));
     }

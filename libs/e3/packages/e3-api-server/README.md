@@ -402,17 +402,20 @@ app.route('/api/repos/:repo/workspaces/:ws/datasets', createDatasetRoutes(storag
 A host whose requests have a time limit gives the batch reads a deadline under
 it too, `batchDeadlineMs`, counted from the request's start; unset, as on this
 server and in e3-web, a batch reads all it is asked. Past it no segment read
-starts. A read of rows, of runs or a placement answers the entries the segments
-it read reach — `X-Page-Count`, or `placed`, short of what it asked, as a
-page's bounds cut it — and the client asks again for the rest; a key search
-(`findKeys`) or a membership read (`within`) that needs a segment it left
-unread, or a read that reached nothing, answers 503 `timed_out`, which
-e3-api-client asks again by itself. What it read is kept with the decoded
-segments either way, so the next request reads on from there — while they fit
-in what the server keeps: a batch of more segments than that may be cut short
-each time it is asked. The reads in flight at the deadline still land, at most
-eight, each one store read and one walk, so a host sets the deadline under its
-limit by that.
+starts. A read of rows or of runs answers the entries the segments it read
+reach — `X-Page-Count` short of what it asked, as a page's bounds cut it — and
+the client asks again for the rest; a key search (`findKeys`), a membership
+read (`within`) or a placement (`place`, whose `placed` a client sizes its next
+windows by) that needs a segment it left unread, or a read that reached
+nothing, answers 503 `timed_out`, which e3-api-client asks again by itself.
+What it read is kept with the decoded segments either way, and a segment kept
+is answered from whatever the time, so the next request reads on from there —
+while they fit in what the server keeps: a batch of more segments than that may
+be cut short each time it is asked. A read of two collections — a joined read
+of runs, a read of rows by runs — gives the first half the time it has left,
+so the second always has some. The reads in flight at the deadline still land,
+at most eight, each one store read and one walk, so a host sets the deadline
+under its limit by that.
 
 ```typescript
 app.route('/api/repos/:repo/workspaces/:ws/datasets', createDatasetRoutes(storage, getRepoPath, transferBackend, {

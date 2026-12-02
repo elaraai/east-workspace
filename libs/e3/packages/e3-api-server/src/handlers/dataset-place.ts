@@ -77,18 +77,21 @@ export interface DatasetPlacedSegment {
  * `{ segments: [{ segment, offset, count, rows }], placed }`, the segments in
  * the record's order and only those that hold some of the window's entries,
  * `placed` how many entries it places: the caller asks again from `offset +
- * placed`. A deadline cuts the window the same way, at the first entry whose
- * index segment it left unread (#1836). A record Slice's runs name each row
- * once, so a segment's rows over every window add up to the narrowing's rows
- * in it. A summary index is refused 400, naming it: its entries stand for many
- * rows and name none to place.
+ * placed`. So `placed` is the window a page's bounds give, which a caller
+ * sizes its next windows by, and a deadline never cuts it short: a window with
+ * an index segment the deadline left unread is answered 503 `timed_out`, and
+ * asked again whole (#1836). A record Slice's runs name each row once, so a
+ * segment's rows over every window add up to the narrowing's rows in it. A
+ * summary index is refused 400, naming it: its entries stand for many rows and
+ * name none to place.
  *
  * @param storage - Storage backend
  * @param repoPath - Repository identifier
  * @param workspace - Workspace name
  * @param treePath - The record's path
  * @param request - The index, its runs, the window and the pin
- * @param limits - The byte budget, and the deadline
+ * @param limits - The byte budget, and the deadline, past which the window
+ *   is answered 503 `timed_out`, placed whole or not at all
  * @returns The placement, or a JSON refusal
  */
 export async function placeDatasetRuns(
@@ -127,7 +130,10 @@ export async function placeDatasetRuns(
     try {
       const pairs = await elementsOf(storage, repoPath, index, windowSpans(request.runs, offset, wanted), limits.deadline) as
         [{ k: unknown }, unknown][];
-      // Every entry wanted, or under a deadline the first the segments read reach.
+      // A window is placed whole: a caller sizes its next windows by `placed`.
+      if (pairs.length < wanted) {
+        throw new DeadlinePassedError(`the deadline passed with ${wanted - pairs.length} of the window's ${wanted} entries unread`);
+      }
       placed = pairs.length;
       const owner = await segmentOfKey(primary);
       const held = new Map<number, number>();
