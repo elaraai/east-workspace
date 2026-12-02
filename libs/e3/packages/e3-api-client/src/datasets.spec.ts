@@ -36,6 +36,12 @@
  * `collectionOpen` opens a collection by its manifest's hash — a split call's
  * output over its result limit — to read it a window at a time (#1106): each
  * window is the decoded whole's, fetched from only the segments it overlaps.
+ *
+ * A batch read a server cuts short at its deadline (#1836) is refused 503
+ * `timed_out`, a JSON error body as every refusal is, though the batch's body
+ * and answer are beast2 (#1843): these tests pin that each batch call sends its
+ * body as beast2, asks again as its retry policy lets it, and then hands the
+ * caller the refusal's code and words.
  */
 
 import { describe, it, afterEach } from 'node:test';
@@ -45,9 +51,11 @@ import {
   encodeBeast2For, encodeBeast2PagedFor, encodeCollectionManifest, equalFor, isTypeValueEqual, printFor, sha256Hex, toEastTypeValue, variant,
   type Beast2ElementOf, type EastType, type ValueTypeOf,
 } from '@elaraai/east';
-import { BEAST2_CONTENT_TYPE, DatasetKeyFoundType } from '@elaraai/e3-types';
-import { datasetFindKey, datasetGet, datasetGetPage, datasetGetStream } from './datasets.js';
-import { ApiError, AuthError, DatasetHashMismatchError } from './http.js';
+import { BEAST2_CONTENT_TYPE, DatasetKeyFoundType, decodeDatasetBatchBody, type DatasetBatch } from '@elaraai/e3-types';
+import {
+  datasetFindKey, datasetFindKeys, datasetGet, datasetGetPage, datasetGetRows, datasetGetRuns, datasetGetStream, datasetPlace, datasetWithin,
+} from './datasets.js';
+import { ApiError, AuthError, DatasetHashMismatchError, type RequestOptions } from './http.js';
 // Through the root entry, as a host reaches them.
 import { collectionGetStream, collectionOpen, objectGet, parsePage } from './index.js';
 
@@ -201,6 +209,63 @@ describe('datasetFindKey', () => {
       return true;
     });
     assert.deepEqual(server.caches, [undefined, 'reload'], 'asked twice, and no more');
+  });
+});
+
+describe('a batch read refused past its server\'s deadline (#1836)', () => {
+  /** The words e3-api-server refuses a key search past its deadline with. */
+  const MESSAGE = 'the deadline passed with 3 of the batch\'s 8 search bounds not yet found: '
+    + 'ask again — what it read is kept where this server keeps decoded segments, so the read goes on from there';
+
+  /**
+   * A fetch refusing every request as e3-api-server refuses a batch past its
+   * deadline — 503, a JSON error body, kept by no cache — recording each
+   * request's batch, its content type, and that its body decodes as the
+   * batch's request type, as the server decodes it.
+   */
+  function pastDeadline(): { fetch: typeof globalThis.fetch; sent: { batch: DatasetBatch; contentType: string | null }[] } {
+    const sent: { batch: DatasetBatch; contentType: string | null }[] = [];
+    const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const batch = (['findKeys', 'rows', 'runs', 'place', 'within'] as const).find((name) => url.searchParams.get(name) === 'true');
+      if (batch === undefined) throw new Error(`${url.href} names no batch`);
+      decodeDatasetBatchBody(batch, init?.body as Uint8Array);
+      sent.push({ batch, contentType: new Headers(init?.headers).get('Content-Type') });
+      return new Response(JSON.stringify({ error: { type: 'timed_out', message: MESSAGE } }), {
+        status: 503,
+        headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+      });
+    }) as typeof globalThis.fetch;
+    return { fetch, sent };
+  }
+
+  /** Each batch call, by the batch it posts. */
+  const reads: [DatasetBatch, (options: RequestOptions) => Promise<unknown>][] = [
+    ['findKeys', (options) => datasetFindKeys(BASE, 'r', 'ws', lookupPath, { queries: [{ key: '"k0150"' }, { prefix: 'k01' }], hash: HASH }, options)],
+    ['rows', (options) => datasetGetRows(BASE, 'r', 'ws', lookupPath, { keys: ['"k0150"'], hash: HASH }, options)],
+    ['rows', (options) => datasetGetRows(BASE, 'r', 'ws', lookupPath,
+      { keysOf: { path: lookupPath, index: 'by_due', runs: [[0, 10]], hash: HASH }, hash: HASH }, options)],
+    ['runs', (options) => datasetGetRuns(BASE, 'r', 'ws', lookupPath, { runs: [[0, 10], [20, 5]], hash: HASH, index: 'by_due', join: true }, options)],
+    ['place', (options) => datasetPlace(BASE, 'r', 'ws', lookupPath, { index: 'by_due', runs: [[0, 10]], offset: 2, hash: HASH }, options)],
+    ['within', (options) => datasetWithin(BASE, 'r', 'ws', lookupPath, { index: 'by_due', runs: [[0, 10]], keys: ['(ik=1, k="k0001")'], hash: HASH }, options)],
+  ];
+
+  it('hands the caller the refusal\'s code and words, for every batch, once it has asked as often as its retry policy lets it', async () => {
+    for (const [batch, read] of reads) {
+      for (const attempts of [1, 3]) {
+        const server = pastDeadline();
+        await assert.rejects(read({ token: null, fetch: server.fetch, retry: { attempts, baseDelayMs: 0 } }), (err: unknown) => {
+          assert.ok(err instanceof ApiError && !(err instanceof DatasetHashMismatchError), `${batch}: expected ApiError, got ${String(err)}`);
+          assert.equal(err.code, 'timed_out', batch);
+          assert.equal(err.details, MESSAGE, batch);
+          return true;
+        });
+        // A 503 is a transient status, and a batch read changes nothing: it is asked again, as the policy lets it.
+        assert.equal(server.sent.length, attempts, `${batch}: asked ${attempts} time(s)`);
+        assert.ok(server.sent.every((request) => request.batch === batch && request.contentType === BEAST2_CONTENT_TYPE),
+          `${batch}: each request's body is beast2 of the batch's request type`);
+      }
+    }
   });
 });
 
