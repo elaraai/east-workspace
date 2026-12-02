@@ -196,6 +196,12 @@ export { Chooser, type ChooserOption, type ChooserOptionState, type ChooserProps
 export { PageButtons, PageFoot, PageRange, type PageButtonsProps, type PageFootProps } from "./collections/pagination/page-foot.js";
 export { pagePlace, type PagePlace } from "./collections/page-place.js";
 
+// A Deck's cards by group — its heads, its cards painted by status, as a grid or a list — and how a card's status is drawn,
+// for a host that reads its cards elsewhere: a Studio visual's deck (#1879).
+export {
+    DeckCard, DeckCards, StatusTag, resolveStatus, statusVars,
+    type DeckCardAttrs, type DeckCardProps, type DeckCardsGroup, type DeckCardsProps, type DeckItemValue, type DeckStatusesValue, type ResolvedStatus,
+} from "./collections/deck/cards.js";
 // The metric chip's frame — the design system's DeltaPill — around a value a renderer has as text: a Studio KPI's change (#1671).
 export { MetricChipFrame, type MetricChipFrameProps, type MetricChipTone } from "./display/metric-chip/index.js";
 // The drawer's content, open as its host says, around what the host draws in it: a Studio tile's Show rows (#1671).
