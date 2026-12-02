@@ -15,8 +15,10 @@ const built = (format: () => ExprType<typeof Format.Types.Tick>) => () => East.f
 describeEast("Format", (test) => {
     Assert.examples(test, {
         formatNumber: ex.formatNumber,
+        formatNumberInNumeric: ex.formatNumberInNumeric,
         formatNumberGivenDigits: ex.formatNumberGivenDigits,
         formatCurrency: ex.formatCurrency,
+        formatCurrencyInNumeric: ex.formatCurrencyInNumeric,
         formatPercent: ex.formatPercent,
         formatCompact: ex.formatCompact,
         formatUnit: ex.formatUnit,

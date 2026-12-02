@@ -2,9 +2,9 @@
  * Copyright (c) 2025 Elara AI Pty Ltd
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
-
+/** @jsxImportSource @elaraai/east-ui */
 import { East, IntegerType, example, none, some, variant } from "@elaraai/east";
-import { Format } from "@elaraai/east-ui";
+import { Format, Numeric, UIComponentType } from "@elaraai/east-ui";
 
 // ---------------------------------------------------------------------------
 // Numbers
@@ -16,6 +16,15 @@ export const formatNumber = example({
     fn: East.function([], Format.Types.Tick, (_$) => Format.Number({ minimumFractionDigits: 2n, maximumFractionDigits: 2n })),
     inputs: [],
     returns: variant("number", { minimumFractionDigits: some(2n), maximumFractionDigits: some(2n), signDisplay: none }),
+});
+
+export const formatNumberInNumeric = example({
+    keywords: ["Format", "Format.Number", "Numeric", "number", "decimal", "fraction digits", "format", "JSX"],
+    description: "A Numeric showing a number through Format.Number to two decimals: 1234.5 prints 1,234.50 in en-US",
+    fn: East.function([], UIComponentType, _$ => (
+        <Numeric value={1234.5} format={Format.Number({ minimumFractionDigits: 2n, maximumFractionDigits: 2n })} />
+    )),
+    inputs: [],
 });
 
 export const formatNumberGivenDigits = example({
@@ -38,6 +47,15 @@ export const formatCurrency = example({
         minimumFractionDigits: none,
         maximumFractionDigits: none,
     }),
+});
+
+export const formatCurrencyInNumeric = example({
+    keywords: ["Format", "Format.Currency", "Numeric", "currency", "money", "AUD", "compact", "format", "JSX"],
+    description: "A Numeric showing Australian dollars through Format.Currency in short compact notation: 1842500 prints A$1.8M in en-US",
+    fn: East.function([], UIComponentType, _$ => (
+        <Numeric value={1842500} format={Format.Currency({ currency: "AUD", compact: "short" })} />
+    )),
+    inputs: [],
 });
 
 export const formatPercent = example({

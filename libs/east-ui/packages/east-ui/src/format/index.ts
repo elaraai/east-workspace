@@ -368,13 +368,14 @@ export const Format = {
      * range by the renderer, a minimum past its maximum lowered to it.
      *
      * @example
-     * ```ts
+     * ```tsx
+     * // .tsx file with the `@jsxImportSource @elaraai/east-ui` pragma
      * import { East } from "@elaraai/east";
      * import { Numeric, Format, UIComponentType } from "@elaraai/east-ui";
      *
-     * const ui = East.function([], UIComponentType, _$ =>
-     *     Numeric.Root(1234.5, { format: Format.Number({ minimumFractionDigits: 2n, maximumFractionDigits: 2n }) }),
-     * );
+     * const ui = East.function([], UIComponentType, _$ => (
+     *     <Numeric value={1234.5} format={Format.Number({ minimumFractionDigits: 2n, maximumFractionDigits: 2n })} />
+     * ));
      * ```
      */
     Number: createNumber,
@@ -387,13 +388,14 @@ export const Format = {
      * @throws {Error} As `Format.Number` does, over the same fraction digits
      *
      * @example
-     * ```ts
+     * ```tsx
+     * // .tsx file with the `@jsxImportSource @elaraai/east-ui` pragma
      * import { East } from "@elaraai/east";
      * import { Numeric, Format, UIComponentType } from "@elaraai/east-ui";
      *
-     * const ui = East.function([], UIComponentType, _$ =>
-     *     Numeric.Root(1842500, { format: Format.Currency({ currency: "AUD", compact: "short" }) }),
-     * );
+     * const ui = East.function([], UIComponentType, _$ => (
+     *     <Numeric value={1842500} format={Format.Currency({ currency: "AUD", compact: "short" })} />
+     * ));
      * ```
      */
     Currency: createCurrency,
