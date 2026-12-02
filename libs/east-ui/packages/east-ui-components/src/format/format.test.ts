@@ -129,15 +129,20 @@ const INTL_UNITS: Record<UnitLiteral, string> = {
     percent: "percent", degree: "degree",
 };
 
-/** What a print gives: its text, or the name of the error it throws — `Intl` refuses a unit it does not sanction
- *  (`milligram`), with or without digits. */
-function printed(print: () => string): string {
+/** Whether this engine's `Intl.NumberFormat` takes a unit: it refuses one it does not sanction (`milligram`). */
+function intlTakes(unit: string): boolean {
     try {
-        return print();
-    } catch (error) {
-        return error instanceof Error ? `throws ${error.name}` : "throws";
+        new Intl.NumberFormat("en-US", { style: "unit", unit });
+        return true;
+    } catch {
+        return false;
     }
 }
+
+/** The words a unit `Intl` lacks prints with, English in every locale (#1859). */
+const UNIT_WORDS: Partial<Record<UnitLiteral, { short: string; narrow: string; one: string; other: string }>> = {
+    milligram: { short: "mg", narrow: "mg", one: "milligram", other: "milligrams" },
+};
 
 describe("a unit format's fraction digits and sign display (#1829)", () => {
     test("a percentage stored 0 to 100 prints as it is, whole or to one digit, never multiplied by 100", () => {
@@ -156,22 +161,65 @@ describe("a unit format's fraction digits and sign display (#1829)", () => {
         expect([en.value(5, POINTS, true), en.value(0, POINTS, true), en.value(0, always, true)]).toEqual(["+5%", "0%", "+0%"]);
     });
 
-    test("every unit, its digits and sign left out, prints as Intl prints the unit and its display alone, in every locale", () => {
+    test("every unit prints in every display and locale: one Intl has as Intl prints it, one it lacks as Intl prints the number, with the unit's word (#1859)", () => {
         const units = Object.keys(Format.Types.Unit_.cases) as UnitLiteral[];
         expect(units.length).toBe(Object.keys(INTL_UNITS).length);
         for (const unit of units) {
+            const words = UNIT_WORDS[unit];
+            if (!intlTakes(INTL_UNITS[unit])) expect(words, `${unit} has words, as Intl lacks it`).toBeDefined();
             for (const display of [undefined, "short", "narrow", "long"] as const) {
                 const spec = tick(() => Format.Unit(display === undefined ? { unit } : { unit, display }));
-                const options: Intl.NumberFormatOptions = display === undefined
-                    ? { style: "unit", unit: INTL_UNITS[unit] }
-                    : { style: "unit", unit: INTL_UNITS[unit], unitDisplay: display };
-                // Many decimals, so the default of up to three shows.
-                for (const locale of LOCALES) {
-                    expect(printed(() => formatters(locale).value(1234.56789, spec)), `${locale} ${unit} ${display ?? "default"}`)
-                        .toBe(printed(() => new Intl.NumberFormat(locale, options).format(1234.56789)));
+                // Many decimals, so the default of up to three shows; and one, which the long form says in the singular.
+                for (const n of [1234.56789, 1]) {
+                    for (const locale of LOCALES) {
+                        const expected = words === undefined || intlTakes(INTL_UNITS[unit])
+                            ? new Intl.NumberFormat(locale, { style: "unit", unit: INTL_UNITS[unit], ...(display === undefined ? {} : { unitDisplay: display }) }).format(n)
+                            : display === "narrow"
+                                ? `${new Intl.NumberFormat(locale).format(n)}${words.narrow}`
+                                : `${new Intl.NumberFormat(locale).format(n)} ${display === "long" ? (n === 1 ? words.one : words.other) : words.short}`;
+                        expect(formatters(locale).value(n, spec), `${locale} ${unit} ${display ?? "default"} ${n}`).toBe(expected);
+                    }
                 }
             }
         }
+    });
+});
+
+// ── A unit Intl lacks (#1859) ───────────────────────────────────────────────
+
+describe("a unit Intl lacks prints its number as Intl prints a number, with the unit's own English word (#1859)", () => {
+    const MG = tick(() => Format.Unit({ unit: "milligram" }));
+    const MG_SHORT = tick(() => Format.Unit({ unit: "milligram", display: "short" }));
+    const MG_NARROW = tick(() => Format.Unit({ unit: "milligram", display: "narrow" }));
+    const MG_LONG = tick(() => Format.Unit({ unit: "milligram", display: "long" }));
+
+    test("this engine lacks milligram, so what follows is the rule's", () => {
+        expect(intlTakes("milligram")).toBe(false);
+    });
+
+    test("short by default, the word after a space; narrow with none; long in the singular for one, the plural otherwise", () => {
+        const en = formatters("en-US");
+        expect([en.value(12.5, MG), en.value(12.5, MG_SHORT), en.value(12.5, MG_NARROW)]).toEqual(["12.5 mg", "12.5 mg", "12.5mg"]);
+        expect([en.value(1, MG_LONG), en.value(12.5, MG_LONG), en.value(0, MG_LONG), en.value(-1, MG_LONG)])
+            .toEqual(["1 milligram", "12.5 milligrams", "0 milligrams", "-1 milligram"]);
+    });
+
+    test("the number is the locale's, grouped and to up to three decimals as a unit's is; the word is English", () => {
+        expect(formatters("en-US").value(1234.56789, MG)).toBe("1,234.568 mg");
+        expect(formatters("de-DE").value(1234.56789, MG)).toBe("1.234,568 mg");
+        expect(formatters("de-DE").value(12.5, MG_LONG)).toBe("12,5 milligrams");
+        expect(formatters("fr-FR").value(12.5, MG_NARROW)).toBe("12,5mg");
+    });
+
+    test("its fraction digits and sign display are the number's, and the long word's plural follows the digits it prints", () => {
+        const en = formatters("en-US");
+        const tenth = tick(() => Format.Unit({ unit: "milligram", display: "long", minimumFractionDigits: 1n, maximumFractionDigits: 1n, signDisplay: "exceptZero" }));
+        expect([en.value(1, tenth), en.value(-2.25, tenth), en.value(0, tenth)]).toEqual(["+1.0 milligrams", "-2.3 milligrams", "0.0 milligrams"]);
+        const whole = tick(() => Format.Unit({ unit: "milligram", display: "long", maximumFractionDigits: 0n }));
+        // 1.4 prints as 1, so it is one milligram.
+        expect(en.value(1.4, whole)).toBe("1 milligram");
+        // showSign signs it, as it signs any unit.
+        expect(en.value(12.5, MG, true)).toBe("+12.5 mg");
     });
 });
 

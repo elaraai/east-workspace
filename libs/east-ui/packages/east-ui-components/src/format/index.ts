@@ -104,7 +104,9 @@ export interface Formatters {
     tick(n: number): string;
     /**
      * A number through a declared `Format.*` spec — the one interpreter. The
-     * date arms read `n` as an epoch-millisecond instant.
+     * date arms read `n` as an epoch-millisecond instant. A unit the engine's
+     * `Intl.NumberFormat` lacks (`milligram`) prints its number as `Intl`
+     * prints it, with the unit's own English word (#1859).
      *
      * @param n - The value
      * @param format - The spec, or `undefined` for {@link Formatters.number}
@@ -253,6 +255,58 @@ function numberOptions(format: Exclude<TickFormatOpt, undefined>): Intl.NumberFo
         case "datetime":
             return {};
     }
+}
+
+/** A unit's own words, by `unitDisplay`; the long one by its plural category. */
+interface UnitWords {
+    readonly short: string;
+    readonly narrow: string;
+    readonly long: { readonly one: string; readonly other: string };
+}
+
+/**
+ * The words of each unit East names that an engine's `Intl.NumberFormat` may not sanction (#1859), by the unit's
+ * `Intl` identifier: `milligram` today, which no engine sanctions. The words are English in every locale: the number
+ * is the locale's, the word is not. A unit `Intl` takes never reads this table, so an engine that comes to sanction
+ * one prints it through `Intl` with no change here.
+ */
+const UNIT_WORDS: ReadonlyMap<string, UnitWords> = new Map([
+    ["milligram", { short: "mg", narrow: "mg", long: { one: "milligram", other: "milligrams" } }],
+]);
+
+/** Whether `Intl.NumberFormat` takes each unit, by its identifier, asked once: a unit it lacks is a `RangeError`. */
+const TAKES_UNIT = new Map<string, boolean>();
+
+/** Whether `Intl.NumberFormat` takes a unit, asked of `Intl` itself, as no list of its units can be: a compound unit
+ *  (`kilometer-per-hour`) is taken and is in no list `Intl` gives. Whether a unit is taken is the same in every locale. */
+function intlTakesUnit(unit: string): boolean {
+    let takes = TAKES_UNIT.get(unit);
+    if (takes === undefined) {
+        try {
+            new Intl.NumberFormat(undefined, { style: "unit", unit });
+            takes = true;
+        } catch (error) {
+            if (!(error instanceof RangeError)) throw error;
+            takes = false;
+        }
+        TAKES_UNIT.set(unit, takes);
+    }
+    return takes;
+}
+
+/** English plural rules, by the fraction digits a number prints with, built once each. */
+const ENGLISH_PLURALS = new Map<string, Intl.PluralRules>();
+
+/** The English plural category of a number as it prints with these fraction digits: `1` is one, `1.0` other. */
+function englishPlural(n: number, options: Intl.NumberFormatOptions): Intl.LDMLPluralRule {
+    const digits = { minimumFractionDigits: options.minimumFractionDigits, maximumFractionDigits: options.maximumFractionDigits };
+    const key = JSON.stringify(digits);
+    let rules = ENGLISH_PLURALS.get(key);
+    if (rules === undefined) {
+        rules = new Intl.PluralRules("en", digits);
+        ENGLISH_PLURALS.set(key, rules);
+    }
+    return rules.select(n);
 }
 
 /** Tokenized East date patterns — a pattern is static and printed often, and
@@ -448,7 +502,17 @@ function build(locale: string, zone: string | undefined): Formatters {
             if (format.type === "date" || format.type === "time" || format.type === "datetime") {
                 return formatPattern(format.value.format, new Date(n));
             }
-            return numberFormat(withSign(numberOptions(format), showSign)).format(n);
+            const options = withSign(numberOptions(format), showSign);
+            const words = options.unit === undefined || intlTakesUnit(options.unit) ? undefined : UNIT_WORDS.get(options.unit);
+            if (words === undefined) return numberFormat(options).format(n);
+            // A unit `Intl` lacks: the number as `Intl` prints it — the locale, its digits, its sign and its grouping —
+            // and the unit's own word. Where the word goes is a simplification: after the number, a space before it
+            // but in the narrow form, whatever the locale does with a unit of its own.
+            const { style: _style, unit: _unit, unitDisplay = "short", ...number } = options;
+            const text = numberFormat(number).format(n);
+            if (unitDisplay === "narrow") return `${text}${words.narrow}`;
+            const word = unitDisplay === "long" ? words.long[englishPlural(n, number) === "one" ? "one" : "other"] : words.short;
+            return `${text} ${word}`;
         },
         date,
         numericDate: dateArm(utcFormat(locale, { day: "numeric", month: "numeric", year: "numeric" })),

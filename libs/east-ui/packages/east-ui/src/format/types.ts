@@ -226,7 +226,9 @@ export type CurrencyCodeLiteral =
  * Unit types supported by Intl.NumberFormat.
  *
  * @remarks
- * Standard units from the CLDR specification.
+ * Standard units from the CLDR specification. A unit an engine's
+ * `Intl.NumberFormat` does not sanction (`milligram`) prints its number as
+ * `Intl` prints a number in the locale, with the unit's own English word.
  *
  * Digital/Data:
  * @property bit - Bits
@@ -266,7 +268,7 @@ export type CurrencyCodeLiteral =
  * Mass:
  * @property gram - Grams
  * @property kilogram - Kilograms
- * @property milligram - Milligrams
+ * @property milligram - Milligrams. `Intl.NumberFormat` sanctions no milligram, so the renderer writes its words, English in every locale: `mg` short and narrow, `milligram` / `milligrams` long
  * @property ounce - Ounces
  * @property pound - Pounds
  * @property stone - Stones

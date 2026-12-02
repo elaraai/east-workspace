@@ -409,6 +409,13 @@ export const Format = {
      * `Format.Percent` reads a fraction and multiplies it by 100. With the
      * fraction digits left out a value prints with up to three decimals.
      *
+     * A unit an engine's `Intl.NumberFormat` does not sanction (`milligram`)
+     * prints its number as `Intl` prints a number in the locale, with its
+     * digits and sign display, followed by the unit's own English word: `mg`
+     * after a space (short), `mg` with none (narrow), `milligram` /
+     * `milligrams` after a space (long). That the word follows the number is
+     * a simplification: a locale's own order for a unit is not followed.
+     *
      * @param options - `unit` (required) plus `display` / `minimumFractionDigits` / `maximumFractionDigits` / `signDisplay`
      * @returns An East expression representing a unit tick format
      * @throws {Error} As `Format.Number` does, over the same fraction digits
