@@ -227,8 +227,10 @@ export type CurrencyCodeLiteral =
  *
  * @remarks
  * Standard units from the CLDR specification. A unit an engine's
- * `Intl.NumberFormat` does not sanction (`milligram`) prints its number as
- * `Intl` prints a number in the locale, with the unit's own English word.
+ * `Intl.NumberFormat` does not sanction (`milligram`, which none does;
+ * `microsecond` and `nanosecond`, which an older engine may not) prints
+ * its number as `Intl` prints a number in the locale, with the unit's own
+ * English word. None of them throws on any engine.
  *
  * Digital/Data:
  * @property bit - Bits
@@ -244,8 +246,8 @@ export type CurrencyCodeLiteral =
  * @property petabyte - Petabytes
  *
  * Duration:
- * @property nanosecond - Nanoseconds
- * @property microsecond - Microseconds
+ * @property nanosecond - Nanoseconds. Where an older engine's `Intl.NumberFormat` lacks it the renderer writes its words, English in every locale: `ns` short and narrow, `nanosecond` / `nanoseconds` long
+ * @property microsecond - Microseconds. Where an older engine's `Intl.NumberFormat` lacks it the renderer writes its words, English in every locale: `μs` short and narrow, `microsecond` / `microseconds` long
  * @property millisecond - Milliseconds
  * @property second - Seconds
  * @property minute - Minutes

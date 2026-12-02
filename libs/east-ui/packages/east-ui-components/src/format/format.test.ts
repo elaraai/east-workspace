@@ -16,7 +16,7 @@ import { describe, test, expect, afterEach, beforeEach, vi } from "vitest";
 import { DateTimeType, East, FloatType, IntegerType, equalFor, printFor, type ExprType } from "@elaraai/east";
 import { Chart, Format } from "@elaraai/east-ui";
 import type { UnitLiteral } from "@elaraai/east-ui/internal";
-import { formatters, formatPattern, parsePattern, tickFormatOf, type TickFormatOpt, type ValueFormat } from "./index.js";
+import { formatters, formatPattern, parsePattern, tickFormatOf, unitText, type TickFormatOpt, type ValueFormat } from "./index.js";
 import { formatTick } from "../typography/numeric/format-tick.js";
 import { tickFormatter } from "../charts/spec/tick-format.js";
 
@@ -142,6 +142,8 @@ function intlTakes(unit: string): boolean {
 /** The words a unit `Intl` lacks prints with, English in every locale (#1859). */
 const UNIT_WORDS: Partial<Record<UnitLiteral, { short: string; narrow: string; one: string; other: string }>> = {
     milligram: { short: "mg", narrow: "mg", one: "milligram", other: "milligrams" },
+    microsecond: { short: "μs", narrow: "μs", one: "microsecond", other: "microseconds" },
+    nanosecond: { short: "ns", narrow: "ns", one: "nanosecond", other: "nanoseconds" },
 };
 
 describe("a unit format's fraction digits and sign display (#1829)", () => {
@@ -220,6 +222,46 @@ describe("a unit Intl lacks prints its number as Intl prints a number, with the 
         expect(en.value(1.4, whole)).toBe("1 milligram");
         // showSign signs it, as it signs any unit.
         expect(en.value(12.5, MG, true)).toBe("+12.5 mg");
+    });
+});
+
+describe("a number in a unit Intl lacks, printed with the unit's words: any unit, on any engine (#1859)", () => {
+    const en = (options: Intl.NumberFormatOptions) => new Intl.NumberFormat("en-US", options);
+    const asUnit = (unit: string, unitDisplay?: "short" | "narrow" | "long"): Intl.NumberFormatOptions =>
+        unitDisplay === undefined ? { style: "unit", unit } : { style: "unit", unit, unitDisplay };
+
+    test("microsecond and nanosecond, which an older engine may lack, print in each display, one and many, as this engine's Intl prints them in en-US", () => {
+        const expected: Record<string, Record<"short" | "narrow" | "long", [string, string]>> = {
+            microsecond: { short: ["1 μs", "12.5 μs"], narrow: ["1μs", "12.5μs"], long: ["1 microsecond", "12.5 microseconds"] },
+            nanosecond: { short: ["1 ns", "12.5 ns"], narrow: ["1ns", "12.5ns"], long: ["1 nanosecond", "12.5 nanoseconds"] },
+        };
+        for (const [unit, displays] of Object.entries(expected)) {
+            for (const [display, [one, many]] of Object.entries(displays) as ["short" | "narrow" | "long", [string, string]][]) {
+                expect([unitText(1, unit, asUnit(unit, display), en), unitText(12.5, unit, asUnit(unit, display), en)], `${unit} ${display}`).toEqual([one, many]);
+                // The same text this engine's Intl, which has the unit, prints.
+                expect(one, `${unit} ${display}`).toBe(en(asUnit(unit, display)).format(1));
+                expect(many, `${unit} ${display}`).toBe(en(asUnit(unit, display)).format(12.5));
+            }
+            // With no display, short.
+            expect(unitText(12.5, unit, asUnit(unit), en)).toBe(displays.short[1]);
+        }
+    });
+
+    test("a unit with no words prints its number and its Intl identifier after a space, in any display, and never throws", () => {
+        expect(() => en(asUnit("widget"))).toThrow(RangeError);
+        expect((["short", "narrow", "long", undefined] as const).map((display) => unitText(12.5, "widget", asUnit("widget", display), en)))
+            .toEqual(["12.5 widget", "12.5 widget", "12.5 widget", "12.5 widget"]);
+        // Its number is still the locale's, with its digits and sign.
+        const de = (options: Intl.NumberFormatOptions) => new Intl.NumberFormat("de-DE", options);
+        expect(unitText(1234.5, "widget", { ...asUnit("widget", "long"), minimumFractionDigits: 2, signDisplay: "always" }, de)).toBe("+1.234,50 widget");
+    });
+
+    test("a unit Intl takes never reads the words: microsecond, which this engine has, prints as Intl prints it in the locale", () => {
+        expect(intlTakes("microsecond")).toBe(true);
+        const long = tick(() => Format.Unit({ unit: "microsecond", display: "long" }));
+        // Intl's German, not the table's English.
+        expect(formatters("de-DE").value(12.5, long)).toBe(new Intl.NumberFormat("de-DE", asUnit("microsecond", "long")).format(12.5));
+        expect(formatters("de-DE").value(12.5, long)).not.toBe("12,5 microseconds");
     });
 });
 

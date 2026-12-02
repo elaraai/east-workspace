@@ -105,8 +105,10 @@ export interface Formatters {
     /**
      * A number through a declared `Format.*` spec — the one interpreter. The
      * date arms read `n` as an epoch-millisecond instant. A unit the engine's
-     * `Intl.NumberFormat` lacks (`milligram`) prints its number as `Intl`
-     * prints it, with the unit's own English word (#1859).
+     * `Intl.NumberFormat` lacks (`milligram`; `microsecond` and `nanosecond`
+     * on an older engine) prints its number as `Intl` prints it, with the unit's
+     * own English word — or, with none, its identifier — and never throws
+     * (#1859).
      *
      * @param n - The value
      * @param format - The spec, or `undefined` for {@link Formatters.number}
@@ -266,12 +268,16 @@ interface UnitWords {
 
 /**
  * The words of each unit East names that an engine's `Intl.NumberFormat` may not sanction (#1859), by the unit's
- * `Intl` identifier: `milligram` today, which no engine sanctions. The words are English in every locale: the number
- * is the locale's, the word is not. A unit `Intl` takes never reads this table, so an engine that comes to sanction
- * one prints it through `Intl` with no change here.
+ * `Intl` identifier: `milligram`, which no engine sanctions, and `microsecond` and `nanosecond`, which an older
+ * engine may not; the words of those two are Node's `Intl`'s in `en-US`, `μs` with the Greek mu (U+03BC). The words
+ * are English in every locale: the number is the locale's, the word is not. A unit `Intl` takes never reads this
+ * table, so an engine that sanctions one prints it through `Intl` with no change here; and a unit `Intl` lacks that
+ * has no words here prints its identifier ({@link unitText}).
  */
 const UNIT_WORDS: ReadonlyMap<string, UnitWords> = new Map([
     ["milligram", { short: "mg", narrow: "mg", long: { one: "milligram", other: "milligrams" } }],
+    ["microsecond", { short: "μs", narrow: "μs", long: { one: "microsecond", other: "microseconds" } }],
+    ["nanosecond", { short: "ns", narrow: "ns", long: { one: "nanosecond", other: "nanoseconds" } }],
 ]);
 
 /** Whether `Intl.NumberFormat` takes each unit, by its identifier, asked once: a unit it lacks is a `RangeError`. */
@@ -307,6 +313,35 @@ function englishPlural(n: number, options: Intl.NumberFormatOptions): Intl.LDMLP
         ENGLISH_PLURALS.set(key, rules);
     }
     return rules.select(n);
+}
+
+/**
+ * A number in a unit `Intl.NumberFormat` lacks (#1859): the number as `Intl` prints it — its locale, digits, sign and
+ * grouping, given by `numberFormat` — and the unit's own word from {@link UNIT_WORDS} by its `unitDisplay` (`short`
+ * when none is given), the long word in the singular or the plural as English counts the number at its digits. The
+ * word follows the number, after a space but in the narrow form, whatever a locale does with a unit of its own: a
+ * simplification. A unit with no words in the table prints its `Intl` identifier after a space instead — a last
+ * resort, so that no unit East names throws as a page draws, on any engine.
+ *
+ * @param n - The number
+ * @param unit - The unit's `Intl` identifier (`milligram`, `kilometer-per-hour`)
+ * @param options - The unit format's `Intl` options: its `unitDisplay` picks the word, the rest print the number
+ * @param numberFormat - The formatter for a number's options, in the locale the number prints in
+ * @returns The number with its unit
+ * @internal
+ */
+export function unitText(
+    n: number,
+    unit: string,
+    options: Intl.NumberFormatOptions,
+    numberFormat: (options: Intl.NumberFormatOptions) => Intl.NumberFormat,
+): string {
+    const { style: _style, unit: _unit, unitDisplay = "short", ...number } = options;
+    const text = numberFormat(number).format(n);
+    const words = UNIT_WORDS.get(unit);
+    if (words === undefined) return `${text} ${unit}`;
+    if (unitDisplay === "narrow") return `${text}${words.narrow}`;
+    return `${text} ${unitDisplay === "long" ? words.long[englishPlural(n, number) === "one" ? "one" : "other"] : words.short}`;
 }
 
 /** Tokenized East date patterns — a pattern is static and printed often, and
@@ -503,16 +538,9 @@ function build(locale: string, zone: string | undefined): Formatters {
                 return formatPattern(format.value.format, new Date(n));
             }
             const options = withSign(numberOptions(format), showSign);
-            const words = options.unit === undefined || intlTakesUnit(options.unit) ? undefined : UNIT_WORDS.get(options.unit);
-            if (words === undefined) return numberFormat(options).format(n);
-            // A unit `Intl` lacks: the number as `Intl` prints it — the locale, its digits, its sign and its grouping —
-            // and the unit's own word. Where the word goes is a simplification: after the number, a space before it
-            // but in the narrow form, whatever the locale does with a unit of its own.
-            const { style: _style, unit: _unit, unitDisplay = "short", ...number } = options;
-            const text = numberFormat(number).format(n);
-            if (unitDisplay === "narrow") return `${text}${words.narrow}`;
-            const word = unitDisplay === "long" ? words.long[englishPlural(n, number) === "one" ? "one" : "other"] : words.short;
-            return `${text} ${word}`;
+            // A unit `Intl` lacks prints its number through `Intl`, with the unit's own word.
+            if (options.unit !== undefined && !intlTakesUnit(options.unit)) return unitText(n, options.unit, options, numberFormat);
+            return numberFormat(options).format(n);
         },
         date,
         numericDate: dateArm(utcFormat(locale, { day: "numeric", month: "numeric", year: "numeric" })),
