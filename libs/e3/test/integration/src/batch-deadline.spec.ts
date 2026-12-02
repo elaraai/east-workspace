@@ -29,11 +29,15 @@ import {
 } from '@elaraai/e3-api-server';
 import { createTestContext, datasetBatchDeadlineTests, type TestContext, type TestSetup } from '@elaraai/e3-api-tests';
 
-/** How long the store takes to answer each object read a batch read makes. */
-const READ_MS = 100;
+/**
+ * How long the store takes to answer each object read a batch read makes: long
+ * beside what a loaded machine's timers and collector add to a request, which
+ * the times below are all counted in.
+ */
+const READ_MS = 200;
 
 /** The deadline the dataset routes give each batch read. */
-const BATCH_DEADLINE_MS = 450;
+const BATCH_DEADLINE_MS = 900;
 
 /**
  * The host's own limit, which the batch's deadline is set under: the deadline,
