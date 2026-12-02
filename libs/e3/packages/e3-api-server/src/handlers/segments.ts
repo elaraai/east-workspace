@@ -16,7 +16,8 @@
  * rows, never every row the segment holds.
  *
  * The routes read the segments a request touches here, several at a time,
- * each once, and each is kept by its content hash, bounded by its weight: the
+ * each once — a batch read starting none past its deadline — and each is kept
+ * by its content hash, bounded by its weight: the
  * bytes it holds its rows in, which is a fraction of what the rows weigh
  * built. So a pan, a repeated window or a second search of the same segment
  * fetches and walks nothing. A segment two requests ask for at once is read
@@ -306,21 +307,30 @@ async function decode(segments: DatasetSegments, i: number): Promise<{ segment: 
  * Segment `i` of a collection, its rows to read: from the segments the backend
  * keeps, or read and walked once and kept.
  *
+ * @remarks
+ * A caller past its deadline starts no read (`read` false): it is given the
+ * segment only where the backend keeps it landed, which costs no read. One
+ * another request is still reading is left to that request: waiting on it
+ * would take the caller as far past its deadline as that read runs.
+ *
  * @param storage - The backend the collection is read through
  * @param repo - The repository it is in
  * @param segments - The opened collection
  * @param i - The segment's index
- * @returns The segment's rows
+ * @param read - Whether a read of it may start, or be waited on
+ * @returns The segment's rows, or `undefined` when no read may start and the
+ *   backend does not keep it landed
  * @throws {SegmentCorruptError} When the segment does not hold what its manifest
  *   says of it: another element count, a first key that is not its fence, or
  *   a last key at or past the next segment's fence
  */
-async function decodedSegment(
-  storage: StorageBackend, repo: string, segments: DatasetSegments, i: number,
-): Promise<DecodedSegment> {
+function decodedSegment(
+  storage: StorageBackend, repo: string, segments: DatasetSegments, i: number, read: boolean,
+): Promise<DecodedSegment> | undefined {
   const kept = own.get(storage) ?? shared;
   const key = `${backendIdOf(storage)}\u0000${repo}\u0000${segments.manifest.entries[i]!.hash}`;
   let entry = kept.entries.get(key);
+  if (!read && entry?.landed !== true) return undefined;
   if (entry !== undefined) {
     hits++;
     kept.entries.delete(key);
@@ -345,7 +355,12 @@ async function decodedSegment(
     kept.entries.set(key, fresh);
     entry = fresh;
   }
-  const segment = await entry.decoded;
+  return checked(entry.decoded, segments, i);
+}
+
+/** A segment's rows once read, checked against the manifest of the collection it is read as a segment of. */
+async function checked(decoded: Promise<DecodedSegment>, segments: DatasetSegments, i: number): Promise<DecodedSegment> {
+  const segment = await decoded;
   await checkSegmentOrder(segments, i, segment);
   return segment;
 }
@@ -355,23 +370,75 @@ async function decodedSegment(
  * read once, {@link SEGMENT_READ_CONCURRENCY} at a time, through the kept
  * segments.
  *
+ * @remarks
+ * Given a deadline (#1836), no read starts once it has passed: those started
+ * before it land, and are kept, and the answer holds the segments read and
+ * those the backend already kept, which cost no read whatever the time. The
+ * segments are then read in the order `indices` first names them, so what
+ * is read before the deadline is what the caller needs first. Without one,
+ * every segment is read, in the collection's order.
+ *
  * @param storage - The backend the collection is read through
  * @param repo - The repository it is in
  * @param segments - The opened collection
  * @param indices - The segments, in any order, repeats and all
+ * @param deadline - When no read may start, on `Date.now()`'s clock, if any
  * @returns Each segment's rows, by its index
  * @throws {SegmentCorruptError} When a segment does not hold what its manifest
  *   says of it
  */
 export async function decodedSegments(
-  storage: StorageBackend, repo: string, segments: DatasetSegments, indices: Iterable<number>,
+  storage: StorageBackend, repo: string, segments: DatasetSegments, indices: Iterable<number>, deadline?: number,
 ): Promise<Map<number, DecodedSegment>> {
-  const wanted = [...new Set(indices)].sort((a, b) => a - b);
+  const named = [...new Set(indices)];
+  const wanted = deadline === undefined ? named.sort((a, b) => a - b) : named;
   const out = new Map<number, DecodedSegment>();
   await eachAtMost(wanted, SEGMENT_READ_CONCURRENCY, async (i) => {
-    out.set(i, await decodedSegment(storage, repo, segments, i));
+    const segment = decodedSegment(storage, repo, segments, i, !pastDeadline(deadline));
+    if (segment !== undefined) out.set(i, await segment);
   });
   return out;
+}
+
+/**
+ * Whether a batch read's deadline has passed (#1836).
+ *
+ * @param deadline - The deadline, on `Date.now()`'s clock; none when undefined
+ * @returns Whether it is given and passed
+ */
+export function pastDeadline(deadline: number | undefined): boolean {
+  return deadline !== undefined && Date.now() >= deadline;
+}
+
+/**
+ * The deadline of the first of a batch read's two passes (#1836): half the time
+ * the read has left. A joined read of runs, and a read of rows by runs, read an
+ * index's entries and then the rows those name, so the entries are given half
+ * the time and the rows the rest: given it all, the entries could take it all,
+ * and the rows, which the answer is, would get none however often it is asked.
+ *
+ * @param deadline - The read's deadline, on `Date.now()`'s clock; none when undefined
+ * @returns When its first pass stops starting reads: none when it has no
+ *   deadline, and the deadline itself once that has passed
+ */
+export function firstPassDeadline(deadline: number | undefined): number | undefined {
+  if (deadline === undefined) return undefined;
+  const now = Date.now();
+  return deadline <= now ? deadline : now + (deadline - now) / 2;
+}
+
+/**
+ * A batch read whose deadline passed before it read what its answer needs
+ * (#1836): a search's every bound, a membership read's every run, a
+ * placement's whole window, or the first row of any other. A route answers it
+ * 503 `timed_out`. What the read did walk is kept with the decoded segments,
+ * so the same read asked again reads only the rest.
+ */
+export class DeadlinePassedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'DeadlinePassedError';
+  }
 }
 
 /**

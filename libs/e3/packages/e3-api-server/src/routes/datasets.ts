@@ -45,6 +45,19 @@ export interface DatasetRouteOptions {
    *  to spare gives one that holds the segments its views' reads land in, so a
    *  view read again walks none of them. */
   keptSegmentsBytes?: number;
+  /**
+   * How long a batch read (`findKeys`, `rows`, `runs`, `place`, `within`) reads
+   * before it answers, in milliseconds from its request's start (#1836): a host
+   * whose requests have a time limit gives one under it. Past it a read of
+   * rows or of runs answers what it has read, as a page's bounds cut it, and a
+   * key search, a membership read or a placement that needs a segment it left
+   * unread, or a read that reached nothing, answers 503 `timed_out`; each lands
+   * first the segment reads it started, so the host leaves it a store read's
+   * time and a page's encoding beside. Unset, as on this server and in e3-web,
+   * whose requests have no time limit, a batch reads all it is asked. See
+   * `DatasetBatchLimits.deadline`.
+   */
+  batchDeadlineMs?: number;
 }
 
 /** Parses an integer query param; `undefined` when absent, `NaN` when
@@ -69,11 +82,12 @@ function intParam(value: string | undefined): number | undefined {
  * @param storage - Storage backend
  * @param getRepoPath - A repository's identifier from its name
  * @param transferBackend - Where a large value's download is staged
- * @param options - The host's page budget, who may keep a pinned answer, and
- *   the weight of walked segments its backend keeps
+ * @param options - The host's page budget, who may keep a pinned answer, the
+ *   weight of walked segments its backend keeps, and the batch reads' deadline
  * @returns The routes
  * @throws {RangeError} When `keptSegmentsBytes` is not a positive whole number
- *   of bytes
+ *   of bytes, or `batchDeadlineMs` not a positive, finite number of
+ *   milliseconds
  */
 export function createDatasetRoutes(
   storage: StorageBackend,
@@ -82,6 +96,12 @@ export function createDatasetRoutes(
   options?: DatasetRouteOptions,
 ) {
   if (options?.keptSegmentsBytes !== undefined) keepDecodedSegments(storage, options.keptSegmentsBytes);
+  // A deadline no read could meet would refuse every batch, so a host is told
+  // when it mounts the routes.
+  const batchDeadlineMs = options?.batchDeadlineMs;
+  if (batchDeadlineMs !== undefined && !(typeof batchDeadlineMs === 'number' && Number.isFinite(batchDeadlineMs) && batchDeadlineMs > 0)) {
+    throw new RangeError(`batchDeadlineMs must be a positive number of milliseconds, got ${batchDeadlineMs}`);
+  }
   const app = new Hono();
 
   // GET /api/repos/:repo/workspaces/:ws/datasets - List root fields
@@ -187,6 +207,8 @@ export function createDatasetRoutes(
       if (asked === 0) return next();
       return pageError('bad_request', 'Ask for one batch: findKeys=true, rows=true, runs=true, place=true or within=true');
     }
+    // Counted from here, before the body is read: the host's limit counts it too.
+    const deadline = batchDeadlineMs === undefined ? undefined : Date.now() + batchDeadlineMs;
     const repoPath = getRepoPath(c.req.param('repo')!);
     const ws = c.req.param('ws')!;
     const treePath = urlPathToTreePath(datasetPathOf(c));
@@ -194,7 +216,10 @@ export function createDatasetRoutes(
     const read = await batchBody(c.req.raw, DATASET_BATCH_BODY_MAX);
     if (read instanceof Response) return read;
     const { body } = read;
-    const limits = { ...(options?.pageByteBudget !== undefined && { byteBudget: options.pageByteBudget }) };
+    const limits = {
+      ...(options?.pageByteBudget !== undefined && { byteBudget: options.pageByteBudget }),
+      ...(deadline !== undefined && { deadline }),
+    };
     if (findKeys) {
       const queries = queriesOf(body);
       if ('refusal' in queries) return pageError('bad_request', queries.refusal);
@@ -203,7 +228,7 @@ export function createDatasetRoutes(
         queries,
         ...(index !== undefined && { index }),
         ...(hash !== undefined && { hash }),
-      });
+      }, limits);
     }
     if (rows) {
       const asked = rowsOf(body);
@@ -224,7 +249,7 @@ export function createDatasetRoutes(
       if (within) {
         const keys = stringsOf(body, 'keys');
         if ('refusal' in keys) return pageError('bad_request', 'A membership read is { "index": "<name>", "runs": [[row, count], …], "keys": [ "<.east literal>", … ] }');
-        return withinDatasetRuns(storage, repoPath, ws, treePath, { index, runs: indexRuns, keys, hash });
+        return withinDatasetRuns(storage, repoPath, ws, treePath, { index, runs: indexRuns, keys, hash }, limits);
       }
       const window = windowOf(body);
       if ('refusal' in window) return pageError('bad_request', window.refusal);
