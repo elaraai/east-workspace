@@ -186,8 +186,8 @@ export function StudioVisualTile({ content, names, storageKey, title, onEdit, pl
     const sourceName = east.sourceName(visual.source, names);
     const name = useVisualTitle(visual, title);
     // What its clicks do, and what it reads of the visual it follows.
-    const clicks = useTileClicks(placement, visual);
-    const following = useFollowing(visual);
+    const clicks = useTileClicks(placement, visual, read);
+    const following = useFollowing(visual, read);
     // On the builder's canvas, where a click edits: a follower names its leader, and a leader says how many follow it.
     const page = usePageClicks();
     const live = page?.live;

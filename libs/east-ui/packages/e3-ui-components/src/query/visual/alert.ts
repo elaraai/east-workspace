@@ -48,7 +48,7 @@ import { SEP, bindSegment, nameFor } from "../steps/print.js";
 import { optionPayload, rowOf, type Shape } from "../steps/shape.js";
 import { comparison, freshId, type Condition, type Step, type StepQuery } from "../steps/values.js";
 import { filterQuery, rowsShape, whereOf } from "./filters.js";
-import { fieldOf, groupStages, periodsRows, rowsOf, totalRow, valueOf, type ValueAsk } from "./print-jq.js";
+import { fieldRead, groupStages, periodsRows, rowsOf, totalRow, valueOf, type ValueAsk } from "./print-jq.js";
 import {
     narrowingOf, recordsRefusal, shapeRefusal, valuesByPeriod, viewShape, visualReads, visualValues,
     type PrintSource, type PrintState, type RecordsView, type UnprintedVisual, type ViewShape, type VisualAsk,
@@ -149,7 +149,7 @@ function recordsRows(records: RecordsView, source: PrintSource): AlertRows {
     const named = namer();
     const fieldShape = rowsShape(source);
     const fields = records.columns.map((column, i): AlertField => ({ name: named(nameFor(fieldShape, column)), kind: "column", index: i }));
-    return { fields, stages: [namedRow(fields.map((field, i) => ({ name: field.name, value: fieldOf(records.columns[i]!) })))] };
+    return { fields, stages: [namedRow(fields.map((field, i) => ({ name: field.name, value: fieldRead(source, records.columns[i]!) })))] };
 }
 
 // ─── The check's program ─────────────────────────────────────────────────────

@@ -629,6 +629,10 @@ function pagedAsks(shape: ViewShape, paging: Paging, source: PrintSource, reads:
  *   or every row — an export's ({@link VisualPage}); their `groups` is how
  *   many rows there are in all.
  * - A visual's own filter, then the page's filters, narrow every program.
+ * - **A closed set of names** — a variant whose every case is `Null`, or an
+ *   option of one (#1874) — is read as its case's name (`.status.type`)
+ *   wherever a program groups, splits, sorts or shows it (`print-jq.ts`'
+ *   `fieldRead`).
  * - **`.now`**: a program one of whose conditions reads `$now` binds
  *   `.now as $now` first, and its ask says it reads it (`readsNow`).
  *
@@ -646,7 +650,7 @@ export function printVisual(visual: Visual, source: PrintSource, state: PrintSta
         const refused = recordsRefusal(records, source);
         if (refused !== undefined) return refused;
         const { where, now } = narrowingOf(visual, state);
-        const program = recordsProgram(rowsOf(source, where, undefined, now), records.columns,
+        const program = recordsProgram(rowsOf(source, where, undefined, now), source, records.columns,
             records.sort.type === "some" ? records.sort.value : undefined, records.descending, page);
         return { kind: "asks", asks: [{ role: "records", period: "current", values: [], program, readsNow: now }] };
     }

@@ -528,7 +528,11 @@ end are `Option<DateTime>` when it can wait in the backlog. A
   query reads the source by, the handle a `Data.bind`, `Data.bindPaged` or
   `Record.bind` whose rows are an Array or a Dict of Structs, and `fields`,
   `range`, `search` and `split` name the row's own fields, checked when the
-  surface is built. A visual's tile prints its jq programs and asks them on e3
+  surface is built. A field's kind is read from its type: a variant whose
+  every case is `Null` (an order's `open | shipped | returned`), or an option
+  of one, is text, its value its case's name — a filter lists its cases in
+  the variant's order — and one whose cases carry data is no well's
+  (`e3-ui:studio.examples.tsx:studioOrderStatusPage`). A visual's tile prints its jq programs and asks them on e3
   as `<Query.Builder>` runs a query — one call, or a split call over a large
   dataset's pieces — once a program and dataset hash however many tiles ask;
   it shows waiting, a well to fill, a field its source lacks, its source's

@@ -75,11 +75,61 @@ export function isOptional(source: PrintSource, name: string): boolean {
 }
 
 /**
+ * Whether a field's type is a closed set of names (#1874): a variant of at
+ * least one case, every case `Null` — an order's `open | shipped | returned` —
+ * or an option of one, as East's type equality tells it. The Studio reads such
+ * a field as text, its value its case's name; a variant whose cases carry data
+ * is no such set.
+ *
+ * e3-ui's sources make such a field's kind text by the same rule
+ * (`studio/source.ts`). It is said again here, not imported: this module loads
+ * in Node, and reaches e3-ui for its types alone.
+ *
+ * @param type - The field's type
+ * @returns Whether it is read as its case's name
+ */
+export function isCaseNames(type: EastType): boolean {
+    const value = optionPayload(type) ?? type;
+    if (value.type !== "Variant") return false;
+    const cases = Object.values(value.cases as Record<string, EastType>);
+    return cases.length > 0 && cases.every((held) => held.type === "Null");
+}
+
+/**
+ * A field of the row as a visual's programs read it, as a jq path (#1874):
+ * its value — `.region` — or, for a closed set of names ({@link isCaseNames}),
+ * its case's name — `.status.type`, null where an optional one holds none — so
+ * it groups, splits, sorts and is filtered as text.
+ *
+ * @param row - The row's type; `undefined` reads every field as its value
+ * @param name - The field's name
+ * @returns The path
+ */
+export function fieldNode(row: StructType | undefined, name: string): JqNode {
+    const type = row === undefined ? undefined : fieldType(row, name);
+    return pathNode(type !== undefined && isCaseNames(type) ? [name, "type"] : [name]);
+}
+
+/**
+ * A field of the source's rows as a visual's programs read it, as jq:
+ * `.region`, `."net revenue"`, or a closed set's case's name, `.status.type`
+ * ({@link fieldNode}).
+ *
+ * @param source - The source
+ * @param name - The field's name
+ * @returns The path
+ */
+export function fieldRead(source: PrintSource, name: string): string {
+    return printJq(fieldNode(source.row, name)).text;
+}
+
+/**
  * A field's values as a value's parts read them: an optional field's present
  * values alone — `values` drops only none, where `//` would drop `false` too.
  */
 function valuesOf(source: PrintSource, name: string): string {
-    return isOptional(source, name) ? `map(${fieldOf(name)} | values)` : `map(${fieldOf(name)})`;
+    const read = fieldRead(source, name);
+    return isOptional(source, name) ? `map(${read} | values)` : `map(${read})`;
 }
 
 // ─── Values and groups ───────────────────────────────────────────────────────
@@ -199,14 +249,15 @@ export function valueOfParts(ask: ValueAsk): string {
  * A group's key over one row: its field, or the bucket of a date field — a
  * period number, whose order is time order, which the renderer turns back
  * into a date. `auto` buckets by month, as a date placed on an axis does. An
- * optional date is read as its value: a row with none has been dropped.
+ * optional date is read as its value: a row with none has been dropped. A
+ * closed set of names is its case's name ({@link fieldRead}).
  *
  * @param source - The source the row is of
  * @param group - What it groups by
  * @returns The jq
  */
 export function keyOf(source: PrintSource, group: PrintGroup): string {
-    if (group.bucket.type === "none") return fieldOf(group.field);
+    if (group.bucket.type === "none") return fieldRead(source, group.field);
     const field = isOptional(source, group.field) ? `(${fieldOf(group.field)} | values)` : fieldOf(group.field);
     switch (group.bucket.value.type) {
         case "hour": return `(${field} | epoch_ms / 3600000 | floor)`;
@@ -227,14 +278,15 @@ const EPOCH = `("1970-01-01T00:00:00Z" | fromdate)`;
  * bucket, the bucket's first instant — the hour, the day, the Monday a week
  * starts on, the first of a month, a quarter or a year — where {@link keyOf}
  * gives its period number. An optional date is read as its value: a row with
- * none has been dropped.
+ * none has been dropped. A closed set of names is its case's name
+ * ({@link fieldRead}).
  *
  * @param source - The source the row is of
  * @param group - What it groups by
  * @returns The jq
  */
 export function keyValueOf(source: PrintSource, group: PrintGroup): string {
-    if (group.bucket.type === "none") return fieldOf(group.field);
+    if (group.bucket.type === "none") return fieldRead(source, group.field);
     const field = isOptional(source, group.field) ? `(${fieldOf(group.field)} | values)` : fieldOf(group.field);
     // A count of hours, days or weeks from 1 January 1970, moved on from it: a week's from its Monday, three days before.
     const counted = (count: string, unit: "hour" | "day", by: string) => `((${field} | ${count} | floor) as $k | ${EPOCH} | datetime_add(${by}; "${unit}"))`;
@@ -396,7 +448,7 @@ export function groupRow(
 ): string {
     const key = keys === "keys" ? keyOf : keyValueOf;
     const firstRow = groups.map((group, i) => `g${i}: ($f | ${key(source, group)})`);
-    const extraParts = extras.map(([name, path]) => `${name}: $f${fieldOf(path)}`);
+    const extraParts = extras.map(([name, path]) => `${name}: $f${fieldRead(source, path)}`);
     const parts = [...firstRow, ...extraParts, ...values.flatMap((ask) => valueParts(source, ask)), "n: length"];
     return `map((.[0] // error("empty")) as $f | {${parts.join(", ")}})`;
 }
@@ -576,20 +628,22 @@ export function recordsKey(index: number): string {
 
 /**
  * A records program: a page of rows — or every row — their columns, sorted by
- * one field either way.
+ * one field either way. A closed set of names is shown, and sorted, as its
+ * case's name ({@link fieldRead}).
  *
  * @param rows - The stages that read its rows
+ * @param source - The source the rows are of
  * @param columns - Its columns' fields
  * @param sort - The field it sorts by; `undefined` for none
  * @param descending - Whether the sort is high first
  * @param page - The page
  * @returns The program
  */
-export function recordsProgram(rows: string[], columns: readonly string[], sort: string | undefined, descending: boolean, page: VisualPage): string {
+export function recordsProgram(rows: string[], source: PrintSource, columns: readonly string[], sort: string | undefined, descending: boolean, page: VisualPage): string {
     const stages = [...rows];
-    if (sort !== undefined) stages.push(`sort_by(${fieldOf(sort)})`);
+    if (sort !== undefined) stages.push(`sort_by(${fieldRead(source, sort)})`);
     if (descending) stages.push("reverse");
-    const picked = columns.map((column, i) => `${recordsKey(i)}: ${fieldOf(column)}`);
+    const picked = columns.map((column, i) => `${recordsKey(i)}: ${fieldRead(source, column)}`);
     const cut = page.size === "all" ? (page.offset === 0 ? "." : `.[${page.offset}:]`) : `.[${page.offset}:${page.offset + page.size}]`;
     stages.push(`{rows: (${cut} | map({${picked.join(", ")}})), groups: length, n: length}`);
     return stages.join(SEP);

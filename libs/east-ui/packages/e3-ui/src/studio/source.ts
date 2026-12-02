@@ -49,10 +49,10 @@ import { nameWords } from "./component.js";
  * What kind of field a source's field is: which wells of a visual take it.
  *
  * @property date - A date and time
- * @property text - Text
+ * @property text - Text; or one of a closed set of names — a variant whose every case is `Null`, or an option of one — its value its case's name (#1874)
  * @property number - A whole number or a decimal
  * @property boolean - Yes or no
- * @property other - Anything else: a struct, a list, a case of several
+ * @property other - Anything else: a struct, a list, a variant whose cases carry data
  */
 export const StudioFieldKindType = VariantType({
     date: NullType,
@@ -261,9 +261,25 @@ function rowFieldsOf(type: EastType): Record<string, EastType> | undefined {
     return sourceRowsOf(type)?.row.fields as Record<string, EastType> | undefined;
 }
 
-/** A field's kind, from its East type: an optional field's is its value's, an Option told by East's type equality. */
+/**
+ * Whether a type is a closed set of names: a variant of at least one case,
+ * every case `Null` — an order's `open | shipped | returned` (#1874).
+ */
+function isNamedCases(type: EastType): boolean {
+    if (type.type !== "Variant") return false;
+    const cases = Object.values(type.cases as Record<string, EastType>);
+    return cases.length > 0 && cases.every((held) => held.type === "Null");
+}
+
+/**
+ * A field's kind, from its East type: an optional field's is its value's, an
+ * Option told by East's type equality; a variant whose every case is `Null`
+ * is text, read as its case's name, and one whose cases carry data is other.
+ */
 function fieldKindOf(type: EastType): "date" | "text" | "number" | "boolean" | "other" {
-    switch (sliceFieldKind(optionOf(type) ?? type)) {
+    const value = optionOf(type) ?? type;
+    if (isNamedCases(value)) return "text";
+    switch (sliceFieldKind(value)) {
         case "datetime": return "date";
         case "string": return "text";
         case "integer": case "float": return "number";

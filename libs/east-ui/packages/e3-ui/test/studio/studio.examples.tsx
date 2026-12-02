@@ -20,11 +20,12 @@
  * pages from the types earlier releases stored them as. A third holds a page of every form
  * a visual draws (#1671), over two years of a trade supplier's orders, its
  * readers starting in the latest quarter; a fourth, a page of the options a
- * chart and a value take (#1672).
+ * chart and a value take (#1672); another, a page over orders whose status is
+ * a variant of `Null` cases, read as text (#1874).
  */
 
 import {
-    ArrayType, DateTimeType, East, FloatType, IntegerType, NullType, OptionType, StringType, StructType,
+    ArrayType, DateTimeType, East, FloatType, IntegerType, NullType, OptionType, StringType, StructType, VariantType,
     example, none, parseJq, some, variant,
 } from "@elaraai/east";
 import {
@@ -1088,6 +1089,93 @@ export const studioClicks = example({
                             name: "Orders", icon: "receipt", description: "One row per order",
                             fields: orderFields,
                             range: "ordered_at",
+                        }),
+                    }} />
+            );
+        }}</Reactive>
+    )),
+    inputs: [],
+});
+
+// ============================================================================
+// A closed set kept as a variant — read as text, each value its case's name (#1874)
+// ============================================================================
+
+/** Where an order stands: open, shipped or returned — a closed set, kept as a variant whose cases carry nothing. */
+const OrderStatus = VariantType({ open: NullType, shipped: NullType, returned: NullType });
+
+/** How an order went out: by road or by air — none while it is open. */
+const OrderCarrier = VariantType({ road: NullType, air: NullType });
+
+/** This week's orders: each one's date, region, where it stands, how it went out and its revenue. */
+export const studioOrderStatus = e3.input("studio_order_status", ArrayType(StructType({
+    ordered_at: DateTimeType, region: StringType, status: OrderStatus, carrier: OptionType(OrderCarrier), revenue: FloatType,
+})), variant("value", [
+    { ordered_at: new Date("2026-03-16T09:00:00Z"), region: "North", status: variant("shipped", null), carrier: some(variant("road", null)), revenue: 420.0 },
+    { ordered_at: new Date("2026-03-16T14:00:00Z"), region: "South", status: variant("shipped", null), carrier: some(variant("air", null)), revenue: 310.0 },
+    { ordered_at: new Date("2026-03-17T10:00:00Z"), region: "North", status: variant("returned", null), carrier: some(variant("road", null)), revenue: 95.0 },
+    { ordered_at: new Date("2026-03-17T16:00:00Z"), region: "West", status: variant("open", null), carrier: none, revenue: 260.0 },
+    { ordered_at: new Date("2026-03-18T11:00:00Z"), region: "South", status: variant("open", null), carrier: none, revenue: 180.0 },
+    { ordered_at: new Date("2026-03-18T15:00:00Z"), region: "West", status: variant("shipped", null), carrier: some(variant("road", null)), revenue: 540.0 },
+    { ordered_at: new Date("2026-03-19T09:00:00Z"), region: "North", status: variant("open", null), carrier: none, revenue: 150.0 },
+    { ordered_at: new Date("2026-03-19T13:00:00Z"), region: "South", status: variant("returned", null), carrier: some(variant("air", null)), revenue: 75.0 },
+]));
+
+/**
+ * The Order status page's placements: the orders by where they stand, revenue
+ * by region split by it, the orders by how they went out, and the orders
+ * themselves.
+ */
+const statusCells = [
+    { key: "t-status", row: "r1", span: 4n, height: some(240n), align: variant("stretch", null), title: none, content: vis.of("status_orders", vis.list({ item: vis.group("status"), values: [vis.count()] })) },
+    { key: "t-regions", row: "r1", span: 8n, height: some(240n), align: variant("stretch", null), title: none, content: vis.of("status_orders", vis.column({ x: vis.group("region"), values: [vis.sum("revenue")], split: "status", stack: "stacked" })) },
+    { key: "t-carrier", row: "r2", span: 4n, height: some(240n), align: variant("stretch", null), title: none, content: vis.of("status_orders", vis.pie({ slice: vis.group("carrier"), value: vis.count(), donut: true })) },
+    { key: "t-records", row: "r2", span: 8n, height: some(240n), align: variant("stretch", null), title: none, content: vis.of("status_orders", vis.records({ columns: ["ordered_at", "region", "status", "carrier", "revenue"], sort: "status" })) },
+];
+
+/** The pages of the order status' project: one page, Order status, live as it was drafted. */
+export const studioStatusPages = e3.record("studio_status_pages", Studio.Types.Pages, {
+    initial: Studio.value([
+        {
+            key: { project: "Sales desk", page: "Order status" },
+            draft: { title: "Order status", cells: statusCells, filters: [] },
+            live: { version: 1n, page: { title: "Order status", cells: statusCells, filters: [] } },
+        },
+    ]),
+    mutations: (mutation) => ({
+        // The record's one write.
+        patch: mutation.patch(),
+    }),
+    // A record an earlier release wrote is carried by these steps, in order: its entries given fields of their own, then
+    // each saying whether it is published. The record never listed a step before them.
+    migrations: (migration) => [
+        migration.rows("entry_fields", Studio.migrations.entryFields),
+        migration.rows("entry_published", Studio.migrations.entryPublished),
+    ],
+});
+
+export const studioOrderStatusPage = example({
+    keywords: [
+        "Studio", "Studio.Page", "Studio.source", "field", "kind", "text", "variant", "VariantType", "cases", "NullType", "closed set", "status",
+        "enum", "Option", "group", "split", "filter", "case name", "Data.bind",
+    ],
+    description: "A field kept as a closed set, as East keeps one — a variant whose every case is `Null`, an order's `open | shipped | returned` — is text to a page's visuals, each value its case's name, and so is an option of one (`carrier`, none while an order is open): a list groups the orders by where they stand, columns of revenue by region are split by it, a donut groups them by how they went out, and the records show both as names; a filter on it lists every case in the variant's order, those no order holds included. A variant whose cases carry data stays no well's",
+    fn: East.function([], UIComponentType, (_$) => (
+        <Reactive>{$ => {
+            const pages = $.let(Data.bind(studioStatusPages));
+            const orders = $.let(Data.bind(studioOrderStatus));
+            return (
+                <Studio.Page pages={pages.read()} components={[]} page={{ project: "Sales desk", page: "Order status" }}
+                    sources={{
+                        status_orders: Studio.source(orders, {
+                            name: "Orders", icon: "receipt", description: "One row per order this week",
+                            fields: {
+                                ordered_at: { label: "Ordered" },
+                                region: { label: "Region" },
+                                status: { label: "Status" },
+                                carrier: { label: "Carrier" },
+                                revenue: { label: "Revenue", format: { currency: { code: "USD" } } },
+                            },
                         }),
                     }} />
             );

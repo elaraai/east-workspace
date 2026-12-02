@@ -6,12 +6,15 @@
 /**
  * The renderer's tile tests' own data (#1673), which they read on e3 itself:
  * a handful of orders small enough to total by eye, the managers of their
- * regions, and a quarter of orders with the year before's. It holds no
+ * regions, a quarter of orders with the year before's, and orders by where
+ * they stand, a variant of `Null` cases (#1874). It holds no
  * example: the tests mount it beside the Studio's examples, and the showcase
  * lists nothing of it.
  */
 
-import { ArrayType, DateTimeType, FloatType, IntegerType, OptionType, StringType, StructType, none, some, variant, type ValueTypeOf } from "@elaraai/east";
+import {
+    ArrayType, DateTimeType, FloatType, IntegerType, NullType, OptionType, StringType, StructType, VariantType, none, some, variant, type ValueTypeOf,
+} from "@elaraai/east";
 import e3 from "@elaraai/e3";
 
 /** Three orders: South Australia's two and New South Wales' one, over July and August — 210 of revenue, 7 units. */
@@ -51,3 +54,25 @@ export const tileTestQuarterRows: ValueTypeOf<typeof TileTestQuarterRow>[] = [
 
 /** The quarter's orders, as e3 holds them (#1673): what a renderer test reads them from on e3 itself. */
 export const tileTestQuarter = e3.input("tile_test_quarter", ArrayType(TileTestQuarterRow), variant("value", tileTestQuarterRows));
+
+/** Where an order of {@link tileTestStatus} stands: a closed set, a variant whose every case is `Null` (#1874). */
+export const TileTestStatus = VariantType({ open: NullType, shipped: NullType, returned: NullType });
+
+/** How an order of {@link tileTestStatus} went out: by road or by air. */
+export const TileTestCarrier = VariantType({ road: NullType, air: NullType });
+
+/**
+ * Five orders by where they stand — two open, three shipped, none returned,
+ * a case a filter on it lists all the same — and how each went out, none while
+ * it is open (#1874): the rows a visual groups, splits and filters by a
+ * closed set read as text.
+ */
+export const tileTestStatus = e3.input("tile_test_status", ArrayType(StructType({
+    region: StringType, status: TileTestStatus, carrier: OptionType(TileTestCarrier), revenue: FloatType,
+})), variant("value", [
+    { region: "SA", status: variant("open", null), carrier: none, revenue: 100.0 },
+    { region: "SA", status: variant("shipped", null), carrier: some(variant("road", null)), revenue: 60.0 },
+    { region: "NSW", status: variant("shipped", null), carrier: some(variant("air", null)), revenue: 50.0 },
+    { region: "NSW", status: variant("open", null), carrier: none, revenue: 20.0 },
+    { region: "VIC", status: variant("shipped", null), carrier: some(variant("road", null)), revenue: 30.0 },
+]));

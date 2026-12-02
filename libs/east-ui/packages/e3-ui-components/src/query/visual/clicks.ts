@@ -34,14 +34,15 @@
 
 import {
     BooleanType, DateTimeType, FloatType, IntegerType, JqType, StringType, equalFor, isValueOf, none, some, toJSONFor,
-    type EastType, type JqNode, type ValueTypeOf, type option,
+    type EastType, type JqNode, type StructType, type ValueTypeOf, type option,
 } from "@elaraai/east";
 import type { StudioCellType, StudioClickType, StudioClickedType, StudioKeyType, StudioPickType } from "@elaraai/e3-ui/internal";
 import {
-    binary, booleanLiteral, call, chain, commaAll, integerLiteral, nullLiteral, numberLiteral, pathNode, pipe, readLiteral, stringLiteral,
+    binary, booleanLiteral, call, chain, commaAll, integerLiteral, nullLiteral, numberLiteral, pipe, readLiteral, stringLiteral,
 } from "../steps/jq.js";
 import { optionPayload } from "../steps/shape.js";
 import { addFilter, changeFilter, markedBy, ownFilterAt, removeFilter, type PageFilter } from "./filters.js";
+import { fieldNode } from "./print-jq.js";
 import type { PrintState } from "./print.js";
 import { bucketStart } from "./read.js";
 
@@ -153,17 +154,20 @@ export function clickedOf(groups: readonly ClickedGroup[]): Clicked | undefined 
  *
  * @param pick - The field, its bucket and the group's key
  * @param field - The field the condition reads; the pick's own unless given
+ * @param row - The type of a row of the source the condition is over, which says how it reads the field
+ *   (`print-jq.ts`' `fieldNode`); every field read as its value when omitted
  * @returns The condition; `undefined` for a bucket's key that is no period number
  *
  * @remarks
- * - A field's value: `.region == "SA"`; a field with none: `.margin == null`.
+ * - A field's value: `.region == "SA"`; a field with none: `.margin == null`;
+ *   a closed set of names, its case's name: `.status.type == "shipped"` (#1874).
  * - A year: `(.ordered_at | year) == 2026`; a month:
  *   `(.ordered_at | strftime("%Y-%m")) == "2026-07"` — the rows' own forms.
  * - Any other bucket — an hour, a day, a week, a quarter: the dates it spans,
  *   `.ordered_at >= "…" and .ordered_at < "…"`.
  */
-export function pickCondition(pick: Pick, field: string = pick.field): JqNode | undefined {
-    const path = pathNode([field]);
+export function pickCondition(pick: Pick, field: string = pick.field, row?: StructType): JqNode | undefined {
+    const path = fieldNode(row, field);
     if (pick.bucket.type === "none") return binary(path, "==", pick.key);
     const read = readLiteral(pick.key);
     if (read === undefined || !isValueOf(read.value, IntegerType)) return undefined;
@@ -186,12 +190,13 @@ export function pickCondition(pick: Pick, field: string = pick.field): JqNode | 
  * opens is narrowed to.
  *
  * @param clicked - The clicked group
+ * @param row - The type of a row of the visual's source ({@link pickCondition}); every field read as its value when omitted
  * @returns The condition every one of its fields holds; `undefined` when one has none
  */
-export function clickedCondition(clicked: Clicked): JqNode | undefined {
+export function clickedCondition(clicked: Clicked, row?: StructType): JqNode | undefined {
     const said: JqNode[] = [];
     for (const pick of clicked) {
-        const condition = pickCondition(pick);
+        const condition = pickCondition(pick, pick.field, row);
         if (condition === undefined) return undefined;
         said.push(condition);
     }
@@ -204,11 +209,12 @@ export function clickedCondition(clicked: Clicked): JqNode | undefined {
  * @param group - What the visual groups by
  * @param key - The group's key, as its program answered it
  * @param type - The key's East type
+ * @param row - The type of a row of the visual's source ({@link pickCondition}); every field read as its value when omitted
  * @returns The condition ({@link pickCondition}); `undefined` for a key with no pick ({@link pickOf})
  */
-export function groupCondition(group: ClickGroup, key: unknown, type: EastType): JqNode | undefined {
+export function groupCondition(group: ClickGroup, key: unknown, type: EastType, row?: StructType): JqNode | undefined {
     const pick = pickOf({ group, key, type });
-    return pick === undefined ? undefined : pickCondition(pick);
+    return pick === undefined ? undefined : pickCondition(pick, pick.field, row);
 }
 
 // ─── A placement's selection ─────────────────────────────────────────────────
@@ -277,18 +283,19 @@ export function selectedOf(selection: readonly Clicked[], from: string): Pick[] 
  *
  * @param picks - What the leader's selection holds of the leader's field ({@link selectedOf})
  * @param to - The follower's field
+ * @param row - The type of a row of the follower's source ({@link pickCondition}); every field read as its value when omitted
  * @returns `to == value` for one; `to | IN(…)` for several plain values;
  *   any of them, for dates bucketed or a field with none among them;
  *   `undefined` with nothing selected, or a pick no condition says
  */
-export function followCondition(picks: readonly Pick[], to: string): JqNode | undefined {
+export function followCondition(picks: readonly Pick[], to: string, row?: StructType): JqNode | undefined {
     if (picks.length === 0) return undefined;
-    if (picks.length === 1) return pickCondition(picks[0]!, to);
+    if (picks.length === 1) return pickCondition(picks[0]!, to, row);
     const plain = picks.every((pick) => pick.bucket.type === "none" && readLiteral(pick.key)?.value !== null);
-    if (plain) return pipe(pathNode([to]), call("IN", [commaAll(picks.map((pick) => pick.key))]));
+    if (plain) return pipe(fieldNode(row, to), call("IN", [commaAll(picks.map((pick) => pick.key))]));
     const any: JqNode[] = [];
     for (const pick of picks) {
-        const condition = pickCondition(pick, to);
+        const condition = pickCondition(pick, to, row);
         if (condition === undefined) return undefined;
         any.push(condition);
     }
@@ -329,11 +336,12 @@ function conjuncts(node: JqNode): JqNode[] {
  *
  * @param marks - The groups the filter holds, each a condition ({@link markedBy})
  * @param clicked - The group
+ * @param row - The type of a row of the visual's source ({@link pickCondition}); every field read as its value when omitted
  * @returns Whether it is marked
  */
-export function isMarked(marks: readonly JqNode[], clicked: Clicked): boolean {
+export function isMarked(marks: readonly JqNode[], clicked: Clicked, row?: StructType): boolean {
     if (marks.length === 0) return false;
-    const own = clickedCondition(clicked);
+    const own = clickedCondition(clicked, row);
     if (own === undefined) return false;
     const parts = conjuncts(own);
     return marks.some((mark) => conjuncts(mark).every((part) => parts.some((held) => sameLiteral(held, part))));
@@ -387,6 +395,7 @@ export type ClickDone =
  * @param clicked - The group clicked
  * @param held - The visual's placement's key, its selection and the page's filters, as they are
  * @param add - Whether the click adds a group: ⌘-click, or Ctrl-click
+ * @param row - The type of a row of the visual's source ({@link pickCondition}); every field read as its value when omitted
  * @returns `select`: the selection after it ({@link selectionAfter});
  *   `filter`: the page's filters with the visual's own after it
  *   ({@link filtersAfter}); `open`: the page, and the group as a filter on
@@ -395,11 +404,11 @@ export type ClickDone =
  */
 export function clickDone(
     click: Click, source: string, clicked: Clicked,
-    held: { readonly placement: string; readonly selection: readonly Clicked[]; readonly filters: readonly PageFilter[] }, add: boolean,
+    held: { readonly placement: string; readonly selection: readonly Clicked[]; readonly filters: readonly PageFilter[] }, add: boolean, row?: StructType,
 ): ClickDone | undefined {
     if (click.type === "none") return undefined;
     if (click.type === "select") return { type: "select", selection: selectionAfter(held.selection, clicked, add) };
-    const where = clickedCondition(clicked);
+    const where = clickedCondition(clicked, row);
     if (where === undefined) return undefined;
     if (click.type === "open") return { type: "open", page: click.value, filter: { source, where, from: none } };
     return { type: "filter", filters: filtersAfter(held.filters, source, held.placement, where, add) };
@@ -442,14 +451,15 @@ export type Following =
  * @param follow - The visual it follows, and the match
  * @param cells - The page's placements
  * @param selections - Each placement's selection, by its key
+ * @param row - The type of a row of the follower's source ({@link pickCondition}); every field read as its value when omitted
  * @returns What it reads ({@link Following})
  */
-export function followingOf(follow: Follow, cells: readonly Cell[], selections: ReadonlyMap<string, readonly Clicked[]>): Following {
+export function followingOf(follow: Follow, cells: readonly Cell[], selections: ReadonlyMap<string, readonly Clicked[]>, row?: StructType): Following {
     const leader = cells.find((cell) => cell.key === follow.leader && cell.content.type === "visual");
     if (leader === undefined || leader.content.type !== "visual") return { kind: "removed" };
     // Only a placement whose click selects leads (LNK-3): another's selection is none.
     const picks = leader.content.value.click.type === "select" ? selectedOf(selections.get(leader.key) ?? [], follow.from) : [];
-    const condition = followCondition(picks, follow.to);
+    const condition = followCondition(picks, follow.to, row);
     return condition === undefined ? { kind: "nothing", leader } : { kind: "selected", leader, picks, condition };
 }
 
