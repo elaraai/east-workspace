@@ -278,7 +278,7 @@ export type PlanSeriesInput<K extends PlanAxisKindLiteral = PlanAxisKindLiteral>
     | ExprType<ArrayType<PlanSeriesShape>>;
 
 // ============================================================================
-// Accessors — over one entry's value and key
+// Accessors — over one entry's value, its key, and the path above it
 // ============================================================================
 
 /**
@@ -292,7 +292,7 @@ export type PlanEntryExpr<R extends EastType> =
     R extends RecursiveType<infer U> ? ExprType<ExpandOnce<U, R>> : ExprType<R>;
 
 /**
- * An accessor over one data ENTRY — its value and its key.
+ * An accessor over one data ENTRY — its value, its key, and the path above it.
  *
  * @remarks
  * The key is passed because the source is a keyed collection and a keyed
@@ -303,9 +303,35 @@ export type PlanEntryExpr<R extends EastType> =
  * TS lets a callback ignore trailing arguments. A recursive entry arrives as
  * its node ({@link PlanEntryExpr}).
  *
+ * After the key comes the path above the entry (#1831): the keys of the
+ * entries its row is nested under, outermost first, each as text — a String
+ * key as it is, any other as East prints it. At the top of the canvas it is
+ * empty. Beneath a step-down (`Plan.children(field, …)`) it holds the parent's
+ * key and every key above that — a hall's line is handed `[hall]`, the line's
+ * press `[hall, line]` — and in a tree (`children: field`) the keys of the
+ * entry's ancestors too. A `views`, a `section` and a `kinds` block add no
+ * key, and a resource's own `series` are handed the resource's path; a
+ * resource or a kinds case whose own row is not drawn (`row: false`) still
+ * stands in the path of the rows beneath it. It is the row's id's path, the
+ * entry's own key left off, so a draft's row and an edit's `create` are handed
+ * the path the canvas's row is. `collapsed: (_line, _id, above) =>
+ * above.get(0n).notEqual("north")` opens the lines of one hall alone.
+ *
+ * Only an accessor that declares a parameter for the path is handed it, and
+ * one that declares none is called with exactly the arguments it was called
+ * with before, so a series none of whose accessors declares one is built as
+ * it was. An East function (`East.function`) declares its inputs; any other
+ * function the parameters JavaScript counts, so `(...args)`, and a path
+ * parameter after one with a default, are handed none. `Plan.children.of` is not this: it computes a step-down's
+ * child rows from their parent, which puts the parent's data into them, but
+ * those rows are read with their parent, never through the rows' nested series
+ * index, so e3 keeps no rollup of them, and they are read only. The path leaves
+ * the record's own child rows as they are and tells their accessors where they
+ * sit: it names the entries above, and holds none of their fields.
+ *
  * In a series that names one case of a variant field of its rows
  * (`case: [field, tag]`, #1541), every accessor is handed that case's value
- * after the row and its key: `(row, key, value)`.
+ * after the row and its key, and the path after that: `(row, key, value, above)`.
  *
  * @typeParam R - The entry type
  * @typeParam T - The accessor's East result type
@@ -314,14 +340,15 @@ export type PlanEntryExpr<R extends EastType> =
  */
 export type PlanAccessor<R extends EastType, T extends EastType, KT extends EastType = StringType, CV extends EastType = never> =
     [CV] extends [never]
-        ? (row: PlanEntryExpr<R>, key: ExprType<KT>) => SubtypeExprOrValue<T>
-        : (row: PlanEntryExpr<R>, key: ExprType<KT>, value: ExprType<CV>) => SubtypeExprOrValue<T>;
+        ? (row: PlanEntryExpr<R>, key: ExprType<KT>, above: ExprType<ArrayType<StringType>>) => SubtypeExprOrValue<T>
+        : (row: PlanEntryExpr<R>, key: ExprType<KT>, value: ExprType<CV>, above: ExprType<ArrayType<StringType>>) => SubtypeExprOrValue<T>;
 
 /**
  * An accessor returning a list of ELEMENTS (runs, tiles, chips, marks, …) —
  * a TS array of `Plan.run` / `event` / … results keeps their axis kind, which
  * the series collects into its own brand ({@link PlanElementsInput}); an
- * East-mapped list is kind-erased.
+ * East-mapped list is kind-erased. It is handed the path above the entry
+ * last, as every accessor is ({@link PlanAccessor}).
  *
  * @typeParam R - The entry type
  * @typeParam T - The element's East type
@@ -332,11 +359,12 @@ export type PlanAccessor<R extends EastType, T extends EastType, KT extends East
 export type PlanElementsAccessor<
     R extends EastType, T extends EastType, K extends PlanAxisKindLiteral = never, KT extends EastType = StringType, CV extends EastType = never,
 > = [CV] extends [never]
-    ? (row: PlanEntryExpr<R>, key: ExprType<KT>) => PlanElementsInput<T, K>
-    : (row: PlanEntryExpr<R>, key: ExprType<KT>, value: ExprType<CV>) => PlanElementsInput<T, K>;
+    ? (row: PlanEntryExpr<R>, key: ExprType<KT>, above: ExprType<ArrayType<StringType>>) => PlanElementsInput<T, K>
+    : (row: PlanEntryExpr<R>, key: ExprType<KT>, value: ExprType<CV>, above: ExprType<ArrayType<StringType>>) => PlanElementsInput<T, K>;
 
 /**
- * An accessor returning one kinded VALUE (a `Plan.heatCells` / `Plan.tableCells` result, a chart's layers).
+ * An accessor returning one kinded VALUE (a `Plan.heatCells` / `Plan.tableCells` result, a chart's layers), handed the
+ * path above the entry last, as every accessor is ({@link PlanAccessor}).
  *
  * @typeParam R - The entry type
  * @typeParam V - What it returns
@@ -345,8 +373,8 @@ export type PlanElementsAccessor<
  */
 export type PlanKindedAccessor<R extends EastType, V, KT extends EastType = StringType, CV extends EastType = never> =
     [CV] extends [never]
-        ? (row: PlanEntryExpr<R>, key: ExprType<KT>) => V
-        : (row: PlanEntryExpr<R>, key: ExprType<KT>, value: ExprType<CV>) => V;
+        ? (row: PlanEntryExpr<R>, key: ExprType<KT>, above: ExprType<ArrayType<StringType>>) => V
+        : (row: PlanEntryExpr<R>, key: ExprType<KT>, value: ExprType<CV>, above: ExprType<ArrayType<StringType>>) => V;
 
 // ============================================================================
 // Identity + children
@@ -460,6 +488,9 @@ export function createChildren<R extends EastType, F extends PlanChildField<R>, 
  * only: a series over them declares no `edit`. An event kind's `child` lands
  * on a resources series among them as on a field's. Child rows that are many,
  * or that change over time, belong in the record, as `index.nestedSeries.rows`.
+ * A series over the record's own child rows that needs to know which parent
+ * it is under reads the path above its entry (#1831, {@link PlanAccessor}),
+ * not a copy of the rows made here.
  *
  * @typeParam R - The parent entry type (inferred from where the step-down is used)
  * @typeParam KT - The parent entries' key type
@@ -686,10 +717,11 @@ export type PlanItemInstantType = DateTimeType | FloatType | IntegerType | Strin
  */
 export type PlanItemsEdit<R extends EastType, KT extends EastType, I extends EastType, CV extends EastType = never> = true | {
     /** The item a dropped card becomes, from the drop (the card, the row, the bucket's instant, the minted id), the row and its
-     *  key — and, in a series that names a `case`, the case's value after them. */
+     *  key — and, in a series that names a `case`, the case's value after them — then the path above the entry, as the
+     *  row's accessors are handed it (#1831, {@link PlanAccessor}). */
     create: [CV] extends [never]
-        ? (drop: ExprType<PlanDropType>, row: PlanEntryExpr<R>, key: ExprType<KT>) => SubtypeExprOrValue<I>
-        : (drop: ExprType<PlanDropType>, row: PlanEntryExpr<R>, key: ExprType<KT>, value: ExprType<CV>) => SubtypeExprOrValue<I>;
+        ? (drop: ExprType<PlanDropType>, row: PlanEntryExpr<R>, key: ExprType<KT>, above: ExprType<ArrayType<StringType>>) => SubtypeExprOrValue<I>
+        : (drop: ExprType<PlanDropType>, row: PlanEntryExpr<R>, key: ExprType<KT>, value: ExprType<CV>, above: ExprType<ArrayType<StringType>>) => SubtypeExprOrValue<I>;
 };
 
 /**
@@ -705,7 +737,9 @@ export type PlanEditOf<R extends EastType, KT extends EastType, F extends string
     string extends F ? never : PlanItemsEdit<R, KT, PlanCollectionItem<R, F>, CV>;
 
 /** An edit declaration with its entry type erased — what the build machinery reads. */
-type AnyEdit = true | { readonly create: (drop: ExprType<PlanDropType>, entry: ExprType<EastType>, key: ExprType<EastType>) => unknown };
+type AnyEdit = true | {
+    readonly create: (drop: ExprType<PlanDropType>, entry: ExprType<EastType>, key: ExprType<EastType>, above: ExprType<ArrayType<StringType>>) => unknown;
+};
 
 // ============================================================================
 // Series configs
@@ -1216,9 +1250,9 @@ export type PlanCaseTag<R extends EastType, F extends string> = keyof PlanVarian
 
 /**
  * The value of the case a series' `case: [field, tag]` names — what each of
- * its functions of the row is handed after the row and its key (#1541, U2).
- * `never` for a series that names no case, whose functions take the row and
- * its key alone.
+ * its functions of the row is handed after the row and its key (#1541, U2),
+ * before the path above the entry (#1831). `never` for a series that names no
+ * case, whose functions take the row, its key and the path.
  *
  * @typeParam R - The entry type
  * @typeParam F - The variant field
@@ -1227,9 +1261,9 @@ export type PlanCaseTag<R extends EastType, F extends string> = keyof PlanVarian
 export type PlanCaseValue<R extends EastType, F extends string, T extends string> =
     [F] extends [never] ? never : T extends keyof PlanVariantCases<R, F> ? PlanVariantCases<R, F>[T] & EastType : never;
 
-/** An accessor over an entry of a case: its row, its key, and the case's value (#1541, U2). */
+/** An accessor over an entry of a case: its row, its key, the case's value (#1541, U2), and the path above the entry (#1831, {@link PlanAccessor}). */
 export type PlanCaseAccessor<R extends EastType, T extends EastType, KT extends EastType, V extends EastType> =
-    (row: PlanEntryExpr<R>, key: ExprType<KT>, value: ExprType<V>) => SubtypeExprOrValue<T>;
+    (row: PlanEntryExpr<R>, key: ExprType<KT>, value: ExprType<V>, above: ExprType<ArrayType<StringType>>) => SubtypeExprOrValue<T>;
 
 /**
  * One case of `Plan.series.kinds` (#1541, U2): a resources series over the
@@ -1351,10 +1385,16 @@ type EmitFn = ExprType<FunctionType<[EastType, ArrayType<StringType>, OptionType
 type BlocksFn = ExprType<FunctionType<[EastType, ArrayType<StringType>, OptionType<PlanRowIdType>, PlanHiddenType], PlanBlocksType>>;
 /** One entry's row: `(value, key, id, parent, hasChildren, collapsed) → row`. */
 type EntryRowFn = ExprType<FunctionType<[EastType, EastType, PlanRowIdType, OptionType<PlanRowIdType>, BooleanType, BooleanType], PlanRowType>>;
-/** An entry's membership: `(value, key) → Boolean`. */
-type MatchFn = ExprType<FunctionType<[EastType, EastType], BooleanType>>;
-/** An entry's collapse: `(value, key) → Boolean`. */
-type CollapsedFn = ExprType<FunctionType<[EastType, EastType], BooleanType>>;
+/**
+ * A test of one entry — its membership (`match`), its collapse (`collapsed`): `(value, key) → Boolean`, or, where its
+ * accessor takes the path above the entry (#1831), `(value, key, above) → Boolean`, as {@link EntryTest} says.
+ */
+type TestFn = ExprType<FunctionType<[EastType, EastType], BooleanType>>;
+/** A test of one entry, reified, and whether it takes the path above the entry (#1831). */
+interface EntryTest {
+    readonly fn: TestFn;
+    readonly above: boolean;
+}
 /** An entry's children rows: `(value, key, id, path, hidden) → rows`. */
 type ChildrenFn = ExprType<FunctionType<[EastType, EastType, PlanRowIdType, ArrayType<StringType>, PlanHiddenType], PlanRowsCollectionType>>;
 /** An entry's step-downs' rows: `(value, key, parent, path, hidden) → rows` — nested under `parent`, or at the top under none. */
@@ -1390,7 +1430,7 @@ const RefillRowsType = DictType(StringType, BooleanType);
 
 /** One entry's row functions, built for one key type — what `views` calls per member. */
 interface EntryParts {
-    match: MatchFn | undefined;
+    match: EntryTest | undefined;
     row: EntryRowFn;
 }
 
@@ -1449,7 +1489,7 @@ interface PlanSeriesSpec {
     /** A data series' step-downs' rows for entries keyed by `key`, under the row given, or none (a resources series reuses it). */
     stepsFor?(key: EastType): StepsFn | undefined;
     /** A data series' collapse for entries keyed by `key` (`views` reuses it for its first row). */
-    collapsedFor?(key: EastType): CollapsedFn | undefined;
+    collapsedFor?(key: EastType): EntryTest | undefined;
     /** This series' writer for entries of `collection` (#880) — `undefined` when nothing in its tree takes a gesture. */
     writer(collection: EastType, where: string): WriteFn | undefined;
     /** A data series' own edit for entries keyed by `key` (#880; `views` dispatches its members' by key) —
@@ -1482,7 +1522,10 @@ export interface PlanSeriesNest {
     /** Its entries' key type, as its accessors take it. */
     readonly keyType: EastType;
     /** Each of its config's functions of the row, by the field it is given as: what a Plan walks for a collection read in a function. */
-    readonly accessors: readonly { readonly via: string; readonly fn: (node: ExprType<EastType>, key: ExprType<EastType>) => unknown }[];
+    readonly accessors: readonly {
+        readonly via: string;
+        readonly fn: (node: ExprType<EastType>, key: ExprType<EastType>, above: ExprType<ArrayType<StringType>>) => unknown;
+    }[];
     /** A tree's field: more of its own entries, beneath each. */
     readonly tree: string | undefined;
     /** Each step-down: the field it steps down to, or the function of the row computing its rows, and its series. */
@@ -1757,6 +1800,116 @@ function building<T>(where: string, keyType: EastType, fn: () => T): T {
     }
 }
 
+// ── The path above an entry (#1831) ──────────────────────────────────────────
+
+/**
+ * Whether a function of the row takes the path above its entry (#1831): it
+ * declares a parameter past the ones it is always handed — the row and its
+ * key, the case's value after them in a series that names a case, a dropped
+ * card before them in `create`. An East function (`East.function`) declares
+ * its inputs, which its type holds; any other function the parameters
+ * JavaScript counts, those before a rest parameter or the first with a
+ * default. One that declares none is called as it was ({@link callOfRow}), so
+ * a series none of whose functions takes the path builds what it built before
+ * the path was offered.
+ *
+ * @param fn - The function, as given; anything else takes nothing
+ * @param handed - How many arguments it is handed before the path
+ * @returns Whether it takes the path
+ */
+function takesPath(fn: unknown, handed: number): boolean {
+    if (typeof fn !== "function") return false;
+    // An East function is called through a wrapper that declares no parameter of its own: its type says what it takes.
+    if (fn instanceof Expr) return (Expr.type(fn) as unknown as { inputs: readonly EastType[] }).inputs.length > handed;
+    return fn.length > handed;
+}
+
+/**
+ * Calls a function of the row as it declares (#1831): with the path above its
+ * entry after the arguments it is always handed, where it takes the path —
+ * and with those arguments alone where it does not, exactly as it was called
+ * before the path was offered. An East function among them is called with as
+ * many arguments as it has inputs.
+ *
+ * @typeParam T - What it returns
+ * @param fn - The function, as given
+ * @param handed - The arguments it is always handed: the row and its key, and the case's value or the drop where it is handed them
+ * @param above - The path above the entry; none where no function beside it takes the path
+ * @returns What it returns
+ * @internal
+ */
+export function callOfRow<T>(fn: (...args: never[]) => T, handed: readonly unknown[], above: ExprType<ArrayType<StringType>> | undefined): T {
+    const call = fn as unknown as (...args: unknown[]) => T;
+    return above !== undefined && takesPath(fn, handed.length) ? call(...handed, above) : call(...handed);
+}
+
+/**
+ * The functions of the row a series' row is made by (#1831): its gutter's, its
+ * kind's and its elements' given as functions. Its `match` and `collapsed` are
+ * tests of their own.
+ */
+const ROW_FUNCTIONS: readonly string[] = [
+    "label", "sub", "value", "status", "expand", "lanes", "pinned",
+    "runs", "decisions", "ports", "events", "markers", "chips", "marks", "cells", "series", "layers", "summary",
+];
+
+/**
+ * Whether a function a series' row is made by takes the path above its entry
+ * (#1831): the row's function then reads it once, off the row's own path.
+ *
+ * @param cfg - The series' config, as the build reads it
+ * @returns Whether one of {@link ROW_FUNCTIONS} takes the path
+ */
+function rowTakesPath(cfg: object): boolean {
+    return ROW_FUNCTIONS.some((name) => takesPath((cfg as Record<string, unknown>)[name], 2));
+}
+
+/**
+ * The path above an entry, from its row's path (#1831): the keys of the
+ * entries above it, its own key left off.
+ *
+ * @param path - The path of the entry's row
+ * @returns The path above it
+ */
+function aboveIn(path: ExprType<ArrayType<StringType>>): ExprType<ArrayType<StringType>> {
+    return path.slice(0n, path.size().subtract(1n));
+}
+
+/**
+ * A test of an entry reified for entries keyed by `kt` (#1831):
+ * `(value, key) → Boolean`, or, where `accessor` takes the path above the
+ * entry, `(value, key, above) → Boolean`.
+ *
+ * @param rowType - The entry type
+ * @param kt - The entries' key type
+ * @param accessor - The accessor the test reads, as given: whether it takes the path decides the test's parameters
+ * @param body - The test, from the entry as stored, its key and the path above it — none where the accessor takes none
+ * @returns The test
+ */
+function entryTest(
+    rowType: EastType, kt: EastType, accessor: unknown,
+    body: (value: ExprType<EastType>, key: ExprType<EastType>, above: ExprType<ArrayType<StringType>> | undefined) => SubtypeExprOrValue<BooleanType>,
+): EntryTest {
+    const above = takesPath(accessor, 2);
+    const fn = above
+        ? East.function([rowType, kt, PathType], BooleanType, (_$, value, key, path) => body(value, key, path))
+        : East.function([rowType, kt], BooleanType, (_$, value, key) => body(value, key, undefined));
+    return { fn: fn as unknown as TestFn, above };
+}
+
+/**
+ * A test of an entry bound in a block, as its callers call it (#1831):
+ * `(value, key, above)`, the path handed on only where the test takes it.
+ *
+ * @param bound - The test, bound in the block
+ * @param above - Whether it takes the path
+ * @returns The call
+ */
+function tested(bound: TestFn, above: boolean): (value: unknown, key: unknown, path: ExprType<ArrayType<StringType>>) => ExprType<BooleanType> {
+    const call = bound as unknown as (...args: unknown[]) => ExprType<BooleanType>;
+    return above ? (value, key, path) => call(value, key, path) : (value, key) => call(value, key);
+}
+
 // ── Writing a gesture back (#880) ─────────────────────────────────────────────
 
 /**
@@ -1850,10 +2003,15 @@ function collectionOps(collection: EastType): {
  */
 interface KindRecipe {
     arm: PlanSeriesArm;
-    /** The row's kind, from the entry (a recursive entry's node), its key, whether it has child rows, and the entry as stored. */
-    kind(node: ExprType<EastType>, key: ExprType<EastType>, hasChildren: ExprType<BooleanType>, value: ExprType<EastType>): ExprType<PlanRowKindType>;
+    /** The row's kind, from the entry (a recursive entry's node), its key, whether it has child rows, the entry as stored,
+     *  and the path above the entry, which its functions of the row are handed where they take it (#1831) — none where
+     *  none of them takes it. */
+    kind(
+        node: ExprType<EastType>, key: ExprType<EastType>, hasChildren: ExprType<BooleanType>, value: ExprType<EastType>,
+        above: ExprType<ArrayType<StringType>> | undefined,
+    ): ExprType<PlanRowKindType>;
     /** The row's `pinned`, when the kind reads one (chart). */
-    pinned?(value: ExprType<EastType>, key: ExprType<EastType>): SubtypeExprOrValue<BooleanType>;
+    pinned?(value: ExprType<EastType>, key: ExprType<EastType>, above: ExprType<ArrayType<StringType>> | undefined): SubtypeExprOrValue<BooleanType>;
     /** Gutter legend chips (chart). */
     swatches?: PlanGutterFields["swatches"];
     /** What a gesture writes (#880, #825, #1436) — the kinds holding things people drag: the declaration, and the
@@ -2245,8 +2403,9 @@ function buildRead(rowType: EastType, read: PlanReadSpec, kind: PlanLookKind, wh
 
 /** A config field resolved for its entry type (#1436): its value for one row, and the reads it makes. */
 interface RowField {
-    /** The field's value for one row — from the entry (its node), its key and the entry as stored. */
-    readonly at: (node: ExprType<EastType>, key: ExprType<EastType>, value: ExprType<EastType>) => unknown;
+    /** The field's value for one row — from the entry (its node), its key, the entry as stored, and the path above the
+     *  entry, which a function of the row is handed where it takes it (#1831). */
+    readonly at: (node: ExprType<EastType>, key: ExprType<EastType>, value: ExprType<EastType>, above: ExprType<ArrayType<StringType>> | undefined) => unknown;
     /** The named reads it makes. */
     readonly reads: readonly PlanSeriesRead[];
 }
@@ -2278,8 +2437,8 @@ function readRecord(rowType: EastType, read: PlanReadSpec, via: string, where: s
 function elementField(rowType: EastType, input: unknown, kind: PlanLookKind, where: string, via: string): RowField | undefined {
     if (input === undefined) return undefined;
     if (typeof input === "function") {
-        const accessor = input as (node: ExprType<EastType>, key: ExprType<EastType>) => unknown;
-        return { at: (node, key) => accessor(node, key), reads: [] };
+        const accessor = input as (node: ExprType<EastType>, key: ExprType<EastType>, above: ExprType<ArrayType<StringType>>) => unknown;
+        return { at: (node, key, _value, above) => callOfRow(accessor, [node, key], above), reads: [] };
     }
     const read = planReadOf(input);
     if (read === undefined) {
@@ -2344,8 +2503,8 @@ function useField(rowType: EastType, use: PlanValuesUseSpec, makes: PlanValuesUs
 function consumerField(rowType: EastType, input: unknown, makes: PlanValuesUseSpec["makes"], where: string, via: string): RowField | undefined {
     if (input === undefined) return undefined;
     if (typeof input === "function") {
-        const accessor = input as (node: ExprType<EastType>, key: ExprType<EastType>) => unknown;
-        return { at: (node, key) => accessor(node, key), reads: [] };
+        const accessor = input as (node: ExprType<EastType>, key: ExprType<EastType>, above: ExprType<ArrayType<StringType>>) => unknown;
+        return { at: (node, key, _value, above) => callOfRow(accessor, [node, key], above), reads: [] };
     }
     const use = planUseOf(input);
     if (use !== undefined) return useField(rowType, use, makes, where, via);
@@ -2371,8 +2530,8 @@ function consumerField(rowType: EastType, input: unknown, makes: PlanValuesUseSp
 function listField(rowType: EastType, input: unknown, makes: PlanValuesUseSpec["makes"], where: string, via: string): RowField | undefined {
     if (input === undefined) return undefined;
     if (typeof input === "function") {
-        const accessor = input as (node: ExprType<EastType>, key: ExprType<EastType>) => unknown;
-        return { at: (node, key) => accessor(node, key), reads: [] };
+        const accessor = input as (node: ExprType<EastType>, key: ExprType<EastType>, above: ExprType<ArrayType<StringType>>) => unknown;
+        return { at: (node, key, _value, above) => callOfRow(accessor, [node, key], above), reads: [] };
     }
     if (!Array.isArray(input)) throw new Error(`${where}: ${via} is a function of the row, or a list of ${CONSUMER_HINTS[makes]}`);
     const members = input.map((member: unknown, i) => {
@@ -2383,7 +2542,7 @@ function listField(rowType: EastType, input: unknown, makes: PlanValuesUseSpec["
         return { at: () => member, reads: [] } satisfies RowField;
     });
     return {
-        at: (node, key, value) => members.map((m) => m.at(node, key, value)),
+        at: (node, key, value, above) => members.map((m) => m.at(node, key, value, above)),
         reads: members.flatMap((m) => m.reads),
     };
 }
@@ -2625,6 +2784,11 @@ function editRecipeOf(edit: unknown, elements: EditRecipe["elements"], times: Ed
  * its children's rows — a tree (`children: field`) walks the entry's subtree
  * with an explicit pre-order stack (its depth is data), a step-down calls its
  * child series' blocks on the child collection.
+ *
+ * The path above an entry (#1831) is handed to the functions of the row that
+ * take it: the entry-row function reads it off the row's own id, a test is
+ * handed it by its caller, and `create` reads it off the path its writer is
+ * given. Where none takes it, nothing of it is built.
  */
 function dataSpec(rowType: EastType, cfg: AnyRowConfig, recipe: KindRecipe): PlanSeriesSpec {
     const where = `Plan.series.${recipe.arm} "${cfg.key}"`;
@@ -2696,10 +2860,14 @@ function dataSpec(rowType: EastType, cfg: AnyRowConfig, recipe: KindRecipe): Pla
             values: typedWrites.map((typed) => ({ position: BigInt(typed.position), whole: isTypeEqual(typed.value, IntegerType) })),
         }
         : undefined;
+    // Whether a function of its row takes the path above the entry (#1831); its `create` is handed it after the drop,
+    // the row and its key.
+    const rowAbove = rowTakesPath(cfg);
+    const createAbove = takesPath(create, 3);
 
     const rows = new ByType<EntryRowFn>();
-    const matches = new ByType<MatchFn | undefined>();
-    const collapses = new ByType<CollapsedFn | undefined>();
+    const matches = new ByType<EntryTest | undefined>();
+    const collapses = new ByType<EntryTest | undefined>();
     const kids = new ByType<ChildrenFn | undefined>();
     const stepLists = new ByType<StepsFn | undefined>();
     const walks = new ByType<ExprType<FunctionType<[EastType, ArrayType<StringType>, PlanRowIdType], PlanRowsCollectionType>>>();
@@ -2711,41 +2879,42 @@ function dataSpec(rowType: EastType, cfg: AnyRowConfig, recipe: KindRecipe): Pla
         ($, value, key, id, parent, hasChildren, collapsed) => {
             // The node every accessor reads, unwrapped once.
             const entry = recursive ? $.let(nodeOf(value)) : value;
+            // The path above the entry (#1831), where a function of its row takes it: its row's path, its key left off.
+            const above = rowAbove ? $.let(aboveIn(id.unwrap("entry").path), PathType) : undefined;
             return planRow({
                 id, parent,
                 gutter: planGutter({
                     // Beneath a resource, a series given no label names each row by its title (#1541).
-                    label: cfg.label !== undefined ? cfg.label(entry, key) : cfg.title,
+                    label: cfg.label !== undefined ? callOfRow(cfg.label, [entry, key], above) : cfg.title,
                     ...(cfg.id !== undefined ? { id: cfg.id } : {}),
                     ...(cfg.stacked !== undefined ? { stacked: cfg.stacked } : {}),
-                    ...(cfg.sub !== undefined ? { sub: cfg.sub(entry, key) } : {}),
-                    ...(cfg.value !== undefined ? { value: cfg.value(entry, key) } : {}),
+                    ...(cfg.sub !== undefined ? { sub: callOfRow(cfg.sub, [entry, key], above) } : {}),
+                    ...(cfg.value !== undefined ? { value: callOfRow(cfg.value, [entry, key], above) } : {}),
                     ...(recipe.swatches !== undefined ? { swatches: recipe.swatches } : {}),
                 }),
-                kind:      recipe.kind(entry, key, hasChildren, value),
+                kind:      recipe.kind(entry, key, hasChildren, value, above),
                 collapsed,
-                ...(recipe.pinned !== undefined ? { pinned: recipe.pinned(entry, key) } : {}),
-                ...(cfg.status !== undefined ? { status: cfg.status(entry, key) } : {}),
-                ...(cfg.expand !== undefined ? { expand: cfg.expand(entry, key) } : {}),
+                ...(recipe.pinned !== undefined ? { pinned: recipe.pinned(entry, key, above) } : {}),
+                ...(cfg.status !== undefined ? { status: callOfRow(cfg.status, [entry, key], above) } : {}),
+                ...(cfg.expand !== undefined ? { expand: callOfRow(cfg.expand, [entry, key], above) } : {}),
                 ...(edits !== undefined ? { edits } : {}),
             });
         },
     ) as unknown as EntryRowFn));
 
-    const matchFor = (kt: EastType): MatchFn | undefined => matches.get(kt, () => {
+    const matchFor = (kt: EastType): EntryTest | undefined => matches.get(kt, () => {
         const match = cfg.match;
         if (match === undefined) return undefined;
-        return building(where, kt, () => East.function([rowType, kt], BooleanType,
-            (_$, value, key) => match(nodeOf(value), key)) as unknown as MatchFn);
+        return building(where, kt, () => entryTest(rowType, kt, match, (value, key, above) => callOfRow(match, [nodeOf(value), key], above)));
     });
 
-    const collapsedFor = (kt: EastType): CollapsedFn | undefined => collapses.get(kt, () => {
+    const collapsedFor = (kt: EastType): EntryTest | undefined => collapses.get(kt, () => {
         const collapsed = cfg.collapsed;
         if (collapsed === undefined) return undefined;
-        return building(where, kt, () => East.function([rowType, kt], BooleanType, (_$, value, key) =>
+        return building(where, kt, () => entryTest(rowType, kt, collapsed, (value, key, above) =>
             typeof collapsed === "boolean"
                 ? East.value(collapsed, BooleanType)
-                : East.value(collapsed(nodeOf(value), key), BooleanType)) as unknown as CollapsedFn);
+                : East.value(callOfRow(collapsed, [nodeOf(value), key], above), BooleanType)));
     });
 
     /** The tree's children, built for entries keyed by `kt` — the child collection's type is its output. */
@@ -2771,17 +2940,17 @@ function dataSpec(rowType: EastType, cfg: AnyRowConfig, recipe: KindRecipe): Pla
             const Frame = StructType({ value: rowType, key: kc, path: PathType, parent: PlanRowIdType });
             const Frames = ArrayType(Frame);
             // A level's matched entries as frames, REVERSED — so the stack
-            // pops the first of them first.
+            // pops the first of them first. `path` is their parent's: the path above them (#1831).
             const framesOf = East.function([cc, PathType, PlanRowIdType], Frames, ($, coll, path, parentId) => {
                 const frames = $.let([], Frames);
-                const member = match === undefined ? undefined : $.const(match);
+                const member = match === undefined ? undefined : tested($.const(match.fn), match.above);
                 $.for(coll as ExprType<ArrayType<EastType>>, ($2, value, key) => {
                     const add = ($3: typeof $2) => {
                         const segs = $3.let(East.value([seg(key as ExprType<EastType>)], PathType), PathType);
                         $3(frames.pushLast(East.value({ value, key, path: path.concat(segs), parent: parentId }, Frame)));
                     };
                     if (member === undefined) add($2);
-                    else $2.if(member(value, key), add);
+                    else $2.if(member(value, key, path), add);
                 });
                 $(frames.reverseInPlace());
                 return frames;
@@ -2792,7 +2961,7 @@ function dataSpec(rowType: EastType, cfg: AnyRowConfig, recipe: KindRecipe): Pla
                 const frames = $.const(framesOf);
                 const childrenOf = $.const(next);
                 const entryRow = $.const(row);
-                const collapse = collapsed === undefined ? undefined : $.const(collapsed);
+                const collapse = collapsed === undefined ? undefined : tested($.const(collapsed.fn), collapsed.above);
                 const out = $.let([], PlanRowsCollectionType);
                 const stack = $.let(frames(coll, path0, parent0), Frames);
                 $.while(stack.size().greater(0n), ($2) => {
@@ -2802,7 +2971,7 @@ function dataSpec(rowType: EastType, cfg: AnyRowConfig, recipe: KindRecipe): Pla
                     const parent = $2.let(East.value(some(f.parent), IdOptType), IdOptType);
                     const fold = $2.let(collapse === undefined
                         ? East.value(false, BooleanType)
-                        : collapse(f.value, f.key), BooleanType);
+                        : collapse(f.value, f.key, aboveIn(f.path)), BooleanType);
                     $2(out.pushLast(entryRow(f.value, f.key, id, parent, below.size().greater(0n), fold)));
                     $2(stack.append(below));
                 });
@@ -2855,10 +3024,15 @@ function dataSpec(rowType: EastType, cfg: AnyRowConfig, recipe: KindRecipe): Pla
     const entryAccess = (value: ExprType<EastType>) => nodeOf(value) as unknown as Record<string, ExprType<EastType>>;
 
     /** The item a dropped card becomes, for entries keyed by `kt`. */
-    const createFor = (kt: EastType, make: NonNullable<typeof create>) => building(where, kt, () => East.function(
-        [PlanDropType, rowType, kt], itemType!,
-        (_$, drop, value, key) => make(drop, nodeOf(value), key) as SubtypeExprOrValue<EastType>,
-    ));
+    // `(drop, value, key) → item`, or, where `create` takes the path above the entry (#1831), `(drop, value, key, above)`.
+    const createFor = (kt: EastType, make: NonNullable<typeof create>) => building(where, kt, () => (createAbove
+        ? East.function(
+            [PlanDropType, rowType, kt, PathType], itemType!,
+            (_$, drop, value, key, above) => callOfRow(make, [drop, nodeOf(value), key], above) as SubtypeExprOrValue<EastType>)
+        : East.function(
+            [PlanDropType, rowType, kt], itemType!,
+            (_$, drop, value, key) => callOfRow(make, [drop, nodeOf(value), key], undefined) as SubtypeExprOrValue<EastType>)
+    ) as unknown as ExprType<FunctionType<[PlanDropType, EastType, EastType], EastType>>);
 
     /**
      * An item at a move's instants (#825, #1436) — the instant fields its read
@@ -2924,9 +3098,13 @@ function dataSpec(rowType: EastType, cfg: AnyRowConfig, recipe: KindRecipe): Pla
                     drop: ($2, drop) => {
                         if (make === undefined) return;
                         const coll = $2.let(entryAccess(value)[field]! as unknown as Items);
-                        // The minted id, unless the collection already holds it.
+                        // The minted id, unless the collection already holds it. The row is this entry's own, so the
+                        // path above it is the row's path, its key left off (#1831).
                         $2.if(coll.has(drop.id).not(), ($3) => {
-                            $3(coll.insert(drop.id, make(drop, value, key)));
+                            const item = createAbove
+                                ? (make as unknown as (...args: unknown[]) => ExprType<EastType>)(drop, value, key, aboveIn(path))
+                                : make(drop, value, key);
+                            $3(coll.insert(drop.id, item));
                             $3.assign(result, some(value));
                         });
                     },
@@ -3203,10 +3381,11 @@ function dataSpec(rowType: EastType, cfg: AnyRowConfig, recipe: KindRecipe): Pla
         const seg = keyText(kt);
         return East.function([collection, PathType, IdOptType, PlanHiddenType, PlanRefillType], PlanRowsCollectionType,
             ($, coll, prefix, parent, hidden, refill) => {
-                // Every function the loop calls, bound ONCE (see the emitter).
+                // Every function the loop calls, bound ONCE (see the emitter). Its tests are handed `prefix`, the path
+                // above the entries, as the emitter's are (#1831).
                 const entryRow = $.const(row);
-                const member = match === undefined ? undefined : $.const(match);
-                const collapse = collapsed === undefined ? undefined : $.const(collapsed);
+                const member = match === undefined ? undefined : tested($.const(match.fn), match.above);
+                const collapse = collapsed === undefined ? undefined : tested($.const(collapsed.fn), collapsed.above);
                 const stepRows = below.steps === undefined ? undefined : $.const(below.steps);
                 const mine = $.let(refill.rows.get(cfg.key, () => East.value(new Map(), RefillRowsType)), RefillRowsType);
                 const out = $.let([], PlanRowsCollectionType);
@@ -3224,7 +3403,7 @@ function dataSpec(rowType: EastType, cfg: AnyRowConfig, recipe: KindRecipe): Pla
                                     some: ($5, kids) => {
                                         const fold = $5.let(collapse === undefined
                                             ? East.value(false, BooleanType)
-                                            : collapse(value, key), BooleanType);
+                                            : collapse(value, key, prefix), BooleanType);
                                         // With no children the emitter says none; with them, what the refill holds of the row.
                                         const has = $5.let(stepRows === undefined ? East.value(false, BooleanType) : kids, BooleanType);
                                         $5(out.pushLast(entryRow(value, key, id, parent, has, fold)));
@@ -3237,7 +3416,7 @@ function dataSpec(rowType: EastType, cfg: AnyRowConfig, recipe: KindRecipe): Pla
                                 }
                             };
                             if (member === undefined) emit($3);
-                            else $3.if(member(value, key), emit);
+                            else $3.if(member(value, key, prefix), emit);
                         });
                     });
                 });
@@ -3282,10 +3461,11 @@ function dataSpec(rowType: EastType, cfg: AnyRowConfig, recipe: KindRecipe): Pla
                 const below = childrenFor(kt);
                 const seg = keyText(kt);
                 return East.function([collection, PathType, IdOptType, PlanHiddenType], PlanRowsCollectionType, ($, coll, prefix, parent, hidden) => {
-                    // Every function the loop calls, bound ONCE (see the walk).
+                    // Every function the loop calls, bound ONCE (see the walk). Its tests are handed `prefix`, the path
+                    // above the entries, where they take it (#1831).
                     const entryRow = $.const(row);
-                    const member = match === undefined ? undefined : $.const(match);
-                    const collapse = collapsed === undefined ? undefined : $.const(collapsed);
+                    const member = match === undefined ? undefined : tested($.const(match.fn), match.above);
+                    const collapse = collapsed === undefined ? undefined : tested($.const(collapsed.fn), collapsed.above);
                     const childRows = below === undefined ? undefined : $.const(below);
                     const out = $.let([], PlanRowsCollectionType);
                     // A series the canvas leaves out makes no row, and so none beneath one (#1541, U3).
@@ -3297,7 +3477,7 @@ function dataSpec(rowType: EastType, cfg: AnyRowConfig, recipe: KindRecipe): Pla
                                 const id = $3.let(East.value(variant("entry", { series: cfg.key, path }), PlanRowIdType), PlanRowIdType);
                                 const fold = $3.let(collapse === undefined
                                     ? East.value(false, BooleanType)
-                                    : collapse(value, key), BooleanType);
+                                    : collapse(value, key, prefix), BooleanType);
                                 if (childRows === undefined) {
                                     $3(out.pushLast(entryRow(value, key, id, parent, false, fold)));
                                     return;
@@ -3309,7 +3489,7 @@ function dataSpec(rowType: EastType, cfg: AnyRowConfig, recipe: KindRecipe): Pla
                                 $3(out.append(sub));
                             };
                             if (member === undefined) emit($2);
-                            else $2.if(member(value, key), emit);
+                            else $2.if(member(value, key, prefix), emit);
                         });
                     });
                     return out;
@@ -3409,17 +3589,17 @@ function viewsSpec(rowType: EastType, cfg: PlanViewsSeriesConfig<EastType, EastT
             const Frame = StructType({ value: rowType, key: kc, path: PathType, parent: PlanRowIdType });
             const Frames = ArrayType(Frame);
             // A level's matched entries as frames, REVERSED — so the stack
-            // pops the first of them first.
+            // pops the first of them first. `path` is their parent's: the path above them (#1831).
             const framesOf = East.function([cc, PathType, PlanRowIdType], Frames, ($, coll, path, parentId) => {
                 const frames = $.let([], Frames);
-                const member = match === undefined ? undefined : $.const(match);
+                const member = match === undefined ? undefined : tested($.const(match.fn), match.above);
                 $.for(coll as ExprType<ArrayType<EastType>>, ($2, value, key) => {
                     const add = ($3: typeof $2) => {
                         const segs = $3.let(East.value([seg(key as ExprType<EastType>)], PathType), PathType);
                         $3(frames.pushLast(East.value({ value, key, path: path.concat(segs), parent: parentId }, Frame)));
                     };
                     if (member === undefined) add($2);
-                    else $2.if(member(value, key), add);
+                    else $2.if(member(value, key, path), add);
                 });
                 $(frames.reverseInPlace());
                 return frames;
@@ -3429,8 +3609,8 @@ function viewsSpec(rowType: EastType, cfg: PlanViewsSeriesConfig<EastType, EastT
                 const frames = $.const(framesOf);
                 const childrenOf = $.const(next);
                 const rowsOf = parts.map((p) => $.const(p.row));
-                const showsOf = parts.map((p) => (p.match === undefined ? undefined : $.const(p.match)));
-                const collapse = collapsed === undefined ? undefined : $.const(collapsed);
+                const showsOf = parts.map((p) => (p.match === undefined ? undefined : tested($.const(p.match.fn), p.match.above)));
+                const collapse = collapsed === undefined ? undefined : tested($.const(collapsed.fn), collapsed.above);
                 // Whether the canvas leaves each member in, read once (#1541, U3).
                 const ons = memberSpecs.map((m) => $.let(hidden.has(m.key).not(), BooleanType));
                 const out = $.let([], PlanRowsCollectionType);
@@ -3441,7 +3621,7 @@ function viewsSpec(rowType: EastType, cfg: PlanViewsSeriesConfig<EastType, EastT
                         $2.let(East.value(variant("entry", { series: m.key, path: f.path }), PlanRowIdType), PlanRowIdType));
                     const present = showsOf.map((shows, i) => (shows === undefined
                         ? ons[i]!
-                        : $2.let(ons[i]!.and(() => shows(f.value, f.key)), BooleanType)));
+                        : $2.let(ons[i]!.and(() => shows(f.value, f.key, aboveIn(f.path))), BooleanType)));
                     // The first member whose row shows — the entry's children nest under it.
                     const first = $2.let(-1n, IntegerType);
                     for (let i = parts.length - 1; i >= 0; i--) {
@@ -3457,7 +3637,7 @@ function viewsSpec(rowType: EastType, cfg: PlanViewsSeriesConfig<EastType, EastT
                     const parent = $2.let(East.value(some(f.parent), IdOptType), IdOptType);
                     const fold = $2.let(collapse === undefined
                         ? East.value(false, BooleanType)
-                        : collapse(f.value, f.key), BooleanType);
+                        : collapse(f.value, f.key, aboveIn(f.path)), BooleanType);
                     const noFold = $2.let(East.value(false, BooleanType), BooleanType);
                     parts.forEach((_p, i) => {
                         const isFirst = $2.let(first.equal(BigInt(i)), BooleanType);
@@ -3588,12 +3768,13 @@ function viewsSpec(rowType: EastType, cfg: PlanViewsSeriesConfig<EastType, EastT
                 const hostCollapse = host.collapsedFor!(kt);
                 const seg = keyText(kt);
                 return East.function([collection, PathType, IdOptType, PlanHiddenType], PlanRowsCollectionType, ($, coll, prefix, parent, hidden) => {
-                    // Every function the loop calls, bound ONCE (see the data walk).
+                    // Every function the loop calls, bound ONCE (see the data walk). Its tests are handed `prefix`, the
+                    // path above the entries, where they take it (#1831).
                     const rowsOf = parts.map((p) => $.const(p.row));
-                    const showsOf = parts.map((p) => (p.match === undefined ? undefined : $.const(p.match)));
-                    const member = hostParts.match === undefined ? undefined : $.const(hostParts.match);
+                    const showsOf = parts.map((p) => (p.match === undefined ? undefined : tested($.const(p.match.fn), p.match.above)));
+                    const member = hostParts.match === undefined ? undefined : tested($.const(hostParts.match.fn), hostParts.match.above);
                     const childRows = hostKids === undefined ? undefined : $.const(hostKids);
-                    const collapse = hostCollapse === undefined ? undefined : $.const(hostCollapse);
+                    const collapse = hostCollapse === undefined ? undefined : tested($.const(hostCollapse.fn), hostCollapse.above);
                     // Whether the canvas leaves each member in, read once (#1541, U3).
                     const ons = memberSpecs.map((m) => $.let(hidden.has(m.key).not(), BooleanType));
                     const out = $.let([], PlanRowsCollectionType);
@@ -3607,7 +3788,7 @@ function viewsSpec(rowType: EastType, cfg: PlanViewsSeriesConfig<EastType, EastT
                                     $3.let(East.value(variant("entry", { series: m.key, path }), PlanRowIdType), PlanRowIdType));
                                 const present = showsOf.map((shows, i) => (shows === undefined
                                     ? ons[i]!
-                                    : $3.let(ons[i]!.and(() => shows(value, key)), BooleanType)));
+                                    : $3.let(ons[i]!.and(() => shows(value, key, prefix)), BooleanType)));
                                 // The first member whose row shows — the entry's
                                 // children nest under it.
                                 const first = $3.let(-1n, IntegerType);
@@ -3626,7 +3807,7 @@ function viewsSpec(rowType: EastType, cfg: PlanViewsSeriesConfig<EastType, EastT
                                 }
                                 const fold = $3.let(collapse === undefined
                                     ? East.value(false, BooleanType)
-                                    : collapse(value, key), BooleanType);
+                                    : collapse(value, key, prefix), BooleanType);
                                 const noFold = $3.let(East.value(false, BooleanType), BooleanType);
                                 parts.forEach((_p, i) => {
                                     const isFirst = $3.let(first.equal(BigInt(i)), BooleanType);
@@ -3643,7 +3824,7 @@ function viewsSpec(rowType: EastType, cfg: PlanViewsSeriesConfig<EastType, EastT
                                 if (sub !== undefined) $3(out.append(sub));
                             };
                             if (member === undefined) emit($2);
-                            else $2.if(member(value, key), emit);
+                            else $2.if(member(value, key, prefix), emit);
                         });
                     });
                     return out;
@@ -3756,8 +3937,10 @@ function landingSpec(rowType: EastType, cfg: AnyLandingConfig, members: readonly
     const RollupOpt = OptionType(PlanRollupType);
 
     const rows = new ByType<EntryRowFn>();
-    const matches = new ByType<MatchFn | undefined>();
-    const collapses = new ByType<CollapsedFn | undefined>();
+    const matches = new ByType<EntryTest | undefined>();
+    const collapses = new ByType<EntryTest | undefined>();
+    // Whether a function of its landing row takes the path above the entry (#1831).
+    const rowAbove = rowTakesPath(cfg);
     const emitters = new ByType<EmitFn>();
     const blockLists = new ByType<BlocksFn>();
     const writerLists = new ByType<WriteFn | undefined>();
@@ -3768,40 +3951,41 @@ function landingSpec(rowType: EastType, cfg: AnyLandingConfig, members: readonly
         [rowType, kt, PlanRowIdType, IdOptType, BooleanType, BooleanType], PlanRowType,
         ($, value, key, id, parent, rolls, collapsed) => {
             const entry = recursive ? $.let(nodeOf(value)) : value;
+            // The path above the entry (#1831), where a function of its row takes it: its row's path, its key left off.
+            const above = rowAbove ? $.let(aboveIn(id.unwrap("entry").path), PathType) : undefined;
             const bands = $.let(rolls.ifElse(() => East.value(some(rollup), RollupOpt), () => East.value(none, RollupOpt)), RollupOpt);
             return planRow({
                 id, parent,
                 gutter: planGutter({
-                    label: cfg.label(entry, key),
+                    label: callOfRow(cfg.label, [entry, key], above),
                     ...(cfg.id !== undefined ? { id: cfg.id } : {}),
                     ...(cfg.stacked !== undefined ? { stacked: cfg.stacked } : {}),
-                    ...(cfg.sub !== undefined ? { sub: cfg.sub(entry, key) } : {}),
-                    ...(cfg.value !== undefined ? { value: cfg.value(entry, key) } : {}),
+                    ...(cfg.sub !== undefined ? { sub: callOfRow(cfg.sub, [entry, key], above) } : {}),
+                    ...(cfg.value !== undefined ? { value: callOfRow(cfg.value, [entry, key], above) } : {}),
                 }),
                 // Its tiles' lanes, where it declares them: every one drawn from the start. Otherwise the row of bars the
                 // Plan fills, or leaves empty.
                 kind: cfg.lanes !== undefined
-                    ? bucketsKind({ lanes: cfg.lanes(entry, key), events: [] })
+                    ? bucketsKind({ lanes: callOfRow(cfg.lanes, [entry, key], above), events: [] })
                     : spanKind({ runs: [] }, bands),
                 collapsed,
-                ...(cfg.status !== undefined ? { status: cfg.status(entry, key) } : {}),
-                ...(cfg.expand !== undefined ? { expand: cfg.expand(entry, key) } : {}),
+                ...(cfg.status !== undefined ? { status: callOfRow(cfg.status, [entry, key], above) } : {}),
+                ...(cfg.expand !== undefined ? { expand: callOfRow(cfg.expand, [entry, key], above) } : {}),
             });
         },
     ) as unknown as EntryRowFn));
-    const matchFor = (kt: EastType): MatchFn | undefined => matches.get(kt, () => {
+    const matchFor = (kt: EastType): EntryTest | undefined => matches.get(kt, () => {
         const match = cfg.match;
         if (match === undefined) return undefined;
-        return building(where, kt, () => East.function([rowType, kt], BooleanType,
-            (_$, value, key) => match(nodeOf(value), key)) as unknown as MatchFn);
+        return building(where, kt, () => entryTest(rowType, kt, match, (value, key, above) => callOfRow(match, [nodeOf(value), key], above)));
     });
-    const collapsedFor = (kt: EastType): CollapsedFn | undefined => collapses.get(kt, () => {
+    const collapsedFor = (kt: EastType): EntryTest | undefined => collapses.get(kt, () => {
         const collapsed = cfg.collapsed;
         if (collapsed === undefined) return undefined;
-        return building(where, kt, () => East.function([rowType, kt], BooleanType, (_$, value, key) =>
+        return building(where, kt, () => entryTest(rowType, kt, collapsed, (value, key, above) =>
             typeof collapsed === "boolean"
                 ? East.value(collapsed, BooleanType)
-                : East.value(collapsed(nodeOf(value), key), BooleanType)) as unknown as CollapsedFn);
+                : East.value(callOfRow(collapsed, [nodeOf(value), key], above), BooleanType)));
     });
     /** Its series' rows for one entry, built for entries keyed by `kt`: each over a collection of that entry alone. */
     const membersFor = (kt: EastType): { readonly single: DictType<EastType, EastType>; readonly emits: readonly EmitFn[] } => {
@@ -3812,8 +3996,11 @@ function landingSpec(rowType: EastType, cfg: AnyLandingConfig, members: readonly
     const childOf = (kt: EastType) => building(where, kt, () =>
         reifyAccessor([rowType, kt], (v: ExprType<EastType>) => collectionOn(nodeOf(v), tree!) as unknown as Expr)) as unknown as
         ExprType<FunctionType<[EastType, EastType], EastType>>;
-    const collapseOf = ($: { let: (v: unknown, t: EastType) => unknown }, collapse: CollapsedFn | undefined, value: ExprType<EastType>, key: ExprType<EastType>) =>
-        $.let(collapse === undefined ? East.value(false, BooleanType) : collapse(value, key), BooleanType) as ExprType<BooleanType>;
+    /** Whether an entry starts folded, its test handed the path above it where it takes it (#1831). */
+    const collapseOf = (
+        $: { let: (v: unknown, t: EastType) => unknown }, collapse: ReturnType<typeof tested> | undefined,
+        value: ExprType<EastType>, key: ExprType<EastType>, above: ExprType<ArrayType<StringType>>,
+    ) => $.let(collapse === undefined ? East.value(false, BooleanType) : collapse(value, key, above), BooleanType) as ExprType<BooleanType>;
 
     /**
      * The tree below one entry, over the child collection type `cc`: every level's matched entries in pre-order, each
@@ -3834,14 +4021,14 @@ function landingSpec(rowType: EastType, cfg: AnyLandingConfig, members: readonly
         // A level's matched entries as frames, REVERSED, so the stack pops the first of them first.
         const framesOf = East.function([cc, PathType, PlanRowIdType], Frames, ($, coll, prefix, parentId) => {
             const frames = $.let([], Frames);
-            const member = match === undefined ? undefined : $.const(match);
+            const member = match === undefined ? undefined : tested($.const(match.fn), match.above);
             $.for(coll as ExprType<ArrayType<EastType>>, ($2, value, key) => {
                 const add = ($3: typeof $2) => {
                     const segs = $3.let(East.value([seg(key as ExprType<EastType>)], PathType), PathType);
                     $3(frames.pushLast(East.value({ value, key, prefix, path: prefix.concat(segs), parent: parentId }, Frame)));
                 };
                 if (member === undefined) add($2);
-                else $2.if(member(value, key), add);
+                else $2.if(member(value, key, prefix), add);
             });
             $(frames.reverseInPlace());
             return frames;
@@ -3852,7 +4039,7 @@ function landingSpec(rowType: EastType, cfg: AnyLandingConfig, members: readonly
             const childrenOf = $.const(next);
             const entryRow = $.const(row);
             const memberRows = emits.map((e) => $.const(e));
-            const collapse = collapsed === undefined ? undefined : $.const(collapsed);
+            const collapse = collapsed === undefined ? undefined : tested($.const(collapsed.fn), collapsed.above);
             const out = $.let([], PlanRowsCollectionType);
             const stack = $.let(frames(coll, path0, parent0), Frames);
             $.while(stack.size().greater(0n), ($2) => {
@@ -3865,7 +4052,7 @@ function landingSpec(rowType: EastType, cfg: AnyLandingConfig, members: readonly
                 $2(one.insert(f.key, f.value));
                 const sub = $2.let([], PlanRowsCollectionType);
                 for (const rowsOf of memberRows) $2(sub.append(rowsOf(one, f.prefix, under, hidden)));
-                const fold = collapseOf($2 as never, collapse, f.value, f.key);
+                const fold = collapseOf($2 as never, collapse, f.value, f.key, f.prefix);
                 $2(out.pushLast(entryRow(f.value, f.key, id, parent, below.size().greater(0n), fold)));
                 $2(out.append(sub));
                 $2(stack.append(below));
@@ -3911,10 +4098,11 @@ function landingSpec(rowType: EastType, cfg: AnyLandingConfig, members: readonly
         const seg = keyText(kt);
         return East.function([collection, PathType, IdOptType, PlanHiddenType, PlanRefillType], PlanRowsCollectionType,
             ($, coll, prefix, parent, hidden, refill) => {
-                // Every function the loop calls, bound ONCE (see the emitter).
+                // Every function the loop calls, bound ONCE (see the emitter). Its tests are handed `prefix`, the path
+                // above the entries, as the emitter's are (#1831).
                 const entryRow = $.const(row);
-                const member = match === undefined ? undefined : $.const(match);
-                const collapse = collapsed === undefined ? undefined : $.const(collapsed);
+                const member = match === undefined ? undefined : tested($.const(match.fn), match.above);
+                const collapse = collapsed === undefined ? undefined : tested($.const(collapsed.fn), collapsed.above);
                 const memberRows = (made as RefillFn[]).map((fn) => $.const(fn));
                 const stepRows = below.steps === undefined ? undefined : $.const(below.steps);
                 const mine = drawn ? $.let(refill.rows.get(cfg.key, () => East.value(new Map(), RefillRowsType)), RefillRowsType) : undefined;
@@ -3934,7 +4122,7 @@ function landingSpec(rowType: EastType, cfg: AnyLandingConfig, members: readonly
                                 if (mine !== undefined) {
                                     $4.match(mine.tryGet(text), {
                                         some: ($5) => {
-                                            const fold = collapseOf($5 as never, collapse, value as ExprType<EastType>, key as ExprType<EastType>);
+                                            const fold = collapseOf($5 as never, collapse, value as ExprType<EastType>, key as ExprType<EastType>, prefix);
                                             $5(out.pushLast(entryRow(value, key, id, parent, East.value(false, BooleanType), fold)));
                                         },
                                     });
@@ -3951,7 +4139,7 @@ function landingSpec(rowType: EastType, cfg: AnyLandingConfig, members: readonly
                                 }
                             };
                             if (member === undefined) emit($3);
-                            else $3.if(member(value, key), emit);
+                            else $3.if(member(value, key, prefix), emit);
                         });
                     });
                 });
@@ -3999,10 +4187,11 @@ function landingSpec(rowType: EastType, cfg: AnyLandingConfig, members: readonly
                 const steps = host?.stepsFor!(kt);
                 const seg = keyText(kt);
                 return East.function([collection, PathType, IdOptType, PlanHiddenType], PlanRowsCollectionType, ($, coll, prefix, parent, hidden) => {
-                    // Every function the loop calls, bound ONCE (see the data walk).
+                    // Every function the loop calls, bound ONCE (see the data walk). Its tests are handed `prefix`, the
+                    // path above the entries, where they take it (#1831).
                     const entryRow = $.const(row);
-                    const member = match === undefined ? undefined : $.const(match);
-                    const collapse = collapsed === undefined ? undefined : $.const(collapsed);
+                    const member = match === undefined ? undefined : tested($.const(match.fn), match.above);
+                    const collapse = collapsed === undefined ? undefined : tested($.const(collapsed.fn), collapsed.above);
                     const memberRows = emits.map((e) => $.const(e));
                     const childrenOf = of === undefined ? undefined : $.const(of);
                     const walkBelow = walk === undefined ? undefined : $.const(walk);
@@ -4030,13 +4219,13 @@ function landingSpec(rowType: EastType, cfg: AnyLandingConfig, members: readonly
                                     $3(sub.append(kids));
                                 }
                                 if (drawn) {
-                                    const fold = collapseOf($3 as never, collapse, value as ExprType<EastType>, key as ExprType<EastType>);
+                                    const fold = collapseOf($3 as never, collapse, value as ExprType<EastType>, key as ExprType<EastType>, prefix);
                                     $3(out.pushLast(entryRow(value, key, id, parent, rolls, fold)));
                                 }
                                 $3(out.append(sub));
                             };
                             if (member === undefined) emit($2);
-                            else $2.if(member(value, key), emit);
+                            else $2.if(member(value, key, prefix), emit);
                         });
                     });
                     return out;
@@ -4972,8 +5161,26 @@ function variantCasesOf(rowType: EastType, field: string): Record<string, EastTy
     return variantCasesIn(entryFieldsOf(rowType), field);
 }
 
-/** A function of the row as a series that names a case is given it: the row, its key, and the case's value. */
-type CaseFn = (node: ExprType<EastType>, key: ExprType<EastType>, value: ExprType<EastType>) => unknown;
+/** A function of the row as a series that names a case is given it: the row, its key, the case's value, and the path above
+ *  the entry where it takes it (#1831). */
+type CaseFn = (node: ExprType<EastType>, key: ExprType<EastType>, value: ExprType<EastType>, above?: ExprType<ArrayType<StringType>>) => unknown;
+
+/**
+ * A function of the row that names a case, as the build calls it (#1541 U2,
+ * #1831): over the row and its key, the case's value handed after them — and
+ * the path above the entry after that, its own third parameter, where it
+ * takes it, so the build hands it on as it does any accessor's.
+ *
+ * @param fn - The function, as given
+ * @param field - The variant field
+ * @param tag - The case
+ * @returns `(row, key)`, or `(row, key, above)` where `fn` takes the path
+ */
+function overCase(fn: CaseFn, field: string, tag: string): (node: ExprType<EastType>, key: ExprType<EastType>, above: ExprType<ArrayType<StringType>>) => unknown {
+    return takesPath(fn, 3)
+        ? (node, key, above) => fn(node, key, caseValueOf(node, field, tag), above)
+        : (node, key) => fn(node, key, caseValueOf(node, field, tag));
+}
 
 /**
  * The membership of a case's entries: those whose variant field holds the
@@ -4982,19 +5189,18 @@ type CaseFn = (node: ExprType<EastType>, key: ExprType<EastType>, value: ExprTyp
  * @param field - The variant field
  * @param tag - The case
  * @param own - The series' own `match`, handed the case's value, where it gives one
- * @returns The membership, over the row and its key
+ * @returns The membership, over the row and its key — and the path above the entry, where `own` takes it (#1831)
  */
-function caseMatch(field: string, tag: string, own: CaseFn | undefined): (node: ExprType<EastType>, key: ExprType<EastType>) => ExprType<BooleanType> {
-    return (node, key) => own === undefined
-        ? holdsCase(node, field, tag)
-        : holdsCase(node, field, tag).and(() => East.value(own(node, key, caseValueOf(node, field, tag)) as SubtypeExprOrValue<BooleanType>, BooleanType));
+function caseMatch(field: string, tag: string, own: CaseFn | undefined): (node: ExprType<EastType>, key: ExprType<EastType>, above: ExprType<ArrayType<StringType>>) => ExprType<BooleanType> {
+    if (own === undefined) return (node) => holdsCase(node, field, tag);
+    const of = overCase(own, field, tag);
+    const holds = (node: ExprType<EastType>, key: ExprType<EastType>, above: ExprType<ArrayType<StringType>> | undefined) =>
+        holdsCase(node, field, tag).and(() => East.value(callOfRow(of, [node, key], above) as SubtypeExprOrValue<BooleanType>, BooleanType));
+    return takesPath(own, 3) ? (node, key, above) => holds(node, key, above) : (node, key) => holds(node, key, undefined);
 }
 
 /** The options of a series that are functions of the row: what a `case` hands its value to. */
-const CASE_FUNCTIONS: readonly string[] = [
-    "label", "sub", "value", "status", "expand", "collapsed", "lanes", "pinned",
-    "runs", "decisions", "ports", "events", "markers", "chips", "marks", "cells", "series", "layers", "summary",
-];
+const CASE_FUNCTIONS: readonly string[] = [...ROW_FUNCTIONS, "collapsed"];
 
 /**
  * A series config that names one case of a variant field of its rows
@@ -5023,21 +5229,25 @@ function casedConfig<C extends object>(rowType: EastType, config: C, where: stri
         throw new Error(`${where}: case names "${field}", which is no variant field of its rows — name the variant field, and the case of it the series draws`);
     }
     if (!(tag in cases)) throw new Error(`${where}: "${tag}" is no case of "${field}" (${Object.keys(cases).join(", ")})`);
-    const over = (fn: CaseFn) => (node: ExprType<EastType>, key: ExprType<EastType>): unknown => fn(node, key, caseValueOf(node, field, tag));
     const { case: _case, match, edit, ...rest } = config as Record<string, unknown>;
     const out: Record<string, unknown> = { ...rest, match: caseMatch(field, tag, match as CaseFn | undefined) };
     for (const name of CASE_FUNCTIONS) {
         const fn = rest[name];
-        if (typeof fn === "function") out[name] = over(fn as CaseFn);
+        if (typeof fn === "function") out[name] = overCase(fn as CaseFn, field, tag);
     }
     if (edit !== undefined) {
         const create = typeof edit === "object" && edit !== null ? (edit as { create?: unknown }).create : undefined;
-        // A dropped card's item, handed the case's value after the drop, the row and its key.
+        // A dropped card's item, handed the case's value after the drop, the row and its key — and the path above the
+        // entry after that, where it takes it (#1831).
+        type Create = (d: ExprType<PlanDropType>, n: ExprType<EastType>, k: ExprType<EastType>, v: ExprType<EastType>, above?: ExprType<ArrayType<StringType>>) => unknown;
+        const made = create as Create;
         out.edit = typeof create !== "function" ? edit : {
             ...(edit as object),
-            create: (drop: ExprType<PlanDropType>, node: ExprType<EastType>, key: ExprType<EastType>): unknown =>
-                (create as (d: ExprType<PlanDropType>, n: ExprType<EastType>, k: ExprType<EastType>, v: ExprType<EastType>) => unknown)(
-                    drop, node, key, caseValueOf(node, field, tag)),
+            create: takesPath(create, 4)
+                ? (drop: ExprType<PlanDropType>, node: ExprType<EastType>, key: ExprType<EastType>, above: ExprType<ArrayType<StringType>>): unknown =>
+                    made(drop, node, key, caseValueOf(node, field, tag), above)
+                : (drop: ExprType<PlanDropType>, node: ExprType<EastType>, key: ExprType<EastType>): unknown =>
+                    made(drop, node, key, caseValueOf(node, field, tag)),
         };
     }
     return out as C;
@@ -5085,10 +5295,10 @@ export function createSeriesSpan<
     const ports = elementField(rowType, cfg.ports, "port", where, "ports");
     const spec = dataSpec(rowType, cfg as AnyRowConfig, {
         arm: "span",
-        kind: (node, key, hasChildren, value) => spanKind({
-            runs: runs.at(node, key, value) as PlanElementsInput<PlanRunType, PlanAxisKindLiteral>,
-            ...(decisions !== undefined ? { decisions: decisions.at(node, key, value) as PlanElementsInput<PlanDecisionMarkType, PlanAxisKindLiteral> } : {}),
-            ...(ports !== undefined ? { ports: ports.at(node, key, value) as PlanElementsInput<typeof PlanPortType, PlanAxisKindLiteral> } : {}),
+        kind: (node, key, hasChildren, value, above) => spanKind({
+            runs: runs.at(node, key, value, above) as PlanElementsInput<PlanRunType, PlanAxisKindLiteral>,
+            ...(decisions !== undefined ? { decisions: decisions.at(node, key, value, above) as PlanElementsInput<PlanDecisionMarkType, PlanAxisKindLiteral> } : {}),
+            ...(ports !== undefined ? { ports: ports.at(node, key, value, above) as PlanElementsInput<typeof PlanPortType, PlanAxisKindLiteral> } : {}),
         }, rollup === undefined
             ? East.value(none, OptionType(PlanRollupType))
             // A row rolls up only when it HAS child rows — a leaf's bands
@@ -5139,8 +5349,8 @@ export function createSeriesHeat<
     const cells = consumerField(rowType, cfg.cells, "heat", where, "cells");
     const spec = dataSpec(rowType, cfg as AnyRowConfig, {
         arm: "heat",
-        kind: (node, key, _hasChildren, value) => heatKind({
-            ...(cells !== undefined ? { cells: cells.at(node, key, value) as PlanHeatCellsInput<PlanAxisKindLiteral> } : {}),
+        kind: (node, key, _hasChildren, value, above) => heatKind({
+            ...(cells !== undefined ? { cells: cells.at(node, key, value, above) as PlanHeatCellsInput<PlanAxisKindLiteral> } : {}),
             ...(cfg.scale !== undefined ? { scale: cfg.scale } : {}),
         }, aggregate),
         reads: cells?.reads ?? [],
@@ -5197,10 +5407,10 @@ export function createSeriesTable<
     const values = tableEditsOf(rowType, cfg, where);
     const spec = dataSpec(rowType, cfg as AnyRowConfig, {
         arm: "table",
-        kind: (node, key, _hasChildren, value) => tableKind({
-            ...(cells !== undefined ? { cells: cells.at(node, key, value) as PlanTableCellsInput<PlanAxisKindLiteral> } : {}),
+        kind: (node, key, _hasChildren, value, above) => tableKind({
+            ...(cells !== undefined ? { cells: cells.at(node, key, value, above) as PlanTableCellsInput<PlanAxisKindLiteral> } : {}),
             ...(cfg.fold !== undefined ? { fold: cfg.fold } : {}),
-            ...(positions !== undefined ? { series: positions.at(node, key, value) as PlanElementsInput<PlanTableSeriesType, PlanAxisKindLiteral> } : {}),
+            ...(positions !== undefined ? { series: positions.at(node, key, value, above) as PlanElementsInput<PlanTableSeriesType, PlanAxisKindLiteral> } : {}),
             ...(cfg.split !== undefined ? { split: cfg.split } : {}),
             ...(cfg.format !== undefined ? { format: cfg.format } : {}),
             ...(cfg.emphasis !== undefined ? { emphasis: cfg.emphasis } : {}),
@@ -5247,10 +5457,10 @@ export function createSeriesBuckets<
     const markers = elementField(rowType, cfg.markers, "marker", where, "markers");
     const spec = dataSpec(rowType, cfg as AnyRowConfig, {
         arm: "buckets",
-        kind: (node, key, _hasChildren, value) => bucketsKind({
-            ...(cfg.lanes !== undefined ? { lanes: cfg.lanes(node, key) } : {}),
-            events: events.at(node, key, value) as PlanElementsInput<PlanBucketEventType, PlanAxisKindLiteral>,
-            ...(markers !== undefined ? { markers: markers.at(node, key, value) as PlanElementsInput<typeof PlanCellMarkerType, PlanAxisKindLiteral> } : {}),
+        kind: (node, key, _hasChildren, value, above) => bucketsKind({
+            ...(cfg.lanes !== undefined ? { lanes: callOfRow(cfg.lanes, [node, key], above) } : {}),
+            events: events.at(node, key, value, above) as PlanElementsInput<PlanBucketEventType, PlanAxisKindLiteral>,
+            ...(markers !== undefined ? { markers: markers.at(node, key, value, above) as PlanElementsInput<typeof PlanCellMarkerType, PlanAxisKindLiteral> } : {}),
         }),
         edit,
         reads: [...events.reads, ...(markers?.reads ?? [])],
@@ -5289,7 +5499,7 @@ export function createSeriesCards<
     if (chips === undefined) throw new Error(`${where}: give its chips — Plan.items(field, { from, to }, draw), or a function of the row`);
     const spec = dataSpec(rowType, cfg as AnyRowConfig, {
         arm: "cards",
-        kind: (node, key, _hasChildren, value) => cardsKind(chips.at(node, key, value) as PlanElementsInput<PlanChipType, PlanAxisKindLiteral>),
+        kind: (node, key, _hasChildren, value, above) => cardsKind(chips.at(node, key, value, above) as PlanElementsInput<PlanChipType, PlanAxisKindLiteral>),
         edit,
         reads: chips.reads,
     });
@@ -5327,7 +5537,7 @@ export function createSeriesEvents<
     if (marks === undefined) throw new Error(`${where}: give its marks — Plan.items(field, { at }, draw), or a function of the row`);
     const spec = dataSpec(rowType, cfg as AnyRowConfig, {
         arm: "events",
-        kind: (node, key, _hasChildren, value) => eventsKind(marks.at(node, key, value) as PlanElementsInput<PlanEventMarkType, PlanAxisKindLiteral>),
+        kind: (node, key, _hasChildren, value, above) => eventsKind(marks.at(node, key, value, above) as PlanElementsInput<PlanEventMarkType, PlanAxisKindLiteral>),
         edit,
         reads: marks.reads,
     });
@@ -5368,8 +5578,8 @@ export function createSeriesChart<
     if (layers === undefined) throw new Error(`${where}: give its layers — Plan.line(Plan.values(field, draw)) and the like, or a function of the row`);
     const spec = dataSpec(rowType, cfg as AnyRowConfig, {
         arm: "chart",
-        kind: (node, key, _hasChildren, value) => chartKind({
-            layers: layers.at(node, key, value) as PlanChartLayerInput | PlanChartLayerInput[],
+        kind: (node, key, _hasChildren, value, above) => chartKind({
+            layers: layers.at(node, key, value, above) as PlanChartLayerInput | PlanChartLayerInput[],
             ...(cfg.left !== undefined ? { left: cfg.left } : {}),
             ...(cfg.right !== undefined ? { right: cfg.right } : {}),
             ...(cfg.height !== undefined ? { height: cfg.height } : {}),
@@ -5380,7 +5590,7 @@ export function createSeriesChart<
             ...(cfg.tooltip !== undefined ? { tooltip: cfg.tooltip } : {}),
         }),
         ...(cfg.pinned !== undefined
-            ? { pinned: (value: ExprType<EastType>, key: ExprType<EastType>) => East.value(cfg.pinned!(value, key), BooleanType) }
+            ? { pinned: (value: ExprType<EastType>, key: ExprType<EastType>, above: ExprType<ArrayType<StringType>> | undefined) => East.value(callOfRow(cfg.pinned!, [value, key], above), BooleanType) }
             : {}),
         ...(cfg.swatches !== undefined ? { swatches: cfg.swatches } : {}),
         reads: layers.reads,
@@ -5449,8 +5659,8 @@ export function createSeriesGroup<
     const declared = summary === undefined ? groupSummary(undefined, cfg.summaryAggregate, where) : undefined;
     const spec = dataSpec(rowType, cfg as AnyRowConfig, {
         arm: "group",
-        kind: (node, key, _hasChildren, value) => groupKind(declared ?? East.value(
-            variant("cells", East.value(summary!.at(node, key, value) as SubtypeExprOrValue<PlanHeatCellsType>, PlanHeatCellsType)),
+        kind: (node, key, _hasChildren, value, above) => groupKind(declared ?? East.value(
+            variant("cells", East.value(summary!.at(node, key, value, above) as SubtypeExprOrValue<PlanHeatCellsType>, PlanHeatCellsType)),
             PlanGroupSummaryType)),
         reads: summary?.reads ?? [],
         // Its strip derives its members' numbers by its summaryAggregate (#1435).
@@ -5601,8 +5811,9 @@ export function createSeriesResources<
  * Each case's key is its name unless it gives `key`, unique across the series
  * tree as every series' is: `resource.of`, `hidden` and the Series tab name a
  * case by it. Every accessor of a case is handed the case's value after the
- * row and its key: `(row, key, value)`. A case's `match` narrows its entries
- * further, by that value.
+ * row and its key, and the path above the entry after that (#1831,
+ * {@link PlanAccessor}): `(row, key, value, above)`. A case's `match` narrows
+ * its entries further, by that value.
  *
  * @typeParam R - The entry type
  * @typeParam F - The variant field
@@ -5649,9 +5860,10 @@ export function createSeriesKinds<
         if (c.row !== false && typeof c.label !== "function") throw new Error(`${where}: case "${tag}": ${LANDING_LABEL}`);
         type Acc<T extends EastType> = PlanCaseAccessor<EastType, T, EastType, EastType> | undefined;
         // A case's accessor over the row and its key: the case's value read off the row as the accessor receives it — its
-        // node, where the rows nest more of themselves — and handed after them.
+        // node, where the rows nest more of themselves — and handed after them, then the path above the entry where it
+        // takes it (#1831).
         const over = <T extends EastType>(fn: Acc<T>) => fn === undefined ? undefined
-            : (row: ExprType<EastType>, key: ExprType<EastType>) => fn(row as never, key, caseValueOf(row, field, tag));
+            : overCase(fn as CaseFn, field, tag) as (row: ExprType<EastType>, key: ExprType<EastType>, above: ExprType<ArrayType<StringType>>) => SubtypeExprOrValue<T>;
         const cfg: AnyLandingConfig = {
             key: c.key ?? tag,
             title: c.title,

@@ -20,7 +20,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import {
-    ArrayType, DateTimeType, DictType, East, FloatType, NullType, OptionType, RecursiveType, SortedMap, SortedSet, StringType, StructType,
+    ArrayType, BooleanType, DateTimeType, DictType, East, FloatType, NullType, OptionType, RecursiveType, SortedMap, SortedSet, StringType, StructType,
     VariantType, compareFor, equalFor, none, printFor, some, variant, type ExprType, type ValueTypeOf,
 } from "@elaraai/east";
 import { Format, Slice } from "@elaraai/east-ui";
@@ -30,7 +30,7 @@ import {
 } from "@elaraai/e3-ui/internal";
 import { refusingPlatform } from "../refusing-platform.js";
 import * as ex from "../bind/data/data-nested.fixtures.js";
-import { entry, readings, type Row, type RowId } from "./plan-rows.fixtures.js";
+import { entry, readings, sameLabels, type Row, type RowId } from "./plan-rows.fixtures.js";
 
 // ── A print works, nested four deep ──────────────────────────────────────────
 
@@ -181,16 +181,17 @@ function refillOf(full: readonly Row[], wanted: readonly RowId[]): Refill {
 
 /**
  * The rows wanted made again: exactly they, each equal to the whole build's row
- * with its id, in the whole build's order.
+ * with its id, in the whole build's order — of the works' series, or of the
+ * series given.
  */
-function assertRefills(what: string, hidden: Hidden, pick: (full: readonly Row[]) => readonly RowId[]): void {
-    const full = applied(HALLS, hidden).flatMap((block) => block.rows);
+function assertRefills(what: string, hidden: Hidden, pick: (full: readonly Row[]) => readonly RowId[], built = { applied, refilled }): void {
+    const full = built.applied(HALLS, hidden).flatMap((block) => block.rows);
     const wanted = pick(full);
     assert.ok(wanted.length > 0, `${what}: some row wanted`);
     const keys = new Set(wanted.map((id) => printId(id)));
     const expected = full.filter((row) => keys.has(printId(row.id)));
     assert.equal(expected.length, keys.size, `${what}: every wanted row is one the whole build makes`);
-    const made = refilled(HALLS, hidden, refillOf(full, wanted));
+    const made = built.refilled(HALLS, hidden, refillOf(full, wanted));
     assert.deepEqual(made.map((row) => printId(row.id)), expected.map((row) => printId(row.id)), `${what}: exactly the rows wanted, in the build's order`);
     made.forEach((row, i) => assert.ok(sameRow(row, expected[i]!), `${what}: ${printId(row.id)} is the build's row`));
 }
@@ -277,6 +278,99 @@ describe("Some rows of a window made again (#1438)", () => {
             roots: new SortedSet([], compareFor(StringType)),
         };
         assert.equal(refilled(HALLS, hiding(), none).length, 0);
+    });
+});
+
+// ── Accessors that read the path above their entry (#1831) ───────────────────
+
+/**
+ * The works again, each nested series' accessors reading the path above its
+ * entry: a line's label and fold by its hall, a press's label, match and fold
+ * by its hall and line, a landing's — a kinds case's — and its steps' by the
+ * path down to them, and a landing's own series by the landing's. Each test
+ * reads the whole path, so one handed its own row's path, a key too many, would
+ * decide otherwise. Some are East functions, called as they declare: a hall's
+ * label of its row and key alone, the others taking the path.
+ */
+const PATHED = [Plan.series.group(Hall, {
+    key: "path_halls", title: "Halls", label: East.function([Hall, StringType], StringType, (_$, h) => h.name),
+    children: Plan.children("lines", [Plan.series.group(Line, {
+        key: "path_lines", title: "Lines",
+        label: East.function([Line, StringType, ArrayType(StringType)], StringType, (_$, l, _k, above) => East.str`${above.get(0n)} · ${l.name}`),
+        collapsed: (_l, _k, above) => above.stringJoin("/").notEqual("h1"),
+        children: Plan.children("rows", [Plan.series.group(Press, {
+            key: "path_presses", title: "Presses", label: (_p, code, above) => East.str`${above.stringJoin("/")}/${code}`,
+            match: East.function([Press, StringType, ArrayType(StringType)], BooleanType, (_$, _p, _code, above) =>
+                above.size().equal(2n).and(() => above.get(1n).notEqual("l2"))),
+            collapsed: (_p, _code, above) => above.stringJoin("/").equal("h2/l3"),
+            children: Plan.children("landing", [Plan.series.kinds(Landing, "what", {
+                press: {
+                    key: "path_press", title: "Press", row: false,
+                    children: Plan.children("steps", [Plan.series.resources(StepRow, {
+                        key: "path_press_steps", title: "Steps", keyType: StepKey, label: (_s, k, above) => East.str`${above.stringJoin("/")} · ${stepName(k)}`,
+                    })]),
+                },
+                shared: {
+                    key: "path_shared", title: "Store", label: (_l, k, _what, above) => East.str`${above.stringJoin("/")}/${k}`,
+                    match: (_l, _k, _what, above) => above.size().equal(3n).and(() => above.get(0n).equal("h2")),
+                    collapsed: East.function([Landing, StringType, NullType, ArrayType(StringType)], BooleanType, (_$, _l, _k, _what, above) => above.size().equal(3n)),
+                    series: [Plan.series.heat(Landing, {
+                        key: "path_store_load", title: "Store load", sub: (_l, _k, above) => some(East.print(above.size())),
+                        cells: Plan.heatCells(Plan.values("load", (v) => ({ value: some(v) }))),
+                    })],
+                    children: Plan.children("steps", [Plan.series.resources(StepRow, {
+                        key: "path_store_steps", title: "Steps", keyType: StepKey,
+                        label: East.function([StepRow, StepKey, ArrayType(StringType)], StringType, (_$, _s, k, above) => East.str`${above.stringJoin("/")} · ${stepName(k)}`),
+                        match: (_s, _k, above) => above.size().equal(4n).and(() => above.get(3n).equal("store")),
+                    })]),
+                },
+            })]),
+        })]),
+    })]),
+})] as unknown as PlanSeriesInput;
+const pathedRefill = seriesRefillFn(PATHED, Halls);
+assert.ok(pathedRefill !== undefined, "every series reading the path makes its rows alone");
+const sameFlags = equalFor(ArrayType(BooleanType));
+const printLabels = printFor(ArrayType(StringType));
+const PATHED_BUILT = {
+    applied: East.compile(seriesApplyFn(PATHED, Halls) as never, []) as unknown as (data: typeof HALLS, hidden: Hidden) => Block[],
+    refilled: East.compile(pathedRefill as never, []) as unknown as (data: typeof HALLS, hidden: Hidden, refill: Refill) => Row[],
+};
+
+describe("A row made again is handed the path above its entry, as the whole build's is (#1831)", () => {
+    test("the whole build reads the path at every depth: a line by its hall, a press by its hall and line, a landing and its steps by theirs", () => {
+        const full = PATHED_BUILT.applied(HALLS, hiding()).flatMap((block) => block.rows);
+        const rowOf = (id: RowId): Row => {
+            const row = full.find((one) => printId(one.id) === printId(id));
+            assert.ok(row !== undefined, `a row ${printId(id)}`);
+            return row;
+        };
+        const named = [entry("path_halls", "h1"), entry("path_lines", "h1", "l1"), entry("path_presses", "h1", "l1", "p1"), entry("path_shared", "h2", "l3", "p4", "store")]
+            .map((id) => rowOf(id).gutter.label);
+        assert.ok(sameLabels(named, ["Hall 1", "h1 · Line 1", "h1/l1/p1", "h2/l3/p4/store"]), printLabels(named));
+        assert.ok(sameFlags([rowOf(entry("path_lines", "h2", "l3")).collapsed, rowOf(entry("path_shared", "h2", "l3", "p4", "store")).collapsed], [true, true]));
+        assert.equal(rowsOfSeries(full, "path_presses", "h1", "l2").length, 0, "a press of l2 is left out by its line");
+        // The step rows beneath a landing not drawn name it, every one of them.
+        const steps = rowsOfSeries(full, "path_press_steps", "h1", "l1", "p1").map((id) => rowOf(id).gutter.label);
+        assert.ok(sameLabels(steps, ["h1/l1/p1/main · Intake · Board", "h1/l1/p1/main · Fold", "h1/l1/p1/main · Print"]), printLabels(steps));
+        assert.ok(equalFor(OptionType(StringType))(rowOf(entry("path_store_load", "h2", "l3", "p4", "store")).gutter.sub, some("3")),
+            "a landing's own series is handed the landing's path");
+        const store = rowsOfSeries(full, "path_store_steps", "h2").map((id) => rowOf(id).gutter.label);
+        assert.ok(sameLabels(store, ["h2/l3/p4/store · Intake · Board", "h2/l3/p4/store · Print"]), printLabels(store));
+    });
+
+    test("each row a refill makes is the build's: a nested row alone, a step row beneath a landing not drawn, a store's landing, its series and its steps", () => {
+        assertRefills("a line by its hall", hiding(), () => [entry("path_lines", "h2", "l3")], PATHED_BUILT);
+        assertRefills("a press kept by its line, alone", hiding(), () => [entry("path_presses", "h1", "l1", "p2")], PATHED_BUILT);
+        assertRefills("a press and its ancestors", hiding(), () => [
+            entry("path_halls", "h2"), entry("path_lines", "h2", "l3"), entry("path_presses", "h2", "l3", "p4"),
+        ], PATHED_BUILT);
+        assertRefills("a step row beneath a landing not drawn", hiding(), (full) => rowsOfSeries(full, "path_press_steps", "h1", "l1", "p1").slice(1, 2), PATHED_BUILT);
+        assertRefills("a store's landing, its series and its steps", hiding(), (full) => [
+            entry("path_shared", "h2", "l3", "p4", "store"), entry("path_store_load", "h2", "l3", "p4", "store"), ...rowsOfSeries(full, "path_store_steps", "h2"),
+        ], PATHED_BUILT);
+        assertRefills("every row", hiding(), (full) => full.map((row) => row.id), PATHED_BUILT);
+        assertRefills("every row, the landing's own series off", hiding("path_store_load"), (full) => full.map((row) => row.id), PATHED_BUILT);
     });
 });
 
