@@ -373,8 +373,11 @@ export interface PlanUnreadPlace {
 /** Options for {@link createPagingDriver}. */
 export interface PagingDriverOptions {
     /** One block's rows from one landed window, as the heights need them — its
-     *  skeleton, taken once per landing (#823). */
-    skeletonOf: (rows: readonly PlanRowValue[]) => WindowSkeleton;
+     *  skeleton, taken once per landing (#823) — with every block's rows that
+     *  read served: the row its top rows nest under, its section's header, is
+     *  among them, though the canvas holds it only once the first windows to
+     *  land are drawn. */
+    skeletonOf: (rows: readonly PlanRowValue[], read: readonly WindowRows[]) => WindowSkeleton;
     /** A skeleton's height under the CURRENT UI state — the body's own height
      *  arithmetic, so a band is exactly as tall as the rows it stands for. */
     heightOf: (sk: WindowSkeleton) => number;
@@ -918,11 +921,12 @@ export function createPagingDriver(options: PagingDriverOptions): PagingDriver {
     }
 
     /** Teach one block what one landed window of it draws at now. */
-    function observe(b: number, lane: Lane, w: number, rows: WindowRows): void {
+    function observe(b: number, lane: Lane, w: number, landed: WindowRead): void {
+        const rows = landed.blocks[b] ?? NO_ROWS;
         const read = readIdOf(rows);
         let held = lane.skeletons.get(w);
         if (held === undefined || held.read !== read) {
-            const sk = options.skeletonOf(rows);
+            const sk = options.skeletonOf(rows, landed.blocks);
             held = { read, sk, restPx: options.restHeightOf(sk), rows: rows.length };
             lane.skeletons.set(w, held);
             for (const key of sk.keys) located.set(key, { block: b, w });
@@ -985,7 +989,7 @@ export function createPagingDriver(options: PagingDriverOptions): PagingDriver {
             read.shape.forEach((s, b) => {
                 if (s.fixed && !fixedRows.has(b)) fixedRows.set(b, read.blocks[b] ?? NO_ROWS);
             });
-            for (const [b, lane] of lanes) observe(b, lane, w, read.blocks[b] ?? NO_ROWS);
+            for (const [b, lane] of lanes) observe(b, lane, w, read);
         }
         // ── A pin protects the jump target until it SETTLES ───────────────
         // It lands, or its read fails (#811) — and the canvas commits that

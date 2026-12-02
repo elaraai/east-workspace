@@ -777,8 +777,9 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         // Each landed window's height facts, once (#823) — the axis kind says
         // which rows draw as diagnostics.
         // A window's rows nesting under a row outside it — its block's section header — are a level under that
-        // row, which the canvas holds already but for the first window to land; it is then taken at the top.
-        skeletonOf: (rows) => windowSkeleton(rows, value?.axis.type, underOf),
+        // row, as the read that brought them places it: every window's read serves the header, so the first windows
+        // to land, read before the canvas holds it, measure as every other does.
+        skeletonOf: (rows, read) => windowSkeleton(rows, value?.axis.type, (parent) => underOf(parent, read)),
         // What the window's rows draw at NOW — the ledger follows the canvas's
         // collapse, grain, charts and expand focus, so a band that stands for
         // evicted rows is exactly as tall as they would draw.
@@ -973,9 +974,12 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
     }
 
     /** The depth of a window's row that nests under `parent`, a row outside the window: one under that row, as the
-     *  rows the canvas holds place it. */
-    function underOf(parent: RowKey): number {
-        return depthIn(parent, parentOfMap(rows())) + 1;
+     *  blocks of the window's read place it — never the rows the canvas holds, which lack it while the first windows
+     *  to land are measured. Asked once a window, as its skeleton is taken. */
+    function underOf(parent: RowKey, read: readonly (readonly PlanRowValue[])[]): number {
+        const parents = new Map<RowKey, RowKey>();
+        for (const block of read) for (const row of block) if (row.parent.type === "some") parents.set(row.key, row.parent.value);
+        return depthIn(parent, parents) + 1;
     }
 
     /** The canvas's rows — inline, or the resident paged ones. Read through

@@ -1553,6 +1553,37 @@ describe("one level at a time", () => {
         expect(asked).toEqual(["h1"]);
     });
 
+    test("the first windows to land, with the header their rows nest under a level down, measure those rows at their depths under it", () => {
+        // A bay's hall heads every window, a fixed block; under it the window's ten lines, a press and a step each.
+        const headers = [nestedRow("b1"), nestedRow("h1", "b1")];
+        const lines = (w: number) => Array.from({ length: 10 }, (_u, i) => [
+            nestedRow(`l${w}_${i}`, "h1"), nestedRow(`p${w}_${i}`, `l${w}_${i}`), nestedRow(`s${w}_${i}`, `p${w}_${i}`),
+        ]).flat();
+        const source = {
+            id: "levels-under-header",
+            page: (offset: bigint) => some({
+                rows: [
+                    { fixed: true, parent: none, charts: none, rows: headers },
+                    { fixed: false, parent: none, charts: none, rows: lines(Number(offset) / PLAN_PAGE_SIZE) },
+                ],
+                entries: [],
+            }),
+            total: () => some(BigInt(50 * PLAN_PAGE_SIZE)),
+            seek: none,
+        };
+        // Two levels open, as a remount restores them: the bay and the hall open, the lines folded.
+        const c = createPlanController({ grain: "resource", collapsed: [], restored: { collapse: [], charts: [], anchor: null, standing: 2 } });
+        const v = root([], { rows: variant("paged", source) });
+        c.setValue(v, v);
+        expect(foldedOf(c, "b1", "h1", "l0_0", "l1_0")).toEqual([false, false, true, true]);
+        // Windows 0–2, read as the canvas opened, leave with windows 3–28 into the head band: each as tall as its rows
+        // draw at that level, under the hall at its depth.
+        jump(c, 30);
+        const drawn = skeletonHeight(windowSkeleton(toCanvasRows(lines(0)), undefined, () => 2), restUi("resource", 2), false);
+        expect(drawn).toBe(10 * ROW_H);
+        expect(c.getSnapshot().paging.blocks[1]!.head!.px).toBe(29 * drawn);
+    });
+
     test("what a level leaves is kept, and a remount opens its rows to it; Collapse all and Expand all, as the last release kept them, restore as they did", () => {
         const writes: PlanPersisted[] = [];
         const { c } = show(root(DEEP), (p) => writes.push(p));
