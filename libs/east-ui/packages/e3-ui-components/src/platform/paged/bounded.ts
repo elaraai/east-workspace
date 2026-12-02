@@ -7,11 +7,13 @@
  * How a batch read too large for one request is asked (#1838): in near-equal
  * parts no larger than a bound, in the order asked, at most
  * {@link BATCH_IN_FLIGHT} of them in flight. A part the host's time limit cut
- * off is halved at once, its halves asked next, down to one item; one item
- * that is cut off alone is asked again after a gap, then a longer one, and the
- * third time fails the batch. A launch sends at most one request a part and
- * {@link BATCH_SPARE_REQUESTS} besides. What each part answers its sender keeps
- * as it lands, so a launch after a failure asks only what is still missing.
+ * off is halved at once, its halves asked next, down to one item, and the
+ * parts still to ask are split to the bound that timeout taught, so they do not
+ * time out each for itself; one item that is cut off alone is asked again after
+ * a gap, then a longer one, and the third time fails the batch. A launch takes
+ * {@link BATCH_TIMEOUTS} timeouts and no more. What each part answers its
+ * sender keeps as it lands, so a launch after a failure asks only what is
+ * still missing.
  *
  * Nothing here knows what a batch reads: a batch of key searches is asked
  * through it, and another kind of batch could be.
@@ -44,11 +46,22 @@ export const BATCH_BOUND_FLOOR = 64;
 export const BATCH_IN_FLIGHT = 2;
 
 /**
- * The requests a launch may send besides one a part, for the halves of the
- * parts that time out and the items asked again: past them the launch fails,
- * keeping what it holds, and sends no more.
+ * The timeouts a launch takes: at the last of them it sends nothing more and
+ * fails, keeping what it holds, once its other request in flight has settled.
+ * Splitting the parts still to ask spends none of them; a part halved, and an
+ * item asked again alone, each spend the timeout that sent them.
+ *
+ * @remarks
+ * Each timeout costs a whole time limit of the host's. With
+ * {@link BATCH_IN_FLIGHT} requests in flight, a launch whose every request
+ * times out waits out about four limits — some two minutes under a 30 s limit
+ * — and at most one limit more for the request still in flight as the last
+ * came back; one whose other request keeps answering, up to eight limits on
+ * the one that times out. Besides, an item asked alone waits its gaps
+ * ({@link LONE_GAPS_MS}). None of this grows with the items asked. Eight
+ * halvings take one part of {@link BATCH_BOUND} down to two items.
  */
-export const BATCH_SPARE_REQUESTS = 16;
+export const BATCH_TIMEOUTS = 8;
 
 /**
  * The gaps before one item that timed out, asked alone, is asked again, in
@@ -87,21 +100,21 @@ export function nearEqualParts(count: number, bound: number): Part[] {
 export class BoundedAskError extends Error {
     /**
      * @param reason - `lone`: one item, asked alone, timed out once more than
-     *   {@link LONE_GAPS_MS} asks it again; `budget`: the launch sent every
-     *   request it may ({@link BATCH_SPARE_REQUESTS})
-     * @param requests - The requests the launch sent
+     *   {@link LONE_GAPS_MS} asks it again; `budget`: the launch took every
+     *   timeout it takes ({@link BATCH_TIMEOUTS})
+     * @param timeouts - The timeouts the launch took
      * @param item - For `lone`, the item's position among those asked
      * @param cause - The last timeout
      */
     constructor(
         readonly reason: "lone" | "budget",
-        readonly requests: number,
+        readonly timeouts: number,
         readonly item: number | undefined,
         cause: unknown,
     ) {
         super(reason === "lone"
             ? `item ${item ?? 0} timed out ${LONE_GAPS_MS.length + 1} times, asked alone`
-            : `${requests} requests sent, the host timing out on them`, { cause });
+            : `timed out ${timeouts} times, the most a launch takes`, { cause });
         this.name = "BoundedAskError";
     }
 }
@@ -129,8 +142,11 @@ export interface BoundedAsk<T> {
     /**
      * Hears each part that timed out, by its size: what the source learns its
      * bound from ({@link LearnedBounds.timedOut}).
+     *
+     * @returns The bound the source holds now, which the parts still to ask
+     *   are split to
      */
-    onTimeout(size: number): void;
+    onTimeout(size: number): number;
     /**
      * Waits `ms` before one item is asked again alone, or rejects once the
      * signal aborts.
@@ -142,29 +158,30 @@ export interface BoundedAsk<T> {
  * Ask a batch's items in parts (#1838): near-equal parts of at most the bound,
  * in order, at most {@link BATCH_IN_FLIGHT} in flight. A part that times out is
  * halved, its halves going ahead of every part still to ask after it, so parts
- * are asked in the caller's order still; one item that times out alone keeps
- * its slot through a gap ({@link LONE_GAPS_MS}) and is asked again. A failure
- * that is no timeout starts nothing more. Once the signal aborts, nothing more
- * is started either.
+ * are asked in the caller's order still, and every part still to ask that is
+ * larger than the bound the source holds now is split to it, in its place —
+ * the parts in flight finish, or are halved as they time out; one item that
+ * times out alone keeps its slot through a gap ({@link LONE_GAPS_MS}) and is
+ * asked again. At its {@link BATCH_TIMEOUTS}th timeout the launch starts
+ * nothing more. A failure that is no timeout starts nothing more. Once the
+ * signal aborts, nothing more is started either.
  *
  * @param ask - The items, the bound, and how each part is asked
  * @returns Settles once every part has answered and been kept
  * @throws The first failure that is no timeout, once the parts in flight have
  *   settled — what they answered kept; a {@link BoundedAskError} for an item
- *   that timed out alone once too often, or for a launch past its budget; the
- *   abort's reason once the signal aborts
+ *   that timed out alone once too often, or for a launch that took every
+ *   timeout it takes; the abort's reason once the signal aborts
  */
 export function askBounded<T>(ask: BoundedAsk<T>): Promise<void> {
     const { items, signal } = ask;
     const queue = nearEqualParts(items.length, ask.bound);
-    const budget = queue.length + BATCH_SPARE_REQUESTS;
     /** How often each item asked alone has timed out, by its position. */
     const lone = new Map<number, number>();
-    let sent = 0;
+    let timeouts = 0;
     let active = 0;
     let stopped = false;
     let failure: unknown;
-    let lastTimeout: unknown;
     return new Promise<void>((resolve, reject) => {
         const stop = (err: unknown): void => {
             if (stopped) return;
@@ -181,20 +198,42 @@ export function askBounded<T>(ask: BoundedAsk<T>): Promise<void> {
                 queue.splice(at < 0 ? queue.length : at, 0, part);
             }
         };
-        /** A part timed out: halved, or one item asked again after its gap — its place held meanwhile. */
+        /**
+         * Split every part still to ask that is larger than `bound` to it, each in its place, so the order holds: a
+         * bound one timeout taught is never learned again by each part still queued, at a time limit apiece.
+         */
+        const splitTo = (bound: number): void => {
+            for (let at = queue.length - 1; at >= 0; at--) {
+                const { from, to } = queue[at]!;
+                if (to - from <= bound) continue;
+                queue.splice(at, 1, ...nearEqualParts(to - from, bound).map((part) => ({ from: from + part.from, to: from + part.to })));
+            }
+        };
+        /**
+         * A part timed out: the parts still to ask split to what the source learned, then the part halved, or one item
+         * asked again after its gap — its place held meanwhile; unless it was the launch's last timeout.
+         */
         const timedOut = async (part: Part, err: unknown): Promise<void> => {
-            lastTimeout = err;
             const size = part.to - part.from;
-            ask.onTimeout(size);
-            if (size > 1) {
-                const middle = part.from + Math.ceil(size / 2);
-                requeue({ from: part.from, to: middle }, { from: middle, to: part.to });
+            const bound = ask.onTimeout(size);
+            // Once the launch has stopped, a part in flight that times out still teaches the source; the launch asks
+            // nothing more, and takes it as no timeout of its own.
+            if (stopped) return;
+            timeouts += 1;
+            splitTo(bound);
+            const times = lone.get(part.from) ?? 0;
+            const gap = size === 1 ? LONE_GAPS_MS[times] : undefined;
+            if (size === 1 && gap === undefined) {
+                stop(new BoundedAskError("lone", timeouts, part.from, err));
                 return;
             }
-            const times = lone.get(part.from) ?? 0;
-            const gap = LONE_GAPS_MS[times];
+            if (timeouts >= BATCH_TIMEOUTS) {
+                stop(new BoundedAskError("budget", timeouts, undefined, err));
+                return;
+            }
             if (gap === undefined) {
-                stop(new BoundedAskError("lone", sent, part.from, err));
+                const middle = part.from + Math.ceil(size / 2);
+                requeue({ from: part.from, to: middle }, { from: middle, to: part.to });
                 return;
             }
             lone.set(part.from, times + 1);
@@ -224,13 +263,8 @@ export function askBounded<T>(ask: BoundedAsk<T>): Promise<void> {
                     stop(signal.reason);
                     break;
                 }
-                if (sent >= budget) {
-                    stop(new BoundedAskError("budget", sent, undefined, lastTimeout));
-                    break;
-                }
                 const part = queue.shift()!;
                 active += 1;
-                sent += 1;
                 void run(part);
             }
             if (active > 0) return;
@@ -293,9 +327,11 @@ export class LearnedBounds {
      *
      * @param source - The source's key
      * @param size - The part's size
+     * @returns The source's bound now
      */
-    timedOut(source: string, size: number): void {
+    timedOut(source: string, size: number): number {
         const halved = Math.max(BATCH_BOUND_FLOOR, Math.floor(size / 2));
         if (halved < this.of(source)) this.bounds.set(source, halved);
+        return this.of(source);
     }
 }

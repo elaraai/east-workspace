@@ -722,9 +722,12 @@ client hands back at once for these requests alone — is halved, its halves
 asked next, down to one search, which is asked again after 2 s, then 4 s
 (`LONE_GAPS_MS`), the third time failing the batch; and the source's bound
 drops to half that part for the runtime's life, never below 64
-(`BATCH_BOUND_FLOOR`) and never raised. A launch sends at most one request a
-part and 16 besides (`BATCH_SPARE_REQUESTS`), past which it fails and sends no
-more; any other failure the client retries as it retries every read. A failed
+(`BATCH_BOUND_FLOOR`) and never raised, and the launch's parts still queued
+are split to it at once, so only the parts in flight as a timeout comes back
+time out with it. A launch takes 8 timeouts (`BATCH_TIMEOUTS`), splitting
+spending none — about four of the host's limits with two in flight, some two
+minutes at 30 s — at which it fails and sends no more; any other failure the
+client retries as it retries every read. A failed
 batch keeps what it holds, so its next launch asks only the rest, and an abort
 starts none of the parts still to ask. The splitting is one helper
 (`paged/bounded.ts`), knowing nothing of what a batch reads. Record

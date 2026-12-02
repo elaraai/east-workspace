@@ -74,7 +74,8 @@
  * does, bounded with them. A batch of more key searches than
  * {@link BATCH_BOUND} is asked in near-equal parts, at most
  * {@link BATCH_IN_FLIGHT} in flight, a part the host's time limit cuts off
- * halved, and the source's bound learned from it (#1838): its channel keeps
+ * halved, and the source's bound learned from it, which the parts still to
+ * ask are split to at once (#1838): its channel keeps
  * each part's answers as they land, and re-fires its readers once, when the
  * last has. What it answers serves the single reads too: each
  * search's bounds are held at the revision — the last
@@ -153,7 +154,7 @@ export { pagedRevisionKey, pagedWindowKey, pagedTotalKey, pagedSeekKey, pagedBat
 export { MAX_WITHIN_KEYS, MAX_HELD_PLACEMENTS } from "./paged/state.js";
 export { type PagedLandingFrame, MAX_RETAINED_WINDOWS, MAX_RETAINED_CUTS, CUTS_BETWEEN_LOOKS } from "./paged/channels.js";
 export { type PagedRuntimeProbe, setPagedRuntimeProbe } from "./paged/reads.js";
-export { BATCH_BOUND, BATCH_BOUND_FLOOR, BATCH_IN_FLIGHT, BATCH_SPARE_REQUESTS, LONE_GAPS_MS } from "./paged/bounded.js";
+export { BATCH_BOUND, BATCH_BOUND_FLOOR, BATCH_IN_FLIGHT, BATCH_TIMEOUTS, LONE_GAPS_MS } from "./paged/bounded.js";
 
 /** The decoded descriptor arguments as a selector. */
 function toSelector(indexArg: unknown, joinArg: unknown): PagedSelector {

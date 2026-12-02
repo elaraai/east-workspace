@@ -52,7 +52,7 @@ import { noise } from "../src/noise.test-utils.js";
 import {
     BATCH_BOUND,
     BATCH_IN_FLIGHT,
-    BATCH_SPARE_REQUESTS,
+    BATCH_TIMEOUTS,
     CUTS_BETWEEN_LOOKS,
     LONE_GAPS_MS,
     MAX_HELD_PLACEMENTS,
@@ -2298,7 +2298,7 @@ describe("PagedRuntime — a batch of more searches than one request asks (#1838
         reader.leave();
     });
 
-    test("a part the host's time limit cuts off is halved at once, its halves asked before the parts after it; no search answered is asked again; the source's bound drops to half the part, and its next batch starts from it", async () => {
+    test("a part the host's time limit cuts off is halved at once, its halves asked before the parts after it, and the parts still to ask are split to the bound it taught, never cut off each for itself; no search answered is asked again; the source's next batch starts from that bound", async () => {
         const { R1, runtime, source } = await counted(new PagedRuntime());
         const answers = h.e3.answers(finds("inputs.preview_counts"));
         h.e3.fail((request) => finds("inputs.preview_counts")(request) && request.searches.length > 200, TIMED_OUT);
@@ -2307,18 +2307,18 @@ describe("PagedRuntime — a batch of more searches than one request asks (#1838
         runtime.seekAll(source, queries);
         await h.settle();
         assert.deepEqual(runtime.seekAll(source, queries), some(answersOf(count, 0, R1)));
-        assert.deepEqual(sizes(), [342, 342, 171, 171, 171, 171, 341, 171, 170],
-            "the first two parts cut off and halved, their halves asked before the third, which is halved in turn");
-        assert.deepEqual(answers.filter((answer) => answer.status === 503).map((answer) => answer.request.searches.length), [342, 342, 341],
-            "each part cut off once: the client never asked one again");
+        assert.deepEqual(sizes(), [342, 342, 171, 171, 171, 171, 171, 170],
+            "the first two parts cut off and halved, their halves asked before the third, which the first timeout split to 171 before it was sent");
+        assert.deepEqual(answers.filter((answer) => answer.status === 503).map((answer) => answer.request.searches.length), [342, 342],
+            "only the parts in flight as the first timeout came back are cut off, each once: the client never asked one again");
         const answered = answers.filter((answer) => answer.status === 200).flatMap((answer) => answer.request.searches);
         assert.equal(answered.length, count, "every search answered once");
         assert.equal(new Set(answered.map((search) => ("key" in search ? search.key : ""))).size, count, "none answered is asked again");
-        // Half the smallest part cut off: 170. The next batch of the source asks no more than that a request.
+        // Half a part cut off: 171. The next batch of the source asks no more than that a request.
         const next = searchesOf(400, 2_000);
         runtime.seekAll(source, next);
         await h.settle();
-        assert.deepEqual(sizes().slice(9), [134, 133, 133], "400 searches at 170 a request at most");
+        assert.deepEqual(sizes().slice(8), [134, 133, 133], "400 searches at 171 a request at most");
         assert.deepEqual(runtime.seekAll(source, next), some(answersOf(400, 2_000, R1)));
     });
 
@@ -2390,18 +2390,23 @@ describe("PagedRuntime — a batch of more searches than one request asks (#1838
         assert.deepEqual(runtime.seekAll(source, queries), some(answersOf(4, 0, R1)));
     });
 
-    test("a launch that would send more than one request a part and sixteen besides fails, sending no more, and keeps what was answered: the next asks only the rest", async () => {
+    test("a launch the host has timed out eight times fails, sending no more, and keeps what was answered: the next asks only the rest", async () => {
         const { R1, runtime, source } = await counted(new GapRuntime());
         const answers = h.e3.answers(finds("inputs.preview_counts"));
+        // Fifteen parts would time out before every search is answered: 64, its two halves, their four, and their eight.
         const recover = h.e3.fail((request) => finds("inputs.preview_counts")(request) && request.searches.length > 4, TIMED_OUT);
         const queries = searchesOf(64);
         runtime.seekAll(source, queries);
         await h.settle();
-        assert.equal(asked().length, 1 + BATCH_SPARE_REQUESTS, "one part, and sixteen requests besides");
         assert.throws(() => runtime.seekAll(source, queries),
-            /: Data\.bindPaged: inputs\.preview_counts: timed_out: 64 key searches took 17 requests, the server timing out on them, and no more are sent: what was answered is kept, and the rest is asked again after the retry gap, or at Retry\.$/);
+            /: Data\.bindPaged: inputs\.preview_counts: timed_out: the server timed out 8 times on 64 key searches, the most one read takes, and no more are sent: what was answered is kept, and the rest is asked again after the retry gap, or at Retry\.$/);
+        const sent = asked().length;
+        const cutOff = answers.filter((answer) => answer.status === 503).length;
+        assert.ok(cutOff >= BATCH_TIMEOUTS && cutOff <= BATCH_TIMEOUTS + BATCH_IN_FLIGHT - 1,
+            `${cutOff} requests cut off: the eight the launch took, and at most the one other in flight as the last came back`);
+        assert.equal(answers.length, sent, "every request sent was answered: none still waits");
         await h.settle();
-        assert.equal(asked().length, 1 + BATCH_SPARE_REQUESTS, "and no more sent");
+        assert.equal(asked().length, sent, "and no more sent");
         const answered = new Set(answers.filter((answer) => answer.status === 200).flatMap((answer) => answer.request.searches)
             .map((search) => ("key" in search ? search.key : "")));
         assert.ok(answered.size > 0, "some parts were answered before the budget was spent");
@@ -2409,7 +2414,7 @@ describe("PagedRuntime — a batch of more searches than one request asks (#1838
         runtime.clockMs = 5_000;
         runtime.seekAll(source, queries);
         await h.settle();
-        assert.deepEqual(asked().slice(1 + BATCH_SPARE_REQUESTS).flatMap((request) => request.searches),
+        assert.deepEqual(asked().slice(sent).flatMap((request) => request.searches),
             queries.filter((query) => !("key" in query && answered.has(query.key))), "only what was not answered");
         assert.deepEqual(runtime.seekAll(source, queries), some(answersOf(64, 0, R1)));
     });
