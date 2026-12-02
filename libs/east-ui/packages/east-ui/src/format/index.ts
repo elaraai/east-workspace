@@ -6,9 +6,11 @@
 import {
     type ExprType,
     type SubtypeExprOrValue,
+    type ValueTypeOf,
     East,
     IntegerType,
     StringType,
+    isValueOf,
     lessFor,
     printFor,
     variant,
@@ -111,6 +113,17 @@ const integerLess = lessFor(IntegerType);
 const printInteger = printFor(IntegerType);
 
 /**
+ * Whether fraction digits are written as a number, known as the format is built — an Integer value, as East tells
+ * one — rather than given by an expression, known only as the page runs, or left out.
+ *
+ * @param digits - The count as written, if given
+ * @returns Whether it is an Integer value
+ */
+function writtenAsNumber(digits: SubtypeExprOrValue<IntegerType> | undefined): digits is ValueTypeOf<IntegerType> {
+    return isValueOf(digits, IntegerType);
+}
+
+/**
  * Refuses fraction digits written as numbers that `Intl.NumberFormat` takes none of, as the format is built
  * (east-workspace#1860): a count outside 0 to 100, or a minimum past its maximum. Digits an expression gives are known
  * only as the page runs, and pass as they come: the renderer holds those to what `Intl.NumberFormat` takes.
@@ -126,13 +139,13 @@ function checkFractionDigits(
     maximum: SubtypeExprOrValue<IntegerType> | undefined,
 ): void {
     const checkCount = (name: string, digits: SubtypeExprOrValue<IntegerType> | undefined): void => {
-        if (typeof digits === "bigint" && (integerLess(digits, FEWEST_FRACTION_DIGITS) || integerLess(MOST_FRACTION_DIGITS, digits))) {
+        if (writtenAsNumber(digits) && (integerLess(digits, FEWEST_FRACTION_DIGITS) || integerLess(MOST_FRACTION_DIGITS, digits))) {
             throw new Error(`${subject} has ${name} ${printInteger(digits)} — a format's fraction digits run from 0 to 100, as Intl.NumberFormat takes them`);
         }
     };
     checkCount("minimumFractionDigits", minimum);
     checkCount("maximumFractionDigits", maximum);
-    if (typeof minimum === "bigint" && typeof maximum === "bigint" && integerLess(maximum, minimum)) {
+    if (writtenAsNumber(minimum) && writtenAsNumber(maximum) && integerLess(maximum, minimum)) {
         throw new Error(`${subject} has minimumFractionDigits ${printInteger(minimum)} and maximumFractionDigits ${printInteger(maximum)} — its fraction digits run from its minimum to a maximum at or past it`);
     }
 }
