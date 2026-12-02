@@ -985,9 +985,28 @@ function keySearchValue(search: DatasetKeySearch): DatasetKeySearchValue {
   };
 }
 
+/**
+ * A whole number a batch's body carries — a run's row or count, a placement's
+ * offset or limit — as the Integer it is written as.
+ *
+ * @param n - The number
+ * @param what - What it is, for the refusal
+ * @returns It, as an Integer
+ * @throws {ApiError} `bad_request` when it is not a whole number, zero or
+ *   more, before anything is encoded or sent: no row, count or window is
+ *   fractional or negative, and `BigInt` would throw a `RangeError` of its own
+ *   for a fraction
+ */
+function wholeCount(n: number, what: string): bigint {
+  if (!Number.isSafeInteger(n) || n < 0) {
+    throw new ApiError('bad_request', `${what} must be a whole number, zero or more: got ${n}`);
+  }
+  return BigInt(n);
+}
+
 /** Runs, `[row, count]`, as a batch's body carries them. */
 function runValues(runs: readonly (readonly [number, number])[]): DatasetRun[] {
-  return runs.map(([row, count]) => ({ row: BigInt(row), count: BigInt(count) }));
+  return runs.map(([row, count], i) => ({ row: wholeCount(row, `run ${i}'s row`), count: wholeCount(count, `run ${i}'s count`) }));
 }
 
 /** A dataset's URL with its batch read's query. */
@@ -1351,8 +1370,8 @@ export async function datasetPlace(
   const response = await postRead(batchUrl(url, repo, workspace, path, params), encodePlace({
     index: query.index,
     runs: runValues(query.runs),
-    offset: query.offset !== undefined ? some(BigInt(query.offset)) : none,
-    limit: query.limit !== undefined ? some(BigInt(query.limit)) : none,
+    offset: query.offset !== undefined ? some(wholeCount(query.offset, 'the placement\'s offset')) : none,
+    limit: query.limit !== undefined ? some(wholeCount(query.limit, 'the placement\'s limit')) : none,
   }), options);
   const body = decodePlacement(new Uint8Array(await response.arrayBuffer()));
   const intHeader = (name: string): number => Number(response.headers.get(name) ?? '0');

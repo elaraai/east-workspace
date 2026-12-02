@@ -269,6 +269,38 @@ describe('a batch read refused past its server\'s deadline (#1836)', () => {
   });
 });
 
+describe('a batch read\'s whole numbers, checked before it is sent', () => {
+  it('refuses a fractional or negative run, offset or limit as bad_request, sending nothing', async () => {
+    let sent = 0;
+    const options: RequestOptions = {
+      token: null,
+      fetch: (async () => {
+        sent++;
+        throw new Error('nothing is sent');
+      }) as typeof globalThis.fetch,
+    };
+    const refused: [string, () => Promise<unknown>][] = [
+      ['a run\'s fractional row', () => datasetGetRuns(BASE, 'r', 'ws', lookupPath, { runs: [[0.5, 1]], hash: HASH }, options)],
+      ['a run\'s negative count', () => datasetGetRuns(BASE, 'r', 'ws', lookupPath, { runs: [[0, 10], [20, -1]], hash: HASH }, options)],
+      ['a keysOf run', () => datasetGetRows(BASE, 'r', 'ws', lookupPath,
+        { keysOf: { path: lookupPath, index: 'by_due', runs: [[1, 2.5]], hash: HASH }, hash: HASH }, options)],
+      ['a membership read\'s run', () => datasetWithin(BASE, 'r', 'ws', lookupPath, { index: 'by_due', runs: [[-1, 1]], keys: [], hash: HASH }, options)],
+      ['a placement\'s run', () => datasetPlace(BASE, 'r', 'ws', lookupPath, { index: 'by_due', runs: [[Number.NaN, 1]], hash: HASH }, options)],
+      ['a placement\'s offset', () => datasetPlace(BASE, 'r', 'ws', lookupPath, { index: 'by_due', runs: [[0, 10]], offset: 1.5, hash: HASH }, options)],
+      ['a placement\'s limit', () => datasetPlace(BASE, 'r', 'ws', lookupPath, { index: 'by_due', runs: [[0, 10]], limit: -3, hash: HASH }, options)],
+    ];
+    for (const [what, read] of refused) {
+      await assert.rejects(read(), (err: unknown) => {
+        assert.ok(err instanceof ApiError, `${what}: expected ApiError, got ${String(err)}`);
+        assert.equal(err.code, 'bad_request', what);
+        assert.match(String(err.details), /must be a whole number, zero or more: got /, what);
+        return true;
+      });
+    }
+    assert.equal(sent, 0, 'nothing was sent');
+  });
+});
+
 /** A collection of `type` holding `elements` (a Dict's pairs), as a server
  *  stores it: every object by its hash, the manifest's own among them. */
 function storedElements<T extends EastType>(
