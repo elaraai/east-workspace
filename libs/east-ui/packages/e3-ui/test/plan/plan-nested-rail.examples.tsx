@@ -17,7 +17,7 @@
  * @packageDocumentation
  */
 
-import { DateTimeType, DictType, East, FloatType, IntegerType, SetType, StringType, StructType, example, some, variant } from "@elaraai/east";
+import { DateTimeType, DictType, East, FloatType, IntegerType, SetType, StringType, StructType, example, some } from "@elaraai/east";
 import { Box, Reactive, Slice, UIComponentType } from "@elaraai/east-ui";
 import { Data, Plan } from "@elaraai/e3-ui";
 import e3 from "@elaraai/e3";
@@ -77,19 +77,11 @@ export const planRailHalls = e3.record("plan_rail_halls", RailHalls, {
         // The halls by name: the rail's order.
         plan_rail_halls_by_name: index.on(["name"]),
         // A hall under each of its lines' keys: the rail's `line`.
-        plan_rail_halls_by_line: index.keys(East.function([StringType, RailHall], SetType(StructType({ line: StringType })), ($, _key, hall) => {
-            const lines = $.let(new Set<{ line: string }>(), SetType(StructType({ line: StringType })));
-            $.for(hall.lines, ($2, _line, line) => { $2(lines.insert({ line })); });
-            return lines;
-        })),
+        plan_rail_halls_by_line: index.keys(East.function([StringType, RailHall], SetType(StructType({ line: StringType })),
+            (_$, _key, hall) => hall.lines.toSet((_$2, _line, line) => ({ line })))),
         // A hall under each of its presses' keys: the rail's `press`.
-        plan_rail_halls_by_press: index.keys(East.function([StringType, RailHall], SetType(StructType({ press: StringType })), ($, _key, hall) => {
-            const presses = $.let(new Set<{ press: string }>(), SetType(StructType({ press: StringType })));
-            $.for(hall.lines, ($2, line) => {
-                $2.for(line.presses, ($3, _press, press) => { $3(presses.insert({ press })); });
-            });
-            return presses;
-        })),
+        plan_rail_halls_by_press: index.keys(East.function([StringType, RailHall], SetType(StructType({ press: StringType })),
+            (_$, _key, hall) => hall.lines.flattenToSet((_$2, line) => line.presses.toSet((_$3, _press, press) => ({ press }))))),
         // Each press's load a day at a time, its totals by the month.
         plan_rail_halls_in_time: index.nestedSeries({
             collections: { lines: index.nestedSeries.rows({ presses: index.nestedSeries.rows({ load: index.nestedSeries.values() }) }) },
@@ -98,17 +90,6 @@ export const planRailHalls = e3.record("plan_rail_halls", RailHalls, {
         }),
     }),
 });
-
-/** What a planner keeps pinned: presses, by key, and a note beside them. */
-export const RailPinned = StructType({ presses: SetType(StringType), note: StringType });
-
-/**
- * What a planner keeps pinned: a value a page binds whole beside the rail,
- * whose presses a series' `match` may read as the rail's choices are read —
- * what the renderer's tests write under a Plan to see a `match` that moved
- * drawn, and a note that moves nothing the series read (east-workspace#1865).
- */
-export const planRailPinned = e3.input("plan_rail_pinned", RailPinned, variant("value", { presses: new Set(["P-1.1.1"]), note: "" }));
 
 /**
  * A rail that narrows nested rows (#1830): the halls narrowed by a line or a
@@ -140,7 +121,9 @@ export const planNestedRail = example({
                 },
             }));
             // The rail's choices, read in the page's own block: each field's keys, as the rail writes them (`.east` text).
-            // Reading them builds the Plan again at each choice.
+            // A line and a press are Set fields — a hall holds several of each (`index.keys`) — so the rail takes one
+            // exact value of either, and never a range or a prefix, which the Slice refuses on a Set field: those arms
+            // narrow nothing. Reading them builds the Plan again at each choice.
             const where = $.const(slice.sources.rows.read().where);
             const noKeys = $.const(new Set<string>(), SetType(StringType));
             const lines = $.const(where.tryGet("line").match({

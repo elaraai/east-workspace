@@ -249,6 +249,10 @@ the page says so (#1830): it reads the rail's choices in its own block —
 `slice.sources.rows.read().where`, each field's values the `.east` texts the
 rail writes, parsed into a set bound with `$.const` — and hands them to the
 nested series' `match` (`planNestedRail`, `test/plan/plan-nested-rail.examples.tsx`).
+A field naming a nested row is a Set field — a hall holds several lines, so
+the halls are filed under each (`index.keys`) — and the rail narrows a Set
+field by one exact value: it offers no prefix or range there, and the Slice
+refuses one, so `values` is the one choice the page reads.
 It costs a build of the Plan at each choice: the block reads the rail's state,
 so it runs again and the payload is decoded and compiled again — what a
 builder's own block never does (#1354) — while the canvas reads the narrowed

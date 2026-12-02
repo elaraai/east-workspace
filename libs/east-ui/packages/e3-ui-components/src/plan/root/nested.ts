@@ -1711,19 +1711,22 @@ interface DrawnSeam {
  * value the page's block read drew with the first payload's function however that value moved. The very seam held is
  * kept while the latest is equivalent to it — a page evaluated again over the same values hands a seam decoded anew,
  * the same by East's equivalence — so every window made stands; a seam whose functions differ is the next, its count
- * one more, and each window is made again with it.
+ * one more, and each window is made again with it. The seam held is the one the last render committed drew with, set
+ * as that render commits: a render React throws away moves nothing, so the next is never compared with a seam no window
+ * was drawn with.
  *
  * @param seam - The latest root's seam; `undefined` for a root reading no nested series index
  * @returns The seam held, and its count
  */
 function useDrawnSeam(seam: PlanNestedValue | undefined): DrawnSeam {
-    const held = useRef<DrawnSeam>({ seam, count: 0 });
-    return useMemo(() => {
-        const was = held.current;
+    const committed = useRef<DrawnSeam>({ seam, count: 0 });
+    const drawn = useMemo(() => {
+        const was = committed.current;
         if (Object.is(was.seam, seam) || (was.seam !== undefined && seam !== undefined && seamEquivalent(was.seam, seam))) return was;
-        held.current = { seam, count: was.count + 1 };
-        return held.current;
+        return { seam, count: was.count + 1 };
     }, [seam]);
+    useLayoutEffect(() => { committed.current = drawn; }, [drawn]);
+    return drawn;
 }
 
 const printInteger = printFor(IntegerType);

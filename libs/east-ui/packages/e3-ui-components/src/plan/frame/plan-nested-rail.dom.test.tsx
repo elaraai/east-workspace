@@ -11,7 +11,10 @@
  * presses' `match`: a line chosen draws its hall, the line and its presses; a
  * press chosen, its hall, its line and the press; cleared, every row, folded as
  * it was — and nothing else is drawn between. Each choice builds the Plan
- * again, which the test counts beside the requests it makes.
+ * again, once, which the test counts beside the requests it makes. A line and
+ * a press are Set fields: the rail takes one exact value of either, and refuses
+ * a prefix, a range or two values, so the page's block reads their `values`
+ * alone.
  *
  * And the two sides of #1865, the windows drawn with the latest root's seam:
  * a `match` that moved is drawn — a page whose `match` reads presses an input
@@ -21,24 +24,27 @@
 
 import { describe, test, expect, onTestFinished } from "vitest";
 import { fireEvent, waitFor } from "@testing-library/react";
-import { East, SortedMap, StringType, compareFor, decodeBeast2For, encodeBeast2For, none, printFor, some, variant } from "@elaraai/east";
+import { East, SortedMap, StringType, compareFor, decodeBeast2For, encodeBeast2For, equalFor, none, printFor, some, variant } from "@elaraai/east";
 import { Reactive, RecordSliceStateType, Slice, UIComponentType } from "@elaraai/east-ui/internal";
 import { getStore } from "@elaraai/east-ui-components/internal";
 import { Data, Plan } from "@elaraai/e3-ui/internal";
 import * as ex from "@elaraai/e3-ui/examples/plan/plan-nested-rail";
+import * as fx from "@elaraai/e3-ui/fixtures/plan/plan-nested-rail";
 import { evaluateAgain, evaluatesAgain } from "../../e3-web-mount.test-utils.js";
 import { boundFrame } from "../../sheet/frame.test-utils.js";
 import { countBuilds } from "../../shared/builds.test-utils.js";
 import { rowKeyOf, type PlanRowId } from "../model.js";
+import { bindRail } from "../rail.test-utils.js";
 import { setNestedPagedProbe, type PlanNestedPaged } from "../root/nested.js";
 import { act, entry, planHarness, programOf, settle, slot } from "./harness.test-utils.js";
 
-const h = planHarness({ "plan/plan-nested-rail": ex });
+const h = planHarness({ "plan/plan-nested-rail": ex, "plan/plan-nested-rail.fixtures": fx });
 evaluatesAgain();
 
 /** The halls' record, as e3's requests name it. */
 const HALLS = "records.plan_rail_halls";
 const text = printFor(StringType);
+const stringEqual = equalFor(StringType);
 const decodeState = decodeBeast2For(RecordSliceStateType);
 const encodeState = encodeBeast2For(RecordSliceStateType);
 
@@ -94,9 +100,12 @@ describe("a rail that narrows nested rows, read in the page's block (#1830)", ()
             const observer = new MutationObserver(() => { const now = drawn(c); if (seen.at(-1) !== now) seen.push(now); });
             observer.observe(slot(c, "main")!, { subtree: true, childList: true, attributes: true });
             const where = new SortedMap(field === undefined ? [] : [[field, variant("values", [text(value!)])] as const], compareFor(StringType));
-            await act(async () => { getStore().write(KEY, encodeState({ ...decodeState(getStore().read(KEY)!), preset: none, where } as never)); });
-            await settle();
-            observer.disconnect();
+            try {
+                await act(async () => { getStore().write(KEY, encodeState({ ...decodeState(getStore().read(KEY)!), preset: none, where } as never)); });
+                await settle();
+            } finally {
+                observer.disconnect();
+            }
             const final = drawn(c);
             return {
                 final,
@@ -117,14 +126,38 @@ describe("a rail that narrows nested rows, read in the page's block (#1830)", ()
         expect(band(c, "H-1")!.getAttribute("aria-expanded")).toBe("false");
         // Each choice drew the rows it ends on, and nothing else on the way.
         expect([line.between, press.between, cleared.between]).toEqual([[], [], []]);
-        // What each choice cost: the page's block ran again and the Plan's payload was decoded again, and the rows source
-        // read what the narrowing asks.
-        for (const [name, step] of Object.entries({ line, press, cleared })) {
-            expect(step.runs, `${name}: the page's block runs again`).toBeGreaterThan(0);
-            expect(step.decodes, `${name}: the payload is decoded again`).toBeGreaterThan(0);
+        // What each choice cost: the page's block run again once and the Plan's payload decoded again once; the rows source
+        // read through the chosen field's index — its runs found, then a page of them — and, cleared, the rows it held.
+        expect(Object.fromEntries(Object.entries({ line, press, cleared }).map(([name, step]) =>
+            [name, { runs: step.runs, decodes: step.decodes, requests: step.requests }]))).toEqual({
+            line: { runs: 1, decodes: 1, requests: ["find plan_rail_halls_by_line", "page plan_rail_halls_by_line"] },
+            press: { runs: 1, decodes: 1, requests: ["find plan_rail_halls_by_press", "page plan_rail_halls_by_press"] },
+            cleared: { runs: 1, decodes: 1, requests: [] },
+        });
+    }, 600_000);
+
+    test("a line and a press are Set fields: the rail takes one exact value of either, and refuses a prefix, a range and two values", async () => {
+        const rail = await bindRail(() => Slice.bindRecords("spec.planNestedRail.choices", {
+            rows: {
+                source: Data.bindPaged(ex.planRailHalls, {
+                    indexes: ["plan_rail_halls_by_name", "plan_rail_halls_by_line", "plan_rail_halls_by_press", "plan_rail_halls_in_time"],
+                }),
+                fields: { name: { label: "Hall" }, line: { label: "Line" }, press: { label: "Press" } }, search: ["name", "line", "press"],
+            },
+        }), ["fields"]);
+        const part = rail.part("rows");
+        for (const [field, value] of [["line", "L-2.1"], ["press", "P-3.2.2"]] as const) {
+            const config = part.config.fields.find((f) => stringEqual(f.fieldId, field))!;
+            // Its editor offers no prefix ("All starting with …") and no range, and takes one value.
+            expect({ set: config.set, multiple: config.multiple, kind: config.kind }).toEqual({ set: true, multiple: false, kind: "string" });
+            expect(() => part.prefix(field, value.slice(0, 3))).toThrow("Choose an exact value for this field");
+            expect(() => part.range(field, text("A"), text("Z"))).toThrow("This field does not support a range");
+            expect(() => part.choose(field, [text(value), text("L-1.1")])).toThrow("Choose one value");
         }
-        process.stdout.write(`\n### nested rail choices: ${JSON.stringify(Object.fromEntries(Object.entries({ line, press, cleared }).map(([name, step]) =>
-            [name, { runs: step.runs, decodes: step.decodes, requests: step.requests }])))}\n`);
+        // The hall's name, a plain String, takes a prefix: it narrows the halls alone, as the page means it to.
+        part.prefix("name", "Hall");
+        const chosen = part.read().where.get("name");
+        expect(chosen?.type === "prefix" && stringEqual(chosen.value, "Hall")).toBe(true);
     }, 600_000);
 });
 
@@ -144,7 +177,7 @@ const pinned = { fn: East.function([], UIComponentType, (_$) => Reactive.Root(Ea
             fields: { name: { label: "Hall" } }, search: ["name"],
         },
     }));
-    const pins = $.let(Data.bind(ex.planRailPinned));
+    const pins = $.let(Data.bind(fx.planRailPinned));
     const pin = $.const(pins.read());
     // The presses alone are what the series read: the note moves no function of theirs.
     const presses = $.const(pin.presses);
@@ -182,7 +215,7 @@ describe("the windows of rows read lean are drawn with the latest root's seam (#
         await settle();
         await waitFor(() => expect(drawn(c)).toBe("H-1 L-1.1 P-1.1.1 H-2 H-3"), { timeout: 120_000 });
         const windows = handed();
-        await h.write(ex.planRailPinned, { presses: new Set(["P-2.2.3"]), note: "" });
+        await h.write(fx.planRailPinned, { presses: new Set(["P-2.2.3"]), note: "" });
         await settle();
         await waitFor(() => expect(drawn(c)).toBe("H-1 H-2 L-2.2 P-2.2.3 H-3"), { timeout: 60_000 });
         expect(windows.map((window) => window.how)).toContain("whole");
@@ -200,7 +233,7 @@ describe("the windows of rows read lean are drawn with the latest root's seam (#
         await settle();
         // The note alone written: the page's block runs again and its payload, whose footer moved, is decoded anew —
         // every function in it made anew, the series' the same.
-        await h.write(ex.planRailPinned, { presses: new Set(["P-1.1.1"]), note: "Week 41" });
+        await h.write(fx.planRailPinned, { presses: new Set(["P-1.1.1"]), note: "Week 41" });
         await settle();
         await waitFor(() => expect(slot(c, "footer")!.textContent).toContain("Week 41"), { timeout: 60_000 });
         expect(windows.filter((window) => window.how === "whole").map((window) => window.offset)).toEqual([]);
