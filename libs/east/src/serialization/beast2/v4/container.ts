@@ -660,6 +660,36 @@ function decodersForTypeTable(typeTable: EastTypeValue[]): TableDecoders {
   return entry;
 }
 
+/**
+ * An Array's or a Set's row type, built only when a limit's refusal names it.
+ *
+ * Built here, apart from the table's loop, so that the loop's own variables
+ * are captured by no closure: a variable a closure captures lives in a context
+ * V8 makes for each pass through its block, which an unlimited decode would
+ * pay for on every row.
+ *
+ * @param kind - the row's kind
+ * @param typeTable - the blob's type table
+ * @param elem - its element's entry
+ * @returns the row's type, when called
+ */
+function lazyRowType(kind: "Array" | "Set", typeTable: EastTypeValue[], elem: number): () => EastTypeValue {
+  return () => variant(kind, typeTable[elem]!) as EastTypeValue;
+}
+
+/**
+ * A Dict's row type, built only when a limit's refusal names it, as
+ * {@link lazyRowType} builds an Array's.
+ *
+ * @param typeTable - the blob's type table
+ * @param key - its key's entry
+ * @param value - its value's entry
+ * @returns the row's type, when called
+ */
+function lazyDictRowType(typeTable: EastTypeValue[], key: number, value: number): () => EastTypeValue {
+  return () => variant("Dict", { key: typeTable[key]!, value: typeTable[value]! }) as EastTypeValue;
+}
+
 function readMutableValueTableSection(reader: BufferReader, ctx: DecodeContext): void {
   const sectionByteLength = reader.readVarint();
   const sectionEnd = reader.offset + sectionByteLength;
@@ -693,7 +723,7 @@ function readMutableValueTableSection(reader: BufferReader, ctx: DecodeContext):
       case TAG_ARRAY: {
         const elemIdx = reader.readVarint();
         const count = reader.readVarint();
-        if (limits !== undefined) limits.admit(count, count, () => variant("Array", ctx.typeTable[elemIdx]!) as EastTypeValue);
+        if (limits !== undefined) limits.admit(count, count, lazyRowType("Array", ctx.typeTable, elemIdx));
         if (rows !== undefined) rows.define("Array", ctx.typeTable, elemIdx);
         ctx.mutableValues.push(new Array(count));
         break;
@@ -708,7 +738,7 @@ function readMutableValueTableSection(reader: BufferReader, ctx: DecodeContext):
         // byte parity, and with it content-addressing.
         const setElemIdx = reader.readVarint();
         const count = reader.readVarint(); // SortedSet doesn't pre-allocate
-        if (limits !== undefined) limits.admit(count, count, () => variant("Set", ctx.typeTable[setElemIdx]!) as EastTypeValue);
+        if (limits !== undefined) limits.admit(count, count, lazyRowType("Set", ctx.typeTable, setElemIdx));
         if (rows !== undefined) rows.define("Set", ctx.typeTable, setElemIdx);
         ctx.mutableValues.push(new SortedSet<any>(undefined, compareFor(ctx.typeTable[setElemIdx]!)));
         break;
@@ -717,9 +747,7 @@ function readMutableValueTableSection(reader: BufferReader, ctx: DecodeContext):
         const dictKeyIdx = reader.readVarint();
         const dictValIdx = reader.readVarint();
         const count = reader.readVarint();
-        if (limits !== undefined) {
-          limits.admit(count, count, () => variant("Dict", { key: ctx.typeTable[dictKeyIdx]!, value: ctx.typeTable[dictValIdx]! }) as EastTypeValue);
-        }
+        if (limits !== undefined) limits.admit(count, count, lazyDictRowType(ctx.typeTable, dictKeyIdx, dictValIdx));
         if (rows !== undefined) rows.define("Dict", ctx.typeTable, dictKeyIdx, dictValIdx);
         ctx.mutableValues.push(new SortedMap<any, any>(undefined, compareFor(ctx.typeTable[dictKeyIdx]!)));
         break;
@@ -770,12 +798,15 @@ function readMutableValueTableSection(reader: BufferReader, ctx: DecodeContext):
         const arr = ctx.mutableValues[i]! as any[];
         const isMut = isMutableType(elemType);
         const dec = isMut ? null : getCachedDecoder(elemTypeIdx);
+        // A row a row holds is read unchecked, as it always has been, unless
+        // the decode reads no back-reference; the check is a loop of its own,
+        // so an unchecked fill runs the loop it always ran.
+        if (isMut && rows !== undefined) {
+          for (let j = 0; j < count; j++) arr[j] = rows.take(r.readVarint(), elemType, ctx.mutableValues);
+          break;
+        }
         for (let j = 0; j < count; j++) {
-          // A row a row holds is read unchecked, as it always has been, unless
-          // the decode reads no back-reference.
-          arr[j] = isMut
-            ? (rows === undefined ? ctx.mutableValues[r.readVarint()] : rows.take(r.readVarint(), elemType, ctx.mutableValues))
-            : dec!(r, ctx);
+          arr[j] = isMut ? ctx.mutableValues[r.readVarint()] : dec!(r, ctx);
         }
         break;
       }
@@ -786,10 +817,12 @@ function readMutableValueTableSection(reader: BufferReader, ctx: DecodeContext):
         const set = ctx.mutableValues[i]! as SortedSet<any>;
         const isMut = isMutableType(elemType);
         const dec = isMut ? null : getCachedDecoder(elemTypeIdx);
+        if (isMut && rows !== undefined) {
+          for (let j = 0; j < count; j++) set.add(rows.take(r.readVarint(), elemType, ctx.mutableValues));
+          break;
+        }
         for (let j = 0; j < count; j++) {
-          set.add(isMut
-            ? (rows === undefined ? ctx.mutableValues[r.readVarint()] : rows.take(r.readVarint(), elemType, ctx.mutableValues))
-            : dec!(r, ctx));
+          set.add(isMut ? ctx.mutableValues[r.readVarint()] : dec!(r, ctx));
         }
         break;
       }
@@ -804,13 +837,17 @@ function readMutableValueTableSection(reader: BufferReader, ctx: DecodeContext):
         const valMut = isMutableType(valType);
         const keyDec = keyMut ? null : getCachedDecoder(keyTypeIdx);
         const valDec = valMut ? null : getCachedDecoder(valTypeIdx);
+        if ((keyMut || valMut) && rows !== undefined) {
+          for (let j = 0; j < count; j++) {
+            const k = keyMut ? rows.take(r.readVarint(), keyType, ctx.mutableValues) : keyDec!(r, ctx);
+            const v = valMut ? rows.take(r.readVarint(), valType, ctx.mutableValues) : valDec!(r, ctx);
+            map.set(k, v);
+          }
+          break;
+        }
         for (let j = 0; j < count; j++) {
-          const k = keyMut
-            ? (rows === undefined ? ctx.mutableValues[r.readVarint()] : rows.take(r.readVarint(), keyType, ctx.mutableValues))
-            : keyDec!(r, ctx);
-          const v = valMut
-            ? (rows === undefined ? ctx.mutableValues[r.readVarint()] : rows.take(r.readVarint(), valType, ctx.mutableValues))
-            : valDec!(r, ctx);
+          const k = keyMut ? ctx.mutableValues[r.readVarint()] : keyDec!(r, ctx);
+          const v = valMut ? ctx.mutableValues[r.readVarint()] : valDec!(r, ctx);
           map.set(k, v);
         }
         break;
