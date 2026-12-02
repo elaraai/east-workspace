@@ -8,7 +8,8 @@
  * seam that joins them in (#1541), and the Plan's own `rows`
  * leave the canvas here — a hand-built row and the rows under it by its key,
  * the one step of its id's path, and a `Plan.over` series' rows, its nested
- * series' with them, by the keys they carry. `data`'s series hide through
+ * series' with them, by the keys they carry — and so leave the levels the
+ * toolbar's stepper counts (#1853). `data`'s series hide through
  * their pick, in the Reactive that lays them out, the frame keeping what the
  * tab switches of them under the pick's key. An event kind hidden there
  * is no part of what the canvas shows, so it is in none of its figures — the
@@ -20,7 +21,7 @@
 
 import { StringType, equalFor, type ValueTypeOf } from "@elaraai/east";
 import type { PlanLibrarySeriesType } from "@elaraai/e3-ui/internal";
-import type { PlanRowId } from "../model.js";
+import type { PlanRowId, PlanRowValue } from "../model.js";
 
 /** The Series tab on the wire, decoded. */
 export type PlanSeriesTabValue = ValueTypeOf<typeof PlanLibrarySeriesType>;
@@ -92,4 +93,25 @@ export function hidesRow(hidden: PlanRowsHidden, id: PlanRowId): boolean {
     const at = id.value;
     if (at.series.length === 0) return at.path.length > 0 && hidden.rows.has(at.path[0]!);
     return hidden.series.has(at.series);
+}
+
+/** Each rows array's rows drawn, under what the viewer hid as they were last asked for. */
+const drawnCache = new WeakMap<readonly PlanRowValue[], { readonly hidden: PlanRowsHidden; readonly drawn: readonly PlanRowValue[] }>();
+
+/**
+ * The rows the canvas draws of its rows: every one but those the viewer hides of the Plan's own
+ * ({@link hidesRow}). Left out once per rows array and what is hidden, so the canvas and its controller — which counts
+ * the levels of the rows drawn — read the one array.
+ *
+ * @param rows - The canvas's rows
+ * @param hidden - What the viewer hides of the Plan's own rows; `undefined` for none
+ * @returns The rows drawn: `rows` itself where nothing is hidden
+ */
+export function drawnRowsOf(rows: readonly PlanRowValue[], hidden: PlanRowsHidden | undefined): readonly PlanRowValue[] {
+    if (hidden === undefined) return rows;
+    const held = drawnCache.get(rows);
+    if (held !== undefined && held.hidden === hidden) return held.drawn;
+    const drawn = rows.filter((row) => !hidesRow(hidden, row.id));
+    drawnCache.set(rows, { hidden, drawn });
+    return drawn;
 }

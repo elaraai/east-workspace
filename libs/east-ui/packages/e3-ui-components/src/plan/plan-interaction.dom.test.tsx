@@ -29,8 +29,9 @@ import { recordSliceWindow } from "@elaraai/east-ui-components/internal";
 import { Data } from "@elaraai/e3-ui/internal";
 import * as records from "@elaraai/e3-ui/examples/plan/plan-records";
 import { act, e3Harness, settle } from "../e3-web-mount.test-utils.js";
-import { EastChakraPlan, type PlanRootValue } from "./index.js";
-import type { PlanWireRow } from "./model.js";
+import { EastChakraPlan, type PlanRootValue, type PlanValue } from "./index.js";
+import { rowKeyOf, type PlanRowId, type PlanWireRow } from "./model.js";
+import { entry } from "./row-id.test-utils.js";
 import type { PlanInstantValue } from "./instant.js";
 import type { PlanElementRefValue } from "./context.js";
 import { PLAN_GEOMETRY } from "./geometry.js";
@@ -669,6 +670,58 @@ describe("The toolbar's expand/collapse control", () => {
             expect([chip(container).textContent, drawn("sub1", "lines"), drawn("step1", "steps")]).toEqual(["Level 3", true, false]);
             unmount();
         }
+    });
+
+    test("the levels are the rows the canvas draws: a block the viewer switches off in the Series tab adds no level and names none, and switched back on counts again", async () => {
+        const user = userEvent.setup();
+        /** The menu's entries, read as it opens, and closed again. */
+        const entries = async (container: HTMLElement) => {
+            await user.click(chip(container));
+            const read = within(await screen.findByRole("menu")).getAllByRole("menuitem").map((item) => item.textContent);
+            await user.keyboard("{Escape}");
+            return read;
+        };
+        // Halls, their lines and the lines' steps, titled; beside them a block of the Plan's own rows — a milestone, its
+        // stage, the stage's gate and the gate's check: parents at three depths of no series, one line of the Series tab.
+        const of = (key: string, series: string, parent?: readonly [string, string]): PlanWireRow =>
+            ({ ...planRow(key, spanKind([])), id: rowId(key, series), parent: parent === undefined ? none : some(rowId(parent[0], parent[1])) }) as PlanWireRow;
+        const own = (...path: string[]): PlanWireRow =>
+            ({ ...planRow(path.join("/"), spanKind([])), id: entry("", ...path), parent: path.length === 1 ? none : some(entry("", ...path.slice(0, -1))) }) as PlanWireRow;
+        const rows = [
+            ...["1", "2"].flatMap((n) => [
+                of(`hall${n}`, "halls"), of(`line${n}`, "lines", [`hall${n}`, "halls"]), of(`step${n}`, "steps", [`line${n}`, "lines"]),
+            ]),
+            own("ms"), own("ms", "stage"), own("ms", "stage", "gate"), own("ms", "stage", "gate", "check"),
+        ];
+        const titled = { ...planRoot(rows), seriesTitles: new Map([["halls", "Halls"], ["lines", "Lines"], ["steps", "Steps"]]) } as unknown as PlanRootValue;
+        const library = [variant("series", {
+            kinds: [],
+            rows: [{ item: { id: "rows.ms", title: "Milestones", subtitle: none, icon: none, count: none, narrowed: false }, hides: variant("rows", "ms") }],
+        })] as unknown as PlanValue["library"];
+        const { container } = render(
+            <ChakraProvider value={system}>
+                <EastChakraPlan value={titled} storageKey="plan-fold-level-hidden" library={library} />
+            </ChakraProvider>,
+        );
+        const drawn = (id: PlanRowId) => container.querySelector(`[data-plan-row=${JSON.stringify(rowKeyOf(id))}]`) !== null;
+        const switchMilestones = async () => {
+            fireEvent.click(within(container).getByRole("tab", { name: /^Series/ }));
+            fireEvent.click(within(container).getByRole("button", { name: "Toggle Milestones" }));
+            await settle();
+        };
+        // The milestones drawn: four levels, each of two series, so none is named.
+        expect([drawn(entry("", "ms", "stage", "gate", "check")), chip(container).textContent]).toEqual([true, "All open"]);
+        expect(await entries(container)).toEqual(["All folded", "Level 2", "Level 3", "All open"]);
+        // Switched off, they leave the canvas, and the levels with them: three, each of one series, named.
+        await switchMilestones();
+        expect([drawn(entry("", "ms")), drawn(rowId("step1", "steps")), chip(container).textContent]).toEqual([false, true, "Steps"]);
+        expect(await entries(container)).toEqual(["Halls", "Lines", "Steps"]);
+        fireEvent.click(step(container, "in"));
+        expect([chip(container).textContent, drawn(rowId("line1", "lines")), drawn(rowId("step1", "steps"))]).toEqual(["Lines", true, false]);
+        // Back on: drawn open to the level standing, the milestone's stage folded, and counted again.
+        await switchMilestones();
+        expect([drawn(entry("", "ms", "stage")), drawn(entry("", "ms", "stage", "gate")), chip(container).textContent]).toEqual([true, false, "Level 2"]);
+        expect(await entries(container)).toEqual(["All folded", "Level 2", "Level 3", "All open"]);
     });
 
     test("each press of the stepper keeps the hall first in view where it was, as Collapse all does (#1817)", async () => {

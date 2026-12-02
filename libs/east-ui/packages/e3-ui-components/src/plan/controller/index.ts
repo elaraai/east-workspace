@@ -115,6 +115,7 @@ import { planPart, planSlices, planWindowParts, ROWS_SOURCE } from "../root/sour
 import type { PlanWindowHold } from "../root/window.js";
 import { announcementOf } from "../a11y.js";
 import { PLAN_WORDS, type PlanWords } from "../words.js";
+import { drawnRowsOf, type PlanRowsHidden } from "../frame/hidden.js";
 
 /** A resolved overlay body (a resolver's some-value). */
 export type PlanOverlayBody = Extract<ReturnType<PlanElementResolver>, { type: "some" }>["value"];
@@ -226,6 +227,9 @@ export interface PlanSnapshot {
     scroll: PlanScrollTarget;
     nav: PlanNav;
     announce: PlanAnnouncement | null;
+    /** What the viewer hides of the Plan's own rows in the Series tab (#1195): the canvas draws none of them, and its
+     *  levels count none (#1853). `undefined` while it hides none. */
+    rowsHidden: PlanRowsHidden | undefined;
 }
 
 /** Options for {@link createPlanController}. */
@@ -286,8 +290,17 @@ export interface PlanController {
      */
     setGroupsCollapsed(collapsed: boolean): void;
     /**
+     * What the viewer hides of the Plan's own rows in the Series tab (#1195) —
+     * the canvas's `rowsHidden`, which it draws none of: the levels are those
+     * of the rows it draws (#1853).
+     *
+     * @param hidden - What is hidden; `undefined` for none
+     */
+    setRowsHidden(hidden: PlanRowsHidden | undefined): void;
+    /**
      * How many levels of parents the canvas has: one more than the deepest
-     * parent's depth among the rows it holds (a top-level parent's is 0), so it
+     * parent's depth among the rows it draws (a top-level parent's is 0) —
+     * those it holds but the ones the viewer hides in the Series tab — so it
      * may grow as deeper parents are read. Nothing more of the record is read
      * for it.
      *
@@ -296,7 +309,7 @@ export interface PlanController {
     levelCount(): number;
     /**
      * The name of each level the canvas can be open down to, as the series of
-     * the rows that level shows names it — the root's `seriesTitles`: the top
+     * the rows that level draws names it — the root's `seriesTitles`: the top
      * rows' with every parent folded, then each level a fold opens, and last
      * the rows beneath the deepest parents. A depth holding parents is named
      * by the one series they belong to, the last by the one series the rows
@@ -308,7 +321,7 @@ export interface PlanController {
      */
     levelNames(): readonly (string | undefined)[];
     /**
-     * How many levels are open, as the rows held show them: one more than the
+     * How many levels are open, as the rows drawn show them: one more than the
      * depth of the deepest parent that is open with every parent above it open
      * — 0 when every parent is folded, {@link PlanController.levelCount} when
      * every one is open.
@@ -737,8 +750,10 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
     let words: PlanWords = PLAN_WORDS;
     // Live reader returning the root group/row currently first in view before bulk folding (#1817).
     let readFoldAnchor: (() => RowKey | undefined) | undefined;
-    // How many levels were open when last asked, and the rows, folds and grain it was worked out from.
+    // How many levels were open when last asked, and the rows drawn, folds and grain it was worked out from.
     let openLevelsAt: { rows: readonly PlanRowValue[]; collapsed: ReadonlySet<RowKey>; grain: PlanGrain; open: number } | undefined;
+    // What the viewer hides of the Plan's own rows, as the canvas last said (#1853).
+    let rowsHidden: PlanRowsHidden | undefined;
     // The snapshot of the paged source's data the canvas last showed (#821, #1199).
     let pagingSnapshot: string | undefined;
     // What storage holds — compared before every write, so nothing is written
@@ -858,6 +873,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
 
     let snapshot: PlanSnapshot = {
         store, groups: groupKeysOf(NO_ROWS), paging: paging.getSnapshot(), seek: seek.getSnapshot(), overlay, anchor, scroll, nav, announce,
+        rowsHidden,
     };
 
     // What the paged windows' heights were last measured under (#823).
@@ -928,12 +944,12 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         quietStore = undefined;
         const othersSame = snapshot.groups === groups && snapshot.paging === p && snapshot.seek === s && snapshot.overlay === overlay
             && snapshot.anchor === anchor && snapshot.scroll === scroll && snapshot.nav === nav
-            && snapshot.announce === announce;
+            && snapshot.announce === announce && snapshot.rowsHidden === rowsHidden;
         if (snapshot.store === store && othersSame) return;
         // Only the store moved, and to what every reader already shows: no one
         // needs telling (see `setValue`).
         const drawn = quiet && othersSame;
-        snapshot = { store, groups, paging: p, seek: s, overlay, anchor, scroll, nav, announce };
+        snapshot = { store, groups, paging: p, seek: s, overlay, anchor, scroll, nav, announce, rowsHidden };
         if (!drawn) dirty = true;
     }
 
@@ -987,6 +1003,12 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
     function rows(): readonly PlanRowValue[] {
         if (data === undefined) return NO_ROWS;
         return data.rows.type === "inline" ? canvasRowsOf(data.rows.value) : paging.getSnapshot().rows;
+    }
+
+    /** The rows the canvas draws — its rows but those the viewer hides in the Series tab (#1853): the array the canvas
+     *  draws, left out once per rows array. */
+    function drawnRows(): readonly PlanRowValue[] {
+        return drawnRowsOf(rows(), rowsHidden);
     }
 
     /** Fold or open every parent: Collapse all, or Expand all. */
@@ -1432,13 +1454,18 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
             return true;
         },
         setGroupsCollapsed,
-        levelCount: () => levelsOf(rows()).count,
+        setRowsHidden(hidden) {
+            if (hidden === rowsHidden) return;
+            // A new snapshot, so whoever reads the levels reads them again.
+            batch(() => { rowsHidden = hidden; });
+        },
+        levelCount: () => levelsOf(drawnRows()).count,
         levelNames() {
             const titles = value?.seriesTitles;
-            return levelsOf(rows()).series.map((series) => (series === undefined ? undefined : titles?.get(series)));
+            return levelsOf(drawnRows()).series.map((series) => (series === undefined ? undefined : titles?.get(series)));
         },
         openLevels() {
-            const current = rows();
+            const current = drawnRows();
             const { collapsed, grain } = store.ui;
             // The toolbar asks as each action ends: worked out again only as the rows or their folds move.
             const held = openLevelsAt;
@@ -1457,7 +1484,10 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
             return open;
         },
         setOpenLevels(open) {
-            const { depths, count } = levelsOf(rows());
+            // Every parent held, by its depth — those the viewer hides too, as Collapse all folds them — though the
+            // levels there are, and so where Expand all begins, are the rows drawn's (#1853).
+            const { depths } = levelsOf(rows());
+            const count = levelsOf(drawnRows()).count;
             // No more than the levels there are: none open is Collapse all, every one open Expand all.
             if (open <= 0 || open >= count) {
                 setGroupsCollapsed(open <= 0);

@@ -171,7 +171,7 @@ import {
 } from "./root/nested.js";
 import { usePlanFallback } from "./root/fallback.js";
 import { usePlanKeptRoot } from "./root/kept.js";
-import { NONE_HIDDEN, hidesRow, type PlanRowsHidden } from "./frame/hidden.js";
+import { NONE_HIDDEN, drawnRowsOf, type PlanRowsHidden } from "./frame/hidden.js";
 import type { PlanCanvasParts, PlanSessionBanner } from "./root/chrome.js";
 import { useHostBound } from "./root/host-bound.js";
 import { PlanPlotWidthContext, createPlanPlotWidth } from "./root/plot-width.js";
@@ -697,6 +697,9 @@ export function usePlanCanvas({
     const shown = usePlanEventRoot(linked.value, linked.data, events !== undefined ? lead : undefined, events, hidden, pickVersion);
     const value = shown.value;
     const data = shown.data;
+    // What the viewer hides of the Plan's own rows, which the canvas draws none of (#1195): the levels its toolbar
+    // steps through are those of the rows it draws (#1853).
+    useLayoutEffect(() => { controller.setRowsHidden(rowsHidden); }, [controller, rowsHidden]);
     // Props sync. A new DATA identity reconciles the UI state (#610); the
     // render below already drew the reconciled view, so this commits what is
     // on screen and renders nothing more.
@@ -723,9 +726,10 @@ export function usePlanCanvas({
     // stream's order is the render order (#822) — keyed for the canvas once
     // per decoded array. The Plan's own `rows` the viewer hides in the Series
     // tab are left out, each with the rows under it (#1195): they ride fixed
-    // blocks, whole in every window, so inline or paged they leave alike.
+    // blocks, whole in every window, so inline or paged they leave alike — once per rows array, the array the
+    // controller counts the levels of (#1853).
     const all = data.rows.type === "inline" ? canvasRowsOf(data.rows.value) : paging.rows;
-    const rows = useMemo(() => (rowsHidden === undefined ? all : all.filter((row) => !hidesRow(rowsHidden, row.id))), [all, rowsHidden]);
+    const rows = drawnRowsOf(all, rowsHidden);
     const index = useMemo(() => indexRows(rows), [rows]);
     indexRef.current = index;
 
