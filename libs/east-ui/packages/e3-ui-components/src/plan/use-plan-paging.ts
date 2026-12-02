@@ -52,15 +52,16 @@ export type PlanPagedSourceValue = WindowedSourceValue<PlanRootValue["rows"]> & 
      * Makes ahead the rows of some entries of a window it holds, under the page's folds now, and keeps them beside the
      * window, handing nothing on (#1847): Expand all opening the windows of lean rows a slice at a time. The entries
      * named first, in their order — then the window's others, in its own — made together, as many as come to about
-     * `rows` rows by what its entries made so far came to, one entry at least. No revision moves for it: the window is
-     * handed on as it was until the page asks for those entries, or the whole of it. A source that makes no window under
-     * the folds has none, and one the canvas composes over another says it on — doing to the rows made what it does to a
-     * window's rows (the event kinds' join joins them), so the window's landing finds that work done.
+     * `rows` rows by what its entries made so far came to, one entry at least; none where `rows` is none, which asks
+     * only what it holds — the entries whose rows held cut to the folds now among them. No revision moves for it: the
+     * window is handed on as it was until the page asks for those entries, or the whole of it. A source that makes no
+     * window under the folds has none, and one the canvas composes over another says it on — doing to the rows made
+     * what it does to a window's rows (the event kinds' join joins them), so the window's landing finds that work done.
      *
      * @param offset - The window's offset, as the driver reads it
      * @param limit - Its size
      * @param entries - The entries to make first, by their keys, nearest the view first
-     * @param rows - About how many rows to make, one entry at least
+     * @param rows - About how many rows to make, one entry at least; 0 for none
      * @returns What it holds of the window made under the folds now; `undefined` where it holds no such window, or
      *   cannot make its rows a slice at a time
      */
@@ -72,7 +73,8 @@ export type PlanPagedSourceValue = WindowedSourceValue<PlanRootValue["rows"]> & 
  * {@link PlanPagedSourceValue}'s `ahead`).
  */
 export interface PlanMadeAhead {
-    /** The entries whose rows it holds made under the folds now — opened, or made ahead and not handed on — by their keys. */
+    /** The entries whose rows it holds made under the folds now — opened, made ahead and not handed on, or whose rows
+     *  held cut to them — by their keys. */
     readonly made: ReadonlySet<string>;
     /** How many of the window's entries it has still to make. */
     readonly rest: number;

@@ -230,6 +230,7 @@ function listen() {
             built: windows.reduce((n, one) => n + one.paged.built, 0),
             rows: windows.reduce((n, one) => n + one.rows, 0),
             refilled: windows.filter((one) => one.paged.how === "refilled"),
+            cut: windows.filter((one) => one.paged.how === "cut"),
             joins: joins.map((one) => one.how),
         };
     };
@@ -271,10 +272,13 @@ describe("a Plan over rows paged beside their nested series index, each window m
         expect(fold.how).not.toContain("whole");
         expect(fold.refilled.length).toBeGreaterThan(0);
         for (const one of fold.refilled) expect(one.paged.built).toBeLessThan(one.rows);
-        // Made under the page's folds (#1847), the fold grafts the rows of the entry it moved: rows change places, so the
-        // join over a graft is a whole one, of a window holding the rows that show; every other join joins the rows moved.
-        expect(fold.how).toContain("grafted");
-        expect(fold.joins.filter((how) => how === "whole").length).toBeLessThanOrEqual(fold.how.filter((how) => how === "grafted").length);
+        // Made under the page's folds (#1847), the fold cuts the entry it moved from the rows its window holds — they hold
+        // every row that shows now and those directly beneath them — making none of them: rows change places, so the join
+        // over a cut is a whole one at most, of a window holding the rows that show; every other join joins the rows moved.
+        expect(fold.how).toContain("cut");
+        expect(fold.how).not.toContain("grafted");
+        for (const one of fold.cut) expect(one.paged.built).toBe(0);
+        expect(fold.joins.filter((how) => how === "whole").length).toBeLessThanOrEqual(fold.cut.length);
 
         // Unfolded again: the presses' cells read again, their rows made again.
         fireEvent.click(band(container, line)!);

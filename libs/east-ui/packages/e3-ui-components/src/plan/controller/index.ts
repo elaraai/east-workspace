@@ -104,11 +104,22 @@
  * of it runs for a Plan whose seam carries no `lazy`, nor below 480px, where
  * the narrow layout's cards walk every row a group nests.
  *
- * Expand all, or a number of open levels greater than what stood, left
- * standing anew opens the windows an entry at a time (`waiting`) — the one
- * mechanism, the two differing only in the folds the rows are made under:
- * every window held waits, keeping the rows it was made under,
- * and in the click's own batch only the entries the view shows are opened —
+ * Collapse all, Expand all or a number of open levels left standing anew
+ * opens the windows an entry at a time (`waiting`) — the one mechanism,
+ * whichever stands, differing only in the folds the rows are made under:
+ * every window held waits, keeping the rows it was made under. The source is
+ * asked at once what it holds of each made under the folds now, making none
+ * (the driver's `ahead`, no rows asked for): every entry whose rows held cut
+ * to them — the rows that show and those directly beneath them, the very
+ * rows, by the walk's own rule (e3-ui's `planNestedCut`) — stands under them
+ * from the click on, and a window every entry of which does so waits no more,
+ * handed on whole in the click with no row of it made by the walk. So a level
+ * folded, fewer open levels or Collapse all over rows held makes none, and a
+ * level opened makes only the entries whose new level's rows are not all
+ * held. An entry the walk is to make — a row above the new level that was
+ * folded before, or a row deriving from rows beneath it that the new folds
+ * flip — waits as Expand all's does: in the click's own batch only the
+ * entries the view shows are opened —
  * from the anchor's down until the rows made fill the view and the overscan
  * its frame mounts below it, and the one above while those above it do not
  * fill the overscan — each read again, grafted into its window, before the
@@ -129,10 +140,11 @@
  * entry the keyboard's focus lands on, or a `focus` request's row's; and the
  * entries a fold or a path stepped through touches — and the window a seek
  * goes to whole; one the driver lets go waits no more, and is made as it is
- * read again. With no row in view as Expand all is pressed, nothing is made
- * in its click: the view's next report opens what it shows. Collapse all, or a
- * number of open levels fewer than what stood, ends it: every row it shows is
- * held, made at once.
+ * read again. With no row in view as it is pressed, nothing is made in its
+ * click: the view's next report opens what it shows. What stands anew while
+ * one runs starts it again: an entry it opened whose rows cut to the folds
+ * now stands under them, one whose rows cut back to its window's stands under
+ * those again, and is opened as the others are.
  *
  * The levels the toolbar's stepper counts and names over lean rows are the
  * series' (#1847): the rows held are only those that show and those directly
@@ -295,9 +307,10 @@ export interface PlanFolds {
      */
     readonly through: ReadonlyMap<string, readonly string[]>;
     /**
-     * The windows Expand all has yet to open, by the offsets of their first entries, each with the entries opened in it
-     * by their keys (see the module docs): handed on mixed — the entries opened made under the folds now, every other as
-     * it was made, under the folds kept with the window — until it lands. None outside an opening.
+     * The windows what stands anew — Expand all, Collapse all, a number of open levels — has yet to open, by the offsets
+     * of their first entries, each with the entries opened in it by their keys (see the module docs): handed on mixed —
+     * the entries opened, and those whose rows held cut to the folds now, under the folds now; every other as it was
+     * made, under the folds kept with the window — until it lands. None outside an opening.
      */
     readonly waiting: ReadonlyMap<number, ReadonlySet<string>>;
     /** Moves each time any of the above does. */
@@ -978,10 +991,6 @@ function depthIn(key: RowKey, parents: ReadonlyMap<RowKey, RowKey>): number {
     let depth = 0;
     for (let up = parents.get(key); up !== undefined && depth < parents.size; up = parents.get(up)) depth += 1;
     return depth;
-}
-/** How many levels of parents what stands opens (#1847): none for Collapse all, or with nothing standing; every one for Expand all. */
-function levelsStood(standing: PlanStanding): number {
-    return standing === false ? Number.POSITIVE_INFINITY : typeof standing === "number" ? standing : 0;
 }
 /** The series at each depth beneath the top, as the seam says it (`lazy.levels`, #1847): each by its key, with the series it nests under
  *  and how the walk makes it beneath that series' rows. */
@@ -1683,8 +1692,9 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
     }
 
     /**
-     * Expand all left standing anew over lean rows: every window held waits, its rows as they were made, none of its
-     * entries opened yet — what the view shows is opened next ({@link fillView}, or the view's next report).
+     * Collapse all, Expand all or a number of open levels left standing anew over lean rows: every window held waits,
+     * its rows as they were made, none of its entries opened yet — what the view shows is opened next ({@link fillView},
+     * or the view's next report).
      *
      * @param anchored - The window of the row the view keeps its place by; none at the rows' top, or with no row in view
      * @param anchor - That row
@@ -1698,6 +1708,31 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         for (const o of p.origin.values()) waiting.set(o.w * p.windowEntries, NONE_OPENED);
         const near = anchor === undefined ? undefined : entryPathOf(anchor)?.[0];
         opening = { waiting, made: new Map(), view: first, near, timer: undefined };
+    }
+
+    /**
+     * What the source holds of each window waiting made under the folds now, asked as an opening starts, none made for
+     * it (the driver's `ahead`, no rows asked for): the entries whose rows held cut to them (#1847). A window it holds
+     * every entry of so — the source cannot say, or holds it under them already — waits no more, and is handed on whole
+     * in the click, no row of it made by the walk; of any other, those entries are opened now, so they stand under the
+     * folds now from the click on, and the rest wait to be opened.
+     */
+    function probeOpening(): void {
+        const o = opening;
+        if (o === undefined) return;
+        const entries = paging.getSnapshot().windowEntries;
+        const whole: number[] = [];
+        const held = new Map<number, ReadonlySet<string>>();
+        for (const at of o.waiting.keys()) {
+            const made = paging.ahead(at / entries, [], 0);
+            if (made === undefined || made.rest === 0) whole.push(at / entries);
+            else {
+                o.made.set(at, made);
+                if (made.made.size > 0) held.set(at / entries, made.made);
+            }
+        }
+        openEntries(held);
+        openWhole(whole);
     }
 
     /**
@@ -2052,14 +2087,18 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
             const was = store.standing;
             step(e);
             persistToggles();
-            // What stands opening more levels than stood — Expand all, or a number of open levels raised — over lean rows
-            // opens the windows an entry at a time: those the view shows now, the rest made ahead a slice a task (#1847)
-            // — and, with no row in view, nothing now: the view's next report opens what it shows. The same pressed again
-            // while that runs leaves it running, the view filled again under the folds as they now stand. Fewer —
-            // Collapse all, a level folded — holds every row it shows: each window made at once.
+            // What stands anew — Collapse all, Expand all, a number of open levels — over lean rows opens the windows an
+            // entry at a time (#1847): the entries whose rows held cut to it at once, a window every entry of which does
+            // so handed on whole in the click with none of its rows made — so a level folded, or Collapse all, over rows
+            // held makes none — and the rest those the view shows now, the others made ahead a slice a task; with no row
+            // in view, those wait for the view's next report. The same pressed again while that runs leaves it running,
+            // the view filled again under the folds as they now stand.
             if (store.standing !== was) {
                 endOpening();
-                if (levelsStood(store.standing) > levelsStood(was) && lazyRows()) startOpening(anchorOrigin?.w, anchorKey);
+                if (lazyRows()) {
+                    startOpening(anchorOrigin?.w, anchorKey);
+                    probeOpening();
+                }
             }
             // What now stands made again under it, before the heights follow (#1847): the view's entries opened first,
             // so the windows are read again with the first of them, not once more before it.

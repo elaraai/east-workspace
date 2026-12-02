@@ -31,6 +31,13 @@
  * read after a level stands; a level changed, Expand all, a data commit and an
  * unmount while windows wait; a level restored from storage; a hall added under
  * a level; and a Plan under a section's header, which keeps counting its rows.
+ *
+ * A fold over the rows held (#1847): each entry whose rows held hold every row
+ * that then shows and those directly beneath them is cut from them in the
+ * click — the very rows, none made — and every other made once: a level folded
+ * at a time from every level open, a hall folded by hand before a level is,
+ * Collapse all, a pinned chart's press, a line whose strip is worked out from
+ * its presses, and a level folded or opened while the windows wait to be opened.
  */
 
 import { describe, test, expect, vi, onTestFinished } from "vitest";
@@ -262,12 +269,13 @@ const LINK_TO = { row: STEP_ROW(2, 1, 2, "fold"), run: elementKey("job", jobKey(
  * no jobs; with `many`, the works of {@link MANY_HALLS} halls, with no jobs unless `jobs` says so — the jobs of the
  * first halls'; with `entries`, that many halls a window; with `lines`, its lines resources whose own rows take a summary
  * (#1827) — worked out from their presses' strips by their mean (`aggregate`), over the works whose index keeps each
- * line's subtotal of them, or their own occupancy's cells (`summary`); with `bare`, the works no press of which holds a
- * step, with no jobs.
+ * line's subtotal of them, or their own occupancy's cells (`summary`) — or its lines a group whose strip is worked out
+ * so from its presses' (`group`, #1847), over the same works; with `bare`, the works no press of which holds a step,
+ * with no jobs.
  */
 const pageOf = (more: {
     readonly links?: boolean; readonly ui?: string; readonly section?: boolean; readonly pinned?: boolean; readonly many?: boolean;
-    readonly jobs?: boolean; readonly entries?: number; readonly lines?: "aggregate" | "summary"; readonly bare?: boolean;
+    readonly jobs?: boolean; readonly entries?: number; readonly lines?: "aggregate" | "summary" | "group"; readonly bare?: boolean;
 } = {}) => ({
     fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
         const record = $.let(Record.bind(lazyJobs, ["patch"]));
@@ -275,7 +283,7 @@ const pageOf = (more: {
         const rows = {
             source: more.many === true
                 ? Data.bindPaged(lazyHallsMany, { indexes: ["lazy_halls_many_by_name", "lazy_halls_many_in_time"] })
-                : more.lines === "aggregate"
+                : more.lines === "aggregate" || more.lines === "group"
                     ? Data.bindPaged(lazyHallsRolled, { indexes: ["lazy_halls_rolled_by_name", "lazy_halls_rolled_in_time"] })
                     : more.bare === true
                         ? Data.bindPaged(lazyHallsBare, { indexes: ["lazy_halls_bare_by_name", "lazy_halls_bare_in_time"] })
@@ -311,11 +319,16 @@ const pageOf = (more: {
                     summary: Plan.heatCells(Plan.values("occupancy", (o) => ({ value: some(o) })), share),
                     children: Plan.children("rows", [presses]),
                 })
-                : Plan.series.group(Line, {
-                    key: "lines", title: "Lines", label: (line) => line.name, collapsed: true,
-                    summary: Plan.heatCells(Plan.values("occupancy", (o) => ({ value: some(o) })), share),
-                    children: Plan.children("rows", [presses]),
-                });
+                : more.lines === "group"
+                    ? Plan.series.group(Line, {
+                        key: "lines", title: "Lines", label: (line) => line.name, collapsed: true, summaryAggregate: "mean",
+                        children: Plan.children("rows", [presses]),
+                    })
+                    : Plan.series.group(Line, {
+                        key: "lines", title: "Lines", label: (line) => line.name, collapsed: true,
+                        summary: Plan.heatCells(Plan.values("occupancy", (o) => ({ value: some(o) })), share),
+                        children: Plan.children("rows", [presses]),
+                    });
         const hallSeries = Plan.series.group(Hall, {
             key: "halls", title: "Halls", label: (hall) => hall.name, collapsed: (hall) => hall.folded,
             summary: Plan.heatCells(Plan.values("occupancy", (o) => ({ value: some(o) })), share),
@@ -1477,18 +1490,18 @@ describe("the level stepper over a lean Plan's windows (#1847)", () => {
         lazyHeld.forEach((one, i) => expect(one.rows.map((row) => row.key), one.step).toEqual(standingIn(twinHeld[i]!)));
         // A level opened from every hall folded makes the halls' lines' presses, no row deeper.
         expect(seriesIn(lazy.handed, "open a level")).toEqual(["halls", "lines", "presses"]);
-        // What each step makes, in rows, on three halls three levels deep: a change of level the rows that stand under
-        // it, a fold by hand the entry it stands in. A level pressed where it already stood makes again each entry
-        // whose toggles it writes otherwise, whether or not its rows then draw otherwise: Presses pressed again ("fold a
-        // level again") names the parents it named before, press 100's toggle the one it writes otherwise, and makes hall
-        // 1 alone; Lines pressed again ("fold a level once more") names only the presses whose steps are held — line
-        // 2.1's — and drops the toggles the last Lines wrote on every other press, so it makes every hall, though halls 0
-        // and 1 draw the same. The twin made every row at load, and nothing since.
+        // What each step makes, in rows, on three halls three levels deep: of each entry whose rows it moves, none where
+        // the rows held hold every row that then shows and those directly beneath them — they are cut to it, the very
+        // rows, by the walk's own rule — else the entry's every row. A fold by hand, every level folded, and a press
+        // opened over the steps held beneath it make none. Every level opened from Presses makes halls 0 and 1, whose
+        // presses' steps a fold by hand left unmade (hall 0 folded, line 1.0 folded), and cuts hall 2's; line 2.1 opened
+        // by hand makes hall 2, whose steps Lines left unmade; Presses picked from Halls makes every hall. The twin made
+        // every row at load, and nothing since.
         const made = madeIn(lazy.handed, steps);
         expect(steps.map((step, i) => `${step}: ${made[i]}`)).toEqual([
-            "rest: 9", "open a level: 27", "open another level: 81", "fold hall 0 by hand: 3", "fold line 1.0 by hand: 18",
-            "open every level: 81", "fold a level: 81", "open press 100 by hand: 27", "fold a level again: 27", "fold another level: 27",
-            "open line 2.1 by hand: 18", "fold a level once more: 27", "pick Halls: 9", "pick Presses: 81",
+            "rest: 9", "open a level: 27", "open another level: 81", "fold hall 0 by hand: 0", "fold line 1.0 by hand: 0",
+            "open every level: 54", "fold a level: 0", "open press 100 by hand: 0", "fold a level again: 0", "fold another level: 0",
+            "open line 2.1 by hand: 18", "fold a level once more: 0", "pick Halls: 0", "pick Presses: 81",
         ]);
         expect(madeIn(twin.handed, steps)).toEqual([81, ...script.map(() => 0)]);
     }, 900_000);
@@ -1777,11 +1790,14 @@ describe("the level stepper over a lean Plan's windows (#1847)", () => {
         // The record as it was, for the twin.
         await h.patch(lazyHallsMany, halls(MANY_HALLS));
         const twin = await flow(true, "twin-level-opening");
+        // A level folded while they wait opens them anew, as any change of level does: the entries whose rows held cut
+        // to it at once, and those still as the windows were made at load — their lines' presses never made — waiting to
+        // be made ahead.
         expect(lazy.said).toEqual([
             "rest: levels: Halls · in off · out on, none waiting",
             "open a level: levels: Lines · in on · out on, waiting",
             "open another level: levels: Presses · in on · out on, waiting",
-            "fold a level: levels: Lines · in on · out on, none waiting",
+            "fold a level: levels: Lines · in on · out on, waiting",
             "open it again: levels: Presses · in on · out on, waiting",
             "expand all: levels: Steps · in on · out off, waiting",
             "landed: levels: Steps · in on · out off, none waiting",
@@ -1919,6 +1935,376 @@ describe("the level stepper over a lean Plan's windows (#1847)", () => {
         const rows = seen.at(-1)!.getSnapshot().paging.rows;
         expect(await levelLabels(c)).toEqual(wholeLevelNames(rows));
         expect(wholeLevelNames(rows)).toEqual(["Works", "Halls", "Lines", "Presses", "Steps"]);
+    }, 900_000);
+});
+
+// ── A fold over the rows held (#1847) ────────────────────────────────────────
+
+/** Each block's rows of some entries alone. */
+const ofEntries = (blocks: readonly PlanWireBlock[], entries: readonly string[]): PlanWireBlock[] => blocks.map((block) => ({
+    ...block, rows: block.rows.filter((row) => { const of = entryOf(row); return of !== undefined && entries.some((one) => sameEntry(one, of)); }),
+}));
+
+/** Whether the rows of some blocks are rows others held: in each block, the very objects, in their order — none made. */
+function rowsKept(before: readonly PlanWireBlock[], after: readonly PlanWireBlock[]): boolean {
+    return before.length === after.length && after.every((block, b) => {
+        const was = before[b]!.rows;
+        let at = 0;
+        return block.rows.every((row) => {
+            while (at < was.length && !Object.is(was[at], row)) at += 1;
+            return at++ < was.length;
+        });
+    });
+}
+
+/** The entries some blocks hold, by their keys, in East's order. */
+const entriesIn = (blocks: readonly PlanWireBlock[]): string[] => sortedKeys([...new Set(blocks.flatMap((block) => block.rows
+    .flatMap((row) => { const of = entryOf(row); return of === undefined ? [] : [of]; })))]);
+
+/** A window a step handed on first, and the last one the steps before it handed on at its offset: none where the step read it first. */
+interface StepWindow { readonly one: Handed; readonly before: Handed | undefined }
+
+/** Each window a step handed on first, by its offset, beside the last one handed on there before the step. */
+function stepWindows(handed: readonly Handed[], step: string): StepWindow[] {
+    const from = handed.findIndex((one) => one.step === step);
+    const earlier = from < 0 ? [] : handed.slice(0, from).reverse();
+    return firstOfEach(handed.filter((one) => one.step === step))
+        .sort((a, b) => Number(a.paged.offset) - Number(b.paged.offset))
+        .map((one) => ({ one, before: earlier.find((was) => String(was.paged.offset) === String(one.paged.offset)) }));
+}
+
+/**
+ * How a step handed a window on first: how, how many rows the walk made for it, the entries it made and those it cut,
+ * whether it still waits to be opened, and whether the rows of the entries cut are the very rows held before the step.
+ */
+const saidOf = ({ one, before }: StepWindow): string => {
+    const { paged } = one;
+    const kept = before !== undefined && rowsKept(ofEntries(before.paged.blocks, paged.cut), ofEntries(paged.blocks, paged.cut));
+    return `${paged.offset}: ${paged.how}, built ${paged.built}, made [${sortedKeys(paged.made).join(" ")}], cut [${sortedKeys(paged.cut).join(" ")}]`
+        + `, ${paged.waiting ? "waiting" : "landed"}, kept ${kept}`;
+};
+
+/** What {@link saidOf} says of a window every entry of which a fold cut from the rows it held: none made, none waiting. */
+const allCut = ({ one, before }: StepWindow): string =>
+    `${one.paged.offset}: cut, built 0, made [], cut [${before === undefined ? "" : entriesIn(before.paged.blocks).join(" ")}], landed, kept true`;
+
+/** The windows handed on after rest that are not what the seam's `lazy` makes of them ({@link expectedOf}), by step. */
+const notWhole = (handed: readonly Handed[]): string[] =>
+    handed.filter((one) => one.step !== "rest" && one.whole !== true).map((one) => `${one.step}: ${one.paged.how} ${one.paged.offset}`);
+
+const sameRowId = equalFor(Plan.Types.RowId);
+
+/** Some entries' rows made ahead, by the step they were made in. */
+interface Sliced { readonly step: string; readonly ahead: PlanNestedAhead }
+
+/**
+ * How many times the walk made each entry's rows in the steps named, by its key: every entry of a window it made whole,
+ * the entries it made into a window — never those made ahead and taken — and each slice's made ahead.
+ */
+function makings(handed: readonly Handed[], slices: readonly Sliced[], steps: ReadonlySet<string>): Map<string, number> {
+    const out = new Map<string, number>();
+    const add = (entry: string) => { out.set(entry, (out.get(entry) ?? 0) + 1); };
+    for (const one of handed) {
+        if (!steps.has(one.step)) continue;
+        if (one.paged.how === "whole") entriesIn(one.paged.blocks).forEach(add);
+        else one.paged.made.forEach(add);
+    }
+    for (const one of slices) if (steps.has(one.step)) one.ahead.entries.forEach(add);
+    return out;
+}
+
+/** A click of a script run while the windows wait to be opened: made at once, then the page's tasks let run as many times as said. */
+interface Click { readonly name: string; readonly act: (c: HTMLElement) => Promise<void>; readonly tasks: number }
+/** Fold a level or Open a level pressed, a click of its own. */
+const clickLevel = (name: string, way: "in" | "out", tasks: number): Click => ({
+    name, tasks, act: async (c) => { act(() => { fireEvent.click(levelButtonOf(c, way)); }); },
+});
+/** Expand all pressed, a click of its own. */
+const clickExpand = (tasks: number): Click => ({ name: "expand all", tasks, act: (c) => pressFoldAll(c, "expand all") });
+
+/**
+ * Clicks on the works of {@link MANY_HALLS} halls, sixteen a window, at rest at the page's top in a view of jsdom's own
+ * height, rows made ahead a hall a slice: each window handed on and each slice made ahead, by the click — `later` once
+ * the last click's tasks have run; what each click handed on in its own task, and what the stepper said then; the page's
+ * tasks run until no window waits; and once every read has landed, every row the canvas holds, by its key, and what the
+ * view draws at the top and at the foot.
+ */
+async function clicked(twin: boolean, storageKey: string, clicks: readonly Click[]) {
+    setNestedEveryRow(twin);
+    onTestFinished(() => setNestedEveryRow(false));
+    setAheadRows(1);
+    onTestFinished(() => setAheadRows(undefined));
+    const seen: PlanController[] = [];
+    setPlanControllerProbe((controller) => { seen.push(controller); });
+    onTestFinished(() => setPlanControllerProbe(undefined));
+    let step = "rest";
+    const handed: Handed[] = [];
+    setNestedPagedProbe((paged) => {
+        const whole = expectedOf(paged);
+        handed.push({ step, paged, whole: whole === undefined ? undefined : blocksEqual(paged.blocks as never, whole as never) });
+    });
+    onTestFinished(() => setNestedPagedProbe(undefined));
+    const slices: Sliced[] = [];
+    setNestedAheadProbe((ahead) => { slices.push({ step, ahead }); });
+    onTestFinished(() => setNestedAheadProbe(undefined));
+    window.scrollTo({ top: 0 });
+    const view = await h.mount(pageOf({ many: true, entries: ENTRIES }), { storageKey });
+    const c = view.container;
+    await waitFor(() => expect(c.querySelectorAll("[data-plan-group]").length).toBeGreaterThan(0), { timeout: 120_000 });
+    await landedAll();
+    const controller = seen.at(-1)!;
+    const inClick = new Map<string, { readonly handed: readonly Handed[]; readonly stepper: string }>();
+    for (const click of clicks) {
+        step = click.name;
+        const from = handed.length;
+        await click.act(c);
+        inClick.set(click.name, { handed: handed.slice(from), stepper: stepperOf(c) });
+        for (let i = 0; i < click.tasks; i++) await task();
+    }
+    step = "later";
+    for (let tasks = 0; tasks < 400 && controller.folds().waiting.size > 0; tasks++) await task();
+    const waiting = controller.folds().waiting.size;
+    await landedAll();
+    const keys = controller.getSnapshot().paging.rows.map((row) => row.key);
+    act(() => { window.scrollTo({ top: 0 }); });
+    await landedAll();
+    const top = ["top", ...landed(c)];
+    act(() => { window.scrollTo({ top: 100_000 }); });
+    await landedAll();
+    const foot = ["foot", ...landed(c)];
+    setNestedPagedProbe(undefined);
+    setNestedAheadProbe(undefined);
+    view.unmount();
+    return { handed, slices, inClick, waiting, keys, ends: [top, foot] };
+}
+
+/** The last window a click handed on at each offset. */
+const lastInClick = (handed: readonly Handed[]): Handed[] => [...new Map(handed.map((one) => [String(one.paged.offset), one] as const)).values()];
+
+describe("a fold over a lean Plan's rows held (#1847)", () => {
+    const HALL_0 = entry("halls", hallKey(0));
+    const HALL_1 = entry("halls", hallKey(1));
+
+    test("every level open over three windows, then a level folded at a time down to none: each fold cuts every window from the rows it holds — the very rows, none made — in its click, as the twin draws it at once and once landed", async () => {
+        onTestFinished(emulateWindowScroll());
+        tallPage();
+        const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        onTestFinished(() => errors.mockRestore());
+        const script: readonly Step[] = [
+            pickLevel("open every level", "Steps"),
+            level("fold a level", "in"),
+            level("fold another level", "in"),
+            level("fold the last level", "in"),
+        ];
+        const lazy = await run(false, pageOf({ entries: 1 }), script, "lazy-fold-down");
+        lazy.view.unmount();
+        const twin = await run(true, pageOf({ entries: 1 }), script, "twin-fold-down");
+        twin.view.unmount();
+        expect(parted(lazy.draws, twin.draws)).toEqual([]);
+        expect(lazy.draws.filter((draw) => !draw[0]!.endsWith(", first commit")).map((draw) => `${draw[0]}: ${draw[1]}`)).toEqual([
+            "rest: levels: Halls · in off · out on",
+            "open every level: levels: Steps · in on · out off",
+            "fold a level: levels: Presses · in on · out on",
+            "fold another level: levels: Lines · in on · out on",
+            "fold the last level: levels: Halls · in off · out on",
+        ]);
+        // Each fold: a hall a window, each cut from the rows it held in the click, landed at once.
+        const folds = ["fold a level", "fold another level", "fold the last level"];
+        for (const step of folds) {
+            expect(stepWindows(lazy.handed, step).map(saidOf), step)
+                .toEqual([0, 1, 2].map((w) => `${w}: cut, built 0, made [], cut [${hallKey(w)}], landed, kept true`));
+        }
+        expect(madeIn(lazy.handed, folds)).toEqual([0, 0, 0]);
+        expect(notWhole(lazy.handed)).toEqual([]);
+    }, 900_000);
+
+    test("a hall folded by hand under every level open, then a level folded, which clears the toggle: that hall's entry made under it, every other entry cut, as the twin draws it", async () => {
+        onTestFinished(emulateWindowScroll());
+        tallPage();
+        const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        onTestFinished(() => errors.mockRestore());
+        const script: readonly Step[] = [
+            pickLevel("open every level", "Steps"),
+            toggle("fold hall 0 by hand", HALL_0),
+            level("fold a level", "in"),
+        ];
+        const lazy = await run(false, pageOf(), script, "lazy-hand-then-level");
+        lazy.view.unmount();
+        const twin = await run(true, pageOf(), script, "twin-hand-then-level");
+        twin.view.unmount();
+        expect(parted(lazy.draws, twin.draws)).toEqual([]);
+        // The fold by hand cuts its hall alone; the other window, holding none of it, is kept as it is.
+        expect(stepWindows(lazy.handed, "fold hall 0 by hand").map(saidOf)).toEqual([
+            "0: cut, built 0, made [], cut [H0], landed, kept true",
+            "2: kept, built 0, made [], cut [], landed, kept true",
+        ]);
+        // The level folded opens hall 0 by its depth: its lines' presses and their steps were never made, so its entry is
+        // made — a hall, two lines, six presses and eighteen steps; every other entry cut.
+        expect(stepWindows(lazy.handed, "fold a level").map(saidOf)).toEqual([
+            "0: grafted, built 27, made [H0], cut [H1], landed, kept true",
+            "2: cut, built 0, made [], cut [H2], landed, kept true",
+        ]);
+        expect(openIn(lazy.draws.at(-1)!, HALL_0)).toBe("true");
+        expect(notWhole(lazy.handed)).toEqual([]);
+    }, 900_000);
+
+    test("Fold a level pressed while Expand all opens the windows: what it opened and what it made ahead stand under the level in the click, cut — the click making no slice — the rest made once; nothing made twice, nothing left waiting, and the end the twin's, row for row", async () => {
+        onTestFinished(emulateWindowScroll());
+        const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        onTestFinished(() => errors.mockRestore());
+        const clicks = [clickExpand(2), clickLevel("fold a level", "in", 0)];
+        const lazy = await clicked(false, "lazy-fold-opening", clicks);
+        const twin = await clicked(true, "twin-fold-opening", clicks);
+        // What Expand all made before the fold: the entries the view showed, and some made ahead.
+        const before = makings(lazy.handed, lazy.slices, new Set(["expand all"]));
+        expect(lazy.slices.filter((one) => one.step === "expand all").length).toBeGreaterThan(0);
+        const click = lazy.inClick.get("fold a level")!;
+        expect(click.stepper).toBe("levels: Presses · in on · out on");
+        // In the click, each window still waiting opens every entry made before: they stand under the level from then on.
+        const unopened = lastInClick(click.handed).filter((one) => one.paged.waiting).flatMap((one) => entriesIn(one.paged.blocks)
+            .filter((entry) => before.has(entry) && !one.paged.opened.some((opened) => sameEntry(opened, entry))));
+        expect(unopened).toEqual([]);
+        expect(lazy.slices.filter((one) => one.step === "fold a level").map((one) => one.ahead.entries.join(" "))).toEqual([]);
+        // From Expand all on, each entry made once at most: those made before the fold cut to it, the rest made after it.
+        const all = makings(lazy.handed, lazy.slices, new Set(["expand all", "fold a level", "later"]));
+        expect([...all].filter(([, n]) => n > 1).map(([entry, n]) => `${entry} ${n}`)).toEqual([]);
+        expect(makings(lazy.handed, lazy.slices, new Set(["fold a level", "later"])).size).toBeGreaterThan(0);
+        expect(notWhole(lazy.handed)).toEqual([]);
+        expect(lazy.waiting).toBe(0);
+        expect(lazy.keys).toEqual(twin.keys);
+        expect(parted(lazy.ends, twin.ends)).toEqual([]);
+    }, 900_000);
+
+    test("Open another level pressed while a level opens the windows: an entry the first opened that the view no longer fills goes back to wait, its rows cut to the window's — the click making only what the view fills — and the end is the twin's, row for row", async () => {
+        onTestFinished(emulateWindowScroll());
+        const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        onTestFinished(() => errors.mockRestore());
+        const clicks = [clickLevel("open a level", "out", 1), clickLevel("open another level", "out", 0)];
+        const lazy = await clicked(false, "lazy-raise-opening", clicks);
+        const twin = await clicked(true, "twin-raise-opening", clicks);
+        // The first window as the first level left it, just before the second click, and as the second click left it:
+        // the entries each opened.
+        const first = stepWindows(lazy.handed, "open another level").find(({ one }) => String(one.paged.offset) === "0")!.before!;
+        const second = lastInClick(lazy.inClick.get("open another level")!.handed).find((one) => String(one.paged.offset) === "0")!;
+        expect([first.paged.waiting, second.paged.waiting]).toEqual([true, true]);
+        // Fewer entries fill the view a level deeper: those the first opened past them wait again.
+        const back = first.paged.opened.filter((entry) => !second.paged.opened.some((opened) => sameEntry(opened, entry)));
+        expect(back.length).toBeGreaterThan(0);
+        // None of them made in the click — it makes only what it opens — their rows the very rows the first level made, cut.
+        const made = lazy.inClick.get("open another level")!.handed.flatMap((one) => [...one.paged.made]);
+        expect(made.filter((entry) => !second.paged.opened.some((opened) => sameEntry(opened, entry)))).toEqual([]);
+        expect(rowsKept(ofEntries(first.paged.blocks, back), ofEntries(second.paged.blocks, back))).toBe(true);
+        expect(ofEntries(second.paged.blocks, back).some((block) => block.rows.length > 0)).toBe(true);
+        expect(notWhole(lazy.handed)).toEqual([]);
+        expect(lazy.waiting).toBe(0);
+        expect(lazy.keys).toEqual(twin.keys);
+        expect(parted(lazy.ends, twin.ends)).toEqual([]);
+    }, 900_000);
+
+    test("Collapse all from every level open, the windows landed: every window held cut in the click and landed at once — none made, none waiting — as the twin draws it", async () => {
+        onTestFinished(emulateWindowScroll());
+        // A view a few halls tall: the opening's windows past the view are made ahead, and most windows are not read.
+        pageHeight(240);
+        const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        onTestFinished(() => errors.mockRestore());
+        const seen: PlanController[] = [];
+        setPlanControllerProbe((controller) => { seen.push(controller); });
+        onTestFinished(() => setPlanControllerProbe(undefined));
+        let waitingAtClick: number | undefined;
+        const collapse = foldAll("collapse all");
+        const script: readonly Step[] = [
+            pickLevel("open every level", "Steps"),
+            {
+                ...collapse,
+                // Every level stands: every window it opened has landed.
+                prepare: async (c) => {
+                    for (let tasks = 0; tasks < 400 && seen.at(-1)!.folds().waiting.size > 0; tasks++) await task();
+                    await landedAll();
+                    await collapse.prepare!(c);
+                },
+                after: async () => {
+                    await collapse.after!();
+                    waitingAtClick = seen.at(-1)!.folds().waiting.size;
+                },
+            },
+        ];
+        window.scrollTo({ top: 0 });
+        const lazy = await run(false, pageOf({ many: true, entries: 4 }), script, "lazy-collapse-every");
+        lazy.view.unmount();
+        const lazyWaiting = waitingAtClick;
+        window.scrollTo({ top: 0 });
+        const twin = await run(true, pageOf({ many: true, entries: 4 }), script, "twin-collapse-every");
+        twin.view.unmount();
+        // As the twin draws it, at once and once landed — but for every level opened, which makes at once only the
+        // entries the view shows, and the rest ahead (see above): there the stepper alone.
+        const settled = (draws: readonly (readonly string[])[]) => draws.map((draw) => (draw[0]!.startsWith("open every level") ? draw.slice(0, 2) : draw));
+        expect(parted(settled(lazy.draws), settled(twin.draws))).toEqual([]);
+        expect(lazyWaiting).toBe(0);
+        // Every window held cut in the click, every entry of it; a window first read after it is made, whole.
+        const held = stepWindows(lazy.handed, "collapse all").filter((one) => one.before !== undefined);
+        expect(held.length).toBeGreaterThan(1);
+        expect(held.map(saidOf)).toEqual(held.map(allCut));
+        const offsets = new Set(held.map(({ one }) => String(one.paged.offset)));
+        expect(lazy.handed.filter((one) => one.step === "collapse all" && offsets.has(String(one.paged.offset))
+            && (one.paged.how === "whole" || one.paged.how === "grafted")).map((one) => `${one.paged.how} ${one.paged.offset}`)).toEqual([]);
+        expect(notWhole(lazy.handed)).toEqual([]);
+    }, 900_000);
+
+    test("a pinned chart beneath its hall and line: Collapse all, and a level folded at a time from every level open, cut every window — the pinned press's row among the rows kept — as the twin draws it", async () => {
+        onTestFinished(emulateWindowScroll());
+        tallPage();
+        const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        onTestFinished(() => errors.mockRestore());
+        const pinned = entry("presses", hallKey(0), lineKey(0, 0), pressKey(0, 0, 0));
+        const script: readonly Step[] = [
+            foldAll("expand all"),
+            foldAll("collapse all"),
+            { ...foldAll("expand all"), name: "expand all again" },
+            level("fold a level", "in"),
+            level("fold another level", "in"),
+        ];
+        const lazy = await run(false, pageOf({ pinned: true }), script, "lazy-pinned-folds");
+        lazy.view.unmount();
+        const twin = await run(true, pageOf({ pinned: true }), script, "twin-pinned-folds");
+        twin.view.unmount();
+        expect(parted(lazy.draws, twin.draws)).toEqual([]);
+        for (const step of ["collapse all", "fold a level", "fold another level"]) {
+            const windows = stepWindows(lazy.handed, step);
+            expect(windows.map(saidOf), step).toEqual([
+                "0: cut, built 0, made [], cut [H0 H1], landed, kept true",
+                "2: cut, built 0, made [], cut [H2], landed, kept true",
+            ]);
+            expect(windows[0]!.one.paged.blocks.some((block) => block.rows.some((row) => sameRowId(row.id, pinned))), step).toBe(true);
+        }
+        // Every hall folded, the press still drawn, pinned above the body.
+        expect(lazy.draws.find((draw) => draw[0] === "collapse all")!.some((line) => line.startsWith(`r:${keyOf(pinned)}`))).toBe(true);
+        expect(notWhole(lazy.handed)).toEqual([]);
+    }, 900_000);
+
+    test("a line, a group whose strip is worked out from its presses (`summaryAggregate`), its hall folded by hand: the line shows no more, and its rows beneath go — the hall's entry made, not cut — as the twin draws it", async () => {
+        onTestFinished(emulateWindowScroll());
+        tallPage();
+        const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        onTestFinished(() => errors.mockRestore());
+        const script: readonly Step[] = [toggle("open hall 1", HALL_1), toggle("close hall 1", HALL_1)];
+        const lazy = await run(false, pageOf({ lines: "group" }), script, "lazy-derive-flip", { strips: true });
+        lazy.view.unmount();
+        const twin = await run(true, pageOf({ lines: "group" }), script, "twin-derive-flip", { strips: true });
+        twin.view.unmount();
+        expect(parted(lazy.draws, twin.draws)).toEqual([]);
+        // Its hall opened: each line, deriving, made with every row beneath it — its presses and their steps.
+        expect(stepWindows(lazy.handed, "open hall 1").map(saidOf)).toEqual([
+            "0: grafted, built 27, made [H1], cut [], landed, kept true",
+            "2: kept, built 0, made [], cut [], landed, kept true",
+        ]);
+        // Folded: a line, still standing beneath it, keeps none of its rows beneath, and the walk makes it saying it has
+        // none — so the hall and its two lines are made again; the other hall of its window, and the other window, as
+        // they were.
+        expect(stepWindows(lazy.handed, "close hall 1").map(saidOf)).toEqual([
+            "0: grafted, built 3, made [H1], cut [], landed, kept true",
+            "2: kept, built 0, made [], cut [], landed, kept true",
+        ]);
+        expect(notWhole(lazy.handed)).toEqual([]);
     }, 900_000);
 });
 

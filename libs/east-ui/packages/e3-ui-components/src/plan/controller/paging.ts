@@ -460,7 +460,7 @@ export interface PagingDriver {
      *
      * @param w - The window
      * @param entries - The entries to make first, by their keys
-     * @param rows - How many rows to make at most, past the first entry
+     * @param rows - How many rows to make at most, past the first entry; 0 makes none, asking only what the source holds
      * @returns What the source holds of the window made under the folds now; `undefined` where it cannot say
      */
     ahead(w: number, entries: readonly string[], rows: number): PlanMadeAhead | undefined;

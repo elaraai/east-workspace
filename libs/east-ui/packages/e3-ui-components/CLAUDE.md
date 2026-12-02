@@ -2273,11 +2273,22 @@ window through the seam with what it read:
   the rows beneath it, so a level stands at the same rows in both: a fold moved in an
   action's batch is seen by the windows that batch reads again, before the
   heights are synced (the controller's `refold`), so the commit that first
-  shows a row holds its chevron and its count. A window asked again after
-  Collapse all, or a level folded, is made whole, and so is one first read
-  under a level, at it. A level opened is Expand all under other folds, one
-  mechanism (the controller's `foldGroups`): it opens the windows as below,
-  and a level folded ends that as Collapse all does. Expand all makes in its own click only the
+  shows a row holds its chevron and its count. Asked again under other folds,
+  a window cuts each entry they moved from the rows it holds wherever those
+  hold every row the folds now stand — the very rows, in their order, none
+  made: e3-ui's `planNestedCut`, the walk's own rule over what the seam says
+  of each series (`lazy.levels`) — and makes the rest again alone (below); a
+  window first read under a level is made whole at it. Any change of what
+  stands — Expand all, Collapse all, a level opened or folded — is one
+  mechanism (the controller's `foldGroups`): it ends an opening under way and
+  opens the windows anew, as below, first asking each what it holds cut to
+  the new folds, making none (`probeOpening`, the driver's `ahead` with no
+  rows asked for). A window every entry of which cuts lands in the click, no
+  row made, so a level folded or Collapse all over the rows held makes none;
+  of every other, those entries open in the click too, standing under the new
+  folds from then on. An entry with a row the new folds stand that its rows
+  held did not — beneath a parent folded before — is made by the walk: in the
+  click where the view shows it, else ahead a slice a task. Expand all makes in its own click only the
   entries the view shows — from the anchor's down until the rows made fill
   the view and its overscan, and the one above while the overscan above is
   short (the controller's `fillView`), each grafted into its window — and no
@@ -2314,20 +2325,26 @@ window through the seam with what it read:
   stepped through touches; a seek's window, where only the window is known,
   is opened whole, taking what was made ahead. With no row in view as Expand
   all is pressed the click makes nothing, and the view's next report opens
-  what it shows. Collapse all ends the opening; Expand all pressed again
-  leaves it running. What was made ahead stays exact: made under folds that
-  moved since, it is made again (`aheadHolds`); the window's stamp is the
-  oldest of its pieces', so what the cells moved since is refilled over all;
-  a step not kept, a data commit or an entry no longer opened makes the
-  waiting window again under the folds kept with it, the entries opened
-  grafted in, its pieces dropped — never whole in one task. A conflict's Go
+  what it shows. Collapse all, as any change of what stands, ends the opening
+  and opens the windows anew; Expand all pressed again leaves it running.
+  What was made ahead stays exact: made under folds that moved since, it is
+  cut to the folds now where it holds every row they stand (`aheadCut`), else
+  made again (`aheadHolds`); the window's stamp is the oldest of its pieces',
+  so what the cells moved since is refilled over all. An entry opened that a
+  new opening opens no more stands under the new folds where its rows cut to
+  them, else goes back under the window's where they cut to those, to be
+  opened as any other is, else is made under the new folds. A step not kept
+  or a data commit makes the waiting window again under the folds kept with
+  it, the entries opened cut or made into it, its pieces dropped — never
+  whole in one task. A conflict's Go
   to (`revealFound`) stops at a row whose rows beneath are made already
   (`madeBeneath`). After a toggle of a row it holds,
-  or a path stepped through or let go, it makes the rows of the entries they
-  stand in again alone, put where theirs stood (`nestedGrafted`), every other
-  entry's rows the objects they were — a graft, which the event kinds' join
-  puts together from the joins of what it was grafted from, as above, its
-  rows having changed places; and a moved path it holds no
+  or a path stepped through or let go, it cuts the rows of the entries they
+  stand in where those hold every row that now stands, else makes them again
+  alone, put where theirs stood (`nestedGrafted`), every other entry's rows
+  the objects they were — a cut or a graft, which the event kinds' join puts
+  together from the joins of what it was taken from (`noteGrafted`), as
+  above, its rows having changed places; and a moved path it holds no
   row at moves the rows it holds above it (`nestedRefillPlan`'s `lazy`). A row
   asked for that no window made — the selected events' row, a bound `ui`
   state's focus — is stepped through (`folds.through`, the controller's
@@ -2358,7 +2375,14 @@ window through the seam with what it read:
   and holds the two to drawing the same at every step, in the click's own
   commit and once its reads have landed; and every window handed on to what
   the seam's `lazy` makes of it — a waiting one mixed as it says, each entry
-  it names opened made under the folds now, where its rows stood.
+  it names opened made under the folds now, where its rows stood. Its fold
+  over the rows held holds a level folded at a time, Collapse all, a hall
+  folded by hand before a level is, a pinned chart's press and a level opened
+  over steps held to cutting them in the click — the very rows, none made —
+  a group deriving from its rows beneath whose rows go to being made, and a
+  level folded or opened while the windows wait to making nothing twice,
+  sending an entry the view no longer fills back to wait, and leaving none
+  waiting; each rule proved to fail it when taken out.
 - **The span.** The collections every series of the canvas reads, shown or
   not (`usePlanNestedSpan`, #1440): their periods across the record's rows,
   each with the items and values touching it, as e3 keeps them in the index's
