@@ -34,6 +34,18 @@ import type { CellWrite, SheetWrites } from "./use-writes.js";
 import type { SheetCopilot } from "./use-copilot.js";
 
 /**
+ * Whether ⌘F and ⌘/ in the grid have somewhere to go in its toolbar as it is laid out now — where the `focus.search`
+ * effect puts the focus: the key search in either form, its box or folded to its icon (`focusKeySearch`), else the row's
+ * first box, the rail's search. Where the row holds neither, the grid leaves the keys to the browser (#1889).
+ *
+ * @param toolbar - The toolbar's element, the frame's
+ * @returns Whether the toolbar holds a box, or the key search's icon
+ */
+export function searchesIn(toolbar: HTMLElement | null): boolean {
+    return (toolbar?.querySelector('input, [data-toolbar-item="seek"] [data-key-search="icon"]') ?? null) !== null;
+}
+
+/**
  * Runs the machine's effects (see the module docs).
  *
  * @param sheetDecode - The decoded columns, layout, callbacks, narrowing and row source
@@ -455,7 +467,8 @@ export function useSheetEffects(sheetDecode: SheetDecode, sheetSession: SheetSes
                     break;
                 }
                 case "focus.search": {
-                    // The key search, in either form — its box, or folded to its icon its popover (#1221); else the first box in the row.
+                    // The key search, in either form — its box, or folded to its icon its popover (#1221); else the first box in
+                    // the row. The grid takes the keys only where there is one (`searchesIn`).
                     if (focusKeySearch(toolbarRef.current)) break;
                     const input = toolbarRef.current?.querySelector<HTMLInputElement>("input");
                     input?.focus();

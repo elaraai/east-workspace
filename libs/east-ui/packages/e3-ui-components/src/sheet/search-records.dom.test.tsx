@@ -20,14 +20,15 @@
  * search, and a search made at each width seeks nothing
  * (`shared/search-left-out.test-utils.ts`).
  */
-import { describe, test } from "vitest";
+import { describe, expect, test } from "vitest";
+import { fireEvent } from "@testing-library/react";
 import { East } from "@elaraai/east";
 import { Reactive, Slice, UIComponentType } from "@elaraai/east-ui/internal";
 import { Data, Record, Sheet } from "@elaraai/e3-ui/internal";
 import * as ex from "@elaraai/e3-ui/examples/sheet/sheet";
 import * as records from "@elaraai/e3-ui/examples/sheet/sheet-records";
 import { searchAsksNothing, searchLeftOut, searchShown, type SearchRecordsExamples } from "../shared/search-left-out.test-utils.js";
-import { sheetHarness } from "./frame/harness.test-utils.js";
+import { act, settle, sheetHarness, slot } from "./frame/harness.test-utils.js";
 
 const h = sheetHarness({ modules: { "sheet/sheet": ex, "sheet/sheet-records": records } });
 
@@ -103,6 +104,25 @@ describe("over its rail's `rows` source", () => {
 
     test("`searchRecords={false}` seeks nothing for a search, at a desktop's width, the row's floor or a phone's (#1889)", async () => {
         await searchAsksNothing(rail);
+    });
+
+    test("⌘F and ⌘/ in the grid: left as it is, the grid takes them from the browser, the focus in Search Records' box; `searchRecords={false}`, the row — its views, its rail and its history — holds no box, and they are the browser's (#1889)", async () => {
+        for (const [mount, shown] of [[rail.shown, true], [rail.leftOut, false]] as const) {
+            const { container, unmount } = await mount();
+            await settle();
+            const grid = container.querySelector<HTMLElement>('[role="grid"]')!;
+            const box = slot(container, "toolbar")?.querySelector("[data-toolbar-item='seek'] input") ?? null;
+            expect(box !== null, "Search Records' box in the row").toBe(shown);
+            for (const key of ["f", "/"]) {
+                grid.focus();
+                let browsers = true;
+                await act(async () => { browsers = fireEvent.keyDown(grid, { key, metaKey: true }); });
+                await settle();
+                expect(browsers, `the browser keeps ⌘${key}`).toBe(!shown);
+                expect(document.activeElement, `the focus after ⌘${key}`).toBe(shown ? box : grid);
+            }
+            unmount();
+        }
     });
 });
 

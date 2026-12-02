@@ -652,7 +652,12 @@ Calendar's `HideSources` over none, the Roster's people's part none); the
 Sheet's `use-jumps.ts` hands the key search no source, and keeps its `rows`
 source's hidden pick (`rowsPick`, `useHidden`), which Go to issue goes by. So
 the shared key search has no item, at any width, a phone's included, and
-nothing of it is read or asked of e3.
+nothing of it is read or asked of e3. Nor does the Sheet's grid take ⌘F and
+⌘/ from the browser where its row, as it is laid out, holds nowhere to put
+them (`use-effects.ts`' `searchesIn`: the key search, in either form, else the
+row's first box, where the `focus.search` effect puts them): they are the
+browser's then, its own find (`sheet/key-search.dom.test.tsx`, and over e3
+`sheet/search-records.dom.test.tsx`).
 The row is then what it is with nothing to search: its other items in their
 order and the ladder's and the floor's steps as with the box, less the box's
 own and those that would fold into its View — the Schematic's tools and
