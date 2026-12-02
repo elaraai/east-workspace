@@ -582,8 +582,9 @@ decode as the request type is refused 400 `bad_request`. A key search
 `application/json` a client of an earlier release asks for — is refused 406
 `beast2_not_accepted`, naming the type and the same fix; one with no `Accept`
 is answered BEAST2. Its answer carries `Vary: Accept`, so a cache keeps it
-apart from the JSON an earlier release answered at the same URL. Refusals are
-JSON.
+apart from the JSON an earlier release answered at the same URL. An operator
+whose own cache keeps pinned answers without honouring `Vary` purges it at the
+upgrade. Refusals are JSON.
 
 A batch's body is at most 16 MiB (`DATASET_BATCH_BODY_MAX`), on the wire and
 once inflated: some 1.6 KB of `.east` literals for each of the most queries,
@@ -599,7 +600,9 @@ search's `fields`, `from` and `to`, a `keysOf` path — to 10,000 entries
 `runs` and `place`, 20,000 for `rows` and `within`, and 330,000 for
 `findKeys`, a search and 32 literals for each. A list past them is refused as
 its count is read, before it is built, 400 `bad_request` in the words a
-request of one entry too many is refused in. So a body the server accepts holds
+request of one entry too many is refused in. A body whose type section passes
+1 KiB, or that names one of its lists twice (a back-reference), is refused 400
+`bad_request` too, as no BEAST2 of the request type. So a body the server accepts holds
 its 16 MiB of text and at most those entries once decoded: a batch of key
 searches of 330,000 distinct literals, the worst, takes some 28 MB of heap, and
 29 MB with the route's copy of it; a read of rows, a placement or a membership

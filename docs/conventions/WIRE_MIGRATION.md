@@ -2185,7 +2185,8 @@ Each wire changed under this rule, with the kind it is.
   handed bytes it would misread. A request with no `Accept` is answered
   BEAST2. Its answer carries `Vary: Accept`, and a client handed an earlier
   release's JSON that a browser kept under the pinned URL asks once more past
-  the HTTP cache before it refuses the answer. An earlier server answers a
+  the HTTP cache before it refuses the answer. An operator whose own cache
+  keeps pinned answers without honouring `Vary` purges it at the upgrade. An earlier server answers a
   client of this release JSON, which the client cannot decode: e3-api-client
   and the server it calls are of one release, as for the batch reads. No form
   is stored in any of these types, and none is carried in a package, so no
