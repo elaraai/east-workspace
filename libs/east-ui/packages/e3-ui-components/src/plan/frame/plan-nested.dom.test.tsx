@@ -37,7 +37,7 @@ import { getStore } from "@elaraai/east-ui-components/internal";
 import { Data, Plan, Record } from "@elaraai/e3-ui/internal";
 import * as ex from "@elaraai/e3-ui/fixtures/plan/plan-nested";
 import { MutationCallRequestType, type TreePath } from "@elaraai/e3-types";
-import type { E3Request } from "../../e3-web.test-utils.js";
+import { batchBodyOf, type E3Request } from "../../e3-web.test-utils.js";
 import { SCHEDULE_CELL_BLOCK } from "../../shared/schedule/cells.js";
 import { PLAN_GEOMETRY } from "../geometry.js";
 import { rowKeyOf } from "../model.js";
@@ -367,7 +367,7 @@ describe("a Plan over paged rows reads their nested series a cell at a time (#14
         await act(async () => { entries.release(); });
         await settle();
         expect(givenUp()).toEqual([]);
-        const asked = h.requests().filter(entriesOf).map((request) => new TextDecoder().decode(request.body));
+        const asked = h.requests().filter(entriesOf).map((request) => JSON.stringify(batchBodyOf(request)));
         expect(asked).toHaveLength(2);
         expect(new Set(asked).size).toBe(2);
         await waitFor(() => expect(drawnRow(container, "presses", "M-10001").length).toBeGreaterThan(0), { timeout: 10_000 });
@@ -377,10 +377,9 @@ describe("a Plan over paged rows reads their nested series a cell at a time (#14
         onTestFinished(emulateWindowScroll());
         const entriesOf = (request: E3Request) => through(IN_TIME)(request) && request.kind === "runs";
         const givenUp = () => h.requests().filter((request) => entriesOf(request) && request.signal.aborted);
-        /** Every row each read of the cells' entries asked, by the runs its body names: the wire's JSON, parsed as the test reads its log. */
+        /** Every row each read of the cells' entries asked, by the runs its body names, decoded from its beast2 body (`batchBodyOf`). */
         const rowsAsked = () => h.requests().filter(entriesOf).map((request) =>
-            (JSON.parse(new TextDecoder().decode(request.body)) as { runs: [number, number][] }).runs
-                .flatMap(([row, count]) => Array.from({ length: count }, (_x, i) => row + i)));
+            (batchBodyOf(request).runs ?? []).flatMap(([row, count]) => Array.from({ length: count }, (_x, i) => row + i)));
         // The page opening, the entries of the first block's cells held on their way: on a canvas holding its own window,
         // which a period pressed sets.
         const entries = h.e3.hold(entriesOf);

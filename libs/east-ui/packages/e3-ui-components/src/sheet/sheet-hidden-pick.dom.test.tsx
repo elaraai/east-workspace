@@ -26,7 +26,7 @@ import { Data, Record, Sheet } from "@elaraai/e3-ui/internal";
 import { RecordSliceChoiceType, RecordSlicesChromeType, RecordSliceWhereType, Reactive, Slice, UIComponentType, recordSlicesChrome } from "@elaraai/east-ui/internal";
 import { getRegisteredPlatformImplementations } from "@elaraai/east-ui-components";
 import * as ex from "@elaraai/e3-ui/examples/sheet/sheet-records";
-import type { E3Request } from "../e3-web.test-utils.js";
+import { batchBodyOf, type E3Request } from "../e3-web.test-utils.js";
 import { frameScrolls } from "./frame.test-utils.js";
 import { act, searchRecords, settle, sheetHarness, slot } from "./frame/harness.test-utils.js";
 
@@ -86,7 +86,7 @@ const FIRST_TEN = [BY_STATUS, BY_DUE, BY_BOTH, BY_STATUS, BY_DUE, BY_STATUS, BY_
     .map((said, n) => `JOB-1000${n} · ${said}`);
 
 /** A membership read's body: the index whose runs it asks of, and the entry keys `(ik=…, k=…)` it asks. */
-const withinOf = (request: E3Request) => JSON.parse(new TextDecoder().decode(request.body)) as { index: string; keys: string[] };
+const withinOf = (request: E3Request) => batchBodyOf(request);
 /** The order an entry key names: its record key. */
 const orderOf = (entry: string) => /k="([^"]+)"\)$/.exec(entry)![1];
 
@@ -135,7 +135,7 @@ test("which filters hide the rows is asked of e3 for the hidden rows the box lis
     const reads = asked().map(withinOf);
     expect(reads.map((read) => read.index).sort()).toEqual(["by_due", "by_status_due"]);
     const listed = Array.from({ length: 10 }, (_x, n) => `JOB-1000${n}`);
-    for (const read of reads) expect(read.keys.map(orderOf)).toEqual(listed);
+    for (const read of reads) expect((read.keys ?? []).map(orderOf)).toEqual(listed);
     // The same rows asked of again — the box cleared and the query asked again, then one of the ten alone: their lines
     // named at once, and nothing asked of e3 again.
     await search.clear();

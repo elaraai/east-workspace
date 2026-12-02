@@ -373,6 +373,45 @@ export {
   type DatasetTypeMismatch,
 } from './dataset-type.js';
 
+// A dataset's batch reads: each batch's request body, and the answers whose
+// type the dataset's does not decide; the bound on a body, and the one decode
+// of it the route and a host reading it ahead of the route share
+export {
+  DatasetRunType,
+  type DatasetRun,
+  DatasetKeySearchType,
+  type DatasetKeySearchValue,
+  DatasetFindKeysRequestType,
+  type DatasetFindKeysRequestValue,
+  DatasetKeyFoundType,
+  type DatasetKeyFound,
+  DatasetFindKeysAnswerType,
+  type DatasetFindKeysAnswer,
+  DatasetRowsKeysOfType,
+  type DatasetRowsKeysOfValue,
+  DatasetRowsRequestType,
+  type DatasetRowsRequestValue,
+  DatasetRunsRequestType,
+  type DatasetRunsRequestValue,
+  DatasetPlaceRequestType,
+  type DatasetPlaceRequestValue,
+  DatasetPlaceSegmentType,
+  type DatasetPlaceSegment,
+  DatasetPlaceAnswerType,
+  type DatasetPlaceAnswer,
+  DatasetWithinRequestType,
+  type DatasetWithinRequestValue,
+  DatasetWithinAnswerType,
+  type DatasetWithinAnswer,
+  DATASET_BATCH_BODY_MAX,
+  DATASET_BATCH_MAX,
+  DATASET_BATCH_REQUESTS,
+  type DatasetBatch,
+  type DatasetBatchRequestValue,
+  DatasetBatchBodyError,
+  decodeDatasetBatchBody,
+} from './dataset-batch.js';
+
 // Wire format constants
 export { BEAST2_CONTENT_TYPE } from './constants.js';
 

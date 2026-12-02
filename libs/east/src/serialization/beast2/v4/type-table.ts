@@ -47,6 +47,7 @@ import { getTypeId } from "../../../types.js";
 import { variant } from "../../../containers/variant.js";
 import { BufferWriter, BufferReader } from "../../binary-utils.js";
 import { sha256Hex } from "../v5/sha256.js";
+import { Beast2LimitError } from "../limits.js";
 
 // =============================================================================
 // Tag bytes (frequency-ordered, used as direct array indices)
@@ -395,11 +396,21 @@ const digestOfId = new Map<bigint, string>();
  * the IR that holds it depends on the program alone.
  */
 export function recursiveTypeId(type: EastTypeValue): bigint {
+  return recursiveIdFromDigest(tableDigest(type));
+}
+
+/** The SHA-256 of a type's canonical type-table section, in lowercase hex. */
+function tableDigest(type: EastTypeValue): string {
   const builder = new TypeTableBuilder();
   const root = builder.add(type);
   const writer = new BufferWriter();
   writeTypeTableSection(root, builder.entries, writer);
-  return recursiveIdFromDigest(sha256Hex(writer.toUint8Array()));
+  return sha256Hex(writer.toUint8Array());
+}
+
+/** A digest's first 62 bits: the id of the recursive type whose table it is the SHA-256 of. */
+function idOfDigest(digest: string): bigint {
+  return BigInt(`0x${digest.slice(0, 16)}`) >> 2n;
 }
 
 /**
@@ -412,7 +423,7 @@ export function recursiveTypeId(type: EastTypeValue): bigint {
  * @internal Exported for the guard's spec.
  */
 export function recursiveIdFromDigest(digest: string): bigint {
-  const id = BigInt(`0x${digest.slice(0, 16)}`) >> 2n;
+  const id = idOfDigest(digest);
   const named = digestOfId.get(id);
   if (named === undefined) digestOfId.set(id, digest);
   else if (named !== digest) throw new Error(`Two recursive types have the id ${id}: their type tables hash to ${named} and ${digest}`);
@@ -482,12 +493,28 @@ function payloadEqual(a: Uint8Array, b: Uint8Array): boolean {
  * The reader must be positioned after the magic bytes. Parsed sections are
  * cached by content (#417): decoding N blobs of the same schema parses the
  * section once and shares one frozen table.
+ *
+ * A read given `maxBytes` — a reader of a blob someone else wrote — refuses a
+ * section past it as its length is read, before its bytes are, and parses a
+ * section of its own: it may find one the cache holds, but never adds one, and
+ * gives a recursive type in it its id without registering the id with the
+ * process. So a section such a reader is sent leaves nothing behind it, whether
+ * the decode goes on to read the blob or refuses it.
+ *
+ * @param reader - the reader, at the section
+ * @param maxBytes - the most bytes the section may hold; none when left out
+ * @throws {Beast2LimitError} When the section holds more than `maxBytes`
+ *   (`maxTypeSectionBytes`)
  */
-export function readTypeTableSection(reader: BufferReader): {
+export function readTypeTableSection(reader: BufferReader, maxBytes?: number): {
   rootType: EastTypeValue;
   typeTable: EastTypeValue[];
 } {
   const headerByteLength = reader.readVarint();
+  if (maxBytes !== undefined && headerByteLength > maxBytes) {
+    throw new Beast2LimitError("maxTypeSectionBytes", headerByteLength, null,
+      `beast2: the type section holds ${headerByteLength} bytes, past the ${maxBytes} this decode reads`);
+  }
   const payload = reader.readBytesView(headerByteLength);
 
   const key = hashSectionPayload(payload);
@@ -499,8 +526,9 @@ export function readTypeTableSection(reader: BufferReader): {
       }
     }
   }
+  if (maxBytes !== undefined) return parseTypeTableSectionPayload(payload, true);
 
-  const result = parseTypeTableSectionPayload(payload);
+  const result = parseTypeTableSectionPayload(payload, false);
 
   if (typeSectionCacheCount >= TYPE_SECTION_CACHE_MAX) {
     // Evict the oldest hash bucket (Map preserves insertion order).
@@ -524,14 +552,20 @@ export function readTypeTableSection(reader: BufferReader): {
 }
 
 /** Parse a type table section payload (`varint(root_idx) varint(count)
- *  entries…`) — the uncached path behind {@link readTypeTableSection}. */
-function parseTypeTableSectionPayload(payload: Uint8Array): {
+ *  entries…`) — the uncached path behind {@link readTypeTableSection}. A
+ *  `bounded` parse — a section a bounded read was sent — holds the entries the
+ *  section declares to its bytes, each at least one, before it allocates them,
+ *  and registers no recursive type's id. */
+function parseTypeTableSectionPayload(payload: Uint8Array, bounded: boolean): {
   rootType: EastTypeValue;
   typeTable: EastTypeValue[];
 } {
   const reader = new BufferReader(payload, 0);
   const rootIdx = reader.readVarint();
   const entryCount = reader.readVarint();
+  if (bounded && entryCount > payload.length) {
+    throw new Error(`Type table declares ${entryCount} entries in ${payload.length} bytes`);
+  }
 
   // Phase 1: Parse raw entries
   const parsed = new Array<ParsedEntry>(entryCount);
@@ -554,7 +588,7 @@ function parseTypeTableSectionPayload(payload: Uint8Array): {
   }
 
   // Phase 2: Reconstruct EastTypeValue tree with Recursive wrapper/ref references
-  const table = reconstructTypes(parsed);
+  const table = reconstructTypes(parsed, !bounded);
 
   return { rootType: table[rootIdx]!, typeTable: table };
 }
@@ -686,8 +720,11 @@ interface OpenBuild {
  * malformed. So entries under construction are tracked per open wrapper
  * (#773 — east-ui's `TreeView.nodes`, an `Array<Inner>` whose `Inner` has
  * `children: Array<self>`, under the `UIComponentType` wrapper).
+ *
+ * `register` registers each wrapper's id with the process, as
+ * {@link recursiveTypeId} does; a section a bounded read was sent registers none.
  */
-function reconstructTypes(parsed: ParsedEntry[]): EastTypeValue[] {
+function reconstructTypes(parsed: ParsedEntry[], register: boolean): EastTypeValue[] {
   const closed = new Array<EastTypeValue | undefined>(parsed.length);
   // Open wrapper indices, outermost first; `scopes[i]` memoizes what was
   // built under `stack[i]` and reaches an open wrapper.
@@ -804,7 +841,7 @@ function reconstructTypes(parsed: ParsedEntry[]): EastTypeValue[] {
     if (closed[i] === undefined) build(i);
   }
 
-  return nameWrappers(closed as EastTypeValue[]);
+  return nameWrappers(closed as EastTypeValue[], register);
 }
 
 /**
@@ -812,12 +849,14 @@ function reconstructTypes(parsed: ParsedEntry[]): EastTypeValue[] {
  * ({@link recursiveTypeId}). The renamed table keeps the decoded one's
  * sharing, one object for one object, so it is still a canonical input to
  * {@link TypeTableBuilder}; a subtree holding no recursive type is kept as it
- * is.
+ * is. An id is registered with the process when `register` says so.
  */
-function nameWrappers(table: EastTypeValue[]): EastTypeValue[] {
+function nameWrappers(table: EastTypeValue[], register: boolean): EastTypeValue[] {
   const ids = new Map<bigint, bigint>();
   for (let i = 0; i < table.length; i++) {
-    if (table[i]!.type === "Recursive") ids.set(BigInt(i), recursiveTypeId(table[i]!));
+    if (table[i]!.type === "Recursive") {
+      ids.set(BigInt(i), register ? recursiveTypeId(table[i]!) : idOfDigest(tableDigest(table[i]!)));
+    }
   }
   if (ids.size === 0) return table;
   const renamed = new Map<EastTypeValue, EastTypeValue>();

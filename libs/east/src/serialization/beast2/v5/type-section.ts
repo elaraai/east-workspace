@@ -196,14 +196,19 @@ function resolveWellKnown(typeKey: object, bytes: Uint8Array): WellKnownEntry | 
  * Reads the v5 type section.
  *
  * @param reader - the wire-level reader positioned at the section start
+ * @param maxBytes - the most bytes a structural section — the whole section,
+ *   or a well-known one's fallback — may hold, which a reader of a blob someone
+ *   else wrote sets ({@link readTypeTableSection}); none when left out. A
+ *   well-known id names a schema of this runtime's own, and parses nothing.
  * @returns the root type
  * @throws {Error} When a well-known id is not registered in this runtime or
  *   its content hash disagrees with this runtime's registered schema.
+ * @throws {Beast2LimitError} When a structural section holds more than `maxBytes`.
  */
-export function readTypeSection(reader: BufferReader): { rootType: EastTypeValue } {
+export function readTypeSection(reader: BufferReader, maxBytes?: number): { rootType: EastTypeValue } {
   const kind = reader.readVarint();
   if (kind === TYPE_SECTION_STRUCTURAL) {
-    const { rootType } = readTypeTableSection(reader);
+    const { rootType } = readTypeTableSection(reader, maxBytes);
     return { rootType };
   }
   if (kind !== TYPE_SECTION_WELL_KNOWN && kind !== TYPE_SECTION_WELL_KNOWN_FALLBACK) {
@@ -240,7 +245,7 @@ export function readTypeSection(reader: BufferReader): { rootType: EastTypeValue
     );
   }
 
-  const { rootType } = readTypeTableSection(reader);
+  const { rootType } = readTypeTableSection(reader, maxBytes);
   return { rootType };
 }
 

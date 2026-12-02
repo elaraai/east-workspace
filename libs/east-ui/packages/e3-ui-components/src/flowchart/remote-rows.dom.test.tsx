@@ -32,7 +32,7 @@ import { expect, test } from "vitest";
 import { fireEvent, waitFor } from "@testing-library/react";
 import { SortedMap, StringType, compareFor, none, printFor, type ValueTypeOf } from "@elaraai/east";
 import * as ex from "@elaraai/e3-ui/examples/flowchart/flowchart";
-import type { E3Request } from "../e3-web.test-utils.js";
+import { batchBodyOf, type E3Request } from "../e3-web.test-utils.js";
 import { slot } from "../e3-web-mount.test-utils.js";
 import { removedHere, removedHereAtSave, removedOnBothSides, removedThere, removedThereAtSave } from "../shared/remote-rows.test-utils.js";
 import { flowchartHarness, settle } from "./flowchart.test-utils.js";
@@ -75,7 +75,7 @@ async function mounted(example: Parameters<typeof h.mountExample>[0] = ex.flowch
 
 /** The keys a read by key asks for, each as East prints it. */
 const keysOf = (request: E3Request): readonly string[] =>
-    (request.body === undefined ? undefined : (JSON.parse(new TextDecoder().decode(request.body)) as { keys?: string[] }).keys) ?? [];
+    (request.body === undefined ? undefined : batchBodyOf(request).keys) ?? [];
 
 /** What the shared checks take of the Flowchart, over the state set aside. */
 const state = (c: HTMLElement) => ({

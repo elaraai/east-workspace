@@ -38,7 +38,7 @@ import { StateRuntime } from "@elaraai/east-ui-components";
 import { Data, Schematic } from "@elaraai/e3-ui/internal";
 import * as ex from "@elaraai/e3-ui/examples/schematic/schematic";
 import { e3Harness, settle } from "../e3-web-mount.test-utils.js";
-import type { E3Request } from "../e3-web.test-utils.js";
+import { batchBodyOf, type E3Request } from "../e3-web.test-utils.js";
 import { setPagedRuntimeProbe } from "../platform/paged-runtime.js";
 import { card, cameraOf, layOutCanvas, zoomInto } from "./schematic.test-utils.js";
 import "./index.js";
@@ -124,8 +124,8 @@ async function pan(canvas: HTMLElement, dx: number, dy: number) {
     await settle();
 }
 
-/** A batch read's body, as the request log holds it: the JSON naming what it reads — the keys, or the runs they are read by. */
-const bodyOf = (request: E3Request) => JSON.parse(new TextDecoder().decode(request.body)) as { keys?: string[]; keysOf?: unknown };
+/** A batch read's body, as the request log holds it, decoded: what it reads — the keys, or the runs they are read by. */
+const bodyOf = (request: E3Request) => batchBodyOf(request);
 
 type Where = ValueTypeOf<typeof RecordSliceStateType>["where"];
 

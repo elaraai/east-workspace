@@ -5,11 +5,14 @@
 
 import {
   ArrayType, IntegerType, NullType, SortedMap, SortedSet, StringType, compareFor, decodeBeast2For, encodeBeast2For, equalFor,
-  isCollectionManifestType, printFor, readBeast2Type, spliceBeast2Segments, type EastTypeValue,
+  isCollectionManifestType, none, printFor, readBeast2Type, some, spliceBeast2Segments, variant, type EastTypeValue,
 } from '@elaraai/east';
 import type { TreePath } from '@elaraai/e3-types';
 import {
-  BEAST2_CONTENT_TYPE, E3_RELEASE, TRANSFER_PROTOCOL_VERSION, decodeCollectionManifest, pathToString, transferPartCount, transferPartRange,
+  BEAST2_CONTENT_TYPE, DatasetFindKeysAnswerType, DatasetFindKeysRequestType, DatasetKeyFoundType, DatasetPlaceRequestType, DatasetPlaceAnswerType,
+  DatasetRowsRequestType, DatasetRunsRequestType, DatasetWithinAnswerType, DatasetWithinRequestType, E3_RELEASE,
+  TRANSFER_PROTOCOL_VERSION, decodeCollectionManifest, transferPartCount, transferPartRange, type DatasetKeySearchValue,
+  type DatasetRun,
 } from '@elaraai/e3-types';
 import { computeHash } from './util.js';
 import {
@@ -836,6 +839,10 @@ export interface DatasetFindResult {
  *   dataset no longer holds; its `currentHash` names the one it does
  * @throws {ApiError} On application-level errors (non-keyed dataset,
  *   unparsable key literal, index-less blob)
+ * @throws {ApiError} `answer_not_beast2` when the server answers another form
+ *   than beast2, an earlier release's, even asked past the HTTP cache: a
+ *   browser keeps a pinned answer for good, so one an earlier release gave is
+ *   asked for again past the cache once before this is thrown
  * @throws {AuthError} On 401 Unauthorized
  */
 export async function datasetFindKey(
@@ -869,51 +876,80 @@ export async function datasetFindKey(
   if (query.index !== undefined) {
     params.set('index', query.index);
   }
-  const response = await fetchWithAuth(
-    `${url}/api/repos/${encodeURIComponent(repo)}/workspaces/${encodeURIComponent(workspace)}/datasets/${pathStr}?${params.toString()}`,
-    {
+  const target = `${url}/api/repos/${encodeURIComponent(repo)}/workspaces/${encodeURIComponent(workspace)}/datasets/${pathStr}?${params.toString()}`;
+  /** The search asked, its refusal raised as a page's is; `reload` past the HTTP cache, replacing what it held. */
+  const ask = async (cache?: 'reload'): Promise<globalThis.Response> => {
+    const response = await fetchWithAuth(target, {
       method: 'GET',
-      headers: { 'Accept': 'application/json' },
-    },
-    options
-  );
+      headers: { 'Accept': BEAST2_CONTENT_TYPE },
+      ...(cache !== undefined && { cache }),
+    }, options);
+    if (!response.ok) {
+      const text = await response.text();
+      const error = parseErrorBody(text, `http_${response.status}`);
+      if (response.status === 401) {
+        throw new AuthError(error.details as string ?? 'Authentication required');
+      }
+      if (error.code === 'dataset_hash_mismatch') {
+        throw new DatasetHashMismatchError(error.details, response.headers.get('X-Content-SHA256'));
+      }
+      throw error;
+    }
+    return response;
+  };
 
-  if (!response.ok) {
-    const text = await response.text();
-    const error = parseErrorBody(text, `http_${response.status}`);
-    if (response.status === 401) {
-      throw new AuthError(error.details as string ?? 'Authentication required');
+  // A pinned answer is kept for good, and an earlier release answered the
+  // same URL with JSON: a browser that kept that hands it back unasked. Such
+  // an answer is asked for again past the cache, once, and never decoded.
+  let response = await ask();
+  if (!isBeast2Answer(response)) {
+    await discard(response);
+    response = await ask('reload');
+    if (!isBeast2Answer(response)) {
+      await discard(response);
+      throw new ApiError('answer_not_beast2',
+        `the server answered a key search as ${response.headers.get('Content-Type') ?? 'no content type'}, not ${BEAST2_CONTENT_TYPE}: `
+        + 'it is of an earlier release, whose answer this client does not read — update the server, or use the client of its release');
     }
-    if (error.code === 'dataset_hash_mismatch') {
-      throw new DatasetHashMismatchError(error.details, response.headers.get('X-Content-SHA256'));
-    }
-    throw error;
   }
-
-  const body = await response.json() as { found: boolean; row: number; count: number };
-  return { ...body, hash: response.headers.get('X-Content-SHA256') ?? '' };
+  const { found, row, count } = decodeKeyFound(new Uint8Array(await response.arrayBuffer()));
+  return { found, row: Number(row), count: Number(count), hash: response.headers.get('X-Content-SHA256') ?? '' };
 }
+
+/** Whether an answer is beast2, as its `Content-Type`'s media type says. */
+function isBeast2Answer(response: globalThis.Response): boolean {
+  return (response.headers.get('Content-Type') ?? '').split(';')[0]!.trim().toLowerCase() === BEAST2_CONTENT_TYPE;
+}
+
+const decodeKeyFound = decodeBeast2For(DatasetKeyFoundType);
 
 /** The most queries, keys or runs one batch read takes (#1351): a server
  *  refuses a larger batch, and a caller splits one beyond it. */
 export const DATASET_BATCH_MAX = 10_000;
 
 /**
- * POST a batch read: its JSON body names what it reads, and a retry sends it
- * again as a GET's is sent — a read changes nothing, so it is safe to — with a
- * refusal raised as a page's is, carrying its HTTP status
+ * POST a batch read: its body, beast2 of the batch's request type (e3-types'
+ * `DatasetFindKeysRequestType` and its siblings), names what it reads, and a
+ * retry sends it again as a GET's is sent — a read changes nothing, so it is
+ * safe to — with a refusal raised as a page's is, carrying its HTTP status
  * ({@link ApiError.status}), and a read by runs whose record moved as a
  * {@link RunsHashMismatchError}.
+ *
+ * @remarks
+ * `encodeBeast2For` writes beast2 v5, whose frames it deflates itself, in
+ * every runtime: a batch of thousands of searches whose literals repeat
+ * travels in a fraction of its logical bytes, with no compression of the
+ * request's own that a server, a gateway or a page's worker must undo.
  */
-async function postRead(target: string, body: unknown, accept: string, options: RequestOptions): Promise<globalThis.Response> {
+async function postRead(target: string, body: Uint8Array, options: RequestOptions): Promise<globalThis.Response> {
   const response = await fetchWithRetry(target, {
     method: 'POST',
     headers: {
-      'Content-Type': 'application/json',
-      'Accept': accept,
+      'Content-Type': BEAST2_CONTENT_TYPE,
+      'Accept': BEAST2_CONTENT_TYPE,
       ...(options.token ? { 'Authorization': `Bearer ${options.token}` } : {}),
     },
-    body: JSON.stringify(body),
+    body,
   }, { idempotent: true, retry: options.retry, fetch: options.fetch });
   if (response.ok) return response;
   const text = await response.text();
@@ -928,6 +964,50 @@ async function postRead(target: string, body: unknown, accept: string, options: 
     throw new RunsHashMismatchError(error.details, response.headers.get('X-Content-SHA256'));
   }
   throw error;
+}
+
+const encodeFindKeys = encodeBeast2For(DatasetFindKeysRequestType);
+const decodeFindKeys = decodeBeast2For(DatasetFindKeysAnswerType);
+const encodeRows = encodeBeast2For(DatasetRowsRequestType);
+const encodeRuns = encodeBeast2For(DatasetRunsRequestType);
+const encodePlace = encodeBeast2For(DatasetPlaceRequestType);
+const decodePlacement = decodeBeast2For(DatasetPlaceAnswerType);
+const encodeWithin = encodeBeast2For(DatasetWithinRequestType);
+const decodeWithin = decodeBeast2For(DatasetWithinAnswerType);
+
+/** A key search as its batch's body carries it: each form it does not name, none. */
+function keySearchValue(search: DatasetKeySearch): DatasetKeySearchValue {
+  return {
+    key: 'key' in search ? some(search.key) : none,
+    prefix: 'prefix' in search && search.prefix !== undefined ? some(search.prefix) : none,
+    fields: 'fields' in search ? some([...search.fields]) : none,
+    from: 'from' in search && search.from !== undefined ? some([...search.from]) : none,
+    to: 'to' in search && search.to !== undefined ? some([...search.to]) : none,
+  };
+}
+
+/**
+ * A whole number a batch's body carries — a run's row or count, a placement's
+ * offset or limit — as the Integer it is written as.
+ *
+ * @param n - The number
+ * @param what - What it is, for the refusal
+ * @returns It, as an Integer
+ * @throws {ApiError} `bad_request` when it is not a whole number, zero or
+ *   more, before anything is encoded or sent: no row, count or window is
+ *   fractional or negative, and `BigInt` would throw a `RangeError` of its own
+ *   for a fraction
+ */
+function wholeCount(n: number, what: string): bigint {
+  if (!Number.isSafeInteger(n) || n < 0) {
+    throw new ApiError('bad_request', `${what} must be a whole number, zero or more: got ${n}`);
+  }
+  return BigInt(n);
+}
+
+/** Runs, `[row, count]`, as a batch's body carries them. */
+function runValues(runs: readonly (readonly [number, number])[]): DatasetRun[] {
+  return runs.map(([row, count], i) => ({ row: wholeCount(row, `run ${i}'s row`), count: wholeCount(count, `run ${i}'s count`) }));
 }
 
 /** A dataset's URL with its batch read's query. */
@@ -991,9 +1071,13 @@ export async function datasetFindKeys(
   const params = new URLSearchParams({ findKeys: 'true' });
   if (query.index !== undefined) params.set('index', query.index);
   if (query.hash !== undefined) params.set('hash', query.hash);
-  const response = await postRead(batchUrl(url, repo, workspace, path, params), { queries: query.queries }, 'application/json', options);
-  const body = await response.json() as { results: { found: boolean; row: number; count: number }[] };
-  return { results: body.results, hash: response.headers.get('X-Content-SHA256') ?? '' };
+  const response = await postRead(batchUrl(url, repo, workspace, path, params),
+    encodeFindKeys({ queries: query.queries.map(keySearchValue) }), options);
+  const answers = decodeFindKeys(new Uint8Array(await response.arrayBuffer()));
+  return {
+    results: answers.map(({ found, row, count }) => ({ found, row: Number(row), count: Number(count) })),
+    hash: response.headers.get('X-Content-SHA256') ?? '',
+  };
 }
 
 /**
@@ -1102,9 +1186,11 @@ export async function datasetGetRows(
   const params = new URLSearchParams({ rows: 'true' });
   if (query.hash !== undefined) params.set('hash', query.hash);
   const body = 'keysOf' in query
-    ? { keysOf: { path: pathToString(query.keysOf.path), index: query.keysOf.index, hash: query.keysOf.hash, runs: query.keysOf.runs } }
-    : { keys: query.keys };
-  const response = await postRead(batchUrl(url, repo, workspace, path, params), body, BEAST2_CONTENT_TYPE, options);
+    ? variant('keysOf', {
+      path: query.keysOf.path, index: query.keysOf.index, hash: query.keysOf.hash, runs: runValues(query.keysOf.runs),
+    })
+    : variant('keys', [...query.keys]);
+  const response = await postRead(batchUrl(url, repo, workspace, path, params), encodeRows(body), options);
   const intHeader = (name: string): number => Number(response.headers.get(name) ?? '0');
   const runEntries = response.headers.get('X-Run-Entries');
   return {
@@ -1186,7 +1272,7 @@ export async function datasetGetRuns(
   const params = new URLSearchParams({ runs: 'true', hash: query.hash });
   if (query.index !== undefined) params.set('index', query.index);
   if (query.join === true) params.set('join', 'true');
-  const response = await postRead(batchUrl(url, repo, workspace, path, params), { runs: query.runs }, BEAST2_CONTENT_TYPE, options);
+  const response = await postRead(batchUrl(url, repo, workspace, path, params), encodeRuns({ runs: runValues(query.runs) }), options);
   const intHeader = (name: string): number => Number(response.headers.get(name) ?? '0');
   return {
     data: new Uint8Array(await response.arrayBuffer()),
@@ -1282,17 +1368,19 @@ export async function datasetPlace(
   options: RequestOptions,
 ): Promise<DatasetPlacement> {
   const params = new URLSearchParams({ place: 'true', hash: query.hash });
-  const response = await postRead(batchUrl(url, repo, workspace, path, params), {
+  const response = await postRead(batchUrl(url, repo, workspace, path, params), encodePlace({
     index: query.index,
-    runs: query.runs,
-    ...(query.offset !== undefined && { offset: query.offset }),
-    ...(query.limit !== undefined && { limit: query.limit }),
-  }, 'application/json', options);
-  const body = await response.json() as { segments: DatasetPlacedSegment[]; placed: number };
+    runs: runValues(query.runs),
+    offset: query.offset !== undefined ? some(wholeCount(query.offset, 'the placement\'s offset')) : none,
+    limit: query.limit !== undefined ? some(wholeCount(query.limit, 'the placement\'s limit')) : none,
+  }), options);
+  const body = decodePlacement(new Uint8Array(await response.arrayBuffer()));
   const intHeader = (name: string): number => Number(response.headers.get(name) ?? '0');
   return {
-    segments: body.segments,
-    placed: body.placed,
+    segments: body.segments.map(({ segment, offset, count, rows }) => ({
+      segment: Number(segment), offset: Number(offset), count: Number(count), rows: Number(rows),
+    })),
+    placed: Number(body.placed),
     runEntries: intHeader('X-Run-Entries'),
     totalElements: intHeader('X-Total-Elements'),
     hash: response.headers.get('X-Content-SHA256') ?? '',
@@ -1361,9 +1449,9 @@ export async function datasetWithin(
 ): Promise<DatasetWithin> {
   const params = new URLSearchParams({ within: 'true', hash: query.hash });
   const response = await postRead(batchUrl(url, repo, workspace, path, params),
-    { index: query.index, runs: query.runs, keys: query.keys }, 'application/json', options);
-  const body = await response.json() as { within: boolean[] };
-  return { within: body.within, hash: response.headers.get('X-Content-SHA256') ?? '' };
+    encodeWithin({ index: query.index, runs: runValues(query.runs), keys: [...query.keys] }), options);
+  const within = decodeWithin(new Uint8Array(await response.arrayBuffer()));
+  return { within, hash: response.headers.get('X-Content-SHA256') ?? '' };
 }
 
 const SIZE_THRESHOLD = 1 * 1024 * 1024; // 1 MB

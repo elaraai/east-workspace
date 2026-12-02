@@ -18,7 +18,7 @@ import { StringType, decodeBeast2For, equalFor, printFor, variant } from "@elara
 import { RecordSliceStateType, RecordSliceWhereType } from "@elaraai/east-ui/internal";
 import type { UIStore } from "@elaraai/east-ui-components";
 import * as ex from "@elaraai/e3-ui/examples/roster/roster";
-import type { E3Request } from "../e3-web.test-utils.js";
+import { batchBodyOf, type E3Request } from "../e3-web.test-utils.js";
 import { setRosterPeopleCardsProbe } from "./library.js";
 import { setPeopleDrawProbe } from "./views.js";
 import { act, narrow, narrowing, open, press, rosterHarness, scrollsAsAPageDoes, settle, slot, type Choice } from "./harness.test-utils.js";
@@ -197,7 +197,7 @@ test("Search Records seeks the staff by key (#1398): one on screen is selected a
 /** The staff's record, as its dataset's requests name it. */
 const STAFF = "records.roster_staff";
 /** A membership read's body: the index whose runs it asks of, and the entry keys `(ik=…, k=…)` it asks. */
-const withinOf = (request: E3Request) => JSON.parse(new TextDecoder().decode(request.body)) as { index: string; keys: string[] };
+const withinOf = (request: E3Request) => batchBodyOf(request);
 /** The row an entry key names: its record key. */
 const rowOf = (entry: string) => /k="([^"]+)"\)$/.exec(entry)![1]!;
 /** People of the picking group the box's first listing holds — A. Osier, D. Quarry — whom the rail's choice of picking shows: never asked of. */
@@ -228,7 +228,7 @@ test("a person the rail's narrowing hides is named by the people's choice that h
     await settle();
     const reads = h.requests("within", STAFF).slice(before).map(withinOf);
     expect(new Set(reads.map(read => read.index))).toEqual(new Set(["roster_staff_by_team_name"]));
-    const asked = reads.flatMap(read => read.keys.map(rowOf));
+    const asked = reads.flatMap(read => (read.keys ?? []).map(rowOf));
     expect(asked.filter(key => key === "tkelp")).toEqual(["tkelp"]);
     expect(asked.filter(key => PICKING.has(key))).toEqual([]);
     // Listed again — the same query, put in at once, so its one listing is the first's: named at once, nothing asked again.

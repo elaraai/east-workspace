@@ -33,7 +33,7 @@ import {
 } from '@elaraai/e3-core/portable';
 import { InMemoryStorage, PORTABLE_PACKAGES, encodeInSegmentsOf, portableWalker, storeSegmentsOf } from '@elaraai/e3-core/test';
 import {
-  BEAST2_CONTENT_TYPE, PackageObjectType, TASK_OBJECT_KIND, TaskObjectType, dataflowForce, type RunnerValue, type Structure, type TreePath,
+  BEAST2_CONTENT_TYPE, DatasetKeyFoundType, PackageObjectType, TASK_OBJECT_KIND, TaskObjectType, dataflowForce, type RunnerValue, type Structure, type TreePath,
 } from '@elaraai/e3-types';
 import * as portable from './portable.js';
 import * as root from './index.js';
@@ -293,7 +293,9 @@ describe('an app mounted from the portable entry alone', () => {
 
     const found = await app.request(`${datasets}/inputs/rows?find=true&key=${encodeURIComponent('"k0420"')}`);
     assert.equal(found.status, 200);
-    assert.deepEqual(await found.json(), { found: true, row: 420, count: 1 });
+    assert.equal(found.headers.get('Content-Type'), BEAST2_CONTENT_TYPE);
+    assert.ok(equalFor(DatasetKeyFoundType)(decodeBeast2For(DatasetKeyFoundType)(await bytes(found)), { found: true, row: 420n, count: 1n }),
+      'a key search answers beast2');
 
     const written = await app.request(`${datasets}/inputs/limit`, { method: 'PUT', body: encodeBeast2For(IntegerType)(500n) });
     assert.deepEqual(decodeBeast2For(ResponseType(NullType))(await bytes(written)), variant('success', null));

@@ -61,7 +61,7 @@ import * as ex from "@elaraai/e3-ui/examples/plan/plan-windows";
 import * as pe from "@elaraai/e3-ui/examples/plan/plan-events";
 import type { TreePath } from "@elaraai/e3-types";
 import { act, e3Harness, evaluatesAgain, settle, slot } from "../e3-web-mount.test-utils.js";
-import type { E3Request } from "../e3-web.test-utils.js";
+import { batchBodyOf, type E3Request } from "../e3-web.test-utils.js";
 import { editedThroughReload, redrawnThroughReload, savedThroughReload } from "../shared/save-held.test-utils.js";
 import { eventKey, parseResourceKey, resourceKey, DAY } from "./model.js";
 import { TIMELINE_GUTTER, timelinePixels } from "./timeline.js";
@@ -548,9 +548,9 @@ describe("the inspector's resource Chooser over the paged presses (#1424)", () =
         await waitFor(() => expect(chooserLines(c)).toEqual(["Press 1001 · P-1001 · Hall 1", "Press 1002 · P-1002 · Hall 2"]), { timeout: 5_000 });
         // Asked of e3 through the hall index, a request a page the box lists, each of no more presses than the page holds.
         const reads = h.requests().slice(since).filter((request) => request.dataset === HALL_PRESSES && request.kind === "within")
-            .map((request) => JSON.parse(new TextDecoder().decode(request.body)) as { index: string; keys: string[] });
+            .map((request) => batchBodyOf(request));
         expect(reads.length).toBeGreaterThan(0);
-        expect(reads.filter((read) => read.index !== BY_HALL.name || read.keys.length > 20)).toEqual([]);
+        expect(reads.filter((read) => read.index !== BY_HALL.name || (read.keys ?? []).length > 20)).toEqual([]);
     });
 });
 
@@ -768,10 +768,10 @@ describe("Search Records over the presses narrowed by hall (#1398)", () => {
         // Asked of e3 through the hall index by the keys of the presses the box's lines stand on — Press 1001's among
         // them — a request of no more presses than the twenty lines the box lists: never every press.
         const reads = h.requests().slice(since).filter((request) => request.dataset === HALL_PRESSES && request.kind === "within")
-            .map((request) => JSON.parse(new TextDecoder().decode(request.body)) as { index: string; keys: string[] });
+            .map((request) => batchBodyOf(request));
         expect(reads.length).toBeGreaterThan(0);
-        expect(reads.filter((read) => read.index !== BY_HALL.name || read.keys.length > 20)).toEqual([]);
-        expect(reads.flatMap((read) => read.keys.map(pressOf))).toContain("P-1001");
+        expect(reads.filter((read) => read.index !== BY_HALL.name || (read.keys ?? []).length > 20)).toEqual([]);
+        expect(reads.flatMap((read) => (read.keys ?? []).map(pressOf))).toContain("P-1001");
         // Picked: the hall cleared, and the brochure run drawn on Press 1001's row, selected and given the keyboard.
         await act(async () => { fireEvent.keyDown(searchBox(c).querySelector("input")!, { key: "Enter" }); });
         await settle();

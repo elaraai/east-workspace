@@ -20,6 +20,7 @@ import type { AnalyzedIR } from "../../analyze.js";
 import { markAsync } from "../../analyze_async.js";
 import type { PlatformFunction } from "../../platform.js";
 import { SourceMap, with_source_map } from "../../location.js";
+import { Beast2LimitError, type Beast2DecodeLimits } from "./limits.js";
 
 /** Options accepted by every beast2 decode entry point. */
 export type Beast2DecodeOptions = {
@@ -31,7 +32,109 @@ export type Beast2DecodeOptions = {
    *  decoded Function values stay mutable — a closure owns its own state.
    *  Defaults to `false`. */
   frozen?: boolean;
+  /** What the decode reads and builds at most, for a reader of a blob someone
+   *  else wrote ({@link Beast2DecodeLimits}). A decode given none reads every
+   *  blob as it always has. */
+  limits?: Beast2DecodeLimits;
 };
+
+export { Beast2LimitError, type Beast2DecodeLimits } from "./limits.js";
+
+/**
+ * One decode's limits, and the entries it has read under them: a decode given
+ * limits makes one, and a decode given none makes none, so its only cost to
+ * the latter is the check that there is none.
+ *
+ * @internal
+ */
+export class DecodeLimits {
+  readonly maxEntries: number;
+  readonly maxTotalEntries: number;
+  /** The most bytes of the type section; `undefined` for none, so the section
+   *  is read as a decode given no limits reads it. */
+  readonly maxTypeSectionBytes: number | undefined;
+  /** Whether the blob may name a container it holds already. */
+  readonly backReferences: boolean;
+  /** The entries read so far, in all. */
+  private total = 0;
+
+  /** @param limits - the limits a decode was given */
+  constructor(limits: Beast2DecodeLimits) {
+    this.maxEntries = limitOf(limits.maxEntries, "maxEntries");
+    this.maxTotalEntries = limitOf(limits.maxTotalEntries, "maxTotalEntries");
+    this.maxTypeSectionBytes = limits.maxTypeSectionBytes === undefined ? undefined : limitOf(limits.maxTypeSectionBytes, "maxTypeSectionBytes");
+    this.backReferences = limits.backReferences !== false;
+  }
+
+  /**
+   * Reads a back-reference: the blob naming a container it holds already.
+   *
+   * @param def - the place of the container it names, in the order the blob
+   *   defines its containers
+   * @throws {Beast2LimitError} When the decode reads no back-reference
+   */
+  backReference(def: number): void {
+    if (!this.backReferences) {
+      throw new Beast2LimitError("backReferences", def, null,
+        `beast2: the value names its container ${def} again, and this decode reads no back-reference`);
+    }
+  }
+
+  /**
+   * Reads `added` more entries into a collection that then holds `held`.
+   *
+   * @param held - the entries the collection holds once they are read
+   * @param added - the entries read
+   * @param type - the collection's type, or what makes it, for a refusal
+   * @throws {Beast2LimitError} When the collection then holds more than
+   *   `maxEntries`, or the value more than `maxTotalEntries`
+   */
+  admit(held: number, added: number, type: EastTypeValue | (() => EastTypeValue)): void {
+    if (held > this.maxEntries) {
+      const collection = typeof type === "function" ? type() : type;
+      throw new Beast2LimitError("maxEntries", held, collection,
+        `beast2: a ${printTypeValue(collection)} holds ${held} entries, past the ${this.maxEntries} this decode reads into one collection`);
+    }
+    this.total += added;
+    if (this.total > this.maxTotalEntries) {
+      throw new Beast2LimitError("maxTotalEntries", this.total, null,
+        `beast2: the value holds ${this.total} entries, past the ${this.maxTotalEntries} this decode reads in all`);
+    }
+  }
+
+  /**
+   * Holds one of a v4 container's tables — its containers, its strings — to
+   * `maxTotalEntries` rows, before the decode allocates them.
+   *
+   * @param rows - the rows the table declares
+   * @param what - what its rows are, for a refusal
+   * @throws {Beast2LimitError} When it declares more than `maxTotalEntries`
+   */
+  table(rows: number, what: string): void {
+    if (rows > this.maxTotalEntries) {
+      throw new Beast2LimitError("maxTotalEntries", rows, null,
+        `beast2 v4: the container lists ${rows} ${what}, past the ${this.maxTotalEntries} entries this decode reads in all`);
+    }
+  }
+}
+
+/** A limit as given: a whole number at least 0, or no limit when left out. */
+function limitOf(limit: number | undefined, name: string): number {
+  if (limit === undefined) return Infinity;
+  if (!Number.isSafeInteger(limit) || limit < 0) throw new RangeError(`beast2: the decode limit ${name} must be a whole number at least 0, got ${limit}`);
+  return limit;
+}
+
+/**
+ * A decode's limits, or `undefined` when it was given none.
+ *
+ * @param options - the decode's options
+ * @returns its limits, fresh for this decode
+ * @internal
+ */
+export function decodeLimitsOf(options: Beast2DecodeOptions | undefined): DecodeLimits | undefined {
+  return options?.limits === undefined ? undefined : new DecodeLimits(options.limits);
+}
 
 /** The IRType schema as an EastTypeValue — module-level singleton shared by
  *  the function encoders/decoders of both codec versions. */
