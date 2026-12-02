@@ -645,12 +645,14 @@ key search's rule, east-ui-components' `foldsLast` and `keep`, ruled 26 Oct
 2026, "Find folds").
 
 An author may leave Search Records out (`searchRecords={false}`, #1885, #1889,
-the payload's Boolean): the Plan, the Sheet, the Calendar, the Roster, the
-Allocation, the Schematic and the Flowchart then hand their `find.ts` — the
-Sheet's `use-jumps.ts` — nothing to seek — no source, no kind, no one, no
-state — and no hidden pick of its own (the Calendar's `HideSources` over
-none, the Roster's people's part none), so the shared key search has no item,
-at any width, a phone's included, and nothing of it is read or asked of e3.
+the payload's Boolean): the Plan, the Calendar, the Roster, the Allocation,
+the Schematic and the Flowchart then hand their `find.ts` nothing to seek — no
+source, no kind, no one, no state — and no hidden pick of its own (the
+Calendar's `HideSources` over none, the Roster's people's part none); the
+Sheet's `use-jumps.ts` hands the key search no source, and keeps its `rows`
+source's hidden pick (`rowsPick`, `useHidden`), which Go to issue goes by. So
+the shared key search has no item, at any width, a phone's included, and
+nothing of it is read or asked of e3.
 The row is then what it is with nothing to search: its other items in their
 order and the ladder's and the floor's steps as with the box, less the box's
 own and those that would fold into its View — the Schematic's tools and
