@@ -57,6 +57,7 @@ import {
     type EastTypeValue,
 } from '@elaraai/east';
 import { createHash } from 'node:crypto';
+import type { RackPlacementRecord } from '@elaraai/e3-cli/internal';
 import type { Api } from './api.js';
 import { dottedPath } from './api.js';
 
@@ -227,6 +228,10 @@ export class FakeApi implements Api {
     identity: string | null = null;
     /** The server's budget, which the poll and `dataflowBudget` serve; null for a server whose runners hold none. */
     budget: DataflowBudget | null = null;
+    /** Per workspace: the placement record a local repository's rack run keeps, which `rackPlacement` serves once {@link local} says the fake is a local repository's. */
+    placements: Record<string, RackPlacementRecord | null> = {};
+    /** Reads a workspace's placement record: present only on a local repository's fake ({@link local}), as on a local session. */
+    rackPlacement?: (ws: string) => Promise<RackPlacementRecord | null>;
     private readonly stores = new Map<string, Stored>();
     private readonly runTimers: ReturnType<typeof setTimeout>[] = [];
     /** The runs launched, which number each one's id. */
@@ -383,6 +388,16 @@ export class FakeApi implements Api {
 
     private allPaths(w: FakeWorkspace): string[] {
         return [...w.inputs.map(i => `.inputs.${i.name}`), ...w.tasks.map(t => this.outputPathOf(t)), ...(w.records ?? []).map(r => `.records.${r.name}`)];
+    }
+
+    /**
+     * Makes the fake a local repository's: it reads each workspace's placement
+     * record ({@link placements}), recording `rackPlacement <ws>` as a call.
+     * A fake left without it is a remote session's, which reads none.
+     */
+    local(): this {
+        this.rackPlacement = (ws) => this.call(`rackPlacement ${ws}`, () => this.placements[ws] ?? null);
+        return this;
     }
 
     /** A view of this fake bound to another repository. */

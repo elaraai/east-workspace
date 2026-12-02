@@ -65,10 +65,19 @@ export class RackTally {
    * @returns The summary
    */
   take(): RackRunSummary {
-    const summary = { placed: [...this.placed].map(([rackLabel, counts]) => ({ rackLabel, ...counts })),
-      waited: this.waited, longestWaitMs: this.longestWaitMs, ranAgain: this.ranAgain, transfersRetried: this.transfersRetried, ranLocally: this.ranLocally };
+    const summary = this.peek();
     this.placed = new Map(); this.waited = 0; this.longestWaitMs = 0; this.ranAgain = 0; this.transfersRetried = 0; this.ranLocally = 0;
     return summary;
+  }
+
+  /**
+   * What was counted since the last take, without taking it: a run's
+   * placement record says it as the run goes.
+   * @returns The summary
+   */
+  peek(): RackRunSummary {
+    return { placed: [...this.placed].map(([rackLabel, counts]) => ({ rackLabel, ...counts })),
+      waited: this.waited, longestWaitMs: this.longestWaitMs, ranAgain: this.ranAgain, transfersRetried: this.transfersRetried, ranLocally: this.ranLocally };
   }
 }
 

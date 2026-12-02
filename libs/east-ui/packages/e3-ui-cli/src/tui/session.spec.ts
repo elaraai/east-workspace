@@ -7,7 +7,8 @@
  * Session specs — target classification (e3's grammar plus a bare
  * origin), and `openSession` over a tiny local HTTP server that speaks
  * the e3 wire format: local (an injected server start), remote with a
- * saved token, a bare origin, and the three refusals.
+ * saved token, a bare origin, and the three refusals; and that only a local
+ * session's API reads a rack run's placement record from the repository.
  */
 
 import { test, describe, before, after } from 'node:test';
@@ -18,6 +19,7 @@ import * as path from 'node:path';
 import { tmpdir } from 'node:os';
 import { encodeBeast2For, ArrayType, StringType, variant } from '@elaraai/east';
 import { ApiTypes } from '@elaraai/e3-api-client';
+import { RackPlacementRecordType, type RackPlacementRecord } from '@elaraai/e3-cli/internal';
 import { repoInit } from '@elaraai/e3-core';
 import { openSession, parseTarget, SessionRefusal, targetLabel } from './session.js';
 
@@ -125,6 +127,16 @@ describe('openSession', () => {
             assert.equal(session.info.stateKey, repo);
             assert.equal(session.status?.objectCount, 12408n);
             assert.match(steps[0]!, /starting embedded e3 api server/);
+            // It reads a rack run's placement record from the repository's files
+            assert.ok(session.api.rackPlacement !== undefined, 'a local session reads placement records');
+            assert.equal(await session.api.rackPlacement('main'), null, 'none kept');
+            const record: RackPlacementRecord = {
+                runId: 'run-1', workspace: 'main', owner: { pid: 1n, pidStartTime: 1n, bootId: 'boot' }, final: true, at: new Date(0), racks: [], claimed: 0n, tasks: [],
+                summary: { placed: [], waited: 0n, longestWaitMs: 0n, ranAgain: 0n, transfersRetried: 0n, ranLocally: 0n },
+            };
+            fs.mkdirSync(path.join(repo, 'rack', 'placement'), { recursive: true });
+            fs.writeFileSync(path.join(repo, 'rack', 'placement', 'main.beast2'), encodeBeast2For(RackPlacementRecordType)(record));
+            assert.deepEqual(await session.api.rackPlacement('main'), record, 'the one kept in the repository');
             await session.stop();
             assert.equal(stopped, 1);
         } finally {
@@ -168,6 +180,9 @@ describe('openSession', () => {
             const before = resolved;
             await session.api.repoList();
             assert.equal(resolved, before + 1, 'every request re-resolves the token');
+            // A remote repository's files are not this machine's to read: its API has no placement reader
+            assert.equal(session.api.rackPlacement, undefined);
+            assert.equal(session.api.withRepo('demo').rackPlacement, undefined);
         } finally {
             await stub.close();
         }
@@ -182,6 +197,8 @@ describe('openSession', () => {
             assert.deepEqual(await session.api.repoList(), ['demo', 'forecasting']);
             await assert.rejects(session.api.workspaceList(), /no repository is open/);
             assert.deepEqual(await session.api.withRepo('demo').repoStatus('demo'), { path: '/srv/demo', objectCount: 12408n, packageCount: 2n, workspaceCount: 3n });
+            assert.equal(session.api.rackPlacement, undefined, 'nor has a bare origin\'s');
+            assert.equal(session.api.withRepo('demo').rackPlacement, undefined);
         } finally {
             await stub.close();
         }

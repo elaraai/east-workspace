@@ -75,6 +75,26 @@ in the page, and before it is called finished it is screenshotted and the
 screenshots read (see [`../../CLAUDE.md`](../../CLAUDE.md) › Canonical design
 source).
 
+**Reduce Motion.** Under `prefers-reduced-motion: reduce`,
+`theme/global-css.ts` gives every element no transition at all
+(`transition-duration: 0s`, `transition-delay: 0s`) and runs a keyframe
+animation to its end at once, after its own delay. Never a short duration in
+place of none: `transition-property` is `all` on every element that names
+none, so any duration above zero makes a transition of each place a renderer
+writes inline — a row window's `translateY`, a bar's `left` — and iOS applies
+it a rendering update late, drawing a scrolled list's rows where their window
+had stood until the scroll rests (found on an iPad, 1 Dec 2026). A delay
+makes a transition by itself, its value held and then put where it goes, so
+there is none either. Chromium draws so short a transition at once, so no
+test here sees the fault itself; it does make the transition, and sends its
+events: the showcase's `reduced-motion.spec.ts` holds that a change of an
+element's place starts none, whatever the element asks for itself, and
+`theme/reduced-motion.test.ts` the rule's values. What waits on a
+transition's end is told of the viewer's choice itself, since no end
+arrives: the Map makes its Leaflet map with Leaflet's own animations off
+(`collections/map/leaflet-setup.ts`' `motionOptions`), or a zoom would end
+only by Leaflet's 250 ms timer, a second press in that time dropped.
+
 **Palette (#1091).** Brand is the default `colorPalette`.
 `theme/global-css.ts` sets it on `html`, where Chakra sets its own `gray`.
 A renderer passes `colorPalette` only when the East style names one, so a
@@ -1470,7 +1490,23 @@ Row virtualization via `@tanstack/react-virtual`:
   loading line show is the builder's one reveal clock (CL4, `LoadingReveal`
   around its frame, read where it shows with `useRevealed`): after 150 ms, held
   at least 300 ms; geometry draws at once, and a shape keeps its footprint,
-  unseen, until then (`data-unrevealed`). A failure is said once in place
+  unseen, until then (`data-unrevealed`). A row's bar the theme reveals too,
+  where the clock cannot (#1764): unrevealed, it is drawn at no opacity and
+  shown once the clock's delay has passed since it was drawn, by an animation
+  the compositor runs (`loading-reveal`, the `loading` recipe's
+  `ROW_BAR_REVEAL_MS`, which a test holds to the clock's delay; a reveal given
+  other `timings` hands its delay to its bars, `--loading-reveal-delay`) — so
+  it shows through a wait that holds the page's thread, a window's rows made
+  as their cells land, where the clock's timer would fire only after the wait
+  was over; the clock's own reveal, where it comes first, shows the bar at
+  once. A run's rows draw their bars at once for the same reason, unless their
+  host says the run is not filled (`filled={false}`) or its read failed; the
+  run's other shapes wait for the clock. Once shown, a bar stays shown while it
+  is drawn: the clock hiding again, its hold over and the row still unread,
+  marks it no more, since a mark put back starts the delay over and the bar
+  blinks out. So a host keeps one bar drawn through its row's wait, never one
+  bar taken away and another drawn — the Calendar's timeline row draws one
+  through a period not read and a resource whose cells have not landed. A failure is said once in place
   (`LoadingFailedLine` in a row, `LoadingFailedBox` where no row can hold
   one, CL11), and a region its read found empty once, only after the read, in
   the failed line's slot and shape (`LoadingEmptyLine`, CL13: one line, its

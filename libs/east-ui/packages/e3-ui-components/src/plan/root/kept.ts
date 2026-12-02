@@ -31,7 +31,9 @@
  * order, so a layer that kept fewer would keep none of them. Beside them — a
  * window the driver has let go, or one read before it has said anything — no
  * more than {@link KEPT_WINDOWS} are kept, the one asked longest ago going
- * first. Everything else is the source's own, passed through as it has it: its
+ * first. What the driver holds is said on to the source under the layer too,
+ * which keeps its own by the same rule where it keeps any (the nested series'
+ * wrapper, #1438). Everything else is the source's own, passed through as it has it: its
  * count, its key search, its revision and its refresh, its narrowing, its
  * snapshot, and how it redraws a window standing in (#1599).
  *
@@ -42,7 +44,7 @@ import { IntegerType, StringType, equalFor, none, printFor, some } from "@elaraa
 import { getStore, trackKey, windowedSourceOf } from "@elaraai/east-ui-components/internal";
 import type { PlanRootValue } from "../model.js";
 import type { PlanPagedSourceValue } from "../use-plan-paging.js";
-import { ownRefresh, usePagedRoots, usePagedWrapper } from "./wrapped-source.js";
+import { ownRefresh, trimKept, usePagedRoots, usePagedWrapper } from "./wrapped-source.js";
 
 /** How many windows the layer keeps beside those its reader says it holds: the one asked longest ago is let go first. */
 export const KEPT_WINDOWS = 8;
@@ -99,16 +101,7 @@ export function usePlanKeptRoot(value: PlanRootValue, data: PlanRootValue, activ
         // The windows the reader says it holds, by their offsets: kept while it names them.
         let held = NONE_HELD;
         // Of the windows it does not hold, no more than the layer keeps beside them: the one asked longest ago goes first.
-        const trim = (): void => {
-            let loose = 0;
-            for (const window of kept.values()) if (!held.has(window.offset)) loose += 1;
-            for (const [at, window] of kept) {
-                if (loose <= KEPT_WINDOWS) break;
-                if (held.has(window.offset)) continue;
-                kept.delete(at);
-                loose -= 1;
-            }
-        };
+        const trim = (): void => trimKept(kept, held, KEPT_WINDOWS);
         return {
             page: (offset, limit) => {
                 const { src, pick } = latest();
@@ -136,10 +129,13 @@ export function usePlanKeptRoot(value: PlanRootValue, data: PlanRootValue, activ
                 trim();
                 return read;
             },
-            // What the reader holds now: those kept while it names them, the rest as many as the layer keeps beside them.
+            // What the reader holds now: those kept while it names them, the rest as many as the layer keeps beside them —
+            // and said on to the source under the layer, where that one keeps what it made for each: the nested series'
+            // wrapper, which makes only some rows of a window it kept again (#1438).
             retain: (offsets) => {
                 held = new Set(offsets.map((offset) => printInteger(offset)));
                 trim();
+                latest().src?.retain?.(offsets);
             },
             // The source's own, where it has them: a pinned source stays pinned, a live one live.
             ...(source.revision === undefined ? {} : { revision: () => latest().src?.revision?.() ?? none }),

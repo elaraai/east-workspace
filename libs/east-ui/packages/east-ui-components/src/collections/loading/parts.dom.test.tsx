@@ -7,7 +7,8 @@
  * the region wash, a failure said once where no row can hold it, a region its
  * read found empty said once, the narrow layouts' placeholder card, and every
  * placeholder shape `aria-hidden` (CL12) — and, under a builder's reveal,
- * unseen at its footprint until the reveal says so (CL4).
+ * unseen at its footprint until the reveal says so (CL4); a row's bar, once
+ * shown, shown for as long as it is drawn, at the delay the reveal was given.
  */
 
 import type { ReactNode } from "react";
@@ -111,5 +112,51 @@ describe("the loading parts", () => {
         } finally {
             vi.useRealTimers();
         }
+    });
+
+    test("a row's bar, once shown, stays shown while it is drawn: the reveal hiding again — its hold over, the row still unread — marks it no more, where the wash is unseen again (#1764)", () => {
+        vi.useFakeTimers();
+        try {
+            // Two bars drawn as the wait starts, and one drawn late, while the reveal shows, just before its hold ends.
+            const tree = (waiting: boolean, late: boolean) => (
+                <ChakraProvider value={system}>
+                    <LoadingReveal waiting={waiting}>
+                        <LoadingRowBar />
+                        <PlaceholderShape kind="rowBar" index={3} />
+                        {late && <LoadingRowBar />}
+                        <LoadingWash />
+                    </LoadingReveal>
+                </ChakraProvider>
+            );
+            const view = render(tree(true, false));
+            const marks = () => [...document.querySelectorAll("[data-loading-bar], [data-loading-wash]")].map((el) => el.hasAttribute("data-unrevealed"));
+            expect(marks()).toEqual([true, true, true]);
+            act(() => { vi.advanceTimersByTime(150); });
+            expect(marks()).toEqual([false, false, false]);
+            // The read the reveal waits on lands at 200 ms: shown at 150, it is held to 450.
+            act(() => { vi.advanceTimersByTime(50); });
+            view.rerender(tree(false, false));
+            act(() => { vi.advanceTimersByTime(240); });
+            view.rerender(tree(false, true));
+            expect(marks()).toEqual([false, false, false, false]);
+            act(() => { vi.advanceTimersByTime(10); });
+            // The reveal hides — the wash is unseen again — and no bar is marked: a mark put back starts its delay over.
+            expect(marks()).toEqual([false, false, false, true]);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    test("a row's bar shows itself at the delay its builder's reveal was given, and at CL4's by the recipe's own (#1764)", () => {
+        const view = wrap(
+            <LoadingReveal waiting timings={{ delay: 400, hold: 300 }}>
+                <LoadingRowBar />
+                <PlaceholderShape kind="rowBar" index={3} />
+            </LoadingReveal>,
+        );
+        const delays = () => [...document.querySelectorAll<HTMLElement>("[data-loading-bar]")].map((bar) => bar.style.getPropertyValue("--loading-reveal-delay"));
+        expect(delays()).toEqual(["400ms", "400ms"]);
+        view.rerender(<ChakraProvider value={system}><LoadingReveal waiting><LoadingRowBar /><PlaceholderShape kind="rowBar" index={3} /></LoadingReveal></ChakraProvider>);
+        expect(delays()).toEqual(["", ""]);
     });
 });

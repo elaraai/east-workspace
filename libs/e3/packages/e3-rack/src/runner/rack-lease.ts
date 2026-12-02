@@ -352,9 +352,12 @@ export class RackPlacementReport {
    * @param reason - Why
    * @param detail - The rack's reason, when a rack gave one
    * @param fetch - What fetching its inputs would have cost, when that is why
+   * @param leaseId - The lease the work leaves, when it had one: a run's
+   *   placement record closes that lease's wait by it
    */
-  local(reason: string, detail?: RackReason, fetch?: RackFetchCost): void {
-    this.sink?.({ kind: 'placed', ...this.work, where: 'local', reason, ...(detail !== undefined && { detail }), ...(fetch !== undefined && { fetch }) });
+  local(reason: string, detail?: RackReason, fetch?: RackFetchCost, leaseId?: string): void {
+    this.sink?.({ kind: 'placed', ...this.work, where: 'local', reason, ...(detail !== undefined && { detail }), ...(fetch !== undefined && { fetch }),
+      ...(leaseId !== undefined && { leaseId }) });
   }
 
   /**

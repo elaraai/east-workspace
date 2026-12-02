@@ -257,8 +257,8 @@ export function planCaseTypeChecks(): void {
     Plan.series.table(Machine, { key: "c", title: "C", case: ["kind", "van"], label: (row) => row.name, cells: Plan.tableCells(Plan.values("readings", (v) => ({ value: some(v) }))) });
     // @ts-expect-error — "name" holds a String
     Plan.series.table(Machine, { key: "d", title: "D", case: ["name", "press"], label: (row) => row.name, cells: Plan.tableCells(Plan.values("readings", (v) => ({ value: some(v) }))) });
-    // A series that names no case hands its accessors the row and its key alone.
-    // @ts-expect-error — no case is named, so there is no third argument
+    // A series that names no case hands its accessors the row, its key and the path above the entry (#1831).
+    // @ts-expect-error — no case is named, so the third argument is the path, an Array of String with no `hall`
     Plan.series.table(Machine, { key: "e", title: "E", label: (_row, _key, press) => press.hall, cells: Plan.tableCells(Plan.values("readings", (v) => ({ value: some(v) }))) });
     void none;
 }

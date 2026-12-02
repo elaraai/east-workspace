@@ -31,7 +31,7 @@ import { DATASET_BATCH_MAX, runsRefusal, type DatasetBatchLimits } from './datas
 import {
   PAGE_BYTE_BUDGET_DEFAULT, PAGE_MAX_LIMIT, cachedSegments, corruptRefusal, elementsOf, indexOf, pageError, readDataset, type RowSpan,
 } from './dataset-reads.js';
-import { comparators } from './segments.js';
+import { comparators, DeadlinePassedError } from './segments.js';
 
 /** What a placement places, for {@link placeDatasetRuns}. */
 export interface DatasetPlaceRequest {
@@ -77,16 +77,21 @@ export interface DatasetPlacedSegment {
  * `{ segments: [{ segment, offset, count, rows }], placed }`, the segments in
  * the record's order and only those that hold some of the window's entries,
  * `placed` how many entries it places: the caller asks again from `offset +
- * placed`. A record Slice's runs name each row once, so a segment's rows over
- * every window add up to the narrowing's rows in it. A summary index is
- * refused 400, naming it: its entries stand for many rows and name none to place.
+ * placed`. So `placed` is the window a page's bounds give, which a caller
+ * sizes its next windows by, and a deadline never cuts it short: a window with
+ * an index segment the deadline left unread is answered 503 `timed_out`, and
+ * asked again whole (#1836). A record Slice's runs name each row once, so a
+ * segment's rows over every window add up to the narrowing's rows in it. A
+ * summary index is refused 400, naming it: its entries stand for many rows and
+ * name none to place.
  *
  * @param storage - Storage backend
  * @param repoPath - Repository identifier
  * @param workspace - Workspace name
  * @param treePath - The record's path
  * @param request - The index, its runs, the window and the pin
- * @param limits - The byte budget
+ * @param limits - The byte budget, and the deadline, past which the window
+ *   is answered 503 `timed_out`, placed whole or not at all
  * @returns The placement, or a JSON refusal
  */
 export async function placeDatasetRuns(
@@ -118,11 +123,18 @@ export async function placeDatasetRuns(
     const byteBudget = limits.byteBudget ?? PAGE_BYTE_BUDGET_DEFAULT;
     const perEntry = index.elementCount > 0 ? index.bytes / index.elementCount : 1;
     const bound = Math.max(1, Math.min(PAGE_MAX_LIMIT, Math.floor(byteBudget / Math.max(1, perEntry))));
-    const placed = Math.max(0, Math.min(limit, bound, entries - offset));
+    const wanted = Math.max(0, Math.min(limit, bound, entries - offset));
 
     let segments: DatasetPlacedSegment[];
+    let placed: number;
     try {
-      const pairs = await elementsOf(storage, repoPath, index, windowSpans(request.runs, offset, placed)) as [{ k: unknown }, unknown][];
+      const pairs = await elementsOf(storage, repoPath, index, windowSpans(request.runs, offset, wanted), limits.deadline) as
+        [{ k: unknown }, unknown][];
+      // A window is placed whole: a caller sizes its next windows by `placed`.
+      if (pairs.length < wanted) {
+        throw new DeadlinePassedError(`the deadline passed with ${wanted - pairs.length} of the window's ${wanted} entries unread`);
+      }
+      placed = pairs.length;
       const owner = await segmentOfKey(primary);
       const held = new Map<number, number>();
       for (const [entry] of pairs) {
@@ -192,6 +204,8 @@ export interface DatasetWithinRequest {
  * @param workspace - Workspace name
  * @param treePath - The record's path
  * @param request - The index, its runs, the entry keys and the pin
+ * @param limits - The deadline, past which the read is answered 503
+ *   `timed_out`, since every key's answer needs every run's bounds
  * @returns The answers, or a JSON refusal
  */
 export async function withinDatasetRuns(
@@ -200,6 +214,7 @@ export async function withinDatasetRuns(
   workspace: string,
   treePath: TreePath,
   request: DatasetWithinRequest,
+  limits: DatasetBatchLimits = {},
 ): Promise<Response> {
   try {
     if (request.runs.length > DATASET_BATCH_MAX) {
@@ -227,7 +242,10 @@ export async function withinDatasetRuns(
       // Each run's first and last entries, every segment they lie in read once.
       const spans: RowSpan[] = request.runs.flatMap(([row, count]) =>
         count === 1 ? [{ from: row, to: row + 1 }] : [{ from: row, to: row + 1 }, { from: row + count - 1, to: row + count }]);
-      const bounds = (await elementsOf(storage, repoPath, index, spans) as [unknown, unknown][]).map(([key]) => key);
+      const bounds = (await elementsOf(storage, repoPath, index, spans, limits.deadline) as [unknown, unknown][]).map(([key]) => key);
+      if (bounds.length < spans.length) {
+        throw new DeadlinePassedError(`the deadline passed with ${spans.length - bounds.length} of the runs' ${spans.length} bounds unread`);
+      }
       const firsts: unknown[] = [];
       const lasts: unknown[] = [];
       let at = 0;

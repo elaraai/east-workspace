@@ -9,3 +9,4 @@ export * from './registration.js';
 export * from './task-envelope.js';
 export * from './control.js';
 export * from './placement.js';
+export * from './placement-record.js';

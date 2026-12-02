@@ -635,6 +635,78 @@ describe("a group's strip is its members' mean, as e3 keeps it (#1438)", () => {
         expect(paged).toEqual(halls.flatMap((key) => drawnStrip(whole, key)));
     });
 
+    test("a folded hall waiting on its strip draws a skeleton bar across its band, its plot busy, until the strip lands; an open hall, which draws no strip, draws none (#1764)", async () => {
+        onTestFinished(emulateWindowScroll());
+        const halls = ["H-101", "H-102", "H-103"];
+        const band = (c: HTMLElement, key: string) => slot(c, "main")!.querySelector<HTMLElement>(`[data-plan-group=${JSON.stringify(rowKeyOf(entry("halls", key)))}]`);
+        const waiting = (c: HTMLElement) => halls.filter((key) => band(c, key)?.querySelector("[data-plan-unread] > [data-loading-bar]") != null);
+        const strips = (request: E3Request) => request.kind === "find" && request.dataset === HALLS && (request.query.get("index") ?? undefined) === HALLS_IN_TIME.name;
+        // The strips' read held on the wire: each folded hall in view waits on it, never an empty band.
+        const read = h.e3.hold(strips);
+        const { container } = await h.mount(hallsPaged(true));
+        await read.holding;
+        await waitFor(() => expect(waiting(container)).toEqual(halls));
+        expect(band(container, "H-101")!.querySelector("[data-plan-unread]")!.getAttribute("aria-busy")).toBe("true");
+        read.release();
+        await settle();
+        await waitFor(() => expect(waiting(container)).toEqual([]));
+        expect(band(container, "H-101")!.querySelector("[data-plan-unread]")).toBeNull();
+        expect(halls.flatMap((key) => drawnStrip(container, key)).filter((line) => line.endsWith("no strip"))).toEqual([]);
+        // Open, a hall draws no strip: its band waits on nothing while its members' rows wait on their load.
+        const members = h.e3.hold(strips);
+        const { container: open } = await h.mount(hallsPaged(false), { storageKey: "open" });
+        await members.holding;
+        const member = () => slot(open, "main")!.querySelector(`${rowAt(entry("member-load", "H-101", "H-101-1"))} [data-plan-unread] > [data-loading-bar]`);
+        await waitFor(() => expect(member()).not.toBeNull());
+        expect(waiting(open)).toEqual([]);
+        members.release();
+        await settle();
+        await waitFor(() => expect(member()).toBeNull());
+    });
+
+    test("on a phone, a hall's card waiting on its strip draws the bar across its strip, its body busy, until the strip lands (#1764, #1828)", async () => {
+        // A phone's width: the canvas draws its cards.
+        const realRect = Element.prototype.getBoundingClientRect;
+        Element.prototype.getBoundingClientRect = function () {
+            return { left: 0, top: 0, right: 360, bottom: 600, width: 360, height: 600, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
+        };
+        onTestFinished(() => { Element.prototype.getBoundingClientRect = realRect; });
+        const strips = (request: E3Request) => request.kind === "find" && request.dataset === HALLS && (request.query.get("index") ?? undefined) === HALLS_IN_TIME.name;
+        const read = h.e3.hold(strips);
+        const { container } = await h.mount(hallsPaged(true), { storageKey: "phone" });
+        expect(container.querySelector("[data-plan-narrow]"), "the phone's layout").not.toBeNull();
+        // Each hall's card the Groups tab draws, its strip's body, and whether it waits: busy, the bar across it.
+        const bodies = () => [...container.querySelectorAll<HTMLElement>("[data-plan-groupcard]")].map((card) => card.querySelector<HTMLElement>('[data-plan-cardbody="group"]'));
+        const waits = (body: HTMLElement | null) => body !== null && body.hasAttribute("data-plan-unread") && body.getAttribute("aria-busy") === "true"
+            && body.querySelector(":scope > [data-loading-bar]") !== null;
+        await read.holding;
+        await settle();
+        // Its halls' tab: a page that opened before its rows landed opens on its rows.
+        const tab = await waitFor(() => {
+            const groups = container.querySelector<HTMLElement>("[data-plan-tab='groups']");
+            expect(groups).not.toBeNull();
+            return groups!;
+        }, { timeout: 10_000 });
+        fireEvent.click(tab);
+        // The strips' read held on the wire: every card drawn has its strip's body, at its height, waiting — never a card
+        // that grows as its strip lands.
+        await waitFor(() => {
+            expect(bodies().length).toBeGreaterThan(0);
+            expect(bodies().map(waits)).toEqual(bodies().map(() => true));
+        }, { timeout: 10_000 });
+        const held = bodies().length;
+        read.release();
+        await settle();
+        await waitFor(() => expect(bodies().map(waits)).toEqual(bodies().map(() => false)));
+        // Landed, each card draws its strip in the same body, and waits on nothing.
+        expect(bodies().length).toBe(held);
+        for (const body of bodies()) {
+            expect(body!.hasAttribute("data-plan-unread")).toBe(false);
+            expect(body!.getAttribute("aria-busy")).toBeNull();
+            expect(body!.querySelector("[data-loading-bar]")).toBeNull();
+        }
+    });
+
     test("an open hall reads each member's load, one range a member, and draws what its members read whole draw", async () => {
         onTestFinished(emulateWindowScroll());
         const { container } = await h.mount(hallsPaged(false));
@@ -1151,5 +1223,38 @@ describe("a link end the cells do not hold (#1438)", () => {
         expect(h.requests("rows", MACHINES).length - rowsAsked).toBe(1);
         // The link draws, from the job in view toward November, past the plot's right edge.
         await waitFor(() => expect(c.querySelector('[data-plan-link="0"] [data-plan-ribbon-band]')).not.toBeNull());
+    });
+});
+
+// ── A links focus's gathered rows (#1438, #1680) ──────────────────────────────
+
+/** The first machine's job linked to one sixty rows down the walk: past the first block of cells the reader reads. */
+const farLinkPlan = { fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
+    const machines = $.const(Data.bindPaged(ex.machines, { indexes: ["machines_by_name", "machines_in_time"] }));
+    return Plan({
+        axis: axis(), data: machines,
+        series: [Plan.series.span(ex.Machine, {
+            key: "presses", title: "Presses", label: (m) => m.name,
+            runs: Plan.items("jobs", { from: "start", to: "end" }, (job) => ({ label: job.product, state: job.state })),
+        })],
+        links: [Plan.link({ key: "next", from: Plan.ref("presses", "M-10001"), fromRun: "J-10001-114", to: Plan.ref("presses", "M-10061"), toRun: "J-10061-114" })],
+    });
+}))) };
+
+describe("a links focus's gathered rows read their cells wherever the walk lays them out (#1438, #1680)", () => {
+    test("a row gathered from past the cells read is read by itself: its runs draw under the focus's band, and no block of the walk is read for it", async () => {
+        const { container: c } = await h.mount(farLinkPlan);
+        await settle();
+        // The first block's fifty machines alone are read: the far end's cells are none of them.
+        const before = askedOf(IN_TIME);
+        expect(before).toEqual(["find 200", "runs"]);
+        const far = () => c.querySelector<HTMLElement>(rowAt(entry("presses", "M-10061")));
+        await act(async () => { fireEvent.click(c.querySelector(`${rowAt(entry("presses", "M-10001"))} [data-plan-control="links"]`)!); });
+        await settle();
+        // Gathered under the focus's band, sixty rows from the focused row in the walk, it draws its runs.
+        await waitFor(() => expect(far()).not.toBeNull());
+        await waitFor(() => expect(far()!.querySelectorAll("[data-run]").length).toBeGreaterThan(0), { timeout: 10_000 });
+        // Its own cells' searches — its jobs at the four levels they are filed at — and never the block it stands in.
+        expect(askedOf(IN_TIME).slice(before.length)).toEqual(["find 4", "runs"]);
     });
 });

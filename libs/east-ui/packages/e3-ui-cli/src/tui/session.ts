@@ -10,7 +10,9 @@
  *
  * - **local** — an embedded `@elaraai/e3-api-server` over the repository
  *   (`startRepoServer`, the same bootstrap `e3-ui shot --from-task` and the
- *   VS Code extension use); `repo = 'default'`; `stop()` on exit.
+ *   VS Code extension use); `repo = 'default'`; `stop()` on exit. Its
+ *   `Api` also reads a rack run's placement record from the repository's
+ *   files (`rackPlacement`), which a remote session has none of.
  * - **remote** `https://host/repos/<repo>` — `getValidToken(origin)` now and
  *   **per request**, so a long session survives token expiry.
  * - **bare origin** `https://host` — the repositories view; `/repo <name>`
@@ -27,7 +29,7 @@
  */
 
 import * as path from 'node:path';
-import { parseRepoLocationSync, getValidToken, getCredential, decodeJwtPayload } from '@elaraai/e3-cli/internal';
+import { parseRepoLocationSync, getValidToken, getCredential, decodeJwtPayload, readRackPlacement } from '@elaraai/e3-cli/internal';
 import { repoStatus, type RepositoryStatus } from '@elaraai/e3-api-client';
 import { startRepoServer, type RepoServerHandle } from '../e3-server.js';
 import { createHttpApi, describeError, isApiCode, type Api } from './api.js';
@@ -159,7 +161,9 @@ export async function openSession(target: string, options: OpenSessionOptions = 
             throw new SessionRefusal({ kind: 'error', message: `could not start the embedded server: ${describeError(err)}` });
         }
         step(`embedded e3 api server · ${server.apiUrl.replace(/^https?:\/\//, '')}`);
-        const api = createHttpApi({ apiUrl: server.apiUrl, repo: server.repo, token: async () => null });
+        // A rack run's placement record is in the repository's files, which no route serves
+        const api: Api = { ...createHttpApi({ apiUrl: server.apiUrl, repo: server.repo, token: async () => null }),
+            rackPlacement: (ws) => readRackPlacement(parsed.path, ws) };
         let status: RepositoryStatus | null = null;
         try {
             status = await repoStatus(server.apiUrl, server.repo, { token: null });

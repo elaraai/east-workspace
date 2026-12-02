@@ -2179,7 +2179,19 @@ window through the seam with what it read:
   itself, as it does for event kinds past the cap (#1799, above): the rows
   shade there. Where the axis offers none, the rows are hatched, and the
   frame's one line says there are too many items to show
-  (`data-plan-banner="over"`).
+  (`data-plan-banner="over"`). A group's row shaded stays its group's (#1828,
+  e3-ui's `planNestedShaded`): its band keeps its height, its name and its
+  count, the shading its strip's cells — a heat row in its place stood taller
+  than the band, so every row of the view moved each time a series crossed the
+  cap, as a hall was opened or a scroll brought more of its rows into view. A
+  row of any other kind still draws as a one-line heat row past the cap, so a
+  table of several lines, a row of lanes or a chart is another height there.
+  And a row of a series that shades its values folded — a group's strip, a
+  heat row — keeps its own heat and takes the shading's buckets alone: its
+  scale, its `warnAt` ring, its fold and its `format` as it gives them, so an
+  occupancy out of 100 reads the same number on the same depth either side of
+  the cap; what it leaves out is resolved past the cap as under it, by its own
+  buckets. On a phone its card waits on its strip as the canvas's band does.
 - **What it hands on.** The cells, encoded as the binding's fill takes them;
   the shading; each parent's subtotals by row key, which `derivePlan` draws in
   place of its children's, unfolded; a version the canvas's paged source names
@@ -2187,11 +2199,41 @@ window through the seam with what it read:
   rows waiting on it — each row with a run not held, as a pan, a zoom, a
   scroll or a commit asks — which draw one skeleton bar across their plot as a
   paged kind's unread rows do (the plot busy, #1398 CL2, a card's body too;
-  #1764) until their cells land: never a blank plot that fills. The frame
+  #1764) until their cells land: never a blank plot that fills. A folded
+  group's band waiting on its strip draws the bar across its band too
+  (`GroupRow`'s `unread`): an open band, and one whose group declares no
+  summary, has no strip to wait for, and draws none. The frame
   waits on them as on any read its view waits for — main busy, the footer's
   line saying so, the bar shown on the reveal clock: the rows in view the
   canvas reports at rest, or, narrow, the
   cards the list shows (`narrowShown`), since the list reports no range.
+- **How a window follows a read** (`root/nested-refill.ts`, #1438). The
+  canvas's paged source draws each window through the seam: whole through its
+  `rows` — the window's lean rows, each filled with the cells read, the series
+  run over them, the shading in place. Where every series can make its rows
+  alone (the seam's `refill`), the wrapper keeps each window it made — those
+  its reader holds, and a few beside them — with what it was made under and
+  the read it was made at. Asked for it again under the same, it takes what
+  moved between the two reads (`nestedMoved`, over every step the reader
+  kept): the paths whose own items' runs are other runs, whose subtree's are,
+  whose shading moved, and the series every row of which moved — its largest
+  shade, which each of its rows shades on, or the shading coming to name it or
+  naming it no more. The window asks the seam for the rows standing at those
+  paths, at each path above them, beneath a moved subtree, and each row of
+  such a series, alone (`nestedRefillPlan`), naming the entries they stand in
+  (`roots`) — all the seam reads and fills of the window, so a refill costs
+  what it makes, never the window — and patches the rows made in by id
+  (`nestedPatched`). A window nothing moved in is the same blocks; one patched
+  is new blocks only where a row was made again, every other row the object it
+  was, which the event kinds' join is told (`noteRefilled`) and joins again
+  only those rows. A window made under something else — other drafts, other
+  rows hidden, another source — or over a step the reader no longer keeps, one
+  holding a row no refill names (a section's, a repeated id), and one whose
+  refill makes other rows than it was asked for, is made whole. A window
+  refilled is what a whole build of it gives:
+  `plan/frame/plan-nested-refill.dom.test.tsx` holds every window to that, on
+  e3, through a fold, an unfold, a scroll, a change of range and of period,
+  and e3-ui's `plan-nested-refill.spec.ts` the seam's rows to the window's own.
 - **The span.** The collections every series of the canvas reads, shown or
   not (`usePlanNestedSpan`, #1440): their periods across the record's rows,
   each with the items and values touching it, as e3 keeps them in the index's
@@ -2236,9 +2278,16 @@ window through the seam with what it read:
   no event counted, and a pan, or a horizon widening within its years, reads
   nothing. A week's bucket starts on its Monday, as e3's week tiles do. A
   source that lists none, or whose totals do not serve its narrowing, leaves
-  the baseline alone. Every bar is one width, the narrowest bucket's between
-  the two ends, which the horizon may clip to a sliver — with none between
-  them, the wider end's (east-ui-components' `brushBars`).
+  the baseline alone. Every bar is one width while the bucket that sets it
+  has room for a bar and its gap: the narrowest between the two ends, which
+  the horizon may clip to a sliver — with none between them, the wider end's
+  (east-ui-components' `brushBars`). Once it has none — under 2px: six years
+  by the week on a tablet's strip, where the coarsest period kept is still
+  too fine — the whole strip draws flush, its wider buckets too, as months of
+  about 2px each do once a February rounds to 1: each bar a pixel at least,
+  and buckets on the same pixels one bar, the largest count's, so a long
+  horizon on a narrow strip keeps its outline; with every bar its pitch less
+  the gap, such a strip drew none.
 - **Finding the binding.** The seam names the binding by id; the indexed
   runtime keeps each binding it built by id (`indexedBindingOf`).
 - **Drafting.** A gesture drafts each row it touches read whole by key

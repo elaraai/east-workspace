@@ -98,6 +98,9 @@ export { transferTests } from './suites/transfer.js';
 export { packageTransferTests } from './suites/package-transfer.js';
 // Not one of apiTestSuites: a host that mounts the bundle routes registers it
 export { workspaceBundleTests } from './suites/bundles.js';
+// Not one of apiTestSuites: a host whose batch reads have a deadline, over a
+// store it can make answer slowly, registers it
+export { datasetBatchDeadlineTests, type BatchDeadlineHost } from './suites/dataset-batch-deadline.js';
 
 import type { TestContext } from './context.js';
 import type { TestSetup } from './setup.js';

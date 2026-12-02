@@ -13,8 +13,9 @@ import e3 from '@elaraai/e3';
 import { Budget, LocalStorage, MockTaskRunner, datasetWrite, packageImport, packageRead, repoInit, workspaceCreate, workspaceDeploy } from '@elaraai/e3-core';
 import { createServer, type DataflowRunnerFactory } from '@elaraai/e3-api-server';
 import { dataflowCancel, dataflowExecute, dataflowExecuteLaunch, dataflowExecutePoll } from '@elaraai/e3-api-client';
-import { waitFor } from './helpers.js';
-import { RackHub, HubClient, createDataflowRunnerFactory, defaultHubConfig, saveHubConfig, DEFAULT_RACK_POLICY, savePolicy, setMode } from '@elaraai/e3-rack';
+import { readRackPlacement } from '@elaraai/e3-cli/internal';
+import { spawnE3Command, waitFor } from './helpers.js';
+import { RackHub, HubClient, createDataflowRunnerFactory, defaultHubConfig, saveHubConfig, DEFAULT_RACK_POLICY, savePolicy, setMode, type RackLeaseGrant } from '@elaraai/e3-rack';
 import { TestRackAgent } from '@elaraai/e3-rack/testing';
 
 const cleanup: Array<() => Promise<void>> = [];
@@ -90,4 +91,42 @@ it('delegates an API run under explicit server opt-in and closes its hub session
   await waitFor(async () => (await dataflowExecutePoll(url, 'default', 'dev', {}, { token: null })).status.type === 'completed');
   await waitFor(async () => (await client.status()).sessions.length === 0);
   assert.equal(f.budget.peak, 0);
+});
+
+it('keeps a CLI rack run\'s placement record: its task on the agent\'s rack under the id the dataflow poll answers, and final once it ends', async () => {
+  const f = await fixture();
+  const home = await mkdtemp(join(tmpdir(), 'e3r-')); cleanup.push(() => rm(home, { recursive: true, force: true }));
+  await saveHubConfig({ ...defaultHubConfig(), listen: some({ host: '127.0.0.1', port: 0n }) }, home);
+  const hub = new RackHub({ home, foreground: true }); assert(await hub.start()); cleanup.push(() => hub.stop());
+  const client = new HubClient(home); const mint = await client.enroll();
+  const agent = await TestRackAgent.enroll(mint.apiUrl, mint.enrollmentToken, { certificateSha256: mint.certificateSha256.type === 'some' ? mint.certificateSha256.value : undefined }); cleanup.push(() => agent.close());
+  await savePolicy(f.repo, setMode(DEFAULT_RACK_POLICY, 'auto'));
+  // The CLI's local run with a rack, as `e3 dataflow run . dev --rack` runs it
+  const cli = spawnE3Command(['dataflow', 'run', f.repo, 'dev', '--rack'], f.repo, { env: { E3_RACK_HOME: home } });
+  let exited = false;
+  void cli.result.then(() => { exited = true; });
+  cleanup.push(async () => { if (!exited) cli.kill('SIGKILL'); await cli.result; });
+  // A server over the same repository, as e3-ui embeds one: it runs nothing, and answers the CLI's run
+  const url = await f.start(async () => { throw new Error('this server runs nothing'); });
+  const held: { grant?: RackLeaseGrant | null } = {};
+  await waitFor(async () => (held.grant ??= await agent.claim()) !== null, 60_000);
+  // While the agent holds the lease
+  await waitFor(async () => (await readRackPlacement(f.repo, 'dev'))?.tasks.some((entry) => entry.task === 'injected_length') === true);
+  const live = (await readRackPlacement(f.repo, 'dev'))!;
+  const poll = await dataflowExecutePoll(url, 'default', 'dev', { limit: 0 }, { token: null });
+  assert.equal(live.runId, poll.runId, 'the record names the run the poll answers');
+  assert.equal(poll.status.type, 'running');
+  assert.equal(live.final, false);
+  const [entry] = live.tasks;
+  assert(entry?.where.type === 'rack');
+  assert.equal(entry.where.value.rack, 'test rack', 'on the agent\'s rack');
+  assert(held.grant);
+  assert.equal((await agent.execute(held.grant)).status, 'success');
+  const result = await cli.result;
+  assert.equal(result.exitCode, 0, `${result.stdout}\n${result.stderr}`);
+  assert.match(result.stdout, /\[RACK\] injected_length → test rack/);
+  const ended = (await readRackPlacement(f.repo, 'dev'))!;
+  assert.deepEqual([ended.runId, ended.final, ended.summary.placed.map((placed) => placed.rackLabel)], [poll.runId, true, ['test rack']]);
+  assert.match(result.stdout, /Rack summary: 1 task on test rack/);
+  assert.equal(f.budget.peak, 0, 'the server ran nothing');
 });
