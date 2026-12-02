@@ -240,8 +240,9 @@ export function useSchematicToolbarItems(props: SchematicToolbarProps): Readonly
         ...rail,
         {
             key: "tools",
-            rank: [SCHEMATIC_RANK.labels, SCHEMATIC_RANK.chip, SCHEMATIC_RANK.view],
-            bundle: [undefined, undefined, SCHEMATIC_VIEW],
+            // The View's rank and bundle only where there is a View: with nothing to find the chip is the last form.
+            rank: folds ? [SCHEMATIC_RANK.labels, SCHEMATIC_RANK.chip, SCHEMATIC_RANK.view] : [SCHEMATIC_RANK.labels, SCHEMATIC_RANK.chip],
+            bundle: folds ? [undefined, undefined, SCHEMATIC_VIEW] : undefined,
             version: toolsVersion,
             forms: [<Tools props={props} iconsOnly={false} />, <Tools props={props} iconsOnly />, <ToolChip props={props} />, ...(folds ? [null] : [])],
         },
