@@ -644,28 +644,38 @@ popover its icon opens — so the history and Save stay in the row (the shared
 key search's rule, east-ui-components' `foldsLast` and `keep`, ruled 26 Oct
 2026, "Find folds").
 
-An author may leave Search Records out (`searchRecords={false}`, #1885, the
-payload's Boolean): the Plan, the Calendar, the Roster, the Allocation, the
-Schematic and the Flowchart then hand their `find.ts` nothing to seek — no
-source, no kind, no one, no state — and no hidden pick of its own (the
-Calendar's `HideSources` over none, the Roster's people's part none), so the
-shared key search has no item, at any width, a phone's included, and nothing
-of it is read or asked of e3. The row is then what it is with nothing to
-search: its other items in their order and the ladder's and the floor's steps
-as with the box, less the box's own and those that would fold into its View —
-the Schematic's tools and zoom, the Flowchart's orientation and zoom keep
-their places. Off, the Plan's toolbar holds no key search, over its rail's
-`rows` source or over rows paged straight from `data`: `usePlanCanvas` hands
-the chrome no `search` (its `seek` box is made only where `searchRecords` is
-on), and the toolbar has no branch of its own. The seeks a builder makes
-itself, through no box, stay: Issues' Go to issue, and the Plan's row revealed
-and a card's row read by its key (the controller's). Every builder runs the
-three checks of
+An author may leave Search Records out (`searchRecords={false}`, #1885, #1889,
+the payload's Boolean): the Plan, the Sheet, the Calendar, the Roster, the
+Allocation, the Schematic and the Flowchart then hand their `find.ts` — the
+Sheet's `use-jumps.ts` — nothing to seek — no source, no kind, no one, no
+state — and no hidden pick of its own (the Calendar's `HideSources` over
+none, the Roster's people's part none), so the shared key search has no item,
+at any width, a phone's included, and nothing of it is read or asked of e3.
+The row is then what it is with nothing to search: its other items in their
+order and the ladder's and the floor's steps as with the box, less the box's
+own and those that would fold into its View — the Schematic's tools and
+zoom, the Flowchart's orientation and zoom keep their places, and so does the
+Sheet's views' chip, whose last step folds it into the search's popover
+(`tabs>5`, #1345). Off, the Plan's toolbar holds no key search, over its
+rail's `rows` source or over rows paged straight from `data`: `usePlanCanvas`
+hands the chrome no `search` (its `seek` box is made only where
+`searchRecords` is on), and the toolbar has no branch of its own. The Sheet's
+holds none over its rail's `rows` source or over rows paged from `record` or
+`data`: its host hands `useSheetDecode` the payload's word
+(`SheetHost.searchRecords`), and `use-jumps.ts` hands `useSearchRecords` no
+source, so it makes no box and the toolbar no `seek` item — nor folds the
+views' chip into one. The Record's toolbar holds no Search Records, and the
+Record takes no prop. The seeks a builder makes itself, through no box, stay:
+Issues' Go to issue (the Sheet's `useSeekPlace` keeps its sources), and the
+Plan's row revealed and a card's row read by its key (the controller's). Every
+builder runs the three checks of
 `shared/search-left-out.test-utils.ts` in its own `search-records.dom.test.tsx`
 (the Plan's `plan/frame/plan-search-records.dom.test.tsx`, over its rail's
-`rows` source and over rows paged from `data`), on e3, at a desktop's width,
-the row's floor and a phone's, each proved to fail with the builder's gate
-taken out. Those check the row's lists, not its fit: in a browser, the
+`rows` source and over rows paged from `data`; the Sheet's
+`sheet/search-records.dom.test.tsx`, over its rail's `rows` source, over a
+record read a window at a time and over rows paged from `data`), on e3, at a
+desktop's width, the row's floor and a phone's, each proved to fail with the
+builder's gate taken out. Those check the row's lists, not its fit: in a browser, the
 showcase's `toolbar-fit.spec.ts` holds each builder's example with Search
 Records left out to its row fitting — every item inside the row, the history
 and Save in it and taking the pointer — at 1440, 1024, 768, 390 and 360 and
