@@ -3,9 +3,13 @@
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
 
+import assert from "node:assert/strict";
 import { describeEast, Assert, TestImpl } from "@elaraai/east-node-std";
-import { none, variant } from "@elaraai/east";
+import { East, IntegerType, none, variant, type ExprType } from "@elaraai/east";
 import { Format } from "@elaraai/east-ui/internal";
+
+/** Builds a format as a page's program does, so a factory's refusal is thrown as the program is built. */
+const built = (format: () => ExprType<typeof Format.Types.Tick>) => () => East.function([], Format.Types.Tick, (_$) => format());
 
 describeEast("Format", (test) => {
     test("Number round-trips fraction-digit + sign-display fields", $ => {
@@ -79,6 +83,36 @@ describeEast("Format", (test) => {
             signDisplay: none,
         }, Format.Types.Unit);
         $(Assert.equal(f.unwrap("unit"), expected));
+    });
+
+    test("refuses fraction digits written as numbers that Intl.NumberFormat takes none of, naming them, in each format that takes them (#1860)", _ => {
+        const range = "a format's fraction digits run from 0 to 100, as Intl.NumberFormat takes them";
+        const order = "its fraction digits run from its minimum to a maximum at or past it";
+        assert.throws(built(() => Format.Number({ minimumFractionDigits: 3n, maximumFractionDigits: 1n })),
+            { message: `Format.Number has minimumFractionDigits 3 and maximumFractionDigits 1 — ${order}` });
+        assert.throws(built(() => Format.Number({ maximumFractionDigits: 101n })), { message: `Format.Number has maximumFractionDigits 101 — ${range}` });
+        assert.throws(built(() => Format.Currency({ currency: "EUR", minimumFractionDigits: -1n })),
+            { message: `Format.Currency has minimumFractionDigits -1 — ${range}` });
+        assert.throws(built(() => Format.Currency({ currency: "EUR", minimumFractionDigits: 4n, maximumFractionDigits: 2n })),
+            { message: `Format.Currency has minimumFractionDigits 4 and maximumFractionDigits 2 — ${order}` });
+        assert.throws(built(() => Format.Percent({ minimumFractionDigits: 2n, maximumFractionDigits: 0n })),
+            { message: `Format.Percent has minimumFractionDigits 2 and maximumFractionDigits 0 — ${order}` });
+        assert.throws(built(() => Format.Percent({ maximumFractionDigits: -2n })), { message: `Format.Percent has maximumFractionDigits -2 — ${range}` });
+        assert.throws(built(() => Format.Unit({ unit: "percent", minimumFractionDigits: 1n, maximumFractionDigits: 0n })),
+            { message: `Format.Unit has minimumFractionDigits 1 and maximumFractionDigits 0 — ${order}` });
+        assert.throws(built(() => Format.Unit({ unit: "kilogram", minimumFractionDigits: 101n })), { message: `Format.Unit has minimumFractionDigits 101 — ${range}` });
+    });
+
+    test("builds fraction digits Intl.NumberFormat takes, and digits an expression gives as they come, the renderer holding those to the range (#1860)", _ => {
+        // The ends of the range, and a minimum at its maximum.
+        assert.doesNotThrow(built(() => Format.Number({ minimumFractionDigits: 0n, maximumFractionDigits: 100n })));
+        assert.doesNotThrow(built(() => Format.Unit({ unit: "percent", minimumFractionDigits: 1n, maximumFractionDigits: 1n })));
+        // Known only as the page runs: whether the minimum is past the maximum is not known as the format is built.
+        assert.doesNotThrow(() => East.function([IntegerType], Format.Types.Tick, (_$, max) => Format.Number({ minimumFractionDigits: 3n, maximumFractionDigits: max })));
+        assert.doesNotThrow(() => East.function([IntegerType], Format.Types.Tick, (_$, min) => Format.Currency({ currency: "EUR", minimumFractionDigits: min, maximumFractionDigits: 1n })));
+        // A number written beside an expression is refused all the same where Intl.NumberFormat takes none of it.
+        assert.throws(() => East.function([IntegerType], Format.Types.Tick, (_$, min) => Format.Unit({ unit: "gram", minimumFractionDigits: min, maximumFractionDigits: 101n })),
+            { message: "Format.Unit has maximumFractionDigits 101 — a format's fraction digits run from 0 to 100, as Intl.NumberFormat takes them" });
     });
 
     test("Scientific is a unit-tagged variant", $ => {

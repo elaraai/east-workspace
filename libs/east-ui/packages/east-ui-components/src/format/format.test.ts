@@ -13,7 +13,7 @@
  */
 
 import { describe, test, expect, afterEach, beforeEach, vi } from "vitest";
-import { DateTimeType, East, FloatType, equalFor, printFor, type ExprType } from "@elaraai/east";
+import { DateTimeType, East, FloatType, IntegerType, equalFor, printFor, type ExprType } from "@elaraai/east";
 import { Chart, Format } from "@elaraai/east-ui";
 import type { UnitLiteral } from "@elaraai/east-ui/internal";
 import { formatters, formatPattern, parsePattern, tickFormatOf, type TickFormatOpt, type ValueFormat } from "./index.js";
@@ -171,6 +171,46 @@ describe("a unit format's fraction digits and sign display (#1829)", () => {
                         .toBe(printed(() => new Intl.NumberFormat(locale, options).format(1234.56789)));
                 }
             }
+        }
+    });
+});
+
+// ── Fraction digits out of range (#1860) ────────────────────────────────────
+
+/** A spec whose fraction digits an East expression gives, known only as the page runs: the factory takes them as they come. */
+const givenDigits = (build: (minimum: ExprType<IntegerType>, maximum: ExprType<IntegerType>) => ExprType<typeof Format.Types.Tick>) =>
+    (minimum: bigint, maximum: bigint): Tick =>
+        East.compile(East.function([IntegerType, IntegerType], Format.Types.Tick, (_$, min, max) => build(min, max)), [])(minimum, maximum) as Tick;
+
+/** Each arm that takes fraction digits, and the `Intl` options it stands for but its digits. */
+const DIGITS_ARMS: { name: string; spec: (minimum: bigint, maximum: bigint) => Tick; options: Intl.NumberFormatOptions }[] = [
+    { name: "Number", spec: givenDigits((min, max) => Format.Number({ minimumFractionDigits: min, maximumFractionDigits: max })), options: {} },
+    {
+        name: "Currency", spec: givenDigits((min, max) => Format.Currency({ currency: "EUR", minimumFractionDigits: min, maximumFractionDigits: max })),
+        options: { style: "currency", currency: "EUR" },
+    },
+    { name: "Percent", spec: givenDigits((min, max) => Format.Percent({ minimumFractionDigits: min, maximumFractionDigits: max })), options: { style: "percent" } },
+    {
+        name: "Unit", spec: givenDigits((min, max) => Format.Unit({ unit: "kilogram", minimumFractionDigits: min, maximumFractionDigits: max })),
+        options: { style: "unit", unit: "kilogram" },
+    },
+];
+
+describe("fraction digits an expression gives are held to what Intl takes, never thrown (#1860)", () => {
+    test.each(DIGITS_ARMS)("$name: a minimum past its maximum is lowered to it, in every locale", ({ spec, options }) => {
+        for (const locale of LOCALES) {
+            expect(formatters(locale).value(1234.56789, spec(3n, 1n)), locale)
+                .toBe(new Intl.NumberFormat(locale, { ...options, minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(1234.56789));
+        }
+    });
+
+    test.each(DIGITS_ARMS)("$name: digits outside 0 to 100 are held to it, in every locale", ({ spec, options }) => {
+        for (const locale of LOCALES) {
+            const f = formatters(locale);
+            expect(f.value(0.5, spec(-1n, 101n)), locale).toBe(new Intl.NumberFormat(locale, { ...options, minimumFractionDigits: 0, maximumFractionDigits: 100 }).format(0.5));
+            // Both held, the minimum at 100 and the maximum at 0: then the minimum is lowered to the maximum.
+            expect(f.value(1234.56789, spec(200n, -5n)), locale)
+                .toBe(new Intl.NumberFormat(locale, { ...options, minimumFractionDigits: 0, maximumFractionDigits: 0 }).format(1234.56789));
         }
     });
 });

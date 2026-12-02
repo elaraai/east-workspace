@@ -46,7 +46,7 @@
  */
 
 import { useLocale } from "@react-aria/i18n";
-import { variant, some, none, printFor, FloatType, IntegerType, type ValueTypeOf } from "@elaraai/east";
+import { variant, some, none, lessFor, printFor, FloatType, IntegerType, type ValueTypeOf } from "@elaraai/east";
 import { tokenizeDateTimeFormat, formatDateTime, parseDateTimeFormatted } from "@elaraai/east/internal";
 import type { Chart, CurrencyCodeLiteral, CurrencyCodeType, TickFormatType } from "@elaraai/east-ui/internal";
 import { getSomeorUndefined } from "../utils.js";
@@ -165,6 +165,30 @@ function digits(value: bigint | undefined): number | undefined {
     return value === undefined ? undefined : Number(value);
 }
 
+const integerLess = lessFor(IntegerType);
+
+/** A fraction-digit count held to what `Intl.NumberFormat` takes: 0 to 100. */
+function heldDigits(value: bigint): bigint {
+    return integerLess(value, 0n) ? 0n : integerLess(100n, value) ? 100n : value;
+}
+
+/**
+ * The fraction-digit options an arm's digits stand for, held to what `Intl.NumberFormat` takes (#1860), which throws
+ * otherwise. A factory refuses digits written as numbers that it does not take; digits an East expression gives are
+ * known only as the page runs, so they are held here instead: each count to 0 to 100, and a minimum past its maximum
+ * lowered to it. The maximum wins because `Intl` resolves the same clash so itself when the minimum is its own default
+ * (a currency's two digits print none under a maximum of 0): the most digits asked for is the stronger word. Digits
+ * in range pass as they are, so a format that printed prints the same text, from the same cached formatter.
+ */
+function fractionDigits(minimum: bigint | undefined, maximum: bigint | undefined): Intl.NumberFormatOptions {
+    const max = maximum === undefined ? undefined : heldDigits(maximum);
+    const min = minimum === undefined ? undefined : heldDigits(minimum);
+    return {
+        minimumFractionDigits: digits(min !== undefined && max !== undefined && integerLess(max, min) ? max : min),
+        maximumFractionDigits: digits(max),
+    };
+}
+
 /** The `Intl.NumberFormat` options a `TickFormatType` number arm stands for.
  *  (The date arms are East patterns and take no options.) */
 function numberOptions(format: Exclude<TickFormatOpt, undefined>): Intl.NumberFormatOptions {
@@ -173,8 +197,7 @@ function numberOptions(format: Exclude<TickFormatOpt, undefined>): Intl.NumberFo
             const cfg = format.value;
             return {
                 style: "decimal",
-                minimumFractionDigits: digits(getSomeorUndefined(cfg.minimumFractionDigits)),
-                maximumFractionDigits: digits(getSomeorUndefined(cfg.maximumFractionDigits)),
+                ...fractionDigits(getSomeorUndefined(cfg.minimumFractionDigits), getSomeorUndefined(cfg.maximumFractionDigits)),
                 signDisplay: getSomeorUndefined(cfg.signDisplay)?.type,
             };
         }
@@ -187,16 +210,14 @@ function numberOptions(format: Exclude<TickFormatOpt, undefined>): Intl.NumberFo
                 currencyDisplay: getSomeorUndefined(cfg.display)?.type,
                 notation: compact !== undefined ? "compact" : undefined,
                 compactDisplay: compact,
-                minimumFractionDigits: digits(getSomeorUndefined(cfg.minimumFractionDigits)),
-                maximumFractionDigits: digits(getSomeorUndefined(cfg.maximumFractionDigits)),
+                ...fractionDigits(getSomeorUndefined(cfg.minimumFractionDigits), getSomeorUndefined(cfg.maximumFractionDigits)),
             };
         }
         case "percent": {
             const cfg = format.value;
             return {
                 style: "percent",
-                minimumFractionDigits: digits(getSomeorUndefined(cfg.minimumFractionDigits)),
-                maximumFractionDigits: digits(getSomeorUndefined(cfg.maximumFractionDigits)),
+                ...fractionDigits(getSomeorUndefined(cfg.minimumFractionDigits), getSomeorUndefined(cfg.maximumFractionDigits)),
                 signDisplay: getSomeorUndefined(cfg.signDisplay)?.type,
             };
         }
@@ -219,8 +240,7 @@ function numberOptions(format: Exclude<TickFormatOpt, undefined>): Intl.NumberFo
                 // `Intl` wants the hyphenated identifier (`kilometer-per-hour`).
                 unit: cfg.unit.type.replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase(),
                 unitDisplay: getSomeorUndefined(cfg.display)?.type,
-                minimumFractionDigits: digits(getSomeorUndefined(cfg.minimumFractionDigits)),
-                maximumFractionDigits: digits(getSomeorUndefined(cfg.maximumFractionDigits)),
+                ...fractionDigits(getSomeorUndefined(cfg.minimumFractionDigits), getSomeorUndefined(cfg.maximumFractionDigits)),
                 signDisplay: getSomeorUndefined(cfg.signDisplay)?.type,
             };
         }
