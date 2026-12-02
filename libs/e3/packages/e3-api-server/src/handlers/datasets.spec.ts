@@ -3,7 +3,7 @@
  * Licensed under BSL 1.1. See LICENSE for details.
  */
 
-import { describe, it } from 'node:test';
+import { describe, it, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   ArrayType,
@@ -46,7 +46,7 @@ import { compileKeySearch, keySearchMemo } from './key-search.js';
 // The page and batch handlers through the handlers entry, as a host reaches them.
 import {
   DATASET_BATCH_BODY_MAX, decodedSegmentStats, findDatasetKeys, getDatasetPage, getDatasetRows, getDatasetRuns, getValuePage, placeDatasetRuns,
-  withinDatasetRuns, type DatasetPageWindow, type DatasetPlacedSegment, type KeySearchQuery, type PinnedCache,
+  withinDatasetRuns, type DatasetBatchLimits, type DatasetPageWindow, type DatasetPlacedSegment, type KeySearchQuery, type PinnedCache,
 } from './index.js';
 
 /**
@@ -2257,5 +2257,404 @@ describe('the decoded segments the API process keeps', () => {
     assert.deepEqual([segment.status, segment.type], [400, 'dataset_not_segmented']);
     const search = await refusalOf(await findDatasetKey(storage, REPO, WS, lookupPath, { key: '"k0100"' }));
     assert.deepEqual([search.status, search.type], [400, 'dataset_not_canonical']);
+  });
+});
+
+describe('a batch read given a deadline (#1836)', () => {
+  /**
+   * A clock that moves only as a read reads: `Date.now()` starts at 0, and
+   * each read of a watched segment object moves it on a millisecond as it
+   * starts. A deadline `k` ms off then lets exactly `k` reads of them start,
+   * whatever the machine's speed. Counts each watched object's reads.
+   */
+  function segmentClock(t: TestContext, storage: InMemoryStorage, watched: Iterable<string>): { reads: Map<string, number>; total: () => number } {
+    t.mock.timers.enable({ apis: ['Date'], now: 0 });
+    const hashes = new Set(watched);
+    const reads = new Map<string, number>();
+    const objects = storage.objects;
+    const read = objects.read.bind(objects);
+    objects.read = (repo: string, hash: string) => {
+      if (hashes.has(hash)) {
+        reads.set(hash, (reads.get(hash) ?? 0) + 1);
+        t.mock.timers.tick(1);
+      }
+      return read(repo, hash);
+    };
+    return { reads, total: () => [...reads.values()].reduce((sum, n) => sum + n, 0) };
+  }
+
+  /** An answer whole: its status, its headers and its bytes. */
+  async function wholeOf(response: Response): Promise<{ status: number; headers: Record<string, string>; bytes: Uint8Array }> {
+    return { status: response.status, headers: Object.fromEntries(response.headers), bytes: new Uint8Array(await response.arrayBuffer()) };
+  }
+
+  /** The rows each segment of a record index's collection ends before. */
+  async function indexCumulative(storage: InMemoryStorage, state: string, index: string): Promise<number[]> {
+    return cumulativeOf(storage, (await readRecordState(storage, REPO, state)).indexes.get(index)!.manifest);
+  }
+
+  /** Every watched object read exactly once, over every request so far. */
+  function eachReadOnce(clock: { reads: Map<string, number> }): number[] {
+    return [...clock.reads.values()].filter((n) => n !== 1);
+  }
+
+  /** The dataset routes alone, as a host mounts them, given `options`. */
+  function routesOf(storage: InMemoryStorage, options: Parameters<typeof createDatasetRoutes>[3] = {}): Hono {
+    const app = new Hono();
+    app.route('/api/repos/:repo/workspaces/:ws/datasets', createDatasetRoutes(storage, () => REPO, undefined, options));
+    return app;
+  }
+
+  /** A batch POSTed to a dataset's own path. */
+  function postTo(app: Hono, path: string, query: string, body: unknown): Response | Promise<Response> {
+    return app.request(`/api/repos/${REPO}/workspaces/${WS}/datasets/${path}?${query}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+  }
+
+  it('answers every batch given no deadline, or one it does not reach, as it always has — status, headers and bytes — by its handler and by its route', async () => {
+    const storage = new InMemoryStorage();
+    const { notesHash } = await seedPlanNotes(storage, 3000);
+    const state = await stateOf(storage);
+    const find = { queries: [{ fields: ['"late"'] }, { key: '(status="late", week=3)' }, { prefix: 'o' }, { to: ['"done"', '2'] }], index: 'by_status' };
+    const keys = ['"p-002999"', '"p-000000"', '"nope"', '"p-001234"', '"p-000097"'];
+    const keysOf = { index: 'by_due', runs: [[0, 40], [1000, 40]] as [number, number][], hash: state };
+    const runs: [number, number][] = [[0, 400], [2000, 300]];
+    const place = { index: 'by_due', runs, offset: 20, limit: 500 };
+    const within = { index: 'by_status', runs: [[0, 100], [1000, 50]] as [number, number][],
+      keys: ['(ik=(status="done", week=0), k="p-000000")', '(ik=(status="open", week=9), k="p-002999")'] };
+    // Each batch by its handler, given the limits a host gives it, and by its route.
+    const batches: [string, (limits: DatasetBatchLimits) => Promise<Response>, string, string, unknown][] = [
+      ['a key search', (limits) => findDatasetKeys(storage, REPO, WS, plansPath, { ...find, hash: state }, limits),
+        'records/plans', `findKeys=true&index=by_status&hash=${state}`, { queries: find.queries }],
+      ['rows by keys', (limits) => getDatasetRows(storage, REPO, WS, plansPath, { keys, hash: state }, limits),
+        'records/plans', `rows=true&hash=${state}`, { keys }],
+      ['rows by runs', (limits) => getDatasetRows(storage, REPO, WS, notesPath, { keysOf: { path: plansPath, ...keysOf }, hash: notesHash }, limits),
+        'inputs/notes', `rows=true&hash=${notesHash}`, { keysOf: { path: '.records.plans', ...keysOf } }],
+      ['runs of the rows', (limits) => getDatasetRuns(storage, REPO, WS, plansPath, { runs, hash: state }, limits),
+        'records/plans', `runs=true&hash=${state}`, { runs }],
+      ['runs of an index', (limits) => getDatasetRuns(storage, REPO, WS, plansPath, { runs, hash: state, index: 'by_status' }, limits),
+        'records/plans', `runs=true&index=by_status&hash=${state}`, { runs }],
+      ['joined runs', (limits) => getDatasetRuns(storage, REPO, WS, plansPath, { runs, hash: state, index: 'by_due', join: true }, limits),
+        'records/plans', `runs=true&index=by_due&join=true&hash=${state}`, { runs }],
+      ['a placement', (limits) => placeDatasetRuns(storage, REPO, WS, plansPath, { ...place, hash: state }, limits),
+        'records/plans', `place=true&hash=${state}`, place],
+      ['a membership read', (limits) => withinDatasetRuns(storage, REPO, WS, plansPath, { ...within, hash: state }, limits),
+        'records/plans', `within=true&hash=${state}`, within],
+    ];
+    const unhurried = routesOf(storage);
+    const hurried = routesOf(storage, { batchDeadlineMs: 60_000 });
+    for (const [name, handler, path, query, body] of batches) {
+      const before = await wholeOf(await handler({}));
+      assert.equal(before.status, 200, `${name}: ${new TextDecoder().decode(before.bytes)}`);
+      assert.deepEqual(await wholeOf(await handler({ deadline: Date.now() + 3_600_000 })), before, `${name}: a deadline it does not reach changes nothing`);
+      const routed = await wholeOf(await postTo(unhurried, path, query, body));
+      assert.equal(routed.status, 200, `${name}: ${new TextDecoder().decode(routed.bytes)}`);
+      assert.deepEqual(routed.bytes, before.bytes, `${name}: the route with no deadline answers its handler's bytes`);
+      assert.deepEqual(await wholeOf(await postTo(hurried, path, query, body)), routed, `${name}: a route's deadline it does not reach changes nothing`);
+    }
+  });
+
+  it('answers a key search it cuts short 503 timed_out, starting no read past it, and asked again reads only what the first left, answering as an unhurried search does', async (t) => {
+    const storage = new InMemoryStorage();
+    const { statusSegments } = await seedIndexedRecord(storage, 12_000);
+    const state = await stateOf(storage);
+    // Every status's every week: searches whose bounds fall all over the index.
+    const queries: KeySearchQuery[] = ['done', 'late', 'open'].flatMap((status) =>
+      Array.from({ length: 10 }, (_, week) => ({ key: `(status="${status}", week=${week})` })));
+    const request = { queries, index: 'by_status', hash: state };
+    const clock = segmentClock(t, storage, statusSegments);
+
+    const cut = await findDatasetKeys(storage, REPO, WS, plansPath, request, { deadline: Date.now() + 2 });
+    assert.equal(cut.headers.get('Cache-Control'), 'no-store');
+    const refused = await refusalOf(cut);
+    assert.deepEqual([refused.status, refused.type], [503, 'timed_out'], refused.message);
+    assert.match(refused.message, /^the deadline passed with \d+ of the batch's \d+ search bounds not yet found: ask again — what it read is kept/);
+    assert.equal(clock.total(), 2, 'no segment read starts past the deadline');
+
+    const again = await findDatasetKeys(storage, REPO, WS, plansPath, request);
+    assert.ok(clock.total() > 2, `the searches need more segments than the deadline let them read, read ${clock.total()}`);
+    assert.deepEqual(eachReadOnce(clock), [], 'asked again, it reads only the segments the first left: each is read once over both');
+    const calm = new InMemoryStorage();
+    await seedIndexedRecord(calm, 12_000);
+    assert.deepEqual(await wholeOf(again), await wholeOf(await findDatasetKeys(calm, REPO, WS, plansPath, request)), 'the answer an unhurried search gives');
+  });
+
+  it('answers a key search whose every segment read started by its deadline, though they landed past it, as an unhurried search does', async (t) => {
+    const storage = new InMemoryStorage();
+    const { statusSegments } = await seedIndexedRecord(storage, 12_000);
+    const state = await stateOf(storage);
+    const cumulative = await indexCumulative(storage, state, 'by_status');
+    const segmentOf = (row: number): number => cumulative.findIndex((end) => row < end);
+    // A key whose run of entries spans two segments, its bounds one in each, as an unhurried search finds it.
+    const calm = new InMemoryStorage();
+    await seedIndexedRecord(calm, 12_000);
+    let spanning: KeySearchQuery | undefined;
+    for (const status of ['done', 'late', 'open']) {
+      for (let week = 0; week < 10 && spanning === undefined; week++) {
+        const query = { key: `(status="${status}", week=${week})` };
+        const { row, count } = await findJson(await findDatasetKey(calm, REPO, WS, plansPath, { ...query, index: 'by_status' }));
+        if (segmentOf(row) + 1 === segmentOf(row + count - 1)) spanning = query;
+      }
+    }
+    assert.ok(spanning !== undefined, 'some key\'s run spans two segments');
+    const request = { queries: [spanning], index: 'by_status', hash: state };
+    const clock = segmentClock(t, storage, statusSegments);
+
+    const deadline = Date.now() + 2;
+    const answer = await findDatasetKeys(storage, REPO, WS, plansPath, request, { deadline });
+    assert.equal(clock.total(), 2, 'both its segments, each read started before the deadline');
+    assert.ok(Date.now() >= deadline, 'and landed at it');
+    assert.deepEqual(await wholeOf(answer), await wholeOf(await findDatasetKeys(calm, REPO, WS, plansPath, request)),
+      'searching what it holds reads nothing more, so it answers');
+  });
+
+  it('says in a key search\'s refusal how many of its bounds lie in the segments it left unread, and no more', async (t) => {
+    const storage = new InMemoryStorage();
+    const { primary, primarySegments } = await seedIndexedRecord(storage, 12_000);
+    const state = await stateOf(storage);
+    const cumulative = await cumulativeOf(storage, primary);
+    assert.ok(cumulative.length >= 3 && cumulative[0]! > 7, 'the record has three segments at least, the first of more than seven rows');
+    // A key inside each of the first three segments, then another inside the first: a bound a search.
+    const inside = (segment: number, row: number): KeySearchQuery =>
+      ({ key: printKey(`p-${String((segment === 0 ? 0 : cumulative[segment - 1]!) + row).padStart(6, '0')}`) });
+    const queries = [inside(0, 5), inside(1, 5), inside(2, 5), inside(0, 7)];
+    const clock = segmentClock(t, storage, primarySegments);
+
+    const refused = await refusalOf(await findDatasetKeys(storage, REPO, WS, plansPath, { queries, hash: state }, { deadline: Date.now() + 2 }));
+    assert.deepEqual([refused.status, refused.type], [503, 'timed_out'], refused.message);
+    assert.equal(clock.total(), 2, 'the first two segments named are read');
+    assert.match(refused.message, /^the deadline passed with 1 of the batch's 4 search bounds not yet found: ask again/,
+      'the bound in the third segment alone: the fourth search\'s segment was read');
+  });
+
+  it('answers from the segments it keeps whatever the time, and waits on no read another request started', async (t) => {
+    const storage = new InMemoryStorage();
+    const { primarySegments } = await seedIndexedRecord(storage, 12_000);
+    const state = await stateOf(storage);
+    const clock = segmentClock(t, storage, primarySegments);
+    const keys = Array.from({ length: 400 }, (_, i) => printKey(`p-${String((i * 6007) % 12_000).padStart(6, '0')}`));
+    const rows = { keys, hash: state };
+    const find = { queries: keys.slice(0, 40).map((key): KeySearchQuery => ({ key })), hash: state };
+
+    // Read unhurried, every segment the two batches touch is kept.
+    const whole = await wholeOf(await getDatasetRows(storage, REPO, WS, plansPath, rows));
+    const found = await wholeOf(await findDatasetKeys(storage, REPO, WS, plansPath, find));
+    assert.deepEqual([whole.status, found.status], [200, 200]);
+    const read = clock.total();
+    assert.ok(read > 2, `the batches touch several segments, read ${read}`);
+
+    // Asked again with the deadline already passed, each answers whole: what is kept costs no read.
+    const passed = (): DatasetBatchLimits => ({ deadline: Date.now() });
+    assert.deepEqual(await wholeOf(await getDatasetRows(storage, REPO, WS, plansPath, rows, passed())), whole, 'the rows, whole');
+    assert.deepEqual(await wholeOf(await findDatasetKeys(storage, REPO, WS, plansPath, find, passed())), found, 'the searches, whole');
+    assert.equal(clock.total(), read, 'and nothing is read');
+
+    // A segment another request is still reading is that request's: a batch past its deadline does not wait on it.
+    const other = new InMemoryStorage();
+    const seeded = await seedIndexedRecord(other, 12_000);
+    const segmentHashes = new Set(seeded.primarySegments);
+    let started!: () => void;
+    const reading = new Promise<void>((resolve) => { started = resolve; });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const objects = other.objects;
+    const readObject = objects.read.bind(objects);
+    objects.read = async (repo: string, hash: string) => {
+      if (segmentHashes.has(hash)) {
+        started();
+        await held;
+      }
+      return readObject(repo, hash);
+    };
+    const one = { keys: [printKey('p-000001')], hash: await stateOf(other) };
+    const first = getDatasetRows(other, REPO, WS, plansPath, one);
+    await reading;
+    const hurried = getDatasetRows(other, REPO, WS, plansPath, one, passed());
+    let waited: ReturnType<typeof setTimeout> | undefined;
+    const outcome = await Promise.race([
+      hurried.then(() => 'answered' as const),
+      new Promise<'waiting'>((resolve) => { waited = setTimeout(() => resolve('waiting'), 2000); }),
+    ]);
+    clearTimeout(waited);
+    release();
+    assert.equal(outcome, 'answered', 'it answers while the other request\'s read is still in flight');
+    const refused = await refusalOf(await hurried);
+    assert.deepEqual([refused.status, refused.type], [503, 'timed_out'], refused.message);
+    assert.equal((await first).status, 200, 'and the request that started the read is answered by it');
+  });
+
+  it('gives the entries of a joined read of runs, and of a read of rows by runs, half the time it has left, so the rows they name are read too', async (t) => {
+    const W = 6000;
+    for (const form of ['joined runs', 'rows by runs'] as const) {
+      const storage = new InMemoryStorage();
+      const { notesHash, noteSegments, primarySegments, dueSegments } = await seedPlanNotes(storage, 12_000);
+      const state = await stateOf(storage);
+      const touched = (await indexCumulative(storage, state, 'by_due')).findIndex((end) => W <= end) + 1;
+      assert.ok(touched >= 4, `${form}: the runs' entries lie in four of the index's segments at least, got ${touched}`);
+      const rowSegments = form === 'joined runs' ? primarySegments : noteSegments;
+      const clock = segmentClock(t, storage, [...dueSegments, ...rowSegments]);
+      const readOf = (hashes: readonly string[]): number => hashes.reduce((sum, hash) => sum + (clock.reads.get(hash) ?? 0), 0);
+      const ask = (row: number, count: number, limits: DatasetBatchLimits = {}): Promise<Response> => (form === 'joined runs'
+        ? getDatasetRuns(storage, REPO, WS, plansPath, { runs: [[row, count]], hash: state, index: 'by_due', join: true }, limits)
+        : getDatasetRows(storage, REPO, WS, notesPath, { keysOf: { path: plansPath, index: 'by_due', runs: [[row, count]], hash: state }, hash: notesHash }, limits));
+
+      // Four reads' time, and the entries alone would take it all: they are given two, and the rows the other two.
+      const cut = await ask(0, W, { deadline: Date.now() + 4 });
+      assert.equal(cut.status, 200, `${form}: ${await cut.clone().text()}`);
+      assert.deepEqual([readOf(dueSegments), readOf(rowSegments)], [2, 2], `${form}: two of the index's segments read, then two of the rows'`);
+      const P = Number(cut.headers.get('X-Page-Count'));
+      assert.ok(P > 0 && P < W, `${form}: the entries whose rows the segments read hold, got ${P}`);
+      assert.deepEqual(new Uint8Array(await cut.arrayBuffer()), new Uint8Array(await (await ask(0, P)).arrayBuffer()),
+        `${form}: the bytes an unhurried read of the first ${P} entries answers`);
+      t.mock.timers.reset();
+    }
+  });
+
+  it('answers runs it cuts short with the entries the segments it read reach — of the rows, of an index, and joined — and the rest reads on', async (t) => {
+    const W = 6000;
+    for (const form of [{}, { index: 'by_due' }, { index: 'by_due', join: true }]) {
+      const storage = new InMemoryStorage();
+      const { primary, primarySegments, dueSegments } = await seedIndexedRecord(storage, 12_000);
+      const state = await stateOf(storage);
+      const runs = (row: number, count: number) => ({ runs: [[row, count]] as [number, number][], hash: state, ...form });
+      // A join's index entries are read freely, and its rows by the clock: the cut falls in the join.
+      const clock = segmentClock(t, storage, 'index' in form && !('join' in form) ? dueSegments : primarySegments);
+      const name = JSON.stringify(form);
+
+      const cut = await getDatasetRuns(storage, REPO, WS, plansPath, runs(0, W), { deadline: Date.now() + 2 });
+      assert.equal(cut.status, 200, `${name}: ${await cut.clone().text()}`);
+      assert.equal(clock.total(), 2, `${name}: no segment read starts past the deadline`);
+      assert.equal(cut.headers.get('X-Run-Entries'), String(W), name);
+      const P = Number(cut.headers.get('X-Page-Count'));
+      if ('join' in form) {
+        assert.ok(P > 0 && P < W, `${name}: the rows of the entries whose rows the segments read hold, got ${P}`);
+      } else {
+        const cumulative = 'index' in form ? await indexCumulative(storage, state, 'by_due') : await cumulativeOf(storage, primary);
+        assert.equal(P, cumulative[1], `${name}: the runs' entries up to the first segment left unread`);
+      }
+
+      const rest = await getDatasetRuns(storage, REPO, WS, plansPath, runs(P, W - P));
+      assert.equal(rest.status, 200, `${name}: ${await rest.clone().text()}`);
+      assert.equal(rest.headers.get('X-Page-Count'), String(W - P), `${name}: and the rest reads on from there`);
+      assert.deepEqual(eachReadOnce(clock), [], `${name}: each segment read once over both`);
+      assert.deepEqual(new Uint8Array(await cut.arrayBuffer()), new Uint8Array(await (await getDatasetRuns(storage, REPO, WS, plansPath, runs(0, P))).arrayBuffer()),
+        `${name}: the bytes an unhurried read of the first ${P} entries answers`);
+      t.mock.timers.reset();
+    }
+  });
+
+  it('answers rows it cuts short, by keys and by runs, with those of the first keys the segments it read reach, and the rest reads on', async (t) => {
+    const storage = new InMemoryStorage();
+    const { notesHash, noteSegments, primarySegments } = await seedPlanNotes(storage, 12_000);
+    const state = await stateOf(storage);
+    const clock = segmentClock(t, storage, [...primarySegments, ...noteSegments]);
+
+    // Keys scattered over the record.
+    const keys = Array.from({ length: 400 }, (_, i) => printKey(`p-${String((i * 6007) % 12_000).padStart(6, '0')}`));
+    const cut = await getDatasetRows(storage, REPO, WS, plansPath, { keys, hash: state }, { deadline: Date.now() + 2 });
+    assert.equal(cut.status, 200, await cut.clone().text());
+    assert.equal(clock.total(), 2, 'no segment read starts past the deadline');
+    const P = Number(cut.headers.get('X-Page-Count'));
+    assert.ok(P > 0 && P < keys.length, `the first keys the two segments read hold, got ${P}`);
+    const rest = await getDatasetRows(storage, REPO, WS, plansPath, { keys: keys.slice(P), hash: state });
+    assert.equal(rest.headers.get('X-Page-Count'), String(keys.length - P), 'and the rest reads on from there');
+    assert.deepEqual(eachReadOnce(clock), [], 'each segment read once over both');
+    assert.deepEqual(await wholeOf(cut), await wholeOf(await getDatasetRows(storage, REPO, WS, plansPath, { keys: keys.slice(0, P), hash: state })),
+      'the answer an unhurried read of those keys gives');
+
+    // The notes of the plans some runs of an index name: the cut falls in the notes.
+    const before = clock.total();
+    const keysOf = (row: number, count: number) => ({ keysOf: { path: plansPath, index: 'by_due', runs: [[row, count]] as [number, number][], hash: state }, hash: notesHash });
+    const notes = await getDatasetRows(storage, REPO, WS, notesPath, keysOf(0, 3000), { deadline: Date.now() + 1 });
+    assert.equal(notes.status, 200, await notes.clone().text());
+    assert.equal(clock.total() - before, 1, 'no segment read starts past the deadline');
+    const N = Number(notes.headers.get('X-Page-Count'));
+    assert.ok(N > 0 && N < 3000, `the first entries whose notes the segment read holds, got ${N}`);
+    assert.equal(notes.headers.get('X-Run-Entries'), '3000');
+    assert.equal((await getDatasetRows(storage, REPO, WS, notesPath, keysOf(N, 3000 - N))).headers.get('X-Page-Count'), String(3000 - N));
+    assert.deepEqual(eachReadOnce(clock), [], 'each segment read once over both');
+    assert.deepEqual(new Uint8Array(await notes.arrayBuffer()), new Uint8Array(await (await getDatasetRows(storage, REPO, WS, notesPath, keysOf(0, N))).arrayBuffer()),
+      'the bytes an unhurried read of the first entries answers');
+  });
+
+  it('answers a placement it cuts short 503 timed_out, its window placed whole or not at all, and asked again reads only what the first left', async (t) => {
+    const storage = new InMemoryStorage();
+    const { dueSegments } = await seedIndexedRecord(storage, 12_000);
+    const state = await stateOf(storage);
+    const clock = segmentClock(t, storage, dueSegments);
+    const place = (store: InMemoryStorage, limits: DatasetBatchLimits = {}) =>
+      placeDatasetRuns(store, REPO, WS, plansPath, { index: 'by_due', runs: [[0, 6000]], hash: state }, limits);
+
+    // A caller sizes its next windows by `placed`, so a deadline never answers a window short.
+    const cut = await refusalOf(await place(storage, { deadline: Date.now() + 2 }));
+    assert.deepEqual([cut.status, cut.type], [503, 'timed_out'], cut.message);
+    assert.match(cut.message, /^the deadline passed with \d+ of the window's 6000 entries unread: ask again/);
+    assert.equal(clock.total(), 2, 'no segment read starts past the deadline');
+
+    const again = await place(storage);
+    assert.equal(again.status, 200, await again.clone().text());
+    assert.ok(clock.total() > 2, `the window lies in more segments than the deadline let it read, read ${clock.total()}`);
+    assert.deepEqual(eachReadOnce(clock), [], 'asked again, it reads only the segments the first left: each is read once over both');
+    const calm = new InMemoryStorage();
+    await seedIndexedRecord(calm, 12_000);
+    const whole = await wholeOf(again);
+    assert.deepEqual(whole, await wholeOf(await place(calm)), 'the placement an unhurried one gives');
+    assert.equal((JSON.parse(new TextDecoder().decode(whole.bytes)) as { placed: number }).placed, 6000, 'the whole window placed');
+  });
+
+  it('answers a membership read it cuts short, and any read it reached nothing of, 503 timed_out, and each asked again answers', async (t) => {
+    const storage = new InMemoryStorage();
+    const { notesHash, statusSegments, dueSegments, primarySegments, noteSegments } = await seedPlanNotes(storage, 12_000);
+    const state = await stateOf(storage);
+    const clock = segmentClock(t, storage, [...statusSegments, ...dueSegments, ...primarySegments, ...noteSegments]);
+
+    // Runs at either end of the index: their bounds lie in its first and last segments.
+    const within = { index: 'by_status', runs: [[0, 10], [11_000, 10]] as [number, number][], keys: ['(ik=(status="done", week=0), k="p-000000")'], hash: state };
+    const cut = await refusalOf(await withinDatasetRuns(storage, REPO, WS, plansPath, within, { deadline: Date.now() + 1 }));
+    assert.deepEqual([cut.status, cut.type], [503, 'timed_out'], cut.message);
+    assert.match(cut.message, /^the deadline passed with 2 of the runs' 4 bounds unread: ask again/);
+    assert.equal(clock.total(), 1);
+    const answered = await withinDatasetRuns(storage, REPO, WS, plansPath, within);
+    assert.equal(answered.status, 200, await answered.clone().text());
+    assert.equal(clock.total(), 2, 'asked again, it reads the segment the first left');
+
+    // A deadline already passed: nothing is read, and there is nothing to answer.
+    const passed = (): DatasetBatchLimits => ({ deadline: Date.now() });
+    const reached = [
+      ['rows by keys', await getDatasetRows(storage, REPO, WS, plansPath, { keys: ['"p-000001"'], hash: state }, passed()), 'key'],
+      ['rows by runs', await getDatasetRows(storage, REPO, WS, notesPath, { keysOf: { path: plansPath, index: 'by_due', runs: [[5000, 10]], hash: state }, hash: notesHash }, passed()), 'row'],
+      ['runs', await getDatasetRuns(storage, REPO, WS, plansPath, { runs: [[5000, 10]], hash: state, index: 'by_due', join: true }, passed()), 'row'],
+      ['a placement', await placeDatasetRuns(storage, REPO, WS, plansPath, { index: 'by_due', runs: [[5000, 10]], hash: state }, passed()), 'row'],
+      ['a key search', await findDatasetKeys(storage, REPO, WS, plansPath, { queries: [{ key: '"p-005000"' }], hash: state }, passed()), ''],
+    ] as const;
+    for (const [name, response, noun] of reached) {
+      const refused = await refusalOf(response);
+      assert.deepEqual([refused.status, refused.type], [503, 'timed_out'], `${name}: ${refused.message}`);
+      if (noun !== '') assert.match(refused.message, new RegExp(`^the deadline passed before the segment of the first ${noun} asked was read: ask again`), name);
+    }
+    assert.equal(clock.total(), 2, 'past its deadline, no read starts');
+  });
+
+  it('takes its deadline from the routes\' options, counted from the request\'s start, and refuses one that is no positive number of milliseconds', async (t) => {
+    const storage = new InMemoryStorage();
+    const { primarySegments, statusSegments } = await seedIndexedRecord(storage, 12_000);
+    const state = await stateOf(storage);
+    // A number given as text would be joined to the clock's digits, a deadline never reached.
+    for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, '20000' as unknown as number]) {
+      assert.throws(() => createDatasetRoutes(storage, () => REPO, undefined, { batchDeadlineMs: bad }),
+        (err: unknown) => err instanceof RangeError && /^batchDeadlineMs must be a positive number of milliseconds/.test(err.message), String(bad));
+    }
+    const clock = segmentClock(t, storage, [...primarySegments, ...statusSegments]);
+    const app = routesOf(storage, { batchDeadlineMs: 2 });
+    const keys = Array.from({ length: 400 }, (_, i) => printKey(`p-${String((i * 6007) % 12_000).padStart(6, '0')}`));
+    const rows = await postTo(app, 'records/plans', `rows=true&hash=${state}`, { keys });
+    assert.equal(rows.status, 200, await rows.clone().text());
+    assert.ok(Number(rows.headers.get('X-Page-Count')) < keys.length, 'the route cut the read short');
+    assert.equal(clock.total(), 2);
+    const queries = ['done', 'late', 'open'].map((status) => ({ key: `(status="${status}", week=5)` }));
+    const found = await refusalOf(await postTo(app, 'records/plans', `findKeys=true&index=by_status&hash=${state}`, { queries }));
+    assert.deepEqual([found.status, found.type], [503, 'timed_out'], found.message);
+    assert.equal(clock.total(), 4, 'each request\'s deadline is its own');
   });
 });

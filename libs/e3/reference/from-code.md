@@ -45,8 +45,10 @@ repository) or `--repo <path>` (one, served as `default`), `-p`/`--port` (3000),
 every run and call it serves and every upload it takes in), the call limits —
 `--call-deadline` (a one-shot or sync function call's, 120s), `--job-timeout`
 (a split call's job, or a kept call, 10m), `--max-result` (1M, held in the server's memory while
-it is answered) and `--max-log` (256K) — and auth: `--oidc`, a built-in provider for `e3
+it is answered) and `--max-log` (256K) — `--kept-segments` (64M: the walked segments its dataset
+reads keep between requests, about that much memory; one that holds a view's segments walks none of
+them when the view is read again) — and auth: `--oidc`, a built-in provider for `e3
 auth login` (`--token-expiry`, `--refresh-token-expiry`), or an external JWT
 issuer (`--auth-key`, `--auth-issuer`, `--auth-audience`). In code,
-`createServer({ reposDir | singleRepoPath, port, host, calls?, … })` starts one,
-and its route factories mount on another host.
+`createServer({ reposDir | singleRepoPath, port, host, calls?, keptSegmentsBytes?, … })` starts
+one, and its route factories mount on another host.

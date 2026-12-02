@@ -219,6 +219,52 @@ and the ledgers (subtotals by two rollups, typed readings) — are fixtures
 (`test/plan/plan-nested.fixtures.ts`, exported as `@elaraai/e3-ui/fixtures/*`),
 on no page of the showcase.
 
+Every accessor of a series is handed the path above its entry (#1831): one
+more argument after the row and its key — after the case's value in a series
+that names a case — holding the keys of the entries its row is nested under,
+outermost first, each as text (a String key as it is, any other as East prints
+it). It is empty at the top; a hall's line is handed `[hall]`, the line's press
+`[hall, line]`, and a tree's entry its ancestors' keys. A `views`, a `section`
+and a `kinds` block add no key, a resource's own `series` share its entry, and
+a case drawn `row: false` still stands in the path beneath it. It is the row
+id's path less the entry's own key, so every place a row is made — a window,
+a draft, one entry's rows, the nested seam's fill, all through the series'
+emitters — and a dropped card's `create` see the same path. The functions of
+the row take it: the gutter's, `match`, `collapsed`, `lanes`, `pinned`, the
+elements and cells given as functions and `edit.create`; a `Plan.items` or
+`Plan.values` draw, `children` and `Plan.children.of` do not. Only an accessor
+that declares a parameter for it is handed it (`series.ts`' `takesPath`: an
+East function by its inputs, any other by the parameters JavaScript counts),
+and one that declares none is called with exactly the arguments it was before
+(`callOfRow`) — an East function given as an accessor throws on any other
+count — so a page none of whose accessors declares one builds what it built
+before, byte for byte (`test/plan/plan-accessor-path.spec.ts`). `Plan.children.of` is not this: its
+rows are computed from their parent and read with it, never through the nested
+series index, and are read only, where the path leaves the record's own child
+rows as they are. The entries above, typed, are not handed on.
+
+A field of the rail narrows the `rows` source's entries alone: a hall found by
+one of its lines shows every line. The nested rows follow the same choice where
+the page says so (#1830): it reads the rail's choices in its own block —
+`slice.sources.rows.read().where`, each field's values the `.east` texts the
+rail writes, parsed into a set bound with `$.const` — and hands them to the
+nested series' `match` (`planNestedRail`, `test/plan/plan-nested-rail.examples.tsx`).
+A field naming a nested row is a Set field — a hall holds several lines, so
+the halls are filed under each (`index.keys`) — and the rail narrows a Set
+field by one exact value: it offers no prefix or range there, and the Slice
+refuses one, so `values` is the one choice the page reads.
+It costs a build of the Plan at each choice: the block reads the rail's state,
+so it runs again and the payload is decoded and compiled again — what a
+builder's own block never does (#1354) — while the canvas reads the narrowed
+rows' windows as it does for any choice. Over rows read a page at a time a
+series' function may read such a value: the nested checks walk its expression
+where it stands, never lowered alone (`utils/row-reads.ts`, #1864), and the
+canvas draws each window with the latest root's seam, the one it holds kept
+while East's equivalence calls the two the same (e3-ui-components'
+`usePlanNestedRoot`, #1865), so a page evaluated again with nothing its series
+read moved makes no window again. A value bound with `$.let` is a box, never
+the same from one evaluation to the next: every window would be made again.
+
 The Schematic (#1386) takes `slice={{ slice: Slice.bindRecords(key, { … })
 }}`. Each of its kinds — `Schematic.items`, `zones`, `links` and `nets`, keyed
 by its slot — is bound as it is read. Read whole, an editable kind binds
@@ -843,7 +889,13 @@ or inset shadow. Check a selected current week as well as a selected other week:
 all examples share the same recipe and selected treatment.
 
 Plan's toolbar offers Expand all / Collapse all over the existing per-row folds,
-including nested parents. Apply the change atomically, preserve selection and
+including nested parents — and, where parents nest two or more levels deep, a
+level stepper in the toggle's place: Fold a level, a chip naming the level the
+canvas is open down to with a menu to any, and Open a level (e3-ui-components'
+`shell/Toolbar.tsx`). A level is named by the title of the one series the rows
+it shows belong to: the root carries each series' title by its key
+(`seriesTitles`, `planSeriesTitles` in `plan/pick.ts`) — the Series tab's own
+lines, whether or not the Plan's library lists the tab. Apply the change atomically, preserve selection and
 drafts, and retain overrides for evicted pages. Do not relabel the old
 Group/Resource grain selector and leave its different behavior underneath.
 An automatic chart maximum stays beside its heading at every chart height;

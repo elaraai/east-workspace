@@ -52,6 +52,17 @@ it('counts a run\'s placements into its summary, each run of a session on its ow
   assert.deepEqual(tally.take(), { placed: [], waited: 0, longestWaitMs: 0, ranAgain: 0, transfersRetried: 0, ranLocally: 0 });
 });
 
+it('peeks at what was counted since the last take without taking it', () => {
+  const tally = new RackTally();
+  tally.add({ kind: 'placed', ...task, where: 'rack', rackLabel: 'rack-a', leaseId: 'a' });
+  const counted = { placed: [{ rackLabel: 'rack-a', tasks: 1, units: 0, calls: 0 }], waited: 0, longestWaitMs: 0, ranAgain: 0, transfersRetried: 0, ranLocally: 0 };
+  assert.deepEqual(tally.peek(), counted);
+  assert.deepEqual(tally.peek(), counted, 'a peek leaves the count as it was');
+  tally.add({ kind: 'placed', ...task, where: 'local', reason: 'spill' });
+  assert.deepEqual(tally.take(), { ...counted, ranLocally: 1 });
+  assert.deepEqual(tally.peek(), { placed: [], waited: 0, longestWaitMs: 0, ranAgain: 0, transfersRetried: 0, ranLocally: 0 });
+});
+
 it('says nothing of a run none of whose work went to a rack or came back from one', () => {
   const none = { placed: [], waited: 0, longestWaitMs: 0, ranAgain: 0, transfersRetried: 0, ranLocally: 0 };
   assert.equal(describeRackSummary(none), undefined);

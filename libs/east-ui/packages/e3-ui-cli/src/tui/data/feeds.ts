@@ -16,15 +16,20 @@
  * confirmation) 30 s, per-workspace summaries 5 s in the workspaces view,
  * task details once, executions 5 s on the runs tab, the shown log stream
  * 1 s and stderr 5 s on every task tab (the Stderr tab's line count), and a
- * record's newest commits 5 s on its History tab. Each result becomes a
- * `data/*` action; the connection pill is derived from the pollers after
- * every result and failure.
+ * record's newest commits 5 s on its History tab. A local repository's
+ * execution feed also reads the placement record a rack run keeps in its
+ * files: on every tick of a live run, and once for each run it sees
+ * otherwise (again while that run's record is not yet final), and changes
+ * the store only when the record read differs from the one held. Each result
+ * becomes a `data/*` action; the connection pill is derived from the
+ * pollers after every result and failure.
  *
  * @packageDocumentation
  */
 
 import { IntegerType, StringType, equalFor, lessFor } from '@elaraai/east';
 import { dataflowEventsRemain, type DataflowEvent, type DataflowExecutionState } from '@elaraai/e3-api-client';
+import { RackPlacementRecordType } from '@elaraai/e3-cli/internal';
 import type { Api } from '../api.js';
 import { describeError, isApiCode } from '../api.js';
 import { createDatasetLoader, viewDataset, type DatasetLoader } from './dataset.js';
@@ -74,6 +79,7 @@ export interface FeedsDeps {
 const sameSeq = equalFor(IntegerType);
 const seqBefore = lessFor(IntegerType);
 const sameId = equalFor(StringType);
+const samePlacement = equalFor(RackPlacementRecordType);
 
 /** Whether a poll's cursor is before a run's first event, so the poll read from its first. */
 function isFirst(seq: bigint): boolean {
@@ -105,6 +111,8 @@ export function createFeeds(deps: FeedsDeps): Feeds {
     let lastSignature = '';
     /** Each workspace's run as last polled: its id, its events so far, and the cursor past them. */
     const executionCursor = new Map<string, { runId: string | null; events: DataflowEvent[]; nextSeq: bigint }>();
+    /** Each workspace's placement record as last read: for which polled run, and whether it was that run's and not yet final. */
+    const placementRead = new Map<string, { runId: string; pending: boolean }>();
     const repoStatusRequested = new Set<string>();
     const datasets = createDatasetLoader({ store, api: deps.api, log: deps.log });
     const logs = createLogsLoader({ store, api: deps.api, log: deps.log });
@@ -287,6 +295,23 @@ export function createFeeds(deps: FeedsDeps): Feeds {
                     }
                     executionCursor.set(ws, { runId: result.runId, events, nextSeq: result.nextSeq });
                     store.dispatch({ type: 'data/execution', ws, state: result, events, startedAt: result.startedAt });
+                    // Where a local rack run placed its work, from the record it keeps in the
+                    // repository's files: every tick while the run is live, and once for each run
+                    // seen otherwise, again while that run's record is not final. A remote
+                    // session has no files to read.
+                    if (api.rackPlacement !== undefined) {
+                        const live = result.status.type === 'running' || result.status.type === 'stopping';
+                        const read = placementRead.get(ws);
+                        if (live || read === undefined || !sameId(read.runId, result.runId) || read.pending) {
+                            const record = await api.rackPlacement(ws);
+                            placementRead.set(ws, { runId: result.runId, pending: record !== null && !record.final && sameId(record.runId, result.runId) });
+                            // The store changes only when the record does: no file, read again, is no change
+                            const held = store.getState().data.placement[ws];
+                            if (held === undefined || (held === null ? record !== null : record === null || !samePlacement(held, record))) {
+                                store.dispatch({ type: 'data/placement', ws, record });
+                            }
+                        }
+                    }
                 },
             });
             // A workspace nothing is deployed to has no datasets or tasks to list: not a failure
@@ -425,6 +450,7 @@ export function createFeeds(deps: FeedsDeps): Feeds {
             running.clear();
             lastSignature = '';
             executionCursor.clear();
+            placementRead.clear();
             repoStatusRequested.clear();
             datasets.reset();
             logs.reset();

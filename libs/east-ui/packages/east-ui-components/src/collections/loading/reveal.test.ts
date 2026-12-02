@@ -8,6 +8,8 @@
  */
 
 import { describe, expect, test } from "vitest";
+import { keyframes } from "../../theme/keyframes.js";
+import { ROW_BAR_REVEAL_MS, loadingSlotRecipe } from "../../theme/slot-recipes/loading.js";
 import { REVEAL_DELAY_MS, REVEAL_HOLD_MS, REVEAL_IDLE, revealStep, type RevealState } from "./reveal.js";
 
 /**
@@ -95,5 +97,23 @@ describe("the reveal (CL4)", () => {
         const step = revealStep(REVEAL_IDLE, true, 0, { delay: 10, hold: 20 });
         expect(step.wakeAt).toBe(10);
         expect(revealStep(step.state, false, 15, { delay: 10, hold: 20 }).shown).toBe(false);
+    });
+});
+
+describe("a row's bar through a wait that holds the page (#1764)", () => {
+    /** A slot's rule for a shape not yet revealed. */
+    const unrevealed = (slot: string) => ((loadingSlotRecipe.base as Record<string, Record<string, unknown>>)[slot]!)["&[data-unrevealed]"];
+
+    test("not yet revealed, it is unseen by its opacity and shows itself once the reveal's delay has passed, whatever holds the clock", () => {
+        // The same delay as the clock's, which a page busy landing the row's cells cannot keep — or the one its builder's
+        // reveal was given — its opacity alone moves, which the compositor runs. Its visibility is its parents', as a
+        // revealed bar's is: a bar in a box kept unseen stays unseen.
+        expect(ROW_BAR_REVEAL_MS).toBe(REVEAL_DELAY_MS);
+        expect(unrevealed("rowBar")).toEqual({ opacity: 0, animation: `loading-reveal 1ms linear var(--loading-reveal-delay, ${REVEAL_DELAY_MS}ms) both` });
+        expect((keyframes as Record<string, unknown>)["loading-reveal"]).toEqual({ "0%": { opacity: 0 }, "100%": { opacity: 1 } });
+    });
+
+    test("every other shape waits on the clock alone, unseen at its footprint", () => {
+        for (const slot of ["bar", "chip", "box", "dot", "count", "fill", "wash", "pair", "stack"]) expect(unrevealed(slot), slot).toEqual({ visibility: "hidden" });
     });
 });

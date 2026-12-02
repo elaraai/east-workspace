@@ -219,10 +219,13 @@ test.describe("the Plan's frame — its toolbar at every width (#1193, PB21)", {
                 await entry.getByRole("button", { name: "View", exact: true }).click();
                 const dialog = page.getByRole("dialog");
                 await expect(dialog.getByRole("button", { name: "Today", exact: true })).toBeVisible();
-                const fold = dialog.locator("[data-plan-fold-all]");
-                const before = await fold.getAttribute("aria-label");
-                await fold.click();
-                await expect(fold).toHaveAccessibleName(before === "Expand all" ? "Collapse all" : "Expand all");
+                // The print works' presses nest under its halls: the View holds the level stepper, and a press of one of
+                // its buttons — the one that is on — moves the level its chip names.
+                const chip = dialog.locator("[data-plan-fold-levels] [data-plan-segmenu='levels']");
+                const before = (await chip.textContent()) ?? "";
+                const fold = dialog.locator('[data-plan-fold-level="in"]');
+                await (await fold.getAttribute("aria-disabled") === "true" ? dialog.locator('[data-plan-fold-level="out"]') : fold).click();
+                await expect(chip).not.toHaveText(before);
                 await dialog.getByRole("radio", { name: "WEEK", exact: true }).click();
                 await expect(dialog.getByRole("radio", { name: "WEEK", exact: true })).toHaveAttribute("aria-checked", "true");
                 await page.keyboard.press("Escape");
@@ -488,7 +491,7 @@ test.describe("the Plan's overlaps chip on a phone (#1198)", { tag: "@mobile" },
         await expect(entry.locator(OVERLAPS_CHIP)).toHaveCount(0);
         await entry.getByRole("button", { name: "View", exact: true }).tap();
         const dialog = page.getByRole("dialog");
-        await expect(dialog.locator("[data-plan-fold-all]")).toBeVisible();
+        await expect(dialog.locator("[data-plan-fold-levels]")).toBeVisible();
         const chip = dialog.locator("[data-plan-overlaps]");
         await expect(chip).toHaveText("1 overlap");
         await chip.tap();

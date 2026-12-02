@@ -16,7 +16,10 @@
  * Series button: the library's Series tab holds the series (#1195). What the
  * fold toggle leaves stands (#1777): every parent read later arrives so, and
  * the toggle says Expand all only when every collapsible parent is folded
- * (#1817). The
+ * (#1817). Where parents nest two or more levels deep the toggle is a stepper
+ * in its place: Fold a level, the name of the level the canvas is open down
+ * to — a chip whose menu goes straight to any level — and Open a level; what
+ * it leaves stands as the toggle's does, by each parent's depth. The
  * overlaps chip (#1198, PB52) counts the pairs of events that overlap in the
  * window; a click selects the first pair, earliest first, and brings it into
  * view.
@@ -44,13 +47,22 @@
  * View, and its overlaps chip with them, one move, as Calendar and Roster fold
  * theirs (#1344: a phone's row has room for the rail's icon, the View and the
  * history item, and no more). Nothing wraps or goes to a second row.
+ *
+ * The level stepper takes only the room the toggle had, so nothing else in the
+ * row folds sooner beside it than beside the toggle (ruled 2 Dec 2026: what is
+ * there does not break): its whole form gives way before every other step, the
+ * rail's included, to its two buttons, which are no wider than the toggle's
+ * words and stand where they stood; where the toggle keeps only its icon, the
+ * stepper is that icon — Expand all or Collapse all — so a row short of room
+ * is what it was; and the date navigator's View, which it folds into at the
+ * toggle's step, holds it whole.
  */
 
 import { useCallback, useMemo } from "react";
-import { Box, Button, chakra, useRecipe } from "@chakra-ui/react";
+import { Box, Button, HStack, chakra, useRecipe } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { StringType, equalFor } from "@elaraai/east";
-import { faAnglesDown, faAnglesUp, faArrowPointer, faLink, faTriangleExclamation, type IconDefinition } from "@fortawesome/free-solid-svg-icons";
+import { faAngleDown, faAngleUp, faAnglesDown, faAnglesUp, faArrowPointer, faLink, faTriangleExclamation, type IconDefinition } from "@fortawesome/free-solid-svg-icons";
 import { HOST_RANK, coarseHitArea, useRecordSlicesToolbarItems } from "@elaraai/east-ui-components/internal";
 import { type ToolbarItem, historyToolbarItem, useKeySearchToolbarItem } from "@elaraai/east-ui-components";
 import { usePlanDispatch } from "../context.js";
@@ -72,8 +84,12 @@ import { PLAN_TOOLS, type PlanTool } from "../links/connect.js";
  *  navigator's label shortens and the overlaps chip keeps its glyph and its
  *  count, the resolution then the fold toggle shorten, the key search folds
  *  into its icon, and only then do the date navigator's arrows go (#1740). The
- *  history item's step (`DEFAULT_RANK`) comes after all of them. */
+ *  history item's step (`DEFAULT_RANK`) comes after all of them. The level
+ *  stepper's whole form gives way before any of them. */
 const PLAN_RANK = {
+    // Below every other step of the row: the rail's first (`RAIL_RANK.chips`, 0) and a key search's box over the rows'
+    // own record (`SEARCH_BOX_RANK`, -1).
+    levels: SEARCH_BOX_RANK - 1,
     overlapsShort: HOST_RANK,
     resolution: HOST_RANK + 1,
     grain: HOST_RANK + 2,
@@ -88,6 +104,19 @@ const stringEqual = equalFor(StringType);
 
 /** Each tool's icon, Font Awesome's solid: the Schematic's for the same tools. */
 const TOOL_ICONS: { readonly [T in PlanTool]: IconDefinition } = { select: faArrowPointer, connect: faLink };
+
+/** How many levels of parents are open, and the name of each level the canvas can be open down to, as its rows' series gives it (`PlanController.levelNames`). */
+interface PlanLevelsShown {
+    readonly open: number;
+    readonly names: readonly (string | undefined)[];
+}
+
+/** Whether two readings of the levels say the same. */
+const sameLevels = (a: PlanLevelsShown, b: PlanLevelsShown): boolean => a.open === b.open && a.names.length === b.names.length
+    && a.names.every((name, i) => {
+        const other = b.names[i];
+        return name === undefined || other === undefined ? name === other : stringEqual(name, other);
+    });
 
 /** No items: a Plan with no window draws none. */
 const NO_ITEMS: ReadonlyArray<ToolbarItem | false | undefined> = [];
@@ -140,6 +169,10 @@ export function usePlanToolbarItems(chrome: PlanChrome | undefined, overlaps?: P
         const keys = controller.groupKeys();
         return keys.length === 0 ? undefined : controller.allGroupsFolded(keys);
     });
+    // The stepper's levels: how many are open, and what names each level the canvas can be open down to — one more than
+    // the depths its parents are at, so three or more where they nest two or more levels deep.
+    const levels = usePlanSelector(() => ({ open: controller.openLevels(), names: controller.levelNames() }), sameLevels);
+    const stepped = levels.names.length >= 3;
     const words = usePlanWords();
     const slices = chrome?.slices;
     const affordances = chrome?.affordances;
@@ -208,6 +241,30 @@ export function usePlanToolbarItems(chrome: PlanChrome | undefined, overlaps?: P
         <FontAwesomeIcon icon={folded ? faAnglesDown : faAnglesUp} />
         {!compact && (folded ? words.m.expandAll() : words.m.collapseAll())}
     </Button>, [folded, words, controller]);
+    // The stepper's menu: each level the canvas can be open down to, by the name of the rows it shows — their series'
+    // title: `Halls` with every parent folded, `Lines` with the halls open. A level no one series names says where it
+    // is: the first every parent folded, the last every parent open, one between them its number.
+    const levelItems = useMemo(() => levels.names.map((name, i) => ({
+        key: String(i),
+        label: name ?? (i === 0 ? words.m.levelsFolded()
+            : i === levels.names.length - 1 ? words.m.levelsOpen()
+                : words.m.levelName({ n: i + 1, count: words.number(i + 1) })),
+    })), [levels, words]);
+    // Fold a level, or open one: off — still focusable, as the shared buttons are — where there is none to fold or open.
+    const levelButton = useCallback((fold: boolean) => {
+        const off = fold ? levels.open === 0 : levels.open >= levels.names.length - 1;
+        const label = fold ? words.m.foldLevel() : words.m.openLevel();
+        return <Button size="xs" variant="ghost" data-plan-fold-level={fold ? "in" : "out"} aria-label={label} title={label}
+            aria-disabled={off ? true : undefined} onClick={off ? undefined : () => controller.setOpenLevels(levels.open + (fold ? -1 : 1))}>
+            <FontAwesomeIcon icon={fold ? faAngleUp : faAngleDown} />
+        </Button>;
+    }, [levels, words, controller]);
+    const levelStepper = useCallback((compact = false) => <HStack gap="1" data-plan-fold-levels="">
+        {levelButton(true)}
+        {!compact && <SegMenu label={words.m.levelsLabel()} name="levels" items={levelItems} active={String(levels.open)}
+            onPick={(key) => controller.setOpenLevels(Number(key))} />}
+        {levelButton(false)}
+    </HStack>, [levelButton, levelItems, levels, words, controller]);
     // The tools (#1541, U10), while a link kind is editable: Select and Connect, one strip, as the Schematic's are — its
     // words first, then its icons alone — and Connect's menu of the kind it draws while several are editable. Picking a
     // kind holds Connect.
@@ -227,16 +284,30 @@ export function usePlanToolbarItems(chrome: PlanChrome | undefined, overlaps?: P
             ? <Seg label={words.m.connectDraws()} name="link" items={items} active={tools.held.link ?? ""} fullWidth onPick={pick} />
             : <SegMenu label={words.m.connectDraws()} name="link" items={items} active={tools.held.link ?? ""} onPick={pick} />;
     }, [tools, words]);
-    const groupsItem = useMemo((): ToolbarItem | undefined => (drawn && folded !== undefined ? {
-        key: "groups", rank: [PLAN_RANK.grain, PLAN_RANK.controls],
-        bundle: [undefined, "plan.controls"],
-        forms: [foldToggle(), foldToggle(true), ...(timeNavigation ? [null] : [])],
-    } : undefined), [drawn, folded, foldToggle, timeNavigation]);
+    // The stepper takes only the room the toggle had, so every other item stands as it did beside the toggle: its whole
+    // form gives way first of all; its two buttons, no wider than the toggle's words, stand where they stood; and where
+    // the toggle kept only its icon the stepper is that icon, Expand all or Collapse all. On a time axis its last step
+    // folds it into the date navigator's View, as the toggle's does, and the View holds the stepper whole.
+    const groupsItem = useMemo((): ToolbarItem | undefined => {
+        if (!drawn || folded === undefined) return undefined;
+        const inView = timeNavigation ? [null] : [];
+        return stepped ? {
+            key: "groups", rank: [PLAN_RANK.levels, PLAN_RANK.grain, PLAN_RANK.controls],
+            bundle: [undefined, undefined, "plan.controls"],
+            // The stepper's chip says another level's name as one opens: its widths are measured again.
+            version: levelItems[levels.open]?.label,
+            forms: [levelStepper(), levelStepper(true), foldToggle(true), ...inView],
+        } : {
+            key: "groups", rank: [PLAN_RANK.grain, PLAN_RANK.controls],
+            bundle: [undefined, "plan.controls"],
+            forms: [foldToggle(), foldToggle(true), ...inView],
+        };
+    }, [drawn, folded, foldToggle, stepped, levels, levelItems, levelStepper, timeNavigation]);
     const timeItem = useMemo((): ToolbarItem | undefined => {
         if (!timeNavigation || scale === undefined || windowParts === undefined || moveWindow === undefined || knownTime === undefined) return undefined;
         const window = { scale, windowParts, lead, moveWindow, knownTime };
         const compactControls = <>
-            {folded !== undefined && foldToggle()}
+            {folded !== undefined && (stepped ? levelStepper() : foldToggle())}
             {showResolution && <Seg label={words.m.resolutionLabel()} name="compact-resolution" items={resolutionItems}
                 active={resolution} onPick={pickResolution} fullWidth />}
             {toolStrip(true, true)}
@@ -252,8 +323,8 @@ export function usePlanToolbarItems(chrome: PlanChrome | undefined, overlaps?: P
             forms: [<PlanTimeNavigator {...window} />, <PlanTimeNavigator {...window} shortLabel />, <PlanTimeNavigator {...window} compact />,
                 <PlanTimeNavigator {...window} compact controls={compactControls} />],
         };
-    }, [timeNavigation, scale, windowParts, lead, moveWindow, knownTime, folded, foldToggle, showResolution, words, resolutionItems, resolution,
-        pickResolution, pairs, selectFirst, toolStrip, linkMenu]);
+    }, [timeNavigation, scale, windowParts, lead, moveWindow, knownTime, folded, foldToggle, stepped, levelStepper, showResolution, words,
+        resolutionItems, resolution, pickResolution, pairs, selectFirst, toolStrip, linkMenu]);
     // A period pressed sets the window's range (`window.preset`, #1740), and the columns' period follows it. A canvas
     // with no slice keeps the axis's stated window, where the effect runner drops a preset: no slice, no segment.
     const resolutionItem = useMemo((): ToolbarItem | undefined => (drawn && showResolution ? {

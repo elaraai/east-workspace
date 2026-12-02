@@ -1997,6 +1997,15 @@ Each wire changed under this rule, with the kind it is.
   under the other: packages are re-exported, and the dataflow computes each UI
   task's output again under the new type. A UI task's output is not stored
   state, so no repository upgrade step ships with it.
+- **e3-ui's `Plan` root carries each series' title (#1853)** — package-borne.
+  `PlanRootType` gains `seriesTitles` (`Dict<String, String>`), after `pick`:
+  each series' title by its key — the Series tab's own lines, whether or not
+  the Plan's library lists the tab — which the canvas names a level of its
+  rows by. It travels in the `Plan` extension's payload, so a UI value encoded
+  under either type does not decode under the other: packages are re-exported,
+  and the dataflow computes each UI task's output again under the new type. A
+  UI task's output is not stored state, so no repository upgrade step ships
+  with it.
 - **e3-ui's `Plan` landings declare their nesting path and depth (#1716)** —
   package-borne. `PlanLandingType` gains `within` (`Array<String>`) and `depth`
   (`IntegerType`), after `under`: the series keys a landing series nests inside
@@ -2096,47 +2105,69 @@ Each wire changed under this rule, with the kind it is.
     the first time it is asked for, so no step ships. A file it cannot read
     stops the hub starting, naming the file and that removing it costs only
     what racks kept sealed. An earlier release ignores the file.
-- **A dataset's batch reads take a BEAST2 body, and three of them answer
-  BEAST2 (#1351, #1843)** — neither package-borne nor stored: the dataset routes'
-  request and answer. The five batch reads, a `POST` to a dataset's path
-  naming `findKeys`, `rows`, `runs`, `place` or `within`, each took a JSON
-  body, and `findKeys`, `place` and `within` answered JSON. Each body is now
-  BEAST2 of its batch's request type in e3-types (`dataset-batch.ts`:
-  `DatasetFindKeysRequestType`, `DatasetRowsRequestType`,
-  `DatasetRunsRequestType`, `DatasetPlaceRequestType`,
-  `DatasetWithinRequestType`), a run in each a `DatasetRunType`, `{ row,
-  count }`, and a rows read's `keysOf` naming its record by a `TreePath`
-  where it named a keypath; the three answer BEAST2 of
+- **A rack run keeps a placement record, `rack/placement/<ws>.beast2`** — of a
+  local repository's own layout, never state: e3-rack's
+  `RackPlacementRecordType`, beast2, which `e3 dataflow run` with a rack
+  writes and `e3-ui` reads to show where the run's work is. Each rack run of
+  the workspace rewrites it whole; a reader that does not decode it, or whose
+  run it does not name, ignores it; and nothing upgrades it. So no repository
+  upgrade step ships, now or when its type changes. A local placement event
+  gains `leaseId`, in TypeScript alone. No stored run state, event, API type,
+  route, rack protocol or policy file changes.
+- **The Plan's seam over rows paged beside their nested series index makes
+  some of a window's rows again (#1438)** — package-borne. The seam a Plan's
+  root carries (`PlanNestedType`) gains `refill`, after `rows`: an Option of a
+  function `(offset, limit, cells, drafted, shading, refill)` → an Option of the
+  rows `refill` (`PlanRefillType`: the rows to make by their series' key and
+  their path's text, the paths they stand at, the paths above them, and the
+  entries they stand in, which are all the seam reads and fills) names,
+  each the row `rows` makes with that id, in the order it makes them; `none`
+  where a series of the Plan cannot make its rows alone (a tree, a `views`, a
+  `section`, hand-built rows). The root's type holds the seam's, so every Plan's
+  payload type changes, its program otherwise the same where it carries no
+  seam. A UI value encoded under either type does not decode under the other:
+  packages are re-exported, and the dataflow computes each UI task's output
+  again under the new type. A UI task's output is not stored state, so no
+  repository upgrade step ships with it.
+- **A dataset's batch reads take a BEAST2 body, and its key searches,
+  placements and membership reads answer BEAST2 (#1351, #1843)** — neither
+  package-borne nor stored: the dataset routes' request and answer. The five
+  batch reads, a `POST` to a dataset's path naming `findKeys`, `rows`, `runs`,
+  `place` or `within`, each took a JSON body, and `findKeys`, `place` and
+  `within` answered JSON. Each body is now BEAST2 of its batch's request type
+  in e3-types (`dataset-batch.ts`: `DatasetFindKeysRequestType`,
+  `DatasetRowsRequestType`, `DatasetRunsRequestType`,
+  `DatasetPlaceRequestType`, `DatasetWithinRequestType`), a run in each a
+  `DatasetRunType`, `{ row, count }`, and a rows read's `keysOf` naming its
+  record by a `TreePath` where it named a keypath; the three answer BEAST2 of
   `DatasetFindKeysAnswerType`, `DatasetPlaceAnswerType` and
   `DatasetWithinAnswerType`. A rows and a runs read answered BEAST2 already,
   of the types they did. The query parameters and the headers keep their
-  forms, and a refusal is JSON, as it was. No reader keeps a decoder for the
-  JSON form: a server refuses a body whose content type is not BEAST2's —
-  the JSON a client of an earlier release sends, a page open on an earlier
-  bundle among them — `415 batch_body_not_beast2`, unread, naming the
-  request type and the fix, to reload the page or update e3-api-client, so
-  such a client is told and never misread. It is refused before any answer,
-  so no earlier client reads an answer of the new form. An earlier server
-  reads a client of this release's body as no JSON, and refuses it 400
-  `bad_request`: e3-api-client and the server it calls are of one release.
-  No form is stored in these types, and none is carried in a package, so no
-  package is re-exported and no repository upgrade step ships.
-- **A dataset's single key search answers BEAST2 (#1843)** — neither package-borne
-  nor stored: the dataset routes' answer. A `GET` to a dataset's path naming
-  `find` answered JSON, `{ found, row, count }`, since #538. It now answers
-  BEAST2 of `DatasetKeyFoundType` in e3-types (`dataset-batch.ts`), the same
-  struct each answer of a `findKeys` batch is. The query parameters and the
-  headers keep their forms, and a refusal is JSON, as it was. No reader keeps
-  a decoder for the JSON form: a server refuses a request whose `Accept`
-  takes no BEAST2 — the `application/json` a client of an earlier release
-  asks with, a page open on an earlier bundle among them — `406
+  forms, and a refusal is JSON, as it was — a batch past its deadline's `503
+  timed_out` (#1836) among them. No reader keeps a decoder for the JSON form:
+  a server refuses a body whose content type is not BEAST2's — the JSON a
+  client of an earlier release sends, a page open on an earlier bundle among
+  them — `415 batch_body_not_beast2`, unread, naming the request type and the
+  fix, to reload the page or update e3-api-client, so such a client is told
+  and never misread. It is refused before any answer, so no earlier client
+  reads an answer of the new form. An earlier server reads a client of this
+  release's body as no JSON, and refuses it 400 `bad_request`: e3-api-client
+  and the server it calls are of one release.
+
+  The single key search, a `GET` to a dataset's path naming `find`, answered
+  JSON, `{ found, row, count }`, since #538. It now answers BEAST2 of
+  `DatasetKeyFoundType` in e3-types (`dataset-batch.ts`), the same struct each
+  answer of a `findKeys` batch is. Its query parameters and headers keep their
+  forms, and a refusal is JSON, as it was. A server refuses a request whose
+  `Accept` takes no BEAST2 — the `application/json` a client of an earlier
+  release asks with, a page open on an earlier bundle among them — `406
   beast2_not_accepted`, a JSON error body naming the type and the fix, to
   reload the page or update e3-api-client, so such a client is told and never
   handed bytes it would misread. A request with no `Accept` is answered
   BEAST2. Its answer carries `Vary: Accept`, and a client handed an earlier
   release's JSON that a browser kept under the pinned URL asks once more past
-  the HTTP cache before it refuses the answer. An earlier server answers a client of this release JSON, which the
-  client cannot decode: e3-api-client and the server it calls are of one
-  release, as for the batch reads. No form is stored in this type, and none
-  is carried in a package, so no package is re-exported and no repository
-  upgrade step ships.
+  the HTTP cache before it refuses the answer. An earlier server answers a
+  client of this release JSON, which the client cannot decode: e3-api-client
+  and the server it calls are of one release, as for the batch reads. No form
+  is stored in any of these types, and none is carried in a package, so no
+  package is re-exported and no repository upgrade step ships.

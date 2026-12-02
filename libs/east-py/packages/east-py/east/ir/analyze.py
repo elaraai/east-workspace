@@ -79,7 +79,7 @@ def _print(t: EastType) -> str:
 
 
 def _expand(t: EastType) -> EastType:
-    """A recursive wrapper unrolled one level (TS ``expandTypeValue``)."""
+    """A recursive wrapper unrolled one level."""
     if t.type == "Recursive":
         from east.expression.lift import _unroll
 

@@ -15,6 +15,10 @@ import type { EastTypeValue } from "./type_of_type.js";
 
 const isTypeValueEqualCache = new Map<number, Map<number, boolean>>();
 
+/** For a struct or variant type value, those found equal to it with no wrapper
+ *  pair entered. Held weakly: a pair is forgotten with either of its values. */
+const provenEqual = new WeakMap<object, WeakSet<object>>();
+
 /** One pair of wrappers an equality in progress has entered: a `ref` of the
  *  left id corresponds to a `ref` of the right id. */
 type WrapperPair = readonly [left: bigint, right: bigint];
@@ -89,8 +93,27 @@ function typeValueEqual(t1: EastTypeValue, t2: EastTypeValue, env: WrapperPair[]
     return result;
   }
 
+  // Values with no type id, as IR read off the wire carries them: a pair of
+  // structs or variants found equal is not walked again. One body of a
+  // recursive type is checked against another at every node that wraps a value
+  // of it, and under the two types a node carries, the bodies are the same
+  // objects from node to node.
+  if (t1.type === t2.type && (t1.type === "Struct" || t1.type === "Variant")) {
+    let equals = provenEqual.get(t1);
+    if (equals !== undefined && equals.has(t2)) return true;
+    const result = typeValueEqualImpl(t1, t2, env);
+    // Only an answer no pair of `env` could have given: pairs only ever make
+    // more types equal, so one found with none holds under any.
+    if (result && env.length === 0) {
+      if (equals === undefined) { equals = new WeakSet(); provenEqual.set(t1, equals); }
+      equals.add(t2);
+    }
+    return result;
+  }
+
   return typeValueEqualImpl(t1, t2, env);
 }
+
 
 /** Structural comparison that uses typeValueEqual for children (handles ref/wrapper). */
 function typeValueEqualImpl(t1: EastTypeValue, t2: EastTypeValue, env: WrapperPair[]): boolean {

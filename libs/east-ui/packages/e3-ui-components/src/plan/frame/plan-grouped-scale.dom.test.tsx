@@ -84,7 +84,7 @@ import { parseEventRef } from "../../shared/schedule/event-ref.js";
 import { PLAN_GEOMETRY } from "../geometry.js";
 import { rowIdOfKey } from "../model.js";
 import { emulateWindowScroll, scrollStopped } from "../window-scroll.test-utils.js";
-import { act, planHarness, settle, slot, zoomTo } from "./harness.test-utils.js";
+import { act, pickLevel, planHarness, settle, slot, zoomTo } from "./harness.test-utils.js";
 
 // ── Sizes ────────────────────────────────────────────────────────────────────
 
@@ -1029,14 +1029,16 @@ describe("a Plan over grouped rows at a page's size (#1710)", () => {
             expect(opened).toBeGreaterThan(0);
             const drawn = marksOf(container);
             let filed = 0;
-            const fold = (of: HTMLElement) => slot(of, "toolbar")!.querySelector<HTMLElement>("[data-plan-fold-all]")!;
+            // The presses nest under the halls: every group folds, and opens, through the level stepper's first and last
+            // levels — Collapse all and Expand all.
+            const foldLevel = (of: HTMLElement) => slot(of, "toolbar")!.querySelector<HTMLElement>("[data-plan-fold-level='in']")!;
             /** Every hall's own row drawn, folded, and no press's: the view shows no row a job lands on. */
             const folded = async (of: HTMLElement) => {
                 await waitFor(() => expect(of.querySelectorAll("[data-plan-group]").length).toBe(HALLS), { timeout: 600_000 });
                 await scrollStopped();
                 await settle();
                 expect(mounted(of)).toEqual([]);
-                expect(fold(of).getAttribute("aria-label")).toBe("Expand all");
+                expect(foldLevel(of).getAttribute("aria-disabled")).toBe("true");
             };
             /** The window moved a day at a time, a week in all: past the week tiles the jobs read so far lie in. */
             const pan = async (of: HTMLElement, key: "[" | "]") => {
@@ -1054,11 +1056,11 @@ describe("a Plan over grouped rows at a page's size (#1710)", () => {
             // A page at rest: folding every group asks for no job and makes no kind's rows again, and unfolding them
             // draws the jobs it held, asking for none.
             from = h.requests().length;
-            fireEvent.click(fold(container));
+            await pickLevel(container, "first");
             await folded(container);
             expect(findsOf(SERIES, from)).toEqual([]);
             expect(filed).toBe(0);
-            fireEvent.click(fold(container));
+            await pickLevel(container, "last");
             await waitFor(() => expect(marksOf(container)).toEqual(drawn), { timeout: 600_000 });
             await scrollStopped();
             await settle();
@@ -1068,7 +1070,7 @@ describe("a Plan over grouped rows at a page's size (#1710)", () => {
 
             // Folded, the window panned a week on: the jobs of the weeks it comes to are nobody's to see, and none is asked
             // for — nor is any kind's rows made over the weeks it leaves.
-            fireEvent.click(fold(container));
+            await pickLevel(container, "first");
             await folded(container);
             from = h.requests().length;
             await pan(container, "]");
@@ -1081,7 +1083,7 @@ describe("a Plan over grouped rows at a page's size (#1710)", () => {
             // Unfolded there: the jobs of the presses in view are drawn, and the index is asked for the weeks not held alone —
             // fewer searches than the view's opening, which asked every level of each press.
             from = h.requests().length;
-            fireEvent.click(fold(container));
+            await pickLevel(container, "last");
             await waitFor(() => expect(container.querySelectorAll("[data-plan-row] [data-mark]").length).toBeGreaterThan(0), { timeout: 600_000 });
             await scrollStopped();
             await settle();
@@ -1092,7 +1094,7 @@ describe("a Plan over grouped rows at a page's size (#1710)", () => {
             // The page opened as it was left — every group folded, its window on weeks no press's jobs have been read for,
             // which no read before this one answers: its halls are read, and no press's jobs — nor as its window is panned
             // on under them.
-            fireEvent.click(fold(container));
+            await pickLevel(container, "first");
             await folded(container);
             await pan(container, "]");
             await scrollStopped();
@@ -1113,7 +1115,7 @@ describe("a Plan over grouped rows at a page's size (#1710)", () => {
             expect(filed).toBe(0);
 
             // Unfolded, the presses it shows are drawn, and their jobs asked for then — and made into the kind's rows.
-            fireEvent.click(fold(again.container));
+            await pickLevel(again.container, "last");
             await waitFor(() => expect(searchesOf(from)).toBeGreaterThan(0), { timeout: 600_000 });
             await settle();
             expect(mounted(again.container).length).toBeGreaterThan(0);

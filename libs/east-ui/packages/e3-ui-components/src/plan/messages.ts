@@ -138,6 +138,18 @@ export interface PlanMessages extends EditingMessages, TimeMessages, PagedLoadin
     expandAll: () => string;
     /** Collapse every parent row, including nested groups. */
     collapseAll: () => string;
+    /** Where parents nest two or more levels deep: the button folding the deepest open level — its accessible name. */
+    foldLevel: () => string;
+    /** The button opening the next level — its accessible name. */
+    openLevel: () => string;
+    /** The chip naming the level the canvas is open down to, whose menu lists every level — its accessible name. */
+    levelsLabel: () => string;
+    /** A level no one series' title names, between the first and the last — `Level 2`: `count` its number, the top level's 1, formatted. */
+    levelName: (p: { n: number; count: string }) => string;
+    /** The first level — every parent folded — where no one series' title names the rows it shows. */
+    levelsFolded: () => string;
+    /** The last level — every parent open — where no one series' title names the rows it shows. */
+    levelsOpen: () => string;
     /** The resolution segment's (and its one-chip menu's) accessible name. */
     resolutionLabel: () => string;
     /** A time resolution's name — its segment and its one-chip menu. */
@@ -720,6 +732,12 @@ export const planMessages: PlanMessages = {
     grainName: ({ grain }) => grain.toUpperCase(),
     expandAll: () => "Expand all",
     collapseAll: () => "Collapse all",
+    foldLevel: () => "Fold a level",
+    openLevel: () => "Open a level",
+    levelsLabel: () => "Levels",
+    levelName: ({ count }) => `Level ${count}`,
+    levelsFolded: () => "All folded",
+    levelsOpen: () => "All open",
     resolutionLabel: () => "Resolution",
     resolutionName: ({ resolution }) => resolution.toUpperCase(),
     keySearch: () => "Search Records",
