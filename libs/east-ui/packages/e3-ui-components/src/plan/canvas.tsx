@@ -146,7 +146,7 @@ import type { PlanDiagnostics } from "./shell/Diagnostics.js";
 import type { PlanTransport } from "./shell/transport.js";
 import { retryPeriod, type PagedLoading } from "../shared/loading.js";
 import {
-    createPlanController, declaredCollapsedOf, declaredGrainOf, denseOf, elementRowsOf,
+    createPlanController, declaredCollapsedOf, declaredGrainOf, denseOf, elementRowsOf, planLevelDepths,
     type PlanReconcileModel, type PlanSnapshot,
 } from "./controller/index.js";
 import { planRowKeys } from "./controller/seek.js";
@@ -724,10 +724,8 @@ export function usePlanCanvas({
     // per decoded array. The Plan's own `rows` the viewer hides in the Series
     // tab are left out, each with the rows under it (#1195): they ride fixed
     // blocks, whole in every window, so inline or paged they leave alike.
-    const rows = useMemo(() => {
-        const all = data.rows.type === "inline" ? canvasRowsOf(data.rows.value) : paging.rows;
-        return rowsHidden === undefined ? all : all.filter((row) => !hidesRow(rowsHidden, row.id));
-    }, [data.rows, paging.rows, rowsHidden]);
+    const all = data.rows.type === "inline" ? canvasRowsOf(data.rows.value) : paging.rows;
+    const rows = useMemo(() => (rowsHidden === undefined ? all : all.filter((row) => !hidesRow(rowsHidden, row.id))), [all, rowsHidden]);
     const index = useMemo(() => indexRows(rows), [rows]);
     indexRef.current = index;
 
@@ -738,7 +736,9 @@ export function usePlanCanvas({
     // same transition (#815). A paged source's resident rows are not all its
     // rows, so its key set says nothing is gone (#813). A row with rows under it
     // takes what Collapse all or Expand all left standing as it is drawn, as
-    // the commit gives it (#1777). Selection is not in the view: each row
+    // the commit gives it (#1777) — under a number of open levels, by its depth
+    // among the rows the commit reconciles against, the same depths it takes
+    // (worked out once per rows array). Selection is not in the view: each row
     // reads its own, so a click renders two rows and never this.
     const reconcileModel = useMemo<PlanReconcileModel>(() => ({
         alive: new Set(index.byKey.keys()),
@@ -746,7 +746,8 @@ export function usePlanCanvas({
         declaredCollapsed: index.initiallyCollapsed,
         declaredGrain: declaredGrainOf(data),
         parents: [...index.children.keys()],
-    }), [index, paged, data]);
+        depths: planLevelDepths(all),
+    }), [index, paged, data, all]);
     const selectView = useCallback((s: PlanSnapshot) => uiViewOf(s, reconcileModel), [reconcileModel]);
     const view = useControllerSelector(controller, selectView, sameUiView);
     const seek = useControllerSelector(controller, selectSeek);

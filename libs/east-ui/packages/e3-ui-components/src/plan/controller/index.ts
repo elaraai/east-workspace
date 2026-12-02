@@ -543,6 +543,16 @@ function levelsOf(rows: readonly PlanRowValue[]): PlanLevels {
     }
     return levels;
 }
+/**
+ * Each parent's depth among some rows — a top-level parent's is 0 — as a reconcile against them folds or opens it under
+ * a number of open levels left standing. Worked out with the rows' levels, once per rows array.
+ *
+ * @param rows - The rows
+ * @returns Each parent's depth, by its key
+ */
+export function planLevelDepths(rows: readonly PlanRowValue[]): ReadonlyMap<RowKey, number> {
+    return levelsOf(rows).depths;
+}
 /** How many rows `key` nests under, as far as `parents` knows them. */
 function depthIn(key: RowKey, parents: ReadonlyMap<RowKey, RowKey>): number {
     let depth = 0;
@@ -609,6 +619,10 @@ export interface PlanReconcileModel {
      *  or Expand all, left standing, folds or opens (#1777). The canvas always
      *  gives them; absent, none moves. */
     parents?: readonly RowKey[];
+    /** Each of `parents`' depth, as the commit's reconcile takes it ({@link planLevelDepths}): what a number of open
+     *  levels, left standing, folds or opens it by. The canvas always gives them; absent, a number of open levels
+     *  moves none. */
+    depths?: ReadonlyMap<RowKey, number>;
 }
 
 /** Each snapshot's element rows, once. */

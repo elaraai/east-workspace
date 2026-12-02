@@ -573,6 +573,39 @@ describe("The toolbar's expand/collapse control", () => {
         expect(shown("line1", "press1", "step1", "press2", "step2")).toEqual([true, true, false, true, false]);
     });
 
+    test("under a level standing, a parent a new value declares folded is drawn by its depth in the value's first frame: one commit, no frame folded (#815)", () => {
+        /** A hall, its line, the line's press and the press's step; the line declaring itself folded where `folded`. */
+        const hall = (n: string, folded = false) => [
+            planRow(`hall${n}`, group()),
+            planRow(`line${n}`, spanKind([]), { parent: `hall${n}`, collapsed: folded }),
+            planRow(`press${n}`, spanKind([]), { parent: `line${n}` }),
+            planRow(`step${n}`, spanKind([]), { parent: `press${n}` }),
+        ];
+        const key = "plan-fold-level-declared";
+        const commits: string[] = [];
+        const tree = (value: PlanRootValue) => (
+            <ChakraProvider value={system}>
+                <Profiler id="plan-levels-declared" onRender={(_id, phase) => { commits.push(phase); }}>
+                    <EastChakraPlan value={value} storageKey={key} />
+                </Profiler>
+            </ChakraProvider>
+        );
+        const { container, rerender } = render(tree(planRoot([...hall("1"), ...hall("2")])));
+        const shown = (...keys: string[]) => keys.map((k) => container.querySelector(rowSel(k)) !== null);
+        // A level folded: the halls and their lines open, the presses folded, and every parent read from now on so.
+        fireEvent.click(step(container, "in"));
+        expect(shown("line1", "press1", "step1")).toEqual([true, true, false]);
+        // A third hall: its press folds by its depth.
+        rerender(tree(planRoot([...hall("1"), ...hall("2"), ...hall("3")])));
+        expect(shown("line3", "press3", "step3")).toEqual([true, true, false]);
+        // Its line declares itself folded now. The level standing opens it by its depth, and the value's first frame
+        // draws it so: the reconcile is a view of the render, never a frame folded and a second one open.
+        commits.length = 0;
+        rerender(tree(planRoot([...hall("1"), ...hall("2"), ...hall("3", true)])));
+        expect(shown("line3", "press3", "step3")).toEqual([true, true, false]);
+        expect(commits).toEqual(["update"]);
+    });
+
     test("the stepper names each level by the series of the rows it shows, as the root titles them: the level the canvas is open down to", async () => {
         // A hall, its line, the line's step: three series, each titled by the root.
         const of = (row: PlanWireRow, series: string, parent?: readonly [string, string]): PlanWireRow =>
