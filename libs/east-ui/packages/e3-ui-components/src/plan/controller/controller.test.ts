@@ -1590,6 +1590,43 @@ describe("one level at a time", () => {
         expect([other.levelCount(), other.levelNames()]).toEqual([1, ["Halls", "Lines"]]);
     });
 
+    test("with the deeper levels' windows away, the level that stands is what was left standing: Collapse all keeps them folded though every parent held is opened by hand, and a view over rows not read yet says what the last one did", () => {
+        /** Fifty windows: the first three a hall nesting three levels deep, every other a hall over a line; from window 20 on read only while `read.far`. */
+        const read = { far: true };
+        const halls = (id: string) => ({
+            id,
+            page: (offset: bigint) => {
+                const w = Number(offset) / PLAN_PAGE_SIZE;
+                if (w >= 20 && !read.far) return none;
+                return some(w < 3 ? hall(String(w)) : [nestedRow(`h${w}`), nestedRow(`l${w}`, `h${w}`)]);
+            },
+            total: () => some(BigInt(50 * PLAN_PAGE_SIZE)),
+            seek: none,
+        });
+        // Collapse all, then far on, every hall held opened by hand: the halls are open, and the deep halls' lines and
+        // presses, their windows away, are folded as Collapse all left them. One level is open, and two more are there to open.
+        const { c } = show(root([], { source: halls("levels-standing-folded"), seriesTitles: TITLES }));
+        c.setGroupsCollapsed(true);
+        jump(c, 30);
+        expect([c.levelCount(), c.openLevels()]).toEqual([3, 0]);
+        for (const row of c.getSnapshot().paging.rows) if (testKeyOf(row.key).startsWith("h")) c.dispatch({ t: "group.toggle", key: row.key });
+        expect([c.levelCount(), c.openLevels()]).toEqual([3, 1]);
+        // A view over rows not read yet holds no parent. Under Collapse all none is open, as before it.
+        read.far = false;
+        const { c: collapsed } = show(root([], { source: halls("levels-unread-folded"), seriesTitles: TITLES }));
+        collapsed.setGroupsCollapsed(true);
+        jump(collapsed, 30);
+        expect(collapsed.getSnapshot().paging.rows).toHaveLength(0);
+        expect([collapsed.levelCount(), collapsed.openLevels()]).toEqual([3, 0]);
+        // With nothing standing, the lines folded by hand: the one level open before the view left its rows is the one said.
+        const { c: byHand } = show(root([], { source: halls("levels-unread-by-hand"), seriesTitles: TITLES }));
+        for (const line of ["l0", "l1", "l2"]) byHand.dispatch({ t: "group.toggle", key: keyOf(line) });
+        expect(byHand.openLevels()).toBe(1);
+        jump(byHand, 30);
+        expect(byHand.getSnapshot().paging.rows).toHaveLength(0);
+        expect([byHand.levelCount(), byHand.openLevels()]).toEqual([3, 1]);
+    });
+
     test("a window's rows measure at the level that stands, by their depths — rows under a row outside the window a level under it", () => {
         const sk = windowSkeleton(toCanvasRows(hall("1")));
         expect(sk.depths).toEqual([0, 1, 2, 3]);

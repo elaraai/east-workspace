@@ -327,8 +327,11 @@ export interface PlanController {
      * depth of the deepest parent that is open with every parent above it open
      * — 0 when every parent is folded, {@link PlanController.levelCount} when
      * every one is open. Where every level the rows held show is open and
-     * deeper ones were seen in windows that have left, those are as a number
-     * of open levels left standing has them, else open.
+     * deeper ones were seen in windows that have left, those are as what was
+     * left standing has them: a number of open levels by their depths,
+     * Collapse all folded, Expand all open; open too with nothing standing,
+     * but while no parent is held at all — a view over rows not read yet —
+     * as last worked out.
      *
      * @returns The number of open levels
      */
@@ -1569,9 +1572,16 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
                     // Every level open: none deeper to find.
                     if (open === count) break;
                 }
-                // Every level the rows held show open, and deeper ones seen whose windows have left (#1853): those are
-                // as a number of open levels left standing has them, else open, as they were.
-                if (open === count && count < known) open = typeof standing === "number" ? Math.max(count, Math.min(standing, known)) : known;
+                // Every level the rows held show is open, and deeper ones were seen whose windows have left (#1853): those
+                // are as what was left standing has them — a number of open levels by their depths, Collapse all folded,
+                // Expand all open. With nothing standing they are open, as they were; and a view holding no parent at all
+                // — over rows not read yet — says nothing of any level, so what was last worked out for these levels stands.
+                if (open === count && count < known) {
+                    if (typeof standing === "number") open = Math.max(count, Math.min(standing, known));
+                    else if (standing === true) open = count;
+                    else if (standing === undefined && count === 0 && held !== undefined && held.count === known && held.grain === grain) open = held.open;
+                    else open = known;
+                }
             }
             openLevelsAt = { rows: current, collapsed, grain, count: known, standing, open };
             return open;

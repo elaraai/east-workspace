@@ -2478,7 +2478,10 @@ the levels of the series nested in them, of a `views`' members and of a
 says how far the canvas is open as the rows held show it — one more than the
 depth of the deepest parent open with every parent above it open — so it
 follows a parent folded by hand; with every level the rows held show open and
-deeper ones seen, it says the level left standing, every level where none is.
+deeper ones seen, it says what was left standing — a number of open levels,
+those levels; Collapse all, the levels held alone; Expand all, or nothing,
+every level — and a view over rows not read yet, which holds no parent, says
+what the last one did.
 What a level leaves stands as the toggle's
 does (#1777), by each parent's depth (`PlanStore.standing`, a number of open
 levels; `standingFolds`): a parent read later arrives at it, a value's first
