@@ -23,8 +23,11 @@ import { datasetRowsType, type TreePath } from "@elaraai/e3-types";
 
 import { datasetPathToString } from "../dataset-store.js";
 import type { PagedSelector, PagedSource, PagedRow, PagedRun, PagedPlacedSegment, PagedPlacement } from "./api.js";
-import { NO_INDEX, pagedRevisionKey, pagedWindowFamily, seekKeyIn, seekQueryText, pagedBatchKey, withinFamily, searchOf } from "./keys.js";
-import { isPermanentPageError, failureOf } from "./errors.js";
+import {
+    NO_INDEX, pagedRevisionKey, pagedWindowFamily, seekKeyIn, seekQueryText, pagedBatchKey, pagedSourceKey, withinFamily, searchOf,
+} from "./keys.js";
+import { isPermanentPageError, isTimedOut, failureOf } from "./errors.js";
+import { askBounded, BoundedAskError, LearnedBounds, LONE_GAPS_MS, waitFor } from "./bounded.js";
 import {
     type Snapshot, landSearch, heldSearch, PLACE_CONCURRENCY, MAX_WITHIN_KEYS, heldWithinOf, keepWithin, releaseWithin, readWithin,
     trimWithin,
@@ -33,9 +36,32 @@ import { elementCount, runsAfter, joinWindows, runSpansOf } from "./windows.js";
 import { PagedReads } from "./reads.js";
 
 /**
+ * What a part of a batch throws once its launch is no longer the one its
+ * channel waits on — the source moved past it, or a launch replaced it: the
+ * launch asks nothing more, and lands nothing.
+ */
+const DROPPED = new Error("Data.bindPaged: the batch's channel no longer waits on this launch");
+
+/**
  * The batched reads over the single ones: the paging runtime's third layer.
  */
 export class PagedBatches extends PagedReads {
+    /**
+     * The bound each source's batches of key searches have learned (#1838):
+     * kept by the source across its revisions while the runtime serves one
+     * host — the same adapter installed again keeps it — and dropped with all
+     * else the runtime holds of a host as another adapter or workspace is
+     * installed, or the runtime is cleared ({@link reset}): another server's
+     * time limit and cold reads are its own.
+     */
+    private readonly learnedBounds = new LearnedBounds();
+
+    /** Start from nothing, as the channels' reset does, the bounds learned of the host included. */
+    protected override reset(): void {
+        super.reset();
+        this.learnedBounds.clear();
+    }
+
     // ----- batches (#1351) -------------------------------------------------
 
     /**
@@ -49,14 +75,22 @@ export class PagedBatches extends PagedReads {
      * window is, bounded with them. A query the runtime already holds — one a
      * search's channel holds, or the revision holds apart from a channel
      * ({@link Snapshot.searches}) — is answered from it; the rest go in one
-     * `findKeys` request (one for each {@link DATASET_BATCH_MAX} of them), whose
-     * readers track the batch's channel. As the answer lands, each query's
-     * bounds go into a search's channel waiting on it and among those the
-     * revision holds — the last {@link MAX_LANDED_SEARCHES} of them — so a
-     * search asked later answers from them, and the batch's channel re-fires
-     * once, with every reader waiting on one of its queries. A reader walking
-     * on leaves no search of its own behind: what it asked goes with its
-     * batch's channel, and its searches' bounds with the least recently used.
+     * `findKeys` request, whose readers track the batch's channel. Past the
+     * source's bound — {@link BATCH_BOUND} until a request of it times out,
+     * then what it learned ({@link LearnedBounds}) — they go in near-equal
+     * parts, in the order asked, at most {@link BATCH_IN_FLIGHT} in flight, a
+     * part the host's time limit cuts off halved, and each part split, as it
+     * is sent, to the bound the source holds then (#1838, {@link askBounded}).
+     * As each part's answer lands, its bounds are kept on the batch's channel
+     * — through a failure, so a launch after it asks only what is still
+     * missing, while a reader holds the channel — and among those the
+     * revision holds — the last
+     * {@link MAX_LANDED_SEARCHES} of them — so a search asked later answers
+     * from them. Once every part has landed, each query's bounds go into a
+     * search's channel waiting on it, and the batch's channel re-fires once,
+     * with every reader waiting on one of its queries. A reader walking on
+     * leaves no search of its own behind: what it asked goes with its batch's
+     * channel, and its searches' bounds with the least recently used.
      *
      * @param source - The rows searched: a dataset's own, or one of a record's indexes
      * @param queries - The searches, as e3's wire takes them; their index is the source's
@@ -79,11 +113,13 @@ export class PagedBatches extends PagedReads {
         }
         const family = pagedWindowFamily(workspace, path, revision, selector);
         const keys = texts.map((text) => seekKeyIn(family, text));
-        const known = keys.map((key) => this.landedSearch(snapshot, key));
+        // What a part of a launch before answered is held on the batch's channel, whatever the revision holds apart.
+        const known = keys.map((key, i) => batch.partial?.[i] ?? this.landedSearch(snapshot, key));
         if (known.every((range): range is DatasetFindResult => range !== undefined)) {
             // Every search is held already: the answer is what is held, kept on the batch's channel for its reader.
             batch.status = "loaded";
             batch.ranges = known;
+            delete batch.partial;
             delete batch.error;
             this.touchWindow(batchKey);
             return some(known);
@@ -100,9 +136,14 @@ export class PagedBatches extends PagedReads {
     }
 
     /**
-     * Launch a batch's key searches not already held: one request for each
-     * {@link DATASET_BATCH_MAX} of them, the answers landing together on the
-     * batch's channel beside those held as it launched.
+     * Launch a batch's key searches not already held, in parts no larger than
+     * the source's bound (#1838, {@link askBounded}): each part's answers kept
+     * on the batch's channel and among the searches the revision holds as it
+     * lands, and the batch landing once every part has, beside those held as
+     * it launched. A part the host's time limit cuts off teaches the source a
+     * smaller bound: no launch of the source sends a part larger than the
+     * bound it holds as the part is sent — this one, one already running, or
+     * one after.
      */
     protected launchSeekBatch(
         workspace: string,
@@ -115,51 +156,120 @@ export class PagedBatches extends PagedReads {
         keys: readonly string[],
         known: readonly (DatasetFindResult | undefined)[],
     ): void {
-        const { seq, signal } = this.launchFetch(batchKey, this.channel(snapshot, batchKey));
+        const entry = this.channel(snapshot, batchKey);
+        const { seq, signal } = this.launchFetch(batchKey, entry);
         const api = this.api;
+        const source = pagedSourceKey(workspace, path, selector);
+        // The places of the searches still to ask, in the order asked.
         const asked = known.flatMap((range, i) => (range === undefined ? [i] : []));
+        // What this launch's parts answer, by each search's place: the batch lands from it.
+        const answered: (DatasetFindResult | undefined)[] = new Array<DatasetFindResult | undefined>(queries.length);
+        /** Whether the channel still waits on this launch, at the revision it asks. */
+        const wanted = () => this.pinnedTo(snapshot, revision) && this.entries.get(batchKey)?.launchSeq === seq;
+        let mismatch: string | undefined;
         void (async () => {
-            const answers: DatasetFindResult[] = [];
             try {
                 if (api === null) throw new Error("no PagedApi installed");
-                for (let at = 0; at < asked.length; at += DATASET_BATCH_MAX) {
-                    const { results, hash } = await api.findKeys(workspace, path, {
-                        queries: asked.slice(at, at + DATASET_BATCH_MAX).map((i) => searchOf(queries[i]!)),
-                        hash: revision,
-                        ...(selector.index !== null && { index: selector.index }),
-                    }, signal);
-                    for (const result of results) answers.push({ ...result, hash });
-                }
+                await askBounded({
+                    items: asked,
+                    // Read before each part is sent: another batch of the source may have taught it a smaller bound since.
+                    bound: () => this.learnedBounds.of(source),
+                    signal,
+                    send: async (part, partSignal) => {
+                        // A launch the channel no longer waits on — moved past, or replaced — asks nothing more.
+                        if (!wanted()) throw DROPPED;
+                        const { results, hash } = await api.findKeys(workspace, path, {
+                            queries: part.map((i) => searchOf(queries[i]!)),
+                            hash: revision,
+                            ...(selector.index !== null && { index: selector.index }),
+                        }, partSignal);
+                        if (!wanted()) throw DROPPED;
+                        if (results.length !== part.length) {
+                            mismatch = `Data.bindPaged: ${datasetPathToString(path)}: ${part.length} key searches were asked, and ${results.length} answered`;
+                            throw new Error(mismatch);
+                        }
+                        // Kept as the part lands: on the channel, for a launch after a failure, and where the revision
+                        // holds searches apart from a channel, for a search asked later. No reader is told yet.
+                        const kept = (entry.partial ??= new Array<DatasetFindResult | undefined>(queries.length));
+                        for (const [n, i] of part.entries()) {
+                            const range = { ...results[n]!, hash };
+                            answered[i] = range;
+                            kept[i] = range;
+                            landSearch(snapshot, keys[i]!, range);
+                        }
+                    },
+                    timedOut: isTimedOut,
+                    onTimeout: (size) => this.learnedBounds.timedOut(source, size),
+                    wait: (ms, waitSignal) => this.wait(ms, waitSignal),
+                });
             } catch (err) {
-                if (signal.aborted) return;
-                if (this.followed(workspace, path, snapshot, revision, err)) return;
-                this.fail(batchKey, seq, failureOf(path, err), isPermanentPageError(err));
+                if (signal.aborted || err === DROPPED) return;
+                if (mismatch !== undefined) {
+                    this.fail(batchKey, seq, mismatch, true);
+                    return;
+                }
+                if (err instanceof BoundedAskError) {
+                    this.fail(batchKey, seq, this.boundedFailure(path, err, asked, queries.length), false);
+                } else {
+                    if (this.followed(workspace, path, snapshot, revision, err)) return;
+                    this.fail(batchKey, seq, failureOf(path, err), isPermanentPageError(err));
+                }
                 console.error(`Data.bindPaged: key searches failed for ${batchKey}:`, err);
                 return;
             }
-            if (!this.pinnedTo(snapshot, revision)) return;
-            if (answers.length !== asked.length) {
-                this.fail(batchKey, seq, `Data.bindPaged: ${datasetPathToString(path)}: ${asked.length} key searches were asked, and ${answers.length} answered`, true);
-                return;
-            }
-            const ranges = [...known] as DatasetFindResult[];
-            for (const [n, i] of asked.entries()) ranges[i] = answers[n]!;
-            if (!this.apply(batchKey, seq, (e) => { e.status = "loaded"; e.ranges = ranges; delete e.error; })) return;
+            if (!wanted()) return;
+            const ranges = known.map((range, i) => range ?? answered[i]!);
+            // The searches the batch answered: this launch's, and those a launch before kept on the channel.
+            const fresh = keys.map((_, i) => answered[i] !== undefined || entry.partial?.[i] !== undefined);
+            if (!this.apply(batchKey, seq, (e) => { e.status = "loaded"; e.ranges = ranges; delete e.partial; delete e.error; })) return;
             this.touchWindow(batchKey);
-            // Each answer serves a later search of it: a search's channel waiting on it, and what the revision holds.
-            const answered = [batchKey];
-            for (const [n, i] of asked.entries()) {
-                const key = keys[i]!;
-                landSearch(snapshot, key, answers[n]!);
+            // Each answer serves a later search of it: a search's channel waiting on it, and what the revision holds,
+            // which each part's answers joined as it landed.
+            const told = [batchKey];
+            for (const [i, key] of keys.entries()) {
+                if (!fresh[i]) continue;
                 const own = this.entries.get(key);
                 if (own === undefined) continue;
                 own.status = "loaded";
-                own.range = answers[n]!;
+                own.range = ranges[i]!;
                 delete own.error;
-                answered.push(key);
+                told.push(key);
             }
-            this.notifyAll(answered);
+            this.notifyAll(told);
         })();
+    }
+
+    /**
+     * The words a batch of key searches fails in when its parts kept timing
+     * out (#1838): the search that timed out alone, by its place in the
+     * batch, or the timeouts the launch took.
+     *
+     * @param path - The dataset searched
+     * @param err - Why the parts stopped
+     * @param asked - The places of the searches the launch asked
+     * @param count - How many searches the batch holds
+     * @returns The reason a read of the batch throws
+     */
+    private boundedFailure(path: TreePath, err: BoundedAskError, asked: readonly number[], count: number): string {
+        const at = `Data.bindPaged: ${datasetPathToString(path)}: timed_out`;
+        if (err.reason === "lone") {
+            return `${at}: key search ${asked[err.item ?? 0]! + 1} of ${count} timed out ${LONE_GAPS_MS.length + 1} times, asked alone: `
+                + "the server could not answer it within its time limit. It is asked again after the retry gap, or at Retry.";
+        }
+        return `${at}: the server timed out ${err.timeouts} times on ${asked.length} key searches, the most one read takes, and no more are sent: `
+            + "what was answered is kept, and the rest is asked again after the retry gap, or at Retry.";
+    }
+
+    /**
+     * Waits before a search that timed out alone is asked again (#1838): a
+     * seam a test's runtime overrides, to hear the gap and wait none.
+     *
+     * @param ms - How long
+     * @param signal - The batch's signal: aborted, the wait rejects
+     * @returns Settles once the wait is over
+     */
+    protected wait(ms: number, signal: AbortSignal): Promise<void> {
+        return waitFor(ms, signal);
     }
 
     /**

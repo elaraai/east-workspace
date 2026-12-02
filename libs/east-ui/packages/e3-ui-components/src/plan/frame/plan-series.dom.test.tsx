@@ -486,7 +486,7 @@ describe("the jobs read a cell at a time (#1039)", () => {
         expect(drawn(container)).toEqual(await drawnByWindow((c) => zoomTo(c, "week")));
     });
 
-    test("a scroll into presses further down reads their blocks' cells and the next block's, two requests; back up to the presses it left, nothing is read — their cells are kept (#1797)", async () => {
+    test("a scroll into presses further down reads their blocks' cells and the next block's — their searches in two requests of 300, more than one request asks (#1838), their entries in one more; back up to the presses it left, nothing is read — their cells are kept (#1797)", async () => {
         const restore = emulateWindowScroll();
         try {
             const { container } = await h.mount(seriesPlan);
@@ -494,11 +494,12 @@ describe("the jobs read a cell at a time (#1039)", () => {
             const opened = askedOf(SERIES).length;
             // Down to Press 1141: the two blocks its rows meet, of the presses from 1101 to 1200 — which hold the seed
             // catalogue on Press 1150 and the tour brochure on Press 1200 — and the next one down, to Press 1250, the way
-            // the view went (#1797): none of the block above them.
+            // the view went (#1797): none of the block above them. Their 600 searches are more than one request asks, so
+            // two near-equal ones (#1838).
             act(() => { window.scrollTo({ top: 140 * ROW_PX }); });
             await waitFor(() => expect(bar(container, "W-0007", "P-1150")).not.toBeNull(), { timeout: 10_000 });
             await settle();
-            expect(askedOf(SERIES, opened)).toEqual([`find ${LEVELS * 3 * BLOCK}`, "runs"]);
+            expect(askedOf(SERIES, opened)).toEqual([`find ${LEVELS * 3 * BLOCK / 2}`, `find ${LEVELS * 3 * BLOCK / 2}`, "runs"]);
             const series = drawn(container);
             expect(series.some((line) => line.includes("Seed catalogue"))).toBe(true);
             const { container: windows } = await h.mount(windowsPlan, { storageKey: "windows" });

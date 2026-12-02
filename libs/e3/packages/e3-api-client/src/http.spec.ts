@@ -11,7 +11,8 @@
  * 429/502/503/504) must not hard-fail a call, but a retry must never double-apply
  * a non-idempotent write nor mask a real 500. These tests pin that contract:
  * which errors/statuses are retried, the idempotency gate, the attempt cap,
- * abort handling, and the backoff/Retry-After policy. A host that answers e3's
+ * abort handling, and the backoff/Retry-After policy — and the statuses and
+ * codes a caller answers itself, which by default it has none of. A host that answers e3's
  * API itself gives the `fetch` its requests go through: every helper, and
  * every attempt, goes through the given one, called as a plain function. A
  * client of a host's own route reads its refusals with `parseErrorBody`, as
@@ -204,6 +205,56 @@ describe('fetchWithRetry: transient statuses', () => {
     const res = await fetchWithRetry(URL, { method: 'GET' }, { idempotent: true, retry: NO_WAIT });
     assert.equal(res.status, 200);
     assert.equal(m.calls, 2);
+  });
+});
+
+describe('fetchWithRetry: the statuses and codes a caller answers itself', () => {
+  // A batch of key searches answers a timeout itself, by asking less: the
+  // host's limit cut it off, and the same request asked again is cut off again.
+  /** A 503 whose JSON body names `code`. */
+  const refused = (code: string): globalThis.Response =>
+    new Response(JSON.stringify({ error: { type: code, message: 'the request took too long' } }), { status: 503 });
+
+  it('retries only the statuses its policy names: one left out is handed back at once', async () => {
+    const policy: RetryOptions = { ...NO_WAIT, statuses: [429, 502, 503] };
+    const left = mockFetch([() => status(504), ok]);
+    const res = await fetchWithRetry(URL, { method: 'POST' }, { idempotent: true, retry: policy });
+    assert.equal(res.status, 504);
+    assert.equal(left.calls, 1, 'a 504 is the caller\'s');
+    const named = mockFetch([() => status(503), ok]);
+    assert.equal((await fetchWithRetry(URL, { method: 'POST' }, { idempotent: true, retry: policy })).status, 200);
+    assert.equal(named.calls, 2, 'a 503 is retried as it always was');
+  });
+
+  it('hands back at once an answer whose code its policy names, its body left for the caller; another code is retried', async () => {
+    const policy: RetryOptions = { ...NO_WAIT, handBackCodes: ['timed_out'] };
+    const timedOut = mockFetch([() => refused('timed_out'), ok]);
+    const res = await fetchWithRetry(URL, { method: 'POST' }, { idempotent: true, retry: policy });
+    assert.equal(timedOut.calls, 1);
+    assert.equal(res.status, 503);
+    assert.deepEqual(await res.json(), { error: { type: 'timed_out', message: 'the request took too long' } }, 'its body unread');
+    const other = mockFetch([() => refused('service_unavailable')]);
+    assert.equal((await fetchWithRetry(URL, { method: 'POST' }, { idempotent: true, retry: policy })).status, 503);
+    assert.equal(other.calls, 4, 'another 503 is given every attempt the policy has');
+    const unnamed = mockFetch([() => status(503, {}), ok]);
+    assert.equal((await fetchWithRetry(URL, { method: 'POST' }, { idempotent: true, retry: policy })).status, 200);
+    assert.equal(unnamed.calls, 2);
+  });
+
+  it('by default retries a 503 whatever its code, and a 504, as it always has', async () => {
+    const timedOut = mockFetch([() => refused('timed_out')]);
+    assert.equal((await fetchWithRetry(URL, { method: 'POST' }, { idempotent: true, retry: NO_WAIT })).status, 503);
+    assert.equal(timedOut.calls, 4);
+    const gateway = mockFetch([() => status(504)]);
+    assert.equal((await fetchWithRetry(URL, { method: 'POST' }, { idempotent: true, retry: NO_WAIT })).status, 504);
+    assert.equal(gateway.calls, 4);
+  });
+
+  it('a client function throws the answer handed back as its refusal', async () => {
+    const m = mockFetch([() => refused('timed_out'), ok]);
+    await assert.rejects(get(URL, '/x', IntegerType, { token: null, retry: { ...NO_WAIT, handBackCodes: ['timed_out'] } }),
+      (err: unknown) => err instanceof ApiError && err.code === 'timed_out');
+    assert.equal(m.calls, 1);
   });
 });
 
@@ -537,5 +588,14 @@ describe('parseErrorBody', () => {
       assert.ok(error instanceof ApiError, body);
       assert.deepEqual({ code: error.code, details: error.details }, expected, body);
     }
+  });
+
+  it('carries the answer\'s status where its reader names one: a gateway\'s 504 names no code', () => {
+    const timedOut = parseErrorBody(JSON.stringify({ error: { type: 'timed_out', message: 'too long' } }), 'http_503', 503);
+    assert.deepEqual({ code: timedOut.code, status: timedOut.status }, { code: 'timed_out', status: 503 });
+    const gateway = parseErrorBody(JSON.stringify({ message: 'Endpoint request timed out' }), 'http_504', 504);
+    assert.deepEqual({ code: gateway.code, status: gateway.status }, { code: 'http_504', status: 504 });
+    assert.equal(parseErrorBody('Gateway Timeout', 'http_504', 504).status, 504);
+    assert.equal(parseErrorBody('Gateway Timeout', 'http_504').status, undefined, 'none named, none carried');
   });
 });

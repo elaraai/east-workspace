@@ -200,9 +200,11 @@ export interface DatasetBatchLimits {
    * reach, as a page's bounds cut it, and is asked again for the rest; a key
    * search, a membership read or a placement that needs a segment it left
    * unread, or a read that reached no entry, answers 503 `timed_out`, and is
-   * asked again whole. What it walked is kept with the decoded segments either
-   * way, and a segment kept is answered from whatever the time, since it costs
-   * no read. A read of two collections — a joined read of runs, a read of rows
+   * asked again, whole or in parts — the paged runtime asks a batch of key
+   * searches again in halves (#1838). Either makes progress: what a read walked
+   * is kept with the decoded segments, answered or timed out, and a segment
+   * kept is answered from whatever the time, since it costs no read. A read of
+   * two collections — a joined read of runs, a read of rows
    * by runs — gives the first half the time it has left. Past the deadline the
    * read still lands the segment reads it started — at most eight
    * (`SEGMENT_READ_CONCURRENCY`), each one store read and one walk — and
