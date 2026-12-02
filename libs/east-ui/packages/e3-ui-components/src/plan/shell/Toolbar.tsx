@@ -243,13 +243,24 @@ export function usePlanToolbarItems(chrome: PlanChrome | undefined, overlaps?: P
     </Button>, [folded, words, controller]);
     // The stepper's menu: each level the canvas can be open down to, by the name of the rows it shows — their series'
     // title: `Halls` with every parent folded, `Lines` with the halls open. A level no one series names says where it
-    // is: the first every parent folded, the last every parent open, one between them its number.
-    const levelItems = useMemo(() => levels.names.map((name, i) => ({
-        key: String(i),
-        label: name ?? (i === 0 ? words.m.levelsFolded()
-            : i === levels.names.length - 1 ? words.m.levelsOpen()
-                : words.m.levelName({ n: i + 1, count: words.number(i + 1) })),
-    })), [levels, words]);
+    // is: the first every parent folded, the last every parent open, one between them its number. So does a level whose
+    // name another entry would read too — a series nesting under itself names every level alike — until no two read alike.
+    const levelItems = useMemo(() => {
+        const last = levels.names.length - 1;
+        const where = (i: number) => (i === 0 ? words.m.levelsFolded() : i === last ? words.m.levelsOpen()
+            : words.m.levelName({ n: i + 1, count: words.number(i + 1) }));
+        const names = [...levels.names];
+        for (let again = true; again;) {
+            const labels = names.map((name, i) => name ?? where(i));
+            again = false;
+            names.forEach((name, i) => {
+                if (name === undefined || !labels.some((label, j) => j !== i && stringEqual(label, name))) return;
+                names[i] = undefined;
+                again = true;
+            });
+        }
+        return names.map((name, i) => ({ key: String(i), label: name ?? where(i) }));
+    }, [levels, words]);
     // Fold a level, or open one: off — still focusable, as the shared buttons are — where there is none to fold or open.
     const levelButton = useCallback((fold: boolean) => {
         const off = fold ? levels.open === 0 : levels.open >= levels.names.length - 1;

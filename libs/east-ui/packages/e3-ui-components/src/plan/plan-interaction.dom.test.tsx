@@ -34,7 +34,7 @@ import type { PlanWireRow } from "./model.js";
 import type { PlanInstantValue } from "./instant.js";
 import type { PlanElementRefValue } from "./context.js";
 import { PLAN_GEOMETRY } from "./geometry.js";
-import { blocksSource, oneBlock, keySurface, rowId, rowSel } from "./plan.test-utils.js";
+import { TEST_SERIES, blocksSource, oneBlock, keySurface, rowId, rowSel } from "./plan.test-utils.js";
 import { emulateWindowScroll, scrollStopped } from "./window-scroll.test-utils.js";
 import { RAIL_MODULES, bindRail, type Rail } from "./rail.test-utils.js";
 
@@ -598,6 +598,44 @@ describe("The toolbar's expand/collapse control", () => {
         expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Halls", "Lines", "Steps"]);
         await user.click(within(menu).getByRole("menuitem", { name: "Lines" }));
         expect([chip(container).textContent, drawn("line2", "lines"), drawn("step2", "steps")]).toEqual(["Lines", true, false]);
+    });
+
+    test("a level whose name another level's repeats — a series nesting under itself — is named where it is, so no two entries of the menu read alike", async () => {
+        const user = userEvent.setup();
+        /** The menu's entries, read as it opens, and the one picked. */
+        const pickFrom = async (container: HTMLElement, name: string) => {
+            await user.click(chip(container));
+            const entries = within(await screen.findByRole("menu")).getAllByRole("menuitem").map((item) => item.textContent);
+            await user.click(screen.getByRole("menuitem", { name }));
+            return entries;
+        };
+        // One series under itself to any depth, the root titling it: every level its rows'.
+        const alike = renderPlan({ ...planRoot(grouped()), seriesTitles: new Map([[TEST_SERIES, "Resources"]]) } as unknown as PlanRootValue, "plan-fold-level-alike");
+        expect(chip(alike.container).textContent).toBe("All open");
+        fireEvent.click(step(alike.container, "in"));
+        expect(chip(alike.container).textContent).toBe("Level 2");
+        expect(await pickFrom(alike.container, "All folded")).toEqual(["All folded", "Level 2", "All open"]);
+        expect(chip(alike.container).textContent).toBe("All folded");
+        alike.unmount();
+        // Halls, their lines, the lines' lines and their steps: the two levels of lines are numbered, the others named. A
+        // title reading as a level's number is no name either.
+        const of = (key: string, series: string, parent?: readonly [string, string]): PlanWireRow =>
+            ({ ...planRow(key, spanKind([])), id: rowId(key, series), parent: parent === undefined ? none : some(rowId(parent[0], parent[1])) }) as PlanWireRow;
+        const rows = ["1", "2"].flatMap((n) => [
+            of(`hall${n}`, "halls"),
+            of(`line${n}`, "lines", [`hall${n}`, "halls"]),
+            of(`sub${n}`, "lines", [`line${n}`, "lines"]),
+            of(`step${n}`, "steps", [`sub${n}`, "lines"]),
+        ]);
+        for (const [steps, last] of [["Steps", "Steps"], ["Level 2", "All open"]] as const) {
+            const titled = { ...planRoot(rows), seriesTitles: new Map([["halls", "Halls"], ["lines", "Lines"], ["steps", steps]]) } as unknown as PlanRootValue;
+            const { container, unmount } = renderPlan(titled, `plan-fold-level-repeat-${last}`);
+            expect(chip(container).textContent).toBe(last);
+            expect(await pickFrom(container, "Level 3")).toEqual(["Halls", "Level 2", "Level 3", last]);
+            const drawn = (key: string, series: string) => container.querySelector(rowSel(key, "data-plan-row", series)) !== null;
+            expect([chip(container).textContent, drawn("sub1", "lines"), drawn("step1", "steps")]).toEqual(["Level 3", true, false]);
+            unmount();
+        }
     });
 
     test("each press of the stepper keeps the hall first in view where it was, as Collapse all does (#1817)", async () => {
