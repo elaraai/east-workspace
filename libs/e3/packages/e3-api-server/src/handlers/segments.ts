@@ -25,6 +25,13 @@
  * the measure every runtime's pager cache counts a segment by (east's
  * `decodedWeightFor`) — and read the same way.
  *
+ * The segments every backend reads share one budget,
+ * {@link DECODED_SEGMENTS_MAX_WEIGHT}, unless the host gives a backend a
+ * budget of its own ({@link keepDecodedSegments}, the dataset routes'
+ * `keptSegmentsBytes`): its segments are then kept apart, to that budget. A
+ * host with memory to spare gives one that holds the segments its views'
+ * reads land in, so a view read again walks none of them.
+ *
  * A row is decoded frozen, and anew for each read, so no request can change
  * what a later one is served. An entry is keyed by the backend it was read
  * through and the repository it was read from as well as its hash, as the
@@ -42,9 +49,10 @@ import { eachAtMost, type DatasetSegments, type StorageBackend } from '@elaraai/
 export const SEGMENT_READ_CONCURRENCY = 8;
 
 /**
- * The weight the kept segments may hold between them, in bytes: 64 MiB. The
- * segment read last always stays, so one segment over the budget is still
- * kept, alone.
+ * The weight the kept segments may hold between them, in bytes, unless the
+ * host gives a backend a budget of its own ({@link keepDecodedSegments}):
+ * 64 MiB. The segment read last always stays, so one segment over the budget
+ * is still kept, alone.
  */
 export const DECODED_SEGMENTS_MAX_WEIGHT = 64 * 1024 * 1024;
 
@@ -113,10 +121,71 @@ interface Kept {
   landed: boolean;
 }
 
-/** The kept segments, least recently used first: the Map's order is the
- *  recency list, and a hit moves its entry last. */
-const kept = new Map<string, Kept>();
-let keptWeight = 0;
+/** Segments kept to one budget. */
+class KeptSegments {
+  /** The segments, least recently used first: the Map's order is the recency
+   *  list, and a hit moves its entry last. */
+  readonly entries = new Map<string, Kept>();
+  /** What the landed segments weigh between them. */
+  weight = 0;
+
+  constructor(
+    /** The weight they may hold between them, in bytes. */
+    public budget: number,
+  ) {}
+
+  /** Lets the least recently used landed segments go until the kept weight is
+   *  within the budget, keeping the one that just landed whatever it weighs. */
+  evict(landed: string): void {
+    for (const [key, entry] of this.entries) {
+      if (this.weight <= this.budget) return;
+      if (!entry.landed || key === landed) continue;
+      this.entries.delete(key);
+      this.weight -= entry.weight;
+    }
+  }
+}
+
+/** The segments of every backend whose host gave it no budget of its own. */
+const shared = new KeptSegments(DECODED_SEGMENTS_MAX_WEIGHT);
+
+/** The segments of each backend whose host gave it a budget of its own. */
+const own = new WeakMap<StorageBackend, KeptSegments>();
+
+/**
+ * Keeps the segments read through a backend to a budget of its own: the
+ * weight they may hold between them, in bytes, apart from the segments of
+ * every other backend. What the dataset routes' `keptSegmentsBytes` gives;
+ * a host that calls the handlers itself calls it once, with the backend it
+ * passes them. A backend given none keeps its segments with every other such
+ * backend's, to {@link DECODED_SEGMENTS_MAX_WEIGHT} between them.
+ *
+ * @remarks
+ * The weight is what the segments hold their rows in — each one's bytes as
+ * stored, inflated, and four bytes a row; a Set's, or one whose rows hold a
+ * function, its decoded weight — which is near all the memory they take: a
+ * process that keeps them holds about that much more. The segment read last
+ * always stays, whatever it weighs. Given again, the backend keeps to the
+ * budget given last, from its next read on.
+ *
+ * @param storage - The backend
+ * @param budget - The weight its segments may hold between them, in bytes
+ * @throws {RangeError} When the budget is not a positive whole number of bytes
+ *
+ * @example
+ * ```ts
+ * // A host with memory to spare: a wide view's segments, read again, are not walked again
+ * keepDecodedSegments(storage, 2 * 1024 ** 3);
+ * ```
+ */
+export function keepDecodedSegments(storage: StorageBackend, budget: number): void {
+  if (!(Number.isSafeInteger(budget) && budget > 0)) {
+    throw new RangeError(`keptSegmentsBytes must be a positive whole number of bytes, got ${budget}`);
+  }
+  const kept = own.get(storage);
+  if (kept === undefined) own.set(storage, new KeptSegments(budget));
+  else kept.budget = budget;
+}
 
 /** What the cache has done, for {@link decodedSegmentStats}. */
 let decodes = 0;
@@ -157,17 +226,6 @@ function readerFor(typeValue: EastTypeValue): (bytes: Uint8Array) => Beast2Segme
   return reader;
 }
 
-/** Lets the least recently used landed segments go until the kept weight is
- *  within the budget, keeping the one that just landed whatever it weighs. */
-function evict(landed: string): void {
-  for (const [key, entry] of kept) {
-    if (keptWeight <= DECODED_SEGMENTS_MAX_WEIGHT) return;
-    if (!entry.landed || key === landed) continue;
-    kept.delete(key);
-    keptWeight -= entry.weight;
-  }
-}
-
 /** Reads segment `i` of a collection through its backend, and walks it. */
 async function decode(segments: DatasetSegments, i: number): Promise<{ segment: DecodedSegment; weight: number }> {
   const read = readerFor(segments.typeValue);
@@ -183,8 +241,8 @@ async function decode(segments: DatasetSegments, i: number): Promise<{ segment: 
 }
 
 /**
- * Segment `i` of a collection, its rows to read: from the kept segments, or
- * read and walked once and kept.
+ * Segment `i` of a collection, its rows to read: from the segments the backend
+ * keeps, or read and walked once and kept.
  *
  * @param storage - The backend the collection is read through
  * @param repo - The repository it is in
@@ -198,30 +256,31 @@ async function decode(segments: DatasetSegments, i: number): Promise<{ segment: 
 async function decodedSegment(
   storage: StorageBackend, repo: string, segments: DatasetSegments, i: number,
 ): Promise<DecodedSegment> {
+  const kept = own.get(storage) ?? shared;
   const key = `${backendIdOf(storage)}\u0000${repo}\u0000${segments.manifest.entries[i]!.hash}`;
-  let entry = kept.get(key);
+  let entry = kept.entries.get(key);
   if (entry !== undefined) {
     hits++;
-    kept.delete(key);
-    kept.set(key, entry); // the most recently used goes last
+    kept.entries.delete(key);
+    kept.entries.set(key, entry); // the most recently used goes last
   } else {
     // The decode settles after this turn, by which time the entry is set.
     let fresh: Kept | undefined;
     const decoded = decode(segments, i).then(({ segment, weight }) => {
-      if (fresh !== undefined && kept.get(key) === fresh) {
+      if (fresh !== undefined && kept.entries.get(key) === fresh) {
         fresh.weight = weight;
         fresh.landed = true;
-        keptWeight += weight;
-        evict(key);
+        kept.weight += weight;
+        kept.evict(key);
       }
       return segment;
     }, (err: unknown) => {
       // A read that failed is not kept: the next asks the store again.
-      if (fresh !== undefined && kept.get(key) === fresh) kept.delete(key);
+      if (fresh !== undefined && kept.entries.get(key) === fresh) kept.entries.delete(key);
       throw err;
     });
     fresh = { decoded, weight: 0, landed: false };
-    kept.set(key, fresh);
+    kept.entries.set(key, fresh);
     entry = fresh;
   }
   const segment = await entry.decoded;
@@ -356,11 +415,16 @@ export function rowUnder(
 }
 
 /**
- * What the kept segments have done, and what they hold now.
+ * What the kept segments have done, and what a backend's hold now.
  *
- * @returns The segments read and walked (`decodes`), the reads the kept
- *   segments served, the segments kept, their weight and the budget
+ * @param storage - The backend whose kept segments to describe: those it keeps
+ *   to a budget of its own, or, given none — and when no backend is named —
+ *   those every backend given none shares
+ * @returns The segments read and walked (`decodes`) and the reads the kept
+ *   segments served (`hits`), each through every backend; and the segments
+ *   kept, their weight and their budget
  */
-export function decodedSegmentStats(): { decodes: number; hits: number; segments: number; weight: number; budget: number } {
-  return { decodes, hits, segments: kept.size, weight: keptWeight, budget: DECODED_SEGMENTS_MAX_WEIGHT };
+export function decodedSegmentStats(storage?: StorageBackend): { decodes: number; hits: number; segments: number; weight: number; budget: number } {
+  const kept = (storage === undefined ? undefined : own.get(storage)) ?? shared;
+  return { decodes, hits, segments: kept.entries.size, weight: kept.weight, budget: kept.budget };
 }

@@ -20,6 +20,7 @@ import { createPackageRoutes } from './routes/packages.js';
 import { createWorkspaceRoutes } from './routes/workspaces.js';
 import { createWorkspaceBundleRoutes } from './routes/bundles.js';
 import { createDatasetRoutes } from './routes/datasets.js';
+import { keepDecodedSegments } from './handlers/segments.js';
 import { createTaskRoutes } from './routes/tasks.js';
 import { createExecutionRoutes } from './routes/executions.js';
 import { createRepositoryRoutes } from './routes/repository.js';
@@ -75,6 +76,13 @@ export interface ServerConfig {
   /** Byte budget clamping each dataset page's share of the source blob
    *  (default: 4 MiB). Lower it for deployments with tight response limits. */
   pageByteBudget?: number;
+  /** The weight of walked segments the server keeps between requests, in
+   *  bytes, as `--kept-segments` gives it (default: 64 MiB): about the memory
+   *  they take. A server with memory to spare gives one that holds the
+   *  segments its views' reads land in, so a view read again walks none of
+   *  them. One that is not a positive whole number makes `createServer` throw
+   *  a `RangeError`. */
+  keptSegmentsBytes?: number;
   /** Size of the parts a dataset upload is sent in (default: 64 MiB). An
    *  upload no larger is one part; a smaller size suits a proxy that caps
    *  request bodies. */
@@ -134,14 +142,15 @@ export interface Server {
  * @param config - Server configuration
  * @returns Server instance
  * @throws {RangeError} When the budget's settings do not resolve, or a call
- *   limit is not positive, or is longer than a timer waits
+ *   limit is not positive, or is longer than a timer waits, or the kept
+ *   segments' weight is not a positive whole number of bytes
  * @throws {RepoNotFoundError} When the single repository is none
  * @throws {RepoLayoutError} When this e3 cannot open the single repository
  */
 export async function createServer(config: ServerConfig): Promise<Server> {
   const {
     reposDir, singleRepoPath, port = 3000, host = 'localhost', cors: enableCors = false, auth, oidc, pageByteBudget,
-    transferPartBytes, transferCommitWaitMs,
+    keptSegmentsBytes, transferPartBytes, transferCommitWaitMs,
   } = config;
   const budget = config.budget instanceof Budget ? config.budget : resolveBudget(config.budget);
   const calls = checkCallLimits(config.calls ?? {});
@@ -161,6 +170,10 @@ export async function createServer(config: ServerConfig): Promise<Server> {
   // Single storage instance shared across all requests
   // Pass reposDir for multi-repo mode to enable storage.repos.* operations
   const storage: StorageBackend = new LocalStorage(isSingleRepoMode ? undefined : reposDir);
+  // The walked segments it keeps between requests, to the server's own budget
+  // when it is given one (as the dataset routes' `keptSegmentsBytes` would
+  // give it), refused before any repository is opened
+  if (keptSegmentsBytes !== undefined) keepDecodedSegments(storage, keptSegmentsBytes);
 
   // The one repository is opened before anything is served, as the CLI opens
   // one: refused when this e3 cannot read it, and upgraded in place when an

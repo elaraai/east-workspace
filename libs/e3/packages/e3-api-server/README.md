@@ -45,6 +45,9 @@ e3-api-server --repo /path/to/repo --port 8080 --host 0.0.0.0
 
 # Longer split calls, and larger results
 e3-api-server --repo /path/to/repo --job-timeout 1h --max-result 8M
+
+# Keep 2 GiB of walked segments, so a wide view read again walks none of them
+e3-api-server --repo /path/to/repo --kept-segments 2G
 ```
 
 ### CLI Options
@@ -65,6 +68,7 @@ e3-api-server --repo /path/to/repo --job-timeout 1h --max-result 8M
 | `--job-timeout <duration>` | How long a split call's job, or a kept call — of a workspace's function, or a one-shot started as a call — may run, as `30m` or `2h`, which is also the longest timeout a one-shot call may ask for (default: 10m) |
 | `--max-result <size>` | The largest result a one-shot, split or kept call answers, as `8M` (default: 1M). The server holds a result in memory while it answers it, so a larger limit takes more of it; a split call's larger result is read from its stored output, by its hash |
 | `--max-log <size>` | The most of each of a call's stdout and stderr its answer may carry, as `1M` (default: 256K; a call that names no limit gets 64K) |
+| `--kept-segments <size>` | The weight of walked segments the server keeps between requests, as `2G` (default: 64M): about the memory they take. One that holds the segments a view's reads land in walks none of them when the view is read again ([Datasets](#datasets)) |
 
 A malformed value, or one that is not positive, is refused naming its flag,
 and the server does not start.
@@ -149,6 +153,7 @@ interface ServerConfig {
 
   // Dataset reads and uploads (optional)
   pageByteBudget?: number;        // Byte budget per dataset page (default: 4 MiB)
+  keptSegmentsBytes?: number;     // Walked segments kept between requests, as --kept-segments (default: 64 MiB)
   transferPartBytes?: number;     // Part size for dataset uploads (default: 64 MiB)
   transferCommitWaitMs?: number;  // How long a commit waits before answering `processing` (default: 5000)
 
@@ -374,9 +379,19 @@ same prefix, and the transfer routes pass on to them a POST that is no upload,
 and every POST that names a batch, whatever its path ends in — so a dataset
 named `upload` is read in batches as any other.
 
+The dataset routes' `keptSegmentsBytes` is the weight of walked segments their
+storage backend keeps between requests ([Datasets](#datasets)): unset, its
+segments share 64 MiB with those of every backend given none. A host whose
+processes outlive their requests, with memory to spare, gives one that holds
+what its views' batches walk; one that calls the handlers itself gives its
+backend the same with `keepDecodedSegments(storage, bytes)`, and
+`decodedSegmentStats(storage)` says what the backend keeps. A value that is
+not a positive whole number of bytes is refused when the routes are mounted.
+
 ```typescript
 app.route('/api/repos/:repo/workspaces/:ws/datasets', createDatasetRoutes(storage, getRepoPath, transferBackend, {
-  cache: 'public',  // every caller may read every workspace this host serves
+  cache: 'public',                  // every caller may read every workspace this host serves
+  keptSegmentsBytes: 2 * 1024 ** 3, // a wide view's segments, read again, are not walked again
 }));
 ```
 
@@ -544,10 +559,24 @@ reads every segment it touches once, several at a time. A segment is walked
 once — its keys checked, where each row starts noted, no value built — and a
 search's bounds and a read's rows are decoded from its bytes when asked for,
 so a few rows of a large segment cost those rows. The server keeps each walked
-segment by content hash, bounded by the bytes it holds (64 MiB between them),
-and every page, search and batch reads through them — so a window read again,
-or a pan over the same segments, fetches none. A value read whole is streamed
-as its segments' bytes, and decodes none of them.
+segment by content hash, bounded by the bytes it holds (64 MiB between them,
+unless it is given more: `--kept-segments`, `keptSegmentsBytes`), and every
+page, search and batch reads through them — so a window read again, or a pan
+over the same segments, fetches none. A value read whole is streamed as its
+segments' bytes, and decodes none of them.
+
+The walk is most of what a batch costs, and the budget decides whether it is
+paid again. It is a weight: each kept segment's rows as the bytes they are
+stored in, inflated (outside the JavaScript heap), and four bytes a row — a
+Set's segment, or one whose rows hold a function, at its decoded weight — which
+is near all the memory the kept segments take: a server given a budget holds
+up to about that much more memory. A batch reads its segments in order, and the
+least recently used go first, so a budget smaller than what one batch walks
+keeps none of it for the next ask, which walks them all again. Size it from the views a server serves: the
+key searches of a plan expanded across many rows — thousands of range searches
+in one `findKeys` — can land in thousands of segments weighing hundreds of
+megabytes, walked in seconds a request at the default, and in well under one
+asked again of a server whose budget holds them.
 
 A summary index's entry stands for every row of its key — its `key` Null, its
 value the rows' totals — so it names no row to join: a `page` or `runs` read of

@@ -73,7 +73,7 @@ export {
 
 export { type KeySearchQuery } from './key-search.js';
 
-export { decodedSegmentStats, DECODED_SEGMENTS_MAX_WEIGHT } from './segments.js';
+export { decodedSegmentStats, keepDecodedSegments, DECODED_SEGMENTS_MAX_WEIGHT } from './segments.js';
 
 export {
   listTasks,

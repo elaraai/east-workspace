@@ -8,7 +8,9 @@
  * bytes its rows are in, and a search and a read decode the rows they answer
  * with; a row whose value does not decode is refused where it is read, as the
  * segment's fault, and a search past it answers; and a key is found, or
- * placed, by bisection.
+ * placed, by bisection. The segments of every backend given no budget are kept
+ * together to 64 MiB, the least recently used let go first; a backend its host
+ * gives a budget keeps its own apart, to that budget (#1837).
  */
 
 import assert from 'node:assert/strict';
@@ -16,13 +18,18 @@ import { describe, it } from 'node:test';
 import {
   DictType, IntegerType, SetType, StringType, SortedMap, compareFor, encodeBeast2SegmentsFor, toEastTypeValue, type EastType,
 } from '@elaraai/east';
+import type { DatasetSegments } from '@elaraai/e3-core/portable';
 import { InMemoryStorage, encodeInSegmentsOf, storeSegmentsOf } from '@elaraai/e3-core/test';
 import { decodeCollectionManifest, encodeCollectionManifest } from '@elaraai/e3-types';
+import { createDatasetRoutes } from '../routes/datasets.js';
 import { cachedSegments } from './dataset-reads.js';
 import { getValuePage } from './datasets.js';
-import { SegmentCorruptError, comparators, decodedSegmentStats, decodedSegments, firstWhere, rowUnder } from './segments.js';
+import {
+  DECODED_SEGMENTS_MAX_WEIGHT, SegmentCorruptError, comparators, decodedSegmentStats, decodedSegments, firstWhere, keepDecodedSegments, rowUnder,
+} from './segments.js';
 
 const REPO = 'segments-kept';
+const MiB = 1024 * 1024;
 
 /** A storage holding `blob`'s segments under a manifest, and the manifest's hash. */
 async function stored(blob: Uint8Array): Promise<{ storage: InMemoryStorage; hash: string }> {
@@ -127,5 +134,89 @@ describe('a row whose value does not decode', () => {
     assert.match(body.error.message, /Dict keys are not strictly ascending/);
     const whole = await getValuePage(storage, REPO, hash, typeValue, { segment: 0 });
     assert.deepEqual([whole.status, (await whole.json() as { error: { type: string } }).error.type], [400, 'dataset_not_segmented']);
+  });
+});
+
+/** Reads segment `i` of a collection through the kept segments: 1 when it was walked, 0 when it was kept. */
+async function walked(storage: InMemoryStorage, segments: DatasetSegments, i: number): Promise<number> {
+  const before = decodedSegmentStats().decodes;
+  await decodedSegments(storage, REPO, segments, [i]);
+  return decodedSegmentStats().decodes - before;
+}
+
+describe('the segments of every backend given no budget', () => {
+  it('are kept together to 64 MiB, the least recently used let go first', async () => {
+    // Segments of one row each, a string of 5 MiB: twelve fit in 64 MiB, and a thirteenth lets the least recently
+    // used go. Stored uncompressed, which takes no time to write; a segment weighs the same either way.
+    const Wide = DictType(IntegerType, StringType);
+    const batches: Map<bigint, string>[] = [];
+    for (let i = 0n; i < 16n; i++) batches.push(new Map([[i, String(i).padStart(5 * MiB, '.')]]));
+    const { storage, hash } = await stored(encodeBeast2SegmentsFor(Wide, { codec: 'none' })(batches as never));
+    batches.length = 0;
+    const segments = await cachedSegments(storage, REPO, hash);
+
+    const before = decodedSegmentStats();
+    assert.equal(await walked(storage, segments, 0), 1);
+    const weight = decodedSegmentStats().weight - before.weight;
+    assert.ok(12 * weight <= DECODED_SEGMENTS_MAX_WEIGHT && 13 * weight > DECODED_SEGMENTS_MAX_WEIGHT, `a segment weighs ${weight}`);
+
+    // What a budget of twelve such segments keeps, the most recently used last: each read is walked or kept as it says.
+    const lru = [0];
+    for (const i of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 1, 13, 0, 2, 15, 3, 14, 1, 4]) {
+      const at = lru.indexOf(i);
+      if (at >= 0) lru.splice(at, 1);
+      lru.push(i);
+      if (lru.length > 12) lru.shift();
+      assert.equal(await walked(storage, segments, i), at >= 0 ? 0 : 1, `segment ${i} is ${at >= 0 ? 'kept' : 'walked'}`);
+    }
+    const now = decodedSegmentStats();
+    assert.deepEqual([now.budget, now.segments, now.weight], [DECODED_SEGMENTS_MAX_WEIGHT, 12, 12 * weight], 'twelve kept, and nothing else');
+    for (const i of lru) assert.equal(await walked(storage, segments, i), 0, `segment ${i} is kept`);
+
+    // Another backend given none keeps its segments among these.
+    const other = await stored(encodeInSegmentsOf(HalvesType, 97)(halvesOf(97)));
+    assert.equal(await walked(other.storage, await cachedSegments(other.storage, REPO, other.hash), 0), 1);
+    const shared = decodedSegmentStats(other.storage);
+    assert.deepEqual([shared.budget, shared.segments, shared.weight], [DECODED_SEGMENTS_MAX_WEIGHT, 13, 12 * weight + 685]);
+  });
+});
+
+describe('the segments of a backend its host gives a budget', () => {
+  it('are kept apart from every other backend\'s, to the budget given last, the one read last always', async () => {
+    const { storage, hash } = await stored(encodeInSegmentsOf(HalvesType, 97)(halvesOf(500)));
+    const segments = await cachedSegments(storage, REPO, hash);
+    const shared = decodedSegmentStats();
+
+    // A budget no segment fits in keeps the one read last, alone: segment 0 weighs 685 bytes.
+    keepDecodedSegments(storage, 1);
+    const reads: number[] = [];
+    for (const i of [0, 1, 1, 0]) reads.push(await walked(storage, segments, i));
+    assert.deepEqual(reads, [1, 1, 0, 1]);
+    const alone = decodedSegmentStats(storage);
+    assert.deepEqual([alone.budget, alone.segments, alone.weight], [1, 1, 685]);
+
+    // Given again, one that holds them all: every segment walked is kept, and read again is walked no more.
+    keepDecodedSegments(storage, MiB);
+    for (let i = 0; i < segments.segmentCount; i++) await walked(storage, segments, i);
+    for (let i = 0; i < segments.segmentCount; i++) assert.equal(await walked(storage, segments, i), 0, `segment ${i} is kept`);
+    const all = decodedSegmentStats(storage);
+    assert.deepEqual([all.budget, all.segments], [MiB, segments.segmentCount]);
+
+    // None of them is among the segments of the backends given none.
+    const after = decodedSegmentStats();
+    assert.deepEqual([after.budget, after.segments, after.weight], [DECODED_SEGMENTS_MAX_WEIGHT, shared.segments, shared.weight]);
+  });
+
+  it('is what the dataset routes give the backend they read through, and one that is no positive whole number of bytes is refused as they are made', () => {
+    const storage = new InMemoryStorage();
+    createDatasetRoutes(storage, () => REPO, undefined, { keptSegmentsBytes: 3 * MiB });
+    assert.equal(decodedSegmentStats(storage).budget, 3 * MiB);
+    createDatasetRoutes(storage, () => REPO);
+    assert.equal(decodedSegmentStats(storage).budget, 3 * MiB, 'routes that give none leave the backend its budget');
+    assert.equal(decodedSegmentStats(new InMemoryStorage()).budget, DECODED_SEGMENTS_MAX_WEIGHT, 'a backend given none keeps to the shared budget');
+    for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      assert.throws(() => createDatasetRoutes(new InMemoryStorage(), () => REPO, undefined, { keptSegmentsBytes: bad }),
+        { name: 'RangeError', message: `keptSegmentsBytes must be a positive whole number of bytes, got ${bad}` });
+    }
   });
 });
