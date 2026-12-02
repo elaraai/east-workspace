@@ -734,8 +734,10 @@ timeout comes back time out with it. A launch takes 8 timeouts (`BATCH_TIMEOUTS`
 spending none — about four of the host's limits with two in flight, some two
 minutes at 30 s — at which it fails and sends no more; any other failure the
 client retries as it retries every read. A failed
-batch keeps what it holds, so its next launch asks only the rest, and an abort
-starts none of the parts still to ask. The splitting is one helper
+batch keeps what it holds while a reader holds it, so its next launch asks
+only the rest; let go by its last reader, it keeps its failure, read within
+the retry gap, and lets go what it kept, its answers staying among the 1,024
+the revision holds. An abort starts none of the parts still to ask. The splitting is one helper
 (`paged/bounded.ts`), knowing nothing of what a batch reads. Record
 Slice retains 32 windows capped at 2,048 rows each, and the bounds of at most
 1,024 landed searches a revision, so a read again asks only the searches still

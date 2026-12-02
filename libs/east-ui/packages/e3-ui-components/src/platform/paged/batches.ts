@@ -74,7 +74,8 @@ export class PagedBatches extends PagedReads {
      * is sent, to the bound the source holds then (#1838, {@link askBounded}).
      * As each part's answer lands, its bounds are kept on the batch's channel
      * — through a failure, so a launch after it asks only what is still
-     * missing — and among those the revision holds — the last
+     * missing, while a reader holds the channel — and among those the
+     * revision holds — the last
      * {@link MAX_LANDED_SEARCHES} of them — so a search asked later answers
      * from them. Once every part has landed, each query's bounds go into a
      * search's channel waiting on it, and the batch's channel re-fires once,

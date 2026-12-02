@@ -2467,6 +2467,51 @@ describe("PagedRuntime — a batch of more searches than one request asks (#1838
         assert.deepEqual(runtime.seekAll(source, queries), some(answersOf(count, 0, R1)));
     });
 
+    test("a failed batch its last reader lets go keeps its failure, and lets go what its parts kept: a reader still holding it asks only the rest, one coming back what the revision no longer holds", async () => {
+        const { R1, runtime, source } = await counted(new TestPagedRuntime());
+        const count = 3 * BATCH_BOUND + 1;
+        const queries = searchesOf(count);
+        // Four parts: 385, 384, 384 and 384 searches. The last fails as e3's store would.
+        const last = count - 384;
+        const recover = h.e3.fail(asks(last), DOWN);
+        /** The batch read as a view reads it: its failure caught, to be said. */
+        const read = () => {
+            try {
+                return runtime.seekAll(source, queries);
+            } catch (err) {
+                return err;
+            }
+        };
+        let reader = readOnce(runtime, read);
+        await h.settle();
+        assert.throws(() => runtime.seekAll(source, queries), /inputs\.preview_counts: internal: the store is down/);
+        assert.deepEqual(sizes(), [385, 384, 384, 384]);
+        // Its reader runs again, saying the failure: it lets the batch go and holds it again, in one turn.
+        reader.leave();
+        reader = readOnce(runtime, read);
+        await h.settle();
+        // Read again after the gap, by the reader still holding it: only the rest is asked.
+        runtime.clockMs = 5_000;
+        assert.equal(runtime.seekAll(source, queries).type, "none");
+        await h.settle();
+        assert.deepEqual(asked().slice(4).map((request) => request.searches), [queries.slice(last)], "a reader still holding the batch asks only the rest");
+        // Its reader goes. The failure stays, read within the gap with nothing asked; what the parts kept goes.
+        reader.leave();
+        await h.settle();
+        assert.throws(() => runtime.seekAll(source, queries), /internal: the store is down/);
+        assert.equal(asked().length, 5, "nothing asked inside the gap");
+        recover();
+        runtime.clockMs = 10_000;
+        const again = readOnce(runtime, () => runtime.seekAll(source, queries));
+        assert.equal(again.value.type, "none");
+        await h.settle();
+        const sent = asked().slice(5).flatMap((request) => request.searches);
+        assert.equal(sent.length, count - MAX_LANDED_SEARCHES, "every search the revision does not hold apart from a channel");
+        assert.deepEqual(sent.slice(-384), queries.slice(last), "the last part's among them");
+        assert.deepEqual(runtime.seekAll(source, queries), some(answersOf(count, 0, R1)));
+        again.leave();
+    });
+
     test("a batch its reader lets go mid-way aborts the parts in flight and sends none still to ask; what had landed stays only where the revision holds searches apart from a channel", async () => {
         const { R1, runtime, source } = await counted(new PagedRuntime());
         // Five parts: 410, 410, 410, 410 and 409 searches.
