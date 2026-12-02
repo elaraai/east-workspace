@@ -1572,6 +1572,18 @@ interface PlanSeriesSpec {
     /** Whether its rows can be pinned above the canvas (#1847): a chart series giving `pinned`. */
     readonly pins?: boolean;
     /**
+     * Whether its walk makes the rows beneath each of its rows whole, where that row descends under the page's folds
+     * (#1847): a row deriving from them ({@link derivesFrom}). What its walker reads, and what the seam says of the
+     * series beneath it ({@link planSeriesDrawn}).
+     */
+    readonly derives?: boolean;
+    /**
+     * The series its walk makes beneath each of its rows, a group at a time (#1847): each step-down's series, and a
+     * resource's own series together. What its walker walks them by, and what the seam says of each of them
+     * ({@link planSeriesDrawn}). None where it makes none beneath its rows, or gives no walk.
+     */
+    readonly beneath?: readonly PlanWalkGroup[];
+    /**
      * This series' rows for entries of `collection` by one walk (#1847): every row, the rows a refill names (#1438), or
      * the rows under the page's folds, of it and of the series beneath it, each made by the function its emitter makes
      * it with — `undefined` where it cannot make them a level at a time: a tree (its depth is its data's), or a series
@@ -2152,6 +2164,41 @@ function walkBeneath<B extends EastType>(
  */
 function pinsIn(specs: readonly PlanSeriesSpec[]): boolean {
     return specs.some((spec) => spec.pins === true || pinsIn(spec.nested));
+}
+
+/**
+ * Series a walk makes together beneath a row of the series they nest in (#1847): a step-down's, or a resource's own
+ * series. Under the page's folds they are made where that row descends, and — where a series that can pin a row stands
+ * among them, or beneath one of them — wherever it stands.
+ *
+ * @property series - The series
+ * @property pins - Whether the walk makes them beneath a row that does not descend ({@link pinsIn})
+ */
+interface PlanWalkGroup {
+    readonly series: readonly PlanSeriesSpec[];
+    readonly pins: boolean;
+}
+
+/**
+ * Series a walk makes together beneath a row (#1847), with whether it makes them however that row is folded.
+ *
+ * @param series - The series
+ * @returns The group
+ */
+function walkGroup(series: readonly PlanSeriesSpec[]): PlanWalkGroup {
+    return { series, pins: pinsIn(series) };
+}
+
+/**
+ * Whether a data series' row derives from the rows beneath it (#1847): a span's bands, a heat's or a table's aggregate
+ * over its children, a group's `summaryAggregate` — given as a literal or in East. Its walk makes the rows beneath it
+ * whole, where it descends, as the page reads them all.
+ *
+ * @param recipe - What its kind contributes to its row
+ * @returns Whether it derives
+ */
+function derivesFrom(recipe: KindRecipe): boolean {
+    return "rollup" in recipe || "aggregate" in recipe;
 }
 
 // ── Writing a gesture back (#880) ─────────────────────────────────────────────
@@ -3580,9 +3627,10 @@ function dataSpec(rowType: EastType, cfg: AnyRowConfig, recipe: KindRecipe): Pla
     // Beside the emitter, never through it: a Plan that is not over lean rows builds what it built before.
     const walkers = new ByType<WalkFn | undefined>();
     const stepWalks = new ByType<{ readonly steps: StepsWalkFn | undefined; readonly pins: boolean } | undefined>();
-    // A row that derives from the rows beneath it reads its whole subtree on the page: a span's bands, a heat's or a
-    // table's aggregate over its children, a group's `summaryAggregate` — given as a literal or in East.
-    const derives = "rollup" in recipe || "aggregate" in recipe;
+    // A row that derives from the rows beneath it reads its whole subtree on the page.
+    const derives = derivesFrom(recipe);
+    // Each step's series, the group the walk makes together beneath a row: what the walk and the seam both read.
+    const groups = steps.map((step, i) => walkGroup(step.series.map((x) => nestedSpec(x, `${where} › children[${i}]`))));
 
     /**
      * Its step-downs' rows by the walk for entries keyed by `kt`, as {@link stepsFor} makes them: each step's series'
@@ -3596,10 +3644,10 @@ function dataSpec(rowType: EastType, cfg: AnyRowConfig, recipe: KindRecipe): Pla
             const of = building(at, kt, () => reifyAccessor([rowType, kt], onEntry(stepOf(step)))) as unknown as
                 ExprType<FunctionType<[EastType, EastType], EastType>>;
             const cc = (Expr.type(of) as unknown as { output: EastType }).output;
-            const specs = step.series.map((s) => nestedSpec(s, at));
-            const made = specs.map((spec) => spec.walker?.(cc, at));
+            const group = groups[i]!;
+            const made = group.series.map((spec) => spec.walker?.(cc, at));
             if (made.some((fn) => fn === undefined)) return undefined;
-            parts.push({ of, cc, walks: made as WalkFn[], pins: pinsIn(specs) });
+            parts.push({ of, cc, walks: made as WalkFn[], pins: group.pins });
         }
         const pins = parts.some((part) => part.pins);
         return {
@@ -3710,6 +3758,8 @@ function dataSpec(rowType: EastType, cfg: AnyRowConfig, recipe: KindRecipe): Pla
         nests: children !== undefined,
         edits: edits !== undefined,
         pins: recipe.pinned !== undefined,
+        derives,
+        beneath: groups,
         unlabelled: cfg.label === undefined,
         charts,
         reads: recipe.reads ?? [],
@@ -4403,8 +4453,9 @@ function landingSpec(rowType: EastType, cfg: AnyLandingConfig, members: readonly
 
     // ── One walk (#1847), beside the emitter ──────────────────────────────
     const walkers = new ByType<WalkFn | undefined>();
-    // Whether a series that can pin a row stands among its own series, or beneath them.
-    const membersPin = pinsIn(memberSpecs);
+    // Its own series, which the walk makes together beneath its row — however it is folded, where a series that can pin
+    // a row stands among them, or beneath them.
+    const own = walkGroup(memberSpecs);
     /**
      * Its rows by one walk, for entries of `collection`: the emitter's loop, each entry taken as the emitter takes it —
      * its landing row made by the same function, rolling nothing up as the emitter's rolls nothing with no tree. Made
@@ -4470,7 +4521,7 @@ function landingSpec(rowType: EastType, cfg: AnyLandingConfig, members: readonly
                                     const asked = named.or(() => descend);
                                     return {
                                         walk: walkBeneath($4, walk, asks, id, fold),
-                                        series: memberRows.length === 0 ? undefined : $4.let(membersPin ? asked.or(() => asks.shown) : asked, BooleanType),
+                                        series: memberRows.length === 0 ? undefined : $4.let(own.pins ? asked.or(() => asks.shown) : asked, BooleanType),
                                         steps: below.pins ? $4.let(descend.or(() => asks.shown), BooleanType) : descend,
                                         all: descend,
                                     };
@@ -4513,6 +4564,10 @@ function landingSpec(rowType: EastType, cfg: AnyLandingConfig, members: readonly
         keyType: cfg.keyType,
         nested: host === undefined ? memberSpecs : [...memberSpecs, ...host.nested],
         nests: cfg.children !== undefined,
+        // Its walk makes its own series beneath its row, then its step-downs' — a summary's row (#1827) too — and never
+        // makes them whole.
+        derives: false,
+        beneath: [own, ...(host?.beneath ?? [])],
         charts,
         // Its summary's read, as a group's (#1827).
         reads: summary?.reads ?? [],
@@ -5421,22 +5476,37 @@ export function planSeriesWithin(series: unknown): ReadonlyMap<string, readonly 
     return within;
 }
 
-/** Where a series' rows stand on the canvas ({@link planSeriesDrawn}). */
+/** Where a series' rows stand on the canvas, and how the walk makes them beneath the rows above ({@link planSeriesDrawn}). */
 export interface PlanSeriesDrawn {
     /** How many drawn rows stand above its rows: a top series' rows' is 0. */
     readonly depth: number;
     /** The key of the series whose rows its rows nest under; `undefined` at the top. */
     readonly under: string | undefined;
+    /**
+     * Whether the walk makes its rows whole beneath a row of `under` that descends — and every row beneath them, whatever
+     * is folded: that row derives from them. `false` at the top.
+     */
+    readonly whole: boolean;
+    /**
+     * Whether the walk makes its rows beneath a row of `under` that does not descend: a series that can pin a row stands
+     * among the series made with them, or beneath one of them. `false` at the top, where every row is made.
+     */
+    readonly pins: boolean;
 }
 
+/** A drawn series' place beneath the row above it, as {@link planSeriesDrawn} hands it down. */
+type PlanDrawnUnder = Omit<PlanSeriesDrawn, "depth">;
+
 /**
- * Where each series of a list's tree draws its rows (#1847), by its key: how many drawn rows stand above them, and the
+ * Where each series of a list's tree draws its rows (#1847), by its key: how many drawn rows stand above them, the
  * series whose rows they nest under — the level a canvas whose rows are made a level at a time counts them at before it
- * holds them. The walk's own rule ({@link seriesWalkFn}, each series' walker): a series that draws a row makes it where
- * the walk stands and walks the series it nests a level down, beneath that row; a `kinds` block, which deals its entries
- * out among its cases, and a case that draws no row of its own (`row: false`) walk the series they nest where they stand,
- * under the row above them. A series that draws no row is not listed. Read where the list makes its rows by one walk:
- * no other holds the series a walk cannot make (a tree, a `views`, a `section`, hand-built rows).
+ * holds them — and how the walk makes them beneath those rows. The walk's own rule ({@link seriesWalkFn}, each series'
+ * walker): a series that draws a row makes it where the walk stands and walks the series it nests a level down, beneath
+ * that row, a group at a time (`beneath`) — whole where that row derives from them (`derives`), and however it is folded
+ * where a series that can pin a row stands among them; a `kinds` block, which deals its entries out among its cases, and
+ * a case that draws no row of its own (`row: false`) walk the series they nest where they stand, under the row above
+ * them, as they came. A series that draws no row is not listed. Read where the list makes its rows by one walk: no other
+ * holds the series a walk cannot make (a tree, a `views`, a `section`, hand-built rows).
  *
  * @param series - The `series` input
  * @returns Each series that draws a row, by its key; `undefined` for an East expression list, or one holding a series no
@@ -5446,15 +5516,21 @@ export interface PlanSeriesDrawn {
 export function planSeriesDrawn(series: unknown): ReadonlyMap<string, PlanSeriesDrawn> | undefined {
     if (!Array.isArray(series)) return undefined;
     const drawn = new Map<string, PlanSeriesDrawn>();
-    const walk = (spec: PlanSeriesSpec, depth: number, under: string | undefined): void => {
+    const top: PlanDrawnUnder = { under: undefined, whole: false, pins: false };
+    const walk = (spec: PlanSeriesSpec, depth: number, above: PlanDrawnUnder): void => {
         const draws = spec.arm !== "kinds" && spec.landing?.row !== false;
-        if (draws) drawn.set(spec.key, { depth, under });
-        for (const nested of spec.nested) walk(nested, draws ? depth + 1 : depth, draws ? spec.key : under);
+        if (draws) drawn.set(spec.key, { depth, ...above });
+        // Each series it nests, in the group its walk makes it in.
+        const groupOf = new Map((spec.beneath ?? []).flatMap((group) => group.series.map((nested) => [nested, group] as const)));
+        for (const nested of spec.nested) {
+            walk(nested, draws ? depth + 1 : depth, !draws ? above
+                : { under: spec.key, whole: spec.derives === true, pins: groupOf.get(nested)?.pins === true });
+        }
     };
     for (const one of series) {
         const spec = specOf(one);
         if (spec === undefined) return undefined;
-        walk(spec, 0, undefined);
+        walk(spec, 0, top);
     }
     return drawn;
 }

@@ -145,6 +145,27 @@ export const PlanWalkType = StructType({
 export type PlanWalkType = typeof PlanWalkType;
 
 /**
+ * A series whose rows stand beneath the top, as the walk makes them (#1847): the series whose rows they nest under, and
+ * how the walk makes them beneath one of its rows — what a page holding the rows made under some folds reads to tell
+ * which of them stand under others, and which it must make.
+ *
+ * @property under - The key of the series whose rows they nest under
+ * @property whole - Whether they are made whole beneath a row of it that descends — every row beneath them made too,
+ *   whatever is folded — that row deriving from them (a span's bands, a heat's or a table's aggregate, a group's
+ *   `summaryAggregate`): such a row says whether any rows were made beneath it
+ * @property pins - Whether they are made beneath a row of it that does not descend: a series that can pin a row stands
+ *   among the series made with them, or beneath one of them
+ */
+export const PlanNestedLevelType = StructType({
+    under: StringType,
+    whole: BooleanType,
+    pins: BooleanType,
+});
+
+/** Type representing {@link PlanNestedLevelType}. */
+export type PlanNestedLevelType = typeof PlanNestedLevelType;
+
+/**
  * What a Plan over paged rows reads of their nested series index (#1438): the
  * index, the binding it is read through, its tiles, what each series reads of
  * it, and the function that draws a window of lean rows with what was read.
@@ -182,9 +203,10 @@ export type PlanWalkType = typeof PlanWalkType;
  *   nested in: what the horizon counts its bars over, where the rows held no longer hold a row of each. `levels`, `()` →
  *   for each depth beneath the top, as the walk counts it — how many drawn rows stand above — each series whose rows
  *   stand there that the canvas shows as it is called, by its key, with the key of the series whose rows they nest
- *   under: what the page counts and names the levels it can be open down to by, where the rows it holds are only those
- *   that show and the rows directly beneath them. None where a series of the Plan cannot make its rows a level at a
- *   time, as `refill`
+ *   under and how the walk makes them beneath its rows ({@link PlanNestedLevelType}): what the page counts and names
+ *   the levels it can be open down to by, where the rows it holds are only those that show and the rows directly
+ *   beneath them, and what it cuts the rows it holds to new folds by. None where a series of the Plan cannot make its
+ *   rows a level at a time, as `refill`
  */
 export const PlanNestedType = StructType({
     index: StringType,
@@ -202,7 +224,7 @@ export const PlanNestedType = StructType({
             [IntegerType, IntegerType, BlobType, DictType(StringType, BlobType), PlanNestedShadingType, PlanFoldsType, SetType(StringType)],
             OptionType(PlanBlocksType)),
         series: FunctionType([], SetType(StringType)),
-        levels: FunctionType([], ArrayType(DictType(StringType, StringType))),
+        levels: FunctionType([], ArrayType(DictType(StringType, PlanNestedLevelType))),
     })),
 });
 

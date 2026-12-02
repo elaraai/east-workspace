@@ -2140,10 +2140,16 @@ Each wire changed under this rule, with the kind it is.
   window or of those `only` names; `series`, a function `()` → the keys of the
   series the seam reads that the canvas shows; and `levels`, a function `()` →
   for each depth of the rows the canvas draws beneath the top, each series
-  drawn there by the key of the series it nests under (a `kinds` case drawn
-  `row: false` adding no depth), those switched off left out — what the
-  toolbar's level stepper counts and names its levels by over rows no window
-  holds; `none` where a series of the Plan cannot make
+  drawn there by its key (a `kinds` case drawn `row: false` adding no depth),
+  those switched off left out, as a `PlanNestedLevelType`: `under`, the key of
+  the series it nests under; `whole`, whether the walk makes its rows whole
+  beneath a row of that series that descends — one deriving from the rows
+  beneath it; and `pins`, whether the walk makes them beneath one that does
+  not — a series that can pin a row stands among those made with it. The
+  first is what the toolbar's level stepper counts and names its levels by
+  over rows no window holds; the three are what a page cuts the rows it holds
+  of an entry to new folds by (`planNestedCut`), where it makes no row again;
+  `none` where a series of the Plan cannot make
   its rows a level at a time (a tree, a `views`, a `section`, hand-built rows),
   as `refill`. The root's type holds the seam's, so every Plan's payload type
   changes, its program otherwise the same where it carries no seam. A UI value

@@ -19,6 +19,11 @@
  * pin a row made, and every row above it, however folded; and the seam's
  * window functions over a window read in memory: under the folds, a window's
  * entries one at a time as a page grafts them in, and the series it shows.
+ * What the seam says of each series beneath the top — whole, and however
+ * folded — is held to the walk through the cut a page makes of the rows it
+ * holds as a fold changes: over every two fold states of every fixture, an
+ * entry cut holds exactly the rows the walk makes under the new folds, the
+ * very rows held, and one made says why.
  */
 
 import { describe, test } from "node:test";
@@ -31,8 +36,8 @@ import * as e3 from "@elaraai/e3";
 import { Slice } from "@elaraai/east-ui";
 import { IndexedEntryType, PinnedSourceType, resolveRowSource, type ResolvedRowSource } from "@elaraai/east-ui/internal";
 import {
-    Data, Plan, PlanFoldsType, PlanHiddenType, PlanNestedShadingType, PlanPayloadType, PlanRefillType, PlanWalkType, seriesApplyFn, seriesWalkFn,
-    type PlanSeriesInput,
+    Data, Plan, PlanFoldsType, PlanHiddenType, PlanNestedLevelType, PlanNestedShadingType, PlanPayloadType, PlanRefillType, PlanWalkType, planNestedCut,
+    seriesApplyFn, seriesWalkFn, type PlanCutReason, type PlanSeriesInput,
 } from "@elaraai/e3-ui/internal";
 import { planNestedShaded } from "../../src/plan/nested-read.js";
 import { orderedPlanSource } from "../../src/plan/ordered-source.js";
@@ -179,6 +184,22 @@ const PINNED = [Plan.series.group(Hall, {
     })]),
 })] as unknown as PlanSeriesInput;
 
+/**
+ * The works with each hall a resource whose own row's strip is worked out from the rows beneath it (#1827) — which its
+ * walk does not make whole — over its lines and their presses, folded.
+ */
+const SUMMED = [Plan.series.resources(Hall, {
+    key: "s_halls", title: "Halls", label: (h) => h.name, summaryAggregate: "mean",
+    children: Plan.children("lines", [Plan.series.group(Line, {
+        key: "s_lines", title: "Lines", label: (l) => l.name,
+        summary: Plan.heatCells(Plan.values("occupancy", (o) => ({ value: some(o) }))),
+        children: Plan.children("rows", [Plan.series.heat(Press, {
+            key: "s_presses", title: "Presses", label: (_p, code) => code, collapsed: true,
+            cells: Plan.heatCells(Plan.values("utilisation", (u) => ({ value: some(u) }))),
+        })]),
+    })]),
+})] as unknown as PlanSeriesInput;
+
 // ── The walk, compiled ───────────────────────────────────────────────────────
 
 type Hidden = ValueTypeOf<typeof PlanHiddenType>;
@@ -297,7 +318,9 @@ const idsOf = (rows: readonly Row[], series: string): string[] => rows.filter((r
 
 describe("A Plan's rows by one walk (#1847)", () => {
     test("made whole, the very blocks the series' emitters make: every series shown, and each series with rows hidden in turn", () => {
-        for (const [what, list] of [["the lab's works", LAB], ["rows that derive from beneath", DERIVED], ["a chart that pins", PINNED]] as const) {
+        for (const [what, list] of [
+            ["the lab's works", LAB], ["rows that derive from beneath", DERIVED], ["a chart that pins", PINNED], ["a resource's strip from beneath", SUMMED],
+        ] as const) {
             const { walked, applied } = built(list);
             const series = [...new Set(rowsIn(applied(HALLS, hiding())).map(seriesOf))];
             for (const hidden of [hiding(), ...series.map((key) => hiding(key))]) {
@@ -515,7 +538,8 @@ const hallsRecord = e3.record("walk_halls", Halls, {
             collections: {
                 occupancy: index.nestedSeries.values(),
                 lines: index.nestedSeries.rows({
-                    occupancy: index.nestedSeries.values(),
+                    // A hall's heat over its lines', and a hall's strip over them, subtotal them by their mean.
+                    occupancy: index.nestedSeries.values({ rollup: "mean" }),
                     rows: index.nestedSeries.rows({
                         utilisation: index.nestedSeries.values(),
                         landing: index.nestedSeries.rows({ load: index.nestedSeries.values(), steps: index.nestedSeries.rows({}) }),
@@ -530,21 +554,33 @@ const hallsRecord = e3.record("walk_halls", Halls, {
     mutations: (mutation) => ({ patch: mutation.patch() }),
 });
 
+const axis = () => Plan.axis({ window: { min: new Date("2026-11-01T00:00:00Z"), max: new Date("2026-12-01T00:00:00Z") }, resolution: "week" });
+
+/** The nested seam of a Plan over the halls' record, its rows read lean beside their nested series index. */
+function seamOf(series: PlanSeriesInput, more: { readonly hidden?: string[]; readonly links?: boolean } = {}) {
+    const program = East.function([], PlanPayloadType, () => Plan.Payload({
+        axis: axis(), series: series as never,
+        ...(more.hidden !== undefined ? { hidden: more.hidden } : {}),
+        ...(more.links === true
+            ? { links: [Plan.link({ key: "feed", from: Plan.ref("halls", "h1"), fromRun: "r", to: Plan.ref("halls", "h2"), toRun: "r" })] }
+            : {}),
+        slice: { slice: Slice.bindRecords("rows", { rows: { source: Data.bindPaged(hallsRecord, { indexes: ["walk_halls_by_name", "walk_halls_in_time"] }) } }) as never },
+    }));
+    const nested = (East.compile(program, refusingPlatform)() as ValueTypeOf<PlanPayloadType>).plan.nested;
+    assert.ok(nested.type === "some", "a seam");
+    return nested.value;
+}
+
+/** What the seam says of each series beneath the top, at each depth: its rows' levels. */
+type Levels = ValueTypeOf<ArrayType<DictType<StringType, typeof PlanNestedLevelType>>>;
+
+/** The seam's `levels()`, read. */
+const levelsOf = (seam: ReturnType<typeof seamOf>): Levels => {
+    assert.ok(seam.lazy.type === "some", "its window's rows a level at a time");
+    return seam.lazy.type === "some" ? seam.lazy.value.levels() : [];
+};
+
 describe("A Plan over rows read lean beside their nested series index carries its window's rows a level at a time (#1847)", () => {
-    const axis = () => Plan.axis({ window: { min: new Date("2026-11-01T00:00:00Z"), max: new Date("2026-12-01T00:00:00Z") }, resolution: "week" });
-    const seamOf = (series: PlanSeriesInput, more: { readonly hidden?: string[]; readonly links?: boolean } = {}) => {
-        const program = East.function([], PlanPayloadType, () => Plan.Payload({
-            axis: axis(), series: series as never,
-            ...(more.hidden !== undefined ? { hidden: more.hidden } : {}),
-            ...(more.links === true
-                ? { links: [Plan.link({ key: "feed", from: Plan.ref("halls", "h1"), fromRun: "r", to: Plan.ref("halls", "h2"), toRun: "r" })] }
-                : {}),
-            slice: { slice: Slice.bindRecords("rows", { rows: { source: Data.bindPaged(hallsRecord, { indexes: ["walk_halls_by_name", "walk_halls_in_time"] }) } }) as never },
-        }));
-        const nested = (East.compile(program, refusingPlatform)() as ValueTypeOf<PlanPayloadType>).plan.nested;
-        assert.ok(nested.type === "some", "a seam");
-        return nested.value;
-    };
     /** The series the seam says the canvas shows. */
     const shownBy = (seam: ReturnType<typeof seamOf>): string[] => {
         assert.ok(seam.lazy.type === "some", "its window's rows a level at a time");
@@ -575,9 +611,7 @@ describe("A Plan over rows read lean beside their nested series index carries it
 
     /** The series the seam says stand at each depth beneath the top, each `key < the series it nests under`: no depth past the last holding one. */
     const levelsBy = (seam: ReturnType<typeof seamOf>): string[][] => {
-        assert.ok(seam.lazy.type === "some", "its window's rows a level at a time");
-        if (seam.lazy.type !== "some") return [];
-        const out = seam.lazy.value.levels().map((at) => [...at].map(([key, under]) => `${key} < ${under}`));
+        const out = levelsOf(seam).map((at) => [...at].map(([key, level]) => `${key} < ${level.under}`));
         while (out.length > 0 && out.at(-1)!.length === 0) out.pop();
         return out;
     };
@@ -604,5 +638,152 @@ describe("A Plan over rows read lean beside their nested series index carries it
         assert.deepEqual(levelsBy(seamOf(LAB)), [
             ["lines < halls"], ["presses < lines"], ["machine_steps < presses", "press_steps < presses", "store < presses"], ["store_load < store", "store_steps < store"],
         ]);
+    });
+
+    /** Each series beneath the top, `key < under`, saying `whole` and `pins` where the walk makes it so. */
+    const factsBy = (seam: ReturnType<typeof seamOf>): string[] => levelsOf(seam).flatMap((at) => [...at].map(([key, level]) =>
+        `${key} < ${level.under}${level.whole ? " whole" : ""}${level.pins ? " pins" : ""}`));
+
+    test("`levels` says how the walk makes each series beneath a row: whole beneath a row deriving from it — through a landing not drawn, never beneath a resource's strip — and beneath one that does not descend where a series that can pin a row stands among those made with it", () => {
+        assert.deepEqual(factsBy(seamOf(LAB)), [
+            "lines < halls", "presses < lines", "machine_steps < presses", "press_steps < presses", "store < presses", "store_load < store", "store_steps < store",
+        ], "a kinds block, its landings drawn and not, none deriving or pinning");
+        assert.deepEqual(factsBy(seamOf(DERIVED)), [
+            "d_line_heat < d_hall_heat whole", "d_lines < d_halls", "d_presses < d_lines whole",
+            "d_machine_steps < d_presses whole", "d_press_steps < d_presses whole", "d_store_steps < d_presses whole",
+        ], "a heat over its children, a span's rollup, a group's summaryAggregate through landings not drawn");
+        assert.deepEqual(factsBy(seamOf(PINNED)), ["pin_lines < pin_halls pins", "pin_bays < pin_lines", "pin_presses < pin_lines pins"],
+            "a chart that pins, and the lines above it; its sibling step");
+        assert.deepEqual(factsBy(seamOf(SUMMED)), ["s_lines < s_halls", "s_presses < s_lines"], "a resource's summaryAggregate");
+    });
+});
+
+// ── An entry's held rows cut to new folds ────────────────────────────────────
+
+/** The rows of each entry — the first key of their paths — in their order. */
+const byEntry = (rows: readonly Row[]): Map<string, Row[]> => {
+    const out = new Map<string, Row[]>();
+    for (const row of rows) {
+        const id = row.id.value.path[0]!;
+        out.set(id, [...(out.get(id) ?? []), row]);
+    }
+    return out;
+};
+
+/** What became of an entry's held rows: cut, or why the entry is made. */
+type Outcome = "cut" | PlanCutReason;
+
+/**
+ * The walk's rows under `was` cut to `now`, entry by entry, as a page holding them cuts them: wherever an entry is cut,
+ * its rows are the walk's own under `now` — the very rows held, in their order, each the walk's row with its id.
+ *
+ * @returns What became of each entry, `entry outcome`
+ */
+function cutAll(what: string, series: { walked: Walked }, levels: Levels, was: Folds, now: Folds, hidden: Hidden = hiding()): string[] {
+    const held = byEntry(rowsIn(series.walked(HALLS, hidden, under(was))));
+    const walked = byEntry(rowsIn(series.walked(HALLS, hidden, under(now))));
+    const out: string[] = [];
+    for (const [id, rows] of held) {
+        const cut = planNestedCut(rows, levels, was, now);
+        const outcome: Outcome = cut.type === "cut" ? "cut" : cut.why;
+        out.push(`${id} ${outcome}`);
+        if (cut.type === "make") continue;
+        const expected = walked.get(id) ?? [];
+        assert.deepEqual(cut.rows.map((row) => printId(row.id)), expected.map((row) => printId(row.id)),
+            `${what}: ${id}'s rows cut are those the walk makes under the new folds, in order`);
+        cut.rows.forEach((row, i) => {
+            assert.ok(rows.includes(row), `${what}: ${printId(row.id)} is a row held, the very object`);
+            assert.ok(sameRow(row, expected[i]!), `${what}: ${printId(row.id)} is the walk's row under the new folds`);
+        });
+    }
+    return out;
+}
+
+/** The fold states a page stands at over a series list whose top series is `top`, each by what a viewer did. */
+const statesOf = (top: string): readonly (readonly [string, Folds])[] => [
+    ["as declared", foldsOf()],
+    ["none open", foldsOf({ standing: 0 })],
+    ["one open", foldsOf({ standing: 1 })],
+    ["two open", foldsOf({ standing: 2 })],
+    ["three open", foldsOf({ standing: 3 })],
+    ["every level open", foldsOf({ standing: 99 })],
+    ["every level open, a hall folded by hand", foldsOf({ standing: 99, toggled: [[entry(top, "h1"), true]] })],
+    ["none open, a hall opened by hand", foldsOf({ standing: 0, toggled: [[entry(top, "h1"), false]] })],
+    ["none open, stepping through a line", foldsOf({ standing: 0, through: [["h1"], ["h1", "l1"]] })],
+];
+
+/** Each fixture, its walk, the seam's levels and its fold states. */
+const FIXTURES = [
+    { what: "the lab's works", list: LAB, top: "halls" },
+    { what: "rows that derive from beneath", list: DERIVED, top: "d_halls" },
+    { what: "a chart that pins", list: PINNED, top: "pin_halls" },
+    { what: "a resource's strip from beneath", list: SUMMED, top: "s_halls" },
+].map((one) => ({ ...one, series: built(one.list), levels: levelsOf(seamOf(one.list)), states: new Map(statesOf(one.top)) }));
+const fixture = (top: string) => FIXTURES.find((one) => one.top === top)!;
+
+/** One fold change over a fixture, by the names of its states: what became of each entry. */
+const cutFrom = (top: string, was: string, now: string): string[] => {
+    const one = fixture(top);
+    return cutAll(`${one.what}, ${was} → ${now}`, one.series, one.levels, one.states.get(was)!, one.states.get(now)!);
+};
+
+describe("An entry's held rows cut to new folds, by the walk's rule and what the seam says (#1847)", () => {
+    test("every fold change between every two fold states, over every fixture: wherever an entry is cut, its rows are the very rows held that the walk makes under the new folds", () => {
+        const seen = new Set<Outcome>();
+        for (const one of FIXTURES) {
+            for (const [was, from] of one.states) {
+                for (const [now, to] of one.states) {
+                    for (const line of cutAll(`${one.what}, ${was} → ${now}`, one.series, one.levels, from, to)) seen.add(line.split(" ")[1] as Outcome);
+                }
+            }
+        }
+        assert.deepEqual([...seen].sort(), ["beneath", "cut", "whole"], "entries cut, and entries made for each reason");
+    });
+
+    test("Fold a level, fewer levels open, Collapse all: every entry cut — the lab's works, a chart that pins, a resource's strip, rows deriving whose subtree still stands", () => {
+        const every = (top: string, changes: readonly [string, string][]) => {
+            for (const [was, now] of changes) assert.deepEqual(cutFrom(top, was, now), ["h1 cut", "h2 cut", "h3 cut"], `${top}: ${was} → ${now}`);
+        };
+        const lowering: [string, string][] = [
+            ["every level open", "three open"], ["three open", "two open"], ["two open", "one open"], ["one open", "none open"],
+            ["every level open", "none open"], ["as declared", "none open"],
+        ];
+        // The lab's lines and a resource's lines declare themselves open: one level open folds them.
+        every("halls", [...lowering, ["as declared", "one open"]]);
+        every("pin_halls", lowering);
+        every("s_halls", [...lowering, ["as declared", "one open"]]);
+        every("d_halls", [["every level open", "two open"], ["every level open", "one open"], ["two open", "one open"]]);
+        // Collapse all over a chart that pins: its rows kept, every row above them, and nothing of the step beside it.
+        const pinned = fixture("pin_halls");
+        const held = rowsIn(pinned.series.walked(HALLS, hiding(), under(pinned.states.get("every level open")!)));
+        const cut = [...byEntry(held).values()].flatMap((rows) => {
+            const one = planNestedCut(rows, pinned.levels, pinned.states.get("every level open")!, pinned.states.get("none open")!);
+            return one.type === "cut" ? one.rows : [];
+        });
+        assert.deepEqual(idsOf(cut, "pin_presses"), idsOf(held, "pin_presses"), "every pinned chart's row");
+        assert.ok(idsOf(held, "pin_presses").length > 0 && idsOf(held, "pin_bays").length > 0);
+        assert.deepEqual(idsOf(cut, "pin_bays"), [], "the bays beside them");
+    });
+
+    test("made, `whole`: a row deriving from the rows beneath it held some and the new folds stand none — Collapse all over a line's runs rolling up its presses; a hall with no line cut", () => {
+        assert.deepEqual(cutFrom("d_halls", "one open", "none open"), ["h1 whole", "h2 whole", "h3 cut"]);
+        assert.deepEqual(cutFrom("d_halls", "every level open", "none open"), ["h1 whole", "h2 whole", "h3 cut"]);
+    });
+
+    test("made, `beneath`: a hall folded by hand while every level stood open opens as a level is folded — its lines' presses are not held; every other hall cut", () => {
+        assert.deepEqual(cutFrom("halls", "every level open, a hall folded by hand", "three open"), ["h1 beneath", "h2 cut", "h3 cut"]);
+        assert.deepEqual(cutFrom("halls", "every level open, a hall folded by hand", "none open"), ["h1 cut", "h2 cut", "h3 cut"], "Collapse all: it stays folded");
+    });
+
+    test("Open a level whose rows are all held: cut — the steps a folded press stood over; made, `beneath`, where a row the level opens stands over a series made only where it descends — a store's load and steps, a line's bays", () => {
+        assert.deepEqual(cutFrom("halls", "two open", "three open"), ["h1 cut", "h2 beneath", "h3 cut"], "Hall 2's store opens over its load and steps");
+        assert.deepEqual(cutFrom("pin_halls", "none open", "one open"), ["h1 beneath", "h2 beneath", "h3 cut"], "a line opens over its bays, whether or not it holds any");
+        // The bays hidden, every series beneath a line pins: opening a level holds every row it stands.
+        const pinned = fixture("pin_halls");
+        const levels = levelsOf(seamOf(PINNED, { hidden: ["pin_bays"] }));
+        for (const [was, now] of [["none open", "one open"], ["none open", "every level open"]] as const) {
+            assert.deepEqual(cutAll(`bays hidden, ${was} → ${now}`, pinned.series, levels, pinned.states.get(was)!, pinned.states.get(now)!, hiding("pin_bays")),
+                ["h1 cut", "h2 cut", "h3 cut"], `bays hidden: ${was} → ${now}`);
+        }
     });
 });

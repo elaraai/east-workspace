@@ -37,6 +37,7 @@ import {
     some,
     none,
     type option,
+    type ValueTypeOf,
 } from "@elaraai/east";
 import {
     DensityType,
@@ -97,7 +98,7 @@ import { PlanRootType } from "./ir.js";
 import { WINDOWLESS_AXES, axisKindOf, axisResolutionsOf } from "./builders.js";
 import { checkPlanNested, nestedPartOf, planNestedIndex, type PlanNestedIndex, type PlanNestedRead } from "./nested-checks.js";
 import { planNestedRestatement } from "./nested-patch.js";
-import { PlanNestedType, PlanWalkType, planNestedShaded, planNestedUses } from "./nested-read.js";
+import { PlanNestedLevelType, PlanNestedType, PlanWalkType, planNestedShaded, planNestedUses } from "./nested-read.js";
 import { pickRefusal, planSeriesTitles, planShown, type PlanShown } from "./pick.js";
 import { PlanCanDropType } from "./candidate.js";
 import {
@@ -733,36 +734,37 @@ function shownSeries(series: PlanSeriesInput, used: readonly string[], hidden: E
     });
 }
 
-/** Each series drawn at one depth beneath the top: the series whose rows its rows nest under, and the keys that leave it out. */
-const PlanLevelSeriesType = DictType(StringType, StructType({ under: StringType, chain: ArrayType(StringType) }));
+/** Each series drawn at one depth beneath the top: how it stands beneath the rows above, and the keys that leave it out. */
+const PlanLevelSeriesType = DictType(StringType, StructType({ level: PlanNestedLevelType, chain: ArrayType(StringType) }));
 
 /**
  * The series of each level a canvas's rows stand at beneath the top, as it shows them (#1847): `() → Array<Dict<String,
- * String>>`, for each depth from 1 down — as the walk counts it, the drawn rows above ({@link planSeriesDrawn}) — each
- * series whose rows stand there that the canvas does not leave out as it is called, by its key, with the key of the
- * series whose rows they nest under. A series is left out where what is hidden holds its key, or that of any series it
- * is nested in. What a canvas whose rows are made a level at a time counts and names the levels it can be open down to
- * by, before it holds the rows of any of them.
+ * Plan.Types.NestedLevel>>`, for each depth from 1 down — as the walk counts it, the drawn rows above
+ * ({@link planSeriesDrawn}) — each series whose rows stand there that the canvas does not leave out as it is called, by
+ * its key, with the key of the series whose rows they nest under and how the walk makes them beneath its rows: whole,
+ * and however folded. A series is left out where what is hidden holds its key, or that of any series it is nested in.
+ * What a canvas whose rows are made a level at a time counts and names the levels it can be open down to by, before it
+ * holds the rows of any of them, and what it cuts the rows it holds to new folds by.
  *
  * @param series - The `series` input: a list written in place, each series a builder's
  * @param hidden - The keys the canvas leaves out, read where it is written: the pick's state, or the list `hidden` gave;
  *   none where every series shows
  * @returns The function
  */
-function shownLevels(series: PlanSeriesInput, hidden: ExprType<PlanHiddenType> | undefined): ExprType<FunctionType<[], ArrayType<DictType<StringType, StringType>>>> {
+function shownLevels(series: PlanSeriesInput, hidden: ExprType<PlanHiddenType> | undefined): ExprType<FunctionType<[], ArrayType<DictType<StringType, PlanNestedLevelType>>>> {
     const drawn = planSeriesDrawn(series) ?? new Map<string, never>();
     const within = planSeriesWithin(series) ?? new Map<string, readonly string[]>();
-    // Each depth from 1: each series drawn there, the series it nests under, and the keys above it with its own.
-    const beneath: Map<string, { under: string; chain: string[] }>[] = [];
+    // Each depth from 1: each series drawn there, how it stands beneath the rows above, and the keys above it with its own.
+    const beneath: Map<string, { level: ValueTypeOf<PlanNestedLevelType>; chain: string[] }>[] = [];
     for (const [key, at] of drawn) {
         if (at.under === undefined) continue;
         while (beneath.length < at.depth) beneath.push(new Map());
-        beneath[at.depth - 1]!.set(key, { under: at.under, chain: [...(within.get(key) ?? []), key] });
+        beneath[at.depth - 1]!.set(key, { level: { under: at.under, whole: at.whole, pins: at.pins }, chain: [...(within.get(key) ?? []), key] });
     }
-    return East.function([], ArrayType(DictType(StringType, StringType)), ($) => {
+    return East.function([], ArrayType(DictType(StringType, PlanNestedLevelType)), ($) => {
         const off = $.let(hidden ?? East.value(new Set<string>(), PlanHiddenType), PlanHiddenType);
         const levels = $.const(beneath, ArrayType(PlanLevelSeriesType));
-        return levels.map((_$2, at) => at.filter((_$3, s) => s.chain.every((_$4, key) => off.has(key).not())).map((_$3, s) => s.under));
+        return levels.map((_$2, at) => at.filter((_$3, s) => s.chain.every((_$4, key) => off.has(key).not())).map((_$3, s) => s.level));
     });
 }
 

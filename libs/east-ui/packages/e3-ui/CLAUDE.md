@@ -214,7 +214,15 @@ its path or a series that can pin a row stands beneath it, and a row deriving
 from the rows beneath it with its whole subtree — and, for the toolbar's level
 stepper, the series drawn at each depth by the series each nests under
 (`lazy.levels`, `planSeriesDrawn`), so the canvas counts and names its levels
-from no row. A drafted row is read
+from no row. Each level says too how the walk makes its series beneath the
+rows of the one above — whole, beneath a row deriving from it, and beneath a
+row that does not descend, where a series that can pin a row stands among those
+made with it — read off the records the walk itself reads (`series.ts`'
+`derives` and `beneath`, through `derivesFrom` and `pinsIn`), so a page cuts the
+rows it holds of an entry to new folds by the walk's own rule
+(`nested-cut.ts`' `planNestedCut`): the same rows, or why the entry is made
+again. `test/plan/plan-nested-walk.spec.ts` holds the cut to the walk over
+every two fold states of each fixture. A drafted row is read
 whole; Save restates each listed collection's change by key
 (`src/plan/nested-patch.ts`). The Plan's
 `plan-nested` example (#1439, `planNestedAll` in

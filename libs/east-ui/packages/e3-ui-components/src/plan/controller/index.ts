@@ -152,7 +152,7 @@
  */
 
 import { ArrayType, DictType, StringType, equalFor, none, printFor, some, type ValueTypeOf } from "@elaraai/east";
-import { Plan } from "@elaraai/e3-ui/internal";
+import { Plan, PlanNestedLevelType } from "@elaraai/e3-ui/internal";
 import { getSomeorUndefined } from "@elaraai/east-ui-components";
 import type { PlanElementRefValue, PlanElementResolver } from "../context.js";
 import {
@@ -983,8 +983,9 @@ function depthIn(key: RowKey, parents: ReadonlyMap<RowKey, RowKey>): number {
 function levelsStood(standing: PlanStanding): number {
     return standing === false ? Number.POSITIVE_INFINITY : typeof standing === "number" ? standing : 0;
 }
-/** The series at each depth beneath the top, as the seam says it (`lazy.levels`, #1847): each by its key, with the series it nests under. */
-const BeneathType = ArrayType(DictType(StringType, StringType));
+/** The series at each depth beneath the top, as the seam says it (`lazy.levels`, #1847): each by its key, with the series it nests under
+ *  and how the walk makes it beneath that series' rows. */
+const BeneathType = ArrayType(DictType(StringType, PlanNestedLevelType));
 /** Whether two readings of the series at each depth beneath the top say the same. */
 const sameBeneath = equalFor(BeneathType);
 function hasCollapsedAncestor(key: RowKey, parents: ReadonlyMap<RowKey, RowKey>, collapsed: ReadonlySet<RowKey>): boolean {
@@ -1509,7 +1510,9 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         };
         // A depth holding parents is named by the series they belong to, the one the rows beneath it nest under; the last
         // by the series the rows beneath the deepest parents belong to.
-        const series = count === 0 ? [] : [...beneath.slice(0, count).map((at) => one(at.values())), one(beneath[count - 1]!.keys())];
+        const series = count === 0 ? [] : [
+            ...beneath.slice(0, count).map((at) => one([...at.values()].map((level) => level.under))), one(beneath[count - 1]!.keys()),
+        ];
         const said: PlanLevelNames = { count, series };
         nestedLevelsAt = { beneath, levels: said };
         return said;
