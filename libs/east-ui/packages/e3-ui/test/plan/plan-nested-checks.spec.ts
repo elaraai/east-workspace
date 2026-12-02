@@ -14,7 +14,7 @@
 
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { DictType, East, RecursiveType, SortedMap, StringType, StructType, compareFor, some, variant } from "@elaraai/east";
+import { ArrayType, DictType, East, RecursiveType, SortedMap, StringType, StructType, compareFor, some, variant } from "@elaraai/east";
 import { Slice, UIComponentType } from "@elaraai/east-ui";
 import * as e3 from "@elaraai/e3";
 import { Data, Plan, type PlanSeriesValue as BrandedSeries } from "@elaraai/e3-ui/internal";
@@ -104,6 +104,31 @@ describe("A Plan over paged rows, held to their nested series index as it is bui
     test("refuses a function that hands the row whole to a builtin, printing it: that reads every collection a page carries empty", () => {
         refusedBoth([Plan.series.span(Machine, { key: "presses", title: "Presses", label: (m) => East.print(m), runs: () => [] })], machines,
             'Plan: series "presses" reads "alarms" in a function (label), and its rows are paged — a page carries each row without its collections: ' +
+            "read the row's own fields in label");
+    });
+
+    test("walks a function that reads the path above its entry (#1831): admitted, and held to the index as any other", () => {
+        admittedBoth([Plan.series.group(ex.NestedLedger, {
+            key: "ledgers", title: "Ledgers", label: (l) => l.name,
+            children: Plan.children("measures", [Plan.series.heat(ex.NestedMeasure, {
+                key: "readings", title: "Readings", label: (m, _id, above) => East.str`${above.get(0n)} ${m.name}`,
+                collapsed: (_m, _id, above) => above.size().equal(1n),
+                cells: Plan.heatCells(Plan.values("readings", (v) => ({ value: some(v) }))),
+            })]),
+        })], ledgers);
+        // East functions given as they are: one of the row and its key called with them alone, one taking the path handed it.
+        admittedBoth([Plan.series.group(ex.NestedLedger, {
+            key: "ledgers", title: "Ledgers", label: East.function([ex.NestedLedger, StringType], StringType, (_$, l) => l.name),
+            children: Plan.children("measures", [Plan.series.heat(ex.NestedMeasure, {
+                key: "readings", title: "Readings",
+                label: East.function([ex.NestedMeasure, StringType, ArrayType(StringType)], StringType, (_$, m, _id, above) => East.str`${above.get(0n)} ${m.name}`),
+                cells: Plan.heatCells(Plan.values("readings", (v) => ({ value: some(v) }))),
+            })]),
+        })], ledgers);
+        refusedBoth([Plan.series.span(Machine, {
+            key: "presses", title: "Presses", label: (m, _id, above) => East.str`${above.stringJoin("/")} ${East.print(m.jobs.size())}`, runs: () => [],
+        })], machines,
+        'Plan: series "presses" reads "jobs" in a function (label), and its rows are paged — a page carries each row without its collections: ' +
             "read the row's own fields in label");
     });
 

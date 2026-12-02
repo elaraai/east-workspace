@@ -28,6 +28,7 @@ import {
     hexCellClassName,
     lineClassName,
     markerToneClass,
+    motionOptions,
     resolveTile,
     type MapAreaValue,
     type MapValue,
@@ -48,6 +49,8 @@ function iconGlyph(name: string): string {
 /** Props for the lazy Leaflet engine. */
 export interface MapEngineProps {
     value: MapValue;
+    /** Whether the viewer asks for less motion: the map is made with Leaflet's own animations off. */
+    reducedMotion: boolean;
     containerClassName?: string;
     onAreaClickFn?: ((key: string) => void) | undefined;
     onMarkerClickFn?: ((key: string) => void) | undefined;
@@ -73,6 +76,7 @@ function areaRings(area: MapAreaValue): LatLng[][] {
 
 export default function MapEngine({
     value,
+    reducedMotion,
     containerClassName,
     onAreaClickFn,
     onMarkerClickFn,
@@ -104,6 +108,7 @@ export default function MapEngine({
             maxZoom: value.maxZoom.type === "some" ? Number(value.maxZoom.value) : undefined,
             scrollWheelZoom: getSomeorUndefined(value.scrollWheelZoom) ?? true,
             attributionControl: true,
+            ...motionOptions(reducedMotion),
         });
         mapRef.current = map;
 

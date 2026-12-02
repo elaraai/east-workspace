@@ -48,7 +48,15 @@ again reserving 2.6 GB` for a piece a rack stopped to keep its host from
 running out, as a local run's guard stops one, and ends
 with `Rack summary: 1 task and 12 units on <rack> · 0 waited for capacity · 0
 ran again · 1 transfer retried · 0 ran locally` (each task or unit once,
-though it was leased again). On a rack that admits by
+though it was leased again). A rack run also keeps
+`rack/placement/<workspace>.beast2` in the repository: where each of its tasks
+is (on a rack, queued for one, or run here after one), the racks' free cores
+and its summary so far, rewritten whole as its work is placed (at most twice a
+second) and written final at its end. `e3-ui` on the same local repository
+reads it, and draws a `RACK` line and where each task runs on the workspace's
+dashboard. It is no state: the workspace's next rack run rewrites it, a run
+without a rack writes none, a record whose run was killed is not drawn, and a run's
+first write removes what a killed writer of the same record left staged. On a rack that admits by
 its resources a split task's pieces are queued together, booked by what each
 reserves, and the rack's guard keeps them from running its host out of memory;
 a first run's piece reserves e3's estimate, as a local run does, so it is as
@@ -218,11 +226,13 @@ sessions of the same canonical repository and e3 release.
 
 | Signature | Description | Example |
 | --- | --- | --- |
-| `openRackRunner({ repoPath, workspace, storage, label, budget?, settings?, policy?, rackOnly?, selected?, unreachableWaitMs?, onPlacement?, onEnvironment? })` | Opens a runner/session; preserve the caller's existing budget and process settings, use `rackSlots` to extend orchestrator width, and close in `finally`. The runner's `runDetached` leases a call (`{ functionName }` names it) for the time its spec's limits give it; `rackCallTimeoutMs(policy, name)` is the time a `fn:<name>` rule gives a call, or null. `selected` takes every task and call to a rack whatever the policy's rules and `enabled` say, as `e3 run`/`e3 call --rack` do. Under `rackOnly`, work waits `unreachableWaitMs` (two minutes) for an unhealthy rack before it runs locally. `onPlacement` is told where each task, unit or call runs; `onEnvironment` that an environment's layers are being built for a rack, and what the build came to; `unattached` says why no session opened. | `const rack = await openRackRunner({ repoPath, workspace: 'dev', storage, label: 'run', budget });` |
+| `openRackRunner({ repoPath, workspace, storage, label, budget?, settings?, policy?, rackOnly?, selected?, unreachableWaitMs?, onPlacement?, onEnvironment? })` | Opens a runner/session; preserve the caller's existing budget and process settings, use `rackSlots` to extend orchestrator width, and close in `finally`. The runner's `runDetached` leases a call (`{ functionName }` names it) for the time its spec's limits give it; `rackCallTimeoutMs(policy, name)` is the time a `fn:<name>` rule gives a call, or null. `selected` takes every task and call to a rack whatever the policy's rules and `enabled` say, as `e3 run`/`e3 call --rack` do. Under `rackOnly`, work waits `unreachableWaitMs` (two minutes) for an unhealthy rack before it runs locally. `onPlacement` is told where each task, unit or call runs; `onEnvironment` that an environment's layers are being built for a rack, and what the build came to; `unattached` says why no session opened. `record(runId)`, once a dataflow run has started, keeps its placement record in `rack/placement/<workspace>.beast2` until `close()`, which writes it final. | `const rack = await openRackRunner({ repoPath, workspace: 'dev', storage, label: 'run', budget });` |
 | `createDataflowRunnerFactory(options?)` | Pass to `createServer({ dataflowRunner })`; one session per API dataflow, using the server's shared budget. Explicit server opt-in overrides policy.enabled; rules still apply. | `const server = await createServer({ reposDir: './repos', dataflowRunner: createDataflowRunnerFactory() });` |
 
 The API server's optional rack package is needed only for
 `e3-api-server --repos ./repos --rack`. Portable handlers receive a runner
 factory and do not import hub code. `tools` and `image` environments on a
 rack, a local API server's calls on a rack, split calls on a rack, automatic
-reconnect after hub restart and embedded UI integration are deferred.
+reconnect after hub restart, and where the work of a server's rack run is
+placed (`e3-api-server --rack`, or a remote server) in `e3-ui`, are deferred;
+`e3-ui` shows where a local `e3 dataflow run`'s work is placed.
