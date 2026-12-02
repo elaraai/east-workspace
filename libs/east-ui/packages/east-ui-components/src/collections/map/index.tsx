@@ -25,6 +25,7 @@ import { Map } from "@elaraai/east-ui/internal";
 import { alignToFlex, type MapValue } from "./leaflet-setup";
 import type { MapEngineProps } from "./engine";
 import { useContainerBelow } from "../../contracts/adaptive.js";
+import { usePrefersReducedMotion } from "../../contracts/reduced-motion.js";
 
 /**
  * Compact hosts: an interactive overlay (legend / nav panel) starts
@@ -112,11 +113,14 @@ export const EastChakraMap = memo(function EastChakraMap({ value, storageKey }: 
 
     // The Leaflet engine applies the basemap + zoom clamps + interaction config
     // imperatively on mount; remount it when any of that config identity changes
-    // so a reactive value swap (e.g. a new basemap) actually re-applies.
+    // so a reactive value swap (e.g. a new basemap) actually re-applies. Whether
+    // the viewer asks for less motion is such config: Leaflet takes its own
+    // animations' settings only as a map is made.
     // Compact hosts: interactive overlays (legend / nav panels) start
     // collapsed so the phone-sized map stays visible.
     const rootRef = useRef<HTMLDivElement | null>(null);
     const compact = useContainerBelow(rootRef, 480);
+    const reducedMotion = usePrefersReducedMotion();
 
     const engineKey = useMemo(() => {
         const tilesKey = value.tiles.type === "carto"
@@ -130,8 +134,9 @@ export const EastChakraMap = memo(function EastChakraMap({ value, storageKey }: 
             String(getSomeorUndefined(value.scrollWheelZoom) ?? true),
             String(getSomeorUndefined(value.attributionPrefix) ?? false),
             fit !== undefined ? fit.type : "",
+            reducedMotion ? "still" : "",
         ].join("|");
-    }, [value.tiles, value.minZoom, value.maxZoom, value.scrollWheelZoom, value.attributionPrefix, value.fitBounds]);
+    }, [value.tiles, value.minZoom, value.maxZoom, value.scrollWheelZoom, value.attributionPrefix, value.fitBounds, reducedMotion]);
 
     return (
         <Box ref={rootRef} css={styles.root} {...(heightStyle !== undefined ? { style: heightStyle } : {})}>
@@ -139,6 +144,7 @@ export const EastChakraMap = memo(function EastChakraMap({ value, storageKey }: 
                 <MapEngine
                     key={engineKey}
                     value={value}
+                    reducedMotion={reducedMotion}
                     containerClassName="elara-map-canvas"
                     onAreaClickFn={onAreaClickFn}
                     onMarkerClickFn={onMarkerClickFn}

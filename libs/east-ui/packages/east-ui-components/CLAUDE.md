@@ -75,6 +75,26 @@ in the page, and before it is called finished it is screenshotted and the
 screenshots read (see [`../../CLAUDE.md`](../../CLAUDE.md) › Canonical design
 source).
 
+**Reduce Motion.** Under `prefers-reduced-motion: reduce`,
+`theme/global-css.ts` gives every element no transition at all
+(`transition-duration: 0s`, `transition-delay: 0s`) and runs a keyframe
+animation to its end at once, after its own delay. Never a short duration in
+place of none: `transition-property` is `all` on every element that names
+none, so any duration above zero makes a transition of each place a renderer
+writes inline — a row window's `translateY`, a bar's `left` — and iOS applies
+it a rendering update late, drawing a scrolled list's rows where their window
+had stood until the scroll rests (found on an iPad, 1 Dec 2026). A delay
+makes a transition by itself, its value held and then put where it goes, so
+there is none either. Chromium draws so short a transition at once, so no
+test here sees the fault itself; it does make the transition, and sends its
+events: the showcase's `reduced-motion.spec.ts` holds that a change of an
+element's place starts none, whatever the element asks for itself, and
+`theme/reduced-motion.test.ts` the rule's values. What waits on a
+transition's end is told of the viewer's choice itself, since no end
+arrives: the Map makes its Leaflet map with Leaflet's own animations off
+(`collections/map/leaflet-setup.ts`' `motionOptions`), or a zoom would end
+only by Leaflet's 250 ms timer, a second press in that time dropped.
+
 **Palette (#1091).** Brand is the default `colorPalette`.
 `theme/global-css.ts` sets it on `html`, where Chakra sets its own `gray`.
 A renderer passes `colorPalette` only when the East style names one, so a
