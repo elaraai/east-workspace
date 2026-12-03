@@ -1035,9 +1035,10 @@ export function usePlanCanvas({
     const findsRows = useMemo(
         () => (searchRecords && data.rows.type !== "inline" ? planPart(slices, ROWS_SOURCE) : undefined),
         [searchRecords, data.rows.type, slices]);
-    // Search events alongside rows when Search Records is on (except on `data`-paged Plans without a slice `rows` source,
-    // which keep `controller.search`'s direct `seekSearch`, #1199, #1904).
-    const findsEvents = searchRecords && (findsRows !== undefined || !seekable);
+    // Search events alongside rows whenever Search Records is active over the Plan's slice `rows` source (`findsRows !== undefined`):
+    // inline-rows Plans keep their existing toolbar without adding Search Records, and `data`-paged Plans without a slice
+    // `rows` source keep `controller.search`'s direct `seekSearch` (#1199, #1885, #1904).
+    const findsEvents = findsRows !== undefined;
     // The keys the `rows` source holds its rows by, where it gives the canvas its rows (east-workspace#1696): what Search
     // Records reads a key typed into it at and orders the keys it finds by, and what its hidden pick reads a row's id at.
     const rowsKeys = useMemo(() => (findsRows === undefined ? undefined : planRowKeys(hostData.rowsKeyType)), [findsRows, hostData.rowsKeyType]);

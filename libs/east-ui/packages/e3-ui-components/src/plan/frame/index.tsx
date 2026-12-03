@@ -648,12 +648,12 @@ function PlanPayloadFrame({ value, storageKey }: EastChakraPlanPayloadProps) {
     const nouns = useMemo(() => new Map(Object.entries(planNouns(value.events, value.library, rowsWord, locale))),
         [value.events, value.library, rowsWord, locale]);
     const said = useCallback((name: string): KeyVisibilityWords => ({ changed: m.narrowingChanged({ name }), failed: m.narrowingFailed({ name }) }), [m]);
-    // Match `usePlanCanvas`'s `findsEvents` guard so `data`-paged Plans without a slice `rows` source keep zero event subscriptions.
+    // Match `usePlanCanvas`'s `findsEvents` guard: only mount event hidden picks when Search Records is on AND the Plan
+    // has a slice `rows` source (`findsRows !== undefined`), keeping inline-rows and `data`-paged Plans zero-read (#1885, #1904).
     const eventHiddenSources = useMemo(() => {
         if (!value.settings.searchRecords) return NO_HIDDEN_SOURCES;
         const hasRowsPart = value.plan.rows.type !== "inline" && planPart(planSlices(value.plan), ROWS_SOURCE) !== undefined;
-        const seekableWithoutRowsPart = !hasRowsPart && value.plan.rows.type !== "inline" && value.plan.rows.value.seek.type === "some";
-        if (seekableWithoutRowsPart) return NO_HIDDEN_SOURCES;
+        if (!hasRowsPart) return NO_HIDDEN_SOURCES;
         return planEventHiddenSources(value.events, planEventParts(chrome, value.events), planWindowParts(chrome, value.plan.axis.type, PLAN_ROW_SOURCES));
     }, [value.settings.searchRecords, value.plan, value.events, chrome]);
     return (

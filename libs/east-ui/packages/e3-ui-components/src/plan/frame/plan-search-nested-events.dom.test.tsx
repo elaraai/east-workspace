@@ -249,12 +249,36 @@ const SimpleEvent = StructType({
     title: StringType,
     state: EventStateType,
 });
+const SimpleGroupRow = StructType({
+    name: StringType,
+    machines: DictType(StringType, StructType({ name: StringType })),
+});
+const MachineKeyType = StructType({ machine: StringType });
+const groupMachines = East.function([StringType, SimpleGroupRow], SetType(MachineKeyType), ($, _k, g) => {
+    const keys = $.let(new Set([]), SetType(MachineKeyType));
+    $.for(g.machines, ($2, _m, code) => { $2(keys.tryInsert({ machine: code })); });
+    return keys;
+});
+const simpleGroupRowsRecord = e3.record("plan_search_simple_groups", DictType(StringType, SimpleGroupRow), {
+    initial: new Map([
+        ["G1", { name: "Group 1", machines: new Map([["M1", { name: "Machine 1" }], ["M2", { name: "Machine 2" }]]) }],
+    ]),
+    indexes: (index) => ({
+        simple_groups_by_name: index.on(["name"]),
+        simple_groups_by_machine: index.keys(groupMachines),
+    }),
+    mutations: (mutation) => ({ patch: mutation.patch() }),
+});
 const inlineEventsRecord = e3.record("plan_search_inline_events", DictType(StringType, SimpleEvent), {
     initial: new Map([
         ["EV-1", { resource: "M1", start: NEAR_START, end: NEAR_END, title: "Setup", state: variant("confirmed", null) }],
         ["EV-2", { resource: "M2", start: FAR_START, end: FAR_END, title: "Calibration", state: variant("confirmed", null) }],
     ]),
-    indexes: (index) => ({ inline_events_by_time: index.interval({ from: "start", to: "end" }) }),
+    indexes: (index) => ({
+        inline_events_by_time: index.interval({ from: "start", to: "end" }),
+        inline_events_by_resource_week: index.flatSeries({ key: "resource", from: "start", to: "end", tile: "week" }),
+        inline_events_by_resource_month: index.summary({ key: "resource", from: "start", to: "end", tile: "month" }),
+    }),
     mutations: (mutation) => ({ patch: mutation.patch() }),
 });
 
@@ -312,7 +336,7 @@ const copyBackedJobs = e3.record("plan_search_copy_jobs", NestJobs, {
 });
 
 const h = planHarness({
-    "plan/search-nested-events": { searchNestRows, searchNestJobs, copyBackedJobs, inlineEventsRecord, noStandingJobs },
+    "plan/search-nested-events": { searchNestRows, searchNestJobs, copyBackedJobs, simpleGroupRowsRecord, inlineEventsRecord, noStandingJobs },
 });
 
 const NEST_SLICE_KEY = "spec.searchNested";
@@ -487,13 +511,61 @@ const copyBackedNestedPlan = {
     }))),
 };
 
+const stepPickEventsOnPagedRowsPlan = {
+    fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
+        const events = $.let(Record.bind(inlineEventsRecord));
+        const entries = $.let(Data.bindPaged(inlineEventsRecord));
+        const slice = $.let(Slice.bindRecords("spec.searchStepPickEvents", {
+            rows: {
+                source: Data.bindPaged(simpleGroupRowsRecord, {
+                    indexes: ["simple_groups_by_name", "simple_groups_by_machine"],
+                }),
+                label: "Groups",
+                fields: { name: { label: "Group" }, machine: { label: "Machine" } },
+                search: ["name", "machine"],
+            },
+            work: {
+                source: Data.bindPaged(inlineEventsRecord, {
+                    indexes: ["inline_events_by_time", "inline_events_by_resource_week", "inline_events_by_resource_month"],
+                }),
+                label: "Work",
+                range: "start",
+                fields: { start: { label: "Dates" } },
+                search: [],
+            },
+        }));
+        const axis = $.const(Plan.axis({
+            window: { min: D1, max: D2 },
+            resolution: "day",
+            resolutions: ["day", "week"],
+        }));
+        return Plan({
+            id: "search-step-pick-events",
+            axis,
+            slice: { slice },
+            inspector: true,
+            series: [Plan.series.group(SimpleGroupRow, {
+                key: "groups", title: "Groups", label: (g) => g.name, collapsed: true,
+                children: Plan.children("machines", [Plan.series.resources(StructType({ name: StringType }), {
+                    key: "machines", title: "Machines", label: (m) => m.name,
+                })]),
+            })],
+            events: {
+                work: Schedule.events(events, {
+                    name: "Work", icon: "wrench", draw: "span", title: "title", start: "start", end: "end",
+                    state: "state", entries, resource: { field: "resource", of: "machines" },
+                }),
+            },
+        });
+    }))),
+};
+
 const inlineEventsPlan = {
     fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
         const events = $.let(Record.bind(inlineEventsRecord));
-        const GroupRow = StructType({ name: StringType, machines: DictType(StringType, StructType({ name: StringType })) });
         const data = $.const(new Map([
             ["G1", { name: "Group 1", machines: new Map([["M1", { name: "Machine 1" }], ["M2", { name: "Machine 2" }]]) }],
-        ]), DictType(StringType, GroupRow));
+        ]), DictType(StringType, SimpleGroupRow));
         const axis = $.const(Plan.axis({
             window: { min: D1, max: D2 },
             resolution: "day",
@@ -504,7 +576,7 @@ const inlineEventsPlan = {
             axis,
             data,
             inspector: true,
-            series: [Plan.series.group(GroupRow, {
+            series: [Plan.series.group(SimpleGroupRow, {
                 key: "groups", title: "Groups", label: (g) => g.name, collapsed: true,
                 children: Plan.children("machines", [Plan.series.resources(StructType({ name: StringType }), {
                     key: "machines", title: "Machines", label: (m) => m.name,
@@ -708,8 +780,8 @@ describe("Plan Search Records for nested rows and events (#1904)", () => {
         await waitFor(() => expect(hasRow(c, "Print")).toBe(true), { timeout: 10_000 });
     });
 
-    test("inline Plan with read-whole events preserves focus on step and shifts window, unfolds parent, and selects on pick", async () => {
-        const { container: c } = await h.mount(inlineEventsPlan);
+    test("paged rows Plan with events preserves focus on step and shifts window, unfolds parent, and selects on pick", async () => {
+        const { container: c } = await h.mount(stepPickEventsOnPagedRowsPlan);
         await settle();
         await waitFor(() => expect(hasRow(c, "Group 1")).toBe(true), { timeout: 10_000 });
         expect(hasRow(c, "Machine 2")).toBe(false);
@@ -734,6 +806,13 @@ describe("Plan Search Records for nested rows and events (#1904)", () => {
         await settle();
         await waitFor(() => expect((c.textContent ?? "").includes("Calibration")).toBe(true), { timeout: 10_000 });
         await waitFor(() => expect(document.activeElement?.closest("[role='row']")?.textContent ?? "").toContain("Machine 2"), { timeout: 10_000 });
+    });
+
+    test("inline-rows Plan without a slice rows source keeps its existing toolbar without mounting Search Records", async () => {
+        const { container: c } = await h.mount(inlineEventsPlan);
+        await settle();
+        await waitFor(() => expect(hasRow(c, "Group 1")).toBe(true), { timeout: 10_000 });
+        expect(box(c)).toBeNull();
     });
 
     test("copy-backed event kind (#1725) waits for async entry read, resolves standingFields via entryType, shifts window, and unfolds step row", async () => {
