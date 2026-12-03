@@ -68,6 +68,8 @@ export interface SnapGridMessages extends EditingMessages {
     announceRows: (p: { label: string; n: number; rows: string }) => string;
     /** Where a drag rests beside a tile — `beside Revenue trend, row 2`. */
     besideTile: (p: { label: string; row: string }) => string;
+    /** Where a drag rests under a tile, stacking beside adjacent visuals (#1868) — `under Combo chart, row 2`. */
+    underTile: (p: { label: string; row: string }) => string;
     /** Where a drag rests at a row's end — `at the end of row 2`. */
     rowEnd: (p: { row: string }) => string;
     /** Where a drag rests between rows — `a new row 3`. */
@@ -193,6 +195,7 @@ export const snapGridMessages: SnapGridMessages = {
     tileNameReach: ({ label, span, row, last }) => `${label}, span ${span}, rows ${row} to ${last}`,
     announceRows: ({ label, n, rows }) => `${label}, ${rows} ${n === 1 ? "row" : "rows"}`,
     besideTile: ({ label, row }) => `beside ${label}, row ${row}`,
+    underTile: ({ label, row }) => `under ${label}, row ${row}`,
     rowEnd: ({ row }) => `at the end of row ${row}`,
     newRow: ({ row }) => `a new row ${row}`,
     announceSelected: ({ label }) => `Selected ${label}`,

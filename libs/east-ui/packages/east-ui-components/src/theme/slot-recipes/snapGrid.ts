@@ -151,7 +151,7 @@ export const snapGridSlotRecipe = defineSlotRecipe({
         "selectionBar", "selectionIcon", "selectionName", "selectionMeta", "selectionEmpty", "selectionHint", "pageHead",
         "chip", "saved", "readout", "divider",
         "viewport", "canvas", "ruler", "rulerMark", "bands", "band", "rows", "gap", "gapLine",
-        "tile", "frame", "handle", "tileBadge", "tileBar", "tileAction", "insertBefore", "insertAfter", "rule", "badge", "edgeBefore", "edgeAfter", "guide",
+        "tile", "frame", "handle", "tileBadge", "tileBar", "tileAction", "insertBefore", "insertAfter", "rule", "badge", "edgeBefore", "edgeAfter", "stackLine", "guide",
         "endZone", "endZoneBox", "endZoneRest", "endZoneDragging", "endZoneTarget", "ghost",
         "run", "runCell", "runTile", "runFrame", "runGap", "runInsertBefore", "runInsertAfter",
     ],
@@ -571,6 +571,17 @@ export const snapGridSlotRecipe = defineSlotRecipe({
             height: "{spacing.5}",
             [`${TAKEN}[data-snap-grid-drop='after'] > &`]: { display: "flex" },
         },
+        // A drop under a tile beside adjacent spanning visual(s) (#1868): sits directly below the target tile(s) across the
+        // columns the new sub-row will occupy.
+        stackLine: {
+            ...INDICATOR,
+            left: "var(--snap-grid-stack-left, 0px)",
+            width: "var(--snap-grid-stack-width, 100%)",
+            top: "var(--snap-grid-stack-top, 100%)",
+            marginTop: "-4px",
+            height: "{spacing.5}",
+            [`${TAKEN}[data-snap-grid-drop='stack'] > &`]: { display: "flex" },
+        },
         guide: {
             position: "absolute",
             left: "-8px",
@@ -682,7 +693,7 @@ export const snapGridSlotRecipe = defineSlotRecipe({
             gridColumn: "var(--snap-grid-column) / span var(--snap-grid-columns)",
             gridRow: "var(--snap-grid-line) / span var(--snap-grid-lines)",
             "&[data-snap-grid-reach]": { alignSelf: "stretch", contain: "size" },
-            "[data-snap-grid-run][data-dragging] > &": { pointerEvents: "none" },
+            "[data-snap-grid-run][data-snap-grid-dragging] > &": { pointerEvents: "none" },
         },
         // A row of a run on the canvas, merged over `row`: the drop cell its tiles stand over, across the 12 columns and
         // down the row's lines, drawn before them.

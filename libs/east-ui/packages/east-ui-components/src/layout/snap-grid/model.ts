@@ -41,6 +41,10 @@ export const HEIGHT_SNAP = 16;
 export const MAX_HEIGHT = 960;
 /** A row's top and bottom bands, where a drop makes a new row — at most this many px, and a quarter of the row. */
 export const EDGE_BAND = 28;
+/** Minimum height difference (px) before one tile in a row counts as taller than another for stack-under drops. */
+const STACK_TALLER_PX = 8;
+/** Horizontal slack (px) around a tile's box so column gaps resolve cleanly to the neighbouring tile when stacking. */
+const STACK_GAP_SLACK = 8;
 /**
  * Under this width, in px, the grid lays the page out as a phone shows it:
  * every tile the full width, stacked in reading order — the `snapGrid`
@@ -99,12 +103,15 @@ export function rowsOf(tiles: readonly SnapGridTile[]): SnapGridRowModel[] {
 
 /**
  * Where a drag lands: beside a tile — row `row`, before its tile at `pos`
- * (`pos` its tile count for the row's end) — or in a new row at gap `at`
- * (`0` above the first row, the row count below the last).
+ * (`pos` its tile count for the row's end) — in a new full-width row at gap
+ * `at` (`0` above the first row, the row count below the last), or stacked in
+ * a new sub-row directly under `target` in row `row` with `beside` (and any
+ * tiles reaching `row` from above) spanning down beside it (#1868).
  */
 export type SnapGridDrop =
     | { kind: "join"; row: number; pos: number }
-    | { kind: "gap"; at: number };
+    | { kind: "gap"; at: number }
+    | { kind: "stack"; row: number; beside: readonly string[]; target: string };
 
 /** What a drop comes to, for what is dragged: a place, no move at all, or a row with no room. */
 export type SnapGridLanding =
@@ -129,6 +136,25 @@ export function landingOf(rows: readonly SnapGridRowModel[], drop: SnapGridDrop,
         const j = moving === undefined ? -1 : row.tiles.findIndex((t) => t.key === moving);
         if (j >= 0) return drop.pos === j || drop.pos === j + 1 ? { kind: "noop" } : { kind: "place", drop };
         return fullRow(rows, drop.row, moving) ? { kind: "full" } : { kind: "place", drop };
+    }
+    if (drop.kind === "stack") {
+        const row = rows[drop.row];
+        if (row === undefined) return { kind: "noop" };
+        if (drop.target === moving || !row.tiles.some((t) => t.key === drop.target)) return { kind: "noop" };
+        const all = rows.flatMap((r) => r.tiles);
+        const counted = moving === undefined ? all : all.map((t) => (t.key === moving ? { ...t, through: undefined } : t));
+        const reach = reachOf(counted);
+        if ((reach.get(drop.target) ?? drop.row) > drop.row) return { kind: "noop" };
+        const room = roomsOf(all, moving)[drop.row] ?? SNAP_GRID_COLUMNS;
+        const reachingAbove = SNAP_GRID_COLUMNS - room;
+        const besideSet = new Set(drop.beside);
+        const besideTiles = row.tiles.filter((t) =>
+            t.key !== moving && t.key !== drop.target
+            && (besideSet.has(t.key) || (reach.get(t.key) ?? drop.row) > drop.row));
+        if (besideTiles.length === 0 && reachingAbove === 0) return { kind: "noop" };
+        const besideSpan = besideTiles.reduce((sum, t) => sum + spanHeld(t.span), 0);
+        if (reachingAbove + besideSpan > REACH_ROOM) return { kind: "full" };
+        return { kind: "place", drop };
     }
     if (moving !== undefined) {
         const r = rows.findIndex((row) => row.tiles.some((t) => t.key === moving));
@@ -289,6 +315,40 @@ export function placeTile(tiles: readonly SnapGridTile[], tile: SnapGridTile, dr
         writes.set(tile.id, write);
         return { order, writes, placed: [tile.id] };
     }
+    if (drop.kind === "stack") {
+        const sourceRow = rows[drop.row]!;
+        const alone = rows.some((r) => r.key === tile.row && r.tiles.length === 1 && r.tiles[0]!.id === tile.id)
+            && tile.row !== sourceRow.key
+            && !tiles.some((t) => t.id !== tile.id && t.through === tile.row);
+        const rowKey = alone ? tile.row : newRowKey(tiles);
+        // Place immediately after the last remaining tile of `sourceRow` so the new sub-row sits at `drop.row + 1`.
+        const afterSource = sourceRow.tiles.filter((t) => t.id !== tile.id);
+        insert(undefined, afterSource[afterSource.length - 1]?.id);
+        const counted = tiles.map((t) => (t.id === tile.id ? { ...t, through: undefined } : t));
+        const index = rowIndexOf(counted);
+        const reach = reachOf(counted);
+        const besideSet = new Set(drop.beside);
+        let heldByReaching = 0;
+        for (const other of counted) {
+            if (other.id === tile.id) continue;
+            const own = index.get(other.row)!;
+            const last = reach.get(other.key) ?? own;
+            if (own < drop.row && last >= drop.row) {
+                heldByReaching += spanHeld(other.span);
+                if (last === drop.row) writes.set(other.id, { ...writes.get(other.id), through: rowKey });
+            } else if (own === drop.row && (besideSet.has(other.key) || last > drop.row)) {
+                heldByReaching += spanHeld(other.span);
+                if (last === drop.row) writes.set(other.id, { ...writes.get(other.id), through: rowKey });
+            }
+        }
+        const room = Math.max(MIN_SPAN, SNAP_GRID_COLUMNS - heldByReaching);
+        writes.set(tile.id, {
+            ...(tile.row !== rowKey ? { row: rowKey } : {}),
+            ...(tile.through !== undefined ? { through: null } : {}),
+            ...(tile.span > room ? { span: room } : {}),
+        });
+        return { order, writes, placed: [tile.id] };
+    }
     // A new row: the tile keeps a row key of its own when it had one alone and
     // no other tile reaches it, and takes a fresh one otherwise.
     const alone = rows.some((r) => r.key === tile.row && r.tiles.length === 1 && r.tiles[0]!.id === tile.id)
@@ -388,9 +448,109 @@ export interface SnapGridBox {
     height: number;
 }
 
+/** Context needed by {@link dropAt} to detect a `stack` drop under a tile beside adjacent visuals (#1868). */
+export interface SnapGridStackContext {
+    /** Every tile of the canvas, in reading order. */
+    readonly all: readonly SnapGridTile[];
+    /** The row's own tiles, in the same order as `tiles` boxes. */
+    readonly rowTiles: readonly SnapGridTile[];
+    /** The key of the tile being moved; `undefined` for a dropped card. */
+    readonly moving: string | undefined;
+}
+
+/**
+ * Whether `(x, y)` rests in a tile's stack-under zone — its bottom band, or the
+ * empty space beneath a shorter tile beside a taller sibling — with at least
+ * one adjacent visual spanning beside the new sub-row (#1868).
+ */
+function stackAt(
+    row: number,
+    box: SnapGridBox,
+    tiles: readonly SnapGridBox[],
+    x: number,
+    y: number,
+    ctx: SnapGridStackContext,
+): Extract<SnapGridDrop, { kind: "stack" }> | undefined {
+    const { all, rowTiles, moving } = ctx;
+    if (rowTiles.length === 0 || rowTiles.length !== tiles.length) return undefined;
+    // Only single-line rows support stack-under (wrapped hand-authored rows already occupy multiple lines).
+    const room = roomsOf(all, moving)[row] ?? SNAP_GRID_COLUMNS;
+    const rowSpan = rowTiles.reduce((sum, t) => sum + spanHeld(t.span), 0);
+    if (rowSpan > room) return undefined;
+    const reachingAbove = SNAP_GRID_COLUMNS - room;
+
+    const items = rowTiles.map((t, i) => {
+        const b = tiles[i]!;
+        const top = Math.max(box.top, b.top);
+        const bottom = Math.min(box.top + box.height, b.top + b.height);
+        return { tile: t, box: b, top, bottom, height: Math.max(0, bottom - top) };
+    });
+    const measured = items.filter((it) => it.box.height > 0);
+    if (measured.length === 0) return undefined;
+    const rowTop = Math.min(...measured.map((it) => it.top));
+    const rowBottom = Math.max(...measured.map((it) => it.bottom));
+    const rowBand = Math.min(EDGE_BAND, Math.max(0, rowBottom - rowTop) / 4);
+    if (y < rowTop + rowBand) return undefined;
+
+    // Match the tile whose horizontal span contains `x` (allowing half-gap slack for column gaps).
+    let targetIdx = items.findIndex((it) => x >= it.box.left && x <= it.box.left + it.box.width);
+    if (targetIdx < 0) {
+        let bestDist = STACK_GAP_SLACK;
+        for (let i = 0; i < items.length; i++) {
+            const b = items[i]!.box;
+            const dist = x < b.left ? b.left - x : x > b.left + b.width ? x - (b.left + b.width) : 0;
+            if (dist <= bestDist) { bestDist = dist; targetIdx = i; }
+        }
+    }
+    if (targetIdx < 0) return undefined;
+    const counted = moving === undefined ? all : all.map((t) => (t.key === moving ? { ...t, through: undefined } : t));
+    const reach = reachOf(counted);
+    const isReachingPast = (key: string): boolean => (reach.get(key) ?? row) > row;
+
+    const target = items[targetIdx]!;
+    if (target.tile.key === moving || target.box.height <= 0 || isReachingPast(target.tile.key)) return undefined;
+
+    const siblings = items.filter((it) => it.tile.key !== target.tile.key && it.tile.key !== moving);
+    if (siblings.length === 0 && reachingAbove === 0) return undefined;
+
+    const targetBand = Math.min(EDGE_BAND, target.height / 4);
+    if (y <= target.bottom - targetBand) return undefined;
+
+    // Siblings strictly taller than the target tile (including any already reaching past this row).
+    const taller = siblings.filter((s) => isReachingPast(s.tile.key) || s.bottom > target.bottom + STACK_TALLER_PX);
+    // If the target itself is strictly taller than every sibling, dropping at its bottom makes a full-width row below.
+    const hasShorterSibling = siblings.some((s) => !isReachingPast(s.tile.key) && target.bottom > s.bottom + STACK_TALLER_PX);
+    if (taller.length === 0 && hasShorterSibling) return undefined;
+
+    // Every sibling already reaching past this row, and every sibling left of `target`, spans down so `layoutRun` places
+    // the new sub-row under `target`. When taller siblings already exist, shorter siblings right of `target` stay
+    // single-row so the sub-row spans the empty void beside the tall tile(s); when all tiles are equal height, right
+    // siblings also span down.
+    const besideItems = siblings.filter((s) => {
+        if (isReachingPast(s.tile.key)) return true;
+        const sIndex = items.indexOf(s);
+        if (sIndex < targetIdx) return true;
+        if (taller.length > 0) return s.bottom > target.bottom + STACK_TALLER_PX;
+        return true;
+    });
+    if (besideItems.length === 0 && reachingAbove === 0) return undefined;
+
+    const besideSpan = besideItems.reduce((sum, s) => sum + spanHeld(s.tile.span), 0);
+    if (reachingAbove + besideSpan > REACH_ROOM) return undefined;
+
+    return {
+        kind: "stack",
+        row,
+        beside: besideItems.map((s) => s.tile.key),
+        target: target.tile.key,
+    };
+}
+
 /**
  * Where a drag resting over row `row` lands (the builder's hit bands): its top
- * band is the gap above it, its bottom band the gap below, and between them
+ * band is the gap above it, a tile's bottom band (or the empty void below a
+ * shorter tile beside a taller visual) stacks a new sub-row under that tile
+ * when `stack` is provided, its bottom band is the gap below, and between them
  * it lands beside the tile whose middle the pointer has not passed — at the
  * row's end past the last.
  *
@@ -399,9 +559,14 @@ export interface SnapGridBox {
  * @param tiles - Its tiles' boxes, in their order
  * @param x - The pointer's x
  * @param y - The pointer's y
+ * @param stack - Optional context for stack-under drops beside adjacent visuals
  * @returns The drop
  */
-export function dropAt(row: number, box: SnapGridBox, tiles: readonly SnapGridBox[], x: number, y: number): SnapGridDrop {
+export function dropAt(row: number, box: SnapGridBox, tiles: readonly SnapGridBox[], x: number, y: number, stack?: SnapGridStackContext): SnapGridDrop {
+    if (stack !== undefined) {
+        const stacked = stackAt(row, box, tiles, x, y, stack);
+        if (stacked !== undefined) return stacked;
+    }
     const measured = tiles.filter((t) => t.height > 0);
     const top = measured.length > 0 ? Math.max(box.top, Math.min(...measured.map((t) => t.top))) : box.top;
     const bottom = measured.length > 0 ? Math.min(box.top + box.height, Math.max(...measured.map((t) => t.top + t.height))) : box.top + box.height;

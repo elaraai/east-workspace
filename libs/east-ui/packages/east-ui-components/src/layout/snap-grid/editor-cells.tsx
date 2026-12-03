@@ -25,7 +25,7 @@ import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faCaretDown, faPlus } from "@fortawesome/free-solid-svg-icons";
 import { useDropCell, type DragPayload, type DropCellOptions, type DropVeto } from "../../dnd/drag-layer";
 import type { SnapGridWords } from "./messages.js";
-import { SNAP_GRID_COLUMNS, dropAt, joinStops, type SnapGridBox, type SnapGridDrop, type SnapGridRowModel } from "./model.js";
+import { SNAP_GRID_COLUMNS, dropAt, joinStops, type SnapGridBox, type SnapGridDrop, type SnapGridRowModel, type SnapGridTile } from "./model.js";
 
 /** The canvas's slot styles, by slot. */
 export type SnapGridStyles = Record<string, SystemStyleObject>;
@@ -115,6 +115,10 @@ interface RowProps {
     words: SnapGridWords;
     resting: MutableRefObject<Resting | undefined>;
     hover: Hover;
+    /** Whether the canvas edits a tile's reach down the grid (#1868) — enables stack-under drops beside adjacent visuals. */
+    reaches: boolean;
+    /** Every tile of the canvas, in reading order — read by stack-under hit detection without re-rendering rows. */
+    tilesRef: MutableRefObject<readonly SnapGridTile[]>;
     /** A height drag's snapped edge in this row, in px from its top. */
     guide: number | undefined;
     /**
@@ -128,24 +132,34 @@ interface RowProps {
     children?: ReactNode;
 }
 
-/** A row: a continuous cell naming, where a drag rests, a place beside a tile or a new row above or below. */
+/** A row: a continuous cell naming, where a drag rests, a place beside a tile, stacked under one, or a new row above or below. */
 export const SnapGridRowCell = memo(function SnapGridRowCell(p: RowProps) {
-    const { row, index, surface, resting, words, hover } = p;
+    const { row, index, surface, resting, words, hover, reaches, tilesRef } = p;
     const el = useRef<HTMLElement | null>(null);
     const coord = useMemo(() => ({ surface, row: row.key, slot: "1" }), [surface, row.key]);
-    const resolve = useCallback((x: number, y: number) => {
+    const dropFor = useCallback((node: HTMLElement, x: number, y: number, payload: DragPayload, keyboard: boolean): SnapGridDrop => {
+        const moving = payload.kind === "event" ? payload.from.event : undefined;
+        const stack = reaches && !keyboard ? { all: tilesRef.current, rowTiles: row.tiles, moving } : undefined;
+        return dropAt(index, boxOf(node), rowTilesOf(node).map(boxOf), x, y, stack);
+    }, [index, reaches, tilesRef, row.tiles]);
+    const resolve = useCallback((x: number, y: number, payload: DragPayload, keyboard: boolean) => {
         const node = el.current;
         if (node === null) return coord;
         const box = boxOf(node);
-        const drop = dropAt(index, box, rowTilesOf(node).map(boxOf), x, y);
+        const drop = dropFor(node, x, y, payload, keyboard);
         if (drop.kind === "gap") return { surface, row: "", slot: String(drop.at) };
+        if (drop.kind === "stack") {
+            const at = { surface, row: row.key, slot: `stack:${drop.target}` };
+            resting.current = { row: at.row, slot: at.slot, drop };
+            return at;
+        }
         const gap = clientGap(node, box);
         const column = (box.width - (SNAP_GRID_COLUMNS - 1) * gap) / SNAP_GRID_COLUMNS;
         const pointed = Math.min(SNAP_GRID_COLUMNS, Math.max(1, Math.floor((x - box.left) / (column + gap)) + 1));
         const at = { surface, row: row.key, slot: String(pointed) };
         resting.current = { row: at.row, slot: at.slot, drop };
         return at;
-    }, [coord, surface, row.key, index, resting]);
+    }, [coord, surface, row.key, dropFor, resting]);
     const options = useMemo<DropCellOptions>(() => ({
         // A keyboard drag rests before each tile and after the last.
         stops: () => {
@@ -156,18 +170,23 @@ export const SnapGridRowCell = memo(function SnapGridRowCell(p: RowProps) {
         name: (at) => {
             if (at.row === "") return words.m.newRow({ row: words.number(Number(at.slot) + 1) });
             const drop = resting.current?.drop;
+            if (drop?.kind === "stack") {
+                const under = row.tiles.find((t) => t.key === drop.target);
+                return under !== undefined
+                    ? words.m.underTile({ label: under.label, row: words.number(index + 1) })
+                    : words.m.newRow({ row: words.number(index + 2) });
+            }
             const beside = drop?.kind === "join" ? row.tiles[drop.pos] : undefined;
             return beside !== undefined
                 ? words.m.besideTile({ label: beside.label, row: words.number(index + 1) })
                 : words.m.rowEnd({ row: words.number(index + 1) });
         },
-        onHover: (x, y, payload) => {
+        onHover: (x, y, payload, keyboard) => {
             const node = el.current;
             if (node === null) return;
-            const drop = dropAt(index, boxOf(node), rowTilesOf(node).map(boxOf), x, y);
-            hover(node, drop, payload);
+            hover(node, dropFor(node, x, y, payload, keyboard), payload);
         },
-    }), [words, resting, row.tiles, index, hover]);
+    }), [words, resting, row.tiles, index, hover, dropFor]);
     const dropRef = useDropCell(coord, false, p.veto, resolve, options);
     const ref = useCallback((node: HTMLElement | null) => {
         el.current = node;
@@ -185,6 +204,7 @@ export const SnapGridRowCell = memo(function SnapGridRowCell(p: RowProps) {
             {run?.gap}
             <InsertLine css={p.styles.edgeBefore} styles={p.styles} attr="gap" />
             <InsertLine css={p.styles.edgeAfter} styles={p.styles} attr="gap" />
+            {reaches && <InsertLine css={p.styles.stackLine} styles={p.styles} attr="gap" />}
             {p.guide !== undefined && <Box css={p.styles.guide} style={{ top: `${p.guide}px` }} aria-hidden data-snap-grid-guide="" />}
             {p.children}
         </Box>

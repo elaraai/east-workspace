@@ -29,11 +29,11 @@ import { SnapGrid, State, Text, UIComponentType } from "@elaraai/east-ui/interna
 import { system } from "../../theme/index.js";
 import { getStore } from "../../platform/state-runtime.js";
 import { getRegisteredPlatformImplementations } from "../../platform/registry.js";
-import { DragLayerProvider } from "../../dnd/drag-layer";
+import { DragLayerProvider, useDragSourceItem } from "../../dnd/drag-layer";
 import { layOut } from "../../testing/drag-layer.js";
 import { NO_RUNS } from "./model.js";
 import { EastChakraSnapGrid, SnapGridTiles, snapGridLayout, type SnapGridLayoutCell, type SnapGridValue } from "./index.js";
-import { canvasTestSetup, clickTile, history, key, layRows, mountSnapGrid, settle, tileEl } from "./snap-grid-editing.test-utils.js";
+import { PALETTE, canvasTestSetup, clickTile, drop, history, hold, key, layRows, mountSnapGrid, settle, tileEl } from "./snap-grid-editing.test-utils.js";
 
 canvasTestSetup();
 
@@ -195,6 +195,12 @@ interface ReachCanvas extends RenderResult {
     asked: () => ValueTypeOf<typeof SnapGrid.Types.Request> | null;
 }
 
+/** A palette card for drag-to-stack DOM tests. */
+function PaletteCard({ card }: { card: string }) {
+    const drag = useDragSourceItem({ library: PALETTE, key: card, label: card }, <div />);
+    return <div data-testid={`reach-card-${card}`} {...drag} />;
+}
+
 /** The desk's page on an editing canvas whose `edit.through` names `through`, its patches heard. */
 async function mountReach(seed: readonly ReachTileValue[] = SEED): Promise<ReachCanvas> {
     const rows = seed.map((t) => ({ ...t }));
@@ -205,8 +211,12 @@ async function mountReach(seed: readonly ReachTileValue[] = SEED): Promise<Reach
             cell: (t) => SnapGrid.cell({ key: t.id, row: t.row, through: t.through, span: t.span, height: t.height, label: some(t.name), content: Text.Root(t.name) }),
             guides: true,
             id: "reach-canvas",
+            sources: [PALETTE],
             ui,
-            edit: { key: "id", row: "row", span: "span", height: "height", through: "through" },
+            edit: {
+                key: "id", row: "row", span: "span", height: "height", through: "through",
+                create: (_$, card, at) => ({ id: at.key, row: at.row, through: none, span: 4n, height: none, name: card.key }),
+            },
             editing: { onUpdate: tiles.write },
         });
     }), getRegisteredPlatformImplementations()) as () => ValueTypeOf<typeof UIComponentType>;
@@ -226,6 +236,7 @@ async function mountReach(seed: readonly ReachTileValue[] = SEED): Promise<Reach
     const tree = (): ReactNode => (
         <ChakraProvider value={system}>
             <DragLayerProvider>
+                <PaletteCard card="kpi" />
                 <EastChakraSnapGrid value={value()} storageKey="snap-grid-1868" />
             </DragLayerProvider>
         </ChakraProvider>
@@ -386,5 +397,104 @@ describe("a tile's reach on the canvas", () => {
         await history(canvas, "Save");
         expect(canvas.stored()[0]!.through).toEqual(none);
         expect(canvas.stored()[0]!.height).toEqual(some(200n));
+    }, 30_000);
+
+    test("dropping a card into the empty space below a shorter tile beside a taller visual stacks them in one gesture, with atomic Undo and Save", async () => {
+        const canvas = await mountReach([
+            { id: "col", row: "r1", through: none, span: 4n, height: some(360n), name: "Column" },
+            { id: "combo", row: "r1", through: none, span: 4n, height: some(200n), name: "Combo" },
+            { id: "area", row: "r1", through: none, span: 4n, height: some(200n), name: "Area" },
+        ]);
+        const c = canvas.container;
+        const row = c.querySelector<HTMLElement>('[data-snap-grid-row="r1"]')!;
+        layOut(new Map<Element, { left: number; top: number; width: number; height: number }>([
+            [row, { left: 0, top: 100, width: 1200, height: 360 }],
+            [tileEl(c, "col"), { left: 0, top: 100, width: 392, height: 360 }],
+            [tileEl(c, "combo"), { left: 404, top: 100, width: 392, height: 200 }],
+            [tileEl(c, "area"), { left: 808, top: 100, width: 392, height: 200 }],
+        ]));
+        const card = canvas.getByTestId("reach-card-kpi");
+        const letGo = await hold(card, row, { x: 600, y: 340 });
+        expect(row.getAttribute("data-snap-grid-drop")).toBe("stack");
+        expect(row.style.getPropertyValue("--snap-grid-stack-left")).toBe("404px");
+        expect(row.style.getPropertyValue("--snap-grid-stack-width")).toBe("796px");
+        expect(row.style.getPropertyValue("--snap-grid-stack-top")).toBe("200px");
+        await letGo();
+
+        expect(canvas.labels).toEqual(["Add kpi"]);
+        expect(drawn(c)).toEqual({ reaching: ["col"], runs: [["r1", "row-1"]] });
+        const added = tileEl(c, "kpi-1");
+        expect(added.style.getPropertyValue("--snap-grid-column")).toBe("5");
+        expect(added.style.getPropertyValue("--snap-grid-line")).toBe("2");
+        expect(tileEl(c, "col").style.getPropertyValue("--snap-grid-lines")).toBe("2");
+
+        // One Undo reverts both the added tile and `col`'s reach.
+        await history(canvas, "Undo");
+        expect(drawn(c)).toEqual({ reaching: [], runs: [] });
+        expect(c.querySelector('[data-snap-grid-tile="kpi-1"]')).toBeNull();
+        await history(canvas, "Redo");
+        expect(drawn(c)).toEqual({ reaching: ["col"], runs: [["r1", "row-1"]] });
+        await history(canvas, "Save");
+        expect(canvas.stored().map((t) => [t.id, t.row, t.through])).toEqual([
+            ["col", "r1", some("row-1")],
+            ["combo", "r1", none],
+            ["area", "r1", none],
+            ["kpi-1", "row-1", none],
+        ]);
+    }, 30_000);
+
+    test("dragging a sibling tile into the space below another tile in the same row stacks them beside the tall visual", async () => {
+        const canvas = await mountReach([
+            { id: "col", row: "r1", through: none, span: 4n, height: some(360n), name: "Column" },
+            { id: "combo", row: "r1", through: none, span: 4n, height: some(200n), name: "Combo" },
+            { id: "area", row: "r1", through: none, span: 4n, height: some(200n), name: "Area" },
+        ]);
+        const c = canvas.container;
+        const row = c.querySelector<HTMLElement>('[data-snap-grid-row="r1"]')!;
+        layOut(new Map<Element, { left: number; top: number; width: number; height: number }>([
+            [row, { left: 0, top: 100, width: 1200, height: 360 }],
+            [tileEl(c, "col"), { left: 0, top: 100, width: 392, height: 360 }],
+            [tileEl(c, "combo"), { left: 404, top: 100, width: 392, height: 200 }],
+            [tileEl(c, "area"), { left: 808, top: 100, width: 392, height: 200 }],
+        ]));
+        await drop(tileEl(c, "area"), row, { x: 600, y: 340 });
+
+        expect(canvas.labels).toEqual(["Move Area"]);
+        expect(drawn(c)).toEqual({ reaching: ["col"], runs: [["r1", "row-1"]] });
+        expect(tileEl(c, "area").style.getPropertyValue("--snap-grid-column")).toBe("5");
+        expect(tileEl(c, "area").style.getPropertyValue("--snap-grid-line")).toBe("2");
+        await history(canvas, "Save");
+        expect(canvas.stored().map((t) => [t.id, t.row, t.through])).toEqual([
+            ["col", "r1", some("row-1")],
+            ["combo", "r1", none],
+            ["area", "row-1", none],
+        ]);
+    }, 30_000);
+
+    test("stacking under a tile in an existing run extends the reaching visual to 3 rows and clamps the indicator before a right-side reaching visual", async () => {
+        const canvas = await mountReach([
+            { id: "combo", row: "r1", through: none, span: 4n, height: some(200n), name: "Combo" },
+            { id: "col", row: "r1", through: some("r2"), span: 8n, height: none, name: "Column" },
+            { id: "area", row: "r2", through: none, span: 4n, height: some(200n), name: "Area" },
+        ]);
+        const c = canvas.container;
+        const r2 = c.querySelector<HTMLElement>('[data-snap-grid-row="r2"]')!;
+        layOut(new Map<Element, { left: number; top: number; width: number; height: number }>([
+            [r2, { left: 0, top: 312, width: 1200, height: 200 }],
+            [tileEl(c, "area"), { left: 0, top: 312, width: 392, height: 200 }],
+            [tileEl(c, "col"), { left: 404, top: 100, width: 796, height: 412 }],
+        ]));
+        const card = canvas.getByTestId("reach-card-kpi");
+        const letGo = await hold(card, r2, { x: 200, y: 500 });
+        expect(r2.getAttribute("data-snap-grid-drop")).toBe("stack");
+        expect(r2.style.getPropertyValue("--snap-grid-stack-left")).toBe("0px");
+        // Clamped before `col` (at left=404px) rather than spanning across the full 1200px row.
+        expect(Number.parseFloat(r2.style.getPropertyValue("--snap-grid-stack-width"))).toBeLessThanOrEqual(404);
+        await letGo();
+
+        expect(drawn(c)).toEqual({ reaching: ["col"], runs: [["r1", "r2", "row-1"]] });
+        expect(tileEl(c, "col").style.getPropertyValue("--snap-grid-lines")).toBe("3");
+        expect(tileEl(c, "kpi-1").style.getPropertyValue("--snap-grid-column")).toBe("1");
+        expect(tileEl(c, "kpi-1").style.getPropertyValue("--snap-grid-line")).toBe("3");
     }, 30_000);
 });

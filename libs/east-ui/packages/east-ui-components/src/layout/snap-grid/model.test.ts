@@ -356,3 +356,108 @@ test("up and down go to the nearest tile by where the run draws it", () => {
     expect(neighbourOf(rowsOf(page), "table", "down", false, columnOf)).toBe("chart");
     expect(neighbourOf(rowsOf(page), "chart", "up", false, columnOf)).toBe("table");
 });
+
+test("dropAt detects stack-under drops beneath shorter tiles beside taller visuals, in equal-height multi-tile rows, and inside runs", () => {
+    // Row with a tall left visual (cols 1-4, 360px) and two shorter siblings (cols 5-8 and 9-12, 200px).
+    const page = [tile("col", "r1", 4), tile("combo", "r1", 4), tile("area", "r1", 4)];
+    const box = { left: 0, top: 100, width: 1200, height: 360 };
+    const tileBoxes = [
+        { left: 0, top: 100, width: 392, height: 360 },
+        { left: 404, top: 100, width: 392, height: 200 },
+        { left: 808, top: 100, width: 392, height: 200 },
+    ];
+    const ctx = (moving?: string) => ({ all: page, rowTiles: page, moving });
+    // Empty space below `combo` stacks under `combo` with `col` spanning beside; `area` stays single-row.
+    expect(dropAt(0, box, tileBoxes, 600, 340, ctx())).toEqual({ kind: "stack", row: 0, beside: ["col"], target: "combo" });
+    // Bottom band of `combo` also stacks under `combo`.
+    expect(dropAt(0, box, tileBoxes, 600, 290, ctx())).toEqual({ kind: "stack", row: 0, beside: ["col"], target: "combo" });
+    // Dragging sibling `area` into the space below `combo` stacks `area` under `combo` beside `col`.
+    expect(dropAt(0, box, tileBoxes, 600, 340, ctx("area"))).toEqual({ kind: "stack", row: 0, beside: ["col"], target: "combo" });
+    // Empty space below `area` (rightmost) spans both left siblings so the new sub-row lands in cols 9-12.
+    expect(dropAt(0, box, tileBoxes, 1000, 340, ctx())).toEqual({ kind: "stack", row: 0, beside: ["col", "combo"], target: "area" });
+    // Bottom band of the tallest tile (`col`) still drops a full-width row below.
+    expect(dropAt(0, box, tileBoxes, 200, 450, ctx())).toEqual({ kind: "gap", at: 1 });
+    // Middle of `combo` joins side-by-side; top band drops a new row above.
+    expect(dropAt(0, box, tileBoxes, 500, 200, ctx())).toEqual({ kind: "join", row: 0, pos: 1 });
+    expect(dropAt(0, box, tileBoxes, 600, 110, ctx())).toEqual({ kind: "gap", at: 0 });
+
+    // Equal-height 2-tile row: bottom band of either tile stacks under it while its sibling spans down.
+    const equalPage = [tile("left", "r1", 4), tile("right", "r1", 8)];
+    const equalBox = { left: 0, top: 100, width: 1200, height: 200 };
+    const equalTiles = [{ left: 0, top: 100, width: 392, height: 200 }, { left: 404, top: 100, width: 796, height: 200 }];
+    expect(dropAt(0, equalBox, equalTiles, 800, 290, { all: equalPage, rowTiles: equalPage, moving: undefined }))
+        .toEqual({ kind: "stack", row: 0, beside: ["left"], target: "right" });
+    expect(dropAt(0, equalBox, equalTiles, 200, 290, { all: equalPage, rowTiles: equalPage, moving: undefined }))
+        .toEqual({ kind: "stack", row: 0, beside: ["right"], target: "left" });
+
+    // Single-tile row with nothing reaching from above cannot stack: bottom band is a normal gap.
+    const lone = [tile("only", "r1", 12)];
+    expect(dropAt(0, equalBox, [{ left: 0, top: 100, width: 1200, height: 200 }], 600, 290, { all: lone, rowTiles: lone, moving: undefined }))
+        .toEqual({ kind: "gap", at: 1 });
+
+    // Inside an existing run: bottom band of row 2's lone tile extends the reaching tile from row 1;
+    // hovering a tile on row 1 that already reaches past row 1 does NOT stack under it.
+    const runPage = [tile("col", "r1", 4, "r2"), tile("combo", "r1", 4), tile("area", "r1", 4), tile("kpi", "r2", 4)];
+    const r2Box = { left: 0, top: 312, width: 1200, height: 200 };
+    const r2Tiles = [{ left: 404, top: 312, width: 392, height: 200 }];
+    expect(dropAt(1, r2Box, r2Tiles, 600, 500, { all: runPage, rowTiles: [runPage[3]!], moving: undefined }))
+        .toEqual({ kind: "stack", row: 1, beside: [], target: "kpi" });
+    const r1Box = { left: 0, top: 100, width: 1200, height: 200 };
+    const r1Tiles = [
+        { left: 0, top: 100, width: 392, height: 412 },
+        { left: 404, top: 100, width: 392, height: 200 },
+        { left: 808, top: 100, width: 392, height: 200 },
+    ];
+    expect(dropAt(0, r1Box, r1Tiles, 200, 290, { all: runPage, rowTiles: runPage.slice(0, 3), moving: undefined }))
+        .toEqual({ kind: "gap", at: 1 });
+    expect(dropAt(0, r1Box, r1Tiles, 600, 290, { all: runPage, rowTiles: runPage.slice(0, 3), moving: undefined }))
+        .toEqual({ kind: "stack", row: 0, beside: ["col"], target: "combo" });
+});
+
+test("placeTile and landingOf handle stack drops cleanly across new cards, sibling moves, oversized cards, and existing runs", () => {
+    const page = [tile("col", "r1", 4), tile("combo", "r1", 4), tile("area", "r1", 4)];
+    // New card stacked under `combo` beside `col`: `col` reaches the new sub-row; oversized card clamps to room (8).
+    const card = tile("kpi", "row-1", 12);
+    const stacked = placeTile(page, card, { kind: "stack", row: 0, beside: ["col"], target: "combo" });
+    expect(stacked.order).toEqual(["col", "combo", "area", "kpi"]);
+    expect(stacked.writes.get("col")).toEqual({ through: "row-1" });
+    expect(stacked.writes.get("combo")).toBeUndefined();
+    expect(stacked.writes.get("kpi")).toEqual({ span: 8 });
+    const afterCard = [
+        tile("col", "r1", 4, "row-1"), tile("combo", "r1", 4), tile("area", "r1", 4), tile("kpi", "row-1", 8),
+    ];
+    const run = layoutRows(afterCard).runs[0]!;
+    expect(Object.fromEntries(run.places)).toEqual({
+        col: { column: 1, columns: 4, line: 1, lines: 2, reaches: true, first: true },
+        combo: { column: 5, columns: 4, line: 1, lines: 1, reaches: false, first: false },
+        area: { column: 9, columns: 4, line: 1, lines: 1, reaches: false, first: false },
+        kpi: { column: 5, columns: 8, line: 2, lines: 1, reaches: false, first: true },
+    });
+
+    // Moving sibling `area` under `combo` in the same row stacks `combo` over `area` beside `col`.
+    const moved = placeTile(page, page[2]!, { kind: "stack", row: 0, beside: ["col"], target: "combo" });
+    expect(moved.order).toEqual(["col", "combo", "area"]);
+    expect(moved.writes.get("col")).toEqual({ through: "row-1" });
+    expect(moved.writes.get("area")).toEqual({ row: "row-1" });
+
+    // Stacking a 3rd tile under row 2 of an existing run extends `col` to the new row.
+    const twoRow = [tile("col", "r1", 4, "r2"), tile("combo", "r1", 8), tile("kpi", "r2", 8)];
+    const third = tile("spark", "row-1", 6);
+    const extended = placeTile(twoRow, third, { kind: "stack", row: 1, beside: [], target: "kpi" });
+    expect(extended.order).toEqual(["col", "combo", "kpi", "spark"]);
+    expect(extended.writes.get("col")).toEqual({ through: "row-1" });
+    expect(extended.writes.get("spark")).toEqual({});
+
+    // Stacking under `combo` on r1 while `col` already reaches r2 inserts between r1 and r2 without touching `col`.
+    const between = placeTile(twoRow, third, { kind: "stack", row: 0, beside: ["col"], target: "combo" });
+    expect(between.order).toEqual(["col", "combo", "spark", "kpi"]);
+    expect(between.writes.get("col")).toBeUndefined();
+    expect(between.writes.get("spark")).toEqual({});
+
+    // landingOf rejects self-target, reaching target, empty beside with no reaching above, and exceeding REACH_ROOM.
+    expect(landingOf(rowsOf(page), { kind: "stack", row: 0, beside: ["col"], target: "area" }, "area").kind).toBe("noop");
+    expect(landingOf(rowsOf(twoRow), { kind: "stack", row: 0, beside: ["combo"], target: "col" }, undefined).kind).toBe("noop");
+    expect(landingOf(rowsOf(page), { kind: "stack", row: 0, beside: [], target: "combo" }, undefined).kind).toBe("noop");
+    const crowded = [tile("a", "r1", 6), tile("b", "r1", 5), tile("c", "r1", 1)];
+    expect(landingOf(rowsOf(crowded), { kind: "stack", row: 0, beside: ["a", "b"], target: "c" }, undefined).kind).toBe("full");
+});
