@@ -36,7 +36,7 @@ import { faEllipsis } from "@fortawesome/free-solid-svg-icons";
 import { SortedMap, StringType, compareFor, equalFor, none, some, type ValueTypeOf } from "@elaraai/east";
 import type { RecordSliceBindType } from "@elaraai/east-ui/internal";
 import {
-    StudioCellType, StudioEntryType, StudioKeyType, type StudioLibraryEditType, type StudioPagesType, type StudioPagesWriteType,
+    StudioCellType, StudioEntryType, StudioKeyType, type StudioPagesType, type StudioPagesWriteType,
 } from "@elaraai/e3-ui/internal";
 import {
     BannerView, BuilderFrame, ChipMenu, EmptyStateView, DEFAULT_RANK, SNAP_GRID_HOST_RANK, useFormatters, useKeptHistory,
@@ -68,8 +68,6 @@ type Cell = ValueTypeOf<typeof StudioCellType>;
 type Pages = ValueTypeOf<typeof StudioPagesType>;
 /** The pages record's write: its history and its patch write, and no read of it. */
 type PagesWrite = ValueTypeOf<typeof StudioPagesWriteType>;
-/** The publish preview's words, as the library's in-place builder is given them. */
-type EditWords = ValueTypeOf<typeof StudioLibraryEditType>;
 
 const keyOrder = compareFor(StudioKeyType);
 const textEqual = equalFor(StringType);
@@ -269,8 +267,6 @@ export interface StudioEditFrameProps {
     readonly page: Key;
     /** What the surface lists, the project, and the builder's name. */
     readonly parts: Pick<StudioBuilderParts, "components" | "sources" | "project" | "id">;
-    /** The publish preview's words. */
-    readonly edit: EditWords;
     /** The alerts record, bound; `undefined` where the library was given none. */
     readonly alerts: AlertsHandle | undefined;
     /** The record's write, and what the frame's lead and More do. */
@@ -285,7 +281,7 @@ export interface StudioEditFrameProps {
  * Renders Edit — the builder over one page, in the library's frame — see the
  * module docs.
  *
- * @param props - The source the page is read through, the page, what the surface lists, the preview's words, the record's write, and who is told
+ * @param props - The source the page is read through, the page, what the surface lists, the record's write, and who is told
  * @returns The builder, or — while its page cannot be drawn — the frame saying why
  */
 export function StudioEditFrame(props: StudioEditFrameProps) {
@@ -303,7 +299,7 @@ export function StudioEditFrame(props: StudioEditFrameProps) {
 }
 
 /** The builder over a page that has been read: what it reads and writes of the record, and its frame's lead. */
-function EditFrameBuilder({ part, page, parts, edit, alerts, author, onBack, onOpen, entry }: StudioEditFrameProps & { readonly entry: Entry }) {
+function EditFrameBuilder({ part, page, parts, alerts, author, onBack, onOpen, entry }: StudioEditFrameProps & { readonly entry: Entry }) {
     const m = useStudioMessages();
     const east = studioEast();
     const { pages: write, editKey, onSwitch } = author;
@@ -353,7 +349,7 @@ function EditFrameBuilder({ part, page, parts, edit, alerts, author, onBack, onO
     }), [m, onBack, template, onSwitch, words, actions]);
     const value = useMemo((): StudioBuilderParts => ({
         components: parts.components, sources: parts.sources, project: page.project, id: parts.id,
-        env: edit.env, audience: edit.audience, rollout: edit.rollout, alerts: alerts === undefined ? none : some(alerts),
-    }), [parts, page.project, edit, alerts]);
+        alerts: alerts === undefined ? none : some(alerts),
+    }), [parts, page.project, alerts]);
     return <StudioBuilderView value={value} source={source} inPlace={inPlace} storageKey={editKey} />;
 }

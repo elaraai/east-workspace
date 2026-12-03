@@ -45,8 +45,8 @@
  *   opens an anchored `SliceEditPopover` (`sliceEdit` slot recipe, `size="lg"`,
  *   full-frame `FramePhoneView` on a phone) directly from the editor's or
  *   preview's `Publish…` button — or from `⋯` when folded — showing the page's
- *   standing, version transition, change list, environment/audience/rollout
- *   summary, `Save as draft` when unsaved, and `Publish vN to <env>`. The canvas
+ *   standing, version transition, change list, `Save as draft` when unsaved,
+ *   and `Publish vN`. The canvas
  *   stays mounted while previewing, so its drafts stay its own, and it applies
  *   them when Publish asks before committing. The preview is the page as its
  *   readers see it — the rail of their filters over its grid, its clicks
@@ -260,7 +260,7 @@ export interface StudioBuilderInPlace {
 }
 
 /** What a builder is given beside the page it is over: its payload's parts, but the record. */
-export type StudioBuilderParts = Pick<StudioBuilderValue, "components" | "sources" | "project" | "id" | "env" | "audience" | "rollout" | "alerts">;
+export type StudioBuilderParts = Pick<StudioBuilderValue, "components" | "sources" | "project" | "id" | "alerts">;
 
 /**
  * Where a builder keeps a page's history — its placements' and its starting filters' drafts — under its storage key:
@@ -688,9 +688,6 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
         project: open.project,
         title,
         summary,
-        env: value.env,
-        audience: value.audience,
-        rollout: value.rollout,
         apply: applying,
         // The canvas applies its drafts, and answers under the id.
         onApply: (ask: string) => { setApplying(variant("asked", ask)); return null; },
@@ -699,7 +696,7 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
         onPublish: () => (entry === undefined ? Promise.resolve(east.publishRefusal(variant("invalid", { message: m.noPageOpen() })))
             : publish({ ...entry, draft: { title, cells: [...cells], filters: [...starting.drafted] } })),
         onExit: some(() => { setPreviewing(false); return null; }),
-    }), [summary, open, title, value.env, value.audience, value.rollout, applying, publish, entry, cells, starting.drafted, east, m]);
+    }), [summary, open, title, applying, publish, entry, cells, starting.drafted, east, m]);
 
     // ── The toolbar: the page's status, Save as template, Preview and Publish… ──
     const status = useMemo(() => (entry === undefined ? undefined : pageStanding(entry, east, sourceNames, componentNames, m)),

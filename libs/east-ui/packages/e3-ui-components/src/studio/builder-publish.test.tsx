@@ -182,7 +182,7 @@ describe("<Studio.Builder> — in-place preview and Publish… popover (#998)", 
         expect([partIn(publishDialog(), "head")!.textContent, partIn(publishDialog(), "versions")!.textContent]).toEqual(["Up to date", "Regional · v4 live"]);
     });
 
-    test("E3, E5: Publish… popover — anchored to its button, ready to publish with version transition, changes since live, and Env / Audience / Rollout", async () => {
+    test("E3, E5: Publish… popover — anchored to its button, ready to publish with version transition and changes since live", async () => {
         await mountBuilder();
         await openPublish("f-regional");
         expect(screen.getByRole("button", { name: "Publish…" }).closest("[data-part=trigger]")!.getAttribute("data-state")).toBe("open");
@@ -195,8 +195,7 @@ describe("<Studio.Builder> — in-place preview and Publish… popover (#998)", 
             ["fas plus-minus", "Resized Revenue trend", "span 12 → 8"],
             ["fas plus", "Added Breakdown bars", "row 2 · span 4"],
         ]);
-        expect(partIn(publishDialog(), "facts")!.textContent).toBe("EnvStagingAudienceField ops · 24 usersRolloutImmediate");
-        expect(publishButton().textContent).toBe("Publish v4 to Staging");
+        expect(publishButton().textContent).toBe("Publish v4");
         expect(publishButton().disabled).toBe(false);
         // Nothing unsaved: Save as draft is omitted from the foot.
         expect(saveButton()).toBeNull();
@@ -209,7 +208,7 @@ describe("<Studio.Builder> — in-place preview and Publish… popover (#998)", 
         expect(partIn(publishDialog(), "versions")!.textContent).toBe("Overview · v1");
         expect(partIn(publishDialog(), "count")!.textContent).toBe("2 changes · first version");
         expect(rows()).toEqual([["fas plus", "Added KPI rail", "row 1 · span 12"], ["fas plus", "Added Revenue trend", "row 2 · span 8"]]);
-        expect(publishButton().textContent).toBe("Publish v1 to Staging");
+        expect(publishButton().textContent).toBe("Publish v1");
     });
 
     test("E3: a placement the draft removes since the live version is signed with Font Awesome's minus (#1263)", async () => {

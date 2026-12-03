@@ -9,7 +9,7 @@
  * shared `seg` recipe, `Exit preview` and `Publish…` via `button`), and the
  * `Publish…` popover's body (inside the shared `SliceEditPopover` /
  * `sliceEdit` slot recipe): where the page stands and its versions, its change
- * list, its environment / audience / rollout summary, and any write refusal.
+ * list, and any write refusal.
  *
  * All surrounding chrome (toolbar, segmented device switcher, popover frame,
  * buttons) reuses the shared `builderFrame`, `seg`, `sliceEdit`, and `button`
@@ -20,7 +20,7 @@
 
 import { defineSlotRecipe } from "@chakra-ui/react";
 
-/** Mono caps — the page's eyebrow and the publish facts' labels. */
+/** Mono caps — the page's eyebrow and the change count heading. */
 const CAPS = {
     fontFamily: "mono",
     fontWeight: "600",
@@ -33,7 +33,7 @@ export const studioPublishSlotRecipe = defineSlotRecipe({
         "main", "room", "head", "eyebrow", "title", "frame",
         "popover", "state", "stateTitle", "stateSub", "stateVersion",
         "count", "list", "change", "sign", "changeText", "changeLine", "changeName", "changeDetail",
-        "facts", "fact", "factLabel", "factValue", "refusal",
+        "refusal",
     ],
     base: {
         /* The preview stage inside BuilderFrame's main: its scrollbar's room is
@@ -127,25 +127,6 @@ export const studioPublishSlotRecipe = defineSlotRecipe({
         changeLine: { fontSize: "{fontSizes.body}", lineHeight: "{lineHeights.snug}", color: "fg.strong", overflowWrap: "anywhere" },
         changeName: { fontWeight: "600", color: "fg" },
         changeDetail: { fontFamily: "mono", fontSize: "{fontSizes.label.md}", color: "fg.subtle", overflowWrap: "anywhere" },
-        /* Env, audience, and rollout — a compact key-value block under a hairline. */
-        facts: {
-            display: "flex",
-            flexDirection: "column",
-            gap: "{spacing.1}",
-            paddingTop: "{spacing.2}",
-            borderTopWidth: "1px",
-            borderTopColor: "border.subtle",
-            minWidth: "0",
-        },
-        fact: {
-            display: "grid",
-            gridTemplateColumns: "80px minmax(0, 1fr)",
-            columnGap: "{spacing.2}",
-            alignItems: "baseline",
-            minWidth: "0",
-        },
-        factLabel: { ...CAPS, fontSize: "{fontSizes.label.sm}", letterSpacing: "{letterSpacings.label}", color: "fg.subtle" },
-        factValue: { fontFamily: "mono", fontSize: "{fontSizes.label.lg}", color: "fg", overflowWrap: "anywhere" },
         /* What refused the drafts' apply, or the publish. */
         refusal: { fontFamily: "mono", fontSize: "{fontSizes.label.lg}", lineHeight: "{lineHeights.snug}", color: "fg.danger" },
     },

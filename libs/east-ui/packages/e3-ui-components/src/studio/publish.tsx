@@ -12,9 +12,9 @@
  *   `BuilderFrame`'s phone overlay slot, just like Query's `QuerySavePopover` and
  *   Studio's `StudioSaveTemplate`). Its head names the page (`Publish · <page>`),
  *   its body holds where the page stands and its version transition (`v3 → v4`),
- *   the change list, the environment / audience / rollout summary, and any
- *   write refusal; its foot holds `Save as draft` (when drafts wait unsaved),
- *   `Cancel`, and `Publish vN to <env>`. Publishing applies unsaved drafts on
+ *   the change list, and any write refusal; its foot holds `Save as draft`
+ *   (when drafts wait unsaved), `Cancel`, and `Publish vN`. Publishing applies
+ *   unsaved drafts on
  *   the canvas first, waits for the canvas's answer under the request id, then
  *   commits the publish and closes on success.
  * - **`StudioPreview`**: the in-place preview inside the same light
@@ -212,9 +212,6 @@ export const StudioPublishPopover = memo(function StudioPublishPopover(props: St
     const live = summary.live.type === "some" ? summary.live.value : undefined;
     const liveVersion = live === undefined ? "" : m.version({ version: words.number(live) });
     const nextVersion = m.version({ version: words.number(live === undefined ? 1n : live + 1n) });
-    const env = value.env.type === "some" ? value.env.value : undefined;
-    const audience = value.audience.type === "some" ? value.audience.value : undefined;
-    const rollout = value.rollout.type === "some" ? value.rollout.value : undefined;
     const busy = phase.kind === "applying" || phase.kind === "publishing";
 
     const publish = useCallback(async () => {
@@ -265,11 +262,6 @@ export const StudioPublishPopover = memo(function StudioPublishPopover(props: St
         : count === 0 ? m.noChangesSince({ version: liveVersion })
             : m.changesSince({ n: count, count: words.number(count), version: liveVersion });
     const listed = standing !== "template" && count > 0;
-    const facts = [
-        ...(env !== undefined ? [{ label: m.env(), text: env }] : []),
-        ...(audience !== undefined ? [{ label: m.audience(), text: audience }] : []),
-        ...(rollout !== undefined ? [{ label: m.rollout(), text: rollout }] : []),
-    ];
 
     return (
         <SliceEditPopover
@@ -292,7 +284,7 @@ export const StudioPublishPopover = memo(function StudioPublishPopover(props: St
                         disabled={standing !== "ready" || busy}
                         loading={(phase.kind === "applying" && phase.publish) || phase.kind === "publishing"}
                         onClick={() => { if (summary.unsaved) ask("publish"); else void publish(); }}>
-                        {m.publishTo({ version: standing === "template" ? undefined : nextVersion, env })}
+                        {m.publishTo({ version: standing === "template" ? undefined : nextVersion })}
                     </ChakraButton>
                 </>
             }
@@ -328,16 +320,6 @@ export const StudioPublishPopover = memo(function StudioPublishPopover(props: St
                                 </Box>
                             );
                         })}
-                    </Box>
-                )}
-                {facts.length > 0 && (
-                    <Box css={styles.facts} data-publish-facts="">
-                        {facts.map((fact) => (
-                            <Box key={fact.label} css={styles.fact}>
-                                <Box as="span" css={styles.factLabel}>{fact.label}</Box>
-                                <Box as="span" css={styles.factValue}>{fact.text}</Box>
-                            </Box>
-                        ))}
                     </Box>
                 )}
                 {phase.kind === "refused" && (

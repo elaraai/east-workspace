@@ -164,7 +164,6 @@ export {
     StudioLibraryComponent,
     StudioLibraryPayloadType,
     // The page library in place (#1893): what its frame shows, and what the page and the builder it shows read.
-    StudioLibraryEditType,
     StudioLibraryInPlaceType,
     StudioShowsType,
     type StudioLibraryInPlaceOptions,

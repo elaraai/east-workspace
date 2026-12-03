@@ -6,14 +6,13 @@
 /**
  * `<Studio.Builder>` (#1000) — the builder as one component: the open page's
  * canvas under its one toolbar, the palette before it and the inspector after
- * it, and the publish preview, which Preview and Publish open in the canvas's
- * place.
+ * it, and Preview and Publish.
  *
  * The builder is an interface — the pages record bound with its patch, the
- * listed components, the project, the page it shows, and the preview's words
- * — which the `StudioBuilder` renderer draws. Its parts are the renderer's:
- * the palette (#994), the canvas (#995), the inspector (#996) and the publish
- * preview (#998), each computed in East by this package and drawn in the
+ * listed components, the project, and the page it shows — which the
+ * `StudioBuilder` renderer draws. Its parts are the renderer's:
+ * the palette (#994), the canvas (#995), the inspector (#996) and Preview and
+ * Publish (#998), each computed in East by this package and drawn in the
  * browser. Its host says which page it shows (`page`) and is told when its
  * palette asks for another (`onOpen`): nothing opens a page in it through a
  * store entry shared by `id` (#1668).
@@ -56,9 +55,6 @@ import { StudioSourceType, studioSources, type StudioSourceDeclaration } from ".
  * @property components - The components the surface lists, in palette order
  * @property sources - The sources its visuals may read, in the order listed; none when the surface lists none
  * @property project - The project whose pages the builder opens
- * @property env - Where the publish preview publishes to — its Env pill, and "Publish vN to <env>"
- * @property audience - Who sees a published page — the preview's Audience row
- * @property rollout - When they see it — the preview's Rollout row
  * @property id - Names the builder, when a surface holds two: its palette's drag sources
  * @property page - The page it shows; `none`, the builder holds its own open page, the project's first to begin with
  * @property onOpen - Told when its palette's Pages tab asks for another page, with its key
@@ -69,9 +65,6 @@ export const StudioBuilderPayloadType = StructType({
     components: ArrayType(StudioComponentType),
     sources: ArrayType(StudioSourceType),
     project: StringType,
-    env: OptionType(StringType),
-    audience: OptionType(StringType),
-    rollout: OptionType(StringType),
     id: OptionType(StringType),
     page: OptionType(StudioKeyType),
     onOpen: OptionType(FunctionType([StudioKeyType], NullType)),
@@ -98,9 +91,6 @@ export const StudioBuilderComponent = EastUI.component("StudioBuilder", StudioBu
  * @property components - The components the surface lists, in palette order
  * @property sources - The sources its visuals may read, by the names their queries read them by
  * @property project - The project whose pages the builder opens
- * @property env - Where the publish preview publishes to — its Env pill, and "Publish vN to <env>"
- * @property audience - Who sees a published page — the preview's Audience row
- * @property rollout - When they see it — the preview's Rollout row
  * @property id - Names the builder, when a surface holds two: its palette's drag sources
  * @property page - The page it shows — a route's params, or the surface's own state
  * @property onOpen - Told when its palette's Pages tab asks for another page, with its key
@@ -119,12 +109,6 @@ export interface StudioBuilderOptions {
     sources?: Readonly<Record<string, StudioSourceDeclaration>>;
     /** The project whose pages the builder opens. */
     project: SubtypeExprOrValue<StringType>;
-    /** Where the publish preview publishes to — its Env pill, and "Publish vN to <env>"; omitted, neither names one. */
-    env?: SubtypeExprOrValue<StringType>;
-    /** Who sees a published page — the preview's Audience row; omitted, no row. */
-    audience?: SubtypeExprOrValue<StringType>;
-    /** When they see it — the preview's Rollout row; omitted, no row. */
-    rollout?: SubtypeExprOrValue<StringType>;
     /** Names the builder — needed only when one surface holds two builders, whose palettes' drag sources it tells apart. */
     id?: string;
     /**
@@ -184,7 +168,7 @@ export interface StudioBuilderOptions {
  * reads — so on one `ui()` with the library the builder has nothing to read,
  * and says so in its place, naming the record (#1779).
  *
- * @param options - The bound record, the listed components, the project, the page it shows and the preview's words ({@link StudioBuilderOptions})
+ * @param options - The bound record, the listed components, the project and the page it shows ({@link StudioBuilderOptions})
  * @returns An East expression of type `UIComponentType`
  * @throws {Error} When `page` is given without `onOpen`: its palette's Pages tab could open nothing; and when a source's key, rows or fields do not fit ({@link studioSources})
  *
@@ -203,8 +187,7 @@ export interface StudioBuilderOptions {
  *         const open       = $.let(State.bind([Studio.Types.Key], "studio.open", { project: "Ops console", page: "Overview" }));
  *         const go         = $.const(East.function([Studio.Types.Key], NullType, ($2, key) => { $2(open.write(key)); }));
  *         return <Studio.Builder pages={pages} components={components} project="Ops console"
- *             page={open.read()} onOpen={go}
- *             env="Staging" audience="Field ops · 24 users" rollout="Immediate" />;
+ *             page={open.read()} onOpen={go} />;
  *     }}</Reactive>
  * )));
  * ```
@@ -218,9 +201,6 @@ function createBuilder(options: StudioBuilderOptions): ExprType<UIComponentType>
         components: options.components,
         sources: studioSources("Studio.Builder", options.sources),
         project: options.project,
-        env: options.env === undefined ? none : some(options.env),
-        audience: options.audience === undefined ? none : some(options.audience),
-        rollout: options.rollout === undefined ? none : some(options.rollout),
         id: options.id === undefined ? none : some(options.id),
         page: options.page === undefined ? none : some(options.page),
         onOpen: options.onOpen === undefined ? none : some(options.onOpen),

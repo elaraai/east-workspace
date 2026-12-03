@@ -24,7 +24,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-    ArrayType, East, FloatType, NullType, OptionType, StringType, equalFor, isTypeEqual, none, some, variant,
+    ArrayType, BooleanType, East, FloatType, NullType, OptionType, StringType, equalFor, isTypeEqual, none, some, variant,
     type BlockBuilder, type ValueTypeOf,
 } from "@elaraai/east";
 import { describeEast, Assert, TestImpl } from "@elaraai/east-node-std";
@@ -259,6 +259,7 @@ describe("<Studio.Library> — the surface (#997, #1762)", () => {
         assert.ok(isTypeEqual(StudioLibraryPayloadType.fields.page, OptionType(Studio.Types.Key)));
         assert.ok(isTypeEqual(StudioLibraryPayloadType.fields.inPlace, OptionType(StudioLibraryInPlaceType)));
         assert.deepEqual(Object.keys(StudioLibraryInPlaceType.fields), ["sources", "alerts", "edit"]);
+        assert.ok(isTypeEqual(StudioLibraryInPlaceType.fields.edit, BooleanType));
         assert.ok(isTypeEqual(StudioLibraryPayloadType.fields.shows, OptionType(StudioShowsType)));
     });
 
@@ -304,16 +305,16 @@ describe("<Studio.Library> — the surface (#997, #1762)", () => {
         })), /`templates` source lists the templates alone — scope it by what an entry is, scope: \{ kind: \["template"\] \}/);
     });
 
-    test("#1893: in place it builds with nobody to tell — with the builder, its publish preview's words, and what its frame shows held by its host or only told to it", () => {
+    test("#1893: in place it builds with nobody to tell — with the builder, and with what its frame shows held by its host or only told to it", () => {
         const inPlace = ({ components, record, slice }: Handles, more: Partial<Options>) =>
             Studio.Library({ pages: record, components, project: "ops", slice: { slice }, ...more });
-        assert.doesNotThrow(page((handles) => inPlace(handles, { inPlace: { edit: {} } })));
-        assert.doesNotThrow(page((handles) => inPlace(handles, { inPlace: { edit: { env: "Staging", audience: "Field ops", rollout: "Immediate" } }, onOpen: heard })));
+        assert.doesNotThrow(page((handles) => inPlace(handles, { inPlace: { edit: true } })));
+        assert.doesNotThrow(page((handles) => inPlace(handles, { inPlace: { edit: true }, onOpen: heard })));
         assert.doesNotThrow(page((handles) => inPlace(handles, {
-            inPlace: { edit: {} }, shows: variant("page", { project: "ops", page: "b-overview" }), onShow: shown,
+            inPlace: { edit: true }, shows: variant("page", { project: "ops", page: "b-overview" }), onShow: shown,
         })));
         // Told what its frame shows, and holding it itself.
-        assert.doesNotThrow(page((handles) => inPlace(handles, { inPlace: { edit: {} }, onShow: shown })));
+        assert.doesNotThrow(page((handles) => inPlace(handles, { inPlace: { edit: true }, onShow: shown })));
     });
 
     test("#1893: it is refused with nowhere to open a page, with the builder and no record to write or the record and no builder, with what its frame shows and no in-place mode, and with `shows` and nobody to tell — each saying what to give", () => {
@@ -322,7 +323,7 @@ describe("<Studio.Library> — the surface (#997, #1762)", () => {
         assert.throws(page((handles) => over(handles, {})),
             /Studio\.Library: a card's press must open its page somewhere — give `inPlace`, and the library shows it in its own frame; or `onOpen`/);
         assert.throws(page(({ components, rows }) => Studio.Library({
-            components, project: "ops", inPlace: { edit: {} },
+            components, project: "ops", inPlace: { edit: true },
             slice: { slice: Slice.bindRecords("spec.readers.edit", {
                 rows: { source: rows, scope: { kind: ["page"], published: [true] }, search: ["title"], fields: { title: { label: "Name" } } },
             }) },
@@ -331,11 +332,13 @@ describe("<Studio.Library> — the surface (#997, #1762)", () => {
             /Studio\.Library: `shows` and `onShow` are what its frame shows in place — give `inPlace` with them/);
         assert.throws(page((handles) => over(handles, { onOpen: heard, shows: variant("library", null) })),
             /Studio\.Library: `shows` and `onShow` are what its frame shows in place — give `inPlace` with them/);
-        assert.throws(page((handles) => over(handles, { inPlace: { edit: {} }, shows: variant("library", null) })),
+        assert.throws(page((handles) => over(handles, { inPlace: { edit: true }, shows: variant("library", null) })),
             /Studio\.Library: `shows` is given, so its host holds what the frame shows — give `onShow` too/);
         // In place, the record to write and the builder go together: a library given neither is its readers'.
         assert.throws(page((handles) => over(handles, { inPlace: {} })),
-            /Studio\.Library: in place, `pages` is what the builder its frame shows saves and publishes through, and what a new page, a copy and a delete commit through — give `inPlace\.edit` with it, `\{\}` will do; or omit `pages`, and the library is its readers'/);
+            /Studio\.Library: in place, `pages` is what the builder its frame shows saves and publishes through, and what a new page, a copy and a delete commit through — give `inPlace\.edit: true` with it; or omit `pages`, and the library is its readers'/);
+        assert.throws(page((handles) => over(handles, { inPlace: { edit: false } })),
+            /Studio\.Library: in place, `pages` is what the builder its frame shows saves and publishes through, and what a new page, a copy and a delete commit through — give `inPlace\.edit: true` with it; or omit `pages`, and the library is its readers'/);
     });
 
     test("#1894: a readers' library takes no record to write, and its `rows` source lists the published pages alone — a `templates` source, and a `rows` source not scoped to the published, are refused, each saying the slice to write", () => {
@@ -371,7 +374,7 @@ describe("<Studio.Library> — the surface (#997, #1762)", () => {
     test("R4, #1892: in place, with the builder, its manifest still holds the record paged and never loaded whole — the page it shows is one entry read by key", () => {
         const surface = ui("library_in_place_surface", [], East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
             const { components, record, slice } = bind($);
-            return Studio.Library({ pages: record, components, project: "ops", slice: { slice }, inPlace: { edit: {} } });
+            return Studio.Library({ pages: record, components, project: "ops", slice: { slice }, inPlace: { edit: true } });
         }))));
         const manifest = surface.role.value!;
         assert.deepEqual([manifest.records, manifest.functions], [["library_rail_pages"], []]);

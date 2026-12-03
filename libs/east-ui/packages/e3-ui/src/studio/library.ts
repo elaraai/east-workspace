@@ -36,6 +36,7 @@
 
 import {
     ArrayType,
+    BooleanType,
     DictType,
     East,
     FunctionType,
@@ -88,34 +89,17 @@ export const StudioShowsType = VariantType({
 export type StudioShowsType = typeof StudioShowsType;
 
 /**
- * What the builder a page library shows in place is given, beside what the
- * library is: the publish preview's words.
- *
- * @property env - Where the publish preview publishes to
- * @property audience - Who sees a published page
- * @property rollout - When they see it
- */
-export const StudioLibraryEditType = StructType({
-    env: OptionType(StringType),
-    audience: OptionType(StringType),
-    rollout: OptionType(StringType),
-});
-
-/** Type representing what a page library's in-place builder is given. */
-export type StudioLibraryEditType = typeof StudioLibraryEditType;
-
-/**
  * A page library's in-place mode (#1893): what the page and the builder it
  * shows in its own frame read.
  *
  * @property sources - The sources a page's visuals read, in the order listed; none when the surface lists none
  * @property alerts - The alerts record, bound with its patch: a page's bells, and what a page's delete removes; `none`, no visual shows a bell
- * @property edit - The builder, for authors; `none`, the library shows pages to read alone
+ * @property edit - Whether authors may switch a page to the builder in place; `false`, the library shows pages to read alone
  */
 export const StudioLibraryInPlaceType = StructType({
     sources: ArrayType(StudioSourceType),
     alerts: OptionType(StudioAlertsHandleType),
-    edit: OptionType(StudioLibraryEditType),
+    edit: BooleanType,
 });
 
 /** Type representing a page library's in-place mode. */
@@ -251,7 +235,7 @@ export const StudioLibraryComponent = EastUI.component("StudioLibrary", StudioLi
  *
  * @property sources - The sources a page's visuals read, by the names their queries read them by
  * @property alerts - The alerts record, bound with its patch mutation — `Record.bind(alerts)`
- * @property edit - The builder, for authors — `{}` will do — with the publish preview's words
+ * @property edit - `true` for authors to edit pages in the builder in place
  */
 export interface StudioLibraryInPlaceOptions {
     /**
@@ -269,20 +253,12 @@ export interface StudioLibraryInPlaceOptions {
      */
     alerts?: StudioAlertsHandle;
     /**
-     * The builder, for authors: given — `{}` will do — Edit shows a page in
-     * the builder, in the library's frame, and New page and Duplicate open
-     * there once made. Its words are the publish preview's: where it publishes
-     * to, who sees a published page, and when. It and `pages` are given
-     * together: a library given neither is its readers', and writes nothing.
+     * The builder, for authors: set `true` so Edit shows a page in the builder,
+     * in the library's frame, and New page and Duplicate open there once made.
+     * It and `pages` are given together: a library given neither is its
+     * readers', and writes nothing.
      */
-    edit?: {
-        /** Where the publish preview publishes to — its Env pill, and "Publish vN to <env>"; omitted, neither names one. */
-        env?: SubtypeExprOrValue<StringType>;
-        /** Who sees a published page — the preview's Audience row; omitted, no row. */
-        audience?: SubtypeExprOrValue<StringType>;
-        /** When they see it — the preview's Rollout row; omitted, no row. */
-        rollout?: SubtypeExprOrValue<StringType>;
-    };
+    edit?: boolean;
 }
 
 /**
@@ -443,7 +419,7 @@ const KINDS: Readonly<Record<string, string>> = { rows: "page", templates: "temp
  *             templates: { source: rows, label: "Templates", scope: { kind: ["template"] }, search: ["title"], fields: { title: { label: "Name" } } },
  *         }));
  *         return <Studio.Library pages={pages} components={components} project="Ops console" slice={{ slice }}
- *             inPlace={{ edit: { env: "Staging", audience: "Field ops · 24 users", rollout: "Immediate" } }} />;
+ *             inPlace={{ edit: true }} />;
  *     }}</Reactive>
  * )));
  * ```
@@ -476,17 +452,18 @@ const KINDS: Readonly<Record<string, string>> = { rows: "page", templates: "temp
 function createLibrary(options: StudioLibraryOptions): ExprType<UIComponentType> {
     const readers = options.pages === undefined;
     const inPlace = options.inPlace;
+    const edit = inPlace?.edit === true;
     if (inPlace === undefined && options.onOpen === undefined) {
         throw new Error("Studio.Library: a card's press must open its page somewhere — give `inPlace`, and the library shows it in its own frame; " +
             "or `onOpen`, which is told the page's key, and the host shows it in its builder");
     }
-    if (inPlace?.edit !== undefined && readers) {
+    if (edit && readers) {
         throw new Error("Studio.Library: `inPlace.edit` shows a page in the builder, which saves and publishes through the pages record — " +
             "give `pages`, `Record.bind(pages)`; a library given none is its readers', and writes nothing");
     }
-    if (inPlace !== undefined && inPlace.edit === undefined && !readers) {
+    if (inPlace !== undefined && !edit && !readers) {
         throw new Error("Studio.Library: in place, `pages` is what the builder its frame shows saves and publishes through, and what a new page, " +
-            "a copy and a delete commit through — give `inPlace.edit` with it, `{}` will do; or omit `pages`, and the library is its readers'");
+            "a copy and a delete commit through — give `inPlace.edit: true` with it; or omit `pages`, and the library is its readers'");
     }
     if (inPlace === undefined && (options.shows !== undefined || options.onShow !== undefined)) {
         throw new Error("Studio.Library: `shows` and `onShow` are what its frame shows in place — give `inPlace` with them; " +
@@ -529,11 +506,7 @@ function createLibrary(options: StudioLibraryOptions): ExprType<UIComponentType>
         inPlace: inPlace === undefined ? none : some({
             sources: studioSources("Studio.Library", inPlace.sources),
             alerts: inPlace.alerts === undefined ? none : some(alertsPayload(inPlace.alerts)),
-            edit: inPlace.edit === undefined ? none : some({
-                env: inPlace.edit.env === undefined ? none : some(inPlace.edit.env),
-                audience: inPlace.edit.audience === undefined ? none : some(inPlace.edit.audience),
-                rollout: inPlace.edit.rollout === undefined ? none : some(inPlace.edit.rollout),
-            }),
+            edit,
         }),
         shows: options.shows === undefined ? none : some(options.shows),
         onShow: options.onShow === undefined ? none : some(options.onShow),

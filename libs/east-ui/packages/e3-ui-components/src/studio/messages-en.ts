@@ -477,7 +477,6 @@ export const studioMessages: StudioMessages = {
     preview: () => "Preview",
     devices: () => "Device",
     device: ({ device }) => (device === "desktop" ? "Desktop" : device === "tablet" ? "Tablet" : "Mobile"),
-    env: () => "Env",
     exitPreview: () => "Exit preview",
     previewFrame: () => "Preview",
     exit: () => "Exit",
@@ -502,10 +501,8 @@ export const studioMessages: StudioMessages = {
             case "configured": return "Configured";
         }
     },
-    audience: () => "Audience",
-    rollout: () => "Rollout",
     saveAsDraft: () => "Save as draft",
-    publishTo: ({ version, env }) => (version === undefined ? "Publish" : env === undefined ? `Publish ${version}` : `Publish ${version} to ${env}`),
+    publishTo: ({ version }) => (version === undefined ? "Publish" : `Publish ${version}`),
     phoneComponentsIntro: () => "Tap a component, then tap where it goes on the page. On desktop you drag it onto the grid.",
     phonePagesIntro: () => "Tap a page to open it in the builder.",
     phoneOnPage: () => "on page",

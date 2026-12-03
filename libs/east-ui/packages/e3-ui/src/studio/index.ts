@@ -266,7 +266,6 @@ export {
 export {
     StudioLibrary,
     StudioLibraryComponent,
-    StudioLibraryEditType,
     StudioLibraryInPlaceType,
     StudioLibraryPayloadType,
     StudioShowsType,

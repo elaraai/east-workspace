@@ -4,16 +4,15 @@
  */
 
 /**
- * The builder's publish preview (#998) — the open page as it will publish,
+ * The builder's preview and publish (#998) — the open page as it will publish,
  * what changed since its live version, and the actions that publish it,
- * computed in East for the `StudioBuilder` renderer, which draws the preview
- * in the canvas's place: its bar — "● Preview", the device widths, the
- * environment and Exit — the page at the device's width, and the rail along
- * its foot: where the page stands, what changed since the live version, who
- * sees it and when, and Save as draft and Publish. The page it shows is
- * the one that publishes, the canvas's unsaved drafts in place, and it has the
- * canvas apply them before it publishes, so the canvas stays the only writer
- * of its drafts.
+ * computed in East for the `StudioBuilder` renderer: Preview shows the page in
+ * place at Desktop · Tablet · Mobile widths inside the builder frame, and
+ * Publish opens a popover holding where the page stands, what changed since its
+ * live version, and Save as draft and Publish. The page shown is the one that
+ * publishes, the canvas's unsaved drafts in place, and publishing has the
+ * canvas apply them before it publishes, so the canvas stays the only writer of
+ * its drafts.
  *
  * @packageDocumentation
  */
@@ -106,9 +105,6 @@ export type PublishSummaryType = typeof PublishSummaryType;
  * @property project - The project — the page's eyebrow
  * @property title - The page's title
  * @property summary - Where it stands and what changed ({@link PublishSummaryType})
- * @property env - Where it publishes to — the Env pill, and the Publish button's words
- * @property audience - Who sees it — the Audience row
- * @property rollout - When they see it — the Rollout row
  * @property apply - The Apply the preview asked of the canvas, and the canvas's answer
  * @property onApply - Asks the canvas to apply its drafts, under an id the answer names
  * @property onPublish - Publishes the page, one commit; `none` when it committed, else what refused it
@@ -118,9 +114,6 @@ export const StudioPublishPayloadType = StructType({
     project: StringType,
     title: StringType,
     summary: PublishSummaryType,
-    env: OptionType(StringType),
-    audience: OptionType(StringType),
-    rollout: OptionType(StringType),
     apply: SnapGrid.Types.ApplyState,
     onApply: FunctionType([StringType], NullType),
     onPublish: AsyncFunctionType([], OptionType(StringType)),

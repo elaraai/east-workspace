@@ -286,7 +286,7 @@ describe("<Studio.Library> in place — by key (#1892)", () => {
         // Publish… opens a single anchored popover directly from the builder toolbar (not a second on the unfolded ⋯ chip).
         await press(within(shown(container)!).getByRole("button", { name: "Publish…" }));
         expect(screen.getAllByRole("dialog")).toHaveLength(1);
-        await press(popover().getByRole("button", { name: "Publish v1 to Staging" }));
+        await press(popover().getByRole("button", { name: "Publish v1" }));
         await vi.waitFor(async () => expect((await readRecord()).get(DETAIL)!.published).toBe(true));
         const entry = (await readRecord()).get(DETAIL)!;
         expect([entry.live.type === "some" && entry.live.value.version, entry.live.type === "some" && entry.live.value.page.cells.length]).toEqual([1n, 4]);
@@ -419,7 +419,7 @@ const withAlerts = {
             rows: { source: rows, label: "Pages", scope: { kind: ["page"] }, search: ["title"], fields: { title: { label: "Name" } } },
         }));
         const alerts = $.let(Record.bind(alertsExamples.studioAlerts));
-        return Studio.Library({ pages: record, components: [ex.kpiRail, ex.revenueTrend, ex.breakdownBars, ex.visitsSparkline], project: "Ops console", slice: { slice }, inPlace: { alerts, edit: {} } });
+        return Studio.Library({ pages: record, components: [ex.kpiRail, ex.revenueTrend, ex.breakdownBars, ex.visitsSparkline], project: "Ops console", slice: { slice }, inPlace: { alerts, edit: true } });
     }))),
 };
 

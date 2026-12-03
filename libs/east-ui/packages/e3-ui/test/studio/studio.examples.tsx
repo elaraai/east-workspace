@@ -404,7 +404,7 @@ export const studioBuilder = example({
     keywords: [
         "Studio", "Studio.Builder", "builder", "canvas", "palette", "inspector", "publish preview", "Preview", "Publish",
         "SnapGrid", "toolbar", "history", "Undo", "Save", "Save as template", "Record.bind", "patch", "e3.record",
-        "mutation.patch", "Studio.component", "components", "pages", "Desktop", "Tablet", "env", "audience", "rollout",
+        "mutation.patch", "Studio.component", "components", "pages", "Desktop", "Tablet",
         "Studio.value", "seed", "initial", "tags", "template", "index.on", "indexes", "kind", "project", "title",
     ],
     description: "The builder over the pages record — its pages and templates written with Studio.value (a page its `draft`, its `live` version and its `tags`; a template its `template`), its indexes led by what an entry is (`index.on([\"kind\"])`, `[\"kind\", \"project\"]`, `[\"kind\", \"tags\"]`, `[\"kind\", \"title\"]`): the Ops console's Overview on the canvas under one toolbar — its status, the zoom, the history item, Desktop · Tablet, Save as template, Preview and Publish — the palette of the seven components before it and the inspector after it; Preview and Publish open the publish preview in the canvas's place, its two changes since v3, and Exit returns; the page it shows is the surface's own state, given as `page` and changed in `onOpen` when the palette's Pages tab asks for another",
@@ -418,8 +418,7 @@ export const studioBuilder = example({
             return (
                 <Box height="760px">
                     <Studio.Builder pages={pages} components={components} project="Ops console" id="studio"
-                        page={open.read()} onOpen={go}
-                        env="Staging" audience="Field ops · 24 users" rollout="Immediate" />
+                        page={open.read()} onOpen={go} />
                 </Box>
             );
         }}</Reactive>
@@ -436,8 +435,7 @@ export const studioBuilderMobile = example({
             const pages = $.let(Record.bind(studioPages));
             return (
                 <Box width="390px" maxWidth="100%" height="760px">
-                    <Studio.Builder pages={pages} components={components} project="Ops console" id="studioMobile"
-                        env="Staging" audience="Field ops · 24 users" rollout="Immediate" />
+                    <Studio.Builder pages={pages} components={components} project="Ops console" id="studioMobile" />
                 </Box>
             );
         }}</Reactive>
@@ -505,8 +503,7 @@ export const studioConflicts = example({
                         <Text color="fg.muted">Their change: every tile a column narrower</Text>
                     </HStack>
                     <Box height="760px">
-                        <Studio.Builder pages={pages} components={components} project="Ops console" id="conflicts"
-                            env="Staging" audience="Field ops · 24 users" rollout="Immediate" />
+                        <Studio.Builder pages={pages} components={components} project="Ops console" id="conflicts" />
                     </Box>
                 </VStack>
             );
@@ -590,7 +587,7 @@ export const studioLibraryInPlace = example({
         "Duplicate", "Save as template", "Delete", "More", "status", "Live", "Draft", "shows", "onShow", "Studio.Types.Shows", "breadcrumb", "route",
         "deep link", "Slice.bindRecords", "Data.bindPaged", "Record.bind", "read by key", "pages", "templates", "cards",
     ],
-    description: "The page library in place, for authors: one frame takes turns showing the cards, a page and the builder. A card's press opens its page to read — its published version, under a toolbar that leads with Back to library — and Edit, the pen at the card's foot or the View · Edit switch, shows the same page in the builder there; a page never published opens in the builder, as a new page and a copy do once made. More, on a card and in both views, duplicates a page, saves it as a template, and deletes it after asking in a popover. An author's card says where its page stands: Live, Live · edited or Draft. The record is bound to write (`pages`) and paged through its indexes (`slice`): the library never reads it whole, and the page it shows is one entry read by key. `inPlace.edit` gives the builder its publish preview's words. What the frame shows is the surface's here (`shows`, `onShow`, a `Studio.Types.Shows`), which draws its breadcrumb from it — the frame draws no title — as a host with routes holds it in its route",
+    description: "The page library in place, for authors: one frame takes turns showing the cards, a page and the builder. A card's press opens its page to read — its published version, under a toolbar that leads with Back to library — and Edit, the pen at the card's foot or the View · Edit switch, shows the same page in the builder there; a page never published opens in the builder, as a new page and a copy do once made. More, on a card and in both views, duplicates a page, saves it as a template, and deletes it after asking in a popover. An author's card says where its page stands: Live, Live · edited or Draft. The record is bound to write (`pages`) and paged through its indexes (`slice`): the library never reads it whole, and the page it shows is one entry read by key. `inPlace.edit: true` turns on the builder in place. What the frame shows is the surface's here (`shows`, `onShow`, a `Studio.Types.Shows`), which draws its breadcrumb from it — the frame draws no title — as a host with routes holds it in its route",
     fn: East.function([], UIComponentType, (_$) => (
         <Reactive>{$ => {
             const components = $.let([kpiRail, breakdownBars, revenueTrend, ordersByWeek, visitsSparkline, assignmentBoard, shiftRoster]);
@@ -617,7 +614,7 @@ export const studioLibraryInPlace = example({
                     <Text color="fg.muted">{crumb}</Text>
                     <Box height="760px">
                         <Studio.Library pages={pages} components={components} project="Ops console" slice={{ slice }}
-                            inPlace={{ edit: { env: "Staging", audience: "Field ops · 24 users", rollout: "Immediate" } }}
+                            inPlace={{ edit: true }}
                             shows={shows.read()} onShow={go} />
                     </Box>
                 </VStack>

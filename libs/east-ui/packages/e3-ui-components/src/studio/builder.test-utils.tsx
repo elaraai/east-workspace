@@ -170,7 +170,6 @@ export const builder = {
         const go = $.const(East.function([StudioKeyType], NullType, ($2, key) => { $2(open.write(key)); }));
         return Studio.Builder({
             pages: record, components: listed, project: "ops", page: open.read(), onOpen: go,
-            env: "Staging", audience: "Field ops · 24 users", rollout: "Immediate",
         });
     }))),
 };

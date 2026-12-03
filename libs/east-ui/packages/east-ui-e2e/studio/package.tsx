@@ -237,7 +237,7 @@ const studioLibrary = ui("studio_library", [], East.function([], UIComponentType
                     inPlace={{
                         sources: { orders: Studio.source(sold, { name: "Orders", icon: "receipt", description: "One row per order", fields: orderFields, range: "ordered_at" }) },
                         alerts: held,
-                        edit: { env: "Staging", audience: "Sales · 12 users", rollout: "Immediate" },
+                        edit: true,
                     }} />
             </Box>
         );

@@ -495,8 +495,8 @@ export const EastChakraStudioLibrary = memo(function EastChakraStudioLibrary({ v
         const part = parts[v];
         return part !== undefined && !scopedToOne(part.config.scope, KIND_FIELD, KindType, KIND[v]);
     }), [parts]);
-    // In place, the builder: an author's, given the record's write and the preview's words together.
-    const edit = place === undefined ? undefined : getSomeorUndefined(place.edit);
+    // In place, the builder: an author's, given the record's write and edit enabled together.
+    const edit = place?.edit === true;
     const alerts = place === undefined ? undefined : getSomeorUndefined(place.alerts);
     const editKey = `${storageKey}.${libraryKey}.edit`;
 
@@ -513,7 +513,7 @@ export const EastChakraStudioLibrary = memo(function EastChakraStudioLibrary({ v
         stands: place === undefined ? nothingStands : whateverStands, onOpen: onShow,
     });
     const shows = useMemo((): Shows => (place === undefined ? LIBRARY
-        : asked.type === "edit" && (write === undefined || edit === undefined) ? variant("page", asked.value) : asked), [place, asked, write, edit]);
+        : asked.type === "edit" && (write === undefined || !edit) ? variant("page", asked.value) : asked), [place, asked, write, edit]);
     // The card that opened what shows, which takes the focus as the library shows again; and what was done to a page from
     // its More, said under the toolbar until it is closed or something is opened.
     const [opened, setOpened] = useState<string | undefined>(undefined);
@@ -566,7 +566,7 @@ export const EastChakraStudioLibrary = memo(function EastChakraStudioLibrary({ v
 
     // A press on a template's card opens New page from it. On a page's: joined to a builder elsewhere, it asks the host for
     // the page; in place, it shows the page — to read, or, for an author's page never published, in the builder.
-    const authors = write !== undefined && edit !== undefined;
+    const authors = write !== undefined && edit;
     const onPress = useCallback((row: PageRow) => {
         if (row.entry.kind.type === "template") {
             setStarting({ from: row });
@@ -579,7 +579,7 @@ export const EastChakraStudioLibrary = memo(function EastChakraStudioLibrary({ v
         tellHost(onOpen, row.key);
     }, [inPlace, authors, go, onOpen]);
     // An author's card's own buttons, in place.
-    const cardAuthor = useMemo((): CardAuthor | undefined => (write === undefined || edit === undefined ? undefined : {
+    const cardAuthor = useMemo((): CardAuthor | undefined => (write === undefined || !edit ? undefined : {
         pages: write, alerts, editKey,
         onEdit: (row) => {
             setOpened(printKey(row.key));
@@ -622,7 +622,7 @@ export const EastChakraStudioLibrary = memo(function EastChakraStudioLibrary({ v
 
     // What shows in the library's place: a page to read, or — for an author — the builder over it.
     const frameAuthor = useMemo((): StudioFrameAuthor | undefined => {
-        if (write === undefined || edit === undefined || shows.type === "library") return undefined;
+        if (write === undefined || !edit || shows.type === "library") return undefined;
         const key = shows.value;
         return {
             pages: write, editKey, onDuplicated, onDeleted,
@@ -639,8 +639,8 @@ export const EastChakraStudioLibrary = memo(function EastChakraStudioLibrary({ v
     const framed = useMemo((): ReactNode | undefined => {
         if (place === undefined || pagesPart === undefined || shows.type === "library") return undefined;
         const key = shows.value;
-        if (shows.type === "edit" && frameAuthor !== undefined && edit !== undefined) {
-            return <StudioEditFrame key={`edit:${printKey(key)}`} part={pagesPart} page={key} edit={edit} alerts={alerts} author={frameAuthor} onBack={back} onOpen={openInBuilder}
+        if (shows.type === "edit" && frameAuthor !== undefined && edit) {
+            return <StudioEditFrame key={`edit:${printKey(key)}`} part={pagesPart} page={key} alerts={alerts} author={frameAuthor} onBack={back} onOpen={openInBuilder}
                 parts={{ components, sources: place.sources, project: value.project, id: value.id }} />;
         }
         return <StudioPageFrame key={`page:${printKey(key)}`} part={pagesPart} page={key} parts={{ components, sources: place.sources }} alerts={alerts} author={frameAuthor}

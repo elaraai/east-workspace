@@ -9,11 +9,10 @@
  * placeholders; the inspector's section heads, its fields and its controls'
  * names, its footer, and what it says with nothing selected; the page
  * library's toolbar, cards and empty states; the popovers that name a new page
- * or a template; the publish preview's bar and its rail; and what a
- * page says when it has nothing to draw. What the AUTHOR wrote — a component's name, key, reads and
- * description, a placement's title, a project's, a page's and an
- * environment's names, the audience and the rollout — is data, and never
- * passes through it.
+ * or a template; the preview toolbar and publish popover; and what a page says
+ * when it has nothing to draw. What the AUTHOR wrote — a component's name, key,
+ * reads and description, a placement's title, and a project's and a page's
+ * names — is data, and never passes through it.
  *
  * English is the default (`messages-en.ts`). A host overrides any subset for a subtree with
  * {@link StudioMessagesProvider}; numbers format in the locale react-aria's
@@ -738,8 +737,6 @@ export interface StudioMessages {
     devices: () => string;
     /** The device the page is drawn for. */
     device: (p: { device: "desktop" | "tablet" | "mobile" }) => string;
-    /** The Env pill's label, before the environment's name. */
-    env: () => string;
     /** The preview toolbar's button back to the editing canvas. */
     exitPreview: () => string;
     /** The preview shown in the builder's frame, as its toolbar's landmark names it. */
@@ -766,14 +763,10 @@ export interface StudioMessages {
     noChangesSince: (p: { version: string }) => string;
     /** A change's verb, before the placement's name — `Added`, `Resized` — or the page's starting filters' — `Changed`. */
     changeVerb: (p: { change: "filters" | "added" | "removed" | "moved" | "resized" | "height" | "reached" | "aligned" | "retitled" | "configured" }) => string;
-    /** The Audience row's label. */
-    audience: () => string;
-    /** The Rollout row's label. */
-    rollout: () => string;
-    /** The rail's Apply. */
+    /** The publish popover's Apply. */
     saveAsDraft: () => string;
-    /** The rail's publish — `Publish v4 to Staging`; with no environment, `Publish v4`; for a template, `Publish`. */
-    publishTo: (p: { version?: string | undefined; env?: string | undefined }) => string;
+    /** The publish popover's commit button — `Publish v4`; for a template, `Publish`. */
+    publishTo: (p: { version?: string | undefined }) => string;
     /** A phone's Components tab: what to do. */
     phoneComponentsIntro: () => string;
     /** A phone's Pages tab: what to do. */
