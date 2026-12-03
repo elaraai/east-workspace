@@ -386,10 +386,11 @@ const ViewV3 = VariantType({
 const VisualV3 = StructType({ ...ContentV1.cases.visual.fields, view: ViewV3 });
 /** What a placement holds: a component's key, a visual or a text block. */
 const ContentV3 = VariantType({ component: StringType, visual: VisualV3, text: ContentV1.cases.text });
-/** One placement of a layout. */
+/** One placement of a layout: the last row it reaches down the page, too (#1868). */
 const CellV3 = StructType({
     key: StringType,
     row: StringType,
+    through: OptionType(StringType),
     span: IntegerType,
     height: OptionType(IntegerType),
     align: AlignV1,
@@ -437,8 +438,8 @@ export const StudioEntryV3Type: StudioEntryV3Type = EntryV3Impl;
  * they are published (#1894): published while it has a published version. A
  * template has none, so it is not. Its draft and its published version are
  * carried placement by placement into the form the Studio declares them in —
- * each placement, what it holds and a visual's view as they were — and
- * nothing else changes.
+ * each placement, what it holds and a visual's view as they were, each
+ * placement reaching no row past its own (#1868) — and nothing else changes.
  *
  * @remarks
  * A solution lists it as a rows step of its pages record,
@@ -489,6 +490,8 @@ export const entryPublished = East.function(
             cells: layout.cells.map((_$3, cell) => ({
                 key: cell.key,
                 row: cell.row,
+                // No placement reached down the page before (#1868): each keeps to its own row.
+                through: East.value(none, OptionType(StringType)),
                 span: cell.span,
                 height: cell.height,
                 align: cell.align,

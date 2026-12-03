@@ -111,12 +111,16 @@ export { StudioKeyType };
  * @remarks
  * Rows order by their first appearance among the cells, and the cells of a row
  * by their order in the page's `cells` — the SnapGrid's own layout, so a page's
- * cells are the rows the canvas edits.
+ * cells are the rows the canvas edits. A placement whose `through` names a row
+ * after its own reaches down the page to that row (#1868): a list down the
+ * page's side beside a table and a chart stacked, which take the columns it
+ * leaves them.
  *
  * @property key - The placement's identity on the page
  * @property row - The key of the row it sits in
+ * @property through - The key of the last row it reaches down the page (#1868); `none`, or a key that names no row after its own, keeps it to its own row
  * @property span - Its width, in columns of 12
- * @property height - Its height in px; `none` is its content's height
+ * @property height - Its height in px; `none` is its content's height — unused while it reaches down the page, where it is as tall as its rows
  * @property align - Where it sits in a taller row
  * @property title - Its title; `none` is its content's own name: its component's, or one made from its visual's view
  * @property content - What it holds: a component's key, a visual or a text block
@@ -124,6 +128,7 @@ export { StudioKeyType };
 export const StudioCellType = StructType({
     key: StringType,
     row: StringType,
+    through: OptionType(StringType),
     span: IntegerType,
     height: OptionType(IntegerType),
     align: SnapGrid.Types.Align,
@@ -398,6 +403,7 @@ export type StudioCellChangeType = typeof StudioCellChangeType;
  * @property aligned - Where it sits in a taller row changed
  * @property retitled - Its title changed; `default` is its content's own name
  * @property configured - What it holds changed: a visual's source, view, values, filter or click; a text block's text; or another component
+ * @property reached - How many rows it reaches down the page changed, counting its own: `rows 1 → 3` (#1868)
  */
 export const StudioChangeType = VariantType({
     filters: StructType({ detail: StringType }),
@@ -409,6 +415,7 @@ export const StudioChangeType = VariantType({
     aligned: StudioCellChangeType,
     retitled: StudioCellChangeType,
     configured: StudioCellChangeType,
+    reached: StudioCellChangeType,
 });
 
 /** Type representing one change between two layouts of a page. */
@@ -802,10 +809,11 @@ export const saveFiltersAt = East.asyncFunction(
 
 /**
  * Where a placement sits: its row's number, counting from 1 in the order rows
- * first appear, its place in the row counting from 1, and its place in
- * reading order counting from 0.
+ * first appear, its place in the row counting from 1, its place in reading
+ * order counting from 0, and how many rows it reaches down the page, counting
+ * its own (#1868).
  */
-const PlaceType = StructType({ row: IntegerType, position: IntegerType, order: IntegerType });
+const PlaceType = StructType({ row: IntegerType, position: IntegerType, order: IntegerType, rows: IntegerType });
 
 /** A layout's placements by key, and their keys in reading order. */
 const LayoutType = StructType({
@@ -813,7 +821,79 @@ const LayoutType = StructType({
     order: ArrayType(StringType),
 });
 
-/** Where each placement of a layout sits, as the SnapGrid lays it out. */
+/** A placement's span as the grid draws it: 1 to 12 columns. */
+export const spanHeld = East.function(
+    [IntegerType],
+    IntegerType,
+    (_$, span) => span.less(1n).ifElse(() => East.value(1n), () => span.greater(12n).ifElse(() => East.value(12n), () => span)),
+);
+
+/**
+ * How far each placement reaches down the page, as the grid draws it (#1868):
+ * the 1-based row number of the last row it reaches, by placement key — its
+ * own row's for one that reaches no other.
+ *
+ * @remarks
+ * Matches `east-ui-components`' `reachOf`: the placements reaching into a row
+ * and its own reaching past it hold at most 10 of its 12 columns between them,
+ * so its other tiles keep room; past that, the last of them in reading order
+ * stops at the row before.
+ */
+export const cellReaches = East.function(
+    [ArrayType(StudioCellType), DictType(StringType, IntegerType)],
+    DictType(StringType, IntegerType),
+    ($, cells, numbers) => {
+        const heldSpanOf = $.const(spanHeld);
+        const reach = $.let(new Map(), DictType(StringType, IntegerType));
+        const anyReaches = $.let(false);
+        $.for(cells, ($2, cell) => {
+            const own = $2.let(numbers.get(cell.row));
+            const last = $2.let(cell.through.match({
+                some: (_$3, through) => numbers.has(through).and(() => numbers.get(through).greater(own)).ifElse(() => numbers.get(through), () => own),
+                none: (_$3) => own,
+            }));
+            $2.if(last.greater(own), ($3) => {
+                $3.assign(anyReaches, true);
+            });
+            $2(reach.insertOrUpdate(cell.key, last, (_$3, _existing) => last));
+        });
+        $.if(anyReaches.not(), ($2) => {
+            $2.return(reach);
+        });
+        const rowCount = $.let(numbers.size());
+        const r = $.let(1n);
+        $.while(r.lessEqual(rowCount), ($2) => {
+            const holding = $2.let(cells.filter(($3, cell) => {
+                const own = $3.let(numbers.get(cell.row));
+                const last = $3.let(reach.get(cell.key));
+                return last.greater(own).and(() => own.lessEqual(r)).and(() => r.lessEqual(last));
+            }));
+            const held = $2.let(0n);
+            $2.for(holding, ($3, cell) => {
+                $3.assign(held, held.add(heldSpanOf(cell.span)));
+            });
+            const i = $2.let(holding.size().subtract(1n));
+            $2.while(i.greaterEqual(0n).and(() => held.greater(10n)), ($3) => {
+                const cell = $3.let(holding.get(i));
+                const own = $3.let(numbers.get(cell.row));
+                const before = $3.let(r.subtract(1n));
+                const trimmed = $3.let(before.greater(own).ifElse(() => before, () => own));
+                $3(reach.update(cell.key, trimmed));
+                $3.assign(held, held.subtract(heldSpanOf(cell.span)));
+                $3.assign(i, i.subtract(1n));
+            });
+            $2.assign(r, r.add(1n));
+        });
+        return reach;
+    },
+);
+
+/**
+ * Where each placement of a layout sits, as the SnapGrid lays it out: a
+ * placement reaches the row its `through` names when that row comes after its
+ * own and the rows keep room ({@link cellReaches}), and its own row alone
+ * otherwise (#1868).
+ */
 const layoutOf = East.function([StudioPageType], LayoutType, ($, page) => {
     const numbers = $.let(new Map(), DictType(StringType, IntegerType));
     const rows = $.let(new Map(), DictType(IntegerType, ArrayType(StringType)));
@@ -824,11 +904,14 @@ const layoutOf = East.function([StudioPageType], LayoutType, ($, page) => {
         });
         $2(rows.get(numbers.get(cell.row)).pushLast(cell.key));
     });
+    // How many rows each placement reaches, counting its own, by key.
+    const reaches = $.const(cellReaches);
+    const lastOf = $.let(reaches(page.cells, numbers));
     const places = $.let(new Map(), DictType(StringType, PlaceType));
     const order = $.let([], ArrayType(StringType));
     $.for(rows, ($2, keys, number) => {
         $2.for(keys, ($3, key, index) => {
-            $3(places.insertOrUpdate(key, { row: number, position: index.add(1n), order: order.size() }, (_$4, existing) => existing));
+            $3(places.insertOrUpdate(key, { row: number, position: index.add(1n), order: order.size(), rows: lastOf.get(key).subtract(number).add(1n) }, (_$4, existing) => existing));
             $3(order.pushLast(key));
         });
     });
@@ -849,7 +932,9 @@ const layoutOf = East.function([StudioPageType], LayoutType, ($, page) => {
  * placement whose content changed is configured, its detail saying what
  * changed in words; `sources` is each listed source's name, by its key, and
  * `components` each listed component's, which those words name a visual's
- * source and a component by.
+ * source and a component by. A placement that reaches down the page (#1868)
+ * is added with how many rows it reaches, and one whose count of rows changed
+ * — its own counted — is reached.
  */
 export const pageChanges = East.function(
     [StudioPageType, StudioPageType, DictType(StringType, StringType), DictType(StringType, StringType)],
@@ -915,9 +1000,11 @@ export const pageChanges = East.function(
             const place = $2.let(now.places.get(key));
             $2.match(cellsBefore.tryGet(key), {
                 none: ($3) => {
+                    // How many rows it reaches, where it reaches past its own (#1868).
+                    const reach = $3.let(place.rows.greater(1n).ifElse(() => East.str` · rows ${East.print(place.rows)}`, () => East.value("")));
                     $3(changes.pushLast(variant("added", {
                         cell: key, content: cell.content,
-                        detail: East.str`row ${East.print(place.row)} · span ${East.print(cell.span)}`,
+                        detail: East.str`row ${East.print(place.row)} · span ${East.print(cell.span)}${reach}`,
                     })));
                 },
                 some: ($3, old) => {
@@ -960,6 +1047,12 @@ export const pageChanges = East.function(
                     });
                     $3.if(East.notEqual(old.content, cell.content), ($4) => {
                         $4(changes.pushLast(variant("configured", { cell: key, content: cell.content, detail: contentChange(old.content, cell.content, sources, components) })));
+                    });
+                    $3.if(East.notEqual(from.rows, place.rows), ($4) => {
+                        $4(changes.pushLast(variant("reached", {
+                            cell: key, content: cell.content,
+                            detail: East.str`rows ${East.print(from.rows)} → ${East.print(place.rows)}`,
+                        })));
                     });
                 },
             });

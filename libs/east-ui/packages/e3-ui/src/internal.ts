@@ -140,6 +140,9 @@ export {
     studioPagesValue,
     type StudioPageInput,
     type StudioTemplateInput,
+    type StudioCellInput,
+    type StudioLayoutInput,
+    type StudioLiveInput,
     // A page's starting filters (#1673): what every reader's filters of it start as, and the builder's Apply of them.
     StudioPageFilterType,
     StudioPageFilterChangesType,

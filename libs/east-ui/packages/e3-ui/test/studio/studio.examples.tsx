@@ -448,7 +448,7 @@ export const studioBuilderMobile = example({
 const tilesNarrower = East.function([Studio.Types.Page], Studio.Types.Page, (_$, page) => ({
     title: page.title,
     cells: page.cells.map((_$2, cell) => ({
-        key: cell.key, row: cell.row,
+        key: cell.key, row: cell.row, through: cell.through,
         span: cell.span.greater(3n).ifElse(() => cell.span.subtract(1n), () => cell.span),
         height: cell.height, align: cell.align, title: cell.title, content: cell.content,
     })),
@@ -1194,6 +1194,84 @@ export const studioOpsConsole = example({
             const components = $.let([kpiRail, breakdownBars, revenueTrend, ordersByWeek, visitsSparkline, assignmentBoard, shiftRoster]);
             const pages = $.let(Data.bind(studioPages));
             return <Studio.Page pages={pages.read()} components={components} page={{ project: "Ops console", page: "Overview" }} />;
+        }}</Reactive>
+    )),
+    inputs: [],
+});
+
+// ============================================================================
+// Row-spanning placement — a support desk page with a tall list beside stacked detail (#1868)
+// ============================================================================
+
+/** One support ticket message, with its day, ticket id, subject, priority and response time in minutes. */
+export const studioSupportTickets = e3.input("studio_support_tickets", ArrayType(StructType({
+    logged_at: DateTimeType, ticket: StringType, subject: StringType, priority: StringType, sender: StringType, response_min: FloatType,
+})), variant("value", [
+    { logged_at: new Date("2026-03-16T09:10:00Z"), ticket: "T-1042", subject: "Refund not received", priority: "High", sender: "Customer", response_min: 38.0 },
+    { logged_at: new Date("2026-03-16T09:48:00Z"), ticket: "T-1042", subject: "Refund not received", priority: "High", sender: "Agent", response_min: 24.0 },
+    { logged_at: new Date("2026-03-17T10:15:00Z"), ticket: "T-1043", subject: "Password reset link expired", priority: "Normal", sender: "Customer", response_min: 44.0 },
+    { logged_at: new Date("2026-03-17T11:02:00Z"), ticket: "T-1043", subject: "Password reset link expired", priority: "Normal", sender: "Agent", response_min: 19.0 },
+    { logged_at: new Date("2026-03-18T08:30:00Z"), ticket: "T-1047", subject: "Order arrived damaged", priority: "High", sender: "Customer", response_min: 52.0 },
+    { logged_at: new Date("2026-03-18T09:20:00Z"), ticket: "T-1047", subject: "Order arrived damaged", priority: "High", sender: "Agent", response_min: 31.0 },
+    { logged_at: new Date("2026-03-19T13:05:00Z"), ticket: "T-1050", subject: "Change delivery address", priority: "Low", sender: "Customer", response_min: 28.0 },
+    { logged_at: new Date("2026-03-20T14:40:00Z"), ticket: "T-1051", subject: "Invoice shows wrong total", priority: "Normal", sender: "Customer", response_min: 35.0 },
+]));
+
+/** The Support desk page's placements: open tickets down columns 1–3 through row `trend`, beside messages and response times stacked in columns 4–12. */
+const followTicket = { leader: "d-tickets", from: "ticket", to: "ticket", empty: variant("all", null) } as const;
+const supportDeskCells = [
+    { key: "d-tickets", row: "detail", through: some("trend"), span: 3n, height: none, align: variant("stretch", null), title: some("Open tickets"),
+        content: vis.of("tickets", vis.list({ item: vis.group("ticket", { sort: "high" }), values: [vis.count()] })) },
+    { key: "d-messages", row: "detail", through: none, span: 9n, height: some(220n), align: variant("stretch", null), title: some("Messages"),
+        content: vis.of("tickets", vis.records({ columns: ["logged_at", "ticket", "subject", "priority", "sender"], sort: "logged_at", descending: true }), { follow: followTicket }) },
+    { key: "d-response", row: "trend", through: none, span: 9n, height: some(220n), align: variant("stretch", null), title: some("Response times"),
+        content: vis.of("tickets", vis.line({ x: vis.group("logged_at", { bucket: "day" }), values: [vis.mean("response_min", { label: "Response min" })] }), { follow: followTicket }) },
+];
+
+/** The pages of the support desk project: one page, Support desk, live as it was drafted. */
+export const studioSupportPages = e3.record("studio_support_pages", Studio.Types.Pages, {
+    initial: Studio.value([
+        {
+            key: { project: "Support desk", page: "Support desk" },
+            draft: { title: "Support desk", cells: supportDeskCells, filters: [] },
+            live: { version: 1n, page: { title: "Support desk", cells: supportDeskCells, filters: [] } },
+        },
+    ]),
+    mutations: (mutation) => ({
+        patch: mutation.patch(),
+    }),
+    migrations: (migration) => [
+        migration.rows("entry_fields", Studio.migrations.entryFields),
+        migration.rows("entry_published", Studio.migrations.entryPublished),
+    ],
+});
+
+export const studioSupportDesk = example({
+    keywords: [
+        "Studio", "Studio.Page", "through", "row span", "span rows", "reach", "SnapGrid", "master-detail", "follow",
+        "support desk", "tickets", "messages", "response times", "list", "records", "line", "Data.bind",
+    ],
+    description: "A support desk page with a row-spanning placement (#1868): open tickets as a 3-column list reaching from row `detail` through row `trend` (`through: some(\"trend\")`), beside the ticket messages table and response times line chart stacked in columns 4 to 12, both following the picked ticket; below 960 px the list drops its row span and stacks in reading order",
+    fn: East.function([], UIComponentType, (_$) => (
+        <Reactive>{$ => {
+            const pages = $.let(Data.bind(studioSupportPages));
+            const tickets = $.let(Data.bind(studioSupportTickets));
+            return (
+                <Studio.Page pages={pages.read()} components={[]} page={{ project: "Support desk", page: "Support desk" }}
+                    sources={{
+                        tickets: Studio.source(tickets, {
+                            name: "Tickets", icon: "ticket", description: "Support ticket messages and response times",
+                            fields: {
+                                logged_at: { label: "Logged" },
+                                ticket: { label: "Ticket" },
+                                subject: { label: "Subject" },
+                                priority: { label: "Priority" },
+                                sender: { label: "From" },
+                                response_min: { label: "Response min" },
+                            },
+                        }),
+                    }} />
+            );
         }}</Reactive>
     )),
     inputs: [],
