@@ -21,7 +21,7 @@
 
 import { useCallback, useMemo } from "react";
 import { Box } from "@chakra-ui/react";
-import { variant } from "@elaraai/east";
+import { StringType, equalFor, variant } from "@elaraai/east";
 import { usePersistedState } from "@elaraai/east-ui-components";
 import { DeckCards, PageFoot, keptRead, useSlotStyles, type DeckCardAttrs, type DeckCardsGroup, type DeckItemValue } from "@elaraai/east-ui-components/internal";
 import type { VisualAnswer } from "../../query/visual/ask.js";
@@ -37,6 +37,7 @@ import type { VisualSource } from "./values.js";
 
 /** The groups folded shut, as the viewer's browser keeps them. */
 const readFolds = keptRead.array(keptRead.string);
+const stringEqual = equalFor(StringType);
 /** No group folded. */
 const NO_FOLDS: string[] = [];
 /** A card's floor in the grid: the Deck's own. */
@@ -76,7 +77,7 @@ export function DeckVisual({ deck, asks, answers, source, storageKey }: DeckVisu
     })), [model]);
     const { state: folded, setState: setFolded } = usePersistedState<string[]>(`${storageKey}.deck`, NO_FOLDS, readFolds);
     const onToggle = useCallback((key: string) => {
-        setFolded((was) => (was.includes(key) ? was.filter((held) => held !== key) : [...was, key]));
+        setFolded((was) => (was.some((held) => stringEqual(held, key)) ? was.filter((held) => !stringEqual(held, key)) : [...was, key]));
     }, [setFolded]);
     if (model === undefined) return null;
     return (

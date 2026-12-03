@@ -79,11 +79,12 @@ describe("deckModel", () => {
 
     it("colours a status the deck lists in its theme colour, still or pulsing, and draws any other a neutral tag of its own words (§8)", async () => {
         const model = await modelOf(v.of("orders", v.deck({ item: v.group("customer"), values: [], status: "region", statuses: STATUSES })));
+        // The registry is an East dict: its keys in their order, the rank kept by the deck's statuses.
         expect([...model.statuses].map(([key, status]) => [key, status.label, status.color, status.pulse])).toEqual([
-            ["SA", "SA", variant("token", variant("danger", null)), false],
-            ["WA", "WA", variant("token", variant("success", null)), true],
             ["NSW", "NSW", variant("token", variant("neutral", null)), false],
+            ["SA", "SA", variant("token", variant("danger", null)), false],
             ["VIC", "VIC", variant("token", variant("neutral", null)), false],
+            ["WA", "WA", variant("token", variant("success", null)), true],
         ]);
     });
 

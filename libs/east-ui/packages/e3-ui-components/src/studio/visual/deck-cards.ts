@@ -39,6 +39,7 @@ export type DeckView = Extract<VisualView, { type: "deck" }>["value"];
 type DeckStatus = DeckView["statuses"][number];
 
 const stringEqual = equalFor(StringType);
+const compareString = compareFor(StringType);
 
 /** Whether a value is a String — `isValueOf`, which TypeScript then reads it as. */
 function isText(value: unknown): value is string {
@@ -140,7 +141,7 @@ export function itemStatus(values: readonly string[], statuses: readonly DeckSta
  * @returns The registry
  */
 export function deckStatuses(statuses: readonly DeckStatus[], shown: readonly string[]): DeckStatusesValue {
-    const registry: DeckStatusesValue = new Map();
+    const registry: DeckStatusesValue = new SortedMap([], compareString);
     for (const status of statuses) {
         if (!registry.has(status.value)) registry.set(status.value, { label: status.value, color: variant("token", status.color), pulse: status.pulse, hint: none });
     }
@@ -217,7 +218,7 @@ export function deckModel(deck: DeckView, asks: readonly VisualAsk[], answers: r
             }),
             facts: [],
             filtered: false,
-            groups: new Map(),
+            groups: new SortedMap([], compareString),
             face: none,
             detail: none,
             hover: none,
@@ -272,7 +273,7 @@ const NO_STATUS_KEY = "\u0000";
  * @returns The groups, in order
  */
 function statusGroups(cards: readonly DeckCardModel[], ranked: readonly DeckStatus[], m: StudioMessages): DeckGroupModel[] {
-    const byStatus = new SortedMap<string, DeckCardModel[]>([], compareFor(StringType));
+    const byStatus = new SortedMap<string, DeckCardModel[]>([], compareString);
     for (const one of cards) {
         const status = one.item.status.type === "some" ? one.item.status.value : NO_STATUS;
         const held = byStatus.get(status);

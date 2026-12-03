@@ -134,9 +134,10 @@ export function DeckStatuses({ visual, deck, source, onChange }: DeckStatusesPro
         if (read === undefined || type === undefined) return [];
         return read.groups.flatMap((group) => statusTexts(type, group.keys[0]).map((value) => ({ value, rows: partsAt(group.parts, 0) })));
     }, [values, asked]);
-    // Those it colours, in their rank, then the others the rows hold, the most held first.
+    // Those it colours, in their rank — a value listed twice by its first — then the others the rows hold, the most held first.
     const rows = useMemo((): StatusRow[] => [
-        ...deck.statuses.map((status, at): StatusRow => ({ value: status.value, at, rows: found.find((held) => stringEqual(held.value, status.value))?.rows })),
+        ...deck.statuses.flatMap((status, at): StatusRow[] => (deck.statuses.findIndex((first) => stringEqual(first.value, status.value)) !== at ? []
+            : [{ value: status.value, at, rows: found.find((held) => stringEqual(held.value, status.value))?.rows }])),
         ...found.filter((held) => !deck.statuses.some((status) => stringEqual(status.value, held.value))).map((held): StatusRow => ({ value: held.value, at: undefined, rows: held.rows })),
     ], [deck.statuses, found]);
     const colors = useMemo((): SegOption[] => COLORS.map((color) => ({ key: color, label: m.statusColor({ color }), icon: "circle", tone: color })), [m]);
