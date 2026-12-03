@@ -180,7 +180,7 @@ describe("Studio.visual — a visual's parts, each with its defaults (#1669)", (
         assert.deepEqual(Object.keys(Studio.Types.Filter.fields), ["source", "where", "from"]);
         assert.deepEqual(Object.keys(Studio.Types.Chart.cases), ["area", "bar", "column", "combo", "line", "pie", "scatter"]);
         assert.deepEqual(Object.keys(Studio.Types.Table.cases), ["pivot", "records", "summary"]);
-        assert.deepEqual(Object.keys(Studio.Types.Cell.fields), ["key", "row", "span", "height", "align", "title", "content"]);
+        assert.deepEqual(Object.keys(Studio.Types.Cell.fields), ["key", "row", "through", "span", "height", "align", "title", "content"]);
     });
 });
 
