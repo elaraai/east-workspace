@@ -111,7 +111,7 @@ import { kindLinkOf, linkStepLabel } from "../links/kinds.js";
 import { lowerWord } from "../../shared/schedule/words.js";
 import type { PlanCanvasParts } from "../root/chrome.js";
 import type { PlanEventRows } from "../root/events.js";
-import { ROWS_SOURCE, PLAN_ROW_SOURCES, planEventParts, planFollowedSources, planNouns, planWindowParts, type PlanEventPart } from "../root/sources.js";
+import { ROWS_SOURCE, PLAN_ROW_SOURCES, planEventParts, planFollowedSources, planNouns, planPart, planSlices, planWindowParts, type PlanEventPart } from "../root/sources.js";
 import { planEventHiddenSources } from "../find.js";
 import { HideSources, type HiddenPicks, type HiddenSource } from "../../shared/schedule/hidden-pick.js";
 import { usePlanToolbarItems } from "../shell/Toolbar.js";
@@ -648,9 +648,14 @@ function PlanPayloadFrame({ value, storageKey }: EastChakraPlanPayloadProps) {
     const nouns = useMemo(() => new Map(Object.entries(planNouns(value.events, value.library, rowsWord, locale))),
         [value.events, value.library, rowsWord, locale]);
     const said = useCallback((name: string): KeyVisibilityWords => ({ changed: m.narrowingChanged({ name }), failed: m.narrowingFailed({ name }) }), [m]);
-    const eventHiddenSources = useMemo(() => (value.settings.searchRecords
-        ? planEventHiddenSources(value.events, planEventParts(chrome, value.events), planWindowParts(chrome, value.plan.axis.type, PLAN_ROW_SOURCES))
-        : NO_HIDDEN_SOURCES), [value.settings.searchRecords, value.events, chrome, value.plan.axis.type]);
+    // Match `usePlanCanvas`'s `findsEvents` guard so `data`-paged Plans without a slice `rows` source keep zero event subscriptions.
+    const eventHiddenSources = useMemo(() => {
+        if (!value.settings.searchRecords) return NO_HIDDEN_SOURCES;
+        const hasRowsPart = value.plan.rows.type !== "inline" && planPart(planSlices(value.plan), ROWS_SOURCE) !== undefined;
+        const seekableWithoutRowsPart = !hasRowsPart && value.plan.rows.type !== "inline" && value.plan.rows.value.seek.type === "some";
+        if (seekableWithoutRowsPart) return NO_HIDDEN_SOURCES;
+        return planEventHiddenSources(value.events, planEventParts(chrome, value.events), planWindowParts(chrome, value.plan.axis.type, PLAN_ROW_SOURCES));
+    }, [value.settings.searchRecords, value.plan, value.events, chrome]);
     return (
         <FollowSources chrome={chrome} narrowed={value.narrowed} sources={sources} nouns={nouns} said={said}>
             {(followed) => (

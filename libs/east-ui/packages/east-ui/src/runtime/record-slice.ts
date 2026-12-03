@@ -1189,6 +1189,8 @@ export class RecordSliceController {
         const scoped = [...this.config.scope.keys()];
         const candidates = this.config.indexes
             .filter(candidate => !recordIndexGenerated(candidate)
+                && !candidate.entries
+                && candidate.fields.length === scoped.length + 1
                 && candidate.fields[candidate.fields.length - 1] === field
                 && scoped.every((name) => {
                     const at = candidate.fields.indexOf(name);

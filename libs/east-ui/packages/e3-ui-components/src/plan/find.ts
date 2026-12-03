@@ -39,10 +39,9 @@ import {
     isValueOf, none, printFor, some, variant, type EastType, type StructType, type ValueTypeOf, type option,
 } from "@elaraai/east";
 import type { PlanEventItemType, PlanPayloadType } from "@elaraai/e3-ui/internal";
-import { RecordSliceWhereType, recordSliceBase, recordSliceScoped, standingFields } from "@elaraai/east-ui/internal";
+import { RecordSliceWhereType, recordSliceBase, recordSliceChoicesOf, recordSliceScoped, standingFields } from "@elaraai/east-ui/internal";
 import type { KeySearchSource } from "@elaraai/east-ui-components";
 import { awaitTracked, recordSlicePage, recordSlicePosition, recordSliceRows } from "@elaraai/east-ui-components/internal";
-import { rowItemKey } from "./body-items.js";
 import type { PlanController, PlanRowTarget } from "./controller/index.js";
 import { rowKeyOf, type PlanRowIndex, type PlanRowValue } from "./model.js";
 import type { RowKey } from "./plan-state.js";
@@ -76,6 +75,7 @@ const OptionalStringType = OptionType(StringType);
 const stringEqual = equalFor(StringType);
 const compareString = compareFor(StringType);
 const printString = printFor(StringType);
+const printOptionalString = printFor(OptionalStringType);
 const printWhere = printFor(RecordSliceWhereType);
 const printDateTime = printFor(DateTimeType);
 /** The box's `resetKey`: what tells this search from a paged source's own. */
@@ -269,13 +269,11 @@ export function eventTargetWindow(scale: PlanScale | undefined, start: option<Sc
     return [minNum, minNum + span];
 }
 
-/** Extracts the East StructType of the `row` field from a kind's `cellsType` (`Array<{ key, row }>`). */
-function cellsRowStruct(cellsType: PlanEventKindValue["cellsType"]): StructType | undefined {
+/** Extracts the full East StructType of an event record row from `editing.entryType` (accurate on copy-backed kinds too, #1725). */
+function entryRowStruct(entryType: PlanEventKindValue["editing"]["entryType"]): StructType | undefined {
     try {
-        const decoded = fromEastTypeValue(cellsType);
-        if (decoded.type !== "Array" || decoded.value.type !== "Struct") return undefined;
-        const row = (decoded.value.fields as Record<string, EastType>)["row"];
-        return row?.type === "Struct" ? row : undefined;
+        const decoded = fromEastTypeValue(entryType);
+        return decoded.type === "Struct" ? decoded : undefined;
     } catch {
         return undefined;
     }
@@ -298,16 +296,17 @@ function printPathSegment(type: EastType, raw: unknown): string | undefined {
 /**
  * Extracts the ancestor path segments (`under`) an event stands beneath from its row via a time-ordered series index's
  * `standingFields` (#1710, #1904) — e.g. `[hallKey, lineKey, pressCode]` from `index.flatSeries({ on: ["hall", "line", "holder"], ... })`.
+ * Uses `editing.entryType` (the full record row type) so leading `on` fields are typed accurately on copy-backed kinds (#1725).
  *
- * @param eventKind - The event's kind (for `cellsType` field types)
+ * @param eventKind - The event's kind (for `editing.entryType` field types)
  * @param eventPart - The event's slice part (for index declarations)
  * @param landing - The target landing (either the resource's landing or its child landing)
- * @param rowObj - The decoded event row object
- * @param rowsKeys - Optional top-level `rows` key metadata (fallback for `standing[0]` on copy-backed kinds)
+ * @param rowObj - The decoded full event row object
+ * @param rowsKeys - Optional top-level `rows` key metadata (fallback for `standing[0]`)
  * @returns Outermost-first path segments preceding the resource key, or `undefined` when unavailable
  */
 export function extractStandingUnder(
-    eventKind: Pick<PlanEventKindValue, "cellsType">,
+    eventKind: { readonly editing: Pick<PlanEventKindValue["editing"], "entryType"> },
     eventPart: Pick<PlanSourcePart, "config"> | undefined,
     landing: Pick<PlanLandingValue, "depth" | "under">,
     rowObj: unknown,
@@ -316,7 +315,7 @@ export function extractStandingUnder(
     const standing = Number(landing.depth) - (landing.under.type === "some" ? 2 : 1);
     if (standing <= 0 || eventPart === undefined || rowObj === null || typeof rowObj !== "object") return undefined;
     const record = rowObj as Record<string, unknown>;
-    const rowStruct = cellsRowStruct(eventKind.cellsType);
+    const rowStruct = entryRowStruct(eventKind.editing.entryType);
     const fields = rowStruct?.fields as Record<string, EastType> | undefined;
     for (const index of eventPart.config.indexes) {
         const names = standingFields(index, standing);
@@ -389,8 +388,8 @@ export function matchEventLandingRow(
  * 5. Nested resource on paged rows without `standingFields` -> `lookup` descriptor for `rowsPart` index lookup.
  */
 export function resolveEventRowTarget(args: {
-    readonly eventKind: Pick<PlanEventKindValue, "key" | "draw" | "child" | "cellsType">;
-    readonly item: Pick<PlanEventItemValue, "resource" | "child">;
+    readonly eventKind: Pick<PlanEventKindValue, "key" | "draw" | "child"> & { readonly editing: Pick<PlanEventKindValue["editing"], "entryType"> };
+    readonly item: Pick<PlanEventItemValue, "start" | "resource" | "child">;
     readonly rowObj: unknown;
     readonly landings: readonly PlanLandingValue[];
     readonly eventPart: Pick<PlanSourcePart, "config"> | undefined;
@@ -399,6 +398,8 @@ export function resolveEventRowTarget(args: {
     readonly rowsKeys?: KindKeys | undefined;
 }): ResolvedEventRow {
     const { eventKind, item, rowObj, landings, eventPart, residentRows, pagedRows, rowsKeys } = args;
+    // Backlog events (`start: none`) live in the Backlog tab rather than on timeline rows (matching Calendar's `laidOn`).
+    if (item.start.type === "none") return { kind: "none" };
     if (item.resource.type === "none") {
         if (pagedRows) return { kind: "none" };
         return { kind: "exact", entryId: undefined, rowKey: rowKeyOf(landingRowId(`${eventKind.key}.unassigned`, [eventKind.draw.type])) };
@@ -467,8 +468,15 @@ export function formatPlanFoundLine(
         };
     }
     if (item.kind === "child") {
+        // Disambiguate when two distinct complex-keyed parents on this page share a display name (never colliding two children of one parent).
+        const collides = item.keys.complex && hasNameCollision(
+            found,
+            page,
+            (entry) => (entry.item.kind === "child" ? entry.item.named ?? entry.item.keyLabel : undefined),
+            (a, b) => a.item.kind === "child" && b.item.kind === "child" && !stringEqual(a.item.id, b.item.id),
+        );
         const parentHeading = searchHeading({
-            keys: item.keys, id: item.id, keyLabel: item.keyLabel, name: item.named, nameFirst: true, collides: false,
+            keys: item.keys, id: item.id, keyLabel: item.keyLabel, name: item.named, nameFirst: true, collides,
         });
         const parentLabel = parentHeading.parts.join(" · ");
         const parts: string[] = [item.value];
@@ -478,6 +486,8 @@ export function formatPlanFoundLine(
         return { text: item.value, label: parts.join(" · ") };
     }
     // Event match (#1904): show human-formatted key + title (deduplicated), kind name, formatted start (or backlog), and hidden reason.
+    // Complex-keyed events (e.g. Struct `{ order, press }` work orders) intentionally keep their formatted `keyLabel` visible alongside
+    // `title` so the identifier the viewer searched for stays readable in the dropdown.
     const title = !stringEqual(item.item.title, "") ? item.item.title : undefined;
     let headingParts: readonly string[];
     let boxText: string;
@@ -500,17 +510,31 @@ export function formatPlanFoundLine(
     return { text: boxText, label: parts.join(" · ") };
 }
 
+/** Formats an exact-match literal for `lookupOwningRowEntry`, wrapping in `some(...)` for scalar `Option<String>` fields. */
+export function owningRowLookupLiteral(resourceKey: string, optionalScalar: boolean): string {
+    return optionalScalar ? printOptionalString(some(resourceKey)) : printString(resourceKey);
+}
+
 /** Looks up the owning top-level entry key text for a nested `resourceKey` via `rowsPart`'s Set or scalar search indexes. */
 async function lookupOwningRowEntry(
     rowsPart: PlanSourcePart,
     rowsKeys: KindKeys,
     resourceKey: string,
+    resourceSlot?: string,
 ): Promise<string | undefined> {
     const base = recordSliceBase(rowsPart);
-    const literal = printString(resourceKey);
     const setCandidates = namedSetFields(rowsPart);
     const scalarCandidates = namedBy(rowsPart, "").map((n) => n.field);
-    for (const field of [...setCandidates, ...scalarCandidates]) {
+    const allFields = [...new Set([...setCandidates, ...scalarCandidates])];
+    const slotLower = resourceSlot?.toLowerCase();
+    // Prefer fields matching/prefixing the target resource slot (e.g. `presses` for slot `press`), then remaining Set fields, then scalars.
+    const ordered = slotLower === undefined ? allFields : [
+        ...allFields.filter((f) => f.toLowerCase() === slotLower || f.toLowerCase().startsWith(slotLower)),
+        ...allFields.filter((f) => !(f.toLowerCase() === slotLower || f.toLowerCase().startsWith(slotLower))),
+    ];
+    for (const field of ordered) {
+        const schema = rowsPart.config.fields.find((f) => stringEqual(f.fieldId, field));
+        const literal = owningRowLookupLiteral(resourceKey, schema?.optional === true && !schema.set);
         const where = new SortedMap([...base, [field, variant("values", [literal])]], compareString);
         try {
             const entries = await awaitTracked(
@@ -632,9 +656,15 @@ export function usePlanRowsFind({
             if (group.kind === "slice") {
                 const firstKind = group.kinds[0]!;
                 const evKeys = firstKind.editing.keyType.type === "some" ? kindKeys(firstKind.editing.keyType.value) : STRING_KEYS;
-                const rowStruct = cellsRowStruct(firstKind.cellsType);
-                const encodeRow = rowStruct === undefined ? undefined : encodeBeast2For(rowStruct);
-                const decodeRow = rowStruct === undefined ? undefined : decodeBeast2For(rowStruct);
+                const kindCodecs = group.kinds.map((eventKind) => {
+                    const rowStruct = entryRowStruct(eventKind.editing.entryType);
+                    return {
+                        eventKind,
+                        rowStruct,
+                        encodeRow: rowStruct === undefined ? undefined : encodeBeast2For(rowStruct),
+                        decodeRow: rowStruct === undefined ? undefined : decodeBeast2For(rowStruct),
+                    };
+                });
                 const eventPick = eventPicks.get(group.source);
                 list.push({
                     part: group.part,
@@ -643,25 +673,25 @@ export function usePlanRowsFind({
                     read: ({ id, key, row }) => {
                         const { editing: ed, heldCells: cellsRef, scale: curScale } = latest.current;
                         const range = rangeForKind(firstKind, curScale);
-                        // When the joined row matches `cellsType.row`, pass its encoded bytes so `planEvent` decodes
-                        // synchronously without an extra round-trip per listed item.
-                        const encodedJoined = row !== undefined && rowStruct !== undefined && encodeRow !== undefined && isValueOf(row, rowStruct)
-                            ? encodeRow(row as never)
-                            : undefined;
-                        let anyDrafted = false;
-                        for (const eventKind of group.kinds) {
+                        const draftedByKind: boolean[] = [];
+                        for (const { eventKind, rowStruct, encodeRow, decodeRow } of kindCodecs) {
                             const drafts = ed?.drafts.get(eventKind.key) ?? EMPTY_SCHEDULE_DRAFTS;
                             const drafted = drafts.has(id);
-                            if (drafted) anyDrafted = true;
+                            draftedByKind.push(drafted);
+                            // When the joined row matches full `entryType`, pass its encoded bytes so non-copy kinds decode
+                            // synchronously without an extra round-trip (copy-backed kinds ignore `held` and read `entry(id)`).
+                            const encodedJoined = row !== undefined && rowStruct !== undefined && encodeRow !== undefined && isValueOf(row, rowStruct)
+                                ? encodeRow(row as never)
+                                : undefined;
                             const held = encodedJoined !== undefined
                                 ? some(some(encodedJoined))
                                 : heldRowOf(cellsRef?.current, eventKind.key, id);
                             const read = eventKind.planEvent(id, drafts, range.from, range.to, held);
                             if (read.type === "some") {
-                                // Use the drafted row bytes when drafted (or when unjoined) so moved `standingFields` reflect the draft.
+                                // Always decode full `read.value.row` (`entryType`) when drafted, unjoined, or row shape differs (copy-backed #1725).
                                 let rowObj: unknown = row;
-                                if ((drafted || rowObj === undefined) && decodeRow !== undefined) {
-                                    try { rowObj = decodeRow(read.value.row); } catch { /* copy-backed mismatch: keep row */ }
+                                if ((drafted || rowObj === undefined || (rowStruct !== undefined && !isValueOf(rowObj, rowStruct))) && decodeRow !== undefined) {
+                                    try { rowObj = decodeRow(read.value.row); } catch { /* keep joined row */ }
                                 }
                                 return some(some<PlanFoundItem>({
                                     kind: "event", eventKind, item: read.value.item, keyLabel: evKeys.labelOf(key), keys: evKeys,
@@ -669,12 +699,15 @@ export function usePlanRowsFind({
                                 }));
                             }
                         }
-                        // No kind returned `some`: wait while the underlying row read is still pending, otherwise skip cleanly.
-                        if (!anyDrafted && encodedJoined === undefined) {
-                            if (firstKind.entries.type === "some") {
-                                if (firstKind.entries.value.entry(id).type === "none") return none;
-                            } else if (row === undefined) {
-                                if (recordSliceRows(group.part, [key]).type === "none") return none;
+                        // No kind returned `some`: wait if any non-drafted kind's underlying async read is still pending,
+                        // covering copy-backed `entry(id)` reads (#1725), whole-table reads, and multi-kind shared parts.
+                        for (let i = 0; i < kindCodecs.length; i++) {
+                            if (draftedByKind[i]) continue;
+                            const { eventKind } = kindCodecs[i]!;
+                            if (eventKind.entries.type === "some") {
+                                if (eventKind.entries.value.entry(id).type === "none") return none;
+                            } else if (eventKind.history().type === "none" || (row === undefined && recordSliceRows(group.part, [key]).type === "none")) {
+                                return none;
                             }
                         }
                         return some(none);
@@ -702,7 +735,8 @@ export function usePlanRowsFind({
                     token: () => {
                         const history = eventKind.history();
                         const last = history.type === "some" ? history.value[0] : undefined;
-                        return history.type === "none" ? "-" : `${history.value.length}:${last === undefined ? "" : printDateTime(last.at)}`;
+                        const dv = latest.current.editing?.draftsVersion ?? 0;
+                        return history.type === "none" ? "-" : `${history.value.length}:${last === undefined ? "" : printDateTime(last.at)}:${dv}`;
                     },
                 });
             }
@@ -710,14 +744,15 @@ export function usePlanRowsFind({
         return list;
     }, [part, keys, pick, eventGroups, eventPicks]);
 
-    /** Places a top-level entry in `rowsPart`, clearing hiding filters on `rows` if needed, then calls `controller.goToRow`. */
+    /** Places a top-level entry in `rowsPart`, clearing viewer hiding filters on `rows` if needed (preserving #1621 scope), then calls `controller.goToRow`. */
     const jumpToEntry = async (
         entryId: string,
         entryKey: unknown,
         turn: PickTurn,
         target?: PlanRowTarget,
+        beforeJump?: () => void,
     ): Promise<boolean> => {
-        const { part: source } = latest.current;
+        const { part: source, keys: rowsKeys } = latest.current;
         if (source === undefined) return false;
         const placed = () => awaitTracked(() => {
             const rows = recordSliceRows(source, [entryKey]);
@@ -732,11 +767,20 @@ export function usePlanRowsFind({
         if (!turn.current()) return true;
         if (place.at === null) {
             const { pick: now, clear: clearing } = latest.current;
+            const hasViewerChoices = now.where !== undefined && recordSliceChoicesOf(source, now.where).size > 0;
+            if (!hasViewerChoices) return false;
+            // On a scoped page (#1621), never wipe viewer filters for an entry outside the page's scope.
+            if (recordSliceScoped(source) && rowsKeys !== undefined) {
+                const inBase = await awaitTracked(() => rowsWithin(source, recordSliceBase(source), [entryId], rowsKeys));
+                if (!turn.current()) return true;
+                if (inBase.get(entryId) === false) return false;
+            }
             if (!clearing(hiddenOf([{ pick: now, id: entryId }]) ?? [{ pick: now, answer: undefined }])) return false;
             place = await placed();
             if (!turn.current()) return true;
         }
         if (place.at !== null) {
+            beforeJump?.();
             latest.current.controller.goToRow(entryId, Number(place.at), printWhere(place.where), target);
             return true;
         }
@@ -767,17 +811,34 @@ export function usePlanRowsFind({
             return;
         }
 
-        // Event pick (#1904): clear hiding filters (event + rows), shift axis window if needed, jump/unfold row, select event.
+        // Event pick (#1904): clear hiding filters (event + rows), resolve row target, shift axis window once ready, jump/unfold row, select event.
         void (async () => {
             const { part: rowsPart, keys: rowsKeys, landings: curLandings, scale: curScale, moveWindow: moveWin,
                 indexRef: rowsRef, clear: clearing, controller: ctrl, eventPicks: curEventPicks } = latest.current;
+            const eventPick = item.part === undefined ? undefined : curEventPicks.get(item.sourceName);
             if (found.hidden !== undefined) {
                 if (!clearing(found.hidden)) return;
-            } else if (item.part !== undefined) {
-                // Handle immediate Enter before `relist` populates `found.hidden`: check if the event's source filters hide it.
-                const eventPick = curEventPicks.get(item.sourceName);
-                if (eventPick?.where !== undefined && eventPick.where.size > 0) {
-                    const held = await awaitTracked(() => rowsWithin(item.part!, eventPick.where!, [item.item.key], item.keys));
+            }
+            // Independently check `eventPick` when not already cleared via `found.hidden` (handles immediate Enter before `relist`
+            // and the case where `found.hidden` held only `rowsPick` while `eventPick.askIds` was still pending).
+            const eventCleared = eventPick !== undefined && found.hidden?.some((h) => Object.is(h.pick, eventPick)) === true;
+            if (!eventCleared && item.part !== undefined && eventPick?.where !== undefined && recordSliceChoicesOf(item.part, eventPick.where).size > 0) {
+                const evPart = item.part;
+                const evWhere = eventPick.where;
+                let onPage = true;
+                if (recordSliceScoped(evPart)) {
+                    if (item.drafted && item.rowBytes !== undefined) {
+                        const [off] = await draftsOffPage([{ pick: eventPick, id: item.item.key, drafted: item.rowBytes }]);
+                        if (!turn.current()) return;
+                        onPage = off === undefined || off.length === 0;
+                    } else {
+                        const inBase = await awaitTracked(() => rowsWithin(evPart, recordSliceBase(evPart), [item.item.key], item.keys));
+                        if (!turn.current()) return;
+                        onPage = inBase.get(item.item.key) !== false;
+                    }
+                }
+                if (onPage) {
+                    const held = await awaitTracked(() => rowsWithin(evPart, evWhere, [item.item.key], item.keys));
                     if (!turn.current()) return;
                     if (held.get(item.item.key) === false) {
                         if (!clearing(hiddenOf([{ pick: eventPick, id: item.item.key }]) ?? [{ pick: eventPick, answer: undefined }])) return;
@@ -785,7 +846,9 @@ export function usePlanRowsFind({
                 }
             }
             const nextWin = eventTargetWindow(curScale, item.item.start);
-            if (nextWin !== undefined) moveWin?.(nextWin[0], nextWin[1]);
+            const shiftWindow = () => {
+                if (nextWin !== undefined) moveWin?.(nextWin[0], nextWin[1]);
+            };
             const eventElKey = printEventRef({ kind: item.eventKind.key, key: item.item.key });
             const residentRows = rowsRef?.current?.rows ?? [];
             const resolved = resolveEventRowTarget({
@@ -799,11 +862,15 @@ export function usePlanRowsFind({
                 rowsKeys,
             });
             if (rowsPart === undefined || rowsKeys === undefined) {
-                const rowKey = resolved.kind === "exact"
-                    ? resolved.rowKey
-                    : residentRows.find((r) => holdsElement(r, eventElKey))?.key ?? null;
-                ctrl.selectEvents([eventElKey], rowKey);
-                if (rowKey !== null) ctrl.focusItem(rowItemKey(rowKey), "auto");
+                const rowKey = item.item.start.type === "none"
+                    ? null
+                    : resolved.kind === "exact"
+                        ? resolved.rowKey
+                        : residentRows.find((r) => holdsElement(r, eventElKey))?.key ?? null;
+                shiftWindow();
+                // Route through `scroll.searchSeq` (`fromSearch = true`) so `usePickHandOff` keeps DOM focus in Search Records on `step`
+                // and transfers focus cleanly after popover close on `pick`.
+                ctrl.selectEvents([eventElKey], rowKey, true);
                 return;
             }
             let entryId: string | undefined;
@@ -812,7 +879,7 @@ export function usePlanRowsFind({
                 entryId = resolved.entryId;
                 rowTarget = { kind: "row", key: resolved.rowKey, selectEvents: [eventElKey] };
             } else if (resolved.kind === "lookup") {
-                entryId = await lookupOwningRowEntry(rowsPart, rowsKeys, resolved.resourceKey);
+                entryId = await lookupOwningRowEntry(rowsPart, rowsKeys, resolved.resourceKey, resolved.resourceSlot);
                 if (!turn.current()) return;
                 if (entryId !== undefined) {
                     rowTarget = {
@@ -828,48 +895,74 @@ export function usePlanRowsFind({
             if (entryId !== undefined && rowTarget !== undefined) {
                 const entryKey = rowsKeys.keyOf(entryId);
                 if (entryKey !== undefined) {
-                    const landed = await jumpToEntry(entryId, entryKey, turn, rowTarget);
+                    const landed = await jumpToEntry(entryId, entryKey, turn, rowTarget, shiftWindow);
                     if (!turn.current() || landed) return;
                 }
             }
-            // Fallback when unassigned or owning entry is unavailable: still select the event (opening the inspector).
-            ctrl.selectEvents([eventElKey], null);
+            // Fallback when backlog, unassigned, or owning entry is unavailable: shift window (when scheduled) and select event (opening inspector).
+            shiftWindow();
+            ctrl.selectEvents([eventElKey], null, true);
         })().catch((error: unknown) => {
             if (turn.current()) latest.current.onError(error instanceof Error ? error.message : latest.current.words.m.keySearchUnplaced());
         });
     };
 
     const hasEvents = eventGroups.length > 0;
+    const hasWholeEvents = eventGroups.some((group) => group.kind === "whole");
+    const draftsVersion = editing?.draftsVersion ?? 0;
     const hidings = useMemo(() => {
         if (!hasEvents) return undefined;
         return async (items: readonly PlanFoundItem[]): Promise<readonly (readonly RowHiding[])[]> => {
-            const { part: rowsPart, keys: rowsKeys, pick: rowsPick, landings: curLandings, indexRef: rowsRef, eventPicks: curEventPicks } = latest.current;
+            const { part: rowsPart, keys: rowsKeys, pick: rowsPick, landings: curLandings, indexRef: rowsRef, eventPicks: curEventPicks, words: curWords } = latest.current;
             const left = await draftsOffPage(items.map((entry) => (entry.kind === "event" && entry.part !== undefined
                 ? { pick: curEventPicks.get(entry.sourceName), id: entry.item.key, drafted: entry.drafted ? entry.rowBytes : undefined }
                 : { pick: undefined, id: "", drafted: undefined })));
             if (rowsPart === undefined || rowsKeys === undefined || rowsPick.where === undefined || rowsPick.where.size === 0) return left;
             const residentRows = rowsRef?.current?.rows ?? [];
-            const entryIdOf = items.map((entry): string | undefined => {
-                if (entry.kind !== "event") return undefined;
-                const resolved = resolveEventRowTarget({
+            const resolvedOf = items.map((entry) => (entry.kind === "event"
+                ? resolveEventRowTarget({
                     eventKind: entry.eventKind, item: entry.item, rowObj: entry.rowObj,
                     landings: curLandings, eventPart: entry.part, residentRows, pagedRows: true, rowsKeys,
-                });
-                return resolved.kind === "exact" ? resolved.entryId : undefined;
+                })
+                : undefined));
+            // Resolve owning entry ids for non-`standingFields` nested events (deduplicated per `(slot, resourceKey)`).
+            const lookupPending = new Map<string, { readonly slot: string; readonly key: string }>();
+            for (const res of resolvedOf) {
+                if (res?.kind === "lookup") {
+                    const k = `${res.resourceSlot}\0${res.resourceKey}`;
+                    if (!lookupPending.has(k)) lookupPending.set(k, { slot: res.resourceSlot, key: res.resourceKey });
+                }
+            }
+            const lookedUp = new Map<string, string | undefined>();
+            if (lookupPending.size > 0) {
+                await Promise.all([...lookupPending.entries()].map(async ([k, { slot, key }]) => {
+                    lookedUp.set(k, await lookupOwningRowEntry(rowsPart, rowsKeys, key, slot));
+                }));
+            }
+            const entryIdOf = resolvedOf.map((res): string | undefined => {
+                if (res === undefined) return undefined;
+                if (res.kind === "exact") return res.entryId;
+                if (res.kind === "lookup") return lookedUp.get(`${res.resourceSlot}\0${res.resourceKey}`);
+                return undefined;
             });
             const uniqueIds = [...new Set(entryIdOf.filter((id): id is string => id !== undefined))];
             if (uniqueIds.length === 0) return left;
             const held = await awaitTracked(() => rowsWithin(rowsPart, rowsPick.where!, uniqueIds, rowsKeys));
+            const rowsWhat = curWords.m.saveNoticeNoun({ kind: undefined, n: 1 });
             return items.map((_, i) => {
                 const entryId = entryIdOf[i];
                 return entryId !== undefined && held.get(entryId) === false
-                    ? [...left[i]!, { pick: rowsPick, id: entryId }]
+                    ? [...left[i]!, { pick: rowsPick, id: entryId, what: rowsWhat }]
                     : left[i]!;
             });
         };
     }, [hasEvents]);
 
-    const relistBy = useMemo(() => [...eventPicks.values(), pick], [eventPicks, pick]);
+    const requeryBy = useMemo(() => (hasWholeEvents ? [draftsVersion] : undefined), [hasWholeEvents, draftsVersion]);
+    const relistBy = useMemo(
+        () => [...eventPicks.values(), pick, ...(hasEvents ? [draftsVersion] : [])],
+        [eventPicks, pick, hasEvents, draftsVersion],
+    );
 
     return useSearchRecords({
         name: "Plan", resetKey: PLAN_ROWS_FIND, sources,
@@ -878,6 +971,7 @@ export function usePlanRowsFind({
         onCleared: () => latest.current.controller.leaveRow(),
         noMatchesText: words.m.keySearchNoMatches(),
         hidings,
+        requeryBy,
         relistBy,
     });
 }

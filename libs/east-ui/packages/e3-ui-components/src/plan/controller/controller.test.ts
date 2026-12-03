@@ -3093,4 +3093,163 @@ describe("goToRow with PlanRowTarget (#1904)", () => {
         ctrl.leaveRow();
         expect(ctrl.folds().through.size).toBe(0);
     });
+
+    test("BFS probe skips leaf/chart rows so >64 leaves do not exhaust PROBE_CAP and still reaches deep target (#1904)", () => {
+        const h1 = entry("halls", "H1");
+        const l1 = entry("lines", "H1", "L1");
+        const l2 = entry("lines", "H1", "L2");
+        const p20 = entry("presses", "H1", "L2", "P20");
+        const h1Row = { ...planRow("H1", group(), undefined, "halls"), id: h1, collapsed: true } as unknown as PlanWireRow;
+        const l1Row = { ...planRow("Line 1", group(), undefined, "lines"), id: l1, parent: some(h1), collapsed: true } as unknown as PlanWireRow;
+        const l2Row = { ...planRow("Line 2", group(), undefined, "lines"), id: l2, parent: some(h1), collapsed: true } as unknown as PlanWireRow;
+        // 70 leaf chart rows sitting directly under H1 (series `metrics` has no nested child levels in `beneath`).
+        const leafRows: PlanWireRow[] = Array.from({ length: 70 }, (_, i) => ({
+            ...planRow(`Metric ${i}`, span(), undefined, "metrics"),
+            id: entry("metrics", "H1", `M${i}`),
+            parent: some(h1),
+        }) as unknown as PlanWireRow);
+        const p20Row = { ...planRow("P20", span(), undefined, "presses"), id: p20, parent: some(l2) } as unknown as PlanWireRow;
+
+        let ctrl!: ReturnType<typeof createPlanController>;
+        const isOpen = (key: string, path: string) => {
+            const f = ctrl.folds();
+            return f.overrides.get(key) === false || f.through.has(path);
+        };
+        const src = {
+            id: "lazy-probe-leaves",
+            page: () => {
+                const out: PlanWireRow[] = [h1Row];
+                if (isOpen(rowKeyOf(h1), '["H1"]')) {
+                    out.push(...leafRows, l1Row, l2Row);
+                    if (isOpen(rowKeyOf(l2), '["H1", "L2"]')) out.push(p20Row);
+                }
+                return some({ rows: [{ fixed: false, parent: none, charts: none, rows: out }], entries: [] });
+            },
+            total: () => some(1n),
+            seek: none,
+            revision: () => some(`r-${ctrl.folds().version}`),
+            query: () => "{}",
+            refresh: () => null,
+        };
+        const seam = some({
+            lazy: some({
+                levels: () => [
+                    new Map([["lines", { under: "halls", whole: false, pins: false }], ["metrics", { under: "halls", whole: false, pins: false }]]),
+                    new Map([["presses", { under: "lines", whole: false, pins: false }]]),
+                ],
+            }),
+        });
+        ctrl = createPlanController({ grain: "resource", collapsed: [] });
+        const v = root([], { rows: variant("live", src), windowEntries: 1n, nested: seam });
+        ctrl.setValue(v, v);
+        ctrl.goToRow("H1", 0, "{}", {
+            kind: "match",
+            match: (rows) => rows.find((r) => r.id.type === "entry" && r.id.value.path.at(-1) === "P20"),
+        });
+        expect(ctrl.getSnapshot().scroll.targetKey).toBe(rowKeyOf(p20));
+        expect(ctrl.getSnapshot().store.ui.collapsed.has(rowKeyOf(h1))).toBe(false);
+        expect(ctrl.getSnapshot().store.ui.collapsed.has(rowKeyOf(l2))).toBe(false);
+        expect(ctrl.folds().through.size).toBe(0);
+    });
+
+    test("async lazy probe pauses while refold window is pending, resumes on landing, and cleans up on narrowing change (#1904)", () => {
+        const h1 = entry("halls", "H1");
+        const l2 = entry("lines", "H1", "L2");
+        const p20 = entry("presses", "H1", "L2", "P20");
+        const h1Row = { ...planRow("H1", group(), undefined, "halls"), id: h1, collapsed: true } as unknown as PlanWireRow;
+        const l2Row = { ...planRow("Line 2", group(), undefined, "lines"), id: l2, parent: some(h1), collapsed: true } as unknown as PlanWireRow;
+        const p20Row = { ...planRow("P20", span(), undefined, "presses"), id: p20, parent: some(l2) } as unknown as PlanWireRow;
+
+        let ctrl!: ReturnType<typeof createPlanController>;
+        let pending = false;
+        let queryText = "{}";
+        const isOpen = (key: string, path: string) => {
+            const f = ctrl.folds();
+            return f.overrides.get(key) === false || f.through.has(path);
+        };
+        const src = {
+            id: "lazy-async-probe",
+            page: () => {
+                if (pending) return none;
+                const out: PlanWireRow[] = [h1Row];
+                if (isOpen(rowKeyOf(h1), '["H1"]')) {
+                    out.push(l2Row);
+                    if (isOpen(rowKeyOf(l2), '["H1", "L2"]')) out.push(p20Row);
+                }
+                return some({ rows: [{ fixed: false, parent: none, charts: none, rows: out }], entries: [] });
+            },
+            total: () => some(1n),
+            seek: none,
+            revision: () => some(`r-${ctrl.folds().version}-${queryText}`),
+            query: () => queryText,
+            refresh: () => null,
+        };
+        const seam = some({
+            lazy: some({
+                levels: () => [
+                    new Map([["lines", { under: "halls", whole: false, pins: false }]]),
+                    new Map([["presses", { under: "lines", whole: false, pins: false }]]),
+                ],
+            }),
+        });
+        ctrl = createPlanController({ grain: "resource", collapsed: [] });
+        const v = root([], { rows: variant("live", src), windowEntries: 1n, nested: seam });
+        ctrl.setValue(v, v);
+        // Make subsequent refold reads async (pending) before triggering goToRow.
+        pending = true;
+        ctrl.goToRow("H1", 0, "{}", {
+            kind: "match",
+            match: (rows) => rows.find((r) => r.id.type === "entry" && r.id.value.path.at(-1) === "P20"),
+        });
+        // Probe paused while window is pending; H1 probe key is held in `through`.
+        expect(ctrl.getSnapshot().scroll.targetKey).toBeUndefined();
+        expect(ctrl.folds().through.has('["H1"]')).toBe(true);
+        // Window lands -> probe resumes, probes L2, lands P20, opens H1 & L2, and clears all probes!
+        pending = false;
+        ctrl.refreshSource();
+        expect(ctrl.getSnapshot().scroll.targetKey).toBe(rowKeyOf(p20));
+        expect(ctrl.getSnapshot().store.ui.collapsed.has(rowKeyOf(h1))).toBe(false);
+        expect(ctrl.getSnapshot().store.ui.collapsed.has(rowKeyOf(l2))).toBe(false);
+        expect(ctrl.folds().through.size).toBe(0);
+
+        // Now verify stale narrowing change mid-flight cancels the search target and cleans up `through`.
+        ctrl.setGroupsCollapsed(true);
+        pending = true;
+        ctrl.goToRow("H1", 0, "{}", {
+            kind: "match",
+            match: (rows) => rows.find((r) => r.id.type === "entry" && r.id.value.path.at(-1) === "P20"),
+        });
+        expect(ctrl.folds().through.has('["H1"]')).toBe(true);
+        queryText = "{changed}";
+        pending = false;
+        ctrl.refreshSource();
+        expect(ctrl.folds().through.size).toBe(0);
+    });
+
+    test("absent entry never binds selectEvents to an unrelated neighbouring entry, and selectEvents(fromSearch=true) routes through scroll.searchSeq (#1904)", () => {
+        const { ctrl, h0, narrowing } = makeNestedLazyGoTo();
+        // Ask for missing entry "H_MISSING" at index 0 (where H0 lives): must NOT bind selectEvents to H0!
+        ctrl.goToRow("H_MISSING", 0, narrowing, {
+            kind: "row",
+            key: rowKeyOf(entry("steps", "H_MISSING", "L1", "P1", "Print")),
+            selectEvents: ['(key="WO-ORPHAN", kind="press")'],
+        });
+        const snap = ctrl.getSnapshot();
+        expect(snap.scroll.targetKey).not.toBe(rowKeyOf(h0));
+        expect(snap.store.ui.elements).toEqual(['(key="WO-ORPHAN", kind="press")']);
+        expect(snap.store.ui.selected).toBeNull();
+        expect(ctrl.folds().through.size).toBe(0);
+
+        // Inline Plan `selectEvents(keys, row, true)` preserves scroll.targetKey across refresh until leaveRow().
+        const r1 = entry("press", "P1");
+        const inlineRow = { ...planRow("P1", span(), undefined, "press"), id: r1 } as unknown as PlanWireRow;
+        const inlineCtrl = createPlanController({ grain: "resource", collapsed: [] });
+        const iv = root([inlineRow]);
+        inlineCtrl.setValue(iv, iv);
+        inlineCtrl.selectEvents(['(key="E1", kind="press")'], rowKeyOf(r1), true);
+        expect(inlineCtrl.getSnapshot().scroll).toMatchObject({ owner: "search", targetKey: rowKeyOf(r1), searchSeq: 1 });
+        expect(inlineCtrl.getSnapshot().store.ui.elements).toEqual(['(key="E1", kind="press")']);
+        inlineCtrl.leaveRow();
+        expect(inlineCtrl.getSnapshot().scroll.targetKey).toBeUndefined();
+    });
 });

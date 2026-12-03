@@ -850,12 +850,16 @@ export async function searchRuns<T>(sources: readonly SoughtSource<T>[], query: 
         // still match it by name where asked.
         const asked = kindQuery(query, box, source.keys);
         if (throughE3(source)) {
-            const setPromise = source.searchSets === true && text !== undefined ? namedSetRuns(source, text) : undefined;
-            const blocks = asked === undefined ? [] : await recordMatchBlocks(source.part, asked);
-            const top = blocks.length > 0
-                ? blocks.map((block): FoundRun<T> => ({ source, start: block.start, count: block.count, rows: undefined }))
-                : text === undefined ? [] : await namedRuns(source, text);
-            const sets = setPromise === undefined ? [] : await setPromise;
+            const topPromise = (async (): Promise<FoundRun<T>[]> => {
+                const blocks = asked === undefined ? [] : await recordMatchBlocks(source.part, asked);
+                return blocks.length > 0
+                    ? blocks.map((block): FoundRun<T> => ({ source, start: block.start, count: block.count, rows: undefined }))
+                    : text === undefined ? [] : await namedRuns(source, text);
+            })();
+            const [top, sets] = await Promise.all([
+                topPromise,
+                source.searchSets === true && text !== undefined ? namedSetRuns(source, text) : Promise.resolve([]),
+            ]);
             return [...top, ...sets];
         }
         if (asked === undefined) return [];
@@ -967,19 +971,25 @@ async function hidesListed<T>(source: RecordSought<T>, from: bigint, rows: reado
     const { pick, part } = source;
     const where = pick?.where;
     if (pick === undefined || where === undefined || where.size === 0) return rows.map(() => false);
-    const joined = rows.flatMap(({ key, row }) => (row === undefined ? [] : [{ key, row }]));
-    const within = joined.length === 0 ? [] : await awaitTracked(() => recordSliceWithin(part, where, joined));
+    // Deduplicate joined rows by primary key so Set fan-out runs with multiple matches on one record ask e3 once per record.
+    const uniqueJoined: { readonly key: unknown; readonly row: unknown }[] = [];
+    const joinedIndex = new Map<string, number>();
+    for (const { id, key, row } of rows) {
+        if (row === undefined || joinedIndex.has(id)) continue;
+        joinedIndex.set(id, uniqueJoined.length);
+        uniqueJoined.push({ key, row });
+    }
+    const within = uniqueJoined.length === 0 ? [] : await awaitTracked(() => recordSliceWithin(part, where, uniqueJoined));
     // Whether the narrowing holds each row read, in order: one the list read no row of is asked of by its key.
-    let j = 0;
-    const holds = rows.map(({ row }) => (row === undefined ? true : within[j++]!));
+    const holds = rows.map(({ id, row }) => (row === undefined ? true : within[joinedIndex.get(id)!]!));
     if (named) {
         // Named rows stand apart in the base page, so ask by their ids rather than re-reading a contiguous base stretch.
-        const hiddenIds = rows.flatMap(({ id, row }, i) => (row !== undefined && !holds[i] ? [id] : []));
+        const hiddenIds = [...new Set(rows.flatMap(({ id, row }, i) => (row !== undefined && !holds[i] ? [id] : [])))];
         if (hiddenIds.length > 0) pick.rows.askIds(hiddenIds, true);
     } else {
         pick.rows.askListed(Number(from), rows.map(({ id }) => id), holds);
     }
-    const unread = rows.flatMap(({ id, row }) => (row === undefined ? [id] : []));
+    const unread = [...new Set(rows.flatMap(({ id, row }) => (row === undefined ? [id] : [])))];
     if (unread.length > 0) pick.rows.askIds(unread);
     return rows.map(({ id, row }, i) => (row === undefined ? pick.rows.stateOf(id)?.hidden : !holds[i]));
 }
@@ -997,13 +1007,23 @@ async function placedOf<T>(source: RecordSought<T>, entries: readonly RecordSlic
     const { part, keys } = source;
     const scoped = recordSliceScoped(part);
     const base = recordSliceBase(part);
-    return awaitTracked(() => {
-        const asked = entries.map((entry): option<bigint> => {
+    // Deduplicate by primary key so Set fan-out runs matching several elements on one record place it once.
+    const unique: { readonly id: string; readonly entry: RecordSliceEntry }[] = [];
+    const indexById = new Map<string, number>();
+    const entryIds = entries.map((entry) => {
+        const id = keys.textOf(entry.key);
+        if (!indexById.has(id)) {
+            indexById.set(id, unique.length);
+            unique.push({ id, entry });
+        }
+        return id;
+    });
+    const uniquePlaces = await awaitTracked(() => {
+        const asked = unique.map(({ id, entry }): option<bigint> => {
             if (!scoped) {
                 const place = recordSlicePosition(part, base, entry.key, entry.row?.type === "some" ? entry.row.value : undefined);
                 return place.type === "none" ? none : some(place.value ?? 0n);
             }
-            const id = keys.textOf(entry.key);
             const blocks = recordSliceKeySearch(part, { key: keys.text ? printString(id) : id });
             return blocks.type === "none" ? none : some(blocks.value[0]?.row ?? 0n);
         });
@@ -1014,6 +1034,7 @@ async function placedOf<T>(source: RecordSought<T>, entries: readonly RecordSlic
         }
         return some(places);
     });
+    return entryIds.map((id) => uniquePlaces[indexById.get(id)!]!);
 }
 
 /**

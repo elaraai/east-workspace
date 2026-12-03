@@ -279,8 +279,40 @@ const noStandingJobs = e3.record("plan_search_nostanding_jobs", DictType(StringT
     mutations: (mutation) => ({ patch: mutation.patch() }),
 });
 
+const NestJobCopy = StructType({
+    on: NestOn,
+    step: NestStep,
+    start: DateTimeType,
+    end: DateTimeType,
+    lifecycle: EventStateType,
+    title: StringType,
+});
+const copyBackedJobs = e3.record("plan_search_copy_jobs", NestJobs, {
+    initial: new SortedMap<ValueTypeOf<typeof NestJobId>, ValueTypeOf<typeof NestJob>>([
+        [{ order: "CP-0042", on: variant("press", "P301") }, {
+            on: variant("press", "P301"),
+            hall: H3_KEY, line: L3A_KEY, holder: "P301", step: variant("work", "Print"),
+            team: "Alpha", start: FAR_START, end: FAR_END,
+            lifecycle: variant("confirmed", null), title: "Copy Print P301",
+        }],
+    ], compareFor(NestJobId)),
+    indexes: (index) => ({
+        copy_jobs_by_time: index.interval({ from: "start", to: "end" }),
+        copy_jobs_by_holder_week: index.flatSeries(
+            { on: ["hall", "line", "holder"], key: "on", from: "start", to: "end", tile: "week", order: "time" },
+            {
+                value: East.function([NestJobId, NestJob], NestJobCopy, (_$, _id, job) => ({
+                    on: job.on, step: job.step, start: job.start, end: job.end, lifecycle: job.lifecycle, title: job.title,
+                })),
+            },
+        ),
+        copy_jobs_by_step_week: index.summary({ on: ["step"], key: "on", from: "start", to: "end", tile: "week" }),
+    }),
+    mutations: (mutation) => ({ patch: mutation.patch() }),
+});
+
 const h = planHarness({
-    "plan/search-nested-events": { searchNestRows, searchNestJobs, inlineEventsRecord, noStandingJobs },
+    "plan/search-nested-events": { searchNestRows, searchNestJobs, copyBackedJobs, inlineEventsRecord, noStandingJobs },
 });
 
 const NEST_SLICE_KEY = "spec.searchNested";
@@ -372,6 +404,88 @@ function buildNestedLazyPlan(searchRecords = true) {
 
 const nestedLazyPlan = buildNestedLazyPlan(true);
 const nestedLazyNoSearchPlan = buildNestedLazyPlan(false);
+
+const copyBackedNestedPlan = {
+    fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
+        const events = $.let(Record.bind(copyBackedJobs));
+        const entries = $.let(Data.bindPaged(copyBackedJobs));
+        const slice = $.let(Slice.bindRecords("spec.searchCopyBacked", {
+            rows: {
+                source: Data.bindPaged(searchNestRows, {
+                    indexes: ["nest_rows_by_name", "nest_rows_by_line", "nest_rows_by_press", "nest_rows_in_time"],
+                }),
+                label: "Halls",
+                fields: { name: { label: "Hall" }, line: { label: "Line" }, code: { label: "Press" } },
+                search: ["name", "line", "code"],
+            },
+            event: {
+                source: Data.bindPaged(copyBackedJobs, {
+                    indexes: ["copy_jobs_by_time", "copy_jobs_by_holder_week", "copy_jobs_by_step_week"],
+                }),
+                label: "Jobs",
+                range: "start",
+                fields: { start: { label: "Dates" } },
+                search: [],
+            },
+        }));
+        const axis = $.const(Plan.axis({
+            window: { min: D1, max: D2 },
+            resolution: "day",
+            resolutions: ["day", "week", "month"],
+        }));
+        const tile = { draw: "buckets", title: "title", start: "start", end: "end", overlaps: "allow" } as const;
+        return Plan({
+            id: "search-copy-backed",
+            axis,
+            slice: { slice },
+            paging: { entries: 2 },
+            inspector: true,
+            series: [Plan.series.group(NestHall, {
+                key: "halls", keyType: NestHallKey, title: "Halls",
+                label: (hall) => hall.name.match({ some: (_$2, n) => n, none: () => "Hall" }),
+                collapsed: true,
+                children: Plan.children("lines", [Plan.series.group(NestLine, {
+                    key: "lines", keyType: NestLineKey, title: "Lines",
+                    label: (line) => line.name.match({ some: (_$2, n) => n, none: () => "Line" }),
+                    collapsed: true,
+                    children: Plan.children("rows", [Plan.series.group(NestPress, {
+                        key: "rows", title: "Presses",
+                        label: (_press, code) => East.str`${code} · 12.0k`,
+                        collapsed: true,
+                        children: Plan.children("landing", [Plan.series.kinds(NestLanding, "what", {
+                            press: {
+                                title: "Press", row: false,
+                                children: Plan.children("steps", [Plan.series.resources(NestStepRow, {
+                                    key: "press_steps", title: "Steps", keyType: NestStep,
+                                    label: (_s, step) => step.match({ work: (_$2, w) => w }),
+                                })]),
+                            },
+                            shared: {
+                                title: "Shared", row: false,
+                                children: Plan.children("steps", [Plan.series.resources(NestStepRow, {
+                                    key: "shared_steps", title: "Store steps", keyType: NestStep,
+                                    label: (_s, step) => step.match({ work: (_$2, w) => w }),
+                                })]),
+                            },
+                        })]),
+                    })]),
+                })]),
+            })],
+            events: Schedule.events.kinds(events, "on", {
+                press: {
+                    name: "Work", icon: "wrench", ...tile,
+                    resource: { field: "on", of: { press: "press" } },
+                    child: { field: "step", of: "press_steps" },
+                },
+                shared: {
+                    name: "Store work", icon: "warehouse", ...tile,
+                    resource: { field: "on", of: { shared: "shared" } },
+                    child: { field: "step", of: "shared_steps" },
+                },
+            }, { state: "lifecycle", entries, source: "event", locked: (_j) => true }),
+        });
+    }))),
+};
 
 const inlineEventsPlan = {
     fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
@@ -594,33 +708,65 @@ describe("Plan Search Records for nested rows and events (#1904)", () => {
         await waitFor(() => expect(hasRow(c, "Print")).toBe(true), { timeout: 10_000 });
     });
 
-    test("inline Plan with read-whole events searches events, shifts window, unfolds parent group, and selects the event", async () => {
+    test("inline Plan with read-whole events preserves focus on step and shifts window, unfolds parent, and selects on pick", async () => {
         const { container: c } = await h.mount(inlineEventsPlan);
         await settle();
         await waitFor(() => expect(hasRow(c, "Group 1")).toBe(true), { timeout: 10_000 });
         expect(hasRow(c, "Machine 2")).toBe(false);
 
+        // Step via Next match (`how: "step"`): selects EV-2, unfolds Machine 2, and leaves DOM focus OUT of the grid rows!
+        await paste(c, "EV-");
+        await waitFor(() => expect(lines(c)).toHaveLength(2), { timeout: 10_000 });
+        const nextBtn = box(c)!.querySelector<HTMLButtonElement>("[aria-label='Next match']")!;
+        nextBtn.focus();
+        fireEvent.click(nextBtn);
+        await settle();
+        await waitFor(() => expect(hasRow(c, "Machine 2")).toBe(true), { timeout: 10_000 });
+        await waitFor(() => expect(input(c).value).toBe("EV-2"), { timeout: 10_000 });
+        expect(document.activeElement?.closest("[role='treegrid']")).toBeNull();
+
+        // Pick via Enter (`how: "pick"`): shifts window, selects Calibration, and lands keyboard focus cleanly on the grid row.
+        await paste(c, "");
         await paste(c, "EV-2");
         await waitFor(() => expect(lines(c)).toHaveLength(1), { timeout: 10_000 });
         expect(lines(c)[0]).toContain("EV-2 · Calibration · Work · ");
+        fireEvent.keyDown(input(c), { key: "Enter" });
+        await settle();
+        await waitFor(() => expect((c.textContent ?? "").includes("Calibration")).toBe(true), { timeout: 10_000 });
+        await waitFor(() => expect(document.activeElement?.closest("[role='row']")?.textContent ?? "").toContain("Machine 2"), { timeout: 10_000 });
+    });
+
+    test("copy-backed event kind (#1725) waits for async entry read, resolves standingFields via entryType, shifts window, and unfolds step row", async () => {
+        const { container: c } = await h.mount(copyBackedNestedPlan);
+        await settle();
+        await waitFor(() => expect(hasRow(c, "Hall 1")).toBe(true), { timeout: 10_000 });
+
+        await paste(c, "CP-0042");
+        await waitFor(() => expect(lines(c)).toHaveLength(1), { timeout: 10_000 });
+        expect(lines(c)[0]).toContain("CP-0042, Press: P301 · Copy Print P301 · Work · ");
 
         fireEvent.keyDown(input(c), { key: "Enter" });
         await settle();
-        await waitFor(() => expect(hasRow(c, "Machine 2")).toBe(true), { timeout: 10_000 });
-        await waitFor(() => expect((c.textContent ?? "").includes("Calibration")).toBe(true), { timeout: 10_000 });
+        await waitFor(() => expect(rangeShown(c)).toMatch(/Jan/), { timeout: 10_000 });
+        await waitFor(() => expect(hasRow(c, "Print")).toBe(true), { timeout: 10_000 });
+        await waitFor(() => expect(document.activeElement?.closest("[role='row']")?.textContent ?? "").toContain("Print"), { timeout: 10_000 });
     });
 
-    test("nested paged Plan without standingFields resolves event's owning hall via rows Set index, shifts window, and unfolds press row", async () => {
+    test("nested paged Plan without standingFields reports hidden-by-rows filter via lookup, clears it on pick, shifts window, and unfolds press row", async () => {
         const { container: c } = await h.mount(noStandingNestedPlan);
         await settle();
         await waitFor(() => expect(hasRow(c, "Hall 1")).toBe(true), { timeout: 10_000 });
 
+        // Hide Hall 3 on the rows slice: `hidings` must resolve JOB-7's owning hall via `lookupOwningRowEntry` and label it hidden!
+        await setSliceWhere("spec.searchNoStanding.rows", [["name", variant("prefix", "Hall 1")]]);
         await paste(c, "JOB-7");
         await waitFor(() => expect(lines(c)).toHaveLength(1), { timeout: 10_000 });
         expect(lines(c)[0]).toContain("JOB-7 · Retrofit P301 · Job · ");
+        await waitFor(() => expect(lines(c)[0]).toContain("Hall: Hall 1"), { timeout: 10_000 });
 
         fireEvent.keyDown(input(c), { key: "Enter" });
         await settle();
+        await waitFor(() => expect([...decodeState(getStore().read("spec.searchNoStanding.rows")!).where.keys()]).toEqual([]), { timeout: 10_000 });
         await waitFor(() => expect(rangeShown(c)).toMatch(/Jan/), { timeout: 10_000 });
         await waitFor(() => expect(hasRow(c, "P301")).toBe(true), { timeout: 10_000 });
     });

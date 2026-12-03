@@ -539,7 +539,7 @@ export interface PlanController {
      * where it is. With no row (the viewer hid the series that draws them),
      * the events are selected and nothing scrolls.
      */
-    selectEvents(keys: readonly string[], row: RowKey | null): void;
+    selectEvents(keys: readonly string[], row: RowKey | null, fromSearch?: boolean): void;
     /**
      * Open a row's folded ancestors — and the group grain, where it folds the
      * top group the row sits under — as the user would to see it: a
@@ -1207,7 +1207,13 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
     // window holding that element has landed — like the Sheet's — and never
     // again for that search: a window landing above the row, or the row's
     // window leaving as the reader scrolls on, retargets nothing.
-    let searchRequest: { key: string; row: number; target?: PlanRowTarget | undefined } | undefined;
+    let searchRequest: {
+        key: string;
+        row: number;
+        narrowing?: string | undefined;
+        target?: PlanRowTarget | undefined;
+        probe?: { readonly added: RowKey[]; readonly seen: Set<RowKey>; steps: number } | undefined;
+    } | undefined;
     let searchThrough: RowKey | undefined;
     let searchJump = 0;
     // A row Search Records over the `rows` source goes to (#1513): the key and its place among the narrowing's rows, as e3
@@ -2103,11 +2109,17 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         }
     }
 
-    /** Releases any pending `throughTo` entry owned by `goToRow` without disturbing a concurrent `focusRequest` or `anchorThrough` (#1904). */
+    /** Releases any pending `throughTo` or BFS probe entries owned by `goToRow` without disturbing concurrent `focusRequest` or `anchorThrough` (#1904). */
     function clearSearchThrough(): void {
         if (searchThrough !== undefined) {
             if (focusRequest?.key !== searchThrough && anchorThrough !== searchThrough) revealed(searchThrough);
             searchThrough = undefined;
+        }
+        if (searchRequest?.probe !== undefined) {
+            for (const key of searchRequest.probe.added) {
+                if (focusRequest?.key !== key && anchorThrough !== key) revealed(key);
+            }
+            searchRequest.probe = undefined;
         }
     }
 
@@ -2701,7 +2713,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         if (goal === undefined || reading === undefined || !sameNarrowing(reading, goal.narrowing)) return;
         rowGoal = undefined;
         clearSearchThrough();
-        searchRequest = { key: goal.key, row: goal.row, target: goal.target };
+        searchRequest = { key: goal.key, row: goal.row, narrowing: goal.narrowing, target: goal.target };
         openAtElement(goal.row);
         paging.jumpToElement(goal.row);
     }
@@ -2709,17 +2721,21 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
     /**
      * Resolves a `goToRow` request that targets a nested child row and/or selects events once its entry's window lands (#1904).
      * Runs outside `landingBatch` (`landing === 0`) so lazy `#1847` rows beneath the target entry can be materialized
-     * synchronously via `throughTo` or bounded single-entry probing, then trimmed back to only the target's ancestors.
+     * via `throughTo` or bounded single-entry BFS probing (supporting both synchronous and async lazy windows), then
+     * trimmed back to only the target's ancestors.
      */
     function serveSearchTarget(): void {
         const req = searchRequest;
         if (req === undefined || req.target === undefined || landing > 0) return;
         const p = paging.getSnapshot();
+        if (req.narrowing !== undefined && !sameSaid(p.narrowing, req.narrowing)) {
+            clearSearchThrough();
+            searchRequest = undefined;
+            return;
+        }
         if (p.replacing || !landedAt(p, req.row)) return;
         const target = req.target;
         const loaded = elementRowsOf(p);
-        const fallbackRow = loaded[firstAtOrAfter(loaded, req.key, rowKeys())];
-        const entryOfRow = (r: PlanRowValue): string | undefined => (r.id.type === "entry" ? r.id.value.path[0] : undefined);
         let resolved: PlanRowValue | undefined;
         let targetRowKey: RowKey | undefined;
         if (target.kind === "row") {
@@ -2740,68 +2756,101 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         } else {
             const entryId = req.key;
             const ofEntry = (): readonly PlanRowValue[] => drawnRows().filter((r) => entryOfRow(r) === entryId);
+            const windowPending = (): boolean => {
+                const cur = paging.getSnapshot();
+                const w = entryPlacesOf(cur).windowOf.get(entryId);
+                const at = w === undefined ? undefined : w * cur.windowEntries;
+                return at !== undefined && !paging.landedAt(at) && paging.residentAt(at);
+            };
             resolved = target.match(ofEntry());
             if (resolved === undefined && lazyRows()) {
+                if (req.probe !== undefined && windowPending()) return;
                 // Bounded single-entry BFS probe strictly within `entryId` to locate a nested child under lazy folds (#1847).
-                const addedProbes: RowKey[] = [];
-                const seenProbes = new Set<RowKey>();
+                // Only probe rows whose series actually have nested child levels beneath them (skipping leaf/chart rows).
                 const PROBE_CAP = 64;
+                const probe = (req.probe ??= { added: [], seen: new Set<RowKey>(), steps: 0 });
+                const seam = value?.nested.type === "some" ? value.nested.value.lazy : undefined;
+                const beneath = seam?.type === "some" ? seam.value.levels() : undefined;
                 try {
-                    for (let stepIdx = 0; stepIdx < FOUND_STEPS && resolved === undefined && addedProbes.length < PROBE_CAP; stepIdx++) {
+                    while (probe.steps < FOUND_STEPS && resolved === undefined && probe.added.length < PROBE_CAP) {
                         const frontier: { readonly key: RowKey; readonly path: readonly string[] }[] = [];
                         for (const r of rows()) {
-                            if (entryOfRow(r) !== entryId || seenProbes.has(r.key)) continue;
-                            const path = entryPathOf(r.key);
-                            if (path === undefined) continue;
+                            if (entryOfRow(r) !== entryId || probe.seen.has(r.key) || r.id.type !== "entry") continue;
+                            const path = r.id.value.path;
+                            if (beneath !== undefined && beneath.length > 0) {
+                                const childLevels = beneath[path.length - 1];
+                                if (childLevels === undefined) continue;
+                                let hasChildren = false;
+                                for (const level of childLevels.values()) {
+                                    if (sameSeries(level.under, r.id.value.series)) { hasChildren = true; break; }
+                                }
+                                if (!hasChildren) continue;
+                            }
                             if (madeBeneath(r, path) && !store.ui.collapsed.has(r.key)) continue;
-                            seenProbes.add(r.key);
+                            probe.seen.add(r.key);
                             frontier.push({ key: r.key, path });
-                            if (addedProbes.length + frontier.length >= PROBE_CAP) break;
+                            if (probe.added.length + frontier.length >= PROBE_CAP) break;
                         }
                         if (frontier.length === 0) break;
+                        probe.steps += 1;
                         const version = foldsNow().version;
                         for (const item of frontier) {
                             if (!revealing.has(item.key)) {
                                 revealing.set(item.key, { beneath: item.path, at: version });
                                 revealingMoved += 1;
-                                addedProbes.push(item.key);
+                                probe.added.push(item.key);
                             }
                         }
                         refold();
                         resolved = target.match(ofEntry());
+                        // Async lazy window still in flight: keep probe entries active so `landingBatch` resumes on landing.
+                        if (resolved === undefined && windowPending()) return;
                     }
-                } finally {
-                    for (const key of addedProbes) revealed(key);
+                } catch (error) {
+                    clearSearchThrough();
+                    searchRequest = undefined;
+                    throw error;
                 }
             }
         }
-        clearSearchThrough();
-        if (targetRowKey !== undefined && focusRequest?.key !== targetRowKey && anchorThrough !== targetRowKey) revealed(targetRowKey);
-        searchRequest = undefined;
-        const finalRow = resolved ?? fallbackRow;
+        // Only fall back to the sought entry itself (never an unrelated neighbouring entry) so `selectEvents` is never misbound.
+        const exactEntry = drawnRows().find((r) => entryOfRow(r) === req.key && r.id.type === "entry" && r.id.value.path.length === 1)
+            ?? loaded.find((r) => entryOfRow(r) === req.key);
+        const finalRow = resolved ?? exactEntry;
         if (finalRow !== undefined) {
             const all = new Map(rows().map((row) => [row.key, row]));
             reveal(finalRow, all);
-            revealed(finalRow.key);
+            clearSearchThrough();
+            if (targetRowKey !== undefined && focusRequest?.key !== targetRowKey && anchorThrough !== targetRowKey) revealed(targetRowKey);
+            if (focusRequest?.key !== finalRow.key && anchorThrough !== finalRow.key) revealed(finalRow.key);
+            searchRequest = undefined;
             if (target.selectEvents !== undefined && target.selectEvents.length > 0) {
                 step({ t: "elements.select", keys: target.selectEvents, row: finalRow.key });
             }
             persistToggles();
             writeBound();
             refold();
+            syncHeights();
             scroll = { ...scroll, owner: "search", targetKey: finalRow.key, searchSeq: scroll.searchSeq + 1 };
         } else {
+            clearSearchThrough();
+            if (targetRowKey !== undefined && focusRequest?.key !== targetRowKey && anchorThrough !== targetRowKey) revealed(targetRowKey);
+            searchRequest = undefined;
             if (target.selectEvents !== undefined && target.selectEvents.length > 0) {
                 step({ t: "elements.select", keys: target.selectEvents, row: null });
             }
             refold();
+            syncHeights();
         }
     }
 
     /** Ask for the row of the element `row` under the standing search. */
     function requestSearch(row: number): void {
         const sought = seek.getSnapshot().sought;
-        if (sought !== null) searchRequest = { key: seek.keyAt(row) ?? sought.key, row };
+        if (sought !== null) {
+            clearSearchThrough();
+            searchRequest = { key: seek.keyAt(row) ?? sought.key, row };
+        }
     }
 
     const search: Omit<PlanSearch, "resetKey" | "requery" | "keyType"> = {
@@ -2813,6 +2862,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
             // A new search takes the viewport back from the skipped-row chip,
             // and the previous one's row, still waiting, is not served.
             batch(() => {
+                clearSearchThrough();
                 searchRequest = undefined;
                 if (scroll.owner !== "search") scroll = { ...scroll, owner: "search" };
             });
@@ -3140,7 +3190,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
                 return row;
             });
         },
-        selectEvents(keys, row) {
+        selectEvents(keys, row, fromSearch) {
             batch(() => {
                 const before = store.ui;
                 let at = row !== null ? rows().find((r) => r.key === row) : undefined;
@@ -3151,10 +3201,13 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
                 }
                 // Opened first: a grain change clears the selection.
                 if (at !== undefined) reveal(at, new Map(rows().map((r) => [r.key, r])));
-                if (row !== null) revealed(row);
+                if (row !== null && focusRequest?.key !== row && anchorThrough !== row && searchThrough !== row) revealed(row);
                 const e: PlanEvent = { t: "elements.select", keys, row };
                 step(e);
-                if (at !== undefined) {
+                if (fromSearch === true) {
+                    goingToRow = true;
+                    scroll = { ...scroll, owner: "search", targetKey: at?.key, searchSeq: scroll.searchSeq + 1 };
+                } else if (at !== undefined) {
                     // Into view, and the tab stop — DOM focus stays on the
                     // control that asked, as a host's focus request leaves it.
                     const item = rowItemKey(at.key);
@@ -3553,6 +3606,8 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
             return () => {
                 connected = false;
                 clearAnchorThrough();
+                clearSearchThrough();
+                searchRequest = undefined;
                 if (opening?.timer !== undefined) {
                     clearTimeout(opening.timer);
                     opening.timer = undefined;

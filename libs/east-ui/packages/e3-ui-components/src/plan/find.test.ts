@@ -14,7 +14,7 @@ import { Plan, type PlanLandingType } from "@elaraai/e3-ui/internal";
 import { resolveScale } from "./axis.js";
 import {
     eventTargetWindow, extractStandingUnder, formatPlanFoundLine, groupPlanEventSources,
-    matchEventLandingRow, matchNestedChildRow, planEventHiddenSources, resolveEventRowTarget,
+    matchEventLandingRow, matchNestedChildRow, owningRowLookupLiteral, planEventHiddenSources, resolveEventRowTarget,
     type PlanEventKindValue, type PlanFoundItem,
 } from "./find.js";
 import { rowKeyOf, type PlanRowId, type PlanRowValue } from "./model.js";
@@ -228,7 +228,11 @@ describe("extractStandingUnder & resolveEventRowTarget (#1904)", () => {
     const NestHallKey = VariantType({ finishing: NullType, hall: OptionType(StringType), shared: StringType });
     const NestLineKey = VariantType({ kind: StringType, line: OptionType(StringType) });
     const NestJobRow = StructType({ hall: NestHallKey, line: NestLineKey, holder: StringType, optGroup: OptionType(StringType) });
-    const NestCellsType = toEastTypeValue(ArrayType(StructType({ key: StringType, row: NestJobRow })));
+    // Simulate a copy-backed kind (#1725) whose `cellsType` omits leading `on` fields while `editing.entryType` carries full `NestJobRow`.
+    const NestCopyRow = StructType({ title: StringType });
+    const NestCopyCellsType = toEastTypeValue(ArrayType(StructType({ key: StringType, row: NestCopyRow })));
+    const NestEntryType = toEastTypeValue(NestJobRow);
+    const scheduledStart = some(asTimeInstant(new Date("2026-11-19T08:00:00Z")));
 
     const seriesIndex = (fields: string[]) => ({
         name: "jobs_by_holder",
@@ -237,7 +241,7 @@ describe("extractStandingUnder & resolveEventRowTarget (#1904)", () => {
         structured: false,
         interval: none,
         area: none,
-        series: some({ key: "on", from: "start", to: "end", tile: variant("week", null), order: variant("time", null), copy: false }),
+        series: some({ key: "on", from: "start", to: "end", tile: variant("week", null), order: variant("time", null), copy: true }),
         summary: none,
         entries: false,
     });
@@ -251,14 +255,15 @@ describe("extractStandingUnder & resolveEventRowTarget (#1904)", () => {
         key: "press",
         draw: variant("buckets", null),
         child: some({ field: "step", of: "press_steps" }),
-        cellsType: NestCellsType,
+        cellsType: NestCopyCellsType,
+        editing: { entryType: NestEntryType },
     } as unknown as PlanEventKindValue;
 
     const eventPartWithStanding = {
         config: { indexes: [seriesIndex(["hall", "line", "holder"])] },
     } as unknown as PlanSourcePart;
 
-    test("extractStandingUnder formats complex Variant+Option and String standing fields in path order", () => {
+    test("extractStandingUnder formats complex Variant+Option and String standing fields using editing.entryType (even on copy-backed kinds)", () => {
         const hallVal = variant("hall", some("H100"));
         const lineVal = variant("line", some("L01"));
         const rowObj = { hall: hallVal, line: lineVal, holder: "P101", optGroup: some("G1") };
@@ -272,37 +277,51 @@ describe("extractStandingUnder & resolveEventRowTarget (#1904)", () => {
         expect(extractStandingUnder(nestedKind, optPart, depth2Landing, { ...rowObj, optGroup: none })).toBeUndefined();
     });
 
-    test("resolveEventRowTarget handles unassigned, top-level, nested standingFields, resident, and fallback lookup", () => {
+    test("resolveEventRowTarget handles backlog, unassigned, top-level, nested standingFields, resident, and fallback lookup", () => {
         const hallVal = variant("hall", some("H100"));
         const lineVal = variant("line", some("L01"));
         const hallText = printFor(NestHallKey)(hallVal);
         const lineText = printFor(NestLineKey)(lineVal);
 
+        // 0. Backlog event (`start: none`) NEVER maps to a timeline row, even if it carries a resource.
+        expect(resolveEventRowTarget({
+            eventKind: nestedKind,
+            item: { start: none, resource: some({ kind: "press", key: "P101" }), child: some('.work "Print"') },
+            rowObj: { hall: hallVal, line: lineVal, holder: "P101", optGroup: none },
+            landings: [pressLanding, stepLanding],
+            eventPart: eventPartWithStanding,
+            residentRows: [],
+            pagedRows: true,
+        })).toEqual({ kind: "none" });
+
         // 1. Unassigned: inline returns unassigned row; paged returns none.
         expect(resolveEventRowTarget({
-            eventKind: nestedKind, item: { resource: none, child: none }, rowObj: undefined,
+            eventKind: nestedKind, item: { start: scheduledStart, resource: none, child: none }, rowObj: undefined,
             landings: [pressLanding, stepLanding], eventPart: undefined, residentRows: [], pagedRows: false,
         })).toEqual({ kind: "exact", entryId: undefined, rowKey: rowKeyOf(landingRowId("press.unassigned", ["buckets"])) });
         expect(resolveEventRowTarget({
-            eventKind: nestedKind, item: { resource: none, child: none }, rowObj: undefined,
+            eventKind: nestedKind, item: { start: scheduledStart, resource: none, child: none }, rowObj: undefined,
             landings: [pressLanding, stepLanding], eventPart: undefined, residentRows: [], pagedRows: true,
         })).toEqual({ kind: "none" });
 
         // 2. Top-level landing (with and without child).
-        const topKind = { key: "run", draw: variant("span", null), child: some({ field: "step", of: "bay_steps" }), cellsType: NestCellsType } as unknown as PlanEventKindValue;
+        const topKind = {
+            key: "run", draw: variant("span", null), child: some({ field: "step", of: "bay_steps" }),
+            editing: { entryType: NestEntryType },
+        } as unknown as PlanEventKindValue;
         expect(resolveEventRowTarget({
-            eventKind: topKind, item: { resource: some({ kind: "bays", key: "B-1" }), child: none }, rowObj: undefined,
+            eventKind: topKind, item: { start: scheduledStart, resource: some({ kind: "bays", key: "B-1" }), child: none }, rowObj: undefined,
             landings: [topLanding, topChildLanding], eventPart: undefined, residentRows: [], pagedRows: true,
         })).toEqual({ kind: "exact", entryId: "B-1", rowKey: rowKeyOf(landingRowId("bays", ["B-1"])) });
         expect(resolveEventRowTarget({
-            eventKind: topKind, item: { resource: some({ kind: "bays", key: "B-1" }), child: some("Print") }, rowObj: undefined,
+            eventKind: topKind, item: { start: scheduledStart, resource: some({ kind: "bays", key: "B-1" }), child: some("Print") }, rowObj: undefined,
             landings: [topLanding, topChildLanding], eventPart: undefined, residentRows: [], pagedRows: true,
         })).toEqual({ kind: "exact", entryId: "B-1", rowKey: rowKeyOf(landingRowId("bay_steps", ["B-1", "Print"])) });
 
         // 3. Nested landing with standingFields -> exact 5-step rowKey and top-level hall entryId.
         const exactNested = resolveEventRowTarget({
             eventKind: nestedKind,
-            item: { resource: some({ kind: "press", key: "P101" }), child: some('.work "Print"') },
+            item: { start: scheduledStart, resource: some({ kind: "press", key: "P101" }), child: some('.work "Print"') },
             rowObj: { hall: hallVal, line: lineVal, holder: "P101", optGroup: none },
             landings: [pressLanding, stepLanding],
             eventPart: eventPartWithStanding,
@@ -320,7 +339,7 @@ describe("extractStandingUnder & resolveEventRowTarget (#1904)", () => {
         expect(matchEventLandingRow([residentStep], stepLanding, "press_steps", "press", "P101", '.work "Print"')?.key).toBe(residentStep.key);
         expect(resolveEventRowTarget({
             eventKind: nestedKind,
-            item: { resource: some({ kind: "press", key: "P101" }), child: some('.work "Print"') },
+            item: { start: scheduledStart, resource: some({ kind: "press", key: "P101" }), child: some('.work "Print"') },
             rowObj: undefined,
             landings: [pressLanding, stepLanding],
             eventPart: undefined,
@@ -331,7 +350,7 @@ describe("extractStandingUnder & resolveEventRowTarget (#1904)", () => {
         // 5. Nested landing without standingFields and NOT resident on paged rows -> returns lookup descriptor.
         expect(resolveEventRowTarget({
             eventKind: nestedKind,
-            item: { resource: some({ kind: "press", key: "P101" }), child: some('.work "Print"') },
+            item: { start: scheduledStart, resource: some({ kind: "press", key: "P101" }), child: some('.work "Print"') },
             rowObj: undefined,
             landings: [pressLanding, stepLanding],
             eventPart: undefined,
@@ -346,6 +365,11 @@ describe("extractStandingUnder & resolveEventRowTarget (#1904)", () => {
             targetSeries: "press_steps",
         });
     });
+
+    test("owningRowLookupLiteral wraps optional scalar fields in .some and leaves plain/set fields bare", () => {
+        expect(owningRowLookupLiteral("P101", false)).toBe('"P101"');
+        expect(owningRowLookupLiteral("P101", true)).toBe('.some "P101"');
+    });
 });
 
 describe("formatPlanFoundLine (#1812, #1903, #1904)", () => {
@@ -354,25 +378,45 @@ describe("formatPlanFoundLine (#1812, #1903, #1904)", () => {
     const JobId = StructType({ order: StringType, on: VariantType({ press: StringType }) });
     const jobKeys = kindKeys(toEastTypeValue(JobId));
 
-    test("formats nested child rows cleanly without raw .east syntax", () => {
-        const key = variant("hall", some("H100"));
-        const hit: Found<PlanFoundItem> = {
-            at: 0,
+    test("formats nested child rows cleanly without raw .east syntax and disambiguates colliding complex-key parents", () => {
+        const key1 = variant("hall", some("H100"));
+        const key2 = variant("hall", some("H200"));
+        const child1: Extract<PlanFoundItem, { kind: "child" }> = {
+            kind: "child",
+            id: complexHallKeys.textOf(key1),
+            key: key1,
+            keyLabel: complexHallKeys.labelOf(key1),
+            named: "Main Hall",
+            keys: complexHallKeys,
+            field: "code",
+            fieldLabel: "Press",
+            value: "P101",
+        };
+        const hit1: Found<PlanFoundItem> = { at: 0, hidden: undefined, item: child1 };
+        const siblingSameParent: Found<PlanFoundItem> = {
+            at: 1,
+            hidden: undefined,
+            item: { ...child1, value: "P102" },
+        };
+        // Two children of the SAME parent do not collide with each other.
+        expect(formatPlanFoundLine(hit1, [hit1, siblingSameParent], PLAN_WORDS)).toEqual({
+            label: "P101 · Press · Main Hall",
+            text: "P101",
+        });
+        // Two children of DIFFERENT complex-keyed parents sharing the same display name disambiguate with keyLabel.
+        const collidingParentHit: Found<PlanFoundItem> = {
+            at: 2,
             hidden: undefined,
             item: {
-                kind: "child",
-                id: complexHallKeys.textOf(key),
-                key,
-                keyLabel: complexHallKeys.labelOf(key),
-                named: "Hall 100",
-                keys: complexHallKeys,
-                field: "code",
-                fieldLabel: "Press",
-                value: "P101",
+                ...child1,
+                id: complexHallKeys.textOf(key2),
+                key: key2,
+                keyLabel: complexHallKeys.labelOf(key2),
+                value: "P201",
             },
         };
-        expect(formatPlanFoundLine(hit, [hit], PLAN_WORDS)).toEqual({
-            label: "P101 · Press · Hall 100",
+        expect(formatPlanFoundLine(hit1, [hit1, collidingParentHit], PLAN_WORDS)).toEqual({
+            label: "P101 · Press · Main Hall · Hall: H100",
             text: "P101",
         });
     });
