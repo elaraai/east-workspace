@@ -314,6 +314,9 @@ interface SplitRun {
   results: (ExecutionResult | undefined)[];
   /** The units whose runner threw. */
   thrown: ThrownUnit[];
+  /** Distinct unit runs launched in this stage, by unit inputs hash: duplicate
+   *  items in an Array passed to `e3.forEach` coalesce onto one run. */
+  unitRuns: Map<string, Promise<ExecutionResult>>;
 }
 
 /**
@@ -1742,7 +1745,7 @@ export class LocalOrchestrator implements DataflowOrchestrator {
         return;
       }
       execution.splits.set(taskName, {
-        split, prepared, launchVV: launchMergedVV, startTime, next: 0, inFlight: 0, stopped: false, results: [], thrown: [],
+        split, prepared, launchVV: launchMergedVV, startTime, next: 0, inFlight: 0, stopped: false, results: [], thrown: [], unitRuns: new Map(),
       });
       const { plan, units } = split.stage;
       if (plan !== null && !split.resumed) {
@@ -1792,11 +1795,22 @@ export class LocalOrchestrator implements DataflowOrchestrator {
     const guessed = run.split.stagePeakGuessed;
     const scope = run.split.scope;
     const key = `${taskName}\u0000${execution.unitSeq++}`;
+    const unitHash = inputsHash(unit.inputs);
+    const existing = run.unitRuns.get(unitHash);
+    const runPromise = existing ?? (() => {
+      const started = this.executeUnit(storage, repo, execution, taskName, run.prepared.taskHash, unit, expectedPeakBytes, guessed, key, place, scope);
+      started.catch(() => {});
+      run.unitRuns.set(unitHash, started);
+      return started;
+    })();
     run.inFlight++;
     run.split.unitStarted(index);
     const launched = (async () => {
       try {
-        const result = await this.executeUnit(storage, repo, execution, taskName, run.prepared.taskHash, unit, expectedPeakBytes, guessed, key, place, scope);
+        const settled = await runPromise;
+        const result = existing !== undefined && settled.state === 'success'
+          ? { ...settled, cached: true, duration: 0 }
+          : settled;
         run.results[index] = result;
         run.split.unitSettled(index, result);
         // A unit e3 stopped because the run was aborted is not a failure.
@@ -1848,6 +1862,7 @@ export class LocalOrchestrator implements DataflowOrchestrator {
       run.stopped = false;
       run.results = [];
       run.thrown = [];
+      run.unitRuns = new Map();
       await execution.mutex.runExclusive(async () => {
         if (ended !== null) stepTaskMergeCompleted(state, taskName, ended.level, ended.levels);
         stepTaskMergeStarted(state, taskName, plan!, merge!.level, merge!.levels, units.length);

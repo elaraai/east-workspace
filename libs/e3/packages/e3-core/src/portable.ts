@@ -499,6 +499,7 @@ export {
 // the driver that runs a task on its own
 export {
   SplitTask,
+  isForEachTask,
   isMergeUnitInputs,
   isSplitTask,
   stageUnits,
@@ -509,17 +510,21 @@ export {
   type UnitExecutor,
 } from './execution/engine.js';
 
-// The pieces of a split task, and where a host reads the piece size a test
-// sets
+// The pieces of a split task, per-item fan-out planning, and where a host
+// reads the piece size a test sets
 export {
   PIECE_SIZES,
+  MAX_FOR_EACH_UNITS,
   pieceSizes,
   pieceBoundaries,
   planPieces,
+  planForEach,
   readTestPieceBytesFrom,
   type PieceSizes,
   type SplitPoint,
   type PiecePlan,
+  type ForEachPlan,
+  type PlanForEachOptions,
 } from './execution/pieces.js';
 
 // The merge fan-in of a split task's sorted partials

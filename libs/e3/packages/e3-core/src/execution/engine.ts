@@ -93,11 +93,12 @@ import { inputsHash } from '../executions.js';
 import { uuidv7 } from '../uuid.js';
 import type { StorageBackend } from '../storage/interfaces.js';
 import { DatasetSegments } from '../dataset-open.js';
-import { storeCollection } from '../store-collection.js';
+import { storeCollection, storeDatasetBytes } from '../store-collection.js';
 import { probeExecutionCache, type ExecuteOptions, type ExecutionIds, type ExecutionResult } from './cache.js';
 import type { ExecutionLiveness, MergeParts, SplitScope, SplitUnit } from './interfaces.js';
-import { planPieces, pieceSizes, type PiecePlan, type PieceSizes } from './pieces.js';
+import { planForEach, planPieces, pieceSizes, type ForEachPlan, type PiecePlan, type PieceSizes } from './pieces.js';
 import { mergeComponents, mergeTreeGroups, mergeTreeLevels, planMergeRanges } from './steps.js';
+import { emittedCollectionType } from './unit-forms.js';
 
 /**
  * The identity a split task's own `running` record carries when its driver
@@ -326,10 +327,15 @@ export async function piecesWeight(
     return rows * row;
   };
   const partitioned: { index: number; read: InputRead; row: number; segmentRows: number }[] = [];
+  const eachInputs: { index: number; read: InputRead }[] = [];
   let shared = RUNNER_BYTES + (task.output.kind.type === 'set' || task.output.kind.type === 'dict' ? SORTER_BYTES : 0);
   for (const [index, input] of task.inputs.entries()) {
     const read = reads[index]!;
     if (read === 'none') continue;
+    if (input.partition.type === 'some' && input.partition.value.type === 'each') {
+      eachInputs.push({ index, read });
+      continue;
+    }
     const hash = inputHashes[index]!;
     let opened: DatasetSegments;
     try {
@@ -345,16 +351,29 @@ export async function piecesWeight(
   }
   let largest = 0;
   // A few manifests at a time: a stage may have hundreds of pieces.
-  for (let at = 0; at < units.length; at += ESTIMATE_READS) {
-    const weights = await Promise.all(units.slice(at, at + ESTIMATE_READS).map(async (unit) => {
-      let bytes = 0;
-      for (const { index, read, row, segmentRows } of partitioned) {
-        const rows = (await DatasetSegments.open(storage, repo, unit.inputs[index]!)).elementCount;
-        bytes += held(read, rows, row, segmentRows);
-      }
-      return bytes;
-    }));
-    largest = Math.max(largest, ...weights);
+  if (partitioned.length > 0 || eachInputs.length > 0) {
+    for (let at = 0; at < units.length; at += ESTIMATE_READS) {
+      const weights = await Promise.all(units.slice(at, at + ESTIMATE_READS).map(async (unit) => {
+        let bytes = 0;
+        for (const { index, read, row, segmentRows } of partitioned) {
+          const rows = (await DatasetSegments.open(storage, repo, unit.inputs[index]!)).elementCount;
+          bytes += held(read, rows, row, segmentRows);
+        }
+        for (const { index, read } of eachInputs) {
+          const hash = unit.inputs[index]!;
+          try {
+            const opened = await DatasetSegments.open(storage, repo, hash);
+            const row = await rowWeight(opened);
+            const segmentRows = opened.elementCount / Math.max(1, opened.segmentCount);
+            bytes += held(read, opened.elementCount, row, segmentRows);
+          } catch {
+            bytes += (await storage.objects.stat(repo, hash)).size;
+          }
+        }
+        return bytes;
+      }));
+      largest = Math.max(largest, ...weights);
+    }
   }
   return Math.ceil(shared + largest);
 }
@@ -380,8 +399,8 @@ async function taskInputReads(storage: StorageBackend, repo: string, task: TaskO
 
 /**
  * Whether a task's work is split over its inputs, and so runs on the engine: an
- * East body on a stock runner, emitting its output, with an input
- * `e3.partition` marks.
+ * East body on a stock runner, emitting its output, with an input marked with
+ * `e3.partition` or `e3.forEach`.
  *
  * @param task - The task object
  * @returns Whether the task runs on the engine
@@ -389,6 +408,16 @@ async function taskInputReads(storage: StorageBackend, repo: string, task: TaskO
 export function isSplitTask(task: TaskObject): boolean {
   return task.body.type === 'east' && task.runner.type !== 'custom' && task.output.kind.type !== 'value'
     && task.inputs.some((input) => input.partition.type === 'some');
+}
+
+/**
+ * Whether a task fans out one unit per item of a collection (`e3.forEach`).
+ *
+ * @param task - The task object
+ * @returns Whether the task has an `each` split input
+ */
+export function isForEachTask(task: TaskObject): boolean {
+  return task.inputs.some((input) => input.partition.type === 'some' && input.partition.value.type === 'each');
 }
 
 /**
@@ -530,6 +559,9 @@ export class SplitTask {
    *  nothing the task runs over, and its end. */
   private readonly scopeId = uuidv7();
   private readonly scopeEnded = new AbortController();
+  /** Whether the task splits per collection item (`e3.forEach`) rather than by
+   *  byte-range pieces (`e3.partition`). */
+  private readonly forEach: boolean;
 
   private constructor(
     private readonly storage: StorageBackend,
@@ -542,7 +574,9 @@ export class SplitTask {
     /** The owner the task's own execution is recorded under, whose identity
      *  its `running` and `interrupted` records carry. */
     private readonly owner: ExecutionOwner | null,
-  ) {}
+  ) {
+    this.forEach = isForEachTask(task);
+  }
 
   /** The stage in progress. */
   get stage(): SplitStage {
@@ -673,24 +707,51 @@ export class SplitTask {
       }
     }
     split.tookUp = stage !== null;
-    // The input the pieces are cut over, when they are planned here.
+    // The input the pieces or items are planned over, when planned here.
     let cut: PiecePlan | null = null;
+    let eachPlan: ForEachPlan | null = null;
     try {
       if (stage === null) {
-        cut = await planPieces(storage, repo, task.inputs, inputHashes, pieceSizes, options.signal === undefined ? {} : { signal: options.signal });
-        split.sizes = cut.sizes;
-        split.opened = cut.opened;
-        if (cut.pieces.length === 1) {
-          split.current = { plan: null, units: [{ inputs: [...inputHashes], merge: null, own: true }], merge: null };
-          return split;
+        if (split.forEach) {
+          eachPlan = await planForEach(storage, repo, task.inputs, inputHashes, options.signal === undefined ? {} : { signal: options.signal });
+          split.sizes = pieceSizes(eachPlan.inputBytes);
+          if (eachPlan.items.length === 0) {
+            const kind = task.output.kind;
+            let emptyHash: string;
+            if (kind.type === 'fold') {
+              emptyHash = await storeDatasetBytes(storage, repo, await storage.objects.read(repo, kind.value.zero));
+            } else if (kind.type === 'array' || kind.type === 'set' || kind.type === 'dict') {
+              if (task.body.type !== 'east') return await split.errorResult('a split task runs an East program');
+              const programBytes = await storage.objects.read(repo, task.body.value.program);
+              emptyHash = await storeCollection(storage, repo, emittedCollectionType(programBytes, kind.type), []);
+            } else {
+              return await split.errorResult('a task whose output is returned runs as one unit, and is never split');
+            }
+            const path = task.inputs[eachPlan.input]!.path;
+            const over = path.length === 0 ? `input-${eachPlan.input + 1}` : pathToString(path);
+            split.current = { plan: null, units: [], merge: null };
+            split.log(`plan forEach=0 over=${over} bytes=${eachPlan.inputBytes}\n`);
+            return await split.successResult(emptyHash);
+          }
+          // Every e3.forEach unit receives its unwrapped item, even when there
+          // is only one item — never `own: true` over the whole collection.
+          stage = variant('pieces', eachPlan.items);
+        } else {
+          cut = await planPieces(storage, repo, task.inputs, inputHashes, pieceSizes, options.signal === undefined ? {} : { signal: options.signal });
+          split.sizes = cut.sizes;
+          split.opened = cut.opened;
+          if (cut.pieces.length === 1) {
+            split.current = { plan: null, units: [{ inputs: [...inputHashes], merge: null, own: true }], merge: null };
+            return split;
+          }
+          stage = variant('pieces', cut.pieces);
         }
-        stage = variant('pieces', cut.pieces);
       }
     } catch (err) {
-      // A run aborted while it planned stops between pieces, as it stops
+      // A run aborted while it planned stops between pieces/items, as it stops
       // between units.
       if (options.signal?.aborted) return split.cancel();
-      return split.errorResult(`Failed to plan the task's pieces: ${messageOf(err)}`);
+      return split.errorResult(`Failed to plan the task's ${split.forEach ? 'items' : 'pieces'}: ${messageOf(err)}`);
     }
     await split.begin(stage, previous);
 
@@ -712,14 +773,18 @@ export class SplitTask {
       unit: false,
     }));
     split.running = true;
-    // The log says which input the pieces were cut over: the partitioned
-    // input that weighs the most, whatever the order it is listed in. An input
-    // with no path — a split call's, an index build's — is named by its
-    // position, 1-based, as the planner's errors name it.
+    // The log says which input the pieces/items were planned over: the heaviest
+    // partitioned input, or the forEach collection. An input with no path — a
+    // split call's, an index build's — is named by its position, 1-based, as
+    // the planner's errors name it.
     if (cut !== null) {
       const path = task.inputs[cut.primary]!.path;
       const over = path.length === 0 ? `input-${cut.primary + 1}` : pathToString(path);
       split.log(`plan pieces=${cut.pieces.length} over=${over} bytes=${cut.primaryBytes}\n`);
+    } else if (eachPlan !== null) {
+      const path = task.inputs[eachPlan.input]!.path;
+      const over = path.length === 0 ? `input-${eachPlan.input + 1}` : pathToString(path);
+      split.log(`plan forEach=${eachPlan.items.length} over=${over} bytes=${eachPlan.inputBytes}\n`);
     }
     split.logWave();
     return split;
@@ -753,7 +818,7 @@ export class SplitTask {
     const total = this.current.units.length;
     if (this.current.plan !== null) {
       const merge = this.current.merge;
-      const label = merge === null ? `piece ${index + 1}/${total}` : `${this.phase} level ${merge.level}/${merge.levels} unit ${index + 1}/${total}`;
+      const label = merge === null ? `${this.forEach ? 'item' : 'piece'} ${index + 1}/${total}` : `${this.phase} level ${merge.level}/${merge.levels} unit ${index + 1}/${total}`;
       const state = result.cancelled ? 'cancelled' : result.cached ? 'cached' : result.state === 'success' ? 'completed' : 'failed';
       const peak = result.peakBytes === undefined ? '' : ` peak=${result.peakBytes}`;
       // Where its time went is a line of its own, after the unit's, so the
@@ -785,7 +850,7 @@ export class SplitTask {
   async advance(results: readonly (ExecutionResult | undefined)[], thrown: readonly ThrownUnit[]): Promise<ExecutionResult | null> {
     const stage = this.current;
     const describe = (index: number): string => stage.merge === null
-      ? `Piece ${index + 1} of ${stage.units.length}`
+      ? `${this.forEach ? 'Item' : 'Piece'} ${index + 1} of ${stage.units.length}`
       : `${this.phase === 'merge' ? 'Merge' : 'Combine'} unit ${index + 1} of ${stage.units.length} at level ${stage.merge.level} of ${stage.merge.levels}`;
     if (stage.plan === null) {
       // One piece: its unit is the task's own execution.
@@ -1053,7 +1118,7 @@ export class SplitTask {
   private logWave(): void {
     if (this.estimate === null) return;
     const merge = this.current.merge;
-    const stage = merge === null ? 'pieces' : `${this.phase} level ${merge.level}/${merge.levels}`;
+    const stage = merge === null ? (this.forEach ? 'items' : 'pieces') : `${this.phase} level ${merge.level}/${merge.levels}`;
     this.log(`wave ${stage} units=${this.current.units.length} estimate=${this.estimate.bytes} from=${this.estimate.from}\n`);
   }
 
@@ -1309,13 +1374,27 @@ export async function executeSplitTask(
     for (;;) {
       const { units } = split.stage;
       const scope = split.scope;
+      // Coalesce identical unit input sets within a stage (e.g. duplicate
+      // elements in an Array passed to e3.forEach) so each distinct unit runs
+      // at most once while every index receives its output in order.
+      const unitRuns = new Map<string, Promise<ExecutionResult>>();
       const outcome = await runPool(units.length, width, options.signal, () => !split.measuring, async (index) => {
         const unit = units[index]!;
         split.unitStarted(index);
         const unitHash = inputsHash(unit.inputs);
-        const result = (options.force ? null : await probeExecutionCache(storage, repo, taskHash, unitHash, executionAlive))
-          ?? await execute(unit.inputs, { inHash: unitHash, executionId: uuidv7(), startTime: Date.now() }, unit.merge, split.stagePeak, unit.own,
-            split.stagePeakGuessed, scope);
+        const existing = unitRuns.get(unitHash);
+        let result: ExecutionResult;
+        if (existing !== undefined) {
+          const settled = await existing;
+          result = settled.state === 'success' ? { ...settled, cached: true, duration: 0 } : settled;
+        } else {
+          const run = (async () => (options.force ? null : await probeExecutionCache(storage, repo, taskHash, unitHash, executionAlive))
+            ?? await execute(unit.inputs, { inHash: unitHash, executionId: uuidv7(), startTime: Date.now() }, unit.merge, split.stagePeak, unit.own,
+              split.stagePeakGuessed, scope))();
+          run.catch(() => {});
+          unitRuns.set(unitHash, run);
+          result = await run;
+        }
         split.unitSettled(index, result);
         return result;
       });

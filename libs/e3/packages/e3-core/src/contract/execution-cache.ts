@@ -12,12 +12,12 @@
 
 import { describe, it, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { DictType, IntegerType, SortedMap, compareFor, encodeBeast2For, equalFor, none, some, variant } from '@elaraai/east';
+import { ArrayType, DictType, IntegerType, SortedMap, compareFor, encodeBeast2For, equalFor, none, some, variant } from '@elaraai/east';
 import { StopReasonType, TASK_OBJECT_KIND, TaskObjectType, type StopReason, type TaskObject } from '@elaraai/e3-types';
 import { executeSplitTask } from '../execution/engine.js';
 import type { ExecutionLiveness } from '../execution/interfaces.js';
 import { probeExecutionCache, type ExecutionResult } from '../execution/LocalTaskRunner.js';
-import { pieceSizes, planPieces } from '../execution/pieces.js';
+import { pieceSizes, planForEach, planPieces } from '../execution/pieces.js';
 import { inputsHash } from '../executions.js';
 import type { StorageBackend } from '../storage/interfaces.js';
 import { datasetWrite } from '../trees.js';
@@ -74,7 +74,7 @@ async function splitTask(t: TestContext, storage: StorageBackend, repo: string):
     kind: TASK_OBJECT_KIND,
     body: variant('east', { program: '0'.repeat(64) }),
     runner: variant('east_node', { platforms: [], decode: variant('lazy', null) }),
-    inputs: [{ path: [variant('field', 'inputs'), variant('field', 'rows')], index: none, partition: some({ by: [] }) }],
+    inputs: [{ path: [variant('field', 'inputs'), variant('field', 'rows')], index: none, partition: some(variant('cut', { by: [] })) }],
     output: { path: [variant('field', 'tasks'), variant('field', 'copy'), variant('field', 'output')], kind: variant('dict', { merge: none }) },
     role: variant('data', null),
     environment: none,
@@ -214,6 +214,53 @@ export function executionCacheTests(setup: BackendSetup): void {
       assert.equal(result.state, 'success', result.error ?? '');
       assert.equal(executed.filter((ran) => ran === unit).length, 1);
       assert.equal((await storage.refs.executionGetLatest(repo, split, unit))?.type, 'interrupted');
+    });
+
+    it('reuses cached e3.forEach item executions and coalesces duplicates over any backend', async (t) => {
+      const { storage, repo } = await setup(t);
+      const task: TaskObject = {
+        kind: TASK_OBJECT_KIND,
+        body: variant('east', { program: '0'.repeat(64) }),
+        runner: variant('east_node', { platforms: [], decode: variant('lazy', null) }),
+        inputs: [{ path: [variant('field', 'inputs'), variant('field', 'seeds')], index: none, partition: some(variant('each', null)) }],
+        output: { path: [variant('field', 'tasks'), variant('field', 'sum'), variant('field', 'output')], kind: variant('fold', { zero: '1'.repeat(64), combine: '2'.repeat(64) }) },
+        role: variant('data', null),
+        environment: none,
+      };
+      const taskHash = await storage.objects.write(repo, encodeBeast2For(TaskObjectType)(task));
+      const firstInput = await datasetWrite(storage, repo, [1n, 2n, 1n], ArrayType(IntegerType));
+      const plan = await planForEach(storage, repo, task.inputs, [firstInput]);
+      assert.equal(plan.items.length, 3);
+
+      const executed: string[] = [];
+      const execute = async (unitInputs: string[], ids: { inHash: string; executionId: string }, merge: unknown): Promise<ExecutionResult> => {
+        executed.push(ids.inHash);
+        const outputHash = merge === null ? unitInputs[0]! : inputsHash(unitInputs);
+        await storage.refs.executionWrite(repo, taskHash, ids.inHash, ids.executionId, variant('success', {
+          executionId: ids.executionId, inputHashes: unitInputs, outputHash, startedAt: new Date(), completedAt: new Date(),
+          peakBytes: none, plan: none, unit: true,
+        }));
+        return {
+          inputsHash: ids.inHash, executionId: ids.executionId, cached: false, state: 'success', outputHash,
+          exitCode: 0, duration: 0, error: null, cancelled: false,
+        };
+      };
+
+      const run1 = await executeSplitTask(storage, repo, taskHash, task, [firstInput],
+        { inHash: inputsHash([firstInput]), executionId: uuidv7(), startTime: Date.now() }, {}, execute,
+        { width: 2, owner: null, executionAlive: liveness(true).alive });
+      assert.equal(run1.state, 'success', run1.error ?? '');
+      // 2 distinct items (1n coalesced) + 1 merge unit = 3 executions.
+      assert.equal(executed.length, 3);
+
+      // Adding one new item [1n, 2n, 3n] runs only the new item (3n) + 1 merge unit = 2 executions.
+      executed.length = 0;
+      const secondInput = await datasetWrite(storage, repo, [1n, 2n, 3n], ArrayType(IntegerType));
+      const run2 = await executeSplitTask(storage, repo, taskHash, task, [secondInput],
+        { inHash: inputsHash([secondInput]), executionId: uuidv7(), startTime: Date.now() }, {}, execute,
+        { width: 2, owner: null, executionAlive: liveness(true).alive });
+      assert.equal(run2.state, 'success', run2.error ?? '');
+      assert.equal(executed.length, 2, 'cached items 1n and 2n were not re-executed');
     });
   });
 }

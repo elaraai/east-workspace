@@ -31,7 +31,7 @@ import type {
   SubtypeExprOrValue,
 } from '@elaraai/east';
 import { East, Expr } from '@elaraai/east';
-import type { DatasetDef, DataTreeDef, FunctionDef, InputDef, PartitionDef, RecordDef, TaskDef } from './types.js';
+import type { DatasetDef, DataTreeDef, FunctionDef, InputDef, RecordDef, StreamInputDef, TaskDef } from './types.js';
 import { DEFAULT_RUNNER, runnerToVariant, type FunctionRunner } from './runner.js';
 import { isRecord } from './record.js';
 import { refusePartitioned, type InputExprs } from './task.js';
@@ -208,10 +208,10 @@ export function function_<Name extends string, Args extends EastType[], Output e
  *   result
  * @returns A FunctionDef to pass to `e3.package`
  * @throws {Error} When the name is empty or the runner is not a known one, an
- *   input is marked with `e3.partition` (a call runs as one unit), the runner
- *   is the `custom` runtime with inputs, or `drafts` lists what is no record,
- *   or a record none of the inputs reads — itself, or by an index of it —
- *   naming it.
+ *   input is marked with `e3.partition` or `e3.forEach` (a call runs as one
+ *   unit), the runner is the `custom` runtime with inputs, or `drafts` lists
+ *   what is no record, or a record none of the inputs reads — itself, or by an
+ *   index of it — naming it.
  *
  * @example
  * ```ts
@@ -279,7 +279,7 @@ export function function_(
   }
 
   const spec = second;
-  refusePartitioned(`e3.function '${name}'`, spec.inputs as readonly (InputDef | PartitionDef)[], 'and a call runs as one unit');
+  refusePartitioned(`e3.function '${name}'`, spec.inputs as readonly StreamInputDef[], 'and a call runs as one unit');
   const inputs: readonly InputDef[] = spec.inputs;
   if (inputs.length > 0 && spec.runner?.runtime === 'custom') {
     throw new Error(

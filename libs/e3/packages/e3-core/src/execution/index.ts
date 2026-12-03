@@ -70,6 +70,7 @@ export {
 // is this machine's unless its caller gives its runner's
 export {
   SplitTask,
+  isForEachTask,
   isMergeUnitInputs,
   isSplitTask,
   stageUnits,
@@ -79,17 +80,21 @@ export {
 } from './engine.js';
 export { executeSplitTask, type SplitTaskDriver } from './LocalTaskRunner.js';
 
-// The pieces of a split task, where a host reads the piece size a test sets,
-// and the merge fan-in of its sorted partials
+// The pieces of a split task, per-item fan-out planning, where a host reads
+// the piece size a test sets, and the merge fan-in of its sorted partials
 export {
   PIECE_SIZES,
+  MAX_FOR_EACH_UNITS,
   pieceSizes,
   pieceBoundaries,
   planPieces,
+  planForEach,
   readTestPieceBytesFrom,
   type PieceSizes,
   type SplitPoint,
   type PiecePlan,
+  type ForEachPlan,
+  type PlanForEachOptions,
 } from './pieces.js';
 export {
   MERGE_TREE_FANIN,

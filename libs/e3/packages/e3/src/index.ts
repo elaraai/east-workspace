@@ -10,7 +10,8 @@
  * - `e3.input()` - Define input datasets
  * - `e3.task()` - Define tasks that transform datasets
  * - `e3.streamTask()` - Define tasks that emit their output into an output
- *   kind (`e3.output.*`), their work split over `e3.partition` inputs
+ *   kind (`e3.output.*`), their work split over `e3.partition` or `e3.forEach`
+ *   inputs
  * - `e3.index()` - Take an index of a record as an input of a task or a
  *   function
  * - `e3.package()` - Bundle definitions into a package
@@ -55,6 +56,7 @@ import type {
   DatasetsOf,
   DictOutputDef,
   FoldOutputDef,
+  ForEachDef,
   FunctionDef,
   IndexInputDef,
   InputDef,
@@ -68,12 +70,13 @@ import type {
   RecordDef,
   RecordIndexDef,
   SetOutputDef,
+  StreamInputDef,
   TaskDef,
 } from './types.js';
 import { input } from './input.js';
 import { record } from './record.js';
 import { mutation } from './mutation.js';
-import { task, customTask, streamTask, partition } from './task.js';
+import { task, customTask, streamTask, partition, forEach } from './task.js';
 import { index } from './index-input.js';
 import { output } from './output.js';
 import { function_ } from './function.js';
@@ -87,6 +90,7 @@ export type {
   DatasetsOf,
   DictOutputDef,
   FoldOutputDef,
+  ForEachDef,
   FunctionDef,
   IndexInputDef,
   InputDef,
@@ -97,6 +101,7 @@ export type {
   RecordDef,
   RecordIndexDef,
   SetOutputDef,
+  StreamInputDef,
   TaskDef,
   PackageDef,
   PackageItem,
@@ -128,6 +133,7 @@ const e3 = {
   customTask,
   streamTask,
   partition,
+  forEach,
   index,
   output,
   function: function_,
@@ -138,8 +144,8 @@ const e3 = {
 export default e3;
 
 // Also export individual functions for tree-shaking
-export { input, record, mutation, task, customTask, streamTask, partition, index, output, function_, package_ as package, export_ as export };
-export type { StreamTaskSpec } from './task.js';
+export { input, record, mutation, task, customTask, streamTask, partition, forEach, index, output, function_, package_ as package, export_ as export };
+export type { ForEachItemType, StreamTaskSpec } from './task.js';
 export type { IndexEntriesOf } from './index-input.js';
 export { NestedUnderType } from './index-read.js';
 export type {

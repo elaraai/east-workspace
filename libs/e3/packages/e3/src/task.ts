@@ -13,10 +13,10 @@
  * held in the data tree.
  */
 
-import type { AsyncFunctionExpr, AsyncFunctionType, BlockBuilder, CallableAsyncFunctionExpr, CallableFunctionExpr, EastType, ExprType, FunctionExpr, FunctionType } from '@elaraai/east';
+import type { AsyncFunctionExpr, AsyncFunctionType, BlockBuilder, CallableAsyncFunctionExpr, CallableFunctionExpr, DictType, EastType, ExprType, FunctionExpr, FunctionType, SetType, StructType } from '@elaraai/east';
 import { Expr, variant, ArrayType, StringType, NullType, East, EastIR, isTypeValueEqual, printType, toEastTypeValue } from '@elaraai/east';
 import type { TaskRole } from '@elaraai/e3-types';
-import type { DatasetDef, DataTreeDef, IndexInputDef, InputDef, OutputDef, PartitionDef, TaskDef } from './types.js';
+import type { DatasetDef, DataTreeDef, ForEachDef, IndexInputDef, InputDef, OutputDef, PartitionDef, StreamInputDef, TaskDef } from './types.js';
 import { DEFAULT_RUNNER, type Runner } from './runner.js';
 import { validateEnvironmentDecl, type EnvironmentDecl } from './environment.js';
 import { inputDataset, inputName, inputType, withIndexReaders } from './index-input.js';
@@ -144,9 +144,9 @@ function collectDeps(
  *   {@link DEFAULT_RUNNER}), the environment it runs in, and its role: a data
  *   task (the default), or a UI task with the data its surface reads
  * @returns A TaskDef with `.output` for chaining
- * @throws {Error} When an input is marked with `e3.partition`, which only
- *   {@link streamTask} takes, or the body's parameter for an index is not the
- *   index's type, naming it.
+ * @throws {Error} When an input is marked with `e3.partition` or `e3.forEach`,
+ *   which only {@link streamTask} takes, or the body's parameter for an index
+ *   is not the index's type, naming it.
  *
  * @see {@link streamTask} for an output emitted instead of returned, and work
  * split over an input.
@@ -186,7 +186,7 @@ export function task(
   config?: { runner?: Runner, environment?: EnvironmentDecl, role?: TaskRole },
 ): TaskDef {
   if (config?.environment) validateEnvironmentDecl(config.environment, name);
-  refusePartitioned(`task '${name}'`, inputs as readonly (InputDef | PartitionDef)[], 'which only e3.streamTask takes');
+  refusePartitioned(`task '${name}'`, inputs as readonly StreamInputDef[], 'which only e3.streamTask takes');
   const fnType = Expr.type<FunctionType<EastType[], EastType> | AsyncFunctionType<EastType[], EastType>>(fn);
   // An index's entries are typed as its record's state holds them, which the
   // body's parameter must be: a runner decodes an input by it.
@@ -248,7 +248,8 @@ export function customTask<Name extends string, Inputs extends Array<DatasetDef>
   config?: { environment?: EnvironmentDecl },
 ): TaskDef<Output, TaskOutputPath<Name>> {
   if (config?.environment) validateEnvironmentDecl(config.environment, name);
-  for (const input of inputs as readonly (InputDef | PartitionDef)[]) {
+  refusePartitioned(`customTask '${name}'`, inputs as readonly StreamInputDef[], 'which only e3.streamTask takes');
+  for (const input of inputs as readonly StreamInputDef[]) {
     if (input.kind === 'index') {
       throw new Error(
         `customTask '${name}': input '${inputName(input)}' is an index of a record, and a custom task's command reads its inputs as files — ` +
@@ -346,35 +347,119 @@ export function partition<T extends EastType>(dataset: DatasetDef<T>, config?: {
 }
 
 /**
+ * The East type a {@link streamTask} body receives for an input marked with
+ * {@link forEach}: an Array's element type, a Set's key type, or a Dict's
+ * `{ key, value }` entry struct.
+ *
+ * @typeParam T - The marked dataset's collection type
+ */
+export type ForEachItemType<T extends EastType> =
+  T extends ArrayType<infer E extends EastType> ? E :
+  T extends SetType<infer K extends EastType> ? K :
+  T extends DictType<infer K extends EastType, infer V extends EastType> ? StructType<{ key: K; value: V }> :
+  never;
+
+/**
+ * Marks a collection input of a {@link streamTask} to run once per element or
+ * entry, in parallel, combined by the task's output kind.
+ *
+ * Where {@link partition} cuts a large collection into byte-range pieces and
+ * passes each piece as a sub-collection, `e3.forEach` fans out one unit per
+ * item regardless of byte size and passes the unwrapped item directly into the
+ * body:
+ *
+ * - `ArrayType(T)` — one unit per element, body receives `T` in array index order
+ * - `SetType(K)` — one unit per element, body receives `K` in East key order
+ * - `DictType(K, V)` — one unit per entry, body receives `StructType({ key: K, value: V })`
+ *   in East key order
+ *
+ * Every other (unmarked) input reaches every unit whole. A body that also needs
+ * the whole collection passes the dataset a second time, unmarked. Each unit is
+ * cached by its own item hash and the unmarked inputs' hashes, so adding or
+ * editing one entry reruns only that item.
+ *
+ * At most one input of a stream task may be marked with `e3.forEach`, and it
+ * cannot be combined with `e3.partition`. Collection size is capped at run time
+ * (`MAX_FOR_EACH_UNITS`, 1,000 items) — use {@link partition} for large tables.
+ *
+ * @typeParam T - The dataset's East type (`ArrayType`, `SetType`, or `DictType`)
+ * @param dataset - The collection dataset
+ * @returns The marked input, to pass in a stream task's `inputs`
+ * @throws {Error} When given an index of a record (`e3.index`): every unit
+ *   reads an index whole, by its runs, so it is passed itself.
+ *
+ * @example
+ * ```ts
+ * // Repeated indexed runs (Monte Carlo) over an array of run seeds
+ * const seeds = e3.input('seeds', ArrayType(IntegerType), variant('value', [0n, 1n, 2n, 3n]));
+ * const montecarlo = e3.streamTask('montecarlo', {
+ *   inputs: [e3.forEach(seeds), scenario],
+ *   output: e3.output.fold(StatsType, { zero, combine }),
+ * }, ($, seed, scenario, emit) => {
+ *   $(Random.seed(scenario.seed.add(seed)));
+ *   $(emit(runSimulation(scenario)));
+ * });
+ * ```
+ *
+ * @example
+ * ```ts
+ * // Per-entry fan-out over a Dict of prepared datasets
+ * const fitted = e3.streamTask('train_models', {
+ *   inputs: [e3.forEach(prepared.output), trainConfig],
+ *   output: e3.output.dict(SpecKeyType, FittedModelType),
+ *   runner: { runtime: 'east-py', platforms: ['east-py-datascience'] },
+ * }, ($, entry, cfg, emit) => {
+ *   $(emit(entry.key, fitSingleModel(entry.value, cfg)));
+ * });
+ * ```
+ */
+export function forEach<T extends ArrayType<EastType> | SetType<EastType> | DictType<EastType, EastType>>(
+  dataset: DatasetDef<T>,
+): ForEachDef<T> {
+  const given = dataset as InputDef;
+  if (given.kind === 'index') {
+    throw new Error(
+      `e3.forEach: '${inputName(given)}' is an index of a record, which a stream task does not fan out over — ` +
+      `pass the e3.index itself: every unit reads it whole, a run at a time`
+    );
+  }
+  return { kind: 'forEach', dataset };
+}
+
+/**
  * The expression a body receives for each input: a stream task's, and an
  * `e3.function`'s, which take their inputs alike.
  *
- * @typeParam T - The inputs, some marked with {@link partition}
+ * @typeParam T - The inputs, some marked with {@link partition} or {@link forEach}
  * @internal
  */
-export type InputExprs<T extends readonly (InputDef | PartitionDef)[]> = {
+export type InputExprs<T extends readonly StreamInputDef[]> = {
   [K in keyof T]:
     T[K] extends PartitionDef<infer U> ? ExprType<U> :
+    T[K] extends ForEachDef<infer U> ? ExprType<ForEachItemType<U>> :
     T[K] extends IndexInputDef<infer U, infer D> ? ExprType<U> & IndexReadersOf<D> :
     T[K] extends DatasetDef<infer U> ? ExprType<U> :
     never;
 };
 
 /**
- * Refuses an input marked with {@link partition} where the work runs as one
- * unit: an `e3.task`'s, or an `e3.function`'s.
+ * Refuses an input marked with {@link partition} or {@link forEach} where the
+ * work runs as one unit: an `e3.task`'s, a `customTask`'s, or an `e3.function`'s.
  *
  * @param owner - What is being defined, as its refusal names it: `task 'x'`
  * @param inputs - Its inputs
- * @param why - Why it takes no partitioned input, said after the mark
+ * @param why - Why it takes no split input, said after the mark
  * @throws {Error} When an input is marked, naming the owner and the input
  *   and saying to pass the dataset itself
  * @internal
  */
-export function refusePartitioned(owner: string, inputs: readonly (InputDef | PartitionDef)[], why: string): void {
+export function refusePartitioned(owner: string, inputs: readonly StreamInputDef[], why: string): void {
   for (const input of inputs) {
     if (input.kind === 'partition') {
       throw new Error(`${owner}: input '${input.dataset.name}' is marked with e3.partition, ${why} — pass the dataset itself`);
+    }
+    if (input.kind === 'forEach') {
+      throw new Error(`${owner}: input '${input.dataset.name}' is marked with e3.forEach, ${why} — pass the dataset itself`);
     }
   }
 }
@@ -383,18 +468,19 @@ export function refusePartitioned(owner: string, inputs: readonly (InputDef | Pa
  * The declaration half of {@link streamTask}; the body comes last as the `fn`
  * argument.
  *
- * @typeParam Inputs - The inputs, some marked with {@link partition}
+ * @typeParam Inputs - The inputs, some marked with {@link partition} or {@link forEach}
  * @typeParam Output - The output kind
  */
 export interface StreamTaskSpec<
-  Inputs extends readonly (InputDef | PartitionDef)[],
+  Inputs extends readonly StreamInputDef[],
   Output extends OutputDef,
 > {
   /** The inputs, in the body's parameter order: each a dataset, or an index
-   *  of a record (`e3.index`). An input wrapped in {@link partition} is one
-   *  the work may be split over; the others reach every piece whole, an index
-   *  among them. Each piece reads its inputs as the runner's `decode` says:
-   *  lazily by default. Empty for a producer. */
+   *  of a record (`e3.index`). An input wrapped in {@link partition} is cut
+   *  into byte-range pieces; one wrapped in {@link forEach} fans out one unit
+   *  per collection item; the others reach every unit whole, an index among
+   *  them. Each unit reads its inputs as the runner's `decode` says: lazily by
+   *  default. Empty for a producer. */
   readonly inputs: [...Inputs];
   /** The output kind — `e3.output.array`, `set`, `dict` or `fold`. It fixes
    *  `emit`'s signature and how the parts of the output combine. */
@@ -486,6 +572,35 @@ function checkPartitions(name: string, partitions: readonly PartitionDef[]): voi
 }
 
 /**
+ * Checks a stream task's `e3.forEach` inputs: at most one input is marked, it
+ * is not combined with `e3.partition`, and its dataset is a collection.
+ */
+function checkForEach(name: string, eachInputs: readonly ForEachDef[], partitions: readonly PartitionDef[]): void {
+  if (eachInputs.length === 0) return;
+  if (eachInputs.length > 1) {
+    const names = eachInputs.map((i) => `'${i.dataset.name}'`).join(', ');
+    throw new Error(
+      `streamTask '${name}': at most one input may be marked with e3.forEach, got ${names} — ` +
+      `fan out over one collection and pass the others whole`
+    );
+  }
+  const each = eachInputs[0]!;
+  if (partitions.length > 0) {
+    const partNames = partitions.map((p) => `'${p.dataset.name}'`).join(', ');
+    throw new Error(
+      `streamTask '${name}': cannot combine e3.forEach('${each.dataset.name}') with e3.partition(${partNames}) — ` +
+      `split a task either per item (e3.forEach) or by byte range (e3.partition), not both`
+    );
+  }
+  const type = each.dataset.type as EastType;
+  if (type.type !== 'Array' && type.type !== 'Set' && type.type !== 'Dict') {
+    throw new Error(
+      `streamTask '${name}': e3.forEach input '${each.dataset.name}' must be a collection (Array, Set or Dict), got ${type.type}`
+    );
+  }
+}
+
+/**
  * Defines a stream task: a body that emits its output into an output kind
  * rather than returning it, over inputs its work may be split across.
  *
@@ -496,28 +611,32 @@ function checkPartitions(name: string, partitions: readonly PartitionDef[]): voi
  * array, united for a set, by key for a dict (equal keys folding with its
  * `merge`), and folded with `combine` from `zero` for a fold.
  *
- * An input wrapped in {@link partition} is one the work may be split over:
- * the body runs once per piece, each piece typed as the whole dataset, and
- * the pieces' outputs combine by the output kind. The other inputs reach
- * every piece whole. With no partitioned input the task is one unit, with
- * exact left-to-right semantics; a producer has no inputs at all, and emits
- * what it reads from platform functions.
+ * An input wrapped in {@link partition} is cut into byte-range pieces: the
+ * body runs once per piece, each piece typed as the whole dataset, and the
+ * pieces' outputs combine by the output kind. An input wrapped in
+ * {@link forEach} runs once per element or entry, passing the unwrapped item
+ * (`T`, `K`, or `{ key: K, value: V }`) to the body. The other inputs reach
+ * every unit whole. With no marked input the task is one unit, with exact
+ * left-to-right semantics; a producer has no inputs at all, and emits what it
+ * reads from platform functions.
  *
  * The author's contract, the only one: `merge` and `combine` are associative,
- * `zero` is an identity of `combine`, and a partitioned body's combined
- * result does not depend on where its input was cut.
+ * `zero` is an identity of `combine`, a partitioned body's combined result
+ * does not depend on where its input was cut, and a `forEach` unit is a pure
+ * function of its item and unmarked inputs.
  *
  * @typeParam Name - Task name (literal type)
- * @typeParam Inputs - The inputs, some marked with {@link partition}
+ * @typeParam Inputs - The inputs, some marked with {@link partition} or {@link forEach}
  * @typeParam Output - The output kind
  * @param name - Task name
  * @param spec - The inputs, the output kind, the runner and the environment
  * @param fn - The body; receives the inputs, then `emit`, and returns nothing
  * @returns A TaskDef with `.output` for chaining
  * @throws {Error} When the output is not an output kind, the runner is the
- *   `custom` runtime, a partitioned input is not a collection, a `by` names
- *   something other than leading key fields, or co-partitioned inputs have no
- *   common key.
+ *   `custom` runtime, a partitioned or `forEach` input is not a collection,
+ *   more than one `forEach` input is given, `forEach` is combined with
+ *   `partition`, a `by` names something other than leading key fields, or
+ *   co-partitioned inputs have no common key.
  *
  * @example
  * ```ts
@@ -535,7 +654,7 @@ function checkPartitions(name: string, partitions: readonly PartitionDef[]): voi
  */
 export function streamTask<
   Name extends string,
-  const Inputs extends readonly (InputDef | PartitionDef)[],
+  const Inputs extends readonly StreamInputDef[],
   Output extends OutputDef,
 >(
   name: Name,
@@ -555,8 +674,11 @@ export function streamTask<
     );
   }
 
-  const inputs = spec.inputs as readonly (InputDef | PartitionDef)[];
-  checkPartitions(name, inputs.filter((i): i is PartitionDef => i.kind === 'partition'));
+  const inputs = spec.inputs as readonly StreamInputDef[];
+  const partitions = inputs.filter((i): i is PartitionDef => i.kind === 'partition');
+  const eachInputs = inputs.filter((i): i is ForEachDef => i.kind === 'forEach');
+  checkForEach(name, eachInputs, partitions);
+  checkPartitions(name, partitions);
   const datasets = inputs.map(inputDataset);
   // The inputs' types and the emit's, in the body's order.
   const parameters: EastType[] = [...inputs.map(inputType), outputKind.emit];
