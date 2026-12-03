@@ -157,16 +157,20 @@ interface Keyed {
     readonly ids: readonly string[];
     /** The tenth North dock's key as Search Records is typed it, as its key's type reads. */
     readonly typed: string;
+    /** Its human-formatted dropdown label (#1903). */
+    readonly formatted: string;
 }
 const KEYED: readonly Keyed[] = [{
     what: "a variant", sheet: sourcedSheet, rail: sourcedRail, scopedSheet: sourcedScopedSheet, scopedRail: sourcedScopedRail,
     ids: [variant("erp", 2n), variant("erp", 9n), variant("erp", 10n), variant("own", "Annex"), variant("own", "Berth")].map((key) => printSourced(key)),
     typed: ".erp 10",
+    formatted: "Erp: 10",
 }, {
     what: "a struct", sheet: placedSheet, rail: placedRail, scopedSheet: placedScopedSheet, scopedRail: placedScopedRail,
     ids: [{ yard: "North", no: 2n }, { yard: "North", no: 9n }, { yard: "North", no: 10n }, { yard: "South", no: 1n }, { yard: "South", no: 3n }]
         .map((key) => printPlaced(key)),
     typed: "North, 10",
+    formatted: "North, 10",
 }];
 
 /** The sheet's rows, by their keys' texts, in order. */
@@ -220,12 +224,16 @@ describe.each(KEYED)("the Sheet's rail over docks keyed by $what (east-workspace
         await waitFor(() => expect(ids(c)).toEqual(keyed.ids.slice(0, 3)));
     });
 
-    test("#1696 — Search Records finds a dock by its key, typed as its key's type reads, and the ring goes to its row", async () => {
+    test("#1696 — Search Records finds a dock by its key, typed as its key's type reads, displays its formatted label (#1903), and the ring goes to its row", async () => {
         const { container: c } = await h.mountPayload(keyed.sheet, { storageKey: "sheet-rail-keys" });
         await waitFor(() => expect(ids(c)).toEqual(keyed.ids));
         const search = searchRecords(c);
         await search.ask(keyed.typed);
         await waitFor(() => expect(search.box().textContent).toMatch(/1 match/), { timeout: 5_000 });
+        await waitFor(() => {
+            const list = document.getElementById(search.input().getAttribute("aria-controls") ?? "");
+            expect([...(list?.querySelectorAll('[role="option"]') ?? [])].map((el) => el.textContent ?? "")).toEqual([keyed.formatted]);
+        }, { timeout: 5_000 });
         await search.enter();
         await waitFor(() => expect(ring(c, keyed.ids[2]!)).not.toBeNull(), { timeout: 10_000 });
     });

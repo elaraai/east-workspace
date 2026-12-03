@@ -373,16 +373,40 @@ describe("a Calendar over bookings keyed by number (east-workspace#1709)", () =>
 });
 
 describe("a Calendar's event kind keyed by any type, read through its source of the slice (east-workspace#1696)", () => {
-    test("#1696 — a booking keyed by a struct draws through its source, is selected, moves an hour later from its Details, and Save writes it under its own key", async () => {
+    /** Types a query in Search Records and returns each listed option's full text. */
+    async function searchOptions(c: HTMLElement, text: string): Promise<string[]> {
+        const input = slot(c, "toolbar").querySelector<HTMLInputElement>("[data-toolbar-item='seek'] [data-part='dataset-key-search'] input")!;
+        await act(async () => { input.focus(); fireEvent.input(input, { target: { value: text } }); });
+        await settle();
+        const list = () => document.getElementById(input.getAttribute("aria-controls") ?? "");
+        await waitFor(() => expect(list()?.querySelector('[role="option"]')).not.toBeNull(), { timeout: 10_000 });
+        return [...list()!.querySelectorAll('[role="option"]')].map((el) => el.textContent ?? "");
+    }
+
+    test("#1696 — a booking keyed by a struct draws through its source, lists without raw .east syntax in Search Records (#1903), is selected, moves an hour later from its Details, and Save writes it under its own key", async () => {
         const { container: c } = await h.mount(placedDay);
+        const options = await searchOptions(c, "A, 1");
+        expect(options[0]).toMatch(/^Safety check · Booking · /);
+        expect(options[0]).not.toContain("(desk=");
+        const box = slot(c, "toolbar").querySelector<HTMLInputElement>("[data-toolbar-item='seek'] [data-part='dataset-key-search'] input")!;
+        await act(async () => { fireEvent.keyDown(box, { key: "Enter" }); });
+        await settle();
+        expect(box.value).toBe("Safety check");
         await laterAnHourAndSaved(c, printFor(Placed)(A1));
         await waitFor(async () => expect((await h.read(placed)).get(A1)?.start.getTime()).toBe(TEN.getTime()), { timeout: 8_000 });
         const rows = await h.read(placed);
         expect([rows.size, rows.get(A1)!.ref, rows.get(A1)!.title]).toEqual([1, "A-1", "Safety check"]);
     });
 
-    test("#1696 — a booking keyed by a variant, as a composite record keys its rows, draws through its source, is selected, moves an hour later from its Details, and Save writes it under its own key", async () => {
+    test("#1696 — a booking keyed by a variant, as a composite record keys its rows, draws through its source, lists without raw .east syntax in Search Records (#1903), is selected, moves an hour later from its Details, and Save writes it under its own key", async () => {
         const { container: c } = await h.mount(sourcedDay);
+        const options = await searchOptions(c, '.erp "PO-7"');
+        expect(options[0]).toMatch(/^Safety check · Booking · /);
+        expect(options[0]).not.toContain(".erp");
+        const box = slot(c, "toolbar").querySelector<HTMLInputElement>("[data-toolbar-item='seek'] [data-part='dataset-key-search'] input")!;
+        await act(async () => { fireEvent.keyDown(box, { key: "Enter" }); });
+        await settle();
+        expect(box.value).toBe("Safety check");
         await laterAnHourAndSaved(c, printFor(Sourced)(PO7));
         await waitFor(async () => expect((await h.read(sourced)).get(PO7)?.start.getTime()).toBe(TEN.getTime()), { timeout: 8_000 });
         const rows = await h.read(sourced);

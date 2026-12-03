@@ -40,6 +40,8 @@ import {
     type EastTypeValue,
     type ValueTypeOf,
 } from '@elaraai/east';
+import { formatDateTime, tokenizeDateTimeFormat } from '@elaraai/east/internal';
+import { humanize } from './flatten.js';
 import type { ValueTreeNodeType, ValueTreeLeafType, ValueTreeStepType } from './types.js';
 
 /** Decoded JS value of a materialized node. */
@@ -63,6 +65,35 @@ const MAX_DEPTH = 24;
 // mid-list while the value itself is small.
 const MAX_NODES = 500_000;
 const MAX_PRINT = 200;
+/** Longest Blob printed whole in hex before summarizing its byte count. */
+const MAX_BLOB_HEX = 8;
+/** Byte prefix kept when summarizing a longer Blob. */
+const BLOB_PREVIEW_BYTES = 4;
+
+const KEY_DATE = tokenizeDateTimeFormat('YYYY-MM-DD');
+const KEY_DATE_HM = tokenizeDateTimeFormat('YYYY-MM-DD HH:mm');
+const KEY_DATE_HMS = tokenizeDateTimeFormat('YYYY-MM-DD HH:mm:ss');
+const KEY_DATE_HMS_MS = tokenizeDateTimeFormat('YYYY-MM-DD HH:mm:ss.SSS');
+
+/** Scalar East key types: single primitive identifiers (not composite). */
+const SCALAR_KEY_TYPES = new Set(['Null', 'Boolean', 'Integer', 'Float', 'String', 'DateTime']);
+
+/**
+ * Whether a key type is composite (Variant, Option, Struct, collection, Blob, Vector, Matrix, Recursive)
+ * rather than a single scalar identifier (`String`, `Integer`, `Float`, `Boolean`, `DateTime`, `Null`).
+ *
+ * @param type - The key's East type (`EastType` or runtime `EastTypeValue`)
+ * @returns `true` when the key type is complex / composite
+ */
+export function isComplexKeyType(type: EastType | EastTypeValue): boolean {
+    return !SCALAR_KEY_TYPES.has(asTypeValue(type).type);
+}
+
+/** Options for {@link formatKeyLabel}. */
+export interface FormatKeyLabelOptions {
+    /** Separator between Struct fields (default: `", "`; ValueTree passes `" · "`). */
+    readonly structSeparator?: string | undefined;
+}
 
 /** A field/case list entry of a Struct/Variant `EastTypeValue`. */
 interface NamedType { name: string; type: EastTypeValue; }
@@ -88,27 +119,189 @@ function printEast(tv: EastTypeValue, value: unknown): string {
     }
 }
 
+/** Concise UTC DateTime for key display: omits zero time-of-day parts. */
+function formatKeyDateTime(tv: EastTypeValue, d: Date): string {
+    if (!(d instanceof Date) || !Number.isFinite(d.getTime())) return printEast(tv, d);
+    const h = d.getUTCHours();
+    const m = d.getUTCMinutes();
+    const s = d.getUTCSeconds();
+    const ms = d.getUTCMilliseconds();
+    const tokens = ms !== 0 ? KEY_DATE_HMS_MS : s !== 0 ? KEY_DATE_HMS : (h !== 0 || m !== 0) ? KEY_DATE_HM : KEY_DATE;
+    return formatDateTime(d, tokens);
+}
+
+/** Lowercase hex of a byte slice (`0x010aff`). */
+function bytesHex(bytes: Uint8Array, limit: number): string {
+    let out = '0x';
+    const end = Math.min(bytes.length, limit);
+    for (let i = 0; i < end; i++) out += bytes[i]!.toString(16).padStart(2, '0');
+    return out;
+}
+
+/** Joins formatted collection items with `", "`, stopping once length exceeds `MAX_PRINT`. */
+function joinBounded(items: Iterable<string>): string | undefined {
+    const parts: string[] = [];
+    let len = 0;
+    for (const part of items) {
+        if (len > MAX_PRINT) {
+            parts.push('…');
+            break;
+        }
+        len += (parts.length > 0 ? 2 : 0) + part.length;
+        parts.push(part);
+    }
+    return parts.length === 0 ? undefined : parts.join(', ');
+}
+
+/** Lazily yields formatted parts for an iterable without pre-allocating O(N) arrays. */
+function* mapParts<T>(items: Iterable<T>, fmt: (item: T) => string): Iterable<string> {
+    for (const item of items) yield fmt(item);
+}
+
+/** One part of a human-readable key label; `undefined` means absent inside a composite. */
+function formatKeyPart(
+    tv: EastTypeValue,
+    value: unknown,
+    sep: string,
+    depth: number,
+    recs: Map<bigint, EastTypeValue>,
+): string | undefined {
+    if (depth > MAX_DEPTH) return '…';
+    switch (tv.type) {
+        case 'Null':
+            return undefined;
+        case 'String': {
+            const s = value as string;
+            return s === '' ? undefined : s;
+        }
+        case 'Integer':
+            return String(value as bigint);
+        case 'Float': {
+            const n = value as number;
+            return Object.is(n, -0) ? '0' : String(n);
+        }
+        case 'Boolean':
+            return (value as boolean) ? 'true' : 'false';
+        case 'DateTime':
+            return formatKeyDateTime(tv, value as Date);
+        case 'Blob': {
+            const bytes = value as Uint8Array;
+            if (bytes.length <= MAX_BLOB_HEX) return bytesHex(bytes, bytes.length);
+            return `${bytesHex(bytes, BLOB_PREVIEW_BYTES)}… (${bytes.length} bytes)`;
+        }
+        case 'Struct': {
+            const fields = tv.value as NamedType[];
+            const obj = value as Record<string, unknown>;
+            const parts: string[] = [];
+            let len = 0;
+            for (const f of fields) {
+                if (len > MAX_PRINT) {
+                    parts.push('…');
+                    break;
+                }
+                const part = formatKeyPart(f.type, obj[f.name], sep, depth + 1, recs);
+                if (part !== undefined) {
+                    len += (parts.length > 0 ? sep.length : 0) + part.length;
+                    parts.push(part);
+                }
+            }
+            return parts.length === 0 ? undefined : parts.join(sep);
+        }
+        case 'Variant': {
+            const vv = value as VariantValue;
+            if (isOptionTV(tv)) {
+                return vv.type === 'some' ? formatKeyPart(someType(tv), vv.value, sep, depth + 1, recs) : undefined;
+            }
+            const tag = humanize(vv.type);
+            const ct = (tv.value as NamedType[]).find(c => c.name === vv.type)?.type;
+            if (ct === undefined || ct.type === 'Null') return tag === '' ? undefined : tag;
+            const inner = formatKeyPart(ct, vv.value, sep, depth + 1, recs);
+            if (tag === '') return inner;
+            return inner === undefined ? tag : `${tag}: ${inner}`;
+        }
+        case 'Array': {
+            const elem = elemType(tv);
+            return joinBounded(mapParts(value as unknown[], x => formatKeyPart(elem, x, sep, depth + 1, recs) ?? '—'));
+        }
+        case 'Set': {
+            const elem = elemType(tv);
+            return joinBounded(mapParts(value as Set<unknown>, x => formatKeyPart(elem, x, sep, depth + 1, recs) ?? '—'));
+        }
+        case 'Dict': {
+            const kt = dictKeyType(tv);
+            const vt = dictValueType(tv);
+            return joinBounded(mapParts(value as Map<unknown, unknown>, ([k, v]) => {
+                const kl = formatKeyPart(kt, k, sep, depth + 1, recs) ?? '—';
+                const vl = formatKeyPart(vt, v, sep, depth + 1, recs) ?? '—';
+                return `${kl}: ${vl}`;
+            }));
+        }
+        case 'Vector': {
+            const elem = elemType(tv);
+            const vec = value as Float64Array | BigInt64Array | Uint8ClampedArray;
+            return joinBounded(mapParts(vec as Iterable<number | bigint>, x => {
+                if (elem.type === 'Boolean') return x !== 0 ? 'true' : 'false';
+                if (elem.type === 'Float') return Object.is(x, -0) ? '0' : String(x);
+                return String(x);
+            }));
+        }
+        case 'Matrix': {
+            const m = value as { rows?: number; cols?: number };
+            if (typeof m.rows === 'number' && typeof m.cols === 'number') return `${m.rows}×${m.cols} matrix`;
+            return printEast(tv, value);
+        }
+        case 'Recursive': {
+            const rec = tv.value as { type: 'wrapper'; value: { id: bigint; inner: EastTypeValue } } | { type: 'ref'; value: bigint };
+            if (rec.type === 'wrapper') {
+                const next = new Map(recs);
+                next.set(rec.value.id, rec.value.inner);
+                return formatKeyPart(rec.value.inner, value, sep, depth + 1, next);
+            }
+            const target = recs.get(rec.value);
+            return target === undefined ? printEast(tv, value) : formatKeyPart(target, value, sep, depth + 1, recs);
+        }
+        default:
+            return printEast(tv, value);
+    }
+}
+
 /**
- * Display label for a dict entry key — PRESENTATION ONLY, never identity
+ * Human-readable display label for any East key — PRESENTATION ONLY, never identity
+ * (labels can collide; canonical `printFor` text carries round-trippable identity).
+ *
+ * - `String` stays verbatim (unquoted); `Integer` / `Float` / `Boolean` print cleanly.
+ * - `Null` prints `—` standalone and omits itself inside composites.
+ * - `DateTime` drops trailing zero time parts (`YYYY-MM-DD`, `YYYY-MM-DD HH:mm`, …).
+ * - `Option` unwraps `some` and omits `none` inside composites (`—` standalone).
+ * - `Variant` humanizes its tag (`Finishing`, `Hall: H100`, `Hall` for `.hall .none`).
+ * - `Struct` joins its non-empty field labels with `structSeparator` (default `", "`).
+ * - Collections (`Array`, `Set`, `Dict`), `Vector`, `Matrix`, `Blob` and `Recursive` format concisely without raw `.east` syntax.
+ *
+ * @param type - The key's East type (an `EastType` or a runtime `EastTypeValue`)
+ * @param key - The decoded key value
+ * @param options - Formatting options (e.g. `structSeparator`)
+ * @returns The display label
+ */
+export function formatKeyLabel(type: EastType | EastTypeValue, key: unknown, options?: FormatKeyLabelOptions): string {
+    const tv = asTypeValue(type);
+    if (tv.type === 'String') return clampPrint(key as string);
+    const sep = options?.structSeparator ?? ', ';
+    return clampPrint(formatKeyPart(tv, key, sep, 0, new Map()) ?? '—');
+}
+
+/**
+ * Display label for a ValueTree dict entry key — PRESENTATION ONLY, never identity
  * (labels can collide; the entry's `key` carries the canonical text the
- * path steps round-trip). Struct keys read as their " · "-joined field
- * labels (the same reading as struct value summaries), string fields
- * stay verbatim, and every other kind prints through East's canonical
- * printer.
+ * path steps round-trip). Struct keys join their field labels with `" · "`
+ * (matching struct value summaries), and every other key type follows
+ * {@link formatKeyLabel}.
  *
  * @param type - The key's East type (an `EastType` or a runtime `EastTypeValue`)
  * @param key - The decoded key value
  * @returns The display label
  */
 export function dictKeyLabel(type: EastType | EastTypeValue, key: unknown): string {
-    const tv = asTypeValue(type);
-    if (tv.type === 'Struct') {
-        const fields = tv.value as NamedType[];
-        const obj = key as Record<string, unknown>;
-        return clampPrint(fields.map(f => dictKeyLabel(f.type, obj[f.name])).join(' · '));
-    }
-    if (tv.type === 'String') return clampPrint(key as string);
-    return printEast(tv, key);
+    return formatKeyLabel(type, key, { structSeparator: ' · ' });
 }
 
 /** Kind-aware summary for the read-only `opaque` node kinds. */
@@ -128,11 +321,11 @@ function opaqueSummary(tv: EastTypeValue, value: unknown): string {
     }
 }
 
-/** True for a Variant type-value whose cases are exactly `some` + `none`. */
+/** True for a Variant type-value whose cases are exactly `some` + `none: Null`. */
 function isOptionTV(tv: EastTypeValue): boolean {
     if (tv.type !== 'Variant') return false;
-    const tags = (tv.value as NamedType[]).map(c => c.name);
-    return tags.length === 2 && tags.includes('some') && tags.includes('none');
+    const cases = tv.value as NamedType[];
+    return cases.length === 2 && cases.some(c => c.name === 'some') && cases.some(c => c.name === 'none' && c.type.type === 'Null');
 }
 
 const someType = (tv: EastTypeValue): EastTypeValue => (tv.value as NamedType[]).find(c => c.name === 'some')!.type;

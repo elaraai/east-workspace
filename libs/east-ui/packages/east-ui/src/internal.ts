@@ -193,6 +193,7 @@ export * from "./container/card/types.js";
 export * from "./collections/data-list/types.js";
 export * from "./collections/value-tree/flatten.js";
 export * from "./collections/value-tree/key-search.js";
+export { dictKeyLabel, formatKeyLabel, isComplexKeyType, type FormatKeyLabelOptions } from "./collections/value-tree/materialize.js";
 export * from "./collections/table/types.js";
 // The row type a collection's `data` holds — e3-ui's Sheet types its tag with it (#1179).
 export type { DataRowType } from "./collections/table/index.js";

@@ -2305,6 +2305,128 @@ window through the seam with what it read:
   `plan/frame/plan-nested-refill.dom.test.tsx` holds every window to that, on
   e3, through a fold, an unfold, a scroll, a change of range and of period,
   and e3-ui's `plan-nested-refill.spec.ts` the seam's rows to the window's own.
+  Over lean rows whose series make their rows a level at a time (the seam's
+  `lazy`, #1847) — every such Plan: it is no option — and while the canvas
+  draws its wide layout, a window holds the rows that show and the rows
+  directly beneath them, made under the page's folds as the controller holds
+  them (`PlanFolds`: each row toggled, Collapse all or Expand all left
+  standing, or the number of levels the stepper left open, the paths the walk
+  is asked to step through, and a version the wrapper's revision names), read
+  as the window is asked — the walk's depth a row's depth on the page, a
+  `kinds` case drawn `row: false` passing its depth and its parent through to
+  the rows beneath it, so a level stands at the same rows in both: a fold moved in an
+  action's batch is seen by the windows that batch reads again, before the
+  heights are synced (the controller's `refold`), so the commit that first
+  shows a row holds its chevron and its count. Asked again under other folds,
+  a window cuts each entry they moved from the rows it holds wherever those
+  hold every row the folds now stand — the very rows, in their order, none
+  made: e3-ui's `planNestedCut`, the walk's own rule over what the seam says
+  of each series (`lazy.levels`) — and makes the rest again alone (below); a
+  window first read under a level is made whole at it. Any change of what
+  stands — Expand all, Collapse all, a level opened or folded — is one
+  mechanism (the controller's `foldGroups`): it ends an opening under way and
+  opens the windows anew, as below, first asking each what it holds cut to
+  the new folds, making none (`probeOpening`, the driver's `ahead` with no
+  rows asked for). A window every entry of which cuts lands in the click, no
+  row made, so a level folded or Collapse all over the rows held makes none;
+  of every other, those entries open in the click too, standing under the new
+  folds from then on. An entry with a row the new folds stand that its rows
+  held did not — beneath a parent folded before — is made by the walk: in the
+  click where the view shows it, else ahead a slice a task. Expand all makes in its own click only the
+  entries the view shows — from the anchor's down until the rows made fill
+  the view and its overscan, and the one above while the overscan above is
+  short (the controller's `fillView`), each grafted into its window — and no
+  window whole. Every window it holds waits (`PlanFolds.waiting`: each by its
+  offset with the entries opened in it), handed on mixed: the entries opened
+  as the folds now make them, every other as the window was made, under the
+  folds kept with it. The rest of each window is made ahead a slice a task —
+  about 1,000 rows, an entry at least (`AHEAD_ROWS`), nearest the view first
+  (`openLater`, `openStep`) — by the driver's `ahead`, which the kept layer
+  and the event kinds' wrapper pass to the nested wrapper as they pass
+  `retain`: the wrapper keeps the rows beside the window and hands nothing
+  on, so a slice moves no version and costs no pass. A slice is one call of
+  the seam's `lazy` for as many entries as come to about its rows, by what
+  the window's entries made ahead came to (one at first): each call reads the
+  window, prints its every key and orders its every entry, whatever it makes,
+  so an entry a call made each row cost the window over again. The slice
+  comes back up the layers, each doing to it what it does to a window's rows:
+  the event kinds' wrapper joins it, keeps the join by its blocks and hands
+  it on joined, and the controller keys it for the canvas (`toCanvasRows`,
+  whose rows are kept by their objects). Once every window waiting is made,
+  they all land in one task of their own, taking what was made ahead as it
+  is: the graft is said to the event kinds' join (`noteGrafted`), which puts
+  each window's join together from the joins of what it was grafted from —
+  the window as it was and the slices — each brought to the events and the
+  shading now as a window joined again is, and joins only the rows none of
+  them joined; the wrapper keeps the window as it is where nothing moved,
+  without working out its rows' index; the driver's keys are found made. So
+  a landing is one read of the windows, one render, and no join of a row made
+  ahead, where a landing a window paid a join of the window, its keys and a
+  render each time. What
+  the view comes to show is opened at once by its entries (the view's report
+  names the first row on screen, `top`), and so is the entry the keyboard's
+  focus lands on, a `focus` request's row's, and an entry a fold or a path
+  stepped through touches; a seek's window, where only the window is known,
+  is opened whole, taking what was made ahead. With no row in view as Expand
+  all is pressed the click makes nothing, and the view's next report opens
+  what it shows. Collapse all, as any change of what stands, ends the opening
+  and opens the windows anew; Expand all pressed again leaves it running.
+  What was made ahead stays exact: made under folds that moved since, it is
+  cut to the folds now where it holds every row they stand (`aheadCut`), else
+  made again (`aheadHolds`); the window's stamp is the oldest of its pieces',
+  so what the cells moved since is refilled over all. An entry opened that a
+  new opening opens no more stands under the new folds where its rows cut to
+  them, else goes back under the window's where they cut to those, to be
+  opened as any other is, else is made under the new folds. A step not kept
+  or a data commit makes the waiting window again under the folds kept with
+  it, the entries opened cut or made into it, its pieces dropped — never
+  whole in one task. A conflict's Go
+  to (`revealFound`) stops at a row whose rows beneath are made already
+  (`madeBeneath`). After a toggle of a row it holds,
+  or a path stepped through or let go, it cuts the rows of the entries they
+  stand in where those hold every row that now stands, else makes them again
+  alone, put where theirs stood (`nestedGrafted`), every other entry's rows
+  the objects they were — a cut or a graft, which the event kinds' join puts
+  together from the joins of what it was taken from (`noteGrafted`), as
+  above, its rows having changed places; and a moved path it holds no
+  row at moves the rows it holds above it (`nestedRefillPlan`'s `lazy`). A row
+  asked for that no window made — the selected events' row, a bound `ui`
+  state's focus — is stepped through (`folds.through`, the controller's
+  `throughTo`) and gone to once the windows read again hold it; so are the
+  rows a links focus gathers, and the selected and the focused row while a
+  fold stands above them. A conflict's Go to finds its row among the rows
+  held, and while the row found leads deeper down the conflict's path, steps
+  the walk beneath it by that row's own path and finds again, in one action
+  (`revealFound`); a conflict's name is found among the rows held as its
+  popover draws, so past the deepest row held it names the path's steps in
+  their own words. What is known to differ from a whole build, and holds: a
+  window let go by the paging driver keeps the heights of the rows it held,
+  so after Expand all a band standing for it is as tall as it was until it is
+  read again. A row's problems (another axis's instants, a repeated id) are
+  found once the row above it is first opened. Below 480px the phone's cards,
+  which walk every row a group nests, ask the seam's `rows`, as before — a
+  change between the two layouts makes a window whole again. A library card,
+  an Events or a Backlog card drags once a row that takes it is held — shown,
+  or directly beneath a row that shows (`takesCards`, `takesEvents`,
+  `patchKinds`) — where with every group folded a whole build let it drag
+  with nowhere to drop it. The event kinds count toward their cap the events
+  of the rows held, which are fewer. A links focus's "Other rows" band counts
+  the other rows held. An issue's or a warning's Go to that names an event and
+  no row (`selectEvents` with no row) opens the event's row only where a
+  window holds it and its events are read, as before; beneath folds the row
+  is not held. `plan/frame/plan-nested-lazy.dom.test.tsx` mounts each script twice,
+  as the Plan is and with the wrapper making every row (`setNestedEveryRow`),
+  and holds the two to drawing the same at every step, in the click's own
+  commit and once its reads have landed; and every window handed on to what
+  the seam's `lazy` makes of it — a waiting one mixed as it says, each entry
+  it names opened made under the folds now, where its rows stood. Its fold
+  over the rows held holds a level folded at a time, Collapse all, a hall
+  folded by hand before a level is, a pinned chart's press and a level opened
+  over steps held to cutting them in the click — the very rows, none made —
+  a group deriving from its rows beneath whose rows go to being made, and a
+  level folded or opened while the windows wait to making nothing twice,
+  sending an entry the view no longer fills back to wait, and leaving none
+  waiting; each rule proved to fail it when taken out.
 - **The span.** The collections every series of the canvas reads, shown or
   not (`usePlanNestedSpan`, #1440): their periods across the record's rows,
   each with the items and values touching it, as e3 keeps them in the index's
@@ -2575,8 +2697,21 @@ the new pick's. A window is kept past leaving only once it has been read since
 the levels started (the driver's `landedAt`): rows standing in from the
 revision before, gone before their window is read, leave nothing. The view a
 result leaves standing while another is read (the driver's `replacing`,
-`standing`) is never taken for the new one's levels. A level is
-named by the title of the one series the rows it
+`standing`) is never taken for the new one's levels. Over lean rows (#1847),
+whose windows hold only the rows that show and those beneath them, the levels
+there are come from the seam's `lazy.levels` instead (e3-ui's
+`planSeriesDrawn`): each depth of the rows the canvas draws, by the series
+drawn there and the series each nests under — a `kinds` case drawn `row:
+false` adding none, a series switched off in the Series tab left out — so
+with every parent folded at load the stepper counts and names the levels a
+whole build's rows give, and Open a level opens one level (the controller's
+`levelsNow`, worked out again only as the seam's answer moves; with no seam,
+or below 480px, it is the controller's `levels`). The two differ where the
+series nest deeper than any row: a depth no row fills is a level there and
+none in a whole build — every parent the rows hold open, the chip names it,
+Open a level off — and a depth where a series that holds no rows beneath it
+stands beside another names no one series there, so the chip says its number.
+A level is named by the title of the one series the rows it
 shows belong to — `Halls`, then `Lines`, then `Presses` — which the root
 carries for every series, the library's Series tab or none (`seriesTitles`,
 e3-ui's `planSeriesTitles`); one no single series names, or one another level's
@@ -2595,7 +2730,10 @@ driver's `openSeen`) — never guessed: parents folded by hand or by their
 declaration there are not said open. So too of a view over rows not read yet,
 which holds no parent: the stepper stays in the toolbar there, where the
 toggle, which acts on the parents held, draws only with one, and a level
-pressed there stands for the rows read next.
+pressed there stands for the rows read next. Over lean rows, where every
+level the rows read have shown is open and the series nest deeper, the deeper
+levels are as what stands has them: a window waiting to be opened holds its
+rows a level short, and a level may be one no row fills.
 What a level leaves stands as the toggle's
 does (#1777), by each parent's depth (`PlanStore.standing`, a number of open
 levels; `standingFolds`): a parent read later arrives at it, a value's first

@@ -18,17 +18,23 @@ import {
     RecursiveType,
     RefType,
     SetType,
+    SortedMap,
     StringType,
     StructType,
     VariantType,
     VectorType,
+    compareFor,
     isValueOf,
+    matrix,
+    parseFor,
     some,
     none,
     variant,
     type ExprType,
+    type ValueTypeOf,
 } from "@elaraai/east";
 import { UIComponentType, ValueTree } from "@elaraai/east-ui";
+import { dictKeyLabel } from "@elaraai/east-ui/internal";
 
 import * as ex from "./value-tree.examples.js";
 
@@ -161,6 +167,105 @@ describeEast("ValueTree", (test) => {
         $(Assert.equal(dict.entries.get(0n).label, "mill · 1"));
         $(Assert.equal(dict.entries.get(1n).key, "(machine=\"press\", shift=2)"));
         $(Assert.equal(dict.entries.get(1n).label, "press · 2"));
+    });
+
+    test("variant and option dict keys mint canonical key text and human labels", $ => {
+        const HallKey = VariantType({
+            finishing: NullType,
+            hall: OptionType(StringType),
+            shared: StringType,
+        });
+        const value = $.const(new SortedMap<ValueTypeOf<typeof HallKey>, bigint>([
+            [variant("finishing", null), 1n],
+            [variant("hall", none), 2n],
+            [variant("hall", some("H100")), 3n],
+            [variant("shared", "S1"), 4n],
+        ], compareFor(HallKey)), DictType(HallKey, IntegerType));
+        const ui = $.let(ValueTree.Root(value));
+        const dict = $.let(ui.unwrap().unwrap("ValueTree").root.unwrap().unwrap("dict"));
+        $(Assert.equal(dict.entries.size(), 4n));
+        $(Assert.equal(dict.entries.get(0n).key, ".finishing"));
+        $(Assert.equal(dict.entries.get(0n).label, "Finishing"));
+        $(Assert.equal(dict.entries.get(1n).key, ".hall .none"));
+        $(Assert.equal(dict.entries.get(1n).label, "Hall"));
+        $(Assert.equal(dict.entries.get(2n).key, ".hall .some \"H100\""));
+        $(Assert.equal(dict.entries.get(2n).label, "Hall: H100"));
+        $(Assert.equal(dict.entries.get(3n).key, ".shared \"S1\""));
+        $(Assert.equal(dict.entries.get(3n).label, "Shared: S1"));
+    });
+
+    test("East-side dict key labels match host dictKeyLabel across DateTime, Float, Blob, Vector, Matrix, Recursive, depth>6, >80 chars, and non-Option (#1903)", $ => {
+        // DateTime precision trimming
+        const d0 = new Date("2026-10-01T00:00:00.000Z");
+        const d1 = new Date("2026-10-01T14:30:00.000Z");
+        const d2 = new Date("2026-10-01T14:30:05.000Z");
+        const d3 = new Date("2026-10-01T14:30:05.250Z");
+        const dtDict = $.const(new SortedMap([[d0, 1n], [d1, 2n], [d2, 3n], [d3, 4n]], compareFor(DateTimeType)), DictType(DateTimeType, IntegerType));
+        const dtEntries = $.let(ValueTree.Root(dtDict).unwrap().unwrap("ValueTree").root.unwrap().unwrap("dict").entries);
+        $(Assert.equal(dtEntries.get(0n).label, dictKeyLabel(DateTimeType, d0)));
+        $(Assert.equal(dtEntries.get(1n).label, dictKeyLabel(DateTimeType, d1)));
+        $(Assert.equal(dtEntries.get(2n).label, dictKeyLabel(DateTimeType, d2)));
+        $(Assert.equal(dtEntries.get(3n).label, dictKeyLabel(DateTimeType, d3)));
+
+        // Float clean display (-0 -> "0", 3.0 -> "3", 3.5 -> "3.5")
+        const fDict = $.const(new SortedMap([[-0, 1n], [3.0, 2n], [3.5, 3n]], compareFor(FloatType)), DictType(FloatType, IntegerType));
+        const fEntries = $.let(ValueTree.Root(fDict).unwrap().unwrap("ValueTree").root.unwrap().unwrap("dict").entries);
+        $(Assert.equal(fEntries.get(0n).label, dictKeyLabel(FloatType, -0)));
+        $(Assert.equal(fEntries.get(1n).label, dictKeyLabel(FloatType, 3.0)));
+        $(Assert.equal(fEntries.get(2n).label, dictKeyLabel(FloatType, 3.5)));
+
+        // Blob short vs >8-byte summary (0x00... sorts before 0x01...)
+        const bShort = new Uint8Array([0x01, 0x0a, 0xff]);
+        const bLong = new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+        const bDict = $.const(new SortedMap([[bShort, 1n], [bLong, 2n]], compareFor(BlobType)), DictType(BlobType, IntegerType));
+        const bEntries = $.let(ValueTree.Root(bDict).unwrap().unwrap("ValueTree").root.unwrap().unwrap("dict").entries);
+        $(Assert.equal(bEntries.get(0n).label, dictKeyLabel(BlobType, bLong)));
+        $(Assert.equal(bEntries.get(1n).label, dictKeyLabel(BlobType, bShort)));
+
+        // Vector & Matrix
+        const vKey = new Float64Array([-0, 3.0, 3.5]);
+        const vDict = $.const(new SortedMap([[vKey, 1n]], compareFor(VectorType(FloatType))), DictType(VectorType(FloatType), IntegerType));
+        const vEntries = $.let(ValueTree.Root(vDict).unwrap().unwrap("ValueTree").root.unwrap().unwrap("dict").entries);
+        $(Assert.equal(vEntries.get(0n).label, dictKeyLabel(VectorType(FloatType), vKey)));
+
+        const MatF = MatrixType(FloatType);
+        const mKey = matrix(new Float64Array([1, 2, 3, 4, 5, 6]), 2, 3);
+        const mDict = $.const(new SortedMap<ValueTypeOf<typeof MatF>, bigint>([[mKey, 1n]], compareFor(MatF)) as never, DictType(MatF, IntegerType));
+        const mEntries = $.let(ValueTree.Root(mDict).unwrap().unwrap("ValueTree").root.unwrap().unwrap("dict").entries);
+        $(Assert.equal(mEntries.get(0n).label, dictKeyLabel(MatF, mKey)));
+
+        // Recursive key unrolls cleanly
+        const rKey = variant("cons", { head: 1n, tail: variant("cons", { head: 2n, tail: variant("nil", {}) }) });
+        const rDict = $.const(new SortedMap([[rKey, 1n]], compareFor(ListType)), DictType(ListType, IntegerType));
+        const rEntries = $.let(ValueTree.Root(rDict).unwrap().unwrap("ValueTree").root.unwrap().unwrap("dict").entries);
+        $(Assert.equal(rEntries.get(0n).label, dictKeyLabel(ListType, rKey)));
+
+        // Non-recursive key nested deeper than MAX_RECURSION_DEPTH (depth 7) is NOT truncated to "…"
+        const DeepKey = StructType({
+            a: StructType({ b: StructType({ c: StructType({ d: StructType({ e: StructType({ f: StructType({ g: StringType }) }) }) }) }) }),
+        });
+        const deepVal = { a: { b: { c: { d: { e: { f: { g: "leaf" } } } } } } };
+        const deepDict = $.const(new SortedMap([[deepVal, 1n]], compareFor(DeepKey)), DictType(DeepKey, IntegerType));
+        const deepEntries = $.let(ValueTree.Root(deepDict).unwrap().unwrap("ValueTree").root.unwrap().unwrap("dict").entries);
+        $(Assert.equal(deepEntries.get(0n).label, dictKeyLabel(DeepKey, deepVal)));
+
+        // >80 chars (but <=200 chars) stays unclamped, matching host MAX_PRINT = 200
+        const WideKey = StructType({ tag: StringType, n: IntegerType });
+        const wideVal = { tag: "a".repeat(120), n: 7n };
+        const wideDict = $.const(new SortedMap([[wideVal, 1n]], compareFor(WideKey)), DictType(WideKey, IntegerType));
+        const wideEntries = $.let(ValueTree.Root(wideDict).unwrap().unwrap("ValueTree").root.unwrap().unwrap("dict").entries);
+        $(Assert.equal(wideEntries.get(0n).label, dictKeyLabel(WideKey, wideVal)));
+
+        // Non-Option variant with { some: String, none: Integer } keeps tags
+        const NonOption = VariantType({ some: StringType, none: IntegerType });
+        const parseNo = parseFor(NonOption);
+        const noSome = parseNo('.some "x"');
+        const noNone = parseNo(".none 5");
+        if (!noSome.success || !noNone.success) throw new Error("parse failed");
+        const noDict = $.const(new SortedMap([[noSome.value, 1n], [noNone.value, 2n]], compareFor(NonOption)), DictType(NonOption, IntegerType));
+        const noEntries = $.let(ValueTree.Root(noDict).unwrap().unwrap("ValueTree").root.unwrap().unwrap("dict").entries);
+        $(Assert.equal(noEntries.get(0n).label, dictKeyLabel(NonOption, noNone.value)));
+        $(Assert.equal(noEntries.get(1n).label, dictKeyLabel(NonOption, noSome.value)));
     });
 
     test("materializes empty collections with zero children", $ => {

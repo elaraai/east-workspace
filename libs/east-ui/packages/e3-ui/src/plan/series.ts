@@ -37,6 +37,7 @@
  */
 
 import {
+    type BlockBuilder,
     type EastType,
     type ExpandOnce,
     type ExprType,
@@ -164,7 +165,7 @@ import {
     type PlanChartParts,
 } from "./factories.js";
 import { keyText } from "../schedule/window.js";
-import { PlanRefillType } from "./nested-read.js";
+import { PlanFoldsType, PlanRefillType, PlanWalkType } from "./nested-read.js";
 
 // ============================================================================
 // The series type — a constructor, instantiated per row type
@@ -1479,16 +1480,23 @@ type OwnEditFn = ExprType<FunctionType<[EastType, EastType, ArrayType<StringType
 /** A series' write at the top of a canvas — the series value's `write`: `(entry, key, row, gesture, carried) → the entry written`. */
 type TopWriteFn = ExprType<FunctionType<[EastType, EastType, PlanRowIdType, PlanGestureType, PlanCarriedType], OptionType<EastType>>>;
 /**
- * Some of a series' rows for entries of a collection, made again (#1438): `(collection, prefix path, parent id, hidden,
- * refill) → rows` — the rows of this series and of the series beneath it that `refill` names, in the order its emitter
- * makes them, each made as the emitter makes it. An entry at no path `refill` names stands at or beneath is passed by,
- * and nothing beneath it made.
+ * A series' rows for entries of a collection, made by one walk (#1847): `(collection, prefix path, parent id, hidden,
+ * walk) → rows` — of this series and of the series beneath it, in the order its emitter makes them, each made by the
+ * function its emitter makes it with: every row, as the emitter makes them; the rows a refill names, an entry at no
+ * path the refill names passed by (#1438); or the rows that stand under the page's folds — {@link PlanWalkType} says
+ * which.
  *
  * @internal
  */
-export type RefillFn = ExprType<FunctionType<[EastType, ArrayType<StringType>, OptionType<PlanRowIdType>, PlanHiddenType, PlanRefillType], PlanRowsCollectionType>>;
-/** An entry's step-downs' rows made again: `(value, key, parent, path, hidden, refill) → rows` — {@link StepsFn}'s, the rows `refill` names alone. */
-type StepsRefillFn = ExprType<FunctionType<[EastType, EastType, OptionType<PlanRowIdType>, ArrayType<StringType>, PlanHiddenType, PlanRefillType], PlanRowsCollectionType>>;
+export type WalkFn = ExprType<FunctionType<[EastType, ArrayType<StringType>, OptionType<PlanRowIdType>, PlanHiddenType, PlanWalkType], PlanRowsCollectionType>>;
+/**
+ * An entry's step-downs' rows by the walk: `(value, key, parent, path, hidden, walk, all) → rows` — {@link StepsFn}'s,
+ * made by the walk given: every step's, or, `all` false, those of the steps beneath which a series that can pin a row
+ * stands alone (#1847).
+ */
+type StepsWalkFn = ExprType<FunctionType<[EastType, EastType, OptionType<PlanRowIdType>, ArrayType<StringType>, PlanHiddenType, PlanWalkType, BooleanType], PlanRowsCollectionType>>;
+/** A series' BLOCKS by its walk (#1847): `(collection, prefix path, parent id, hidden, walk) → blocks` — {@link BlocksFn}'s. */
+type WalkBlocksFn = ExprType<FunctionType<[EastType, ArrayType<StringType>, OptionType<PlanRowIdType>, PlanHiddenType, PlanWalkType], PlanBlocksType>>;
 /** The rows to make of one series, by their path's text: whether each has rows beneath it, as it was last made. */
 const RefillRowsType = DictType(StringType, BooleanType);
 
@@ -1561,16 +1569,33 @@ interface PlanSeriesSpec {
     ownFor?(key: EastType): OwnEditFn | undefined;
     /** Whether its own rows take gestures: a data series declaring `edit`, on its elements or its cells. */
     readonly edits?: boolean;
+    /** Whether its rows can be pinned above the canvas (#1847): a chart series giving `pinned`. */
+    readonly pins?: boolean;
     /**
-     * Some of this series' rows for entries of `collection`, made again (#1438): the rows a refill names, of it and of
-     * the series beneath it, each made by the function its emitter makes it with — `undefined` where it cannot make
-     * them alone, exactly as the emitter would: a tree (its walk), or a series beneath it that cannot. A series with no
-     * such member (a `views`, a `section`, hand-built rows) cannot.
+     * Whether its walk makes the rows beneath each of its rows whole, where that row descends under the page's folds
+     * (#1847): a row deriving from them ({@link derivesFrom}). What its walker reads, and what the seam says of the
+     * series beneath it ({@link planSeriesDrawn}).
      */
-    refill?(collection: EastType, where: string): RefillFn | undefined;
-    /** A data series' step-downs' rows made again for entries keyed by `key`, under the row given (a resources series
-     *  reuses it): `steps` none where it steps down nowhere; `undefined` where a series beneath cannot make its rows alone. */
-    refillStepsFor?(key: EastType): { readonly steps: StepsRefillFn | undefined } | undefined;
+    readonly derives?: boolean;
+    /**
+     * The series its walk makes beneath each of its rows, a group at a time (#1847): each step-down's series, and a
+     * resource's own series together. What its walker walks them by, and what the seam says of each of them
+     * ({@link planSeriesDrawn}). None where it makes none beneath its rows, or gives no walk.
+     */
+    readonly beneath?: readonly PlanWalkGroup[];
+    /**
+     * This series' rows for entries of `collection` by one walk (#1847): every row, the rows a refill names (#1438), or
+     * the rows under the page's folds, of it and of the series beneath it, each made by the function its emitter makes
+     * it with — `undefined` where it cannot make them a level at a time: a tree (its depth is its data's), or a series
+     * beneath it that cannot. A series with no such member (a `views`, a `section`, hand-built rows) cannot.
+     */
+    walker?(collection: EastType, where: string): WalkFn | undefined;
+    /** Its BLOCKS by its walk, laid out as `blocks` lays them out (#1847): `undefined` where it gives no walk. */
+    walkBlocks?(collection: EastType, where: string): WalkBlocksFn | undefined;
+    /** A data series' step-downs' rows by the walk for entries keyed by `key`, under the row given (a resources series
+     *  reuses it) — `steps` none where it steps down nowhere, and `pins` whether a series that can pin stands beneath a
+     *  step; `undefined` where a series beneath gives no walk. */
+    walkStepsFor?(key: EastType): { readonly steps: StepsWalkFn | undefined; readonly pins: boolean } | undefined;
 }
 
 /**
@@ -1791,20 +1816,58 @@ function assertEntry(entry: EastType, rowType: EastType, where: string): void {
  *   or, where what is left out changes it (a `views` with a chart member), the count from what is hidden
  * @returns The block list's emitter
  */
-function oneBlock(
-    collection: EastType, key: string, rows: EmitFn, fixed: boolean,
-    charts: number | undefined | ((hidden: ExprType<PlanHiddenType>) => ExprType<OptionType<IntegerType>>),
-): BlocksFn {
+function oneBlock(collection: EastType, key: string, rows: EmitFn, fixed: boolean, charts: BlockCharts): BlocksFn {
     const ChartsType = OptionType(IntegerType);
     return East.function([collection, PathType, IdOptType, PlanHiddenType], PlanBlocksType, ($, coll, prefix, parent, hidden) => {
         const out = $.let([], PlanBlocksType);
         $.if(hidden.has(key).not(), ($2) => {
-            const each = $2.let(typeof charts === "function" ? charts(hidden)
-                : East.value(fixed || charts === undefined ? none : some(BigInt(charts)), ChartsType), ChartsType);
+            const each = $2.let(blockCharts(charts, fixed, hidden), ChartsType);
             $2(out.pushLast(East.value({ fixed, parent, charts: each, rows: rows(coll, prefix, parent, hidden) }, PlanBlockType)));
         });
         return out;
     }) as unknown as BlocksFn;
+}
+
+/**
+ * A series' rows by its walk as ONE block (#1847), laid out as {@link oneBlock} lays out its emitter's: its entries'
+ * rows under the parent the block nests in, a series the canvas leaves out making none.
+ *
+ * @param collection - The collection type the rows are built for
+ * @param key - The series' key
+ * @param rows - The series' walk for that collection
+ * @param charts - How many chart rows each entry makes, as {@link oneBlock} takes it
+ * @returns The block list's walk
+ */
+function walkBlock(collection: EastType, key: string, rows: WalkFn, charts: BlockCharts): WalkBlocksFn {
+    const ChartsType = OptionType(IntegerType);
+    return East.function([collection, PathType, IdOptType, PlanHiddenType, PlanWalkType], PlanBlocksType, ($, coll, prefix, parent, hidden, walk) => {
+        const out = $.let([], PlanBlocksType);
+        $.if(hidden.has(key).not(), ($2) => {
+            const each = $2.let(blockCharts(charts, false, hidden), ChartsType);
+            $2(out.pushLast(East.value({ fixed: false, parent, charts: each, rows: rows(coll, prefix, parent, hidden, walk) }, PlanBlockType)));
+        });
+        return out;
+    }) as unknown as WalkBlocksFn;
+}
+
+/**
+ * How many chart rows each entry of a block makes (#1398): a number when every entry makes as many, `undefined` where
+ * it varies by entry, or — where what is left out changes it (a `views` with a chart member) — the count from what is
+ * hidden.
+ */
+type BlockCharts = number | undefined | ((hidden: ExprType<PlanHiddenType>) => ExprType<OptionType<IntegerType>>);
+
+/**
+ * A block's `charts` (#1398): the count from what is hidden, or the fixed count — none for a fixed block, which no entry
+ * makes, or where the count varies by entry.
+ *
+ * @param charts - How many chart rows each entry makes
+ * @param fixed - Whether no entry produces the block's rows
+ * @param hidden - What the canvas leaves out
+ * @returns The block's `charts`
+ */
+function blockCharts(charts: BlockCharts, fixed: boolean, hidden: ExprType<PlanHiddenType>): ExprType<OptionType<IntegerType>> {
+    return typeof charts === "function" ? charts(hidden) : East.value(fixed || charts === undefined ? none : some(BigInt(charts)), OptionType(IntegerType));
 }
 
 /**
@@ -1974,6 +2037,190 @@ function entryTest(
 function tested(bound: TestFn, above: boolean): (value: unknown, key: unknown, path: ExprType<ArrayType<StringType>>) => ExprType<BooleanType> {
     const call = bound as unknown as (...args: unknown[]) => ExprType<BooleanType>;
     return above ? (value, key, path) => call(value, key, path) : (value, key) => call(value, key);
+}
+
+// ── One walk (#1847) ──────────────────────────────────────────────────────────
+
+/**
+ * The walk that makes every row (#1847): what the canvas's rows are made by, and what a row derived from the rows
+ * beneath it walks them by.
+ *
+ * @returns The walk
+ */
+function wholeWalk(): ExprType<PlanWalkType> {
+    return East.value({ named: none, folds: none, depth: 0n, shows: true }, PlanWalkType);
+}
+
+/**
+ * What a walk asks of a refill (#1847), read once before its loop.
+ *
+ * @property named - Whether it makes the rows a refill names
+ * @property refill - The refill: one naming nothing where it makes every row, or the rows under the page's folds
+ */
+interface WalkNamed {
+    readonly named: ExprType<BooleanType>;
+    readonly refill: ExprType<PlanRefillType>;
+}
+
+/**
+ * What a walk asks of a refill, read once in the block a walk's loop is in (#1847).
+ *
+ * @param $ - The block
+ * @param walk - The walk
+ * @returns Whether it names rows, and the refill
+ */
+function walkNamed<B extends EastType>($: BlockBuilder<B>, walk: ExprType<PlanWalkType>): WalkNamed {
+    const named = $.let(walk.named.hasTag("some"), BooleanType);
+    const refill = $.let(walk.named.match({
+        some: (_$2, asked) => asked,
+        none: () => East.value({ rows: new Map(), at: new Set<string>(), through: new Set<string>(), roots: new Set<string>() }, PlanRefillType),
+    }), PlanRefillType);
+    return { named, refill };
+}
+
+/**
+ * What a walk asks of the page's folds (#1847), read once before the loop of a series with rows beneath its own.
+ *
+ * @property shown - Whether it makes the rows under the page's folds
+ * @property folds - The folds: none folded, toggled or stepped through where it does not
+ * @property toggles - Whether the viewer toggled any row: a row's id is printed only then
+ * @property descends - Whether it descends beneath every row it makes, whatever the paths say: made whole, or under the
+ *   folds where its rows show. A refill descends beneath the entries it steps through alone (#1438), and the page's folds
+ *   beneath the paths they step through too
+ * @property printing - Whether each entry's path is printed: a refill names rows by it, and the folds step through paths
+ *   by it, where they hold any
+ */
+interface WalkFolds {
+    readonly shown: ExprType<BooleanType>;
+    readonly folds: ExprType<PlanFoldsType>;
+    readonly toggles: ExprType<BooleanType>;
+    readonly descends: ExprType<BooleanType>;
+    readonly printing: ExprType<BooleanType>;
+}
+
+/**
+ * What a walk asks of the page's folds, read once in the block a walk's loop is in (#1847).
+ *
+ * @param $ - The block
+ * @param walk - The walk
+ * @param named - Whether it names rows ({@link walkNamed})
+ * @returns What the folds ask
+ */
+function walkFolds<B extends EastType>($: BlockBuilder<B>, walk: ExprType<PlanWalkType>, named: ExprType<BooleanType>): WalkFolds {
+    const shown = $.let(walk.folds.hasTag("some"), BooleanType);
+    const folds = $.let(walk.folds.match({
+        some: (_$2, held) => held,
+        none: () => East.value({ toggled: new Map(), standing: none, through: new Set<string>() }, PlanFoldsType),
+    }), PlanFoldsType);
+    const toggles = $.let(folds.toggled.size().greater(0n), BooleanType);
+    const descends = $.let(named.not().and(() => shown.not().or(() => walk.shows)), BooleanType);
+    const printing = $.let(named.or(() => folds.through.size().greater(0n)), BooleanType);
+    return { shown, folds, toggles, descends, printing };
+}
+
+/**
+ * An entry's path as a walk reads it (#1847): East's print of it, where the walk names rows or steps through paths by
+ * it; else nothing, so a walk the page asked nothing of prints no path.
+ *
+ * @param $ - The block the entry is walked in
+ * @param printing - Whether the walk reads paths
+ * @param path - The entry's path
+ * @returns Its text, or the empty string
+ */
+function pathText<B extends EastType>($: BlockBuilder<B>, printing: ExprType<BooleanType>, path: ExprType<ArrayType<StringType>>): ExprType<StringType> {
+    return $.let(printing.ifElse(() => East.print(path), () => East.value("", StringType)), StringType);
+}
+
+/**
+ * The walk handed beneath a row (#1847): under the page's folds, a level down, its rows showing where this row shows
+ * and is open — its fold the viewer's toggle for it where the page holds any, else what Collapse all or Expand all left
+ * standing by its depth, else what it declares; made whole or named, the walk itself.
+ *
+ * @param $ - The block the row is made in
+ * @param walk - The walk the row is made by
+ * @param asks - What the walk asks of the folds ({@link walkFolds})
+ * @param id - The row's id: the viewer's toggle is by its print
+ * @param fold - Whether the row declares itself folded
+ * @returns The walk beneath it
+ */
+function walkBeneath<B extends EastType>(
+    $: BlockBuilder<B>, walk: ExprType<PlanWalkType>, asks: WalkFolds, id: ExprType<PlanRowIdType>, fold: ExprType<BooleanType>,
+): ExprType<PlanWalkType> {
+    return $.let(asks.shown.ifElse(($2) => {
+        const stands = $2.let(asks.folds.standing.match({ some: (_$3, levels) => walk.depth.greaterEqual(levels), none: () => fold }), BooleanType);
+        const folded = $2.let(asks.toggles.ifElse(
+            () => asks.folds.toggled.tryGet(East.print(id)).match({ some: (_$3, toggled) => toggled, none: () => stands }),
+            () => stands), BooleanType);
+        return East.value({ named: none, folds: walk.folds, depth: walk.depth.add(1n), shows: walk.shows.and(() => folded.not()) }, PlanWalkType);
+    }, () => walk), PlanWalkType);
+}
+
+/**
+ * Whether a series that can pin a row stands in a list of series, or beneath one of them (#1847): a pinned row draws
+ * above the canvas whatever is folded over it, so a walk under the page's folds makes it wherever it stands.
+ *
+ * @param specs - The series
+ * @returns Whether one of them, or one nested in one of them, can pin
+ */
+function pinsIn(specs: readonly PlanSeriesSpec[]): boolean {
+    return specs.some((spec) => spec.pins === true || pinsIn(spec.nested));
+}
+
+/**
+ * Series a walk makes together beneath a row of the series they nest in (#1847): a step-down's, or a resource's own
+ * series. Under the page's folds they are made where that row descends, and — where a series that can pin a row stands
+ * among them, or beneath one of them — wherever it stands.
+ *
+ * @property series - The series
+ * @property pins - Whether the walk makes them beneath a row that does not descend ({@link pinsIn})
+ */
+interface PlanWalkGroup {
+    readonly series: readonly PlanSeriesSpec[];
+    readonly pins: boolean;
+}
+
+/**
+ * Series a walk makes together beneath a row (#1847), with whether it makes them however that row is folded.
+ *
+ * @param series - The series
+ * @returns The group
+ */
+function walkGroup(series: readonly PlanSeriesSpec[]): PlanWalkGroup {
+    return { series, pins: pinsIn(series) };
+}
+
+/**
+ * Whether a data series' row derives from the rows beneath it (#1847): a span's bands, a heat's or a table's aggregate
+ * over its children, a group's `summaryAggregate` — given as a literal or in East. Its walk makes the rows beneath it
+ * whole, where it descends, as the page reads them all.
+ *
+ * @param recipe - What its kind contributes to its row
+ * @returns Whether it derives
+ */
+function derivesFrom(recipe: KindRecipe): boolean {
+    return "rollup" in recipe || "aggregate" in recipe;
+}
+
+/**
+ * Whether any direct drawn child of a landing series (crossing transparent `kinds` / `row: false` wrappers) derives
+ * its own cells from rows beneath it (#1847): a `heat` / `table` / `group` with an aggregate or rollup, or a nested
+ * `resources` / `kinds` case with `summaryAggregate`. When a `resources` / `kinds` row with `summaryAggregate` sits
+ * above such a child, making the child alone without descending beneath it would leave the child's derived cells — and
+ * therefore this row's collapsed summary strip — blank.
+ *
+ * @param specs - The series nested directly beneath the landing row
+ * @returns Whether any direct drawn child derives from rows beneath it
+ */
+function childDerives(specs: readonly PlanSeriesSpec[]): boolean {
+    for (const s of specs) {
+        const draws = s.arm !== "kinds" && s.landing?.row !== false;
+        if (!draws) {
+            if (childDerives(s.nested)) return true;
+            continue;
+        }
+        if (s.derives === true || s.nest?.aggregate !== undefined) return true;
+    }
+    return false;
 }
 
 // ── Writing a gesture back (#880) ─────────────────────────────────────────────
@@ -3398,88 +3645,120 @@ function dataSpec(rowType: EastType, cfg: AnyRowConfig, recipe: KindRecipe): Pla
             }) as unknown as WriteFn;
     });
 
-    // ── Some rows made again (#1438) ──────────────────────────────────────
-    // Beside the emitter, never through it: a Plan that makes no row alone builds what it built before.
-    const refills = new ByType<RefillFn | undefined>();
-    const stepRefills = new ByType<{ readonly steps: StepsRefillFn | undefined } | undefined>();
+    // ── One walk (#1847) ──────────────────────────────────────────────────
+    // Beside the emitter, never through it: a Plan that is not over lean rows builds what it built before.
+    const walkers = new ByType<WalkFn | undefined>();
+    const stepWalks = new ByType<{ readonly steps: StepsWalkFn | undefined; readonly pins: boolean } | undefined>();
+    // A row that derives from the rows beneath it reads its whole subtree on the page.
+    const derives = derivesFrom(recipe);
+    // Each step's series, the group the walk makes together beneath a row: what the walk and the seam both read.
+    const groups = steps.map((step, i) => walkGroup(step.series.map((x) => nestedSpec(x, `${where} › children[${i}]`))));
 
-    /** Its step-downs' rows made again for entries keyed by `kt`, as {@link stepsFor} makes them: each step's series' refill. */
-    const refillStepsFor = (kt: EastType): { readonly steps: StepsRefillFn | undefined } | undefined => stepRefills.get(kt, () => {
-        if (steps.length === 0) return { steps: undefined };
-        const parts: { of: ExprType<FunctionType<[EastType, EastType], EastType>>; cc: EastType; refills: RefillFn[] }[] = [];
+    /**
+     * Its step-downs' rows by the walk for entries keyed by `kt`, as {@link stepsFor} makes them: each step's series'
+     * walk — every step's, or those of the steps beneath which a series that can pin a row stands alone.
+     */
+    const walkStepsFor = (kt: EastType): { readonly steps: StepsWalkFn | undefined; readonly pins: boolean } | undefined => stepWalks.get(kt, () => {
+        if (steps.length === 0) return { steps: undefined, pins: false };
+        const parts: { of: ExprType<FunctionType<[EastType, EastType], EastType>>; cc: EastType; walks: WalkFn[]; pins: boolean }[] = [];
         for (const [i, step] of steps.entries()) {
             const at = `${where} › children[${i}]`;
             const of = building(at, kt, () => reifyAccessor([rowType, kt], onEntry(stepOf(step)))) as unknown as
                 ExprType<FunctionType<[EastType, EastType], EastType>>;
             const cc = (Expr.type(of) as unknown as { output: EastType }).output;
-            const made = step.series.map((s) => nestedSpec(s, at).refill?.(cc, at));
+            const group = groups[i]!;
+            const made = group.series.map((spec) => spec.walker?.(cc, at));
             if (made.some((fn) => fn === undefined)) return undefined;
-            parts.push({ of, cc, refills: made as RefillFn[] });
+            parts.push({ of, cc, walks: made as WalkFn[], pins: group.pins });
         }
+        const pins = parts.some((part) => part.pins);
         return {
-            steps: East.function([rowType, kt, IdOptType, PathType, PlanHiddenType, PlanRefillType], PlanRowsCollectionType,
-                ($, value, key, under, path, hidden, refill) => {
+            pins,
+            steps: East.function([rowType, kt, IdOptType, PathType, PlanHiddenType, PlanWalkType, BooleanType], PlanRowsCollectionType,
+                ($, value, key, under, path, hidden, walk, all) => {
                     const out = $.let([], PlanRowsCollectionType);
                     for (const part of parts) {
-                        const coll = $.let(part.of(value, key), part.cc);
-                        for (const made of part.refills) $(out.append(made(coll, path, under, hidden, refill)));
+                        const walkStep = ($2: typeof $) => {
+                            const coll = $2.let(part.of(value, key), part.cc);
+                            for (const made of part.walks) $2(out.append(made(coll, path, under, hidden, walk)));
+                        };
+                        // Where a step can pin a row, a step that cannot is walked only where every step is.
+                        if (part.pins || !pins) walkStep($);
+                        else $.if(all, walkStep);
                     }
                     return out;
-                }) as unknown as StepsRefillFn,
+                }) as unknown as StepsWalkFn,
         };
     });
 
     /**
-     * Its rows a refill names, for entries of `collection` (#1438): the emitter's loop, each entry at or above a row to
-     * make taken as the emitter takes it, its own row made by the same function when it is named — told whether it has
-     * rows beneath it by the refill, not by making them — and its step-downs' rows made again only beneath an entry the
-     * refill steps through. A tree walks its depth, which the refill does not: it makes none.
+     * Its rows by one walk, for entries of `collection`: the emitter's loop, each entry taken as the emitter takes it and
+     * its row made by the same function. Made whole, every row and every row beneath it, as the emitter makes them.
+     * Named (#1438), an entry at or above a row to make: its row where it is named — told whether it has rows beneath it
+     * by the refill, not by making them — and its step-downs' rows beneath an entry the refill steps through. Under the
+     * page's folds, every row, and beneath it its step-downs' rows, a level down, where it shows or the folds step
+     * through its path — a row deriving from them their whole subtree — and, wherever it stands, the steps beneath which
+     * a series that can pin a row stands. A tree walks its depth, which the walk does not: it gives none.
      */
-    const refillFor = (collection: EastType, at: string): RefillFn | undefined => refills.get(collection, () => {
+    const walkerFor = (collection: EastType, at: string): WalkFn | undefined => walkers.get(collection, () => {
         if (tree !== undefined) return undefined;
         const { entry, key: kt } = shapeOf(collection, at);
         assertEntry(entry, rowType, where);
-        const below = refillStepsFor(kt);
+        const below = walkStepsFor(kt);
         if (below === undefined) return undefined;
         const row = rowFor(kt);
         const match = matchFor(kt);
         const collapsed = collapsedFor(kt);
         const seg = keyText(kt);
-        return East.function([collection, PathType, IdOptType, PlanHiddenType, PlanRefillType], PlanRowsCollectionType,
-            ($, coll, prefix, parent, hidden, refill) => {
+        return East.function([collection, PathType, IdOptType, PlanHiddenType, PlanWalkType], PlanRowsCollectionType,
+            ($, coll, prefix, parent, hidden, walk) => {
                 // Every function the loop calls, bound ONCE (see the emitter). Its tests are handed `prefix`, the path
                 // above the entries, as the emitter's are (#1831).
                 const entryRow = $.const(row);
                 const member = match === undefined ? undefined : tested($.const(match.fn), match.above);
                 const collapse = collapsed === undefined ? undefined : tested($.const(collapsed.fn), collapsed.above);
                 const stepRows = below.steps === undefined ? undefined : $.const(below.steps);
+                // What the walk asks, read once: of its refill, and — with rows beneath its own — of the page's folds.
+                const { named, refill } = walkNamed($, walk);
                 const mine = $.let(refill.rows.get(cfg.key, () => East.value(new Map(), RefillRowsType)), RefillRowsType);
+                const asks = stepRows === undefined ? undefined : walkFolds($, walk, named);
+                // Under the folds, a row deriving from the rows beneath it has them made whole, where it descends at all.
+                const whole = asks === undefined || !derives ? undefined : $.let(asks.shown.ifElse(() => wholeWalk(), () => walk), PlanWalkType);
                 const out = $.let([], PlanRowsCollectionType);
                 // A series the canvas leaves out makes no row, and so none beneath one (#1541, U3).
                 $.if(hidden.has(cfg.key).not(), ($1) => {
                     $1.for(coll as ExprType<ArrayType<EastType>>, ($2, value, key) => {
                         const segs = $2.let(East.value([seg(key as ExprType<EastType>)], PathType), PathType);
                         const path = $2.let(prefix.concat(segs), PathType);
-                        const text = $2.let(East.print(path), StringType);
+                        const text = pathText($2, asks?.printing ?? named, path);
                         const down = $2.let(refill.through.has(text), BooleanType);
-                        $2.if(down.or(() => refill.at.has(text)), ($3) => {
+                        // Named, an entry at no path the refill names is passed by.
+                        $2.if(named.not().or(() => down.or(() => refill.at.has(text))), ($3) => {
                             const emit = ($4: typeof $3) => {
                                 const id = $4.let(East.value(variant("entry", { series: cfg.key, path }), PlanRowIdType), PlanRowIdType);
-                                $4.match(mine.tryGet(text), {
-                                    some: ($5, kids) => {
-                                        const fold = $5.let(collapse === undefined
-                                            ? East.value(false, BooleanType)
-                                            : collapse(value, key, prefix), BooleanType);
-                                        // With no children the emitter says none; with them, what the refill holds of the row.
-                                        const has = $5.let(stepRows === undefined ? East.value(false, BooleanType) : kids, BooleanType);
-                                        $5(out.pushLast(entryRow(value, key, id, parent, has, fold)));
-                                    },
-                                });
-                                if (stepRows !== undefined) {
-                                    $4.if(down, ($5) => {
-                                        $5(out.append(stepRows(value, key, East.value(some(id), IdOptType), path, hidden, refill)));
-                                    });
+                                // What the refill holds of the row, where it names it: whether it has rows beneath it.
+                                const said = $4.let(mine.tryGet(text), OptionType(BooleanType));
+                                const made = $4.let(named.not().or(() => said.hasTag("some")), BooleanType);
+                                const fold = $4.let(collapse === undefined
+                                    ? East.value(false, BooleanType)
+                                    : collapse(value, key, prefix), BooleanType);
+                                if (stepRows === undefined || asks === undefined) {
+                                    $4.if(made, ($5) => { $5(out.pushLast(entryRow(value, key, id, parent, false, fold))); });
+                                    return;
                                 }
+                                // Beneath it, every step where the walk descends — made whole, beneath a row that shows, beneath
+                                // a path the refill or the folds step through — and, under the folds, every step beneath which
+                                // a series that can pin a row stands.
+                                const descend = $4.let(down.or(() => asks.descends).or(() => asks.folds.through.has(text)), BooleanType);
+                                const reach = below.pins ? $4.let(descend.or(() => asks.shown), BooleanType) : descend;
+                                const beneath = whole ?? walkBeneath($4, walk, asks, id, fold);
+                                // The children are made first: a row rolls up (span bands) only when it has child rows.
+                                const sub = $4.let(reach.ifElse(
+                                    () => stepRows(value, key, East.value(some(id), IdOptType), path, hidden, beneath, descend),
+                                    () => East.value([], PlanRowsCollectionType)), PlanRowsCollectionType);
+                                const has = $4.let(said.match({ some: (_$5, kids) => kids, none: () => sub.size().greater(0n) }), BooleanType);
+                                $4.if(made, ($5) => { $5(out.pushLast(entryRow(value, key, id, parent, has, fold))); });
+                                $4(out.append(sub));
                             };
                             if (member === undefined) emit($3);
                             else $3.if(member(value, key, prefix), emit);
@@ -3487,7 +3766,7 @@ function dataSpec(rowType: EastType, cfg: AnyRowConfig, recipe: KindRecipe): Pla
                     });
                 });
                 return out;
-            }) as unknown as RefillFn;
+            }) as unknown as WalkFn;
     });
 
     const spec: PlanSeriesSpec = {
@@ -3500,6 +3779,9 @@ function dataSpec(rowType: EastType, cfg: AnyRowConfig, recipe: KindRecipe): Pla
         nested,
         nests: children !== undefined,
         edits: edits !== undefined,
+        pins: recipe.pinned !== undefined,
+        derives,
+        beneath: groups,
         unlabelled: cfg.label === undefined,
         charts,
         reads: recipe.reads ?? [],
@@ -3579,8 +3861,13 @@ function dataSpec(rowType: EastType, cfg: AnyRowConfig, recipe: KindRecipe): Pla
             return writerFor(kt);
         },
         ownFor,
-        refill: refillFor,
-        refillStepsFor,
+        walker: walkerFor,
+        // One block of the entries' rows by the walk, as `blocks` lays it out.
+        walkBlocks(collection, at) {
+            const walk = walkerFor(collection, at);
+            return walk === undefined ? undefined : walkBlock(collection, cfg.key, walk, charts);
+        },
+        walkStepsFor,
     };
     return spec;
 }
@@ -4186,67 +4473,107 @@ function landingSpec(rowType: EastType, cfg: AnyLandingConfig, members: readonly
             return East.value(some(count), OptionType(IntegerType));
         });
 
-    // ── Some rows made again (#1438), beside the emitter ──────────────────
-    const refills = new ByType<RefillFn | undefined>();
+    // ── One walk (#1847), beside the emitter ──────────────────────────────
+    const walkers = new ByType<WalkFn | undefined>();
+    // Its own series, which the walk makes together beneath its row — however it is folded, where a series that can pin
+    // a row stands among them, or beneath them.
+    const own = walkGroup(memberSpecs);
+    const allNested = host === undefined ? memberSpecs : [...memberSpecs, ...host.nested];
+    // A resource / kinds row with `summaryAggregate` over direct non-deriving children (e.g. leaf heat rows or groups
+    // with explicit `summary`) stays lean — one level beneath suffices when it shows — while one above a child that
+    // itself derives (nested heat/table/group/resource aggregate) must walk whole so the child's derived cells populate
+    // this row's summary strip (#1847).
+    const derives = cfg.summaryAggregate !== undefined && childDerives(allNested);
     /**
-     * Its rows a refill names, for entries of `collection`: the emitter's loop, each entry at or above a row to make
-     * taken as the emitter takes it — its landing row made when named, rolling nothing up as the emitter's rolls nothing
-     * with no tree; its series, at the entry's own path, asked for theirs; its step-downs' only beneath an entry the
-     * refill steps through. A tree walks its depth, which the refill does not: it makes none.
+     * Its rows by one walk, for entries of `collection`: the emitter's loop, each entry taken as the emitter takes it —
+     * its landing row made by the same function, rolling nothing up as the emitter's rolls nothing with no tree. Made
+     * whole, its row, its series' at its own path and its step-downs'. Named (#1438), its row where it is named, its
+     * series asked for theirs, and its step-downs' beneath an entry the refill steps through. Under the page's folds, its
+     * row, and beneath it — a level down — its series' and its step-downs' where it shows or the folds step through its
+     * path, and wherever it stands those beneath which a series that can pin a row stands. Its row not drawn, what stands
+     * beneath it stands at its level, under the walk as it came. A tree walks its depth, which the walk does not: it gives
+     * none.
      */
-    const refillFor = (collection: EastType, at: string): RefillFn | undefined => refills.get(collection, () => {
+    const walkerFor = (collection: EastType, at: string): WalkFn | undefined => walkers.get(collection, () => {
         if (tree !== undefined) return undefined;
         const { entry, key: kt } = shapeOf(collection, at);
         assertEntry(entry, rowType, where);
         const single = DictType(kt, rowType);
-        const made = memberSpecs.map((m) => m.refill?.(single, `${where} › ${nameOf(m)}`));
+        const made = memberSpecs.map((m) => m.walker?.(single, `${where} › ${nameOf(m)}`));
         if (made.some((fn) => fn === undefined)) return undefined;
-        const below = host === undefined ? { steps: undefined } : host.refillStepsFor!(kt);
+        const below = host === undefined ? { steps: undefined, pins: false } : host.walkStepsFor!(kt);
         if (below === undefined) return undefined;
         const row = rowFor(kt);
         const match = matchFor(kt);
         const collapsed = collapsedFor(kt);
         const seg = keyText(kt);
-        return East.function([collection, PathType, IdOptType, PlanHiddenType, PlanRefillType], PlanRowsCollectionType,
-            ($, coll, prefix, parent, hidden, refill) => {
+        return East.function([collection, PathType, IdOptType, PlanHiddenType, PlanWalkType], PlanRowsCollectionType,
+            ($, coll, prefix, parent, hidden, walk) => {
                 // Every function the loop calls, bound ONCE (see the emitter). Its tests are handed `prefix`, the path
                 // above the entries, as the emitter's are (#1831).
                 const entryRow = $.const(row);
                 const member = match === undefined ? undefined : tested($.const(match.fn), match.above);
                 const collapse = collapsed === undefined ? undefined : tested($.const(collapsed.fn), collapsed.above);
-                const memberRows = (made as RefillFn[]).map((fn) => $.const(fn));
+                const memberRows = (made as WalkFn[]).map((fn) => $.const(fn));
                 const stepRows = below.steps === undefined ? undefined : $.const(below.steps);
+                // What the walk asks, read once: of its refill, and — its row drawn, with rows beneath it — of the page's folds.
+                const { named, refill } = walkNamed($, walk);
                 const mine = drawn ? $.let(refill.rows.get(cfg.key, () => East.value(new Map(), RefillRowsType)), RefillRowsType) : undefined;
+                const asks = drawn && (memberRows.length > 0 || stepRows !== undefined) ? walkFolds($, walk, named) : undefined;
+                // Under the folds, a summaryAggregate row above deriving children walks its subtree whole when it shows.
+                const whole = asks === undefined || !derives ? undefined : $.let(asks.shown.ifElse(() => wholeWalk(), () => walk), PlanWalkType);
                 const out = $.let([], PlanRowsCollectionType);
                 // A series the canvas leaves out makes no row, and so none beneath one (#1541, U3).
                 $.if(hidden.has(cfg.key).not(), ($1) => {
                     $1.for(coll as ExprType<ArrayType<EastType>>, ($2, value, key) => {
                         const segs = $2.let(East.value([seg(key as ExprType<EastType>)], PathType), PathType);
                         const path = $2.let(prefix.concat(segs), PathType);
-                        const text = $2.let(East.print(path), StringType);
+                        const text = pathText($2, asks?.printing ?? named, path);
                         const down = $2.let(refill.through.has(text), BooleanType);
-                        $2.if(down.or(() => refill.at.has(text)), ($3) => {
+                        // Named, an entry at no path the refill names is passed by.
+                        $2.if(named.not().or(() => down.or(() => refill.at.has(text))), ($3) => {
                             const emit = ($4: typeof $3) => {
                                 const id = $4.let(East.value(variant("entry", { series: cfg.key, path }), PlanRowIdType), PlanRowIdType);
                                 // What stands beneath it nests under its row — or, its row not drawn, where it would have.
                                 const under = drawn ? $4.let(East.value(some(id), IdOptType), IdOptType) : parent;
-                                if (mine !== undefined) {
-                                    $4.match(mine.tryGet(text), {
-                                        some: ($5) => {
-                                            const fold = collapseOf($5 as never, collapse, value as ExprType<EastType>, key as ExprType<EastType>, prefix);
-                                            $5(out.pushLast(entryRow(value, key, id, parent, East.value(false, BooleanType), fold)));
-                                        },
+                                // Its row, where it is named or every row is made, and what stands beneath it: a level down,
+                                // where the walk descends — made whole, beneath a row that shows, beneath a path the refill or
+                                // the folds step through — its series asked by a refill wherever it stands, and under the
+                                // folds every series and step beneath which a series that can pin a row stands.
+                                const drawnRow = (mineRows: ExprType<typeof RefillRowsType>) => {
+                                    const said = $4.let(mineRows.tryGet(text), OptionType(BooleanType));
+                                    const fold = collapseOf($4 as never, collapse, value as ExprType<EastType>, key as ExprType<EastType>, prefix);
+                                    $4.if(named.not().or(() => said.hasTag("some")), ($5) => {
+                                        $5(out.pushLast(entryRow(value, key, id, parent, East.value(false, BooleanType), fold)));
                                     });
-                                }
-                                // Its series stand at its own path, beneath it.
+                                    if (asks === undefined) return undefined;
+                                    const descend = $4.let(down.or(() => asks.descends).or(() => asks.folds.through.has(text)), BooleanType);
+                                    const asked = named.or(() => descend);
+                                    return {
+                                        walk: whole ?? walkBeneath($4, walk, asks, id, fold),
+                                        series: memberRows.length === 0 ? undefined : $4.let(own.pins ? asked.or(() => asks.shown) : asked, BooleanType),
+                                        steps: below.pins ? $4.let(descend.or(() => asks.shown), BooleanType) : descend,
+                                        all: descend,
+                                    };
+                                };
+                                const beneath = mine === undefined ? undefined : drawnRow(mine);
+                                // Its series stand at its own path, beneath it — its row not drawn, at its level, wherever it stands.
                                 if (memberRows.length > 0) {
-                                    const one = $4.let(new Map(), single);
-                                    $4(one.insert(key as ExprType<EastType>, value as ExprType<EastType>));
-                                    for (const rowsOf of memberRows) $4(out.append(rowsOf(one, prefix, under, hidden, refill)));
+                                    const series = ($5: typeof $4) => {
+                                        const one = $5.let(new Map(), single);
+                                        $5(one.insert(key as ExprType<EastType>, value as ExprType<EastType>));
+                                        for (const rowsOf of memberRows) $5(out.append(rowsOf(one, prefix, under, hidden, beneath?.walk ?? walk)));
+                                    };
+                                    if (beneath?.series === undefined) series($4);
+                                    else $4.if(beneath.series, series);
                                 }
-                                // Its step-downs' child rows, after its series (#1541, U2).
+                                // Its step-downs' child rows, after its series (#1541, U2) — its row not drawn, wherever the
+                                // walk descends at all: made whole or under the folds, or beneath a path the refill steps through.
                                 if (stepRows !== undefined) {
-                                    $4.if(down, ($5) => { $5(out.append(stepRows(value, key, under, path, hidden, refill))); });
+                                    const all = beneath?.all ?? $4.let(down.or(() => named.not()), BooleanType);
+                                    $4.if(beneath?.steps ?? all, ($5) => {
+                                        $5(out.append(stepRows(value, key, under, path, hidden, beneath?.walk ?? walk, all)));
+                                    });
                                 }
                             };
                             if (member === undefined) emit($3);
@@ -4255,7 +4582,7 @@ function landingSpec(rowType: EastType, cfg: AnyLandingConfig, members: readonly
                     });
                 });
                 return out;
-            }) as unknown as RefillFn;
+            }) as unknown as WalkFn;
     });
 
     const spec: PlanSeriesSpec = {
@@ -4265,8 +4592,12 @@ function landingSpec(rowType: EastType, cfg: AnyLandingConfig, members: readonly
         icon: cfg.icon,
         arm: "resources",
         keyType: cfg.keyType,
-        nested: host === undefined ? memberSpecs : [...memberSpecs, ...host.nested],
+        nested: allNested,
         nests: cfg.children !== undefined,
+        // Its walk makes its own series beneath its row, then its step-downs' — walking whole only when its
+        // `summaryAggregate` depends on a child that itself derives from rows beneath it (#1847).
+        derives,
+        beneath: [own, ...(host?.beneath ?? [])],
         charts,
         // Its summary's read, as a group's (#1827).
         reads: summary?.reads ?? [],
@@ -4408,7 +4739,12 @@ function landingSpec(rowType: EastType, cfg: AnyLandingConfig, members: readonly
                     }) as unknown as WriteFn;
             });
         },
-        refill: refillFor,
+        walker: walkerFor,
+        // One block of its entries' rows by the walk, as `blocks` lays it out.
+        walkBlocks(collection, at) {
+            const walk = walkerFor(collection, at);
+            return walk === undefined ? undefined : walkBlock(collection, cfg.key, walk, chartsShown);
+        },
     };
     return spec;
 }
@@ -4430,37 +4766,40 @@ function kindsSpec(field: string, cases: readonly { readonly tag: string; readon
     const emitters = new ByType<EmitFn>();
     const blockLists = new ByType<BlocksFn>();
     const writerLists = new ByType<WriteFn | undefined>();
-    const refills = new ByType<RefillFn | undefined>();
+    const walkers = new ByType<WalkFn | undefined>();
     /**
-     * Its rows a refill names, for entries of `collection` (#1438): the emitter's pass, each entry at or above a row to
-     * make — its case's rows stand at its own path, as a kinds block adds no segment — handed to its case's refill alone,
-     * every other entry passed by.
+     * Its rows by one walk, for entries of `collection` (#1847): the emitter's pass, each entry handed to its case's walk
+     * alone, under the walk as it came — a kinds block draws no row of its own. Named (#1438), an entry at no path the
+     * refill names stands at or beneath is passed by: its case's rows stand at its own path, as a kinds block adds no
+     * segment.
      */
-    const refillFor = (collection: EastType, at: string): RefillFn | undefined => refills.get(collection, () => {
+    const walkerFor = (collection: EastType, at: string): WalkFn | undefined => walkers.get(collection, () => {
         const { entry, key: kt } = shapeOf(collection, at);
         const single = DictType(kt, entry);
         const nodeOf = entryNodeOf(entry);
-        const made = cases.map((c) => ({ tag: c.tag, rows: c.spec.refill?.(single, `${at} › ${where}`) }));
+        const made = cases.map((c) => ({ tag: c.tag, rows: c.spec.walker?.(single, `${at} › ${where}`) }));
         if (made.some((m) => m.rows === undefined)) return undefined;
         const seg = keyText(kt);
-        return East.function([collection, PathType, IdOptType, PlanHiddenType, PlanRefillType], PlanRowsCollectionType,
-            ($, coll, prefix, parent, hidden, refill) => {
+        return East.function([collection, PathType, IdOptType, PlanHiddenType, PlanWalkType], PlanRowsCollectionType,
+            ($, coll, prefix, parent, hidden, walk) => {
                 const each = made.map((m) => ({ tag: m.tag, rows: $.const(m.rows!) }));
+                const { named, refill } = walkNamed($, walk);
                 const out = $.let([], PlanRowsCollectionType);
                 $.for(coll as ExprType<ArrayType<EastType>>, ($2, value, k) => {
-                    const segs = $2.let(East.value([seg(k as ExprType<EastType>)], PathType), PathType);
-                    const text = $2.let(East.print(prefix.concat(segs)), StringType);
-                    $2.if(refill.at.has(text).or(() => refill.through.has(text)), ($3) => {
+                    const text = $2.let(named.ifElse(
+                        () => East.print(prefix.concat(East.value([seg(k as ExprType<EastType>)], PathType))),
+                        () => East.value("", StringType)), StringType);
+                    $2.if(named.not().or(() => refill.at.has(text).or(() => refill.through.has(text))), ($3) => {
                         const held = (nodeOf(value as ExprType<EastType>) as unknown as Record<string, ExprType<EastType>>)[field]!;
                         $3.match(held as never, Object.fromEntries(each.map(({ tag, rows }) => [tag, ($4: typeof $3) => {
                             const one = $4.let(new Map(), single);
                             $4(one.insert(k as ExprType<EastType>, value as ExprType<EastType>));
-                            $4(out.append(rows(one, prefix, parent, hidden, refill)));
+                            $4(out.append(rows(one, prefix, parent, hidden, walk)));
                         }])) as never);
                     });
                 });
                 return out;
-            }) as unknown as RefillFn;
+            }) as unknown as WalkFn;
     });
     const spec: PlanSeriesSpec = {
         key,
@@ -4524,7 +4863,12 @@ function kindsSpec(field: string, cases: readonly { readonly tag: string; readon
                     }) as unknown as WriteFn;
             });
         },
-        refill: refillFor,
+        walker: walkerFor,
+        // One block of its entries' rows by the walk, as `blocks` lays it out.
+        walkBlocks(collection, at) {
+            const walk = walkerFor(collection, at);
+            return walk === undefined ? undefined : walkBlock(collection, key, walk, spec.charts);
+        },
     };
     return spec;
 }
@@ -5100,43 +5444,125 @@ export function seriesApplyFn(series: PlanSeriesInput, collection: EastType): Ex
 }
 
 /**
- * Some of a canvas's rows made again (#1438): `(collection, hidden, refill) →
- * rows` — of the rows {@link seriesApplyFn} makes over the same collection
- * with the same `hidden`, those `refill` names, in the order it makes them,
- * each made by the same function and so equal to its row with the same id.
- * Each series of the list lays out as `applySeries` lays it out, at the top
- * with no parent, a series the canvas leaves out making none. What a reader
- * holding a window's rows asks of the rows whose cells changed, where making
- * the window again would make every row of every entry in it.
+ * A canvas's series as ONE walk over its source (#1847): `(collection, hidden,
+ * walk) → blocks`, laid out as {@link seriesApplyFn} lays them out — each
+ * series one block at the top with no parent, a series the canvas leaves out
+ * making none — its rows as the walk asks: every row, each made by the
+ * function its emitter makes it with, so the blocks are `seriesApplyFn`'s;
+ * the rows a refill names, in the order the emitters make them (#1438); or
+ * the rows that stand under the page's folds — each the row the emitter
+ * makes with its id, save that a row none of whose own rows beneath were made
+ * says it has none. What a canvas over rows read lean beside their nested
+ * series index makes all its rows by, holding each series' row functions
+ * once.
  *
  * @param series - The `series` input
  * @param collection - The source's collection type (`Dict<K, R>`)
- * @returns The function; `undefined` where a series cannot make its rows alone — a list given as an East expression or
- *   holding a series bound elsewhere, or one holding, anywhere in its tree, a tree, a `views`, a `section` or
- *   hand-built rows
+ * @returns The function; `undefined` where a series cannot make its rows a level at a time — a list given as an East
+ *   expression or holding a series bound elsewhere, or one holding, anywhere in its tree, a tree, a `views`, a `section`
+ *   or hand-built rows
  * @internal
  */
-export function seriesRefillFn(series: PlanSeriesInput, collection: EastType):
-    ExprType<FunctionType<[EastType, PlanHiddenType, PlanRefillType], PlanRowsCollectionType>> | undefined {
+export function seriesWalkFn(series: PlanSeriesInput, collection: EastType):
+    ExprType<FunctionType<[EastType, PlanHiddenType, PlanWalkType], PlanBlocksType>> | undefined {
     if (!Array.isArray(series)) return undefined;
-    const parts: { key: string; refill: RefillFn }[] = [];
+    const parts: WalkBlocksFn[] = [];
     for (const s of series) {
         const spec = specOf(s);
         if (spec === undefined) return undefined;
-        const refill = spec.refill?.(collection, `Plan.series.${spec.arm} "${spec.key}"`);
-        if (refill === undefined) return undefined;
-        parts.push({ key: spec.key, refill });
+        const blocks = spec.walkBlocks?.(collection, `Plan.series.${spec.arm} "${spec.key}"`);
+        if (blocks === undefined) return undefined;
+        parts.push(blocks);
     }
-    return East.function([collection, PlanHiddenType, PlanRefillType], PlanRowsCollectionType, ($, data, hidden, refill) => {
-        const out = $.let([], PlanRowsCollectionType);
-        // A series the canvas leaves out makes no block, so none of its rows (#1541, U3).
-        for (const part of parts) {
-            $.if(hidden.has(part.key).not(), ($2) => {
-                $2(out.append(part.refill(data, East.value([], PathType), East.value(none, IdOptType), hidden, refill)));
-            });
-        }
+    return East.function([collection, PlanHiddenType, PlanWalkType], PlanBlocksType, ($, data, hidden, walk) => {
+        const out = $.let([], PlanBlocksType);
+        for (const blocks of parts) $(out.append(blocks(data, East.value([], PathType), East.value(none, IdOptType), hidden, walk)));
         return out;
-    }) as unknown as ExprType<FunctionType<[EastType, PlanHiddenType, PlanRefillType], PlanRowsCollectionType>>;
+    }) as unknown as ExprType<FunctionType<[EastType, PlanHiddenType, PlanWalkType], PlanBlocksType>>;
+}
+
+/**
+ * Each series of a list's tree by its key, with the keys of the series it is
+ * nested in, outermost first (#1847): a canvas leaves a series out where what
+ * it hides holds its key or any of theirs.
+ *
+ * @param series - The `series` input
+ * @returns The keys above each series; `undefined` for an East expression list, or one holding a series no
+ *   `Plan.series.*` builder made in place, whose series are not known until it runs
+ * @internal
+ */
+export function planSeriesWithin(series: unknown): ReadonlyMap<string, readonly string[]> | undefined {
+    if (!Array.isArray(series)) return undefined;
+    const within = new Map<string, readonly string[]>();
+    const walk = (spec: PlanSeriesSpec, above: readonly string[]): void => {
+        within.set(spec.key, above);
+        for (const nested of spec.nested) walk(nested, [...above, spec.key]);
+    };
+    for (const one of series) {
+        const spec = specOf(one);
+        if (spec === undefined) return undefined;
+        walk(spec, []);
+    }
+    return within;
+}
+
+/** Where a series' rows stand on the canvas, and how the walk makes them beneath the rows above ({@link planSeriesDrawn}). */
+export interface PlanSeriesDrawn {
+    /** How many drawn rows stand above its rows: a top series' rows' is 0. */
+    readonly depth: number;
+    /** The key of the series whose rows its rows nest under; `undefined` at the top. */
+    readonly under: string | undefined;
+    /**
+     * Whether the walk makes its rows whole beneath a row of `under` that descends — and every row beneath them, whatever
+     * is folded: that row derives from them. `false` at the top.
+     */
+    readonly whole: boolean;
+    /**
+     * Whether the walk makes its rows beneath a row of `under` that does not descend: a series that can pin a row stands
+     * among the series made with them, or beneath one of them. `false` at the top, where every row is made.
+     */
+    readonly pins: boolean;
+}
+
+/** A drawn series' place beneath the row above it, as {@link planSeriesDrawn} hands it down. */
+type PlanDrawnUnder = Omit<PlanSeriesDrawn, "depth">;
+
+/**
+ * Where each series of a list's tree draws its rows (#1847), by its key: how many drawn rows stand above them, the
+ * series whose rows they nest under — the level a canvas whose rows are made a level at a time counts them at before it
+ * holds them — and how the walk makes them beneath those rows. The walk's own rule ({@link seriesWalkFn}, each series'
+ * walker): a series that draws a row makes it where the walk stands and walks the series it nests a level down, beneath
+ * that row, a group at a time (`beneath`) — whole where that row derives from them (`derives`), and however it is folded
+ * where a series that can pin a row stands among them; a `kinds` block, which deals its entries out among its cases, and
+ * a case that draws no row of its own (`row: false`) walk the series they nest where they stand, under the row above
+ * them, as they came. A series that draws no row is not listed. Read where the list makes its rows by one walk: no other
+ * holds the series a walk cannot make (a tree, a `views`, a `section`, hand-built rows).
+ *
+ * @param series - The `series` input
+ * @returns Each series that draws a row, by its key; `undefined` for an East expression list, or one holding a series no
+ *   `Plan.series.*` builder made in place, whose series are not known until it runs
+ * @internal
+ */
+export function planSeriesDrawn(series: unknown): ReadonlyMap<string, PlanSeriesDrawn> | undefined {
+    if (!Array.isArray(series)) return undefined;
+    const drawn = new Map<string, PlanSeriesDrawn>();
+    const top: PlanDrawnUnder = { under: undefined, whole: false, pins: false };
+    const walk = (spec: PlanSeriesSpec, depth: number, above: PlanDrawnUnder): void => {
+        const draws = spec.arm !== "kinds" && spec.landing?.row !== false;
+        if (draws) drawn.set(spec.key, { depth, ...above });
+        // Each series it nests, in the group its walk makes it in.
+        const groupOf = new Map((spec.beneath ?? []).flatMap((group) => group.series.map((nested) => [nested, group] as const)));
+        for (const nested of spec.nested) {
+            walk(nested, draws ? depth + 1 : depth, !draws ? above
+                : { under: spec.key, whole: spec.derives === true, pins: groupOf.get(nested)?.pins === true });
+        }
+    };
+    for (const one of series) {
+        const spec = specOf(one);
+        if (spec === undefined) return undefined;
+        walk(spec, 0, top);
+    }
+    return drawn;
 }
 
 /** One series value's `write` (the exhaustive-arm read). */

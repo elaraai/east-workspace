@@ -76,14 +76,16 @@
 
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
-    ArrayType, BlobType, FloatType, IntegerType, SortedMap, StringType, applyFor, compareFor, encodeBeast2For, equalFor, equivalentFor, none, printFor, some,
-    variant,
+    ArrayType, BlobType, FloatType, IntegerType, SortedMap, SortedSet, StringType, applyFor, compareFor, encodeBeast2For, equalFor, equivalentFor, none,
+    printFor, some, variant,
     type EastType, type StructType, type ValueTypeOf, type option,
 } from "@elaraai/east";
 import type { SeekQueryType } from "@elaraai/east-ui";
 import { levelRuns, summaryRun, tileNext, type RecordTile } from "@elaraai/east-ui/internal";
 import { nestedPathCases, nestedPathValue, nestedSpanName } from "@elaraai/e3-types";
-import { Plan, PlanNestedShadingType, PlanNestedType, SCHEDULE_EVENT_CAP } from "@elaraai/e3-ui/internal";
+import {
+    Plan, PlanNestedShadingType, PlanNestedType, SCHEDULE_EVENT_CAP, planNestedCut, type PlanFoldsType, type PlanNestedLevelType,
+} from "@elaraai/e3-ui/internal";
 import { useSliceReactivity, useTrackedEvaluation } from "@elaraai/east-ui-components";
 import { getStore, recordSliceBatchesAsked, windowedSourceOf } from "@elaraai/east-ui-components/internal";
 import { indexedBindingOf, type IndexedBindingRead } from "../../platform/indexed-paged.js";
@@ -93,17 +95,20 @@ import type { EditSession } from "@elaraai/east-ui-components";
 import { SCHEDULE_CELL_BLOCK, dividingTiles, wantedBlocks, type ScheduleCellBucket, type ScheduleCellTravel } from "../../shared/schedule/cells.js";
 import { scheduleSpansKept } from "../../shared/schedule/kept-spans.js";
 import {
-    pinnedRows, type PlanParentSubtotal, type PlanParentSubtotals, type PlanRootValue, type PlanRowIndex, type PlanRowValue, type PlanWireBlock,
+    pinnedRows, rowIdOfKey, type PlanParentSubtotal, type PlanParentSubtotals, type PlanRootValue, type PlanRowIndex, type PlanRowValue, type PlanWireBlock,
+    type PlanWireRow,
 } from "../model.js";
 import type { PlanResolution, PlanScale } from "../scale.js";
 import type { PlanPagedSourceValue } from "../use-plan-paging.js";
 import { pagedSourceEquivalent } from "../controller/paging.js";
+import type { PlanFolds } from "../controller/index.js";
 import { bucketsOver } from "./cells.js";
 import { eventReadRange } from "./events.js";
 import {
-    NestedMovedSteps, nestedPatched, nestedRefillPlan, nestedWindowIndex, type PlanNestedMoved, type PlanNestedWindowIndex,
+    KEPT_AS_IT_IS, NestedMovedSteps, entryOfRow, movedNothing, nestedGrafted, nestedPatched, nestedRefillPlan, nestedWindowIndex, type PlanNestedMoved,
+    type PlanNestedWindowIndex,
 } from "./nested-refill.js";
-import { noteRefilled, ownRefresh, ownSnapshot, trimKept, usePagedRoots, usePagedWrapper } from "./wrapped-source.js";
+import { noteGrafted, noteRefilled, ownRefresh, ownSnapshot, trimKept, usePagedRoots, usePagedWrapper } from "./wrapped-source.js";
 
 /** The seam a Plan's root carries over paged rows beside their nested series index, decoded. */
 export type PlanNestedValue = ValueTypeOf<typeof PlanNestedType>;
@@ -1525,8 +1530,14 @@ function sameSpanRead(a: PlanNestedSpanRead, b: PlanNestedSpanRead): boolean {
  * and moved with every drag. While a read again is in flight it is the last
  * read, so the horizon and its bars hold still until the new one lands.
  *
+ * The series shown are those the rows held are of; over lean rows whose series
+ * make their rows a level at a time (the seam's `lazy`, #1847), whose rows
+ * beneath a folded row are not made, those the seam says the canvas shows
+ * (`lazy.series`, a tracked read of what the viewer hides), so a series whose
+ * rows all stand beneath folded rows is counted still.
+ *
  * @param seam - The root's seam
- * @param index - Every row the canvas holds: its rows' series are the ones shown
+ * @param index - Every row the canvas holds: its rows' series are the ones shown, where the seam does not say them
  * @returns The span's read; {@link SPAN_READING} while the first read is in flight; undefined where no collection holds
  *   an item, or the index keeps the record's totals at no period
  */
@@ -1537,10 +1548,15 @@ export function usePlanNestedSpan(seam: PlanNestedValue, index: PlanRowIndex): P
         for (const use of seam.uses) out.set(placeKey(use.place), use.place);
         return [...out.values()];
     }, [seam]);
+    // The series the canvas shows, as the seam says them where it makes its rows a level at a time (#1847).
+    const lazy = seam.lazy.type === "some" ? seam.lazy.value : undefined;
+    const readShown = useCallback(() => (lazy === undefined ? undefined : [...lazy.series()]), [lazy]);
+    const { result: shownRead } = useTrackedEvaluation(readShown);
     // The places the shown series read, printed as their key: what the bars count.
     const shownKey = useMemo(() => {
         const series = new Set<string>();
-        for (const row of index.byKey.values()) if (row.id.type === "entry") series.add(row.id.value.series);
+        if (shownRead.ok && shownRead.value !== undefined) for (const key of shownRead.value) series.add(key);
+        else for (const row of index.byKey.values()) if (row.id.type === "entry") series.add(row.id.value.series);
         // In the uses' own order, which a seam keeps: the same places print the same key.
         const keys: string[] = [];
         for (const use of seam.uses) {
@@ -1548,7 +1564,7 @@ export function usePlanNestedSpan(seam: PlanNestedValue, index: PlanRowIndex): P
             if (series.has(use.series) && !keys.includes(key)) keys.push(key);
         }
         return keys.join("\u0002");
-    }, [seam, index]);
+    }, [seam, index, shownRead]);
     const shown = useMemo(() => new Set(shownKey === "" ? [] : shownKey.split("\u0002")), [shownKey]);
     // The periods the index keeps the record's totals at, finest first: the span is read by the finest.
     const periods = useMemo(() => {
@@ -1737,9 +1753,10 @@ const sameText = (a: string | undefined, b: string | undefined): boolean => (a =
 type NestedSource = PlanPagedSourceValue;
 
 /**
- * What a window was made under (#1438): everything its rows are made from but the cells and the shading — the seam, the
- * source under the wrapper, its revision and narrowing, the drafted rows and the rows read whole, and which series the
- * viewer shows, as the store holds it when the window is asked.
+ * What a window was made under (#1438): everything its rows are made from but the cells, the shading and the folds —
+ * the seam, the source under the wrapper, its revision and narrowing, the drafted rows and the rows read whole, which
+ * series the viewer shows, as the store holds it when the window is asked, and whether its rows were made under the
+ * page's folds (#1847).
  */
 interface NestedUnder {
     readonly seam: PlanNestedValue;
@@ -1750,13 +1767,14 @@ interface NestedUnder {
     readonly rows: object;
     readonly whole: string;
     readonly picked: number;
+    readonly lazy: boolean;
 }
 
 /** Whether a window made under one may be patched under another: the same in all of it, the source deriving the same rows. */
 function sameUnder(a: NestedUnder, b: NestedUnder): boolean {
     const sources = a.src === undefined || b.src === undefined ? a.src === b.src : Object.is(a.src, b.src) || pagedSourceEquivalent(a.src, b.src);
     return Object.is(a.seam, b.seam) && sources && sameText(a.revision, b.revision) && sameText(a.query, b.query) && a.version === b.version
-        && Object.is(a.rows, b.rows) && stringEqual(a.whole, b.whole) && a.picked === b.picked;
+        && Object.is(a.rows, b.rows) && stringEqual(a.whole, b.whole) && a.picked === b.picked && a.lazy === b.lazy;
 }
 
 /** A window the wrapper made, what it was made under, the stamp of the read it was made at, and its rows' index once made. */
@@ -1767,10 +1785,45 @@ interface NestedKept {
     /** Its offset, as East prints it: what the reader names a window it holds by. */
     readonly offset: string;
     index: PlanNestedWindowIndex | undefined;
+    /**
+     * The folds its rows were made under, where the seam's `lazy` made them (#1847); `undefined` where its `rows` did. Of a
+     * window Expand all has yet to open, the folds its entries not opened were made under.
+     */
+    readonly folds: PlanFolds | undefined;
+    /** The entries it holds, by their keys — the first key of each row's path — once asked. */
+    entries: ReadonlySet<string> | undefined;
+    /**
+     * Of a window Expand all has yet to open (#1847): the entries it opened, their rows made under the folds then and
+     * grafted in, and those folds; `undefined` for none.
+     */
+    readonly open: { readonly entries: ReadonlySet<string>; readonly folds: PlanFolds } | undefined;
+    /** Of a window Expand all has yet to open (#1847): the rows of entries made ahead, not handed on, by their entries —
+     *  the entries made together sharing one making. */
+    readonly ahead: ReadonlyMap<string, NestedAhead>;
 }
 
-/** How the wrapper made a window: whole through the seam's `rows`, kept as it was, or some of its rows made again. */
-export type PlanNestedPagedHow = "whole" | "kept" | "refilled";
+/** Some entries' rows made ahead of a window Expand all opens (#1847), together: kept beside the window, handed on by nothing. */
+interface NestedAhead {
+    /** The window's blocks, in its layout, holding those entries' rows alone. */
+    readonly blocks: readonly PlanWireBlock[];
+    /** The entries, by their keys. */
+    readonly entries: ReadonlySet<string>;
+    /** The folds they were made under. */
+    readonly folds: PlanFolds;
+    /** The stamp of the read they were made at. */
+    readonly stamp: number;
+}
+
+/** No rows made ahead. */
+const NOTHING_AHEAD: ReadonlyMap<string, NestedAhead> = new Map();
+
+/** How the wrapper made a window: whole — through the seam's `rows`, or its `lazy` under the folds — kept as it was, some
+ *  of its rows made again, the rows of the entries a fold moved made again under it, or — none made again — those
+ *  entries' rows cut to it from the rows held (#1847). */
+export type PlanNestedPagedHow = "whole" | "kept" | "refilled" | "grafted" | "cut";
+
+/** The folds a window's rows are made under, as the seam's `lazy` takes them (#1847). */
+export type PlanNestedFoldsValue = ValueTypeOf<PlanFoldsType>;
 
 /** A window the wrapper handed on, and what it was made from: what a test holds equal to a whole build of the same. */
 export interface PlanNestedPaged {
@@ -1783,6 +1836,45 @@ export interface PlanNestedPaged {
     readonly seam: PlanNestedValue;
     readonly lead: PlanNestedLead;
     readonly rows: ReadonlyMap<string, Uint8Array>;
+    /** The entries whose rows a fold moved made again under it, by their keys, where it did (#1847): none else. */
+    readonly grafted: readonly string[];
+    /** Of {@link PlanNestedPaged.grafted}, those whose rows the walk made for it now, by their keys (#1847): the rest were
+     *  made ahead and taken. */
+    readonly made: readonly string[];
+    /** The entries whose rows a fold moved cut to it from the rows held, none made again, by their keys (#1847): none else. */
+    readonly cut: readonly string[];
+    /** The folds its rows were made under, as the seam's `lazy` takes them (#1847) — of a window still waiting, the rows of
+     *  every entry not opened; `undefined` where the seam's `rows` made every row. */
+    readonly folds: PlanNestedFoldsValue | undefined;
+    /**
+     * Whether it waits for Expand all to open it (#1847): handed on mixed — the window as the seam's `lazy` makes it under
+     * `folds`, the rows of each entry `opened` names put where theirs stood, as it makes them under `now`.
+     */
+    readonly waiting: boolean;
+    /** Of a window still waiting, the entries opened, by their keys, in the window's order; none for any other. */
+    readonly opened: readonly string[];
+    /** The page's folds now, as the seam's `lazy` takes them: what a waiting window's entries opened were made under. */
+    readonly now: PlanNestedFoldsValue | undefined;
+}
+
+/** Some entries' rows the nested series' wrapper made ahead of a window Expand all opens (#1847), together, handing nothing on. */
+export interface PlanNestedAhead {
+    readonly offset: bigint;
+    readonly limit: bigint;
+    /** The entries, by their keys, in the order they were asked for. */
+    readonly entries: readonly string[];
+    /** How many rows the seam made for them. */
+    readonly built: number;
+}
+
+/**
+ * Test-only probe of each slice the nested series' wrapper makes ahead (#1847) — lets "a slice made ahead hands nothing
+ * on, and makes about as many rows as asked" be asserted. `undefined` outside tests.
+ */
+let aheadProbe: ((ahead: PlanNestedAhead) => void) | undefined;
+/** Install (or clear) the test probe of the slices the nested series' wrapper makes ahead. Test use only. */
+export function setNestedAheadProbe(fn: ((ahead: PlanNestedAhead) => void) | undefined): void {
+    aheadProbe = fn;
 }
 
 /**
@@ -1793,6 +1885,319 @@ let pagedProbe: ((paged: PlanNestedPaged) => void) | undefined;
 /** Install (or clear) the test probe of the windows the nested series' wrapper hands on. Test use only. */
 export function setNestedPagedProbe(fn: ((paged: PlanNestedPaged) => void) | undefined): void {
     pagedProbe = fn;
+}
+
+/**
+ * Test-only: every window made whole through the seam's `rows`, whatever the seam offers (#1847) — the twin a Plan's
+ * windows made under the folds are held to. `false` outside tests.
+ */
+let everyRow = false;
+/** Make every window of lean rows through the seam's `rows`, or under the folds again (#1847). Test use only. */
+export function setNestedEveryRow(on: boolean): void {
+    everyRow = on;
+}
+
+/** Expand all, left standing (#1847): a number of levels past any depth a Plan's rows nest to, every one open. */
+export const NESTED_EVERY_LEVEL = 2n ** 32n;
+/** No entry named: a window under the folds made whole. */
+const NO_ENTRIES: readonly string[] = [];
+/** Every entry of a window: the seam's `lazy` asked for the whole of it. */
+const EVERY_ENTRY = new SortedSet<string>([], compareString);
+const rowIdEqual = equalFor(Plan.Types.RowId);
+
+/**
+ * The folds as the seam's `lazy` takes them (#1847): each row the viewer toggled by its key, what Collapse all, Expand
+ * all or a number of open levels left standing as the levels it opens — none for Collapse all, {@link NESTED_EVERY_LEVEL}
+ * for Expand all, the number itself for a number — and the paths the walk steps beneath, by their texts.
+ *
+ * Made once a folds object: the controller hands the same object while they are the same.
+ *
+ * @param folds - The folds, as the controller holds them
+ * @returns Their value
+ */
+function foldsValueOf(folds: PlanFolds): PlanNestedFoldsValue {
+    let value = foldsValues.get(folds);
+    if (value === undefined) {
+        value = {
+            toggled: new SortedMap([...folds.overrides], compareString),
+            standing: folds.standing === undefined ? none
+                : some(folds.standing === true ? 0n : folds.standing === false ? NESTED_EVERY_LEVEL : BigInt(folds.standing)),
+            through: new SortedSet([...folds.through.keys()], compareString),
+        } as PlanNestedFoldsValue;
+        foldsValues.set(folds, value);
+    }
+    return value;
+}
+
+/** Each folds' value, as the seam's `lazy` takes them, by the folds. */
+const foldsValues = new WeakMap<PlanFolds, PlanNestedFoldsValue>();
+
+/** The series beneath the top, as the seam says how the walk makes each (`lazy.levels`, #1847): what the cut reads. */
+type PlanNestedLevels = readonly ReadonlyMap<string, ValueTypeOf<typeof PlanNestedLevelType>>[];
+
+/** An entry's rows in a window's layout (#1847): each block's rows of it, in their order — none in a block holding none of it. */
+type EntryRows = readonly (readonly PlanWireRow[])[];
+
+/** An entry's rows cut to new folds (#1847): each block's rows the walk makes under them, the very rows held. */
+interface EntryCut {
+    readonly rows: EntryRows;
+}
+
+/** Each entry's rows in some blocks, by its key, by the blocks: worked out once a blocks array. */
+const entryRowsKept = new WeakMap<readonly PlanWireBlock[], ReadonlyMap<string, EntryRows>>();
+
+/**
+ * Each entry's rows in some blocks, by its key (#1847): what an entry's rows are cut from.
+ *
+ * @param blocks - The blocks
+ * @returns Each entry's rows, block by block
+ */
+function rowsByEntry(blocks: readonly PlanWireBlock[]): ReadonlyMap<string, EntryRows> {
+    let byEntry = entryRowsKept.get(blocks);
+    if (byEntry === undefined) {
+        const out = new Map<string, PlanWireRow[][]>();
+        blocks.forEach((block, b) => {
+            for (const row of block.rows) {
+                const entry = entryOfRow(row);
+                if (entry === undefined) continue;
+                let rows = out.get(entry);
+                if (rows === undefined) {
+                    rows = blocks.map(() => []);
+                    out.set(entry, rows);
+                }
+                rows[b]!.push(row);
+            }
+        });
+        byEntry = out;
+        entryRowsKept.set(blocks, byEntry);
+    }
+    return byEntry;
+}
+
+/**
+ * An entry's rows cut to new folds (#1847): in each block, the rows the walk makes under them of those it made under the
+ * old, by the walk's own rule (e3-ui's `planNestedCut`) — or none, where in any block the walk is to make the entry.
+ *
+ * @param rows - The entry's rows, block by block, as the walk made them under `was`
+ * @param levels - The series beneath the top, as the seam says how the walk makes each
+ * @param was - The folds they were made under
+ * @param now - The new folds
+ * @returns The rows cut; `undefined` where the walk makes the entry
+ */
+function cutEntry(rows: EntryRows, levels: PlanNestedLevels, was: PlanNestedFoldsValue, now: PlanNestedFoldsValue): EntryCut | undefined {
+    const out: (readonly PlanWireRow[])[] = [];
+    for (const block of rows) {
+        if (block.length === 0) {
+            out.push(block);
+            continue;
+        }
+        const cut = planNestedCut(block, levels, was, now);
+        if (cut.type === "make") return undefined;
+        out.push(cut.rows);
+    }
+    return { rows: out };
+}
+
+/** Whether two folds make the same rows of the rows held: the same toggles, the same left standing, the same paths
+ *  stepped through — all the cut reads of them. */
+function sameFolding(a: PlanFolds, b: PlanFolds): boolean {
+    return a === b || (a.overrides === b.overrides && a.standing === b.standing
+        && (a.through === b.through || (a.through.size === b.through.size && [...a.through.keys()].every((text) => b.through.has(text)))));
+}
+
+/**
+ * The entries' rows cut so far, by the rows they were cut from, then by the entry: each with the folds it was cut
+ * between — asked again between the same, the same answer, worked out once (#1847).
+ */
+const cutsKept = new WeakMap<readonly PlanWireBlock[], Map<string, { readonly was: PlanFolds; readonly now: PlanFolds; readonly cut: EntryCut | undefined }>>();
+
+/**
+ * An entry's rows in some blocks, made under one set of folds, cut to another (#1847, {@link cutEntry}): worked out once
+ * while the blocks are the same and the folds make the same rows of them ({@link sameFolding}).
+ *
+ * @param blocks - The blocks: a window's, or rows made ahead of it
+ * @param entry - The entry, by its key
+ * @param was - The folds its rows there were made under
+ * @param now - The folds they are cut to
+ * @param levels - The series beneath the top, as the seam says how the walk makes each: asked only where a cut is worked out
+ * @returns The rows cut; `undefined` where the walk makes the entry, or the blocks hold none of it
+ */
+function entryCutOf(blocks: readonly PlanWireBlock[], entry: string, was: PlanFolds, now: PlanFolds, levels: () => PlanNestedLevels): EntryCut | undefined {
+    let byEntry = cutsKept.get(blocks);
+    if (byEntry === undefined) {
+        byEntry = new Map();
+        cutsKept.set(blocks, byEntry);
+    }
+    const held = byEntry.get(entry);
+    if (held !== undefined && sameFolding(held.was, was) && sameFolding(held.now, now)) return held.cut;
+    const rows = rowsByEntry(blocks).get(entry);
+    const cut = rows === undefined ? undefined : cutEntry(rows, levels(), foldsValueOf(was), foldsValueOf(now));
+    byEntry.set(entry, { was, now, cut });
+    return cut;
+}
+
+/**
+ * An entry's rows made ahead under other folds, cut to the folds now (#1847): where they are in the window's layout and
+ * every step of the cells since they were made is kept, as a piece that holds must be ({@link aheadHolds}).
+ *
+ * @param piece - The rows made ahead
+ * @param entry - Their entry, by its key
+ * @param folds - The folds now
+ * @param lead - The lead now
+ * @param blocks - How many blocks the window holds
+ * @param levels - The series beneath the top, as the seam says how the walk makes each
+ * @returns The rows cut; `undefined` where the walk makes the entry, or they may not be taken
+ */
+function aheadCut(piece: NestedAhead, entry: string, folds: PlanFolds, lead: PlanNestedLead, blocks: number, levels: () => PlanNestedLevels): EntryCut | undefined {
+    return piece.blocks.length === blocks && lead.since(piece.stamp) !== undefined ? entryCutOf(piece.blocks, entry, piece.folds, folds, levels) : undefined;
+}
+
+/**
+ * A window's blocks with some entries' rows cut (#1847): of each, the rows the cut keeps standing where they stood, the
+ * rest gone; every other row as it was — a block a new object only where a row of it went, and the very array where
+ * none did.
+ *
+ * @param blocks - The window's blocks
+ * @param cuts - Each entry cut: its rows held, block by block, and those the cut keeps
+ * @returns The blocks
+ */
+function cutBlocks(blocks: readonly PlanWireBlock[], cuts: Iterable<{ readonly held: EntryRows; readonly kept: EntryRows }>): readonly PlanWireBlock[] {
+    const gone = new Set<PlanWireRow>();
+    for (const { held, kept } of cuts) {
+        held.forEach((rows, b) => {
+            const keep = kept[b]!;
+            if (keep.length === rows.length) return;
+            const stays = new Set(keep);
+            for (const row of rows) if (!stays.has(row)) gone.add(row);
+        });
+    }
+    if (gone.size === 0) return blocks;
+    return blocks.map((block) => (block.rows.some((row) => gone.has(row)) ? { ...block, rows: block.rows.filter((row) => !gone.has(row)) } : block));
+}
+
+/** How many rows some blocks hold. */
+const rowsIn = (blocks: readonly PlanWireBlock[]): number => blocks.reduce((n, block) => n + block.rows.length, 0);
+
+/**
+ * The entries of a window made under the folds whose rows the folds moved (#1847): of each row toggled, folded or
+ * opened since — a toggle added, removed or changed — that the window holds, the entry it stands in; and of each path
+ * the walk steps beneath, or stepped beneath, the entry it stands in where the window holds it. A toggle naming no row
+ * of the window moves nothing here. So of any rows made under the folds: a window's, or an entry's made ahead.
+ *
+ * @param blocks - The rows, as they were made under `was`
+ * @param entries - Their entries, by their keys: only these are named
+ * @param was - The folds they were made under
+ * @param now - The folds now
+ * @returns The entries, by their keys
+ */
+function foldedEntries(blocks: readonly PlanWireBlock[], entries: ReadonlySet<string>, was: PlanFolds, now: PlanFolds): ReadonlySet<string> {
+    const out = new Set<string>();
+    if (!Object.is(was.overrides, now.overrides)) {
+        for (const key of new Set([...was.overrides.keys(), ...now.overrides.keys()])) {
+            if (was.overrides.get(key) === now.overrides.get(key)) continue;
+            const id = rowIdOfKey(key);
+            const entry = id?.type === "entry" ? id.value.path[0] : undefined;
+            if (id === undefined || entry === undefined || out.has(entry) || !entries.has(entry)) continue;
+            if (blocks.some((block) => block.rows.some((row) => rowIdEqual(row.id, id)))) out.add(entry);
+        }
+    }
+    for (const [from, to] of [[was.through, now.through], [now.through, was.through]] as const) {
+        for (const [text, path] of from) if (!to.has(text) && path[0] !== undefined && entries.has(path[0])) out.add(path[0]);
+    }
+    return out;
+}
+
+/**
+ * Of some entries whose rows were made under one set of folds, those whose rows the folds now make otherwise (#1847):
+ * every one where what Collapse all or Expand all left standing moved, else those a fold moved ({@link foldedEntries}).
+ *
+ * @param blocks - The rows, as they were made under `was`
+ * @param entries - Their entries, by their keys
+ * @param was - The folds they were made under
+ * @param now - The folds now
+ * @returns The entries, by their keys
+ */
+function staleEntries(blocks: readonly PlanWireBlock[], entries: ReadonlySet<string>, was: PlanFolds, now: PlanFolds): ReadonlySet<string> {
+    if (was === now || entries.size === 0) return NONE_HELD;
+    if (was.standing !== now.standing) return entries;
+    return foldedEntries(blocks, entries, was, now);
+}
+
+/** The entries a window holds, by their keys — the first key of each row's path — in its order, worked out once a window. */
+function entriesHeld(kept: NestedKept): ReadonlySet<string> {
+    return kept.entries ??= new Set(kept.blocks.flatMap((block) => block.rows.flatMap((row) => (row.id.type === "entry" && row.id.value.path.length > 0
+        ? [row.id.value.path[0]!] : []))));
+}
+
+/**
+ * Whether an entry's rows made ahead are still what the seam makes of it now (#1847): made under what Collapse all or
+ * Expand all left standing now, no fold of a row of it moved since, in the window's layout — and every step of the
+ * cells since they were made kept, so what moved since is made again over them with the window's own.
+ *
+ * @param piece - The rows made ahead
+ * @param entry - Their entry, by its key
+ * @param folds - The folds now
+ * @param lead - The lead now
+ * @param blocks - How many blocks the window holds
+ * @returns Whether they may be taken as they are
+ */
+function aheadHolds(piece: NestedAhead, entry: string, folds: PlanFolds, lead: PlanNestedLead, blocks: number): boolean {
+    return piece.blocks.length === blocks && lead.since(piece.stamp) !== undefined
+        && staleEntries(piece.blocks, new Set([entry]), piece.folds, folds).size === 0;
+}
+
+/**
+ * About how many rows an entry makes, by what the entries made ahead of a window made (#1847): what a slice made ahead
+ * asks for as many entries of as come to the rows it is to make.
+ *
+ * @param ahead - The rows made ahead, by their entries
+ * @returns The rows an entry made, on average; `undefined` where none was made ahead
+ */
+function rowsAnEntry(ahead: ReadonlyMap<string, NestedAhead>): number | undefined {
+    let rows = 0;
+    let entries = 0;
+    for (const piece of new Set(ahead.values())) {
+        rows += rowsIn(piece.blocks);
+        entries += piece.entries.size;
+    }
+    return entries === 0 ? undefined : rows / entries;
+}
+
+/**
+ * The rows made ahead that a graft takes (#1847): each making once, as it was made where every entry of it is taken,
+ * else holding the rows of those taken alone — and the makings as made, which the graft says it took rows from.
+ *
+ * @param pieces - What is taken, by the entries taken
+ * @returns The rows, a window's blocks a making; and the makings
+ */
+function takenAhead(pieces: ReadonlyMap<string, NestedAhead>): { readonly parts: readonly (readonly PlanWireBlock[])[]; readonly made: readonly (readonly PlanWireBlock[])[] } {
+    const parts: (readonly PlanWireBlock[])[] = [];
+    const made: (readonly PlanWireBlock[])[] = [];
+    for (const piece of new Set(pieces.values())) {
+        made.push(piece.blocks);
+        const whole = [...piece.entries].every((entry) => Object.is(pieces.get(entry), piece));
+        parts.push(whole ? piece.blocks : piece.blocks.map((block) => ({
+            ...block,
+            rows: block.rows.filter((row) => {
+                const entry = entryOfRow(row);
+                return entry !== undefined && Object.is(pieces.get(entry), piece);
+            }),
+        })));
+    }
+    return { parts, made };
+}
+
+/**
+ * The rows of entries made apart as one (#1847): each block's rows of each in turn, every one in the window's layout —
+ * what {@link nestedGrafted} puts where each entry's rows stood, by their entry.
+ *
+ * @param layout - The window's blocks
+ * @param made - Each making's blocks, as many as the window's
+ * @returns The blocks
+ */
+function mergedBlocks(layout: readonly PlanWireBlock[], made: readonly (readonly PlanWireBlock[])[]): readonly PlanWireBlock[] {
+    if (made.length === 1) return made[0]!;
+    return layout.map((block, b) => ({ ...block, rows: made.flatMap((blocks) => blocks[b]!.rows) }));
 }
 
 /**
@@ -1824,17 +2229,79 @@ export function setNestedPagedProbe(fn: ((paged: PlanNestedPaged) => void) | und
  * ({@link useDrawnSeam}, #1865): a series' function that moved — a `match` over a value the page's block read — makes
  * each window again, and a page evaluated again over the same values makes none.
  *
+ * Over lean rows whose series make their rows a level at a time (the seam's
+ * `lazy`, #1847), and while the canvas draws its wide layout, a window holds
+ * the rows that show and the rows directly beneath them, made under the page's
+ * folds as the controller holds them ({@link PlanFolds}, read as the window is
+ * asked: a fold moved in an action's batch is seen by the windows that batch
+ * reads again), each window kept with the folds it was made under, and the
+ * folds' version named in the revision. Asked again under the same of
+ * everything else, each entry the folds moved — a row toggled that it holds, a
+ * path the walk steps beneath, or what Collapse all, Expand all or a number of
+ * open levels left standing anew — stands under them now. Where the rows it
+ * holds of the entry hold every row the walk makes under them, they are cut
+ * to them by the walk's own rule (e3-ui's `planNestedCut`, over what the seam
+ * says of each series, `lazy.levels`): the very rows, in their order, the rest
+ * gone, none made — so a level folded or Collapse all over rows held makes no
+ * row. Else the entry's rows are made again alone, put where theirs stood
+ * ({@link nestedGrafted}). Every other entry's rows are the objects they were
+ * — a cut or a graft, which is no refill: rows change places, so it is said to
+ * the event kinds' join as a graft (`noteGrafted`), which takes each row it
+ * joined already, of the window or of what was made ahead, as it joined it and
+ * joins the rest — and then what the cells moved since is made again as above;
+ * where nothing moved, the window is kept as it is, its rows' index not worked
+ * out for it. Where no entry cuts and the rows of every one are to be made,
+ * the window is made whole.
+ *
+ * A window what stands anew has yet to open ({@link PlanFolds}' `waiting`) is
+ * an entry at a time: handed on mixed — each entry the folds name opened
+ * standing under the folds now, every other as it was made, under the folds
+ * kept with the window — until the folds no longer name the window, when every
+ * entry is made under them and it is handed on whole. Asked what it holds with
+ * no rows to make (`ahead`), it says the entries whose rows held, or made ahead,
+ * cut to the folds now, making none: the page opens those at once, and lands at
+ * once a window every entry of which stands so. An entry it opened that the
+ * page opens no more — what stands moved again — stands under the folds now
+ * where its rows cut to them, else back under the window's where they cut to
+ * those, else is made under the folds now. Between, the page
+ * has the wrapper make ahead the rows of entries not yet opened (`ahead`), a
+ * slice at a time — one call of the seam a slice, as many entries together as
+ * come to about the rows asked for by what the window's entries made ahead came
+ * to, since each call reads the window and orders its every entry whatever it
+ * makes — kept beside the window and handed on by nothing, so no revision moves
+ * for them, and handed back to the layers over it, which do to them what they do
+ * to a window's rows; an entry opened, or the window, takes them as they are,
+ * and the seam makes only the rest. What was made ahead is taken only
+ * where it is still what the folds now make — what Collapse all or Expand all
+ * left standing the same, no fold it holds a row of moved since — and its
+ * read's steps are kept, so what the cells moved since it was made is made
+ * again over it with the window's own, from the older stamp of the two; and it
+ * goes with the window wherever the window is made again from nothing. A
+ * window still waiting that is made again from nothing — the source moved under
+ * it, or a step not kept — is made under the folds kept with it, and its
+ * entries opened under the folds now, never whole.
+ * What is known to differ from a whole build, and holds: a window let go by
+ * the paging driver keeps the heights of the rows it held, so after Expand all a
+ * band standing for it is as tall as it was until it is read again; a row's
+ * problems (another axis's instants, a repeated id) are found once the row above
+ * it is first opened; and the phone's cards, which walk every row a group nests,
+ * ask the seam's `rows`, as before — a change between the two layouts makes a
+ * window whole again.
+ *
  * @param value - The latest root: its seam draws the windows
  * @param data - Its data-stable twin
  * @param lead - What the reader read; `undefined` before it first lands, or for a root reading no nested series index
  * @param drafted - The session's drafted rows, whole, by id, and their version: each draws in its lean row's place
  * @param readWhole - Rows read whole for the link ends the cells do not hold, by id: each draws whole in its lean
  *   row's place, its runs where their times put them — a drafted row before it
+ * @param folds - What the windows of lean rows are made under, read as a window is asked (the controller's
+ *   {@link PlanFolds}); none, every row is made
  * @returns The two roots the canvas draws
  */
 export function usePlanNestedRoot(value: PlanRootValue, data: PlanRootValue, lead: PlanNestedLead | undefined,
     drafted: { readonly drafts: ReadonlyMap<string, Uint8Array>; readonly version: number } = NOTHING_DRAFTED,
-    readWhole: ReadonlyMap<string, Uint8Array> = NO_ROWS_WHOLE): { value: PlanRootValue; data: PlanRootValue } {
+    readWhole: ReadonlyMap<string, Uint8Array> = NO_ROWS_WHOLE,
+    folds?: () => PlanFolds): { value: PlanRootValue; data: PlanRootValue } {
     // The latest root's seam, held while it is the same by East's equivalence (#1865): a series' function that moved
     // is drawn with, and one evaluated again with nothing moved makes no window again.
     const { seam, count: seams } = useDrawnSeam(value.nested.type === "some" ? value.nested.value : undefined);
@@ -1845,11 +2312,12 @@ export function usePlanNestedRoot(value: PlanRootValue, data: PlanRootValue, lea
     // A pick's series switched on or off names it too: the window function reads which are on as it draws a window.
     const pick = data.pick.type === "some" ? data.pick.value.key : undefined;
     const picked = useSliceReactivity(pick);
-    const wrapped = usePagedWrapper(paged, { lead, seam, seams, rows, version: drafted.version, whole, picked, pick }, (_source, latest) => {
+    const wrapped = usePagedWrapper(paged, { lead, seam, seams, rows, version: drafted.version, whole, picked, pick, folds }, (_source, latest) => {
         // Each window made, by its offset and size, the one asked last at the end: dropped with the wrapper.
         const kept = new Map<string, NestedKept>();
-        // Whether a refill that threw has been said: once a wrapper, however many windows it throws for.
+        // Whether a refill that threw has been said: once a wrapper, however many windows it throws for — and a graft's.
         let saidThrown = false;
+        let saidGraftThrown = false;
         // The windows the reader says it holds, by their offsets: kept while it names them.
         let reading = NONE_HELD;
         const keep = (at: string, window: NestedKept): void => {
@@ -1857,49 +2325,239 @@ export function usePlanNestedRoot(value: PlanRootValue, data: PlanRootValue, lea
             kept.set(at, window);
             trimKept(kept, reading, NESTED_WINDOWS_KEPT);
         };
+        // The folds as the seam's `lazy` takes them, made once a version (#1847).
+        let foldsMade: { readonly of: PlanFolds; readonly value: PlanNestedFoldsValue } | undefined;
+        /** The seam's `lazy` and the folds its rows are made under now, where it makes them so: the seam has it, the wide
+         *  layout draws, and no test asks for every row (#1847). */
+        const underFolds = (l: ReturnType<typeof latest>) => {
+            if (l.seam === undefined || l.seam.lazy.type !== "some" || everyRow) return undefined;
+            const now = l.folds?.();
+            if (now === undefined || !now.wide) return undefined;
+            if (foldsMade?.of !== now) foldsMade = { of: now, value: foldsValueOf(now) };
+            return { lazy: l.seam.lazy.value, folds: now, value: foldsMade.value };
+        };
+        type Lazy = NonNullable<ReturnType<typeof underFolds>>;
+        /** What a window is made under now: what it was made under must be the same for it to be patched. */
+        const underOf = (l: ReturnType<typeof latest>, seam: PlanNestedValue, lazy: boolean): NestedUnder => {
+            const r = l.src?.revision?.();
+            return {
+                seam, src: l.src, revision: r?.type === "some" ? r.value : undefined, query: l.src?.query?.(), version: l.version,
+                rows: l.rows, whole: l.whole, picked: l.pick === undefined ? 0 : getStore().getKeyVersion(l.pick), lazy,
+            };
+        };
+        /**
+         * A window Expand all has yet to open, as it stands to be opened further (#1847): as it is — an entry it opened that
+         * the page opens no more among it, its rows cut or made again as the page asks — or, the source moved under it or a
+         * step of the cells since it was made not kept, made again from nothing under the folds kept with it, nothing opened
+         * and nothing made ahead.
+         */
+        const waitingFrom = (held: NestedKept, base: PlanFolds, under: NestedUnder, lead: PlanNestedLead,
+            l: ReturnType<typeof latest>, lazy: Lazy, offset: bigint, limit: bigint): NestedKept | undefined => {
+            if (sameUnder(held.under, under) && lead.since(held.stamp) !== undefined) return held;
+            const read = lazy.lazy.rows(offset, limit, lead.cells, l.rows, lead.shading, foldsValueOf(base), EVERY_ENTRY);
+            if (read.type !== "some") return undefined;
+            return { under, stamp: lead.stamp, blocks: read.value, offset: held.offset, index: undefined, folds: base, entries: undefined, open: undefined, ahead: NOTHING_AHEAD };
+        };
         return {
             page: (offset, limit) => {
                 const l = latest();
                 if (l.seam === undefined || l.lead === undefined) return none;
                 const now = l.lead;
                 const nested = l.seam;
-                const handed = (how: PlanNestedPagedHow, built: number, blocks: readonly PlanWireBlock[]) => {
-                    pagedProbe?.({ offset, limit, how, built, blocks, seam: nested, lead: now, rows: l.rows });
+                const lazy = underFolds(l);
+                // A window handed on while it waits for Expand all to open it (#1847): the folds it was made under, the
+                // entries opened under the folds now, and its entries in its order.
+                let mixed: { readonly under: PlanFolds; readonly opened: ReadonlySet<string>; readonly order: ReadonlySet<string> } | undefined;
+                const handed = (how: PlanNestedPagedHow, built: number, blocks: readonly PlanWireBlock[], grafted: readonly string[] = NO_ENTRIES,
+                    cut: readonly string[] = NO_ENTRIES, walked: readonly string[] = NO_ENTRIES) => {
+                    pagedProbe?.({
+                        offset, limit, how, built, blocks, seam: nested, lead: now, rows: l.rows, grafted, made: walked, cut,
+                        folds: mixed !== undefined ? foldsValueOf(mixed.under) : lazy?.value, waiting: mixed !== undefined,
+                        opened: mixed === undefined ? NO_ENTRIES : [...mixed.order].filter((entry) => mixed!.opened.has(entry)), now: lazy?.value,
+                    });
                     // A window of lean rows carries no entry: none of them is a row whole, and an edit reads its row whole by key.
                     return some({ rows: blocks as PlanWireBlock[], entries: [] });
                 };
+                // The whole window: every row, or those that stand under the folds.
+                const build = () => (lazy === undefined ? nested.rows(offset, limit, now.cells, l.rows, now.shading)
+                    : lazy.lazy.rows(offset, limit, now.cells, l.rows, now.shading, lazy.value, EVERY_ENTRY));
                 const made = (): ReturnType<NestedSource["page"]> => {
-                    const read = nested.rows(offset, limit, now.cells, l.rows, now.shading);
+                    const read = build();
                     if (read.type !== "some") return none;
-                    return handed("whole", read.value.reduce((n, block) => n + block.rows.length, 0), read.value);
+                    return handed("whole", rowsIn(read.value), read.value);
                 };
                 // A seam whose series cannot make their rows alone makes each window whole, as ever.
                 if (nested.refill.type !== "some") return made();
                 const place = printInteger(offset);
                 const at = `${place}\u0000${printInteger(limit)}`;
-                const r = l.src?.revision?.();
-                const under: NestedUnder = {
-                    seam: nested, src: l.src, revision: r?.type === "some" ? r.value : undefined, query: l.src?.query?.(), version: l.version,
-                    rows: l.rows, whole: l.whole, picked: l.pick === undefined ? 0 : getStore().getKeyVersion(l.pick),
-                };
+                const under = underOf(l, nested, lazy !== undefined);
                 const madeWhole = (): ReturnType<NestedSource["page"]> => {
-                    const read = nested.rows(offset, limit, now.cells, l.rows, now.shading);
+                    mixed = undefined;
+                    const read = build();
                     if (read.type !== "some") return none;
-                    keep(at, { under, stamp: now.stamp, blocks: read.value, offset: place, index: undefined });
-                    return handed("whole", read.value.reduce((n, block) => n + block.rows.length, 0), read.value);
+                    keep(at, { under, stamp: now.stamp, blocks: read.value, offset: place, index: undefined, folds: lazy?.folds, entries: undefined, open: undefined, ahead: NOTHING_AHEAD });
+                    return handed("whole", rowsIn(read.value), read.value);
                 };
-                const held = kept.get(at);
-                if (held === undefined || !sameUnder(held.under, under)) return madeWhole();
+                let held = kept.get(at);
+                if (held === undefined) return madeWhole();
+                // Expand all opening the windows an entry at a time (#1847): the entries the page opened of this one while it
+                // waits — made under folds of which Collapse all or Expand all left another standing, or returning to its
+                // base standing while some entries were already opened or moved by overrides.
+                const base = held.folds;
+                const waitingFor = lazy !== undefined && base !== undefined ? lazy.folds.waiting.get(Number(offset)) : undefined;
+                const opening = waitingFor !== undefined
+                    && (base!.standing !== lazy!.folds.standing || held.open !== undefined
+                        || staleEntries(held.blocks, entriesHeld(held), base!, lazy!.folds).size > 0)
+                    ? waitingFor : undefined;
+                if (lazy !== undefined && base !== undefined && opening !== undefined) {
+                    const from = waitingFrom(held, base, under, now, l, lazy, offset, limit);
+                    if (from === undefined) return none;
+                    held = from;
+                } else if (!sameUnder(held.under, under) || now.since(held.stamp) === undefined) return madeWhole();
+                // The folds it was made under moved (#1847): a row toggled, a path stepped beneath, or Collapse all, Expand
+                // all or a number of open levels left standing anew. Each entry they moved stands under them now: its rows
+                // held cut to them where those hold every row they stand — the very rows, none made again — else what was
+                // made ahead of it under them taken, or what was made ahead under other folds cut, else its rows made again
+                // alone, with the cells as they stand; what moved in the cells since then made again over them all. A window
+                // still waiting stands so only the entries the page opened — those whose rows held cut to the folds now among
+                // them, which `ahead` says — and those it opened before; one that waits no more, every entry.
+                let grafted = NO_ENTRIES;
+                let cut = NO_ENTRIES;
+                let walked = NO_ENTRIES;
+                let graftBuilt = 0;
+                let stamp = held.stamp;
+                if (lazy !== undefined && base !== undefined) {
+                    const window = held;
+                    const all = entriesHeld(window);
+                    const open = window.open;
+                    // The series beneath the top as the seam says it makes each: asked once, and only where rows are cut.
+                    let levels: PlanNestedLevels | undefined;
+                    const levelsNow = (): PlanNestedLevels => (levels ??= lazy.lazy.levels());
+                    // The folds each entry's rows in the window were made under: an entry opened, those it was opened under;
+                    // any other, the window's.
+                    const madeUnder = (entry: string): PlanFolds => (open?.entries.has(entry) === true ? open.folds : base);
+                    // An entry's rows in the window cut to the folds now — or to the window's — and its rows made ahead
+                    // under other folds cut to the folds now: none where the walk makes it.
+                    const cutHere = (entry: string, to: PlanFolds = lazy.folds): EntryCut | undefined => entryCutOf(window.blocks, entry, madeUnder(entry), to, levelsNow);
+                    const cutAhead = (entry: string): EntryCut | undefined => {
+                        const piece = window.ahead.get(entry);
+                        return piece === undefined ? undefined : aheadCut(piece, entry, lazy.folds, now, window.blocks.length, levelsNow);
+                    };
+                    // The entries that stand under the folds now: those the page opened. An entry opened before that the
+                    // page opens no more — what stands moved, and the opening started anew — stands under them where its
+                    // rows cut to them, none made; else, where they cut to the window's folds, it goes back under those,
+                    // to be opened as the entries never opened are — where the view shows it, or a slice made ahead —
+                    // and else it is made under the folds now.
+                    let target: ReadonlySet<string> = all;
+                    const back = new Map<string, EntryCut>();
+                    if (opening !== undefined) {
+                        const standing = new Set<string>();
+                        for (const entry of all) {
+                            if (opening.has(entry)) standing.add(entry);
+                            else if (open?.entries.has(entry) === true) {
+                                const down = cutHere(entry) === undefined ? cutHere(entry, base) : undefined;
+                                if (down !== undefined) back.set(entry, down);
+                                else standing.add(entry);
+                            }
+                        }
+                        target = standing;
+                    }
+                    // Each entry's rows stand as they were made: an entry opened under the folds it was opened under, the rest
+                    // under the window's.
+                    const need = new Set<string>();
+                    if (open !== undefined || base !== lazy.folds) {
+                        const openStale = open === undefined ? NONE_HELD : staleEntries(window.blocks, open.entries, open.folds, lazy.folds);
+                        const rest = open === undefined ? target : new Set([...target].filter((entry) => !open.entries.has(entry)));
+                        const restStale = staleEntries(window.blocks, rest, base, lazy.folds);
+                        for (const entry of target) if (open?.entries.has(entry) === true ? openStale.has(entry) : restStale.has(entry)) need.add(entry);
+                    }
+                    let ahead = window.ahead;
+                    if (need.size > 0 || back.size > 0) {
+                        // Each entry's rows held cut where they hold every row the folds now stand, the window's own first;
+                        // what was made ahead under them and still holds taken as it is; the seam makes only the rest.
+                        const here = new Map<string, EntryCut>();
+                        const pieces = new Map<string, NestedAhead>();
+                        const trimmed = new Map<string, { readonly piece: NestedAhead; readonly cut: EntryCut }>();
+                        const left: string[] = [];
+                        for (const entry of need) {
+                            const own = cutHere(entry);
+                            if (own !== undefined) {
+                                here.set(entry, own);
+                                continue;
+                            }
+                            const piece = window.ahead.get(entry);
+                            if (piece !== undefined && aheadHolds(piece, entry, lazy.folds, now, window.blocks.length)) {
+                                pieces.set(entry, piece);
+                                continue;
+                            }
+                            const there = cutAhead(entry);
+                            if (piece !== undefined && there !== undefined) trimmed.set(entry, { piece, cut: there });
+                            else left.push(entry);
+                        }
+                        if (opening === undefined && here.size === 0 && pieces.size === 0 && trimmed.size === 0 && need.size === all.size) return madeWhole();
+                        // The window's own rows cut: those the folds stand where they stood, every other row as it was.
+                        const byEntry = rowsByEntry(window.blocks);
+                        let blocks = cutBlocks(window.blocks, [...here, ...back].map(([entry, kept]) => ({ held: byEntry.get(entry)!, kept: kept.rows })));
+                        const taken = takenAhead(pieces);
+                        if (pieces.size > 0 || trimmed.size > 0 || left.length > 0) {
+                            const parts = [...taken.parts];
+                            // What was made ahead under other folds, cut: each entry's rows the cut keeps, in the window's layout.
+                            if (trimmed.size > 0) parts.push(window.blocks.map((block, b) => ({ ...block, rows: [...trimmed.values()].flatMap(({ cut: kept }) => kept.rows[b]!) })));
+                            if (left.length > 0) {
+                                let read;
+                                try {
+                                    read = lazy.lazy.rows(offset, limit, now.cells, l.rows, now.shading, lazy.value, new SortedSet(left, compareString));
+                                } catch (error) {
+                                    // As a refill that throws: the whole build says it as it would have, and that the rows a fold
+                                    // moved were made whole instead is said once a wrapper, however many windows it throws for.
+                                    if (!saidGraftThrown) {
+                                        saidGraftThrown = true;
+                                        console.error("[Plan] the rows a fold moved could not be made again alone, so their window is made whole:", error);
+                                    }
+                                    return madeWhole();
+                                }
+                                if (read.type !== "some") return none;
+                                if (read.value.length !== window.blocks.length) return madeWhole();
+                                parts.push(read.value);
+                                graftBuilt = rowsIn(read.value);
+                            }
+                            const into = nestedGrafted(blocks, new Set([...pieces.keys(), ...trimmed.keys(), ...left]), mergedBlocks(window.blocks, parts));
+                            if (into === undefined) return madeWhole();
+                            blocks = into;
+                        }
+                        // Said to the event kinds' join: the rows it joined of the window, and of what was made ahead, are
+                        // taken as it joined them.
+                        if (blocks !== window.blocks) {
+                            noteGrafted(blocks, [window.blocks, ...taken.made, ...new Set([...trimmed.values()].map(({ piece }) => piece.blocks))]);
+                        }
+                        grafted = [...pieces.keys(), ...left];
+                        walked = left;
+                        cut = [...here.keys(), ...trimmed.keys(), ...back.keys()];
+                        // Rows made ahead at an earlier read: what the cells moved since the oldest is made again over all.
+                        for (const piece of [...pieces.values(), ...[...trimmed.values()].map(({ piece }) => piece)]) stamp = Math.min(stamp, piece.stamp);
+                        held = { ...window, blocks, index: blocks === window.blocks ? window.index : undefined };
+                    }
+                    if (opening !== undefined) {
+                        // Still waiting: the entries that stand under the folds now so, every other as the window was made,
+                        // and what was made ahead of one standing so goes.
+                        if (target.size > 0 && ahead.size > 0) ahead = new Map([...ahead].filter(([entry]) => !target.has(entry)));
+                        held = { ...held, open: target.size === 0 ? undefined : { entries: target, folds: lazy.folds }, ahead };
+                        mixed = { under: base, opened: target, order: all };
+                    } else held = { ...held, folds: lazy.folds, open: undefined, ahead: NOTHING_AHEAD };
+                }
+                const how = (other: PlanNestedPagedHow): PlanNestedPagedHow => (grafted.length > 0 ? "grafted" : cut.length > 0 ? "cut" : other);
                 // Every step from the read it was made at to this one, as the reader kept them: the leads between that the
                 // canvas was never handed among them.
-                const moved = now.since(held.stamp);
+                const moved = now.since(stamp);
                 if (moved === undefined) return madeWhole();
-                held.index ??= nestedWindowIndex(held.blocks);
-                const plan = nestedRefillPlan(held.index, moved);
+                // Nothing moved: kept as it is, its rows' index not worked out for it — that of a window a graft opened
+                // is its every row's, and a landing under Expand all would pay for it whole (#1847).
+                const index = movedNothing(moved) ? undefined : held.index ??= nestedWindowIndex(held.blocks);
+                const plan = index === undefined ? KEPT_AS_IT_IS : nestedRefillPlan(index, moved, lazy !== undefined);
                 if (plan.kind === "whole") return madeWhole();
-                if (plan.kind === "kept") {
-                    keep(at, { ...held, stamp: now.stamp });
-                    return handed("kept", 0, held.blocks);
+                if (plan.kind === "kept" || index === undefined) {
+                    keep(at, { ...held, under, stamp: now.stamp });
+                    return handed(how("kept"), graftBuilt, held.blocks, grafted, cut, walked);
                 }
                 let refilled;
                 try {
@@ -1914,11 +2572,11 @@ export function usePlanNestedRoot(value: PlanRootValue, data: PlanRootValue, lea
                     return madeWhole();
                 }
                 if (refilled.type !== "some") return none;
-                const patched = nestedPatched(held.blocks, held.index, plan, refilled.value);
+                const patched = nestedPatched(held.blocks, index, plan, refilled.value);
                 if (patched === undefined) return madeWhole();
                 if (patched.replaced.size > 0) noteRefilled(patched.blocks, held.blocks, patched.replaced);
-                keep(at, { under, stamp: now.stamp, blocks: patched.blocks, offset: place, index: held.index });
-                return handed("refilled", refilled.value.length, patched.blocks);
+                keep(at, { ...held, under, stamp: now.stamp, blocks: patched.blocks });
+                return handed(how("refilled"), graftBuilt + refilled.value.length, patched.blocks, grafted, cut, walked);
             },
             // What the reader holds now (#1712): those kept while it names them, the rest as many as the wrapper keeps beside
             // them — and said on to the source under it, where that one keeps what it made for each.
@@ -1927,12 +2585,116 @@ export function usePlanNestedRoot(value: PlanRootValue, data: PlanRootValue, lea
                 trimKept(kept, reading, NESTED_WINDOWS_KEPT);
                 latest().src?.retain?.(offsets);
             },
+            // The rows of entries of a window still waiting for Expand all made ahead under the folds now (#1847), as many
+            // entries together as come to about the rows asked for — by what its entries made ahead came to, one entry at
+            // first — kept beside the window and handed on by nothing: no revision moves for them, and the window is
+            // handed on as it was until the page opens those entries, or it. What it holds already made under the folds
+            // now — the entries opened, those whose rows held, the window's or made ahead, cut to them, and what was made
+            // ahead that still holds — is not made again. One call of the seam a slice: each call reads the window and
+            // orders its every entry, whatever it makes. No rows asked for makes none: what it holds is said alone.
+            ahead: (offset, limit, order, rows) => {
+                const l = latest();
+                if (l.seam === undefined || l.lead === undefined || l.seam.refill.type !== "some") return undefined;
+                const lazy = underFolds(l);
+                if (lazy === undefined) return undefined;
+                const now = l.lead;
+                const at = `${printInteger(offset)}\u0000${printInteger(limit)}`;
+                const held = kept.get(at);
+                const base = held?.folds;
+                if (held === undefined || base === undefined) return undefined;
+                const under = underOf(l, l.seam, true);
+                if (base.standing === lazy.folds.standing && held.open === undefined) {
+                    // Made under what the folds now leave standing: nothing is left to make ahead once the source holds
+                    // and no override or through path moved any entry.
+                    if (!sameUnder(held.under, under)) return undefined;
+                    const all = entriesHeld(held);
+                    if (staleEntries(held.blocks, all, base, lazy.folds).size === 0) return { made: all, rest: 0 };
+                }
+                let window: NestedKept | undefined;
+                try {
+                    window = waitingFrom(held, base, under, now, l, lazy, offset, limit);
+                } catch (error) {
+                    if (!saidGraftThrown) {
+                        saidGraftThrown = true;
+                        console.error("[Plan] the rows a fold moved could not be made again alone, so their window is made whole:", error);
+                    }
+                    return undefined;
+                }
+                if (window === undefined) return undefined;
+                const all = entriesHeld(window);
+                const shown = lazy.folds;
+                const lead = now;
+                let levels: PlanNestedLevels | undefined;
+                const levelsNow = (): PlanNestedLevels => (levels ??= lazy.lazy.levels());
+                // What it holds made under the folds now, none of it to make: the entries opened that no fold moved since,
+                // each entry whose rows in the window cut to them, and what was made ahead that still holds, or cuts to them.
+                const made = new Set<string>();
+                const ahead = new Map<string, NestedAhead>();
+                // Of those, what was made ahead under the folds now: what a slice is weighed by.
+                const holding = new Map<string, NestedAhead>();
+                try {
+                    const open = window.open;
+                    const stale = open === undefined ? NONE_HELD : staleEntries(window.blocks, open.entries, open.folds, shown);
+                    for (const entry of all) {
+                        const opened = open?.entries.has(entry) === true;
+                        if (opened && !stale.has(entry)) made.add(entry);
+                        else if (entryCutOf(window.blocks, entry, opened ? open!.folds : base, shown, levelsNow) !== undefined) made.add(entry);
+                    }
+                    for (const [entry, piece] of window.ahead) {
+                        if (made.has(entry) || !all.has(entry)) continue;
+                        if (aheadHolds(piece, entry, shown, lead, window.blocks.length)) holding.set(entry, piece);
+                        else if (aheadCut(piece, entry, shown, lead, window.blocks.length, levelsNow) === undefined) continue;
+                        ahead.set(entry, piece);
+                        made.add(entry);
+                    }
+                } catch (error) {
+                    if (!saidGraftThrown) {
+                        saidGraftThrown = true;
+                        console.error("[Plan] the rows a fold moved could not be made again alone, so their window is made whole:", error);
+                    }
+                    return undefined;
+                }
+                // The entries named first, in their order, then the window's others in its own: as many as come to about
+                // the slice's rows, one at least — none where no rows are asked for.
+                const asked = new Set(order.filter((entry) => all.has(entry)));
+                const queue = [...asked, ...[...all].filter((entry) => !asked.has(entry))].filter((entry) => !made.has(entry));
+                const each = rowsAnEntry(holding);
+                const slice = rows <= 0 ? NO_ENTRIES : queue.slice(0, each === undefined ? 1 : Math.max(1, Math.floor(rows / each)));
+                let blocks: readonly PlanWireBlock[] | undefined;
+                if (slice.length > 0) {
+                    let read;
+                    try {
+                        read = lazy.lazy.rows(offset, limit, now.cells, l.rows, now.shading, lazy.value, new SortedSet(slice, compareString));
+                    } catch (error) {
+                        if (!saidGraftThrown) {
+                            saidGraftThrown = true;
+                            console.error("[Plan] the rows a fold moved could not be made again alone, so their window is made whole:", error);
+                        }
+                        return undefined;
+                    }
+                    if (read.type === "some" && read.value.length === window.blocks.length) {
+                        const piece: NestedAhead = { blocks: read.value, entries: new Set(slice), folds: lazy.folds, stamp: now.stamp };
+                        for (const entry of slice) {
+                            ahead.set(entry, piece);
+                            made.add(entry);
+                        }
+                        blocks = read.value;
+                        aheadProbe?.({ offset, limit, entries: slice, built: rowsIn(read.value) });
+                    }
+                }
+                // Kept where it stood among the windows: nothing was asked of it.
+                kept.set(at, { ...window, ahead });
+                return { made, rest: all.size - made.size, blocks };
+            },
             // What was read moving is a new revision: the driver reads its windows again, the rows it holds standing in. So
-            // is a seam whose functions moved (#1865), as a source that derives its rows another way is (#809).
+            // is a seam whose functions moved (#1865), as a source that derives its rows another way is (#809) — and, made
+            // under the folds, the folds moving (#1847).
             revision: () => {
                 const l = latest();
                 const r = l.src?.revision?.() ?? none;
-                return some(`${r.type === "some" ? r.value : ""}#nested-${l.lead?.version ?? 0}-${l.version}-${l.whole}-${l.picked}-${l.seams}`);
+                const lazy = underFolds(l);
+                return some(`${r.type === "some" ? r.value : ""}#nested-${l.lead?.version ?? 0}-${l.version}-${l.whole}-${l.picked}-${l.seams}`
+                    + (lazy === undefined ? "" : `-folds-${lazy.folds.version}`));
             },
             refresh: ownRefresh(latest),
             // The snapshot of the rows themselves, which what is read of them leaves.

@@ -762,8 +762,31 @@ export function restUi(grain: PlanGrain, standing?: PlanStanding): SkeletonUi {
  * @returns The height, px
  */
 export function skeletonHeight(sk: WindowSkeleton, ui: SkeletonUi, dense: boolean, focus?: PlanFocusCtx): number {
-    const closed = new Array<boolean>(sk.keys.length).fill(false);
     let sum = 0;
+    eachDrawn(sk, ui, dense, focus, (px) => { sum += px; });
+    return sum;
+}
+
+/**
+ * How tall each row a skeleton's rows draw is under a UI state, in their order (#1847): the rows {@link skeletonHeight}
+ * sums, one by one — what says how many of them a view of so many pixels shows.
+ *
+ * @param sk - The rows' skeleton
+ * @param ui - The UI state
+ * @param dense - Whether the canvas is dense
+ * @param focus - An expand focus, when one is active
+ * @param from - Optional leading row index to start collecting heights from (earlier rows still update ancestor collapse state)
+ * @returns Each drawn row's height, px
+ */
+export function drawnHeights(sk: WindowSkeleton, ui: SkeletonUi, dense: boolean, focus?: PlanFocusCtx, from = 0): number[] {
+    const out: number[] = [];
+    eachDrawn(sk, ui, dense, focus, (px, i) => { if (i >= from) out.push(px); });
+    return out;
+}
+
+/** The visible-row walk over a skeleton: each row that draws, its height and index told in order. */
+function eachDrawn(sk: WindowSkeleton, ui: SkeletonUi, dense: boolean, focus: PlanFocusCtx | undefined, drawn: (px: number, i: number) => void): void {
+    const closed = new Array<boolean>(sk.keys.length).fill(false);
     for (let i = 0; i < sk.keys.length; i++) {
         const p = sk.parents[i]!;
         if ((p >= 0 && closed[p]) || sk.pinned[i]) {
@@ -774,10 +797,9 @@ export function skeletonHeight(sk: WindowSkeleton, ui: SkeletonUi, dense: boolea
         const f = sk.facts[i]!;
         const collapsed = ui.collapsed(key, sk.declared[i]!, sk.parent?.[i] === true, sk.depths?.[i] ?? 0)
             || (ui.grain === "group" && f.kind.t === "group" && sk.top[i]!);
-        sum += factsHeight(f, key, collapsed, dense, ui.chartsExpanded, focus?.kind === "expand" ? focus : undefined);
+        drawn(factsHeight(f, key, collapsed, dense, ui.chartsExpanded, focus?.kind === "expand" ? focus : undefined), i);
         if (collapsed) closed[i] = true;
     }
-    return sum;
 }
 
 /**

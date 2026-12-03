@@ -24,9 +24,9 @@ import { Box, Flex, Text } from '@chakra-ui/react';
 import { useQueryClient } from '@tanstack/react-query';
 import { ApiError, DatasetHashMismatchError, datasetFindKey, datasetGetPage } from '@elaraai/e3-api-client';
 import type { DatasetPage, RequestOptions } from '@elaraai/e3-api-client';
-import { none, some, variant, decodeBeast2For, type EastTypeValue } from '@elaraai/east';
+import { none, some, variant, decodeBeast2For, printFor, type EastTypeValue } from '@elaraai/east';
 import { ValueTree } from '@elaraai/east-ui';
-import { pruneRetainedPages } from '@elaraai/east-ui/internal';
+import { formatKeyLabel, pruneRetainedPages } from '@elaraai/east-ui/internal';
 import {
     EastChakraValueTree,
     useFormatters,
@@ -305,7 +305,8 @@ export const PagedDatasetPreview = memo(function PagedDatasetPreview({
         pagingDebug(`find ${queryTag}: found=${result.found} row=${result.row} count=${result.count}`);
         return result;
     }, [queryClient, apiUrl, repo, workspace, path, hash, pathParts, requestOptions]);
-    const onListRange = useCallback(async (row: number, limit: number): Promise<string[]> => {
+    const onListRange = useCallback(async (row: number, limit: number): Promise<Array<string | { row: number; label: string; text?: string }>> => {
+        if (keyType === null) return [];
         const reqOpts = requestOptions ?? { token: null };
         const page = await queryClient.fetchQuery({
             queryKey: ['datasetPage', apiUrl, repo, workspace, path, hash, `w${row}:${limit}`],
@@ -313,11 +314,12 @@ export const PagedDatasetPreview = memo(function PagedDatasetPreview({
             staleTime: Infinity,
         });
         const decoded = decodeBeast2For(type)(page.data);
-        const stringKeys = keyType !== null && keyType.type === 'String';
         const keys = type.type === 'Dict'
             ? [...(decoded as Map<unknown, unknown>).keys()]
             : [...(decoded as Set<unknown>).values()];
-        return keys.map((k) => (stringKeys ? k as string : ValueTree.keyLabel(keyType as never, k)));
+        if (keyType.type === 'String') return keys as string[];
+        const print = printFor(keyType);
+        return keys.map((k, i) => ({ row: row + i, label: formatKeyLabel(keyType, k), text: print(k) }));
     }, [queryClient, apiUrl, repo, workspace, path, hash, pathParts, requestOptions, type, keyType]);
     // A search the host controls: each find a request, so the text must hold
     // a moment first, as in the search box (#1120).

@@ -22,7 +22,7 @@
  * kept for the blocks patched from left as it was for them.
  */
 
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { renderHook } from "@testing-library/react";
 import { ArrayType, SortedMap, StringType, compareFor, equalFor, none, printFor, some, variant } from "@elaraai/east";
 import { Plan } from "@elaraai/e3-ui/internal";
@@ -31,8 +31,8 @@ import { entry } from "../row-id.test-utils.js";
 import type { PlanPagedSourceValue } from "../use-plan-paging.js";
 import { usePlanEventRoot, type PlanEventLead, type PlanEventPlacedValue, type PlanEventRows, type PlanEventSeamValue, type PlanLandingValue } from "./events.js";
 import { nestedMoved, type NestedReadDrawn, type PlanNestedShadingValue, type ReadBasis } from "./nested.js";
-import { NOTHING_MOVED, NestedMovedSteps, nestedPatched, nestedRefillPlan, nestedWindowIndex, type PlanNestedMoved } from "./nested-refill.js";
-import { noteRefilled, refilledFrom } from "./wrapped-source.js";
+import { NOTHING_MOVED, NestedMovedSteps, nestedGrafted, nestedPatched, nestedRefillPlan, nestedWindowIndex, type PlanNestedMoved } from "./nested-refill.js";
+import { graftedFrom, noteGrafted, noteRefilled, refilledFrom } from "./wrapped-source.js";
 
 const compareString = compareFor(StringType);
 const sameText = equalFor(StringType);
@@ -290,6 +290,26 @@ describe("what a window kept asks the seam's refill for (#1438)", () => {
         expect(nestedRefillPlan(index, moveOf([["h1", "l9"]]))).toEqual({ kind: "whole" });
     });
 
+    test("made under the folds (#1847), a moved path it holds no row at moves the rows it holds above it — a row beneath a folded row is not made — and its subtree likewise; none held above, nothing", () => {
+        // A step of P2's, which the window made no row of: P2 does not show.
+        const step = [["h1", "l1", "p2", "main", "print"]] as const;
+        expect(nestedRefillPlan(index, moveOf(step))).toEqual({ kind: "whole" });
+        const lazy = nestedRefillPlan(index, moveOf(step), true);
+        expect(askedOf(lazy)).toEqual({
+            halls: { [text("h1")]: true },
+            hall_table: { [text("h1")]: false },
+            lines: { [text("h1", "l1")]: true },
+            presses: { [text("h1", "l1", "p2")]: false },
+        });
+        expect(askedOf(nestedRefillPlan(index, moveOf([], step), true))).toEqual(askedOf(lazy));
+        // A line the window made no row of: its hall's rows alone.
+        expect(askedOf(nestedRefillPlan(index, moveOf([["h1", "l9"]]), true))).toEqual({ halls: { [text("h1")]: true }, hall_table: { [text("h1")]: false } });
+        // A path of another window's entry asks nothing, as ever.
+        expect(nestedRefillPlan(index, moveOf([["h9", "l1"]]), true)).toEqual({ kind: "kept" });
+        // A path it holds a row at: today's rule.
+        expect(nestedRefillPlan(index, moveOf([["h1", "l1", "p1"]]), true)).toEqual(nestedRefillPlan(index, moveOf([["h1", "l1", "p1"]])));
+    });
+
     test("a window holding a row no refill names — a section's, or a second row of one id — is made whole", () => {
         const section = [{ ...WINDOW[0]!, rows: [...WINDOW[0]!.rows, row(variant("section", { series: "s", path: [] }) as unknown as PlanRowId, "Section")] }];
         expect(nestedRefillPlan(nestedWindowIndex(section), moveOf([["h1"]]))).toEqual({ kind: "whole" });
@@ -341,6 +361,70 @@ describe("the rows a refill made, patched in (#1438)", () => {
         expect(asked([H1_ROW, L1_ROW, P1_ROW, P1_ROW])).toBeUndefined();
         expect(asked([H1_ROW, L1_ROW, { ...P1_ROW, parent: some(H1) }, T1_ROW])).toBeUndefined();
         expect(asked([H1_ROW, L1_ROW, P1_ROW, WINDOW[0]!.rows[5]!])).toBeUndefined();
+    });
+});
+
+describe("an entry's rows made again under the folds, grafted in (#1847)", () => {
+    const H1_ROW = WINDOW[0]!.rows[0]!;
+    const T1_ROW = WINDOW[1]!.rows[0]!;
+    const H2_ROW = WINDOW[0]!.rows[8]!;
+    const T2_ROW = WINDOW[1]!.rows[1]!;
+    /** The first hall's rows as a graft makes them, each a new object: P1 folded, its steps no longer made. */
+    const h1Folded = (): PlanWireBlock[] => [
+        { ...WINDOW[0]!, rows: WINDOW[0]!.rows.slice(0, 8).filter((_one, r) => r !== 3 && r !== 4).map((one) => ({ ...one })) },
+        { ...WINDOW[1]!, rows: [{ ...T1_ROW }] },
+    ] as PlanWireBlock[];
+    const H1 = new Set(["h1"]);
+
+    test("each entry's rows where its old rows stood; a row made as it was the very object it was; every other entry's rows and every block no row of which moved the objects they were", () => {
+        const made = h1Folded();
+        const grafted = nestedGrafted(WINDOW, H1, made)!;
+        expect(grafted).toBeDefined();
+        expect(idsOf(grafted[0]!.rows)).toEqual(idsOf([...WINDOW[0]!.rows.slice(0, 3), ...WINDOW[0]!.rows.slice(5)]));
+        // The rows equal to what they were are the objects they were — the second hall's untouched.
+        WINDOW[0]!.rows.forEach((one, r) => { if (r !== 3 && r !== 4) expect(grafted[0]!.rows).toContain(one); });
+        expect(grafted[0]!.rows[0]).toBe(H1_ROW);
+        expect(grafted[0]!.rows.at(-1)).toBe(H2_ROW);
+        // The tables' block: its row made as it was, so the very block.
+        expect(grafted[1]).toBe(WINDOW[1]);
+    });
+
+    test("a graft whose rows are all as they were gives the very blocks; one of the second entry alone moves its rows alone", () => {
+        const same = [{ ...WINDOW[0]!, rows: WINDOW[0]!.rows.slice(0, 8).map((one) => ({ ...one })) }, { ...WINDOW[1]!, rows: [{ ...T1_ROW }] }] as PlanWireBlock[];
+        expect(nestedGrafted(WINDOW, H1, same)).toBe(WINDOW);
+        const h2 = nestedGrafted(WINDOW, new Set(["h2"]), [{ ...WINDOW[0]!, rows: [relabelled(H2_ROW, "Hall 2 · open")] }, { ...WINDOW[1]!, rows: [T2_ROW] }] as PlanWireBlock[])!;
+        expect(h2[0]!.rows.slice(0, 8).every((one, r) => Object.is(one, WINDOW[0]!.rows[r]))).toBe(true);
+        expect(h2[0]!.rows[8]!.gutter.label).toBe("Hall 2 · open");
+        expect(h2[1]).toBe(WINDOW[1]);
+    });
+
+    test("another number of blocks, a row of an entry not asked for, or rows of an entry in a block that held none of it: refused, the window made whole", () => {
+        expect(nestedGrafted(WINDOW, H1, h1Folded().slice(0, 1))).toBeUndefined();
+        const stray = h1Folded();
+        expect(nestedGrafted(WINDOW, H1, [{ ...stray[0]!, rows: [...stray[0]!.rows, { ...H2_ROW }] }, stray[1]!] as PlanWireBlock[])).toBeUndefined();
+        const lone = [{ ...WINDOW[0]!, rows: [row(entry("halls", "h3"), "Hall 3")] }, { ...WINDOW[1]!, rows: [] }] as PlanWireBlock[];
+        expect(nestedGrafted(WINDOW, new Set(["h3"]), lone)).toBeUndefined();
+    });
+
+    test("an empty-string entry key adjacent to a non-entry row does not swallow the non-entry row (#1847 review finding 11)", () => {
+        const emptyRow = row(entry("halls", ""), "Blank");
+        const sectionRow = row(variant("section", { series: "sec", path: [] }) as unknown as PlanRowId, "Section");
+        const blocks = [{ fixed: false, parent: none, charts: none, rows: [emptyRow, sectionRow] }] as unknown as PlanWireBlock[];
+        const updated = relabelled(emptyRow, "Blank · updated");
+        const out = nestedGrafted(blocks, new Set([""]), [{ fixed: false, parent: none, charts: none, rows: [updated] }] as unknown as PlanWireBlock[])!;
+        expect(out).toBeDefined();
+        expect(out[0]!.rows).toEqual([updated, sectionRow]);
+    });
+
+    test("alternating noteRefilled and noteGrafted clears refilled links on grafted parts (#1847 review finding 10)", () => {
+        const b0 = WINDOW;
+        const b1 = [...WINDOW];
+        const b2 = [...WINDOW];
+        noteRefilled(b1, b0, new Map());
+        expect(refilledFrom(b1)?.from).toBe(b0);
+        noteGrafted(b2, [b1]);
+        expect(graftedFrom(b2)?.parts).toEqual([b1]);
+        expect(refilledFrom(b1)).toBeUndefined();
     });
 });
 
@@ -456,5 +540,32 @@ describe("the event kinds' join over a window patched (#1438)", () => {
         const joined = read();
         expect(given[given.length - 1]).toHaveLength(odd[0]!.rows.length + odd[1]!.rows.length);
         expect(joined).toEqual(rowByRow([])(odd, placedOn([["p1", "J-1"]]), new SortedMap([], compareString), [], false));
+    });
+
+    test("events ahead catches a throw in seam.place and returns undefined so opening degrades cleanly (#1847 review finding 2)", () => {
+        const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        try {
+            const src: PlanPagedSourceValue = {
+                id: "window-ahead-err",
+                page: () => some({ rows: WINDOW as PlanWireBlock[], entries: [] }),
+                total: () => some(40n),
+                seek: none,
+                revision: () => some("R1"),
+                refresh: () => null,
+                ahead: () => ({ made: new Set(["h1"]), rest: 0, blocks: WINDOW }),
+            };
+            const root = { rows: variant("pinned", src), links: [] } as unknown as PlanRootValue;
+            const events: PlanEventRows = {
+                seam: { placed: () => none, place: () => { throw new Error("boom"); } } as unknown as PlanEventSeamValue,
+                landings: LANDINGS,
+                paged: true,
+            };
+            const { result } = renderHook(() => usePlanEventRoot(root, root, leadAt(1, placedOn([])), events, []));
+            const wrapped = (result.current.data.rows as unknown as { value: PlanPagedSourceValue }).value;
+            expect(wrapped.ahead?.(0n, 200n, ["h1"], 100)).toBeUndefined();
+            expect(errors).toHaveBeenCalled();
+        } finally {
+            errors.mockRestore();
+        }
     });
 });

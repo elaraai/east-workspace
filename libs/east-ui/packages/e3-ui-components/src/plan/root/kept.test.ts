@@ -223,8 +223,9 @@ describe("over the nested series' wrapper, read by the event kinds' wrapper and 
             revision: () => some(record.revision), refresh: () => null,
         };
         // The nested wrapper makes each window's rows through the seam: what counts here is how often it is asked to. Its
-        // series make no row alone (`refill` none, #1438): each window is made whole, as ever.
-        const seam = { rows: (offset: bigint) => { made.push(Number(offset)); return some(BLOCKS); }, refill: none };
+        // series make no row alone (`refill` none, #1438), nor a level at a time (`lazy` none, #1847): each window is made
+        // whole, as ever.
+        const seam = { rows: (offset: bigint) => { made.push(Number(offset)); return some(BLOCKS); }, refill: none, lazy: none };
         const root = { rows: variant("pinned", src), links: [], nested: some(seam), pick: none } as unknown as PlanRootValue;
         const events: PlanEventRows = { seam: { placed: () => none, place: (blocks) => blocks }, landings: [], paged: true };
         const { result, rerender } = renderHook(({ cells, drafts, lead }) => {
@@ -298,7 +299,7 @@ describe("over the nested series' wrapper, read by the event kinds' wrapper and 
             id: "rows-held", page: () => some({ rows: BLOCKS, entries: [] }), total: () => some(4_000n), seek: none,
             revision: () => some("R1"), refresh: () => null,
         };
-        const seam = { rows: (offset: bigint) => { made.push(Number(offset)); return some(BLOCKS); }, refill: none };
+        const seam = { rows: (offset: bigint) => { made.push(Number(offset)); return some(BLOCKS); }, refill: none, lazy: none };
         const root = { rows: variant("pinned", src), links: [], nested: some(seam), pick: none } as unknown as PlanRootValue;
         const events: PlanEventRows = { seam: { placed: () => none, place: (blocks) => blocks }, landings: [], paged: true };
         const { result, rerender } = renderHook(({ cells, drafts, lead }) => {
@@ -344,13 +345,13 @@ describe("the nested series' wrapper keeps each window it made, to make only som
         stamp: 9_000 + version, since: (from: number) => STEPS.since(from, 9_000 + version),
     }) as unknown as PlanNestedLead;
     const drafted = { drafts: new Map<string, Uint8Array>(), version: 0 };
-    /** A source of rows, and a seam whose series make their rows alone: the windows it made whole listed. */
+    /** A source of rows, and a seam whose series make their rows alone — never a level at a time: the windows it made whole listed. */
     const nestedRootOf = (made: number[]) => {
         const src = {
             id: "rows-refilled", page: () => some({ rows: BLOCKS, entries: [] }), total: () => some(8_000n), seek: none,
             revision: () => some("R1"), refresh: () => null,
         };
-        const seam = { rows: (offset: bigint) => { made.push(Number(offset)); return some(BLOCKS); }, refill: some(() => some([])) };
+        const seam = { rows: (offset: bigint) => { made.push(Number(offset)); return some(BLOCKS); }, refill: some(() => some([])), lazy: none };
         return { rows: variant("pinned", src), links: [], nested: some(seam), pick: none } as unknown as PlanRootValue;
     };
     const windows = (from: number, count: number) => Array.from({ length: count }, (_x, i) => BigInt((from + i) * 200));

@@ -18,13 +18,14 @@
 
 import { describe, test, expect } from "vitest";
 import { renderHook, waitFor } from "@testing-library/react";
-import { East, SortedMap, StringType, compareFor, none, printFor, variant, type ValueTypeOf } from "@elaraai/east";
+import { East, IntegerType, SortedMap, StringType, StructType, compareFor, none, printFor, toEastTypeValue, variant, type ValueTypeOf } from "@elaraai/east";
 import { RecordSliceWhereType, bindRecord, type RecordSliceBindType } from "@elaraai/east-ui/internal";
 import { formatters, getRegisteredPlatformImplementations } from "@elaraai/east-ui-components";
 import { Data } from "@elaraai/e3-ui/internal";
 import * as ex from "@elaraai/e3-ui/examples/schematic/schematic";
 import { act, e3Harness, settle } from "../e3-web-mount.test-utils.js";
 import { askHiding, hiddenOf, useSourceHidden, type RowHidden } from "../shared/schedule/hidden.js";
+import { kindKeys } from "../shared/schedule/kind-keys.js";
 import { foundLine, foundMark, type FoundItem } from "./find.js";
 import { schematicMessages, type SchematicWords } from "./messages.js";
 
@@ -108,5 +109,14 @@ describe("foundLine", () => {
         const a03 = item("A03", "A03", { hidden: await saidOfA03() });
         expect(foundLine(a03, undefined, words, false)).toBe("A03 · Rack · hidden by Owner: Harbour Labs — picking it clears that filter");
         expect(foundLine(a03, undefined, words, true)).toBe("A03 · Rack · dimmed by Owner: Harbour Labs — picking it clears that filter");
+    });
+
+    test("complex keys omit raw .east syntax when labelled, disambiguate on collision, and format cleanly when unnamed (#1903)", () => {
+        const Spot = StructType({ yard: StringType, no: IntegerType });
+        const spots = kindKeys(toEastTypeValue(Spot));
+        const k = printFor(Spot)({ yard: "North", no: 2n });
+        expect(foundLine(item(k, "Rack 7"), undefined, words, false, { keys: spots })).toBe("Rack 7 · Rack");
+        expect(foundLine(item(k, "Rack 7"), undefined, words, false, { keys: spots, collides: true })).toBe("Rack 7 · North, 2 · Rack");
+        expect(foundLine(item(k, ""), "layer", words, false, { keys: spots })).toBe("North, 2 · Rack · on a hidden layer");
     });
 });

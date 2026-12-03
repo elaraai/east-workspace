@@ -28,8 +28,9 @@ import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { faDownload } from '@fortawesome/free-solid-svg-icons';
 import { useQueryClient, keepPreviousData } from '@tanstack/react-query';
 import type { RequestOptions } from '@elaraai/e3-api-client';
-import { variant, some, none, compareFor, encodeBeast2For, parseFor, type EastTypeValue } from '@elaraai/east';
+import { variant, some, none, compareFor, encodeBeast2For, parseFor, printFor, type EastTypeValue } from '@elaraai/east';
 import { ValueTree } from '@elaraai/east-ui';
+import { formatKeyLabel } from '@elaraai/east-ui/internal';
 import {
     EastChakraValueTree,
     formatters,
@@ -261,11 +262,12 @@ export const DatasetPreview = memo(function DatasetPreview({
     // A search the host controls, over the keys shown inline: found at once,
     // the scan being local (#1120).
     useControlledKeySearch(search, inlineKeys === null ? null : keyType, onFindInline, setJumpRow, 0);
-    const onListInline = useCallback(async (row: number, limit: number): Promise<string[]> => {
+    const onListInline = useCallback(async (row: number, limit: number): Promise<Array<string | { row: number; label: string; text?: string }>> => {
         if (inlineKeys === null || keyType === null) return [];
-        const stringKeys = keyType.type === 'String';
-        return inlineKeys.slice(row, row + limit)
-            .map((k) => (stringKeys ? k as string : ValueTree.keyLabel(keyType as never, k)));
+        const slice = inlineKeys.slice(row, row + limit);
+        if (keyType.type === 'String') return slice as string[];
+        const print = printFor(keyType);
+        return slice.map((k, i) => ({ row: row + i, label: formatKeyLabel(keyType, k), text: print(k) }));
     }, [inlineKeys, keyType]);
 
     const treeValue = useMemo<ValueTreeValue | null>(() => {

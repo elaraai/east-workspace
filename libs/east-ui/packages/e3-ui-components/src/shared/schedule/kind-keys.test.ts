@@ -12,7 +12,7 @@
  */
 
 import { describe, expect, test } from "vitest";
-import { DateTimeType, IntegerType, RecursiveType, StringType, StructType, VariantType, equalFor, printFor, toEastTypeValue, variant, type ValueTypeOf } from "@elaraai/east";
+import { DateTimeType, IntegerType, NullType, OptionType, RecursiveType, StringType, StructType, VariantType, equalFor, none, printFor, some, toEastTypeValue, variant, type ValueTypeOf } from "@elaraai/east";
 import { keyEdited, kindKeys } from "./kind-keys.js";
 
 const SpotKey = StructType({ row: IntegerType, col: IntegerType });
@@ -96,5 +96,45 @@ describe("kindKeys", () => {
         expect(pathEqual(paths.keyOf(text) as ValueTypeOf<typeof PathKey>, motor)).toBe(true);
         expect(paths.readKey(text)).toBe(text);
         expect(paths.typed).toBe(false);
+    });
+
+    test("classifies scalar vs complex key types and formats human labels without altering canonical textOf (#1903)", () => {
+        const str = kindKeys(toEastTypeValue(StringType));
+        const int = kindKeys(toEastTypeValue(IntegerType));
+        const dt = kindKeys(toEastTypeValue(DateTimeType));
+        const spots = kindKeys(toEastTypeValue(SpotKey));
+        const racks = kindKeys(toEastTypeValue(RackKey));
+        const HallKey = VariantType({ finishing: NullType, hall: OptionType(StringType), shared: StringType });
+        const halls = kindKeys(toEastTypeValue(HallKey));
+        const paths = kindKeys(toEastTypeValue(PathKey));
+
+        expect([str.complex, int.complex, dt.complex]).toEqual([false, false, false]);
+        expect([spots.complex, racks.complex, halls.complex, paths.complex]).toEqual([true, true, true, true]);
+
+        expect([str.labelOf("H100"), str.labelOfText("H100")]).toEqual(["H100", "H100"]);
+        expect([int.labelOf(42n), int.labelOfText("42")]).toEqual(["42", "42"]);
+        const at = new Date("2026-11-07T06:00:00.000Z");
+        expect([dt.labelOf(at), dt.labelOfText(dt.textOf(at))]).toEqual(["2026-11-07 06:00", "2026-11-07 06:00"]);
+
+        expect([spots.labelOf({ row: 1n, col: 2n }), spots.labelOfText("(row=1, col=2)")]).toEqual(["1, 2", "1, 2"]);
+        expect([racks.labelOf(variant("wall", 3n)), racks.labelOfText(".wall 3")]).toEqual(["Wall: 3", "Wall: 3"]);
+        expect([
+            halls.labelOf(variant("finishing", null)),
+            halls.labelOf(variant("hall", none)),
+            halls.labelOf(variant("hall", some("H100"))),
+            halls.labelOf(variant("shared", "S1")),
+        ]).toEqual(["Finishing", "Hall", "Hall: H100", "Shared: S1"]);
+        expect([
+            halls.labelOfText(halls.textOf(variant("finishing", null))),
+            halls.labelOfText(halls.textOf(variant("hall", none))),
+            halls.labelOfText(halls.textOf(variant("hall", some("H100")))),
+            halls.labelOfText(halls.textOf(variant("shared", "S1"))),
+        ]).toEqual(["Finishing", "Hall", "Hall: H100", "Shared: S1"]);
+
+        const motor: ValueTypeOf<typeof PathKey> = variant("under", { part: "motor", parent: variant("top", "pump") });
+        expect(paths.labelOf(motor)).toBe("Under: motor, Top: pump");
+        expect(paths.labelOfText(paths.textOf(motor))).toBe("Under: motor, Top: pump");
+        // Unparsable placeholder text falls back verbatim.
+        expect(spots.labelOfText("placeholder-1")).toBe("placeholder-1");
     });
 });
