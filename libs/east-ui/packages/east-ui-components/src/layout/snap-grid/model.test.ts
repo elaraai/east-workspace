@@ -9,13 +9,15 @@
 
 import { expect, test } from "vitest";
 import {
-    dropAt, fitRow, heightAt, heldSpan, joinStops, landingOf, neighbourOf, newRowKey, placeTile, rowsOf, placeSlots, spanAt,
+    MAX_TILES, NO_RUNS, REACH_ROOM,
+    dropAt, fitRow, fullRow, heightAt, heldReach, heldSpan, joinStops, keptReach, landingOf, layoutRows, neighbourOf, newRowKey, placeTile,
+    reachAt, reachOf, roomsOf, rowsOf, placeSlots, spanAt,
     type SnapGridTile,
 } from "./model.js";
 
 /** kpi 12 · trend 8 + bars 4 · board 12 — the builder's resting page. */
-const tile = (key: string, row: string, span: number): SnapGridTile =>
-    ({ key, id: key, row, span, height: undefined, minHeight: undefined, label: key });
+const tile = (key: string, row: string, span: number, through?: string): SnapGridTile =>
+    ({ key, id: key, row, through, span, height: undefined, minHeight: undefined, label: key });
 const PAGE = [tile("kpi", "top", 12), tile("trend", "middle", 8), tile("bars", "middle", 4), tile("board", "bottom", 12)];
 
 test("rows take the order their keys first appear in, and keep their tiles' order", () => {
@@ -145,4 +147,177 @@ test("a phone's outline counts a moved tile's span free in its own row, and offe
     expect(own.map((s) => (s.drop.kind === "join" ? s.drop.pos : -1))).toEqual([0]);
     expect(own[0]?.narrows).toBeUndefined();
     expect(placeSlots(OUTLINE, 6, "d").filter((s) => s.drop.kind === "gap").map((s) => (s.drop.kind === "gap" ? s.drop.at : -1))).toEqual([0, 1]);
+});
+
+// ── Reaching down the grid (#1868) ──────────────────────────────────────────
+
+/** A small seeded generator: the same pages every run. */
+function seeded(seed: number): () => number {
+    let s = seed >>> 0;
+    return () => {
+        s = (s + 0x6d2b79f5) >>> 0;
+        let t = s;
+        t = Math.imul(t ^ (t >>> 15), t | 1);
+        t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+}
+
+/** A page of random rows, none of whose tiles reaches. */
+function randomPage(next: () => number): SnapGridTile[] {
+    const rows = 1 + Math.floor(next() * 5);
+    const tiles: SnapGridTile[] = [];
+    for (let r = 0; r < rows; r++) {
+        const count = 1 + Math.floor(next() * MAX_TILES);
+        for (let i = 0; i < count; i++) tiles.push(tile(`t${r}-${i}`, `r${r}`, 2 + Math.floor(next() * 11)));
+    }
+    return tiles;
+}
+
+test("a page where nothing reaches is laid out and edited as it always was: no run, a room of 12 a row, a span held to 12 less its row's others, a row full at six", () => {
+    const next = seeded(1868);
+    for (let page = 0; page < 200; page++) {
+        const tiles = randomPage(next);
+        const rows = rowsOf(tiles);
+        expect(layoutRows(tiles)).toBe(NO_RUNS);
+        expect(roomsOf(tiles)).toEqual(rows.map(() => 12));
+        expect([...reachOf(tiles)]).toEqual(tiles.map((t) => [t.key, rows.findIndex((r) => r.key === t.row)]));
+        for (const t of tiles) {
+            const asked = 1 + Math.floor(next() * 14);
+            const others = tiles.filter((o) => o.row === t.row && o.key !== t.key).reduce((sum, o) => sum + o.span, 0);
+            expect(heldSpan(tiles, t.key, asked)).toBe(Math.max(2, Math.min(12 - others, asked)));
+        }
+        rows.forEach((row, r) => expect(fullRow(rows, r)).toBe(row.tiles.length >= MAX_TILES));
+        // No gesture writes a reach where none was.
+        const moved = tiles[Math.floor(next() * tiles.length)]!;
+        for (const drop of [{ kind: "gap", at: 0 } as const, { kind: "join", row: rows.length - 1, pos: 0 } as const]) {
+            for (const write of placeTile(tiles, moved, drop).writes.values()) expect(write).not.toHaveProperty("through");
+        }
+    }
+});
+
+/** The issue's page: the open tickets down columns 1–3 through the trend row, the messages beside them, the response times under the messages. */
+const DESK = [tile("tickets", "detail", 3, "trend"), tile("messages", "detail", 9), tile("response", "trend", 9)];
+
+test("a list that reaches the row under it runs down columns 1–3 of both rows' lines, and the cells of both rows take columns 4–12", () => {
+    const layout = layoutRows(DESK);
+    expect(layout.runOf).toEqual([0, 0]);
+    const run = layout.runs[0]!;
+    expect([run.lines, run.rows.map((r) => [r.key, r.line, r.lines])]).toEqual([2, [["detail", 1, 1], ["trend", 2, 1]]]);
+    expect(Object.fromEntries(run.places)).toEqual({
+        tickets: { column: 1, columns: 3, line: 1, lines: 2, reaches: true, first: true },
+        messages: { column: 4, columns: 9, line: 1, lines: 1, reaches: false, first: false },
+        response: { column: 4, columns: 9, line: 2, lines: 1, reaches: false, first: true },
+    });
+    // Rows before and after the run are drawn alone.
+    const page = [tile("head", "head", 12), ...DESK, tile("foot", "foot", 12)];
+    expect(layoutRows(page).runOf).toEqual([undefined, 0, 0, undefined]);
+});
+
+test("a tile that reaches from the middle columns leaves the rows it reaches the stretches either side, and covers a continuation line its last row wraps onto", () => {
+    const page = [tile("a", "top", 3), tile("x", "top", 4, "bottom"), tile("b", "top", 5), tile("c", "bottom", 4), tile("d", "bottom", 4)];
+    const run = layoutRows(page).runs[0]!;
+    // c takes the first stretch of 4 the reach leaves — columns 8 to 11 — and d, short of room after it, a line of its own.
+    expect([run.places.get("c"), run.places.get("d")]).toEqual([
+        { column: 8, columns: 4, line: 2, lines: 1, reaches: false, first: true },
+        { column: 8, columns: 4, line: 3, lines: 1, reaches: false, first: false },
+    ]);
+    expect(run.places.get("x")).toEqual({ column: 4, columns: 4, line: 1, lines: 3, reaches: true, first: false });
+    expect(run.lines).toBe(3);
+});
+
+test("a tile wider than every stretch a reach leaves its row is drawn at the widest, its span kept", () => {
+    const run = layoutRows([tile("list", "top", 3, "bottom"), tile("table", "top", 9), tile("chart", "bottom", 12)]).runs[0]!;
+    expect(run.places.get("chart")).toEqual({ column: 4, columns: 9, line: 2, lines: 1, reaches: false, first: true });
+});
+
+test("a through that names its own row, a row before it or no row at all reaches nothing", () => {
+    for (const through of ["top", "nowhere", "before"]) {
+        const page = [tile("first", "before", 12), tile("list", "top", 3, through), tile("table", "top", 9), tile("chart", "bottom", 9)];
+        expect(layoutRows(page), through).toEqual(NO_RUNS);
+        expect(reachOf(page).get("list"), through).toBe(1);
+    }
+});
+
+test("reaches that overlap make one run; reaches that only touch make two", () => {
+    const overlapping = [tile("x", "a", 3, "b"), tile("p", "a", 9), tile("y", "b", 3, "c"), tile("q", "b", 6), tile("r", "c", 6)];
+    expect(layoutRows(overlapping).runOf).toEqual([0, 0, 0]);
+    const touching = [tile("x", "a", 3, "b"), tile("p", "a", 9), tile("q", "b", 9), tile("y", "c", 3, "d"), tile("r", "c", 9), tile("s", "d", 9)];
+    expect(layoutRows(touching).runOf).toEqual([0, 0, 1, 1]);
+});
+
+test("a row whose tiles all reach further has no line of its own: they are laid out first on the next row's", () => {
+    const run = layoutRows([tile("list", "top", 3, "bottom"), tile("chart", "bottom", 9)]).runs[0]!;
+    expect([run.lines, run.rows.map((r) => [r.key, r.line, r.lines])]).toEqual([1, [["top", 1, 0], ["bottom", 1, 1]]]);
+    expect([run.places.get("list"), run.places.get("chart")]).toEqual([
+        { column: 1, columns: 3, line: 1, lines: 1, reaches: true, first: true },
+        { column: 4, columns: 9, line: 1, lines: 1, reaches: false, first: true },
+    ]);
+});
+
+test("a row's room is 12 less what reaches into it: a span is held to it in every row a tile reaches, a joining tile fits it, and it is full when one more would not", () => {
+    expect(roomsOf(DESK)).toEqual([12, 9]);
+    // The list cannot widen past what the response times leave it, nor the response times past what the list leaves them.
+    expect([heldSpan(DESK, "tickets", 6), heldSpan(DESK, "response", 12), heldSpan(DESK, "messages", 12)]).toEqual([3, 9, 9]);
+    // A tile joining the response times' row fits in its 9: the joining tile keeps 9 − 9 = 0 < 3, so the two take 4 and 5.
+    const joining = tile("spark", "elsewhere", 6);
+    expect([...fitRow([tile("response", "trend", 9), joining], "spark", 9)]).toEqual([["response", 5], ["spark", 4]]);
+    const edit = placeTile([...DESK, joining], joining, { kind: "join", row: 1, pos: 1 });
+    expect([edit.writes.get("spark"), edit.writes.get("response")]).toEqual([{ row: "trend", span: 4 }, { span: 5 }]);
+    // Four 2-column tiles beside the list fill its 9 less one: a fifth has no room.
+    const crowded = [tile("list", "top", 3, "bottom"), tile("table", "top", 9), ...["a", "b", "c", "d"].map((k) => tile(k, "bottom", 2))];
+    expect([fullRow(rowsOf(crowded), 1), fullRow(rowsOf(crowded.slice(0, 5)), 1)]).toEqual([true, false]);
+    expect(landingOf(rowsOf(crowded), { kind: "join", row: 1, pos: 0 }, undefined).kind).toBe("full");
+});
+
+test("what reaches into a row and its own that reach past it hold at most 10 of its columns: past that, the last in reading order stops short, and a gesture is held short of it", () => {
+    const page = [tile("x", "a", 6, "c"), tile("p", "a", 6), tile("y", "b", 6, "c"), tile("q", "b", 6), tile("r", "c", 6)];
+    // Into row b: x, and y reaching past it — 12, past 10: y, the later, stops at its own row.
+    expect([reachOf(page).get("x"), reachOf(page).get("y")]).toEqual([2, 1]);
+    expect(REACH_ROOM).toBe(10);
+    // A gesture never cuts another's reach: one asked of y stops at its own row, x holding row b — and one asked of x,
+    // where y reaches past row b, stops at x's own.
+    expect(heldReach(page, "y", 2)).toBe(1);
+    const reachingPast = [tile("x", "a", 6), tile("p", "a", 6), tile("y", "b", 6, "c"), tile("q", "b", 6), tile("r", "c", 6)];
+    expect(heldReach(reachingPast, "x", 2)).toBe(0);
+    expect(heldReach(reachingPast.map((t) => ({ ...t, through: undefined })), "x", 2)).toBe(2);
+    // A full-width tile reaches nothing; a narrower one as far as the rows leave it room.
+    expect(heldReach([tile("w", "a", 12), tile("z", "b", 6)], "w", 1)).toBe(0);
+    expect(heldReach([tile("w", "a", 4), tile("z", "b", 6), tile("v", "c", 6)], "w", 9)).toBe(2);
+});
+
+test("a tile moved out of its row reaches nothing from where it lands, one reordered in its row keeps its reach, and a lone tile whose row another reaches takes a fresh row", () => {
+    const page = [tile("head", "head", 12), ...DESK];
+    expect(placeTile(page, page[1]!, { kind: "gap", at: 0 }).writes.get("tickets")).toEqual({ row: newRowKey(page), through: null });
+    expect(placeTile(page, page[1]!, { kind: "join", row: 0, pos: 1 }).writes.get("tickets")).toEqual({ row: "head", span: 6, through: null });
+    expect(placeTile(page, page[1]!, { kind: "join", row: 1, pos: 2 }).writes.get("tickets")).toEqual({});
+    // The response times, alone in the row the tickets reach: moved, the row's key stays the tickets' — its own takes another.
+    expect(placeTile(page, page[3]!, { kind: "gap", at: 0 }).writes.get("response")).toEqual({ row: newRowKey(page) });
+});
+
+test("a gesture that takes the last row of a reach leaves it reaching the last row of its run that is left — or its own alone", () => {
+    const before = [tile("list", "top", 3, "c"), tile("t", "top", 9), tile("b", "b", 9), tile("c", "c", 9)];
+    // Row c's tile removed: the list reaches row b.
+    expect([...keptReach(before, [before[0]!, before[1]!, before[2]!])]).toEqual([["list", "b"]]);
+    // Both rows it reached gone: its own row alone.
+    expect([...keptReach(before, [before[0]!, before[1]!])]).toEqual([["list", null]]);
+    // A row it reaches still there: nothing to keep.
+    expect([...keptReach(before, before)]).toEqual([]);
+});
+
+test("a bottom-edge drag reaches nothing within 16px of its row's bottom, and past it the row whose bottom is nearest the pointer", () => {
+    const bottoms = [100, 212, 324, undefined, 436];
+    expect(reachAt(bottoms, 0, 110, 16)).toBeUndefined();
+    expect(reachAt(bottoms, 0, 120, 16)).toBe(1);
+    expect(reachAt(bottoms, 0, 300, 16)).toBe(2);
+    expect(reachAt(bottoms, 0, 900, 16)).toBe(4);
+    expect(reachAt(bottoms, 2, 200, 16)).toBeUndefined();
+});
+
+test("up and down go to the nearest tile by where the run draws it", () => {
+    const page = [tile("list", "top", 3, "bottom"), tile("table", "top", 9), tile("chart", "bottom", 9)];
+    const run = layoutRows(page).runs[0]!;
+    const columnOf = (_row: unknown, key: string) => run.places.get(key)!.column;
+    expect(neighbourOf(rowsOf(page), "table", "down", false, columnOf)).toBe("chart");
+    expect(neighbourOf(rowsOf(page), "chart", "up", false, columnOf)).toBe("table");
 });

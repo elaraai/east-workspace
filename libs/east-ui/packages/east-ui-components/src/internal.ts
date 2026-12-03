@@ -245,3 +245,9 @@ export { DockTab, type DockTabOpen } from "./layout/dock/tab-context.js";
 export { FrameMenuLayer, FramePhoneLayer, FrameSelectLayer, type FrameMenuLayerProps, type FrameSelectLayerProps } from "./layout/builder-frame/frame-layer.js";
 // Whether a portaled layer is open over the frame, or a control in it takes Esc itself (#1817).
 export { escapeTakenWithin, layerOpen } from "./layout/builder-frame/view-escape.js";
+// The snap grid's pure row-span layout (#1868): what the phone inspector's column readout, the phone preview's
+// wireframe, and Studio's layout parity tests share with the grid renderer.
+export {
+    heldReach, heldSpan, layoutRows, reachOf,
+    type SnapGridLayout, type SnapGridPlace, type SnapGridReachCell, type SnapGridTile,
+} from "./layout/snap-grid/model.js";

@@ -9,7 +9,9 @@
  * handles, its name and span over its top edge, and its bar at the other end:
  * the host's Edit (#1672), the host's own actions (#1673), Duplicate and
  * Remove. The canvas (`./editor.tsx`) lays the tiles out in their rows and
- * takes what each asks for.
+ * takes what each asks for. A tile of a run — the rows a reach joins (#1868) —
+ * stands at the place the layout gives it, and one that reaches is as tall as
+ * the lines it reaches down, its own height given way.
  *
  * @packageDocumentation
  */
@@ -28,10 +30,11 @@ import { useDragEventChip } from "../../dnd/drag-layer";
 import type { SnapGridDraftMark } from "./use-snap-grid-editing.js";
 import type { SnapGridWords } from "./messages.js";
 import { ALWAYS_STACKED, useTileGrows } from "./tile-grows.js";
-import { SNAP_GRID_COLUMNS, type SnapGridTile } from "./model.js";
+import { SNAP_GRID_COLUMNS, type SnapGridPlace, type SnapGridTile } from "./model.js";
 import type { SnapGridEditorCell } from "./index.js";
 import { LEAST_HEIGHT, frameHeight } from "./natural.js";
 import { InsertLine, type SnapGridStyles } from "./editor-cells.js";
+import { runMarks, runPlace } from "./run.js";
 
 /** Which edge a resize handle drags. */
 export type ResizeKind = "span" | "height" | "both";
@@ -48,6 +51,10 @@ export interface ResizePreview {
     height?: number | null | undefined;
     /** Another tile's bottom edge it snapped to, in px from the row's top. */
     guide?: number | undefined;
+    /** The key of the last row it would reach down the grid, `null` its own row alone; `undefined` leaves its reach as it is (#1868). */
+    through?: string | null | undefined;
+    /** The row whose `guide` is drawn, when another than its own: the row a reach rests on, the guide at its bottom (#1868). */
+    guideRow?: string | undefined;
 }
 
 /**
@@ -106,6 +113,12 @@ interface TileProps {
     register: (key: string, el: HTMLElement | null) => void;
     /** Draws the tile's content, when the host does — else its East content. */
     renderContent: ((cell: SnapGridEditorCell) => ReactNode) | undefined;
+    /** Where it stands in a run (#1868); `undefined` in a row of its own. */
+    place?: SnapGridPlace | undefined;
+    /** The number of the last row it reaches, from 1, when it reaches past its own (#1868). */
+    lastRow?: number | undefined;
+    /** Whether its bottom edge's drag reaches the rows below — the canvas edits a tile's reach (#1868). */
+    reaching?: boolean | undefined;
 }
 
 /** A tile on the canvas — see the module docs. */
@@ -123,21 +136,25 @@ export const SnapGridTileBox = memo(function SnapGridTileBox(p: TileProps) {
     }, [dragRef, register, key]);
     const span = p.preview?.span ?? tile.span;
     const height = p.preview !== undefined && p.preview.height !== undefined ? p.preview.height : tile.height;
-    const style = { "--snap-grid-span": String(span) } as CSSProperties;
+    const place = p.place;
+    const style = { "--snap-grid-span": String(span), ...(place === undefined ? {} : runPlace(place)) } as CSSProperties;
     // Stacked, as a phone shows the page, its height gives way to what it holds, as the page's own tile does there.
     const grows = useTileGrows<HTMLDivElement>(p.stacked ? height ?? undefined : undefined, ALWAYS_STACKED);
-    // A stretched tile is as tall as its row: its height is the least it takes.
-    const held = frameHeight(p.stacked ? grows.height : height, cell.align.type === "stretch");
+    // A stretched tile is as tall as its row: its height is the least it takes. One that reaches is as tall as its lines.
+    const held = frameHeight(place?.reaches === true ? undefined : p.stacked ? grows.height : height, cell.align.type === "stretch");
     const { onResizeStart, onRemove, onDuplicate, onEdit, onSelect } = p;
     return (
         <Box
             {...drag}
             ref={ref}
-            css={styles.tile}
+            css={place === undefined ? styles.tile : [styles.tile, styles.runTile]}
             style={style}
             role={drag?.role ?? "button"}
             tabIndex={p.tabStop ? 0 : -1}
-            aria-label={m.tileName({ label: tile.label, span: words.number(span), row: words.number(p.rowNumber) })}
+            aria-label={p.lastRow === undefined
+                ? m.tileName({ label: tile.label, span: words.number(span), row: words.number(p.rowNumber) })
+                : m.tileNameReach({ label: tile.label, span: words.number(span), row: words.number(p.rowNumber), last: words.number(p.lastRow) })}
+            {...(place === undefined ? {} : { ...runMarks(place), "data-snap-grid-tile-row": tile.row })}
             data-snap-grid-tile={key}
             data-align={cell.align.type}
             data-selected={p.selected ? "" : undefined}
@@ -161,14 +178,14 @@ export const SnapGridTileBox = memo(function SnapGridTileBox(p: TileProps) {
                             <Box as="span" css={styles.handle} data-handle="top-left" aria-hidden />
                             <Box as="span" css={styles.handle} data-handle="top-right" aria-hidden />
                             <Box as="span" css={styles.handle} data-handle="bottom-left" aria-hidden />
-                            {p.heights && (
+                            {(p.heights || p.reaching === true) && (
                                 <Box as="span" css={styles.handle} data-handle="both" title={m.bothHandle()} aria-hidden
                                     onPointerDown={(e: ReactPointerEvent) => onResizeStart(e, key, "both")} />
                             )}
                             <Box as="span" css={styles.handle} data-handle="span" title={m.spanHandle()} aria-hidden
                                 onPointerDown={(e: ReactPointerEvent) => onResizeStart(e, key, "span")} />
-                            {p.heights && (
-                                <Box as="span" css={styles.handle} data-handle="height" title={m.heightHandle()} aria-hidden
+                            {(p.heights || p.reaching === true) && (
+                                <Box as="span" css={styles.handle} data-handle="height" title={p.reaching === true ? m.reachHandle() : m.heightHandle()} aria-hidden
                                     onPointerDown={(e: ReactPointerEvent) => onResizeStart(e, key, "height")} />
                             )}
                         </>
@@ -207,8 +224,8 @@ export const SnapGridTileBox = memo(function SnapGridTileBox(p: TileProps) {
                     </Box>
                 </>
             )}
-            <InsertLine css={styles.insertBefore} styles={styles} attr="insert" />
-            <InsertLine css={styles.insertAfter} styles={styles} attr="insert" />
+            <InsertLine css={place === undefined ? styles.insertBefore : [styles.insertBefore, styles.runInsertBefore]} styles={styles} attr="insert" />
+            <InsertLine css={place === undefined ? styles.insertAfter : [styles.insertAfter, styles.runInsertAfter]} styles={styles} attr="insert" />
         </Box>
     );
 });

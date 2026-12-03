@@ -123,7 +123,7 @@ export const studioPhoneSlotRecipe = defineSlotRecipe({
         pageBody: { paddingX: "16px", paddingBottom: "16px" },
         wireCaption: { paddingBottom: "8px", fontFamily: "mono", fontSize: "label.md", lineHeight: "16px", color: "fg.muted" },
         wire: { display: "flex", flexDirection: "column", gap: "4px", padding: "8px", background: "bg.surface", borderWidth: "1px", borderStyle: "solid", borderColor: "border.strong", borderRadius: "10px" },
-        wireRow: { display: "grid", gridTemplateColumns: "repeat(12, minmax(0, 1fr))", columnGap: "4px" },
+        wireRow: { display: "grid", gridTemplateColumns: "repeat(12, minmax(0, 1fr))", columnGap: "4px", rowGap: "4px" },
         wireTile: { minWidth: "0", minHeight: "56px", display: "flex", flexDirection: "column", gap: "4px", padding: "8px", boxSizing: "border-box", overflow: "hidden", background: "bg.canvas", borderWidth: "1px", borderStyle: "solid", borderColor: "border.strong", borderRadius: "md" },
         wireName: { fontSize: "body.sm", lineHeight: "16px", color: "fg", whiteSpace: "nowrap", overflow: "hidden", "&[data-unfit]": { visibility: "hidden" } },
         wireSpan: { fontFamily: "mono", fontSize: "label.md", color: "fg.subtle" },
