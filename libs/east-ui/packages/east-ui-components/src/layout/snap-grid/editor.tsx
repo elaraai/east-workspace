@@ -120,7 +120,7 @@ import { followPointer } from "../../pointer/follow-pointer.js";
 import { useSnapGridEditing, type SnapGridJoined } from "./use-snap-grid-editing.js";
 import { useSnapGridWords, type SnapGridWords } from "./messages.js";
 import {
-    MAX_HEIGHT, NO_RUNS, REACH_PAST, SNAP_GRID_COLUMNS, SNAP_GRID_STACKED_BELOW, fullRow, heightAt, heldReach, heldSpan, landingOf, layoutRows,
+    MAX_HEIGHT, NO_RUNS, REACH_PAST, SNAP_GRID_COLUMNS, SNAP_GRID_STACKED_BELOW, dragReach, fullRow, heightAt, heldReach, heldSpan, landingOf, layoutRows,
     neighbourOf, reachAt, reachOf, rowsOf, spanAt, startColumn,
     type SnapGridDrop, type SnapGridRowModel, type SnapGridTile,
 } from "./model.js";
@@ -479,11 +479,12 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
                 const rows = rowsAt();
                 const target = reachAt(rows.bottoms, own, ev.clientY, REACH_PAST * scaleY);
                 if (target !== undefined) {
-                    // Reaching: held so every row it reaches keeps room for its own tiles — a tile too wide to reach falls back to height.
+                    // Reaching: an already-reaching tile adjusts across every row with room (`heldReach`); a plain tile only
+                    // switches from height resize into reaching when the row below has free columns for its span (`dragReach`).
                     const candidate = kind === "both" && next.span !== undefined
                         ? tilesRef.current.map((t) => (t.key === key ? { ...t, span: next.span! } : t))
                         : tilesRef.current;
-                    const held = heldReach(candidate, key, target);
+                    const held = (reachedAtPress ? heldReach : dragReach)(candidate, key, target);
                     if (held > own) {
                         next.through = rows.keys[held]!;
                         next.guide = rows.heights[held];

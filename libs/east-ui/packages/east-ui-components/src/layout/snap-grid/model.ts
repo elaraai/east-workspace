@@ -863,6 +863,38 @@ export function heldReach(tiles: readonly SnapGridTile[], key: string, asked: nu
 }
 
 /**
+ * The last row a bottom-edge drag may start reaching into (#1868): like
+ * {@link heldReach}, and each row it enters also has enough free columns beside
+ * its own tiles for the dragged tile (`own + reaching + span <= 12`). That way
+ * dragging a tile's bottom handle down to resize its height never hijacks the
+ * drag to squash a full row below it into a narrow column; explicit reach edits
+ * (`{`/`}`, Inspector Rows stepper, or dragging an already-reaching tile) use
+ * {@link heldReach}.
+ *
+ * @param tiles - Every tile, in order
+ * @param key - The tile's key
+ * @param asked - The index of the last row asked for
+ * @returns The index of the last row it may drag-reach — its own row's when none fits
+ */
+export function dragReach(tiles: readonly SnapGridTile[], key: string, asked: number): number {
+    const held = heldReach(tiles, key, asked);
+    const tile = tiles.find((t) => t.key === key);
+    if (tile === undefined || held < 0) return held;
+    const others = tiles.map((t) => (t.key === key ? { ...t, through: undefined } : t));
+    const index = rowIndexOf(others);
+    const reach = reachOf(others);
+    const own = index.get(tile.row)!;
+    const span = spanHeld(tile.span);
+    let fit = own;
+    for (let r = own + 1; r <= held; r++) {
+        const ownUsed = others.filter((t) => index.get(t.row) === r).reduce((sum, t) => sum + spanHeld(t.span), 0);
+        if (ownUsed + reachingSpans(others, r, index, reach) + span > SNAP_GRID_COLUMNS) break;
+        fit = r;
+    }
+    return fit;
+}
+
+/**
  * The reaches a gesture keeps (#1868): a tile whose last row the gesture
  * took — every tile of it moved away or removed — reaches the last row of its
  * run that is left after its own; none left, its own row alone.

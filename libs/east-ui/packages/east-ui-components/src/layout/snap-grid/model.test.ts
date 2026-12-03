@@ -10,7 +10,7 @@
 import { expect, test } from "vitest";
 import {
     MAX_TILES, NO_RUNS, REACH_ROOM,
-    dropAt, fitRow, fullRow, heightAt, heldReach, heldSpan, joinStops, keptReach, landingOf, layoutRows, neighbourOf, newRowKey, placeTile,
+    dragReach, dropAt, fitRow, fullRow, heightAt, heldReach, heldSpan, joinStops, keptReach, landingOf, layoutRows, neighbourOf, newRowKey, placeTile,
     reachAt, reachOf, roomsOf, rowsOf, placeSlots, spanAt,
     type SnapGridTile,
 } from "./model.js";
@@ -284,6 +284,9 @@ test("what reaches into a row and its own that reach past it hold at most 10 of 
     // A full-width tile reaches nothing; a narrower one as far as the rows leave it room.
     expect(heldReach([tile("w", "a", 12), tile("z", "b", 6)], "w", 1)).toBe(0);
     expect(heldReach([tile("w", "a", 4), tile("z", "b", 6), tile("v", "c", 6)], "w", 9)).toBe(2);
+    // Starting a reach by drag requires free columns in each row entered, so dragging height never squashes a full row below.
+    expect(dragReach([tile("w", "a", 8), tile("full", "b", 12)], "w", 1)).toBe(0);
+    expect(dragReach([tile("w", "a", 3), tile("p", "a", 9), tile("q", "b", 9), tile("full", "c", 12)], "w", 2)).toBe(1);
 });
 
 test("a tile moved out of its row reaches nothing from where it lands, one reordered in its row keeps its reach, and a lone tile whose row another reaches takes a fresh row", () => {
