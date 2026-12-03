@@ -141,19 +141,27 @@ describe("<Studio.Builder> — the toolbar on a row short of room (#1229)", () =
         expect(chipOf(container)!.parentElement!.getAttribute("data-part")).toBe("anchor");
     });
 
-    test("the ⋯ chip's menu holds Save as template…, Preview and Publish: Preview and Publish open the publish preview in the canvas's place; the View chip's widths draw the canvas at theirs", async () => {
+    test("the ⋯ chip's menu holds Save as template…, Preview and Publish…: Preview opens in-place preview, Publish… opens its popover hung from the chip; the View chip's widths draw the canvas at theirs", async () => {
         row.px = 1;
         const { container } = await mountBuilder();
         const canvas = () => container.querySelector<HTMLElement>("[data-studio-canvas]")!;
-        for (const words of ["Preview", "Publish"]) {
-            await openMenu(chipOf(container)!);
-            expect(menuItems(chipOf(container)!).map((el) => el.textContent)).toEqual(["Save as template…", "Preview", "Publish"]);
-            await pick(chipOf(container)!, words);
-            expect([container.querySelector("[data-studio-publish]") !== null, canvas().hidden], words).toEqual([true, true]);
-            await act(async () => { fireEvent.click(container.querySelector("[data-publish-exit]")!); });
-            await settle();
-            expect([container.querySelector("[data-studio-publish]"), canvas().hidden]).toEqual([null, false]);
-        }
+        await openMenu(chipOf(container)!);
+        expect(menuItems(chipOf(container)!).map((el) => el.textContent)).toEqual(["Save as template…", "Preview", "Publish…"]);
+        await pick(chipOf(container)!, "Preview");
+        expect([container.querySelector("[data-studio-publish]") !== null, canvas().hidden]).toEqual([true, true]);
+        await act(async () => { fireEvent.click(container.querySelector("[data-publish-exit]")!); });
+        await settle();
+        expect([container.querySelector("[data-studio-publish]"), canvas().hidden]).toEqual([null, false]);
+
+        await openMenu(chipOf(container)!);
+        await pick(chipOf(container)!, "Publish…");
+        await frames();
+        expect([screen.getAllByRole("dialog").length, canvas().hidden]).toEqual([1, false]);
+        expect(within(screen.getByRole("dialog")).getByText("Publish ·").textContent).toBe("Publish · Overview");
+        await act(async () => { fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" })); });
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+        await waitFor(() => expect(document.activeElement).toBe(chipOf(container)));
+
         await openMenu(viewChipOf(container)!);
         expect(menuItems(viewChipOf(container)!).map((el) => `${el.textContent}${el.getAttribute("aria-checked") === "true" ? " (checked)" : ""}`))
             .toEqual(["Zoom out", "Zoom in", "Desktop (checked)", "Tablet", "Mobile"]);

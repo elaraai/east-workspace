@@ -273,12 +273,20 @@ describe("<Studio.Library> in place — by key (#1892)", () => {
         expect(wholeReads()).toEqual([]);
     });
 
-    test("Publish publishes from the builder in place: the page's live version its draft, the entry published — and nothing read whole", async () => {
+    test("Publish publishes from the builder in place via its popover, and Preview stays inside the library's frame with Back to library and View · Edit — nothing read whole", async () => {
         const { container } = await mountAuthors();
         await press(primaryOf(cardOf(container, "Account detail")));
         await vi.waitFor(() => expect(tiles(container)).toEqual(["a-kpi", "a-orders", "a-bars", "a-trend"]));
+        // Preview keeps the library's lead (Back to library, status, View · Edit) inside the same light BuilderFrame.
         await press(within(shown(container)!).getByRole("button", { name: "Preview" }));
-        await press(within(shown(container)!).getByRole("button", { name: "Publish v1 to Staging" }));
+        const preview = shown(container)!.querySelector<HTMLElement>("[data-studio-publish]")!;
+        expect(within(preview).getByRole("button", { name: "Back to library" })).toBeTruthy();
+        expect(within(preview).getByRole("radiogroup", { name: "View or edit" })).toBeTruthy();
+        await press(within(preview).getByRole("button", { name: "Exit preview" }));
+        // Publish… opens a single anchored popover directly from the builder toolbar (not a second on the unfolded ⋯ chip).
+        await press(within(shown(container)!).getByRole("button", { name: "Publish…" }));
+        expect(screen.getAllByRole("dialog")).toHaveLength(1);
+        await press(popover().getByRole("button", { name: "Publish v1 to Staging" }));
         await vi.waitFor(async () => expect((await readRecord()).get(DETAIL)!.published).toBe(true));
         const entry = (await readRecord()).get(DETAIL)!;
         expect([entry.live.type === "some" && entry.live.value.version, entry.live.type === "some" && entry.live.value.page.cells.length]).toEqual([1n, 4]);

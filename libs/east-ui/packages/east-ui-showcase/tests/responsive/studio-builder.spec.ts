@@ -13,14 +13,12 @@
  * readout, then the widths to their icons, then the zoom into the View chip as
  * the widths hide, then Save as template, Preview and Publish into the ⋯ chip
  * (#1229), the status, the history item last — so whatever a narrower frame
- * folds is the ladder's first steps (B8). Preview
- * opens the publish preview in the canvas's place: its 44px bar across the
- * frame, and its publish panel a rail along its foot, across the frame, the
- * page over it the frame's whole width — opened by Preview its change list
- * shut, the rail its one row under its rule; its toggle shows the list over
- * the row and shuts it, and a narrower frame wraps the row, never wider than
- * the frame (E1, E3, ruled 20 November 2026); the page on its panel, 24 / 28px in, at
- * each device's width — laid out at it and scaled down to a narrower panel
+ * folds is the ladder's first steps (B8). Preview opens in-place inside the
+ * same light BuilderFrame (44px toolbar across the frame, page panel filling
+ * the full height below with no bottom rail); Publish… opens an anchored
+ * SliceEditPopover from the toolbar (or a full-frame FramePhoneView on phone)
+ * without leaving the canvas or preview (E1, E3). The page sits 24 / 28px in,
+ * at each device's width — laid out at it and scaled down to a narrower panel
  * (ruled 23 November 2026), every chart still its tile's width — Desktop and
  * Tablet laying the page out at its declared spans, Mobile stacking its
  * placements in row order at 390px (E2).
@@ -182,53 +180,46 @@ test.describe("Studio builder (#1000)", () => {
         }
     });
 
-    test("E1, E3: the preview's bar is 44px tall across the frame; its publish panel is a rail along its foot, across the frame, the page over it the frame's whole width — opened by Preview, its change list shut; its toggle shows the list over its row, and shuts it", async ({ page }) => {
+    test("E1, E3: Preview opens in-place in a 44px light BuilderFrame toolbar over the full-height page panel; Publish… opens one anchored SliceEditPopover fitting inside the frame", async ({ page }) => {
         const preview = await openPreview(page);
-        /** The bar, the page's panel and the rail, each against the frame: its width, whether it starts at the frame's edge, its height; and the rail's change list. */
+        /** The toolbar and page panel against the preview frame: widths, edges, zero bottom rail, zero overflow. */
         const read = () => preview.evaluate((root) => {
             const r = root.getBoundingClientRect();
-            const bar = root.querySelector("[data-publish-bar]")!.getBoundingClientRect();
+            const bar = root.querySelector("[data-frame-slot=toolbar]")!.getBoundingClientRect();
             const main = root.querySelector("[data-publish-main]")!.getBoundingClientRect();
-            const railEl = root.querySelector("[data-publish-rail]")!;
-            const rail = railEl.getBoundingClientRect();
-            const rule = Number.parseFloat(getComputedStyle(railEl).borderTopWidth);
-            const row = root.querySelector("[data-publish-rail-row]")!.getBoundingClientRect();
-            const list = root.querySelector<HTMLElement>("[data-publish-changes]")!;
-            const shown = list.getBoundingClientRect();
             return {
                 bar: [Math.round(bar.height), Math.round(bar.width)],
-                main: [Math.round(main.width), main.left === r.left, Math.round(rail.top - main.bottom)],
-                rail: [Math.round(rail.width), rail.left === r.left, Math.round(r.bottom - rail.bottom)],
-                // Shut, the list is hidden; shown, it stands over the row, inside the rail.
-                list: list.hidden ? "shut" : shown.bottom <= row.top + 0.5 && shown.top >= rail.top - 0.5 ? "over the row" : JSON.stringify([shown.top, shown.bottom, row.top]),
-                // The rail holds its row alone, under its rule.
-                railIsRow: Math.abs(row.bottom - rail.bottom) <= 0.5 && Math.abs(row.top - (rail.top + rule)) <= 0.5,
+                main: [Math.round(main.width), Math.abs(main.left - r.left) <= 0.5, Math.round(r.bottom - main.bottom)],
                 fits: root.scrollWidth <= root.clientWidth,
             };
         });
         await expect.poll(read).toEqual({
-            bar: [44, 1440], main: [1440, true, 0], rail: [1440, true, 0], list: "shut", railIsRow: true, fits: true,
+            bar: [44, 1440], main: [1440, true, 0], fits: true,
         });
-        const toggle = preview.locator("[data-publish-toggle]");
-        await expect(toggle).toHaveAttribute("aria-expanded", "false");
-        await toggle.click();
-        await expect(toggle).toHaveAttribute("aria-expanded", "true");
+        // Publish… opens one anchored popover with the change list and publish button, fitting inside the frame.
+        await preview.locator("[data-studio-open-publish]").click();
+        const dialog = page.getByRole("dialog");
+        await expect(dialog).toBeVisible();
+        await expect(dialog.locator("[data-publish-changes] li").first()).toBeVisible();
+        await expect(dialog.locator("[data-publish-publish]")).toBeVisible();
         await settled(page);
-        const open = await read();
-        expect([open.list, open.railIsRow, open.main, open.rail]).toEqual(["over the row", false, [1440, true, 0], [1440, true, 0]]);
-        await toggle.click();
-        await expect.poll(async () => (await read()).list).toBe("shut");
-        // Narrower, the rail's row stands inside the frame, nothing scrolled sideways.
+        expect(await dialog.evaluate((el) => {
+            const box = el.getBoundingClientRect();
+            return { fitsViewport: box.left >= -1 && box.right <= window.innerWidth + 1 && box.bottom <= window.innerHeight + 1, count: document.querySelectorAll("[data-studio-publish-popover]").length };
+        })).toEqual({ fitsViewport: true, count: 1 });
+        await page.keyboard.press("Escape");
+        await expect(dialog).toHaveCount(0);
+        // Narrower widths: Preview fills the frame cleanly with no horizontal scroll, and Publish… still fits.
         for (const width of [1000, 760]) {
             await preview.evaluate((root, w) => { (root.closest("[data-studio-builder]") as HTMLElement).style.width = `${w}px`; }, width);
             await settled(page);
             const at = await read();
-            expect([at.rail[0], at.rail[2], at.fits], `at ${width}px`).toEqual([width, 0, true]);
+            expect([at.bar[1], at.main[0], at.main[2], at.fits], `at ${width}px`).toEqual([width, width, 0, true]);
         }
-        // Its device, its environment and Exit, their words on whole pixels (#1646's review).
+        // Its devices, Exit preview and Publish…, their words on whole pixels (#1638).
         await preview.evaluate((root) => { (root.closest("[data-studio-builder]") as HTMLElement).style.width = "1440px"; });
         await settled(page);
-        await expectWholeBoxWords(preview.locator("[data-publish-bar]"), "the preview's bar");
+        await expectWholeBoxWords(preview.locator("[data-frame-slot=toolbar]"), "the preview's toolbar");
     });
 
     test("E2: Desktop — the page 24 / 28px into its panel, laid out 1440 wide and scaled to the panel's whole width, at its declared spans", async ({ page }) => {
@@ -514,29 +505,38 @@ test.describe("Studio on a phone (`Studio Mobile Spec.md`)", () => {
         await expect(frame.locator("[data-snap-grid-place-bar]")).toHaveCount(0);
     });
 
-    test("the preview in the builder's place: Page and Changes as Preview and Publish open them, Mobile first, the wireframes by name, the foot's stacking (ST5, ST30–ST33); a page of none and Save's band (ST34, ST36)", async ({ page }) => {
+    test("in-place preview and Publish… phone view: Mobile first, wireframes by name, full-frame Publish view with nothing floating (ST5, ST30–ST31); a page of none and Save's band (ST34, ST36)", async ({ page }) => {
         const { builder, frame } = await openPhone(page);
         await frame.locator("[data-studio-preview]").click(); await settled(page);
         const preview = builder.locator("[data-publish-phone]");
-        await expect(preview.locator('[data-publish-tab="page"]')).toHaveAttribute("aria-selected", "true");
         await expect(preview.locator('[data-publish-device="mobile"]')).toHaveAttribute("aria-pressed", "true");
         await expect(preview.locator("[data-snap-grid-cell]").first()).toBeVisible();
         await preview.locator('[data-publish-device="desktop"]').click(); await settled(page);
         await expect(preview.locator("[data-publish-wire]")).toContainText("Orders by week");
+        // Publish… from inside phone Preview opens the full-frame view, nothing floating.
+        await preview.locator("[data-studio-open-publish]").click(); await settled(page);
+        const previewPublishView = preview.locator('[data-frame-slot="overlay"] [data-frame-view]');
+        await expect(previewPublishView.locator("[data-publish-changes] li").first()).toBeVisible();
+        await nothingFloats(page);
+        await previewPublishView.locator("[data-frame-view-back]").click(); await settled(page);
+        await expect(previewPublishView).toHaveCount(0);
         await preview.locator("[data-publish-exit]").click(); await settled(page);
+
+        // Publish… from the builder's phone bar opens the same full-frame view without leaving the builder.
         await frame.locator("[data-studio-open-publish]").click(); await settled(page);
-        await expect(preview.locator('[data-publish-tab="changes"]')).toHaveAttribute("aria-selected", "true");
-        await expect(preview.locator("[data-publish-changes] li").first()).toBeVisible();
-        expect(await preview.evaluate((root) => {
-            const save = root.querySelector("[data-publish-save]")!.getBoundingClientRect();
+        const publishView = frame.locator('[data-frame-slot="overlay"] [data-frame-view]');
+        await expect(publishView.locator("[data-publish-changes] li").first()).toBeVisible();
+        await nothingFloats(page);
+        expect(await publishView.evaluate((root) => {
             const publish = root.querySelector("[data-publish-publish]")!.getBoundingClientRect();
-            return { save: save.height, publish: publish.height, sideBySide: Math.abs(save.top - publish.top) < 1 };
-        })).toEqual({ save: 44, publish: 44, sideBySide: true });
+            return { publish: Math.round(publish.height), fits: root.scrollWidth <= root.clientWidth };
+        })).toEqual({ publish: 44, fits: true });
         await builder.evaluate((root) => { (root as HTMLElement).style.width = "324px"; });
         await settled(page);
-        expect(await preview.evaluate((root) => root.querySelector("[data-publish-publish]")!.getBoundingClientRect().top > root.querySelector("[data-publish-save]")!.getBoundingClientRect().bottom)).toBe(true);
+        expect(await publishView.evaluate((root) => root.scrollWidth <= root.clientWidth)).toBe(true);
         await builder.evaluate((root) => { (root as HTMLElement).style.width = ""; });
-        await preview.locator("[data-publish-exit]").click(); await settled(page);
+        await publishView.locator("[data-frame-view-back]").click(); await settled(page);
+        await expect(publishView).toHaveCount(0);
 
         // A page of none: every tile removed, a draft; what to do, and Add a component.
         const tiles = frame.locator("[data-snap-grid-tile]");

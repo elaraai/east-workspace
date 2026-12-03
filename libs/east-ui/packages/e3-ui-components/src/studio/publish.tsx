@@ -4,66 +4,58 @@
  */
 
 /**
- * `StudioPublishPreview` — the builder's publish preview (#998), in the
- * canvas's place while it shows.
+ * Studio's in-place preview and publish popover (#998):
  *
- * - **The bar**, headerless, on the inverse ground: "● Preview"; Desktop ·
- *   Tablet · Mobile, which lay the page out 1440, 1024 or 390 px wide; the Env
- *   pill; and Exit, back to the canvas.
- * - **The page**: its project, its title, and the page as it will publish —
- *   which the builder draws — together at the device's width, the preview's
- *   whole width its own. Where the preview is narrower than the device, the
- *   page is laid out at the device's width and scaled down to fit (ruled 23
- *   November 2026): what a reader on that device sees, its tiles at the spans
- *   that width gives them, as the canvas draws them. Laid out at the narrower
- *   width, the grid's tiers had stacked a desktop's tiles (the manual test of
- *   22 November, 5.10).
- * - **The rail**, along the preview's foot, across its width (ruled 20
- *   November 2026). Its row: where the page stands, the version it replaces
- *   and the one it becomes; how many changes — a toggle that shows the change
- *   list over the row and shuts it, while there are changes to list; who sees
- *   it, and when; and its actions: Save as draft asks the canvas for an
- *   Apply, and Publish asks for one when the canvas has drafts, waits for the
- *   canvas's answer, then commits the publish. What refused a write stands
- *   over the row, and the change list over that, in columns as the rail's
- *   width allows. Opened by Preview the list is shut — the page all the
- *   preview but its bar and the row — and opened by Publish it shows.
+ * - **`StudioPublishPopover`**: the toolbar's `Publish…` popover, built on the
+ *   design system's shared {@link SliceEditPopover} (`sliceEdit` slot recipe,
+ *   `size="lg"`, never a modal — and on a phone, a full-frame view via
+ *   `BuilderFrame`'s phone overlay slot, just like Query's `QuerySavePopover` and
+ *   Studio's `StudioSaveTemplate`). Its head names the page (`Publish · <page>`),
+ *   its body holds where the page stands and its version transition (`v3 → v4`),
+ *   the change list, the environment / audience / rollout summary, and any
+ *   write refusal; its foot holds `Save as draft` (when drafts wait unsaved),
+ *   `Cancel`, and `Publish vN to <env>`. Publishing applies unsaved drafts on
+ *   the canvas first, waits for the canvas's answer under the request id, then
+ *   commits the publish and closes on success.
+ * - **`StudioPreview`**: the in-place preview inside the same light
+ *   {@link BuilderFrame} the library and editor use (no dark takeover bar, no
+ *   bottom publish rail). Its toolbar carries the frame's lead (`Back to
+ *   library`, status, `View · Edit` when in place), `Desktop · Tablet · Mobile`
+ *   using the shared `seg` recipe (folding to icons), `Exit preview`, `Publish…`
+ *   (opening {@link StudioPublishPopover}), and `More`. Where the frame is
+ *   narrower than the chosen device width (1440 / 1024 / 390 px), the page is
+ *   laid out at the device's width and scaled down to fit. On a phone it renders
+ *   the interactive page on Mobile and named tile wireframes on Tablet / Desktop.
  *
- * The canvas answers an Apply under the id asked, so the answer to another
- * ask is never taken for this one's. Every word is the Studio's message
- * table's; numbers print in the locale. The preview draws no border around
- * itself.
- *
- * Its layout and its bar are the `studioPublish` recipe's, and its buttons the
- * `button` recipe's. Every mark is Font Awesome's, never a text glyph (#1263):
- * a change's sign its plus, minus or plus-minus.
- *
- * In a phone's frame (`Studio Mobile Spec.md` ST30–ST33) it takes the builder's
- * place: a head with ← and the versions; Page · Changes, which Preview and
- * Publish open; Mobile · Tablet · Desktop over the page, the page itself on
- * Mobile and on the others the layout at that device's proportions, each tile by
- * name, a name that would not fit whole left out; and the foot sticky under them.
+ * Every word is the Studio's message table's; numbers print in the locale.
+ * Every mark is Font Awesome's (#1263). All styling comes from the shared
+ * `builderFrame`, `seg`, `sliceEdit`, `button`, `studioPublish`, and
+ * `studioPhone` recipes.
  *
  * @packageDocumentation
  */
 
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Box, Button as ChakraButton, chakra, useSlotRecipe, type SystemStyleObject } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import {
-    faArrowLeft, faChevronDown, faChevronUp, faDesktop, faMinus, faMobileScreen, faPlus, faPlusMinus, faTabletScreenButton,
+    faArrowLeft, faDesktop, faEllipsis, faMinus, faMobileScreen, faPlus, faPlusMinus, faTabletScreenButton,
 } from "@fortawesome/free-solid-svg-icons";
 import { type ValueTypeOf } from "@elaraai/east";
 import { StudioPublishPayloadType } from "@elaraai/e3-ui/internal";
-import { useContainerWidth, useFormatters } from "@elaraai/east-ui-components";
+import {
+    BuilderFrame, ChipMenu, SliceEditPopover, useContainerWidth, useFormatters,
+    type SliceEditPopoverAnchor, type ToolbarItem,
+} from "@elaraai/east-ui-components";
 import { layoutRows, useSlotStyles } from "@elaraai/east-ui-components/internal";
 
+import type { LibraryActions } from "../shared/library-frame.js";
 import { useStudioMessages, type StudioMessages } from "./messages.js";
 
 type Styles = Record<string, SystemStyleObject>;
 
-/** The publish preview, as the builder draws it. */
-type StudioPublishValue = ValueTypeOf<typeof StudioPublishPayloadType>;
+/** The publish payload, as the builder builds it. */
+export type StudioPublishValue = ValueTypeOf<typeof StudioPublishPayloadType>;
 /** One row of the change list. */
 type ChangeRow = StudioPublishValue["summary"]["changes"][number];
 
@@ -77,44 +69,29 @@ function changeName(row: ChangeRow, m: StudioMessages): string {
     return row.change.type === "filters" ? m.startingFilters() : row.name;
 }
 
-/** The devices the bar offers, and the width each lays the page out at, in px. */
+/** The devices Preview offers, and the width each lays the page out at, in px. */
 const DEVICES = [
     { device: "desktop", icon: faDesktop, width: 1440 },
     { device: "tablet", icon: faTabletScreenButton, width: 1024 },
     { device: "mobile", icon: faMobileScreen, width: 390 },
 ] as const;
 
-/** A device the bar offers. */
+/** A device Preview offers. */
 type Device = (typeof DEVICES)[number]["device"];
 
+/** Device strip folds to icons before status/lead items. */
+const RANK_PREVIEW_DEVICES = 20;
+
 /**
- * Where the footer's writes stand: at rest; an Apply asked of the canvas,
- * under its id, and whether a publish follows it; a publish committing; or a
- * write refused, and why.
+ * Where a publish popover's writes stand: at rest; an Apply asked of the
+ * canvas, under its id, and whether a publish follows it; a publish
+ * committing; or a write refused, and why.
  */
 type Phase =
     | { kind: "idle" }
     | { kind: "applying"; id: string; publish: boolean }
     | { kind: "publishing" }
     | { kind: "refused"; reason: string };
-
-/** Props of {@link StudioPublishPreview}. */
-export interface StudioPublishPreviewProps {
-    /** Where the page stands, what changed, the words the rail shows, and the actions. */
-    value: StudioPublishValue;
-    /** The page as it will publish. */
-    page: ReactNode;
-    /**
-     * What it shows with the page: the page alone, or what changed — on a wide
-     * frame the rail's change list shut or shown over its row, in a phone's its
-     * Page and Changes tabs. Preview opens it on the page, Publish on what changed.
-     */
-    tab: "page" | "changes";
-    /** Shows the page alone, or what changed: the rail's toggle, a phone's tabs. */
-    onTab: (tab: "page" | "changes") => void;
-    /** In a phone's frame: its tiles for the wireframes, and its width. */
-    phone?: StudioPublishPhone | undefined;
-}
 
 /** What a phone's preview needs beyond the wide one's. */
 export interface StudioPublishPhone {
@@ -123,9 +100,6 @@ export interface StudioPublishPhone {
     /** The builder's width, px. */
     readonly width: number;
 }
-
-/** The narrowest frame whose foot's buttons sit side by side (ST33). */
-const FOOT_SIDE_BY_SIDE_FROM = 372;
 
 /** The layout at a device's proportions, each tile by name (ST31): a name that would not fit whole is left out, its span kept. */
 function PhoneWire({ tiles, width }: { tiles: StudioPublishPhone["tiles"]; width: number }) {
@@ -198,27 +172,40 @@ function PhoneWire({ tiles, width }: { tiles: StudioPublishPhone["tiles"]; width
     );
 }
 
+/** Props of {@link StudioPublishPopover}. */
+export type StudioPublishPopoverProps = {
+    /** Where the page stands, what changed, the words the popover shows, and the actions. */
+    readonly value: StudioPublishValue;
+    /** Whether the popover is open. */
+    readonly open: boolean;
+    /** Opens or closes it. */
+    readonly onOpenChange: (open: boolean) => void;
+} & SliceEditPopoverAnchor;
+
 /**
- * Renders the publish preview — see the module docs.
+ * Renders the Publish… popover over the design system's shared
+ * {@link SliceEditPopover} — see the module docs.
  *
- * @param props - What the preview shows and does, and the page as it will publish
- * @returns The publish preview
+ * @param props - The publish state/actions, open control, and trigger or anchor
+ * @returns The trigger or anchor, and the popover while open
  */
-export const StudioPublishPreview = memo(function StudioPublishPreview({ value, page, tab, onTab, phone }: StudioPublishPreviewProps) {
+export const StudioPublishPopover = memo(function StudioPublishPopover(props: StudioPublishPopoverProps) {
+    const { value, open, onOpenChange } = props;
+    const hangs: SliceEditPopoverAnchor = props.trigger !== undefined ? { trigger: props.trigger } : { anchor: props.anchor };
     const styles = useSlotRecipe({ key: "studioPublish" })() as Styles;
-    const ps = useSlotStyles("studioPhone");
-    // A phone's device: Mobile first, the phone's own (D3).
-    const [phoneDevice, setPhoneDevice] = useState<Device>("mobile");
+    const edit = useSlotRecipe({ key: "sliceEdit" })() as Styles;
     const m = useStudioMessages();
     const words = useFormatters();
-    const [device, setDevice] = useState<Device>("desktop");
     const [phase, setPhase] = useState<Phase>({ kind: "idle" });
-    // The rail's change list: shown while what changed is asked for.
-    const open = tab === "changes";
-    const listId = useId();
-    // What the writes read when they run — this render's payload.
+    const [wasOpen, setWasOpen] = useState(open);
+    if (open !== wasOpen) {
+        setWasOpen(open);
+        if (open) setPhase({ kind: "idle" });
+    }
     const latest = useRef(value);
     latest.current = value;
+    const onOpenChangeRef = useRef(onOpenChange);
+    onOpenChangeRef.current = onOpenChange;
 
     const summary = value.summary;
     const standing = summary.standing.type;
@@ -226,16 +213,10 @@ export const StudioPublishPreview = memo(function StudioPublishPreview({ value, 
     const liveVersion = live === undefined ? "" : m.version({ version: words.number(live) });
     const nextVersion = m.version({ version: words.number(live === undefined ? 1n : live + 1n) });
     const env = value.env.type === "some" ? value.env.value : undefined;
-    const exit = value.onExit.type === "some" ? value.onExit.value : undefined;
+    const audience = value.audience.type === "some" ? value.audience.value : undefined;
+    const rollout = value.rollout.type === "some" ? value.rollout.value : undefined;
     const busy = phase.kind === "applying" || phase.kind === "publishing";
-    const width = DEVICES.find((d) => d.device === device)!.width;
-    // The room the page has: where it is narrower than the device, the page is laid out at the device's width and
-    // scaled down to it. Until it is measured — and with no layout to measure, in a test's DOM — it is not scaled.
-    const roomRef = useRef<HTMLDivElement | null>(null);
-    const room = useContainerWidth(roomRef);
-    const scale = room > 0 && room < width ? room / width : 1;
 
-    // The publish, from the payload as it stands when it runs.
     const publish = useCallback(async () => {
         setPhase({ kind: "publishing" });
         let reason: string | undefined;
@@ -245,9 +226,14 @@ export const StudioPublishPreview = memo(function StudioPublishPreview({ value, 
         } catch (err) {
             reason = err instanceof Error ? err.message : String(err);
         }
-        setPhase(reason === undefined ? { kind: "idle" } : { kind: "refused", reason });
+        if (reason === undefined) {
+            setPhase({ kind: "idle" });
+            onOpenChangeRef.current(false);
+        } else {
+            setPhase({ kind: "refused", reason });
+        }
     }, []);
-    // An Apply asked of the canvas, under an id of its own.
+
     const ask = (then: "save" | "publish") => {
         const id = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
         setPhase({ kind: "applying", id, publish: then === "publish" });
@@ -260,8 +246,7 @@ export const StudioPublishPreview = memo(function StudioPublishPreview({ value, 
             }
         });
     };
-    // The canvas's answer, under the id asked: the drafts landed — publish if
-    // asked to — or what refused them.
+
     const answer = value.apply;
     useEffect(() => {
         if (phase.kind !== "applying") return;
@@ -279,143 +264,53 @@ export const StudioPublishPreview = memo(function StudioPublishPreview({ value, 
     const listHead = live === undefined ? m.changesFirst({ n: count, count: words.number(count) })
         : count === 0 ? m.noChangesSince({ version: liveVersion })
             : m.changesSince({ n: count, count: words.number(count), version: liveVersion });
-    const audience = value.audience.type === "some" ? value.audience.value : undefined;
-    const rollout = value.rollout.type === "some" ? value.rollout.value : undefined;
-    // A page's changes, listed: a template's none, nor a page's with none since its live version.
     const listed = standing !== "template" && count > 0;
-
-    if (phone !== undefined) {
-        const versions = standing === "template" ? `${value.title} · ${m.templateKind()}`
-            : standing === "current" ? `${value.title} · ${liveVersion} ${m.liveVersion()}`
-                : live === undefined ? `${value.title} · ${nextVersion}` : `${value.title} · ${liveVersion} → ${nextVersion}`;
-        const target = [standing === "template" ? undefined : env === undefined ? nextVersion : `${nextVersion} to ${env}`, audience, rollout].filter((part) => part !== undefined).join(" · ");
-        const facts = [
-            ...(env !== undefined ? [{ label: m.env(), text: env }] : []),
-            ...(audience !== undefined ? [{ label: m.audience(), text: audience }] : []),
-            ...(rollout !== undefined ? [{ label: m.rollout(), text: rollout }] : []),
-        ];
-        const pixels = DEVICES.find((d) => d.device === phoneDevice)!.width;
-        return (
-            <Box css={ps.preview} data-studio-publish="" data-publish-phone="">
-                <Box css={ps.previewHead}>
-                    <chakra.button type="button" css={ps.previewBack} aria-label={m.phoneBack()} disabled={exit === undefined} data-publish-exit=""
-                        onClick={() => { if (exit !== undefined) queueMicrotask(() => exit()); }}><FontAwesomeIcon icon={faArrowLeft} /></chakra.button>
-                    <Box as="span" css={ps.previewTitle}>{m.preview()}</Box>
-                    <Box as="span" css={ps.previewSub} data-publish-versions="">{versions}</Box>
-                </Box>
-                <Box css={ps.previewTabs} role="tablist">
-                    {(["page", "changes"] as const).map((t) => (
-                        <chakra.button key={t} type="button" role="tab" css={ps.previewTab} aria-selected={tab === t} data-publish-tab={t} onClick={() => onTab(t)}>
-                            {t === "page" ? m.phonePage() : `${m.phoneChanges()} ${words.number(count)}`}
-                        </chakra.button>
-                    ))}
-                </Box>
-                <Box css={ps.previewBody} data-tab={tab}>
-                    {tab === "page" ? (
-                        <>
-                            <Box css={ps.devices} role="group" aria-label={m.devices()} data-publish-devices="">
-                                {(["mobile", "tablet", "desktop"] as const).map((d) => (
-                                    <chakra.button key={d} type="button" css={ps.device} data-state={phoneDevice === d ? "on" : "off"} aria-pressed={phoneDevice === d} data-publish-device={d} onClick={() => setPhoneDevice(d)}>{m.device({ device: d })}</chakra.button>
-                                ))}
-                            </Box>
-                            <Box css={ps.pageHead}>
-                                <Box as="span" css={ps.pageEyebrow}>{value.project}</Box>
-                                <Box as="h2" css={ps.pageTitle}>{value.title}</Box>
-                            </Box>
-                            <Box css={ps.pageBody} data-publish-frame={phoneDevice}>
-                                {phoneDevice === "mobile" ? page : <>
-                                    <Box css={ps.wireCaption}>{m.phoneWireCaption({ device: m.device({ device: phoneDevice }), px: words.number(pixels) })}</Box>
-                                    <PhoneWire tiles={phone.tiles} width={phone.width} />
-                                </>}
-                            </Box>
-                        </>
-                    ) : (
-                        <>
-                            {standing !== "template" && <Box css={ps.changesHead} data-publish-count="">{listHead}</Box>}
-                            {listed && (
-                                <Box as="ul" css={ps.changes} aria-label={listHead} data-publish-changes="">
-                                    {changes.map((row, i) => {
-                                        const kind = row.change.type;
-                                        return (
-                                            <Box as="li" key={changeKey(row, i)} css={ps.change} data-publish-change={kind}>
-                                                <Box as="span" css={ps.changeSign} aria-hidden><FontAwesomeIcon icon={kind === "added" ? faPlus : kind === "removed" ? faMinus : faPlusMinus} /></Box>
-                                                <Box css={ps.changeText}>
-                                                    <Box as="span" css={ps.changeLine}>{m.changeVerb({ change: kind })} <strong>{changeName(row, m)}</strong></Box>
-                                                    <Box as="span" css={ps.changeDetail}>{row.change.value.detail}</Box>
-                                                </Box>
-                                            </Box>
-                                        );
-                                    })}
-                                </Box>
-                            )}
-                            <Box css={ps.facts} data-publish-facts="">
-                                {facts.map((fact) => (
-                                    <Box key={fact.label} css={ps.fact}>
-                                        <Box as="span" css={ps.factLabel}>{fact.label}</Box>
-                                        <Box as="span" css={ps.factValue}>{fact.text}</Box>
-                                    </Box>
-                                ))}
-                            </Box>
-                        </>
-                    )}
-                    {phase.kind === "refused" && <Box as="p" role="alert" css={ps.refusal} data-publish-refused="">{phase.reason}</Box>}
-                </Box>
-                <Box css={ps.foot} data-publish-foot="">
-                    {target !== "" && <Box css={ps.footLine} data-publish-target="">{target}</Box>}
-                    <Box css={ps.footButtons} data-stacked={phone.width < FOOT_SIDE_BY_SIDE_FROM ? "" : undefined}>
-                        <ChakraButton type="button" variant="outline" size="md" css={ps.footButton} data-publish-save=""
-                            disabled={!summary.unsaved || busy} loading={phase.kind === "applying" && !phase.publish} onClick={() => ask("save")}>{m.saveAsDraft()}</ChakraButton>
-                        <ChakraButton type="button" size="md" colorPalette="brand" css={ps.footButton} data-publish-publish=""
-                            disabled={standing !== "ready" || busy} loading={(phase.kind === "applying" && phase.publish) || phase.kind === "publishing"}
-                            onClick={() => { if (summary.unsaved) ask("publish"); else void publish(); }}>{m.publishTo({ version: standing === "template" ? undefined : nextVersion, env })}</ChakraButton>
-                    </Box>
-                </Box>
-            </Box>
-        );
-    }
+    const facts = [
+        ...(env !== undefined ? [{ label: m.env(), text: env }] : []),
+        ...(audience !== undefined ? [{ label: m.audience(), text: audience }] : []),
+        ...(rollout !== undefined ? [{ label: m.rollout(), text: rollout }] : []),
+    ];
 
     return (
-        <Box css={styles.root} data-studio-publish="">
-            <Box css={styles.bar} data-publish-bar="">
-                <Box as="span" css={styles.barLabel}>
-                    <Box as="span" css={styles.barDot} aria-hidden />
-                    {m.preview()}
-                </Box>
-                <Box css={styles.devices} role="group" aria-label={m.devices()} data-publish-devices="">
-                    {DEVICES.map(({ device: d, icon }) => (
-                        <chakra.button key={d} type="button" css={styles.device} data-state={device === d ? "on" : "off"}
-                            aria-pressed={device === d} data-publish-device={d} onClick={() => setDevice(d)}>
-                            <Box as="span" css={styles.deviceIcon} aria-hidden><FontAwesomeIcon icon={icon} /></Box>
-                            {m.device({ device: d })}
-                        </chakra.button>
-                    ))}
-                </Box>
-                {env !== undefined && (
-                    <Box as="span" css={styles.env} data-publish-env="">
-                        {m.env()} ·
-                        <Box as="span" css={styles.envName}>{env}</Box>
-                        <Box as="span" css={styles.envCaret} aria-hidden><FontAwesomeIcon icon={faChevronDown} /></Box>
-                    </Box>
-                )}
-                <chakra.button type="button" css={styles.exit} disabled={exit === undefined} data-publish-exit=""
-                    onClick={() => { if (exit !== undefined) queueMicrotask(() => exit()); }}>
-                    {m.exit()}
+        <SliceEditPopover
+            {...hangs}
+            open={open}
+            onOpenChange={(next) => { if (!busy) onOpenChange(next); }}
+            size="lg"
+            label={<>{m.publish()} · <Box as="span" css={edit.clauseField}>{value.title}</Box></>}
+            footLeft={summary.unsaved ? (
+                <chakra.button type="button" css={edit.footLink} data-publish-save="" disabled={busy} onClick={() => ask("save")}>
+                    {m.saveAsDraft()}
                 </chakra.button>
-            </Box>
-            <Box css={styles.main} data-publish-main="">
-                <Box ref={roomRef} css={styles.room} data-publish-room="">
-                    <Box css={styles.frame} style={{ width: `${width}px`, ...(scale === 1 ? {} : { zoom: scale }) }} data-publish-frame={device}>
-                        <Box css={styles.head}>
-                            <Box as="span" css={styles.eyebrow}>{value.project}</Box>
-                            <Box as="h2" css={styles.title}>{value.title}</Box>
-                        </Box>
-                        {page}
+            ) : undefined}
+            footActions={
+                <>
+                    <ChakraButton type="button" variant="outline" size="xs" disabled={busy} onClick={() => onOpenChange(false)}>
+                        {m.cancel()}
+                    </ChakraButton>
+                    <ChakraButton type="button" variant="solid" colorPalette="brand" size="xs" data-publish-publish=""
+                        disabled={standing !== "ready" || busy}
+                        loading={(phase.kind === "applying" && phase.publish) || phase.kind === "publishing"}
+                        onClick={() => { if (summary.unsaved) ask("publish"); else void publish(); }}>
+                        {m.publishTo({ version: standing === "template" ? undefined : nextVersion, env })}
+                    </ChakraButton>
+                </>
+            }
+        >
+            <Box css={styles.popover} data-studio-publish-popover="">
+                <Box css={styles.state}>
+                    <Box as="span" css={styles.stateTitle} data-publish-head="">{head}</Box>
+                    <Box as="span" css={styles.stateSub} data-publish-versions="">
+                        {value.title} ·{" "}
+                        {standing === "template" ? m.templateKind()
+                            : standing === "current" ? `${liveVersion} ${m.liveVersion()}`
+                                : live === undefined ? <Box as="span" css={styles.stateVersion}>{nextVersion}</Box>
+                                    : <>{liveVersion} → <Box as="span" css={styles.stateVersion}>{nextVersion}</Box></>}
                     </Box>
                 </Box>
-            </Box>
-            <Box as="aside" css={styles.rail} aria-label={head} data-publish-rail="">
+                {standing !== "template" && <Box as="span" css={styles.count} data-publish-count="">{listHead}</Box>}
                 {listed && (
-                    <Box as="ul" id={listId} css={styles.list} hidden={!open} aria-label={listHead} data-publish-changes="">
+                    <Box as="ul" css={styles.list} aria-label={listHead} data-publish-changes="">
                         {changes.map((row, i) => {
                             const kind = row.change.type;
                             return (
@@ -435,61 +330,184 @@ export const StudioPublishPreview = memo(function StudioPublishPreview({ value, 
                         })}
                     </Box>
                 )}
+                {facts.length > 0 && (
+                    <Box css={styles.facts} data-publish-facts="">
+                        {facts.map((fact) => (
+                            <Box key={fact.label} css={styles.fact}>
+                                <Box as="span" css={styles.factLabel}>{fact.label}</Box>
+                                <Box as="span" css={styles.factValue}>{fact.text}</Box>
+                            </Box>
+                        ))}
+                    </Box>
+                )}
                 {phase.kind === "refused" && (
                     <Box as="span" role="alert" css={styles.refusal} data-publish-refused="">{phase.reason}</Box>
                 )}
-                <Box css={styles.row} data-publish-rail-row="">
-                    <Box css={styles.state}>
-                        <Box as="span" css={styles.stateTitle} data-publish-head="">{head}</Box>
-                        <Box as="span" css={styles.stateSub} data-publish-versions="">
-                            {value.title} ·{" "}
-                            {standing === "template" ? m.templateKind()
-                                : standing === "current" ? `${liveVersion} ${m.liveVersion()}`
-                                    : live === undefined ? <Box as="span" css={styles.stateVersion}>{nextVersion}</Box>
-                                        : <>{liveVersion} → <Box as="span" css={styles.stateVersion}>{nextVersion}</Box></>}
+            </Box>
+        </SliceEditPopover>
+    );
+});
+
+/** Props of {@link StudioPreview}. */
+export interface StudioPreviewProps {
+    /** The page's project, title, publish state/actions (for Publish… in the toolbar), and onExit. */
+    readonly value: StudioPublishValue;
+    /** The page as it will publish. */
+    readonly page: ReactNode;
+    /** Structural storage key for the preview's BuilderFrame. */
+    readonly storageKey: string;
+    /** Lead toolbar items (e.g. Back to library, page status, View · Edit). */
+    readonly lead?: ReadonlyArray<ToolbarItem | false | null | undefined>;
+    /** Page actions (More) when inside a library frame. */
+    readonly actions?: LibraryActions | undefined;
+    /** In a phone's frame: its tiles for the wireframes, and its width. */
+    readonly phone?: StudioPublishPhone | undefined;
+}
+
+/**
+ * Renders the in-place preview inside the shared light {@link BuilderFrame} —
+ * see the module docs.
+ *
+ * @param props - The page, publish payload, frame lead/actions, and phone info
+ * @returns The preview frame
+ */
+export const StudioPreview = memo(function StudioPreview({ value, page, storageKey, lead = [], actions, phone }: StudioPreviewProps) {
+    const styles = useSlotRecipe({ key: "studioPublish" })() as Styles;
+    const seg = useSlotRecipe({ key: "seg" })() as Styles;
+    const ps = useSlotStyles("studioPhone");
+    const m = useStudioMessages();
+    const words = useFormatters();
+    const [device, setDevice] = useState<Device>("desktop");
+    const [phoneDevice, setPhoneDevice] = useState<Device>("mobile");
+    const [publishOpen, setPublishOpen] = useState(false);
+
+    const exit = value.onExit.type === "some" ? value.onExit.value : undefined;
+    const summary = value.summary;
+    const standing = summary.standing.type;
+    const live = summary.live.type === "some" ? summary.live.value : undefined;
+    const liveVersion = live === undefined ? "" : m.version({ version: words.number(live) });
+    const nextVersion = m.version({ version: words.number(live === undefined ? 1n : live + 1n) });
+
+    const width = DEVICES.find((d) => d.device === device)!.width;
+    const roomRef = useRef<HTMLDivElement | null>(null);
+    const room = useContainerWidth(roomRef);
+    const scale = room > 0 && room < width ? room / width : 1;
+
+    const onExit = useCallback(() => {
+        if (exit !== undefined) queueMicrotask(() => exit());
+    }, [exit]);
+
+    if (phone !== undefined) {
+        const versions = standing === "template" ? `${value.title} · ${m.templateKind()}`
+            : standing === "current" ? `${value.title} · ${liveVersion} ${m.liveVersion()}`
+                : live === undefined ? `${value.title} · ${nextVersion}` : `${value.title} · ${liveVersion} → ${nextVersion}`;
+        const pixels = DEVICES.find((d) => d.device === phoneDevice)!.width;
+        const phoneToolbar: ToolbarItem[] = [{
+            key: "studio.preview.phone",
+            forms: [null],
+            phone: {
+                grow: true,
+                form: (
+                    <Box css={ps.previewHead}>
+                        <chakra.button type="button" css={ps.previewBack} aria-label={m.phoneBack()} disabled={exit === undefined} data-publish-exit="" onClick={onExit}>
+                            <FontAwesomeIcon icon={faArrowLeft} />
+                        </chakra.button>
+                        <Box as="span" css={ps.previewTitle}>{m.preview()}</Box>
+                        <Box as="span" css={ps.previewSub} data-publish-versions="">{versions}</Box>
+                        <StudioPublishPopover value={value} open={publishOpen} onOpenChange={setPublishOpen} trigger={
+                            <chakra.button type="button" css={ps.target} data-studio-open-publish="">
+                                <Box as="span" css={ps.box}>{m.publishItem()}</Box>
+                            </chakra.button>
+                        } />
+                    </Box>
+                ),
+            },
+        }];
+        return (
+            <Box css={ps.preview} data-studio-preview-panel="" data-publish-phone="">
+                <BuilderFrame storageKey={`${storageKey}.preview.frame`} label={m.previewFrame()} toolbar={phoneToolbar}>
+                    <Box css={ps.previewBody} data-tab="page">
+                        <Box css={ps.devices} role="group" aria-label={m.devices()} data-publish-devices="">
+                            {(["mobile", "tablet", "desktop"] as const).map((d) => (
+                                <chakra.button key={d} type="button" css={ps.device} data-state={phoneDevice === d ? "on" : "off"} aria-pressed={phoneDevice === d}
+                                    data-publish-device={d} onClick={() => setPhoneDevice(d)}>{m.device({ device: d })}</chakra.button>
+                            ))}
+                        </Box>
+                        <Box css={ps.pageHead}>
+                            <Box as="span" css={ps.pageEyebrow}>{value.project}</Box>
+                            <Box as="h2" css={ps.pageTitle}>{value.title}</Box>
+                        </Box>
+                        <Box css={ps.pageBody} data-publish-frame={phoneDevice}>
+                            {phoneDevice === "mobile" ? page : <>
+                                <Box css={ps.wireCaption}>{m.phoneWireCaption({ device: m.device({ device: phoneDevice }), px: words.number(pixels) })}</Box>
+                                <PhoneWire tiles={phone.tiles} width={phone.width} />
+                            </>}
                         </Box>
                     </Box>
-                    {/* How many changes: the toggle of their list, while there are any to list. */}
-                    {standing !== "template" && (listed ? (
-                        <ChakraButton type="button" variant="ghost" size="sm" aria-expanded={open} aria-controls={listId} data-publish-toggle=""
-                            onClick={() => onTab(open ? "page" : "changes")}>
-                            <span data-publish-count="">{listHead}</span>
-                            <FontAwesomeIcon icon={open ? faChevronDown : faChevronUp} />
-                        </ChakraButton>
-                    ) : <Box as="span" css={styles.count} data-publish-count="">{listHead}</Box>)}
-                    <Box css={styles.end}>
-                        {(audience !== undefined || rollout !== undefined) && (
-                            <Box css={styles.facts} data-publish-facts="">
-                                {audience !== undefined && (
-                                    <Box css={styles.fact}>
-                                        <Box as="span" css={styles.factLabel}>{m.audience()}</Box>
-                                        <Box as="span" css={styles.factValue}>{audience}</Box>
-                                    </Box>
-                                )}
-                                {rollout !== undefined && (
-                                    <Box css={styles.fact}>
-                                        <Box as="span" css={styles.factLabel}>{m.rollout()}</Box>
-                                        <Box as="span" css={styles.factValue}>{rollout}</Box>
-                                    </Box>
-                                )}
-                            </Box>
-                        )}
-                        <Box css={styles.foot} data-publish-foot="">
-                            <ChakraButton type="button" variant="outline" size="sm" data-publish-save=""
-                                disabled={!summary.unsaved || busy} loading={phase.kind === "applying" && !phase.publish}
-                                onClick={() => ask("save")}>
-                                {m.saveAsDraft()}
-                            </ChakraButton>
-                            <ChakraButton type="button" size="sm" colorPalette="brand" data-publish-publish=""
-                                disabled={standing !== "ready" || busy}
-                                loading={(phase.kind === "applying" && phase.publish) || phase.kind === "publishing"}
-                                onClick={() => { if (summary.unsaved) ask("publish"); else void publish(); }}>
-                                {m.publishTo({ version: standing === "template" ? undefined : nextVersion, env })}
-                            </ChakraButton>
+                </BuilderFrame>
+            </Box>
+        );
+    }
+
+    const devicesSeg = (iconsOnly: boolean) => (
+        <Box css={seg.root} role="group" aria-label={m.devices()} data-publish-devices="">
+            {DEVICES.map(({ device: d, icon }) => {
+                const pressed = device === d;
+                const label = m.device({ device: d });
+                return (
+                    <chakra.button key={d} type="button" css={seg.item} data-state={pressed ? "on" : "off"} aria-pressed={pressed}
+                        data-publish-device={d} {...(iconsOnly ? { "aria-label": label, title: label } : {})} onClick={() => setDevice(d)}>
+                        <FontAwesomeIcon icon={icon} aria-hidden {...(iconsOnly ? {} : { "data-seg-icon": "" })} />
+                        {!iconsOnly && <span>{label}</span>}
+                    </chakra.button>
+                );
+            })}
+        </Box>
+    );
+
+    const toolbar: ReadonlyArray<ToolbarItem | false | null | undefined> = [
+        ...lead,
+        {
+            key: "preview-devices", side: "end", rank: RANK_PREVIEW_DEVICES, version: device,
+            forms: [devicesSeg(false), devicesSeg(true)],
+        },
+        {
+            key: "preview-exit", side: "end",
+            forms: [
+                <ChakraButton type="button" variant="outline" size="sm" disabled={exit === undefined} data-publish-exit="" onClick={onExit}>
+                    {m.exitPreview()}
+                </ChakraButton>,
+            ],
+        },
+        {
+            key: "preview-publish", side: "end", held: publishOpen,
+            forms: [
+                <StudioPublishPopover value={value} open={publishOpen} onOpenChange={setPublishOpen} trigger={
+                    <ChakraButton type="button" variant="outline" size="sm" data-studio-open-publish="">
+                        {m.publishItem()}
+                    </ChakraButton>
+                } />,
+            ],
+        },
+        actions !== undefined && {
+            key: "preview-more", side: "end" as const, held: actions.open,
+            forms: [actions.hang(<ChipMenu label={m.more()} icon={faEllipsis} data="data-studio-more" onSelect={actions.onSelect}>{actions.items}</ChipMenu>)],
+        },
+    ];
+
+    return (
+        <BuilderFrame storageKey={`${storageKey}.preview.frame`} label={m.previewFrame()} toolbar={toolbar}>
+            <Box css={styles.main} data-studio-preview-panel="" data-publish-main="">
+                <Box ref={roomRef} css={styles.room} data-publish-room="">
+                    <Box css={styles.frame} style={{ width: `${width}px`, ...(scale === 1 ? {} : { zoom: scale }) }} data-publish-frame={device}>
+                        <Box css={styles.head}>
+                            <Box as="span" css={styles.eyebrow}>{value.project}</Box>
+                            <Box as="h2" css={styles.title}>{value.title}</Box>
                         </Box>
+                        {page}
                     </Box>
                 </Box>
             </Box>
-        </Box>
+        </BuilderFrame>
     );
 });

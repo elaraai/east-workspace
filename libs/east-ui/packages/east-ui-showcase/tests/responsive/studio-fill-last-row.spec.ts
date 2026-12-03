@@ -6,7 +6,7 @@
 /**
  * Studio last-row vertical fill, measured in a real browser across published
  * View (`StudioPageFrame`), Builder Editor Canvas (`SnapGridEditor` and
- * `SnapGridPhoneCanvas`), and Builder Preview (`StudioPublishPreview`):
+ * `SnapGridPhoneCanvas`), and Builder Preview (`StudioPreview`):
  *
  *  - F1 Short page in View: the last row grows to fill leftover frame height;
  *    a stretched tile's pinned height stays its minimum and it fills the grown

@@ -246,7 +246,7 @@ describe("<Studio.Builder> — the canvas (#995)", () => {
         expect(item(container, "zoom").textContent).toBe("100%");
         expect(within(item(container, "widths")).getAllByRole("button").map((b) => [b.textContent, b.getAttribute("aria-pressed")]))
             .toEqual([["Desktop", "true"], ["Tablet", "false"], ["Mobile", "false"]]);
-        expect(["save-template", "preview", "publish"].map((key) => item(container, key).textContent)).toEqual(["Save as template", "Preview", "Publish"]);
+        expect(["save-template", "preview", "publish"].map((key) => item(container, key).textContent)).toEqual(["Save as template", "Preview", "Publish…"]);
         // Headerless: nothing above the toolbar in the canvas's frame — the builder frame (#1125).
         const frame = container.querySelector("[data-snap-grid-editor]")!.firstElementChild!;
         expect(frame.hasAttribute("data-builder-frame")).toBe(true);
@@ -366,7 +366,7 @@ describe("<Studio.Builder> — the canvas (#995)", () => {
         expect(body.querySelector("[data-snap-grid-main] [data-snap-grid-tile]")).not.toBeNull();
     });
 
-    test("B14: Preview and Publish open the publish preview in the canvas's place, the canvas kept as it was; Tablet draws the canvas at 1024px, and Mobile at 390px, stacked as a phone shows the page", async () => {
+    test("B14: Preview opens the in-place preview while keeping the canvas mounted; Publish… opens the publish popover without leaving the canvas; Tablet draws the canvas at 1024px, and Mobile at 390px, stacked as a phone shows the page", async () => {
         const { container } = await mountBuilder();
         const canvas = () => container.querySelector<HTMLElement>("[data-studio-canvas]")!;
         expect(container.querySelector("[data-studio-publish]")).toBeNull();
@@ -378,10 +378,10 @@ describe("<Studio.Builder> — the canvas (#995)", () => {
         await settle();
         expect(container.querySelector("[data-studio-publish]")).toBeNull();
         expect(canvas().hidden).toBe(false);
-        await press("Publish");
-        expect(container.querySelector("[data-studio-publish]")).not.toBeNull();
-        await act(async () => { fireEvent.click(container.querySelector("[data-publish-exit]")!); });
-        await settle();
+        await press("Publish…");
+        expect([screen.getAllByRole("dialog").length, canvas().hidden]).toEqual([1, false]);
+        await act(async () => { fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" })); });
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
         const width = () => container.querySelector<HTMLElement>("[data-snap-grid-canvas]")!.style.maxWidth;
         expect(width()).toBe("1440px");

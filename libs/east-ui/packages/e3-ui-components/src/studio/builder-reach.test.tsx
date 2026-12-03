@@ -45,9 +45,9 @@ async function seedDesk(draft: Cell[], live?: Cell[]) {
     await h.patch(ex.studioPages, withEntry(DESK, entry)(await readRecord()));
 }
 
-/** The publish preview's change rows: `[verb + name, detail]`. */
-function changeRows(c: HTMLElement): [string, string][] {
-    return [...c.querySelectorAll("[data-studio-publish] [data-publish-change]")].map((row) => [
+/** The open publish popover's change rows: `[verb + name, detail]`. */
+function changeRows(): [string, string][] {
+    return [...screen.getByRole("dialog").querySelectorAll("[data-publish-change]")].map((row) => [
         row.querySelector("span:first-of-type")?.nextElementSibling?.firstElementChild?.textContent ?? "",
         row.querySelector("span:first-of-type")?.nextElementSibling?.lastElementChild?.textContent ?? "",
     ]);
@@ -151,14 +151,14 @@ describe("<Studio.Builder> — row-spanning cells (#1868)", () => {
         expect(inspector(container).querySelector("[data-inspector-reach]")!.textContent).toBe("3 rows");
     });
 
-    test("publish preview reports reached changes as 'Resized <name>' with 'rows 1 → 2', and added spanning cells with '· rows N'", async () => {
+    test("publish popover reports reached changes as 'Resized <name>' with 'rows 1 → 2', added spanning cells with '· rows N', and Preview renders the run", async () => {
         // First publish (no live version): spanning cell shows `· rows 2` on Added.
         await seedDesk(deskCells(some("r2")));
-        const first = await mountBuilder();
+        await mountBuilder();
         await openPage("g-desk");
-        await press("Publish");
-        expect(changeRows(first.container)[0]).toEqual(["Added KPI rail", "row 1 · span 4 · rows 2"]);
-        await act(async () => { fireEvent.click(first.container.querySelector("[data-publish-exit]")!); });
+        await press("Publish…");
+        expect(changeRows()[0]).toEqual(["Added KPI rail", "row 1 · span 4 · rows 2"]);
+        await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Cancel" })); });
         await settle();
 
         // Published v1 without reach, draft reaches row 2: shows Resized KPI rail / rows 1 → 2.
@@ -166,9 +166,12 @@ describe("<Studio.Builder> — row-spanning cells (#1868)", () => {
         reloadPage();
         const second = await mountBuilder();
         await openPage("g-desk");
-        await press("Publish");
-        expect(changeRows(second.container)).toEqual([["Resized KPI rail", "rows 1 → 2"]]);
+        await press("Publish…");
+        expect(changeRows()).toEqual([["Resized KPI rail", "rows 1 → 2"]]);
+        await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Cancel" })); });
+        await settle();
         // Preview page itself renders the run on desktop.
+        await press("Preview");
         const preview = second.container.querySelector<HTMLElement>("[data-studio-publish]")!;
         expect(preview.querySelectorAll("[data-snap-grid-run]")).toHaveLength(1);
         expect(preview.querySelector('[data-snap-grid-cell="d-list"]')!.hasAttribute("data-snap-grid-reach")).toBe(true);

@@ -14,10 +14,10 @@
  *   placements: every gesture a draft of the page's editing session, Apply one
  *   patch through the record's patch write (`saveCells`). Its one toolbar
  *   holds the page's status, the canvas's own items, Save as template, Preview
- *   and Publish; its selection bar names the selected placement. A row short
+ *   and Publish…; its selection bar names the selected placement. A row short
  *   of room (#1229), once the canvas's own items have folded, folds Save as
- *   template, Preview and Publish into one ⋯ chip, whose menu holds the three
- *   — Save as template… opening its popover from the chip — then the status.
+ *   template, Preview and Publish… into one ⋯ chip, whose menu holds the three
+ *   — Save as template… and Publish… opening their popovers from the chip — then the status.
  * - **The palette** ({@link useStudioPalette}) is the pane before it: a
  *   visual dropped from it is placed at its kind's span, empty, over the
  *   source the page's visuals read most (#1672, BLD-2); a text block at the
@@ -38,18 +38,23 @@
  *   and of the placements is one step of it, which Undo and Redo walk in the
  *   order they were made, and Save sends each its own patch (`saveFilters`,
  *   `saveCells`).
- * - **The publish preview** ({@link StudioPublishPreview}) takes the canvas's
- *   place while it shows: Preview opens it on the page, its rail's change
- *   list shut, and Publish on what changed, the list shown over the rail's
- *   row. The canvas stays mounted, so its drafts stay its own,
- *   and it applies them when the preview asks before it publishes. The preview
- *   is the page as its readers see it — the rail of their filters over its
- *   grid, its clicks running — the reader's filters this browser holds of it,
- *   as the published page narrows by them, else its starting filters as
- *   drafted; an edit of the starting filters forgets the reader's, so the
- *   preview starts on them. The canvas is the page as designed, which no
- *   reader's filter narrows, and the builder's toolbar holds no filter rail
- *   (ruled 19 November 2026).
+ * - **Preview in-place** ({@link StudioPreview}) takes the canvas's place
+ *   while it shows, inside the same light `BuilderFrame` the editor and
+ *   library use (no dark bar, no bottom rail), with `Desktop · Tablet · Mobile`,
+ *   `Exit preview`, and `Publish…`. **Publish…** ({@link StudioPublishPopover})
+ *   opens an anchored `SliceEditPopover` (`sliceEdit` slot recipe, `size="lg"`,
+ *   full-frame `FramePhoneView` on a phone) directly from the editor's or
+ *   preview's `Publish…` button — or from `⋯` when folded — showing the page's
+ *   standing, version transition, change list, environment/audience/rollout
+ *   summary, `Save as draft` when unsaved, and `Publish vN to <env>`. The canvas
+ *   stays mounted while previewing, so its drafts stay its own, and it applies
+ *   them when Publish asks before committing. The preview is the page as its
+ *   readers see it — the rail of their filters over its grid, its clicks
+ *   running — the reader's filters this browser holds of it, as the published
+ *   page narrows by them, else its starting filters as drafted; an edit of the
+ *   starting filters forgets the reader's, so the preview starts on them. The
+ *   canvas is the page as designed, which no reader's filter narrows, and the
+ *   builder's toolbar holds no filter rail (ruled 19 November 2026).
  *
  * What each part shows is e3-ui's East, compiled once ({@link studioEast}).
  * The page open in the builder is its host's when it gives one — the builder
@@ -76,8 +81,8 @@
  * the snap grid draws by itself; the builder gives it the page's head, Add a
  * component and what a card or the inspector's Move starts placing. A tap on a
  * card or a page closes the pane's view; opening a pane ends placing. Its first
- * row is {@link StudioPhoneBar}. The preview's two tabs are what Preview and
- * Publish open.
+ * row is {@link StudioPhoneBar}. Preview opens the in-place phone preview, and
+ * Publish… opens the full-frame publish view via `BuilderFrame`'s phone overlay slot.
  *
  * @packageDocumentation
  */
@@ -136,7 +141,7 @@ import { useStartingFilters, type StartingFilterLabels, type StartingFiltersBatc
 import { visualName } from "./visual/values.js";
 import { useStudioPalette, visualCards, type PlacedCard } from "./palette.js";
 import { StudioPhoneBar } from "./phone.js";
-import { StudioPublishPreview } from "./publish.js";
+import { StudioPreview, StudioPublishPopover } from "./publish.js";
 import { StudioSaveTemplate } from "./save-template.js";
 import { studioEast, type StudioEast } from "./studio-east.js";
 
@@ -382,18 +387,17 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
     const keys = useMemo(() => builderKeys(id), [id]);
     const openName = printKey(open);
 
-    // The selection, the Apply the preview asks of the canvas, the placements
-    // the canvas draws, and whether the preview shows — the builder's own.
+    // The selection, the Apply a publish asks of the canvas, the placements
+    // the canvas draws, and whether Preview or the Publish… popover shows.
     const [ui, setUi] = useState<UiState>(NOTHING_SELECTED);
     const [applying, setApplying] = useState<ApplyState>(variant("idle", null));
     const [drafted, setDrafted] = useState<{ page: string; cells: readonly Cell[] } | undefined>(undefined);
     const [previewing, setPreviewing] = useState(false);
+    const [publishing, setPublishing] = useState(false);
     // A phone's frame: the builder's own width, what is being placed, and its panes' views.
     const widthRef = useRef<HTMLDivElement | null>(null);
     const width = useContainerWidth(widthRef);
     const phone = width > 0 && width <= NARROW_FRAME;
-    // What the preview shows with the page — the page alone, or what changed — as Preview or Publish opened it.
-    const [previewTab, setPreviewTab] = useState<"page" | "changes">("page");
     const [placing, setPlacing] = useState<SnapGridPlacing | undefined>(undefined);
     const [collapsed, setCollapsed] = useState({ start: false, end: false });
     // The inspector's open tab: Configure, what the placement holds, or Layout (#1672).
@@ -409,6 +413,7 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
         shown.current = openName;
         setUi(NOTHING_SELECTED);
         setPlacing(undefined);
+        setPublishing(false);
         if (phone) setCollapsed((was) => (was.start ? was : { ...was, start: true }));
     }, [openName, phone]);
 
@@ -452,9 +457,9 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
             <Box css={filterStyles.bar}><Toolbar items={startingItems} /></Box>
         </Box>
     );
-    // The preview, on its tab: the page as this browser's reader of it sees it.
-    const showPreview = useCallback((tab: "page" | "changes") => {
-        setPreviewTab(tab);
+    // Open the in-place preview: the page as this browser's reader of it sees it.
+    const showPreview = useCallback(() => {
+        setPublishing(false);
         setPreviewing(true);
     }, []);
     // What a reader of a page starts with in the preview: the open page's starting filters as drafted, another's as saved.
@@ -671,7 +676,32 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
         );
     }, [listedByKey, sourceNames, storageKey, editPlacement, linking]);
 
-    // ── The toolbar: the page's status, Save as template, Preview and Publish ──
+    // ── The publish summary & payload (shared by Publish… popover and Preview) ──
+    const summary = useMemo(() => (entry === undefined ? undefined
+        // A template is not published: it is given no published version, whatever its entry holds.
+        : east.publishSummary(components, sourceNames, entry.kind.type === "template" ? none : entry.live,
+            { title, cells: [...cells], filters: [...starting.drafted] }, { title, cells: [...saved], filters: [...savedFilters] },
+            entry.kind.type === "template")),
+    [east, components, sourceNames, entry, title, cells, saved, starting.drafted, savedFilters]);
+    const publish = source.publish;
+    const preview = useMemo(() => (summary === undefined ? undefined : {
+        project: open.project,
+        title,
+        summary,
+        env: value.env,
+        audience: value.audience,
+        rollout: value.rollout,
+        apply: applying,
+        // The canvas applies its drafts, and answers under the id.
+        onApply: (ask: string) => { setApplying(variant("asked", ask)); return null; },
+        // The publish — one commit — of the page as the builder holds it once an Apply just before it has landed: its
+        // entry, its draft the placements and the starting filters the canvas draws.
+        onPublish: () => (entry === undefined ? Promise.resolve(east.publishRefusal(variant("invalid", { message: m.noPageOpen() })))
+            : publish({ ...entry, draft: { title, cells: [...cells], filters: [...starting.drafted] } })),
+        onExit: some(() => { setPreviewing(false); return null; }),
+    }), [summary, open, title, value.env, value.audience, value.rollout, applying, publish, entry, cells, starting.drafted, east, m]);
+
+    // ── The toolbar: the page's status, Save as template, Preview and Publish… ──
     const status = useMemo(() => (entry === undefined ? undefined : pageStanding(entry, east, sourceNames, componentNames, m)),
         [entry, east, sourceNames, componentNames, m]);
     const template = source.template;
@@ -683,15 +713,19 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
         onSave: template.save,
     }), [title, entry, template]);
     // Folded, the three are one ⋯ chip: its menu holds them, and Save as
-    // template… opens their popover from the chip, which holds its item open.
-    // In a library's frame the chip always stands, holding the page's actions:
-    // folded, the three stand over them, after a rule.
+    // template… and Publish… hang their popovers from the chip ONLY while
+    // folded (unfolded, each button owns its own popover). In a library's
+    // frame the chip always stands, holding the page's actions: folded, the
+    // three stand over them, after a rule.
     const actions = inPlace?.actions;
+    const canvasPublishing = !previewing && publishing;
+    const publishButton = <ChakraButton variant="outline" size="sm" data-studio-open-publish="">{m.publishItem()}</ChakraButton>;
     const more = (folded: boolean) => {
         const chip = (
             <ChipMenu label={m.more()} icon={faEllipsis} data="data-studio-more" onSelect={(picked) => {
                 if (picked === "save-template") setNaming(true);
-                else if (picked === "preview" || picked === "publish") showPreview(picked === "publish" ? "changes" : "page");
+                else if (picked === "preview") showPreview();
+                else if (picked === "publish") setPublishing(true);
                 else actions?.onSelect(picked);
             }}>
                 {folded && (
@@ -699,31 +733,38 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
                         <ChakraMenu.Item value="save-template" disabled={!saveTemplate.enabled}
                             {...(saveTemplate.enabled ? {} : { title: m.templateOpen() })}>{m.saveAsTemplateItem()}</ChakraMenu.Item>
                         <ChakraMenu.Item value="preview">{m.preview()}</ChakraMenu.Item>
-                        <ChakraMenu.Item value="publish">{m.publish()}</ChakraMenu.Item>
+                        <ChakraMenu.Item value="publish">{m.publishItem()}</ChakraMenu.Item>
                     </>
                 )}
                 {folded && actions !== undefined && <ChakraMenu.Separator />}
                 {actions?.items}
             </ChipMenu>
         );
-        return <StudioSaveTemplate value={saveTemplate} open={naming} onOpenChange={setNaming} anchor={actions === undefined ? chip : actions.hang(chip)} />;
+        const hung = actions === undefined ? chip : actions.hang(chip);
+        if (!folded) return hung;
+        const withTemplate = <StudioSaveTemplate value={saveTemplate} open={naming} onOpenChange={setNaming} anchor={hung} />;
+        return preview === undefined ? withTemplate : <StudioPublishPopover value={preview} open={canvasPublishing} onOpenChange={setPublishing} anchor={withTemplate} />;
     };
     // No filter rail in the toolbar: a reader's filters are the Preview's, over the page, and the page's starting filters
     // stand on their own rail over the canvas's grid (ruled 19 November 2026).
     // In a library's frame the row leads with Back to library, then the page's status and View · Edit.
-    const back = inPlace?.back ?? [];
+    const back = inPlace?.back;
     const viewEdit = inPlace?.viewEdit?.(unsaved);
+    const lead = useMemo(
+        (): ReadonlyArray<ToolbarItem | false | undefined> => [...(back ?? []), status !== undefined && pageStatusItem(status, RANK_STATUS), viewEdit],
+        [back, status, viewEdit],
+    );
     const toolbar = phone ? {
-        start: [...back, viewEdit],
+        start: [...(back ?? []), viewEdit],
         end: [{
             key: "studio.phone", forms: [null], phone: {
                 grow: true,
                 form: <StudioPhoneBar status={status} saveTemplate={saveTemplate} project={open.project}
-                    onPreview={() => showPreview("page")} onPublish={() => showPreview("changes")} />,
+                    onPreview={showPreview} publish={preview} publishing={canvasPublishing} onPublishingChange={setPublishing} />,
             },
         } satisfies ToolbarItem],
     } : {
-        start: [...back, status !== undefined && pageStatusItem(status, RANK_STATUS), viewEdit],
+        start: lead,
         end: [
             {
                 key: "save-template", side: "end", rank: RANK_MORE, bundle: MORE_BUNDLE,
@@ -732,14 +773,17 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
             // As tall as every control in the row (`sm`, 28px, ruled 23 Oct 2026).
             {
                 key: "preview", side: "end", rank: RANK_MORE, bundle: MORE_BUNDLE,
-                forms: [<ChakraButton variant="outline" size="sm" data-studio-preview="" onClick={() => showPreview("page")}>{m.preview()}</ChakraButton>, null],
+                forms: [<ChakraButton variant="outline" size="sm" data-studio-preview="" onClick={showPreview}>{m.preview()}</ChakraButton>, null],
             } satisfies ToolbarItem,
             {
-                key: "publish", side: "end", rank: RANK_MORE, bundle: MORE_BUNDLE,
-                forms: [<ChakraButton variant="outline" size="sm" data-studio-open-publish="" onClick={() => showPreview("changes")}>{m.publish()}</ChakraButton>, null],
+                key: "publish", side: "end", rank: RANK_MORE, bundle: MORE_BUNDLE, held: canvasPublishing,
+                forms: [
+                    preview === undefined ? publishButton : <StudioPublishPopover value={preview} open={canvasPublishing} onOpenChange={setPublishing} trigger={publishButton} />,
+                    null,
+                ],
             } satisfies ToolbarItem,
             {
-                key: "more", side: "end", rank: RANK_MORE, bundle: MORE_BUNDLE, held: naming || actions?.open === true,
+                key: "more", side: "end", rank: RANK_MORE, bundle: MORE_BUNDLE, held: naming || canvasPublishing || actions?.open === true,
                 forms: [actions === undefined ? null : more(false), more(true)],
             } satisfies ToolbarItem,
         ],
@@ -880,32 +924,6 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
         if (!next && phone) setPlacing(undefined);
     };
 
-    // ── The publish preview, in the canvas's place ───────────────────────
-    // The layout that publishes, its drafts in place, against the page as saved — its placements and its starting filters.
-    const summary = useMemo(() => (entry === undefined ? undefined
-        // A template is not published: it is given no published version, whatever its entry holds.
-        : east.publishSummary(components, sourceNames, entry.kind.type === "template" ? none : entry.live,
-            { title, cells: [...cells], filters: [...starting.drafted] }, { title, cells: [...saved], filters: [...savedFilters] },
-            entry.kind.type === "template")),
-    [east, components, sourceNames, entry, title, cells, saved, starting.drafted, savedFilters]);
-    const publish = source.publish;
-    const preview = useMemo(() => (summary === undefined ? undefined : {
-        project: open.project,
-        title,
-        summary,
-        env: value.env,
-        audience: value.audience,
-        rollout: value.rollout,
-        apply: applying,
-        // The canvas applies its drafts, and answers under the id.
-        onApply: (ask: string) => { setApplying(variant("asked", ask)); return null; },
-        // The publish — one commit — of the page as the builder holds it once an Apply just before it has landed: its
-        // entry, its draft the placements and the starting filters the canvas draws.
-        onPublish: () => (entry === undefined ? Promise.resolve(east.publishRefusal(variant("invalid", { message: m.noPageOpen() })))
-            : publish({ ...entry, draft: { title, cells: [...cells], filters: [...starting.drafted] } })),
-        onExit: some(() => { setPreviewing(false); return null; }),
-    }), [summary, open, title, value.env, value.audience, value.rollout, applying, publish, entry, cells, starting.drafted, east, m]);
-
     if (source.error !== undefined) return <BannerView status="error" title={source.error} />;
     if (entry === undefined) {
         return (
@@ -950,20 +968,22 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
                 </Box>
                 </PageClicksProvider>
                 </PageFiltersProvider>
-                {/* The preview runs the page as its readers see it (BLD-4): its clicks select, filter and open — a page
-                    a click opens is the builder's to show, as its Pages tab opens one — each page starting on its
-                    starting filters. */}
+                {/* The in-place preview runs the page as its readers see it (BLD-4) inside the same light BuilderFrame:
+                    its clicks select, filter and open — a page a click opens is the builder's to show, as its Pages tab
+                    opens one — each page starting on its starting filters. */}
                 {previewing && preview !== undefined && (
-                    <StudioPublishPreview value={preview} tab={previewTab} onTab={setPreviewTab}
-                        page={<StudioLayout cells={cells} components={components} sources={sources} page={open} storageKey={`${storageKey}.preview`} onOpen={openAnother}
-                            startsWith={previewStartsWith} alerts={alerts === undefined ? undefined : { handle: alerts }} />}
-                        phone={!phone ? undefined : {
-                            width,
-                            tiles: cells.map((cell) => ({
-                                key: cell.key, row: cell.row, through: cell.through.type === "some" ? cell.through.value : undefined, span: Number(cell.span),
-                                name: cell.title.type === "some" ? cell.title.value : tileOf(cell.content)?.name ?? east.contentWords(cell.content, sourceNames, componentNames),
-                            })),
-                        }} />
+                    <Box css={styles.canvas} data-studio-publish="">
+                        <StudioPreview value={preview} storageKey={storageKey} lead={lead} actions={actions}
+                            page={<StudioLayout cells={cells} components={components} sources={sources} page={open} storageKey={`${storageKey}.preview`} onOpen={openAnother}
+                                startsWith={previewStartsWith} alerts={alerts === undefined ? undefined : { handle: alerts }} />}
+                            phone={!phone ? undefined : {
+                                width,
+                                tiles: cells.map((cell) => ({
+                                    key: cell.key, row: cell.row, through: cell.through.type === "some" ? cell.through.value : undefined, span: Number(cell.span),
+                                    name: cell.title.type === "some" ? cell.title.value : tileOf(cell.content)?.name ?? east.contentWords(cell.content, sourceNames, componentNames),
+                                })),
+                            }} />
+                    </Box>
                 )}
                 </StudioAlertsProvider>
             </VisualAnswersProvider>

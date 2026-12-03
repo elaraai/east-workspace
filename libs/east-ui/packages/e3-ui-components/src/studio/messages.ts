@@ -41,8 +41,10 @@ export interface StudioMessages {
     statusLiveEdited: () => string;
     /** A template is open. */
     statusTemplate: () => string;
-    /** The builder toolbar's Publish. */
+    /** The publish popover's head, before the page's title, and the commit word for a template. */
     publish: () => string;
+    /** The builder toolbar's Publish… button and folded menu item, which opens the publish popover. */
+    publishItem: () => string;
     /** The ⋯ chip a row short of room folds Save as template, Preview and Publish into (#1229) — its accessible name. */
     more: () => string;
     /** Save as template in the ⋯ chip's menu, which opens its popover. */
@@ -738,6 +740,10 @@ export interface StudioMessages {
     device: (p: { device: "desktop" | "tablet" | "mobile" }) => string;
     /** The Env pill's label, before the environment's name. */
     env: () => string;
+    /** The preview toolbar's button back to the editing canvas. */
+    exitPreview: () => string;
+    /** The preview shown in the builder's frame, as its toolbar's landmark names it. */
+    previewFrame: () => string;
     /** Back to the builder. */
     exit: () => string;
     /** Where the page stands, on the preview's rail, while there is something to publish. */

@@ -17,7 +17,7 @@
  */
 
 import { describe, test, expect } from "vitest";
-import { fireEvent, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { East, NullType, encodeBeast2For, none } from "@elaraai/east";
 import { Reactive, State, UIComponentType } from "@elaraai/east-ui/internal";
 import { StateRuntime } from "@elaraai/east-ui-components";
@@ -187,7 +187,8 @@ describe("<Studio.Builder> — the page's starting filters (#1673)", () => {
         await waitFor(() => expect(countPreviewed(container)).toBe("2"));
         expect([...previewFrame(container).querySelectorAll("[data-studio-filters] [data-slice-clause]")].map((chip) => chip.textContent)).toEqual(["Region: North"]);
         // Up to date: the page is live as it is drafted.
-        expect([...container.querySelectorAll("[data-studio-publish] [data-publish-change]")]).toEqual([]);
+        await press("Publish…");
+        expect([...screen.getByRole("dialog").querySelectorAll("[data-publish-change]")]).toEqual([]);
     });
 
     test("an edit of them forgets the reader's filters this browser holds of the page, so the preview starts on them as drafted; its change list says theirs first, in its words", async () => {
@@ -201,7 +202,8 @@ describe("<Studio.Builder> — the page's starting filters (#1673)", () => {
         await press("Preview");
         // None to start on: every sale.
         await waitFor(() => expect(countPreviewed(container)).toBe("6"));
-        expect([...container.querySelectorAll("[data-studio-publish] [data-publish-change]")].map((row) => [row.getAttribute("data-publish-change"), row.textContent]))
+        await press("Publish…");
+        expect([...screen.getByRole("dialog").querySelectorAll("[data-publish-change]")].map((row) => [row.getAttribute("data-publish-change"), row.textContent]))
             .toEqual([["filters", "Changed Starting filters1 → 0"]]);
     });
 
