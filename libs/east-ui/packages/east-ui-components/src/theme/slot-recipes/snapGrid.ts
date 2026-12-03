@@ -586,6 +586,7 @@ export const snapGridSlotRecipe = defineSlotRecipe({
             flex: "none",
             position: "relative",
             paddingTop: "{spacing.3}",
+            "&[data-snap-grid-fill]": { flex: "1 0 auto" },
             ...OWN_INDICATORS,
         },
         endZoneBox: {

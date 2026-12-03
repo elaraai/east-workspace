@@ -68,3 +68,25 @@ export function wrappedLines(spans: readonly number[]): number {
     }
     return lines;
 }
+
+/**
+ * The index of the first cell on the last wrapped line of a 12-column row
+ * (`0` for an empty or single-line row), matching {@link wrappedLines}.
+ *
+ * @param spans - Each cell's column span, in row order
+ * @returns The first cell index on the last line
+ */
+export function wrappedLastLineStart(spans: readonly number[]): number {
+    let start = 0;
+    let col = 0;
+    for (let i = 0; i < spans.length; i++) {
+        const span = spans[i]!;
+        if (i === 0 || col + span > SNAP_GRID_COLUMNS) {
+            start = i;
+            col = span;
+        } else {
+            col += span;
+        }
+    }
+    return start;
+}

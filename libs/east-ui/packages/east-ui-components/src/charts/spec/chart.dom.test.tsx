@@ -31,6 +31,7 @@ import { ArrayType, East, FloatType, StringType, StructType, equalFor, variant, 
 import { Chart, UIComponentType } from "@elaraai/east-ui/internal";
 import type { ChartMark } from "./context.js";
 import { EastVisxChart } from "./index.js";
+import { BuilderFrame } from "../../layout/builder-frame/index.js";
 import { axisNode, barNode, frame, gridNode, hframe, lineNode, pt, ruleNode, series, textStyle, ui, type Point } from "./chart.test-utils.js";
 
 describe("Chart renderer — per-line opacity (issue #108)", () => {
@@ -296,6 +297,72 @@ describe("Chart renderer — tooltip portal + stacking tier", () => {
         while (portalRoot && portalRoot.parentElement !== document.body) portalRoot = portalRoot.parentElement;
         expect(portalRoot).not.toBeNull();
         expect(portalRoot!.style.zIndex).toBe("1800"); // Chakra zIndex.tooltip
+    });
+
+    test("inside a BuilderFrame's main, the chart tooltip portals into main's layer rather than document.body (never over an overlay drawer)", () => {
+        const node = frame([
+            lineNode([series("Median", "blue.solid", [pt("Jan", 2), pt("Feb", 3)])]),
+            axisNode("axisBottom"),
+            axisNode("axisLeft"),
+        ], { tooltip: true });
+        const { container } = ui(
+            <BuilderFrame storageKey="chart-tip-layer" end={{ label: "Inspector", mode: "overlay", body: <span>INSPECTOR</span> }}>
+                <EastVisxChart value={node as never} />
+            </BuilderFrame>,
+        );
+
+        const overlay = container.querySelector('rect[fill="transparent"]')!;
+        fireEvent.pointerMove(overlay, { clientX: 176, clientY: 100, pointerType: "mouse" });
+        const tip = screen.getByText("Median");
+
+        const main = container.querySelector<HTMLElement>('[data-frame-slot="main"]')!;
+        const mainLayer = container.querySelector<HTMLElement>("[data-frame-main-layer]")!;
+        expect(main.contains(mainLayer)).toBe(true);
+        expect(mainLayer.contains(tip)).toBe(true);
+        // Not portaled as a direct child of <body> outside BuilderFrame's stacking context.
+        expect(container.contains(tip)).toBe(true);
+    });
+
+    test("a touch-tapped tooltip survives lift-off and dismisses on outside pointerdown, Escape, scroll, or repeat tap", () => {
+        const node = frame([
+            lineNode([series("Median", "blue.solid", [pt("Jan", 2), pt("Feb", 3)])]),
+            axisNode("axisBottom"),
+            axisNode("axisLeft"),
+        ], { tooltip: true });
+        const { container } = ui(
+            <div>
+                <EastVisxChart value={node as never} />
+                <button type="button">Outside</button>
+            </div>,
+        );
+        const overlay = container.querySelector('rect[fill="transparent"]')!;
+
+        // Touch tap opens and survives pointer leave.
+        fireEvent.pointerDown(overlay, { clientX: 80, clientY: 100, pointerType: "touch" });
+        fireEvent.pointerLeave(overlay, { clientX: 80, clientY: 100, pointerType: "touch" });
+        expect(screen.getByText("Median")).toBeTruthy();
+
+        // Tapping outside dismisses.
+        fireEvent.pointerDown(screen.getByRole("button", { name: "Outside" }), { pointerType: "touch" });
+        expect(screen.queryByText("Median")).toBeNull();
+
+        // Touch tap again, then Escape dismisses.
+        fireEvent.pointerDown(overlay, { clientX: 80, clientY: 100, pointerType: "touch" });
+        expect(screen.getByText("Median")).toBeTruthy();
+        fireEvent.keyDown(document, { key: "Escape" });
+        expect(screen.queryByText("Median")).toBeNull();
+
+        // Touch tap again, then scroll dismisses.
+        fireEvent.pointerDown(overlay, { clientX: 80, clientY: 100, pointerType: "touch" });
+        expect(screen.getByText("Median")).toBeTruthy();
+        fireEvent.scroll(container);
+        expect(screen.queryByText("Median")).toBeNull();
+
+        // Touch tap opens; repeat tap on the same band toggles it off.
+        fireEvent.pointerDown(overlay, { clientX: 80, clientY: 100, pointerType: "touch" });
+        expect(screen.getByText("Median")).toBeTruthy();
+        fireEvent.pointerDown(overlay, { clientX: 80, clientY: 100, pointerType: "touch" });
+        expect(screen.queryByText("Median")).toBeNull();
     });
 });
 

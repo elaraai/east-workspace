@@ -110,6 +110,16 @@ test("a drag over a row lands in its top band as the gap above, its bottom band 
     // Each keyboard stop resolves to its own place.
     const stops = joinStops(tiles, 12);
     expect(stops.map((x) => dropAt(1, box, tiles, x, 200))).toEqual([0, 1, 2].map((pos) => ({ kind: "join", row: 1, pos })));
+    // When a row box stretches taller than its top-aligned tiles, dragging in the empty space below them (or in their
+    // bottom edge band) still lands in the gap below rather than joining side by side.
+    const stretched = { left: 0, top: 100, width: 1200, height: 600 };
+    expect(dropAt(1, stretched, tiles, 500, 340)).toEqual({ kind: "gap", at: 2 });
+    expect(dropAt(1, stretched, tiles, 500, 290)).toEqual({ kind: "gap", at: 2 });
+    expect(dropAt(1, stretched, tiles, 500, 200)).toEqual({ kind: "join", row: 1, pos: 1 });
+    // A reaching tile extending past the row box clamps to the row box's bottom edge.
+    const reachingTiles = [{ left: 0, top: 100, width: 400, height: 500 }, { left: 412, top: 100, width: 788, height: 200 }];
+    expect(dropAt(1, box, reachingTiles, 500, 290)).toEqual({ kind: "gap", at: 2 });
+    expect(dropAt(1, box, reachingTiles, 500, 200)).toEqual({ kind: "join", row: 1, pos: 1 });
 });
 
 test("the arrows move the selection through the tiles in reading order, and up and down onto the nearest tile of the next row", () => {

@@ -126,7 +126,7 @@ import {
 } from "./model.js";
 import type { SnapGridEditorCell, SnapGridEditorValue } from "./index.js";
 import { contentHeight } from "./natural.js";
-import { wrappedLines } from "./run.js";
+import { wrappedLastLineStart, wrappedLines } from "./run.js";
 import { SnapGridGapCell, SnapGridRowCell, boxOf, clientGap, rowTilesOf, tilesIn, type Hover, type Resting, type SnapGridStyles } from "./editor-cells.js";
 import { SnapGridTileBox, type ResizeKind, type ResizePreview, type SnapGridTileAction } from "./editor-tile.js";
 import { useCanvasToolbar, type ViewState } from "./editor-toolbar.js";
@@ -914,6 +914,28 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
     // The host's own after its sessions'.
     const banners = <>{sessionBanners}{hostBanners}</>;
 
+    // Only grow the last row/run to fill leftover viewport height when a tile on its last line actually stretches (or reaches
+    // into it); otherwise the last row hugs its tiles and the end zone takes the leftover drop room below.
+    const lastFills = useMemo(() => {
+        if (!fillLastRow || rows.length === 0) return false;
+        const lastIndex = rows.length - 1;
+        const at = layout.runOf[lastIndex];
+        if (at === undefined) {
+            const row = rows[lastIndex]!;
+            if (row.tiles.length === 0) return false;
+            if (stacked) return cellOf.get(row.tiles[row.tiles.length - 1]!.key)?.align.type === "stretch";
+            const spans = row.tiles.map((t) => (preview?.key === t.key && preview.span !== undefined ? preview.span : t.span));
+            const start = wrappedLastLineStart(spans);
+            return row.tiles.slice(start).some((t) => cellOf.get(t.key)?.align.type === "stretch");
+        }
+        const run = layout.runs[at]!;
+        return run.rows.some((r) => rows[r.index]!.tiles.some((t) => {
+            const place = run.places.get(t.key);
+            if (place === undefined || place.line + place.lines - 1 !== run.lines) return false;
+            return place.reaches || cellOf.get(t.key)?.align.type === "stretch";
+        }));
+    }, [fillLastRow, rows, layout, stacked, cellOf, preview]);
+
     // A resize's guide, in the row it rests in: its own, or the row a reach rests on (#1868).
     const guideIn = (rowKey: string): number | undefined => ((preview?.guideRow ?? preview?.row) === rowKey ? preview?.guide : undefined);
     // A tile, in its row or at its place in a run (#1868).
@@ -1014,7 +1036,7 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
                                 {rows.map((row, i) => {
                                     const at = layout.runOf[i];
                                     if (at === undefined) {
-                                        const fillLines = fillLastRow && i === rows.length - 1
+                                        const fillLines = lastFills && i === rows.length - 1
                                             ? (stacked ? row.tiles.length : wrappedLines(row.tiles.map((t) => (preview?.key === t.key && preview.span !== undefined ? preview.span : t.span))))
                                             : undefined;
                                         return (
@@ -1032,7 +1054,7 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
                                     const run = layout.runs[at]!;
                                     if (run.rows[0]!.index !== i) return null;
                                     const framed = run.rows.filter((r) => r.lines > 0);
-                                    const lastRunMarks = fillLastRow && run.rows[run.rows.length - 1]!.index === rows.length - 1
+                                    const lastRunMarks = lastFills && run.rows[run.rows.length - 1]!.index === rows.length - 1
                                         ? { "data-snap-grid-last": "", "data-snap-grid-lines": run.lines }
                                         : {};
                                     return (
@@ -1054,7 +1076,7 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
                                         </Fragment>
                                     );
                                 })}
-                                <SnapGridGapCell index={rows.length} first={rows.length === 0} end surface={surface} veto={veto} styles={styles} words={words} hover={hover} />
+                                <SnapGridGapCell index={rows.length} first={rows.length === 0} end fill={fillLastRow && !lastFills} surface={surface} veto={veto} styles={styles} words={words} hover={hover} />
                             </Box>
                         </Box>
                     </Box>

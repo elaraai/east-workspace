@@ -31,12 +31,12 @@ const Tile = StructType({ id: StringType, row: StringType, through: OptionType(S
 type TileValue = ValueTypeOf<typeof Tile>;
 const Tiles = ArrayType(Tile);
 
-async function mountEditor(seed: readonly TileValue[], fillLastRow?: boolean) {
+async function mountEditor(seed: readonly TileValue[], fillLastRow?: boolean, align: typeof top | typeof stretch = stretch) {
     const rows = seed.map((t) => ({ ...t }));
     const program = East.compile(East.function([], UIComponentType, ($) => {
         const tiles = $.const(State.bind([Tiles], `snap-grid-fill.${Math.random()}`, rows));
         return SnapGrid.Root(tiles, {
-            cell: (t) => SnapGrid.cell({ key: t.id, row: t.row, through: t.through, span: t.span, height: t.height, align: stretch, label: some(t.name), content: Text.Root(t.name) }),
+            cell: (t) => SnapGrid.cell({ key: t.id, row: t.row, through: t.through, span: t.span, height: t.height, align, label: some(t.name), content: Text.Root(t.name) }),
             guides: true,
             id: "fill-canvas",
             edit: { key: "id", row: "row", span: "span", height: "height", through: "through" },
@@ -172,13 +172,20 @@ describe("SnapGridEditor fillLastRow", () => {
         expect(container.querySelector("[data-snap-grid-last]")).toBeNull();
     }, 30_000);
 
-    test("marks editor, viewport, and only the standalone last row", async () => {
+    test("marks editor, viewport, and only the standalone last row when it has a stretched tile", async () => {
         const { container } = await mountEditor(standalone, true);
         expect(container.querySelector("[data-snap-grid-editor]")!.hasAttribute("data-fill-last-row")).toBe(true);
         expect(container.querySelector("[data-snap-grid-canvas]")!.parentElement!.hasAttribute("data-fill-last-row")).toBe(true);
         expect(container.querySelector('[data-snap-grid-row="r1"]')!.hasAttribute("data-snap-grid-last")).toBe(false);
         const r2 = container.querySelector('[data-snap-grid-row="r2"]')!;
         expect([r2.hasAttribute("data-snap-grid-last"), r2.getAttribute("data-snap-grid-lines")]).toEqual([true, "1"]);
+        expect(container.querySelector("[data-snap-grid-end]")!.hasAttribute("data-snap-grid-fill")).toBe(false);
+    }, 30_000);
+
+    test("leaves a top-aligned last row at natural height and hands leftover drop space to the end zone", async () => {
+        const { container } = await mountEditor(standalone, true, top);
+        expect(container.querySelector('[data-snap-grid-row="r2"]')!.hasAttribute("data-snap-grid-last")).toBe(false);
+        expect(container.querySelector("[data-snap-grid-end]")!.hasAttribute("data-snap-grid-fill")).toBe(true);
     }, 30_000);
 
     test("marks the last run — not its inner row frames — when a reaching tile ends on the last row", async () => {

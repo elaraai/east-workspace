@@ -197,6 +197,8 @@ interface GapProps {
     first: boolean;
     /** The end zone — the gap below the last row. */
     end: boolean;
+    /** When the canvas fills its viewport and no last row stretches into it, the end zone takes the leftover hit room below. */
+    fill?: boolean | undefined;
     surface: string;
     veto: DropVeto;
     styles: SnapGridStyles;
@@ -222,7 +224,7 @@ export const SnapGridGapCell = memo(function SnapGridGapCell(p: GapProps) {
     }, [dropRef]);
     if (p.end) {
         return (
-            <Box ref={ref} css={styles.endZone} data-snap-grid-end="" data-snap-grid-gap={index}>
+            <Box ref={ref} css={styles.endZone} data-snap-grid-end="" data-snap-grid-gap={index} data-snap-grid-fill={p.fill === true ? "" : undefined}>
                 <Box css={styles.endZoneBox}>
                     <Box as="span" css={styles.endZoneRest}>{words.m.endZoneRest()}</Box>
                     {/* Where a drop lands, pointed at by Font Awesome's caret (#1263). */}

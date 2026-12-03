@@ -402,9 +402,12 @@ export interface SnapGridBox {
  * @returns The drop
  */
 export function dropAt(row: number, box: SnapGridBox, tiles: readonly SnapGridBox[], x: number, y: number): SnapGridDrop {
-    const band = Math.min(EDGE_BAND, box.height / 4);
-    if (y < box.top + band) return { kind: "gap", at: row };
-    if (y > box.top + box.height - band) return { kind: "gap", at: row + 1 };
+    const measured = tiles.filter((t) => t.height > 0);
+    const top = measured.length > 0 ? Math.max(box.top, Math.min(...measured.map((t) => t.top))) : box.top;
+    const bottom = measured.length > 0 ? Math.min(box.top + box.height, Math.max(...measured.map((t) => t.top + t.height))) : box.top + box.height;
+    const band = Math.min(EDGE_BAND, Math.max(0, bottom - top) / 4);
+    if (y < top + band) return { kind: "gap", at: row };
+    if (y > bottom - band) return { kind: "gap", at: row + 1 };
     const pos = tiles.findIndex((t) => x < t.left + t.width / 2);
     return { kind: "join", row, pos: pos < 0 ? tiles.length : pos };
 }

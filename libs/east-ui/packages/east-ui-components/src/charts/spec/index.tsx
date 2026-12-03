@@ -16,9 +16,10 @@
  * @packageDocumentation
  */
 
-import { memo, useId, useMemo, useCallback, type ReactNode, type PointerEvent as ReactPointerEvent } from "react";
+import { memo, useContext, useEffect, useId, useMemo, useCallback, useRef, type ReactNode, type PointerEvent as ReactPointerEvent } from "react";
+import { createPortal } from "react-dom";
 import { Box, useChakraContext, useSlotRecipe } from "@chakra-ui/react";
-import { useTooltip, useTooltipInPortal } from "@visx/tooltip";
+import { TooltipWithBounds, useTooltip, useTooltipInPortal } from "@visx/tooltip";
 import { match, equivalentFor, none, printFor, some, type ValueTypeOf } from "@elaraai/east";
 import { Slice as SliceInternal, SliceChromeType } from "@elaraai/east-ui/internal";
 import { useFormatters } from "../../format/index.js";
@@ -35,6 +36,8 @@ import type { Bounds } from "@visx/brush/lib/types";
 import type { AxisScale } from "@visx/axis";
 import { getSomeorUndefined } from "../../utils";
 import { usePlotGutter, gutterPx } from "../../contracts/plot-gutter.js";
+import { useDragLayerOptional } from "../../dnd/drag-layer";
+import { FrameMainLayer } from "../../layout/builder-frame/main-layer.js";
 import { AxisBMark, AxisLMark, AxisRMark, GridColsMark, GridRowsMark } from "./axes.js";
 import { collectLayers, collectLegend, collectScatterSizes, collectSeries, collectXKeys, walkY } from "./collect.js";
 import {
@@ -142,11 +145,53 @@ function Plot({ node, style, brush, onBrushEnd, brushKey, onMark, numberText, ma
     const { tooltipData, tooltipLeft, tooltipTop, showTooltip, hideTooltip } = useTooltip<TooltipDatum>();
     // The tooltip's date and values, in the app's locale (#850).
     const words = useFormatters();
-    // Render the tooltip in a Portal (escaping the chart's local stacking context
-    // and any sticky sibling chrome — Plan / Table headers) at the `zIndex.tooltip`
-    // tier. `containerRef` on the plot box converts the container-relative left/top
-    // we already compute into page coordinates; `detectBounds` keeps it on-screen.
+    // Render the tooltip in a Portal: inside a `BuilderFrame`'s `main`, portal into
+    // `main`'s floating-hint layer (above sticky chrome in `main`, under its scrim,
+    // overlay panes, phone drawers, toolbar and body-level popovers); outside a
+    // frame's `main`, portal to `document.body` at the `zIndex.tooltip` tier.
+    const mainLayer = useContext(FrameMainLayer);
+    const dragging = useDragLayerOptional()?.active ?? false;
+    const plotElRef = useRef<HTMLDivElement | null>(null);
     const { containerRef, TooltipInPortal } = useTooltipInPortal({ detectBounds: true, scroll: true, zIndex: style.tooltipZIndex });
+    const setPlotRef = useCallback((el: HTMLDivElement | null) => {
+        plotElRef.current = el;
+        containerRef(el);
+    }, [containerRef]);
+    // Dismiss an open tooltip (notably touch-tapped tooltips that survive lift-off, #354)
+    // on outside pointerdown, Escape, scroll, window blur or resize.
+    const tooltipVisible = tooltipData !== undefined;
+    useEffect(() => {
+        if (!tooltipVisible) return undefined;
+        const el = plotElRef.current;
+        const doc = el?.ownerDocument ?? document;
+        const win = doc.defaultView ?? window;
+        const onPointerDown = (e: PointerEvent) => {
+            if (el !== null && e.target instanceof Node && el.contains(e.target)) return;
+            hideTooltip();
+        };
+        const onKeyDown = (e: KeyboardEvent) => {
+            if (e.key === "Escape") hideTooltip();
+        };
+        const onDismiss = () => hideTooltip();
+        doc.addEventListener("pointerdown", onPointerDown, true);
+        doc.addEventListener("keydown", onKeyDown);
+        doc.addEventListener("scroll", onDismiss, true);
+        win.addEventListener("blur", onDismiss);
+        win.addEventListener("resize", onDismiss);
+        return () => {
+            doc.removeEventListener("pointerdown", onPointerDown, true);
+            doc.removeEventListener("keydown", onKeyDown);
+            doc.removeEventListener("scroll", onDismiss, true);
+            win.removeEventListener("blur", onDismiss);
+            win.removeEventListener("resize", onDismiss);
+        };
+    }, [tooltipVisible, hideTooltip]);
+    useEffect(() => {
+        if (dragging || brush) hideTooltip();
+    }, [dragging, brush, hideTooltip]);
+    useEffect(() => {
+        hideTooltip();
+    }, [mainLayer, hideTooltip]);
     // #152 — a per-chart clipPath id; series marks are clipped to the plot rect so
     // a point past a pinned `domain` is cut at the edge, not smeared over the y2 labels.
     const clipId = useId();
@@ -394,8 +439,10 @@ function Plot({ node, style, brush, onBrushEnd, brushKey, onMark, numberText, ma
 
                 const onMove = (e: ReactPointerEvent<SVGRectElement>, toggleOnRepeat = false) => {
                     const r = e.currentTarget.getBoundingClientRect();
-                    const px = e.clientX - r.left;
-                    const py = e.clientY - r.top;
+                    const scaleX = innerW > 0 && r.width > 0 ? r.width / innerW : 1;
+                    const scaleY = innerH > 0 && r.height > 0 ? r.height / innerH : 1;
+                    const px = (e.clientX - r.left) / scaleX;
+                    const py = (e.clientY - r.top) / scaleY;
                     // Focus the nearest domain key along the domain axis — x
                     // normally, the y band in a horizontal frame (#249).
                     const pos = horizontal ? py : px;
@@ -409,10 +456,23 @@ function Plot({ node, style, brush, onBrushEnd, brushKey, onMark, numberText, ma
                         return p ? [{ key: s.key, color: style.color(s.color), text: rowText[sideOf(layer)](p.value) }] : [];
                     }));
                     if (rows.length === 0) return;
+                    const localLeft = margin.left + (horizontal ? px : cxKey(focus));
+                    const localTop = legendAbove + margin.top + (horizontal ? cxKey(focus) : py);
+                    let tipLeft = localLeft;
+                    let tipTop = localTop;
+                    if (mainLayer !== null && plotElRef.current !== null) {
+                        const plotEl = plotElRef.current;
+                        const plotRect = plotEl.getBoundingClientRect();
+                        const layerRect = mainLayer.getBoundingClientRect();
+                        const plotScaleX = plotEl.offsetWidth > 0 && plotRect.width > 0 ? plotRect.width / plotEl.offsetWidth : 1;
+                        const plotScaleY = plotEl.offsetHeight > 0 && plotRect.height > 0 ? plotRect.height / plotEl.offsetHeight : 1;
+                        tipLeft = plotRect.left - layerRect.left + localLeft * plotScaleX;
+                        tipTop = plotRect.top - layerRect.top + localTop * plotScaleY;
+                    }
                     showTooltip({
                         tooltipData: { x: focus, rows },
-                        tooltipLeft: margin.left + (horizontal ? px : cxKey(focus)),
-                        tooltipTop: legendAbove + margin.top + (horizontal ? cxKey(focus) : py),
+                        tooltipLeft: tipLeft,
+                        tooltipTop: tipTop,
                     });
                 };
                 // A click on the plot: the mark it falls on, which the host is told (CHT-8).
@@ -467,7 +527,7 @@ function Plot({ node, style, brush, onBrushEnd, brushKey, onMark, numberText, ma
                     </Box>
                 );
                 return (
-                    <Box position="relative" ref={containerRef}>
+                    <Box position="relative" ref={setPlotRef}>
                         {!legendBelow && legendRow}
                         {/* Its plot's box in the chart, `left top width height` (#1692), which a reader of the page measures its room by. */}
                         <svg width={w} height={svgH} style={{ display: "block", overflow: "visible" }} data-chart-plot={`${margin.left} ${margin.top} ${innerW} ${innerH}`}>
@@ -501,6 +561,7 @@ function Plot({ node, style, brush, onBrushEnd, brushKey, onMark, numberText, ma
                                             onPointerMove: (e: ReactPointerEvent<SVGRectElement>) => { if (e.pointerType !== "touch") onMove(e); },
                                             onPointerDown: (e: ReactPointerEvent<SVGRectElement>) => { onMove(e, e.pointerType === "touch"); },
                                             onPointerLeave: (e: ReactPointerEvent<SVGRectElement>) => { if (e.pointerType !== "touch") hideTooltip(); },
+                                            onPointerCancel: () => hideTooltip(),
                                         } : {})}
                                         {...(onMark !== undefined ? { cursor: "pointer", onClick: onPlotClick } : {})}
                                     />
@@ -523,13 +584,8 @@ function Plot({ node, style, brush, onBrushEnd, brushKey, onMark, numberText, ma
                             </Group>
                         </svg>
                         {legendBelow && legendRow}
-                        {tooltipOn && tooltipData !== undefined && tooltipLeft != null && tooltipTop != null && (
-                            // `zIndex` must sit on the tooltip's OWN (position:absolute) content —
-                            // visx puts the `useTooltipInPortal` zIndex on the portal's wrapper div,
-                            // which is `position:static` so its z-index is ignored. Without it the
-                            // tooltip is z-auto (0) and a sibling's `position:sticky` header (e.g. a
-                            // Table column header at z-index 2) paints over it.
-                            <TooltipInPortal left={tooltipLeft} top={tooltipTop} style={{ position: "absolute", pointerEvents: "none", zIndex: style.tooltipZIndex }}>
+                        {!brush && tooltipOn && tooltipData !== undefined && tooltipLeft != null && tooltipTop != null && (() => {
+                            const content = (
                                 <Box background="bg.surface" borderWidth="1px" borderColor="border.strong" borderRadius="4px" boxShadow="md" paddingX="10px" paddingY="8px" fontFamily="mono" fontSize="10.5px" color="fg" display="flex" flexDirection="column" gap="{spacing.1.5}" minWidth="120px">
                                     <Box as="span" fontWeight="semibold" letterSpacing="0.04em" color="fg.muted">{keyLabel(tooltipData.x)}</Box>
                                     {tooltipData.rows.map((rw, i) => (
@@ -540,8 +596,26 @@ function Plot({ node, style, brush, onBrushEnd, brushKey, onMark, numberText, ma
                                         </Box>
                                     ))}
                                 </Box>
-                            </TooltipInPortal>
-                        )}
+                            );
+                            if (mainLayer !== null) {
+                                return createPortal(
+                                    <TooltipWithBounds left={tooltipLeft} top={tooltipTop} style={{ position: "absolute", pointerEvents: "none", zIndex: style.tooltipZIndex }}>
+                                        {content}
+                                    </TooltipWithBounds>,
+                                    mainLayer,
+                                );
+                            }
+                            // `zIndex` must sit on the tooltip's OWN (position:absolute) content —
+                            // visx puts the `useTooltipInPortal` zIndex on the portal's wrapper div,
+                            // which is `position:static` so its z-index is ignored. Without it the
+                            // tooltip is z-auto (0) and a sibling's `position:sticky` header (e.g. a
+                            // Table column header at z-index 2) paints over it.
+                            return (
+                                <TooltipInPortal left={tooltipLeft} top={tooltipTop} style={{ position: "absolute", pointerEvents: "none", zIndex: style.tooltipZIndex }}>
+                                    {content}
+                                </TooltipInPortal>
+                            );
+                        })()}
                     </Box>
                 );
             };
