@@ -22,7 +22,22 @@ export const timeNavigatorSlotRecipe = defineSlotRecipe({
          * first row the 16 Search's and the View's are (#1680's review). */
         trigger: { gap: "6px", fontFamily: "mono", fontSize: "11.5px", fontVariantNumeric: "tabular-nums", "& svg": fontAwesomeSize("10px"),
             "& svg[data-time-icon]": { ...fontAwesomeSize("14px"), [IN_PHONE_FRAME]: PHONE_ICON_ALONE }, _coarse: { minWidth: "44px" } },
-        label: { whiteSpace: "nowrap" },
+        /* Centered in a stable width reserved by an invisible 0-height ::after sizer (data-time-sizer) so the Next arrow
+         * never shifts sideways when stepping across single/two-digit days or month boundaries within a year. */
+        label: {
+            display: "inline-flex",
+            flexDirection: "column",
+            alignItems: "center",
+            whiteSpace: "nowrap",
+            "&[data-time-sizer]::after": {
+                content: "attr(data-time-sizer)",
+                height: 0,
+                visibility: "hidden",
+                overflow: "hidden",
+                pointerEvents: "none",
+                userSelect: "none",
+            },
+        },
         body: { display: "flex", flexDirection: "column", gap: "12px", minWidth: 0 },
         header: { display: "flex", alignItems: "center", gap: "4px" },
         /* The picker's month: a date, in the mono face as the trigger's. */
