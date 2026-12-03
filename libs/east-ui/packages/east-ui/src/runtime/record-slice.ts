@@ -1174,4 +1174,63 @@ export class RecordSliceController {
         if (current.type === "none" || current.value !== revision.value) return none;
         return some(values);
     }
+
+    /**
+     * The plain fan-out index that answers a base-scoped prefix search over a Set
+     * String field (#1904): led by every scoped field of the page before `field`,
+     * with `field` as its final field so `SetType` guarantees each `(value, key)`
+     * pair is unique across the prefix range. Returns `undefined` when no such
+     * index exists, or when the field is not an unscoped, non-weighing Set String.
+     */
+    private setPrefixIndex(field: string): Config["indexes"][number] | undefined {
+        if (this.config.scope.has(field) || this.weighing.has(field)) return undefined;
+        const schema = this.schemas.get(field);
+        if (schema === undefined || schema.kind !== "string" || !schema.set) return undefined;
+        const scoped = [...this.config.scope.keys()];
+        const candidates = this.config.indexes
+            .filter(candidate => !recordIndexGenerated(candidate)
+                && candidate.fields[candidate.fields.length - 1] === field
+                && scoped.every((name) => {
+                    const at = candidate.fields.indexOf(name);
+                    return at >= 0 && at < candidate.fields.length - 1;
+                }))
+            .map(candidate => ({ ...candidate, sets: new Set([...candidate.sets].filter(s => s !== field)), interval: none, area: none }));
+        if (candidates.length === 0) return undefined;
+        const sampled = recordScopeSampled(this.config.scope, this.base);
+        const probe = new Map<string, Choice>([...sampled, [field, variant("prefix", "")]]);
+        return recordPlanIndex(candidates, probe);
+    }
+
+    /**
+     * Plan a base-scoped prefix search over a Set String field (#1904): searches
+     * the page's scope (ignoring viewer rail choices) over the fan-out index
+     * selected by {@link setPrefixIndex}.
+     */
+    private setPrefixPlan(field: string, text: string): RecordSlicePlan | undefined {
+        const index = this.setPrefixIndex(field);
+        if (index === undefined) return undefined;
+        if (this.unread) return { index: this.source.defaultIndex, queries: [], empty: true };
+        const where = new Map<string, Choice>([...this.base, [field, variant("prefix", text)]]);
+        return planRecordSlice([index], where, this.source.defaultIndex, undefined, this.printOn) ?? undefined;
+    }
+
+    /** Whether `field` supports base-scoped prefix search over its fan-out Set index (#1904). */
+    setPrefixCanSearch(field: string): boolean {
+        return this.setPrefixIndex(field) !== undefined;
+    }
+
+    /** Count fan-out index entries matching a prefix of Set String `field` within the page's scope (#1904). */
+    setPrefixCount(field: string, text: string): option<bigint> {
+        const plan = this.setPrefixPlan(field, text);
+        if (plan === undefined || plan.empty === true) return some(0n);
+        const resolved = this.windows.resolve(plan);
+        return resolved.type === "none" ? none : some(resolved.value.total);
+    }
+
+    /** Read a page of fan-out index entries matching a prefix of Set String `field` within the page's scope (#1904). */
+    setPrefixPage(field: string, text: string, offset: bigint, limit: bigint): option<RecordSliceEntry[]> {
+        const plan = this.setPrefixPlan(field, text);
+        if (plan === undefined || plan.empty === true) return some([]);
+        return this.windows.page(plan, offset, limit);
+    }
 }

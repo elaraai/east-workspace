@@ -2969,3 +2969,128 @@ describe("saved folds and anchor return (#1901)", () => {
         expect(c.getSnapshot().anchor.restore).toEqual({ index: 3, offset: 2 });
     });
 });
+
+describe("goToRow with PlanRowTarget (#1904)", () => {
+    /** Builds a 2-hall lazy paged controller where Hall H1 nests L1 -> P10 -> S10 and L2 -> P20 -> S20, all starting collapsed. */
+    function makeNestedLazyGoTo(narrowing = "{}") {
+        const h0 = entry("halls", "H0");
+        const h1 = entry("halls", "H1");
+        const l1 = entry("lines", "H1", "L1");
+        const l2 = entry("lines", "H1", "L2");
+        const p10 = entry("presses", "H1", "L1", "P10");
+        const p20 = entry("presses", "H1", "L2", "P20");
+        const s10 = entry("steps", "H1", "L1", "P10", "Print");
+        const s20 = entry("steps", "H1", "L2", "P20", "Print");
+
+        const h0Row = { ...planRow("H0", group(), undefined, "halls"), id: h0, collapsed: true } as unknown as PlanWireRow;
+        const h1Row = { ...planRow("H1", group(), undefined, "halls"), id: h1, collapsed: true } as unknown as PlanWireRow;
+        const l1Row = { ...planRow("Line 1", group(), undefined, "lines"), id: l1, parent: some(h1), collapsed: true } as unknown as PlanWireRow;
+        const l2Row = { ...planRow("Line 2", group(), undefined, "lines"), id: l2, parent: some(h1), collapsed: true } as unknown as PlanWireRow;
+        const p10Row = { ...planRow("P10 · 8.0k", group(), undefined, "presses"), id: p10, parent: some(l1), collapsed: true } as unknown as PlanWireRow;
+        const p20Row = { ...planRow("P20 · 12.0k", group(), undefined, "presses"), id: p20, parent: some(l2), collapsed: true } as unknown as PlanWireRow;
+        const s10Row = { ...planRow("Print", span(), undefined, "steps"), id: s10, parent: some(p10) } as unknown as PlanWireRow;
+        const s20Row = { ...planRow("Print", span(), undefined, "steps"), id: s20, parent: some(p20) } as unknown as PlanWireRow;
+
+        let ctrl!: ReturnType<typeof createPlanController>;
+        const isOpen = (key: string, path: string) => {
+            const f = ctrl.folds();
+            return f.overrides.get(key) === false || f.through.has(path);
+        };
+        const src = {
+            id: "lazy-goto-target",
+            page: (offset: bigint) => {
+                if (offset === 0n) return some({ rows: [{ fixed: false, parent: none, charts: none, rows: [h0Row] }], entries: [] });
+                const out: PlanWireRow[] = [h1Row];
+                if (isOpen(rowKeyOf(h1), '["H1"]')) {
+                    out.push(l1Row, l2Row);
+                    if (isOpen(rowKeyOf(l1), '["H1", "L1"]')) {
+                        out.push(p10Row);
+                        if (isOpen(rowKeyOf(p10), '["H1", "L1", "P10"]')) out.push(s10Row);
+                    }
+                    if (isOpen(rowKeyOf(l2), '["H1", "L2"]')) {
+                        out.push(p20Row);
+                        if (isOpen(rowKeyOf(p20), '["H1", "L2", "P20"]')) out.push(s20Row);
+                    }
+                }
+                return some({ rows: [{ fixed: false, parent: none, charts: none, rows: out }], entries: [] });
+            },
+            total: () => some(2n),
+            seek: none,
+            revision: () => some(`r-${ctrl.folds().version}`),
+            query: () => narrowing,
+            refresh: () => null,
+        };
+        const deepSeam = some({
+            lazy: some({
+                levels: () => [
+                    new Map([["lines", { under: "halls", whole: false, pins: false }]]),
+                    new Map([["presses", { under: "lines", whole: false, pins: false }]]),
+                    new Map([["steps", { under: "presses", whole: false, pins: false }]]),
+                ],
+            }),
+        });
+        ctrl = createPlanController({ grain: "resource", collapsed: [] });
+        const v = root([], { rows: variant("live", src), windowEntries: 1n, nested: deepSeam });
+        ctrl.setValue(v, v);
+        return { ctrl, h0, h1, l1, l2, p10, p20, s10, s20, narrowing };
+    }
+
+    test("target kind 'row' materializes lazy ancestors via throughTo, opens only ancestors, selects events, and sets scroll.targetKey", () => {
+        const { ctrl, h1, l1, l2, p20, s20, narrowing } = makeNestedLazyGoTo();
+        ctrl.goToRow("H1", 1, narrowing, { kind: "row", key: rowKeyOf(s20), selectEvents: ['(key="WO-1", kind="press")'] });
+        const snap = ctrl.getSnapshot();
+        expect(snap.scroll.owner).toBe("search");
+        expect(snap.scroll.targetKey).toBe(rowKeyOf(s20));
+        expect(snap.store.ui.elements).toEqual(['(key="WO-1", kind="press")']);
+        expect(snap.store.ui.selected).toBe(rowKeyOf(s20));
+        // Only ancestors H1, L2, P20 are open; sibling L1 stays folded and no temporary `through` remains.
+        expect(snap.store.ui.collapsed.has(rowKeyOf(h1))).toBe(false);
+        expect(snap.store.ui.collapsed.has(rowKeyOf(l2))).toBe(false);
+        expect(snap.store.ui.collapsed.has(rowKeyOf(p20))).toBe(false);
+        expect(snap.store.ui.collapsed.has(rowKeyOf(l1))).toBe(true);
+        expect(ctrl.folds().through.size).toBe(0);
+    });
+
+    test("target kind 'match' probes lazily within the target entry, trims sibling probes, opens only target ancestors, and leaves target folded", () => {
+        const { ctrl, h1, l1, l2, p20, narrowing } = makeNestedLazyGoTo();
+        ctrl.goToRow("H1", 1, narrowing, {
+            kind: "match",
+            match: (rows) => rows.find((r) => r.id.type === "entry" && r.id.value.path.at(-1) === "P20"),
+        });
+        const snap = ctrl.getSnapshot();
+        expect(snap.scroll.owner).toBe("search");
+        expect(snap.scroll.targetKey).toBe(rowKeyOf(p20));
+        // H1 and L2 open; sibling L1 stays folded (trimmed after probe!) and P20 itself stays folded.
+        expect(snap.store.ui.collapsed.has(rowKeyOf(h1))).toBe(false);
+        expect(snap.store.ui.collapsed.has(rowKeyOf(l2))).toBe(false);
+        expect(snap.store.ui.collapsed.has(rowKeyOf(l1))).toBe(true);
+        expect(snap.store.ui.collapsed.has(rowKeyOf(p20))).toBe(true);
+        expect(ctrl.folds().through.size).toBe(0);
+        // Sibling P10 was trimmed away by refold after probe cleanup.
+        expect(snap.paging.rows.some((r) => r.key === rowKeyOf(p20))).toBe(true);
+        expect(snap.paging.rows.some((r) => r.id.type === "entry" && r.id.value.path.at(-1) === "P10")).toBe(false);
+    });
+
+    test("falls back cleanly to the top-level entry when target row is absent or hidden in Series tab, while still selecting events", () => {
+        const { ctrl, h1, s20, narrowing } = makeNestedLazyGoTo();
+        ctrl.setRowsHidden({ rows: new Set(), series: new Set(["steps"]) });
+        ctrl.goToRow("H1", 1, narrowing, { kind: "row", key: rowKeyOf(s20), selectEvents: ['(key="WO-2", kind="press")'] });
+        const snap = ctrl.getSnapshot();
+        expect(snap.scroll.targetKey).toBe(rowKeyOf(h1));
+        expect(snap.store.ui.elements).toEqual(['(key="WO-2", kind="press")']);
+        expect(ctrl.folds().through.size).toBe(0);
+
+        // Missing match target also cleans up probes and lands on H1.
+        ctrl.goToRow("H1", 1, narrowing, { kind: "match", match: () => undefined });
+        expect(ctrl.getSnapshot().scroll.targetKey).toBe(rowKeyOf(h1));
+        expect(ctrl.folds().through.size).toBe(0);
+    });
+
+    test("leaveRow cancels a waiting goToRow target before its narrowing arrives", () => {
+        const { ctrl, p20 } = makeNestedLazyGoTo("{}");
+        ctrl.goToRow("H1", 1, "{other}", { kind: "row", key: rowKeyOf(p20) });
+        expect(ctrl.getSnapshot().scroll.targetKey).toBeUndefined();
+        ctrl.leaveRow();
+        expect(ctrl.folds().through.size).toBe(0);
+    });
+});

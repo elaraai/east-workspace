@@ -551,6 +551,52 @@ export function recordSliceBasePage(slice: Pick<ValueTypeOf<RecordSliceBindType>
 }
 
 /**
+ * Whether a Set String field of a record Slice supports base-scoped prefix search
+ * over a fan-out `index.keys(...)` index (#1904): led by the page's scope (if any)
+ * and ending in `field`, so each `(value, key)` entry in the prefix range is unique.
+ *
+ * @param slice - The record Slice
+ * @param field - The field id
+ * @returns Whether `field` can be prefix-searched across the page's scope
+ */
+export function recordSliceSetPrefixCanSearch(slice: Pick<ValueTypeOf<RecordSliceBindType>, "key" | "config">, field: string): boolean {
+    return controllerOf(slice).setPrefixCanSearch(field);
+}
+
+/**
+ * Count fan-out index entries matching a prefix of Set String `field` within the
+ * page's scope (ignoring viewer rail choices, #1904). A tracked read, as
+ * {@link recordSlicePlace} is.
+ *
+ * @param slice - The record Slice
+ * @param field - The Set String field id
+ * @param text - The prefix text
+ * @returns The number of matching `(value, key)` entries; none while pending
+ */
+export function recordSliceSetPrefixCount(slice: Pick<ValueTypeOf<RecordSliceBindType>, "key" | "config">, field: string, text: string): option<bigint> {
+    return controllerOf(slice).setPrefixCount(field, text);
+}
+
+/**
+ * Read a window `[offset, offset + limit)` of fan-out index entries matching a
+ * prefix of Set String `field` within the page's scope (#1904). Each entry carries
+ * its matched index key in `entry.ik`, owning top-level primary key in `entry.key`,
+ * and joined top-level row in `entry.row`. A tracked read, as {@link recordSlicePlace} is.
+ *
+ * @param slice - The record Slice
+ * @param field - The Set String field id
+ * @param text - The prefix text
+ * @param offset - The first entry offset within the prefix matches
+ * @param limit - How many entries to read at most
+ * @returns The matching entries; none while pending
+ */
+export function recordSliceSetPrefixPage(
+    slice: Pick<ValueTypeOf<RecordSliceBindType>, "key" | "config">, field: string, text: string, offset: bigint, limit: bigint,
+): option<RecordSliceEntry[]> {
+    return controllerOf(slice).setPrefixPage(field, text, offset, limit);
+}
+
+/**
  * Which of the rows a record Slice's page holds `[offset, offset + limit)`, in
  * their order, a narrowing holds (#1621): {@link recordSliceWithinAt} over those
  * rows — the scope's, on a scoped page. A tracked read, as

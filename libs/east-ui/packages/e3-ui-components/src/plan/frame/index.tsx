@@ -111,7 +111,9 @@ import { kindLinkOf, linkStepLabel } from "../links/kinds.js";
 import { lowerWord } from "../../shared/schedule/words.js";
 import type { PlanCanvasParts } from "../root/chrome.js";
 import type { PlanEventRows } from "../root/events.js";
-import { ROWS_SOURCE, planFollowedSources, planNouns, type PlanEventPart } from "../root/sources.js";
+import { ROWS_SOURCE, PLAN_ROW_SOURCES, planEventParts, planFollowedSources, planNouns, planWindowParts, type PlanEventPart } from "../root/sources.js";
+import { planEventHiddenSources } from "../find.js";
+import { HideSources, type HiddenPicks, type HiddenSource } from "../../shared/schedule/hidden-pick.js";
 import { usePlanToolbarItems } from "../shell/Toolbar.js";
 import { PlanFooter, type PlanSaveNotice } from "../shell/Footer.js";
 import { usePlanCountWithin } from "../shell/within.js";
@@ -199,6 +201,9 @@ const NO_OVERLAPS: ReadonlySet<string> = new Set();
 
 /** No source of the slice the frame follows. */
 const NONE_FOLLOWED: FollowedSources = new Map();
+/** No hidden picks over event sources (#1904). */
+const NO_EVENT_PICKS: HiddenPicks = new Map();
+const NO_HIDDEN_SOURCES: readonly HiddenSource[] = [];
 
 /** No event kind narrowed through a source of the slice. */
 const NO_PARTS: readonly PlanEventPart[] = [];
@@ -282,6 +287,8 @@ export interface EastChakraPlanProps {
     linkKinds?: PlanLinkKinds | undefined;
     /** The Plan's veto over the link a Connect would draw (#1541, U10): the payload's `canConnect`; none, every pair is allowed. */
     canConnect?: PlanCanConnect | undefined;
+    /** Hidden picks for the Plan's slice-backed event sources (`HideSources`, #1904). */
+    eventPicks?: HiddenPicks | undefined;
 }
 
 /**
@@ -292,7 +299,7 @@ export interface EastChakraPlanProps {
  */
 export const EastChakraPlan = memo(function EastChakraPlan({
     value, storageKey, events, kinds, landings: givenLandings, library: given, inspector, followed = NONE_FOLLOWED, optimise, autosave, searchRecords,
-    linkKinds, canConnect,
+    linkKinds, canConnect, eventPicks,
 }: EastChakraPlanProps) {
     const library = useDataStable(given ?? NO_LIBRARY, libraryEqual);
     const id = getSomeorUndefined(value.id);
@@ -316,7 +323,7 @@ export const EastChakraPlan = memo(function EastChakraPlan({
     const canvas = usePlanCanvas({
         value, storageKey, events, hidden, rowsHidden, eventKinds, panel, kinds: kinds ?? NO_KINDS,
         landings, tabs: library, optimise, autosave: autosave === true, searchRecords: searchRecords !== false, linkKinds: linkKinds ?? NO_LINK_KINDS,
-        canConnect,
+        canConnect, eventPicks,
     });
     return <>{canvas.provide(
         <PlanFrame canvas={canvas} root={value} kinds={kinds ?? NO_KINDS} landings={landings} library={library}
@@ -324,6 +331,7 @@ export const EastChakraPlan = memo(function EastChakraPlan({
     )}</>;
 }, (prev, next) => planRootEqual(prev.value, next.value) && prev.storageKey === next.storageKey
     && (prev.followed ?? NONE_FOLLOWED) === (next.followed ?? NONE_FOLLOWED)
+    && (prev.eventPicks ?? NO_EVENT_PICKS) === (next.eventPicks ?? NO_EVENT_PICKS)
     && (prev.inspector === true) === (next.inspector === true)
     && (prev.autosave === true) === (next.autosave === true)
     && (prev.searchRecords !== false) === (next.searchRecords !== false)
@@ -640,13 +648,20 @@ function PlanPayloadFrame({ value, storageKey }: EastChakraPlanPayloadProps) {
     const nouns = useMemo(() => new Map(Object.entries(planNouns(value.events, value.library, rowsWord, locale))),
         [value.events, value.library, rowsWord, locale]);
     const said = useCallback((name: string): KeyVisibilityWords => ({ changed: m.narrowingChanged({ name }), failed: m.narrowingFailed({ name }) }), [m]);
+    const eventHiddenSources = useMemo(() => (value.settings.searchRecords
+        ? planEventHiddenSources(value.events, planEventParts(chrome, value.events), planWindowParts(chrome, value.plan.axis.type, PLAN_ROW_SOURCES))
+        : NO_HIDDEN_SOURCES), [value.settings.searchRecords, value.events, chrome, value.plan.axis.type]);
     return (
         <FollowSources chrome={chrome} narrowed={value.narrowed} sources={sources} nouns={nouns} said={said}>
             {(followed) => (
-                <EastChakraPlan value={value.plan} storageKey={storageKey} events={events} kinds={value.events}
-                    landings={value.landings} library={value.library} inspector={value.inspector}
-                    followed={followed} optimise={getSomeorUndefined(value.optimise)}
-                    autosave={value.settings.autosave} searchRecords={value.settings.searchRecords} linkKinds={value.linkKinds} canConnect={getSomeorUndefined(value.canConnect)} />
+                <HideSources name="Plan" sources={eventHiddenSources}>
+                    {(eventPicks) => (
+                        <EastChakraPlan value={value.plan} storageKey={storageKey} events={events} kinds={value.events}
+                            landings={value.landings} library={value.library} inspector={value.inspector}
+                            followed={followed} eventPicks={eventPicks} optimise={getSomeorUndefined(value.optimise)}
+                            autosave={value.settings.autosave} searchRecords={value.settings.searchRecords} linkKinds={value.linkKinds} canConnect={getSomeorUndefined(value.canConnect)} />
+                    )}
+                </HideSources>
             )}
         </FollowSources>
     );

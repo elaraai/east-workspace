@@ -81,7 +81,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import {
-    EastTypeType, SortedMap, StringType, compareFor, equalFor, none, parseFor, printFor, some, variant, type EastTypeValue, type ValueTypeOf, type option,
+    EastTypeType, OptionType, SortedMap, StringType, compareFor, equalFor, isValueOf, none, parseFor, printFor, some, variant, type EastTypeValue, type ValueTypeOf, type option,
 } from "@elaraai/east";
 import type { SeekQueryType, SeekRangeType } from "@elaraai/east-ui";
 import {
@@ -90,12 +90,13 @@ import {
 } from "@elaraai/east-ui/internal";
 import { useTrackedEvaluation, type KeySearchJump, type KeySearchSource } from "@elaraai/east-ui-components";
 import {
-    awaitTracked, recordSliceBasePage, recordSliceKeySearch, recordSlicePage, recordSlicePosition, recordSliceRevision, recordSliceRows, recordSliceWithin,
-    snapshotOf,
+    awaitTracked, recordSliceBasePage, recordSliceKeySearch, recordSlicePage, recordSlicePosition, recordSliceRevision, recordSliceRows,
+    recordSliceSetPrefixCanSearch, recordSliceSetPrefixCount, recordSliceSetPrefixPage, recordSliceWithin, snapshotOf,
 } from "@elaraai/east-ui-components/internal";
 import { askHiding, hiddenOf, useMoves, useRelist, type RowHidden, type RowHiding, type SourceHidden } from "./hidden.js";
 import { STRING_KEYS, type KindKeys } from "./kind-keys.js";
 
+const OptionalStringType = OptionType(StringType);
 const sameType = equalFor(EastTypeType);
 const stringEqual = equalFor(StringType);
 const compareString = compareFor(StringType);
@@ -225,6 +226,8 @@ export interface RecordRow {
      * whose rows are those rows, in their order, goes to it (the Sheet).
      */
     readonly place: bigint;
+    /** When matched via a Set search field (`index.keys`, #1904): the matched field id and string value. */
+    readonly setMatch?: { readonly field: string; readonly value: string } | undefined;
 }
 
 /**
@@ -243,6 +246,11 @@ export interface RecordSought<T> {
      * none for a source whose own narrowing hides no row the builder lists, which asks nothing.
      */
     readonly pick?: SourceHidden | undefined;
+    /**
+     * Whether typed queries also search indexed Set String fields declared in `part.config.search` (`index.keys`, #1904);
+     * `false` by default.
+     */
+    readonly searchSets?: boolean | undefined;
     /**
      * A row a list shows, as the builder reads it: a tracked read — `none` while it is pending; then `some(none)` for a
      * row it lists nothing of, whose place the list keeps, else `some(some(item))`.
@@ -466,6 +474,11 @@ export interface FoundRun<T> {
      * row. None for a block of matches by key, whose rows stand together among the rows the page holds.
      */
     readonly named?: Where | undefined;
+    /**
+     * The Set String search field and typed prefix for a fan-out run ({@link namedSetFields}, #1904): each entry pairs
+     * a matched child value with its owning top-level row.
+     */
+    readonly setField?: { readonly field: string; readonly text: string } | undefined;
 }
 
 /** A field a source names its rows by, and the narrowing that holds the rows a text names by it. */
@@ -615,17 +628,66 @@ async function namedRuns<T>(source: RecordSought<T>, text: string): Promise<Foun
 }
 
 /**
+ * The Set String search fields of a source that support base-scoped fan-out prefix
+ * search (`index.keys`, #1904), in the order `part.config.search` declares them.
+ *
+ * @param part - The source's part of the slice
+ * @returns The eligible Set field ids
+ */
+export function namedSetFields(part: RecordPart): string[] {
+    const { fields, search } = part.config;
+    return search.filter((name) => {
+        const field = fields.find((candidate) => stringEqual(candidate.fieldId, name));
+        return field !== undefined && stringEqual(field.kind, "string") && field.set && recordSliceSetPrefixCanSearch(part, name);
+    });
+}
+
+/** Extracts the matched string value of a Set field from a fan-out index entry's `ik`. */
+function setMatchValue(part: RecordPart, entry: RecordSliceEntry, field: string): string | undefined {
+    const index = part.config.indexes.find((candidate) => stringEqual(candidate.name, entry.ik.type));
+    const raw = index?.structured === true ? (entry.ik.value as Record<string, unknown>)[field] : entry.ik.value;
+    if (isValueOf(raw, StringType)) return raw as string;
+    if (isValueOf(raw, OptionalStringType)) {
+        const opt = raw as option<string>;
+        return opt.type === "some" ? opt.value : undefined;
+    }
+    return undefined;
+}
+
+/**
+ * The runs of fan-out Set String search matches for `text` ({@link namedSetFields}, #1904):
+ * one run per eligible Set field with at least one match, counted together in one tracked turn.
+ */
+async function namedSetRuns<T>(source: RecordSought<T>, text: string): Promise<FoundRun<T>[]> {
+    const fields = namedSetFields(source.part);
+    if (fields.length === 0) return [];
+    const counts = await awaitTracked(() => {
+        const asked = fields.map((field) => recordSliceSetPrefixCount(source.part, field, text));
+        const counted: bigint[] = [];
+        for (const count of asked) {
+            if (count.type === "none") return none;
+            counted.push(count.value);
+        }
+        return some(counted);
+    });
+    return fields.flatMap((field, i): FoundRun<T>[] => (counts[i] === 0n ? [] : [{ source, start: 0n, count: Number(counts[i]), rows: undefined, setField: { field, text } }]));
+}
+
+/**
  * The key type a builder's box parses typed text at: its sources' keys'
  * ({@link boxKeyType}) — or String, where a source sought through e3 names its
- * rows ({@link namedBy}), as any text may start a name; a source keyed
- * otherwise then reads the text as typed at its own key type
+ * rows ({@link namedBy} or {@link namedSetFields}), as any text may start a name;
+ * a source keyed otherwise then reads the text as typed at its own key type
  * ({@link kindQuery}).
  *
  * @param sources - The builder's sources
  * @returns The key type
  */
 export function searchBox<T>(sources: readonly SoughtSource<T>[]): EastTypeValue {
-    return sources.some((source) => throughE3(source) && namedBy(source.part, "").length > 0) ? STRING_KEYS.keyType : boxKeyType(sources.map((source) => source.keys));
+    return sources.some((source) => throughE3(source)
+        && (namedBy(source.part, "").length > 0 || (source.searchSets === true && namedSetFields(source.part).length > 0)))
+        ? STRING_KEYS.keyType
+        : boxKeyType(sources.map((source) => source.keys));
 }
 
 /** A stretch of a list's rows, read from one run. */
@@ -788,9 +850,13 @@ export async function searchRuns<T>(sources: readonly SoughtSource<T>[], query: 
         // still match it by name where asked.
         const asked = kindQuery(query, box, source.keys);
         if (throughE3(source)) {
+            const setPromise = source.searchSets === true && text !== undefined ? namedSetRuns(source, text) : undefined;
             const blocks = asked === undefined ? [] : await recordMatchBlocks(source.part, asked);
-            if (blocks.length > 0) return blocks.map((block) => ({ source, start: block.start, count: block.count, rows: undefined }));
-            return text === undefined ? [] : namedRuns(source, text);
+            const top = blocks.length > 0
+                ? blocks.map((block): FoundRun<T> => ({ source, start: block.start, count: block.count, rows: undefined }))
+                : text === undefined ? [] : await namedRuns(source, text);
+            const sets = setPromise === undefined ? [] : await setPromise;
+            return [...top, ...sets];
         }
         if (asked === undefined) return [];
         if (bySeek(source)) {
@@ -854,7 +920,7 @@ function sourceNow<T>(source: RecordSought<T>, current: readonly SoughtSource<T>
  */
 export function pickPlace<T>(runs: readonly FoundRun<T>[], row: number): bigint | undefined {
     const [stretch] = stretchesAt(runs, row, 1);
-    if (stretch === undefined || stretch.run.named !== undefined || !(bySeek(stretch.run.source) || throughE3(stretch.run.source))) return undefined;
+    if (stretch === undefined || stretch.run.named !== undefined || stretch.run.setField !== undefined || !(bySeek(stretch.run.source) || throughE3(stretch.run.source))) return undefined;
     return stretch.run.start + BigInt(stretch.offset);
 }
 
@@ -969,7 +1035,7 @@ async function placedOf<T>(source: RecordSought<T>, entries: readonly RecordSlic
 export async function listFound<T>(runs: readonly FoundRun<T>[], row: number, limit: number, options: ListOptions<T> = {}): Promise<Found<T>[]> {
     const { sources: current, hidings, known = true } = options;
     const stretches = await Promise.all(stretchesAt(runs, row, limit).map(async ({ run, offset, n, at }): Promise<Listed<T>[]> => {
-        const { source: sought, named } = run;
+        const { source: sought, named, setField } = run;
         const from = run.start + BigInt(offset);
         if (bySeek(sought)) {
             const page = await awaitTracked(() => sought.page(from, BigInt(n)));
@@ -977,15 +1043,22 @@ export async function listFound<T>(runs: readonly FoundRun<T>[], row: number, li
         }
         if (!throughE3(sought)) return (run.rows ?? []).slice(offset, offset + n).map((item, i) => ({ at: at + i, item, own: NO_HIDINGS }));
         const source = sourceNow(sought, current);
-        const entries = named === undefined
-            ? await awaitTracked(() => recordSliceBasePage(source.part, from, BigInt(n)))
-            : await awaitTracked(() => recordSlicePage(source.part, { where: named, area: none }, from, BigInt(n))) as readonly RecordSliceEntry[];
-        const places = named === undefined ? undefined : await placedOf(source, entries);
-        const rows = entries.map((entry, i): RecordRow => ({
-            id: source.keys.textOf(entry.key), key: entry.key, row: entry.row?.type === "some" ? entry.row.value : undefined, entry,
-            place: places === undefined ? from + BigInt(i) : places[i]!,
-        }));
-        const hides = await hidesListed(source, from, rows, named !== undefined);
+        const indirect = named !== undefined || setField !== undefined;
+        const entries = setField !== undefined
+            ? await awaitTracked(() => recordSliceSetPrefixPage(source.part, setField.field, setField.text, from, BigInt(n)))
+            : named === undefined
+                ? await awaitTracked(() => recordSliceBasePage(source.part, from, BigInt(n)))
+                : await awaitTracked(() => recordSlicePage(source.part, { where: named, area: none }, from, BigInt(n))) as readonly RecordSliceEntry[];
+        const places = indirect ? await placedOf(source, entries) : undefined;
+        const rows = entries.map((entry, i): RecordRow => {
+            const matched = setField === undefined ? undefined : setMatchValue(source.part, entry, setField.field);
+            return {
+                id: source.keys.textOf(entry.key), key: entry.key, row: entry.row?.type === "some" ? entry.row.value : undefined, entry,
+                place: places === undefined ? from + BigInt(i) : places[i]!,
+                ...(setField !== undefined && matched !== undefined ? { setMatch: { field: setField.field, value: matched } } : {}),
+            };
+        });
+        const hides = await hidesListed(source, from, rows, indirect);
         const items = await Promise.all(rows.map((listed) => awaitTracked(() => source.read(listed))));
         return items.flatMap((item, i): Listed<T>[] => (item.type === "none" ? [] : [{
             at: at + i, item: item.value, own: hides[i] === true && source.pick !== undefined ? [{ pick: source.pick, id: rows[i]!.id }] : NO_HIDINGS,
