@@ -226,6 +226,7 @@ export function StudioLayout({ cells, components, sources, page, storageKey, onO
     const tiles = useMemo(() => cells.map((cell): SnapGridLayoutCell & { cell: Cell } => ({
         key: cell.key,
         row: cell.row,
+        through: cell.through,
         span: cell.span,
         height: cell.height,
         align: cell.align,

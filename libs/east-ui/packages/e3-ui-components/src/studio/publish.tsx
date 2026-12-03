@@ -56,7 +56,7 @@ import {
 import { type ValueTypeOf } from "@elaraai/east";
 import { StudioPublishPayloadType } from "@elaraai/e3-ui/internal";
 import { useContainerWidth, useFormatters } from "@elaraai/east-ui-components";
-import { useSlotStyles } from "@elaraai/east-ui-components/internal";
+import { layoutRows, useSlotStyles } from "@elaraai/east-ui-components/internal";
 
 import { useStudioMessages, type StudioMessages } from "./messages.js";
 
@@ -119,7 +119,7 @@ export interface StudioPublishPreviewProps {
 /** What a phone's preview needs beyond the wide one's. */
 export interface StudioPublishPhone {
     /** The page's tiles in order, each by name. */
-    readonly tiles: readonly { readonly key: string; readonly row: string; readonly name: string; readonly span: number }[];
+    readonly tiles: readonly { readonly key: string; readonly row: string; readonly through?: string | undefined; readonly name: string; readonly span: number }[];
     /** The builder's width, px. */
     readonly width: number;
 }
@@ -141,28 +141,59 @@ function PhoneWire({ tiles, width }: { tiles: StudioPublishPhone["tiles"]; width
         }
         return out;
     }, [tiles]);
+    const layout = useMemo(() => layoutRows(tiles.map((tile) => ({
+        key: tile.key, row: tile.row, span: tile.span, through: tile.through,
+    }))), [tiles]);
     useLayoutEffect(() => {
         for (const name of ref.current?.querySelectorAll<HTMLElement>("[data-wire-name]") ?? []) {
             name.removeAttribute("data-unfit");
             if (name.scrollWidth > name.clientWidth) name.setAttribute("data-unfit", "");
         }
     }, [rows, width]);
+    const blocks: ReactNode[] = [];
+    for (let r = 0; r < rows.length;) {
+        const runIndex = layout.runOf[r];
+        if (runIndex === undefined) {
+            const row = rows[r]!;
+            const free = 12 - row.tiles.reduce((sum, t) => sum + t.span, 0);
+            blocks.push(
+                <Box key={row.key} css={styles.wireRow}>
+                    {row.tiles.map((tile) => (
+                        <Box key={tile.key} css={styles.wireTile} style={{ gridColumn: `span ${tile.span}` }}>
+                            <Box as="span" css={styles.wireName} data-wire-name="">{tile.name}</Box>
+                            <Box as="span" css={styles.wireSpan}>{words.number(tile.span)}</Box>
+                        </Box>
+                    ))}
+                    {free > 0 && <Box css={styles.wireFree} style={{ gridColumn: `span ${free}` }} data-wire-free="" />}
+                </Box>,
+            );
+            r += 1;
+            continue;
+        }
+        const run = layout.runs[runIndex]!;
+        const end = r + run.rows.length;
+        const runTiles = rows.slice(r, end).flatMap((row) => row.tiles);
+        blocks.push(
+            <Box key={rows[r]!.key} css={styles.wireRow} data-wire-run="">
+                {runTiles.map((tile) => {
+                    const place = run.places.get(tile.key);
+                    const style = place === undefined
+                        ? { gridColumn: `span ${tile.span}` }
+                        : { gridColumn: `${place.column} / span ${place.columns}`, gridRow: `${place.line} / span ${place.lines}` };
+                    return (
+                        <Box key={tile.key} css={styles.wireTile} style={style}>
+                            <Box as="span" css={styles.wireName} data-wire-name="">{tile.name}</Box>
+                            <Box as="span" css={styles.wireSpan}>{words.number(tile.span)}</Box>
+                        </Box>
+                    );
+                })}
+            </Box>,
+        );
+        r = end;
+    }
     return (
         <Box ref={ref} css={styles.wire} data-publish-wire="">
-            {rows.map((row) => {
-                const free = 12 - row.tiles.reduce((sum, t) => sum + t.span, 0);
-                return (
-                    <Box key={row.key} css={styles.wireRow}>
-                        {row.tiles.map((tile) => (
-                            <Box key={tile.key} css={styles.wireTile} style={{ gridColumn: `span ${tile.span}` }}>
-                                <Box as="span" css={styles.wireName} data-wire-name="">{tile.name}</Box>
-                                <Box as="span" css={styles.wireSpan}>{words.number(tile.span)}</Box>
-                            </Box>
-                        ))}
-                        {free > 0 && <Box css={styles.wireFree} style={{ gridColumn: `span ${free}` }} data-wire-free="" />}
-                    </Box>
-                );
-            })}
+            {blocks}
         </Box>
     );
 }

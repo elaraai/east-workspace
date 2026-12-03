@@ -67,8 +67,8 @@ const ALIGNS = [
 export interface StudioInspectorProps {
     /** The selected placement, and where a layout edit goes. */
     value: StudioInspectorValue;
-    /** In a phone's frame: where the placement stands, whether its span is drafted, and what Move does. */
-    phone?: { rows: number; first: number; dirty: boolean; onMove: (key: string) => void } | undefined;
+    /** In a phone's frame: where the placement stands, whether its span or reach is drafted, and what Move does. */
+    phone?: { rows: number; first: number; dirty: boolean; dirtyReach?: boolean; onMove: (key: string) => void } | undefined;
 }
 
 /**
@@ -222,6 +222,9 @@ export const StudioInspector = memo(function StudioInspector({ value, phone }: S
     const layout = selection.layout;
     const span = Number(layout.span);
     const most = Number(layout.most);
+    const rowNumber = Number(layout.row);
+    const reach = Number(layout.reach);
+    const reachMost = Number(layout.reachMost);
     const aligned: Align = layout.align.type;
     const heightKey = height === undefined ? "auto" : String(height);
 
@@ -243,10 +246,23 @@ export const StudioInspector = memo(function StudioInspector({ value, phone }: S
                         <Box css={ps.layoutRow}>
                             <Box as="span" css={ps.layoutLabel}>{m.row()}</Box>
                             <Box css={ps.rowControl}>
-                                <Box as="span" css={ps.rowValue} data-inspector-row="">{m.phoneRowOf({ row: words.number(Number(layout.row)), rows: words.number(phone.rows) })}</Box>
+                                <Box as="span" css={ps.rowValue} data-inspector-row="">{m.phoneRowOf({ row: words.number(rowNumber), rows: words.number(phone.rows) })}</Box>
                                 <chakra.button type="button" css={ps.move} data-inspector-move="" onClick={() => phone.onMove(selection.key)}><FontAwesomeIcon icon={faUpDownLeftRight} aria-hidden />{m.phoneMove()}</chakra.button>
                             </Box>
                         </Box>
+                        <Box css={ps.layoutRow}>
+                            <Box as="span" css={ps.layoutLabel}>{m.reachRows()}</Box>
+                            <Box css={grid.stepper} role="group" aria-label={m.reachRows()}>
+                                <chakra.button type="button" css={grid.stepperButton} aria-label={m.decreaseRows()} disabled={reach <= 1} onClick={() => ask(variant("rows", BigInt(reach - 1)))}><FontAwesomeIcon icon={faMinus} /></chakra.button>
+                                <Box as="output" css={grid.stepperValue} data-dirty={phone.dirtyReach ? "" : undefined} data-inspector-reach="">{m.reachOf({ n: reach, rows: words.number(reach) })}</Box>
+                                <chakra.button type="button" css={grid.stepperButton} aria-label={m.increaseRows()} disabled={reach >= reachMost} onClick={() => ask(variant("rows", BigInt(reach + 1)))}><FontAwesomeIcon icon={faPlus} /></chakra.button>
+                            </Box>
+                        </Box>
+                        {reach > 1 && (
+                            <Box as="span" css={styles.fldHint} data-inspector-reach-hint="">
+                                {m.reachHint({ first: words.number(rowNumber), last: words.number(rowNumber + reach - 1) })}
+                            </Box>
+                        )}
                         <Box css={ps.layoutRow}>
                             <Box as="span" css={ps.layoutLabel}>{m.height()}</Box>
                             <SliceEditPopover open={picking} onOpenChange={setPicking} label={m.height()}
@@ -288,8 +304,27 @@ export const StudioInspector = memo(function StudioInspector({ value, phone }: S
                 </Box>
                 <Box css={styles.field}>
                     <chakra.label css={styles.fieldLabel} htmlFor={rowId}>{m.row()}</chakra.label>
-                    <RowField row={Number(layout.row)} onRow={(row) => ask(variant("row", BigInt(row)))} css={[input, styles.rowField!]} id={rowId} />
+                    <RowField row={rowNumber} onRow={(row) => ask(variant("row", BigInt(row)))} css={[input, styles.rowField!]} id={rowId} />
                 </Box>
+                <Box css={styles.field}>
+                    <Box as="span" css={styles.fieldLabel}>{m.reachRows()}</Box>
+                    <Box css={stepper.root} role="group" aria-label={m.reachRows()}>
+                        <chakra.button type="button" css={stepper.button} aria-label={m.decreaseRows()} title={m.decreaseRows()}
+                            disabled={reach <= 1} onClick={() => ask(variant("rows", BigInt(reach - 1)))}>
+                            <FontAwesomeIcon icon={faMinus} />
+                        </chakra.button>
+                        <Box as="output" css={stepper.value} data-inspector-reach="">{m.reachOf({ n: reach, rows: words.number(reach) })}</Box>
+                        <chakra.button type="button" css={stepper.button} aria-label={m.increaseRows()} title={m.increaseRows()}
+                            disabled={reach >= reachMost} onClick={() => ask(variant("rows", BigInt(reach + 1)))}>
+                            <FontAwesomeIcon icon={faPlus} />
+                        </chakra.button>
+                    </Box>
+                </Box>
+                {reach > 1 && (
+                    <Box as="span" css={styles.fldHint} data-inspector-reach-hint="">
+                        {m.reachHint({ first: words.number(rowNumber), last: words.number(rowNumber + reach - 1) })}
+                    </Box>
+                )}
                 <Box css={styles.field}>
                     <Box as="span" css={styles.fieldLabel}>{m.height()}</Box>
                     <ChakraSelect.Root

@@ -37,7 +37,7 @@ type Cell = ValueTypeOf<typeof StudioCellType>;
 type Visual = Extract<Cell["content"], { type: "visual" }>["value"];
 type Source = ValueTypeOf<typeof StudioSourceType>;
 
-const cell = (key: string, content: Cell["content"]): Cell => ({ key, row: "r1", span: 6n, height: none, align: variant("top", null), title: none, content });
+const cell = (key: string, content: Cell["content"]): Cell => ({ key, row: "r1", through: none, span: 6n, height: none, align: variant("top", null), title: none, content });
 const visualOf = (of: Cell): Visual => {
     if (of.content.type !== "visual") throw new Error("not a visual");
     return of.content.value;

@@ -568,6 +568,16 @@ export interface StudioMessages {
     increaseSpan: () => string;
     /** The row field's label. */
     row: () => string;
+    /** The row-reach stepper's label (#1868). */
+    reachRows: () => string;
+    /** How many rows a placement reaches, as the stepper shows it — `1 row`, `3 rows`. */
+    reachOf: (p: { n: number; rows: string }) => string;
+    /** The row-reach stepper's minus button. */
+    decreaseRows: () => string;
+    /** The row-reach stepper's plus button. */
+    increaseRows: () => string;
+    /** Under the row-reach stepper while a placement spans rows — `Fills rows 1–2; height and align apply under 960 px`. */
+    reachHint: (p: { first: string; last: string }) => string;
     /** The height field's label. */
     height: () => string;
     /** A height that is its content's own. */
@@ -679,7 +689,7 @@ export interface StudioMessages {
     /** How many changes while nothing changed — `No changes since v4`. */
     noChangesSince: (p: { version: string }) => string;
     /** A change's verb, before the placement's name — `Added`, `Resized` — or the page's starting filters' — `Changed`. */
-    changeVerb: (p: { change: "filters" | "added" | "removed" | "moved" | "resized" | "height" | "aligned" | "retitled" | "configured" }) => string;
+    changeVerb: (p: { change: "filters" | "added" | "removed" | "moved" | "resized" | "height" | "reached" | "aligned" | "retitled" | "configured" }) => string;
     /** The Audience row's label. */
     audience: () => string;
     /** The Rollout row's label. */

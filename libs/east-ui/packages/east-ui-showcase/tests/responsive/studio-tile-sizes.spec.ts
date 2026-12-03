@@ -113,7 +113,7 @@ interface TilePage {
 
 /** Every KPI configuration, each at a narrow, a small and a wide span, over the page of visuals' orders. */
 const KPI_CELLS: Cells = Object.entries(KPIS).flatMap(([name, kpi]) => SPANS.map((span) => ({
-    key: `kpi-${name}-${span}`, row: `r-${name}`, span, height: none, align: variant("stretch", null), title: none,
+    key: `kpi-${name}-${span}`, row: `r-${name}`, through: none, span, height: none, align: variant("stretch", null), title: none,
     content: vis.of("orders", kpi),
 })));
 const KPI_SIZES: TilePage = {
@@ -148,7 +148,7 @@ const DONUTS = {
 
 /** Every donut, each at a narrow, a small, a mid and a wide span, 240 tall, over the page of visuals' orders. */
 const DONUT_CELLS: Cells = Object.entries(DONUTS).flatMap(([name, pie]) => [2n, 3n, 4n, 7n].map((span) => ({
-    key: `donut-${name}-${span}`, row: `r-${name}`, span, height: some(240n), align: variant("stretch", null), title: none,
+    key: `donut-${name}-${span}`, row: `r-${name}`, through: none, span, height: some(240n), align: variant("stretch", null), title: none,
     content: vis.of("orders", pie),
 })));
 const DONUT_SIZES: TilePage = {
@@ -181,7 +181,7 @@ const LISTS = {
 
 /** Every list, each at a narrow, a small, a mid and a wide span, 240 tall, over the page of visuals' orders. */
 const LIST_CELLS: Cells = Object.entries(LISTS).flatMap(([name, list]) => [2n, 3n, 4n, 7n].map((span) => ({
-    key: `list-${name}-${span}`, row: `r-${name}`, span, height: some(240n), align: variant("stretch", null), title: none,
+    key: `list-${name}-${span}`, row: `r-${name}`, through: none, span, height: some(240n), align: variant("stretch", null), title: none,
     content: vis.of("orders", list),
 })));
 const LIST_SIZES: TilePage = {
@@ -216,7 +216,7 @@ const TABLES = {
 
 /** Every table, each at a narrow, a small, a mid and a wide span, 300 tall, over the page of visuals' orders. */
 const TABLE_CELLS: Cells = Object.entries(TABLES).flatMap(([name, table]) => [2n, 3n, 4n, 7n].map((span) => ({
-    key: `table-${name}-${span}`, row: `r-${name}`, span, height: some(300n), align: variant("stretch", null), title: none,
+    key: `table-${name}-${span}`, row: `r-${name}`, through: none, span, height: some(300n), align: variant("stretch", null), title: none,
     content: vis.of("orders", table),
 })));
 const TABLE_SIZES: TilePage = {
@@ -262,7 +262,7 @@ const CHARTS = {
 
 /** Every chart, each at a narrow, a small, a mid and a wide span, 240 tall, over the page of visuals' orders. */
 const CHART_CELLS: Cells = Object.entries(CHARTS).flatMap(([name, chart]) => [2n, 3n, 4n, 7n].map((span) => ({
-    key: `chart-${name}-${span}`, row: `r-${name}`, span, height: some(240n), align: variant("stretch", null), title: none,
+    key: `chart-${name}-${span}`, row: `r-${name}`, through: none, span, height: some(240n), align: variant("stretch", null), title: none,
     content: vis.of("orders", chart),
 })));
 const CHART_SIZES: TilePage = {

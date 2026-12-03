@@ -45,8 +45,8 @@ const vis = Studio.visual;
 
 /** Two tiles that cannot draw, on a row of their own: a chart with no value yet, and a KPI of a field its source lacks. */
 const CANNOT_DRAW: Cells = [
-    { key: "v-empty", row: "r7", span: 6n, height: none, align: variant("stretch", null), title: none, content: vis.of("orders", vis.column({ x: vis.group("region"), values: [] })) },
-    { key: "v-missing", row: "r7", span: 6n, height: none, align: variant("stretch", null), title: none, content: vis.of("orders", vis.kpi({ value: vis.sum("net_revenue") })) },
+    { key: "v-empty", row: "r7", through: none, span: 6n, height: none, align: variant("stretch", null), title: none, content: vis.of("orders", vis.column({ x: vis.group("region"), values: [] })) },
+    { key: "v-missing", row: "r7", through: none, span: 6n, height: none, align: variant("stretch", null), title: none, content: vis.of("orders", vis.kpi({ value: vis.sum("net_revenue") })) },
 ];
 
 /** What each of them says in its place: the wells it needs, and the field its source lacks. */

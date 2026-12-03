@@ -25,7 +25,7 @@
  */
 
 import { expect, type Locator, type Page } from "playwright/test";
-import { some, variant } from "@elaraai/east";
+import { none, some, variant } from "@elaraai/east";
 import { Studio } from "@elaraai/e3-ui";
 import { installE3Faults } from "./e3-faults";
 import { test } from "./kept-page";
@@ -37,9 +37,9 @@ const day = vis.group("ordered_at", { bucket: "day" });
 
 /** Three visuals of the quarter's days, a row each: a list, a summary with its total row, and a pivot by region. */
 const PAGED: Cells = [
-    { key: "p-list", row: "r8", span: 12n, height: some(420n), align: variant("stretch", null), title: some("Days by revenue"), content: vis.of("orders", vis.list({ item: vis.group("ordered_at", { bucket: "day", sort: "high" }), values: [vis.sum("revenue")], bar: true })) },
-    { key: "p-summary", row: "r9", span: 12n, height: some(420n), align: variant("stretch", null), title: some("Revenue by day"), content: vis.of("orders", vis.summary({ rows: [day], values: [vis.sum("revenue")], total: true })) },
-    { key: "p-pivot", row: "r10", span: 12n, height: some(420n), align: variant("stretch", null), title: some("Orders by day and region"), content: vis.of("orders", vis.pivot({ rows: day, columns: vis.group("region"), value: vis.count(), heat: true })) },
+    { key: "p-list", row: "r8", through: none, span: 12n, height: some(420n), align: variant("stretch", null), title: some("Days by revenue"), content: vis.of("orders", vis.list({ item: vis.group("ordered_at", { bucket: "day", sort: "high" }), values: [vis.sum("revenue")], bar: true })) },
+    { key: "p-summary", row: "r9", through: none, span: 12n, height: some(420n), align: variant("stretch", null), title: some("Revenue by day"), content: vis.of("orders", vis.summary({ rows: [day], values: [vis.sum("revenue")], total: true })) },
+    { key: "p-pivot", row: "r10", through: none, span: 12n, height: some(420n), align: variant("stretch", null), title: some("Orders by day and region"), content: vis.of("orders", vis.pivot({ rows: day, columns: vis.group("region"), value: vis.count(), heat: true })) },
 ];
 
 /** Opens the page of visuals with the three paged visuals written after its own, each drawn, at rest. */

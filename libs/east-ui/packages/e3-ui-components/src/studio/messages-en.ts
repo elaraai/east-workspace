@@ -344,6 +344,11 @@ export const studioMessages: StudioMessages = {
     decreaseSpan: () => "Decrease span",
     increaseSpan: () => "Increase span",
     row: () => "Row",
+    reachRows: () => "Rows",
+    reachOf: ({ n, rows }) => (n === 1 ? "1 row" : `${rows} rows`),
+    decreaseRows: () => "Decrease rows",
+    increaseRows: () => "Increase rows",
+    reachHint: ({ first, last }) => `Fills rows ${first}–${last}; height and align apply under 960 px`,
     height: () => "Height",
     auto: () => "Auto",
     px: ({ px }) => `${px} px`,
@@ -408,7 +413,7 @@ export const studioMessages: StudioMessages = {
             case "added": return "Added";
             case "removed": return "Removed";
             case "moved": return "Moved";
-            case "resized": case "height": return "Resized";
+            case "resized": case "height": case "reached": return "Resized";
             case "aligned": return "Aligned";
             case "retitled": return "Retitled";
             case "configured": return "Configured";
