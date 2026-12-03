@@ -8,9 +8,9 @@ import { cleanup, fireEvent, render, waitFor, within } from "@testing-library/re
 import userEvent from "@testing-library/user-event";
 import { ChakraProvider } from "@chakra-ui/react";
 import { I18nProvider } from "@react-aria/i18n";
-import { system } from "@elaraai/east-ui-components";
+import { formatters, system } from "@elaraai/east-ui-components";
 import { act, settle } from "../../e3-web-mount.test-utils.js";
-import { TimeNavigator, type TimeNavigatorProps } from "./navigation.js";
+import { TimeNavigator, timeNavigatorSizer, type TimeNavigatorProps } from "./navigation.js";
 
 afterEach(cleanup);
 const JAN31 = Date.UTC(2028, 0, 31);
@@ -218,5 +218,73 @@ describe("Shared time navigation", () => {
         expect(onChange.mock.calls).toEqual([[Date.UTC(2028, 1, 1)], [Date.UTC(2028, 2, 16)]]);
         expect(onWeeks.mock.lastCall![0]).toEqual([]); await closed();
         await open(container); unmount(); expect(onWeeks.mock.lastCall![0]).toEqual([]);
+    });
+    test("reserves a constant locale-accurate sizer width across single/two-digit days and month boundaries without polluting label text", () => {
+        const sizerAndText = (props: Partial<TimeNavigatorProps>, locale = "en-US") => {
+            const { container, unmount } = mount(props, locale);
+            const el = container.querySelector("[data-time-label]")!;
+            const out = { text: el.textContent, sizer: el.getAttribute("data-time-sizer") };
+            unmount();
+            return out;
+        };
+        // Stepping a fortnight across same-month, single-digit, and cross-month dates keeps an identical sizer while textContent stays exact.
+        const sameMonth = sizerAndText({ date: Date.UTC(2024, 8, 17), end: Date.UTC(2024, 8, 30), rangeLabel: "Sep 17 – 30, 2024" });
+        const singleDigit = sizerAndText({ date: Date.UTC(2024, 9, 1), end: Date.UTC(2024, 9, 14), rangeLabel: "Oct 1 – 14, 2024" });
+        const crossMonth = sizerAndText({ date: Date.UTC(2024, 8, 24), end: Date.UTC(2024, 9, 14), rangeLabel: "Sep 24 – Oct 14, 2024" });
+        expect(sameMonth.text).toBe("Sep 17 – 30, 2024");
+        expect(singleDigit.text).toBe("Oct 1 – 14, 2024");
+        expect(crossMonth.text).toBe("Sep 24 – Oct 14, 2024");
+        expect(sameMonth.sizer).toBeTruthy();
+        expect(sameMonth.sizer).toBe(singleDigit.sizer);
+        expect(singleDigit.sizer).toBe(crossMonth.sizer);
+        expect(sameMonth.sizer!.length).toBeGreaterThanOrEqual(crossMonth.text!.length);
+
+        // Month view reserves longest month name (e.g. September) even when showing May.
+        const may = sizerAndText({ date: Date.UTC(2028, 4, 1), period: "month" });
+        const sep = sizerAndText({ date: Date.UTC(2028, 8, 1), period: "month" });
+        expect(may.text).toBe("May 2028");
+        expect(may.sizer).toBe(sep.sizer);
+        expect(may.sizer!.length).toBeGreaterThanOrEqual(sep.text!.length);
+
+        // Short-label mode (tight toolbar fallback before dropping step arrows) and compact mode omit the sizer
+        // so narrow toolbars never inflate past their arrow-preserving fold breakpoint.
+        const shortSame = sizerAndText({ period: "week", shortLabel: true, date: Date.UTC(2026, 10, 2), end: Date.UTC(2026, 10, 29, 23, 59) });
+        const shortCross = sizerAndText({ period: "week", shortLabel: true, date: Date.UTC(2026, 9, 19), end: Date.UTC(2026, 10, 15, 23, 59) });
+        expect(shortSame.text).toBe("Nov 2026");
+        expect(shortCross.text).toBe("Oct – Nov 2026");
+        expect(shortSame.sizer).toBeNull();
+        expect(shortCross.sizer).toBeNull();
+
+        const compact = sizerAndText({ date: Date.UTC(2024, 8, 17), end: Date.UTC(2024, 8, 30), rangeLabel: "Sep 17 – 30, 2024", compact: true });
+        expect(compact.sizer).toBeNull();
+
+        // Non-English locale picks that locale's widest month/range sample, and hour ranges size from two widest-month datetimes.
+        const de = sizerAndText({ date: Date.UTC(2028, 4, 1), period: "month" }, "de-DE");
+        expect(de.text).toBe("Mai 2028");
+        expect(de.sizer).toBe("September 2028");
+        const deFmt = formatters("de-DE");
+        const deStart = new Date(Date.UTC(2026, 8, 28, 0, 0));
+        const deEnd = new Date(Date.UTC(2026, 8, 28, 23, 59));
+        const deHourRange = sizerAndText({
+            date: deStart.getTime(), end: deEnd.getTime(), period: "hour",
+            rangeLabel: `${deFmt.dateTime(deStart)} – ${deFmt.dateTime(deEnd)}`,
+        }, "de-DE");
+        expect(deHourRange.sizer!.length).toBeGreaterThanOrEqual(deHourRange.text!.length);
+
+        // All standalone periods (hour, day, week, year) and custom `rangeSizer` reserve stable non-empty sizers.
+        for (const period of ["hour", "day", "week", "year"] as const) {
+            const sample = sizerAndText({ date: Date.UTC(2028, 4, 1, 9, 0), period });
+            expect(sample.sizer, `period=${period}`).toBeTruthy();
+            expect(sample.sizer!.length, `period=${period}`).toBeGreaterThanOrEqual(sample.text!.length);
+        }
+        const custom = sizerAndText({
+            date: Date.UTC(2028, 2, 12), period: "week",
+            rangeLabel: "Mar 12 – 18, 2028 · W11",
+            rangeSizer: "Sep 28 – Oct 28, 2028 · W53",
+        });
+        expect(custom.sizer).toBe("Sep 28 – Oct 28, 2028 · W53");
+        expect(timeNavigatorSizer({
+            format: formatters("en-US"), period: "day", compact: false, shortLabel: false, hasRangeLabel: false,
+        })).toBeTruthy();
     });
 });

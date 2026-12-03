@@ -146,6 +146,24 @@ for (const theme of LAYOUT_THEMES) {
         await nav.getByRole('button', { name: 'Next 8 days', exact: true }).click();
         await expect(nav).toHaveAttribute('data-time-anchor', String(anchor + 8 * DAY));
         await expect.poll(() => lens.evaluateAll(lines => lines.map(line => line.getAttribute('x1')))).not.toEqual(start);
+        // At full desktop width (full-label form), stepping across a month boundary changes the label length
+        // ("Oct 21 – 28, 2026" → "Oct 25 – Nov 1, 2026", clamped to known data) while keeping both step arrows stationary.
+        await page.setViewportSize({ width: 1920, height: 1080 });
+        await settled(page);
+        await expect(nav.locator('[data-time-label]')).toHaveAttribute('data-time-sizer', /.+/);
+        const prevArrow = nav.getByRole('button', { name: 'Previous 8 days', exact: true });
+        const nextArrow = nav.getByRole('button', { name: 'Next 8 days', exact: true });
+        const labelBefore = await nav.locator('[data-time-label]').textContent();
+        const prevBefore = (await prevArrow.boundingBox())!.x;
+        const nextBefore = (await nextArrow.boundingBox())!.x;
+        await nextArrow.click();
+        await expect(nav).not.toHaveAttribute('data-time-anchor', String(anchor + 8 * DAY));
+        await settled(page);
+        const labelAfter = await nav.locator('[data-time-label]').textContent();
+        expect(labelAfter).not.toBe(labelBefore);
+        expect(labelAfter!.length).not.toBe(labelBefore!.length);
+        expect(Math.abs((await prevArrow.boundingBox())!.x - prevBefore)).toBeLessThanOrEqual(0.5);
+        expect(Math.abs((await nextArrow.boundingBox())!.x - nextBefore)).toBeLessThanOrEqual(0.5);
     });
     test(`Calendar day/week/month picker and the timeline's Today (${theme})`, async ({ page }, info) => {
         test.skip(info.project.name !== 'desktop', 'The fold/Today contract runs on every touch project above.');

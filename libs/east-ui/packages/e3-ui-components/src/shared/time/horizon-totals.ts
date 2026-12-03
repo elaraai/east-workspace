@@ -17,7 +17,7 @@
  */
 
 import type { ValueTypeOf } from "@elaraai/east";
-import { totalsOf, totalsRun, type RecordSliceBindType, type RecordTile } from "@elaraai/east-ui/internal";
+import { totalsIndexFor, totalsRun, type RecordSliceBindType, type RecordTile } from "@elaraai/east-ui/internal";
 import { recordSliceTotals } from "@elaraai/east-ui-components/internal";
 
 type Bind = ValueTypeOf<RecordSliceBindType>;
@@ -34,17 +34,17 @@ export type HorizonTotals =
     | { readonly state: "unserved" };
 
 /**
- * The periods every source lists the record's totals at, of those a horizon
- * may count by, in their order.
+ * The periods every source lists the record's totals at that serve its current
+ * narrowing, of those a horizon may count by, in their order.
  *
  * @typeParam U - A period a horizon counts by
  * @param sources - The sources holding the window
  * @param candidates - The periods, finest first
- * @returns Those every source lists totals at; none for no source
+ * @returns Those served for every source's narrowing; none for no source
  */
 export function totalsUnits<U extends RecordTile>(sources: readonly Bind[], candidates: readonly U[]): U[] {
     if (sources.length === 0) return [];
-    return candidates.filter((tile) => sources.every((source) => source.config.indexes.some((index) => totalsOf(index)?.tile.type === tile)));
+    return candidates.filter((tile) => sources.every((source) => totalsIndexFor(source.config.indexes, source.read().where, tile) !== undefined));
 }
 
 /**

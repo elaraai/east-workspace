@@ -159,11 +159,15 @@ function groupsPx(el: Element): number {
     return el.querySelector("[data-plan-fold-all]")?.textContent === "" ? FORM_PX["groups"]![1]! : FORM_PX["groups"]![0]!;
 }
 
+/** Optional override for `record-summary`'s measured width in tests that vary summary length dynamically. */
+let summaryWidth: ((el: Element) => number) | undefined;
+
 function widthOf(el: Element): number {
     if (el.hasAttribute("data-toolbar")) return row.px;
     const key = el.getAttribute("data-toolbar-item");
     if (key === null) return 0;
     if (key === "groups") return groupsPx(el);
+    if (key === "record-summary" && summaryWidth !== undefined) return summaryWidth(el);
     return FORM_PX[key]?.[Number(el.getAttribute("data-toolbar-form"))] ?? 0;
 }
 
@@ -435,6 +439,63 @@ describe("the Plan's toolbar items (#952, #1193, #1344)", () => {
         const errored = render(<ChakraProvider value={system}><Harness parts={{ history }} /></ChakraProvider>);
         expect(errored.container.querySelector('[data-toolbar-item="history"] [data-slot="history"]')).not.toBeNull();
         expect(errored.container.querySelector('[role="alert"]')).toBeNull();
+    });
+
+    test("record-summary invalidates its cached width on slice change so clearing a filter unfolds it back into the toolbar", async () => {
+        const parts = await everything();
+        // Simulate a short summary initially (120px) and a wider summary while Owner is narrowed (320px).
+        summaryWidth = () => (parts.lead!.part.read().where.has("owner") ? 320 : 120);
+        try {
+            // Pick a row width where record-slices=3 (110, last ladder step before summary), record-summary=0 (120),
+            // groups=0 (170), time-navigation=0 (260), resolution=0 (150), history=0 (220) + 5 gaps (50) = 1080 fits,
+            // while a 320px summary overflows even after record-slices=4 (40 + 320 + 170 + 260 + 150 + 220 + 50 = 1210 > 1120)
+            // and folds record-summary to form 1 (hidden).
+            row.px = 1120;
+            const { container } = render(<ChakraProvider value={system}><Harness parts={parts} /></ChakraProvider>);
+            await settle();
+            expect(stateOf(container).get("record-summary")).toBe(0);
+
+            // Narrow by Team A: summary widens to 320px and folds out of the row.
+            await act(async () => { parts.lead!.part.choose("owner", [printFor(StringType)("Team A")]); });
+            await settle();
+            expect(stateOf(container).get("record-summary")).toBe(1);
+
+            // Clear all filters: summary shrinks back to 120px and must unfold back to form 0 instead of staying stuck hidden.
+            await act(async () => { parts.lead!.part.clearAll(); });
+            await settle();
+            expect(stateOf(container).get("record-summary")).toBe(0);
+        } finally {
+            summaryWidth = undefined;
+        }
+    });
+
+    test("record-summary unfolds when async counts land after folding in pending state", async () => {
+        const parts = await everything();
+        // Simulate a wide pending skeleton (320px) before counts resolve, and a short resolved summary (120px) once exact counts land.
+        summaryWidth = () => {
+            const count = parts.lead!.part.count();
+            return count.type === "none" ? 320 : 120;
+        };
+        try {
+            row.px = 1120;
+            const { container } = render(<ChakraProvider value={system}><Harness parts={parts} /></ChakraProvider>);
+            await settle();
+            expect(stateOf(container).get("record-summary")).toBe(0);
+
+            // Hold the next count query so `choose` renders in pending state (320px) and folds `record-summary` to form 1 (unmounted).
+            const hold = h.e3.hold((req) => req.kind === "find" && req.query.get("index") === "plan_dated_rows_by_owner_at");
+            await act(async () => { parts.lead!.part.choose("owner", [printFor(StringType)("Team A")]); });
+            await hold.holding;
+            expect(stateOf(container).get("record-summary")).toBe(1);
+
+            // Release the held count query with no further slice edits: once the exact count resolves (120px),
+            // `useRecordSlicesSummaryVersion` bumps `record-summary`'s version and unfolds it back to form 0.
+            await act(async () => { hold.release(); });
+            await settle();
+            expect(stateOf(container).get("record-summary")).toBe(0);
+        } finally {
+            summaryWidth = undefined;
+        }
     });
 
     test("the date navigator keeps its arrows as its label shortens, and steps its window a screenful; the arrows go only once the resolution and the fold toggle have folded (#1740)", async () => {
