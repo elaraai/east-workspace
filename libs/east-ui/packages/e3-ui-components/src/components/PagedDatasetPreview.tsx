@@ -26,7 +26,7 @@ import { ApiError, DatasetHashMismatchError, datasetFindKey, datasetGetPage } fr
 import type { DatasetPage, RequestOptions } from '@elaraai/e3-api-client';
 import { none, some, variant, decodeBeast2For, type EastTypeValue } from '@elaraai/east';
 import { ValueTree } from '@elaraai/east-ui';
-import { pruneRetainedPages } from '@elaraai/east-ui/internal';
+import { formatKeyLabel, pruneRetainedPages } from '@elaraai/east-ui/internal';
 import {
     EastChakraValueTree,
     useFormatters,
@@ -317,7 +317,7 @@ export const PagedDatasetPreview = memo(function PagedDatasetPreview({
         const keys = type.type === 'Dict'
             ? [...(decoded as Map<unknown, unknown>).keys()]
             : [...(decoded as Set<unknown>).values()];
-        return keys.map((k) => (stringKeys ? k as string : ValueTree.keyLabel(keyType as never, k)));
+        return keys.map((k) => (stringKeys ? k as string : formatKeyLabel(keyType as EastTypeValue, k)));
     }, [queryClient, apiUrl, repo, workspace, path, hash, pathParts, requestOptions, type, keyType]);
     // A search the host controls: each find a request, so the text must hold
     // a moment first, as in the search box (#1120).

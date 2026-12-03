@@ -409,8 +409,8 @@ export interface SearchRecordsOptions<T> {
     readonly resetKey: string;
     /** The sources, in the builder's order: their matches are listed in it. */
     readonly sources: readonly SoughtSource<T>[];
-    /** A found row's line: its words, and the text the box shows once it is picked — what its query is typed against. */
-    readonly line: (found: Found<T>) => { readonly label: string; readonly text: string };
+    /** A found row's line: its words, and the text the box shows once it is picked — what its query is typed against. The full listed page is passed as `page` for collision disambiguation (#1903). */
+    readonly line: (found: Found<T>, page: readonly Found<T>[]) => { readonly label: string; readonly text: string };
     /** Told the row a pick lands on, and the pick's turn. */
     readonly onPick: (found: Found<T>, turn: PickTurn) => void;
     /**
@@ -471,6 +471,70 @@ export interface NamedBy {
     readonly field: string;
     /** The rows whose value of the field starts with the text, among the rows the source's page holds: its scope, and the field's start. */
     readonly where: Where;
+}
+
+/**
+ * Whether another listed row on the same page shares `found`'s non-empty display
+ * name (#1903): lets complex-key builders show `name` alone when unambiguous and
+ * append ` · <keyLabel>` only where two listed rows collide on name.
+ *
+ * @param found - The row being formatted
+ * @param page - The listed page containing `found`
+ * @param nameOf - Extracts the row's display name (`undefined` / `""` for unnamed rows)
+ * @returns `true` when at least one sibling row in `page` has the same non-empty name
+ */
+export function hasNameCollision<T>(
+    found: Found<T>,
+    page: readonly Found<T>[],
+    nameOf: (row: Found<T>) => string | undefined,
+): boolean {
+    const name = nameOf(found);
+    if (name === undefined || stringEqual(name, "")) return false;
+    return page.some((other) => {
+        if (other.at === found.at) return false;
+        const otherName = nameOf(other);
+        return otherName !== undefined && stringEqual(otherName, name);
+    });
+}
+
+/**
+ * Formats the heading part(s) and input-box text of a Search Records match (#1903):
+ *
+ * - **Scalar key** (`!keys.complex`): preserves the existing order (`nameFirst`: `Name · Key`,
+ *   otherwise `Key · Name`), deduplicating when equal, and keeps canonical `id` in the box
+ *   (unless `boxText` overrides, e.g. a lean unscoped Plan binding).
+ * - **Complex key** (`keys.complex` — Variant, Option, Struct, collection, Blob, Recursive):
+ *   - When `name` is non-empty: shows `name` alone (or `name · keyLabel` only when `collides`
+ *     is true and `name !== keyLabel`), and puts `name` in the box (`text: name`).
+ *   - When unnamed: shows `keyLabel` (human-formatted, never raw `.east` syntax) and puts
+ *     `keyLabel` in the box (`text: keyLabel`).
+ *
+ * `text` never depends on `collides`, so `DatasetKeySearch.holdsAt(row, text)` stays stable
+ * across single-row `onListRange(row, 1)` requery checks.
+ */
+export function searchHeading(options: {
+    readonly keys: KindKeys;
+    readonly id: string;
+    readonly keyLabel: string;
+    readonly name: string | undefined;
+    readonly nameFirst?: boolean | undefined;
+    readonly collides?: boolean | undefined;
+    readonly boxText?: string | undefined;
+}): { readonly parts: readonly string[]; readonly text: string } {
+    const { keys, id, keyLabel, name, nameFirst = false, collides = false, boxText } = options;
+    const named = name !== undefined && !stringEqual(name, "") ? name : undefined;
+    if (keys.complex) {
+        if (named !== undefined) {
+            const parts = collides && !stringEqual(named, keyLabel) ? [named, keyLabel] : [named];
+            return { parts, text: named };
+        }
+        return { parts: [keyLabel], text: keyLabel };
+    }
+    const shownKey = keys.text ? id : keyLabel;
+    const parts = named === undefined || stringEqual(named, shownKey)
+        ? [shownKey]
+        : nameFirst ? [named, shownKey] : [shownKey, named];
+    return { parts, text: boxText ?? id };
 }
 
 /**
@@ -1027,7 +1091,7 @@ export function useSearchRecords<T>(options: SearchRecordsOptions<T>): KeySearch
             for (const hit of rows) kept.rows.set(hit.at, hit);
         }
         const { line } = latest.current;
-        return rows.map((hit) => ({ row: hit.at, ...line(hit) }));
+        return rows.map((hit) => ({ row: hit.at, ...line(hit, rows) }));
     }, [listed]);
     const jump = useCallback((row: number, how: KeySearchJump) => {
         const turn = ++picked.current;

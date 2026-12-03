@@ -30,7 +30,7 @@ import type { RecordSliceBindType } from "@elaraai/east-ui/internal";
 import type { Formatters, KeySearchSource } from "@elaraai/east-ui-components";
 import { formatDatePattern } from "@elaraai/east-ui-components/internal";
 import { hiddenLine, type RowHidden } from "../shared/schedule/hidden.js";
-import { STRING_KEYS, kindKeys } from "../shared/schedule/kind-keys.js";
+import { STRING_KEYS, kindKeys, type KindKeys } from "../shared/schedule/kind-keys.js";
 import { readsRows, useSearchRecords, type SoughtSource } from "../shared/schedule/search-records.js";
 import type { HiddenBins } from "./hidden.js";
 import type { AllocationWords } from "./messages.js";
@@ -61,10 +61,15 @@ export interface FoundBin {
  * @param format - The app's formatters
  * @returns Its line
  */
-export function foundBinLine(bin: FoundBin, value: Pick<AllocationValue, "lanes" | "arrivals" | "labels">, format: Pick<Formatters, "weekdayDate">): string {
+export function foundBinLine(
+    bin: FoundBin,
+    value: Pick<AllocationValue, "lanes" | "arrivals" | "labels">,
+    format: Pick<Formatters, "weekdayDate">,
+    keys: KindKeys = STRING_KEYS,
+): string {
     const lane = value.lanes.find(l => keyEqual(l.key, bin.lane))?.label ?? bin.lane;
     const arrival = bin.arrival === undefined ? "reserved" : value.arrivals.find(a => keyEqual(a.key, bin.arrival!))?.label ?? bin.arrival;
-    return [bin.key, arrival, `${lane} ${formatDatePattern("HH:mm", bin.at)}`, format.weekdayDate(bin.at)].join(" · ");
+    return [keys.labelOfText(bin.key), arrival, `${lane} ${formatDatePattern("HH:mm", bin.at)}`, format.weekdayDate(bin.at)].join(" · ");
 }
 
 /** Props of {@link useAllocationFind}. */
@@ -94,23 +99,25 @@ export function useAllocationFind({ value, domain, part, words, hidden, onPick }
     useLayoutEffect(() => { latest.current = { value, domain, words, hidden, onPick }; });
     // The bins' keys at their record's own key type: a number typed into the box is a number key.
     const binKeys = value.bin.kind.editing.keyType;
+    const keys = useMemo(() => (binKeys.type === "some" ? kindKeys(binKeys.value) : STRING_KEYS), [binKeys]);
     // The bins' own source hides no bin on the board: their lanes', resources' and arrivals' do (`hidings`).
     const sources = useMemo((): SoughtSource<FoundBin>[] => (part === undefined ? [] : [{
-        part, keys: binKeys.type === "some" ? kindKeys(binKeys.value) : STRING_KEYS,
+        part, keys,
         read: readsRows((id, row) => {
             const { value: board, domain: rows } = latest.current;
             const roles = board.bin.read(rows.encodeRow(row));
             return { key: id, at: roles.at, lane: roles.lane, arrival: roles.arrival.type === "some" ? roles.arrival.value : undefined,
                 parts: partsOf(roles).map(p => p.key) };
         }),
-    }]), [part, binKeys]);
+    }]), [part, keys]);
     return useSearchRecords({
         name: "Allocation", resetKey: "allocation", sources,
         line: ({ item: bin, hidden: hides }) => {
             const { value: board, words: format } = latest.current;
-            const line = foundBinLine(bin, board, format);
-            // A pick shows the bin's key in the box: what its query is typed against.
-            return { label: hides === undefined ? line : `${line} · ${hiddenLine(hides, format, format.m)}`, text: bin.key };
+            const line = foundBinLine(bin, board, format, keys);
+            const shownKey = keys.labelOfText(bin.key);
+            // A pick shows the bin's key in the box (human-formatted for complex keys, #1903).
+            return { label: hides === undefined ? line : `${line} · ${hiddenLine(hides, format, format.m)}`, text: keys.complex ? shownKey : bin.key };
         },
         onPick: ({ item, hidden: hides }) => { latest.current.onPick(item, hides); },
         // What it searches, where nothing matches: bins' keys, which a bin's Details show where the board has them.

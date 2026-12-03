@@ -54,7 +54,7 @@ import { useMemo } from "react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { renderHook, waitFor } from "@testing-library/react";
 import {
-    ArrayType, DictType, East, EastTypeType, IntegerType, SetType, SortedMap, StringType, StructType, compareFor, equalFor, none, printFor, some,
+    ArrayType, DictType, East, EastTypeType, IntegerType, NullType, OptionType, SetType, SortedMap, StringType, StructType, VariantType, compareFor, equalFor, none, printFor, some,
     toEastTypeValue, variant, type ValueTypeOf, type option,
 } from "@elaraai/east";
 import e3 from "@elaraai/e3";
@@ -69,8 +69,8 @@ import { datasetPathToString } from "../../platform/dataset-store.js";
 import { hiddenByText, hiddenLine, hiddenOf, useSourceHidden, type HiddenWords, type SourceHidden } from "./hidden.js";
 import { STRING_KEYS, kindKeys, type KindKeys } from "./kind-keys.js";
 import {
-    boxKeyType, foundRange, keyMatches, kindQuery, listFound, namedBy, pickPlace, readToken, readsRows, recordMatchBlocks, scopeHeld, searchBox,
-    searchRuns, stretchesAt, useSearchRecords, useSeekPlace,
+    boxKeyType, foundRange, hasNameCollision, keyMatches, kindQuery, listFound, namedBy, pickPlace, readToken, readsRows, recordMatchBlocks, scopeHeld, searchBox,
+    searchHeading, searchRuns, stretchesAt, useSearchRecords, useSeekPlace,
     type Found, type PagedSought, type PickTurn, type RecordSought, type SearchRecordsOptions, type SeekingSource, type WholeSought,
 } from "./search-records.js";
 
@@ -1147,5 +1147,80 @@ describe("a row found by its name (#1812)", () => {
         // Name match falls back when no Integer key matches.
         expect(await box().find({ prefix: "Tw" })).toEqual({ found: true, row: 0, count: 1 });
         expect(await lines(box(), 0, 10)).toEqual([[0, "20@1"]]);
+    });
+});
+
+describe("searchHeading and hasNameCollision (#1903)", () => {
+    const HallKey = VariantType({ finishing: NullType, hall: OptionType(StringType), shared: StringType });
+    const halls = kindKeys(toEastTypeValue(HallKey));
+
+    test("scalar keys preserve Name · Key / Key · Name order and canonical box text", () => {
+        expect(searchHeading({ keys: STRING_KEYS, id: "H23", keyLabel: "H23", name: "Hall 23", nameFirst: true }))
+            .toEqual({ parts: ["Hall 23", "H23"], text: "H23" });
+        expect(searchHeading({ keys: STRING_KEYS, id: "H23", keyLabel: "H23", name: "Hall 23" }))
+            .toEqual({ parts: ["H23", "Hall 23"], text: "H23" });
+        expect(searchHeading({ keys: STRING_KEYS, id: "H99", keyLabel: "H99", name: "H99", nameFirst: true }))
+            .toEqual({ parts: ["H99"], text: "H99" });
+        expect(searchHeading({ keys: STRING_KEYS, id: "H00", keyLabel: "H00", name: undefined, nameFirst: true }))
+            .toEqual({ parts: ["H00"], text: "H00" });
+        expect(searchHeading({ keys: STRING_KEYS, id: "W-1", keyLabel: "W-1", name: "Works 1", nameFirst: true, boxText: "Works 1" }))
+            .toEqual({ parts: ["Works 1", "W-1"], text: "Works 1" });
+        expect(searchHeading({ keys: integers, id: "10", keyLabel: "10", name: "Ten" }))
+            .toEqual({ parts: ["10", "Ten"], text: "10" });
+    });
+
+    test("complex keys show name alone when unambiguous, disambiguate with formatted key on collision, and show formatted key when unnamed", () => {
+        const h100 = halls.textOf(variant("hall", some("H100")));
+        expect(searchHeading({ keys: halls, id: h100, keyLabel: "Hall: H100", name: "H100", nameFirst: true }))
+            .toEqual({ parts: ["H100"], text: "H100" });
+        // Collision keeps text stable ("North") while appending the formatted key to the dropdown label.
+        expect(searchHeading({ keys: halls, id: h100, keyLabel: "Hall: H100", name: "North", nameFirst: true, collides: true }))
+            .toEqual({ parts: ["North", "Hall: H100"], text: "North" });
+        // Unnamed rows show the formatted key instead of raw .east syntax.
+        expect(searchHeading({ keys: halls, id: ".finishing", keyLabel: "Finishing", name: undefined, nameFirst: true }))
+            .toEqual({ parts: ["Finishing"], text: "Finishing" });
+        expect(searchHeading({ keys: halls, id: ".hall .none", keyLabel: "Hall", name: "", nameFirst: true }))
+            .toEqual({ parts: ["Hall"], text: "Hall" });
+        expect(searchHeading({ keys: spots, id: '(row=1, col="A")', keyLabel: "1, A", name: undefined }))
+            .toEqual({ parts: ["1, A"], text: "1, A" });
+    });
+
+    test("hasNameCollision detects duplicate non-empty names across a listed page and useSearchRecords passes the page to line", async () => {
+        const rows: { id: string; name: string | undefined }[] = [
+            { id: halls.textOf(variant("hall", some("H1"))), name: "North" },
+            { id: halls.textOf(variant("hall", some("H2"))), name: "East" },
+            { id: halls.textOf(variant("shared", "S1")), name: "North" },
+            { id: halls.textOf(variant("finishing", null)), name: undefined },
+        ];
+        const found: Found<typeof rows[number]>[] = rows.map((item, at) => ({ at, item, hidden: undefined }));
+        expect(found.map((f) => hasNameCollision(f, found, (r) => r.item.name))).toEqual([true, false, true, false]);
+
+        const { result } = renderHook(() => {
+            const sources = useMemo((): WholeSought<typeof rows[number]>[] => [{
+                rows: () => some(rows),
+                idOf: (r) => r.id,
+                keys: halls,
+                matches: (all) => all,
+            }], []);
+            return useSearchRecords({
+                name: "Spec", resetKey: "spec-complex", sources,
+                line: (hit, page) => {
+                    const collides = hasNameCollision(hit, page, (r) => r.item.name);
+                    const heading = searchHeading({
+                        keys: halls, id: hit.item.id, keyLabel: halls.labelOfText(hit.item.id), name: hit.item.name, collides,
+                    });
+                    return { label: heading.parts.join(" · "), text: heading.text };
+                },
+                onPick: () => {},
+            });
+        });
+        const box = result.current!;
+        expect(await box.find({ prefix: "" })).toEqual({ found: true, row: 0, count: 4 });
+        expect(await box.listRange(0, 10)).toEqual([
+            { row: 0, label: "North · Hall: H1", text: "North" },
+            { row: 1, label: "East", text: "East" },
+            { row: 2, label: "North · Shared: S1", text: "North" },
+            { row: 3, label: "Finishing", text: "Finishing" },
+        ]);
     });
 });

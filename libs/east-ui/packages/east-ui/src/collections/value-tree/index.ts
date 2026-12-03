@@ -81,6 +81,9 @@ export {
     materialize,
     applyEdit,
     dictKeyLabel,
+    formatKeyLabel,
+    isComplexKeyType,
+    type FormatKeyLabelOptions,
     type ValueTreeNodeValue,
     type ValueTreeLeafValue,
     type ValueTreeStepValue,
@@ -150,11 +153,12 @@ const DictEntryType = StructType({ key: StringType, label: StringType, node: Val
 /** The struct-field element of a struct node. */
 const StructFieldType = StructType({ name: StringType, node: ValueTreeNodeType });
 
-/** True when a Variant type is exactly the Option shape (`some` + `none`). */
+/** True when a Variant type is exactly the Option shape (`some` + `none: Null`). */
 function isOptionType(t: EastType): boolean {
     if (t.type !== "Variant") return false;
-    const tags = Object.keys((t as { cases: Record<string, EastType> }).cases);
-    return tags.length === 2 && tags.includes("some") && tags.includes("none");
+    const cases = (t as { cases: Record<string, EastType> }).cases;
+    const tags = Object.keys(cases);
+    return tags.length === 2 && cases["none"]?.type === "Null" && "some" in cases;
 }
 
 /** Clamps a printed value for opaque summaries (large collections would
@@ -188,22 +192,58 @@ function opaqueSummary(t: EastType, v: Expr): ExprType<StringType> {
     }
 }
 
-/** Display-label expression for a dict entry key — presentation only,
- *  mirroring the host-side {@link dictKeyLabel} (labels can collide; the
- *  entry's `key` carries the canonical print). Struct keys read as their
- *  " · "-joined field labels, string keys stay verbatim, every other
- *  kind prints canonically. */
-function keyLabelExpr(t: EastType, k: Expr): ExprType<StringType> {
+/** Joins two struct key parts with `" · "`, skipping empty parts. */
+const joinKeyParts = East.function([StringType, StringType], StringType, (_$, a, b) =>
+    a.equal("").ifElse(() => b, () => b.equal("").ifElse(() => a, () => East.str`${a} · ${b}`)));
+
+/** Prefixes a non-empty variant payload with its humanized tag. */
+const tagKeyPart = East.function([StringType, StringType], StringType, (_$, tag, inner) =>
+    inner.equal("").ifElse(() => tag, () => East.str`${tag}: ${inner}`));
+
+/** Turns an empty top-level composite key label into `"—"`. */
+const fallbackKeyDash = East.function([StringType], StringType, (_$, s) =>
+    s.equal("").ifElse(() => "—", () => s));
+
+/** One part of an East-side dict key display label (`""` means absent inside a composite). */
+function keyPartExpr(t: EastType, k: Expr, depth: number): ExprType<StringType> {
+    if (depth > MAX_RECURSION_DEPTH) return East.value("…", StringType);
+    if (t.type === "Null") return East.value("", StringType);
+    if (t.type === "String") return k as unknown as ExprType<StringType>;
     if (t.type === "Struct") {
         const fields = Object.entries((t as { fields: Record<string, EastType> }).fields);
         if (fields.length === 0) return East.value("", StringType);
         const parts = fields.map(([name, ft]) =>
-            keyLabelExpr(ft, (k as unknown as Record<string, Expr>)[name] as Expr));
-        return parts.reduce((acc, p) =>
-            (acc as unknown as { concat: (o: unknown) => ExprType<StringType> }).concat(" · ").concat(p) as never);
+            keyPartExpr(ft, (k as unknown as Record<string, Expr>)[name] as Expr, depth + 1));
+        return parts.reduce((acc, p) => joinKeyParts(acc, p));
     }
-    if (t.type === "String") return k as unknown as ExprType<StringType>;
+    if (t.type === "Variant") {
+        const cases = (t as { cases: Record<string, EastType> }).cases;
+        if (isOptionType(t)) {
+            return (k as unknown as { match: (h: unknown) => ExprType<StringType> }).match({
+                some: (_$: unknown, inner: Expr) => keyPartExpr(cases["some"]!, inner, depth + 1),
+                none: () => East.value("", StringType),
+            });
+        }
+        const handlers: Record<string, ($: unknown, payload: Expr) => ExprType<StringType>> = {};
+        for (const [tag, ct] of Object.entries(cases)) {
+            const label = humanize(tag);
+            handlers[tag] = ct.type === "Null"
+                ? () => East.value(label, StringType)
+                : (_$: unknown, payload: Expr) => tagKeyPart(label, keyPartExpr(ct, payload, depth + 1));
+        }
+        return (k as unknown as { match: (h: unknown) => ExprType<StringType> }).match(handlers);
+    }
     return East.print(k) as ExprType<StringType>;
+}
+
+/** Display-label expression for a dict entry key — presentation only,
+ *  mirroring the host-side {@link dictKeyLabel} (labels can collide; the
+ *  entry's `key` carries the canonical print). Struct keys read as their
+ *  " · "-joined field labels, Option unwraps, Variant humanizes its tag,
+ *  string keys stay verbatim, every other kind prints canonically. */
+function keyLabelExpr(t: EastType, k: Expr): ExprType<StringType> {
+    if (t.type === "String") return k as unknown as ExprType<StringType>;
+    return fallbackKeyDash(keyPartExpr(t, k, 0));
 }
 
 /**

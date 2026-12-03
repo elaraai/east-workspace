@@ -28,7 +28,7 @@ import {
     StringType, StructType, compareFor, defaultValue, fromEastTypeValue, isVariant, none, parseFor, printFor, some, toEastTypeValue, variant,
     type EastType, type EastTypeValue,
 } from "@elaraai/east";
-import { Fields, type FieldSpecValue } from "@elaraai/east-ui/internal";
+import { Fields, formatKeyLabel, isComplexKeyType, type FieldSpecValue } from "@elaraai/east-ui/internal";
 
 const compareString = compareFor(StringType);
 
@@ -46,8 +46,14 @@ export interface KindKeys {
     readonly keyType: EastTypeValue;
     /** Whether the record is keyed by String: a key's text is the key itself. */
     readonly text: boolean;
+    /** Whether the key type is composite (Variant, Option, Struct, collection, Blob, Recursive) rather than a single scalar identifier (#1903). */
+    readonly complex: boolean;
     /** A key's text: a String key as itself, any other as East prints it. */
     readonly textOf: (key: unknown) => string;
+    /** Human-readable display label for a decoded key (#1903 — presentation only; canonical identity stays in {@link textOf}). */
+    readonly labelOf: (key: unknown) => string;
+    /** Human-readable display label for a key's canonical text ({@link textOf}); falls back to `text` for placeholders (#1903). */
+    readonly labelOfText: (text: string) => string;
     /** A text read back at the record's key type; `undefined` for a text no key prints as. */
     readonly keyOf: (text: string) => unknown;
     /**
@@ -100,16 +106,24 @@ export function kindKeys(keyType: EastTypeValue): KindKeys {
         const order: KindKeys["order"] = (texts) => [...texts].sort(compareString).map((text) => ({ text, key: text }));
         const specs = keySpecsOf(keyType);
         keys = {
-            keyType, text: true, textOf: (key) => key as string, keyOf: (text) => text, order, ranks: ranksOf(order), isKey: () => true,
+            keyType, text: true, complex: false, textOf: (key) => key as string,
+            labelOf: (key) => key as string, labelOfText: (text) => text,
+            keyOf: (text) => text, order, ranks: ranksOf(order), isKey: () => true,
             specs, typed: true, readKey: (text) => text,
         };
     } else {
         const print = printFor(keyType);
         const parse = parseFor(keyType);
         const compare = compareFor(fromEastTypeValue(keyType)) as (a: unknown, b: unknown) => number;
+        const complex = isComplexKeyType(keyType);
         const keyOf = (text: string): unknown => {
             const read = parse(text);
             return read.success ? read.value : undefined;
+        };
+        const labelOf = (key: unknown): string => formatKeyLabel(keyType, key);
+        const labelOfText = (text: string): string => {
+            const key = keyOf(text);
+            return key === undefined ? text : labelOf(key);
         };
         const order: KindKeys["order"] = (texts) => [...texts].map((text) => ({ text, key: keyOf(text) })).sort((a, b) => {
             if (a.key !== undefined && b.key !== undefined) return compare(a.key, b.key);
@@ -123,7 +137,7 @@ export function kindKeys(keyType: EastTypeValue): KindKeys {
         // or one holding one — the form never types, so no row of it waits under a placeholder.
         let standIn: string | undefined;
         keys = {
-            keyType, text: false, textOf: (key) => print(key), keyOf, order, ranks: ranksOf(order), isKey: (text) => keyOf(text) !== undefined,
+            keyType, text: false, complex, textOf: (key) => print(key), labelOf, labelOfText, keyOf, order, ranks: ranksOf(order), isKey: (text) => keyOf(text) !== undefined,
             specs, typed: specs.length > 0 && specs.every((spec) => spec.editor.type !== "readonly"),
             readKey: (text) => {
                 if (keyOf(text) !== undefined) return text;

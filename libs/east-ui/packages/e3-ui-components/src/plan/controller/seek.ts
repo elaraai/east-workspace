@@ -164,7 +164,7 @@ export function createSeekDriver(options: SeekDriverOptions): SeekDriver {
     const labels = new Map<number, string | undefined>();
     type Labels = { row: number; label: string }[];
     const labelRequests = new Set<{
-        row: number; limit: number; resolve: (labels: Labels) => void; reject: (error: unknown) => void;
+        row: number; limit: number; raw?: boolean; resolve: (labels: Labels) => void; reject: (error: unknown) => void;
     }>();
     const labelRead = createTrackedRead(() => readLabels());
 
@@ -210,10 +210,11 @@ export function createSeekDriver(options: SeekDriverOptions): SeekDriver {
         for (const request of labelRequests) {
             const result: Labels = [];
             let complete = true;
+            const keys = request.raw ? undefined : options.keys();
             for (let i = request.row; i < request.row + request.limit; i++) {
                 if (!labels.has(i)) { complete = false; break; }
-                const label = labels.get(i);
-                if (label !== undefined) result.push({ row: i, label });
+                const key = labels.get(i);
+                if (key !== undefined) result.push({ row: i, label: keys === undefined ? key : keys.labelOfText(key) });
             }
             if (complete) {
                 labelRequests.delete(request);
@@ -285,9 +286,9 @@ export function createSeekDriver(options: SeekDriverOptions): SeekDriver {
         // The first match's own key, read before the search answers: what the canvas goes to — never a sought key no row's
         // text sorts beside, which places nothing.
         labelRequests.add({
-            row: answered.row, limit: 1, reject: waiting.reject,
-            resolve: (labels) => {
-                soughtKey = labels[0]?.label ?? soughtKey;
+            row: answered.row, limit: 1, raw: true, reject: waiting.reject,
+            resolve: (resolved) => {
+                soughtKey = resolved[0]?.label ?? soughtKey;
                 settle(soughtKey);
             },
         });

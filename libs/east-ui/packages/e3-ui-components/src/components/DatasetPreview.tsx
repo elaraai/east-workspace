@@ -30,6 +30,7 @@ import { useQueryClient, keepPreviousData } from '@tanstack/react-query';
 import type { RequestOptions } from '@elaraai/e3-api-client';
 import { variant, some, none, compareFor, encodeBeast2For, parseFor, type EastTypeValue } from '@elaraai/east';
 import { ValueTree } from '@elaraai/east-ui';
+import { formatKeyLabel } from '@elaraai/east-ui/internal';
 import {
     EastChakraValueTree,
     formatters,
@@ -265,7 +266,7 @@ export const DatasetPreview = memo(function DatasetPreview({
         if (inlineKeys === null || keyType === null) return [];
         const stringKeys = keyType.type === 'String';
         return inlineKeys.slice(row, row + limit)
-            .map((k) => (stringKeys ? k as string : ValueTree.keyLabel(keyType as never, k)));
+            .map((k) => (stringKeys ? k as string : formatKeyLabel(keyType, k)));
     }, [inlineKeys, keyType]);
 
     const treeValue = useMemo<ValueTreeValue | null>(() => {

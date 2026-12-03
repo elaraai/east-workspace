@@ -19,7 +19,8 @@
 
 import { describe, expect, test } from "vitest";
 import { parseKeyInput } from "@elaraai/east-ui-components";
-import { StringType, toEastTypeValue } from "@elaraai/east";
+import { IntegerType, StringType, StructType, VariantType, printFor, toEastTypeValue, variant } from "@elaraai/east";
+import { kindKeys } from "../shared/schedule/kind-keys.js";
 import { drawnMatches, foundLine, type FindableState } from "./find.js";
 import { words } from "./rows.test-utils.js";
 
@@ -84,5 +85,18 @@ describe("find state among the states drawn", () => {
         expect(line("SRD", "Sorted")).toBe("SRD · Sorted");
         expect(line("LDD", undefined)).toBe("LDD");
         expect(line("LDD", "LDD")).toBe("LDD");
+    });
+
+    test("complex keys show label alone when unique, append formatted key on collision, and format unnamed keys cleanly (#1903)", () => {
+        const Spot = StructType({ yard: StringType, no: IntegerType });
+        const spots = kindKeys(toEastTypeValue(Spot));
+        const k = printFor(Spot)({ yard: "North", no: 2n });
+        expect(foundLine({ key: k, label: "Sorted", hidden: undefined }, words, false, { keys: spots })).toBe("Sorted");
+        expect(foundLine({ key: k, label: "Sorted", hidden: undefined }, words, false, { keys: spots, collides: true })).toBe("Sorted · North, 2");
+        expect(foundLine({ key: k, label: undefined, hidden: undefined }, words, false, { keys: spots })).toBe("North, 2");
+
+        const Sourced = VariantType({ erp: IntegerType, own: StringType });
+        const sourced = kindKeys(toEastTypeValue(Sourced));
+        expect(foundLine({ key: printFor(Sourced)(variant("erp", 10n)), label: undefined, hidden: undefined }, words, false, { keys: sourced })).toBe("Erp: 10");
     });
 });

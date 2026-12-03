@@ -44,7 +44,7 @@ import type { KeySearchSource } from "@elaraai/east-ui-components";
 import { hiddenLine, type RowHidden, type SourceHidden } from "../shared/schedule/hidden.js";
 import { STRING_KEYS, type KindKeys } from "../shared/schedule/kind-keys.js";
 import type { RowCodec } from "../shared/schedule/records.js";
-import { keyMatches, readsRows, useSearchRecords, type SoughtSource } from "../shared/schedule/search-records.js";
+import { hasNameCollision, keyMatches, readsRows, searchHeading, useSearchRecords, type SoughtSource } from "../shared/schedule/search-records.js";
 import { dimmedWords } from "../shared/schedule/words.js";
 import type { FlowchartWords } from "./messages.js";
 import type { FlowchartStateRoles } from "./model.js";
@@ -86,10 +86,18 @@ export interface FoundState {
  * @param dim - Whether the narrowing draws what it leaves out as context (`"dim"`), rather than hiding it
  * @returns Its line
  */
-export function foundLine(found: FoundState, words: FlowchartWords, dim: boolean): string {
-    const named = found.label === undefined || keyEqual(found.label, found.key) ? [found.key] : [found.key, found.label];
+export function foundLine(
+    found: FoundState,
+    words: FlowchartWords,
+    dim: boolean,
+    options?: { readonly keys?: KindKeys | undefined; readonly collides?: boolean | undefined },
+): string {
+    const keys = options?.keys ?? STRING_KEYS;
+    const heading = searchHeading({
+        keys, id: found.key, keyLabel: keys.labelOfText(found.key), name: found.label, collides: options?.collides,
+    });
     const hidden = found.hidden === undefined ? [] : [hiddenLine(found.hidden, words, dim ? dimmedWords(words.m) : words.m)];
-    return [...named, ...hidden].join(" · ");
+    return [...heading.parts, ...hidden].join(" · ");
 }
 
 /**
@@ -178,8 +186,19 @@ export function useFlowchartFind({ part, read, codec, keys, drawn, stored, pick,
     const said = (state: FindableState, hidden: readonly RowHidden[] | undefined): FoundState => ({ key: state.key, label: state.label, hidden });
     return useSearchRecords({
         name: "Flowchart", resetKey: "flowchart", sources,
-        // A pick shows the state's key in the box: what its query is typed against.
-        line: ({ item, hidden }) => ({ label: foundLine(said(item, hidden), latest.current.words, latest.current.dim), text: item.key }),
+        // A pick shows the state's key in the box (or its label / formatted key for complex keys, #1903).
+        line: (found, page) => {
+            const { item, hidden } = found;
+            const stateKeys = latest.current.keys;
+            const collides = stateKeys.complex && hasNameCollision(found, page, (row) => row.item.label);
+            const heading = searchHeading({
+                keys: stateKeys, id: item.key, keyLabel: stateKeys.labelOfText(item.key), name: item.label, collides,
+            });
+            return {
+                label: foundLine(said(item, hidden), latest.current.words, latest.current.dim, { keys: stateKeys, collides }),
+                text: heading.text,
+            };
+        },
         onPick: ({ item, hidden }) => { latest.current.onPick(said(item, hidden)); },
         noMatchesText: words.m.findNoMatches(),
         // A state drawn as context is left out by the narrowing: e3 is asked which choices dim it.

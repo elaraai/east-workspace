@@ -24,7 +24,7 @@
  * drawn and unlinked, and Save writes it under its own key.
  */
 import { expect, test, vi } from "vitest";
-import { waitFor, within } from "@testing-library/react";
+import { fireEvent, waitFor, within } from "@testing-library/react";
 import {
     DictType, East, IntegerType, SetType, SortedMap, StringType, StructType, compareFor, equalFor, none, printFor, some, variant, type ExprType, type ValueTypeOf,
 } from "@elaraai/east";
@@ -33,7 +33,7 @@ import { Reactive, Slice, UIComponentType } from "@elaraai/east-ui/internal";
 import { Allocation, Data, Func, Record, Schedule, type KindRowKeys } from "@elaraai/e3-ui/internal";
 import * as ex from "@elaraai/e3-ui/examples/allocation/allocation";
 import * as fx from "@elaraai/e3-ui/fixtures/allocation/allocation-bounds";
-import { e3Harness } from "../e3-web-mount.test-utils.js";
+import { act, e3Harness, settle } from "../e3-web-mount.test-utils.js";
 import { fitCalls } from "../shared/func/fit-calls.test-utils.js";
 import { TUE, slot } from "./harness.test-utils.js";
 import { button, cancel, card, connector, details, hover, libraryCard, press, row, save, tableRow } from "./inspector.test-utils.js";
@@ -386,13 +386,21 @@ test("ruling 1 — a bin an edit moves under another key is the bin it was, edit
     expect([sameBin(saved.get("3113")!, before.get("3113")!), saved.has("B-2/0"), saved.has("B-2/1"), saved.size]).toEqual([true, false, false, before.size]);
 });
 
-test("#1696 — over bins keyed by a struct, read a day at a time through the slice's bin source, a bin is drawn and unlinked, and Save writes it under its own key", async () => {
+test("#1696 — over bins keyed by a struct, read a day at a time through the slice's bin source, a bin lists with a formatted key in Search Records (#1903), is drawn and unlinked, and Save writes it under its own key", async () => {
     // The moisture bins, each keyed by its lot: bin 3113 at (3113, 1).
     const before = await h.read(fx.moistureBins);
     await h.patch(placedBins, new SortedMap([...before].map(([key, bin]): [ValueTypeOf<typeof Placed>, ValueTypeOf<typeof fx.MoistureBin>] => [{ lot: key, seq: 1n }, bin]), compareFor(Placed)));
     const { container: c } = await h.mount(yardKeyed(undefined, "timeline", { bins: placedBins, fit: placedFit }));
     const lot = printFor(Placed)({ lot: "3113", seq: 1n });
     await waitFor(() => expect(card(c, lot)).not.toBeNull(), { timeout: 8_000 });
+    const searchInput = slot(c, "toolbar").querySelector<HTMLInputElement>("[data-toolbar-item='seek'] [data-part='dataset-key-search'] input")!;
+    await act(async () => { searchInput.focus(); fireEvent.input(searchInput, { target: { value: "3113, 1" } }); });
+    await settle();
+    const list = () => document.getElementById(searchInput.getAttribute("aria-controls") ?? "");
+    await waitFor(() => expect(list()?.querySelector('[role="option"]')).not.toBeNull(), { timeout: 8_000 });
+    const optionText = list()!.querySelector('[role="option"]')?.textContent ?? "";
+    expect(optionText).toMatch(/^3113, 1 · /);
+    expect(optionText).not.toContain("(lot=");
     await press(card(c, lot));
     await press(button(details(c), "Unlink"));
     await press(save(c));

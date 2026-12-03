@@ -27,6 +27,7 @@ import {
     none,
     variant,
     type ExprType,
+    type ValueTypeOf,
 } from "@elaraai/east";
 import { UIComponentType, ValueTree } from "@elaraai/east-ui";
 
@@ -161,6 +162,31 @@ describeEast("ValueTree", (test) => {
         $(Assert.equal(dict.entries.get(0n).label, "mill · 1"));
         $(Assert.equal(dict.entries.get(1n).key, "(machine=\"press\", shift=2)"));
         $(Assert.equal(dict.entries.get(1n).label, "press · 2"));
+    });
+
+    test("variant and option dict keys mint canonical key text and human labels", $ => {
+        const HallKey = VariantType({
+            finishing: NullType,
+            hall: OptionType(StringType),
+            shared: StringType,
+        });
+        const value = $.const(new Map<ValueTypeOf<typeof HallKey>, bigint>([
+            [variant("finishing", null), 1n],
+            [variant("hall", none), 2n],
+            [variant("hall", some("H100")), 3n],
+            [variant("shared", "S1"), 4n],
+        ]), DictType(HallKey, IntegerType));
+        const ui = $.let(ValueTree.Root(value));
+        const dict = $.let(ui.unwrap().unwrap("ValueTree").root.unwrap().unwrap("dict"));
+        $(Assert.equal(dict.entries.size(), 4n));
+        $(Assert.equal(dict.entries.get(0n).key, ".finishing"));
+        $(Assert.equal(dict.entries.get(0n).label, "Finishing"));
+        $(Assert.equal(dict.entries.get(1n).key, ".hall .none"));
+        $(Assert.equal(dict.entries.get(1n).label, "Hall"));
+        $(Assert.equal(dict.entries.get(2n).key, ".hall .some \"H100\""));
+        $(Assert.equal(dict.entries.get(2n).label, "Hall: H100"));
+        $(Assert.equal(dict.entries.get(3n).key, ".shared \"S1\""));
+        $(Assert.equal(dict.entries.get(3n).label, "Shared: S1"));
     });
 
     test("materializes empty collections with zero children", $ => {

@@ -49,20 +49,19 @@
  */
 
 import { useLayoutEffect, useMemo, useRef } from "react";
-import { StringType, compareFor, equalFor, match, none, some, type ValueTypeOf, type option } from "@elaraai/east";
+import { StringType, compareFor, match, none, some, type ValueTypeOf, type option } from "@elaraai/east";
 import type { RecordSliceBindType } from "@elaraai/east-ui/internal";
 import type { KeySearchSource } from "@elaraai/east-ui-components";
 import { entityId, type ItemRoles, type SchematicRef } from "./canvas/drawn.js";
 import { hiddenLine, type RowHidden } from "../shared/schedule/hidden.js";
 import type { HiddenPicks } from "../shared/schedule/hidden-pick.js";
-import type { KindKeys } from "../shared/schedule/kind-keys.js";
+import { STRING_KEYS, type KindKeys } from "../shared/schedule/kind-keys.js";
 import type { RowCodec } from "../shared/schedule/records.js";
-import { readToken, readsRows, useSearchRecords, type SoughtSource } from "../shared/schedule/search-records.js";
+import { hasNameCollision, readToken, readsRows, searchHeading, useSearchRecords, type SoughtSource } from "../shared/schedule/search-records.js";
 import { dimmedWords } from "../shared/schedule/words.js";
 import type { SchematicWords } from "./messages.js";
 
 const compareKey = compareFor(StringType);
-const keyEqual = equalFor(StringType);
 
 /** An Option's value, or `undefined`. */
 const someOf = <T,>(opt: option<T>): T | undefined => match(opt, { some: (value) => value }, undefined);
@@ -137,10 +136,20 @@ export function foundMark(item: FoundItem, hiddenLayers: ReadonlySet<string>): F
  * @param dim - Whether the narrowing draws what it leaves out as context (`narrowed="dim"`), rather than hiding it
  * @returns Its line
  */
-export function foundLine(item: FoundItem, mark: FoundMark, words: SchematicWords, dim: boolean): string {
-    const parts = keyEqual(item.label, item.ref.key) ? [item.ref.key, item.kind] : [item.ref.key, item.label, item.kind];
+export function foundLine(
+    item: FoundItem,
+    mark: FoundMark,
+    words: SchematicWords,
+    dim: boolean,
+    options?: { readonly keys?: KindKeys | undefined; readonly collides?: boolean | undefined },
+): string {
+    const keys = options?.keys ?? STRING_KEYS;
+    const heading = searchHeading({
+        keys, id: item.ref.key, keyLabel: keys.labelOfText(item.ref.key), name: item.label, collides: options?.collides,
+    });
     return [
-        ...parts,
+        ...heading.parts,
+        item.kind,
         ...(mark === undefined ? [] : [words.m.findMark({ mark })]),
         ...(item.hidden === undefined ? [] : [hiddenLine(item.hidden, words, dim ? dimmedWords(words.m) : words.m)]),
     ].join(" · ");
@@ -227,11 +236,20 @@ export function useSchematicFind({ kinds, words, picks, hiddenLayers, dim, onPic
     const layers = useMemo(() => [...hiddenLayers].sort(compareKey).join("\u0000"), [hiddenLayers]);
     return useSearchRecords({
         name: "Schematic", resetKey: "schematic", sources,
-        // A pick shows the item's key in the box: what its query is typed against.
-        line: ({ item: row, hidden }) => {
+        // A pick shows the item's key in the box (or its label / formatted key for complex keys, #1903).
+        line: (found, page) => {
+            const { item: row, hidden } = found;
             const { words: w, hiddenLayers: held, dim: dimmed } = latest.current;
             const item = foundOf(row, hidden);
-            return { label: foundLine(item, foundMark(item, held), w, dimmed), text: item.ref.key };
+            const rowKeys = row.kind.keys;
+            const collides = rowKeys.complex && hasNameCollision(found, page, (entry) => entry.item.roles.label);
+            const heading = searchHeading({
+                keys: rowKeys, id: item.ref.key, keyLabel: rowKeys.labelOfText(item.ref.key), name: item.label, collides,
+            });
+            return {
+                label: foundLine(item, foundMark(item, held), w, dimmed, { keys: rowKeys, collides }),
+                text: heading.text,
+            };
         },
         onPick: ({ item: row, hidden }) => { latest.current.onPick(foundOf(row, hidden)); },
         onCleared: () => { latest.current.onCleared(); },

@@ -42,7 +42,7 @@ import { awaitTracked, recordSlicePosition, recordSliceRows } from "@elaraai/eas
 import type { PlanController } from "./controller/index.js";
 import { hiddenLine, hiddenOf, type SourceHidden, type SourceHiding } from "../shared/schedule/hidden.js";
 import type { KindKeys } from "../shared/schedule/kind-keys.js";
-import { useSearchRecords, type Found, type PickTurn, type SoughtSource } from "../shared/schedule/search-records.js";
+import { hasNameCollision, searchHeading, useSearchRecords, type Found, type PickTurn, type SoughtSource } from "../shared/schedule/search-records.js";
 import type { PlanSourcePart } from "./root/sources.js";
 import type { PlanWords } from "./words.js";
 
@@ -75,12 +75,14 @@ export function isPlanRowsFind(search: KeySearchSource | undefined): boolean {
     return search?.resetKey === PLAN_ROWS_FIND;
 }
 
-/** A row Search Records found: its key's text, its key, what its line names it by, and what the box holds once picked. */
+/** A row Search Records found: its canonical key text, decoded key, formatted key label, display name and keys metadata. */
 interface FoundRow {
     readonly id: string;
     readonly key: unknown;
-    readonly label: string;
-    readonly text: string;
+    readonly keyLabel: string;
+    readonly named: string | undefined;
+    readonly leanText: string | undefined;
+    readonly keys: KindKeys;
 }
 
 /** What {@link usePlanRowsFind} reads. */
@@ -126,16 +128,17 @@ export function usePlanRowsFind({ part, keys, pick, clear, controller, words, on
         });
         return [{
             part, keys, pick,
-            // Name a row by its first search field in the row (or, on a lean unscoped binding, the index key), then its key where they differ.
+            // Name a row by its first search field in the row (or, on a lean unscoped binding, the index key).
+            // Scalar keys keep `Name · Key` (#1812); complex keys show `Name` alone (disambiguating on same-page
+            // collisions) or the human-formatted key when unnamed (#1903).
             read: ({ id, key, row, entry }) => {
                 const fromRow = row !== undefined && nameField !== undefined ? nameText((row as Record<string, unknown>)[nameField]) : undefined;
                 const fromIndex = !byKey ? nameText(entry.ik.value) : undefined;
                 const named = fromRow ?? fromIndex;
-                const label = named !== undefined && !stringEqual(named, id) ? `${named} · ${id}` : id;
-                // What the box holds once picked — what its query is typed against: the key on joined or scoped rows,
-                // and the default index's name on a lean unscoped binding (which seeks through that index).
-                const text = row === undefined && !byKey && fromIndex !== undefined ? fromIndex : id;
-                return some(some({ id, key, label, text }));
+                const keyLabel = keys.labelOf(key);
+                // On a lean unscoped binding over scalar keys, the default index's name is what the box holds once picked.
+                const leanText = row === undefined && !byKey && fromIndex !== undefined ? fromIndex : undefined;
+                return some(some({ id, key, keyLabel, named, leanText, keys }));
             },
         }];
     }, [part, keys, pick]);
@@ -173,9 +176,19 @@ export function usePlanRowsFind({ part, keys, pick, clear, controller, words, on
     };
     return useSearchRecords({
         name: "Plan", resetKey: PLAN_ROWS_FIND, sources,
-        line: ({ item, hidden }) => ({
-            text: item.text, label: hidden === undefined ? item.label : `${item.label} · ${hiddenLine(hidden, latest.current.words, latest.current.words.m)}`,
-        }),
+        line: (found, page) => {
+            const { item, hidden } = found;
+            const collides = item.keys.complex && hasNameCollision(found, page, (row) => row.item.named);
+            const heading = searchHeading({
+                keys: item.keys, id: item.id, keyLabel: item.keyLabel, name: item.named,
+                nameFirst: true, collides, boxText: item.leanText,
+            });
+            const base = heading.parts.join(" · ");
+            return {
+                text: heading.text,
+                label: hidden === undefined ? base : `${base} · ${hiddenLine(hidden, latest.current.words, latest.current.words.m)}`,
+            };
+        },
         onPick: goTo,
         onCleared: () => latest.current.controller.leaveRow(),
         noMatchesText: words.m.keySearchNoMatches(),
