@@ -320,10 +320,12 @@ export async function export_<D extends Record<string, unknown>>(pkg: PackageDef
         runner: item.runner ? runnerToVariant(item.runner) : variant('custom', { command: [] as string[] }),
         // An index is read through its record's dataset, and named beside it.
         inputs: item.inputs.map((input) => input.kind === 'partition'
-          ? { path: input.dataset.path, index: none, partition: some({ by: [...input.by] }) }
-          : input.kind === 'index'
-            ? { path: input.record.path, index: some(input.index.name), partition: none }
-            : { path: input.path, index: none, partition: none }),
+          ? { path: input.dataset.path, index: none, partition: some(variant('cut', { by: [...input.by] })) }
+          : input.kind === 'forEach'
+            ? { path: input.dataset.path, index: none, partition: some(variant('each', null)) }
+            : input.kind === 'index'
+              ? { path: input.record.path, index: some(input.index.name), partition: none }
+              : { path: input.path, index: none, partition: none }),
         output: { path: item.output.path, kind: outputKind },
         role: item.role,
         environment: resolveEnvironment(item.environment, item.runner, item.name),

@@ -1,7 +1,7 @@
 {
   "version": 2,
   "stats": {
-    "totalEntries": 1458,
+    "totalEntries": 1460,
     "totalFiles": 243,
     "packages": {
       "east": 595,
@@ -10,7 +10,7 @@
       "east-py-datascience": 94,
       "east-ui": 327,
       "e3-ui": 273,
-      "e3": 37,
+      "e3": 39,
       "e3-ui-cli": 8,
       "e3-create": 6
     }
@@ -51657,6 +51657,7 @@
       ],
       "imports": [
         "import { East, ArrayType, DictType, FloatType, IntegerType, StringType, StructType, variant } from '@elaraai/east';",
+        "import { Random } from '@elaraai/east-node-std';",
         "import e3 from '@elaraai/e3';",
         "import { example } from './example.js';"
       ],
@@ -51682,6 +51683,7 @@
       ],
       "imports": [
         "import { East, ArrayType, DictType, FloatType, IntegerType, StringType, StructType, variant } from '@elaraai/east';",
+        "import { Random } from '@elaraai/east-node-std';",
         "import e3 from '@elaraai/e3';",
         "import { example } from './example.js';"
       ],
@@ -51708,6 +51710,7 @@
       ],
       "imports": [
         "import { East, ArrayType, DictType, FloatType, IntegerType, StringType, StructType, variant } from '@elaraai/east';",
+        "import { Random } from '@elaraai/east-node-std';",
         "import e3 from '@elaraai/e3';",
         "import { example } from './example.js';"
       ],
@@ -51735,6 +51738,7 @@
       ],
       "imports": [
         "import { East, ArrayType, DictType, FloatType, IntegerType, StringType, StructType, variant } from '@elaraai/east';",
+        "import { Random } from '@elaraai/east-node-std';",
         "import e3 from '@elaraai/e3';",
         "import { example } from './example.js';"
       ],
@@ -51742,6 +51746,62 @@
         "typescript"
       ],
       "source": "// A stream task emits into an output kind — array, set or fold — which fixes emit's signature and how the parts combine\n() => {\n    const EventType = StructType({ account: StringType, amount: FloatType });\n    const events = e3.input('events', ArrayType(EventType));\n    // With no partitioned input the task is one unit, exact left to right.\n    const balances = e3.streamTask('balances', { inputs: [events], output: e3.output.array(FloatType) }, ($, events, emit) => {\n      const balance = $.let(0.0);\n      $.for(events, ($, event) => { $.assign(balance, balance.add(event.amount)); $(emit(balance)); });\n    });\n    // A Set holds an element emitted twice once.\n    const accounts = e3.streamTask('accounts', { inputs: [e3.partition(events)], output: e3.output.set(StringType) },\n      ($, events, emit) => { $.for(events, ($, event) => { $(emit(event.account)); }); });\n    // A fold folds every emitted value with `combine`, from `zero`.\n    const total = e3.streamTask('total', {\n      inputs: [e3.partition(events)],\n      output: e3.output.fold(FloatType, { zero: 0.0, combine: ($, a, b) => a.add(b) }),\n    }, ($, events, emit) => { $.for(events, ($, event) => { $(emit(event.amount)); }); });\n    return e3.package('ledger', '1.0.0', balances, accounts, total);\n  }"
+    },
+    {
+      "id": "e3:streams.examples.ts:forEachMonteCarlo",
+      "skill": "e3",
+      "package": "e3",
+      "file": "e3/test/integration/src/examples/streams.examples.ts",
+      "suite": "e3.forEach — per-item parallel fan-out",
+      "test": "Fan out one parallel unit per seed with e3.forEach on an Array input: each unit receives an unwrapped element and folds into one summary; adding seeds reuses cached runs",
+      "keywords": [
+        "e3",
+        "forEach",
+        "streamTask",
+        "parallel",
+        "monte carlo",
+        "seeds",
+        "fold",
+        "Random.seed"
+      ],
+      "imports": [
+        "import { East, ArrayType, DictType, FloatType, IntegerType, StringType, StructType, variant } from '@elaraai/east';",
+        "import { Random } from '@elaraai/east-node-std';",
+        "import e3 from '@elaraai/e3';",
+        "import { example } from './example.js';"
+      ],
+      "languages": [
+        "typescript"
+      ],
+      "source": "// Fan out one parallel unit per seed with e3.forEach on an Array input: each unit receives an unwrapped element and folds into one summary; adding seeds reuses cached runs\n() => {\n    const StatsType = StructType({ count: IntegerType, sum: FloatType });\n    const seeds = e3.input('seeds', ArrayType(IntegerType), variant('value', [0n, 1n, 2n, 3n]));\n    const baseSeed = e3.input('base_seed', IntegerType, variant('value', 1000n));\n    const trials = e3.streamTask('trials', {\n      inputs: [e3.forEach(seeds), baseSeed],\n      output: e3.output.fold(StatsType, {\n        zero: { count: 0n, sum: 0.0 },\n        combine: (_$, a, b) => ({ count: a.count.add(b.count), sum: a.sum.add(b.sum) }),\n      }),\n    }, ($, seed, base, emit) => {\n      $(Random.seed(base.add(seed)));\n      const draw = $.const(Random.normal());\n      $(emit({ count: 1n, sum: draw }));\n    });\n    return e3.package('montecarlo', '1.0.0', trials);\n  }"
+    },
+    {
+      "id": "e3:streams.examples.ts:forEachDictSpecs",
+      "skill": "e3",
+      "package": "e3",
+      "file": "e3/test/integration/src/examples/streams.examples.ts",
+      "suite": "e3.forEach — per-item parallel fan-out",
+      "test": "Fan out one parallel unit per Dict entry with e3.forEach: the body receives Struct{ key, value } and unmarked inputs whole; editing one entry re-runs only that item",
+      "keywords": [
+        "e3",
+        "forEach",
+        "streamTask",
+        "dict",
+        "parallel",
+        "specs",
+        "per-item",
+        "broadcast"
+      ],
+      "imports": [
+        "import { East, ArrayType, DictType, FloatType, IntegerType, StringType, StructType, variant } from '@elaraai/east';",
+        "import { Random } from '@elaraai/east-node-std';",
+        "import e3 from '@elaraai/e3';",
+        "import { example } from './example.js';"
+      ],
+      "languages": [
+        "typescript"
+      ],
+      "source": "// Fan out one parallel unit per Dict entry with e3.forEach: the body receives Struct{ key, value } and unmarked inputs whole; editing one entry re-runs only that item\n() => {\n    const SpecType = StructType({ scale: FloatType, bias: FloatType });\n    const specs = e3.input('specs', DictType(StringType, SpecType), variant('value', new Map([\n      ['alpha', { scale: 1.5, bias: 0.5 }],\n      ['beta', { scale: 2.0, bias: -0.25 }],\n    ])));\n    const points = e3.input('points', ArrayType(FloatType), variant('value', [1.0, 2.0, 3.0]));\n    const scores = e3.streamTask('scores', {\n      inputs: [e3.forEach(specs), points],\n      output: e3.output.dict(StringType, FloatType),\n    }, ($, entry, pts, emit) => {\n      const total = $.let(0.0);\n      $.for(pts, ($, p) => {\n        $.assign(total, total.add(p.multiply(entry.value.scale).add(entry.value.bias)));\n      });\n      $(emit(entry.key, total));\n    });\n    return e3.package('scoring', '1.0.0', scores);\n  }"
     },
     {
       "id": "e3:tasks.examples.ts:inputAndTask",

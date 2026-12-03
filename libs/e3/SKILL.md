@@ -1,6 +1,6 @@
 ---
 name: e3
-description: "East Execution Engine (e3): durable, content-addressed dataflow for East programs. Use when (1) authoring a package with @elaraai/e3 — e3.input, e3.task, e3.streamTask with e3.output and e3.partition (bounded memory, work split over an input), e3.customTask, e3.function, e3.package, e3.export, East.importFunction; (2) records — audited state written only through mutations (e3.record with mutation.reduce/edit/patch), their indexes (index.on/key/keys, interval, area, flatSeries, summary, totals, nestedSeries, entries; e3.index reads one in a task or function) and migrations (migration.value/rows/rekey); (3) the e3 CLI — repo, package, workspace, dataset, task, dataflow run, run, call, mutate, seed, history, watch, convert, auth, and the cores and memory a run may use; (4) driving e3 from code (@elaraai/e3-api-client, @elaraai/e3-core, e3-api-server); (5) caching, reactive re-runs and garbage collection; (6) delegating task bodies, ad-hoc runs and function calls to a rack (e3 rack); (7) e3 in a browser with @elaraai/e3-web. UI tasks are e3-ui's ui()."
+description: "East Execution Engine (e3): durable, content-addressed dataflow for East programs. Use when (1) authoring a package with @elaraai/e3 — e3.input, e3.task, e3.streamTask with e3.output, e3.partition (bounded memory, byte-range pieces) and e3.forEach (one parallel unit per collection item), e3.customTask, e3.function, e3.package, e3.export, East.importFunction; (2) records — audited state written only through mutations (e3.record with mutation.reduce/edit/patch), their indexes (index.on/key/keys, interval, area, flatSeries, summary, totals, nestedSeries, entries; e3.index reads one in a task or function) and migrations (migration.value/rows/rekey); (3) the e3 CLI — repo, package, workspace, dataset, task, dataflow run, run, call, mutate, seed, history, watch, convert, auth, and the cores and memory a run may use; (4) driving e3 from code (@elaraai/e3-api-client, @elaraai/e3-core, e3-api-server); (5) caching, reactive re-runs and garbage collection; (6) delegating task bodies, ad-hoc runs and function calls to a rack (e3 rack); (7) e3 in a browser with @elaraai/e3-web. UI tasks are e3-ui's ui()."
 ---
 
 # East Execution Engine (e3)
@@ -67,7 +67,8 @@ What do you need?
 │   ├─ A task — two questions: does the output fit in memory, can the work be split over an input? (see "Which task?")
 │   │   ├─ Fits, built in one pass       → e3.task(name, [inputs], fn, config?) — returns the output
 │   │   ├─ Too large, or built as you go → e3.streamTask(name, { inputs, output }, fn) — emits into e3.output.array | set | dict | fold
-│   │   └─ Split over an input, in pieces → wrap that input: e3.partition(dataset, { by? })
+│   │   ├─ Split a large table into byte-range pieces → wrap that input: e3.partition(dataset, { by? })
+│   │   └─ Fan out one parallel unit per item of a collection → wrap that input: e3.forEach(dataset)
 │   ├─ A shell command           → e3.customTask(name, [inputs], outputType, command)
 │   ├─ A named function (RPC)    → e3.function(name, fn, config?) — called by name; a call through a workspace is kept for its lifetime
 │   │   ├─ It reads workspace data too → e3.function(name, { inputs, args, output, runner? }, fn) — inputs read at each call
@@ -266,11 +267,11 @@ const total = e3.task('total', [rows],
 A stream task **emits** its output instead of returning it, so its memory does
 not grow with its output: emission order is free, and the runner sorts a set or
 a dict in bounded runs and merges them. `spec` is `inputs` (datasets, in the
-body's parameter order, some wrapped in `e3.partition`), `output` (an output
-kind), `runner` (a stock runtime; `custom` is refused) and `environment`. The
-body takes the inputs, then `emit`, and returns nothing. With no partitioned
-input it is one unit with exact left-to-right semantics; a producer has no
-inputs and emits what it reads from platform functions.
+body's parameter order, some wrapped in `e3.partition` or one wrapped in
+`e3.forEach`), `output` (an output kind), `runner` (a stock runtime; `custom` is
+refused) and `environment`. The body takes the inputs, then `emit`, and returns
+nothing. With no marked input it is one unit with exact left-to-right semantics;
+a producer has no inputs and emits what it reads from platform functions.
 
 | Output kind | `emit` | The parts combine by |
 |---|---|---|
@@ -377,12 +378,56 @@ const change = e3.streamTask('change', {
   naming anything but leading key fields; co-partitioned inputs with no common
   key.
 
+### Per-item fan-out — `e3.forEach(dataset)`
+
+Wrap one collection input of a stream task in `e3.forEach` to run the body once
+per **element or entry**, in parallel under the budget, regardless of byte size
+(where `e3.partition` keeps inputs under 16 MiB in one piece). Each item is a
+cached unit of its own; unmarked inputs reach every unit whole, and a body that
+also needs the whole collection passes the dataset a second time, unmarked.
+
+| Marked input type | Body parameter type | Order |
+|---|---|---|
+| `ArrayType(T)` | `T` | array index order (duplicate elements coalesce onto one run; output preserves order and multiplicity) |
+| `SetType(K)` | `K` | East key order |
+| `DictType(K, V)` | `StructType({ key: K, value: V })` | East key order |
+
+```typescript
+// Repeated indexed runs (Monte Carlo) over an array of seeds, folded into one summary.
+const seeds = e3.input('seeds', ArrayType(IntegerType), variant('value', [0n, 1n, 2n, 3n]));
+const montecarlo = e3.streamTask('montecarlo', {
+  inputs: [e3.forEach(seeds), scenario],
+  output: e3.output.fold(StatsType, { zero: { count: 0n, sum: 0.0 }, combine }),
+}, ($, seed, scenario, emit) => {
+  $(Random.seed(scenario.seed.add(seed)));
+  $(emit(runSimulation(scenario)));
+});
+
+// Per-spec training/scoring over a Dict of specs: editing one spec re-runs only that item.
+const models = e3.streamTask('train_models', {
+  inputs: [e3.forEach(specs), config],
+  output: e3.output.dict(StringType, FittedModelType),
+  runner: { runtime: 'east-py', platforms: ['east-py-datascience'] },
+}, ($, entry, config, emit) => {
+  $(emit(entry.key, fitModel(entry.value, config)));
+});
+```
+
+- An empty collection runs zero units and writes the empty collection or
+  `fold.zero` directly.
+- Collection size is capped at run time (`MAX_FOR_EACH_UNITS`, 1,000 items) —
+  use `e3.partition` for large tables.
+- ❗ Refused when the task is defined, naming it: `e3.forEach` on `e3.task`,
+  `e3.customTask`, or `e3.function`; `e3.forEach(e3.index(...))`; a non-collection
+  dataset; more than one `e3.forEach` input; combining `e3.forEach` with
+  `e3.partition`.
+
 #### Which task?
 
 | Workload | Use |
 |---|---|
 | The output fits in memory, computed in one pass | `e3.task` |
-| Global sequential state: running balances, replay, simulation | `e3.streamTask` with no partitioned input |
+| Global sequential state: running balances, replay, simulation | `e3.streamTask` with no marked input |
 | Ingest from external sources | `e3.streamTask` with no inputs |
 | Row-local derive, clean or validate over a huge input | `e3.partition` it; emit each row kept (`e3.output.array`, or a `dict` keyed as the input) |
 | Enrich against a small reference, or sparse keyed reads of another huge dataset | `e3.partition` the big input; pass the other unwrapped |
@@ -390,6 +435,7 @@ const change = e3.streamTask('change', {
 | Per-key totals, latest per key, a re-key (shuffle) | `e3.partition` + `e3.output.dict` with `merge` (a Set: `e3.output.set`) |
 | Per entity: sequential within it, parallel across entities | `e3.partition(dataset, { by: [<leading key fields>] })` |
 | Reconcile two same-keyed huge datasets | two `e3.partition` inputs |
+| Independent compute-heavy runs (Monte Carlo, scenarios, per-model training/HPO) over a small collection (≤ 1,000 items) | `e3.forEach` + `e3.output.fold` / `array` / `dict` |
 | ML training, or work East cannot express | a platform function, or `e3.customTask` |
 
 ### Custom tasks, functions, packages
@@ -515,9 +561,12 @@ comment or an import added above a function — re-runs the task. One that leave
 them where they were — another function, the end of a module, another package —
 re-runs only the tasks whose environment it is in, their runner's `{ custom }`
 packages. A change to an input re-runs its
-consumers, even during a run. A split task is cached a unit at a time: each piece
-and each merge is its own execution, and pieces are cut by content, so an append
-or an insertion re-runs only the pieces it reaches and the merges above them.
+consumers, even during a run. A split task is cached a unit at a time: each piece (or `e3.forEach` item)
+and each merge is its own execution. For `e3.partition`, pieces are cut by
+content, so an append or an insertion re-runs only the pieces it reaches and the
+merges above them. For `e3.forEach`, each item is keyed by its own hash and the
+unmarked inputs' hashes, so appending or editing one entry re-runs only that
+item.
 
 ## Reference files
 

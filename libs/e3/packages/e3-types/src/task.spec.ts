@@ -16,6 +16,7 @@ import {
   TaskInputType,
   TaskObjectType,
   TaskOutputType,
+  TaskPartitionType,
   TaskRoleType,
   decodeTaskObject,
   type TaskObject,
@@ -49,8 +50,13 @@ describe('TaskObjectType', () => {
       },
       {
         ...base,
-        inputs: [{ path: sales, index: none, partition: some({ by: ['account', 'at.day'] }) }, { path: rates, index: none, partition: none }],
+        inputs: [{ path: sales, index: none, partition: some(variant('cut', { by: ['account', 'at.day'] })) }, { path: rates, index: none, partition: none }],
         output: { path: totals, kind: variant('dict', { merge: some('d'.repeat(64)) }) },
+      },
+      {
+        ...base,
+        inputs: [{ path: sales, index: none, partition: some(variant('each', null)) }, { path: rates, index: none, partition: none }],
+        output: { path: totals, kind: variant('array', null) },
       },
       { ...base, output: { path: totals, kind: variant('fold', { zero: 'e'.repeat(64), combine: 'f'.repeat(64) }) } },
       { ...base, output: { path: totals, kind: variant('set', null) } },
@@ -118,6 +124,21 @@ describe('TaskObjectType', () => {
       role: TaskRoleType,
       environment: OptionType(StringType),
     }))({ ...base, inputs: [{ path: sales, partition: none }] });
+    assert.throws(() => decodeTaskObject(older), /exported by an older e3 SDK — re-export it with the current one/);
+  });
+
+  it('refuses a task object whose inputs predate TaskSplitType, saying to re-export the package', () => {
+    // An input as a package exported before `each` joined `cut`: partition was
+    // Option<TaskPartitionType> directly.
+    const older = encodeBeast2For(StructType({
+      kind: StringType,
+      body: TaskBodyType,
+      runner: RunnerType,
+      inputs: ArrayType(StructType({ path: TreePathType, index: OptionType(StringType), partition: OptionType(TaskPartitionType) })),
+      output: TaskOutputType,
+      role: TaskRoleType,
+      environment: OptionType(StringType),
+    }))({ ...base, inputs: [{ path: sales, index: none, partition: some({ by: [] }) }] });
     assert.throws(() => decodeTaskObject(older), /exported by an older e3 SDK — re-export it with the current one/);
   });
 

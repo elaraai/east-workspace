@@ -24,7 +24,7 @@ import { output } from './output.js';
 import { package_ } from './package.js';
 import { record } from './record.js';
 import { builtIndex } from './record-programs.js';
-import { customTask, partition, streamTask, task } from './task.js';
+import { customTask, forEach, partition, streamTask, task } from './task.js';
 import type { IRBundle, RecordIndexDef } from './types.js';
 
 /** Whether two East types are one type, as East tells them. */
@@ -130,6 +130,7 @@ describe('e3.index', () => {
     });
     assert.throws(() => untyped(presses), { message: `${takes}the dataset 'presses', which is no record: only an e3.record has indexes` });
     assert.throws(() => untyped(partition(presses)), { message: `${takes}e3.partition of 'presses': a partition marks a dataset, and an index is read whole` });
+    assert.throws(() => untyped(forEach(presses)), { message: `${takes}e3.forEach of 'presses': e3.forEach marks a collection dataset, and an index is read whole` });
     assert.throws(() => untyped(index(jobs.indexes.jobs_by_press)), { message: `${takes}an e3.index already: pass the record's index, as record.indexes.<name>` });
     assert.throws(() => untyped('jobs_by_press'), { message: `${takes}a string` });
     assert.throws(() => untyped(null), { message: `${takes}null` });
@@ -256,12 +257,17 @@ describe('e3.index as an input', () => {
     assert.ok(totals.deps.has(jobs) && totals.deps.has(sales), 'the record and the dataset are both collected');
   });
 
-  it('is refused inside e3.partition, as an input of a custom task, and of a function on the custom runtime, each naming the change to make', () => {
+  it('is refused inside e3.partition and e3.forEach, as an input of a custom task, and of a function on the custom runtime, each naming the change to make', () => {
     const byPress = index(jobs.indexes.jobs_by_press);
     const untypedPartition = partition as unknown as (dataset: unknown) => unknown;
     assert.throws(() => untypedPartition(byPress), {
       message: 'e3.partition: \'jobs.jobs_by_press\' is an index of a record, which a stream task\'s work is not split over — '
         + 'pass the e3.index itself: every piece reads it whole, a run at a time',
+    });
+    const untypedForEach = forEach as unknown as (dataset: unknown) => unknown;
+    assert.throws(() => untypedForEach(byPress), {
+      message: 'e3.forEach: \'jobs.jobs_by_press\' is an index of a record, which a stream task does not fan out over — '
+        + 'pass the e3.index itself: every unit reads it whole, a run at a time',
     });
     const untypedCustom = customTask as unknown as (name: string, inputs: unknown[], type: EastType, command: () => string) => unknown;
     assert.throws(() => untypedCustom('copy', [byPress], StringType, () => 'true'), {

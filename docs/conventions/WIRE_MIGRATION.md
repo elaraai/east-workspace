@@ -2247,3 +2247,14 @@ Each wire changed under this rule, with the kind it is.
   the new type. A UI task's output is not stored state, no browser keeps a
   payload, and an application's records keep their types, so no repository
   upgrade step ships with it.
+- **e3-types' `TaskInputType.partition` widens to `Option<TaskSplitType>`
+  (`cut` | `each`) (#1274)** — package-borne. `TaskInputType`'s `partition`
+  field previously held `Option<TaskPartitionType>` (`{ by: Array<String> }`),
+  covering byte-range partitioning (`e3.partition`) alone. It now holds
+  `Option<TaskSplitType>`, a variant with `cut: TaskPartitionType`
+  (`e3.partition`) and `each: Null` (`e3.forEach`). A task object exported by
+  an older SDK does not decode under the new `TaskObjectType`, and
+  `decodeTaskObject` refuses it naming the fix — re-export the package with the
+  current SDK. `SplitCallRequestType` keeps `Option<TaskPartitionType>`, and
+  stored state (`UnitPlanType`, `ExecutionStatusType`, records, datasets) does
+  not change form, so no repository upgrade step ships with it.

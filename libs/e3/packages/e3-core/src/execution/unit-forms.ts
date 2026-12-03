@@ -24,7 +24,7 @@
  * @packageDocumentation
  */
 
-import { decodeEastIR, none, some, variant, type EastTypeValue, type Unit, type UnitOutput } from '@elaraai/east';
+import { decodeAsyncEastIR, decodeEastIR, none, some, variant, type EastTypeValue, type Unit, type UnitOutput } from '@elaraai/east';
 import type { RunnerValue, TaskObject, TaskOutputKind } from '@elaraai/e3-types';
 
 /** A stock runner's wire variant: one that executes units. */
@@ -379,20 +379,28 @@ export function unitOutputOf(unit: Unit, runs: readonly string[]): UnitOutputPla
 }
 
 /**
- * The collection a set or dict program emits into: the type its trailing
- * `emit` parameter takes, a Set of its one argument or a Dict of its two.
+ * The collection an array, set or dict program emits into: the type its
+ * trailing `emit` parameter takes — an Array or Set of its one argument, or a
+ * Dict of its two.
  *
  * @param program - The program's IR bundle
  * @param kind - The output's kind
  * @returns The collection type
  * @throws {Error} When the bytes do not decode as an East function.
  */
-export function emittedCollectionType(program: Uint8Array, kind: 'set' | 'dict'): EastTypeValue {
-  const decoded = decodeEastIR(program);
-  const signature = (decoded.ir as { value: { type: EastTypeValue } }).value.type.value as { inputs: EastTypeValue[] };
+export function emittedCollectionType(program: Uint8Array, kind: 'array' | 'set' | 'dict'): EastTypeValue {
+  let ir: unknown;
+  try {
+    ir = decodeEastIR(program).ir;
+  } catch {
+    ir = decodeAsyncEastIR(program).ir;
+  }
+  const signature = (ir as { value: { type: EastTypeValue } }).value.type.value as { inputs: EastTypeValue[] };
   const emitted = (signature.inputs.at(-1)!.value as { inputs: EastTypeValue[] }).inputs;
-  const type = kind === 'set'
-    ? variant('Set', emitted[0]!)
-    : variant('Dict', { key: emitted[0]!, value: emitted[1]! });
+  const type = kind === 'array'
+    ? variant('Array', emitted[0]!)
+    : kind === 'set'
+      ? variant('Set', emitted[0]!)
+      : variant('Dict', { key: emitted[0]!, value: emitted[1]! });
   return type as EastTypeValue;
 }

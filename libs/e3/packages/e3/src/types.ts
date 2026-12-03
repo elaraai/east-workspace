@@ -108,6 +108,27 @@ export interface PartitionDef<T extends EastType = EastType> {
 }
 
 /**
+ * An input an `e3.streamTask` runs once per element or entry over — what
+ * `e3.forEach` returns.
+ *
+ * @typeParam T - The East type of the dataset, a collection (Array, Set or Dict)
+ */
+export interface ForEachDef<T extends EastType = EastType> {
+  readonly kind: 'forEach';
+  /** The dataset. The body receives one unwrapped element (`T` for an Array,
+   *  `K` for a Set) or entry (`{ key: K, value: V }` for a Dict). */
+  readonly dataset: DatasetDef<T>;
+}
+
+/**
+ * An input of an `e3.streamTask`: a dataset, an index of a record
+ * ({@link IndexInputDef}), a dataset marked with `e3.partition`
+ * ({@link PartitionDef}), or a collection marked with `e3.forEach`
+ * ({@link ForEachDef}).
+ */
+export type StreamInputDef = InputDef | PartitionDef | ForEachDef;
+
+/**
  * An index of a record as an input of a task, a stream task or a function —
  * what `e3.index` returns.
  *
@@ -242,9 +263,9 @@ export interface TaskDef<TOutput extends EastType = EastType, Path extends TreeP
     | { readonly kind: 'east'; readonly program: IRBundle | AsyncIRBundle }
     | { readonly kind: 'command'; readonly command: EastIR<[string[], string], string[]> };
   /** The inputs, in the body's parameter order: each a dataset, or an index of
-   *  a record. A `streamTask`'s may include datasets its work can be split
-   *  over. */
-  readonly inputs: readonly (InputDef | PartitionDef)[];
+   *  a record. A `streamTask`'s may include datasets marked with `e3.partition`
+   *  or `e3.forEach`. */
+  readonly inputs: readonly StreamInputDef[];
   /** Output dataset this task writes to (at `.tasks.${name}.output`) */
   readonly output: DatasetDef<TOutput, Path>;
   /** The output kind a `streamTask` emits into. Absent when the body returns

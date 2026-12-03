@@ -49,6 +49,8 @@ export {
   type TaskBody,
   TaskPartitionType,
   type TaskPartition,
+  TaskSplitType,
+  type TaskSplit,
   TaskInputType,
   type TaskInput,
   TaskOutputKindType,

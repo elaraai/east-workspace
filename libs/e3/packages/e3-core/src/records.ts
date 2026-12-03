@@ -1591,7 +1591,7 @@ async function buildRecordIndexes(
       kind: TASK_OBJECT_KIND,
       body: variant('east', { program: indexObj.buildIr }),
       runner: indexObj.runner,
-      inputs: [{ path: [], index: none, partition: some({ by: [] }) }],
+      inputs: [{ path: [], index: none, partition: some(variant('cut', { by: [] })) }],
       // A summary's pieces hold the same keys, and its merge sums them (#1039).
       output: { path: [], kind: variant('dict', { merge: indexObj.form.type === 'summary' ? some(indexObj.form.value.mergeIr) : none }) },
       role: variant('data', null),
