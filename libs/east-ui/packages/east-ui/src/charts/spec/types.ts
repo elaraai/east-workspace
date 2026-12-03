@@ -618,11 +618,15 @@ export type ChartPieType = typeof ChartPieType;
  * @property data        - The coloured band series to draw
  * @property curve       - Interpolation of the band edges
  * @property fillOpacity - Fill opacity of the band
+ * @property axis        - Which y-axis the layer scales against (dual-axis)
+ * @property legend      - Include this layer's series in the legend; default true
  */
 export const ChartBandAreaType = StructType({
     data:        ChartBandSeriesArrayType,
     curve:       OptionType(ChartCurveType),
     fillOpacity: OptionType(FloatType),
+    axis:        OptionType(YAxisSideType),
+    legend:      OptionType(BooleanType),
 });
 export type ChartBandAreaType = typeof ChartBandAreaType;
 

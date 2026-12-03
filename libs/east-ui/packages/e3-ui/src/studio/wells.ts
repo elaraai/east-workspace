@@ -18,12 +18,12 @@
 
 import { ArrayType, OptionType, StringType, isValueOf, none, some, variant, type EastType, type ValueTypeOf } from "@elaraai/east";
 import {
-    StudioAxisValueType,
     StudioGroupType,
+    StudioSeriesType,
     StudioValueType,
     StudioVisuals,
-    type StudioAxisValue,
     type StudioGroup,
+    type StudioSeries,
     type StudioValue,
     type StudioView,
 } from "./content.js";
@@ -74,17 +74,17 @@ export function wellMost(view: StudioView, held: StudioWell): number | undefined
 function payloadType(held: StudioWell): EastType {
     switch (held.holds.type) {
         case "value": return StudioValueType;
-        case "axis": return StudioAxisValueType;
+        case "series": return StudioSeriesType;
         case "group": return StudioGroupType;
         case "field": return StringType;
     }
 }
 
-/** What a single well holds once its pill is taken out: a group of no field, a count of the rows, no field. */
-function emptied(held: StudioWell): StudioValue | StudioAxisValue | StudioGroup | string {
+/** What a single well holds once its pill is taken out: a group of no field, a count of the rows — a series of it — no field. */
+function emptied(held: StudioWell): StudioValue | StudioSeries | StudioGroup | string {
     switch (held.holds.type) {
         case "value": return COUNT;
-        case "axis": return { value: COUNT, right: false };
+        case "series": return StudioVisuals.series(COUNT, { mark: "line_points" });
         case "group": return EMPTY_GROUP;
         case "field": return "";
     }
@@ -164,7 +164,8 @@ function measureFields(measure: StudioValue["measure"]): string[] {
 
 /**
  * The fields a pill reads: a value's measure's — a ratio's two, a count's
- * none — a group's or a field's own, and none of an empty one.
+ * none — a series' value's, its high's and the field it is split by, a
+ * group's or a field's own, and none of an empty one.
  *
  * @param pill - The pill
  * @returns Its fields, in order
@@ -172,7 +173,16 @@ function measureFields(measure: StudioValue["measure"]): string[] {
 export function pillFields(pill: StudioPill): string[] {
     switch (pill.type) {
         case "value": return measureFields(pill.value.measure);
-        case "axis": return measureFields(pill.value.value.measure);
+        case "series": {
+            const fields = [
+                ...measureFields(pill.value.value.measure),
+                ...(pill.value.high.type === "some" ? measureFields(pill.value.high.value.measure) : []),
+                ...(pill.value.split.type === "some" ? [pill.value.split.value.field] : []),
+            ];
+            const once: string[] = [];
+            for (const field of fields) if (!once.includes(field)) once.push(field);
+            return once;
+        }
         case "group": return pill.value.field === "" ? [] : [pill.value.field];
         case "field": return pill.value === "" ? [] : [pill.value];
     }

@@ -255,6 +255,8 @@ export interface StudioMessages {
     otherCount: (p: { n: string }) => string;
     /** A combo's series read against its right axis, as the legend names it — `Revenue per unit · right`. */
     rightAxis: (p: { name: string }) => string;
+    /** A combo's split series, as the legend names one value of it — `Units · predicted` (#1873). */
+    seriesSplitName: (p: { name: string; value: string }) => string;
     /** What a scatter's axes are, over its plot — `x units · y revenue per unit, AUD/unit`; each name mid-sentence, a unit where its value has one. */
     scatterCaption: (p: { x: string; xUnit?: string | undefined; y: string; yUnit?: string | undefined }) => string;
     /** Under a pie's legend, what its values are — `AUD · share of 3.84M`; with no unit, `share of 1,284`. */
@@ -269,7 +271,7 @@ export interface StudioMessages {
     groupsBoth: (p: { first: string; second: string }) => string;
     /** A pivot's row group and column group, in its name — `region · month`. */
     groupsCross: (p: { rows: string; columns: string }) => string;
-    /** A combo's first column and first line, in its name — `Units and revenue per unit`; `second` is mid-sentence. */
+    /** A combo's first two series, in its name — `Units and revenue per unit`; `second` is mid-sentence. */
     valuesBoth: (p: { first: string; second: string }) => string;
     /** What a scatter's points or a list's rows stand for, as its name — `Customers`; `items` is the field's label in the plural, mid-sentence. */
     itemsName: (p: { items: string }) => string;
@@ -363,6 +365,8 @@ export interface StudioMessages {
     changeField: (p: { label: string }) => string;
     /** Under a well, a pill whose field its source does not have (MOD-5). */
     wellMissing: (p: { source: string; field: string }) => string;
+    /** Under a combo's series well, a band pill whose High field is not set (#1873). */
+    wellNeedsHigh: (p: { name: string }) => string;
     /** Under a well a list is held to one pill by, while the list holds more (CHT-2) — `Split by takes the first value only`. */
     wellTakesFirst: (p: { well: string }) => string;
     /** The drag's caption over a well that takes the field — `Add Region to X axis`. */
@@ -401,10 +405,76 @@ export interface StudioMessages {
     currencyCode: () => string;
     /** Why a currency's code is refused: it is three letters. */
     currencyCodeNeeded: () => string;
-    /** The axis a combo's value is drawn against — the value pill menu's segments. */
+    /** The axis a combo's series is drawn against — the series menu's segments. */
     axis: () => string;
     /** A side, as its segment says it. */
     axisSide: (p: { right: boolean }) => string;
+    /** A combo series' mark — the series menu's segments (#1873). */
+    seriesDrawAs: () => string;
+    /** A mark, as its segment tooltip and a series pill's chip say it — `Line`, `Band`. */
+    seriesMark: (p: { mark: "line" | "line_points" | "points" | "area" | "column" | "band" }) => string;
+    /** Under Draw as, what the chosen mark draws. */
+    seriesMarkHint: (p: { mark: "line" | "line_points" | "points" | "area" | "column" | "band" }) => string;
+    /** A band series' upper value field. */
+    seriesHigh: () => string;
+    /** Its picker's words while no High field is picked. */
+    seriesHighPick: () => string;
+    /** Under High while unset: a band draws nothing until High is set. */
+    seriesHighHint: () => string;
+    /** Whether a combo series appears in the chart's legend. */
+    seriesInLegend: () => string;
+    /** A combo series' style section head. */
+    seriesStyle: () => string;
+    /** A series' colour field. */
+    seriesColor: () => string;
+    /** The automatic colour swatch: `Auto` on a series, `As the series` on a split value. */
+    seriesColorAuto: (p: { inherited: boolean }) => string;
+    /** One of the five series colour swatches — `Series 1`. */
+    seriesColorSwatch: (p: { index: number }) => string;
+    /** A custom colour carried from a seed — `Custom (#336699)`. */
+    seriesColorCustom: (p: { color: string }) => string;
+    /** A line's dash field. */
+    seriesDash: () => string;
+    /** A dash choice, as its segment or select says it. */
+    seriesDashName: (p: { dash: "inherit" | "solid" | "dashed" | "dotted" }) => string;
+    /** A stroke width field. */
+    seriesWidth: () => string;
+    /** A curve shape field. */
+    seriesCurve: () => string;
+    /** A curve choice, as its select says it. */
+    seriesCurveName: (p: { curve: "inherit" | "smooth" | "straight" | "step_before" | "step_after" }) => string;
+    /** A series' overall opacity field. */
+    seriesOpacity: () => string;
+    /** A scatter series' point radius field. */
+    seriesSize: () => string;
+    /** An area or band series' fill opacity field. */
+    seriesFill: () => string;
+    /** Why a numeric style edit outside its bounds is refused. */
+    seriesRangeRefused: (p: { field: "width" | "opacity" | "size" | "fill" }) => string;
+    /** A combo series' split field. */
+    seriesSplitBy: () => string;
+    /** The unsplit choice in Split by. */
+    seriesSplitNone: () => string;
+    /** A split series' per-value style picker label. */
+    seriesSplitValueStyle: () => string;
+    /** Its picker's words while no value is chosen. */
+    seriesSplitPickValue: () => string;
+    /** Its picker's search placeholder. */
+    seriesSplitFindValue: () => string;
+    /** Its picker's section of already-styled values. */
+    seriesSplitStyled: () => string;
+    /** Its picker's section of values from the field's cases or summary. */
+    seriesSplitValues: () => string;
+    /** Under the picker while no values are known yet. */
+    seriesSplitNoValues: () => string;
+    /** A series pill's right-axis note — `right`. */
+    pillRightAxis: () => string;
+    /** A series pill's dash note — `dashed`, `dotted`. */
+    pillDash: (p: { dash: "dashed" | "dotted" }) => string;
+    /** A series pill's split note — `split by Kind`. */
+    pillSplitBy: (p: { field: string }) => string;
+    /** A band pill's missing High note — `needs high`. */
+    pillNeedsHigh: () => string;
     /** A value pill's goal, after its name — `goal 450k`. */
     pillGoal: (p: { goal: string }) => string;
     /** A value pill's period other than the page's, after its name — `year ago`. */

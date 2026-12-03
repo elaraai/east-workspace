@@ -370,7 +370,7 @@ function VisualBody({ visual, source, read, sourceName, storageKey, onPick, plac
             const wells = kindEditor(visual.view)?.wells ?? [];
             const needed = printed.wells.map((field) => {
                 const well = wells.find((w) => w.field === field);
-                return m.wellNeeded({ label: well?.label ?? field, value: well?.holds.type === "value" || well?.holds.type === "axis" });
+                return m.wellNeeded({ label: well?.label ?? field, value: well?.holds.type === "value" || well?.holds.type === "series" });
             });
             return <>{named}<WellsEmpty icon={icon} needed={needed} /></>;
         }

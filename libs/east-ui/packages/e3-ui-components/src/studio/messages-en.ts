@@ -21,7 +21,7 @@ const KIND_SAYS: Readonly<Record<string, string>> = {
     bar: "categories compared by length",
     line: "a value over time",
     area: "a value over time, filled to its base",
-    combo: "columns and lines on one x axis",
+    combo: "lines, points, areas, columns and bands on one x axis",
     scatter: "one point per group, at two values",
     pie: "one value's shares of its total",
 };
@@ -153,6 +153,7 @@ export const studioMessages: StudioMessages = {
     goalLabel: ({ goal }) => `goal ${goal}`,
     otherCount: ({ n }) => `Other ${n}`,
     rightAxis: ({ name }) => `${name} · right`,
+    seriesSplitName: ({ name, value }) => `${name} · ${value}`,
     scatterCaption: ({ x, xUnit, y, yUnit }) => `x ${xUnit === undefined ? x : `${x}, ${xUnit}`} · y ${yUnit === undefined ? y : `${y}, ${yUnit}`}`,
     pieNote: ({ unit, total }) => (unit === undefined ? `share of ${total}` : `${unit} · share of ${total}`),
     pieCaption: ({ unit }) => `${unit} · total`,
@@ -210,6 +211,7 @@ export const studioMessages: StudioMessages = {
     movePill: ({ label }) => `Move ${label}`,
     changeField: ({ label }) => `Change ${label}`,
     wellMissing: ({ source, field }) => `${source} has no field ${field}. Pick another or remove it.`,
+    wellNeedsHigh: ({ name }) => `${name} is a band with no High field — pick one in its menu.`,
     wellTakesFirst: ({ well }) => `${well} takes the first value only`,
     dropInto: ({ field, well }) => `Add ${field} to ${well}`,
     dropRefused: ({ field, well }) => `${well} cannot take ${field}`,
@@ -241,6 +243,79 @@ export const studioMessages: StudioMessages = {
     currencyCodeNeeded: () => "A currency's code is three letters, as AUD",
     axis: () => "Axis",
     axisSide: ({ right }) => (right ? "Right" : "Left"),
+    seriesDrawAs: () => "Draw as",
+    seriesMark: ({ mark }) => {
+        switch (mark) {
+            case "line": return "Line";
+            case "line_points": return "Line + points";
+            case "points": return "Points";
+            case "area": return "Area";
+            case "column": return "Column";
+            case "band": return "Band";
+        }
+    },
+    seriesMarkHint: ({ mark }) => {
+        switch (mark) {
+            case "line": return "Line · a continuous trace";
+            case "line_points": return "Line + points · a trace with a dot at each bucket";
+            case "points": return "Points · a dot at each bucket";
+            case "area": return "Area · filled down to zero";
+            case "column": return "Column · bars side by side or stacked";
+            case "band": return "Band · shaded between this value and High";
+        }
+    },
+    seriesHigh: () => "High",
+    seriesHighPick: () => "Pick a number field",
+    seriesHighHint: () => "A band draws nothing until High is set.",
+    seriesInLegend: () => "In legend",
+    seriesStyle: () => "Style",
+    seriesColor: () => "Colour",
+    seriesColorAuto: ({ inherited }) => (inherited ? "As the series" : "Auto"),
+    seriesColorSwatch: ({ index }) => `Series ${index}`,
+    seriesColorCustom: ({ color }) => `Custom (${color})`,
+    seriesDash: () => "Dash",
+    seriesDashName: ({ dash }) => {
+        switch (dash) {
+            case "inherit": return "As the series";
+            case "solid": return "Solid";
+            case "dashed": return "Dashed";
+            case "dotted": return "Dotted";
+        }
+    },
+    seriesWidth: () => "Width",
+    seriesCurve: () => "Curve",
+    seriesCurveName: ({ curve }) => {
+        switch (curve) {
+            case "inherit": return "As the series";
+            case "smooth": return "Smooth";
+            case "straight": return "Straight";
+            case "step_before": return "Step before";
+            case "step_after": return "Step after";
+        }
+    },
+    seriesOpacity: () => "Opacity",
+    seriesSize: () => "Point size",
+    seriesFill: () => "Fill opacity",
+    seriesRangeRefused: ({ field }) => {
+        switch (field) {
+            case "width": return "Width is between 0.5 and 12";
+            case "opacity": return "Opacity is between 0 and 1";
+            case "size": return "Point size is between 1 and 24";
+            case "fill": return "Fill opacity is between 0 and 1";
+        }
+    },
+    seriesSplitBy: () => "Split by",
+    seriesSplitNone: () => "None",
+    seriesSplitValueStyle: () => "Value style",
+    seriesSplitPickValue: () => "Pick a value",
+    seriesSplitFindValue: () => "Find a value",
+    seriesSplitStyled: () => "Styled",
+    seriesSplitValues: () => "Values",
+    seriesSplitNoValues: () => "No values found yet.",
+    pillRightAxis: () => "right",
+    pillDash: ({ dash }) => dash,
+    pillSplitBy: ({ field }) => `split by ${field}`,
+    pillNeedsHigh: () => "needs high",
     pillGoal: ({ goal }) => `goal ${goal}`,
     pillPeriod: ({ period }) => (period === "previous" ? "previous" : "year ago"),
     bucket: () => "Period",

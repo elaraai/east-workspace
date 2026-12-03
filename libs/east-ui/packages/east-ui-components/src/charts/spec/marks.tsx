@@ -227,15 +227,18 @@ function ScatterSeries({ series, yScale, layer }: { series: Series; yScale: YSca
     })}</>;
 }
 
-/** A filled band per band series, between its `low` and `high` at each x. */
+/** A filled band per band series, between its `low` and `high` at each x, read
+ *  against the y-axis its layer binds to (the right scale for `axis: right`, as a
+ *  series layer's is). */
 export function BandAreaMark({ value }: { value: ValueTypeOf<typeof T.BandArea> }): ReactNode {
-    const { cxKey, y, style } = useScales();
+    const { cxKey, y, y2, style } = useScales();
+    const yScale: YScale = sideOf(value) === "right" && y2 ? y2 : y;
     const curve = curveFor(getSomeorUndefined(value.curve));
     const op = getSomeorUndefined(value.fillOpacity) ?? 0.25;
     return <>{value.data.map((s: BandSeries) => {
         const fill = style.color(s.color);
         const cx = (p: ValueTypeOf<typeof T.BandPoint>) => cxKey(xKeyOf(p.x));
-        return <Area key={s.key} data={s.points} x={cx} y0={p => y(p.low)} y1={p => y(p.high)} curve={curve} fill={fill} fillOpacity={op} stroke="transparent" />;
+        return <Area key={s.key} data={s.points} x={cx} y0={p => yScale(p.low)} y1={p => yScale(p.high)} curve={curve} fill={fill} fillOpacity={op} stroke="transparent" />;
     })}</>;
 }
 

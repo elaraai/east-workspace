@@ -11,7 +11,10 @@
  *   - `legend: false` — a `by`-split layer still draws every series path but
  *     contributes no legend row, while sibling keyed layers legend normally;
  *   - `tooltip: false` (#117) — a `by`-split layer still draws its paths but its
- *     per-series rows are excluded from the hover tooltip; independent of `legend`.
+ *     per-series rows are excluded from the hover tooltip; independent of `legend`;
+ *   - a band's `axis` and `legend` (#1873) — a band bound to the right axis is
+ *     placed by the right scale and widens only it, and `legend: false` keeps
+ *     its series out of the legend, as a series layer's do.
  *
  * The renderer consumes decoded East values, so the frame trees here are built
  * directly with `variant` / `some` / `none` (the same way the slice DOM tests
@@ -24,8 +27,8 @@
 
 import { describe, test, expect, afterEach, beforeEach, vi } from "vitest";
 import { screen, fireEvent } from "@testing-library/react";
-import { East, equalFor, variant, some, none } from "@elaraai/east";
-import { Chart } from "@elaraai/east-ui/internal";
+import { ArrayType, East, FloatType, StringType, StructType, equalFor, variant, some, none } from "@elaraai/east";
+import { Chart, UIComponentType } from "@elaraai/east-ui/internal";
 import type { ChartMark } from "./context.js";
 import { EastVisxChart } from "./index.js";
 import { axisNode, barNode, frame, gridNode, hframe, lineNode, pt, ruleNode, series, textStyle, ui, type Point } from "./chart.test-utils.js";
@@ -803,5 +806,98 @@ describe("Chart renderer — what a tile asks of it: a host's numbers, lines on 
         const d = container.querySelector("path.visx-linepath")!.getAttribute("d")!;
         const xs = [...d.matchAll(/[ML]?(-?[\d.]+),(-?[\d.]+)/g)].map((m) => Number(m[1]));
         expect([Math.min(...xs), Math.max(...xs)]).toEqual([0, 400 - 44 - 24]);
+    });
+});
+
+describe("Chart renderer — a band reads against its own axis, and keeps out of the legend when asked (#1873)", () => {
+    /** A band point `{ x, low, high }` at a category. */
+    const bpt = (x: string, low: number, high: number) => ({ x: variant("category", x), low, high });
+    /** A `bandArea` node, bound to an axis and opted out of the legend as asked. */
+    const bandNode = (key: string, points: ReturnType<typeof bpt>[], opts: { axis?: "left" | "right"; legend?: boolean } = {}) =>
+        variant("bandArea", {
+            data: [{ key, color: "series.2", points }],
+            curve: some(variant("linear", null)),
+            fillOpacity: none,
+            axis: opts.axis !== undefined ? some(variant(opts.axis, null)) : none,
+            legend: opts.legend !== undefined ? some(opts.legend) : none,
+        });
+    /** An axis, its domain pinned when given. */
+    const axis = (tag: "axisBottom" | "axisLeft" | "axisRight", domain?: [number, number]) =>
+        variant(tag, {
+            label: none, numTicks: none, tickValues: none, hideTicks: none, hideLine: none,
+            domain: domain !== undefined ? some(variant("number", { min: domain[0], max: domain[1] })) : none,
+            tickFormat: none, tickStyle: none, titleStyle: none, titleGap: none,
+        });
+    /** A band-x frame with a secondary (right) y-scale. */
+    const dualFrame = (children: unknown[], opts: { legend?: boolean } = {}) =>
+        variant("frame", {
+            height: 240, width: some(400), margin: some({ top: 8, right: 8, bottom: 24, left: 40 }),
+            xScale: variant("band", null), yScale: variant("linear", null), yScale2: some(variant("linear", null)),
+            tooltip: none, legend: opts.legend ? some({ orientation: none, position: none }) : none, slice: none,
+            children,
+        });
+    const labelsOf = (container: HTMLElement, side: "left" | "right") =>
+        [...container.querySelectorAll(`.visx-axis-${side} .visx-axis-tick text`)].map((t) => t.textContent);
+    /** The plot's inner height, from the box the frame says it drew the plot in. */
+    const innerHOf = (container: HTMLElement) => Number(container.querySelector("svg")!.getAttribute("data-chart-plot")!.split(" ")[3]);
+    /** Every y coordinate the band's area path passes through. */
+    const bandYs = (container: HTMLElement) => {
+        const d = container.querySelector("path.visx-area")!.getAttribute("d")!;
+        return [...d.matchAll(/(-?[\d.]+),(-?[\d.]+)/g)].map((m) => Number(m[2]));
+    };
+
+    test("a band bound to the right axis is placed by the right scale, and widens only the right axis", () => {
+        const node = dualFrame([
+            lineNode([series("Units", "series.1", [pt("Jan", 5), pt("Feb", 10)])]),
+            bandNode("Range", [bpt("Jan", 200, 600), bpt("Feb", 400, 1000)], { axis: "right" }),
+            axis("axisBottom"),
+            axis("axisLeft", [0, 20]),
+            axis("axisRight"),
+        ]);
+        const { container } = ui(<EastVisxChart value={node as never} />);
+        // The right axis spans the band: its derived domain is [0, 1000] …
+        expect(labelsOf(container, "right")).toContain("1,000");
+        // … and the band's edges sit on it — its high 1000 at the plot's top, its lowest low 200 at 80% down — not on
+        // the left axis's [0, 20], where 1000 would be fifty plots above the top.
+        const innerH = innerHOf(container);
+        const ys = bandYs(container);
+        expect(Math.min(...ys)).toBeCloseTo(0, 3);
+        expect(Math.max(...ys)).toBeCloseTo(innerH * (1 - 200 / 1000), 3);
+        expect(labelsOf(container, "left")).not.toContain("1,000");
+    });
+
+    test("a chart whose only right-axis layer is a band draws a right axis spanning it; the left axis keeps the line's extent", () => {
+        const Row = StructType({ month: StringType, units: FloatType, lo: FloatType, hi: FloatType });
+        const value = East.compile(East.function([], UIComponentType, ($) => {
+            const rows = $.const([
+                { month: "Jan", units: 5, lo: 200, hi: 600 },
+                { month: "Feb", units: 10, lo: 400, hi: 1000 },
+            ], ArrayType(Row));
+            return Chart.Root([
+                Chart.Line(rows, { x: (r) => r.month, y: (r) => r.units }, { key: "Units" }),
+                Chart.Band(rows, { x: (r) => r.month, low: (r) => r.lo, high: (r) => r.hi }, { key: "Range", axis: "right" }),
+            ], { width: 400 });
+        }), [])();
+        expect(value.type).toBe("VisxChart");
+        const { container } = ui(<EastVisxChart value={value.value as never} />);
+        expect(container.querySelector(".visx-axis-right")).not.toBeNull();
+        expect(labelsOf(container, "right")).toContain("1,000");
+        expect(labelsOf(container, "left")).toContain("10");
+        expect(labelsOf(container, "left")).not.toContain("1,000");
+    });
+
+    test("a band with legend false is absent from the legend; a band without the flag is in it", () => {
+        const node = frame([
+            lineNode([series("Units", "series.1", [pt("Jan", 5), pt("Feb", 10)])]),
+            bandNode("Hidden", [bpt("Jan", 2, 6), bpt("Feb", 4, 8)], { legend: false }),
+            bandNode("Shown", [bpt("Jan", 3, 7), bpt("Feb", 5, 9)]),
+            axis("axisBottom"),
+            axis("axisLeft"),
+        ], { legend: true });
+        const { container } = ui(<EastVisxChart value={node as never} />);
+        const entries = [...container.querySelectorAll("[data-chart-legend-entry]")].map((e) => e.getAttribute("data-chart-legend-entry"));
+        expect(entries).toEqual(["Units", "Shown"]);
+        // Both bands still draw.
+        expect(container.querySelectorAll("path.visx-area").length).toBe(2);
     });
 });

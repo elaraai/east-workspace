@@ -1978,11 +1978,14 @@ Each wire changed under this rule, with the kind it is.
   the release ships the step, `Studio.migrations.entryPublished` — listed as
   `migration.rows("entry_published", …)`, its types frozen copies (`e3-ui`'s
   `studio/migrations.ts`) — which a deploy runs, giving each entry
-  `published` from its `live`. The same release gives a visual's view a
-  `deck` case (#1879), which the step's own copies hold: a variant's cases are
-  indexed in name order, so `kpi`, `list` and `table` each move down one, and
-  the step carries every placement into its copies, each view as it was — no
-  form before held a deck, so none is made. A record lists the steps it has not applied
+  `published` from its `live`, carrying any combo chart's `columns` and
+  `lines` into `series` (`StudioSeriesType`, each column a `column` series
+  and each line a `line_points` series, preserving its axis; #1873). The same
+  release gives a visual's view a `deck` case (#1879), which the step's own
+  copies hold: a variant's cases are indexed in name order, so `kpi`, `list`
+  and `table` each move down one, and the step carries every placement into
+  its copies, each view as it was — no form before held a deck, so none is
+  made. A record lists the steps it has not applied
   and no others, in order: `entry_published` after `entry_fields` where it
   lists that step or still holds the form before it, and alone where it was
   first declared once an entry held its own fields. A record declared at the
@@ -2263,6 +2266,14 @@ Each wire changed under this rule, with the kind it is.
   output again under the new type. A UI task's output is not stored state, no
   browser keeps a payload, and an application's records keep their types, so
   no repository upgrade step ships with it.
+- **east-ui's `ChartBandAreaType` gains `axis` and `legend`, and e3-ui's Studio combo chart and well pills hold `series` (#1873)** —
+  package-borne (and `Studio.Types.Entry` carried in the unreleased `entry_published` step above).
+  `ChartBandAreaType` gains `axis` (`Option<YAxisSide>`) and `legend` (`Option<Boolean>`) after `opacity`,
+  so a band draws against its own y-axis and honours `legend: false`. In `e3-ui`, `StudioComboChartType`
+  replaces `columns` and `lines` with `series` (`Array<StudioSeriesType>`), and `StudioWellHoldsType` /
+  `StudioPillType` replace `axis` with `series`. `ChartSpecType` travels in `UIComponentType` and Studio
+  editor types travel in the Studio extensions' payloads, so packages are re-exported and UI task outputs
+  recomputed; existing Studio pages records are carried by `Studio.migrations.entryPublished` (above).
 - **e3-ui's `Sheet` says whether its toolbar holds Search Records (#1889)** —
   package-borne. The Sheet's payload (`SheetPayloadType`) gains
   `searchRecords`, a Boolean, after `autosave`, as the six payloads of #1885

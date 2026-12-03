@@ -29,6 +29,8 @@ const month = v.group("ordered_at", { bucket: "month" });
 const revenue = v.sum("revenue");
 /** A chart's series side by side: the stack's own `none` case, typed as the stack's so it is not read as an Option's. */
 const BESIDE: ValueTypeOf<typeof StudioStackType> = variant("none", null);
+/** A combo's series' look with every part as its mark draws it. */
+const NO_STYLE = { color: none, opacity: none, width: none, dash: none, curve: none, size: none, fill: none };
 
 /** Every form a visual takes, with the words and the icon it is known by. */
 const FORMS = [
@@ -74,8 +76,14 @@ describe("Studio.visual — a visual's parts, each with its defaults (#1669)", (
         assert.deepEqual(v.area({ x: month, values: [revenue], split: "region", stack: "percent", legend: "hidden" }),
             variant("chart", variant("area", { x: month, values: [revenue], split: some("region"), stack: variant("percent", null), legend: variant("hidden", null) })));
         assert.deepEqual(v.kpi({ value: revenue }), variant("kpi", { value: revenue, compare: none, trend: none }));
+        // A combo's columns and lines are its column series, then its lines with their points, each against its axis (#1873).
         assert.deepEqual(v.combo({ x: month, columns: [v.left(revenue)], lines: [v.right(v.count())] }), variant("chart", variant("combo", {
-            x: month, columns: [{ value: revenue, right: false }], lines: [{ value: v.count(), right: true }], stack: BESIDE, legend: variant("auto", null),
+            x: month,
+            series: [
+                { value: revenue, high: none, mark: variant("column", null), right: false, style: NO_STYLE, legend: true, split: none },
+                { value: v.count(), high: none, mark: variant("line_points", null), right: true, style: NO_STYLE, legend: true, split: none },
+            ],
+            stack: BESIDE, legend: variant("auto", null),
         })));
         assert.deepEqual(v.scatter({ point: "customer", x: revenue, y: v.sum("units") }),
             variant("chart", variant("scatter", { point: "customer", x: revenue, y: v.sum("units"), split: none, legend: variant("auto", null) })));
@@ -106,6 +114,28 @@ describe("Studio.visual — a visual's parts, each with its defaults (#1669)", (
             statuses: [{ value: "fault", color: variant("danger", null), pulse: true }, { value: "running", color: variant("success", null), pulse: false }],
             fill: some(v.mean("load", { goal: 1 })), group: some("team"), layout: variant("list", null),
         }));
+    });
+
+    test("a combo's series is a line against the left axis, as its mark draws it, in the legend and whole, unless given (#1873)", () => {
+        assert.deepEqual(v.series(revenue), { value: revenue, high: none, mark: variant("line", null), right: false, style: NO_STYLE, legend: true, split: none });
+        assert.deepEqual(v.series(v.sum("p05"), {
+            mark: "band", high: v.sum("p95"), right: true, legend: false,
+            color: "series.3", opacity: 0.8, width: 2, dash: "dotted", curve: "stepAfter", size: 4, fill: 0.2,
+        }), {
+            value: v.sum("p05"), high: some(v.sum("p95")), mark: variant("band", null), right: true, legend: false, split: none,
+            style: {
+                color: some("series.3"), opacity: some(0.8), width: some(2), dash: some(variant("dotted", null)), curve: some(variant("stepAfter", null)),
+                size: some(4), fill: some(0.2),
+            },
+        });
+        // A split by a field alone, or with the look of each value that has one of its own.
+        assert.deepEqual(v.series(v.sum("units"), { mark: "points", split: "kind" }).split, some({ field: "kind", styles: new Map() }));
+        assert.deepEqual(v.series(v.sum("units"), { split: { field: "kind", styles: { predicted: { dash: "dashed" } } } }).split,
+            some({ field: "kind", styles: new Map([["predicted", { ...NO_STYLE, dash: some(variant("dashed", null)) }]]) }));
+        // A combo of series keeps them in order, as given.
+        const series = [v.series(v.sum("p25"), { mark: "band", high: v.sum("p75") }), v.series(v.sum("units"), { mark: "points" }), v.series(v.mean("price"), { right: true })];
+        assert.deepEqual(v.combo({ x: month, series, stack: "stacked", legend: "hidden" }),
+            variant("chart", variant("combo", { x: month, series, stack: variant("stacked", null), legend: variant("hidden", null) })));
     });
 
     test("a visual over a source keeps every row, follows none, and takes its view's click: a chart and a KPI filter, a table, a list and a deck select", () => {

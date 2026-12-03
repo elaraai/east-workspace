@@ -69,6 +69,31 @@ describe("readGroups", () => {
         const read = readGroups(asks, answers, values, "groups")!;
         expect(read.groups.map(g => [g.keys[0], g.extras.get("c")])).toEqual([["Harbour", "NSW"], ["Northwind", "SA"], ["Summit", "SA"]]);
     });
+
+    it("reads a combo's unsplit and split programs apart by split field (#1873)", async () => {
+        const { asks, answers, values } = await answered(v.of("orders", v.combo({
+            x: v.group("ordered_at", { bucket: "month" }),
+            series: [
+                v.series(v.sum("revenue"), { mark: "line" }),
+                v.series(v.sum("units"), { mark: "points", split: "region" }),
+            ],
+        })));
+        const unsplit = readGroups(asks, answers, values, "groups")!;
+        expect(unsplit.keyTypes.length).toBe(1);
+        expect(unsplit.groups.map(g => [g.keys[0], valueAt(g, 0), valueAt(g, 1)])).toEqual([
+            [2026n * 12n + 6n, 150, undefined], [2026n * 12n + 7n, 100, undefined], [2026n * 12n + 8n, 20, undefined],
+        ]);
+        const byRegion = readGroups(asks, answers, values, "groups", "region")!;
+        expect(byRegion.keyTypes.length).toBe(2);
+        expect(byRegion.groups.map(g => [g.keys, valueAt(g, 0), valueAt(g, 1)])).toEqual([
+            [[2026n * 12n + 6n, "NSW"], undefined, 1],
+            [[2026n * 12n + 6n, "SA"], undefined, 3],
+            [[2026n * 12n + 7n, "SA"], undefined, 2],
+            [[2026n * 12n + 7n, "VIC"], undefined, 5],
+            [[2026n * 12n + 8n, "WA"], undefined, 1],
+        ]);
+        expect(readGroups(asks, answers, values, "groups", "customer")).toBeUndefined();
+    });
 });
 
 describe("readTotal", () => {

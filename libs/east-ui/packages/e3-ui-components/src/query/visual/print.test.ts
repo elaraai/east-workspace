@@ -22,7 +22,7 @@ import { draftPlan } from "../plan.js";
 import { queryRoot } from "../one-shot.js";
 import { visualAnswerType } from "./ask.js";
 import { printStateOf } from "./filters.js";
-import { periodWindow, printVisual, type PrintState, type PrintedVisual, type VisualAsk } from "./print.js";
+import { periodWindow, printVisual, seriesIndexes, type PrintState, type PrintedVisual, type VisualAsk } from "./print.js";
 import { printSourceOf } from "./source.js";
 import { condition } from "./visual.test-utils.js";
 
@@ -146,6 +146,36 @@ describe("printVisual", () => {
     it("prints a combo's columns and lines, a scatter's points with their split, and a pie with its total", () => {
         const combo = visualOf(v.of("orders", v.combo({ x: v.group("region"), columns: [v.left(v.sum("units"))], lines: [v.right(v.ratio("revenue", "units"))] })));
         expect(answerOf(asksOf(printVisual(combo, SOURCE, { filters: [] }))[0]!.program).rows[0]).toEqual({ g0: "NSW", v0: 1n, v1o: 50, v1p: 1n, n: 1n });
+
+        // A combo's band asks its low and high in series order; a split series asks its own [x, field] program, sharing one when two split by the same field (#1873).
+        const mixed = visualOf(v.of("orders", v.combo({
+            x: v.group("ordered_at", { bucket: "month" }),
+            series: [
+                v.series(v.min("revenue"), { mark: "band", high: v.max("revenue") }),
+                v.series(v.sum("units"), { mark: "points", split: "region" }),
+                v.series(v.mean("revenue"), { mark: "line", split: "region" }),
+                v.series(v.count(), { mark: "line", high: v.sum("nonexistent") }), // high kept unread on a non-band mark
+            ],
+        })));
+        if (mixed.view.type !== "chart" || mixed.view.value.type !== "combo") throw new Error("not a combo");
+        expect(seriesIndexes(mixed.view.value.value)).toEqual([
+            { value: 0, high: 1 }, { value: 2, high: undefined }, { value: 3, high: undefined }, { value: 4, high: undefined },
+        ]);
+        const mixedAsks = asksOf(printVisual(mixed, SOURCE, { filters: [] }));
+        expect(mixedAsks.map((a) => [a.role, a.split, a.values])).toEqual([
+            ["groups", undefined, [0, 1, 4]],
+            ["groups", "region", [2, 3]],
+        ]);
+        expect(mixedAsks.every((a) => splits(a.program))).toBe(true);
+        expect(answerOf(mixedAsks[0]!.program).rows[0]).toEqual({ g0: 2025n * 12n + 6n, v0: some(40), v1: some(40), v4: 1n, n: 1n });
+        expect(answerOf(mixedAsks[1]!.program).rows[0]).toEqual({ g0: 2025n * 12n + 6n, g1: "VIC", v2: 4n, v3s: 40, v3c: 1n, n: 1n });
+        // A combo whose every series is split asks only its split programs; a missing split field or band high is refused.
+        const onlySplit = visualOf(v.of("orders", v.combo({ x: v.group("ordered_at", { bucket: "month" }), series: [v.series(v.sum("units"), { split: "region" })] })));
+        expect(asksOf(printVisual(onlySplit, SOURCE, { filters: [] })).map((a) => [a.split, a.values])).toEqual([["region", [0]]]);
+        const missingSplit = visualOf(v.of("orders", v.combo({ x: v.group("region"), series: [v.series(v.sum("units"), { split: "no_such" })] })));
+        expect(printVisual(missingSplit, SOURCE, { filters: [] })).toEqual({ kind: "missing", fields: ["no_such"] });
+        const missingHigh = visualOf(v.of("orders", v.combo({ x: v.group("region"), series: [v.series(v.min("revenue"), { mark: "band", high: v.max("no_such") })] })));
+        expect(printVisual(missingHigh, SOURCE, { filters: [] })).toEqual({ kind: "missing", fields: ["no_such"] });
 
         const scatter = visualOf(v.of("orders", v.scatter({ point: "customer", x: v.sum("units"), y: v.mean("revenue"), split: "region" })));
         expect(answerOf(asksOf(printVisual(scatter, SOURCE, { filters: [] }))[0]!.program).rows[0]).toEqual({ g0: "Harbour", s: "NSW", v0: 1n, v1s: 50, v1c: 1n, n: 1n });
@@ -293,7 +323,7 @@ describe("printVisual", () => {
         const empty = (content: ReturnType<typeof v.of>) => printVisual(visualOf(content), SOURCE, { filters: [] });
         const nothing = v.group("");
         expect(empty(v.of("orders", v.column({ x: nothing, values: [] })))).toEqual({ kind: "empty", wells: ["x", "values"] });
-        expect(empty(v.of("orders", v.combo({ x: nothing, columns: [], lines: [] })))).toEqual({ kind: "empty", wells: ["x", "columns"] });
+        expect(empty(v.of("orders", v.combo({ x: nothing, columns: [], lines: [] })))).toEqual({ kind: "empty", wells: ["x", "series"] });
         expect(empty(v.of("orders", v.scatter({ point: "", x: v.count(), y: v.count() })))).toEqual({ kind: "empty", wells: ["point"] });
         expect(empty(v.of("orders", v.pie({ slice: nothing, value: v.count() })))).toEqual({ kind: "empty", wells: ["slice"] });
         expect(empty(v.of("orders", v.pivot({ rows: v.group("region"), columns: nothing, value: v.count() })))).toEqual({ kind: "empty", wells: ["columns"] });

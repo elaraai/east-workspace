@@ -63,6 +63,7 @@
 import {
     ArrayType,
     BooleanType,
+    DictType,
     East,
     FloatType,
     IntegerType,
@@ -78,7 +79,7 @@ import {
     variant,
 } from "@elaraai/east";
 import { Deck, StatusTokenType, TimeResolutionType } from "@elaraai/east-ui";
-import { ValueFormatType } from "@elaraai/east-ui/internal";
+import { ChartCurveType, ValueFormatType } from "@elaraai/east-ui/internal";
 
 // ============================================================================
 // The pages record's type as `cell_content` leaves it — frozen
@@ -382,13 +383,37 @@ const DeckV3 = StructType({
     group: OptionType(StringType),
     layout: Deck.Types.Layout,
 });
+
+/** How a combo's series looks: each part `none` as its mark draws it (#1873). */
+const SeriesStyleV3 = StructType({
+    color: OptionType(StringType),
+    opacity: OptionType(FloatType),
+    width: OptionType(FloatType),
+    dash: OptionType(VariantType({ dashed: NullType, dotted: NullType, solid: NullType })),
+    curve: OptionType(ChartCurveType),
+    size: OptionType(FloatType),
+    fill: OptionType(FloatType),
+});
+/** One series of a combo chart, each drawn on its own (#1873). */
+const ComboSeriesV3 = StructType({
+    value: ValueV1,
+    high: OptionType(ValueV1),
+    mark: VariantType({ area: NullType, band: NullType, column: NullType, line: NullType, line_points: NullType, points: NullType }),
+    right: BooleanType,
+    style: SeriesStyleV3,
+    legend: BooleanType,
+    split: OptionType(StructType({ field: StringType, styles: DictType(StringType, SeriesStyleV3) })),
+});
+/** A combo chart: its series, in the order they are drawn (#1873). */
+const ComboV3 = StructType({ x: GroupV1, series: ArrayType(ComboSeriesV3), stack: StackV1, legend: LegendV1 });
+
 /** A chart, by its kind. */
 const ChartV3 = VariantType({
     column: SeriesV1,
     bar: SeriesV1,
     line: SeriesV1,
     area: SeriesV1,
-    combo: ViewV1.cases.chart.cases.combo,
+    combo: ComboV3,
     scatter: ViewV1.cases.chart.cases.scatter,
     pie: ViewV1.cases.chart.cases.pie,
 });
@@ -455,8 +480,11 @@ export const StudioEntryV3Type: StudioEntryV3Type = EntryV3Impl;
  * they are published (#1894): published while it has a published version. A
  * template has none, so it is not. Its draft and its published version are
  * carried placement by placement into the form the Studio declares them in —
- * each placement, what it holds and a visual's view as they were — and
- * nothing else changes.
+ * each placement, what it holds and a visual's view as they were, but a combo
+ * chart's columns and lines, which become its series (#1873): each column a
+ * `column` series and each line a `line_points` one — a combo drew its lines'
+ * points — the columns first, each against its axis, in its mark's own look,
+ * in the legend and not split — and nothing else changes.
  *
  * @remarks
  * A solution lists it as a rows step of its pages record,
@@ -472,13 +500,29 @@ export const entryPublished = East.function(
     [KeyV1, StudioEntryV2Type],
     StudioEntryV3Type,
     ($, _key, entry) => {
-        // A chart of each kind, as it was.
+        // A chart of each kind, as it was: a combo's columns and lines as its series.
+        const style = $.const(East.value({ color: none, opacity: none, width: none, dash: none, curve: none, size: none, fill: none }, SeriesStyleV3));
+        const axisSeries = $.const(East.function([AxisValueV1, ComboSeriesV3.fields.mark], ComboSeriesV3, (_$2, axis, mark) => East.value({
+            value: axis.value,
+            high: none,
+            mark,
+            right: axis.right,
+            style,
+            legend: true,
+            split: none,
+        }, ComboSeriesV3)));
         const chart = $.const(East.function([ViewV1.cases.chart], ChartV3, (_$2, drawn) => drawn.match({
             column: (_$3, series) => East.value(variant("column", series), ChartV3),
             bar: (_$3, series) => East.value(variant("bar", series), ChartV3),
             line: (_$3, series) => East.value(variant("line", series), ChartV3),
             area: (_$3, series) => East.value(variant("area", series), ChartV3),
-            combo: (_$3, combo) => East.value(variant("combo", combo), ChartV3),
+            combo: (_$3, combo) => East.value(variant("combo", {
+                x: combo.x,
+                series: combo.columns.map((_$4, axis) => axisSeries(axis, East.value(variant("column", null), ComboSeriesV3.fields.mark)))
+                    .concat(combo.lines.map((_$4, axis) => axisSeries(axis, East.value(variant("line_points", null), ComboSeriesV3.fields.mark)))),
+                stack: combo.stack,
+                legend: combo.legend,
+            }), ChartV3),
             scatter: (_$3, scatter) => East.value(variant("scatter", scatter), ChartV3),
             pie: (_$3, pie) => East.value(variant("pie", pie), ChartV3),
         })));

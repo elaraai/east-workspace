@@ -189,6 +189,40 @@ describeEast("Chart", (test) => {
     });
 
     // =========================================================================
+    // A band's axis and legend (#1873) — carried onto the bandArea node as a series layer's are
+    // =========================================================================
+
+    test("Chart.Band's axis right and legend false lower to some(right) and some(false) on the bandArea node, and enable the right axis", $ => {
+        const rows = $.const([
+            { month: "Jan", units: 5.0, lo: 200.0, hi: 600.0 }, { month: "Feb", units: 10.0, lo: 400.0, hi: 1000.0 },
+        ], ArrayType(StructType({ month: StringType, units: FloatType, lo: FloatType, hi: FloatType })));
+        const chart = $.let(Chart.Root([
+            Chart.Line(rows, { x: r => r.month, y: r => r.units }),
+            Chart.Band(rows, { x: r => r.month, low: r => r.lo, high: r => r.hi }, { key: "Range", axis: "right", legend: false }),
+        ], { grid: false }));
+        // grid: false ⇒ children = [series, bandArea, axisBottom, axisLeft, axisRight].
+        const frame = $.const(chart.unwrap().unwrap("VisxChart").unwrap().unwrap("frame"));
+        const band = $.const(frame.children.get(1n).unwrap().unwrap("bandArea"));
+        $(Assert.equal(band.axis.unwrap("some").hasTag("right"), true));
+        $(Assert.equal(band.legend.unwrap("some"), false));
+        // The band is the chart's only right-axis layer, and it still gets the right axis.
+        $(Assert.equal(frame.yScale2.hasTag("some"), true));
+        $(Assert.equal(frame.children.get(4n).unwrap().hasTag("axisRight"), true));
+    });
+
+    test("a Chart.Band given no axis or legend carries none of either", $ => {
+        const rows = $.const([
+            { month: "Jan", lo: 200.0, hi: 600.0 },
+        ], ArrayType(StructType({ month: StringType, lo: FloatType, hi: FloatType })));
+        const chart = $.let(Chart.Root(Chart.Band(rows, { x: r => r.month, low: r => r.lo, high: r => r.hi }), { grid: false }));
+        const frame = $.const(chart.unwrap().unwrap("VisxChart").unwrap().unwrap("frame"));
+        const band = $.const(frame.children.get(0n).unwrap().unwrap("bandArea"));
+        $(Assert.equal(band.axis.hasTag("none"), true));
+        $(Assert.equal(band.legend.hasTag("none"), true));
+        $(Assert.equal(frame.yScale2.hasTag("none"), true));
+    });
+
+    // =========================================================================
     // Horizontal bars — Chart.Bar (numeric x, categorical y) + Chart.Column (#249)
     // =========================================================================
 

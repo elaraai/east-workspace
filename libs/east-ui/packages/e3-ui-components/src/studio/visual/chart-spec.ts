@@ -26,13 +26,14 @@
  * @packageDocumentation
  */
 
-import { DateTimeType, FloatType, SortedMap, SortedSet, compareFor, none, printFor, some, variant, type EastType, type ValueTypeOf } from "@elaraai/east";
+import { DateTimeType, FloatType, SortedMap, SortedSet, StringType, compareFor, isValueOf, none, printFor, some, variant, type EastType, type ValueTypeOf, type option } from "@elaraai/east";
 import type { Chart } from "@elaraai/east-ui/internal";
 import type { ChartMark, ValueFormat } from "@elaraai/east-ui-components";
 import type { QueryWords } from "../../query/model/words.js";
+import { optionPayload } from "../../query/steps/shape.js";
 import type { VisualAnswer } from "../../query/visual/ask.js";
 import type { ClickedGroup } from "../../query/visual/clicks.js";
-import { visualValues, type VisualAsk, type VisualValue } from "../../query/visual/print.js";
+import { seriesIndexes, visualValues, type VisualAsk, type VisualValue } from "../../query/visual/print.js";
 import { bucketStart, firstKeys, foldRest, partsAt, readGroups, readTotal, type ReadGroup, type ReadGroups } from "../../query/visual/read.js";
 import type { StudioMessages } from "../messages.js";
 import { axisTicks, type AxisTicks } from "./chart-axis.js";
@@ -57,6 +58,12 @@ export type ChartView = Extract<VisualView, { type: "chart" }>["value"];
 type SeriesChart = Extract<ChartView, { type: "column" }>["value"];
 /** A combo chart. */
 type ComboChart = Extract<ChartView, { type: "combo" }>["value"];
+/** One series of a combo chart. */
+type ComboSeries = ComboChart["series"][number];
+/** A series' style. */
+type SeriesStyle = ComboSeries["style"];
+/** A band point, decoded. */
+type ChartBandPoint = ValueTypeOf<typeof Chart.Spec.Types.BandPoint>;
 /** A scatter chart. */
 type ScatterChart = Extract<ChartView, { type: "scatter" }>["value"];
 /** A pie chart. */
@@ -82,6 +89,8 @@ export const GOAL_COLOR = "series.goal";
 export const NEG_COLOR = "status.neg";
 /** A goal's dash: it is what is not yet so. */
 const DASH = "4 3";
+/** A series' dash presets, as SVG dash patterns (#1873). */
+const SERIES_DASH: Readonly<Record<string, string | undefined>> = { solid: undefined, dashed: "6 4", dotted: "2 3" };
 /** A frame height of 0: the chart fills its tile, never less than its natural height. */
 const FILL = 0;
 /** A stack of shares: its axis from nothing to the whole. */
@@ -331,23 +340,37 @@ function gridOf(tag: "gridRows" | "gridColumns"): ChartSpec {
     return variant(tag, { numTicks: none, dashArray: none });
 }
 
+/** Options for a series layer node. */
+interface LayerOptions {
+    readonly stack?: "stacked" | "percent" | undefined;
+    readonly right?: boolean | undefined;
+    readonly dots?: boolean | undefined;
+    readonly width?: number | undefined;
+    readonly dash?: string | undefined;
+    readonly curve?: SeriesStyle["curve"] | undefined;
+    readonly opacity?: number | undefined;
+    readonly radius?: number | undefined;
+    readonly fillOpacity?: number | undefined;
+    readonly legend?: boolean | undefined;
+}
+
 /** A series layer: one mark a series, on one axis, stacked or not. */
-function layerOf(data: ChartSeries[], mark: "line" | "bar" | "area" | "scatter", options: { stack?: "stacked" | "percent"; right?: boolean; dots?: boolean; width?: number } = {}): ChartSpec {
+function layerOf(data: ChartSeries[], mark: "line" | "bar" | "area" | "scatter", options: LayerOptions = {}): ChartSpec {
     return variant("series", {
         data,
         mark: variant(mark, null),
-        curve: none,
+        curve: options.curve ?? none,
         stackId: options.stack === undefined ? none : some("stack"),
         stackOffset: options.stack === "percent" ? some(variant("expand", null)) : none,
         axis: options.right === true ? some(variant("right", null)) : none,
         strokeWidth: options.width === undefined ? none : some(options.width),
-        dashArray: none,
+        dashArray: options.dash === undefined ? none : some(options.dash),
         // A line draws no markers unless its chart says so: a combo's line marks its columns' categories.
         dots: mark === "line" ? some(options.dots === true) : none,
-        fillOpacity: none,
-        radius: none,
-        opacity: none,
-        legend: none,
+        fillOpacity: options.fillOpacity === undefined ? none : some(options.fillOpacity),
+        radius: options.radius === undefined ? none : some(options.radius),
+        opacity: options.opacity === undefined ? none : some(options.opacity),
+        legend: options.legend === false ? some(false) : none,
         tooltip: none,
     });
 }
@@ -493,57 +516,293 @@ function splitSeries(read: ReadGroups, groups: readonly ReadGroup[], value: Visu
     return [...series, { key: made.m.other(), color: stacked ? STACK_OTHER_COLOR : OTHER_COLOR, points: pointsOf(folded.other) }];
 }
 
-/**
- * A combo chart (CHT-5): its columns and lines on one category axis, each
- * value against the left or the right axis. Neither axis draws a title: the
- * legend names each series, one read against the right axis saying so.
- */
-function comboChart(chart: ComboChart, read: ReadGroups, made: Made): ChartModel {
-    const { groups, shown, read: folded, folded: hidden } = categoryGroups(read, chart.x);
-    const { place } = placesOf(groups, folded, chart.x, hidden, false, made);
-    const axes = [...chart.columns.map(axis => ({ axis, mark: "bar" as const })), ...chart.lines.map(axis => ({ axis, mark: "line" as const }))];
-    const seriesOf = (i: number, value: VisualValue, right: boolean): ChartSeries => {
-        const name = valueName(value, made.source, made.m);
-        return {
-            key: right ? made.m.rightAxis({ name }) : name,
-            color: value.period.type === "current" ? SERIES_COLORS[i % SERIES_COLORS.length]! : REFERENCE_COLOR,
-            points: groups.flatMap((group) => {
-                const at = valueAt(group, i);
-                return at === undefined ? [] : [pointAt(place(group), at, value, false)];
-            }),
-        };
+/** One series' style with a split value's overrides on top: each part unset on the value falls back to the series' own. */
+function mergeStyle(base: SeriesStyle, over?: SeriesStyle): SeriesStyle {
+    if (over === undefined) return base;
+    return {
+        color: over.color.type === "some" ? over.color : base.color,
+        opacity: over.opacity.type === "some" ? over.opacity : base.opacity,
+        width: over.width.type === "some" ? over.width : base.width,
+        dash: over.dash.type === "some" ? over.dash : base.dash,
+        curve: over.curve.type === "some" ? over.curve : base.curve,
+        size: over.size.type === "some" ? over.size : base.size,
+        fill: over.fill.type === "some" ? over.fill : base.fill,
     };
-    const stack = chart.stack.type === "none" ? undefined : chart.stack.type;
-    const layers: ChartSpec[] = [];
-    // What each side draws, and whether a mark filled from zero is on it.
-    const sides = { left: { values: [] as number[], zero: false }, right: { values: [] as number[], zero: false } };
-    for (const mark of ["bar", "line"] as const) {
-        for (const right of [false, true]) {
-            const data = axes.flatMap(({ axis, mark: drew }, i) => (drew === mark && axis.right === right ? [seriesOf(i, axis.value, right)] : []));
-            if (data.length === 0) continue;
-            const stacked = mark === "bar" && stack !== undefined;
-            layers.push(layerOf(data, mark, { ...(stacked ? { stack } : {}), right, dots: true }));
-            const side = right ? sides.right : sides.left;
-            side.values.push(...(stacked && stack === "percent" ? [0, 1] : drawn(data, stacked)));
-            side.zero ||= mark === "bar";
+}
+
+/** A split key as the text key a series' `split.styles` dict indexes it by (#1873). */
+function splitStyleKey(key: unknown, type: EastType): string | undefined {
+    const payload = optionPayload(type);
+    const held = payload === undefined ? { value: key, type }
+        : ((key as option<unknown>).type === "some" ? { value: (key as option<unknown>).value, type: payload } : undefined);
+    if (held === undefined) return undefined;
+    return isValueOf(held.value, StringType) ? (held.value as string) : printFor(held.type)(held.value);
+}
+
+/** A read's category groups folded by an already-chosen `keep` predicate on `dim = 0`. */
+function foldCategory(read: ReadGroups, keep: ((key: unknown) => boolean) | undefined): { readonly groups: readonly ReadGroup[]; readonly read: ReadGroups } {
+    if (keep === undefined) return { groups: read.groups, read };
+    const folded = foldRest(read, 0, keep);
+    const groups = folded.exact ? [...folded.kept, ...folded.other] : folded.kept;
+    return { groups, read: { ...read, groups, of: groups.length + Math.max(0, read.of - read.groups.length) } };
+}
+
+/** One group per distinct category key across several reads, plus an Other representative when any has one. */
+function uniqueCategoryGroups(reads: readonly (readonly ReadGroup[])[], type: EastType | undefined): ReadGroup[] {
+    const seen = type === undefined ? undefined : new SortedSet<unknown>([], compareFor(type));
+    const unique: ReadGroup[] = [];
+    let other: ReadGroup | undefined;
+    for (const groups of reads) {
+        for (const group of groups) {
+            const key = group.keys[0];
+            if (key === undefined) {
+                other ??= group;
+                continue;
+            }
+            if (seen === undefined || !seen.has(key)) {
+                seen?.add(key);
+                unique.push(group);
+            }
         }
     }
-    const valuesOn = (right: boolean) => axes.filter(({ axis }) => axis.right === right).map(({ axis }) => axis.value);
-    const left = valuesOn(false);
-    const right = valuesOn(true);
+    if (other !== undefined) unique.push(other);
+    return unique;
+}
+
+/**
+ * A combo chart (CHT-5, #1873): series along one axis — each drawn as its own
+ * mark (line, line with points, points, area, column or band), against the
+ * left or right axis, in its own style, and optionally split by a field with
+ * per-value style overrides. All column series of one side share one bar layer,
+ * emitted where the first of them stands; other marks emit one layer per drawn
+ * series in series order. Uses a time axis when no series is a column and x is
+ * a date bucket.
+ */
+function comboChart(chart: ComboChart, asks: readonly VisualAsk[], answers: readonly VisualAnswer[], values: readonly VisualValue[], made: Made): ChartModel | undefined {
+    const indexes = seriesIndexes(chart);
+    const unsplit = readGroups(asks, answers, values, "groups");
+    const splitReads = new Map<string, ReadGroups>();
+    for (const series of chart.series) {
+        if (series.split.type !== "some") continue;
+        const field = series.split.value.field;
+        if (splitReads.has(field)) continue;
+        const read = readGroups(asks, answers, values, "groups", field);
+        if (read !== undefined) splitReads.set(field, read);
+    }
+    const primary = unsplit ?? splitReads.values().next().value;
+    if (primary === undefined) return undefined;
+
+    const primaryCat = categoryGroups(primary, chart.x);
+    const keepX = chart.x.top.type === "none" ? undefined : firstKeys(primary, 0, Number(chart.x.top.value));
+    const unsplitCat = unsplit === undefined ? undefined : unsplit === primary ? primaryCat : foldCategory(unsplit, keepX);
+    const splitCats = new Map<string, { readonly groups: readonly ReadGroup[]; readonly read: ReadGroups }>();
+    for (const [field, read] of splitReads) {
+        splitCats.set(field, read === primary ? primaryCat : foldCategory(read, keepX));
+    }
+    const allGroups = [
+        ...(unsplitCat === undefined ? [] : [unsplitCat.groups]),
+        ...[...splitCats.values()].map((cat) => cat.groups),
+    ];
+    const hasColumns = chart.series.some((series) => series.mark.type === "column");
+    const xGroups = uniqueCategoryGroups(allGroups, primaryCat.read.keyTypes[0]);
+    const { place, time } = placesOf(xGroups, primaryCat.read, chart.x, primaryCat.folded, !hasColumns, made);
+
+    // Clicks: x category from every read, split value by drawn series key (Other series are non-clickable).
+    const xs = new Map<string, ClickedGroup>();
+    const addXs = (groups: readonly ReadGroup[], read: ReadGroups) => {
+        for (const [k, v] of placesClicked(groups, read, chart.x, place)) xs.set(k, v);
+    };
+    if (unsplitCat !== undefined) addXs(unsplitCat.groups, unsplitCat.read);
+    for (const cat of splitCats.values()) addXs(cat.groups, cat.read);
+    const seriesClicked = new Map<string, ClickedGroup>();
+    const otherSeriesKeys = new Set<string>();
+
+    const stack = chart.stack.type === "none" ? undefined : chart.stack.type;
+    const layers: ChartSpec[] = [];
+    // Column series of each side share one bar layer, emitted where the first of them stands.
+    const columnBuckets: Record<"left" | "right", { slot: number; data: ChartSeries[]; legend: boolean } | undefined> = { left: undefined, right: undefined };
+    const sides = { left: { values: [] as number[], zero: false }, right: { values: [] as number[], zero: false } };
+    const drawableBySide: Record<"left" | "right", VisualValue[]> = { left: [], right: [] };
+    let drawnIndex = 0;
+    let legendEntries = 0;
+
+    const colorFor = (style: SeriesStyle, value: VisualValue, isOther: boolean): string => {
+        const index = drawnIndex++;
+        if (isOther) return OTHER_COLOR;
+        if (style.color.type === "some") return style.color.value;
+        return value.period.type === "current" ? SERIES_COLORS[index % SERIES_COLORS.length]! : REFERENCE_COLOR;
+    };
+
+    const emitDrawn = (
+        series: ComboSeries,
+        idx: { readonly value: number; readonly high: number | undefined },
+        key: string,
+        drawnGroups: readonly ReadGroup[],
+        style: SeriesStyle,
+        isOther: boolean,
+    ) => {
+        const sideKey = series.right ? "right" : "left";
+        const side = sides[sideKey];
+        const color = colorFor(style, series.value, isOther);
+        if (series.legend) legendEntries += 1;
+
+        if (series.mark.type === "band") {
+            if (idx.high === undefined) return;
+            const points: ChartBandPoint[] = [];
+            for (const group of drawnGroups) {
+                const lo = valueAt(group, idx.value);
+                const hi = valueAt(group, idx.high);
+                if (lo === undefined || hi === undefined) continue;
+                points.push({ x: place(group).x, low: lo, high: hi });
+                side.values.push(lo, hi);
+            }
+            layers.push(variant("bandArea", {
+                data: [{ key, color, points }],
+                curve: style.curve,
+                fillOpacity: style.fill,
+                axis: series.right ? some(variant("right", null)) : none,
+                legend: series.legend ? none : some(false),
+            }));
+            return;
+        }
+
+        const points = drawnGroups.flatMap((group) => {
+            const at = valueAt(group, idx.value);
+            return at === undefined ? [] : [pointAt(place(group), at, series.value, false)];
+        });
+        const chartSeries: ChartSeries = { key, color, points };
+
+        if (series.mark.type === "column") {
+            let bucket = columnBuckets[sideKey];
+            if (bucket === undefined) {
+                bucket = { slot: layers.length, data: [], legend: false };
+                columnBuckets[sideKey] = bucket;
+                // Filled once every column series of this side has joined the bucket.
+                layers.push(layerOf([], "bar", { right: series.right }));
+            }
+            bucket.data.push(chartSeries);
+            bucket.legend ||= series.legend;
+            side.zero = true;
+            return;
+        }
+
+        const dash = style.dash.type === "some" ? SERIES_DASH[style.dash.value.type] : undefined;
+        const width = style.width.type === "some" ? style.width.value : undefined;
+        const opacity = style.opacity.type === "some" ? style.opacity.value : undefined;
+        const radius = style.size.type === "some" ? style.size.value : undefined;
+        const fillOpacity = style.fill.type === "some" ? style.fill.value : undefined;
+
+        switch (series.mark.type) {
+            case "line":
+                layers.push(layerOf([chartSeries], "line", { right: series.right, dots: false, width, dash, curve: style.curve, opacity, legend: series.legend }));
+                break;
+            case "line_points":
+                layers.push(layerOf([chartSeries], "line", { right: series.right, dots: true, width, dash, curve: style.curve, opacity, legend: series.legend }));
+                break;
+            case "points":
+                layers.push(layerOf([chartSeries], "scatter", { right: series.right, radius, opacity, legend: series.legend }));
+                break;
+            case "area":
+                layers.push(layerOf([chartSeries], "area", { right: series.right, width, curve: style.curve, opacity, fillOpacity, legend: series.legend }));
+                side.zero = true;
+                break;
+        }
+        side.values.push(...drawn([chartSeries], false));
+    };
+
+    chart.series.forEach((series, i) => {
+        const idx = indexes[i]!;
+        // A band without a high draws nothing.
+        if (series.mark.type === "band" && idx.high === undefined) return;
+        const sideKey = series.right ? "right" : "left";
+        drawableBySide[sideKey].push(series.value);
+        const baseName = valueName(series.value, made.source, made.m);
+        const labelFor = (name: string) => (series.right ? made.m.rightAxis({ name }) : name);
+
+        if (series.split.type === "none") {
+            if (unsplitCat === undefined) return;
+            emitDrawn(series, idx, labelFor(baseName), unsplitCat.groups, series.style, false);
+            return;
+        }
+
+        const splitField = series.split.value.field;
+        const splitStyles = series.split.value.styles;
+        const cat = splitCats.get(splitField);
+        if (cat === undefined) return;
+        const splitType = cat.read.keyTypes[1];
+        if (splitType === undefined) return;
+        const compare = compareFor(splitType);
+        const totals = new SortedMap<unknown, number>([], compare);
+        for (const group of cat.groups) {
+            const key = group.keys[1];
+            if (key === undefined) continue;
+            totals.set(key, (totals.get(key) ?? 0) + (valueAt(group, idx.value) ?? 0));
+        }
+        const ranked = [...totals.entries()].sort((a, b) => b[1] - a[1]).map(([key]) => key);
+        const kept = new SortedSet(ranked.slice(0, SERIES_COLORS.length), compare);
+        const folded = foldRest(cat.read, 1, (key) => kept.has(key));
+        for (const key of ranked.filter((k) => kept.has(k))) {
+            const valueLabel = groupLabel(key, splitType, undefined, made.words, made.m);
+            const seriesKey = labelFor(made.m.seriesSplitName({ name: baseName, value: valueLabel }));
+            const styleKey = splitStyleKey(key, splitType);
+            const merged = mergeStyle(series.style, styleKey === undefined ? undefined : splitStyles.get(styleKey));
+            seriesClicked.set(seriesKey, { group: { field: splitField, bucket: none }, key, type: splitType });
+            emitDrawn(series, idx, seriesKey, folded.kept.filter((group) => compare(group.keys[1], key) === 0), merged, false);
+        }
+        if (folded.other.length > 0) {
+            const otherKey = labelFor(made.m.seriesSplitName({ name: baseName, value: made.m.other() }));
+            otherSeriesKeys.add(otherKey);
+            emitDrawn(series, idx, otherKey, folded.other, series.style, true);
+        }
+    });
+
+    // Finalise each side's grouped bar layer and accumulate its extent.
+    for (const sideKey of ["left", "right"] as const) {
+        const bucket = columnBuckets[sideKey];
+        if (bucket === undefined) continue;
+        const stacked = stack !== undefined;
+        layers[bucket.slot] = layerOf(bucket.data, "bar", {
+            ...(stacked ? { stack } : {}),
+            right: sideKey === "right",
+            legend: bucket.legend,
+        });
+        const side = sides[sideKey];
+        side.values.push(...(stacked && stack === "percent" ? [0, 1] : drawn(bucket.data, stacked)));
+    }
+
+    const left = drawableBySide.left;
+    const right = drawableBySide.right;
     const [leftFormat, rightFormat] = [formatOf(left[0], made), formatOf(right[0], made)];
     const leftTicks = ticksOver([...sides.left.values, ...goalsOf(left)], sides.left.zero, leftFormat);
     const children: ChartSpec[] = [
         gridOf("gridRows"),
         ...layers,
         ...goalNodes(left, leftTicks, made),
-        axisOf("axisBottom"),
+        axisOf("axisBottom", { time }),
         axisOf("axisLeft", { format: leftFormat, ticks: leftTicks }),
         ...(right.length > 0 ? [axisOf("axisRight", { format: rightFormat, ticks: ticksOver(sides.right.values, sides.right.zero, rightFormat) })] : []),
     ];
+    const clicked: ChartModel["clicked"] = (mark) => {
+        if (mark.other) return undefined;
+        if (mark.series !== undefined && otherSeriesKeys.has(mark.series)) return undefined;
+        const groups: ClickedGroup[] = [];
+        if (mark.x !== undefined) {
+            const at = xs.get(xKey(mark.x));
+            if (at === undefined) return undefined;
+            groups.push(at);
+        }
+        if (mark.series !== undefined) {
+            const of = seriesClicked.get(mark.series);
+            if (of !== undefined) groups.push(of);
+        }
+        return groups.length === 0 ? undefined : groups;
+    };
     return {
-        spec: frameOf(children, { x: "band", y: "linear" }, chart.legend.type !== "hidden" && axes.length > 1, right.length > 0), shown, caption: undefined, numbers: "ticks",
-        clicked: clickedBy(placesClicked(groups, folded, chart.x, place)),
+        spec: frameOf(children, { x: time === undefined ? "band" : "time", y: "linear" }, chart.legend.type !== "hidden" && legendEntries > 1, right.length > 0),
+        shown: primaryCat.shown,
+        caption: undefined,
+        numbers: "ticks",
+        clicked,
     };
 }
 
@@ -673,12 +932,12 @@ function pieChart(chart: PieChart, read: ReadGroups, total: number | undefined, 
  */
 export function chartModel(chart: ChartView, asks: readonly VisualAsk[], answers: readonly VisualAnswer[], source: VisualSource, words: QueryWords, m: StudioMessages): ChartModel | undefined {
     const values = visualValues(variant("chart", chart));
+    const made: Made = { source, words, m };
+    if (chart.type === "combo") return comboChart(chart.value, asks, answers, values, made);
     const read = readGroups(asks, answers, values, "groups");
     if (read === undefined) return undefined;
-    const made: Made = { source, words, m };
     switch (chart.type) {
         case "column": case "bar": case "line": case "area": return seriesChart(chart.type, chart.value, read, made);
-        case "combo": return comboChart(chart.value, read, made);
         case "scatter": return scatterChart(chart.value, read, made);
         case "pie": {
             const total = readTotal(asks, answers, values);
