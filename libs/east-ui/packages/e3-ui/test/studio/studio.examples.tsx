@@ -1198,3 +1198,116 @@ export const studioOpsConsole = example({
     )),
     inputs: [],
 });
+
+// ============================================================================
+// Combo of configurable series — bands, dashed lines, split styles, right axis (#1873)
+// ============================================================================
+
+/** Whether a day's unit figure is observed or forecasted — a closed set read as text. */
+const ForecastKind = VariantType({ historic: NullType, predicted: NullType });
+
+/** Daily sales forecast rows: observed vs predicted units, median forecast, 50% and 90% bands, and unit price. */
+export const studioDailyForecast = e3.input("studio_daily_forecast", ArrayType(StructType({
+    day: DateTimeType,
+    kind: ForecastKind,
+    units: IntegerType,
+    median: FloatType,
+    p25: FloatType,
+    p75: FloatType,
+    p05: FloatType,
+    p95: FloatType,
+    price: FloatType,
+})), variant("value", [
+    { day: new Date("2026-08-01T00:00:00Z"), kind: variant("historic", null), units: 118n, median: 120.0, p25: 112.0, p75: 128.0, p05: 102.0, p95: 138.0, price: 24.5 },
+    { day: new Date("2026-08-02T00:00:00Z"), kind: variant("historic", null), units: 126n, median: 123.0, p25: 115.0, p75: 131.0, p05: 105.0, p95: 141.0, price: 24.8 },
+    { day: new Date("2026-08-03T00:00:00Z"), kind: variant("historic", null), units: 122n, median: 126.0, p25: 118.0, p75: 134.0, p05: 108.0, p95: 144.0, price: 25.1 },
+    { day: new Date("2026-08-04T00:00:00Z"), kind: variant("historic", null), units: 134n, median: 130.0, p25: 122.0, p75: 138.0, p05: 112.0, p95: 148.0, price: 25.4 },
+    { day: new Date("2026-08-05T00:00:00Z"), kind: variant("historic", null), units: 129n, median: 133.0, p25: 125.0, p75: 141.0, p05: 114.0, p95: 152.0, price: 25.9 },
+    { day: new Date("2026-08-06T00:00:00Z"), kind: variant("historic", null), units: 141n, median: 137.0, p25: 128.0, p75: 146.0, p05: 117.0, p95: 157.0, price: 26.2 },
+    { day: new Date("2026-08-07T00:00:00Z"), kind: variant("historic", null), units: 138n, median: 140.0, p25: 131.0, p75: 149.0, p05: 119.0, p95: 161.0, price: 26.5 },
+    { day: new Date("2026-08-08T00:00:00Z"), kind: variant("historic", null), units: 147n, median: 144.0, p25: 134.0, p75: 154.0, p05: 121.0, p95: 167.0, price: 27.0 },
+    { day: new Date("2026-08-09T00:00:00Z"), kind: variant("historic", null), units: 145n, median: 148.0, p25: 137.0, p75: 159.0, p05: 123.0, p95: 173.0, price: 27.4 },
+    { day: new Date("2026-08-10T00:00:00Z"), kind: variant("predicted", null), units: 152n, median: 152.0, p25: 140.0, p75: 164.0, p05: 124.0, p95: 180.0, price: 27.9 },
+    { day: new Date("2026-08-11T00:00:00Z"), kind: variant("predicted", null), units: 158n, median: 156.0, p25: 142.0, p75: 170.0, p05: 124.0, p95: 188.0, price: 28.4 },
+    { day: new Date("2026-08-12T00:00:00Z"), kind: variant("predicted", null), units: 163n, median: 160.0, p25: 144.0, p75: 176.0, p05: 124.0, p95: 196.0, price: 29.0 },
+    { day: new Date("2026-08-13T00:00:00Z"), kind: variant("predicted", null), units: 168n, median: 165.0, p25: 147.0, p75: 183.0, p05: 125.0, p95: 205.0, price: 29.6 },
+    { day: new Date("2026-08-14T00:00:00Z"), kind: variant("predicted", null), units: 174n, median: 170.0, p25: 150.0, p75: 190.0, p05: 126.0, p95: 214.0, price: 30.2 },
+]));
+
+const comboSeriesCells = [
+    {
+        key: "cs-forecast", row: "r1", span: 12n, height: some(340n), align: variant("stretch", null), title: some("Daily units forecast and unit price"),
+        content: vis.of("daily_sales", vis.combo({
+            x: vis.group("day", { bucket: "day" }),
+            series: [
+                vis.series(vis.mean("p05", { label: "90% interval" }), { mark: "band", high: vis.mean("p95"), color: "series.2", fill: 0.12, legend: false }),
+                vis.series(vis.mean("p25", { label: "50% interval" }), { mark: "band", high: vis.mean("p75"), color: "series.2", fill: 0.28 }),
+                vis.series(vis.mean("median", { label: "Forecast median" }), { mark: "line", color: "series.2", dash: "dashed", width: 2 }),
+                vis.series(vis.sum("units", { label: "Units" }), {
+                    mark: "line_points",
+                    split: {
+                        field: "kind",
+                        styles: {
+                            historic: { color: "series.1" },
+                            predicted: { color: "series.1", dash: "dashed", opacity: 0.75 },
+                        },
+                    },
+                }),
+                vis.series(vis.mean("price", { label: "Unit price" }), { mark: "points", right: true, color: "series.4", size: 5 }),
+            ],
+        })),
+    },
+];
+
+/** The pages of the combo series example: one page, Forecast, live as it was drafted. */
+export const studioComboSeriesPages = e3.record("studio_combo_series_pages", Studio.Types.Pages, {
+    initial: Studio.value([
+        {
+            key: { project: "Sales desk", page: "Forecast" },
+            draft: { title: "Forecast", cells: comboSeriesCells, filters: [] },
+            live: { version: 1n, page: { title: "Forecast", cells: comboSeriesCells, filters: [] } },
+        },
+    ]),
+    mutations: (mutation) => ({
+        patch: mutation.patch(),
+    }),
+    migrations: (migration) => [
+        migration.rows("entry_fields", Studio.migrations.entryFields),
+        migration.rows("entry_published", Studio.migrations.entryPublished),
+    ],
+});
+
+export const studioComboSeries = example({
+    keywords: [
+        "Studio", "Studio.Page", "Studio.visual", "combo", "series", "Studio.visual.series", "band", "high", "dash", "dashed",
+        "line", "line_points", "points", "right axis", "split", "styles", "legend", "forecast", "interval",
+    ],
+    description: "A combo chart built from an ordered list of configurable series (`Studio.visual.combo({ x, series })` with `Studio.visual.series`): outer 90% (`p05–p95`, hidden from the legend with `legend: false`) and inner 50% (`p25–p75`) forecast bands behind a dashed forecast median line, daily units split by the closed-set `kind` (`historic` solid, `predicted` dashed), and unit price drawn as points against the right axis — all over a time x-axis because the combo has no column series",
+    fn: East.function([], UIComponentType, (_$) => (
+        <Reactive>{$ => {
+            const pages = $.let(Data.bind(studioComboSeriesPages));
+            const daily = $.let(Data.bind(studioDailyForecast));
+            return (
+                <Studio.Page pages={pages.read()} components={[]} page={{ project: "Sales desk", page: "Forecast" }}
+                    sources={{
+                        daily_sales: Studio.source(daily, {
+                            name: "Daily sales", icon: "chart-line", description: "One row per day with observed or predicted units, forecast bands and price",
+                            fields: {
+                                day: { label: "Day" },
+                                kind: { label: "Kind" },
+                                units: { label: "Units" },
+                                median: { label: "Forecast median" },
+                                p25: { label: "P25" },
+                                p75: { label: "P75" },
+                                p05: { label: "P05" },
+                                p95: { label: "P95" },
+                                price: { label: "Unit price", format: { currency: { code: "AUD" } } },
+                            },
+                            range: "day",
+                        }),
+                    }} />
+            );
+        }}</Reactive>
+    )),
+    inputs: [],
+});
