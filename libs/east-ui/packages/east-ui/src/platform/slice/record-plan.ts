@@ -497,25 +497,33 @@ export function planRecordSlice(indexes: readonly Index[], narrowing: ReadonlyMa
         const box = index.area.value;
         const on = onOf(index);
         if (area.type === "window") {
-            return { index: index.name, queries: prefixes.flatMap(values => areaQueries(values, area.value, box.cell, on)) };
+            const queries = prefixes.flatMap(values => areaQueries(values, area.value, box.cell, on));
+            return queries.length === 0 ? { index: index.name, queries: [], empty: true } : { index: index.name, queries };
         }
         if (!box.optional) throw new Error(`'${index.name}' places every row: its '${box.x}' and '${box.y}' are not Options, so none is unplaced`);
-        return { index: index.name, queries: prefixes.map(values => variant("fields", { values: [on(values), AREA_UNPLACED], prefix: none })) };
+        const queries = prefixes.map(values => variant("fields", { values: [on(values), AREA_UNPLACED], prefix: none }));
+        return queries.length === 0 ? { index: index.name, queries: [], empty: true } : { index: index.name, queries };
     }
     if (index.interval.type === "some") {
         const interval = index.interval.value;
         const choice = where.get(interval.from);
         // Each of the start's values is a search of each prefix, as a leading field's would be.
-        if (choice?.type === "values" && recordPrefixesExtended(prefixes, choice.value) === undefined) throw new Error(RECORD_SLICE_RUNS_REFUSAL);
+        if (choice?.type === "values") {
+            const unique = [...new Set(choice.value)];
+            if (unique.length === 0) throw new Error(`Clear '${interval.from}' instead of choosing no values`);
+            if (recordPrefixesExtended(prefixes, unique) === undefined) throw new Error(RECORD_SLICE_RUNS_REFUSAL);
+        }
         const on = onOf(index);
-        return { index: index.name, queries: prefixes.flatMap(values => intervalQueries(values, choice, interval, on)) };
+        const queries = prefixes.flatMap(values => intervalQueries(values, choice, interval, on));
+        return queries.length === 0 ? { index: index.name, queries: [], empty: true } : { index: index.name, queries };
     }
     if (index.area.type === "some") {
         // A narrowing read through an area index chooses its every leading value: its `on`, one literal.
         const on = onOf(index);
-        return { index: index.name, queries: prefixes.map(values => variant("fields", { values: [on(values)], prefix: none })) };
+        const queries = prefixes.map(values => variant("fields", { values: [on(values)], prefix: none }));
+        return queries.length === 0 ? { index: index.name, queries: [], empty: true } : { index: index.name, queries };
     }
-    return { index: index.name, queries: prefixes.map(values => {
+    const queries = prefixes.map(values => {
         if (tail?.type === "range") return variant("range", { from: [...values, tail.value.from], to: [...values, tail.value.to] });
         if (tail?.type === "prefix") return values.length === 0
             ? variant("prefix", tail.value)
@@ -523,7 +531,8 @@ export function planRecordSlice(indexes: readonly Index[], narrowing: ReadonlyMa
         return !index.structured
             ? variant("key", values[0]!)
             : variant("fields", { values, prefix: none });
-    }) };
+    });
+    return queries.length === 0 ? { index: index.name, queries: [], empty: true } : { index: index.name, queries };
 }
 
 /** A choice of each kind the rail makes, as the matcher reads it: its kind and how many values, never what they are. */

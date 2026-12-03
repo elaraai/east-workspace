@@ -29,6 +29,7 @@ import {
   fetchWithProgress,
   parseRetryAfter,
   computeBackoffMs,
+  isPreConnectNetworkError,
   isRetryableNetworkError,
   get,
   getConditional,
@@ -89,17 +90,44 @@ const status = (code: number, headers: Record<string, string> = {}): globalThis.
 // ===========================================================================
 
 describe('fetchWithRetry: thrown network errors', () => {
-  it('retries a thrown "fetch failed" then resolves', async () => {
+  it('retries a thrown "fetch failed" for an idempotent request then resolves', async () => {
     const m = mockFetch([networkError, ok]);
-    const res = await fetchWithRetry(URL, {}, { idempotent: false, retry: NO_WAIT });
+    const res = await fetchWithRetry(URL, {}, { idempotent: true, retry: NO_WAIT });
     assert.equal(res.status, 200);
     assert.equal(m.calls, 2);
   });
 
-  it('retries a thrown error even for a non-idempotent request (request never completed)', async () => {
-    // POST with no idempotency key: a pre-response network throw is still safe to retry.
+  it('retries pre-connect network errors even for a non-idempotent request (request never reached server)', async () => {
+    for (const code of ['ECONNREFUSED', 'EAI_AGAIN', 'ENOTFOUND', 'UND_ERR_CONNECT_TIMEOUT']) {
+      const m = mockFetch([() => Promise.reject(networkErrorWithCause(code)), ok]);
+      const res = await fetchWithRetry(URL, { method: 'POST' }, { idempotent: false, retry: NO_WAIT });
+      assert.equal(res.status, 200, code);
+      assert.equal(m.calls, 2, code);
+    }
+  });
+
+  it('does NOT retry post-send or ambiguous network failures for a non-idempotent request', async () => {
+    const ambiguous: Array<() => Error> = [
+      () => networkErrorWithCause('ECONNRESET'),
+      () => networkErrorWithCause('ETIMEDOUT'),
+      () => networkErrorWithCause('EPIPE'),
+      () => networkErrorWithCause('UND_ERR_SOCKET'),
+      () => networkErrorWithCause('UND_ERR_HEADERS_TIMEOUT'),
+      () => new TypeError('fetch failed'),
+      () => new Error('socket hang up'),
+    ];
+    for (const makeErr of ambiguous) {
+      const m = mockFetch([() => Promise.reject(makeErr()), ok]);
+      await assert.rejects(
+        fetchWithRetry(URL, { method: 'POST' }, { idempotent: false, retry: NO_WAIT }),
+      );
+      assert.equal(m.calls, 1, `non-idempotent POST must not retry ${makeErr().message}`);
+    }
+  });
+
+  it('retries ECONNRESET and other post-send network failures when idempotent is true (e.g. POST with Idempotency-Key)', async () => {
     const m = mockFetch([() => Promise.reject(networkErrorWithCause('ECONNRESET')), ok]);
-    const res = await fetchWithRetry(URL, { method: 'POST' }, { idempotent: false, retry: NO_WAIT });
+    const res = await fetchWithRetry(URL, { method: 'POST' }, { idempotent: true, retry: NO_WAIT });
     assert.equal(res.status, 200);
     assert.equal(m.calls, 2);
   });
@@ -323,6 +351,68 @@ describe('fetchWithRetry: AbortSignal', () => {
     );
     assert.equal(m.calls, 1);
   });
+
+  it('propagates RequestOptions.signal through fetchWithAuth and cancels backoff sleep', async () => {
+    const controller = new AbortController();
+    const seenSignals: (AbortSignal | null | undefined)[] = [];
+    const customFetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+      seenSignals.push(init?.signal);
+      // Respond with 503 + long Retry-After; abort right after so sleep must reject immediately.
+      queueMicrotask(() => controller.abort(new DOMException('cancelled', 'AbortError')));
+      return status(503, { 'retry-after': '60' });
+    }) as typeof fetch;
+    await assert.rejects(
+      fetchWithAuth(URL, { method: 'GET' }, {
+        token: 'tok',
+        fetch: customFetch,
+        signal: controller.signal,
+        retry: { attempts: 4, baseDelayMs: 10_000, maxDelayMs: 10_000 },
+      }),
+    );
+    assert.equal(seenSignals.length, 1);
+    assert.ok(seenSignals[0] !== undefined && seenSignals[0] !== null);
+  });
+
+  it('keeps combined init.signal + RequestOptions.signal wired after response headers resolve (body streaming abort)', async () => {
+    const reqCtrl = new AbortController();
+    const optCtrl = new AbortController();
+    let passedSignal: AbortSignal | null | undefined;
+    const customFetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+      passedSignal = init?.signal;
+      return ok();
+    }) as typeof fetch;
+    const res = await fetchWithAuth(URL, { method: 'GET', signal: reqCtrl.signal }, {
+      token: 'tok',
+      fetch: customFetch,
+      signal: optCtrl.signal,
+    });
+    assert.equal(res.status, 200);
+    assert.ok(passedSignal !== undefined && passedSignal !== null);
+    assert.equal(passedSignal.aborted, false);
+    // Aborting options.signal AFTER headers resolve must still abort the signal bound to the response body.
+    optCtrl.abort(new DOMException('body cancelled', 'AbortError'));
+    assert.equal(passedSignal.aborted, true);
+  });
+});
+
+describe('fetchWithAuth: Headers instance preservation', () => {
+  it('preserves Headers instances and tuple headers while adding Authorization', async () => {
+    const captured: Headers[] = [];
+    const customFetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+      captured.push(new Headers(init?.headers));
+      return ok();
+    }) as typeof fetch;
+
+    const h1 = new Headers({ 'Accept': BEAST2_CONTENT_TYPE, 'X-Custom': 'val1' });
+    await fetchWithAuth(URL, { method: 'GET', headers: h1 }, { token: 'secret', fetch: customFetch });
+    assert.equal(captured[0]!.get('accept'), BEAST2_CONTENT_TYPE);
+    assert.equal(captured[0]!.get('x-custom'), 'val1');
+    assert.equal(captured[0]!.get('authorization'), 'Bearer secret');
+
+    await fetchWithAuth(URL, { method: 'GET', headers: [['X-Tuple', 'val2']] }, { token: 'secret2', fetch: customFetch });
+    assert.equal(captured[1]!.get('x-tuple'), 'val2');
+    assert.equal(captured[1]!.get('authorization'), 'Bearer secret2');
+  });
 });
 
 // ===========================================================================
@@ -535,6 +625,17 @@ describe('isRetryableNetworkError', () => {
     const e = new Error('aborted');
     e.name = 'AbortError';
     assert.equal(isRetryableNetworkError(e), false);
+    assert.equal(isPreConnectNetworkError(e), false);
+  });
+  it('distinguishes pre-connect errors from post-send/ambiguous errors', () => {
+    assert.equal(isPreConnectNetworkError(networkErrorWithCause('ECONNREFUSED')), true);
+    assert.equal(isPreConnectNetworkError(networkErrorWithCause('EAI_AGAIN')), true);
+    assert.equal(isPreConnectNetworkError(networkErrorWithCause('ENOTFOUND')), true);
+    assert.equal(isPreConnectNetworkError(networkErrorWithCause('UND_ERR_CONNECT_TIMEOUT')), true);
+    assert.equal(isPreConnectNetworkError(networkErrorWithCause('ECONNRESET')), false);
+    assert.equal(isPreConnectNetworkError(networkErrorWithCause('ETIMEDOUT')), false);
+    assert.equal(isPreConnectNetworkError(networkErrorWithCause('UND_ERR_HEADERS_TIMEOUT')), false);
+    assert.equal(isPreConnectNetworkError(new TypeError('fetch failed')), false);
   });
 });
 

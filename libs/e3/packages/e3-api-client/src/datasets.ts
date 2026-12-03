@@ -16,7 +16,7 @@ import {
 } from '@elaraai/e3-types';
 import { computeHash } from './util.js';
 import {
-  ApiError, AuthError, DatasetHashMismatchError, RunsHashMismatchError, fetchWithAuth, fetchWithRetry, parseErrorBody, get, requestFetch,
+  ApiError, AuthError, DatasetHashMismatchError, RunsHashMismatchError, fetchWithAuth, fetchWithRetry, parseErrorBody, get, requestFetch, sleep,
   type RequestOptions, type Response,
 } from './http.js';
 import {
@@ -256,7 +256,7 @@ async function requestDataset(
 
   if (!response.ok) {
     const text = await response.text();
-    const error = parseErrorBody(text, `http_${response.status}`);
+    const error = parseErrorBody(text, `http_${response.status}`, response.status);
     if (response.status === 401) {
       throw new AuthError(error.details as string ?? 'Authentication required');
     }
@@ -288,6 +288,7 @@ async function answerChunks(
     const redirectResponse = await requestFetch(options)(body.url, {
       method: 'GET',
       headers: { 'Accept': BEAST2_CONTENT_TYPE },
+      ...(options.signal !== undefined && { signal: options.signal }),
     });
     if (!redirectResponse.ok) {
       throw new Error(`Failed to get dataset (download): ${redirectResponse.status} ${redirectResponse.statusText}`);
@@ -606,12 +607,12 @@ async function eachAtMost<T>(width: number, n: number, task: (i: number) => Prom
  * @throws {Error} When the bytes that arrive do not hash to `hash`
  */
 export async function objectGet(url: string, repo: string, hash: string, options: RequestOptions): Promise<Uint8Array> {
-  const response = await fetchWithAuth(`${url}/api/repos/${encodeURIComponent(repo)}/objects/${hash}`, {
+  const response = await fetchWithAuth(`${url}/api/repos/${encodeURIComponent(repo)}/objects/${encodeURIComponent(hash)}`, {
     method: 'GET',
     headers: { 'Accept': BEAST2_CONTENT_TYPE },
   }, options);
   if (!response.ok) {
-    throw parseErrorBody(await response.text(), `http_${response.status}`);
+    throw parseErrorBody(await response.text(), `http_${response.status}`, response.status);
   }
   let bytes: Uint8Array;
   if ((response.headers.get('Content-Type') ?? '').includes('application/json')) {
@@ -619,7 +620,7 @@ export async function objectGet(url: string, repo: string, hash: string, options
     const downloaded = await fetchWithRetry(download, {
       method: 'GET',
       headers: { 'Accept': BEAST2_CONTENT_TYPE },
-    }, { idempotent: true, retry: options.retry, fetch: options.fetch });
+    }, { idempotent: true, retry: options.retry, fetch: options.fetch, signal: options.signal });
     if (!downloaded.ok) {
       throw new Error(`Failed to get object ${hash} (download): ${downloaded.status} ${downloaded.statusText}`);
     }
@@ -730,7 +731,7 @@ export async function datasetGetPage(
 
   if (!response.ok) {
     const text = await response.text();
-    const error = parseErrorBody(text, `http_${response.status}`);
+    const error = parseErrorBody(text, `http_${response.status}`, response.status);
     if (response.status === 401) {
       throw new AuthError(error.details as string ?? 'Authentication required');
     }
@@ -886,7 +887,7 @@ export async function datasetFindKey(
     }, options);
     if (!response.ok) {
       const text = await response.text();
-      const error = parseErrorBody(text, `http_${response.status}`);
+      const error = parseErrorBody(text, `http_${response.status}`, response.status);
       if (response.status === 401) {
         throw new AuthError(error.details as string ?? 'Authentication required');
       }
@@ -950,8 +951,19 @@ async function postRead(target: string, body: Uint8Array, options: RequestOption
       ...(options.token ? { 'Authorization': `Bearer ${options.token}` } : {}),
     },
     body,
-  }, { idempotent: true, retry: options.retry, fetch: options.fetch });
-  if (response.ok) return response;
+  }, { idempotent: true, retry: options.retry, fetch: options.fetch, signal: options.signal });
+  if (response.ok) {
+    if (!isBeast2Answer(response)) {
+      await discard(response);
+      throw new ApiError(
+        'answer_not_beast2',
+        `the server answered a batch read as ${response.headers.get('Content-Type') ?? 'no content type'}, not ${BEAST2_CONTENT_TYPE}`,
+        undefined,
+        response.status,
+      );
+    }
+    return response;
+  }
   const text = await response.text();
   const error = parseErrorBody(text, `http_${response.status}`, response.status);
   if (response.status === 401) {
@@ -1610,7 +1622,7 @@ async function datasetSetTransfer(
   let done = await commitRequest(`${url}/api${uploadPath}/${init.value.id}?${protocol}`, 'POST', options);
   for (let wait = COMMIT_POLL_MIN_MS; done.type === 'processing'; wait = Math.min(wait * 2, COMMIT_POLL_MAX_MS)) {
     if (done.value.type === 'some') transfer.onCommitProgress?.(done.value.value);
-    await new Promise(resolve => setTimeout(resolve, wait));
+    await sleep(wait, options.signal);
     done = await commitRequest(`${url}/api${uploadPath}/${init.value.id}`, 'GET', options);
   }
 
@@ -1683,7 +1695,7 @@ async function putRange(
       },
       ...({ body, ...(streaming ? { duplex: 'half' } : {}) } as Record<string, unknown>),
     } as RequestInit;
-  }, { idempotent: true, retry: options.retry, fetch: options.fetch });
+  }, { idempotent: true, retry: options.retry, fetch: options.fetch, signal: options.signal });
 
   if (!res.ok) {
     throw new Error(`${failure}: ${res.status} ${res.statusText}`);

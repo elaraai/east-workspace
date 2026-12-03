@@ -1227,6 +1227,17 @@ function pressRuns(runs: readonly PressRun[], scope: readonly string[] | undefin
             }
             const { type } = PRESS_INDEXES[index]!;
             const entries = entriesOf(index);
+            if (query.type === "key") {
+                // Real e3 index key search matches EVERY entry under the index key `ik` (not just the first).
+                const parsed = parseFor(type)(query.value);
+                if (!parsed.success) return some({ found: false, row: 0n, count: 0n });
+                const cmp = compareFor(type);
+                let row = entries.findIndex(entry => cmp(entry.ik, parsed.value) >= 0);
+                if (row === -1) row = entries.length;
+                let count = 0;
+                while (row + count < entries.length && cmp(entries[row + count]!.ik, parsed.value) === 0) count++;
+                return some({ found: count > 0, row: BigInt(row), count: BigInt(count) });
+            }
             const found = query.type === "range" ? findKeyInline(toEastTypeValue(StructType({ ik: type, k: StringType })), entries, asKeyQuery(query))
                 : findKeyInline(toEastTypeValue(type), entries.map(entry => entry.ik), asKeyQuery(query));
             return some({ found: found.count > 0, row: BigInt(found.row), count: BigInt(found.count) });
@@ -1403,4 +1414,130 @@ test("a narrowing's rows on a scoped page are placed as far as the record has pl
         f.pending(false);
         assert.deepEqual(f.controller.basePlace(f.narrowing(["C-1"])), some(all));
     }
+});
+
+test("position() returns some(null) for absent keys even when run.count === 1 or binary search lands adjacent", () => {
+    // Multi-row run (count > 1): press P-1, crew C-1 has multiple jobs sorted by key.
+    const multi = pressRuns([
+        { key: "J-010", press: "P-1", crew: "C-1" },
+        { key: "J-020", press: "P-1", crew: "C-1" },
+        { key: "J-030", press: "P-1", crew: "C-1" },
+    ], undefined);
+    const whereMulti = multi.narrowing(["C-1"], ["P-1"]);
+    const rowP1C1 = { press: "P-1", crew: "C-1" };
+    assert.deepEqual(multi.controller.position(whereMulti, "J-010", rowP1C1), some(0n));
+    assert.deepEqual(multi.controller.position(whereMulti, "J-020", rowP1C1), some(1n));
+    assert.deepEqual(multi.controller.position(whereMulti, "J-030", rowP1C1), some(2n));
+    // Absent keys sorting before, between, and after present entries must all return some(null), never some(low)!
+    assert.deepEqual(multi.controller.position(whereMulti, "J-001", rowP1C1), some(null), "absent key before run start");
+    assert.deepEqual(multi.controller.position(whereMulti, "J-015", rowP1C1), some(null), "absent key between entries");
+    assert.deepEqual(multi.controller.position(whereMulti, "J-025", rowP1C1), some(null), "absent key between later entries");
+    assert.deepEqual(multi.controller.position(whereMulti, "J-999", rowP1C1), some(null), "absent key after run end");
+    // Primary key lookup for a non-existent primary key when unfiltered:
+    assert.deepEqual(multi.controller.position(new Map(), "MISSING-PRIMARY-KEY", rowP1C1), some(null));
+
+    // Single-entry run (count === 1n): an absent key sharing that index key must return some(null), never some(0n)!
+    const oneRow = pressRuns([{ key: "J-005", press: "P-1", crew: "C-1" }], undefined);
+    const onlyWhere = oneRow.narrowing(["C-1"], ["P-1"]);
+    assert.deepEqual(oneRow.controller.position(onlyWhere, "J-005", rowP1C1), some(0n));
+    assert.deepEqual(oneRow.controller.position(onlyWhere, "J-001", rowP1C1), some(null), "count === 1n absent key before entry must not return some(0n)");
+    assert.deepEqual(oneRow.controller.position(onlyWhere, "J-999", rowP1C1), some(null), "count === 1n absent key after entry must return some(null)");
+});
+
+test("position() checks all fan-out runs in order and returns none if revision moves mid-search", () => {
+    const Row = StructType({ tags: SetType(StringType) });
+    const entries = [
+        { ik: '"a"', key: "K-1", row: some({ tags: new Set(["a"]) }) },
+        { ik: '"b"', key: "K-2", row: some({ tags: new Set(["a", "b"]) }) },
+    ];
+    let rev = "R1";
+    let moveOnPage = false;
+    const binding: RecordSliceBinding = {
+        id: "fanout", recordId: "fanout", defaultIndex: "by_tag",
+        revision: () => some(rev),
+        refresh: () => null,
+        total: () => some(BigInt(entries.length)),
+        entryKeys: (_index, _key, row) => [...(row as { tags: Set<string> }).tags].map(t => JSON.stringify(t)),
+        seek: (_index, query) => {
+            if (query.type === "key" && query.value === '"a"') return some({ found: true, row: 0n, count: 1n });
+            if (query.type === "key" && query.value === '"b"') return some({ found: true, row: 1n, count: 1n });
+            return some({ found: false, row: 0n, count: 0n });
+        },
+        page: (_index, offset, limit) => {
+            if (moveOnPage) { rev = "R2"; moveOnPage = false; }
+            return some(entries.slice(Number(offset), Number(offset + limit)).map(e => ({ ik: variant("by_tag", e.ik), key: e.key, row: e.row })));
+        },
+    };
+    const config = decodeBeast2For(Config)(encodeBeast2For(Config)({
+        fields: [{ fieldId: "tags", label: "Tags", kind: "string", optional: false, multiple: true, set: true, values: [], format: none }],
+        indexes: [{ name: "by_tag", fields: ["tags"], sets: new Set(["tags"]), structured: false, interval: none, area: none, series: none, summary: none, entries: false }],
+        range: none,
+        search: [],
+        presets: [],
+        scope: new Map(),
+    }));
+    let state: ValueTypeOf<RecordSliceStateType> = { where: new Map(), preset: none, resolution: none };
+    const controller = new RecordSliceController(binding, config, Row, () => state, (next) => { state = next; });
+    const tagRow = { tags: new Set(["a", "b"]) };
+    // Run 0 ("a") holds only K-1 (misses K-2), so position() must advance to run 1 ("b") and find K-2 at row 1!
+    assert.deepEqual(controller.position(new Map(), "K-2", tagRow), some(1n));
+    // On a fresh controller whose page is uncached, a revision move during page() must return none instead of mixing revisions.
+    const fresh = new RecordSliceController(binding, config, Row, () => state, (next) => { state = next; });
+    moveOnPage = true;
+    assert.deepEqual(fresh.position(new Map(), "K-1", { tags: new Set(["a"]) }), none);
+});
+
+test("containsAll() refreshes rowsAsked when held map changes and isolates entries across indexes on the same ids array", () => {
+    const Row = StructType({ a: StringType, b: StringType });
+    const encodeRow = encodeBeast2For(Row);
+    let rowsAllCalls = 0;
+    const storeRows = new Map<string, { a: string; b: string }>([
+        ["K-1", { a: "x", b: "y" }],
+    ]);
+    const binding: RecordSliceBinding = {
+        id: "multi", recordId: "multi", defaultIndex: "primary",
+        revision: () => some("R1"),
+        refresh: () => null,
+        total: () => some(1n),
+        entryKeys: (index, _key, row) => [JSON.stringify((row as { a: string; b: string })[index === "by_a" ? "a" : "b"])],
+        seek: () => some({ found: true, row: 0n, count: 1n }),
+        page: () => some([{ ik: variant("primary", "K-1"), key: "K-1", row: some(storeRows.get("K-1")!) }]),
+        rowsAll: (keys) => {
+            rowsAllCalls++;
+            return some(keys.map(k => { const r = storeRows.get(k as string); return r === undefined ? none : some(r); }));
+        },
+        withinAll: (index, _runs, asked) => some(asked.map(e => (index === "by_a" ? e.ik === '"x"' : e.ik === '"z"'))),
+    };
+    const plainIdx = { sets: new Set<string>(), structured: false, interval: none, area: none, series: none, summary: none, entries: false };
+    const config = decodeBeast2For(Config)(encodeBeast2For(Config)({
+        fields: [
+            { fieldId: "a", label: "A", kind: "string", optional: false, multiple: true, set: false, values: [], format: none },
+            { fieldId: "b", label: "B", kind: "string", optional: false, multiple: true, set: false, values: [], format: none },
+        ],
+        indexes: [
+            { name: "by_a", fields: ["a"], ...plainIdx },
+            { name: "by_b", fields: ["b"], ...plainIdx },
+        ],
+        range: none,
+        search: [],
+        presets: [],
+        scope: new Map(),
+    }));
+    let state: ValueTypeOf<RecordSliceStateType> = { where: new Map(), preset: none, resolution: none };
+    const controller = new RecordSliceController(binding, config, Row, () => state, (next) => { state = next; });
+    const ids = ["K-1"];
+    const whereA = new Map([["a", values('"x"')]]);
+    const whereB = new Map([["b", values('"z"')]]);
+
+    // Query same `ids` array across two different indexes without ping-pong refetching.
+    assert.deepEqual(controller.containsAll(whereA, ids, undefined), some(new Map([["K-1", true]])));
+    assert.deepEqual(controller.containsAll(whereB, ids, undefined), some(new Map([["K-1", false]])));
+    const callsAfterBoth = rowsAllCalls;
+    assert.deepEqual(controller.containsAll(whereA, ids, undefined), some(new Map([["K-1", true]])));
+    assert.deepEqual(controller.containsAll(whereB, ids, undefined), some(new Map([["K-1", false]])));
+    assert.equal(rowsAllCalls, callsAfterBoth, "per-index cache avoids ping-pong refetching on same ids array");
+
+    // Passing a new `held` map with updated row bytes must invalidate the cached entry instead of returning stale membership!
+    const heldUpdated = new Map([["K-1", encodeRow({ a: "x", b: "z" })]]);
+    assert.deepEqual(controller.containsAll(whereB, ids, heldUpdated), some(new Map([["K-1", true]])));
 });

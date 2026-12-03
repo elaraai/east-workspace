@@ -1982,8 +1982,8 @@ describe("PagedRuntime — which entries a narrowing's runs hold, kept for each 
         assert.deepEqual(runtime.held(source), { answers: READ, kept: READ, batches: 1 });
         assert.deepEqual(runtime.withinAll(source, LATE, first.keys), some(first.within));
         assert.deepEqual(runtime.held(source), { answers: READ, kept: 0, batches: 0 });
-        assert.deepEqual(asked().map((request) => request.query.get("hash")), [...Array.from({ length: 10 }, () => R1), R2, R2],
-            "four batches and the dropped one at the old revision — its second request refused there — and one at the new");
+        assert.deepEqual(asked().map((request) => request.query.get("hash")), [...Array.from({ length: 9 }, () => R1), R2, R2],
+            "four batches and only the in-flight first request of the dropped batch at the old revision (aborted before sending its second), then one at the new");
     });
 
     test("the answers a revision holds stay within the cap as the viewer tries narrowing after narrowing, the least recently read narrowing's going first", async () => {

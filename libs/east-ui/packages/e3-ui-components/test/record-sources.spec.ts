@@ -256,6 +256,30 @@ test("a page whose scope's values change, and change back, under one key, reads 
     here.runtime.clear();
 });
 
+test("bindings cache refreshes LRU recency so active slices survive > 64 scoped binds, and never reuses stale controllers after runtime teardown", async () => {
+    const here = host();
+    const open = East.compile(page, here.implementations);
+    const north = open("North");
+    assert.equal((await h.ready(() => recordSlicePlace(north))).total, 2n);
+
+    // Create 70 additional distinct scoped slices (> 64 cache cap), touching `north` mid-way so LRU keeps it resident.
+    for (let i = 0; i < 70; i++) {
+        open(`Zone-${i}`);
+        if (i === 35) assert.equal((await h.ready(() => recordSlicePlace(north))).total, 2n);
+    }
+    // `north` was touched at i=35 (only 34 newer entries after it), so true LRU keeps it alive instead of throwing!
+    assert.equal((await h.ready(() => recordSlicePlace(north))).total, 2n);
+
+    // Tear down the paged runtime and re-initialize on the SAME UIStore: binding again must build a fresh controller
+    // bound to the new source handle rather than reusing the dead controller.
+    here.runtime.clear();
+    here.runtime.initialize(createDefaultPagedApi(h.e3.apiUrl, h.e3.repo, h.options, h.cache().cache), h.workspace);
+    const fresh = open("North");
+    assert.notEqual(fresh.source, north.source, "new runtime builds a fresh indexed source handle");
+    assert.equal((await h.ready(() => recordSlicePlace(fresh))).total, 2n);
+    here.runtime.clear();
+});
+
 test("refusals name the fix", () => {
     const source = Data.bindPaged(bays, { indexes: ["yard_bays_by_area"] });
     assert.throws(() => Slice.bindRecords("bad", {} as never), /at least one source/);

@@ -81,7 +81,7 @@ import {
     RecordSliceTileType, type RecordSliceChoiceType, type RecordSliceIndexType, type RecordSliceOrderType, type RecordSliceTilingType,
     type RecordSliceTotalsType,
 } from "./record-types.js";
-import { MAX_RECORD_SLICE_RUNS, recordPrefixesExtended } from "./record-plan.js";
+import { MAX_RECORD_SLICE_RUNS, recordPathWhere, recordPrefixesExtended } from "./record-plan.js";
 
 type Choice = ValueTypeOf<RecordSliceChoiceType>;
 type Index = ValueTypeOf<RecordSliceIndexType>;
@@ -382,11 +382,12 @@ export function tileIndexServes(index: Index, where: ReadonlyMap<string, Choice>
  */
 export function tileIndexFor(indexes: readonly Index[], where: ReadonlyMap<string, Choice>, which: "series" | "summary",
     accept: (tile: RecordTile) => boolean = () => true): Index | undefined {
+    const narrowing = recordPathWhere(indexes, where);
     let best: Index | undefined;
     for (const index of indexes) {
         // A summary by key: the record's totals are no resource's (#1732).
         const tiling = which === "series" ? (index.series.type === "some" ? index.series.value : undefined) : keyedTiling(index);
-        if (tiling === undefined || !accept(tiling.tile.type) || !tileIndexServes(index, where)) continue;
+        if (tiling === undefined || !accept(tiling.tile.type) || !tileIndexServes(index, narrowing)) continue;
         if (best === undefined || index.fields.length > best.fields.length) best = index;
     }
     return best;
@@ -518,9 +519,17 @@ function leadingValues(index: Index, where: ReadonlyMap<string, Choice>): string
     return prefixes;
 }
 
-/** The fields of a narrowing a cell's searches leave to the reader: all but the leading fields and a range of the start field. */
-function residualOf(index: Index, tiling: { readonly from: string }, where: ReadonlyMap<string, Choice>): string[] {
-    return [...where].filter(([field, choice]) => !index.fields.includes(field) && !(field === tiling.from && choice.type === "range"))
+/** The fields of a narrowing a cell's searches leave to the reader: all but the leading fields, a range of the start field, and weighing entries fields (#1522). */
+function residualOf(
+    index: Index,
+    tiling: { readonly from: string },
+    where: ReadonlyMap<string, Choice>,
+    weighing?: ReadonlySet<string>,
+): string[] {
+    return [...where].filter(([field, choice]) =>
+        !index.fields.includes(field)
+        && !(field === tiling.from && choice.type === "range")
+        && !(weighing?.has(field) ?? false))
         .map(([field]) => field);
 }
 
@@ -564,6 +573,7 @@ function seriesRun(index: Index, order: RecordOrder, run: TileRun): { readonly t
  * @param where - The narrowing
  * @param run - The level and its tiles ({@link levelRuns})
  * @param keys - The keys, as `.east` literals of the index's key field
+ * @param weighing - Optional set of weighing entries fields ignored as residual clauses
  * @returns The cell's searches, and the fields the reader asks of each event
  * @throws {Error} When the index is no series index, or one in time order; when
  *   the narrowing does not choose exact values of each of its leading fields
@@ -571,13 +581,14 @@ function seriesRun(index: Index, order: RecordOrder, run: TileRun): { readonly t
  *   {@link MAX_RECORD_SLICE_RUNS}, when the index files at no such level, or
  *   when the run's ends do not start tiles of its level
  */
-export function levelCellQueries(index: Index, where: ReadonlyMap<string, Choice>, run: TileRun, keys: readonly string[]): TileCellPlan {
+export function levelCellQueries(index: Index, where: ReadonlyMap<string, Choice>, run: TileRun, keys: readonly string[],
+    weighing?: ReadonlySet<string>): TileCellPlan {
     const { tiling, level } = seriesRun(index, "key", run);
     const from = printTile(run.from);
     const to = printTile(run.to);
     const queries = leadingValues(index, where).flatMap(prefix => keys.map(key =>
         variant("range", { from: [...prefix, key, level, from], to: [...prefix, key, level, to] })));
-    return { queries, residual: residualOf(index, tiling, where) };
+    return { queries, residual: residualOf(index, tiling, where, weighing) };
 }
 
 /**
@@ -595,17 +606,19 @@ export function levelCellQueries(index: Index, where: ReadonlyMap<string, Choice
  * @param run - The level and its tiles ({@link levelRuns})
  * @param first - The first of the cell's keys in the index's order, as a `.east` literal of its key field
  * @param last - The last of them
+ * @param weighing - Optional set of weighing entries fields ignored as residual clauses
  * @returns The cell's searches, a tile each in the run's order under each combination of the leading values, and the
  *   fields the reader asks of each event
  * @throws {Error} When the index is no series index, or one in key order; and as {@link levelCellQueries} does
  */
-export function inTimeCellQueries(index: Index, where: ReadonlyMap<string, Choice>, run: TileRun, first: string, last: string): TileCellPlan {
+export function inTimeCellQueries(index: Index, where: ReadonlyMap<string, Choice>, run: TileRun, first: string, last: string,
+    weighing?: ReadonlySet<string>): TileCellPlan {
     const { tiling, level } = seriesRun(index, "time", run);
     const tiles: string[] = [];
     for (let at = run.from; compareInstant(at, run.to) < 0; at = tileNext(run.level, at)) tiles.push(printTile(at));
     const queries = leadingValues(index, where).flatMap(prefix => tiles.map(tile =>
         variant("range", { from: [...prefix, level, tile, first], to: [...prefix, level, tile, last, PAST] })));
-    return { queries, residual: residualOf(index, tiling, where) };
+    return { queries, residual: residualOf(index, tiling, where, weighing) };
 }
 
 /**
@@ -679,10 +692,11 @@ function underFilled(index: Index, where: ReadonlyMap<string, Choice>, under: re
  */
 export function seriesIndexFor(indexes: readonly Index[], where: ReadonlyMap<string, Choice>, under: readonly RecordUnder[]):
     { readonly index: Index; readonly where: ReadonlyMap<string, Choice> } | undefined {
+    const narrowing = recordPathWhere(indexes, where);
     let best: { index: Index; where: ReadonlyMap<string, Choice> } | undefined;
     for (const index of indexes) {
         if (index.series.type !== "some") continue;
-        const filled = underFilled(index, where, under);
+        const filled = underFilled(index, narrowing, under);
         if (!tileIndexServes(index, filled)) continue;
         if (best === undefined || index.fields.length > best.index.fields.length) best = { index, where: filled };
     }
@@ -698,11 +712,12 @@ export function seriesIndexFor(indexes: readonly Index[], where: ReadonlyMap<str
  * @param where - The narrowing
  * @param run - Its tiles ({@link summaryRun})
  * @param keys - The keys, as `.east` literals of the index's key field
+ * @param weighing - Optional set of weighing entries fields ignored as residual clauses
  * @returns The cell's searches, and the fields the reader asks of each event
  * @throws {Error} As {@link levelCellQueries} does, for a summary index
  */
 export function summaryCellQueries(index: Index, where: ReadonlyMap<string, Choice>, run: { readonly from: Date; readonly to: Date },
-    keys: readonly string[]): TileCellPlan {
+    keys: readonly string[], weighing?: ReadonlySet<string>): TileCellPlan {
     if (index.summary.type !== "some") throw new Error(`A summary's cell reads a summary index, and '${index.name}' is none`);
     const tiling = keyedTiling(index);
     if (tiling === undefined) {
@@ -713,7 +728,7 @@ export function summaryCellQueries(index: Index, where: ReadonlyMap<string, Choi
     const to = printTile(run.to);
     const queries = leadingValues(index, where).flatMap(prefix => keys.map(key =>
         variant("range", { from: [...prefix, key, from], to: [...prefix, key, to] })));
-    return { queries, residual: residualOf(index, tiling, where) };
+    return { queries, residual: residualOf(index, tiling, where, weighing) };
 }
 
 /**
@@ -741,12 +756,14 @@ export function totalsRun(tile: RecordTile, from: Date, to: Date): { readonly fr
  * @param index - A summary index with no key ({@link totalsIndexFor})
  * @param where - The narrowing
  * @param run - Its tiles ({@link totalsRun})
+ * @param weighing - Optional set of weighing entries fields ignored as residual clauses
  * @returns The cell's searches, and the fields of the narrowing its totals do not answer: none, for totals that serve it
  * @throws {Error} When the index keeps no record's totals; when the narrowing does not choose exact values of each of
  *   its leading fields (one of a Set's), or the combinations of them pass {@link MAX_RECORD_SLICE_RUNS}; or when the
  *   run's ends do not start tiles of its tile
  */
-export function totalsCellQueries(index: Index, where: ReadonlyMap<string, Choice>, run: { readonly from: Date; readonly to: Date }): TileCellPlan {
+export function totalsCellQueries(index: Index, where: ReadonlyMap<string, Choice>, run: { readonly from: Date; readonly to: Date },
+    weighing?: ReadonlySet<string>): TileCellPlan {
     const totals = totalsOf(index);
     if (totals === undefined) {
         throw new Error(keyedTiling(index) !== undefined
@@ -757,7 +774,7 @@ export function totalsCellQueries(index: Index, where: ReadonlyMap<string, Choic
     const from = printTile(run.from);
     const to = printTile(run.to);
     const queries = leadingValues(index, where).map(prefix => variant("range", { from: [...prefix, from], to: [...prefix, to] }));
-    return { queries, residual: residualOf(index, totals, where) };
+    return { queries, residual: residualOf(index, totals, where, weighing) };
 }
 
 /**
@@ -777,11 +794,12 @@ export function totalsCellQueries(index: Index, where: ReadonlyMap<string, Choic
  * @returns The index, or `undefined` when none at the tile serves the narrowing
  */
 export function totalsIndexFor(indexes: readonly Index[], where: ReadonlyMap<string, Choice>, tile: RecordTile): Index | undefined {
+    const narrowing = recordPathWhere(indexes, where);
     let best: Index | undefined;
     for (const index of indexes) {
         const totals = totalsOf(index);
-        if (totals === undefined || totals.tile.type !== tile || !leadingChosen(index, where) || residualOf(index, totals, where).length > 0) continue;
-        if (!combinationsFit(index, where)) continue;
+        if (totals === undefined || totals.tile.type !== tile || !leadingChosen(index, narrowing) || residualOf(index, totals, narrowing).length > 0) continue;
+        if (!combinationsFit(index, narrowing)) continue;
         if (best === undefined || index.fields.length > best.fields.length) best = index;
     }
     return best;
