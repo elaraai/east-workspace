@@ -579,5 +579,103 @@ describe('planStoreReducer (#610)', () => {
             expect(out.ui.focus).toEqual({ kind: "expand", key: "r2" });
             expect(out.ui.grain).toBe("group");
         });
+
+        it('omitting collapse keeps standing, overrides and collapsed untouched while passing an empty map clears standing (#1901)', () => {
+            let s = store0();
+            s = event(s, { t: "groups.set", keys: ["g1", "g2"], collapsed: true });
+            expect([s.standing, s.overrides.size]).toEqual([true, 0]);
+            const kept = act(s, { t: "external", selected: "r1", charts: new Set(["c1"]) });
+            expect(kept.standing).toBe(true);
+            expect(kept.ui.selected).toBe("r1");
+            expect(kept.ui.collapsed.has("g1")).toBe(true);
+            expect(kept.ui.collapsed.has("g2")).toBe(true);
+            // Passing an explicit empty map replaces folds and clears standing, returning rows to their declarations.
+            const cleared = act(kept, external("r1", [], ["c1"]));
+            expect(cleared.standing).toBeUndefined();
+            expect(cleared.ui.collapsed.has("g1")).toBe(true);   // g1 declared collapsed
+            expect(cleared.ui.collapsed.has("g2")).toBe(false);  // g2 not declared collapsed
+        });
+    });
+
+    describe('standing folds keep overrides minimal (#1901)', () => {
+        it('bulk folds leave standing and empty overrides regardless of how many parents exist', () => {
+            const parents = Array.from({ length: 500 }, (_u, i) => `h${i}`);
+            const depths = new Map(parents.map((k, i) => [k, i % 3] as const));
+            let s = initialPlanStore("resource", ["h0"]);
+            // Prior hand toggles are replaced when a bulk fold runs.
+            s = event(s, { t: "group.toggle", key: "h0" });
+            s = event(s, { t: "group.toggle", key: "h1" });
+            expect(s.overrides.size).toBe(2);
+
+            s = event(s, { t: "groups.set", keys: parents, collapsed: true });
+            expect(s.standing).toBe(true);
+            expect(s.overrides.size).toBe(0);
+            expect(s.ui.collapsed.size).toBe(500);
+
+            s = event(s, { t: "groups.levels", keys: parents, depths, open: 2 });
+            expect(s.standing).toBe(2);
+            expect(s.overrides.size).toBe(0);
+            expect(s.ui.collapsed.has("h0")).toBe(false); // depth 0 < 2
+            expect(s.ui.collapsed.has("h1")).toBe(false); // depth 1 < 2
+            expect(s.ui.collapsed.has("h2")).toBe(true);  // depth 2 >= 2
+
+            s = event(s, { t: "groups.set", keys: parents, collapsed: false });
+            expect(s.standing).toBe(false);
+            expect(s.overrides.size).toBe(0);
+            expect(s.ui.collapsed.size).toBe(0);
+        });
+
+        it('toggling a row away from standing records 1 override and toggling it back removes it (boolean and numeric standing)', () => {
+            let s = initialPlanStore("resource", []);
+            // Boolean standing: Collapse all (true).
+            s = event(s, { t: "groups.set", keys: ["h1", "h2"], collapsed: true });
+            s = event(s, { t: "group.toggle", key: "h1" });
+            expect([...s.overrides]).toEqual([["h1", false]]);
+            s = event(s, { t: "group.toggle", key: "h1" });
+            expect(s.overrides.size).toBe(0);
+
+            // Boolean standing: Expand all (false).
+            s = event(s, { t: "groups.set", keys: ["h1", "h2"], collapsed: false });
+            s = event(s, { t: "group.toggle", key: "h2" });
+            expect([...s.overrides]).toEqual([["h2", true]]);
+            s = event(s, { t: "group.toggle", key: "h2" });
+            expect(s.overrides.size).toBe(0);
+
+            // Numeric standing: 2 levels open (depth 0,1 open; depth 2 folded).
+            const depths = new Map([["h1", 0], ["l1", 1], ["p1", 2]]);
+            s = event(s, { t: "groups.levels", keys: ["h1", "l1", "p1"], depths, open: 2 });
+            expect(s.overrides.size).toBe(0);
+            // Fold l1 (depth 1 -> differs from open) then reopen it -> override removed.
+            s = event(s, { t: "group.toggle", key: "l1", depth: 1 });
+            expect([...s.overrides]).toEqual([["l1", true]]);
+            s = event(s, { t: "group.toggle", key: "l1", depth: 1 });
+            expect(s.overrides.size).toBe(0);
+            // Open p1 (depth 2 -> differs from folded) then refold it -> override removed.
+            s = event(s, { t: "group.toggle", key: "p1", depth: 2 });
+            expect([...s.overrides]).toEqual([["p1", false]]);
+            s = event(s, { t: "group.toggle", key: "p1", depth: 2 });
+            expect(s.overrides.size).toBe(0);
+            // Without depth passed, numeric standing safely retains the override.
+            s = event(s, { t: "group.toggle", key: "p1" });
+            expect([...s.overrides]).toEqual([["p1", false]]);
+            s = event(s, { t: "group.toggle", key: "p1" });
+            expect([...s.overrides]).toEqual([["p1", true]]);
+        });
+
+        it('groups.levels prunes evicted keys outside its named keys from collapsed so stale folds do not linger', () => {
+            let s = initialPlanStore("resource", []);
+            s = event(s, { t: "groups.set", keys: ["h1"], collapsed: true });
+            s = act(s, { t: "seed", declaredCollapsed: keys(), parents: ["evicted-h2"] });
+            expect(s.ui.collapsed.has("evicted-h2")).toBe(true);
+            // Level 1 over resident h1 drops evicted-h2 from collapsed; it will take its depth rule when its window lands.
+            s = event(s, { t: "groups.levels", keys: ["h1", "l1"], depths: new Map([["h1", 0], ["l1", 1]]), open: 1 });
+            expect(s.ui.collapsed.has("evicted-h2")).toBe(false);
+            expect(s.ui.collapsed.has("h1")).toBe(false);
+            expect(s.ui.collapsed.has("l1")).toBe(true);
+            // When evicted-h2 lands at depth 0 it stays open; an evicted press at depth 2 lands folded.
+            s = act(s, { t: "seed", declaredCollapsed: keys(), parents: ["evicted-h2", "evicted-p2"], depths: new Map([["evicted-h2", 0], ["evicted-p2", 2]]) });
+            expect(s.ui.collapsed.has("evicted-h2")).toBe(false);
+            expect(s.ui.collapsed.has("evicted-p2")).toBe(true);
+        });
     });
 });

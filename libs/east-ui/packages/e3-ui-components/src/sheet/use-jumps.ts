@@ -183,13 +183,16 @@ export function useSheetJumps(value: SheetRootValue, sheetDecode: SheetDecode, s
         // Left out by its author (#1889), it seeks nothing: no box at any width, and nothing of it read or asked of e3 —
         // Go to issue still seeks where its key is, below.
         name: "Sheet", resetKey: pagedSnapshotKey(snapshot), sources: searchRecords ? sources : NO_SOURCES,
-        // A line names its row by its key, and a row the narrowing hides by the filters that hide it, in the sheet's words.
-        line: ({ item, hidden }) => ({
-            text: item.id,
-            label: hidden === undefined ? item.id : hiddenLine(hidden, words, {
-                hiddenByFilters: () => words.m.keySearchHidden({ key: item.id }), hiddenBy: (p) => words.m.keySearchHiddenBy({ key: item.id, ...p }),
-            }),
-        }),
+        // A line names its row by its human-formatted key (#1903), and a row the narrowing hides by the filters that hide it, in the sheet's words.
+        line: ({ item, hidden }) => {
+            const shown = keys.labelOfText(item.id);
+            return {
+                text: keys.complex ? shown : item.id,
+                label: hidden === undefined ? shown : hiddenLine(hidden, words, {
+                    hiddenByFilters: () => words.m.keySearchHidden({ key: shown }), hiddenBy: (p) => words.m.keySearchHiddenBy({ key: shown, ...p }),
+                }),
+            };
+        },
         // A row the box listed as hidden by the narrowing: the filters hiding it cleared — those e3 named — and the row
         // gone to there, never a jump under the narrowing that hides it (the hidden pick).
         onPick: ({ item, hidden }) => {

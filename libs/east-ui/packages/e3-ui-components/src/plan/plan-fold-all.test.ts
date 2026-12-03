@@ -9,10 +9,10 @@ import { none, some, variant } from "@elaraai/east";
 import { createPlanController } from "./controller/index.js";
 import { initialPlanStore, planStoreReducer, type PlanAction, type PlanStore } from "./plan-state.js";
 import { GROUP_H, ROW_H, restUi, skeletonHeight, type PlanRootValue, type PlanWireRow, type RowHeightFacts, type WindowSkeleton } from "./model.js";
-import { persistedOf } from "./persisted.js";
+import { persistedOf, type PlanPersisted } from "./persisted.js";
 import { blocksSource, oneBlock, rowId, rowKey } from "./plan.test-utils.js";
 
-test("bulk folds include nested parents, retain selection, and survive reconciliation and page eviction", () => {
+test("bulk folds include nested parents, retain selection, leave standing with empty overrides, and survive reconciliation and page eviction (#1901)", () => {
     const keys = ["hall-a", "press-a1", "hall-b"];
     let store = initialPlanStore("group", ["hall-b"]);
     store = { ...store, ui: { ...store.ui, selected: "press-a1", elements: ["job-1"], chartsExpanded: new Set(["sheets"]) } };
@@ -20,15 +20,18 @@ test("bulk folds include nested parents, retain selection, and survive reconcili
         store = planStoreReducer(store, { t: "event", e: { t: "groups.set", keys, collapsed } }).store;
         expect(store.ui.grain).toBe("resource");
         expect(keys.map(key => store.ui.collapsed.has(key))).toEqual(keys.map(() => collapsed));
-        expect(keys.map(key => store.overrides.get(key))).toEqual(keys.map(() => collapsed));
+        expect(store.standing).toBe(collapsed);
+        expect(store.overrides.size).toBe(0);
         expect(store.ui.selected).toBe("press-a1");
         expect(store.ui.elements).toEqual(["job-1"]);
         expect([...store.ui.chartsExpanded]).toEqual(["sheets"]);
         store = planStoreReducer(store, { t: "reconcile", complete: false, alive: new Set(["hall-b"]),
-            declaredCollapsed: new Set(["hall-b"]), declaredGrain: "group" }).store;
-        expect(keys.map(key => store.overrides.get(key))).toEqual(keys.map(() => collapsed));
+            declaredCollapsed: new Set(["hall-b"]), declaredGrain: "group", parents: ["hall-b"] }).store;
+        expect(store.standing).toBe(collapsed);
+        expect(store.overrides.size).toBe(0);
+        expect(store.ui.collapsed.has("hall-b")).toBe(collapsed);
     }
-    const restored = initialPlanStore("resource", keys, { collapse: store.overrides, charts: store.ui.chartsExpanded });
+    const restored = initialPlanStore("resource", keys, { collapse: store.overrides, charts: store.ui.chartsExpanded, standing: store.standing });
     expect([...restored.ui.collapsed]).toEqual([]);
 });
 
@@ -84,7 +87,7 @@ test("a host's folds replace what stands; a write that leaves them leaves every 
     s.act({ t: "event", e: { t: "groups.set", keys: ["hall-a"], collapsed: true } });
     s.act({ t: "seed", declaredCollapsed: new Set(), parents: ["hall-b"] });
     // The host selects a row and leaves the folds: the hall folded by what stands stays folded, and it still stands.
-    s.act({ t: "external", selected: "press-a1", collapse: s.store.overrides, charts: new Set() });
+    s.act({ t: "external", selected: "press-a1", charts: new Set() });
     expect(s.folded("hall-a", "hall-b")).toEqual([true, true]);
     expect(s.store.standing).toBe(true);
     // The host clears every fold: what stood goes, and the rows fall back to what they declare.
@@ -210,4 +213,63 @@ test("allGroupsFolded is true only when every visible and offscreen parent is fo
     withEvictedOpen.setGroupsCollapsed(false);
     withEvictedOpen.dispatch({ t: "group.toggle", key: rowKey("h1") });
     expect(withEvictedOpen.allGroupsFolded()).toBe(false);
+});
+
+test("saved state after bulk folds stays a few hundred bytes and does not grow with rows held (#1901)", () => {
+    const gutter = (label: string) => ({ label, id: false, sub: none, value: none, meta: none, stacked: false, swatches: [] });
+    const row = (key: string, parent?: string): PlanWireRow => ({
+        id: rowId(key),
+        parent: parent === undefined ? none : some(rowId(parent)),
+        gutter: gutter(key),
+        kind: parent === undefined
+            ? variant("group", { summary: none })
+            : variant("span", { runs: [], decisions: [], ports: [], rollup: none }),
+        collapsed: false,
+        pinned: false, height: none, status: none, expand: none,
+    } as unknown as PlanWireRow);
+    const makeTree = (halls: number): PlanWireRow[] => {
+        const out: PlanWireRow[] = [];
+        for (let h = 0; h < halls; h++) {
+            out.push(row(`h${h}`));
+            out.push(row(`l${h}`, `h${h}`));
+            out.push(row(`p${h}`, `l${h}`));
+            out.push(row(`s${h}`, `p${h}`));
+        }
+        return out;
+    };
+    const rootOf = (rows: PlanWireRow[]): PlanRootValue => ({
+        rows: variant("inline", oneBlock(rows)),
+        links: [],
+        axis: variant("number", { window: some({ min: 0, max: 10 }), step: 1, format: none }),
+        grain: none, popover: none, hover: none, expandRender: none, pick: none, slice: none, nested: none,
+        footer: [], id: none, sources: [], editing: none, canDrop: none, onSelect: none, onElementClick: none,
+        onGroupToggle: none, onGrainChange: none, ui: none, style: none,
+    } as unknown as PlanRootValue);
+
+    const measure = (halls: number) => {
+        const writes: PlanPersisted[] = [];
+        const root = rootOf(makeTree(halls));
+        const ctrl = createPlanController({ grain: "resource", collapsed: [], persist: (p) => writes.push(p) });
+        ctrl.setValue(root, root);
+        ctrl.setGroupsCollapsed(true);
+        ctrl.setOpenLevels(1);
+        ctrl.setOpenLevels(2);
+        ctrl.setGroupsCollapsed(false);
+        ctrl.setGroupsCollapsed(true);
+        const latest = writes.at(-1)!;
+        expect(latest.collapse).toEqual([]);
+        expect(latest.standing).toBe(true);
+        expect(ctrl.folds().overrides.size).toBe(0);
+        // One hand toggle adds 1 override; toggling it back removes it again.
+        ctrl.dispatch({ t: "group.toggle", key: rowKey("h0") });
+        expect(writes.at(-1)!.collapse).toEqual([[rowKey("h0"), false]]);
+        ctrl.dispatch({ t: "group.toggle", key: rowKey("h0") });
+        expect(writes.at(-1)!.collapse).toEqual([]);
+        return JSON.stringify(writes.at(-1)!).length;
+    };
+
+    const smallBytes = measure(5);
+    const largeBytes = measure(500);
+    expect(largeBytes).toBe(smallBytes);
+    expect(largeBytes).toBeLessThan(200);
 });

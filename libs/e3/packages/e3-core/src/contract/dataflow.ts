@@ -16,7 +16,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DictType, East, IntegerType, SortedMap, compareFor, decodeBeast2For, equalFor, none, printFor, some, variant } from '@elaraai/east';
+import { ArrayType, DictType, East, IntegerType, SortedMap, compareFor, decodeBeast2For, equalFor, none, printFor, some, variant } from '@elaraai/east';
 import e3 from '@elaraai/e3';
 import { DataflowForceType, PackageObjectType, dataflowForce } from '@elaraai/e3-types';
 import { LocalOrchestrator } from '../execution/local-orchestrator.js';
@@ -630,6 +630,56 @@ export function dataflowTests(setup: BackendSetup): void {
       const ended = await stateStore.read(repo, 'ws', handle.id);
       assert.equal(ended?.status, 'failed');
       assert.equal(ended?.tasks.get('total')?.status, 'pending', 'the task can run again');
+    });
+
+    it('runs an e3.forEach split task per item, coalescing duplicates, and handles a 0-item input directly', async (t) => {
+      const context = await setup(t);
+      const { storage, repo } = context;
+      const seeds = e3.input('seeds', ArrayType(IntegerType), variant('value', [1n, 2n, 1n]));
+      const scored = e3.streamTask('scored', {
+        inputs: [e3.forEach(seeds)],
+        output: e3.output.fold(IntegerType, { zero: 0n, combine: (_$, a, b) => a.add(b) }),
+      }, ($, seed, emit) => {
+        $(emit(seed.multiply(10n)));
+      });
+      const report = e3.task('report', [scored.output], East.function([IntegerType], IntegerType, ($, x) => x.add(1n)));
+      const zip = join(scratch(t), 'foreach.zip');
+      await e3.export(e3.package('foreach', '1.0.0', seeds, scored, report), zip);
+      await packageImport(storage, repo, zip);
+      await workspaceCreate(storage, repo, 'ws');
+      await workspaceDeploy(storage, repo, 'ws', 'foreach', '1.0.0');
+      const deployed = decodeBeast2For(PackageObjectType)(await storage.objects.read(repo, (await workspaceGetPackage(storage, repo, 'ws')).hash));
+      const scoredHash = deployed.tasks.get('scored')!;
+      const reportHash = deployed.tasks.get('report')!;
+
+      const runner = new MockTaskRunner();
+      runner.setUnitResult(scoredHash, (unit) => ({
+        state: 'success',
+        cached: false,
+        outputHash: unit.merge === null ? `item-${unit.inputs[0]}` : 'folded-out',
+      }));
+      runner.setResult(reportHash, (inputs) => ({ state: 'success', cached: false, outputHash: `report-${inputs[0]}` }));
+
+      const orchestrator = new LocalOrchestrator(stateStoreOf(context));
+      const run1 = await orchestrator.wait(await orchestrator.start(storage, repo, 'ws', { runner }));
+      assert.equal(run1.success, true);
+      // 2 distinct items (1n coalesced) + 1 combine merge unit = 3 unit calls.
+      const itemCalls = runner.getUnitCalls().filter((call) => call.unit.merge === null);
+      const mergeCalls = runner.getUnitCalls().filter((call) => call.unit.merge !== null);
+      assert.equal(itemCalls.length, 2, 'duplicate array element coalesced onto one unit call');
+      assert.equal(mergeCalls.length, 1, 'fold merge unit combines all 3 item outputs');
+      assert.equal(mergeCalls[0]!.unit.merge!.parts.length, 3, 'merge receives all 3 outputs in order');
+      assert.equal(mergeCalls[0]!.unit.merge!.parts[0], mergeCalls[0]!.unit.merge!.parts[2], 'duplicate positions share output');
+      const out1 = await storage.datasets.read(repo, 'ws', 'tasks/report/output');
+      assert.ok(out1?.type === 'value' && out1.value.hash === 'report-folded-out');
+
+      // Empty array: 0-item forEach resolves directly to fold.zero without running any unit.
+      await workspaceSetDataset(storage, repo, 'ws', inputPath('seeds'), [], ArrayType(IntegerType));
+      runner.clearCalls();
+      const run2 = await orchestrator.wait(await orchestrator.start(storage, repo, 'ws', { runner }));
+      assert.equal(run2.success, true);
+      assert.deepEqual(runner.getUnitCalls(), [], '0-item forEach runs no units');
+      assert.equal(runner.getCalls().length, 1, 'downstream report still runs over fold.zero');
     });
   });
 }

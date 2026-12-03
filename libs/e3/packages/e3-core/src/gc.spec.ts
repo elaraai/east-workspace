@@ -974,7 +974,7 @@ describe('gc', () => {
       kind: TASK_OBJECT_KIND,
       body: variant('east', { program: PROGRAM }),
       runner: variant('east_node', { platforms: ['@elaraai/east-node-std'], decode: variant('lazy', null) }),
-      inputs: [{ path: [variant('field', 'x')], index: none, partition: some({ by: ['k'] }) }],
+      inputs: [{ path: [variant('field', 'x')], index: none, partition: some(variant('cut', { by: ['k'] })) }],
       output: { path: [variant('field', 'y')], kind: variant('fold', { zero: ZERO, combine: COMBINE }) },
       role: variant('data', null),
       environment: some(ENV),

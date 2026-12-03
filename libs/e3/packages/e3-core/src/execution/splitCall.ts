@@ -358,7 +358,11 @@ export async function splitCallPrepare(
       kind: TASK_OBJECT_KIND,
       body: variant('east', { program }),
       runner: request.runner,
-      inputs: request.args.map(({ partition }) => ({ path: [], index: none, partition })),
+      inputs: request.args.map(({ partition }) => ({
+        path: [],
+        index: none,
+        partition: partition.type === 'some' ? some(variant('cut', partition.value)) : none,
+      })),
       output: { path: [], kind },
       role: variant('data', null),
       environment: none,

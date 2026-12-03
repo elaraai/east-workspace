@@ -32,6 +32,19 @@
  * carries empty, `checkPlanNested`) — so a window made under the same of them
  * holds the same rows, in the same places, each with the same rows beneath it.
  *
+ * # A window made under the page's folds (#1847)
+ *
+ * Over lean rows whose series make their rows by one walk, a window holds the
+ * rows that show and the rows directly beneath them (the seam's `lazy`): a row
+ * beneath a row that does not show is not made. So a path the reader says
+ * moved may stand at no row the window holds — the row was read, its parent
+ * was folded, and it is read no more. Such a window takes the move at the rows
+ * it holds above that path, each made from its own entry, whose value holds
+ * every entry beneath it; and nothing where it holds none of them. A fold
+ * opened makes the rows beneath it again entry by entry ({@link nestedGrafted}):
+ * each entry's rows are put where its old rows stood, every other entry's the
+ * very objects they were.
+ *
  * @packageDocumentation
  */
 
@@ -58,6 +71,17 @@ export interface PlanNestedMoved {
 
 /** Nothing moved. */
 export const NOTHING_MOVED: PlanNestedMoved = { at: new Map(), under: new Map(), series: new Set() };
+
+/**
+ * Whether a move moved nothing: no path, no subtree and no series — what a window kept takes as it is, whatever it holds
+ * (#1847), so its rows' index need not be worked out for it.
+ *
+ * @param moved - The move
+ * @returns Whether it moved nothing
+ */
+export function movedNothing(moved: PlanNestedMoved): boolean {
+    return moved.at.size === 0 && moved.under.size === 0 && moved.series.size === 0;
+}
 
 const stringEqual = equalFor(StringType);
 const printPath = printFor(ArrayType(StringType));
@@ -231,19 +255,27 @@ export type PlanNestedRefillPlan =
         readonly count: number;
     };
 
+/** A window kept as it is: what a move that moved nothing makes of any window ({@link movedNothing}). */
+export const KEPT_AS_IT_IS: PlanNestedRefillPlan = { kind: "kept" };
+
 /**
  * What a window kept takes of a move (#1438, see the module docs): the rows at
  * each moved path it holds, at every path above them, and beneath each path
  * whose subtree moved, and each row of a series all of whose rows moved — or
- * nothing, where it holds none; a whole build where it
+ * nothing, where it holds none or nothing moved; a whole build where it
  * holds a row no refill names, or where a moved path is of an entry it holds
  * and it holds no row there (which the rows it was made with did not say).
+ * A window made under the page's folds (`lazy`, #1847) holds no row beneath a
+ * row that does not show: a moved path it holds no row at moves the rows it
+ * holds at the paths above it, and nothing where it holds none of them.
  *
  * @param index - The kept window's index
  * @param moved - What moved since it was made
+ * @param lazy - Whether the window was made under the page's folds, by the seam's `lazy`; else by its `rows`, every row
  * @returns What it takes
  */
-export function nestedRefillPlan(index: PlanNestedWindowIndex, moved: PlanNestedMoved): PlanNestedRefillPlan {
+export function nestedRefillPlan(index: PlanNestedWindowIndex, moved: PlanNestedMoved, lazy = false): PlanNestedRefillPlan {
+    if (movedNothing(moved)) return KEPT_AS_IT_IS;
     if (!index.named) return { kind: "whole" };
     // The paths whose rows are made again, by text.
     const targets = new Map<string, readonly string[]>();
@@ -252,8 +284,15 @@ export function nestedRefillPlan(index: PlanNestedWindowIndex, moved: PlanNested
         if (first === undefined) return false;
         // Another window's entry: none of its rows are this one's.
         if (!index.tops.has(printPath([first]))) return true;
-        if (!index.at.has(text)) return false;
-        targets.set(text, path);
+        if (!index.at.has(text)) {
+            if (!lazy) return false;
+            // A row not made, beneath one that does not show: the rows held above it, each made from its own entry.
+            for (let depth = path.length - 1; depth >= 1; depth--) {
+                const above = path.slice(0, depth);
+                const at = printPath(above);
+                if (index.at.has(at)) targets.set(at, above);
+            }
+        } else targets.set(text, path);
         if (beneath) for (const [t, p] of index.paths) if (p.length > path.length && startsWith(p, path)) targets.set(t, p);
         return true;
     };
@@ -361,4 +400,70 @@ export function nestedPatched(blocks: readonly PlanWireBlock[], index: PlanNeste
         return { ...block, rows: block.rows.map((row, r) => rows.get(r) ?? row) };
     });
     return { blocks: out, replaced };
+}
+
+/** The entry a row stands in: the first key of its path; `undefined` for a row that is no entry's. */
+export const entryOfRow = (row: PlanWireRow): string | undefined => (row.id.type === "entry" ? row.id.value.path[0] : undefined);
+/** An entry's row's place in its window, as {@link PlanNestedWindowIndex.parents} names one: its series' key and its path's text. */
+const nameOfRow = (row: PlanWireRow): string => (row.id.type === "entry" ? rowName(row.id.value.series, printPath(row.id.value.path)) : "");
+
+/**
+ * A window's blocks with some of its entries' rows made again (#1847, see the module docs): a fold opened or closed, or
+ * a path the page asks the walk to step through, makes the rows of the entries it stands in again, under the folds as
+ * they are now. In each block an entry's rows stand together, the entries in the index's order: the graft's rows of
+ * each entry are put where its old rows stood. A row made again that is the row it was, by East's equality, stays the
+ * very object it was, as {@link nestedPatched} keeps it, and every other entry's rows are the very objects they were.
+ *
+ * @param blocks - The window's blocks
+ * @param entries - The entries made again, each the first key of its rows' paths
+ * @param made - What the graft made: the window's blocks, in the same layout, holding those entries' rows alone
+ * @returns The blocks — a block a new object only where a row of it is, and the very array where none is; `undefined`
+ *   where the graft made another number of blocks, a row of an entry not asked for, or rows of an entry in a block that
+ *   held none of it, where their place is not known
+ */
+export function nestedGrafted(blocks: readonly PlanWireBlock[], entries: ReadonlySet<string>, made: readonly PlanWireBlock[]): readonly PlanWireBlock[] | undefined {
+    if (made.length !== blocks.length) return undefined;
+    const asked = (entry: string | undefined): entry is string => entry !== undefined && entries.has(entry);
+    let refused = false;
+    const out = blocks.map((block, b) => {
+        // The graft's rows of each entry, in the order it made them.
+        const fresh = new Map<string, PlanWireRow[]>();
+        for (const row of made[b]!.rows) {
+            const entry = entryOfRow(row);
+            if (!asked(entry)) { refused = true; return block; }
+            const mine = fresh.get(entry);
+            if (mine === undefined) fresh.set(entry, [row]);
+            else mine.push(row);
+        }
+        const rows: PlanWireRow[] = [];
+        const placed = new Set<string>();
+        for (let i = 0; i < block.rows.length;) {
+            const row = block.rows[i]!;
+            const entry = entryOfRow(row);
+            if (!asked(entry)) {
+                rows.push(row);
+                i += 1;
+                continue;
+            }
+            // The entry's old rows, together; an entry whose rows stand apart in a block is no window this lays out.
+            const old: PlanWireRow[] = [];
+            for (; i < block.rows.length; i++) {
+                const next = entryOfRow(block.rows[i]!);
+                if (next === undefined || !stringEqual(next, entry)) break;
+                old.push(block.rows[i]!);
+            }
+            if (placed.has(entry)) refused = true;
+            placed.add(entry);
+            const was = new Map(old.map((one) => [nameOfRow(one), one] as const));
+            for (const one of fresh.get(entry) ?? []) {
+                const before = was.get(nameOfRow(one));
+                rows.push(before !== undefined && rowEqual(before, one) ? before : one);
+            }
+        }
+        // Rows of an entry the block held none of: where they stand is not known.
+        for (const entry of fresh.keys()) if (!placed.has(entry)) refused = true;
+        return rows.length === block.rows.length && rows.every((one, r) => Object.is(one, block.rows[r])) ? block : { ...block, rows };
+    });
+    if (refused) return undefined;
+    return out.every((block, b) => Object.is(block, blocks[b])) ? blocks : out;
 }

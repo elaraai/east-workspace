@@ -28,15 +28,26 @@
  */
 
 import {
+  StructType,
   compareFor,
   decodeBeast2ElementsFor,
+  encodeBeast2For,
   fromEastTypeValue,
   isTypeValueEqual,
   printType,
   segmentKeyTypeOf,
+  toEastTypeValue,
   type EastTypeValue,
 } from '@elaraai/east';
-import { PIECE_SIZES, pieceSizesFor, type PieceSizes, type TaskInput } from '@elaraai/e3-types';
+import {
+  PIECE_SIZES,
+  SEGMENT_WRITE_BATCH,
+  encodeDatasetBlob,
+  isCollectionRoot,
+  pieceSizesFor,
+  type PieceSizes,
+  type TaskInput,
+} from '@elaraai/e3-types';
 import type { StorageBackend } from '../storage/interfaces.js';
 import { DatasetSegments } from '../dataset-open.js';
 import { storeCollection, type CollectionSource } from '../store-collection.js';
@@ -246,7 +257,12 @@ export async function planPieces(
   if (inputs.length !== inputHashes.length) {
     throw new Error(`the task reads ${inputs.length} inputs, and ${inputHashes.length} were given`);
   }
-  const marked = inputs.flatMap((input, index) => input.partition.type === 'some' ? [{ index, by: input.partition.value.by }] : []);
+  if (inputs.some((input) => input.partition.type === 'some' && input.partition.value.type === 'each')) {
+    throw new Error('an e3.forEach input is planned per item (planForEach), not cut into pieces');
+  }
+  const marked = inputs.flatMap((input, index) => input.partition.type === 'some' && input.partition.value.type === 'cut'
+    ? [{ index, by: input.partition.value.value.by }]
+    : []);
   if (marked.length === 0) throw new Error('no input is partitioned');
 
   // Every partitioned input's manifest says what it weighs, so each is opened —
@@ -412,4 +428,148 @@ export async function planPieces(
     pieces.push(piece);
   }
   return plan(pieces);
+}
+
+/**
+ * The most items an `e3.forEach` stream task may fan out over: protects against
+ * accidental per-row fan-out on large tables that belong on `e3.partition`.
+ */
+export const MAX_FOR_EACH_UNITS = 1_000;
+
+/** Max buffered encoded bytes before flushing a non-collection item write batch. */
+const FOR_EACH_WRITE_BATCH_BYTES = 8 * 1024 * 1024;
+
+/** The planned per-item units of an `e3.forEach` stream task. */
+export interface ForEachPlan {
+  /** Each item's input hashes, in order (Array index order; Set/Dict East key
+   *  order): an unmarked input as it is, and the marked input's unwrapped
+   *  element (`T` / `K`) or entry (`{ key: K, value: V }`). Empty when the
+   *  collection is empty. */
+  readonly items: string[][];
+  /** Position of the `e3.forEach` input in the task's inputs. */
+  readonly input: number;
+  /** What the marked collection weighs in the store, in bytes: its segments
+   *  and its manifest. */
+  readonly inputBytes: number;
+  /** The marked collection as the planning opened it. */
+  readonly opened: DatasetSegments;
+}
+
+/** Options for {@link planForEach}. */
+export interface PlanForEachOptions {
+  /** Stops the planning between items once aborted. */
+  readonly signal?: AbortSignal;
+  /** The most items allowed (default {@link MAX_FOR_EACH_UNITS}). */
+  readonly maxUnits?: number;
+}
+
+/**
+ * Plans the per-item units of an `e3.forEach` stream task, storing each
+ * unwrapped element (`Array<T>` → `T`, `Set<K>` → `K`) or entry
+ * (`Dict<K, V>` → `{ key: K, value: V }`) in the object store.
+ *
+ * @remarks
+ * Items whose unwrapped type is itself a collection (e.g. `Array<Array<Row>>`)
+ * are written through {@link encodeDatasetBlob} as segmented manifests so large
+ * inner collections stay bounded in memory. Non-collection items are encoded
+ * and written in bounded batches via `writeMany`.
+ *
+ * Planning checks its signal between items: once it has aborted, no further
+ * item is stored, and the plan throws.
+ *
+ * @param storage - Storage backend
+ * @param repo - Repository identifier
+ * @param inputs - The task's inputs, as its task object lists them
+ * @param inputHashes - The input hashes, in the same order
+ * @param options - Optional abort signal and unit cap
+ * @returns The planned per-item unit input lists and input metadata
+ * @throws {Error} When no input is marked `each`, more than one is marked
+ *   `each`, `each` is combined with `cut`, the marked input is not a stored
+ *   collection, or its element count exceeds the cap.
+ * @throws The signal's reason, once it has aborted.
+ */
+export async function planForEach(
+  storage: StorageBackend,
+  repo: string,
+  inputs: readonly TaskInput[],
+  inputHashes: readonly string[],
+  options: PlanForEachOptions = {},
+): Promise<ForEachPlan> {
+  if (inputs.length !== inputHashes.length) {
+    throw new Error(`the task reads ${inputs.length} inputs, and ${inputHashes.length} were given`);
+  }
+  const eachIndices = inputs.flatMap((input, index) => input.partition.type === 'some' && input.partition.value.type === 'each' ? [index] : []);
+  if (eachIndices.length === 0) throw new Error('no input is marked with e3.forEach');
+  if (eachIndices.length > 1) {
+    throw new Error(`at most one input may be marked with e3.forEach, got ${eachIndices.length}`);
+  }
+  if (inputs.some((input) => input.partition.type === 'some' && input.partition.value.type === 'cut')) {
+    throw new Error('cannot combine e3.forEach with e3.partition');
+  }
+  const index = eachIndices[0]!;
+  let opened: DatasetSegments;
+  try {
+    opened = await DatasetSegments.open(storage, repo, inputHashes[index]!);
+  } catch (err) {
+    throw new Error(`forEach input ${index + 1} is not a stored collection: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  const maxUnits = options.maxUnits ?? MAX_FOR_EACH_UNITS;
+  if (opened.elementCount > maxUnits) {
+    throw new Error(
+      `forEach input ${index + 1} has ${opened.elementCount} items, exceeding the limit of ${maxUnits} — use e3.partition for large collections`
+    );
+  }
+  const typeValue = opened.typeValue;
+  let itemType: EastTypeValue;
+  if (typeValue.type === 'Array' || typeValue.type === 'Set') {
+    itemType = typeValue.value as EastTypeValue;
+  } else if (typeValue.type === 'Dict') {
+    const dict = typeValue.value as { key: EastTypeValue; value: EastTypeValue };
+    itemType = toEastTypeValue(StructType({ key: fromEastTypeValue(dict.key), value: fromEastTypeValue(dict.value) }));
+  } else {
+    throw new Error(`forEach input ${index + 1} must be a collection (Array, Set or Dict), got ${typeValue.type}`);
+  }
+
+  const encodePlain = isCollectionRoot(itemType) ? null : encodeBeast2For(itemType);
+  const decode = decodeBeast2ElementsFor(typeValue);
+  const itemHashes: string[] = [];
+  let pending: Uint8Array[] = [];
+  let pendingBytes = 0;
+  const flushPending = async (): Promise<void> => {
+    if (pending.length === 0) return;
+    const batch = pending;
+    pending = [];
+    pendingBytes = 0;
+    const hashes = await storage.objects.writeMany(repo, batch);
+    for (const hash of hashes) itemHashes.push(hash);
+  };
+
+  for (let seg = 0; seg < opened.segmentCount; seg++) {
+    options.signal?.throwIfAborted();
+    for await (const element of decode([await opened.segment(seg)])) {
+      options.signal?.throwIfAborted();
+      const item = typeValue.type === 'Dict'
+        ? { key: (element as [unknown, unknown])[0], value: (element as [unknown, unknown])[1] }
+        : element;
+      if (encodePlain !== null) {
+        const bytes = encodePlain(item);
+        pending.push(bytes);
+        pendingBytes += bytes.byteLength;
+        if (pending.length >= SEGMENT_WRITE_BATCH || pendingBytes >= FOR_EACH_WRITE_BATCH_BYTES) {
+          await flushPending();
+        }
+      } else {
+        const blob = await encodeDatasetBlob(itemType, item, (objects) => storage.objects.writeMany(repo, objects));
+        itemHashes.push(await storage.objects.write(repo, blob));
+      }
+    }
+  }
+  await flushPending();
+
+  const items = itemHashes.map((hash) => {
+    const unit = [...inputHashes];
+    unit[index] = hash;
+    return unit;
+  });
+  return { items, input: index, inputBytes: opened.bytes, opened };
 }

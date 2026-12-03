@@ -14,13 +14,13 @@
  * row.
  */
 
-import { NullType, type DictType, type EastType, type Expr, type StructType } from '@elaraai/east';
+import { NullType, StructType, type ArrayType, type DictType, type EastType, type Expr, type SetType } from '@elaraai/east';
 import { indexCollectionType } from '@elaraai/e3-types';
 import { readersOn } from './index-read.js';
 import { isRecord } from './record.js';
 import { RECORD_PART } from './record-builders.js';
 import { builtIndex, summed } from './record-programs.js';
-import type { DatasetDef, IndexInputDef, InputDef, PartitionDef, RecordDef, RecordIndexDef } from './types.js';
+import type { DatasetDef, IndexInputDef, RecordDef, RecordIndexDef, StreamInputDef } from './types.js';
 
 /** A Dict record's key type. */
 type RecordKeyOf<T> = T extends DictType<infer K extends EastType, unknown> ? K : EastType;
@@ -58,6 +58,7 @@ function given(value: unknown): string {
   switch (item.kind) {
     case 'dataset': return `the dataset${named}, which is no record: only an e3.record has indexes`;
     case 'partition': return `e3.partition of '${String(item.dataset?.name)}': a partition marks a dataset, and an index is read whole`;
+    case 'forEach': return `e3.forEach of '${String(item.dataset?.name)}': e3.forEach marks a collection dataset, and an index is read whole`;
     case 'index': return 'an e3.index already: pass the record\'s index, as record.indexes.<name>';
     case 'task': return `the task${named}: a task has no index`;
     case 'recordIndex':
@@ -179,11 +180,31 @@ export function index<const D extends RecordIndexDef>(def: D): IndexInputDef<Ind
  * @returns The parameters
  * @internal
  */
-export function withIndexReaders<P extends readonly Expr[]>(inputs: readonly (InputDef | PartitionDef)[], params: P): P {
+export function withIndexReaders<P extends readonly Expr[]>(inputs: readonly StreamInputDef[], params: P): P {
   inputs.forEach((input, at) => {
     if (input.kind === 'index') readersOn(input, params[at]);
   });
   return params;
+}
+
+/**
+ * The East type a `streamTask` body receives for an input marked with
+ * `e3.forEach`: an Array's element type, a Set's key type, or a Dict's
+ * `{ key, value }` entry struct.
+ *
+ * @param type - The marked dataset's collection type
+ * @returns The unwrapped item type
+ * @throws {Error} When `type` is not an Array, Set or Dict
+ * @internal
+ */
+export function forEachItemType(type: EastType): EastType {
+  if (type.type === 'Array') return (type as ArrayType<EastType>).value;
+  if (type.type === 'Set') return (type as SetType<EastType>).key;
+  if (type.type === 'Dict') {
+    const dict = type as DictType<EastType, EastType>;
+    return StructType({ key: dict.key, value: dict.value });
+  }
+  throw new Error(`e3.forEach expects a collection (Array, Set or Dict), got ${type.type}`);
 }
 
 /**
@@ -203,29 +224,31 @@ function indexEntriesType(record: RecordDef, def: RecordIndexDef): EastType {
 }
 
 /**
- * The dataset an input is read through: the dataset itself, a partitioned
- * input's dataset, or an index's record. What a definition's dependencies are
- * collected from.
+ * The dataset an input is read through: the dataset itself, a partitioned or
+ * forEach input's dataset, or an index's record. What a definition's
+ * dependencies are collected from.
  *
  * @param input - The input
  * @returns The dataset
  * @internal
  */
-export function inputDataset(input: InputDef | PartitionDef): DatasetDef {
-  return input.kind === 'partition' ? input.dataset : input.kind === 'index' ? input.record : input;
+export function inputDataset(input: StreamInputDef): DatasetDef {
+  return input.kind === 'partition' || input.kind === 'forEach' ? input.dataset : input.kind === 'index' ? input.record : input;
 }
 
 /**
  * The type of the parameter a body is given for an input: the dataset's, a
- * partitioned input's dataset's — a piece is typed as the whole — or an
- * index's entries'.
+ * partitioned input's dataset's — a piece is typed as the whole — a forEach
+ * input's unwrapped item type, or an index's entries'.
  *
  * @param input - The input
  * @returns The type
  * @internal
  */
-export function inputType(input: InputDef | PartitionDef): EastType {
-  return input.kind === 'partition' ? input.dataset.type : input.type;
+export function inputType(input: StreamInputDef): EastType {
+  if (input.kind === 'partition') return input.dataset.type;
+  if (input.kind === 'forEach') return forEachItemType(input.dataset.type);
+  return input.type;
 }
 
 /**
@@ -236,6 +259,10 @@ export function inputType(input: InputDef | PartitionDef): EastType {
  * @returns The name
  * @internal
  */
-export function inputName(input: InputDef | PartitionDef): string {
-  return input.kind === 'partition' ? input.dataset.name : input.kind === 'index' ? `${input.record.name}.${input.index.name}` : input.name;
+export function inputName(input: StreamInputDef): string {
+  return input.kind === 'partition' || input.kind === 'forEach'
+    ? input.dataset.name
+    : input.kind === 'index'
+      ? `${input.record.name}.${input.index.name}`
+      : input.name;
 }

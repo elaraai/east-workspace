@@ -42,7 +42,7 @@ import { package_ } from './package.js';
 import { export_ } from './export.js';
 import { input } from './input.js';
 import { record } from './record.js';
-import { partition, task } from './task.js';
+import { forEach, partition, task } from './task.js';
 import type { FunctionDef, IRBundle, RecordDef } from './types.js';
 import type { FunctionSpec } from './index.js';
 
@@ -174,11 +174,13 @@ describe('function_ with inputs', () => {
     assert.strictEqual(fn.argTypes.length, 0);
   });
 
-  it('refuses an input marked with e3.partition, since a call runs as one unit', () => {
-    // The types take no partition: an untyped caller can still pass one
+  it('refuses an input marked with e3.partition or e3.forEach, since a call runs as one unit', () => {
+    // The types take neither partition nor forEach: an untyped caller can still pass one
     const untyped = function_ as unknown as (name: string, spec: object, fn: () => bigint) => unknown;
     assert.throws(() => untyped('split', { inputs: [partition(stock)], args: [], output: IntegerType }, () => 0n),
       /e3.function 'split': input 'stock' is marked with e3.partition, and a call runs as one unit — pass the dataset itself/);
+    assert.throws(() => untyped('each', { inputs: [forEach(stock)], args: [], output: IntegerType }, () => 0n),
+      /e3.function 'each': input 'stock' is marked with e3.forEach, and a call runs as one unit — pass the dataset itself/);
   });
 
   it('refuses the custom runtime with inputs', () => {

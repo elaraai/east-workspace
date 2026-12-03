@@ -4,6 +4,7 @@
  */
 
 import { East, ArrayType, DictType, FloatType, IntegerType, StringType, StructType, variant } from '@elaraai/east';
+import { Random } from '@elaraai/east-node-std';
 import e3 from '@elaraai/e3';
 import { example } from './example.js';
 
@@ -90,5 +91,55 @@ export const streamOutputKinds = example({
       output: e3.output.fold(FloatType, { zero: 0.0, combine: ($, a, b) => a.add(b) }),
     }, ($, events, emit) => { $.for(events, ($, event) => { $(emit(event.amount)); }); });
     return e3.package('ledger', '1.0.0', balances, accounts, total);
+  },
+});
+
+// ---
+// e3.forEach — per-item parallel fan-out
+// ---
+
+export const forEachMonteCarlo = example({
+  keywords: ['e3', 'forEach', 'streamTask', 'parallel', 'monte carlo', 'seeds', 'fold', 'Random.seed'],
+  description: "Fan out one parallel unit per seed with e3.forEach on an Array input: each unit receives an unwrapped element and folds into one summary; adding seeds reuses cached runs",
+  fn: () => {
+    const StatsType = StructType({ count: IntegerType, sum: FloatType });
+    const seeds = e3.input('seeds', ArrayType(IntegerType), variant('value', [0n, 1n, 2n, 3n]));
+    const baseSeed = e3.input('base_seed', IntegerType, variant('value', 1000n));
+    const trials = e3.streamTask('trials', {
+      inputs: [e3.forEach(seeds), baseSeed],
+      output: e3.output.fold(StatsType, {
+        zero: { count: 0n, sum: 0.0 },
+        combine: (_$, a, b) => ({ count: a.count.add(b.count), sum: a.sum.add(b.sum) }),
+      }),
+    }, ($, seed, base, emit) => {
+      $(Random.seed(base.add(seed)));
+      const draw = $.const(Random.normal());
+      $(emit({ count: 1n, sum: draw }));
+    });
+    return e3.package('montecarlo', '1.0.0', trials);
+  },
+});
+
+export const forEachDictSpecs = example({
+  keywords: ['e3', 'forEach', 'streamTask', 'dict', 'parallel', 'specs', 'per-item', 'broadcast'],
+  description: "Fan out one parallel unit per Dict entry with e3.forEach: the body receives Struct{ key, value } and unmarked inputs whole; editing one entry re-runs only that item",
+  fn: () => {
+    const SpecType = StructType({ scale: FloatType, bias: FloatType });
+    const specs = e3.input('specs', DictType(StringType, SpecType), variant('value', new Map([
+      ['alpha', { scale: 1.5, bias: 0.5 }],
+      ['beta', { scale: 2.0, bias: -0.25 }],
+    ])));
+    const points = e3.input('points', ArrayType(FloatType), variant('value', [1.0, 2.0, 3.0]));
+    const scores = e3.streamTask('scores', {
+      inputs: [e3.forEach(specs), points],
+      output: e3.output.dict(StringType, FloatType),
+    }, ($, entry, pts, emit) => {
+      const total = $.let(0.0);
+      $.for(pts, ($, p) => {
+        $.assign(total, total.add(p.multiply(entry.value.scale).add(entry.value.bias)));
+      });
+      $(emit(entry.key, total));
+    });
+    return e3.package('scoring', '1.0.0', scores);
   },
 });

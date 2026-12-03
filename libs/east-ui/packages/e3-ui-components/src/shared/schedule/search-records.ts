@@ -81,7 +81,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import {
-    EastTypeType, SortedMap, StringType, compareFor, equalFor, none, parseFor, printFor, some, variant, type EastTypeValue, type ValueTypeOf, type option,
+    EastTypeType, OptionType, SortedMap, StringType, compareFor, equalFor, isValueOf, none, parseFor, printFor, some, variant, type EastTypeValue, type ValueTypeOf, type option,
 } from "@elaraai/east";
 import type { SeekQueryType, SeekRangeType } from "@elaraai/east-ui";
 import {
@@ -90,12 +90,13 @@ import {
 } from "@elaraai/east-ui/internal";
 import { useTrackedEvaluation, type KeySearchJump, type KeySearchSource } from "@elaraai/east-ui-components";
 import {
-    awaitTracked, recordSliceBasePage, recordSliceKeySearch, recordSlicePage, recordSlicePosition, recordSliceRevision, recordSliceRows, recordSliceWithin,
-    snapshotOf,
+    awaitTracked, recordSliceBasePage, recordSliceKeySearch, recordSlicePage, recordSlicePosition, recordSliceRevision, recordSliceRows,
+    recordSliceSetPrefixCanSearch, recordSliceSetPrefixCount, recordSliceSetPrefixPage, recordSliceWithin, snapshotOf,
 } from "@elaraai/east-ui-components/internal";
 import { askHiding, hiddenOf, useMoves, useRelist, type RowHidden, type RowHiding, type SourceHidden } from "./hidden.js";
 import { STRING_KEYS, type KindKeys } from "./kind-keys.js";
 
+const OptionalStringType = OptionType(StringType);
 const sameType = equalFor(EastTypeType);
 const stringEqual = equalFor(StringType);
 const compareString = compareFor(StringType);
@@ -225,6 +226,8 @@ export interface RecordRow {
      * whose rows are those rows, in their order, goes to it (the Sheet).
      */
     readonly place: bigint;
+    /** When matched via a Set search field (`index.keys`, #1904): the matched field id and string value. */
+    readonly setMatch?: { readonly field: string; readonly value: string } | undefined;
 }
 
 /**
@@ -243,6 +246,11 @@ export interface RecordSought<T> {
      * none for a source whose own narrowing hides no row the builder lists, which asks nothing.
      */
     readonly pick?: SourceHidden | undefined;
+    /**
+     * Whether typed queries also search indexed Set String fields declared in `part.config.search` (`index.keys`, #1904);
+     * `false` by default.
+     */
+    readonly searchSets?: boolean | undefined;
     /**
      * A row a list shows, as the builder reads it: a tracked read — `none` while it is pending; then `some(none)` for a
      * row it lists nothing of, whose place the list keeps, else `some(some(item))`.
@@ -409,8 +417,11 @@ export interface SearchRecordsOptions<T> {
     readonly resetKey: string;
     /** The sources, in the builder's order: their matches are listed in it. */
     readonly sources: readonly SoughtSource<T>[];
-    /** A found row's line: its words, and the text the box shows once it is picked — what its query is typed against. */
-    readonly line: (found: Found<T>) => { readonly label: string; readonly text: string };
+    /**
+     * A found row's line: its words, and the text the box shows once it is picked — canonical key text for scalar keys,
+     * or the display heading for complex keys (#1903). The full listed page is passed as `page` for collision disambiguation.
+     */
+    readonly line: (found: Found<T>, page: readonly Found<T>[]) => { readonly label: string; readonly text: string };
     /** Told the row a pick lands on, and the pick's turn. */
     readonly onPick: (found: Found<T>, turn: PickTurn) => void;
     /**
@@ -463,6 +474,11 @@ export interface FoundRun<T> {
      * row. None for a block of matches by key, whose rows stand together among the rows the page holds.
      */
     readonly named?: Where | undefined;
+    /**
+     * The Set String search field and typed prefix for a fan-out run ({@link namedSetFields}, #1904): each entry pairs
+     * a matched child value with its owning top-level row.
+     */
+    readonly setField?: { readonly field: string; readonly text: string } | undefined;
 }
 
 /** A field a source names its rows by, and the narrowing that holds the rows a text names by it. */
@@ -471,6 +487,77 @@ export interface NamedBy {
     readonly field: string;
     /** The rows whose value of the field starts with the text, among the rows the source's page holds: its scope, and the field's start. */
     readonly where: Where;
+}
+
+/**
+ * Whether another listed row on the same page (in the same group, when `sameGroup` is given)
+ * shares `found`'s non-empty display heading (#1903): lets complex-key builders show `name`
+ * alone when unambiguous and append ` · <keyLabel>` only where two listed rows collide.
+ *
+ * @param found - The row being formatted
+ * @param page - The listed page containing `found`
+ * @param nameOf - Extracts the row's effective display heading (`undefined` / `""` for unnamed rows)
+ * @param sameGroup - Optional scope predicate (e.g. same kind in multi-kind lists) so rows already distinguished by kind do not trigger false collisions
+ * @returns `true` when at least one sibling row in `page` has the same non-empty heading
+ */
+export function hasNameCollision<T>(
+    found: Found<T>,
+    page: readonly Found<T>[],
+    nameOf: (row: Found<T>) => string | undefined,
+    sameGroup?: (a: Found<T>, b: Found<T>) => boolean,
+): boolean {
+    const name = nameOf(found);
+    if (name === undefined || stringEqual(name, "")) return false;
+    return page.some((other) => {
+        if (other.at === found.at) return false;
+        if (sameGroup !== undefined && !sameGroup(found, other)) return false;
+        const otherName = nameOf(other);
+        return otherName !== undefined && stringEqual(otherName, name);
+    });
+}
+
+/**
+ * Formats the heading part(s) and input-box text of a Search Records match (#1903):
+ *
+ * - **Scalar key** (`!keys.complex`): preserves the existing order (`nameFirst`: `Name · Key`,
+ *   otherwise `Key · Name`), deduplicating when equal, and keeps canonical `id` in the box
+ *   (unless `boxText` overrides, e.g. a lean unscoped Plan binding).
+ * - **Complex key** (`keys.complex` — Variant, Option, Struct, collection, Blob, Vector, Matrix, Recursive):
+ *   - When `name` is non-empty: shows `name` alone (or `name · keyLabel` only when `collides`
+ *     is true and `name !== keyLabel`), and puts `name` in the box (`text: name`).
+ *   - When unnamed: shows `keyLabel` (human-formatted, never raw `.east` syntax) and puts
+ *     `keyLabel` in the box (`text: keyLabel`).
+ *
+ * `text` never depends on `collides`, so `DatasetKeySearch.holdsAt(row, text)` stays stable
+ * across single-row `onListRange(row, 1)` requery checks.
+ *
+ * @param options - Formatting inputs (`boxText` applies to scalar keys only)
+ * @returns Heading `parts` to join with `" · "` and input-box `text`
+ */
+export function searchHeading(options: {
+    readonly keys: KindKeys;
+    readonly id: string;
+    readonly keyLabel: string;
+    readonly name: string | undefined;
+    readonly nameFirst?: boolean | undefined;
+    readonly collides?: boolean | undefined;
+    /** Optional input-box override for scalar keys only (e.g. a lean unscoped Plan binding). */
+    readonly boxText?: string | undefined;
+}): { readonly parts: readonly string[]; readonly text: string } {
+    const { keys, id, keyLabel, name, nameFirst = false, collides = false, boxText } = options;
+    const named = name !== undefined && !stringEqual(name, "") ? name : undefined;
+    if (keys.complex) {
+        if (named !== undefined) {
+            const parts = collides && !stringEqual(named, keyLabel) ? [named, keyLabel] : [named];
+            return { parts, text: named };
+        }
+        return { parts: [keyLabel], text: keyLabel };
+    }
+    const shownKey = keys.text ? id : keyLabel;
+    const parts = named === undefined || stringEqual(named, shownKey)
+        ? [shownKey]
+        : nameFirst ? [named, shownKey] : [shownKey, named];
+    return { parts, text: boxText ?? id };
 }
 
 /**
@@ -541,17 +628,66 @@ async function namedRuns<T>(source: RecordSought<T>, text: string): Promise<Foun
 }
 
 /**
+ * The Set String search fields of a source that support base-scoped fan-out prefix
+ * search (`index.keys`, #1904), in the order `part.config.search` declares them.
+ *
+ * @param part - The source's part of the slice
+ * @returns The eligible Set field ids
+ */
+export function namedSetFields(part: RecordPart): string[] {
+    const { fields, search } = part.config;
+    return search.filter((name) => {
+        const field = fields.find((candidate) => stringEqual(candidate.fieldId, name));
+        return field !== undefined && stringEqual(field.kind, "string") && field.set && recordSliceSetPrefixCanSearch(part, name);
+    });
+}
+
+/** Extracts the matched string value of a Set field from a fan-out index entry's `ik`. */
+function setMatchValue(part: RecordPart, entry: RecordSliceEntry, field: string): string | undefined {
+    const index = part.config.indexes.find((candidate) => stringEqual(candidate.name, entry.ik.type));
+    const raw = index?.structured === true ? (entry.ik.value as Record<string, unknown>)[field] : entry.ik.value;
+    if (isValueOf(raw, StringType)) return raw as string;
+    if (isValueOf(raw, OptionalStringType)) {
+        const opt = raw as option<string>;
+        return opt.type === "some" ? opt.value : undefined;
+    }
+    return undefined;
+}
+
+/**
+ * The runs of fan-out Set String search matches for `text` ({@link namedSetFields}, #1904):
+ * one run per eligible Set field with at least one match, counted together in one tracked turn.
+ */
+async function namedSetRuns<T>(source: RecordSought<T>, text: string): Promise<FoundRun<T>[]> {
+    const fields = namedSetFields(source.part);
+    if (fields.length === 0) return [];
+    const counts = await awaitTracked(() => {
+        const asked = fields.map((field) => recordSliceSetPrefixCount(source.part, field, text));
+        const counted: bigint[] = [];
+        for (const count of asked) {
+            if (count.type === "none") return none;
+            counted.push(count.value);
+        }
+        return some(counted);
+    });
+    return fields.flatMap((field, i): FoundRun<T>[] => (counts[i] === 0n ? [] : [{ source, start: 0n, count: Number(counts[i]), rows: undefined, setField: { field, text } }]));
+}
+
+/**
  * The key type a builder's box parses typed text at: its sources' keys'
  * ({@link boxKeyType}) — or String, where a source sought through e3 names its
- * rows ({@link namedBy}), as any text may start a name; a source keyed
- * otherwise then reads the text as typed at its own key type
+ * rows ({@link namedBy} or {@link namedSetFields}), as any text may start a name;
+ * a source keyed otherwise then reads the text as typed at its own key type
  * ({@link kindQuery}).
  *
  * @param sources - The builder's sources
  * @returns The key type
  */
 export function searchBox<T>(sources: readonly SoughtSource<T>[]): EastTypeValue {
-    return sources.some((source) => throughE3(source) && namedBy(source.part, "").length > 0) ? STRING_KEYS.keyType : boxKeyType(sources.map((source) => source.keys));
+    return sources.some((source) => throughE3(source)
+        && (namedBy(source.part, "").length > 0 || (source.searchSets === true && namedSetFields(source.part).length > 0)))
+        ? STRING_KEYS.keyType
+        : boxKeyType(sources.map((source) => source.keys));
 }
 
 /** A stretch of a list's rows, read from one run. */
@@ -714,9 +850,17 @@ export async function searchRuns<T>(sources: readonly SoughtSource<T>[], query: 
         // still match it by name where asked.
         const asked = kindQuery(query, box, source.keys);
         if (throughE3(source)) {
-            const blocks = asked === undefined ? [] : await recordMatchBlocks(source.part, asked);
-            if (blocks.length > 0) return blocks.map((block) => ({ source, start: block.start, count: block.count, rows: undefined }));
-            return text === undefined ? [] : namedRuns(source, text);
+            const topPromise = (async (): Promise<FoundRun<T>[]> => {
+                const blocks = asked === undefined ? [] : await recordMatchBlocks(source.part, asked);
+                return blocks.length > 0
+                    ? blocks.map((block): FoundRun<T> => ({ source, start: block.start, count: block.count, rows: undefined }))
+                    : text === undefined ? [] : await namedRuns(source, text);
+            })();
+            const [top, sets] = await Promise.all([
+                topPromise,
+                source.searchSets === true && text !== undefined ? namedSetRuns(source, text) : Promise.resolve([]),
+            ]);
+            return [...top, ...sets];
         }
         if (asked === undefined) return [];
         if (bySeek(source)) {
@@ -780,7 +924,7 @@ function sourceNow<T>(source: RecordSought<T>, current: readonly SoughtSource<T>
  */
 export function pickPlace<T>(runs: readonly FoundRun<T>[], row: number): bigint | undefined {
     const [stretch] = stretchesAt(runs, row, 1);
-    if (stretch === undefined || stretch.run.named !== undefined || !(bySeek(stretch.run.source) || throughE3(stretch.run.source))) return undefined;
+    if (stretch === undefined || stretch.run.named !== undefined || stretch.run.setField !== undefined || !(bySeek(stretch.run.source) || throughE3(stretch.run.source))) return undefined;
     return stretch.run.start + BigInt(stretch.offset);
 }
 
@@ -827,19 +971,25 @@ async function hidesListed<T>(source: RecordSought<T>, from: bigint, rows: reado
     const { pick, part } = source;
     const where = pick?.where;
     if (pick === undefined || where === undefined || where.size === 0) return rows.map(() => false);
-    const joined = rows.flatMap(({ key, row }) => (row === undefined ? [] : [{ key, row }]));
-    const within = joined.length === 0 ? [] : await awaitTracked(() => recordSliceWithin(part, where, joined));
+    // Deduplicate joined rows by primary key so Set fan-out runs with multiple matches on one record ask e3 once per record.
+    const uniqueJoined: { readonly key: unknown; readonly row: unknown }[] = [];
+    const joinedIndex = new Map<string, number>();
+    for (const { id, key, row } of rows) {
+        if (row === undefined || joinedIndex.has(id)) continue;
+        joinedIndex.set(id, uniqueJoined.length);
+        uniqueJoined.push({ key, row });
+    }
+    const within = uniqueJoined.length === 0 ? [] : await awaitTracked(() => recordSliceWithin(part, where, uniqueJoined));
     // Whether the narrowing holds each row read, in order: one the list read no row of is asked of by its key.
-    let j = 0;
-    const holds = rows.map(({ row }) => (row === undefined ? true : within[j++]!));
+    const holds = rows.map(({ id, row }) => (row === undefined ? true : within[joinedIndex.get(id)!]!));
     if (named) {
         // Named rows stand apart in the base page, so ask by their ids rather than re-reading a contiguous base stretch.
-        const hiddenIds = rows.flatMap(({ id, row }, i) => (row !== undefined && !holds[i] ? [id] : []));
+        const hiddenIds = [...new Set(rows.flatMap(({ id, row }, i) => (row !== undefined && !holds[i] ? [id] : [])))];
         if (hiddenIds.length > 0) pick.rows.askIds(hiddenIds, true);
     } else {
         pick.rows.askListed(Number(from), rows.map(({ id }) => id), holds);
     }
-    const unread = rows.flatMap(({ id, row }) => (row === undefined ? [id] : []));
+    const unread = [...new Set(rows.flatMap(({ id, row }) => (row === undefined ? [id] : [])))];
     if (unread.length > 0) pick.rows.askIds(unread);
     return rows.map(({ id, row }, i) => (row === undefined ? pick.rows.stateOf(id)?.hidden : !holds[i]));
 }
@@ -857,13 +1007,23 @@ async function placedOf<T>(source: RecordSought<T>, entries: readonly RecordSlic
     const { part, keys } = source;
     const scoped = recordSliceScoped(part);
     const base = recordSliceBase(part);
-    return awaitTracked(() => {
-        const asked = entries.map((entry): option<bigint> => {
+    // Deduplicate by primary key so Set fan-out runs matching several elements on one record place it once.
+    const unique: { readonly id: string; readonly entry: RecordSliceEntry }[] = [];
+    const indexById = new Map<string, number>();
+    const entryIds = entries.map((entry) => {
+        const id = keys.textOf(entry.key);
+        if (!indexById.has(id)) {
+            indexById.set(id, unique.length);
+            unique.push({ id, entry });
+        }
+        return id;
+    });
+    const uniquePlaces = await awaitTracked(() => {
+        const asked = unique.map(({ id, entry }): option<bigint> => {
             if (!scoped) {
                 const place = recordSlicePosition(part, base, entry.key, entry.row?.type === "some" ? entry.row.value : undefined);
                 return place.type === "none" ? none : some(place.value ?? 0n);
             }
-            const id = keys.textOf(entry.key);
             const blocks = recordSliceKeySearch(part, { key: keys.text ? printString(id) : id });
             return blocks.type === "none" ? none : some(blocks.value[0]?.row ?? 0n);
         });
@@ -874,6 +1034,7 @@ async function placedOf<T>(source: RecordSought<T>, entries: readonly RecordSlic
         }
         return some(places);
     });
+    return entryIds.map((id) => uniquePlaces[indexById.get(id)!]!);
 }
 
 /**
@@ -895,7 +1056,7 @@ async function placedOf<T>(source: RecordSought<T>, entries: readonly RecordSlic
 export async function listFound<T>(runs: readonly FoundRun<T>[], row: number, limit: number, options: ListOptions<T> = {}): Promise<Found<T>[]> {
     const { sources: current, hidings, known = true } = options;
     const stretches = await Promise.all(stretchesAt(runs, row, limit).map(async ({ run, offset, n, at }): Promise<Listed<T>[]> => {
-        const { source: sought, named } = run;
+        const { source: sought, named, setField } = run;
         const from = run.start + BigInt(offset);
         if (bySeek(sought)) {
             const page = await awaitTracked(() => sought.page(from, BigInt(n)));
@@ -903,15 +1064,22 @@ export async function listFound<T>(runs: readonly FoundRun<T>[], row: number, li
         }
         if (!throughE3(sought)) return (run.rows ?? []).slice(offset, offset + n).map((item, i) => ({ at: at + i, item, own: NO_HIDINGS }));
         const source = sourceNow(sought, current);
-        const entries = named === undefined
-            ? await awaitTracked(() => recordSliceBasePage(source.part, from, BigInt(n)))
-            : await awaitTracked(() => recordSlicePage(source.part, { where: named, area: none }, from, BigInt(n))) as readonly RecordSliceEntry[];
-        const places = named === undefined ? undefined : await placedOf(source, entries);
-        const rows = entries.map((entry, i): RecordRow => ({
-            id: source.keys.textOf(entry.key), key: entry.key, row: entry.row?.type === "some" ? entry.row.value : undefined, entry,
-            place: places === undefined ? from + BigInt(i) : places[i]!,
-        }));
-        const hides = await hidesListed(source, from, rows, named !== undefined);
+        const indirect = named !== undefined || setField !== undefined;
+        const entries = setField !== undefined
+            ? await awaitTracked(() => recordSliceSetPrefixPage(source.part, setField.field, setField.text, from, BigInt(n)))
+            : named === undefined
+                ? await awaitTracked(() => recordSliceBasePage(source.part, from, BigInt(n)))
+                : await awaitTracked(() => recordSlicePage(source.part, { where: named, area: none }, from, BigInt(n))) as readonly RecordSliceEntry[];
+        const places = indirect ? await placedOf(source, entries) : undefined;
+        const rows = entries.map((entry, i): RecordRow => {
+            const matched = setField === undefined ? undefined : setMatchValue(source.part, entry, setField.field);
+            return {
+                id: source.keys.textOf(entry.key), key: entry.key, row: entry.row?.type === "some" ? entry.row.value : undefined, entry,
+                place: places === undefined ? from + BigInt(i) : places[i]!,
+                ...(setField !== undefined && matched !== undefined ? { setMatch: { field: setField.field, value: matched } } : {}),
+            };
+        });
+        const hides = await hidesListed(source, from, rows, indirect);
         const items = await Promise.all(rows.map((listed) => awaitTracked(() => source.read(listed))));
         return items.flatMap((item, i): Listed<T>[] => (item.type === "none" ? [] : [{
             at: at + i, item: item.value, own: hides[i] === true && source.pick !== undefined ? [{ pick: source.pick, id: rows[i]!.id }] : NO_HIDINGS,
@@ -1027,7 +1195,7 @@ export function useSearchRecords<T>(options: SearchRecordsOptions<T>): KeySearch
             for (const hit of rows) kept.rows.set(hit.at, hit);
         }
         const { line } = latest.current;
-        return rows.map((hit) => ({ row: hit.at, ...line(hit) }));
+        return rows.map((hit) => ({ row: hit.at, ...line(hit, rows) }));
     }, [listed]);
     const jump = useCallback((row: number, how: KeySearchJump) => {
         const turn = ++picked.current;

@@ -189,7 +189,7 @@ An execution that e3 stops, or whose process dies, is recorded with a status tha
 
 ## Split Tasks
 
-A task whose work is split over its inputs — an `east` body on a stock runner, with an emitted output (`array`, `set`, `dict` or `fold`) and an input `e3.partition` marks (`isSplitTask`, `execution/engine.ts`) — is one task node with one output dataset: authored, deployed, cached and observed as one task. Under it, the engine runs a unit per piece of its inputs and assembles their outputs by the task's output kind. The value work — the program, `merge`, `combine` — runs on the task's runner as ordinary executions. The byte work — cutting pieces, grouping and assembling outputs — streams through the storage layer and the store's door. e3 never decodes a piece or a part whole, and never evaluates a `merge` or `combine` function.
+A task whose work is split over its inputs — an `east` body on a stock runner, with an emitted output (`array`, `set`, `dict` or `fold`) and an input marked with `e3.partition` or `e3.forEach` (`isSplitTask`, `execution/engine.ts`) — is one task node with one output dataset: authored, deployed, cached and observed as one task. Under it, the engine runs a unit per piece or per item of its input and assembles their outputs by the task's output kind. The value work — the program, `merge`, `combine` — runs on the task's runner as ordinary executions. The byte work — cutting pieces, extracting items, grouping and assembling outputs — streams through the storage layer and the store's door. e3 never decodes a piece or a part whole, and never evaluates a `merge` or `combine` function.
 
 ### Pieces
 
@@ -202,6 +202,16 @@ A piece is a run of whole segments of the primary, closed by a rule over its man
 - **Unmarked inputs** reach every piece whole.
 
 Each piece of an input is stored through the door as the manifest the Writer writes for its rows: its whole segments are named as they stand, and a segment a boundary splits is re-cut. So a piece copies no more than the segments at its ends, and a piece whose rows did not change has the hash it had. A primary that closes no piece runs the task as one unit, under the task's own identity.
+
+### Per-item fan-out (`e3.forEach`)
+
+`planForEach` (`execution/pieces.ts`) fans out one unit per element or entry of a collection input marked with `e3.forEach`, regardless of byte size, passing the unwrapped item directly into the body: `T` for `ArrayType(T)` (in index order), `K` for `SetType(K)` (in East key order), and `StructType({ key: K, value: V })` for `DictType(K, V)` (in East key order). Every unmarked input reaches every unit whole. At most one input may be marked with `e3.forEach`, and it cannot be combined with `e3.partition`. Collection size is capped at `MAX_FOR_EACH_UNITS` (1,000 items) — larger tables belong on `e3.partition`.
+
+Each non-collection item is encoded and stored in bounded batches; an item whose unwrapped type is itself a collection (such as `Array<Array<Row>>`) is stored through `encodeDatasetBlob` as a segmented manifest. Because an unwrapped item's East type never equals the outer collection's type (and even nested collections carry their own `$segments` manifest), a unit's cache identity `(taskHash, inputsHash(unitInputs))` is disjoint from the whole task's without changing the execution cache wire format.
+
+- **0 items:** no unit runs; `SplitTask.open` writes the empty collection (`storeCollection` over the type of the body's `emit` parameter) or `fold.zero` (through `storeDatasetBytes`), logs `plan forEach=0`, and records the task's `success` directly.
+- **1 item:** runs unwrapped (`own: false`) with a `$plan`, never taking the single-piece whole-collection shortcut, so adding a second item later hits the execution cache for the first.
+- **Duplicate `Array` elements:** identical item hashes within a stage coalesce onto one in-flight unit execution in both `executeSplitTask` and `LocalOrchestrator`, while assembly (`array`, `set`, `dict`, `fold`) still receives every index's output in order.
 
 ### Units
 
@@ -224,8 +234,10 @@ The units run a stage at a time: the pieces, then each level of the merges. Each
 While the stages run, the task's own execution, `(taskHash, inputsHash(inputHashes))`, is recorded `running` under the orchestrator, with the orchestrator as its runner and its owner. Its `stdout.txt` names the input the pieces were cut over, once they are planned — its dataset path, or `input-<n>`, its position counted from 1, for an input with no path (a split call's, an index build's), and what it weighs — and each estimate a stage starts with (The budget), and gets one line per unit once the unit's result is known (`combine` names a fold's merges):
 ```
 plan pieces=<n> over=<path|input-n> bytes=<bytes>
-wave <pieces|merge level <l>/<levels>|combine level <l>/<levels>> units=<n> estimate=<bytes> from=<previous|rows|run>
+plan forEach=<n> over=<path|input-n> bytes=<bytes>
+wave <pieces|items|merge level <l>/<levels>|combine level <l>/<levels>> units=<n> estimate=<bytes> from=<previous|rows|run>
 piece <i>/<n> <completed|cached|failed|cancelled> task=<hash> inputs=<hash> execution=<id> duration=<ms> peak=<bytes>
+item <i>/<n> <completed|cached|failed|cancelled> task=<hash> inputs=<hash> execution=<id> duration=<ms> peak=<bytes>
 merge level <l>/<levels> unit <i>/<n> <state> task=<hash> inputs=<hash> execution=<id> duration=<ms> peak=<bytes>
 combine level <l>/<levels> unit <i>/<n> <state> task=<hash> inputs=<hash> execution=<id> duration=<ms> peak=<bytes>
 rack execution=<id> <timing>

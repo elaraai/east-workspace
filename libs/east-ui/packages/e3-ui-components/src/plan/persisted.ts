@@ -40,6 +40,12 @@ export interface PlanAnchor {
      * is in; the run's own key, its side alone, stands for other rows by then. Absent over a row.
      */
     element?: number | undefined;
+    /**
+     * The keys of the parent rows above this row, outermost first, when it sits under parents (#1901): a remount whose
+     * standing rule and toggles do not show the row opens the rows above it before placing the view, whatever route
+     * brought it into view. Absent for top-level rows, bands, or anchors saved before this version.
+     */
+    ancestors?: readonly string[] | undefined;
 }
 
 /**
@@ -120,13 +126,24 @@ export function persistedOf(stored: unknown): PlanPersisted {
         // Over rows not read, the element under the view's top (#1398); over a row, none.
         && (a.element === undefined || (Number.isInteger(a.element) && a.element >= 0))
         // The size its window is counted in (#1714); an anchor saved before a window's size could change names none.
-        && (a.entries === undefined || (Number.isInteger(a.entries) && a.entries > 0));
+        && (a.entries === undefined || (Number.isInteger(a.entries) && a.entries > 0))
+        // The rows above the anchored row, outermost first (#1901); absent for top-level rows, bands, or older saves.
+        && (a.ancestors === undefined || (Array.isArray(a.ancestors) && a.ancestors.every((k) => typeof k === "string")));
     const own = ownWindowOf(window);
+    let cleanAnchor: PlanAnchor | null = null;
+    if (okAnchor) {
+        const { ancestors: rawAncestors, ...rest } = a as PlanAnchor;
+        cleanAnchor = {
+            ...rest,
+            block: a.block ?? null,
+            ...(rawAncestors !== undefined && rawAncestors.length > 0 ? { ancestors: rawAncestors } : {}),
+        };
+    }
     return {
         collapse: okCollapse ? collapse as Array<[string, boolean]> : [],
         charts: okCharts ? charts as string[] : [],
         ...(typeof standing === "boolean" || (typeof standing === "number" && Number.isInteger(standing) && standing > 0) ? { standing } : {}),
-        anchor: okAnchor ? { ...(a as PlanAnchor), block: a.block ?? null } : null,
+        anchor: cleanAnchor,
         ...(own === undefined ? {} : { window: own }),
     };
 }
@@ -143,10 +160,14 @@ export const sameToggle = (x: readonly [string, boolean], y: readonly [string, b
 /** Two row keys are the same. */
 export const sameKey = (x: string, y: string): boolean => x === y;
 
+/** Empty key list — shared to avoid per-call allocations in {@link sameAnchor}. */
+const NO_KEYS: readonly string[] = [];
+
 /** Two anchors are the same — `x` may be absent. */
 export const sameAnchor = (x: PlanAnchor | null, y: PlanAnchor): boolean => x !== null
     && x.key === y.key && x.offset === y.offset && x.index === y.index && x.window === y.window && x.block === y.block
-    && x.element === y.element && x.entries === y.entries;
+    && x.element === y.element && x.entries === y.entries
+    && (x.ancestors === y.ancestors || sameList(x.ancestors ?? NO_KEYS, y.ancestors ?? NO_KEYS, sameKey));
 
 /** Two of the canvas's own windows are the same — `x` may be absent. */
 export const sameOwnWindow = (x: PlanOwnWindow | undefined, y: PlanOwnWindow): boolean => x !== undefined

@@ -182,6 +182,45 @@ export function refilledFrom(blocks: readonly PlanWireBlock[]): PlanRefilled | u
 }
 
 /**
+ * How a window's blocks were made from others by a graft (#1847): the blocks each of their rows was taken from — the
+ * window's before, and rows made apart — every row the very object it was in one of them, or made in the graft.
+ */
+export interface PlanGrafted {
+    /** The blocks the rows were taken from, each in the window's layout. */
+    readonly parts: readonly (readonly PlanWireBlock[])[];
+}
+
+/** Each window grafted from others, by its blocks, while they live: what the nested series' wrapper says to the joins over it. */
+const grafted = new WeakMap<readonly PlanWireBlock[], PlanGrafted>();
+
+/**
+ * Says a window's blocks were grafted from others (#1847): the nested series' wrapper, which puts the rows of some
+ * entries made apart where theirs stood, says so to the layers over it — the event kinds' join takes the rows it joined
+ * already in those blocks as it joined them, and joins only the rest. What the parts were grafted from is said no more:
+ * a layer over has worked on each part by the time a graft is made from it, so the line is cut there.
+ *
+ * @param blocks - The blocks grafted
+ * @param parts - The blocks their rows were taken from, each in the same layout
+ */
+export function noteGrafted(blocks: readonly PlanWireBlock[], parts: readonly (readonly PlanWireBlock[])[]): void {
+    for (const part of parts) {
+        grafted.delete(part);
+        refilled.delete(part);
+    }
+    grafted.set(blocks, { parts });
+}
+
+/**
+ * How a window's blocks were grafted from others, where they were (#1847).
+ *
+ * @param blocks - The blocks
+ * @returns What they were grafted from; `undefined` for blocks made otherwise
+ */
+export function graftedFrom(blocks: readonly PlanWireBlock[]): PlanGrafted | undefined {
+    return grafted.get(blocks);
+}
+
+/**
  * A root's rows read through a wrapper: on the arm they were on.
  *
  * @param root - The root

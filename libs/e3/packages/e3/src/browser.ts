@@ -27,12 +27,14 @@ export type {
   DatasetsOf,
   DictOutputDef,
   FoldOutputDef,
+  ForEachDef,
   FunctionDef,
   MutationDef,
   OutputDef,
   PartitionDef,
   RecordDef,
   SetOutputDef,
+  StreamInputDef,
   TaskDef,
   PackageDef,
   PackageItem,
@@ -55,8 +57,8 @@ export { runnerToVariant, DEFAULT_RUNNER, DEFAULT_RECORD_RUNNER } from './runner
 export { input, inputsTree } from './input.js';
 export { record, recordsTree } from './record.js';
 export { mutation } from './mutation.js';
-export { task, customTask, streamTask, partition, tasksTree } from './task.js';
-export type { StreamTaskSpec } from './task.js';
+export { task, customTask, streamTask, partition, forEach, tasksTree } from './task.js';
+export type { ForEachItemType, StreamTaskSpec } from './task.js';
 export { output } from './output.js';
 export { function_ } from './function.js';
 export { package_ as package } from './package.js';

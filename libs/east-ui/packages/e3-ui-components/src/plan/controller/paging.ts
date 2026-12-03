@@ -204,7 +204,7 @@ import { planWindowReader, type BlockShape, type WindowRead, type WindowRows } f
 import { appendAll, maxOf, minOf } from "../reductions.js";
 import {
     PLAN_PAGE_SIZE, FAILED_BAND_MIN_PX,
-    type PlanPagedSourceValue, type PlanViewport, type PlanViewportAt,
+    type PlanMadeAhead, type PlanPagedSourceValue, type PlanViewport, type PlanViewportAt,
 } from "../use-plan-paging.js";
 
 /** Whether two paged sources derive the same rows: the same id AND equivalent
@@ -454,6 +454,21 @@ export interface PagingDriver {
      * draw from then on.
      */
     landedAt(at: number): boolean;
+    /**
+     * Whether the window at a source position is still held by the driver — landed at this revision, or in flight while
+     * the previous revision's window stands in for it (#1847).
+     */
+    residentAt(at: number): boolean;
+    /**
+     * Make ahead the rows of some entries of a window the source holds, under the page's folds now, handing nothing on
+     * (#1847, the source's `ahead`): nothing is read again and the snapshot does not move.
+     *
+     * @param w - The window
+     * @param entries - The entries to make first, by their keys
+     * @param rows - How many rows to make at most, past the first entry; 0 makes none, asking only what the source holds
+     * @returns What the source holds of the window made under the folds now; `undefined` where it cannot say
+     */
+    ahead(w: number, entries: readonly string[], rows: number): PlanMadeAhead | undefined;
     /** Settle again with the current inputs. */
     refresh(): void;
     /**
@@ -1523,6 +1538,12 @@ export function createPagingDriver(options: PagingDriverOptions): PagingDriver {
         },
         entryOf: (id, at) => store.entryOf(id, at, windowEntries),
         landedAt: (at) => store.windows.has(Math.floor(at / windowEntries)),
+        residentAt: (at) => {
+            const w = Math.floor(at / windowEntries);
+            return store.windows.has(w) || (store.stale?.has(w) === true && !store.failures.has(w) && last.inFlight.includes(w));
+        },
+        // Asked of the source as its windows are read: by the window's offset and size.
+        ahead: (w, entries, rows) => source?.ahead?.(BigInt(w * windowEntries), BigInt(windowEntries), entries, rows),
         retry(w) {
             // A Retry asks again now (#1398, `retryWindows`): the source rearms what failed for a reason a retry can
             // fix — a read alone waits out the runtime's retry gap after the last failure, so a Retry pressed within it

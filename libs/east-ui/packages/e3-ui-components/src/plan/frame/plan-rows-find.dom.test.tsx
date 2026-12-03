@@ -21,7 +21,7 @@
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
 import { fireEvent, waitFor } from "@testing-library/react";
 import {
-    ArrayType, DictType, East, IntegerType, OptionType, SortedMap, StringType, StructType, VariantType, compareFor, decodeBeast2For, encodeBeast2For, none,
+    ArrayType, DictType, East, IntegerType, NullType, OptionType, SortedMap, StringType, StructType, VariantType, compareFor, decodeBeast2For, encodeBeast2For, none,
     printFor, some, variant, type ValueTypeOf,
 } from "@elaraai/east";
 import e3 from "@elaraai/e3";
@@ -70,9 +70,27 @@ const namedHalls = e3.record("plan_named_halls", DictType(StringType, NamedHall)
     }),
 });
 
+/** Complex Variant+Option hall key matching the plan-nested lab shape (#1903). */
+const ComplexHallKey = VariantType({ finishing: NullType, hall: OptionType(StringType), shared: StringType });
+const complexHalls = e3.record("plan_complex_halls", DictType(ComplexHallKey, NamedHall), {
+    initial: new SortedMap<ValueTypeOf<typeof ComplexHallKey>, ValueTypeOf<typeof NamedHall>>([
+        [variant("finishing", null), { name: none, site: "North" }],
+        [variant("hall", none), { name: none, site: "North" }],
+        [variant("hall", some("H100")), { name: some("H100"), site: "North" }],
+        [variant("hall", some("H101")), { name: some("H101"), site: "South" }],
+        [variant("hall", some("H200")), { name: some("North Wing"), site: "North" }],
+        [variant("shared", "S1"), { name: some("North Wing"), site: "South" }],
+        [variant("shared", "S2"), { name: none, site: "South" }],
+    ], compareFor(ComplexHallKey)),
+    indexes: (index) => ({
+        complex_halls_by_name: index.on(["name"]),
+        complex_halls_by_site: index.on(["site"]),
+    }),
+});
+
 const h = planHarness({
     "plan/plan-nested": ex, "plan/plan-records": records, "sheet/sheet-records": sheet, "calendar/calendar-scope": cs,
-    "plan/sourced-runs": { sourcedRuns, namedHalls },
+    "plan/sourced-runs": { sourcedRuns, namedHalls, complexHalls },
 });
 const KEY = "ex.planNestedAll.rows";
 
@@ -239,23 +257,25 @@ describe("a Plan's rows source over rows keyed by a variant (east-workspace#1696
             .map((key) => rowKeyOf(entry("runs", printSourced(key))))), { timeout: 10_000 });
     });
 
-    test("#1696 — Search Records finds a run by its key, typed as a variant reads, lists it by its key, and a pick goes to its row, which takes the keyboard", async () => {
+    test("#1696 — Search Records finds a run by its key, typed as a variant reads, lists it by its formatted label (#1903), and a pick goes to its row, which takes the keyboard", async () => {
         const { container: c } = await h.mount(sourcedRows);
         await settle();
         await paste(c, ".erp 10");
-        await waitFor(() => expect(lines(c)).toEqual([printSourced(variant("erp", 10n))]), { timeout: 10_000 });
+        await waitFor(() => expect(lines(c)).toEqual(["Erp: 10"]), { timeout: 10_000 });
         fireEvent.keyDown(input(c), { key: "Enter" });
         await settle();
+        await waitFor(() => expect(input(c).value).toBe("Erp: 10"));
         await waitFor(() => expect(document.activeElement?.closest("[role='row']")?.textContent ?? "").toContain("Posters"));
     });
 
-    test("#1696 — over the runs paged straight from `data`, the canvas's own key search reads a key typed as a variant reads, lists it by its key, and a pick goes to its row, which takes the keyboard", async () => {
+    test("#1696 — over the runs paged straight from `data`, the canvas's own key search reads a key typed as a variant reads, lists it by its formatted label (#1903), and a pick goes to its row, which takes the keyboard", async () => {
         const { container: c } = await h.mount(sourcedData);
         await settle();
         await paste(c, ".erp 10");
-        await waitFor(() => expect(lines(c)).toEqual([printSourced(variant("erp", 10n))]), { timeout: 10_000 });
+        await waitFor(() => expect(lines(c)).toEqual(["Erp: 10"]), { timeout: 10_000 });
         fireEvent.keyDown(input(c), { key: "Enter" });
         await settle();
+        await waitFor(() => expect(input(c).value).toBe("Erp: 10"));
         await waitFor(() => expect(document.activeElement?.closest("[role='row']")?.textContent ?? "").toContain("Posters"));
     });
 });
@@ -347,5 +367,66 @@ describe("Search Records names a Plan row by its search field then its key (#181
         await waitFor(() => expect(lines(c)).toEqual(["H00"]), { timeout: 10_000 });
         await paste(c, "H99");
         await waitFor(() => expect(lines(c)).toEqual(["H99"]), { timeout: 10_000 });
+    });
+});
+
+/** Halls keyed by Variant + Option with searchable `name` (#1903). */
+const complexHallRows = { fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
+    const slice = $.let(Slice.bindRecords("spec.complexHalls", {
+        rows: {
+            source: Data.bindPaged(complexHalls, { indexes: ["complex_halls_by_name", "complex_halls_by_site"] }),
+            label: "Halls",
+            fields: { name: { label: "Hall" }, site: { label: "Site", hints: ["North", "South"] } },
+            search: ["name"],
+        },
+    }));
+    const axis = $.const(Plan.axis({ window: { min: PRESS_WEEK, max: new Date("2026-10-08T00:00:00Z") }, resolution: "day" }));
+    return Plan({
+        axis, slice: { slice },
+        series: [Plan.series.resources(NamedHall, {
+            key: "halls", keyType: ComplexHallKey, title: "Halls",
+            label: (hall, key) => hall.name.match({
+                some: (_$2, name) => name,
+                none: () => key.match({ finishing: () => "Finishing", hall: () => "No hall", shared: (_$3, s) => s }),
+            }),
+        })],
+    });
+}))) };
+
+describe("Search Records hides raw .east syntax for complex keys (#1903)", () => {
+    test("shows name alone for unique complex-key rows, disambiguates name collisions with the formatted key, formats unnamed keys cleanly, and clears filters on hidden picks", async () => {
+        const { container: c } = await h.mount(complexHallRows);
+        await settle();
+        // Named Variant+Option rows: show name alone without `.hall .some "H100"`, and pick puts the name in the box.
+        await paste(c, "H10");
+        await waitFor(() => expect(lines(c)).toEqual(["H100", "H101"]), { timeout: 10_000 });
+        fireEvent.keyDown(input(c), { key: "Enter" });
+        await settle();
+        await waitFor(() => expect(input(c).value).toBe("H100"));
+        await waitFor(() => expect(document.activeElement?.closest("[role='row']")?.textContent ?? "").toContain("H100"));
+        // Unnamed complex keys format cleanly (never raw `.finishing`, `.hall .none`, or `.shared "S2"`).
+        await paste(c, ".finishing");
+        await waitFor(() => expect(lines(c)).toEqual(["Finishing"]), { timeout: 10_000 });
+        await paste(c, ".hall .none");
+        await waitFor(() => expect(lines(c)).toEqual(["Hall"]), { timeout: 10_000 });
+        await paste(c, '.shared "S2"');
+        await waitFor(() => expect(lines(c)).toEqual(["Shared: S2"]), { timeout: 10_000 });
+        // Same-page name collision appends the formatted key; picking puts the name in the box and jumps cleanly.
+        await paste(c, "North Wing");
+        await waitFor(() => expect(lines(c)).toEqual(["North Wing · Hall: H200", "North Wing · Shared: S1"]), { timeout: 10_000 });
+        fireEvent.keyDown(input(c), { key: "Enter" });
+        await settle();
+        await waitFor(() => expect(input(c).value).toBe("North Wing"));
+        // Hidden complex-key row keeps name + hidden reason without raw .east syntax, and picking clears the filter.
+        const key = "spec.complexHalls.rows";
+        const was = decodeState(getStore().read(key)!);
+        const where: State["where"] = new SortedMap([["site", variant("values", [text("North")])]], compareString);
+        await act(async () => { getStore().write(key, encodeState({ ...was, preset: none, where })); });
+        await settle();
+        await paste(c, "H101");
+        await waitFor(() => expect(lines(c)).toEqual(["H101 · hidden by Site: North — picking it clears that filter"]), { timeout: 10_000 });
+        fireEvent.keyDown(input(c), { key: "Enter" });
+        await settle();
+        await waitFor(() => expect(document.activeElement?.closest("[role='row']")?.textContent ?? "").toContain("H101"), { timeout: 10_000 });
     });
 });

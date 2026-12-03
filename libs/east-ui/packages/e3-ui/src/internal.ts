@@ -542,12 +542,19 @@ export {
 } from './plan/event-rows.js';
 // What a Plan over paged rows reads of their nested series index (#1438): the
 // seam on its root, what each series reads of the index, the rows' shading
-// past the cap and the functions that put it in place — and the rows of a
-// window a reader asks to have made again.
-export { PlanNestedShadingType, PlanNestedType, PlanNestedUseType, PlanRefillType, planNestedShaded, planNestedShadedRows } from './plan/nested-read.js';
-// A canvas's series as the functions its rows are made by (#1541, #1438): every row of a collection, and the rows a
-// refill names alone, what is hidden left out of both.
-export { PlanHiddenType, seriesApplyFn, seriesRefillFn } from './plan/series.js';
+// past the cap and the functions that put it in place — the rows of a window a
+// reader asks to have made again, and the folds and the walk a window's rows
+// are made a level at a time by (#1847), each series beneath the top as the walk
+// makes it, and an entry's rows cut to new folds by the walk's rule.
+export {
+    PlanFoldsType, PlanNestedLevelType, PlanNestedShadingType, PlanNestedType, PlanNestedUseType, PlanRefillType, PlanWalkType, planNestedShaded,
+    planNestedShadedRows,
+} from './plan/nested-read.js';
+export { planNestedCut, type PlanCutReason, type PlanCutRow, type PlanNestedCut } from './plan/nested-cut.js';
+// A canvas's series as the functions its rows are made by (#1541, #1438, #1847): every row of a collection by their
+// emitters, and by their one walk every row, the rows a refill names or the rows under the page's folds, what is hidden
+// left out of each.
+export { PlanHiddenType, seriesApplyFn, seriesWalkFn } from './plan/series.js';
 // A Save's patch over rows read beside their nested series index, restated by key (#1438), and the index a binding's
 // nested part declares.
 export { planNestedRestatement } from './plan/nested-patch.js';

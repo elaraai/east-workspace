@@ -49,6 +49,19 @@ export type TaskPartitionType = typeof TaskPartitionType;
 export type TaskPartition = ValueTypeOf<typeof TaskPartitionType>;
 
 /**
+ * How a split task's work is split over an input:
+ * - `cut`: byte-range pieces (`e3.partition`), grouped by `by`
+ * - `each`: one unit per collection item (`e3.forEach`), passing the unwrapped
+ *   element (`T` / `K`) or entry (`{ key: K, value: V }`)
+ */
+export const TaskSplitType = VariantType({
+  cut: TaskPartitionType,
+  each: NullType,
+});
+export type TaskSplitType = typeof TaskSplitType;
+export type TaskSplit = ValueTypeOf<typeof TaskSplitType>;
+
+/**
  * A dataset a task reads, and whether the work may be split over it; or an
  * index of a record, which is read through the record's dataset.
  *
@@ -57,13 +70,14 @@ export type TaskPartition = ValueTypeOf<typeof TaskPartitionType>;
  *   name on the record: the body is given the index's entries,
  *   `Dict<{ ik, k }, P>`, at the state the record holds. `none` for the dataset
  *   itself
- * @property partition - How the work may be split over the input; `none` for
- *   one every piece reads whole, as an index always is
+ * @property partition - How the work may be split over the input (`cut` for
+ *   byte-range pieces, `each` for one unit per collection item); `none` for
+ *   one every unit reads whole, as an index always is
  */
 export const TaskInputType = StructType({
   path: TreePathType,
   index: OptionType(StringType),
-  partition: OptionType(TaskPartitionType),
+  partition: OptionType(TaskSplitType),
 });
 export type TaskInputType = typeof TaskInputType;
 export type TaskInput = ValueTypeOf<typeof TaskInputType>;

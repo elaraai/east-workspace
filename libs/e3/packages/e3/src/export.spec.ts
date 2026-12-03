@@ -10,11 +10,11 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import yazl from 'yazl';
 import yauzl from 'yauzl';
-import { BlobType, East, DictType, FloatType, IntegerType, NullType, StringType, StructType, SEGMENT_RULE_KEYED, beast2HasIndex, decodeBeast2For, decodeEastIR, encodeBeast2For, encodeBeast2PagedFor, isTypeValueEqual, none, openBeast2PagesFor, readBeast2Type, some, toEastTypeValue, variant } from '@elaraai/east';
+import { ArrayType, BlobType, East, DictType, FloatType, IntegerType, NullType, StringType, StructType, SEGMENT_RULE_KEYED, beast2HasIndex, decodeBeast2For, decodeEastIR, encodeBeast2For, encodeBeast2PagedFor, isTypeValueEqual, none, openBeast2PagesFor, readBeast2Type, some, toEastTypeValue, variant } from '@elaraai/east';
 import { E3_RELEASE, PackageObjectType, EnvironmentSpecType, TASK_OBJECT_KIND, decodeCollectionManifest, decodePackageObject, decodeTaskObject, decodeFunctionObject, manifestElementCount, type TaskObject } from '@elaraai/e3-types';
 import { addObject, export_ } from './export.js';
 import { package_ } from './package.js';
-import { customTask, partition, streamTask, task } from './task.js';
+import { customTask, forEach, partition, streamTask, task } from './task.js';
 import { output } from './output.js';
 import { function_ } from './function.js';
 import { index } from './index-input.js';
@@ -684,7 +684,7 @@ describe('the typed task object', () => {
 
     const totalsObject = tasks.get('totals')!;
     assert.deepStrictEqual(totalsObject.inputs, [
-      { path: sales.path, index: none, partition: some({ by: ['sku'] }) },
+      { path: sales.path, index: none, partition: some(variant('cut', { by: ['sku'] })) },
       { path: rates.path, index: none, partition: none },
     ]);
     const kind = totalsObject.output.kind;
@@ -692,6 +692,24 @@ describe('the typed task object', () => {
     const merge = (kind.value as { merge: { type: string; value: string } }).merge;
     assert.strictEqual(merge.type, 'some');
     assert.strictEqual(decodeEastIR(object(merge.value)).compile([])('a', 1.5, 2.0), 3.5);
+  });
+
+  it('writes a stream task\'s e3.forEach input with the each split arm', async () => {
+    const seeds = input('seeds', ArrayType(IntegerType), variant('value', [0n, 1n]));
+    const scale = input('scale', IntegerType, variant('value', 10n));
+    const trials = streamTask('trials', {
+      inputs: [forEach(seeds), scale],
+      output: output.array(IntegerType),
+    }, ($, seed, factor, emit) => {
+      $(emit(seed.multiply(factor)));
+    });
+    const { tasks } = await exported('foreach-pkg', trials);
+
+    const trialsObject = tasks.get('trials')!;
+    assert.deepStrictEqual(trialsObject.inputs, [
+      { path: seeds.path, index: none, partition: some(variant('each', null)) },
+      { path: scale.path, index: none, partition: none },
+    ]);
   });
 
   it('writes a fold\'s zero as a value and its combine as a program', async () => {

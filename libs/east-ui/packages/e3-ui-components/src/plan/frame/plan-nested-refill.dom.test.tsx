@@ -25,7 +25,8 @@
 import { describe, test, expect, vi, onTestFinished } from "vitest";
 import { fireEvent, waitFor } from "@testing-library/react";
 import {
-    DateTimeType, DictType, East, FloatType, NullType, OptionType, StringType, StructType, VariantType, equalFor, some, variant, type ValueTypeOf,
+    DateTimeType, DictType, East, FloatType, NullType, OptionType, SortedSet, StringType, StructType, VariantType, compareFor, equalFor, some, variant,
+    type ValueTypeOf,
 } from "@elaraai/east";
 import { Reactive, Slice, UIComponentType } from "@elaraai/east-ui/internal";
 import { Data, Plan, Record, Schedule } from "@elaraai/e3-ui/internal";
@@ -205,7 +206,11 @@ function listen() {
     const handed: Handed[] = [];
     const joined: Joined[] = [];
     setNestedPagedProbe((paged) => {
-        const read = paged.seam.rows(paged.offset, paged.limit, paged.lead.cells, paged.rows as never, paged.lead.shading);
+        // A window made under the page's folds (#1847) is held to the seam's `lazy` under the same folds, every entry made.
+        const read = paged.folds !== undefined && paged.seam.lazy.type === "some"
+            ? paged.seam.lazy.value.rows(paged.offset, paged.limit, paged.lead.cells, paged.rows as never, paged.lead.shading, paged.folds,
+                new SortedSet<string>([], compareFor(StringType)))
+            : paged.seam.rows(paged.offset, paged.limit, paged.lead.cells, paged.rows as never, paged.lead.shading);
         const rows = paged.blocks.reduce((n, block) => n + block.rows.length, 0);
         handed.push({ paged, rows, whole: read.type === "some" && blocksEqual(paged.blocks as never, read.value as never) });
     });
@@ -225,6 +230,7 @@ function listen() {
             built: windows.reduce((n, one) => n + one.paged.built, 0),
             rows: windows.reduce((n, one) => n + one.rows, 0),
             refilled: windows.filter((one) => one.paged.how === "refilled"),
+            cut: windows.filter((one) => one.paged.how === "cut"),
             joins: joins.map((one) => one.how),
         };
     };
@@ -266,7 +272,13 @@ describe("a Plan over rows paged beside their nested series index, each window m
         expect(fold.how).not.toContain("whole");
         expect(fold.refilled.length).toBeGreaterThan(0);
         for (const one of fold.refilled) expect(one.paged.built).toBeLessThan(one.rows);
-        expect(fold.joins).not.toContain("whole");
+        // Made under the page's folds (#1847), the fold cuts the entry it moved from the rows its window holds — they hold
+        // every row that shows now and those directly beneath them — making none of them: rows change places, so the join
+        // over a cut is a whole one at most, of a window holding the rows that show; every other join joins the rows moved.
+        expect(fold.how).toContain("cut");
+        expect(fold.how).not.toContain("grafted");
+        for (const one of fold.cut) expect(one.paged.built).toBe(0);
+        expect(fold.joins.filter((how) => how === "whole").length).toBeLessThanOrEqual(fold.cut.length);
 
         // Unfolded again: the presses' cells read again, their rows made again.
         fireEvent.click(band(container, line)!);

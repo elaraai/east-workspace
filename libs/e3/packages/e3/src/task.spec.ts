@@ -7,7 +7,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert';
 
 import { East, StringType, IntegerType, FloatType, StructType, DictType, SetType, ArrayType, NullType, FunctionType, variant, isTypeValueEqual, toEastTypeValue, type EastType } from '@elaraai/east';
-import { task, customTask, partition, streamTask } from './task.js';
+import { task, customTask, forEach, partition, streamTask } from './task.js';
 import { output } from './output.js';
 import { input } from './input.js';
 
@@ -207,7 +207,7 @@ describe('task', () => {
       assert.strictEqual(greet.role, role);
     });
 
-    it('refuses an input marked with e3.partition, which only a stream task takes', () => {
+    it('refuses an input marked with e3.partition or e3.forEach, which only a stream task takes', () => {
       const sales = input('sales', DictType(StringType, FloatType));
       const total = East.function([DictType(StringType, FloatType)], FloatType, ($, s) => s.sum());
 
@@ -216,10 +216,17 @@ describe('task', () => {
       // @ts-expect-error a partitioned input is not a dataset
       const typed = () => task('total', [partition(sales)], total);
       assert.ok(typed !== undefined);
+      // @ts-expect-error a forEach input is not a dataset
+      const typedEach = () => task('total', [forEach(sales)], total);
+      assert.ok(typedEach !== undefined);
       const untypedTask = task as unknown as (name: string, inputs: unknown[], fn: unknown) => unknown;
       assert.throws(
         () => untypedTask('total', [partition(sales)], total),
         /^Error: task 'total': input 'sales' is marked with e3\.partition, which only e3\.streamTask takes — pass the dataset itself$/,
+      );
+      assert.throws(
+        () => untypedTask('total', [forEach(sales)], total),
+        /^Error: task 'total': input 'sales' is marked with e3\.forEach, which only e3\.streamTask takes — pass the dataset itself$/,
       );
     });
   });
@@ -239,6 +246,19 @@ describe('customTask', () => {
     assert.deepStrictEqual(
       echo.body.command.compile([])(['in.beast2'], 'out.beast2'),
       ['bash', '-c', 'cp in.beast2 out.beast2'],
+    );
+  });
+
+  it('refuses an input marked with e3.partition or e3.forEach, which only a stream task takes', () => {
+    const items = input('items', ArrayType(IntegerType));
+    const untypedCustom = customTask as unknown as (name: string, inputs: unknown[], outputType: EastType, cmd: () => string) => unknown;
+    assert.throws(
+      () => untypedCustom('run_part', [partition(items)], StringType, () => 'true'),
+      /^Error: customTask 'run_part': input 'items' is marked with e3\.partition, which only e3\.streamTask takes — pass the dataset itself$/,
+    );
+    assert.throws(
+      () => untypedCustom('run_each', [forEach(items)], StringType, () => 'true'),
+      /^Error: customTask 'run_each': input 'items' is marked with e3\.forEach, which only e3\.streamTask takes — pass the dataset itself$/,
     );
   });
 });
@@ -455,6 +475,121 @@ describe('e3.partition', () => {
     assert.throws(
       () => streamTask('with_array', { inputs: [partition(a), partition(rows)], output: output.set(StringType) }, body),
       /^Error: streamTask 'with_array': co-partitioned inputs are cut at the same keys, so each must be a Set or a Dict — partition one input and pass the others whole$/,
+    );
+  });
+});
+
+describe('e3.forEach', () => {
+  it('unwraps ArrayType(T) elements to T and collects the underlying dataset as a dep', () => {
+    const seeds = input('seeds', ArrayType(IntegerType), variant('value', [1n, 2n, 3n]));
+    const scale = input('scale', IntegerType, variant('value', 10n));
+    const marked = forEach(seeds);
+
+    const doubled = streamTask('doubled', {
+      inputs: [marked, scale],
+      output: output.array(IntegerType),
+    }, ($, seed, factor, emit) => {
+      $(emit(seed.multiply(factor)));
+    });
+
+    assert.deepStrictEqual(marked, { kind: 'forEach', dataset: seeds });
+    assert.deepStrictEqual(doubled.inputs, [marked, scale]);
+    assert.ok(doubled.deps.has(seeds));
+    assert.ok(doubled.deps.has(scale));
+    assert.strictEqual(doubled.body.kind, 'east');
+    if (doubled.body.kind !== 'east') return;
+    const emitted: bigint[] = [];
+    const run = doubled.body.program.compile([]) as (seed: bigint, factor: bigint, emit: (x: bigint) => null) => null;
+    run(4n, 10n, (x) => { emitted.push(x); return null; });
+    assert.deepStrictEqual(emitted, [40n]);
+  });
+
+  it('unwraps SetType(K) elements to K', () => {
+    const regions = input('regions', SetType(StringType));
+    const upper = streamTask('upper', {
+      inputs: [forEach(regions)],
+      output: output.set(StringType),
+    }, ($, region, emit) => {
+      $(emit(region.upperCase()));
+    });
+
+    assert.strictEqual(upper.body.kind, 'east');
+    if (upper.body.kind !== 'east') return;
+    const emitted: string[] = [];
+    const run = upper.body.program.compile([]) as (region: string, emit: (x: string) => null) => null;
+    run('north', (x) => { emitted.push(x); return null; });
+    assert.deepStrictEqual(emitted, ['NORTH']);
+  });
+
+  it('unwraps DictType(K, V) entries to StructType({ key: K, value: V }) in the single input slot', () => {
+    const SpecType = StructType({ multiplier: FloatType });
+    const specs = input('specs', DictType(StringType, SpecType));
+    const base = input('base', FloatType, variant('value', 2.0));
+
+    const scored = streamTask('scored', {
+      inputs: [forEach(specs), base],
+      output: output.dict(StringType, FloatType),
+    }, ($, entry, baseVal, emit) => {
+      $(emit(entry.key, entry.value.multiplier.multiply(baseVal)));
+    });
+
+    assert.strictEqual(scored.body.kind, 'east');
+    if (scored.body.kind !== 'east') return;
+    const emitted: [string, number][] = [];
+    const run = scored.body.program.compile([]) as (
+      entry: { key: string; value: { multiplier: number } },
+      baseVal: number,
+      emit: (k: string, v: number) => null,
+    ) => null;
+    run({ key: 'model_a', value: { multiplier: 3.5 } }, 2.0, (k, v) => { emitted.push([k, v]); return null; });
+    assert.deepStrictEqual(emitted, [['model_a', 7.0]]);
+  });
+
+  it('allows passing the same dataset both marked with e3.forEach and unmarked alongside it', () => {
+    const items = input('items', DictType(StringType, IntegerType));
+    const relative = streamTask('relative', {
+      inputs: [forEach(items), items],
+      output: output.dict(StringType, IntegerType),
+    }, ($, entry, whole, emit) => {
+      $(emit(entry.key, entry.value.add(whole.size())));
+    });
+
+    assert.strictEqual(relative.body.kind, 'east');
+    if (relative.body.kind !== 'east') return;
+    const emitted: [string, bigint][] = [];
+    const run = relative.body.program.compile([]) as (
+      entry: { key: string; value: bigint },
+      whole: Map<string, bigint>,
+      emit: (k: string, v: bigint) => null,
+    ) => null;
+    run({ key: 'a', value: 10n }, new Map([['a', 10n], ['b', 20n]]), (k, v) => { emitted.push([k, v]); return null; });
+    assert.deepStrictEqual(emitted, [['a', 12n]]);
+  });
+
+  it('refuses a non-collection input, multiple forEach inputs, or combining forEach with partition', () => {
+    const scalar = input('scalar', IntegerType, variant('value', 5n));
+    const a = input('a', ArrayType(IntegerType));
+    const b = input('b', ArrayType(IntegerType));
+    const d = input('d', DictType(StringType, IntegerType));
+    const body = () => {};
+
+    // Static types reject a non-collection dataset; runtime check also names the task.
+    // @ts-expect-error scalar is not a collection
+    const typedScalar = () => forEach(scalar);
+    assert.ok(typedScalar !== undefined);
+    assert.throws(
+      () => streamTask('bad_scalar', { inputs: [forEach(scalar as never)], output: output.array(IntegerType) }, body),
+      /^Error: streamTask 'bad_scalar': e3\.forEach input 'scalar' must be a collection \(Array, Set or Dict\), got Integer$/,
+    );
+
+    assert.throws(
+      () => streamTask('two_each', { inputs: [forEach(a), forEach(b)], output: output.array(IntegerType) }, body),
+      /^Error: streamTask 'two_each': at most one input may be marked with e3\.forEach, got 'a', 'b' — fan out over one collection and pass the others whole$/,
+    );
+
+    assert.throws(
+      () => streamTask('mixed', { inputs: [forEach(a), partition(d)], output: output.array(IntegerType) }, body),
+      /^Error: streamTask 'mixed': cannot combine e3\.forEach\('a'\) with e3\.partition\('d'\) — split a task either per item \(e3\.forEach\) or by byte range \(e3\.partition\), not both$/,
     );
   });
 });

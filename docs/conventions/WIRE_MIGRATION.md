@@ -2004,10 +2004,11 @@ Each wire changed under this rule, with the kind it is.
   payload: `pages`, the record's write, becomes an option of its history and
   its patch write (`StudioPagesWriteType`) — none for a readers' library —
   and `onOpen` an option; it gains `inPlace`, an option of the sources a
-  page's visuals read, the alerts record's handle and the builder's publish
-  preview's words, and `shows` and `onShow`, what its frame shows
+  page's visuals read, the alerts record's handle and whether authors edit in
+  place (`edit`, a Boolean), and `shows` and `onShow`, what its frame shows
   (`StudioShowsType`: the library, a page, or a page in the builder) where
-  its host holds it. The `QueryLibrary` extension's payload gains `queries`,
+  its host holds it. `StudioBuilderPayloadType` and `StudioPublishPayloadType`
+  lose `env`, `audience` and `rollout`. The `QueryLibrary` extension's payload gains `queries`,
   an option of the saved queries record's write (`QueriesWriteType`), with
   `onOpen` an option, `inPlace`, an option of the builder's views, and
   `shows` and `onShow` (`QueryShowsType`: the library, a saved query's
@@ -2192,6 +2193,34 @@ Each wire changed under this rule, with the kind it is.
   packages are re-exported, and the dataflow computes each UI task's output
   again under the new type. A UI task's output is not stored state, so no
   repository upgrade step ships with it.
+- **The Plan's seam over rows paged beside their nested series index makes a
+  window's rows a level at a time (#1847)** — package-borne. The seam a Plan's
+  root carries (`PlanNestedType`) gains `lazy`, after `refill`: an Option of a
+  struct of `rows`, a function `(offset, limit, cells, drafted, shading, folds,
+  only)` → an Option of the window's blocks, its rows those that stand under
+  `folds` (`PlanFoldsType`: the rows the viewer folded or opened by their key,
+  how many levels Collapse all, Expand all or the level stepper left open, and
+  the paths the page asks the walk to step beneath), of every entry of the
+  window or of those `only` names; `series`, a function `()` → the keys of the
+  series the seam reads that the canvas shows; and `levels`, a function `()` →
+  for each depth of the rows the canvas draws beneath the top, each series
+  drawn there by its key (a `kinds` case drawn `row: false` adding no depth),
+  those switched off left out, as a `PlanNestedLevelType`: `under`, the key of
+  the series it nests under; `whole`, whether the walk makes its rows whole
+  beneath a row of that series that descends — one deriving from the rows
+  beneath it; and `pins`, whether the walk makes them beneath one that does
+  not — a series that can pin a row stands among those made with it. The
+  first is what the toolbar's level stepper counts and names its levels by
+  over rows no window holds; the three are what a page cuts the rows it holds
+  of an entry to new folds by (`planNestedCut`), where it makes no row again;
+  `none` where a series of the Plan cannot make
+  its rows a level at a time (a tree, a `views`, a `section`, hand-built rows),
+  as `refill`. The root's type holds the seam's, so every Plan's payload type
+  changes, its program otherwise the same where it carries no seam. A UI value
+  encoded under either type does not decode under the other: packages are
+  re-exported, and the dataflow computes each UI task's output again under the
+  new type. A UI task's output is not stored state, so no repository upgrade
+  step ships with it.
 - **east-ui's unit format takes fraction digits and a sign display (#1829)** —
   package-borne. `Format.Types.Unit` (`UnitFormatType`) gains
   `minimumFractionDigits`, `maximumFractionDigits` and `signDisplay`, after
@@ -2290,6 +2319,17 @@ Each wire changed under this rule, with the kind it is.
   the new type. A UI task's output is not stored state, no browser keeps a
   payload, and an application's records keep their types, so no repository
   upgrade step ships with it.
+- **e3-types' `TaskInputType.partition` widens to `Option<TaskSplitType>`
+  (`cut` | `each`) (#1274)** — package-borne. `TaskInputType`'s `partition`
+  field previously held `Option<TaskPartitionType>` (`{ by: Array<String> }`),
+  covering byte-range partitioning (`e3.partition`) alone. It now holds
+  `Option<TaskSplitType>`, a variant with `cut: TaskPartitionType`
+  (`e3.partition`) and `each: Null` (`e3.forEach`). A task object exported by
+  an older SDK does not decode under the new `TaskObjectType`, and
+  `decodeTaskObject` refuses it naming the fix — re-export the package with the
+  current SDK. `SplitCallRequestType` keeps `Option<TaskPartitionType>`, and
+  stored state (`UnitPlanType`, `ExecutionStatusType`, records, datasets) does
+  not change form, so no repository upgrade step ships with it.
 - **east-ui's `SnapGrid` and e3-ui's Studio cells can span rows (#1868)** —
   package-borne (with Studio's stored cell change carried by the unreleased
   `entry_published` step above). `SnapGridCellOf` gains `through:

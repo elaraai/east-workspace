@@ -147,7 +147,7 @@ import type { PlanTransport } from "./shell/transport.js";
 import { retryPeriod, type PagedLoading } from "../shared/loading.js";
 import {
     createPlanController, declaredCollapsedOf, declaredGrainOf, denseOf, elementRowsOf, planLevelDepths,
-    type PlanReconcileModel, type PlanSnapshot,
+    type PlanController, type PlanFoldAnchor, type PlanReconcileModel, type PlanSnapshot,
 } from "./controller/index.js";
 import { planRowKeys } from "./controller/seek.js";
 import { PlanControllerContext, useControllerSelector } from "./controller/react.js";
@@ -193,7 +193,7 @@ import type { PlanSearch } from "./use-seek.js";
 import { usePlanRowsFind } from "./find.js";
 import { FieldAskProvider, useFieldAsks } from "../shared/schedule/field-ask.js";
 import { useSourceHidden } from "../shared/schedule/hidden.js";
-import { useHiddenPick } from "../shared/schedule/hidden-pick.js";
+import { useHiddenPick, type HiddenPicks } from "../shared/schedule/hidden-pick.js";
 import { DROPPABLE_KINDS } from "./rows/BodyRow.js";
 import { PlanEditContext, PlanEditStore, type PlanEditContextValue } from "./edit/store.js";
 import { PlanTypingStore, type PlanTyping } from "./edit/typing.js";
@@ -360,6 +360,16 @@ export function setPlanRootRenderProbe(fn: (() => void) | undefined): void {
     planRootRenderProbe = fn;
 }
 
+/**
+ * Test-only probe of the controller each canvas mounts with — lets a controller's action be asked of a mounted Plan
+ * whose way to it a fixture cannot build cheaply (a conflict's Go to, #1847). `undefined` outside tests.
+ */
+let planControllerProbe: ((controller: PlanController) => void) | undefined;
+/** Install (or clear) the test probe of each canvas's controller. Test use only. */
+export function setPlanControllerProbe(fn: ((controller: PlanController) => void) | undefined): void {
+    planControllerProbe = fn;
+}
+
 /** What {@link usePlanCanvas} reads. */
 export interface PlanCanvasArgs {
     /** The Plan root value. */
@@ -402,6 +412,8 @@ export interface PlanCanvasArgs {
     linkKinds?: readonly PlanLinkKindValue[] | undefined;
     /** The Plan's veto over the link a Connect would draw (#1541, U10): told its kind and its two events; `undefined` for none. */
     canConnect?: ConnectVetoFn<PlanLinkEnd> | undefined;
+    /** Hidden picks for the Plan's slice-backed event sources, keyed by source name (`HideSources`, #1904). */
+    eventPicks?: HiddenPicks | undefined;
 }
 
 /** No panel tab whose cards land on the rows. */
@@ -418,7 +430,7 @@ const NO_PANEL: readonly string[] = [];
  */
 export function usePlanCanvas({
     value: hostValue, storageKey, events, hidden, rowsHidden, eventKinds, panel, kinds = NO_KINDS,
-    landings = NO_LANDINGS, tabs = NO_TABS, optimise, autosave = false, searchRecords = true, linkKinds = NO_LINK_KINDS, canConnect,
+    landings = NO_LANDINGS, tabs = NO_TABS, optimise, autosave = false, searchRecords = true, linkKinds = NO_LINK_KINDS, canConnect, eventPicks,
 }: PlanCanvasArgs): PlanCanvasParts {
     planRootRenderProbe?.();
     // Changes identity on a DATA change only — read data fields through it,
@@ -448,6 +460,9 @@ export function usePlanCanvas({
     // the canvas's own window the last session kept while the axis allows it, so the first paint draws it there. It
     // holds the plot's width too, and the period the window's columns take on it (#1740).
     const [windowHold] = useState(() => createPlanWindowHold(restoredWindow(restored.window, hostValue, PLAN_ROW_SOURCES)));
+    // Whether the canvas draws its wide layout, as this render lays it out (#1847): only there are the windows of lean
+    // rows made under the folds — the narrow layout's cards walk every row a group nests. Read as the controller asks.
+    const wideNow = useRef(true);
 
     // ── The controller — once per mount (#815) ────────────────────────────
     const [controller] = useState(() => createPlanController({
@@ -460,7 +475,9 @@ export function usePlanCanvas({
         ui: getSomeorUndefined(hostValue.ui),
         subscribeUi: (listener) => getStore().subscribe(listener),
         windowHold,
+        wide: () => wideNow.current,
     }));
+    useLayoutEffect(() => { planControllerProbe?.(controller); }, [controller]);
     // What the live region speaks in (#820) — handed over before anything can
     // be said.
     useLayoutEffect(() => { controller.setWords(words); }, [controller, words]);
@@ -671,8 +688,10 @@ export function usePlanCanvas({
     }, [whole, linkEnds]);
     const { result: linkRowsResult } = useTrackedEvaluation(linkRowsRead);
     const linkRows = linkRowsResult.ok ? linkRowsResult.value : NO_LINK_ROWS;
+    // Over lean rows whose series make their rows a level at a time (#1847), each window made under the folds the
+    // controller holds, read as it is asked.
     const nested = usePlanNestedRoot(editing.value, editing.data, editing.data.nested.type === "some" ? nestedLead : undefined, editing.drafted,
-        linkRows);
+        linkRows, controller.folds);
     // Each window of those rows kept while what it is made from holds (#1712, #1713): the event kinds' wrapper reads every
     // window again as their events move, and the cells' reader each it wants as it reads — both through it, so neither
     // makes a window's rows again that would be the same.
@@ -848,6 +867,13 @@ export function usePlanCanvas({
     // signal is the CONTAINER the body renders in, never the viewport).
     const focusBodyRef = useRef<HTMLDivElement | null>(null);
     const narrow = useContainerBelow(focusBodyRef, PLAN_NARROW_BELOW);
+    // The layout the controller reads, set as the render that lays it out commits — before the windows are read again for
+    // it below — so a render React throws away moves nothing. Its first render reads `true`, as the hook's first answer is.
+    useLayoutEffect(() => { wideNow.current = !narrow; }, [narrow]);
+    // A change of layout over lean rows made a level at a time (#1847): its windows read again, made whole under the other
+    // — every row for the narrow layout's cards, those under the folds for the wide one. Nothing for any other Plan.
+    const lazySeam = nestedSeamOf(data)?.lazy.type === "some";
+    useLayoutEffect(() => { if (lazySeam) controller.refreshSource(); }, [controller, narrow, lazySeam]);
     // The rows the narrow layout's cards draw, in order (#1438): kept while they are the same rows, so a list drawn again
     // over them asks for nothing again.
     const [narrowShown, setNarrowShown] = useState<readonly PlanRowValue[]>(NO_ROWS_IN_VIEW);
@@ -1005,15 +1031,26 @@ export function usePlanCanvas({
     const seekSearch = useMemo<PlanSearch | undefined>(
         () => (seekable ? { ...picking, keyType: planRowKeys(hostData.rowsKeyType).keyType, resetKey: sourceId, requery: seek.again } : undefined),
         [seekable, picking, hostData.rowsKeyType, sourceId, seek.again]);
-    // Left out (#1885), the `rows` source is sought for nothing, and none of its rows asked what hides them.
+    // Left out (#1885), the `rows` and event sources are sought for nothing, and none of their rows asked what hides them.
     const findsRows = useMemo(
         () => (searchRecords && data.rows.type !== "inline" ? planPart(slices, ROWS_SOURCE) : undefined),
         [searchRecords, data.rows.type, slices]);
+    // Search events alongside rows whenever Search Records is active over the Plan's slice `rows` source (`findsRows !== undefined`):
+    // inline-rows Plans keep their existing toolbar without adding Search Records, and `data`-paged Plans without a slice
+    // `rows` source keep `controller.search`'s direct `seekSearch` (#1199, #1885, #1904).
+    const findsEvents = findsRows !== undefined;
     // The keys the `rows` source holds its rows by, where it gives the canvas its rows (east-workspace#1696): what Search
     // Records reads a key typed into it at and orders the keys it finds by, and what its hidden pick reads a row's id at.
     const rowsKeys = useMemo(() => (findsRows === undefined ? undefined : planRowKeys(hostData.rowsKeyType)), [findsRows, hostData.rowsKeyType]);
     const rowsHiding = useSourceHidden("Plan", findsRows, undefined, rowsKeys?.keyType);
-    const rowsFind = usePlanRowsFind({ part: findsRows, keys: rowsKeys, pick: rowsHiding, clear: hiddenPick.clear, controller, words, onError: setFindError });
+    const rowsFind = usePlanRowsFind({
+        part: findsRows, keys: rowsKeys, pick: rowsHiding,
+        kinds: findsEvents ? kinds : NO_KINDS,
+        eventParts: findsEvents ? eventParts : undefined,
+        eventPicks: findsEvents ? eventPicks : undefined,
+        landings, editing: eventEditing, heldCells, scale, moveWindow, indexRef,
+        clear: hiddenPick.clear, controller, words, onError: setFindError,
+    });
     const search = useMemo(
         () => (rowsFind !== undefined ? hiddenPick.search(rowsFind) : seekSearch),
         [rowsFind, hiddenPick, seekSearch]);
@@ -1520,7 +1557,7 @@ export function usePlanCanvas({
     // source counted empty, settled with nothing to place (#1398).
     useEffect(() => {
         if (anchor.phase !== "settled") controller.placeAnchor(body.items, frameFills && !narrow);
-    }, [controller, anchor.phase, body.items, frameFills, narrow, paging.total, paging.replacing]);
+    }, [controller, anchor.phase, body.items, frameFills, narrow, paging.total, paging.replacing, paging.seq]);
     const onAnchorChange = useCallback(
         (at: { index: number; offset: number }) => controller.anchorChanged(at, body.items),
         [controller, body.items]);
@@ -1657,8 +1694,13 @@ export function usePlanCanvas({
             encode: encodeBeast2For(entryType) as (value: unknown) => Uint8Array,
             derive,
             cache: cacheable ? new WeakMap<object, readonly PlanRowValue[]>() : undefined,
+            wholeCache: new WeakMap<Uint8Array, readonly PlanRowValue[]>(),
         };
     }, [hostData.rowsEntryType, hostData.rowsOfEntry, hostData.rowsKeyType]);
+    // Under the folds (#1847) an entry's rows the canvas holds are those that show and those directly beneath them: every
+    // one of them is read whole by its key, as one not held is, where the rows can be read so (through a slice's part or
+    // the nested seam's whole-row reader on a bare Record.bind).
+    const residentWhole = !(lazySeam && !narrow) || (rowsPart === undefined && whole === undefined) || entryCodec === undefined;
     const entryRows = useCallback<PlanCanvasInspect["entryRows"]>((entryKeys) => {
         const out = new Map<string, readonly PlanRowValue[]>();
         const missing: string[] = [];
@@ -1666,7 +1708,7 @@ export function usePlanCanvas({
         for (const key of entryKeys) {
             if (seen.has(key)) continue;
             seen.add(key);
-            const resident = rowsByEntry.get(key);
+            const resident = residentWhole ? rowsByEntry.get(key) : undefined;
             if (resident !== undefined) out.set(key, resident);
             else missing.push(key);
         }
@@ -1694,6 +1736,25 @@ export function usePlanCanvas({
             }
             return out;
         }
+        if (whole !== undefined && entryCodec !== undefined) {
+            const valid = missing.filter((text) => entryCodec.keys.keyOf(text) !== undefined);
+            if (valid.length > 0) {
+                const read = whole.readAll(valid);
+                if (read.type === "some") {
+                    for (const text of valid) {
+                        const entry = read.value.get(text);
+                        if (entry === undefined || entry.type !== "some") continue;
+                        const bytes = entry.value;
+                        const cached = entryCodec.wholeCache.get(bytes);
+                        if (cached !== undefined) { out.set(text, cached); continue; }
+                        const derivedRows = canvasRowsOf(entryCodec.derive(text, bytes));
+                        entryCodec.wholeCache.set(bytes, derivedRows);
+                        out.set(text, derivedRows);
+                    }
+                }
+            }
+            return out;
+        }
         if (entryCodec !== undefined) {
             for (const text of missing) {
                 const drawn = entryRowsByKey(rowsDrawn, text, entryCodec.keys);
@@ -1703,7 +1764,7 @@ export function usePlanCanvas({
             }
         }
         return out;
-    }, [rowsByEntry, rowsPart, entryCodec, rowsDrawn, rowsUnnarrowed]);
+    }, [rowsByEntry, rowsPart, whole, entryCodec, rowsDrawn, rowsUnnarrowed, residentWhole]);
     // What the inspector reads of the rows (#1197): a row, what it draws at a bucket — as the canvas draws it — and a
     // resource's landing row, a series' every one only where the canvas holds them all.
     const inspect = useMemo<PlanCanvasInspect>(() => ({
@@ -1843,11 +1904,19 @@ export function usePlanCanvas({
         // A conflict's Go to: the row its path leads to among the canvas's rows (#1438) opened under its folded rows and
         // selected — a crew's, below its works' — the window moved over the instant its path names where it shows
         // another, as many buckets as it shows with the instant's in their middle, and the cell holding the instant
-        // focused as the row draws in it, as a zoom's landing focuses it.
-        const place = path === undefined ? undefined : conflictPlaceOf(indexRef.current?.rows ?? [], issue.entry, path);
-        const row = place?.rows[place.rows.length - 1] ?? rowOfIssueNow.current(issue);
+        // focused as the row draws in it, as a zoom's landing focuses it. Over windows made under the folds (#1847) the row
+        // may stand levels beneath a row that shows: the rows beneath each row found are made, and the place found again,
+        // until it is found no deeper — in the controller's one action, over the rows it holds, those the viewer hides left
+        // out as the canvas leaves them out.
+        const last: { place: ReturnType<typeof conflictPlaceOf> } = { place: undefined };
+        const found = path === undefined ? undefined : controller.revealFound((held) => {
+            last.place = conflictPlaceOf(drawnRowsOf(held, rowsHidden), issue.entry, path);
+            return last.place?.rows[last.place.rows.length - 1];
+        });
+        const place = last.place;
+        const row = found ?? rowOfIssueNow.current(issue);
         if (row === undefined) return;
-        controller.revealRow(row.key);
+        if (found === undefined) controller.revealRow(row.key);
         const shown = scaleNow.current;
         if (place !== undefined && place.at !== undefined && shown !== undefined && shown.kind === "time" && shown.resolution !== undefined) {
             const at = timeInstant(place.at);
@@ -1861,9 +1930,11 @@ export function usePlanCanvas({
             return;
         }
         controller.focusItem(rowItemKey(row.key), "auto");
-    }, [history, kindSessions, askField, selectEvents, controller, typingStore]);
+    }, [history, kindSessions, askField, selectEvents, controller, typingStore, rowsHidden]);
     // A conflict below its entry's row named by the rows down to it — `Works 10001 / Crew 1`, never the crew's key —
-    // then any steps below them, in words; an event kind's as its banners name it.
+    // then any steps below them, in words; an event kind's as its banners name it. Named as the popover draws, from the
+    // rows the canvas holds: over windows made under the folds (#1847), a row standing beneath a folded row is not held
+    // until Go to makes it, and the steps from the deepest row held are named by the path's own words until then.
     const conflictItem = useCallback((issue: EditIssue, path: PatchPath, steps: readonly string[]) => {
         const source = history.sourceOf(issue);
         if (source === undefined || kindSessions.some((s) => stringEqual(s.key, source))) return undefined;
@@ -1945,7 +2016,7 @@ export function usePlanCanvas({
     const viewportRef = useRef<RowsViewport | null>(null);
     const onViewport = useCallback((vp: RowsViewport | null) => { viewportRef.current = vp; }, []);
     // Resolve the outermost root group/row currently first in view before bulk Collapse all / Expand all (#1817).
-    const readFoldAnchorRef = useRef<() => RowKey | undefined>(() => undefined);
+    const readFoldAnchorRef = useRef<() => PlanFoldAnchor | undefined>(() => undefined);
     readFoldAnchorRef.current = () => {
         if (narrow || body.items.length === 0) return undefined;
         let rawOffset: number;
@@ -1963,7 +2034,8 @@ export function usePlanCanvas({
             viewHeight = isWindowTarget(scroller) ? scroller.innerHeight : scroller.clientHeight;
         }
         // Still at (or above) the rows' top: item 0 stays first in view without scrolling any page header away.
-        if (rawOffset <= 0) return undefined;
+        const top: PlanFoldAnchor = { key: undefined, viewPx: viewHeight };
+        if (rawOffset <= 0) return top;
         let y = 0;
         let firstIndex = -1;
         for (let i = 0; i < body.items.length; i++) {
@@ -1995,7 +2067,7 @@ export function usePlanCanvas({
             root = parent;
             steps += 1;
         }
-        return root.key;
+        return { key: root.key, viewPx: viewHeight };
     };
     useLayoutEffect(() => {
         controller.setFoldAnchorReader(() => readFoldAnchorRef.current());

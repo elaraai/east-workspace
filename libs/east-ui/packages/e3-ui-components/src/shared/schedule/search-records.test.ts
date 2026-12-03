@@ -54,7 +54,7 @@ import { useMemo } from "react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { renderHook, waitFor } from "@testing-library/react";
 import {
-    ArrayType, DictType, East, EastTypeType, IntegerType, SetType, SortedMap, StringType, StructType, compareFor, equalFor, none, printFor, some,
+    ArrayType, DateTimeType, DictType, East, EastTypeType, FloatType, IntegerType, NullType, OptionType, SetType, SortedMap, StringType, StructType, VariantType, compareFor, equalFor, none, printFor, some,
     toEastTypeValue, variant, type ValueTypeOf, type option,
 } from "@elaraai/east";
 import e3 from "@elaraai/e3";
@@ -69,8 +69,8 @@ import { datasetPathToString } from "../../platform/dataset-store.js";
 import { hiddenByText, hiddenLine, hiddenOf, useSourceHidden, type HiddenWords, type SourceHidden } from "./hidden.js";
 import { STRING_KEYS, kindKeys, type KindKeys } from "./kind-keys.js";
 import {
-    boxKeyType, foundRange, keyMatches, kindQuery, listFound, namedBy, pickPlace, readToken, readsRows, recordMatchBlocks, scopeHeld, searchBox,
-    searchRuns, stretchesAt, useSearchRecords, useSeekPlace,
+    boxKeyType, foundRange, hasNameCollision, keyMatches, kindQuery, listFound, namedBy, namedSetFields, pickPlace, readToken, readsRows, recordMatchBlocks, scopeHeld, searchBox,
+    searchHeading, searchRuns, stretchesAt, useSearchRecords, useSeekPlace,
     type Found, type PagedSought, type PickTurn, type RecordSought, type SearchRecordsOptions, type SeekingSource, type WholeSought,
 } from "./search-records.js";
 
@@ -1010,6 +1010,16 @@ const scopedNamedProgram = East.function([ArrayType(StringType)], undefined, ($,
     });
 });
 
+/** The scoped named record with ONLY its Set `tags` field declared in `search` (#1904). */
+const scopedSetOnlyProgram = East.function([ArrayType(StringType)], undefined, ($, presses) => {
+    const rows = $.let(Data.bindPaged(scopedNamed, { indexes: ["scoped_named_by_press", "scoped_named_by_press_name", "scoped_named_by_press_tags"] }));
+    return bindRecord("search-records.scoped-set-only", rows, {
+        scope: { press: presses },
+        fields: { name: { label: "Name", hints: ["Alpha", "Beta", "Gamma"] }, tags: { label: "Tags", hints: ["hot", "cold"] } },
+        search: ["tags"],
+    });
+});
+
 /** The Integer-keyed record bound over its `name` index. */
 const numberedNamedProgram = East.function([], undefined, ($) => {
     const rows = $.let(Data.bindPaged(numberedNamed, { indexes: ["numbered_named_by_name"] }));
@@ -1019,6 +1029,12 @@ const numberedNamedProgram = East.function([], undefined, ($) => {
 async function bindScopedNamed(): Promise<(presses: readonly string[]) => Bind> {
     await h.install({ fn: scopedNamedProgram });
     const page = East.compile(scopedNamedProgram, getRegisteredPlatformImplementations()) as unknown as (presses: string[]) => Bind;
+    return (presses) => page([...presses]);
+}
+
+async function bindScopedSetOnly(): Promise<(presses: readonly string[]) => Bind> {
+    await h.install({ fn: scopedSetOnlyProgram });
+    const page = East.compile(scopedSetOnlyProgram, getRegisteredPlatformImplementations()) as unknown as (presses: string[]) => Bind;
     return (presses) => page([...presses]);
 }
 
@@ -1147,5 +1163,156 @@ describe("a row found by its name (#1812)", () => {
         // Name match falls back when no Integer key matches.
         expect(await box().find({ prefix: "Tw" })).toEqual({ found: true, row: 0, count: 1 });
         expect(await lines(box(), 0, 10)).toEqual([[0, "20@1"]]);
+    });
+});
+
+describe("searchHeading and hasNameCollision (#1903)", () => {
+    const HallKey = VariantType({ finishing: NullType, hall: OptionType(StringType), shared: StringType });
+    const halls = kindKeys(toEastTypeValue(HallKey));
+
+    test("scalar keys preserve Name · Key / Key · Name order and canonical box text", () => {
+        expect(searchHeading({ keys: STRING_KEYS, id: "H23", keyLabel: "H23", name: "Hall 23", nameFirst: true }))
+            .toEqual({ parts: ["Hall 23", "H23"], text: "H23" });
+        expect(searchHeading({ keys: STRING_KEYS, id: "H23", keyLabel: "H23", name: "Hall 23" }))
+            .toEqual({ parts: ["H23", "Hall 23"], text: "H23" });
+        expect(searchHeading({ keys: STRING_KEYS, id: "H99", keyLabel: "H99", name: "H99", nameFirst: true }))
+            .toEqual({ parts: ["H99"], text: "H99" });
+        expect(searchHeading({ keys: STRING_KEYS, id: "H00", keyLabel: "H00", name: undefined, nameFirst: true }))
+            .toEqual({ parts: ["H00"], text: "H00" });
+        expect(searchHeading({ keys: STRING_KEYS, id: "W-1", keyLabel: "W-1", name: "Works 1", nameFirst: true, boxText: "Works 1" }))
+            .toEqual({ parts: ["Works 1", "W-1"], text: "Works 1" });
+        expect(searchHeading({ keys: integers, id: "10", keyLabel: "10", name: "Ten" }))
+            .toEqual({ parts: ["10", "Ten"], text: "10" });
+        // Non-String scalar keys (DateTime, Float, Null) display formatted keyLabel while keeping canonical id in box text.
+        const dates = kindKeys(toEastTypeValue(DateTimeType));
+        const dText = printFor(DateTimeType)(new Date("2026-10-01T00:00:00.000Z"));
+        expect(searchHeading({ keys: dates, id: dText, keyLabel: dates.labelOfText(dText), name: "Launch" }))
+            .toEqual({ parts: ["2026-10-01", "Launch"], text: dText });
+        const floats = kindKeys(toEastTypeValue(FloatType));
+        expect(searchHeading({ keys: floats, id: "3.0", keyLabel: floats.labelOfText("3.0"), name: undefined }))
+            .toEqual({ parts: ["3"], text: "3.0" });
+        const nulls = kindKeys(toEastTypeValue(NullType));
+        expect(searchHeading({ keys: nulls, id: "null", keyLabel: nulls.labelOfText("null"), name: undefined }))
+            .toEqual({ parts: ["—"], text: "null" });
+    });
+
+    test("complex keys show name alone when unambiguous, disambiguate with formatted key on collision, and show formatted key when unnamed", () => {
+        const h100 = halls.textOf(variant("hall", some("H100")));
+        expect(searchHeading({ keys: halls, id: h100, keyLabel: "Hall: H100", name: "H100", nameFirst: true }))
+            .toEqual({ parts: ["H100"], text: "H100" });
+        // Collision keeps text stable ("North") while appending the formatted key to the dropdown label.
+        expect(searchHeading({ keys: halls, id: h100, keyLabel: "Hall: H100", name: "North", nameFirst: true, collides: true }))
+            .toEqual({ parts: ["North", "Hall: H100"], text: "North" });
+        // Collision where name already equals keyLabel does not duplicate the label.
+        expect(searchHeading({ keys: halls, id: h100, keyLabel: "Hall: H100", name: "Hall: H100", collides: true }))
+            .toEqual({ parts: ["Hall: H100"], text: "Hall: H100" });
+        // Unnamed rows show the formatted key instead of raw .east syntax.
+        expect(searchHeading({ keys: halls, id: ".finishing", keyLabel: "Finishing", name: undefined, nameFirst: true }))
+            .toEqual({ parts: ["Finishing"], text: "Finishing" });
+        expect(searchHeading({ keys: halls, id: ".hall .none", keyLabel: "Hall", name: "", nameFirst: true }))
+            .toEqual({ parts: ["Hall"], text: "Hall" });
+        expect(searchHeading({ keys: spots, id: '(row=1, col="A")', keyLabel: "1, A", name: undefined }))
+            .toEqual({ parts: ["1, A"], text: "1, A" });
+    });
+
+    test("hasNameCollision scopes by sameGroup and detects unnamed-keyLabel vs named-row collisions", () => {
+        const multi: Found<{ id: string; kind: string; name: string | undefined; keyLabel: string }>[] = [
+            { at: 0, item: { id: ".finishing", kind: "racks", name: undefined, keyLabel: "Finishing" }, hidden: undefined },
+            { at: 1, item: { id: '.hall .some "H5"', kind: "racks", name: "Finishing", keyLabel: "Hall: H5" }, hidden: undefined },
+            { at: 2, item: { id: '.hall .some "H9"', kind: "ovens", name: "Finishing", keyLabel: "Hall: H9" }, hidden: undefined },
+        ];
+        const headingOf = (r: Found<typeof multi[number]["item"]>) => r.item.name ?? r.item.keyLabel;
+        const sameKind = (a: Found<typeof multi[number]["item"]>, b: Found<typeof multi[number]["item"]>) => a.item.kind === b.item.kind;
+        // Row 0 (unnamed "Finishing") collides with Row 1 (named "Finishing") in same kind "racks";
+        // Row 2 in kind "ovens" does NOT trigger a false cross-kind collision.
+        expect(multi.map((f) => hasNameCollision(f, multi, headingOf, sameKind))).toEqual([true, true, false]);
+    });
+
+    test("hasNameCollision detects duplicate non-empty names across a listed page and useSearchRecords passes the page to line", async () => {
+        const rows: { id: string; name: string | undefined }[] = [
+            { id: halls.textOf(variant("hall", some("H1"))), name: "North" },
+            { id: halls.textOf(variant("hall", some("H2"))), name: "East" },
+            { id: halls.textOf(variant("shared", "S1")), name: "North" },
+            { id: halls.textOf(variant("finishing", null)), name: undefined },
+        ];
+        const found: Found<typeof rows[number]>[] = rows.map((item, at) => ({ at, item, hidden: undefined }));
+        expect(found.map((f) => hasNameCollision(f, found, (r) => r.item.name))).toEqual([true, false, true, false]);
+
+        const { result } = renderHook(() => {
+            const sources = useMemo((): WholeSought<typeof rows[number]>[] => [{
+                rows: () => some(rows),
+                idOf: (r) => r.id,
+                keys: halls,
+                matches: (all) => all,
+            }], []);
+            return useSearchRecords({
+                name: "Spec", resetKey: "spec-complex", sources,
+                line: (hit, page) => {
+                    const collides = hasNameCollision(hit, page, (r) => r.item.name);
+                    const heading = searchHeading({
+                        keys: halls, id: hit.item.id, keyLabel: halls.labelOfText(hit.item.id), name: hit.item.name, collides,
+                    });
+                    return { label: heading.parts.join(" · "), text: heading.text };
+                },
+                onPick: () => {},
+            });
+        });
+        const box = result.current!;
+        expect(await box.find({ prefix: "" })).toEqual({ found: true, row: 0, count: 4 });
+        expect(await box.listRange(0, 10)).toEqual([
+            { row: 0, label: "North · Hall: H1", text: "North" },
+            { row: 1, label: "East", text: "East" },
+            { row: 2, label: "North · Shared: S1", text: "North" },
+            { row: 3, label: "Finishing", text: "Finishing" },
+        ]);
+    });
+});
+
+describe("Set String search fields (`searchSets`, #1904)", () => {
+    test("namedSetFields, searchBox, searchRuns, listFound, pickPlace, and hidden status work over scoped Set indexes while opting out by default", async () => {
+        const part = (await bindScopedSetOnly())(["P-1", "P-2"]);
+        expect(namedBy(part, "ho")).toEqual([]);
+        expect(namedSetFields(part)).toEqual(["tags"]);
+
+        const optedOut: RecordSought<string> = {
+            part, keys: kindKeys(toEastTypeValue(IntegerType)),
+            read: ({ id, setMatch }) => some(some(`${id}:${setMatch?.field ?? "-"}:${setMatch?.value ?? "-"}`)),
+        };
+        const optedIn: RecordSought<string> = {
+            part, keys: STRING_KEYS, searchSets: true,
+            read: ({ id, place, setMatch }) => some(some(`${id}@${printInteger(place)}:${setMatch?.field ?? "-"}:${setMatch?.value ?? "-"}`)),
+        };
+
+        // Without `searchSets`, a Set-only source does not force String box parsing or run Set searches.
+        expect(sameType(searchBox([optedOut]), toEastTypeValue(IntegerType))).toBe(true);
+        expect(sameType(searchBox([{ ...optedOut, searchSets: true }]), atString)).toBe(true);
+        expect(await searchRuns([{ ...optedIn, searchSets: false }], { prefix: "ho" }, atString, true)).toEqual([]);
+
+        // With `searchSets: true`: prefix "ho" finds "hot" on r1 (P-1) and r3 (P-2), scoped cleanly to P-1 & P-2.
+        const runs = await searchRuns([optedIn], { prefix: "ho" }, atString, true);
+        expect(runs.map((r) => [r.count, r.setField])).toEqual([[2, { field: "tags", text: "ho" }]]);
+        expect(pickPlace(runs, 0)).toBeUndefined();
+        expect((await listFound(runs, 0, 10)).map(({ at, item }) => [at, item])).toEqual([
+            [0, "r1@0:tags:hot"],
+            [1, "r3@2:tags:hot"],
+        ]);
+
+        // Empty browse never emits Set fan-out runs.
+        const browse = await searchRuns([optedIn], { prefix: "" }, atString, true);
+        expect(browse.every((r) => r.setField === undefined)).toBe(true);
+
+        // Rail choice hiding r2 and r4 (name prefix "Alpha") still finds "cold" rows (r2, r4) and names what hides them once e3 answers.
+        const { result: pick } = renderHook(() => useSourceHidden("Spec", part));
+        await act(async () => { part.prefix("name", "Alpha"); });
+        await waitFor(() => expect(pick.current.ready && pick.current.where?.has("name") === true).toBe(true));
+        const coldRuns = await searchRuns([{ ...optedIn, pick: pick.current }], { prefix: "co" }, atString, true);
+        await listFound(coldRuns, 0, 10, { sources: [{ ...optedIn, pick: pick.current }] });
+        await settle();
+        await waitFor(() => expect(said(pick.current, "r2") && said(pick.current, "r4")).toBe(true));
+        const listed = await listFound(coldRuns, 0, 10, { sources: [{ ...optedIn, pick: pick.current }] });
+        expect(listed.map((f) => [f.item, f.hidden === undefined ? undefined : hiddenLine(f.hidden, format, WORDS)])).toEqual([
+            ["r2@1:tags:cold", "hidden by Name: Alpha… — picking it clears that filter"],
+            ["r4@3:tags:cold", "hidden by Name: Alpha… — picking it clears that filter"],
+        ]);
     });
 });
