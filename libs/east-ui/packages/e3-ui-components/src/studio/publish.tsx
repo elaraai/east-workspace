@@ -391,6 +391,10 @@ export const StudioPreview = memo(function StudioPreview({ value, page, storageK
     const width = DEVICES.find((d) => d.device === device)!.width;
     const roomRef = useRef<HTMLDivElement | null>(null);
     const room = useContainerWidth(roomRef);
+    // Desktop fills a panel wider than 1440 px (matching published View), while
+    // laying out at 1440 px and scaling down in a narrower panel; Tablet and
+    // Mobile always preview at their fixed widths (1024 / 390 px), centred.
+    const full = device === "desktop" && room >= width;
     const scale = room > 0 && room < width ? room / width : 1;
 
     const onExit = useCallback(() => {
@@ -499,7 +503,7 @@ export const StudioPreview = memo(function StudioPreview({ value, page, storageK
         <BuilderFrame storageKey={`${storageKey}.preview.frame`} label={m.previewFrame()} toolbar={toolbar}>
             <Box css={styles.main} data-studio-preview-panel="" data-publish-main="">
                 <Box ref={roomRef} css={styles.room} data-publish-room="">
-                    <Box css={styles.frame} style={{ width: `${width}px`, ...(scale === 1 ? {} : { zoom: scale }) }} data-publish-frame={device}>
+                    <Box css={styles.frame} style={full ? { width: "100%" } : { width: `${width}px`, ...(scale === 1 ? {} : { zoom: scale }) }} data-publish-frame={device}>
                         <Box css={styles.head}>
                             <Box as="span" css={styles.eyebrow}>{value.project}</Box>
                             <Box as="h2" css={styles.title}>{value.title}</Box>

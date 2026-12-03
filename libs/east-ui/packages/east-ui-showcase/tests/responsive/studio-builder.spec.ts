@@ -222,7 +222,7 @@ test.describe("Studio builder (#1000)", () => {
         await expectWholeBoxWords(preview.locator("[data-frame-slot=toolbar]"), "the preview's toolbar");
     });
 
-    test("E2: Desktop — the page 24 / 28px into its panel, laid out 1440 wide and scaled to the panel's whole width, at its declared spans", async ({ page }) => {
+    test("E2: Desktop — the page 24 / 28px into its panel, filling a wider panel unscaled and scaling a narrower one down from 1440px, at its declared spans", async ({ page }) => {
         const preview = await openPreview(page);
         await expect.poll(async () => {
             const at = await measure(preview);
@@ -233,6 +233,14 @@ test.describe("Studio builder (#1000)", () => {
                 row2: row2.map((c) => c.key), oneLine: new Set(row2.map((c) => c.y)).size === 1, twice: Math.abs(row2[0]!.w / row2[1]!.w - 2) < 0.1,
             };
         }).toEqual({ padding: [24, 28], frameIsColumn: true, row2: ["a-orders", "a-bars"], oneLine: true, twice: true });
+        // Wider than 1440px: Desktop takes the full panel width unscaled (no left/right margin).
+        await preview.evaluate((root) => { (root.closest("[data-studio-builder]") as HTMLElement).style.width = "1800px"; });
+        await settled(page);
+        await expect.poll(async () => {
+            const at = await measure(preview);
+            const zoom = await preview.evaluate((root) => Number(getComputedStyle(root.querySelector<HTMLElement>("[data-publish-frame]")!).zoom) || 1);
+            return { wide: at.column > 1440, frameIsColumn: at.frame === at.column, zoom };
+        }).toEqual({ wide: true, frameIsColumn: true, zoom: 1 });
     });
 
     test("E2: Tablet — the page 1024px, centred in its wider panel, still at its declared spans", async ({ page }) => {
