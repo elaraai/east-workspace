@@ -207,6 +207,11 @@ describe("<Query.Library> in place — one frame (#1897)", () => {
         expect(controls(toolbar).slice(0, 3)).toEqual(["Back to library", "View", "Edit"]);
         expect([within(toolbar).getByRole("button", { name: "Save…" }) !== null, within(toolbar).getByRole("button", { name: /^Run/ }) !== null]).toEqual([true, true]);
         expect(await menuOf(within(toolbar).getByRole("button", { name: "More" }))).toEqual(["Duplicate…", "—", "Delete…"]);
+        // Save… opens one popover (not a second anchored to the unfolded ⋯ chip).
+        await press(within(toolbar).getByRole("button", { name: "Save…" }));
+        expect(screen.getAllByRole("dialog")).toHaveLength(1);
+        await act(async () => { fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" }); });
+        await settle();
         await press(within(toolbar).getByRole("button", { name: "Back to library" }));
         expect([shown(container), crumb(container)]).toEqual([null, "Saved queries"]);
     });
