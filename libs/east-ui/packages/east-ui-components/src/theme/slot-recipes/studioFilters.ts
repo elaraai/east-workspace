@@ -26,12 +26,14 @@ export const studioFiltersSlotRecipe = defineSlotRecipe({
     base: {
         /* The page: its rail over its grid, one box — no gap of its host's layout comes between them (the builder's Preview's frame has one). */
         page: {
+            flex: "1 0 auto",
             display: "flex",
             flexDirection: "column",
             minWidth: "0",
         },
         /* The page's rail: the shared toolbar's row, the grid's own gap under it; no border — its host frames it. */
         row: {
+            flex: "none",
             display: "flex",
             alignItems: "center",
             minWidth: "0",

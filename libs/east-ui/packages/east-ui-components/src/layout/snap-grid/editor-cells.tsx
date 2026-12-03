@@ -123,6 +123,8 @@ interface RowProps {
      * in it.
      */
     run?: { readonly line: number; readonly lines: number; readonly gap: ReactNode } | undefined;
+    /** When the canvas fills its viewport with the last row: this row's line count, marking it the last row. */
+    fillLines?: number | undefined;
     children?: ReactNode;
 }
 
@@ -172,8 +174,10 @@ export const SnapGridRowCell = memo(function SnapGridRowCell(p: RowProps) {
         dropRef(node);
     }, [dropRef]);
     const run = p.run;
+    const lastMarks = p.fillLines === undefined ? {} : { "data-snap-grid-last": "", "data-snap-grid-lines": p.fillLines };
     return (
         <Box ref={ref} css={run === undefined ? p.styles.row : [p.styles.row, p.styles.runFrame]} data-snap-grid-row={row.key} data-snap-grid-row-index={index}
+            {...lastMarks}
             {...(run === undefined ? {} : {
                 "data-snap-grid-frame": "",
                 style: { "--snap-grid-line": String(run.line), "--snap-grid-lines": String(run.lines) } as CSSProperties,

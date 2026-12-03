@@ -64,6 +64,8 @@ export const libraryFrameSlotRecipe = defineSlotRecipe({
         /* A page in the frame's main: it scrolls there, inset as the publish
          * preview insets the page it shows; on a phone, the frame's margins. */
         page: {
+            display: "flex",
+            flexDirection: "column",
             height: "100%",
             minWidth: "0",
             overflowY: "auto",

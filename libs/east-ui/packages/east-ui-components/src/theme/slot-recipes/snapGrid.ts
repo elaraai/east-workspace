@@ -117,6 +117,32 @@ const MICRO_LABEL = {
     whiteSpace: "nowrap",
 } as const;
 
+/** Track templates where every line before the last takes its own height and the last takes any height left. */
+function fillTrackRules(attr: string, max = 16): Record<string, { gridTemplateRows: string }> {
+    const out: Record<string, { gridTemplateRows: string }> = {};
+    for (let n = 1; n <= max; n++) {
+        out[`&[${attr}='${n}']`] = {
+            gridTemplateRows: n === 1 ? "minmax(auto, 1fr)" : `repeat(${n - 1}, auto) minmax(auto, 1fr)`,
+        };
+    }
+    return out;
+}
+
+/**
+ * The last row or run of a filling grid: takes any vertical room left in its
+ * frame, keeping every line before its last at its own height so only the last
+ * line grows — one rule per responsive tier on a page, and one on the canvas.
+ */
+const FILL_LAST_TRACKS = {
+    "&[data-snap-grid-last]": {
+        flex: "1 0 auto",
+        ...fillTrackRules("data-snap-grid-lines"),
+        "@container (min-width: 960px)": fillTrackRules("data-snap-grid-lines-wide"),
+        "@container (min-width: 480px) and (max-width: 959.98px)": fillTrackRules("data-snap-grid-lines-medium"),
+        "@container (max-width: 479.98px)": fillTrackRules("data-snap-grid-lines-narrow"),
+    },
+} as const;
+
 export const snapGridSlotRecipe = defineSlotRecipe({
     className: "elara-snap-grid",
     slots: [
@@ -134,12 +160,18 @@ export const snapGridSlotRecipe = defineSlotRecipe({
             maxWidth: "100%",
             minWidth: 0,
             overflowX: "auto",
+            "&[data-fill-last-row]": {
+                flex: "1 0 auto",
+                display: "flex",
+                flexDirection: "column",
+            },
         },
         grid: {
             containerType: "inline-size",
             display: "flex",
             flexDirection: "column",
             gap: "{spacing.3}",
+            "[data-fill-last-row] > &": { flex: "1 0 auto" },
         },
         row: {
             position: "relative",
@@ -148,6 +180,7 @@ export const snapGridSlotRecipe = defineSlotRecipe({
             columnGap: "{spacing.3}",
             rowGap: "{spacing.3}",
             ...OWN_INDICATORS,
+            ...FILL_LAST_TRACKS,
         },
         cell: {
             gridColumn: "span var(--snap-grid-span)",
@@ -287,6 +320,7 @@ export const snapGridSlotRecipe = defineSlotRecipe({
             overflow: "auto",
             padding: "{spacing.4}",
             outline: "none",
+            "&[data-fill-last-row]": { display: "flex", flexDirection: "column" },
         },
         canvas: {
             position: "relative",
@@ -300,8 +334,10 @@ export const snapGridSlotRecipe = defineSlotRecipe({
             borderStyle: "solid",
             borderColor: "border.strong",
             borderRadius: "10px",
+            "[data-fill-last-row] > &": { flex: "1 0 auto", width: "100%", boxSizing: "border-box" },
         },
         ruler: {
+            flex: "none",
             display: "grid",
             gridTemplateColumns: "repeat(12, minmax(0, 1fr))",
             columnGap: "{spacing.3}",
@@ -343,9 +379,11 @@ export const snapGridSlotRecipe = defineSlotRecipe({
             display: "flex",
             flexDirection: "column",
             userSelect: "none",
+            "[data-fill-last-row] > [data-snap-grid-canvas] > &": { flex: "1 0 auto" },
         },
         // The gap between rows, and the narrower one above the first — each a place a drop makes a new row.
         gap: {
+            flex: "none",
             position: "relative",
             height: "{spacing.3}",
             "&[data-first]": { height: "6px" },
@@ -545,6 +583,7 @@ export const snapGridSlotRecipe = defineSlotRecipe({
             zIndex: 2,
         },
         endZone: {
+            flex: "none",
             position: "relative",
             paddingTop: "{spacing.3}",
             ...OWN_INDICATORS,
@@ -622,6 +661,7 @@ export const snapGridSlotRecipe = defineSlotRecipe({
             gridTemplateColumns: "repeat(12, minmax(0, 1fr))",
             columnGap: "{spacing.3}",
             rowGap: "{spacing.3}",
+            ...FILL_LAST_TRACKS,
         },
         // A page's cell in a run, merged over `cell`: at its place; one that reaches stretches down its lines and takes no
         // part in how tall they are, its own height and alignment given way.

@@ -13,7 +13,7 @@
  */
 
 import type { CSSProperties } from "react";
-import type { SnapGridPlace } from "./model.js";
+import { SNAP_GRID_COLUMNS, type SnapGridPlace } from "./model.js";
 
 /**
  * The variables a cell of a run is placed by: its first column and the
@@ -46,4 +46,25 @@ export function runMarks(place: SnapGridPlace): Record<string, string | number> 
         ...(place.first ? { "data-snap-grid-first": "" } : {}),
         ...(place.reaches ? { "data-snap-grid-reach": "" } : {}),
     };
+}
+
+/**
+ * How many grid lines cells of these spans occupy on a 12-column row, matching
+ * CSS Grid's auto-placement wrap.
+ *
+ * @param spans - Each cell's column span, in row order
+ * @returns The line count (0 for an empty row)
+ */
+export function wrappedLines(spans: readonly number[]): number {
+    let lines = 0;
+    let col = 0;
+    for (const span of spans) {
+        if (lines === 0 || col + span > SNAP_GRID_COLUMNS) {
+            lines += 1;
+            col = span;
+        } else {
+            col += span;
+        }
+    }
+    return lines;
 }
