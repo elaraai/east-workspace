@@ -136,10 +136,10 @@ describeEast("<Studio.Library> — what it shows (#997)", (test) => {
     test("D3: a layout's summary names each component it places, in the order they first appear, counted when placed more than once; an unlisted one by its key", $ => {
         const listed = $.let([kpiRail, revenueTrend]);
         const cells = $.let([
-            { key: "c-kpi-1", row: "r1", span: 6n, height: some(96n), align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
-            { key: "c-trend", row: "r2", span: 8n, height: none, align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
-            { key: "c-kpi-2", row: "r1", span: 6n, height: some(96n), align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
-            { key: "c-old", row: "r3", span: 4n, height: none, align: variant("top", null), title: none, content: variant("component", "orders_v0") },
+            { key: "c-kpi-1", row: "r1", through: none, span: 6n, height: some(96n), align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
+            { key: "c-trend", row: "r2", through: none, span: 8n, height: none, align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
+            { key: "c-kpi-2", row: "r1", through: none, span: 6n, height: some(96n), align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
+            { key: "c-old", row: "r3", through: none, span: 4n, height: none, align: variant("top", null), title: none, content: variant("component", "orders_v0") },
         ], ArrayType(Studio.Types.Cell));
         $(Assert.equal(layoutSummary(listed, cells), "KPI rail ×2 · Revenue trend · orders_v0"));
         $(Assert.equal(layoutSummary(listed, []), ""));
@@ -148,11 +148,11 @@ describeEast("<Studio.Library> — what it shows (#997)", (test) => {
     test("#1669: a layout's summary names a visual by its view and a text block as Text, counted like any other", $ => {
         const listed = $.let([kpiRail]);
         const cells = $.let([
-            { key: "c-note", row: "r1", span: 12n, height: none, align: variant("top", null), title: none, content: aNote },
-            { key: "c-sales", row: "r2", span: 6n, height: none, align: variant("top", null), title: none, content: salesColumns },
-            { key: "c-kpi", row: "r2", span: 6n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
-            { key: "c-stock", row: "r3", span: 6n, height: none, align: variant("top", null), title: some("Stock"), content: stockColumns },
-            { key: "c-top", row: "r3", span: 6n, height: none, align: variant("top", null), title: none, content: topRegions },
+            { key: "c-note", row: "r1", through: none, span: 12n, height: none, align: variant("top", null), title: none, content: aNote },
+            { key: "c-sales", row: "r2", through: none, span: 6n, height: none, align: variant("top", null), title: none, content: salesColumns },
+            { key: "c-kpi", row: "r2", through: none, span: 6n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
+            { key: "c-stock", row: "r3", through: none, span: 6n, height: none, align: variant("top", null), title: some("Stock"), content: stockColumns },
+            { key: "c-top", row: "r3", through: none, span: 6n, height: none, align: variant("top", null), title: none, content: topRegions },
         ], ArrayType(Studio.Types.Cell));
         $(Assert.equal(layoutSummary(listed, cells), "Text · Column chart ×2 · KPI rail · List"));
     });
@@ -160,13 +160,13 @@ describeEast("<Studio.Library> — what it shows (#997)", (test) => {
     test("#1669: a layout's summary counts placements by what they are, never by the words they are shown in: two components of one name are two, and a component named as a text block or a view is none of them", $ => {
         const listed = $.let([kpiRail, namedAsRail, namedText, namedList]);
         const cells = $.let([
-            { key: "c-rail", row: "r1", span: 6n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
-            { key: "c-rail-b", row: "r1", span: 6n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi_rail_b") },
-            { key: "c-note", row: "r2", span: 12n, height: none, align: variant("top", null), title: none, content: aNote },
-            { key: "c-words", row: "r3", span: 6n, height: none, align: variant("top", null), title: none, content: variant("component", "words") },
-            { key: "c-note-2", row: "r3", span: 6n, height: none, align: variant("top", null), title: none, content: aNote },
-            { key: "c-top", row: "r4", span: 6n, height: none, align: variant("top", null), title: none, content: topRegions },
-            { key: "c-ranks", row: "r4", span: 6n, height: none, align: variant("top", null), title: none, content: variant("component", "ranks") },
+            { key: "c-rail", row: "r1", through: none, span: 6n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
+            { key: "c-rail-b", row: "r1", through: none, span: 6n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi_rail_b") },
+            { key: "c-note", row: "r2", through: none, span: 12n, height: none, align: variant("top", null), title: none, content: aNote },
+            { key: "c-words", row: "r3", through: none, span: 6n, height: none, align: variant("top", null), title: none, content: variant("component", "words") },
+            { key: "c-note-2", row: "r3", through: none, span: 6n, height: none, align: variant("top", null), title: none, content: aNote },
+            { key: "c-top", row: "r4", through: none, span: 6n, height: none, align: variant("top", null), title: none, content: topRegions },
+            { key: "c-ranks", row: "r4", through: none, span: 6n, height: none, align: variant("top", null), title: none, content: variant("component", "ranks") },
         ], ArrayType(Studio.Types.Cell));
         $(Assert.equal(layoutSummary(listed, cells), "KPI rail · KPI rail · Text ×2 · Text · List · List"));
     });

@@ -201,6 +201,11 @@ export interface StudioLayoutProps {
         readonly handle: AlertsHandle;
         readonly check?: { readonly pages: ValueTypeOf<typeof StudioPagesType>; readonly project: string } | undefined;
     } | undefined;
+    /**
+     * Whether the last row grows to fill leftover vertical room in its frame
+     * when the page is shorter than the frame. Defaults to `true`.
+     */
+    fillLastRow?: boolean | undefined;
 }
 
 /**
@@ -215,7 +220,7 @@ export interface StudioLayoutProps {
  * @param props - The placements, the listed components, the listed sources, the page, who is told a click opens another, and what a page's reader starts with
  * @returns The grid
  */
-export function StudioLayout({ cells, components, sources, page, storageKey, onOpen, startsWith, alerts }: StudioLayoutProps) {
+export function StudioLayout({ cells, components, sources, page, storageKey, onOpen, startsWith, alerts, fillLastRow = true }: StudioLayoutProps) {
     const east = studioEast();
     const filterStyles = useSlotRecipe({ key: "studioFilters" })();
     const listed = useListedByKey(components);
@@ -226,6 +231,7 @@ export function StudioLayout({ cells, components, sources, page, storageKey, onO
     const tiles = useMemo(() => cells.map((cell): SnapGridLayoutCell & { cell: Cell } => ({
         key: cell.key,
         row: cell.row,
+        through: cell.through,
         span: cell.span,
         height: cell.height,
         align: cell.align,
@@ -252,6 +258,7 @@ export function StudioLayout({ cells, components, sources, page, storageKey, onO
                             {filterItems.length > 0 && <Box css={filterStyles.row} data-studio-filters=""><Toolbar items={filterItems} /></Box>}
                             <SnapGridTiles
                                 cells={tiles}
+                                fillLastRow={fillLastRow}
                                 content={(tile) => (
                                     <StudioPlacement content={tile.cell.content} listed={listed} sources={names} storageKey={`${storageKey}.${tile.key}`}
                                         title={tile.cell.title.type === "some" ? tile.cell.title.value : undefined} placement={tile.key} />

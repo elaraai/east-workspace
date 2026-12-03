@@ -291,7 +291,7 @@ export const textIn = (el: Element) => [
 ];
 /** A placement at the top of its row, under no title of its own. */
 export const placed = (key: string, row: string, span: bigint, content: Cell["content"]): Cell =>
-    ({ key, row, span, height: none, align: variant("top", null), title: none, content });
+    ({ key, row, through: none, span, height: none, align: variant("top", null), title: none, content });
 
 /** Select a placement on the canvas. */
 export async function select(c: HTMLElement, key: string) {

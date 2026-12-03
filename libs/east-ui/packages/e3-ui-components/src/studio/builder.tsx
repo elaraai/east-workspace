@@ -86,7 +86,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Box, Button as ChakraButton, Menu as ChakraMenu, useSlotRecipe, type SystemStyleObject } from "@chakra-ui/react";
 import { faDiagramNext, faEllipsis, faLink } from "@fortawesome/free-solid-svg-icons";
 import {
-    ArrayType, StringType, decodeBeast2For, encodeBeast2For, equalFor, none, printFor, some, toEastTypeValue, variant, type ValueTypeOf,
+    ArrayType, OptionType, StringType, decodeBeast2For, encodeBeast2For, equalFor, none, printFor, some, toEastTypeValue, variant, type ValueTypeOf,
 } from "@elaraai/east";
 import { Editing, EditingDraftFieldType, SnapGrid } from "@elaraai/east-ui/internal";
 import {
@@ -114,6 +114,7 @@ import {
     type SnapGridPlacing,
     type ToolbarItem,
 } from "@elaraai/east-ui-components";
+import { layoutRows } from "@elaraai/east-ui-components/internal";
 
 import { VisualAnswersProvider } from "../query/visual/answers.js";
 import { startingOf, type PageFilter, type StartingFilter } from "../query/visual/filters.js";
@@ -176,6 +177,7 @@ const CELL_TYPE = toEastTypeValue(StudioCellType);
 const CELL_DRAFT_TYPE = toEastTypeValue(EditingDraftFieldType(StudioCellType));
 const keyEqual = equalFor(StudioKeyType);
 const stringEqual = equalFor(StringType);
+const throughEqual = equalFor(OptionType(StringType));
 const printKey = printFor(StudioKeyType);
 /** How the builder's own open page is kept, and one page told from another. */
 const OPEN_PAGE = openCodec(StudioKeyType);
@@ -511,7 +513,7 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
         if (leader === undefined || from === undefined || chart === undefined || chart.kind === undefined) return;
         const content = Studio.visual.of(leader.source, east.emptyView(chart.kind), { follow: { leader: leaderKey, from, to: from, empty: variant("all", null) } });
         // Its key and its row are the canvas's to set: a fresh key from this one, in the new row.
-        const entry = encodeCell({ key: "linked", row: "", span: chart.span, height: none, align: variant("top", null), title: none, content });
+        const entry = encodeCell({ key: "linked", row: "", through: none, span: chart.span, height: none, align: variant("top", null), title: none, content });
         ask([
             ...(leader.click.type === "select" ? [] : [visualRequest(leaderKey, { ...leader, click: variant("select", null) })]),
             { key: leaderKey, change: variant("add", entry) },
@@ -526,6 +528,7 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
         return {
             key: cell.key,
             row: cell.row,
+            through: cell.through,
             span: cell.span,
             height: cell.height,
             minHeight: none,
@@ -558,13 +561,13 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
         onApply: some(variant("async", (bytes: Uint8Array) => saveCells(decodeBatch(bytes)))),
         // A page's Save is the builder's own, over one entry of the pages record: it has no draft form.
         toDraft: none,
-        fields: { key: "key", row: "row", span: "span", height: some("height"), align: some("align") },
+        fields: { key: "key", row: "row", through: some("through"), span: "span", height: some("height"), align: some("align") },
         derive: (bytes: Uint8Array) => decodeCells(bytes).map(cellView),
         // A card dropped from the palette: a component's placement at its span; a visual's at its kind's, empty, over the
         // source the page's visuals read most (BLD-2); a text block's at the full width. The canvas fits the span to the row.
         create: some((card: { library: string; key: string }, at: { key: string; row: string }) => {
             const placement = (span: bigint, content: Content) => encodeCell({
-                key: at.key, row: at.row, span, height: none, align: variant("top", null), title: none, content,
+                key: at.key, row: at.row, through: none, span, height: none, align: variant("top", null), title: none, content,
             });
             const component = components.find((c) => c.key === card.key);
             if (component !== undefined) return placement(component.span, variant("component", component.key));
@@ -808,13 +811,28 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
         const key = selected?.key;
         const cell = cells.find((c) => c.key === key);
         let first = 1;
-        for (const c of cells) {
-            if (c.key === key) break;
-            if (c.row === cell?.row) first += Number(c.span);
+        if (cell !== undefined) {
+            const layout = layoutRows(cells.map((c) => ({
+                key: c.key, row: c.row, span: Number(c.span), through: c.through.type === "some" ? c.through.value : undefined,
+            })));
+            const rowIndex = rowKeys.indexOf(cell.row);
+            const runIndex = rowIndex >= 0 ? layout.runOf[rowIndex] : undefined;
+            const place = runIndex === undefined ? undefined : layout.runs[runIndex]?.places.get(cell.key);
+            if (place !== undefined) {
+                first = place.column;
+            } else {
+                for (const c of cells) {
+                    if (c.key === key) break;
+                    if (c.row === cell.row) first += Number(c.span);
+                }
+            }
         }
         const was = saved.find((c) => c.key === key);
         return {
-            rows: rowKeys.length, first, dirty: was !== undefined && cell !== undefined && was.span !== cell.span,
+            rows: rowKeys.length,
+            first,
+            dirty: was !== undefined && cell !== undefined && was.span !== cell.span,
+            dirtyReach: was !== undefined && cell !== undefined && !throughEqual(was.through, cell.through),
             onMove: (moved: string) => {
                 setPlacing({ kind: "move", key: moved });
                 setCollapsed((c) => ({ ...c, end: true }));
@@ -912,6 +930,7 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
                     <SnapGridEditor
                         value={canvas}
                         storageKey={`${storageKey}.canvas`}
+                        fillLastRow
                         toolbar={toolbar}
                         joined={joined}
                         head={startingRail}
@@ -941,7 +960,7 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
                         phone={!phone ? undefined : {
                             width,
                             tiles: cells.map((cell) => ({
-                                key: cell.key, row: cell.row, span: Number(cell.span),
+                                key: cell.key, row: cell.row, through: cell.through.type === "some" ? cell.through.value : undefined, span: Number(cell.span),
                                 name: cell.title.type === "some" ? cell.title.value : tileOf(cell.content)?.name ?? east.contentWords(cell.content, sourceNames, componentNames),
                             })),
                         }} />

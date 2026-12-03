@@ -58,8 +58,14 @@ export interface SnapGridMessages extends EditingMessages {
     heightHandle: () => string;
     /** The bottom-right corner, which drags both. */
     bothHandle: () => string;
+    /** The bottom-edge handle where the canvas edits a tile's reach (#1868): its height, or past its row the rows below. */
+    reachHandle: () => string;
     /** A tile's accessible name — `Revenue trend, span 8, row 2`. */
     tileName: (p: { label: string; span: string; row: string }) => string;
+    /** A tile's accessible name while it reaches down the grid (#1868) — `Open tickets, span 3, rows 1 to 3`; `last` is its last row's number. */
+    tileNameReach: (p: { label: string; span: string; row: string; last: string }) => string;
+    /** A tile's reach changed from the keyboard (#1868) — `Open tickets, 3 rows`; `rows` is `n` formatted. */
+    announceRows: (p: { label: string; n: number; rows: string }) => string;
     /** Where a drag rests beside a tile — `beside Revenue trend, row 2`. */
     besideTile: (p: { label: string; row: string }) => string;
     /** Where a drag rests at a row's end — `at the end of row 2`. */
@@ -182,7 +188,10 @@ export const snapGridMessages: SnapGridMessages = {
     spanHandle: () => "Drag to change span",
     heightHandle: () => "Drag to change height",
     bothHandle: () => "Drag to change span and height",
+    reachHandle: () => "Drag to change height, or past the row to reach the rows below",
     tileName: ({ label, span, row }) => `${label}, span ${span}, row ${row}`,
+    tileNameReach: ({ label, span, row, last }) => `${label}, span ${span}, rows ${row} to ${last}`,
+    announceRows: ({ label, n, rows }) => `${label}, ${rows} ${n === 1 ? "row" : "rows"}`,
     besideTile: ({ label, row }) => `beside ${label}, row ${row}`,
     rowEnd: ({ row }) => `at the end of row ${row}`,
     newRow: ({ row }) => `a new row ${row}`,

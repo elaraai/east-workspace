@@ -85,8 +85,8 @@ const revenueTrend = Studio.component("revenue_trend", { name: "Revenue trend", 
 const OVERVIEW: Page = {
     title: "Overview",
     cells: [
-        { key: "c-kpi", row: "r1", span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
-        { key: "c-trend", row: "r2", span: 8n, height: none, align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
+        { key: "c-kpi", row: "r1", through: none, span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
+        { key: "c-trend", row: "r2", through: none, span: 8n, height: none, align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
     ],
     filters: [],
 };

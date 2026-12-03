@@ -195,7 +195,7 @@ const noContent = () => null;
 /** A layout's wireframe — a card's media: the snap grid, a frame a placement, at a twelfth of the page's scale. */
 const LayoutWireframe = memo(function LayoutWireframe({ cells }: { cells: readonly Cell[] }) {
     const tiles = useMemo(() => cells.map((cell): SnapGridLayoutCell => ({
-        key: cell.key, row: cell.row, span: cell.span,
+        key: cell.key, row: cell.row, through: cell.through, span: cell.span,
         height: some(cell.height.type === "some" ? cell.height.value / 12n : 12n),
         align: cell.align, frame: true,
     })), [cells]);

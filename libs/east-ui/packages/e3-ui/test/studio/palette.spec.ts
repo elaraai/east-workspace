@@ -77,9 +77,9 @@ describeEast("The builder's palette — its cards and its pages (#994)", (test) 
 
     test("B4: the selected placement's component is placed, and counts the page's placements of it", $ => {
         const cells = $.let([
-            { key: "c-trend-1", row: "r1", span: 6n, height: none, align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
-            { key: "c-note", row: "r1", span: 6n, height: none, align: variant("top", null), title: none, content: variant("component", "note") },
-            { key: "c-trend-2", row: "r2", span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
+            { key: "c-trend-1", row: "r1", through: none, span: 6n, height: none, align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
+            { key: "c-note", row: "r1", through: none, span: 6n, height: none, align: variant("top", null), title: none, content: variant("component", "note") },
+            { key: "c-trend-2", row: "r2", through: none, span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
         ], ArrayType(Studio.Types.Cell));
         const listed = $.let([revenueTrend, note]);
         const cards = $.let(paletteCards(listed, cells, some("c-trend-2")));
@@ -94,9 +94,9 @@ describeEast("The builder's palette — its cards and its pages (#994)", (test) 
 
     test("#1669: a placement that holds a visual or a text block places no component — it counts for none, and selected, marks no card", $ => {
         const cells = $.let([
-            { key: "c-trend", row: "r1", span: 6n, height: none, align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
-            { key: "c-chart", row: "r1", span: 6n, height: none, align: variant("top", null), title: none, content: salesByRegion },
-            { key: "c-text", row: "r2", span: 12n, height: none, align: variant("top", null), title: none, content: aNote },
+            { key: "c-trend", row: "r1", through: none, span: 6n, height: none, align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
+            { key: "c-chart", row: "r1", through: none, span: 6n, height: none, align: variant("top", null), title: none, content: salesByRegion },
+            { key: "c-text", row: "r2", through: none, span: 12n, height: none, align: variant("top", null), title: none, content: aNote },
         ], ArrayType(Studio.Types.Cell));
         const listed = $.let([revenueTrend, note]);
         const onChart = $.let(paletteCards(listed, cells, some("c-chart")));

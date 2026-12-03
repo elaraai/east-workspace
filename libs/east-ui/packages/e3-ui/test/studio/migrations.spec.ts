@@ -14,8 +14,9 @@
  *   it is, its project, its title and its tags as fields of its own — a
  *   page's draft and live version as they were, a template's layout its draft.
  * - `Studio.migrations.entryPublished` carries that entry to one that says
- *   whether it is published — while it has a published version — a combo's
- *   columns and lines its series (#1873), and nothing else changed.
+ *   whether it is published — while it has a published version — each
+ *   placement reaching no row past its own (#1868), a combo's columns and
+ *   lines its series (#1873), and nothing else changed.
  *
  * The types each takes and leaves are frozen copies. The last step's is the
  * pages record's own today, which a test holds it to, and stays as it is when
@@ -95,7 +96,7 @@ const heldBefore = (key: string, content: FieldsContent): FieldsPage["cells"][nu
     ({ key, row: "r1", span: 6n, height: none, align: variant("top", null), title: none, content });
 /** The same placement, carried. */
 const heldAfter = (key: string, content: Content): Page["cells"][number] =>
-    ({ key, row: "r1", span: 6n, height: none, align: variant("top", null), title: none, content });
+    ({ key, row: "r1", through: none, span: 6n, height: none, align: variant("top", null), title: none, content });
 
 /** A layout of one placement of every kind, as `entry_fields` leaves it: a visual of every view over the orders, a text block and a component. */
 const EVERY_KIND: FieldsPage = {
@@ -209,10 +210,15 @@ describe("Studio.migrations.entryFields (#1759)", () => {
 });
 
 describe("Studio.migrations.entryPublished (#1894)", () => {
-    // Layouts of the form `entry_fields` leaves, which the Studio's own types hold too.
+    // As `entry_fields` leaves them; carried, each placement reaches no row past its own (#1868).
     const OVERVIEW: FieldsPage = { title: "Overview", cells: [after("c-kpi", "kpi_rail", 8n), after("c-trend", "revenue_trend", 4n)], filters: [] };
     const PUBLISHED: FieldsPage = { title: "Overview (v3)", cells: [after("c-kpi", "kpi_rail")], filters: [] };
     const STARTER: FieldsPage = { title: "Starter", cells: [after("t-kpi", "kpi_rail")], filters: [] };
+    const afterCarried = (key: string, component: string, span = 12n): Page["cells"][number] =>
+        ({ key, row: "r1", through: none, span, height: some(96n), align: variant("stretch", null), title: some("Headline"), content: variant("component", component) });
+    const OVERVIEW_CARRIED: Page = { title: "Overview", cells: [afterCarried("c-kpi", "kpi_rail", 8n), afterCarried("c-trend", "revenue_trend", 4n)], filters: [] };
+    const PUBLISHED_CARRIED: Page = { title: "Overview (v3)", cells: [afterCarried("c-kpi", "kpi_rail")], filters: [] };
+    const STARTER_CARRIED: Page = { title: "Starter", cells: [afterCarried("t-kpi", "kpi_rail")], filters: [] };
 
     /** Holds a carried entry to the one expected, field for field. */
     const assertCarried = (carried: Entry, expected: Entry) =>
@@ -224,24 +230,34 @@ describe("Studio.migrations.entryPublished (#1894)", () => {
             draft: OVERVIEW, live: some({ version: 3n, page: PUBLISHED }),
         }), {
             kind: variant("page", null), project: "ops", title: "Overview", tags: noTags(),
-            draft: OVERVIEW, live: some({ version: 3n, page: PUBLISHED }), published: true,
+            draft: OVERVIEW_CARRIED, live: some({ version: 3n, page: PUBLISHED_CARRIED }), published: true,
         });
     });
 
     test("a page never published, and a template, are carried as not published", () => {
         assertCarried(withPublished(KEY, { kind: variant("page", null), project: "ops", title: "Overview", tags: noTags(), draft: OVERVIEW, live: none }),
-            { kind: variant("page", null), project: "ops", title: "Overview", tags: noTags(), draft: OVERVIEW, live: none, published: false });
+            { kind: variant("page", null), project: "ops", title: "Overview", tags: noTags(), draft: OVERVIEW_CARRIED, live: none, published: false });
         assertCarried(withPublished({ project: "retail", page: "tpl-starter" },
             { kind: variant("template", null), project: "retail", title: "Starter", tags: noTags(), draft: STARTER, live: none }),
-        { kind: variant("template", null), project: "retail", title: "Starter", tags: noTags(), draft: STARTER, live: none, published: false });
+        { kind: variant("template", null), project: "retail", title: "Starter", tags: noTags(), draft: STARTER_CARRIED, live: none, published: false });
+    });
+
+    test("each placement it carries reaches no row past its own, in a page's draft, its published version and a template (#1868)", () => {
+        const page = withPublished(KEY, {
+            kind: variant("page", null), project: "ops", title: "Overview", tags: noTags(), draft: OVERVIEW, live: some({ version: 3n, page: PUBLISHED }),
+        });
+        const template = withPublished(KEY, { kind: variant("template", null), project: "ops", title: "Starter", tags: noTags(), draft: STARTER, live: none });
+        const live = page.live.type === "some" ? page.live.value.page.cells : [];
+        assert.deepEqual([...page.draft.cells, ...live, ...template.draft.cells].map((cell) => [cell.key, cell.through]),
+            [["c-kpi", none], ["c-trend", none], ["c-kpi", none], ["t-kpi", none]]);
     });
 
     test("it leaves an entry as every write of the record builds one, while the two types are one", () => {
         assertCarried(withPublished(KEY, withFields(KEY, variant("page", { draft: OVERVIEW, live: some({ version: 3n, page: PUBLISHED }) }))),
-            build(KEY, variant("page", null), OVERVIEW, some({ version: 3n, page: PUBLISHED }), noTags()));
+            build(KEY, variant("page", null), OVERVIEW_CARRIED, some({ version: 3n, page: PUBLISHED_CARRIED }), noTags()));
         assertCarried(withPublished(KEY, withFields(KEY, variant("page", { draft: OVERVIEW, live: none }))),
-            build(KEY, variant("page", null), OVERVIEW, none, noTags()));
-        assertCarried(withPublished(KEY, withFields(KEY, variant("template", STARTER))), build(KEY, variant("template", null), STARTER, none, noTags()));
+            build(KEY, variant("page", null), OVERVIEW_CARRIED, none, noTags()));
+        assertCarried(withPublished(KEY, withFields(KEY, variant("template", STARTER))), build(KEY, variant("template", null), STARTER_CARRIED, none, noTags()));
     });
 
     test("each placement is carried, and what it holds as it was: a visual of every view, a text block and a component, in its draft and its published version", () => {
@@ -309,7 +325,7 @@ describe("Studio.migrations.entryPublished (#1894)", () => {
         }));
         assertCarried(withPublished(KEY, withFields(KEY, first)), {
             kind: variant("page", null), project: "ops", title: "Overview", tags: noTags(),
-            draft: OVERVIEW, live: some({ version: 3n, page: PUBLISHED }), published: true,
+            draft: OVERVIEW_CARRIED, live: some({ version: 3n, page: PUBLISHED_CARRIED }), published: true,
         });
     });
 });

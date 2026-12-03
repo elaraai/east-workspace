@@ -38,7 +38,7 @@ export const studioPublishSlotRecipe = defineSlotRecipe({
     className: "elara-studio-publish",
     slots: [
         "root", "bar", "barLabel", "barDot", "devices", "device", "deviceIcon", "env", "envName", "envCaret", "exit",
-        "main", "head", "eyebrow", "title", "frame",
+        "main", "room", "head", "eyebrow", "title", "frame",
         "rail", "list", "change", "sign", "changeText", "changeLine", "changeName", "changeDetail", "refusal",
         "row", "state", "stateTitle", "stateSub", "stateVersion", "count", "end", "facts", "fact", "factLabel", "factValue", "foot",
     ],
@@ -153,6 +153,8 @@ export const studioPublishSlotRecipe = defineSlotRecipe({
            as the scaled page grew and shrank past the panel's height would change the room it is scaled to. */
         main: {
             flex: "1",
+            display: "flex",
+            flexDirection: "column",
             minWidth: "0",
             minHeight: "0",
             overflowY: "auto",
@@ -161,7 +163,14 @@ export const studioPublishSlotRecipe = defineSlotRecipe({
             paddingY: "{spacing.6}",
             background: "bg.panel",
         },
-        head: { display: "flex", flexDirection: "column", gap: "{spacing.1}" },
+        /* What measures the room the page has, and stretches with it so a short page fills the panel's height. */
+        room: {
+            flex: "1 0 auto",
+            display: "flex",
+            flexDirection: "column",
+            minWidth: "0",
+        },
+        head: { flex: "none", display: "flex", flexDirection: "column", gap: "{spacing.1}" },
         eyebrow: { ...CAPS, fontSize: "10px", letterSpacing: "0.16em", color: "link" },
         title: {
             fontFamily: "heading",
@@ -172,7 +181,7 @@ export const studioPublishSlotRecipe = defineSlotRecipe({
             color: "fg",
         },
         /* The page's head and the page, together the device's width, centred in a wider panel. */
-        frame: { display: "flex", flexDirection: "column", gap: "{spacing.4}", marginInline: "auto" },
+        frame: { flex: "1 0 auto", display: "flex", flexDirection: "column", gap: "{spacing.4}", marginInline: "auto" },
         /* The rail along the preview's foot, under its rule: its row, and over it what refused a write and the change list. */
         rail: {
             display: "flex",

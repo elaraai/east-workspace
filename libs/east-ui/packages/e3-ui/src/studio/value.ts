@@ -27,6 +27,20 @@ type Live = ValueTypeOf<typeof StudioLiveType>;
 type Entry = ValueTypeOf<StudioEntryType>;
 /** An entry's tags. */
 type Tags = Entry["tags"];
+/** One placement of a layout. */
+type Cell = Layout["cells"][number];
+
+/**
+ * A placement as a solution writes one: its `through` may be left out, which keeps it to its own row — a page written
+ * before a placement could reach down the page is written as it was (#1868).
+ */
+export type StudioCellInput = Omit<Cell, "through"> & { readonly through?: Cell["through"] };
+
+/** A layout as a solution writes one: its title, its placements ({@link StudioCellInput}) and its starting filters. */
+export type StudioLayoutInput = Omit<Layout, "cells"> & { readonly cells: readonly StudioCellInput[] };
+
+/** A published version as a solution writes one: its number and the layout it published ({@link StudioLayoutInput}). */
+export type StudioLiveInput = Omit<Live, "page"> & { readonly page: StudioLayoutInput };
 
 const compareKeys = compareFor(StudioKeyType);
 const compareStrings = compareFor(StringType);
@@ -72,6 +86,25 @@ function written<T extends EastType>(key: Key, field: string, what: string, type
 }
 
 /**
+ * A layout as written, each placement that leaves its `through` out reaching no row past its own (#1868). What holds no
+ * placements is left as it is, for its codec to refuse ({@link written}).
+ *
+ * @param layout - What was written
+ * @returns The layout, each placement's `through` written
+ */
+function reachingNone(layout: unknown): unknown {
+    const cells = (layout as { readonly cells?: unknown } | null | undefined)?.cells;
+    if (!Array.isArray(cells)) return layout;
+    return {
+        ...(layout as object),
+        cells: cells.map((cell: unknown) => {
+            if (cell === null || typeof cell !== "object" || Array.isArray(cell)) return cell;
+            return (cell as { readonly through?: unknown }).through === undefined ? { ...cell, through: none } : cell;
+        }),
+    };
+}
+
+/**
  * A page a solution ships, as it writes one.
  *
  * @property key - Its key: its project, and its name in the project
@@ -83,9 +116,9 @@ export interface StudioPageInput {
     /** Its key: its project, and its name in the project. */
     readonly key: Key;
     /** Its layout as last saved: its title, its placements and its starting filters. */
-    readonly draft: Layout;
+    readonly draft: StudioLayoutInput;
     /** Its published version: its number, counting up from 1, and the layout it published. Omitted, the page has not been published. */
-    readonly live?: Live;
+    readonly live?: StudioLiveInput;
     /** What it is tagged, each a word or two to find it by; omitted, none. A tag is kept without the spaces around it, once. */
     readonly tags?: readonly string[];
     /** A page is no template: an entry written with both is refused. */
@@ -103,7 +136,7 @@ export interface StudioTemplateInput {
     /** Its key: its project, and its name in the project. */
     readonly key: Key;
     /** Its layout: its title, its placements and its starting filters — what a new page starts from. */
-    readonly template: Layout;
+    readonly template: StudioLayoutInput;
     /** What it is tagged, each a word or two to find it by; omitted, none. A tag is kept without the spaces around it, once. */
     readonly tags?: readonly string[];
     /** A template is no page: an entry written with both is refused. */
@@ -141,7 +174,8 @@ interface Written {
  *   project is its key's and its title its layout's, so the record's indexes
  *   on them list it where it is. Neither is written here.
  * - **Its tags** are the ones given, each without the spaces around it.
- * - **A placement's content** is built with `Studio.visual`.
+ * - **A placement's content** is built with `Studio.visual`, and its `through`
+ *   may be left out: it then reaches no row past its own (#1868).
  *
  * @param entries - The pages and the templates, each its key, its layout, and its published version and tags ({@link StudioPageInput}, {@link StudioTemplateInput})
  * @returns The entries, by key: a value of the record's type, `Studio.Types.Pages`
@@ -191,10 +225,12 @@ export function studioPagesValue(entries: readonly (StudioPageInput | StudioTemp
         }
         // What it holds, read past the compiler: a seed from data holds what its file held.
         const layout = given.template !== undefined
-            ? written(entry.key, "template", "layout — its title, its placements and its starting filters, `Studio.Types.Page`", StudioPageType, given.template)
-            : written(entry.key, "draft", "layout — its title, its placements and its starting filters, `Studio.Types.Page`", StudioPageType, given.draft);
+            ? written(entry.key, "template", "layout — its title, its placements and its starting filters, `Studio.Types.Page`", StudioPageType, reachingNone(given.template))
+            : written(entry.key, "draft", "layout — its title, its placements and its starting filters, `Studio.Types.Page`", StudioPageType, reachingNone(given.draft));
+        const held = given.live as { readonly page?: unknown } | null | undefined;
         const live = given.live === undefined ? none
-            : some(written(entry.key, "live", "published version — its number, an Integer, and the layout it published, `Studio.Types.Live`; a page not yet published is written with no `live`", StudioLiveType, given.live));
+            : some(written(entry.key, "live", "published version — its number, an Integer, and the layout it published, `Studio.Types.Live`; a page not yet published is written with no `live`", StudioLiveType,
+                held?.page === undefined ? given.live : { ...(given.live as object), page: reachingNone(held.page) }));
         const keep = (tagsOf ??= East.compile(keptTags, []));
         // A tag nothing is kept of is the author's slip, never dropped in silence.
         if ((entry.tags ?? []).some(tag => keep(new SortedSet([tag], compareStrings)).size === 0)) {

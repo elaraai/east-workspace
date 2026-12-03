@@ -30,5 +30,6 @@ describeEast("Studio examples (#991–#1000, #1669, #1671, #1672, #1674, #1873, 
         studioDeck: studio.studioDeck,
         studioDeckBuilder: studio.studioDeckBuilder,
         studioComboSeries: studio.studioComboSeries,
+        studioSupportDesk: studio.studioSupportDesk,
     });
 }, { platformFns: TestImpl });

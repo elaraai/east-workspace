@@ -245,7 +245,7 @@ describe("what a click does (LNK-1)", () => {
 describe("what a follower reads of its leader (LNK-3, LNK-4, LNK-5)", () => {
     const v = Studio.visual;
     const cell = (key: string, content: ReturnType<typeof v.of>) =>
-        ({ key, row: "r1", span: 6n, height: none, align: variant("top", null), title: none, content });
+        ({ key, row: "r1", through: none, span: 6n, height: none, align: variant("top", null), title: none, content });
     const customers = cell("c-customers", v.of("orders", v.list({ item: v.group("customer"), values: [v.sum("revenue")] })));
     const follow = { leader: "c-customers", from: "customer", to: "customer", empty: variant("all", null) };
     const months = cell("c-months", v.of("orders", v.column({ x: v.group("ordered_at", { bucket: "month" }), values: [v.sum("revenue")] }), { follow }));

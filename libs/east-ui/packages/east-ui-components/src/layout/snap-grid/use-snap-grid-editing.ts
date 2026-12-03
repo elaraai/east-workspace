@@ -22,6 +22,13 @@
  * ({@link SnapGridJoined}): the canvas's gestures are steps of that history,
  * and Undo, Redo, Discard and Save its own.
  *
+ * Where `edit.through` names the field a tile's reach down the grid is held in
+ * (#1868), a reach is a gesture of its own ({@link SnapGridEditing.reach}),
+ * held so every row it reaches keeps room; a tile moved out of its row, a
+ * copy and a tile added reach no row; and every gesture that takes the last
+ * row of a tile's reach writes, in the same step, the reach it keeps
+ * (`keptReach`).
+ *
  * @packageDocumentation
  */
 
@@ -38,7 +45,7 @@ import type { EditIssue, EditSession, EditSessionBinding, EntryUpdate, EntryVers
 import { kindOfIssue, wholeEntryReadiness } from "../../editing/draft.js";
 import type { HistoryAction } from "../../editing/HistoryBar.js";
 import {
-    MAX_TILES, SNAP_GRID_COLUMNS, heldSpan, landingOf, newRowKey, freshKey, placeTile, rowDrop, rowsOf,
+    MAX_TILES, SNAP_GRID_COLUMNS, heldReach, heldSpan, keptReach, landingOf, newRowKey, freshKey, placeTile, roomsOf, rowDrop, rowsOf,
     type SnapGridDrop, type SnapGridEdit, type SnapGridTile, type SnapGridWrite,
 } from "./model.js";
 import type { SnapGridEditorCell, SnapGridEditorValue } from "./index.js";
@@ -108,6 +115,8 @@ export interface SnapGridEditing {
     heights: boolean;
     /** Whether a tile's alignment is edited — `edit.align` names a field. */
     aligns: boolean;
+    /** Whether a tile's reach down the grid is edited — `edit.through` names a field (#1868). */
+    reaches: boolean;
     /** Each drafted tile's mark, by its key. */
     marks: ReadonlyMap<string, SnapGridDraftMark>;
     /** Move a tile to a drop, narrowed to `narrows` when given (a phone's slot, D4). Stable. @returns Whether it was drafted */
@@ -122,6 +131,13 @@ export interface SnapGridEditing {
     resize(key: string, span: number, joins?: string): boolean;
     /** Set a tile's height — `null` its content's own. Stable. @returns Whether it was drafted */
     height(key: string, height: number | null, span?: number): boolean;
+    /**
+     * Set how far a tile reaches down the grid (#1868): the key of the last row it reaches, `null` its own row alone —
+     * held so every row it reaches keeps room for its own tiles (`heldReach`); with it, as one gesture, its span, held to
+     * the room of the rows it then reaches, and its height. Stable.
+     * @returns Whether it was drafted: not without `edit.through`, nor for a reach, span and height it holds already
+     */
+    reach(key: string, through: string | null, span?: number, height?: number | null): boolean;
     /** Remove a tile. Stable. @returns Whether it was drafted */
     remove(key: string): boolean;
     /**
@@ -185,7 +201,8 @@ export function useSnapGridEditing(value: SnapGridEditorValue, storageKey: strin
         const entry = fromEastTypeValue(editing.entryType);
         const types: Record<string, EastType> = entry.type === "Struct" ? entry.fields : {};
         const placed = new Set([fields.key, fields.row, fields.span,
-            ...(fields.height.type === "some" ? [fields.height.value] : []), ...(fields.align.type === "some" ? [fields.align.value] : [])]);
+            ...(fields.height.type === "some" ? [fields.height.value] : []), ...(fields.align.type === "some" ? [fields.align.value] : []),
+            ...(fields.through.type === "some" ? [fields.through.value] : [])]);
         return new Map(Object.entries(types).filter(([name]) => !placed.has(name))
             .map(([name, type]) => [name, { decode: decodeBeast2For(type), equal: equalFor(type) }] as const));
     }, [editing.entryType, fields]);
@@ -243,6 +260,7 @@ export function useSnapGridEditing(value: SnapGridEditorValue, storageKey: strin
         key: cell.key,
         id: drafted[i] !== undefined ? idOf(drafted[i]!) : cell.key,
         row: cell.row,
+        through: cell.through.type === "some" ? cell.through.value : undefined,
         span: Number(cell.span),
         height: cell.height.type === "some" ? Number(cell.height.value) : undefined,
         minHeight: cell.minHeight.type === "some" ? Number(cell.minHeight.value) : undefined,
@@ -280,12 +298,22 @@ export function useSnapGridEditing(value: SnapGridEditorValue, storageKey: strin
      * it — each stated after the row before it in the order the gesture
      * leaves. `written` is a row the gesture writes whole, in place of the
      * one drafted: a card's or a copy's new row, or a row with a field set.
+     * A tile whose last row the gesture takes is written, in the same step,
+     * to reach the rows of its run still there (#1868).
      */
     const record = (edit: SnapGridEdit, origin: Origin, label: string, removed?: string, written?: Entry, joins?: string): boolean => {
         if (observed === undefined || !session.writable) return false;
         session.observeBase(observed.base);
         const byId = new Map(drafted.map((row) => [idOf(row), row] as const));
         if (written !== undefined) byId.set(idOf(written), written);
+        if (fields.through.type === "some") {
+            const after = edit.order.map((id) => {
+                const was = tiles.find((t) => t.id === id);
+                const w = edit.writes.get(id);
+                return { id, row: w?.row ?? was?.row ?? "", through: w?.through !== undefined ? w.through ?? undefined : was?.through };
+            });
+            for (const [id, kept] of keptReach(tiles, after)) edit.writes.set(id, { ...edit.writes.get(id), through: kept });
+        }
         // The rows placed before: a draft stands elsewhere than its original.
         const placed = new Set(edit.placed);
         for (const [id, now] of session.entries) {
@@ -316,6 +344,7 @@ export function useSnapGridEditing(value: SnapGridEditorValue, storageKey: strin
                 next[fields.height.value] = w.height === null ? none : some(BigInt(w.height));
             }
             if (w?.align !== undefined && fields.align.type === "some") next[fields.align.value] = variant(w.align, null);
+            if (w?.through !== undefined && fields.through.type === "some") next[fields.through.value] = w.through === null ? none : some(w.through);
             // A placed row stands after the row before it in the order the gesture leaves.
             const at = edit.order.indexOf(id);
             const place: Placement = !placed.has(id) ? before.place
@@ -340,10 +369,12 @@ export function useSnapGridEditing(value: SnapGridEditorValue, storageKey: strin
             return undefined;
         }
         return {
-            key: cell?.key ?? idOf(entry), id: idOf(entry), row: entry[fields.row] as string, span: like?.span ?? Number(entry[fields.span] as bigint),
+            key: cell?.key ?? idOf(entry), id: idOf(entry), row: entry[fields.row] as string, through: undefined, span: like?.span ?? Number(entry[fields.span] as bigint),
             height: like?.height, minHeight: like?.minHeight, label: cell?.label.type === "some" ? cell.label.value : named,
         };
     };
+    /** A new row's entry reaches no row (#1868): a card's, a copy's or a host's, whatever it held. */
+    const reachingNone = (entry: Entry): Entry => (fields.through.type === "some" ? { ...entry, [fields.through.value]: none } : entry);
     const gestures = {
         move(key: string, drop: SnapGridDrop, narrows?: number): boolean {
             const tile = tiles.find((t) => t.key === key);
@@ -384,7 +415,7 @@ export function useSnapGridEditing(value: SnapGridEditorValue, storageKey: strin
                 console.error(`[SnapGrid] edit.create returned a row whose ${fields.key} "${idOf(entry)}" another row holds — nothing was added`);
                 return undefined;
             }
-            entry = { ...entry, [fields.row]: rowKey };
+            entry = reachingNone({ ...entry, [fields.row]: rowKey });
             const tile = tileFor(entry, "a dropped card's tile", card.key);
             if (tile === undefined) return undefined;
             if (narrows !== undefined) tile.span = narrows;
@@ -411,6 +442,26 @@ export function useSnapGridEditing(value: SnapGridEditorValue, storageKey: strin
                 if (held !== tile.span) w.span = held;
             }
             if (w.height === undefined && w.span === undefined) return false;
+            return record({ order: tiles.map((t) => t.id), writes: new Map([[tile.id, w]]), placed: [] },
+                "resize", `Resize ${tile.label}`);
+        },
+        reach(key: string, through: string | null, span?: number, height?: number | null): boolean {
+            const tile = tiles.find((t) => t.key === key);
+            if (tile === undefined || fields.through.type !== "some") return false;
+            const rows = rowsOf(tiles);
+            const own = rows.findIndex((r) => r.key === tile.row);
+            const asked = through === null ? own : rows.findIndex((r) => r.key === through);
+            if (asked < 0) return false;
+            const held = heldReach(tiles, key, asked);
+            const next = held > own ? rows[held]!.key : null;
+            const w: SnapGridWrite = {};
+            if (next !== (tile.through ?? null)) w.through = next;
+            if (span !== undefined) {
+                const spanned = heldSpan(tiles.map((t) => (t.key === key ? { ...t, through: next ?? undefined } : t)), key, span);
+                if (spanned !== tile.span) w.span = spanned;
+            }
+            if (height !== undefined && fields.height.type === "some" && (tile.height ?? null) !== height) w.height = height;
+            if (w.through === undefined && w.span === undefined && w.height === undefined) return false;
             return record({ order: tiles.map((t) => t.id), writes: new Map([[tile.id, w]]), placed: [] },
                 "resize", `Resize ${tile.label}`);
         },
@@ -443,15 +494,15 @@ export function useSnapGridEditing(value: SnapGridEditorValue, storageKey: strin
             const rows = rowsOf(tiles);
             const at = rows.findIndex((r) => r.tiles.some((t) => t.key === key));
             const own = rows[at]!;
-            // After it in its row while the row has room for it at its span — nothing in the row narrows — else in a new
-            // row after its row.
-            const free = SNAP_GRID_COLUMNS - own.tiles.reduce((sum, t) => sum + t.span, 0);
+            // After it in its row while the row has room for it at its span — nothing in the row narrows, what reaches into
+            // the row counted (#1868) — else in a new row after its row.
+            const free = (roomsOf(tiles)[at] ?? SNAP_GRID_COLUMNS) - own.tiles.reduce((sum, t) => sum + t.span, 0);
             const drop: SnapGridDrop = free >= tile.span && own.tiles.length < MAX_TILES
                 ? { kind: "join", row: at, pos: own.tiles.findIndex((t) => t.key === key) + 1 }
                 : { kind: "gap", at: at + 1 };
             const rowKey = drop.kind === "join" ? rows[at]!.key : newRowKey(tiles);
             const id = freshKey(tile.id, new Set(tiles.map((t) => t.id)));
-            const entry: Entry = { ...row, [fields.key]: id, [fields.row]: rowKey };
+            const entry: Entry = reachingNone({ ...row, [fields.key]: id, [fields.row]: rowKey });
             const copy = tileFor(entry, "a copied tile", tile.label, tile);
             if (copy === undefined) return undefined;
             const edit = placeTile(tiles, copy, drop);
@@ -470,7 +521,7 @@ export function useSnapGridEditing(value: SnapGridEditorValue, storageKey: strin
             // Its identity and its row are the canvas's: a fresh key from the one it holds, and the new row's.
             const rowKey = newRowKey(tiles);
             const id = freshKey(idOf(given), new Set(tiles.map((t) => t.id)));
-            const entry: Entry = { ...given, [fields.key]: id, [fields.row]: rowKey };
+            const entry: Entry = reachingNone({ ...given, [fields.key]: id, [fields.row]: rowKey });
             const tile = tileFor(entry, "an added tile", id);
             if (tile === undefined) return undefined;
             const edit = placeTile(tiles, tile, { kind: "gap", at: at + 1 });
@@ -493,6 +544,7 @@ export function useSnapGridEditing(value: SnapGridEditorValue, storageKey: strin
     const add = useCallback((card: { library: string; key: string }, drop: SnapGridDrop, narrows?: number) => current.current.add(card, drop, narrows), []);
     const resize = useCallback((key: string, span: number, joins?: string) => current.current.resize(key, span, joins), []);
     const height = useCallback((key: string, h: number | null, span?: number) => current.current.height(key, h, span), []);
+    const reach = useCallback((key: string, through: string | null, span?: number, h?: number | null) => current.current.reach(key, through, span, h), []);
     const remove = useCallback((key: string) => current.current.remove(key), []);
     const field = useCallback((key: string, name: string, bytes: Uint8Array) => current.current.field(key, name, bytes), []);
     const duplicate = useCallback((key: string) => current.current.duplicate(key), []);
@@ -524,6 +576,7 @@ export function useSnapGridEditing(value: SnapGridEditorValue, storageKey: strin
         creates: editing.create.type === "some",
         heights: fields.height.type === "some",
         aligns: fields.align.type === "some",
-        move, rowTo, align, add, resize, height, remove, field, duplicate, insert, action,
+        reaches: fields.through.type === "some",
+        move, rowTo, align, add, resize, height, reach, remove, field, duplicate, insert, action,
     };
 }

@@ -125,7 +125,7 @@ export {
     studioEntry,
     type StudioPagesHandle,
 } from "./pages.js";
-export { studioPagesValue, type StudioPageInput, type StudioTemplateInput } from "./value.js";
+export { studioPagesValue, type StudioPageInput, type StudioTemplateInput, type StudioCellInput, type StudioLayoutInput, type StudioLiveInput } from "./value.js";
 export {
     StudioAxisValueType,
     StudioBetterType,

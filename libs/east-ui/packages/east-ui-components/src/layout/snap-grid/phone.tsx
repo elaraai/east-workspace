@@ -36,9 +36,10 @@ import { useSlotStyles } from "../../theme/slot-styles.js";
 import { FrameBottomPanel } from "../builder-frame/bottom-panel.js";
 import { useTopViewEscape } from "../builder-frame/view-escape.js";
 import type { SnapGridWords } from "./messages.js";
+import { LEAST_HEIGHT, frameHeight } from "./natural.js";
 import { ALWAYS_STACKED, useTileGrows } from "./tile-grows.js";
 import {
-    SNAP_GRID_COLUMNS, MIN_SPAN, placeSlots, startColumn,
+    SNAP_GRID_COLUMNS, MIN_SPAN, heldSpan, layoutRows, placeSlots, roomsOf, startColumn,
     type SnapGridDrop, type SnapGridRowModel, type SnapGridSlot, type SnapGridTile,
 } from "./model.js";
 import type { SnapGridEditorCell } from "./index.js";
@@ -89,6 +90,8 @@ export interface SnapGridPhoneCanvasProps {
     readonly remove: (key: string) => void;
     /** What the host draws over the grid (#1673): under the page's head. */
     readonly head?: ReactNode | undefined;
+    /** Whether the last row grows to fill leftover vertical room in the phone scroll container. */
+    readonly fillLastRow?: boolean | undefined;
 }
 
 /** A tile's twelve cells, its own columns lit (ST10). */
@@ -103,10 +106,11 @@ function Meter({ first, span, styles }: { first: number; span: number; styles: R
 }
 
 /** A tile's frame on a phone: its fixed height applies (ST11), unless what it holds stacked needs more (ST39). */
-function PhoneFrame({ styles, fixed, children }: { styles: ReturnType<typeof useSlotStyles>; fixed: number | undefined; children: ReactNode }) {
+function PhoneFrame({ styles, fixed, stretched, children }: { styles: ReturnType<typeof useSlotStyles>; fixed: number | undefined; stretched: boolean; children: ReactNode }) {
     const { ref, height } = useTileGrows<HTMLDivElement>(fixed, ALWAYS_STACKED);
+    const held = frameHeight(height, stretched);
     return (
-        <Box ref={ref} css={styles.frame} data-snap-grid-phone-frame="" data-frame="" style={height === undefined ? undefined : { height: `${height}px` }}>
+        <Box ref={ref} css={styles.frame} data-snap-grid-phone-frame="" data-frame="" style={held.style} {...(held.least ? { [LEAST_HEIGHT]: "" } : {})}>
             {children}
         </Box>
     );
@@ -119,7 +123,7 @@ function PhoneFrame({ styles, fixed, children }: { styles: ReturnType<typeof use
  * @returns The page, and its bar in the frame's bottom panel
  */
 export const SnapGridPhoneCanvas = memo(function SnapGridPhoneCanvas(props: SnapGridPhoneCanvasProps) {
-    const { rows, cellOf, savedSpans, selected, select, available, conflicted, words, storageKey, renderContent, register, options, placing, onPlacing, move, add, resize, remove, head } = props;
+    const { rows, cellOf, savedSpans, selected, select, available, conflicted, words, storageKey, renderContent, register, options, placing, onPlacing, move, add, resize, remove, head, fillLastRow = false } = props;
     const styles = useSlotStyles("snapGridPhone");
     const m = words.m;
     const panel = useContext(FrameBottomPanel);
@@ -167,9 +171,21 @@ export const SnapGridPhoneCanvas = memo(function SnapGridPhoneCanvas(props: Snap
         const cell = cellOf.get(tile.key);
         return cell === undefined ? undefined : getSomeorUndefined(cell.icon);
     };
-    const freeOf = (row: SnapGridRowModel) => SNAP_GRID_COLUMNS - row.tiles.reduce((sum, t) => sum + t.span, 0);
+    // The wider layout's columns: a row's room is 12 less what reaches into it, and a tile in a run stands where the run
+    // draws it (#1868) — where nothing reaches, 12, and the spans before it in its row.
+    const all = useMemo(() => rows.flatMap((r) => r.tiles), [rows]);
+    const rooms = useMemo(() => roomsOf(all), [all]);
+    const layout = useMemo(() => layoutRows(all), [all]);
+    const columnOf = (row: SnapGridRowModel, key: string): number => {
+        for (const run of layout.runs) {
+            const place = run.places.get(key);
+            if (place !== undefined) return place.column;
+        }
+        return startColumn(row.tiles, key);
+    };
+    const freeOf = (row: SnapGridRowModel, r: number) => (rooms[r] ?? SNAP_GRID_COLUMNS) - row.tiles.reduce((sum, t) => sum + t.span, 0);
     const rowHead = (row: SnapGridRowModel, i: number) => {
-        const free = freeOf(row);
+        const free = freeOf(row, i);
         const head = m.phoneRow({ row: words.number(i + 1) });
         return <Box css={styles.rowHead}>{free > 0 ? `${head} · ${m.phoneFree({ n: free, count: words.number(free) })}` : head}</Box>;
     };
@@ -183,7 +199,7 @@ export const SnapGridPhoneCanvas = memo(function SnapGridPhoneCanvas(props: Snap
                     {rowHead(row, r)}
                     {row.tiles.map((tile, pos) => {
                         const slot = slotAt((d) => d.kind === "join" && d.row === r && d.pos === pos);
-                        const first = startColumn(row.tiles, tile.key);
+                        const first = columnOf(row, tile.key);
                         const own = tile.key === moving;
                         const icon = own ? undefined : iconOf(tile);
                         const body = <>
@@ -212,19 +228,22 @@ export const SnapGridPhoneCanvas = memo(function SnapGridPhoneCanvas(props: Snap
             {newRow(rows.length)}
         </Box>
     );
-    const page = rows.map((row, r) => (
-        <Box key={row.key} css={styles.row} data-phone-row={r + 1}>
+    const page = rows.map((row, r) => {
+        const isLastRow = fillLastRow && r === rows.length - 1;
+        return (
+        <Box key={row.key} css={styles.row} data-phone-row={r + 1} data-snap-grid-last={isLastRow ? "" : undefined}>
             {rowHead(row, r)}
             <Box css={styles.tiles}>
-                {row.tiles.map((tile) => {
+                {row.tiles.map((tile, t) => {
                     const cell = cellOf.get(tile.key)!;
                     const isSelected = tile.key === selected;
                     const conflict = conflicted(tile.id);
-                    const first = startColumn(row.tiles, tile.key);
+                    const first = columnOf(row, tile.key);
                     const height = getSomeorUndefined(cell.height);
+                    const isLastTile = isLastRow && t === row.tiles.length - 1;
                     return (
-                        <Box key={tile.key} ref={(el: HTMLElement | null) => { if (el === null) blocks.current.delete(tile.key); else blocks.current.set(tile.key, el); }}
-                            data-tile-selected={isSelected ? "" : undefined}>
+                        <Box key={tile.key} css={styles.tileBlock} ref={(el: HTMLElement | null) => { if (el === null) blocks.current.delete(tile.key); else blocks.current.set(tile.key, el); }}
+                            data-tile-selected={isSelected ? "" : undefined} data-snap-grid-last={isLastTile ? "" : undefined}>
                             <Box css={styles.caption} data-tile-caption="">
                                 <Box as="span" css={styles.captionName}>{tile.label}</Box>
                                 {conflict
@@ -236,10 +255,10 @@ export const SnapGridPhoneCanvas = memo(function SnapGridPhoneCanvas(props: Snap
                             </Box>
                             <Box ref={(el: HTMLElement | null) => register(tile.key, el)} css={styles.tile} role="button" tabIndex={0} aria-pressed={isSelected}
                                 aria-label={m.tileName({ label: tile.label, span: words.number(tile.span), row: words.number(r + 1) })}
-                                data-snap-grid-tile={tile.key} data-selected={isSelected ? "" : undefined} data-conflict={conflict ? "" : undefined}
+                                data-snap-grid-tile={tile.key} data-align={cell.align.type} data-selected={isSelected ? "" : undefined} data-conflict={conflict ? "" : undefined}
                                 onClick={(e: MouseEvent) => { e.stopPropagation(); select(isSelected ? null : tile.key); }}
                                 onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); select(isSelected ? null : tile.key); } }}>
-                                <PhoneFrame styles={styles} fixed={height === undefined ? undefined : Number(height)}>
+                                <PhoneFrame styles={styles} fixed={height === undefined ? undefined : Number(height)} stretched={fillLastRow && cell.align.type === "stretch"}>
                                     {renderContent !== undefined ? renderContent(cell)
                                         : cell.content !== undefined ? <EastChakraComponent value={cell.content} storageKey={`${storageKey}.${cell.key}`} />
                                             : null}
@@ -250,7 +269,8 @@ export const SnapGridPhoneCanvas = memo(function SnapGridPhoneCanvas(props: Snap
                 })}
             </Box>
         </Box>
-    ));
+        );
+    });
     const onAdd = options?.onAdd;
     const addButton = onAdd !== undefined && (
         <chakra.button type="button" css={styles.add} data-snap-grid-add="" onClick={onAdd}><FontAwesomeIcon icon={faPlus} aria-hidden />{m.phoneAdd()}</chakra.button>
@@ -273,8 +293,9 @@ export const SnapGridPhoneCanvas = memo(function SnapGridPhoneCanvas(props: Snap
             </Box>
         );
     } else if (barTile !== undefined && barRow !== undefined) {
-        const first = startColumn(barRow.tiles, barTile.key);
-        const free = freeOf(barRow);
+        const first = columnOf(barRow, barTile.key);
+        const free = freeOf(barRow, at);
+        const canWider = heldSpan(all, barTile.key, barTile.span + 1) > barTile.span;
         const saved = savedSpans.get(barTile.key);
         const joins = `span:${barTile.key}`;
         bar = (
@@ -291,7 +312,7 @@ export const SnapGridPhoneCanvas = memo(function SnapGridPhoneCanvas(props: Snap
                         <chakra.button type="button" css={styles.stepperButton} aria-label={m.phoneNarrower()} disabled={!available || barTile.span <= MIN_SPAN} data-span-minus=""
                             onClick={() => resize(barTile.key, barTile.span - 1, joins)}><FontAwesomeIcon icon={faMinus} /></chakra.button>
                         <Box as="output" css={styles.stepperValue} data-dirty={saved !== undefined && saved !== barTile.span ? "" : undefined} data-span-value="">{m.phoneSpan({ span: words.number(barTile.span) })}</Box>
-                        <chakra.button type="button" css={styles.stepperButton} aria-label={m.phoneWider()} disabled={!available || free === 0} data-span-plus=""
+                        <chakra.button type="button" css={styles.stepperButton} aria-label={m.phoneWider()} disabled={!available || !canWider} data-span-plus=""
                             onClick={() => resize(barTile.key, barTile.span + 1, joins)}><FontAwesomeIcon icon={faPlus} /></chakra.button>
                     </Box>
                     <chakra.button type="button" css={styles.barRemove} disabled={!available} data-tile-remove="" onClick={() => remove(barTile.key)}>
@@ -306,7 +327,7 @@ export const SnapGridPhoneCanvas = memo(function SnapGridPhoneCanvas(props: Snap
     }
 
     return (
-        <Box css={styles.root} data-snap-grid-phone="">
+        <Box css={styles.root} data-snap-grid-phone="" data-fill-last-row={fillLastRow ? "" : undefined}>
             <Box ref={scrollRef} css={styles.scroll} data-snap-grid-phone-scroll="">
                 {(options?.title !== undefined || options?.eyebrow !== undefined) && (
                     <Box css={styles.head}>

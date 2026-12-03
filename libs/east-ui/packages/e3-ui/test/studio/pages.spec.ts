@@ -70,12 +70,12 @@ const NSW = { key: "f-nsw", source: "orders", where: jq(`.region == "NSW"`) };
 const OVERVIEW: Page = {
     title: "Overview",
     cells: [
-        { key: "c-kpi", row: "r1", span: 8n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
-        { key: "c-trend", row: "r2", span: 8n, height: none, align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
-        { key: "c-bars", row: "r2", span: 4n, height: none, align: variant("top", null), title: none, content: variant("component", "breakdown_bars") },
-        { key: "c-orders", row: "r3", span: 4n, height: none, align: variant("top", null), title: none, content: variant("component", "orders_by_week") },
-        { key: "c-spark", row: "r3", span: 4n, height: none, align: variant("top", null), title: none, content: variant("component", "visits_sparkline") },
-        { key: "c-roster", row: "r3", span: 4n, height: none, align: variant("top", null), title: none, content: variant("component", "shift_roster") },
+        { key: "c-kpi", row: "r1", through: none, span: 8n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
+        { key: "c-trend", row: "r2", through: none, span: 8n, height: none, align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
+        { key: "c-bars", row: "r2", through: none, span: 4n, height: none, align: variant("top", null), title: none, content: variant("component", "breakdown_bars") },
+        { key: "c-orders", row: "r3", through: none, span: 4n, height: none, align: variant("top", null), title: none, content: variant("component", "orders_by_week") },
+        { key: "c-spark", row: "r3", through: none, span: 4n, height: none, align: variant("top", null), title: none, content: variant("component", "visits_sparkline") },
+        { key: "c-roster", row: "r3", through: none, span: 4n, height: none, align: variant("top", null), title: none, content: variant("component", "shift_roster") },
     ],
     filters: [],
 };
@@ -90,7 +90,7 @@ const TEMPLATE_KEY: Key = { project: "ops", page: "tpl-kpis" };
 const KPIS: Page = {
     title: "KPIs",
     cells: [
-        { key: "t-kpi", row: "t1", span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
+        { key: "t-kpi", row: "t1", through: none, span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
     ],
     filters: [NSW],
 };
@@ -253,7 +253,7 @@ describe("Studio.changes (#992, R5)", () => {
             ...OVERVIEW,
             cells: [
                 ...OVERVIEW.cells,
-                { key: "c-board", row: "r4", span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "assignment_board") },
+                { key: "c-board", row: "r4", through: none, span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "assignment_board") },
             ],
         };
         assert.deepEqual(changes(OVERVIEW, after), [variant("added", { cell: "c-board", content: variant("component", "assignment_board"), detail: "row 4 · span 12" })]);
@@ -309,6 +309,28 @@ describe("Studio.changes (#992, R5)", () => {
             variant("removed", { cell: "c-bars", content: variant("component", "breakdown_bars"), detail: "row 2 · span 4" }),
         ]);
     });
+
+    test("#1868: a placement that reaches down the page reports reached (`rows 1 → 3`), and an added reaching placement names its rows", () => {
+        const [kpi, trend, bars, orders, spark, roster] = OVERVIEW.cells;
+        const spanning: Page = {
+            ...OVERVIEW,
+            cells: [{ ...kpi!, through: some("r3") }, trend!, bars!, orders!, spark!, roster!],
+        };
+        assert.deepEqual(changes(OVERVIEW, spanning), [
+            variant("reached", { cell: "c-kpi", content: variant("component", "kpi_rail"), detail: "rows 1 → 3" }),
+        ]);
+        assert.deepEqual(changes(spanning, OVERVIEW), [
+            variant("reached", { cell: "c-kpi", content: variant("component", "kpi_rail"), detail: "rows 3 → 1" }),
+        ]);
+        // A `through` naming its own row or an unknown row spans 1 row alone — no change.
+        assert.deepEqual(changes(OVERVIEW, { ...OVERVIEW, cells: [{ ...kpi!, through: some("r1") }, trend!, bars!, orders!, spark!, roster!] }), []);
+        assert.deepEqual(changes(OVERVIEW, { ...OVERVIEW, cells: [{ ...kpi!, through: some("gone") }, trend!, bars!, orders!, spark!, roster!] }), []);
+        // Added while reaching: detail carries ` · rows 3`; added without reaching omits it.
+        const added = changes({ title: "Overview", cells: [trend!, bars!, orders!, spark!, roster!], filters: [] }, spanning);
+        assert.deepEqual(added, [
+            variant("added", { cell: "c-kpi", content: variant("component", "kpi_rail"), detail: "row 1 · span 8 · rows 3" }),
+        ]);
+    });
 });
 
 describe("Studio.changes — a page's starting filters (#1673)", () => {
@@ -335,7 +357,7 @@ describe("Studio.changes — a placement's content (#1669)", () => {
     }));
     const at = (content: Page["cells"][number]["content"]): Page => ({
         title: "Board",
-        cells: [{ key: "c-1", row: "r1", span: 6n, height: none, align: variant("top", null), title: none, content }],
+        cells: [{ key: "c-1", row: "r1", through: none, span: 6n, height: none, align: variant("top", null), title: none, content }],
         filters: [],
     });
     const configured = (before: Page["cells"][number]["content"], after: Page["cells"][number]["content"]) => {

@@ -191,6 +191,7 @@ export const publishSummary = East.function(
                 aligned: (_$3, c) => names.get(c.cell),
                 retitled: (_$3, c) => names.get(c.cell),
                 configured: (_$3, c) => names.get(c.cell),
+                reached: (_$3, c) => names.get(c.cell),
             }),
         })), ArrayType(PublishChangeType));
 

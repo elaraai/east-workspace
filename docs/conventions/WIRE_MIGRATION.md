@@ -1978,14 +1978,17 @@ Each wire changed under this rule, with the kind it is.
   the release ships the step, `Studio.migrations.entryPublished` — listed as
   `migration.rows("entry_published", …)`, its types frozen copies (`e3-ui`'s
   `studio/migrations.ts`) — which a deploy runs, giving each entry
-  `published` from its `live`, carrying any combo chart's `columns` and
-  `lines` into `series` (`StudioSeriesType`, each column a `column` series
-  and each line a `line_points` series, preserving its axis; #1873). The same
-  release gives a visual's view a `deck` case (#1879), which the step's own
-  copies hold: a variant's cases are indexed in name order, so `kpi`, `list`
-  and `table` each move down one, and the step carries every placement into
-  its copies, each view as it was — no form before held a deck, so none is
-  made. A record lists the steps it has not applied
+  `published` from its `live`, writing `through: none` into every cell of its
+  draft, its live version and its templates (`Studio.Types.Cell` gaining
+  `through: Option<String>` after `row` for row-spanning cells; #1868), and
+  carrying any combo chart's `columns` and `lines` into `series`
+  (`StudioSeriesType`, each column a `column` series and each line a
+  `line_points` series, preserving its axis; #1873). The same release gives a
+  visual's view a `deck` case (#1879), which the step's own copies hold: a
+  variant's cases are indexed in name order, so `kpi`, `list` and `table` each
+  move down one, and the step carries every placement into its copies, each
+  view as it was — no form before held a deck, so none is made. A record lists
+  the steps it has not applied
   and no others, in order: `entry_published` after `entry_fields` where it
   lists that step or still holds the form before it, and alone where it was
   first declared once an entry held its own fields. A record declared at the
@@ -2287,3 +2290,20 @@ Each wire changed under this rule, with the kind it is.
   the new type. A UI task's output is not stored state, no browser keeps a
   payload, and an application's records keep their types, so no repository
   upgrade step ships with it.
+- **east-ui's `SnapGrid` and e3-ui's Studio cells can span rows (#1868)** —
+  package-borne (with Studio's stored cell change carried by the unreleased
+  `entry_published` step above). `SnapGridCellOf` gains `through:
+  Option<String>` after `row` (`SnapGrid.cell` defaults it to `none`, so
+  existing callers compile unchanged); `SnapGridEditFieldsType` gains optional
+  `through: Option<String>` after `row`; and `SnapGridRequestType`'s `change`
+  variant gains `rows: Integer` (sorted between `row` and `span`). In e3-ui,
+  `StudioCellType` gains `through: Option<String>` after `row`,
+  `StudioChangeType` gains `reached: StudioCellChangeType` (sorted between
+  `moved` and `removed`), and `InspectorLayoutType` gains `reach: Integer` and
+  `reachMost: Integer` after `row`. They travel in east-ui's `SnapGrid` arm and
+  in Studio's `StudioBuilder`, `StudioLibrary` and `StudioPage` extension
+  payloads, so a UI value encoded under either type does not decode under the
+  other: packages are re-exported, and the dataflow computes each UI task's
+  output again under the new type. Because `historyKeyOf` hashes `entryType`,
+  unsaved Studio drafts kept in a browser under the old cell type are not
+  restored after the upgrade.

@@ -140,7 +140,7 @@ describe("a deck's tile (#1879)", () => {
 /** The deck placed and saved, its statuses as given. */
 function deckCell(statuses: NonNullable<Parameters<typeof v.deck>[0]["statuses"]>): ValueTypeOf<typeof StudioCellType> {
     const content = v.of("lines", v.deck({ item: v.group("line"), values: [], status: "state", statuses }));
-    return { key: "c1", row: "r1", span: 6n, height: none, align: variant("top", null), title: none, content };
+    return { key: "c1", row: "r1", through: none, span: 6n, height: none, align: variant("top", null), title: none, content };
 }
 
 /** The Configure tab over a deck, on e3 under the page's answers, and the requests it makes. */

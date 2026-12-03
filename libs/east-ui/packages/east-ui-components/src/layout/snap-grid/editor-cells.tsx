@@ -11,10 +11,15 @@
  * would land. The canvas (`./editor.tsx`) lays them out, marks what a drag
  * resting over one would do, and reads back where a drop lands.
  *
+ * In a run — the rows a tile reaching down the grid joins (#1868) — a row's
+ * cell is the frame its tiles stand over, across the run's columns and down
+ * the row's lines (`data-snap-grid-frame`), its tiles the run's beside it, and
+ * the gap above it in the run's row gap.
+ *
  * @packageDocumentation
  */
 
-import { memo, useCallback, useMemo, useRef, type MutableRefObject, type ReactNode } from "react";
+import { memo, useCallback, useMemo, useRef, type CSSProperties, type MutableRefObject, type ReactNode } from "react";
 import { Box, type SystemStyleObject } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faCaretDown, faPlus } from "@fortawesome/free-solid-svg-icons";
@@ -49,6 +54,20 @@ export function tilesIn(row: Element): HTMLElement[] {
 }
 
 /**
+ * A row's tiles, in order: a row's own children — or, for a row's frame in a
+ * run (#1868), the run's tiles that are the row's (`data-snap-grid-tile-row`).
+ *
+ * @param row - The row's element
+ * @returns Its tiles' elements
+ */
+export function rowTilesOf(row: Element): HTMLElement[] {
+    const run = row.hasAttribute("data-snap-grid-frame") ? row.parentElement : null;
+    if (run === null) return tilesIn(row);
+    const key = row.getAttribute("data-snap-grid-row");
+    return tilesIn(run).filter((el) => el.getAttribute("data-snap-grid-tile-row") === key);
+}
+
+/**
  * A box, as the model reads one.
  *
  * @param el - The element
@@ -77,7 +96,7 @@ export function clientGap(row: HTMLElement, box: SnapGridBox): number {
  * @param props - Its slot's style, the canvas's styles, and which line it is: a tile's insert, or a gap's
  * @returns The line
  */
-export function InsertLine({ css, styles, attr }: { css: SystemStyleObject | undefined; styles: SnapGridStyles; attr: "insert" | "gap" }) {
+export function InsertLine({ css, styles, attr }: { css: SystemStyleObject | (SystemStyleObject | undefined)[] | undefined; styles: SnapGridStyles; attr: "insert" | "gap" }) {
     return (
         <Box css={css} aria-hidden {...(attr === "insert" ? { "data-snap-grid-insert-line": "" } : { "data-snap-grid-gap-line": "" })}>
             <Box as="span" css={styles.rule} />
@@ -98,7 +117,15 @@ interface RowProps {
     hover: Hover;
     /** A height drag's snapped edge in this row, in px from its top. */
     guide: number | undefined;
-    children: ReactNode;
+    /**
+     * Where the row stands in a run (#1868): its first line and its lines there — the row is then the frame its tiles
+     * stand over, beside it in the run — and the gap above it, in the run's row gap. Omitted, a row of its own, its tiles
+     * in it.
+     */
+    run?: { readonly line: number; readonly lines: number; readonly gap: ReactNode } | undefined;
+    /** When the canvas fills its viewport with the last row: this row's line count, marking it the last row. */
+    fillLines?: number | undefined;
+    children?: ReactNode;
 }
 
 /** A row: a continuous cell naming, where a drag rests, a place beside a tile or a new row above or below. */
@@ -110,7 +137,7 @@ export const SnapGridRowCell = memo(function SnapGridRowCell(p: RowProps) {
         const node = el.current;
         if (node === null) return coord;
         const box = boxOf(node);
-        const drop = dropAt(index, box, tilesIn(node).map(boxOf), x, y);
+        const drop = dropAt(index, box, rowTilesOf(node).map(boxOf), x, y);
         if (drop.kind === "gap") return { surface, row: "", slot: String(drop.at) };
         const gap = clientGap(node, box);
         const column = (box.width - (SNAP_GRID_COLUMNS - 1) * gap) / SNAP_GRID_COLUMNS;
@@ -124,7 +151,7 @@ export const SnapGridRowCell = memo(function SnapGridRowCell(p: RowProps) {
         stops: () => {
             const node = el.current;
             if (node === null) return [];
-            return joinStops(tilesIn(node).map(boxOf), clientGap(node, boxOf(node)));
+            return joinStops(rowTilesOf(node).map(boxOf), clientGap(node, boxOf(node)));
         },
         name: (at) => {
             if (at.row === "") return words.m.newRow({ row: words.number(Number(at.slot) + 1) });
@@ -137,7 +164,7 @@ export const SnapGridRowCell = memo(function SnapGridRowCell(p: RowProps) {
         onHover: (x, y, payload) => {
             const node = el.current;
             if (node === null) return;
-            const drop = dropAt(index, boxOf(node), tilesIn(node).map(boxOf), x, y);
+            const drop = dropAt(index, boxOf(node), rowTilesOf(node).map(boxOf), x, y);
             hover(node, drop, payload);
         },
     }), [words, resting, row.tiles, index, hover]);
@@ -146,8 +173,16 @@ export const SnapGridRowCell = memo(function SnapGridRowCell(p: RowProps) {
         el.current = node;
         dropRef(node);
     }, [dropRef]);
+    const run = p.run;
+    const lastMarks = p.fillLines === undefined ? {} : { "data-snap-grid-last": "", "data-snap-grid-lines": p.fillLines };
     return (
-        <Box ref={ref} css={p.styles.row} data-snap-grid-row={row.key} data-snap-grid-row-index={index}>
+        <Box ref={ref} css={run === undefined ? p.styles.row : [p.styles.row, p.styles.runFrame]} data-snap-grid-row={row.key} data-snap-grid-row-index={index}
+            {...lastMarks}
+            {...(run === undefined ? {} : {
+                "data-snap-grid-frame": "",
+                style: { "--snap-grid-line": String(run.line), "--snap-grid-lines": String(run.lines) } as CSSProperties,
+            })}>
+            {run?.gap}
             <InsertLine css={p.styles.edgeBefore} styles={p.styles} attr="gap" />
             <InsertLine css={p.styles.edgeAfter} styles={p.styles} attr="gap" />
             {p.guide !== undefined && <Box css={p.styles.guide} style={{ top: `${p.guide}px` }} aria-hidden data-snap-grid-guide="" />}
@@ -167,6 +202,8 @@ interface GapProps {
     styles: SnapGridStyles;
     words: SnapGridWords;
     hover: Hover;
+    /** The gap between two rows of a run (#1868): over the lower row's frame, in the run's row gap. */
+    inRun?: boolean | undefined;
 }
 
 /** A gap between rows, or the end zone below them: a drop there makes a new row. */
@@ -196,7 +233,7 @@ export const SnapGridGapCell = memo(function SnapGridGapCell(p: GapProps) {
         );
     }
     return (
-        <Box ref={ref} css={styles.gap} data-first={p.first ? "" : undefined} data-snap-grid-gap={index}>
+        <Box ref={ref} css={p.inRun === true ? [styles.gap, styles.runGap] : styles.gap} data-first={p.first ? "" : undefined} data-snap-grid-gap={index}>
             <InsertLine css={styles.gapLine} styles={styles} attr="gap" />
         </Box>
     );

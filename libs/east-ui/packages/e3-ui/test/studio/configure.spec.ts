@@ -325,7 +325,7 @@ function sourceOf(key: string): ValueTypeOf<typeof StudioSourceType> {
 }
 /** A placement holding content. */
 function cellOf(key: string, content: ValueTypeOf<typeof StudioCellType>["content"]): ValueTypeOf<typeof StudioCellType> {
-    return { key, row: "r1", span: 6n, height: none, align: variant("top", null), title: none, content };
+    return { key, row: "r1", through: none, span: 6n, height: none, align: variant("top", null), title: none, content };
 }
 
 /** The values the East rules are checked against, made before the East blocks that read them. */

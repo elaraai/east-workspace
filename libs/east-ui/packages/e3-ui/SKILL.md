@@ -129,7 +129,7 @@ Task → What do you need?
     │   ├─ Declare one — self-contained, like a ui() body   → Studio.component(key, meta, fn)
     │   ├─ Store the pages operators build                  → e3.record("pages", Studio.Types.Pages, { initial: Studio.value([{ key: { project, page }, draft: { title, cells, filters }, live?, tags? }, { key, template: { title, cells, filters } }]), mutations: (mutation) => ({ patch: mutation.patch() }), indexes: (index) => ({ pages_by_kind: index.on(["kind"]), pages_by_kind_project: index.on(["kind", "project"]), pages_by_kind_tag: index.on(["kind", "tags"]), pages_by_kind_title: index.on(["kind", "title"]) }), migrations: (migration) => [migration.rows("entry_fields", Studio.migrations.entryFields), migration.rows("entry_published", Studio.migrations.entryPublished)] }) — an entry is a struct (`kind`: page or template, `project`, `title`, `tags`, `draft`, `live`, `published`), its project its key's, its title its layout's and `published` whether it has a live version, as `Studio.value` and every write build it; each index is led by `kind`, so the pages and the templates list apart; the steps carry a record an earlier release wrote, each listed only by a record that has not applied it, in order: `cell_content`, `entry_fields`, `entry_published` (`e3-ui:studio.examples.tsx:studioBuilder`)
     │   ├─ List the data a page's visuals may read          → sources={{ orders: Studio.source(handle, { name, icon, description?, fields?, range?, search?, split? }) }} on the builder and the page (range: a date field every row has, never an optional one)
-    │   ├─ Seed a page: a component, a visual, a text block → a placement's content: Studio.visual.component(key) · Studio.visual.of("orders", Studio.visual.column({ x: Studio.visual.group("ordered_at", { bucket: "month" }), values: [Studio.visual.sum("revenue")] })) · Studio.visual.combo({ x, series: [Studio.visual.series(value, { mark?, right?, high?, color?, dash?, width?, curve?, opacity?, size?, fill?, legend?, split? })] }) (`e3-ui:studio.examples.tsx:studioComboSeries`) · Studio.visual.text(body, heading?)
+    │   ├─ Seed a page: a component, a visual, a text block → a placement's content: Studio.visual.component(key) · Studio.visual.of("orders", Studio.visual.column({ x: Studio.visual.group("ordered_at", { bucket: "month" }), values: [Studio.visual.sum("revenue")] })) · Studio.visual.combo({ x, series: [Studio.visual.series(value, { mark?, right?, high?, color?, dash?, width?, curve?, opacity?, size?, fill?, legend?, split? })] }) (`e3-ui:studio.examples.tsx:studioComboSeries`) · Studio.visual.text(body, heading?) · optional `through: some(rowKey)` reaches down through a later row (`e3-ui:studio.examples.tsx:studioSupportDesk`)
     │   ├─ A source's items as cards, each status coloured  → Studio.visual.deck({ item: Studio.visual.group("line"), caption?, values (four at most), status?: a text field, read?: "latest" | "ranked", statuses?: [{ value, color: "success" | "warning" | "danger" | "info" | "neutral", pulse? }], fill?: a value, against its goal, group?, layout?: "grid" | "list" }) — east-ui's Deck look; its click selects its item, as a list's row (`e3-ui:studio.examples.tsx:studioDeck`)
     │   ├─ What a click on a visual does, and who follows it → Studio.visual.of(source, view, { click?: variant("select" | "filter" | "none", null) or variant("open", pageKey), follow?: { leader, from, to, empty: variant("all" | "prompt", null) } })
     │   ├─ Narrow one visual alone, or where readers start  → Studio.visual.of(source, view, { where: jq }) · a layout's filters: [{ key, source, where }], its starting filters
@@ -523,8 +523,13 @@ end are `Option<DateTime>` when it can wait in the backlog. A
   its own; `page` without `onOpen` is refused when the surface is built.
   A placement holds `content` (`Studio.Types.Content`): a component's key, a
   visual — a KPI, a chart, a table, a list, a deck or a slicer over a source —
-  or a text block. `Studio.visual` builds each with its defaults, for a record's
-  seeds. A surface lists the sources its visuals may read as
+  or a text block; optional `through: Option<String>` names the last row it
+  reaches down through on wide layouts (from 960 px up, edited via the canvas
+  bottom handle, `{`/`}`, or the inspector's Rows stepper; `Studio.value`
+  defaults it to `none`, and `Studio.migrations.entryPublished` writes `none`
+  into existing cells; `e3-ui:studio.examples.tsx:studioSupportDesk`).
+  `Studio.visual` builds each with its defaults, for a record's seeds. A
+  surface lists the sources its visuals may read as
   `sources={{ orders: Studio.source(handle, meta) }}`: the key is the name a
   query reads the source by, the handle a `Data.bind`, `Data.bindPaged` or
   `Record.bind` whose rows are an Array or a Dict of Structs, and `fields`,
