@@ -774,7 +774,13 @@ function sameKeys(a: ReadonlySet<RowKey>, b: ReadonlySet<RowKey>): boolean {
     return true;
 }
 
-/** Whether two toggle maps say the same of the same rows (in any order). */
+/**
+ * Whether two toggle maps say the same of the same rows (in any order).
+ *
+ * @param a - First toggle map
+ * @param b - Second toggle map
+ * @returns Whether both maps contain identical key/boolean pairs
+ */
 export function sameToggles(a: ReadonlyMap<RowKey, boolean>, b: ReadonlyMap<RowKey, boolean>): boolean {
     if (a.size !== b.size) return false;
     for (const [key, v] of a) if (b.get(key) !== v) return false;

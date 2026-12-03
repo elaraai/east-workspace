@@ -2029,6 +2029,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
      * ends. A row whose entry no window holds is today's case: none is made.
      *
      * @param key - The row
+     * @param fallbackBeneath - Optional entry path to step beneath when `key` has no nested entry path of its own (#1901)
      * @returns The row, made; `"waiting"` while the windows are still to be read again for it; `undefined` where none is
      *   made for it
      */
@@ -2257,14 +2258,17 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
      * When an explicit fold action collapses an ancestor of the persisted scroll anchor, re-anchor synchronously onto
      * that outermost collapsed ancestor so an immediate reload (before scroll settle fires) never undoes the fold (#1901).
      *
+     * @param e - The fold event that just ran
      * @returns Whether `persisted.anchor` changed
      */
     function reanchorIfFolded(e: PlanEvent): boolean {
-        const saved = persisted.anchor;
+        const restoring = anchor.phase !== "settled" && !anchor.keeping;
+        const saved = restoring ? (anchor.saved ?? persisted.anchor) : persisted.anchor;
         if (saved === null || saved.element !== undefined || !saved.key.startsWith(ROW_ITEM)) return false;
+        const savedRowKey = saved.key.slice(ROW_ITEM.length);
         const current = rows();
         const chain = saved.ancestors ?? (() => {
-            const savedRow = current.find((r) => r.key === saved.key.slice(ROW_ITEM.length));
+            const savedRow = current.find((r) => r.key === savedRowKey);
             return savedRow === undefined ? undefined : ancestorsOf(savedRow, current);
         })();
         if (chain === undefined || chain.length === 0) return false;
@@ -2274,7 +2278,17 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         } else if (e.t === "groups.levels") {
             if (e.open < chain.length) collapsedIdx = e.open;
         } else if (e.t === "group.toggle") {
-            if (store.ui.collapsed.has(e.key)) collapsedIdx = chain.indexOf(e.key);
+            // Under an active links focus, folding an ancestor of a gathered family row does not hide it from view.
+            const focus = store.ui.focus;
+            if (focus?.kind === "links" && data !== undefined) {
+                if (family === undefined || family.key !== focus.key || !Object.is(family.links, data.links)) {
+                    family = { key: focus.key, links: data.links, family: deriveLinkFamily(data.links, focus.key) };
+                }
+                if (savedRowKey === focus.key || family.family.all.has(savedRowKey)) return false;
+            }
+            if (store.ui.collapsed.has(e.key) && chain.includes(e.key)) {
+                collapsedIdx = chain.findIndex((k) => store.ui.collapsed.has(k));
+            }
         }
         if (collapsedIdx < 0) return false;
         const targetKey = chain[collapsedIdx]!;
@@ -2283,17 +2297,25 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
             ? ancestorsOf(targetRow, current)
             : collapsedIdx > 0 ? chain.slice(0, collapsedIdx) : undefined;
         const origin = paging.getSnapshot().origin.get(targetKey);
-        const entries = origin !== undefined ? paging.getSnapshot().windowEntries : saved.entries;
+        const fixedOrInline = targetRow !== undefined && origin === undefined;
+        const window = origin !== undefined ? origin.w : fixedOrInline ? null : saved.window;
+        const block = origin !== undefined ? origin.block : fixedOrInline ? null : saved.block;
+        const entries = origin !== undefined ? paging.getSnapshot().windowEntries : fixedOrInline ? undefined : saved.entries;
         const next: PlanAnchor = {
             key: rowItemKey(targetKey),
             offset: 0,
             index: saved.index,
-            window: origin?.w ?? saved.window,
-            block: origin?.block ?? saved.block,
-            ...(entries !== undefined && (origin !== undefined || saved.window !== null) && { entries }),
+            window,
+            block,
+            ...(entries !== undefined && window !== null && { entries }),
             ...(targetAncestors !== undefined && { ancestors: targetAncestors }),
         };
-        if (sameAnchor(saved, next)) return false;
+        if (restoring) {
+            anchor = { ...anchor, saved: next };
+            anchorRevealed = false;
+            clearAnchorThrough();
+        }
+        if (sameAnchor(persisted.anchor, next)) return false;
         persisted = { ...persisted, anchor: next };
         return true;
     }
@@ -2337,9 +2359,12 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         openLater();
     }
 
-    /** Write the user's toggles, and what Collapse all or Expand all left
-     *  standing (#1777), when they differ from what storage holds (#813) —
-     *  unless the root binds a `ui` state, which holds them instead (#824). */
+    /**
+     * Write the user's toggles, and what Collapse all or Expand all left standing (#1777), when they differ from what
+     * storage holds (#813) — unless the root binds a `ui` state, which holds them instead (#824).
+     *
+     * @param forcePersist - When true, flush `persisted` even if toggles/standing did not change (e.g. anchor updated)
+     */
     function persistToggles(forcePersist = false): void {
         if (bound !== undefined) {
             if (forcePersist) options.persist?.(persisted);
@@ -2476,8 +2501,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
     /** Write the canvas's state back to the host, when it moved — at the end
      *  of the turn, the latest state once. */
     function writeBound(): void {
-        const target = bound;
-        if (target === undefined) return;
+        if (bound === undefined) return;
         const next = boundStateOf();
         if (boundSeen !== undefined && uiStateEqual(next, boundSeen)) return;
         boundSeen = next;
@@ -2485,10 +2509,11 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         writing = true;
         queueMicrotask(() => {
             writing = false;
+            const handle = bound;
             const state = boundSeen;
-            if (bound === undefined || state === undefined) return;
+            if (handle === undefined || state === undefined) return;
             try {
-                target.write(state);
+                handle.write(state);
             } catch (err) {
                 console.error("[Plan] ui state write failed:", err);
             }
@@ -2742,16 +2767,24 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
                         if (boundFolds === undefined) {
                             adopt(boundSeen);
                         } else {
-                            // Keep `store.standing` intact while restoring any host-agreed hand toggles pruned during a
-                            // temporary absence, and keeping live rows aligned with `boundFolds` (#1901).
+                            // Restore host-held selection and expanded charts (omitting `collapse` so `store.standing`
+                            // and `boundFolds` stay intact), then restore host-agreed hand toggles pruned during a
+                            // temporary absence and keep live rows aligned with `boundFolds` (#1901).
+                            store = planStoreReducer(store, {
+                                t: "external",
+                                selected: boundSeen.selected.type === "some" ? rowKeyOf(boundSeen.selected.value) : null,
+                                charts: new Set(boundSeen.charts.map(rowKeyOf)),
+                            }).store;
                             let nextOverrides: Map<RowKey, boolean> | undefined;
                             let nextCollapsed: Set<RowKey> | undefined;
+                            const currentRows = rows();
+                            const depths = typeof store.standing === "number" ? levelsOf(currentRows).depths : undefined;
                             for (const [key, folded] of preOverrides) {
                                 if (!store.overrides.has(key) && boundFolds.get(key) === folded) {
                                     (nextOverrides ??= new Map(store.overrides)).set(key, folded);
                                 }
                             }
-                            for (const row of rows()) {
+                            for (const row of currentRows) {
                                 const want = boundFolds.get(row.key);
                                 if (want === undefined) continue;
                                 const nowFolded = (nextCollapsed ?? store.ui.collapsed).has(row.key);
@@ -2759,7 +2792,14 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
                                     const col = nextCollapsed ??= new Set(store.ui.collapsed);
                                     if (want) col.add(row.key);
                                     else col.delete(row.key);
-                                    (nextOverrides ??= new Map(store.overrides)).set(row.key, want);
+                                    const stands = typeof store.standing === "boolean"
+                                        ? store.standing
+                                        : typeof store.standing === "number"
+                                            ? (() => { const d = depths?.get(row.key); return d === undefined ? undefined : standingFolds(store.standing, d); })()
+                                            : undefined;
+                                    if (stands === undefined || want !== stands) {
+                                        (nextOverrides ??= new Map(store.overrides)).set(row.key, want);
+                                    }
                                 }
                             }
                             if (nextOverrides !== undefined || nextCollapsed !== undefined) {
@@ -3183,8 +3223,14 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
                     anchor = restore !== undefined
                         ? { ...anchor, phase: "settled", keeping: false, restore }
                         : { ...anchor, phase: "settled", keeping: false };
-                    // When settling without scrolling the view, replay any held viewport report.
-                    if (restore === undefined && held !== undefined) paging.reportViewport(held.at, held.scrolling);
+                    // Replay any held viewport report when settling without scrolling, or when clamping onto an unloaded
+                    // head band at scrollTop = 0 where `scrollToOffset(0)` will not move the scroll position.
+                    const replays = restore === undefined
+                        || (restore.index === 0 && restore.offset === 0 && items[0]?.kind === "band");
+                    if (replays && held !== undefined) {
+                        paging.reportViewport(held.at, held.scrolling);
+                        openInView(held.at);
+                    }
                 };
                 if (anchor.keeping) {
                     // A new result's rows (#1344, #1354): the row at the top of the view put back by its key and the px
@@ -3251,9 +3297,10 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
                 const anchorRowKey = saved.key.startsWith(ROW_ITEM) ? saved.key.slice(ROW_ITEM.length) : undefined;
                 if (at < 0) {
                     const current = rows();
-                    const anchorEntry = anchorRowKey === undefined
-                        ? undefined
-                        : (entryPathOf(anchorRowKey)?.[0] ?? deepestEntryPath(saved.ancestors)?.[0]);
+                    const anchorPath = anchorRowKey === undefined ? undefined : entryPathOf(anchorRowKey);
+                    const hasNestedPath = anchorPath !== undefined && anchorPath.length >= 2;
+                    const fallbackPath = hasNestedPath ? undefined : deepestEntryPath(saved.ancestors);
+                    const anchorEntry = hasNestedPath ? anchorPath[0] : fallbackPath?.[0];
                     const alreadyHeld = anchorRowKey !== undefined
                         && (current.some((r) => r.key === anchorRowKey)
                             || (lazyRows() && anchorEntry !== undefined && entriesOf(current).has(anchorEntry)));
@@ -3282,11 +3329,11 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
                     const anchorId = anchorRowKey === undefined ? undefined : rowIdOfKey(anchorRowKey);
                     const hiddenBySeries = rowsHidden !== undefined && anchorId !== undefined && hidesRow(rowsHidden, anchorId);
                     if (anchorRowKey !== undefined && !anchorRevealed && bound === undefined && !hiddenBySeries) {
+                        const beforePaging = paging.getSnapshot();
                         let row = current.find((r) => r.key === anchorRowKey);
                         if (row === undefined && lazyRows()) {
                             anchorThrough = anchorRowKey;
-                            const fallbackBeneath = entryPathOf(anchorRowKey) === undefined ? deepestEntryPath(saved.ancestors) : undefined;
-                            const through = throughTo(anchorRowKey, fallbackBeneath);
+                            const through = throughTo(anchorRowKey, fallbackPath);
                             if (through === "waiting") {
                                 if (anchor.phase !== "seeking") anchor = { ...anchor, phase: "seeking" };
                                 return;
@@ -3309,13 +3356,11 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
                                 anchorRevealed = true;
                                 const beforeCollapsed = store.ui.collapsed;
                                 const beforeGrain = store.ui.grain;
-                                const beforePaging = paging.getSnapshot();
                                 reveal(row, drawnByKey);
                                 clearAnchorThrough();
                                 persistToggles();
                                 refold();
                                 syncHeights(paging.getSnapshot().origin.get(row.key));
-                                writeBound();
                                 if (store.ui.collapsed !== beforeCollapsed || store.ui.grain !== beforeGrain || paging.getSnapshot() !== beforePaging) {
                                     if (anchor.phase !== "seeking") anchor = { ...anchor, phase: "seeking" };
                                     return;

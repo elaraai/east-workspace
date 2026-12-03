@@ -2582,7 +2582,7 @@ describe("saved folds and anchor return (#1901)", () => {
             key: rowItemKey(rowKeyOf(s0)), offset: 14, index: 3, window: 0, block: 0, entries: 1,
             ancestors: [rowKeyOf(h0), rowKeyOf(l0), rowKeyOf(p0)],
         };
-        // 1. Saved anchor under standing=true with 0 toggles -> window 0's entry is already held (MINOR #10), so
+        // 1. Saved anchor under standing=true with 0 toggles -> window 0's entry is already held (#1901), so
         // `placeAnchor` materializes via `throughTo` immediately, opens H0/L0/P0, and places S0.
         const live = makeLazy(true, { collapse: [], charts: [], standing: true, anchor });
         live.ctrl.placeAnchor(live.itemsNow(), true); // materializes via throughTo and reveals H0/L0/P0 directly
@@ -2602,7 +2602,7 @@ describe("saved folds and anchor return (#1901)", () => {
         expect(gone.ctrl.getSnapshot().store.ui.collapsed.has(rowKeyOf(h0))).toBe(true);
         expect(gone.ctrl.folds().through.size).toBe(0);
 
-        // 3. Hidden-series anchor row (`setRowsHidden`, IMPORTANT #5) -> does NOT open collapsed ancestors or persist toggles.
+        // 3. Hidden-series anchor row (`setRowsHidden`, #1901) -> does NOT open collapsed ancestors or persist toggles.
         const hidden = makeLazy(true, { collapse: [], charts: [], standing: true, anchor });
         hidden.ctrl.setRowsHidden({ rows: new Set(), series: new Set(["steps"]) });
         hidden.ctrl.placeAnchor(hidden.itemsNow(), true);
@@ -2610,7 +2610,7 @@ describe("saved folds and anchor return (#1901)", () => {
         expect(hidden.ctrl.getSnapshot().store.ui.collapsed.has(rowKeyOf(h0))).toBe(true);
         expect(hidden.writes).toEqual([]);
 
-        // 4. Hidden ancestor series (`lines` hidden, IMPORTANT #5) -> row is undrawable, so ancestors stay collapsed.
+        // 4. Hidden ancestor series (`lines` hidden, #1901) -> row is undrawable, so ancestors stay collapsed.
         const hiddenAnc = makeLazy(true, { collapse: [], charts: [], standing: true, anchor });
         hiddenAnc.ctrl.setRowsHidden({ rows: new Set(), series: new Set(["lines"]) });
         hiddenAnc.ctrl.placeAnchor(hiddenAnc.itemsNow(), true);
@@ -2619,15 +2619,17 @@ describe("saved folds and anchor return (#1901)", () => {
         expect(hiddenAnc.writes).toEqual([]);
     });
 
-    test("bound inline Plan preserves host-agreed hand toggles under standing across a row disappearing and returning (CRITICAL #2)", async () => {
+    test("bound inline Plan preserves host-agreed hand toggles, selection, and expanded charts under standing across a row disappearing and returning (#1901)", async () => {
         const h0 = entry("halls", "H0");
         const r0 = entry("steps", "H0", "R0");
         const h1 = entry("halls", "H1");
         const r1 = entry("steps", "H1", "R1");
+        const c1 = entry("charts", "C1");
         const rowH0 = { ...planRow("H0", group(), undefined, "halls"), id: h0 } as unknown as PlanWireRow;
         const rowR0 = { ...planRow("R0", span(), undefined, "steps"), id: r0, parent: some(h0) } as unknown as PlanWireRow;
         const rowH1 = { ...planRow("H1", group(), undefined, "halls"), id: h1 } as unknown as PlanWireRow;
         const rowR1 = { ...planRow("R1", span(), undefined, "steps"), id: r1, parent: some(h1) } as unknown as PlanWireRow;
+        const rowC1 = { ...planRow("C1", span(), undefined, "charts"), id: c1 } as unknown as PlanWireRow;
         let heldUi: PlanUiStateValue = { selected: none, collapsed: [], expanded: [], charts: [], focus: none };
         const listeners = new Set<() => void>();
         const handle = {
@@ -2639,37 +2641,48 @@ describe("saved folds and anchor return (#1901)", () => {
             grain: "resource", collapsed: [],
             ui: handle, subscribeUi: (l) => { listeners.add(l); return () => { listeners.delete(l); }; },
         });
-        const vBoth = root([rowH0, rowR0, rowH1, rowR1], { ui: some(handle) });
+        const vBoth = root([rowH0, rowR0, rowH1, rowR1, rowC1], { ui: some(handle) });
         c.setValue(vBoth, vBoth);
         c.connect();
         c.setGroupsCollapsed(true);
         c.dispatch({ t: "group.toggle", key: rowKeyOf(h1) }); // hand-open H1 under standing=true
+        c.dispatch({ t: "row.select", key: rowKeyOf(r1) });
+        c.dispatch({ t: "chart.toggle", key: rowKeyOf(c1) });
         await microtasks();
         expect(heldUi.expanded.map(rowKeyOf)).toEqual([rowKeyOf(h1)]);
         expect(c.getSnapshot().store.ui.collapsed.has(rowKeyOf(h1))).toBe(false);
+        expect(c.getSnapshot().store.ui.selected).toBe(rowKeyOf(r1));
+        expect(c.getSnapshot().store.ui.chartsExpanded.has(rowKeyOf(c1))).toBe(true);
 
-        // Data commit 1: H1 temporarily vanishes from inline data.
-        const vWithoutH1 = root([rowH0, rowR0], { ui: some(handle) });
+        // Data commit 1: H1, R1, and C1 temporarily vanish from inline data (with a fresh handle closure as East Reactive produces).
+        const freshHandle = { read: handle.read, write: handle.write, has: handle.has } as unknown as PlanUiBindValue;
+        const vWithoutH1 = root([rowH0, rowR0], { ui: some(freshHandle) });
         c.setValue(vWithoutH1, vWithoutH1);
         expect(c.getSnapshot().store.standing).toBe(true);
         expect(c.getSnapshot().store.overrides.get(rowKeyOf(h1))).toBe(false);
+        expect(c.getSnapshot().store.ui.selected).toBe(rowKeyOf(r1));
+        expect(c.getSnapshot().store.ui.chartsExpanded.has(rowKeyOf(c1))).toBe(true);
 
-        // Data commit 2: H1 returns — must still draw OPEN, matching the host's bound `expanded: [H1]`.
-        const vBack = root([rowH0, rowR0, rowH1, rowR1], { ui: some(handle) });
+        // Data commit 2: H1, R1, and C1 return — H1 stays open, R1 stays selected, C1 stays expanded, and standing-matching rows stay out of overrides.
+        const vBack = root([rowH0, rowR0, rowH1, rowR1, rowC1], { ui: some(freshHandle) });
         c.setValue(vBack, vBack);
         expect(c.getSnapshot().store.standing).toBe(true);
         expect(c.getSnapshot().store.ui.collapsed.has(rowKeyOf(h1))).toBe(false);
         expect(c.getSnapshot().store.ui.collapsed.has(rowKeyOf(h0))).toBe(true);
+        expect(c.getSnapshot().store.overrides.has(rowKeyOf(h0))).toBe(false);
+        expect(c.getSnapshot().store.ui.selected).toBe(rowKeyOf(r1));
+        expect(c.getSnapshot().store.ui.chartsExpanded.has(rowKeyOf(c1))).toBe(true);
     });
 
-    test("async lazy throughTo in placeAnchor never leaks revealing when settling early (CRITICAL #3)", () => {
+    test("async lazy throughTo in placeAnchor completes on landing, settles cleanly on vanished rows, and never leaks revealing (#1901)", () => {
         const h0 = entry("halls", "H0");
         const l0 = entry("lines", "H0", "L0");
         const s0 = entry("steps", "H0", "L0", "S0");
         const h0Row = { ...planRow("H0", group(), undefined, "halls"), id: h0 } as unknown as PlanWireRow;
         const l0Row = { ...planRow("L0", group(), undefined, "lines"), id: l0, parent: some(h0) } as unknown as PlanWireRow;
+        const s0Row = { ...planRow("S0", span(), undefined, "steps"), id: s0, parent: some(l0) } as unknown as PlanWireRow;
         const anchor = {
-            key: rowItemKey(rowKeyOf(s0)), offset: 0, index: 2, window: 0, block: 0, entries: 1,
+            key: rowItemKey(rowKeyOf(s0)), offset: 5, index: 2, window: 0, block: 0, entries: 1,
             ancestors: [rowKeyOf(h0), rowKeyOf(l0)],
         };
         const deepSeam = some({
@@ -2683,9 +2696,19 @@ describe("saved folds and anchor return (#1901)", () => {
         const makeWaiting = () => {
             let ctrl!: ReturnType<typeof createPlanController>;
             let holdGraft = false;
+            let includeStep = true;
             const src = {
                 id: "lazy-async-anchor",
-                page: () => (holdGraft ? none : some({ rows: [{ fixed: false, parent: none, charts: none, rows: [h0Row, l0Row] }], entries: [] })),
+                page: () => {
+                    if (holdGraft) return none;
+                    const f = ctrl.folds();
+                    const stepped = [...f.through.values()].some((p) => p.length === 2 && p[0] === "H0" && p[1] === "L0")
+                        || (f.overrides.get(rowKeyOf(h0)) === false && f.overrides.get(rowKeyOf(l0)) === false);
+                    return some({
+                        rows: [{ fixed: false, parent: none, charts: none, rows: stepped && includeStep ? [h0Row, l0Row, s0Row] : [h0Row, l0Row] }],
+                        entries: [],
+                    });
+                },
                 total: () => some(1n),
                 seek: none,
                 revision: () => some(`r-${ctrl.folds().version}`),
@@ -2698,11 +2721,29 @@ describe("saved folds and anchor return (#1901)", () => {
             const v = root([], { rows: variant("pinned", src), windowEntries: 1n, nested: deepSeam });
             ctrl.setValue(v, v);
             holdGraft = true;
-            const items: PlanBodyItem[] = [{ kind: "row", row: { row: ctrl.getSnapshot().paging.rows[0]!, depth: 0, collapsed: true } }];
+            const itemsNow = (): PlanBodyItem[] => {
+                const all = ctrl.getSnapshot().paging.rows;
+                const col = ctrl.getSnapshot().store.ui.collapsed;
+                return all.filter((row) => {
+                    for (let up = row.parent; up.type === "some"; ) {
+                        if (col.has(up.value)) return false;
+                        up = all.find((r) => r.key === up.value)?.parent ?? none;
+                    }
+                    return true;
+                }).map((row) => ({ kind: "row", row: { row, depth: 0, collapsed: col.has(row.key) } }));
+            };
+            const items = itemsNow();
             ctrl.placeAnchor(items, true); // triggers async throughTo -> "waiting"
             expect(ctrl.getSnapshot().anchor.phase).toBe("seeking");
             expect(ctrl.folds().through.size).toBeGreaterThan(0);
-            return { ctrl, items };
+            return {
+                ctrl, items, itemsNow,
+                release(withStep: boolean) {
+                    includeStep = withStep;
+                    holdGraft = false;
+                    ctrl.refreshSource();
+                },
+            };
         };
 
         // 1. Settle via `!bounded` (viewport narrowed below 480px) -> through cleared.
@@ -2713,13 +2754,32 @@ describe("saved folds and anchor return (#1901)", () => {
 
         // 2. Settle via `at >= 0` (row became visible before async read landed) -> through cleared.
         const appeared = makeWaiting();
-        const s0Canvas = toCanvasRows([{ ...planRow("S0", span(), undefined, "steps"), id: s0, parent: some(l0) } as unknown as PlanWireRow])[0]!;
+        const s0Canvas = toCanvasRows([s0Row])[0]!;
         appeared.ctrl.placeAnchor([...appeared.items, { kind: "row", row: { row: s0Canvas, depth: 2, collapsed: false } }], true);
         expect(appeared.ctrl.getSnapshot().anchor.phase).toBe("settled");
         expect(appeared.ctrl.folds().through.size).toBe(0);
+
+        // 3. Async happy path: lazy page lands with S0 -> reveals H0/L0, clears through, settles at S0.
+        const landed = makeWaiting();
+        landed.release(true);
+        landed.ctrl.placeAnchor(landed.itemsNow(), true); // finds S0 in rows, opens H0/L0
+        expect(landed.ctrl.getSnapshot().anchor.phase).toBe("seeking");
+        expect(landed.ctrl.getSnapshot().store.ui.collapsed.size).toBe(0);
+        expect(landed.ctrl.folds().through.size).toBe(0);
+        landed.ctrl.placeAnchor(landed.itemsNow(), true); // S0 now in items -> settles
+        expect(landed.ctrl.getSnapshot().anchor.phase).toBe("settled");
+        expect(landed.ctrl.getSnapshot().anchor.restore).toEqual({ index: 2, offset: 5 });
+
+        // 4. Async vanished path: lazy page lands without S0 -> settles cleanly without opening folds or leaking through.
+        const missing = makeWaiting();
+        missing.release(false);
+        missing.ctrl.placeAnchor(missing.itemsNow(), true);
+        expect(missing.ctrl.getSnapshot().anchor.phase).toBe("settled");
+        expect(missing.ctrl.getSnapshot().store.ui.collapsed.has(rowKeyOf(h0))).toBe(true);
+        expect(missing.ctrl.folds().through.size).toBe(0);
     });
 
-    test("explicit fold re-anchors persisted.anchor onto the collapsed ancestor so immediate remount never undoes the fold (IMPORTANT #4)", () => {
+    test("explicit fold re-anchors persisted.anchor (and active seeking anchor) onto outermost collapsed ancestor with exact fixed/paged coordinates (#1901)", () => {
         const writes: PlanPersisted[] = [];
         const c = createPlanController({ grain: "resource", collapsed: [], persist: (p) => writes.push(p) });
         const v = root(deepWire());
@@ -2729,6 +2789,7 @@ describe("saved folds and anchor return (#1901)", () => {
         const h0 = rowKeyOf(entry("halls", "H0"));
         const l0 = rowKeyOf(entry("lines", "H0", "L0"));
         const p0 = rowKeyOf(entry("presses", "H0", "L0", "P0"));
+        const s0 = rowKeyOf(entry("steps", "H0", "L0", "P0", "S0"));
 
         // Rest on S0 (depth 3), then Fold to 2 levels -> anchor moves synchronously to P0 (depth 2).
         c.anchorChanged({ index: 3, offset: 9 }, items);
@@ -2745,9 +2806,56 @@ describe("saved folds and anchor return (#1901)", () => {
         expect(writes.at(-1)!.anchor).toMatchObject({ key: rowItemKey(h0), offset: 0 });
         expect("ancestors" in writes.at(-1)!.anchor!).toBe(false);
         expect(writes.at(-1)!.collapse).toEqual([]);
+
+        // Folding while a remount anchor is still pending/seeking updates anchor.saved too so later placeAnchor does not undo it.
+        const seeking = createPlanController({
+            grain: "resource", collapsed: [],
+            restored: {
+                collapse: [], charts: [],
+                anchor: { key: rowItemKey(s0), offset: 4, index: 3, window: null, block: null, ancestors: [h0, l0, p0] },
+            },
+        });
+        seeking.setValue(v, v);
+        seeking.setGroupsCollapsed(true);
+        expect(seeking.getSnapshot().anchor.saved?.key).toBe(rowItemKey(h0));
+        seeking.placeAnchor([items[0]!], true);
+        expect(seeking.getSnapshot().anchor.phase).toBe("settled");
+        expect(seeking.getSnapshot().store.ui.collapsed.has(h0)).toBe(true);
+
+        // Fixed-block section header ancestor re-anchors with window: null, block: null (never inheriting paged child's window).
+        const secId = entry("sections", "SEC");
+        const secRow = { ...planRow("SEC", group(), undefined, "sections"), id: secId } as unknown as PlanWireRow;
+        const childId = entry("halls", "H0");
+        const childRow = { ...planRow("H0", span(), undefined, "halls"), id: childId, parent: some(secId) } as unknown as PlanWireRow;
+        const multiSrc = {
+            id: "multi-fixed-sec",
+            page: () => some({
+                rows: [
+                    { fixed: true, parent: none, charts: none, rows: [secRow] },
+                    { fixed: false, parent: some(secId), charts: none, rows: [childRow] },
+                ],
+                entries: [],
+            }),
+            total: () => some(1n),
+            seek: none,
+            revision: () => none,
+            refresh: () => null,
+        };
+        const secWrites: PlanPersisted[] = [];
+        const secCtrl = createPlanController({ grain: "resource", collapsed: [], persist: (p) => secWrites.push(p) });
+        const secV = root([], { rows: variant("pinned", multiSrc), windowEntries: 1n });
+        secCtrl.setValue(secV, secV);
+        const secItems: PlanBodyItem[] = secCtrl.getSnapshot().paging.rows.map((row, i) => ({
+            kind: "row", row: { row, depth: i, collapsed: false },
+        }));
+        secCtrl.anchorChanged({ index: 1, offset: 6 }, secItems);
+        expect(secWrites.at(-1)!.anchor).toMatchObject({ key: rowItemKey(rowKeyOf(childId)), window: 0, block: 1, entries: 1 });
+        secCtrl.setGroupsCollapsed(true);
+        expect(secWrites.at(-1)!.anchor).toMatchObject({ key: rowItemKey(rowKeyOf(secId)), window: null, block: null });
+        expect("entries" in secWrites.at(-1)!.anchor!).toBe(false);
     });
 
-    test("reparented row opens only its live ancestors and leaves stale saved.ancestors folded (IMPORTANT #6)", () => {
+    test("reparented row opens only its live ancestors and leaves stale saved.ancestors folded (#1901)", () => {
         const h0 = entry("halls", "H0");
         const c0 = entry("steps", "C0");
         const h1 = entry("halls", "H1");
@@ -2776,8 +2884,8 @@ describe("saved folds and anchor return (#1901)", () => {
         expect(c.getSnapshot().store.ui.collapsed.has(rowKeyOf(h0))).toBe(true);
     });
 
-    test("childless declared-collapsed group re-folds on Collapse all (MINOR #8) and direct bound groups.set updates all boundFolds keys (MINOR #9)", async () => {
-        // MINOR #8: unbound childless declared-collapsed group.
+    test("childless declared-collapsed group re-folds on Collapse all and direct bound groups.set updates all boundFolds keys (#1901)", async () => {
+        // Unbound childless declared-collapsed group re-folds on Collapse all.
         const g0 = entry("halls", "G0");
         const gWire: PlanWireRow[] = [{ ...planRow("G0", group(), undefined, "halls"), id: g0, collapsed: true } as unknown as PlanWireRow];
         const c = createPlanController({ grain: "resource", collapsed: [rowKeyOf(g0)] });
@@ -2790,7 +2898,7 @@ describe("saved folds and anchor return (#1901)", () => {
         expect(c.getSnapshot().store.ui.collapsed.has(rowKeyOf(g0))).toBe(true);
         expect(c.getSnapshot().store.overrides.size).toBe(0);
 
-        // MINOR #9: direct groups.set dispatch on a bound Plan flips prior boundFolds keys too.
+        // Direct groups.set dispatch on a bound Plan flips prior boundFolds keys too.
         const h0 = entry("halls", "H0");
         const h1 = entry("halls", "H1");
         let heldUi: PlanUiStateValue = { selected: none, collapsed: [], expanded: [h1], charts: [], focus: none };
@@ -2809,6 +2917,32 @@ describe("saved folds and anchor return (#1901)", () => {
         await microtasks();
         expect(heldUi.expanded).toEqual([]);
         expect(heldUi.collapsed.map(rowKeyOf).sort()).toEqual([rowKeyOf(h0), rowKeyOf(h1)].sort());
+        // Bound canvas leaves host-owned folds untouched during anchor restore (#1901).
+        const bh0 = entry("halls", "H0");
+        const bs0 = entry("steps", "H0", "S0");
+        let boundUi: PlanUiStateValue = { selected: none, collapsed: [bh0], expanded: [], charts: [], focus: none };
+        const boundHandle = {
+            read: () => boundUi,
+            write: (next: PlanUiStateValue) => { boundUi = next; return null; },
+            has: () => true,
+        } as unknown as PlanUiBindValue;
+        const boundAnchorCtrl = createPlanController({
+            grain: "resource", collapsed: [],
+            ui: boundHandle,
+            restored: {
+                collapse: [], charts: [],
+                anchor: { key: rowItemKey(rowKeyOf(bs0)), offset: 0, index: 1, window: null, block: null, ancestors: [rowKeyOf(bh0)] },
+            },
+        });
+        const boundAnchorV = root([
+            { ...planRow("H0", group(), undefined, "halls"), id: bh0 } as unknown as PlanWireRow,
+            { ...planRow("S0", span(), undefined, "steps"), id: bs0, parent: some(bh0) } as unknown as PlanWireRow,
+        ], { ui: some(boundHandle) });
+        boundAnchorCtrl.setValue(boundAnchorV, boundAnchorV);
+        const h0Canvas = canvasRowsOf(boundAnchorV.rows.type === "inline" ? boundAnchorV.rows.value : [])[0]!;
+        boundAnchorCtrl.placeAnchor([{ kind: "row", row: { row: h0Canvas, depth: 0, collapsed: true } }], true);
+        expect(boundAnchorCtrl.getSnapshot().anchor.phase).toBe("settled");
+        expect(boundAnchorCtrl.getSnapshot().store.ui.collapsed.has(rowKeyOf(bh0))).toBe(true);
     });
 
     test("remount with declared grain 'group' switches to 'resource' to reveal a nested anchor row", () => {

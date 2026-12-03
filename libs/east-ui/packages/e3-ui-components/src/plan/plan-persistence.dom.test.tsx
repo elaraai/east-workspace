@@ -809,7 +809,7 @@ describe("bulk folds keep saved state small and anchor returns by every route (#
         expect(second.container.querySelector(rowSel("S0-0"))).toBeNull();
     });
 
-    test("multi-window paged remount onto a far window with folded ancestors holds viewport reports until placed and never evicts the target window (CRITICAL #1)", async () => {
+    test("multi-window paged remount onto a far window with folded ancestors holds viewport reports until placed and never evicts the target window (#1901)", async () => {
         const asked: number[] = [];
         const source = {
             id: "dom-1901-far-window",
@@ -852,7 +852,7 @@ describe("bulk folds keep saved state small and anchor returns by every route (#
         expect(container.querySelector(rowSel("S1301"))).toBeNull();
     });
 
-    test("scrolling to a nested row, clicking Collapse all, and immediately unmounting does not undo Collapse all on remount (IMPORTANT #4)", async () => {
+    test("scrolling to a nested row, clicking Collapse all, and immediately unmounting does not undo Collapse all on remount (#1901)", async () => {
         const body = deepRows();
         const first = renderPlan(deepRoot(body), "plan-1901-fold-immediate");
         // Rest scroll on deep nested row S1-2: H0(26)+L0(26)+P0(26)+4*32 + H1(26)+L1(26)+P1(26)+2*32 = 348px.
