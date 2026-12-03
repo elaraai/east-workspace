@@ -81,11 +81,11 @@ export interface ReadGroups {
     readonly heat: number | undefined;
 }
 
-/** The programs of one role that answered, each with its ask. */
-function programsOf(asks: readonly VisualAsk[], answers: readonly VisualAnswer[], role: VisualAsk["role"]): Program[] {
+/** The programs of one role (and split, when given) that answered, each with its ask. */
+function programsOf(asks: readonly VisualAsk[], answers: readonly VisualAnswer[], role: VisualAsk["role"], split?: string): Program[] {
     return asks.flatMap((ask, i): Program[] => {
         const answer = answers[i];
-        return ask.role === role && answer !== undefined && answer.kind === "answered" ? [{ ask, answer }] : [];
+        return ask.role === role && ask.split === split && answer !== undefined && answer.kind === "answered" ? [{ ask, answer }] : [];
     });
 }
 
@@ -109,6 +109,7 @@ interface Joining {
  * @param answers - Their answers, in the same order
  * @param values - The visual's values, which the asks' indexes name (`visualValues`)
  * @param role - Which programs: the groups, a summary's heads, a pivot's columns, or a KPI's trend
+ * @param split - A combo's split field whose programs to read (#1873); omitted reads only unsplit programs
  * @returns The groups; `undefined` when no program of the role answered
  *
  * @remarks
@@ -122,9 +123,11 @@ interface Joining {
  * - **Other, the largest and the heat ramp's top** are that program's: a
  *   paged view asks every value in one (#1667).
  */
-export function readGroups(asks: readonly VisualAsk[], answers: readonly VisualAnswer[], values: readonly VisualValue[], role: "groups" | "heads" | "columns" | "trend"): ReadGroups | undefined {
-    const programs = programsOf(asks, answers, role);
-    const leader = programs.find(p => p.ask.values.includes(0)) ?? programs.find(p => p.ask.period === "current") ?? programs[0];
+export function readGroups(asks: readonly VisualAsk[], answers: readonly VisualAnswer[], values: readonly VisualValue[], role: "groups" | "heads" | "columns" | "trend", split?: string): ReadGroups | undefined {
+    const programs = programsOf(asks, answers, role, split);
+    const first = programs.reduce<number | undefined>((best, p) => p.ask.values.reduce<number | undefined>((at, i) => (at === undefined || i < at ? i : at), best), undefined);
+    const leader = (first === undefined ? undefined : programs.find(p => p.ask.values.includes(first)))
+        ?? programs.find(p => p.ask.period === "current") ?? programs[0];
     if (leader === undefined) return undefined;
     const columns = leader.answer.columns;
     const keyTypes = ["g0", "g1"].flatMap(name => {

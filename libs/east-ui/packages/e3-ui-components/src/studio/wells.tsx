@@ -52,6 +52,7 @@ import { Chooser, type ChooserOption, type ChooserSection } from "@elaraai/east-
 
 import { useStudioMessages, type StudioMessages } from "./messages.js";
 import { GroupMenu, ValueMenu, aggregateWords, groupWords, type PillGroup, type PillValue } from "./pill-menus.js";
+import { SeriesMenu, type PillSeries } from "./series-menu.js";
 import { Tip } from "./seg.js";
 import { studioEast } from "./studio-east.js";
 import { kindIcon } from "./fields-list.js";
@@ -195,6 +196,11 @@ function captionOf(held: StudioWell, view: View, fields: readonly Field[], sourc
     return fits ? m.wellFull({ well: held.label }) : m.dropRefused({ field, well: held.label });
 }
 
+/** Whether a pill is a band series whose High field is not set (#1873). */
+function needsHigh(pill: StudioPill): boolean {
+    return pill.type === "series" && pill.value.mark.type === "band" && pill.value.high.type === "none";
+}
+
 /** One well: its label, its pills and its slot, and what it says under them. */
 function Well({ held, editor, view, fields, source, sourceKey, changed, dnd, onView, place, replace }: WellProps) {
     const styles = useSlotRecipe({ key: "studioInspector" })() as Styles;
@@ -227,9 +233,10 @@ function Well({ held, editor, view, fields, source, sourceKey, changed, dnd, onV
         if (el === null) grips.current.delete(at);
         else grips.current.set(at, el);
     }, []);
-    // What it says under its pills: a field its source does not have (MOD-5), else a list held to one by it (CHT-2).
+    // What it says under its pills: a field its source does not have (MOD-5), a band without High (#1873), else a list held to one by it (CHT-2).
     const ids = useMemo(() => new Set(fields.map((f) => f.id)), [fields]);
     const missing = pills.flatMap((pill) => pillFields(pill)).find((id) => !ids.has(id));
+    const incompleteBand = pills.find(needsHigh);
     const holder = editor.wells.find((other) => other.list && other.one.type === "some" && stringEqual(other.one.value, held.field));
     const first = holder !== undefined && pills.length > 0 && wellPills(view, holder).length > 1;
     return (
@@ -245,7 +252,7 @@ function Well({ held, editor, view, fields, source, sourceKey, changed, dnd, onV
                         <FieldChooser held={held} fields={fields} label={held.label} onPick={(id) => place(held, id)} trigger={(
                             <chakra.button type="button" css={styles.wellSlot} data-well-add={held.field} data-drop={over === undefined ? undefined : ""}>
                                 <FontAwesomeIcon icon={over === undefined ? faPlus : faArrowDown} />
-                                {over === undefined ? m.addToWell({ value: held.holds.type === "value" || held.holds.type === "axis" }) : m.dropOn({ field: over, well: held.label })}
+                                {over === undefined ? m.addToWell({ value: held.holds.type === "value" || held.holds.type === "series" }) : m.dropOn({ field: over, well: held.label })}
                             </chakra.button>
                         )} />
                     </Box>
@@ -254,6 +261,10 @@ function Well({ held, editor, view, fields, source, sourceKey, changed, dnd, onV
             {missing !== undefined ? (
                 <Box as="span" css={styles.wellError} role="alert" data-well-missing={missing}>
                     {m.wellMissing({ source: source?.name ?? sourceKey, field: missing })}
+                </Box>
+            ) : incompleteBand !== undefined ? (
+                <Box as="span" css={styles.wellError} role="alert" data-well-needs-high="">
+                    {m.wellNeedsHigh({ name: pillName(incompleteBand, source, m) })}
                 </Box>
             ) : first ? (
                 <Box as="span" css={styles.wellHelp}>{m.wellTakesFirst({ well: held.label })}</Box>
@@ -288,6 +299,7 @@ function WellPill({ held, pill, at, count, view, fields, source, dnd, onView, re
     const name = pillName(pill, source, m);
     const ids = useMemo(() => new Set(fields.map((f) => f.id)), [fields]);
     const missing = pillFields(pill).some((id) => !ids.has(id));
+    const incomplete = needsHigh(pill);
     const coord = useMemo((): CellCoord => ({ surface: dnd.wells, row: held.field, slot: String(at) }), [dnd.wells, held.field, at]);
     const cell = useDropCell(coord, false, (candidate) => takes(held, view, fields, candidate), undefined, {
         name: () => held.label,
@@ -314,9 +326,9 @@ function WellPill({ held, pill, at, count, view, fields, source, dnd, onView, re
     const edit = (next: StudioPill) => onView(replacedInWell(view, held, at, next));
     const field = pillFields(pill)[0];
     const listed = field === undefined ? undefined : fields.find((f) => stringEqual(f.id, field));
-    // Its kind's mark: the danger's for a field its source lacks; a list well's pill moves by it.
-    const mark = <FontAwesomeIcon icon={missing || listed === undefined ? faCircleExclamation : ["fas", kindIcon(listed) as IconName]} />;
-    const note = pillNote(pill, words, m);
+    // Its kind's mark: the danger's for a field its source lacks or a band missing High; a list well's pill moves by it.
+    const mark = <FontAwesomeIcon icon={missing || incomplete || listed === undefined ? faCircleExclamation : ["fas", kindIcon(listed) as IconName]} />;
+    const note = pillNote(pill, source, words, m);
     const chip = pillChip(pill, listed, source, m);
     // What the button holds: its name, then its note and its chip.
     const face = (
@@ -327,7 +339,7 @@ function WellPill({ held, pill, at, count, view, fields, source, dnd, onView, re
         </>
     );
     return (
-        <Box ref={cell} css={styles.pill} role="listitem" data-well-pill={at} data-missing={missing ? "" : undefined}>
+        <Box ref={cell} css={styles.pill} role="listitem" data-well-pill={at} data-missing={missing || incomplete ? "" : undefined} data-needs-high={incomplete ? "" : undefined}>
             {held.list ? (
                 <Tip tip={m.movePill({ label: name })}>
                     <chakra.button type="button" css={styles.pillKind} aria-label={m.movePill({ label: name })} data-pill-grip=""
@@ -346,11 +358,9 @@ function WellPill({ held, pill, at, count, view, fields, source, dnd, onView, re
                 <PillMenu label={held.label} name={name} onKeyDown={onKeyDown} face={face}>
                     <ValueMenu value={pill.value} source={source} onChange={(value: PillValue) => edit(variant("value", value))} />
                 </PillMenu>
-            ) : pill.type === "axis" && source !== undefined ? (
+            ) : pill.type === "series" && source !== undefined ? (
                 <PillMenu label={held.label} name={name} onKeyDown={onKeyDown} face={face}>
-                    <ValueMenu value={pill.value.value} source={source}
-                        axis={{ right: pill.value.right, onRight: (right) => edit(variant("axis", { ...pill.value, right })) }}
-                        onChange={(value: PillValue) => edit(variant("axis", { ...pill.value, value }))} />
+                    <SeriesMenu series={pill.value} source={source} onChange={(series: PillSeries) => edit(variant("series", series))} />
                 </PillMenu>
             ) : pill.type === "group" ? (
                 <PillMenu label={held.label} name={name} onKeyDown={onKeyDown} face={face}>
@@ -373,24 +383,32 @@ function WellPill({ held, pill, at, count, view, fields, source, dnd, onView, re
     );
 }
 
-/** What a pill is called: a value by its name, a group or a field by its field's label. */
+/** What a pill is called: a value or series by its value's name, a group or a field by its field's label. */
 function pillName(pill: StudioPill, source: VisualSource | undefined, m: StudioMessages): string {
     switch (pill.type) {
         case "value": return source === undefined ? pillFields(pill).join(" / ") : valueName(pill.value, source, m);
-        case "axis": return source === undefined ? pillFields(pill).join(" / ") : valueName(pill.value.value, source, m);
+        case "series": return source === undefined ? pillFields(pill).join(" / ") : valueName(pill.value.value, source, m);
         case "group": return labelOf(source, pill.value.field);
         case "field": return labelOf(source, pill.value);
     }
 }
 
 /**
- * What a pill is set to beyond its chip, after its name: a value's goal and a
- * period other than the page's — `goal 450k · year ago`; a group's first N —
- * `top 2 + Other`, and its order where its chip says a date's bucket.
+ * What a pill is set to beyond its chip, after its name: a series' right axis,
+ * dash, split and missing-high mark; a value's goal and period other than the
+ * page's — `goal 450k · year ago`; a group's first N — `top 2 + Other`.
  */
-function pillNote(pill: StudioPill, words: ReturnType<typeof useFormatters>, m: StudioMessages): string | undefined {
-    const value = pill.type === "value" ? pill.value : pill.type === "axis" ? pill.value.value : undefined;
+function pillNote(pill: StudioPill, source: VisualSource | undefined, words: ReturnType<typeof useFormatters>, m: StudioMessages): string | undefined {
+    const value = pill.type === "value" ? pill.value : pill.type === "series" ? pill.value.value : undefined;
+    const seriesNotes = pill.type === "series" ? [
+        ...(pill.value.right ? [m.pillRightAxis()] : []),
+        ...((pill.value.mark.type === "line" || pill.value.mark.type === "line_points") && pill.value.style.dash.type === "some" && pill.value.style.dash.value.type !== "solid"
+            ? [m.pillDash({ dash: pill.value.style.dash.value.type })] : []),
+        ...(pill.value.split.type === "some" ? [m.pillSplitBy({ field: labelOf(source, pill.value.split.value.field) })] : []),
+        ...(needsHigh(pill) ? [m.pillNeedsHigh()] : []),
+    ] : [];
     const said = value !== undefined ? [
+        ...seriesNotes,
         ...(value.goal.type === "some" ? [m.pillGoal({ goal: words.compact(value.goal.value) })] : []),
         ...(value.period.type === "current" ? [] : [m.pillPeriod({ period: value.period.type })]),
     ] : pill.type === "group" ? [
@@ -399,11 +417,11 @@ function pillNote(pill: StudioPill, words: ReturnType<typeof useFormatters>, m: 
     return said.length === 0 ? undefined : said.join(" · ");
 }
 
-/** What a pill's chip says: a value's aggregate — `Sum` — or a date group's bucket — `Month`; none for another group, or a field. */
+/** What a pill's chip says: a value's aggregate — `Sum` — a combo series' mark — `Line` — or a date group's bucket — `Month`. */
 function pillChip(pill: StudioPill, listed: Field | undefined, source: VisualSource | undefined, m: StudioMessages): string | undefined {
     switch (pill.type) {
         case "value": return aggregateWords(pill.value, source, m);
-        case "axis": return aggregateWords(pill.value.value, source, m);
+        case "series": return m.seriesMark({ mark: pill.value.mark.type });
         case "group": return pill.value.bucket.type === "some" ? groupWords(pill.value, listed, m) : undefined;
         case "field": return undefined;
     }

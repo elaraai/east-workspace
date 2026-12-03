@@ -308,7 +308,7 @@ export function groupWords(group: VisualGroup, source: VisualSource, m: StudioMe
  * when its placement has no title of its own. A KPI by its value
  * (`Revenue`); a series chart, a pie or a summary by its first value and
  * what it groups by (`Revenue by month`, `Revenue by region and category`);
- * a combo by its first column and its first line (`Units and revenue per
+ * a combo by its first two series (`Units and revenue per
  * unit by month`); a pivot by its value and both its groups (`Late
  * dispatches by region · month`); a scatter or a list by what a point or a
  * row stands for (`Customers`); records by their source (`Orders`).
@@ -331,12 +331,12 @@ export function visualName(view: VisualView, source: VisualSource, m: StudioMess
             switch (chart.type) {
                 case "column": case "bar": case "line": case "area": return by(chart.value.values[0], words(chart.value.x));
                 case "combo": {
-                    const column = chart.value.columns[0]?.value;
-                    const line = chart.value.lines[0]?.value;
+                    const first = chart.value.series[0]?.value;
+                    const second = chart.value.series[1]?.value;
                     const x = words(chart.value.x);
                     if (x === undefined) return undefined;
-                    if (column === undefined || line === undefined) return by(column ?? line, x);
-                    return m.visualName({ value: m.valuesBoth({ first: named(column), second: midSentence(named(line)) }), by: x });
+                    if (first === undefined || second === undefined) return by(first ?? second, x);
+                    return m.visualName({ value: m.valuesBoth({ first: named(first), second: midSentence(named(second)) }), by: x });
                 }
                 case "scatter": return items(chart.value.point);
                 case "pie": return by(chart.value.value, words(chart.value.slice));

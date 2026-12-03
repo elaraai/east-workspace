@@ -52,6 +52,8 @@ type Visual = ValueTypeOf<typeof StudioVisualType>;
 type View = Visual["view"];
 /** One value of a visual. */
 export type VisualValue = Extract<View, { type: "kpi" }>["value"]["value"];
+/** A combo chart's view. */
+type ComboChart = Extract<Extract<View, { type: "chart" }>["value"], { type: "combo" }>["value"];
 /** What a visual groups by. */
 type Group = PrintGroup;
 /** A period a value is measured over. */
@@ -174,6 +176,8 @@ export interface VisualAsk {
     readonly readsNow: boolean;
     /** A trend's bucket, which a KPI names under its sparkline — `by month`; `undefined` for any other program. */
     readonly bucket?: TrendBucket | undefined;
+    /** A combo's series split field this program groups by beside `x` (#1873); `undefined` for an unsplit program. */
+    readonly split?: string | undefined;
 }
 
 /** The bucket a KPI's trend is drawn in: one that fits the window. */
@@ -257,6 +261,38 @@ export function valueFields(value: VisualValue): string[] {
 }
 
 /**
+ * The indexes of one series of a combo chart among the combo's values (#1873):
+ * its value (a band's low), and a band's high when it has one.
+ *
+ * @property value - Its value's index among `visualValues`
+ * @property high - A band's high's index among `visualValues`; `undefined` for another mark or a band with none
+ */
+export interface ComboSeriesIndexes {
+    /** Its value's index among `visualValues`. */
+    readonly value: number;
+    /** A band's high's index among `visualValues`; `undefined` for another mark or a band with none. */
+    readonly high: number | undefined;
+}
+
+/**
+ * Each series of a combo chart's indexes among the combo's values, in series
+ * order (#1873): each series' value, then a band's high where it has one —
+ * shared with `chart-spec.ts` so the printer and the drawer name each value by
+ * the same index.
+ *
+ * @param combo - The combo chart
+ * @returns One entry per series, in order
+ */
+export function seriesIndexes(combo: ComboChart): ComboSeriesIndexes[] {
+    let next = 0;
+    return combo.series.map((series): ComboSeriesIndexes => {
+        const value = next++;
+        const high = series.mark.type === "band" && series.high.type === "some" ? next++ : undefined;
+        return { value, high };
+    });
+}
+
+/**
  * A view's wells that must hold something and hold nothing, by its kind's
  * fields: each group of no field — what a dropped visual starts with (#1672) —
  * and each list of values or groups that is empty.
@@ -306,6 +342,12 @@ export interface ViewShape {
     readonly paging?: Paging | undefined;
     /** A pivot's columns, asked apart: the columns every page draws. */
     readonly columns?: Group | undefined;
+    /**
+     * A combo's per-series split fields (#1873): each field and the indexes among
+     * `values` asked grouped by `[x, field]`, in order of first appearance;
+     * `undefined` for any other view, or a combo with no split series.
+     */
+    readonly splits?: readonly { readonly field: string; readonly values: readonly number[] }[] | undefined;
 }
 
 /** A records table's view: its columns, and its sort. */
@@ -342,10 +384,36 @@ export function viewShape(view: View): ViewShape | { readonly records: RecordsVi
                 }
                 case "combo": {
                     const combo = chart.value;
-                    const values = [...combo.columns, ...combo.lines].map(axis => axis.value);
+                    const indexes = seriesIndexes(combo);
+                    const values: VisualValue[] = [];
+                    const bySplit = new Map<string, number[]>();
+                    const splitOrder: string[] = [];
+                    combo.series.forEach((series, i) => {
+                        const idx = indexes[i]!;
+                        values.push(series.value);
+                        if (idx.high !== undefined && series.high.type === "some") values.push(series.high.value);
+                        if (series.split.type === "some") {
+                            const field = series.split.value.field;
+                            let held = bySplit.get(field);
+                            if (held === undefined) {
+                                held = [];
+                                bySplit.set(field, held);
+                                splitOrder.push(field);
+                            }
+                            held.push(idx.value);
+                            if (idx.high !== undefined) held.push(idx.high);
+                        }
+                    });
+                    const splits = splitOrder.map((field) => ({ field, values: bySplit.get(field)! }));
                     return {
-                        groups: [combo.x], values, extras: [], fields: [combo.x.field, ...values.flatMap(valueFields)],
-                        empty: emptyWells([["x", combo.x]], [["columns", values]]), total: false, heads: false,
+                        groups: [combo.x],
+                        values,
+                        extras: [],
+                        fields: [combo.x.field, ...values.flatMap(valueFields), ...splitOrder],
+                        empty: emptyWells([["x", combo.x]], [["series", combo.series]]),
+                        total: false,
+                        heads: false,
+                        ...(splits.length > 0 ? { splits } : {}),
                     };
                 }
                 case "scatter": {
@@ -408,8 +476,8 @@ export function viewShape(view: View): ViewShape | { readonly records: RecordsVi
 /**
  * The values a view's programs answer, in the order their indexes name them:
  * what `v0`, `v1` read — a KPI's value then its compare; a chart's series, the
- * first alone when it is split; a combo's columns then its lines; a scatter's
- * x then its y; a list's first two.
+ * first alone when it is split; a combo's series' values, then a band's high
+ * where it has one; a scatter's x then its y; a list's first two.
  *
  * @param view - The view
  * @returns Its values; none for a records table
@@ -658,12 +726,32 @@ export function printVisual(visual: Visual, source: PrintSource, state: PrintSta
     if ("kind" in reads) return reads;
     if (shape.paging !== undefined) return { kind: "asks", asks: pagedAsks(shape, shape.paging, source, reads, page) };
     const asks: VisualAsk[] = [];
+    const splitIndex = new Set(shape.splits?.flatMap((split) => split.values) ?? []);
     for (const [period, values] of reads.periods) {
         const held = reads.rowsOfPeriod(period);
         const rows = rowsOf(source, held.where, held.window, held.now);
         const indexes = values.map((ask) => ask.index);
         if (shape.groups.length > 0) {
-            asks.push({ role: "groups", period, values: indexes, program: groupedProgram(rows, source, shape.groups, shape.extras, values, limitEnding(VISUAL_GROUP_LIMIT)), readsNow: held.now });
+            if (shape.splits === undefined || shape.splits.length === 0) {
+                asks.push({ role: "groups", period, values: indexes, program: groupedProgram(rows, source, shape.groups, shape.extras, values, limitEnding(VISUAL_GROUP_LIMIT)), readsNow: held.now });
+            } else {
+                const unsplit = values.filter((ask) => !splitIndex.has(ask.index));
+                if (unsplit.length > 0) {
+                    asks.push({
+                        role: "groups", period, values: unsplit.map((ask) => ask.index),
+                        program: groupedProgram(rows, source, shape.groups, shape.extras, unsplit, limitEnding(VISUAL_GROUP_LIMIT)), readsNow: held.now,
+                    });
+                }
+                for (const split of shape.splits) {
+                    const ofSplit = values.filter((ask) => split.values.includes(ask.index));
+                    if (ofSplit.length === 0) continue;
+                    const splitGroup: Group = { field: split.field, bucket: none, sort: variant("natural", null), top: none };
+                    asks.push({
+                        role: "groups", period, values: ofSplit.map((ask) => ask.index), split: split.field,
+                        program: groupedProgram(rows, source, [...shape.groups, splitGroup], shape.extras, ofSplit, limitEnding(VISUAL_GROUP_LIMIT)), readsNow: held.now,
+                    });
+                }
+            }
         }
         if (shape.total) asks.push({ role: "total", period, values: indexes, program: totalProgram(rows, source, values), readsNow: held.now });
     }

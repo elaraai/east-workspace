@@ -39,7 +39,8 @@ function visualOf(cell: Cell | undefined): Visual | undefined {
  * @param view - What the visual draws
  * @returns The fields, each once: a list's item; a summary's groups; a
  *   pivot's rows and columns; a records table's first column; a chart's
- *   category and its split, a scatter's point, a pie's slice; none for a KPI
+ *   category and its split — a combo's category and its series' split fields —
+ *   a scatter's point, a pie's slice; none for a KPI
  */
 export function clickFields(view: Visual["view"]): string[] {
     const fields = ((): string[] => {
@@ -57,7 +58,10 @@ export function clickFields(view: Visual["view"]): string[] {
                 switch (view.value.type) {
                     case "column": case "bar": case "line": case "area":
                         return [view.value.value.x.field, ...(view.value.value.split.type === "some" ? [view.value.value.split.value] : [])];
-                    case "combo": return [view.value.value.x.field];
+                    case "combo": return [
+                        view.value.value.x.field,
+                        ...view.value.value.series.flatMap((series) => (series.split.type === "some" ? [series.split.value.field] : [])),
+                    ];
                     case "scatter": return [view.value.value.point];
                     case "pie": return [view.value.value.slice.field];
                 }
