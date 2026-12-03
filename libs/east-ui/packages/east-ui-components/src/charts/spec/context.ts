@@ -186,8 +186,8 @@ export function domainBounds(d: Domain): [number, number] {
     });
 }
 
-/** Which y-axis a layer binds to (default left). */
-export function sideOf(sm: SeriesMark): "left" | "right" {
+/** Which y-axis a layer — a series or a band — binds to (default left). */
+export function sideOf(sm: Pick<SeriesMark, "axis">): "left" | "right" {
     const s = getSomeorUndefined(sm.axis);
     return s ? match(s, { left: () => "left" as const, right: () => "right" as const }) : "left";
 }

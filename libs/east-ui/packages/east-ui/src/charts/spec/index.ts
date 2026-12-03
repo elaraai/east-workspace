@@ -142,7 +142,7 @@ export const ChartSpec = {
      * Creates a filled band (area-range) layer — one band per series in `data`.
      *
      * @param data    - The coloured band series to draw (low/high per x)
-     * @param options - Edge interpolation and fill opacity
+     * @param options - Edge interpolation, fill opacity, the y-axis the band scales against, and whether its series join the legend
      * @returns A `bandArea` {@link ChartSpecValue}
      *
      * @remarks
@@ -575,6 +575,8 @@ export const ChartSpec = {
          * @property data        - The coloured band series
          * @property curve       - Edge interpolation
          * @property fillOpacity - Band fill opacity
+         * @property axis        - Which y-axis the layer scales against
+         * @property legend      - Include this layer's series in the legend
          */
         BandArea: ChartBandAreaType,
         /**
