@@ -198,6 +198,32 @@ export {
 } from "./filter.js";
 export { StudioFormatChoiceType, choiceFormat, editedFormatChoice, formatChoice, isCurrencyCode, type StudioFormatChoice } from "./format.js";
 export {
+    EMPTY_SERIES_STYLE,
+    SERIES_COLOR_TOKENS,
+    StudioColorChoiceType,
+    StudioCurveChoiceType,
+    StudioDashChoiceType,
+    StudioSeriesStyleFormType,
+    bandHighValue,
+    choiceColor,
+    choiceCurve,
+    choiceDash,
+    colorChoice,
+    curveChoice,
+    dashChoice,
+    editedSeriesStyle,
+    isEmptySeriesStyle,
+    seriesStyleFields,
+    seriesStyleForm,
+    withSeriesSplit,
+    withSplitValueStyle,
+    type StudioColorChoice,
+    type StudioCurveChoice,
+    type StudioDashChoice,
+    type StudioSeriesStyleForm,
+    type StudioStyleField,
+} from "./series.js";
+export {
     StudioEntryV1Type, StudioEntryV2Type, StudioEntryV3Type, StudioMigrations, cellContent, entryFields, entryPublished,
     type StudioMigrationsNamespace,
 } from "./migrations.js";
