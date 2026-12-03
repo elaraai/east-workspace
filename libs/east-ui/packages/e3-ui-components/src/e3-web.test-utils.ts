@@ -845,7 +845,12 @@ function testE3Over(web: WebE3, units: HeldUnits): TestE3 {
                     await web.fetch(request);
                     throw new TypeError(`fetch failed: the test lost e3's answer to ${entry.method} ${entry.path}`);
                 }
-                if (failure === "network") throw new TypeError(`fetch failed: the test failed the network for ${entry.method} ${entry.path}`);
+                if (failure === "network") {
+                    throw new TypeError(
+                        `fetch failed: the test failed the network for ${entry.method} ${entry.path}`,
+                        { cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }) },
+                    );
+                }
                 if ("alter" in failure) {
                     const answered = await web.fetch(request);
                     const body = failure.alter(new Uint8Array(await answered.arrayBuffer()), entry);

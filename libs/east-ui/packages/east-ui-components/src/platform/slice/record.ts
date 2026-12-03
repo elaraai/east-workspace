@@ -117,7 +117,10 @@ function activeScan(key: string): PagedScan<unknown, unknown[]> {
  * hold (#1349), the rows of several of the record's own keys (#1039), and
  * another Dict's rows under the keys several runs' entries name (#1393).
  */
-export type RecordSliceBatches = Required<Pick<RecordSliceReader<RecordSliceEntry>, "seekAll" | "runsAll" | "placeAll" | "withinAll" | "rowsAll" | "joinAll">>;
+export type RecordSliceBatches = Required<Pick<RecordSliceReader<RecordSliceEntry>, "seekAll" | "runsAll" | "placeAll" | "withinAll" | "rowsAll" | "joinAll">> & {
+    /** Optional owning runtime identity: handles rebuilt on the same runtime across remounts share cached slice controllers, while handles from a new runtime replace stale ones. */
+    readonly runtime?: object;
+};
 
 /** How the host's runtime batches a binding's reads, when it does. */
 let batchesOf: ((binding: RecordSliceBinding) => RecordSliceBatches | undefined) | undefined;
@@ -153,7 +156,11 @@ function bind(types: EastType[], descriptor: Descriptor): BindingEntry {
     const identity = `${key}:${source.id}:${name(typeNames, types[0]!, value => printType(value as EastType))}:${name(configNames, config, printConfig)}:${name(initialNames, initial, printState)}`;
     const currentBatches = batchesOf?.(source);
     let entry = entries.get(identity);
-    if (entry !== undefined && (currentBatches === undefined || Object.is(currentBatches, entry.batches))) {
+    if (entry !== undefined && (
+        currentBatches === undefined
+        || Object.is(currentBatches, entry.batches)
+        || (currentBatches.runtime !== undefined && Object.is(currentBatches.runtime, entry.batches?.runtime))
+    )) {
         // Refresh LRU recency on hit so active mounted slices are never evicted behind older bindings.
         entries.delete(identity);
         entries.set(identity, entry);
