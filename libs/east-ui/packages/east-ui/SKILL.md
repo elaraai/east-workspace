@@ -94,7 +94,7 @@ Task → Which tag?
 │   ├─ <Flex> — flexbox container
 │   ├─ <Stack> / <VStack> / <HStack> — flex with stacking defaults (VStack = column, HStack = row)
 │   ├─ <Grid> — CSS grid container; Grid.Item(children, { colSpan?, rowSpan?, … }) places one child
-│   ├─ <SnapGrid data={rows} cell={r => SnapGrid.cell({ key, row, span, content })} /> — a page of tiles held as data on the 12-column grid; variant="wireframe" draws its thumbnail; edit + editing make it an editing canvas
+│   ├─ <SnapGrid data={rows} cell={r => SnapGrid.cell({ key, row, through?, span, content })} /> — a page of tiles held as data on the 12-column grid; `through` names the last row a cell reaches down through (spans its rows from 960 px up, stacks below; `edit.through` edits it via bottom handle, `{`/`}`, or `rows` request); variant="wireframe" draws its thumbnail; edit + editing make it an editing canvas
 │   ├─ <Splitter> — resizable panel group (collapseBelow stacks it on narrow screens)
 │   ├─ <Configurator> — labelled control table + live preview + derived spec readout
 │   ├─ <Separator> — 1px rule
