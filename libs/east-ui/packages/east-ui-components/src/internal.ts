@@ -148,6 +148,7 @@ export {
     recordSliceSeeded, recordSlicePlace, recordSliceWithin, recordSliceWithinAt, recordSliceSeek, recordSliceCellRuns, recordSliceCellEntries,
     recordSliceCellJoins, recordSliceContainsAll, recordSliceReadEntries, recordSliceRows, recordSliceRevision, recordSlicePage, recordSliceBounds, recordSliceRunEntries, recordSliceRunJoins,
     recordSliceOnPrinter, recordSlicePosition, recordSliceKeySearch, recordSliceBasePage, recordSliceBaseWithinAt, recordSliceBasePlace,
+    recordSliceSetPrefixCanSearch, recordSliceSetPrefixCount, recordSliceSetPrefixPage,
 } from "./platform/slice/record.js";
 // The cells a reader keeps of an index for its record's revision — a builder's shading's, a horizon's — and the record's
 // totals a tile, which a horizon's bars read (#1732), and a Plan's group rows read under a narrowing each (#1716); and the

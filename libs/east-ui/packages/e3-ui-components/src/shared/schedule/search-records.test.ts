@@ -69,7 +69,7 @@ import { datasetPathToString } from "../../platform/dataset-store.js";
 import { hiddenByText, hiddenLine, hiddenOf, useSourceHidden, type HiddenWords, type SourceHidden } from "./hidden.js";
 import { STRING_KEYS, kindKeys, type KindKeys } from "./kind-keys.js";
 import {
-    boxKeyType, foundRange, hasNameCollision, keyMatches, kindQuery, listFound, namedBy, pickPlace, readToken, readsRows, recordMatchBlocks, scopeHeld, searchBox,
+    boxKeyType, foundRange, hasNameCollision, keyMatches, kindQuery, listFound, namedBy, namedSetFields, pickPlace, readToken, readsRows, recordMatchBlocks, scopeHeld, searchBox,
     searchHeading, searchRuns, stretchesAt, useSearchRecords, useSeekPlace,
     type Found, type PagedSought, type PickTurn, type RecordSought, type SearchRecordsOptions, type SeekingSource, type WholeSought,
 } from "./search-records.js";
@@ -1010,6 +1010,16 @@ const scopedNamedProgram = East.function([ArrayType(StringType)], undefined, ($,
     });
 });
 
+/** The scoped named record with ONLY its Set `tags` field declared in `search` (#1904). */
+const scopedSetOnlyProgram = East.function([ArrayType(StringType)], undefined, ($, presses) => {
+    const rows = $.let(Data.bindPaged(scopedNamed, { indexes: ["scoped_named_by_press", "scoped_named_by_press_name", "scoped_named_by_press_tags"] }));
+    return bindRecord("search-records.scoped-set-only", rows, {
+        scope: { press: presses },
+        fields: { name: { label: "Name", hints: ["Alpha", "Beta", "Gamma"] }, tags: { label: "Tags", hints: ["hot", "cold"] } },
+        search: ["tags"],
+    });
+});
+
 /** The Integer-keyed record bound over its `name` index. */
 const numberedNamedProgram = East.function([], undefined, ($) => {
     const rows = $.let(Data.bindPaged(numberedNamed, { indexes: ["numbered_named_by_name"] }));
@@ -1019,6 +1029,12 @@ const numberedNamedProgram = East.function([], undefined, ($) => {
 async function bindScopedNamed(): Promise<(presses: readonly string[]) => Bind> {
     await h.install({ fn: scopedNamedProgram });
     const page = East.compile(scopedNamedProgram, getRegisteredPlatformImplementations()) as unknown as (presses: string[]) => Bind;
+    return (presses) => page([...presses]);
+}
+
+async function bindScopedSetOnly(): Promise<(presses: readonly string[]) => Bind> {
+    await h.install({ fn: scopedSetOnlyProgram });
+    const page = East.compile(scopedSetOnlyProgram, getRegisteredPlatformImplementations()) as unknown as (presses: string[]) => Bind;
     return (presses) => page([...presses]);
 }
 
@@ -1248,6 +1264,55 @@ describe("searchHeading and hasNameCollision (#1903)", () => {
             { row: 1, label: "East", text: "East" },
             { row: 2, label: "North · Shared: S1", text: "North" },
             { row: 3, label: "Finishing", text: "Finishing" },
+        ]);
+    });
+});
+
+describe("Set String search fields (`searchSets`, #1904)", () => {
+    test("namedSetFields, searchBox, searchRuns, listFound, pickPlace, and hidden status work over scoped Set indexes while opting out by default", async () => {
+        const part = (await bindScopedSetOnly())(["P-1", "P-2"]);
+        expect(namedBy(part, "ho")).toEqual([]);
+        expect(namedSetFields(part)).toEqual(["tags"]);
+
+        const optedOut: RecordSought<string> = {
+            part, keys: kindKeys(toEastTypeValue(IntegerType)),
+            read: ({ id, setMatch }) => some(some(`${id}:${setMatch?.field ?? "-"}:${setMatch?.value ?? "-"}`)),
+        };
+        const optedIn: RecordSought<string> = {
+            part, keys: STRING_KEYS, searchSets: true,
+            read: ({ id, place, setMatch }) => some(some(`${id}@${printInteger(place)}:${setMatch?.field ?? "-"}:${setMatch?.value ?? "-"}`)),
+        };
+
+        // Without `searchSets`, a Set-only source does not force String box parsing or run Set searches.
+        expect(sameType(searchBox([optedOut]), toEastTypeValue(IntegerType))).toBe(true);
+        expect(sameType(searchBox([{ ...optedOut, searchSets: true }]), atString)).toBe(true);
+        expect(await searchRuns([{ ...optedIn, searchSets: false }], { prefix: "ho" }, atString, true)).toEqual([]);
+
+        // With `searchSets: true`: prefix "ho" finds "hot" on r1 (P-1) and r3 (P-2), scoped cleanly to P-1 & P-2.
+        const runs = await searchRuns([optedIn], { prefix: "ho" }, atString, true);
+        expect(runs.map((r) => [r.count, r.setField])).toEqual([[2, { field: "tags", text: "ho" }]]);
+        expect(pickPlace(runs, 0)).toBeUndefined();
+        expect((await listFound(runs, 0, 10)).map(({ at, item }) => [at, item])).toEqual([
+            [0, "r1@0:tags:hot"],
+            [1, "r3@2:tags:hot"],
+        ]);
+
+        // Empty browse never emits Set fan-out runs.
+        const browse = await searchRuns([optedIn], { prefix: "" }, atString, true);
+        expect(browse.every((r) => r.setField === undefined)).toBe(true);
+
+        // Rail choice hiding r2 and r4 (name prefix "Alpha") still finds "cold" rows (r2, r4) and names what hides them once e3 answers.
+        const { result: pick } = renderHook(() => useSourceHidden("Spec", part));
+        await act(async () => { part.prefix("name", "Alpha"); });
+        await waitFor(() => expect(pick.current.ready && pick.current.where?.has("name") === true).toBe(true));
+        const coldRuns = await searchRuns([{ ...optedIn, pick: pick.current }], { prefix: "co" }, atString, true);
+        await listFound(coldRuns, 0, 10, { sources: [{ ...optedIn, pick: pick.current }] });
+        await settle();
+        await waitFor(() => expect(said(pick.current, "r2") && said(pick.current, "r4")).toBe(true));
+        const listed = await listFound(coldRuns, 0, 10, { sources: [{ ...optedIn, pick: pick.current }] });
+        expect(listed.map((f) => [f.item, f.hidden === undefined ? undefined : hiddenLine(f.hidden, format, WORDS)])).toEqual([
+            ["r2@1:tags:cold", "hidden by Name: Alpha… — picking it clears that filter"],
+            ["r4@3:tags:cold", "hidden by Name: Alpha… — picking it clears that filter"],
         ]);
     });
 });

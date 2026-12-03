@@ -193,7 +193,7 @@ import type { PlanSearch } from "./use-seek.js";
 import { usePlanRowsFind } from "./find.js";
 import { FieldAskProvider, useFieldAsks } from "../shared/schedule/field-ask.js";
 import { useSourceHidden } from "../shared/schedule/hidden.js";
-import { useHiddenPick } from "../shared/schedule/hidden-pick.js";
+import { useHiddenPick, type HiddenPicks } from "../shared/schedule/hidden-pick.js";
 import { DROPPABLE_KINDS } from "./rows/BodyRow.js";
 import { PlanEditContext, PlanEditStore, type PlanEditContextValue } from "./edit/store.js";
 import { PlanTypingStore, type PlanTyping } from "./edit/typing.js";
@@ -412,6 +412,8 @@ export interface PlanCanvasArgs {
     linkKinds?: readonly PlanLinkKindValue[] | undefined;
     /** The Plan's veto over the link a Connect would draw (#1541, U10): told its kind and its two events; `undefined` for none. */
     canConnect?: ConnectVetoFn<PlanLinkEnd> | undefined;
+    /** Hidden picks for the Plan's slice-backed event sources, keyed by source name (`HideSources`, #1904). */
+    eventPicks?: HiddenPicks | undefined;
 }
 
 /** No panel tab whose cards land on the rows. */
@@ -428,7 +430,7 @@ const NO_PANEL: readonly string[] = [];
  */
 export function usePlanCanvas({
     value: hostValue, storageKey, events, hidden, rowsHidden, eventKinds, panel, kinds = NO_KINDS,
-    landings = NO_LANDINGS, tabs = NO_TABS, optimise, autosave = false, searchRecords = true, linkKinds = NO_LINK_KINDS, canConnect,
+    landings = NO_LANDINGS, tabs = NO_TABS, optimise, autosave = false, searchRecords = true, linkKinds = NO_LINK_KINDS, canConnect, eventPicks,
 }: PlanCanvasArgs): PlanCanvasParts {
     planRootRenderProbe?.();
     // Changes identity on a DATA change only — read data fields through it,
@@ -1029,15 +1031,26 @@ export function usePlanCanvas({
     const seekSearch = useMemo<PlanSearch | undefined>(
         () => (seekable ? { ...picking, keyType: planRowKeys(hostData.rowsKeyType).keyType, resetKey: sourceId, requery: seek.again } : undefined),
         [seekable, picking, hostData.rowsKeyType, sourceId, seek.again]);
-    // Left out (#1885), the `rows` source is sought for nothing, and none of its rows asked what hides them.
+    // Left out (#1885), the `rows` and event sources are sought for nothing, and none of their rows asked what hides them.
     const findsRows = useMemo(
         () => (searchRecords && data.rows.type !== "inline" ? planPart(slices, ROWS_SOURCE) : undefined),
         [searchRecords, data.rows.type, slices]);
+    // Search events alongside rows whenever Search Records is active over the Plan's slice `rows` source (`findsRows !== undefined`):
+    // inline-rows Plans keep their existing toolbar without adding Search Records, and `data`-paged Plans without a slice
+    // `rows` source keep `controller.search`'s direct `seekSearch` (#1199, #1885, #1904).
+    const findsEvents = findsRows !== undefined;
     // The keys the `rows` source holds its rows by, where it gives the canvas its rows (east-workspace#1696): what Search
     // Records reads a key typed into it at and orders the keys it finds by, and what its hidden pick reads a row's id at.
     const rowsKeys = useMemo(() => (findsRows === undefined ? undefined : planRowKeys(hostData.rowsKeyType)), [findsRows, hostData.rowsKeyType]);
     const rowsHiding = useSourceHidden("Plan", findsRows, undefined, rowsKeys?.keyType);
-    const rowsFind = usePlanRowsFind({ part: findsRows, keys: rowsKeys, pick: rowsHiding, clear: hiddenPick.clear, controller, words, onError: setFindError });
+    const rowsFind = usePlanRowsFind({
+        part: findsRows, keys: rowsKeys, pick: rowsHiding,
+        kinds: findsEvents ? kinds : NO_KINDS,
+        eventParts: findsEvents ? eventParts : undefined,
+        eventPicks: findsEvents ? eventPicks : undefined,
+        landings, editing: eventEditing, heldCells, scale, moveWindow, indexRef,
+        clear: hiddenPick.clear, controller, words, onError: setFindError,
+    });
     const search = useMemo(
         () => (rowsFind !== undefined ? hiddenPick.search(rowsFind) : seekSearch),
         [rowsFind, hiddenPick, seekSearch]);
