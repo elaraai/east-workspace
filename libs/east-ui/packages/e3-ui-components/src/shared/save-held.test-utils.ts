@@ -67,8 +67,11 @@ export interface SavedThroughReload {
      * too (an element gone is a look, never a throw).
      */
     readonly look: () => unknown;
-    /** Presses Save, where it is not the shared history item's Save in the builder's toolbar. */
-    readonly save?: (() => void) | undefined;
+    /**
+     * Presses Save, where it is not the shared history item's Save in the builder's toolbar — given as its steps where
+     * Save asks the person something first (a new query's name popover), the page settling between them.
+     */
+    readonly save?: (() => void | Promise<void>) | readonly (() => void | Promise<void>)[] | undefined;
     /** Whether the builder shows changes not yet saved, where the shared history item's Discard does not say so. */
     readonly unsaved?: (() => boolean) | undefined;
 }
@@ -80,6 +83,19 @@ const MOST_READS = 200;
 const historyButton = (container: HTMLElement, name: string): HTMLButtonElement =>
     within(slot(container, "toolbar")).getByRole<HTMLButtonElement>("button", { name });
 
+/** Presses Save — the shared history item's Save in the toolbar, or the check's own step or steps. */
+async function pressSave(check: SavedThroughReload): Promise<void> {
+    if (check.save === undefined) {
+        await act(async () => { fireEvent.click(historyButton(check.container, editingMessages.apply())); });
+        return;
+    }
+    const steps = typeof check.save === "function" ? [check.save] : check.save;
+    for (const step of steps) {
+        await act(async () => { await step(); });
+        if (steps.length > 1) await settle();
+    }
+}
+
 /**
  * Saves a builder's draft with its own reads held, lets them go one at a time, and holds every look the builder drew
  * meanwhile to the look the draft had (see the module docs).
@@ -89,7 +105,6 @@ const historyButton = (container: HTMLElement, name: string): HTMLButtonElement 
  * @throws An assertion's error where a look differs: the looks read, in order, against the draft's
  */
 export async function savedThroughReload(check: SavedThroughReload): Promise<void> {
-    const save = check.save ?? ((): void => { fireEvent.click(historyButton(check.container, editingMessages.apply())); });
     // Changes wait on Save while the history's Discard, which drops them, is on.
     const unsaved = check.unsaved ?? ((): boolean => !historyButton(check.container, editingMessages.discard()).disabled);
     expect(unsaved(), "the builder holds a draft to save").toBe(true);
@@ -105,7 +120,7 @@ export async function savedThroughReload(check: SavedThroughReload): Promise<voi
     observer.observe(check.container, { subtree: true, childList: true, attributes: true, characterData: true });
     const held = check.e3.hold(check.reads);
     try {
-        await act(async () => { save(); });
+        await pressSave(check);
         // The Save is on its way: the builder asks for its rows again, and the read is held.
         await waitFor(() => expect(held.held, "the builder reads what it saved again").toBeGreaterThan(0), { timeout: 5_000 });
         await settle();
@@ -179,7 +194,6 @@ export function redrawnThroughReload(check: EditedThroughReload): Promise<void> 
  * @param redraw - What evaluates the page again, for the check that does; `undefined` for the one that does not
  */
 async function editedThrough(check: EditedThroughReload, redraw: (() => Promise<void>) | undefined): Promise<void> {
-    const save = check.save ?? ((): void => { fireEvent.click(historyButton(check.container, editingMessages.apply())); });
     const unsaved = check.unsaved ?? ((): boolean => !historyButton(check.container, editingMessages.discard()).disabled);
     expect(unsaved(), "the builder holds a draft to save").toBe(true);
     const print = (): string => JSON.stringify(check.look());
@@ -199,7 +213,7 @@ async function editedThrough(check: EditedThroughReload, redraw: (() => Promise<
     try {
         // The page evaluated again is held to the look the draft had from the press of Save on.
         if (redraw !== undefined) observe();
-        await act(async () => { save(); });
+        await pressSave(check);
         await waitFor(() => expect(held.held, "the builder reads what it saved again").toBeGreaterThan(0), { timeout: 5_000 });
         await settle();
         expect(print(), "while the builder's reads of what it saved are held").toBe(drafted);
@@ -241,7 +255,7 @@ async function editedThrough(check: EditedThroughReload, redraw: (() => Promise<
         // The first Save confirmed, the second gesture is what is left to save: a press writes it.
         await waitFor(() => expect(historyButton(check.container, editingMessages.apply()).disabled, "the second gesture waits to be saved").toBe(false), { timeout: 5_000 });
         expect(unsaved(), "the second gesture is a draft still").toBe(true);
-        await act(async () => { save(); });
+        await pressSave(check);
         await settle();
         await waitFor(() => expect(unsaved()).toBe(false), { timeout: 5_000 });
         await settle();
