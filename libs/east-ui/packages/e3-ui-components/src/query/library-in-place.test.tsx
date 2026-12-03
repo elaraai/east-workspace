@@ -232,6 +232,26 @@ describe("<Query.Library> in place — one frame (#1897)", () => {
         expect(controls(toolbar)[0]).toBe("Back to library");
         expect(within(toolbar).getByRole("button", { name: "Save…" })).toBeTruthy();
     });
+
+    test("saving a new query without editing its default name commits it, opens it saved, and refuses a second under the same name", async () => {
+        const { container } = await mountAuthors();
+        await newQueryOn(container, "orders");
+        const committed = await commits();
+        await press(within(slotIn(shown(container)!, "toolbar")).getByRole("button", { name: "Save…" }));
+        await press(popover().getByRole("button", { name: "Save" }));
+        const defaultName = "Untitled orders query";
+        await vi.waitFor(async () => expect((await readRecord()).has(defaultName)).toBe(true));
+        expect(await commits()).toEqual(["patch", ...committed]);
+        await vi.waitFor(() => expect(builder(container)?.getAttribute("data-query-open")).toBe(`query.saved:"${defaultName}"`));
+        expect(viewEdit(container)).toEqual([["View", "false"], ["Edit", "true"]]);
+        // A second untouched new query on orders under the same default name is refused in the popover.
+        await press(within(slotIn(shown(container)!, "toolbar")).getByRole("button", { name: "Back to library" }));
+        await vi.waitFor(() => expect(listed(container)).toContain(defaultName));
+        await newQueryOn(container, "orders");
+        await press(within(slotIn(shown(container)!, "toolbar")).getByRole("button", { name: "Save…" }));
+        await press(popover().getByRole("button", { name: "Save" }));
+        await vi.waitFor(() => expect(popover().getByRole("alert").textContent).toBe(`Another query took the name ${defaultName} first — choose another.`));
+    });
 });
 
 describe("<Query.Library> in place — by key (#1896)", () => {

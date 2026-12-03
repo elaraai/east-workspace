@@ -232,7 +232,7 @@ const studioLibrary = ui("studio_library", [], East.function([], UIComponentType
         const sold = $.let(Data.bind(orders));
         const held = $.let(Record.bind(alerts));
         return (
-            <Box height="calc(100vh - 48px)">
+            <Box height="calc(100dvh - 48px)">
                 <Studio.Library pages={bound} components={components} project="Sales desk" slice={{ slice }}
                     inPlace={{
                         sources: { orders: Studio.source(sold, { name: "Orders", icon: "receipt", description: "One row per order", fields: orderFields, range: "ordered_at" }) },
@@ -259,7 +259,7 @@ const studioReaders = ui("studio_readers", [], East.function([], UIComponentType
         }));
         const sold = $.let(Data.bind(orders));
         return (
-            <Box height="calc(100vh - 48px)">
+            <Box height="calc(100dvh - 48px)">
                 <Studio.Library components={components} project="Sales desk" slice={{ slice }}
                     inPlace={{
                         sources: { orders: Studio.source(sold, { name: "Orders", icon: "receipt", description: "One row per order", fields: orderFields, range: "ordered_at" }) },

@@ -124,7 +124,7 @@ const queryLibrary = ui("query_library", [], East.function([], UIComponentType, 
             },
         }));
         return (
-            <Box height="calc(100vh - 48px)">
+            <Box height="calc(100dvh - 48px)">
                 <Query.Library queries={saved} id="lab" slice={{ slice }} inPlace={{ edit: {} }} datasets={{ orders: orderRows, customers: customerRows }} />
             </Box>
         );
@@ -144,7 +144,7 @@ const queryReaders = ui("query_readers", [], East.function([], UIComponentType, 
             },
         }));
         return (
-            <Box height="calc(100vh - 48px)">
+            <Box height="calc(100dvh - 48px)">
                 <Query.Library id="labReaders" slice={{ slice }} inPlace={{ edit: {} }} datasets={{ orders: orderRows, customers: customerRows }} />
             </Box>
         );

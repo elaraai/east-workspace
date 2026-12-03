@@ -29,9 +29,9 @@ import type { QueryWords } from "./model/words.js";
 import type { QueryRoot } from "./one-shot.js";
 import { querySourceId, type QueryOpen } from "./open-query.js";
 import {
-    QUERY_DRAFT_TYPE, QUERY_ENTRY_TYPE, encodeBase, entriesQuery, entryId, queryApply, queryBase, queryReadiness, readBaseEntry,
+    QUERY_DRAFT_TYPE, QUERY_ENTRY_TYPE, encodeBase, entriesQuery, entryId, queryApply, queryBase, queryCommit, queryReadiness, readBaseEntry,
     recordGesture,
-    type QueriesWrite, type QueryBase, type QueryEntry, type SavedQueries,
+    type QueriesWrite, type QueryApplyContext, type QueryBase, type QueryEntry, type SavedQueries,
 } from "./session.js";
 
 /** What the open query's session needs. */
@@ -75,6 +75,8 @@ export interface QuerySessionState {
     readonly gesture: (next: readonly QueryEntry[], origin: Origin, label: string) => boolean;
     /** Runs a history item's action. */
     readonly onAction: (action: HistoryAction) => void;
+    /** Commits a new query whose entries still match its initial base (`pending === 0`), returning what refused it or `undefined` once saved. */
+    readonly commitNew: (entries: readonly QueryEntry[]) => Promise<string | undefined>;
     /** Whether a query never saved has asked for its name, with Apply. */
     readonly naming: boolean;
     /** Asks for, or stops asking for, a name. */
@@ -111,7 +113,7 @@ export function useQuerySession(options: QuerySessionOptions): QuerySessionState
     const [naming, setNaming] = useState(false);
     const session = useRef<EditSession<QueryEntry> | undefined>(undefined);
     const snapshot = useMemo(() => (base === undefined ? undefined : encodeBase(base)), [base]);
-    const onApply = useMemo(() => (base === undefined || typeof root === "string" ? undefined : queryApply({
+    const applyContext = useMemo((): QueryApplyContext | undefined => (base === undefined || typeof root === "string" ? undefined : {
         handle, open, base, root, store, sourceId,
         sourceIdOf: (name) => querySourceId(variant("saved", name)),
         refused: (why, name, by) => (why === "renamed" ? m.nameTaken({ name }) : m.savedChanged({ name, by })),
@@ -119,7 +121,17 @@ export function useQuerySession(options: QuerySessionOptions): QuerySessionState
             setSaves((n) => n + 1);
             if (open.type === "new" || open.value !== name) setRenamedTo(name);
         },
-    })), [base, root, handle, open, store, sourceId, m]);
+    }), [base, root, handle, open, store, sourceId, m]);
+    const onApply = useMemo(() => (applyContext === undefined ? undefined : queryApply(applyContext)), [applyContext]);
+    const commitNew = useCallback(async (entries: readonly QueryEntry[]): Promise<string | undefined> => {
+        if (applyContext === undefined) return undefined;
+        try {
+            const result = await queryCommit(applyContext, entries, "");
+            return result.type === "applied" ? undefined : result.value[0]?.message;
+        } catch (err) {
+            return err instanceof Error ? err.message : String(err);
+        }
+    }, [applyContext]);
     const editing = useMemo((): EditingValue => ({
         sourceId,
         entryType: QUERY_ENTRY_TYPE,
@@ -207,5 +219,5 @@ export function useQuerySession(options: QuerySessionOptions): QuerySessionState
         }
     }, [edit.session, open]);
 
-    return { session: edit.session, sourceId, base, entries, available, version, current, gesture, onAction, naming, setNaming };
+    return { session: edit.session, sourceId, base, entries, available, version, current, gesture, onAction, commitNew, naming, setNaming };
 }

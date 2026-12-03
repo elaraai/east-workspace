@@ -298,7 +298,7 @@ export function QueryBuilderView({ session: state, entries, record, inPlace, roo
     const seg = useSlotRecipe({ key: "seg" })() as Styles;
     const editingWords = useQueryEditingWords();
     const m = words.messages;
-    const { session, sourceId, naming, setNaming, base } = state;
+    const { session, sourceId, naming, setNaming, base, commitNew } = state;
     // Whether it holds the record whole — the tag's — or, in a library's frame, the open query's entry alone.
     const whole = inPlace === undefined;
     const saves = inPlace?.saves !== false;
@@ -537,6 +537,26 @@ export function QueryBuilderView({ session: state, entries, record, inPlace, roo
         for (const query of record.values()) for (const tag of query.tags) known.add(tag);
         return [...known];
     }, [railTags, record]);
+    // ── The save state: Saved for a moment after a save, then quiet ─────
+    const [fresh, setFresh] = useState(false);
+    const [savedAt, setSavedAt] = useState<Date | undefined>(undefined);
+    const freshTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+    const markSaved = useCallback(() => {
+        setFresh(true);
+        setSavedAt(new Date());
+        clearTimeout(freshTimer.current);
+        freshTimer.current = setTimeout(() => setFresh(false), SAVED_MS);
+    }, []);
+    useEffect(() => () => clearTimeout(freshTimer.current), []);
+    useEffect(() => {
+        let was = session.status;
+        const unsubscribe = session.subscribe(() => {
+            if (was === "reconciling" && session.status === "idle") markSaved();
+            was = session.status;
+        });
+        return unsubscribe;
+    }, [session, markSaved]);
+
     const { current, gesture } = state;
     const onSave = useCallback(async (name: string, description: option<string>, tags: SavedQuery["tags"]): Promise<string | undefined> => {
         // The jq as typed first, then the name, the description and the tags: one gesture each, on the drafts as they stand.
@@ -545,15 +565,25 @@ export function QueryBuilderView({ session: state, entries, record, inPlace, roo
         if (now === undefined) return undefined;
         const { header, query } = entriesQuery(now);
         // The tags as a save keeps them, so the query holds what its record will.
-        gesture(queryEntries({ ...header, name, description, tags: queryEast().tags(tags) }, query.steps), "typed", m.nameGesture());
-        // Nothing to save closes the popover; drafts that cannot be saved say why, and keep it open.
-        if (session.pending > 0 && !session.canApply) return refusalOf(session, editingWords);
+        const next = queryEntries({ ...header, name, description, tags: queryEast().tags(tags) }, query.steps);
+        gesture(next, "typed", m.nameGesture());
+        // Nothing changed on an already-saved query closes the popover; a new query never saved yet still commits
+        // as it stands (e.g. saved under its default untitled name with no edits yet).
+        if (session.pending === 0) {
+            if (base?.saved !== undefined) return undefined;
+            if (session.readiness.type !== "ready" || session.locked) return refusalOf(session, editingWords);
+            const why = await commitNew(next);
+            if (why === undefined) markSaved();
+            return why;
+        }
+        // Drafts that cannot be saved say why, and keep it open.
+        if (!session.canApply) return refusalOf(session, editingWords);
         await session.apply();
         switch (session.status) {
             case "rejected": case "conflict": case "unknown": return refusalOf(session, editingWords);
             default: return undefined;
         }
-    }, [leaveJq, current, gesture, session, editingWords, m]);
+    }, [leaveJq, current, gesture, session, base, commitNew, markSaved, editingWords, m]);
     const trigger = useMemo(() => <Button size="sm" variant="outline" data-query-save-open="">{m.saveAs()}</Button>, [m]);
     const phoneTrigger = useMemo(() => <Button size="md" variant="outline" css={styles.phoneSave} data-query-save-open="">{m.saveAs()}</Button>, [m, styles]);
     const savePopover = (
@@ -565,27 +595,6 @@ export function QueryBuilderView({ session: state, entries, record, inPlace, roo
         <QuerySavePopover open={naming} onOpenChange={setNaming} anchor={anchor} tags={editor.header.tags} knownTags={knownTags}
             name={editor.header.name} taken={taken} description={editor.header.description} generated={generated} onSave={onSave} />
     );
-
-    // ── The save state: Saved for a moment after a save, then quiet ─────
-    const [fresh, setFresh] = useState(false);
-    const [savedAt, setSavedAt] = useState<Date | undefined>(undefined);
-    useEffect(() => {
-        let was = session.status;
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const unsubscribe = session.subscribe(() => {
-            if (was === "reconciling" && session.status === "idle") {
-                setFresh(true);
-                setSavedAt(new Date());
-                clearTimeout(timer);
-                timer = setTimeout(() => setFresh(false), SAVED_MS);
-            }
-            was = session.status;
-        });
-        return () => {
-            unsubscribe();
-            clearTimeout(timer);
-        };
-    }, [session]);
     const saveState: QuerySaveLine["state"] = base?.saved === undefined ? "new" : session.pending > 0 ? "unsaved" : "saved";
     const save: QuerySaveLine = { state: saveState, fresh: fresh && saveState === "saved", word: m.saveState({ state: saveState }) };
 
