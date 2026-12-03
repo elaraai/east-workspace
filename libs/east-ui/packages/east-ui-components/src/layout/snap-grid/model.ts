@@ -794,7 +794,13 @@ function layoutRun(
         let line = top;
         let cursor = 1;
         let fresh = true;
+        let prevRow: number | undefined;
         for (const cell of placing) {
+            const ownRow = index.get(cell.row)!;
+            const through = reach.get(cell.key)!;
+            const reaches = through > ownRow;
+            if (prevRow !== undefined && ownRow !== prevRow && fresh) cursor = 1;
+            prevRow = ownRow;
             const span = spanHeld(cell.span);
             let column = stretch(line, cursor, span);
             if (column === undefined && !fresh) {
@@ -802,18 +808,18 @@ function layoutRun(
                 cursor = 1;
                 fresh = true;
                 column = stretch(line, cursor, span);
+            } else if (column === undefined && fresh && cursor > 1) {
+                column = stretch(line, 1, span);
             }
             let columns = span;
             if (column === undefined) {
-                const room = widest(line, cursor);
+                const room = widest(line, fresh ? 1 : cursor);
                 column = room.column;
-                columns = Math.max(1, room.columns);
+                columns = Math.max(1, Math.min(span, room.columns));
             }
-            const ownRow = index.get(cell.row)!;
-            const through = reach.get(cell.key)!;
-            drawn.push({ key: cell.key, line, column, columns, through, reaches: through > ownRow, first: cell.key === rows[ownRow]![0]!.key });
+            drawn.push({ key: cell.key, line, column, columns, through, reaches, first: cell.key === rows[ownRow]![0]!.key });
             cursor = column + columns;
-            fresh = false;
+            if (!reaches) fresh = false;
         }
         lines = line;
         runRows.push({ index: r, key: keys[r]!, line: top, lines: line - top + 1 });
@@ -887,8 +893,8 @@ export function dragReach(tiles: readonly SnapGridTile[], key: string, asked: nu
     const span = spanHeld(tile.span);
     let fit = own;
     for (let r = own + 1; r <= held; r++) {
-        const ownUsed = others.filter((t) => index.get(t.row) === r).reduce((sum, t) => sum + spanHeld(t.span), 0);
-        if (ownUsed + reachingSpans(others, r, index, reach) + span > SNAP_GRID_COLUMNS) break;
+        const used = others.filter((t) => holds(t, r, index, reach)).reduce((sum, t) => sum + spanHeld(t.span), 0);
+        if (used + span > SNAP_GRID_COLUMNS) break;
         fit = r;
     }
     return fit;
@@ -945,8 +951,13 @@ export function keptReach(
  * @returns The index of the row it reaches, or `undefined` while it reaches none
  */
 export function reachAt(bottoms: readonly (number | undefined)[], own: number, y: number, past: number): number | undefined {
-    const base = bottoms.slice(own).find((bottom) => bottom !== undefined);
-    if (base === undefined || y <= base + past) return undefined;
+    const ownBottom = bottoms[own];
+    if (ownBottom !== undefined) {
+        if (y <= ownBottom + past) return undefined;
+    } else {
+        const nextBottom = bottoms.slice(own + 1).find((bottom) => bottom !== undefined);
+        if (nextBottom === undefined || y <= nextBottom - past) return undefined;
+    }
     let best: { r: number; distance: number } | undefined;
     for (let r = own + 1; r < bottoms.length; r++) {
         const bottom = bottoms[r];

@@ -30,7 +30,7 @@
  * @packageDocumentation
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Box, Button as ChakraButton, VisuallyHidden } from "@chakra-ui/react";
 import { faEllipsis } from "@fortawesome/free-solid-svg-icons";
 import { SortedMap, StringType, compareFor, equalFor, none, some, type ValueTypeOf } from "@elaraai/east";
@@ -156,7 +156,10 @@ function PageMore({ row, author, alerts, onHeld }: PageMoreProps) {
         onDuplicated: author.onDuplicated, onDeleted: author.onDeleted,
     });
     const open = actions.open;
-    useEffect(() => { onHeld(open); }, [open, onHeld]);
+    useEffect(() => {
+        onHeld(open);
+        return () => onHeld(false);
+    }, [open, onHeld]);
     return actions.hang(<ChipMenu label={m.more()} icon={faEllipsis} data="data-studio-more" onSelect={actions.onSelect}>{actions.items}</ChipMenu>);
 }
 
@@ -305,7 +308,9 @@ function EditFrameBuilder({ part, page, parts, alerts, author, onBack, onOpen, e
     const { pages: write, editKey, onSwitch } = author;
     // The entry as it was last read: what each Apply is checked against as it is sent.
     const latest = useRef(entry);
-    latest.current = entry;
+    useLayoutEffect(() => {
+        latest.current = entry;
+    }, [entry]);
     const current = useCallback(() => some(latest.current), []);
     // The project's pages, read through the source under the project alone: what a visual's click may open.
     const project = useProjectPages(part, page.project);

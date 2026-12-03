@@ -106,6 +106,8 @@ const CATEGORY_STYLE: AxisTextStyle = {
 
 const printFloat = printFor(FloatType);
 const printInstant = printFor(DateTimeType);
+const compareFloat = compareFor(FloatType);
+const compareDate = compareFor(DateTimeType);
 
 /**
  * A chart, read from its answers.
@@ -267,7 +269,7 @@ function placesOf(groups: readonly ReadGroup[], read: ReadGroups, x: VisualGroup
     const other = folded > 0 ? made.m.otherCount({ n: made.words.formatters.number(folded) }) : made.m.other();
     // A time axis holds dates alone: every group a bucket, more than one of them, and no quarter, which no date pattern says.
     if (timed && unit !== undefined && unit !== "quarter" && keyed.length === groups.length && starts.length > 1) {
-        const sorted = [...starts].sort((a, b) => a.getTime() - b.getTime());
+        const sorted = [...starts].sort(compareDate);
         return {
             place: group => ({ x: variant("time", bucketStart(group.keys[0] as bigint, unit)), other: false }),
             time: { span: [sorted[0]!, sorted[sorted.length - 1]!], pattern: datePattern(unit, span) },
@@ -499,7 +501,7 @@ function splitSeries(read: ReadGroups, groups: readonly ReadGroup[], value: Visu
         if (key === undefined) continue;
         totals.set(key, (totals.get(key) ?? 0) + (valueAt(group, 0) ?? 0));
     }
-    const ranked = [...totals.entries()].sort((a, b) => b[1] - a[1]).map(([key]) => key);
+    const ranked = [...totals.entries()].sort((a, b) => compareFloat(b[1], a[1])).map(([key]) => key);
     const palette = stacked ? STACK_COLORS : SERIES_COLORS;
     const kept = new SortedSet(ranked.slice(0, palette.length), compare);
     const folded = foldRest({ ...read, groups }, 1, key => kept.has(key));
@@ -621,7 +623,10 @@ function comboChart(chart: ComboChart, asks: readonly VisualAsk[], answers: read
     const layers: ChartSpec[] = [];
     // Column series of each side share one bar layer, emitted where the first of them stands.
     const columnBuckets: Record<"left" | "right", { slot: number; data: ChartSeries[]; legend: boolean } | undefined> = { left: undefined, right: undefined };
-    const sides = { left: { values: [] as number[], zero: false }, right: { values: [] as number[], zero: false } };
+    const sides = {
+        left: { values: [] as number[], zero: false, otherMarks: false },
+        right: { values: [] as number[], zero: false, otherMarks: false },
+    };
     const drawableBySide: Record<"left" | "right", VisualValue[]> = { left: [], right: [] };
     let drawnIndex = 0;
     let legendEntries = 0;
@@ -648,6 +653,7 @@ function comboChart(chart: ComboChart, asks: readonly VisualAsk[], answers: read
 
         if (series.mark.type === "band") {
             if (idx.high === undefined) return;
+            side.otherMarks = true;
             const points: ChartBandPoint[] = [];
             for (const group of drawnGroups) {
                 const lo = valueAt(group, idx.value);
@@ -692,6 +698,7 @@ function comboChart(chart: ComboChart, asks: readonly VisualAsk[], answers: read
         const radius = style.size.type === "some" ? style.size.value : undefined;
         const fillOpacity = style.fill.type === "some" ? style.fill.value : undefined;
 
+        side.otherMarks = true;
         switch (series.mark.type) {
             case "line":
                 layers.push(layerOf([chartSeries], "line", { right: series.right, dots: false, width, dash, curve: style.curve, opacity, legend: series.legend }));
@@ -715,12 +722,12 @@ function comboChart(chart: ComboChart, asks: readonly VisualAsk[], answers: read
         // A band without a high draws nothing.
         if (series.mark.type === "band" && idx.high === undefined) return;
         const sideKey = series.right ? "right" : "left";
-        drawableBySide[sideKey].push(series.value);
         const baseName = valueName(series.value, made.source, made.m);
         const labelFor = (name: string) => (series.right ? made.m.rightAxis({ name }) : name);
 
         if (series.split.type === "none") {
             if (unsplitCat === undefined) return;
+            drawableBySide[sideKey].push(series.value);
             emitDrawn(series, idx, labelFor(baseName), unsplitCat.groups, series.style, false);
             return;
         }
@@ -731,6 +738,7 @@ function comboChart(chart: ComboChart, asks: readonly VisualAsk[], answers: read
         if (cat === undefined) return;
         const splitType = cat.read.keyTypes[1];
         if (splitType === undefined) return;
+        drawableBySide[sideKey].push(series.value);
         const compare = compareFor(splitType);
         const totals = new SortedMap<unknown, number>([], compare);
         for (const group of cat.groups) {
@@ -738,7 +746,7 @@ function comboChart(chart: ComboChart, asks: readonly VisualAsk[], answers: read
             if (key === undefined) continue;
             totals.set(key, (totals.get(key) ?? 0) + (valueAt(group, idx.value) ?? 0));
         }
-        const ranked = [...totals.entries()].sort((a, b) => b[1] - a[1]).map(([key]) => key);
+        const ranked = [...totals.entries()].sort((a, b) => compareFloat(b[1], a[1])).map(([key]) => key);
         const kept = new SortedSet(ranked.slice(0, SERIES_COLORS.length), compare);
         const folded = foldRest(cat.read, 1, (key) => kept.has(key));
         for (const key of ranked.filter((k) => kept.has(k))) {
@@ -772,15 +780,19 @@ function comboChart(chart: ComboChart, asks: readonly VisualAsk[], answers: read
 
     const left = drawableBySide.left;
     const right = drawableBySide.right;
-    const [leftFormat, rightFormat] = [formatOf(left[0], made), formatOf(right[0], made)];
-    const leftTicks = ticksOver([...sides.left.values, ...goalsOf(left)], sides.left.zero, leftFormat);
+    const leftPercent = stack === "percent" && columnBuckets.left !== undefined && !sides.left.otherMarks;
+    const rightPercent = stack === "percent" && columnBuckets.right !== undefined && !sides.right.otherMarks;
+    const leftFormat: ValueFormat | undefined = leftPercent ? variant("percent", null) : formatOf(left[0], made);
+    const rightFormat: ValueFormat | undefined = rightPercent ? variant("percent", null) : formatOf(right[0], made);
+    const leftTicks = leftPercent ? SHARES : ticksOver([...sides.left.values, ...goalsOf(left)], sides.left.zero, leftFormat);
+    const rightTicks = rightPercent ? SHARES : ticksOver(sides.right.values, sides.right.zero, rightFormat);
     const children: ChartSpec[] = [
         gridOf("gridRows"),
         ...layers,
-        ...goalNodes(left, leftTicks, made),
+        ...goalNodes(leftPercent ? [] : left, leftTicks, made),
         axisOf("axisBottom", { time }),
         axisOf("axisLeft", { format: leftFormat, ticks: leftTicks }),
-        ...(right.length > 0 ? [axisOf("axisRight", { format: rightFormat, ticks: ticksOver(sides.right.values, sides.right.zero, rightFormat) })] : []),
+        ...(right.length > 0 ? [axisOf("axisRight", { format: rightFormat, ticks: rightTicks })] : []),
     ];
     const clicked: ChartModel["clicked"] = (mark) => {
         if (mark.other) return undefined;

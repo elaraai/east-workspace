@@ -36,7 +36,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Button as ChakraButton, VisuallyHidden, useSlotRecipe } from "@chakra-ui/react";
+import { Button as ChakraButton, VisuallyHidden } from "@chakra-ui/react";
 import { faEllipsis } from "@fortawesome/free-solid-svg-icons";
 import { ArrayType, SortedMap, SortedSet, StringType, checkJq, compareFor, equalFor, none, parseFor, type ValueTypeOf } from "@elaraai/east";
 import type { RecordSliceBindType } from "@elaraai/east-ui/internal";
@@ -45,7 +45,7 @@ import {
     BannerView, BuilderFrame, ChipMenu, DEFAULT_RANK, EmptyStateView, NARROW_FRAME, useContainerWidth, useDataStable, useFormatters, useTrackedEvaluation,
     type ToolbarItem,
 } from "@elaraai/east-ui-components";
-import { changeCount } from "@elaraai/east-ui-components/internal";
+import { changeCount, useSlotStyles } from "@elaraai/east-ui-components/internal";
 import { backToLibraryItems, viewEditItem, type LibraryNotice, type ViewOrEdit } from "../shared/library-frame.js";
 import { useRowsByKey } from "../shared/records/rows-by-key.js";
 import { shownView } from "../shared/views.js";
@@ -57,7 +57,7 @@ import {
 import type { QueryWords } from "./model/words.js";
 import type { QueryResult, QueryRoot } from "./one-shot.js";
 import { querySourceId, type OpenQueryWrite, type QueryArrival, type QueryOpen } from "./open-query.js";
-import { usePartStyles, type Styles } from "./parts.js";
+import { usePartStyles } from "./parts.js";
 import { querySessionKey, useQueryActions, useQueryDrafts, type QueryDrafts } from "./query-actions.js";
 import { queryEast } from "./query-east.js";
 import { QueryResults, ResultStrips, pickedView, resultToolbarItems, type DownloadFormat, type ResultView } from "./results.js";
@@ -71,6 +71,7 @@ import { useQuerySession } from "./use-query-session.js";
 type Part = ValueTypeOf<RecordSliceBindType>;
 
 const nameCompare = compareFor(StringType);
+const nameEqual = equalFor(StringType);
 /** One list of tags told from another. */
 const tagsEqual = equalFor(ArrayType(StringType));
 /** A String field's value, as the rail lists it. */
@@ -102,7 +103,7 @@ const NO_WRITE: QueriesWrite = {
  * @returns The tags, the same list while they are the same
  */
 export function useRailTags(part: Part | undefined): readonly string[] {
-    const offered = useMemo(() => part?.config.fields.some((field) => nameCompare(field.fieldId, TAGS_FIELD) === 0) === true, [part]);
+    const offered = useMemo(() => part?.config.fields.some((field) => nameEqual(field.fieldId, TAGS_FIELD)) === true, [part]);
     const read = useCallback((): string[] => {
         if (part === undefined || !offered) return NO_TAGS;
         const known = new SortedSet<string>([], nameCompare);
@@ -114,9 +115,10 @@ export function useRailTags(part: Part | undefined): readonly string[] {
     }, [part, offered]);
     const { result } = useTrackedEvaluation(read);
     // The last list read stands while its values are read again, and is the same list while the tags are the same.
-    const last = useRef<string[]>(NO_TAGS);
-    if (result.ok) last.current = result.value;
-    return useDataStable(last.current, tagsEqual);
+    const [last, setLast] = useState<string[]>(NO_TAGS);
+    const current = result.ok ? result.value : undefined;
+    if (current !== undefined && !Object.is(last, current)) setLast(current);
+    return useDataStable(current ?? last, tagsEqual);
 }
 
 /** What an author's frame is given: what its lead and its More do. */
@@ -214,7 +216,10 @@ function ResultMore({ saved, author, root, words, knownTags, drafts, editKey, re
         saved, queries: author.queries, root, words, knownTags, drafts, editKey, recentKey, onDuplicated: author.onDuplicated, onDeleted: author.onDeleted,
     });
     const open = actions?.open === true;
-    useEffect(() => { onHeld(open); }, [open, onHeld]);
+    useEffect(() => {
+        onHeld(open);
+        return () => onHeld(false);
+    }, [open, onHeld]);
     if (actions === undefined) return null;
     return actions.hang(<ChipMenu label={words.messages.more()} icon={faEllipsis} data="data-query-more" onSelect={actions.onSelect}>{actions.items}</ChipMenu>);
 }
@@ -251,7 +256,7 @@ function ResultFrameView({ part, root, words, author, resultViews, onBack, editK
     const m = words.messages;
     const f = useFormatters();
     const { styles } = usePartStyles(words);
-    const seg = useSlotRecipe({ key: "seg" })() as Styles;
+    const seg = useSlotStyles("seg");
     const widthRef = useRef<HTMLDivElement | null>(null);
     const width = useContainerWidth(widthRef);
     const phone = width > 0 && width <= NARROW_FRAME;
@@ -359,9 +364,10 @@ export function QueryEditFrame({ part, root, words, author, views, resultViews, 
     const read = useRowsByKey(part, names, StringType, SavedQueryType);
     // The rows last read stand while the names asked move — a save under a new name, another query opened — so the builder
     // is never taken down under its own save.
-    const last = useRef<SavedQueries | undefined>(undefined);
-    if (read.ready) last.current = read.rows;
-    const record = last.current;
+    const [last, setLast] = useState<SavedQueries | undefined>(undefined);
+    const current = read.ready ? read.rows : undefined;
+    if (current !== undefined && !Object.is(last, current)) setLast(current);
+    const record = current ?? last;
     // A run of a saved query the record holds no more is forgotten: its query was deleted, or renamed.
     useEffect(() => {
         if (!read.ready) return;
@@ -370,6 +376,9 @@ export function QueryEditFrame({ part, root, words, author, views, resultViews, 
 
     // What its own tabs last asked for, and the notice they gave it; else the builder's own words for the query opened.
     const [asked, setAsked] = useState<{ sourceId: string; text: string | undefined } | undefined>(undefined);
+    useEffect(() => {
+        setAsked((was) => (was !== undefined && was.sourceId !== sourceId ? undefined : was));
+    }, [sourceId]);
     const writeOpen = useCallback<OpenQueryWrite>((next, notice) => {
         setAsked({ sourceId: querySourceId(next), text: notice });
         onOpen(next);
@@ -385,10 +394,11 @@ export function QueryEditFrame({ part, root, words, author, views, resultViews, 
     const saved = session.base?.saved;
     const edited = session.session;
     const version = session.version;
-    const drafts = useMemo((): QueryDrafts => ({ count: changeCount(edited), discard: () => edited.discard() }),
+    const drafts = useMemo((): QueryDrafts => {
         // The session's version moves with its drafts, not its identity.
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-        [edited, version]);
+        void version;
+        return { count: changeCount(edited), discard: () => edited.discard() };
+    }, [edited, version]);
     const knownTags = useRailTags(part);
     // The query's actions, for an author's saved query: a query never saved has none.
     const actions = useQueryActions({

@@ -134,6 +134,10 @@ describe("<Query.Library> (#1063)", () => {
             /Query\.Library: `shows` and `onShow` are what its frame shows in place — give `inPlace` with them/);
         assert.throws(page((handles) => over(handles, { inPlace: {}, shows: variant("library", null) })),
             /Query\.Library: `shows` is given, so its host holds what the frame shows — give `onShow` too/);
+        assert.throws(authorPage((handles) => over(handles, { queries: handles.saved, inPlace: { edit: { views: [] } } })),
+            /Query\.Library: `inPlace\.edit\.views` lists at least one of/);
+        assert.throws(authorPage((handles) => over(handles, { queries: handles.saved, inPlace: { edit: { resultViews: ["chart" as never] } } })),
+            /Query\.Library: `inPlace\.edit\.resultViews` holds "chart", which is none of/);
     });
 
     test("#1761: the tag builds over the data sources and a slice whose `rows` source pages the saved queries — bare, and named with the open query", () => {

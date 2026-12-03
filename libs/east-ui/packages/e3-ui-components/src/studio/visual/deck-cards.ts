@@ -190,9 +190,9 @@ export function deckModel(deck: DeckView, asks: readonly VisualAsk[], answers: r
     // The largest fill among the cards, where its value has no goal to be drawn against.
     const fills = kept.flatMap((group) => {
         const at = partsAt(group.parts, fillAt);
-        return at === undefined ? [] : [at];
+        return at === undefined || !Number.isFinite(at) ? [] : [at];
     });
-    const fullAt = fill === undefined ? 0 : fill.goal.type === "some" ? fill.goal.value : Math.max(0, ...fills);
+    const fullAt = fill === undefined ? 0 : fill.goal.type === "some" && Number.isFinite(fill.goal.value) ? fill.goal.value : Math.max(0, ...fills);
     const statusType = read.extraTypes.get("t");
     const captionType = read.extraTypes.get("c");
     const groupType = read.extraTypes.get("p");
@@ -200,7 +200,8 @@ export function deckModel(deck: DeckView, asks: readonly VisualAsk[], answers: r
     const card = (group: ReadGroup): DeckCardModel => {
         const status = itemStatus(statusTexts(statusType, group.extras.get("t")), deck.statuses);
         const caption = captionType === undefined || deck.caption.type === "none" ? undefined : valueText(captionType, group.extras.get("c"), said, deck.caption.value);
-        const at = fill === undefined ? undefined : partsAt(group.parts, fillAt);
+        const rawFill = fill === undefined ? undefined : partsAt(group.parts, fillAt);
+        const at = rawFill !== undefined && Number.isFinite(rawFill) ? rawFill : undefined;
         const item: DeckItemValue = {
             key: printKey(group.keys[0]),
             title: groupLabel(group.keys[0], keyType, deck.item, said, m),
@@ -227,8 +228,7 @@ export function deckModel(deck: DeckView, asks: readonly VisualAsk[], answers: r
     };
     const cards = kept.map(card);
     const statuses = deckStatuses(deck.statuses, cards.flatMap((one) => (one.item.status.type === "some" ? [one.item.status.value] : [])));
-    const shown: VisualShown | undefined = top !== undefined && top < read.of ? { shown: top, of: read.of }
-        : read.of > read.groups.length ? { shown: read.groups.length, of: read.of } : undefined;
+    const shown: VisualShown | undefined = kept.length < read.of ? { shown: kept.length, of: read.of } : undefined;
     const layout = deck.layout.type;
     if (deck.group.type === "none" || groupType === undefined) return { groups: [{ key: "", label: "", status: undefined, cards }], statuses, layout, shown };
     // Grouped by its status field: each card under the status it shows, the statuses in their rank, then the rest in their

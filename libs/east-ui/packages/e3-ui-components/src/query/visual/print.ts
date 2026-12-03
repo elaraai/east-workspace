@@ -656,14 +656,14 @@ export function visualReads(visual: Visual, shape: ViewShape, source: PrintSourc
  * groups.
  */
 function pagedAsks(shape: ViewShape, paging: Paging, source: PrintSource, reads: VisualReads, page: VisualPage): VisualAsk[] {
-    const { rows, values, period, readsNow: now } = periodsRows(source, reads.periods, reads.rowsOfPeriod);
+    const { rows, values, period, readsNow: now, extraPeriod } = periodsRows(source, reads.periods, reads.rowsOfPeriod);
     const indexes = values.map((ask) => ask.index);
     const asks: VisualAsk[] = [];
     const [first, second] = shape.groups;
     if (first === undefined) return asks;
     if (paging.levels === 1 || second === undefined) {
         const ending = pagedEnding(page, topOf(first), values, paging);
-        asks.push({ role: "groups", period, values: indexes, program: groupedProgram(rows, source, [first], shape.extras, values, ending), readsNow: now });
+        asks.push({ role: "groups", period, values: indexes, program: groupedProgram(rows, source, [first], shape.extras, values, ending, extraPeriod), readsNow: now });
     } else {
         // A pivot folds its rows past their first N into an Other row of cells; a summary's Other head is its heads'.
         const beside = { other: paging.other && shape.columns !== undefined, heat: paging.heat };

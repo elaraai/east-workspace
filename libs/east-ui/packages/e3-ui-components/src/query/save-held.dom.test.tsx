@@ -215,11 +215,11 @@ function saveRenamed(root: HTMLElement, name: string) {
             fireEvent.click(within(slot(root, "toolbar")).getByRole("button", { name: "Save…" }));
         },
         () => {
-            const dialog = screen.getAllByRole("dialog")[0]!;
+            const dialog = screen.getByRole("dialog");
             fireEvent.change(within(dialog).getByRole("textbox", { name: "Query name" }), { target: { value: name } });
         },
         () => {
-            const dialog = screen.getAllByRole("dialog")[0]!;
+            const dialog = screen.getByRole("dialog");
             fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
         },
     ] as const;

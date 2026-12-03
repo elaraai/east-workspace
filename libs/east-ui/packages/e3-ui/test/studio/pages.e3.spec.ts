@@ -325,7 +325,7 @@ describe("the pages record in e3 (#992)", () => {
     });
 
     /** The record's patch door over the repository, by an actor, answering as a bound record's does. */
-    const door = (actor: string) => async (_requestId: string, patch: unknown) => {
+    const door = (actor: string) => async (_requestId: string, patch: ValueTypeOf<ReturnType<typeof PatchType<typeof StudioPagesType>>>): Promise<ValueTypeOf<typeof RecordOutcomeType>> => {
         const outcome = await commit(patch, actor);
         switch (outcome.kind) {
             case "committed": return variant("committed", { commitHash: outcome.commitHash, stateHash: outcome.stateHash });
@@ -337,10 +337,8 @@ describe("the pages record in e3 (#992)", () => {
     };
 
     it("#1892: the canvas's Apply where the record is read a window at a time — Studio.saveAt, and Studio.saveFiltersAt — is one patch commit on the page through the record's write alone, checked against the entry its surface read by key: nothing reads the record whole", async () => {
-        const saveAt = East.compileAsync(Studio.saveAt, []) as unknown as
-            (handle: unknown, key: Key, current: () => unknown, batch: unknown) => Promise<ValueTypeOf<typeof Editing.Types.ApplyResult>>;
-        const saveFiltersAt = East.compileAsync(Studio.saveFiltersAt, []) as unknown as
-            (handle: unknown, key: Key, current: () => unknown, batch: unknown) => Promise<ValueTypeOf<typeof Editing.Types.ApplyResult>>;
+        const saveAt = East.compileAsync(Studio.saveAt, []);
+        const saveFiltersAt = East.compileAsync(Studio.saveFiltersAt, []);
         const cellPatch = diffFor(OptionType(Studio.Types.Cell));
         const filterPatch = diffFor(OptionType(Studio.Types.PageFilter));
         // The record's write, as a surface that pages it holds it: its history and its patch door, and no read of the

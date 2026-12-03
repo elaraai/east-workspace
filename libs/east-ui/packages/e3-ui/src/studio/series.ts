@@ -18,13 +18,17 @@
  */
 
 import {
-    FloatType, NullType, OptionType, StringType, StructType, VariantType, isVariant, none, some, variant,
+    FloatType, NullType, OptionType, SortedMap, StringType, StructType, VariantType, compareFor, equalFor, isVariant, none, some, variant,
     type ValueTypeOf, type option,
 } from "@elaraai/east";
-import type {
-    StudioSeries, StudioSeriesMarkLiteral, StudioSeriesSplitType, StudioSeriesStyle, StudioValue,
+import {
+    StudioSeriesStyleType,
+    type StudioSeries, type StudioSeriesMarkLiteral, type StudioSeriesSplitType, type StudioSeriesStyle, type StudioValue,
 } from "./content.js";
 import { isOf } from "./kind.js";
+
+const compareStyleKeys = compareFor(StringType);
+const sameSeriesStyle = equalFor(StudioSeriesStyleType);
 
 /** The five chart-rules series colour tokens offered as swatches in the series menu. */
 export const SERIES_COLOR_TOKENS = ["series.1", "series.2", "series.3", "series.4", "series.5"] as const;
@@ -60,13 +64,7 @@ export function seriesStyleFields(mark: StudioSeriesMarkLiteral): readonly Studi
  * @returns Whether every field is `none`
  */
 export function isEmptySeriesStyle(style: StudioSeriesStyle): boolean {
-    return style.color.type === "none"
-        && style.opacity.type === "none"
-        && style.width.type === "none"
-        && style.dash.type === "none"
-        && style.curve.type === "none"
-        && style.size.type === "none"
-        && style.fill.type === "none";
+    return sameSeriesStyle(style, EMPTY_SERIES_STYLE);
 }
 
 /**
@@ -145,8 +143,6 @@ export type StudioSeriesStyleFormType = typeof StudioSeriesStyleFormType;
 /** A series' style form value, decoded. */
 export type StudioSeriesStyleForm = ValueTypeOf<StudioSeriesStyleFormType>;
 
-const COLOR_CASES = ["s1", "s2", "s3", "s4", "s5"] as const;
-
 /**
  * The swatch choice a stored colour is.
  *
@@ -155,8 +151,14 @@ const COLOR_CASES = ["s1", "s2", "s3", "s4", "s5"] as const;
  */
 export function colorChoice(color: option<string>): StudioColorChoice {
     if (color.type === "none") return variant("auto", null);
-    const index = SERIES_COLOR_TOKENS.indexOf(color.value as (typeof SERIES_COLOR_TOKENS)[number]);
-    return index >= 0 ? variant(COLOR_CASES[index]!, null) : variant("custom", color.value);
+    switch (color.value) {
+        case "series.1": return variant("s1", null);
+        case "series.2": return variant("s2", null);
+        case "series.3": return variant("s3", null);
+        case "series.4": return variant("s4", null);
+        case "series.5": return variant("s5", null);
+        default: return variant("custom", color.value);
+    }
 }
 
 /**
@@ -340,7 +342,7 @@ export function bandHighValue(low: StudioValue, field: string): StudioValue {
 export function withSeriesSplit(series: StudioSeries, field: string | undefined): StudioSeries {
     if (field === undefined) return series.split.type === "none" ? series : { ...series, split: none };
     if (series.split.type === "some" && series.split.value.field === field) return series;
-    return { ...series, split: some({ field, styles: new Map<string, StudioSeriesStyle>() }) };
+    return { ...series, split: some({ field, styles: new SortedMap<string, StudioSeriesStyle>([], compareStyleKeys) }) };
 }
 
 /**
@@ -356,7 +358,7 @@ export function withSeriesSplit(series: StudioSeries, field: string | undefined)
 export function withSplitValueStyle(
     split: ValueTypeOf<StudioSeriesSplitType>, key: string, style: StudioSeriesStyle,
 ): ValueTypeOf<StudioSeriesSplitType> {
-    const styles = new Map(split.styles);
+    const styles = new SortedMap<string, StudioSeriesStyle>(split.styles, compareStyleKeys);
     if (isEmptySeriesStyle(style)) styles.delete(key);
     else styles.set(key, style);
     return { ...split, styles };

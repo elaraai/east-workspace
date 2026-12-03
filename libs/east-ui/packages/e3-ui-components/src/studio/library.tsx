@@ -72,7 +72,7 @@
  * @packageDocumentation
  */
 
-import { memo, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Box } from "@chakra-ui/react";
 import { faEllipsis, faFileLines, faLayerGroup, faPen } from "@fortawesome/free-solid-svg-icons";
 import {
@@ -144,6 +144,14 @@ const componentsEquivalent = equivalentFor(StudioLibraryPayloadType.fields.compo
 const sliceEquivalent = equivalentFor(StudioLibraryPayloadType.fields.slice);
 const keyEqual = equalFor(StudioKeyType);
 const textEqual = equalFor(StringType);
+
+function isText(value: unknown): value is string {
+    return isValueOf(value, StringType);
+}
+
+function isTags(value: unknown): value is Tags {
+    return isValueOf(value, TagsType);
+}
 /** A card's key: its page's key, as East prints it. */
 const printKey = printFor(StudioKeyType);
 /** What the frame shows, as the browser keeps it and as one is told from another. */
@@ -420,18 +428,24 @@ function NewPage({ labelled, fixed, starting, onStarting, home, onCreate }: NewP
     const [wasOpen, setWasOpen] = useState(open);
     if (open !== wasOpen) {
         setWasOpen(open);
-        if (open) {
-            latest.current = { project: offered, tags: NO_TAGS };
-            setForm(latest.current);
-        }
+        if (open) setForm({ project: offered, tags: NO_TAGS });
     }
+    useLayoutEffect(() => {
+        latest.current = form;
+    }, [form]);
     const specs = useMemo(() => (fixed === undefined
         ? Fields.specs(ProjectFormType, { project: Fields.text({ label: m.pageProject() }), tags: Fields.tags({ label: m.tags(), help: m.pageTagsHelp() }) })
         : Fields.specs(TagsFormType, { tags: Fields.tags({ label: m.tags(), help: m.pageTagsHelp() }) })), [fixed, m]);
     const value = useMemo(() => (fixed === undefined ? form : { tags: form.tags }), [fixed, form]);
     const onField = useCallback((path: readonly string[], next: unknown) => {
-        latest.current = path[0] === "project" ? { ...latest.current, project: next as string } : { ...latest.current, tags: next as Tags };
-        setForm(latest.current);
+        if (textEqual(path[0] ?? "", "project")) {
+            if (!isText(next)) return;
+            latest.current = { ...latest.current, project: next };
+            setForm(latest.current);
+        } else if (isTags(next)) {
+            latest.current = { ...latest.current, tags: next };
+            setForm(latest.current);
+        }
     }, []);
     const create = (name: string) => {
         const project = (fixed ?? latest.current.project).trim();
@@ -518,6 +532,9 @@ export const EastChakraStudioLibrary = memo(function EastChakraStudioLibrary({ v
     // its More, said under the toolbar until it is closed or something is opened.
     const [opened, setOpened] = useState<string | undefined>(undefined);
     const [notice, setNotice] = useState<LibraryNotice | undefined>(undefined);
+    useEffect(() => {
+        if (shows.type !== "library") setNotice(undefined);
+    }, [shows.type]);
     const go = useCallback((next: Shows) => {
         if (next.type !== "library") setNotice(undefined);
         show(next);
@@ -616,7 +633,7 @@ export const EastChakraStudioLibrary = memo(function EastChakraStudioLibrary({ v
             }]),
             ...rail,
             // A readers' library writes nothing: no New page.
-            ...(write === undefined ? [] : [{ key: "studio-library-new", side: "end" as const, forms: [newPage(true), newPage(false)], version: fixed }]),
+            ...(write === undefined ? [] : [{ key: "studio-library-new", side: "end" as const, held: starting !== undefined, forms: [newPage(true), newPage(false)], version: fixed }]),
         ];
     }, [parts.templates, write, view, pickView, rail, fixed, starting, value.project, onCreate, m]);
 

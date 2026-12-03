@@ -19,7 +19,7 @@
  * @packageDocumentation
  */
 
-import { useCallback, useMemo, useRef } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { SortedMap, StringType, compareFor, equalFor, isValueOf, none, printFor, variant, type ValueTypeOf } from "@elaraai/east";
 import type { RecordSliceBindType, RecordSliceEntry, RecordSliceWhereType } from "@elaraai/east-ui/internal";
 import { StudioEntryType, StudioKeyType, type StudioPagesType } from "@elaraai/e3-ui/internal";
@@ -93,6 +93,11 @@ export function useEntries(part: Part | undefined, keys: readonly Key[]): Entrie
  * @param project - The project
  * @returns The project's pages read, by key: a pages record of those alone — empty until they land
  */
+/** Whether an unknown item from `recordSlicePage` has the shape of a `RecordSliceEntry`. */
+function isSliceEntry(value: unknown): value is RecordSliceEntry {
+    return typeof value === "object" && value !== null && "key" in value;
+}
+
 export function useProjectPages(part: Part | undefined, project: string): Pages {
     const narrows = useMemo(() => part?.config.fields.some((field) => textEqual(field.fieldId, PROJECT_FIELD)) === true, [part]);
     const read = useCallback((): Pages | undefined => {
@@ -101,15 +106,20 @@ export function useProjectPages(part: Part | undefined, project: string): Pages 
         const entries = recordSlicePage(part, { where, area: none }, 0n, PROJECT_PAGES);
         if (entries.type === "none") return undefined;
         const held: [Key, Entry][] = [];
-        for (const entry of entries.value as RecordSliceEntry[]) {
+        for (const entry of entries.value) {
+            if (!isSliceEntry(entry)) continue;
             const row = entryRow(entry);
             if (isValueOf(entry.key, StudioKeyType) && isValueOf(row, StudioEntryType)) held.push([entry.key as Key, row as Entry]);
         }
         return new SortedMap<Key, Entry>(held, keyOrder);
     }, [part, narrows, project]);
     const { result } = useTrackedEvaluation(read);
-    const last = useRef<Pages | undefined>(undefined);
-    if (result.ok && result.value !== undefined) last.current = result.value;
+    const [last, setLast] = useState<{ readonly project: string; readonly pages: Pages } | undefined>(undefined);
+    const current = result.ok ? result.value : undefined;
+    if (current !== undefined && (last === undefined || !textEqual(last.project, project) || !Object.is(last.pages, current))) {
+        setLast({ project, pages: current });
+    }
+    const standing = current ?? (last !== undefined && textEqual(last.project, project) ? last.pages : undefined);
     const nothing = useMemo((): Pages => new SortedMap<Key, Entry>([], keyOrder), []);
-    return last.current ?? nothing;
+    return standing ?? nothing;
 }

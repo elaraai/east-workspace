@@ -12,10 +12,11 @@
  * @packageDocumentation
  */
 
-import { Box, HStack as ChakraHStack, useSlotRecipe, type SystemStyleObject } from "@chakra-ui/react";
+import { Box, HStack as ChakraHStack } from "@chakra-ui/react";
 import type { ValueTypeOf } from "@elaraai/east";
 import type { StudioEntryType } from "@elaraai/e3-ui/internal";
 import type { ToolbarItem } from "@elaraai/east-ui-components";
+import { useSlotStyles } from "@elaraai/east-ui-components/internal";
 import type { StudioMessages } from "./messages.js";
 import type { StudioEast } from "./studio-east.js";
 
@@ -54,7 +55,7 @@ export function pageStanding(entry: Entry, east: StudioEast, sourceNames: Map<st
 
 /** An entry's standing, drawn: its mark and its word, the shared `status` recipe's. */
 function PageStatus({ standing }: { standing: PageStanding }) {
-    const styles = useSlotRecipe({ key: "status" })({ status: standing.tone, size: "md", ring: standing.ring }) as Record<string, SystemStyleObject>;
+    const styles = useSlotStyles("status", { status: standing.tone, size: "md", ring: standing.ring });
     return (
         <ChakraHStack css={styles.root} data-studio-status={standing.tone}>
             <Box as="span" css={styles.indicator} />

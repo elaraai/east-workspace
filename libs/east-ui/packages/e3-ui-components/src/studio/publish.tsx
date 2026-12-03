@@ -36,12 +36,12 @@
  */
 
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Box, Button as ChakraButton, chakra, useSlotRecipe, type SystemStyleObject } from "@chakra-ui/react";
+import { Box, Button as ChakraButton, chakra } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import {
     faArrowLeft, faDesktop, faEllipsis, faMinus, faMobileScreen, faPlus, faPlusMinus, faTabletScreenButton,
 } from "@fortawesome/free-solid-svg-icons";
-import { type ValueTypeOf } from "@elaraai/east";
+import { StringType, equalFor, type ValueTypeOf } from "@elaraai/east";
 import { StudioPublishPayloadType } from "@elaraai/e3-ui/internal";
 import {
     BuilderFrame, ChipMenu, SliceEditPopover, useContainerWidth, useFormatters,
@@ -52,7 +52,7 @@ import { layoutRows, useSlotStyles } from "@elaraai/east-ui-components/internal"
 import type { LibraryActions } from "../shared/library-frame.js";
 import { useStudioMessages, type StudioMessages } from "./messages.js";
 
-type Styles = Record<string, SystemStyleObject>;
+const stringEqual = equalFor(StringType);
 
 /** The publish payload, as the builder builds it. */
 export type StudioPublishValue = ValueTypeOf<typeof StudioPublishPayloadType>;
@@ -107,13 +107,16 @@ function PhoneWire({ tiles, width }: { tiles: StudioPublishPhone["tiles"]; width
     const words = useFormatters();
     const ref = useRef<HTMLDivElement | null>(null);
     const rows = useMemo(() => {
-        const out: { key: string; tiles: StudioPublishPhone["tiles"][number][] }[] = [];
+        const byRow = new Map<string, { key: string; tiles: StudioPublishPhone["tiles"][number][] }>();
         for (const tile of tiles) {
-            const last = out[out.length - 1];
-            if (last?.key === tile.row) last.tiles.push(tile);
-            else out.push({ key: tile.row, tiles: [tile] });
+            let group = byRow.get(tile.row);
+            if (group === undefined) {
+                group = { key: tile.row, tiles: [] };
+                byRow.set(tile.row, group);
+            }
+            group.tiles.push(tile);
         }
-        return out;
+        return [...byRow.values()];
     }, [tiles]);
     const layout = useMemo(() => layoutRows(tiles.map((tile) => ({
         key: tile.key, row: tile.row, span: tile.span, through: tile.through,
@@ -192,8 +195,8 @@ export type StudioPublishPopoverProps = {
 export const StudioPublishPopover = memo(function StudioPublishPopover(props: StudioPublishPopoverProps) {
     const { value, open, onOpenChange } = props;
     const hangs: SliceEditPopoverAnchor = props.trigger !== undefined ? { trigger: props.trigger } : { anchor: props.anchor };
-    const styles = useSlotRecipe({ key: "studioPublish" })() as Styles;
-    const edit = useSlotRecipe({ key: "sliceEdit" })() as Styles;
+    const styles = useSlotStyles("studioPublish");
+    const edit = useSlotStyles("sliceEdit");
     const m = useStudioMessages();
     const words = useFormatters();
     const [phase, setPhase] = useState<Phase>({ kind: "idle" });
@@ -203,9 +206,21 @@ export const StudioPublishPopover = memo(function StudioPublishPopover(props: St
         if (open) setPhase({ kind: "idle" });
     }
     const latest = useRef(value);
-    latest.current = value;
     const onOpenChangeRef = useRef(onOpenChange);
-    onOpenChangeRef.current = onOpenChange;
+    useLayoutEffect(() => {
+        latest.current = value;
+        onOpenChangeRef.current = onOpenChange;
+    }, [value, onOpenChange]);
+    const busyRef = useRef(false);
+    const genRef = useRef(0);
+    useEffect(() => {
+        genRef.current += 1;
+        busyRef.current = false;
+        return () => {
+            genRef.current += 1;
+            busyRef.current = false;
+        };
+    }, [open]);
 
     const summary = value.summary;
     const standing = summary.standing.type;
@@ -214,15 +229,23 @@ export const StudioPublishPopover = memo(function StudioPublishPopover(props: St
     const nextVersion = m.version({ version: words.number(live === undefined ? 1n : live + 1n) });
     const busy = phase.kind === "applying" || phase.kind === "publishing";
 
-    const publish = useCallback(async () => {
+    const publish = useCallback(async (fromApply = false) => {
+        if (!fromApply && busyRef.current) return;
+        busyRef.current = true;
+        const gen = genRef.current;
         setPhase({ kind: "publishing" });
         let reason: string | undefined;
         try {
+            // Defer invoking the East async callback off the click/effect stack.
+            await Promise.resolve();
+            if (genRef.current !== gen) return;
             const refused = await latest.current.onPublish();
             reason = refused.type === "some" ? refused.value : undefined;
         } catch (err) {
             reason = err instanceof Error ? err.message : String(err);
         }
+        if (genRef.current !== gen) return;
+        busyRef.current = false;
         if (reason === undefined) {
             setPhase({ kind: "idle" });
             onOpenChangeRef.current(false);
@@ -232,13 +255,19 @@ export const StudioPublishPopover = memo(function StudioPublishPopover(props: St
     }, []);
 
     const ask = (then: "save" | "publish") => {
+        if (busyRef.current) return;
+        busyRef.current = true;
+        const gen = genRef.current;
         const id = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
         setPhase({ kind: "applying", id, publish: then === "publish" });
         const onApply = value.onApply;
         queueMicrotask(() => {
+            if (genRef.current !== gen) return;
             try {
                 onApply(id);
             } catch (err) {
+                if (genRef.current !== gen) return;
+                busyRef.current = false;
                 setPhase({ kind: "refused", reason: err instanceof Error ? err.message : String(err) });
             }
         });
@@ -247,10 +276,15 @@ export const StudioPublishPopover = memo(function StudioPublishPopover(props: St
     const answer = value.apply;
     useEffect(() => {
         if (phase.kind !== "applying") return;
-        if (answer.type === "applied" && answer.value === phase.id) {
-            if (phase.publish) void publish();
-            else setPhase({ kind: "idle" });
-        } else if (answer.type === "refused" && answer.value.id === phase.id) {
+        if (answer.type === "applied" && stringEqual(answer.value, phase.id)) {
+            if (phase.publish) {
+                void publish(true);
+            } else {
+                busyRef.current = false;
+                setPhase({ kind: "idle" });
+            }
+        } else if (answer.type === "refused" && stringEqual(answer.value.id, phase.id)) {
+            busyRef.current = false;
             setPhase({ kind: "refused", reason: answer.value.reason });
         }
     }, [answer, phase, publish]);
@@ -267,7 +301,7 @@ export const StudioPublishPopover = memo(function StudioPublishPopover(props: St
         <SliceEditPopover
             {...hangs}
             open={open}
-            onOpenChange={(next) => { if (!busy) onOpenChange(next); }}
+            onOpenChange={(next) => { if (next || (!busy && !busyRef.current)) onOpenChange(next); }}
             size="lg"
             label={<>{m.publish()} · <Box as="span" css={edit.clauseField}>{value.title}</Box></>}
             footLeft={summary.unsaved ? (
@@ -354,8 +388,8 @@ export interface StudioPreviewProps {
  * @returns The preview frame
  */
 export const StudioPreview = memo(function StudioPreview({ value, page, storageKey, lead = [], actions, phone }: StudioPreviewProps) {
-    const styles = useSlotRecipe({ key: "studioPublish" })() as Styles;
-    const seg = useSlotRecipe({ key: "seg" })() as Styles;
+    const styles = useSlotStyles("studioPublish");
+    const seg = useSlotStyles("seg");
     const ps = useSlotStyles("studioPhone");
     const m = useStudioMessages();
     const words = useFormatters();

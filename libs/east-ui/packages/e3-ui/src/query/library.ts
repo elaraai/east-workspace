@@ -396,8 +396,8 @@ function createLibrary(options: QueryLibraryOptions): ExprType<UIComponentType> 
         onOpen: options.onOpen === undefined ? none : some(options.onOpen),
         inPlace: inPlace === undefined ? none : some({
             edit: inPlace.edit === undefined ? none : some({
-                views: viewsProp("Query.Library", QueryViewType, inPlace.edit.views) as never,
-                resultViews: viewsProp("Query.Library", QueryResultViewType, inPlace.edit.resultViews) as never,
+                views: viewsProp("Query.Library", QueryViewType, inPlace.edit.views, undefined, "inPlace.edit.views"),
+                resultViews: viewsProp("Query.Library", QueryResultViewType, inPlace.edit.resultViews, undefined, "inPlace.edit.resultViews"),
             }),
         }),
         shows: options.shows === undefined ? none : some(options.shows),

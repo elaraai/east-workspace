@@ -87,11 +87,11 @@
  * @packageDocumentation
  */
 
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Box, Button as ChakraButton, Menu as ChakraMenu, useSlotRecipe, type SystemStyleObject } from "@chakra-ui/react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Box, Button as ChakraButton, Menu as ChakraMenu } from "@chakra-ui/react";
 import { faDiagramNext, faEllipsis, faLink } from "@fortawesome/free-solid-svg-icons";
 import {
-    ArrayType, OptionType, StringType, decodeBeast2For, encodeBeast2For, equalFor, none, printFor, some, toEastTypeValue, variant, type ValueTypeOf,
+    ArrayType, IntegerType, OptionType, StringType, decodeBeast2For, encodeBeast2For, equalFor, none, printFor, some, toEastTypeValue, variant, type ValueTypeOf,
 } from "@elaraai/east";
 import { Editing, EditingDraftFieldType, SnapGrid } from "@elaraai/east-ui/internal";
 import {
@@ -119,7 +119,7 @@ import {
     type SnapGridPlacing,
     type ToolbarItem,
 } from "@elaraai/east-ui-components";
-import { layoutRows } from "@elaraai/east-ui-components/internal";
+import { layoutRows, useSlotStyles } from "@elaraai/east-ui-components/internal";
 
 import { VisualAnswersProvider } from "../query/visual/answers.js";
 import { startingOf, type PageFilter, type StartingFilter } from "../query/visual/filters.js";
@@ -144,8 +144,6 @@ import { StudioPhoneBar } from "./phone.js";
 import { StudioPreview, StudioPublishPopover } from "./publish.js";
 import { StudioSaveTemplate } from "./save-template.js";
 import { studioEast, type StudioEast } from "./studio-east.js";
-
-type Styles = Record<string, SystemStyleObject>;
 
 /** The renderer's payload, decoded. */
 type StudioBuilderValue = ValueTypeOf<typeof StudioBuilderComponent.schema>;
@@ -182,6 +180,7 @@ const CELL_TYPE = toEastTypeValue(StudioCellType);
 const CELL_DRAFT_TYPE = toEastTypeValue(EditingDraftFieldType(StudioCellType));
 const keyEqual = equalFor(StudioKeyType);
 const stringEqual = equalFor(StringType);
+const intEqual = equalFor(IntegerType);
 const throughEqual = equalFor(OptionType(StringType));
 const printKey = printFor(StudioKeyType);
 /** How the builder's own open page is kept, and one page told from another. */
@@ -372,8 +371,8 @@ export const EastChakraStudioBuilder = memo(function EastChakraStudioBuilder({ v
  * @returns The builder
  */
 export function StudioBuilderView({ value, source, inPlace, storageKey }: StudioBuilderViewProps) {
-    const styles = useSlotRecipe({ key: "studioBuilder" })() as Styles;
-    const filterStyles = useSlotRecipe({ key: "studioFilters" })() as Styles;
+    const styles = useSlotStyles("studioBuilder");
+    const filterStyles = useSlotStyles("studioFilters");
     const m = useStudioMessages();
     const words = useFormatters();
     const east = studioEast();
@@ -471,7 +470,9 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
     }, [open, starting.drafted, entryAt]);
     // The placements the canvas draws, as a dropped visual reads them for its source.
     const cellsRef = useRef(cells);
-    cellsRef.current = cells;
+    useLayoutEffect(() => {
+        cellsRef.current = cells;
+    }, [cells]);
     // The palette's visuals: each kind's, while a source is listed for them to read, and the text block (BLD-1).
     const listedComponents = useMemo(() => components.filter((c) => !c.deprecated), [components]);
     const visuals = useMemo(() => visualCards(studioEditors, sources.length, listedComponents, m.textCard()), [sources.length, listedComponents, m]);
@@ -850,7 +851,7 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
         if (!phone) return undefined;
         const rowKeys = [...new Set(cells.map((c) => c.row))];
         const key = selected?.key;
-        const cell = cells.find((c) => c.key === key);
+        const cell = key === undefined ? undefined : cells.find((c) => stringEqual(c.key, key));
         let first = 1;
         if (cell !== undefined) {
             const layout = layoutRows(cells.map((c) => ({
@@ -863,16 +864,16 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
                 first = place.column;
             } else {
                 for (const c of cells) {
-                    if (c.key === key) break;
-                    if (c.row === cell.row) first += Number(c.span);
+                    if (stringEqual(c.key, cell.key)) break;
+                    if (stringEqual(c.row, cell.row)) first += Number(c.span);
                 }
             }
         }
-        const was = saved.find((c) => c.key === key);
+        const was = key === undefined ? undefined : saved.find((c) => stringEqual(c.key, key));
         return {
             rows: rowKeys.length,
             first,
-            dirty: was !== undefined && cell !== undefined && was.span !== cell.span,
+            dirty: was !== undefined && cell !== undefined && !intEqual(was.span, cell.span),
             dirtyReach: was !== undefined && cell !== undefined && !throughEqual(was.through, cell.through),
             onMove: (moved: string) => {
                 setPlacing({ kind: "move", key: moved });

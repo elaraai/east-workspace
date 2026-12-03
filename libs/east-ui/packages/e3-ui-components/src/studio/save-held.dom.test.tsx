@@ -145,12 +145,19 @@ async function dropCard(root: HTMLElement, name: string) {
     const palette = root.querySelector<HTMLElement>('[data-frame-slot="start"]')!;
     const card = within(palette).getByText(name).closest("[data-clickable]") as HTMLElement;
     const end = root.querySelector<HTMLElement>("[data-snap-grid-end]")!;
-    await act(async () => {
-        fireEvent.pointerDown(card, { clientX: 0, clientY: 0 });
-        (document as unknown as { elementFromPoint: () => Element | null }).elementFromPoint = () => end;
-        fireEvent.pointerMove(document, { clientX: 10, clientY: 10 });
-    });
-    await act(async () => { fireEvent.pointerUp(document, { clientX: 10, clientY: 10 }); });
+    const hadOwn = Object.prototype.hasOwnProperty.call(document, "elementFromPoint");
+    const previous = Object.getOwnPropertyDescriptor(document, "elementFromPoint");
+    try {
+        await act(async () => {
+            fireEvent.pointerDown(card, { clientX: 0, clientY: 0 });
+            Object.defineProperty(document, "elementFromPoint", { configurable: true, writable: true, value: () => end });
+            fireEvent.pointerMove(document, { clientX: 10, clientY: 10 });
+        });
+        await act(async () => { fireEvent.pointerUp(document, { clientX: 10, clientY: 10 }); });
+    } finally {
+        if (hadOwn && previous !== undefined) Object.defineProperty(document, "elementFromPoint", previous);
+        else delete (document as { elementFromPoint?: unknown }).elementFromPoint;
+    }
     await settle();
 }
 

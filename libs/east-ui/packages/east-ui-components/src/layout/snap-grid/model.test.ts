@@ -253,6 +253,21 @@ test("a row whose tiles all reach further has no line of its own: they are laid 
         { column: 1, columns: 3, line: 1, lines: 1, reaches: true, first: true },
         { column: 4, columns: 9, line: 1, lines: 1, reaches: false, first: true },
     ]);
+    // A wide tile below a sole reaching tile shares its line at the widest free stretch rather than stranding it on a 0px track.
+    const wide = layoutRows([tile("list", "top", 3, "bottom"), tile("chart", "bottom", 12)]).runs[0]!;
+    expect([wide.lines, wide.rows.map((r) => [r.key, r.line, r.lines])]).toEqual([1, [["top", 1, 0], ["bottom", 1, 1]]]);
+    expect([wide.places.get("list"), wide.places.get("chart")]).toEqual([
+        { column: 1, columns: 3, line: 1, lines: 1, reaches: true, first: true },
+        { column: 4, columns: 9, line: 1, lines: 1, reaches: false, first: true },
+    ]);
+    // Three-row cascade of carried rows over a wide final row keeps every reaching tile on a real-height line.
+    const cascade = layoutRows([tile("a", "r0", 3, "r1"), tile("b", "r1", 3, "r2"), tile("c", "r2", 12)]).runs[0]!;
+    expect([cascade.lines, cascade.rows.map((r) => [r.key, r.line, r.lines])]).toEqual([1, [["r0", 1, 0], ["r1", 1, 0], ["r2", 1, 1]]]);
+    expect([cascade.places.get("a"), cascade.places.get("b"), cascade.places.get("c")]).toEqual([
+        { column: 1, columns: 3, line: 1, lines: 1, reaches: true, first: true },
+        { column: 4, columns: 3, line: 1, lines: 1, reaches: true, first: true },
+        { column: 7, columns: 6, line: 1, lines: 1, reaches: false, first: true },
+    ]);
 });
 
 test("a row's room is 12 less what reaches into it: a span is held to it in every row a tile reaches, a joining tile fits it, and it is full when one more would not", () => {
@@ -287,6 +302,8 @@ test("what reaches into a row and its own that reach past it hold at most 10 of 
     // Starting a reach by drag requires free columns in each row entered, so dragging height never squashes a full row below.
     expect(dragReach([tile("w", "a", 8), tile("full", "b", 12)], "w", 1)).toBe(0);
     expect(dragReach([tile("w", "a", 3), tile("p", "a", 9), tile("q", "b", 9), tile("full", "c", 12)], "w", 2)).toBe(1);
+    // A row's own tile that reaches further is counted once, not as both own and reaching.
+    expect(dragReach([tile("w", "a", 3), tile("b", "b", 4, "c"), tile("c", "b", 4), tile("d", "c", 4)], "w", 1)).toBe(1);
 });
 
 test("a tile moved out of its row reaches nothing from where it lands, one reordered in its row keeps its reach, and a lone tile whose row another reaches takes a fresh row", () => {
@@ -315,6 +332,11 @@ test("a bottom-edge drag reaches nothing within 16px of its row's bottom, and pa
     expect(reachAt(bottoms, 0, 300, 16)).toBe(2);
     expect(reachAt(bottoms, 0, 900, 16)).toBe(4);
     expect(reachAt(bottoms, 2, 200, 16)).toBeUndefined();
+    // A sole-tile reaching row (own bottom undefined) stays reaching near the next row's bottom and un-reaches above it.
+    const sole = [undefined, 300, 500];
+    expect(reachAt(sole, 0, 295, 16)).toBe(1);
+    expect(reachAt(sole, 0, 490, 16)).toBe(2);
+    expect(reachAt(sole, 0, 250, 16)).toBeUndefined();
 });
 
 test("up and down go to the nearest tile by where the run draws it", () => {

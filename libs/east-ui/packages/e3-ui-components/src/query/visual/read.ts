@@ -18,7 +18,7 @@
  * @packageDocumentation
  */
 
-import { SortedMap, SortedSet, StructType, compareFor, type EastType } from "@elaraai/east";
+import { NullType, SortedMap, SortedSet, StructType, compareFor, type EastType } from "@elaraai/east";
 import { foldParts, partsValue, visualParts, type ValueParts, type VisualAnswer, type VisualAnswered, type VisualRest } from "./ask.js";
 import type { VisualAsk, VisualValue } from "./print.js";
 
@@ -134,8 +134,11 @@ export function readGroups(asks: readonly VisualAsk[], answers: readonly VisualA
         const type = columns.get(name);
         return type === undefined ? [] : [type];
     });
+    // Prefer the current period's columns when several periods answer, so extras reflect the current period.
+    const current = programs.find(p => p.ask.period === "current");
+    const extraColumns = current?.answer.columns ?? columns;
     const extraTypes = new Map(EXTRAS.flatMap(name => {
-        const type = columns.get(name);
+        const type = extraColumns.get(name);
         return type === undefined ? [] : [[name, type] as const];
     }));
     // Keys matched by East's order: a group's key is the struct of its keys.
@@ -148,9 +151,13 @@ export function readGroups(asks: readonly VisualAsk[], answers: readonly VisualA
             const key = Object.fromEntries(keys.map((k, i) => [`g${i}`, k]));
             let group = byKey.get(key);
             if (group === undefined) {
-                group = { keys, extras: new Map(EXTRAS.filter(name => extraTypes.has(name)).map(name => [name, row[name]])), parts: new Map(), rows: undefined };
+                group = { keys, extras: new Map(EXTRAS.filter(name => extraTypes.has(name) && answer.columns.has(name)).map(name => [name, row[name]])), parts: new Map(), rows: undefined };
                 byKey.set(key, group);
                 order.push(group);
+            } else if (ask.period === "current") {
+                for (const name of EXTRAS) {
+                    if (extraTypes.has(name) && answer.columns.has(name)) group.extras.set(name, row[name]);
+                }
             }
             for (const index of ask.values) {
                 const value = values[index];
@@ -309,10 +316,24 @@ export function foldRest(read: ReadGroups, dim: 0 | 1, keep: (key: unknown) => b
     // One Other a key of the other dimension, in the order that key first appears.
     const across = read.keyTypes.length > 1 ? (1 - dim) as 0 | 1 : undefined;
     const acrossType = across === undefined ? undefined : read.keyTypes[across];
-    const folded = new SortedMap<unknown, ReadGroup>([], acrossType === undefined ? () => 0 : compareFor(acrossType));
+    const folded = new SortedMap<unknown, ReadGroup>([], compareFor(acrossType ?? NullType));
+    // A prior fold on the other dimension leaves its Other key as `undefined`, which is no East value of `acrossType`.
+    const OTHER_AT = Symbol("other");
+    let otherAt: ReadGroup | undefined;
     const order: unknown[] = [];
     for (const group of rest) {
         const at = across === undefined ? null : group.keys[across];
+        if (across !== undefined && at === undefined) {
+            if (otherAt === undefined) {
+                otherAt = { keys: read.keyTypes.map(() => undefined), extras: new Map(), parts: group.parts, rows: group.rows, other: true };
+                order.push(OTHER_AT);
+                continue;
+            }
+            const parts = foldedParts(otherAt.parts, group.parts);
+            if (parts === undefined) return { kept, other: [], hidden, exact: false };
+            otherAt = { ...otherAt, parts, rows: otherAt.rows + group.rows };
+            continue;
+        }
         const was = folded.get(at);
         if (was === undefined) {
             const keys = read.keyTypes.map((_, i) => (i === across ? at : undefined));
@@ -325,7 +346,7 @@ export function foldRest(read: ReadGroups, dim: 0 | 1, keep: (key: unknown) => b
         folded.set(at, { ...was, parts, rows: was.rows + group.rows });
     }
     // A lone group's distinct count is its own; two make none, and that is found folding.
-    return { kept, other: order.map(at => folded.get(at)!), hidden, exact: true };
+    return { kept, other: order.map(at => (at === OTHER_AT ? otherAt! : folded.get(at)!)), hidden, exact: true };
 }
 
 /**

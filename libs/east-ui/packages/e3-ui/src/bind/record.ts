@@ -833,10 +833,14 @@ function checkWrite(
         const entryKey = East.value(options.entry as SubtypeExprOrValue<EastType>, recordType.key);
         // The entry as its surface last read it by key, where the record is read a window at a time (#1892): read in
         // place of the record, which the plan then never reads.
-        const current = options.current === undefined ? undefined : East.value(options.current as SubtypeExprOrValue<EastType>) as ExprType<EastType>;
+        const currentType = FunctionType([], OptionType(entryType));
+        const current = options.current === undefined ? undefined
+            : typeof options.current === "function" && !(options.current instanceof Expr)
+                ? East.value(options.current as SubtypeExprOrValue<typeof currentType>, currentType)
+                : East.value(options.current as SubtypeExprOrValue<EastType>);
         if (current !== undefined) {
-            const read = Expr.type(current as unknown as Expr) as EastType;
-            if (read.type !== "Function" || read.inputs.length !== 0 || !isTypeEqual(read.output, OptionType(entryType))) {
+            const currentRead = (current instanceof Expr ? Expr.type(current) : undefined) as EastType | undefined;
+            if (currentRead?.type !== "Function" || currentRead.inputs.length !== 0 || !isTypeEqual(currentRead.output, OptionType(entryType))) {
                 throw new Error(`Record.${what}: \`current\` must be an East function of no inputs answering the entry as it was last read by key — ` +
                     `an Option of the record's entry, ${printType(OptionType(entryType))}`);
             }

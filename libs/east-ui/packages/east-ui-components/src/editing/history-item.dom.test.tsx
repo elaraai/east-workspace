@@ -19,6 +19,7 @@ import { Editing } from "@elaraai/east-ui/internal";
 import { system } from "../theme/index.js";
 import { formatters } from "../format/index.js";
 import { Toolbar, type ToolbarItem } from "../toolbar/index.js";
+import { beginAutosave, keepAutosaveChoice } from "./autosave-choice.js";
 import { HistoryBar } from "./HistoryBar.js";
 import { historyToolbarItem } from "./history-item.js";
 import { editingMessages, type EditingWords } from "./messages.js";
@@ -168,4 +169,15 @@ test("a session with nowhere to save has no Save in any form of the item: Undo, 
     // Given its Save, as every other session is, the last button is Save.
     const saving = render(<ChakraProvider value={system}><HistoryBar session={editSession()} words={WORDS} editing={false} onAction={noop} onIssue={noop} buttonsOnly /></ChakraProvider>);
     expect(names(saving.container)).toEqual(["Undo", "Redo", "Discard", "Save"]);
+    cleanup();
+    // Even if an autosave choice is attached to the session, `saves: false` never binds autosave or shows the phone More button.
+    const kept = editSession();
+    keepAutosaveChoice(kept, "editing.autosave:test:reader");
+    beginAutosave(kept, true);
+    const readerPhone = render(<ChakraProvider value={system}><HistoryBar session={kept} words={WORDS} editing={false} onAction={noop} onIssue={noop} saves={false} phone /></ChakraProvider>);
+    expect(names(readerPhone.container)).toEqual(["Undo", "Redo", "Discard"]);
+    expect(readerPhone.container.querySelector("[data-history-more], [data-history-save], [data-history-autosave]")).toBeNull();
+    // Toggling `saves` changes the toolbar item version so the toolbar re-measures.
+    expect(historyToolbarItem({ session: kept, words: WORDS, editing: false, onAction: noop, onIssue: noop, saves: false }).version)
+        .not.toBe(historyToolbarItem({ session: kept, words: WORDS, editing: false, onAction: noop, onIssue: noop, saves: true }).version);
 });

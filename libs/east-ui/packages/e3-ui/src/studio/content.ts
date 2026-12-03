@@ -30,9 +30,11 @@ import {
     JqType,
     NullType,
     OptionType,
+    SortedMap,
     StringType,
     StructType,
     VariantType,
+    compareFor,
     none,
     some,
     variant,
@@ -1000,6 +1002,9 @@ function styleOf(options: StudioSeriesStyleOptions = {}): StudioSeriesStyle {
     };
 }
 
+/** East comparator for split style keys (`DictType(StringType, StudioSeriesStyleType)`). */
+const compareStyleKeys = compareFor(StringType);
+
 /**
  * A combo chart's series of a value, with its defaults (#1873): a line against
  * the left axis, as its mark draws it, in the legend, not split.
@@ -1010,8 +1015,14 @@ function styleOf(options: StudioSeriesStyleOptions = {}): StudioSeriesStyle {
  */
 function comboSeries(value: StudioValue, options: StudioSeriesOptions = {}): StudioSeries {
     const split = options.split === undefined ? none
-        : typeof options.split === "string" ? some({ field: options.split, styles: new Map<string, StudioSeriesStyle>() })
-            : some({ field: options.split.field, styles: new Map(Object.entries(options.split.styles ?? {}).map(([held, style]) => [held, styleOf(style)])) });
+        : typeof options.split === "string" ? some({ field: options.split, styles: new SortedMap<string, StudioSeriesStyle>([], compareStyleKeys) })
+            : some({
+                field: options.split.field,
+                styles: new SortedMap<string, StudioSeriesStyle>(
+                    Object.entries(options.split.styles ?? {}).map(([held, style]) => [held, styleOf(style)]),
+                    compareStyleKeys,
+                ),
+            });
     return {
         value,
         high: options.high === undefined ? none : some(options.high),

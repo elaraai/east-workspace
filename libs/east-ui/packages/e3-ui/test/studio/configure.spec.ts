@@ -266,10 +266,11 @@ describe("A well's pills, edited (#1672, EDT-3, EDT-5)", () => {
     test("the fields a pill reads — a ratio's two, a count's none, an empty group's none — and a view's, each once, for the Fields list's checks", () => {
         assert.deepEqual(pillFields(pill(v.ratio("revenue", "units"))), ["revenue", "units"]);
         assert.deepEqual(pillFields(pill(v.count())), []);
-        // A series' value's, its high's and the field it is split by (#1873), each once.
+        // A series' value's, a band's high's and the field it is split by (#1873), each once.
         assert.deepEqual(pillFields(variant("series", v.series(v.sum("units"), { right: true }))), ["units"]);
         assert.deepEqual(pillFields(variant("series", v.series(v.sum("p25"), { mark: "band", high: v.sum("p75"), split: "region" }))), ["p25", "p75", "region"]);
-        assert.deepEqual(pillFields(variant("series", v.series(v.ratio("revenue", "units"), { high: v.sum("revenue"), split: "units" }))), ["revenue", "units"]);
+        assert.deepEqual(pillFields(variant("series", v.series(v.sum("p25"), { mark: "line", high: v.sum("p75"), split: "" }))), ["p25"]);
+        assert.deepEqual(pillFields(variant("series", v.series(v.ratio("revenue", "units"), { mark: "band", high: v.sum("revenue"), split: "units" }))), ["revenue", "units"]);
         assert.deepEqual(placedFields(FULL.combo, kindEditor(FULL.combo)!), ["ordered_at", "revenue", "region", "units"]);
         assert.deepEqual([pillFields(variant("group", v.group(""))), pillFields(variant("field", ""))], [[], []]);
         assert.deepEqual(placedFields(FULL.column, kindEditor(FULL.column)!), ["ordered_at", "revenue", "region"]);

@@ -13,7 +13,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 
-import { isValueOf, none, some, variant } from "@elaraai/east";
+import { encodeBeast2For, isValueOf, none, some, variant } from "@elaraai/east";
 import { Studio } from "@elaraai/e3-ui";
 import {
     EMPTY_SERIES_STYLE,
@@ -146,5 +146,17 @@ describe("A combo series, as its menu edits it (#1873)", () => {
         // Clearing the value's style removes its entry from the map.
         const cleared = withSplitValueStyle(styledSplit, "predicted", EMPTY_SERIES_STYLE);
         assert.equal(cleared.styles.size, 0);
+
+        // Keys stay in East sorted order even when added out of order, so encoding and diffing never trip over Map order.
+        const outOfOrder = Studio.visual.series(Studio.visual.sum("units"), {
+            mark: "points",
+            split: { field: "kind", styles: { z: { opacity: 0.5 }, a: { opacity: 0.9 } } },
+        });
+        assert.ok(isValueOf(outOfOrder, StudioSeriesType));
+        assert.deepEqual(outOfOrder.split.type === "some" ? [...outOfOrder.split.value.styles.keys()] : [], ["a", "z"]);
+        const addedFirst = withSplitValueStyle(styledSplit, "actual", { ...EMPTY_SERIES_STYLE, color: some("series.1") });
+        assert.deepEqual([...addedFirst.styles.keys()], ["actual", "predicted"]);
+        assert.doesNotThrow(() => encodeBeast2For(StudioSeriesType)(outOfOrder));
+        assert.doesNotThrow(() => encodeBeast2For(StudioSeriesType)({ ...split, split: some(addedFirst) }));
     });
 });

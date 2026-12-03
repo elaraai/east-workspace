@@ -360,6 +360,22 @@ describe("chartModel", () => {
         expect([frameOf(allSplit.spec).xScale.type, layersOf(allSplit.spec).length]).toEqual(["time", 4]);
     });
 
+    it("formats a percent-stacked combo column axis as shares and suppresses unscaled goals on that side", async () => {
+        const model = await modelOf(v.of("orders", v.combo({
+            x: v.group("region"),
+            stack: "percent",
+            series: [
+                v.series(v.sum("revenue", { goal: 5000 }), { mark: "column" }),
+                v.series(v.sum("units"), { mark: "column" }),
+                v.series(v.mean("margin"), { mark: "line", right: true }),
+            ],
+        })));
+        expect(axisNode(model.spec, "axisLeft")!.tickFormat).toEqual(some(variant("percent", null)));
+        expect(axisOf(model.spec, "axisLeft")).toEqual({ ticks: [0, 0.5, 1], domain: [0, 1], titled: false });
+        expect(ruleNode(model.spec)).toBeUndefined();
+        expect(axisNode(model.spec, "axisRight")).toBeDefined();
+    });
+
     it("steps an axis of shares by whole percents, as its ticks print them: none prints rounded, and no two alike", async () => {
         // Each region's average margin, a share, on a line of its own and on a combo's right axis.
         const wholePercents = (ticks: readonly number[] | undefined) => ticks?.map((tick) => Math.abs(tick * 100 - Math.round(tick * 100)) < 1e-9);

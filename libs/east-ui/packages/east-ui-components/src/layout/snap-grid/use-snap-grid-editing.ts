@@ -452,7 +452,10 @@ export function useSnapGridEditing(value: SnapGridEditorValue, storageKey: strin
             const own = rows.findIndex((r) => r.key === tile.row);
             const asked = through === null ? own : rows.findIndex((r) => r.key === through);
             if (asked < 0) return false;
-            const held = heldReach(tiles, key, asked);
+            const candidate = span === undefined
+                ? tiles
+                : tiles.map((t) => (t.key === key ? { ...t, span: heldSpan(tiles, key, span) } : t));
+            const held = heldReach(candidate, key, asked);
             const next = held > own ? rows[held]!.key : null;
             const w: SnapGridWrite = {};
             if (next !== (tile.through ?? null)) w.through = next;

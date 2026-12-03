@@ -611,6 +611,9 @@ export const snapGridSlotRecipe = defineSlotRecipe({
             [`[data-snap-grid-drop='end']${TAKEN} ~ [data-snap-grid-end] > &`]: {
                 borderColor: "brand.solid", bg: "bg.brand.subtle", color: "brand.fg",
             },
+            [`[data-snap-grid-run]:has(> [data-snap-grid-drop='end']${TAKEN}) ~ [data-snap-grid-end] > &`]: {
+                borderColor: "brand.solid", bg: "bg.brand.subtle", color: "brand.fg",
+            },
         },
         // The end zone's words: at rest, while a drag can land, and while a
         // drop there — or under the last row — would make a new row. The two
@@ -627,6 +630,7 @@ export const snapGridSlotRecipe = defineSlotRecipe({
             "[data-drop-valid] > * > &": { display: "inline-flex" },
             [`${TAKEN}:not([data-snap-grid-drop='none']) > * > &`]: { display: "none" },
             [`[data-snap-grid-drop='end']${TAKEN} ~ [data-snap-grid-end] > * > &`]: { display: "none" },
+            [`[data-snap-grid-run]:has(> [data-snap-grid-drop='end']${TAKEN}) ~ [data-snap-grid-end] > * > &`]: { display: "none" },
         },
         endZoneTarget: {
             "--fa-width": "auto",
@@ -635,6 +639,7 @@ export const snapGridSlotRecipe = defineSlotRecipe({
             gap: "{spacing.1.5}",
             [`${TAKEN}:not([data-snap-grid-drop='none']) > * > &`]: { display: "inline-flex" },
             [`[data-snap-grid-drop='end']${TAKEN} ~ [data-snap-grid-end] > * > &`]: { display: "inline-flex" },
+            [`[data-snap-grid-run]:has(> [data-snap-grid-drop='end']${TAKEN}) ~ [data-snap-grid-end] > * > &`]: { display: "inline-flex" },
         },
         // What follows the pointer: a one-line box (#1638), 32 tall in its edge, its name on the 30px of room inside.
         ghost: {

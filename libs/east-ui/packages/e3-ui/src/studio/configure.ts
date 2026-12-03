@@ -40,16 +40,13 @@ import {
     StudioValueType,
     StudioViewType,
     StudioVisuals,
-    type StudioSeriesStyle,
     type StudioView,
 } from "./content.js";
 import { StudioKindType, StudioPillType, StudioWellType, type StudioKind, type StudioKindLiteral } from "./editors.js";
 import { StudioCellType } from "./pages.js";
+import { EMPTY_SERIES_STYLE } from "./series.js";
 import { StudioFieldType, StudioSourceType } from "./source.js";
 import { COUNT, EMPTY_GROUP } from "./wells.js";
-
-/** A combo's series' look with every part as its mark draws it (#1873). */
-const NO_STYLE: StudioSeriesStyle = { color: none, opacity: none, width: none, dash: none, curve: none, size: none, fill: none };
 
 /** A value as a combo's column series (#1873): against the left axis, in its mark's own look, in the legend, split as given. */
 const columnSeries = East.function([StudioValueType, OptionType(StudioSeriesSplitType)], StudioSeriesType, (_$, value, split) => East.value({
@@ -57,7 +54,7 @@ const columnSeries = East.function([StudioValueType, OptionType(StudioSeriesSpli
     high: none,
     mark: variant("column", null),
     right: false,
-    style: NO_STYLE,
+    style: EMPTY_SERIES_STYLE,
     legend: true,
     split,
 }, StudioSeriesType));
@@ -182,7 +179,7 @@ export const placedPill = East.function([StudioWellType, StudioFieldType], Studi
             high: none,
             mark: variant("line_points", null),
             right: false,
-            style: NO_STYLE,
+            style: EMPTY_SERIES_STYLE,
             legend: true,
             split: none,
         }), StudioPillType),

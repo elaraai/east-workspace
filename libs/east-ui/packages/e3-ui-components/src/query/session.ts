@@ -516,10 +516,16 @@ export async function queryCommit(ctx: QueryApplyContext, entries: readonly Quer
             const by = latestActor(ctx.handle);
             return variant("conflict", [{ entry: QUERY_HEADER_ID, row: none, field: none, message: ctx.refused(renamed ? "renamed" : "changed", next.name, by) }]);
         }
-        case "transport":
-            // It may have committed: the session keeps the request, and its
-            // retry sends the same id, which resolves to that commit.
-            throw new Error(outcome.value.message);
+        case "transport": {
+            if (requestId !== "") {
+                // It may have committed: the session keeps the request, and its
+                // retry sends the same id, which resolves to that commit.
+                throw new Error(outcome.value.message);
+            }
+            // Outside a session batch (`commitNew`): there is no idempotent retry, so surface East's transport refusal guidance.
+            const refusal = east.nameWriteRefusal(outcome, next.name);
+            return variant("rejected", [{ entry: QUERY_HEADER_ID, row: none, field: none, message: refusal.type === "some" ? refusal.value : outcome.value.message }]);
+        }
         default: {
             const refusal = east.nameWriteRefusal(outcome, next.name);
             return variant("rejected", [{ entry: QUERY_HEADER_ID, row: none, field: none, message: refusal.type === "some" ? refusal.value : outcome.type }]);

@@ -27,11 +27,12 @@
  */
 
 import { useCallback, useMemo, type KeyboardEvent, type ReactNode } from "react";
-import { Box, useSlotRecipe, type SystemStyleObject } from "@chakra-ui/react";
+import { Box } from "@chakra-ui/react";
 import { ArrayType, EastTypeType, StringType, equalFor, isValueOf, toEastTypeValue, variant, type ValueTypeOf } from "@elaraai/east";
 import { Studio, StudioDeckStatusType, type StudioSourceType } from "@elaraai/e3-ui/internal";
 import type { FieldSpecValue } from "@elaraai/east-ui/internal";
 import { useFormatters } from "@elaraai/east-ui-components";
+import { useSlotStyles } from "@elaraai/east-ui-components/internal";
 import { useVisualAnswers } from "../query/visual/answers.js";
 import { printVisual, visualValues, type PrintState, type VisualAsk } from "../query/visual/print.js";
 import { partsAt, readGroups } from "../query/visual/read.js";
@@ -40,8 +41,6 @@ import { useStudioMessages } from "./messages.js";
 import { SegStrip, YesNo, type SegOption } from "./seg.js";
 import { statusTexts, type DeckView } from "./visual/deck-cards.js";
 import type { Visual } from "./visual/values.js";
-
-type Styles = Record<string, SystemStyleObject>;
 
 /** A listed source, decoded. */
 type Source = ValueTypeOf<typeof StudioSourceType>;
@@ -114,7 +113,7 @@ function valuesVisual(visual: Visual, field: string): Visual {
  * @returns The rows, and what their order does under them
  */
 export function DeckStatuses({ visual, deck, source, onChange }: DeckStatusesProps) {
-    const styles = useSlotRecipe({ key: "studioInspector" })() as Styles;
+    const styles = useSlotStyles("studioInspector");
     const m = useStudioMessages();
     const f = useFormatters();
     const field = deck.status.type === "some" ? deck.status.value : undefined;
@@ -134,29 +133,35 @@ export function DeckStatuses({ visual, deck, source, onChange }: DeckStatusesPro
         if (read === undefined || type === undefined) return [];
         return read.groups.flatMap((group) => statusTexts(type, group.keys[0]).map((value) => ({ value, rows: partsAt(group.parts, 0) })));
     }, [values, asked]);
-    // Those it colours, in their rank — a value listed twice by its first — then the others the rows hold, the most held first.
+    // Those it colours, in their rank — deduplicated keeping first occurrence so rank moves and writes stay aligned — then the others the rows hold.
+    const colored = useMemo(
+        () => deck.statuses.filter((status, at) => deck.statuses.findIndex((first) => stringEqual(first.value, status.value)) === at),
+        [deck.statuses],
+    );
     const rows = useMemo((): StatusRow[] => [
-        ...deck.statuses.flatMap((status, at): StatusRow[] => (deck.statuses.findIndex((first) => stringEqual(first.value, status.value)) !== at ? []
-            : [{ value: status.value, at, rows: found.find((held) => stringEqual(held.value, status.value))?.rows }])),
-        ...found.filter((held) => !deck.statuses.some((status) => stringEqual(status.value, held.value))).map((held): StatusRow => ({ value: held.value, at: undefined, rows: held.rows })),
-    ], [deck.statuses, found]);
+        ...colored.map((status, at): StatusRow => ({
+            value: status.value, at, rows: found.find((held) => stringEqual(held.value, status.value))?.rows,
+        })),
+        ...found.filter((held) => !colored.some((status) => stringEqual(status.value, held.value)))
+            .map((held): StatusRow => ({ value: held.value, at: undefined, rows: held.rows })),
+    ], [colored, found]);
     const colors = useMemo((): SegOption[] => COLORS.map((color) => ({ key: color, label: m.statusColor({ color }), icon: "circle", tone: color })), [m]);
     // A value it does not colour yet is coloured as it is first set, after the others.
     const write = useCallback((row: StatusRow, set: (status: DeckStatus) => DeckStatus) => {
         onChange(row.at === undefined
-            ? [...deck.statuses, set({ value: row.value, color: NEUTRAL, pulse: false })]
-            : deck.statuses.map((status, at) => (at === row.at ? set(status) : status)));
-    }, [deck.statuses, onChange]);
+            ? [...colored, set({ value: row.value, color: NEUTRAL, pulse: false })]
+            : colored.map((status, at) => (at === row.at ? set(status) : status)));
+    }, [colored, onChange]);
     const move = useCallback((at: number, to: number) => {
-        if (to < 0 || to >= deck.statuses.length) return;
-        const moved = deck.statuses.filter((_status, i) => i !== at);
-        onChange([...moved.slice(0, to), deck.statuses[at]!, ...moved.slice(to)]);
-    }, [deck.statuses, onChange]);
+        if (to < 0 || to >= colored.length) return;
+        const moved = colored.filter((_status, i) => i !== at);
+        onChange([...moved.slice(0, to), colored[at]!, ...moved.slice(to)]);
+    }, [colored, onChange]);
     if (field === undefined) return <Box as="span" css={styles.wellHelp} data-studio-deck-statuses="">{m.statusesNeedField()}</Box>;
     return (
         <Box css={styles.statuses} data-studio-deck-statuses="">
             {rows.map((row) => {
-                const status = row.at === undefined ? undefined : deck.statuses[row.at];
+                const status = row.at === undefined ? undefined : colored[row.at];
                 const onKeyDown = (event: KeyboardEvent) => {
                     if (row.at === undefined || !event.altKey) return;
                     const to = event.key === "ArrowUp" ? row.at - 1 : event.key === "ArrowDown" ? row.at + 1 : undefined;

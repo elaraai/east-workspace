@@ -30,9 +30,9 @@
  * @packageDocumentation
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import { Box, Menu as ChakraMenu } from "@chakra-ui/react";
-import { StringType, StructType, equalFor, some, type ValueTypeOf } from "@elaraai/east";
+import { StringType, StructType, equalFor, isValueOf, some, type ValueTypeOf } from "@elaraai/east";
 import { Fields } from "@elaraai/east-ui";
 import { StudioEntryType, StudioKeyType, type StudioPagesWriteType } from "@elaraai/e3-ui/internal";
 import { FieldForm, useFormatters, useKeptHistory, type EditHistory, type SnapGridEntryRef } from "@elaraai/east-ui-components";
@@ -64,6 +64,14 @@ export interface PageRow {
 const keyEqual = equalFor(StudioKeyType);
 const textEqual = equalFor(StringType);
 const pageEqual = equalFor(StudioEntryType.fields.draft);
+
+function isText(value: unknown): value is string {
+    return isValueOf(value, StringType);
+}
+
+function isTags(value: unknown): value is Tags {
+    return isValueOf(value, TagsType);
+}
 
 /** The menu's values: none of them a value of the builder's own menu. */
 const DUPLICATE = "page-duplicate";
@@ -123,7 +131,7 @@ function DeleteWords({ row, alerts, historyKey, drafts }: Pick<PageActionsOption
     });
     return (
         <>
-            <ConfirmSentence>{live === undefined ? m.deleteNeverPublished() : m.deleteLive({ version: m.version({ version: words.number(Number(live.version)) }) })}</ConfirmSentence>
+            <ConfirmSentence>{live === undefined ? m.deleteNeverPublished() : m.deleteLive({ version: m.version({ version: words.number(live.version) }) })}</ConfirmSentence>
             {also !== undefined && <ConfirmSentence>{also}</ConfirmSentence>}
             {live !== undefined && <ConfirmSentence>{m.deleteOpens()}</ConfirmSentence>}
         </>
@@ -156,18 +164,24 @@ function CopyPopover({ row, open, onOpenChange, anchor, onCopy }: CopyPopoverPro
     const [wasOpen, setWasOpen] = useState(open);
     if (open !== wasOpen) {
         setWasOpen(open);
-        if (open) {
-            latest.current = { project: row.key.project, tags: row.entry.tags };
-            setForm(latest.current);
-        }
+        if (open) setForm({ project: row.key.project, tags: row.entry.tags });
     }
+    useLayoutEffect(() => {
+        latest.current = form;
+    }, [form]);
     const specs = useMemo(() => (template
         ? Fields.specs(TemplateCopyFormType, { project: Fields.text({ label: m.pageProject() }) })
         : Fields.specs(PageCopyFormType, { project: Fields.text({ label: m.pageProject() }), tags: Fields.tags({ label: m.tags(), help: m.pageTagsHelp() }) })), [template, m]);
     const value = useMemo(() => (template ? { project: form.project } : form), [template, form]);
     const onField = useCallback((path: readonly string[], next: unknown) => {
-        latest.current = textEqual(path[0] ?? "", "project") ? { ...latest.current, project: next as string } : { ...latest.current, tags: next as Tags };
-        setForm(latest.current);
+        if (textEqual(path[0] ?? "", "project")) {
+            if (!isText(next)) return;
+            latest.current = { ...latest.current, project: next };
+            setForm(latest.current);
+        } else if (isTags(next)) {
+            latest.current = { ...latest.current, tags: next };
+            setForm(latest.current);
+        }
     }, []);
     const copy = (name: string) => {
         const project = latest.current.project.trim();
@@ -254,21 +268,26 @@ export function usePageActions({ row, pages, alerts, template, historyKey, onDup
     // that waited unsaved in the builder, which go with it, and the page's alerts, where the library was given their record.
     const drafts: Drafts = useRef<EditHistory<SnapGridEntryRef> | undefined>(undefined);
     const onDelete = useCallback(async (): Promise<string | undefined> => {
+        // Capture the page's history before the delete commits: reactive unmounting of DeleteWords clears `drafts.current`.
+        const history = drafts.current;
         const outcome = await pages.commit.patch("", east.deleteEntry(key, entry));
         if (outcome.type === "conflict") return m.deleteConflict({ title });
         const refused = east.nameWriteRefusal(outcome, title);
         if (refused.type === "some") return refused.value;
-        drafts.current?.discard();
+        history?.discard();
         let notice: LibraryNotice = { status: "success", text: m.deleted({ title }) };
         if (alerts !== undefined && !isTemplate) {
-            try {
-                const left = await alerts.commit.patch("", east.deleteAlertsOf(alerts.read(), key));
-                const why = east.nameWriteRefusal(left, title);
-                if (left.type === "conflict" || why.type === "some") {
-                    notice = { status: "error", text: m.alertsKept({ title, why: why.type === "some" ? why.value : m.deleteConflict({ title }) }) };
+            const patch = east.deleteAlertsOf(alerts.read(), key);
+            if (patch.type === "patch" && patch.value.size > 0) {
+                try {
+                    const left = await alerts.commit.patch("", patch);
+                    const why = east.nameWriteRefusal(left, title);
+                    if (left.type === "conflict" || why.type === "some") {
+                        notice = { status: "error", text: m.alertsKept({ title, why: why.type === "some" ? why.value : m.deleteConflict({ title }) }) };
+                    }
+                } catch (err) {
+                    notice = { status: "error", text: m.alertsKept({ title, why: err instanceof Error ? err.message : String(err) }) };
                 }
-            } catch (err) {
-                notice = { status: "error", text: m.alertsKept({ title, why: err instanceof Error ? err.message : String(err) }) };
             }
         }
         onDeleted(notice);

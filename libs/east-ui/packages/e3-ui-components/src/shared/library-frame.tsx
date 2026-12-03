@@ -75,7 +75,9 @@ export function LibraryStage({ shown, opened, children }: LibraryStageProps) {
     const waiting = shown !== undefined;
     const waited = useRef(waiting);
     const card = useRef(opened);
-    if (opened !== undefined) card.current = opened;
+    useEffect(() => {
+        if (opened !== undefined) card.current = opened;
+    }, [opened]);
     useEffect(() => {
         const before = waited.current;
         waited.current = waiting;
@@ -304,6 +306,8 @@ export function ConfirmPopover(props: ConfirmPopoverProps) {
     const edit = useSlotStyles("sliceEdit");
     const [busy, setBusy] = useState(false);
     const [refused, setRefused] = useState<string | undefined>(undefined);
+    const busyRef = useRef(false);
+    const genRef = useRef(0);
     // Each time it opens, it asks afresh.
     const [wasOpen, setWasOpen] = useState(open);
     if (open !== wasOpen) {
@@ -313,18 +317,33 @@ export function ConfirmPopover(props: ConfirmPopoverProps) {
             setRefused(undefined);
         }
     }
+    useEffect(() => {
+        genRef.current += 1;
+        busyRef.current = false;
+        return () => {
+            genRef.current += 1;
+            busyRef.current = false;
+        };
+    }, [open]);
     const run = async () => {
-        if (busy) return;
+        if (busyRef.current) return;
+        busyRef.current = true;
+        const gen = genRef.current;
         setBusy(true);
         setRefused(undefined);
         try {
             const why = await onConfirm();
+            if (genRef.current !== gen) return;
             if (why === undefined) onOpenChange(false);
             else setRefused(why);
         } catch (err) {
+            if (genRef.current !== gen) return;
             setRefused(err instanceof Error ? err.message : String(err));
         } finally {
-            setBusy(false);
+            if (genRef.current === gen) {
+                busyRef.current = false;
+                setBusy(false);
+            }
         }
     };
     return (
@@ -332,7 +351,7 @@ export function ConfirmPopover(props: ConfirmPopoverProps) {
             {...hangs}
             open={open}
             // While the write runs it stays: nothing closes it under its own verb.
-            onOpenChange={(next) => { if (next || !busy) onOpenChange(next); }}
+            onOpenChange={(next) => { if (next || (!busy && !busyRef.current)) onOpenChange(next); }}
             label={head}
             headClose={false}
             footActions={

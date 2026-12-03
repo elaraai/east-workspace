@@ -193,6 +193,23 @@ describe("<Studio.Builder> — combo series well & SeriesMenu (#1873)", () => {
         expect(s.high).toEqual(some(vis.sum("units")));
     });
 
+    test("keeps a band's High value in sync when its aggregate changes", async () => {
+        const { container } = await mountCombo();
+        await select(container, "c-combo");
+        const pill0 = () => pills(container)[0]!;
+        await pressOn(pill0().querySelector("[data-pill-open]")!);
+        const menu = () => document.querySelector<HTMLElement>("[data-pill-menu=value]")!;
+        await pressOn(within(menu().querySelector<HTMLElement>('[data-seg-strip="mark"]')!).getByRole("button", { name: "Band" }));
+        await pressOn(menu().querySelector("[data-series-high]")!);
+        await pressOn(screen.getByRole("option", { name: "Units" }));
+        // Switch the series' aggregate from Sum to Average; High must update to Average too.
+        await pressOn(menu().querySelector<HTMLElement>('[data-aggregate="mean"]')!);
+        await press("Save");
+        const saved = await savedComboView("c-combo");
+        expect(saved.series[0]!.value).toEqual(vis.mean("revenue"));
+        expect(saved.series[0]!.high).toEqual(some(vis.mean("units")));
+    });
+
     test("splits a series by a closed-set variant (offering every case) and by a text field (lazily from the source summary), editing per-value styles with inheritance and Undo", async () => {
         const { container, was } = await mountCombo();
         await select(container, "c-status");

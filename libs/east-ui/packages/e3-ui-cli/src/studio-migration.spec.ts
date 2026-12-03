@@ -54,23 +54,31 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import e3 from '@elaraai/e3';
 import {
-    DictType, Expr, SortedMap, SortedSet, StringType, compareFor, equalFor, none, some, variant,
+    DictType, Expr, SortedMap, SortedSet, StringType, compareFor, equalFor, isValueOf, none, some, variant,
     type EastType, type ValueTypeOf,
 } from '@elaraai/east';
 import { Studio } from '@elaraai/e3-ui';
+import { StudioEntryV2Type } from '@elaraai/e3-ui/internal';
 import { assertRefused, assertRefusedWithoutStep, recordDeploy } from './testing/record-deploy.js';
 
 const enabled = process.env['E3_UI_INTEGRATION'] === '1';
 
 type Key = ValueTypeOf<typeof Studio.Types.Key>;
 type Pages = ValueTypeOf<typeof Studio.Types.Pages>;
+type EntryV2 = ValueTypeOf<typeof StudioEntryV2Type>;
+
+function secondInput(fn: Expr<EastType>): EastType {
+    const type = Expr.type(fn);
+    if (type.type !== 'Function' || type.inputs.length < 2) throw new Error('expected a 2-argument migration function');
+    return type.inputs[1]!;
+}
 
 /** One entry of the pages record as it was stored before a placement held content: the type the first step takes. */
-const EntryBefore = (Expr.type(Studio.migrations.cellContent) as { inputs: readonly EastType[] }).inputs[1]!;
+const EntryBefore = secondInput(Studio.migrations.cellContent);
 /** One entry as it was stored once a placement held content, before an entry held its fields: the type the second step takes. */
-const EntryContent = (Expr.type(Studio.migrations.entryFields) as { inputs: readonly EastType[] }).inputs[1]!;
+const EntryContent = secondInput(Studio.migrations.entryFields);
 /** One entry as it was stored once it held its fields, before it said whether it is published: the type the third step takes. */
-const EntryFields = (Expr.type(Studio.migrations.entryPublished) as { inputs: readonly EastType[] }).inputs[1]!;
+const EntryFields = secondInput(Studio.migrations.entryPublished);
 /** The pages record's type under each. */
 const PagesBefore = DictType(Studio.Types.Key, EntryBefore);
 const PagesContent = DictType(Studio.Types.Key, EntryContent);
@@ -79,6 +87,13 @@ const PagesFields = DictType(Studio.Types.Key, EntryFields);
 const keys = compareFor(Studio.Types.Key);
 const samePages = equalFor(Studio.Types.Pages);
 const pagesPath = [variant('field', 'records'), variant('field', 'pages')];
+
+/** Reads the migrated pages record and verifies its runtime shape against `Studio.Types.Pages`. */
+async function readPages(suite: ReturnType<typeof recordDeploy>): Promise<Pages> {
+    const raw = await suite.read(pagesPath);
+    assert.ok(isValueOf(raw, Studio.Types.Pages), 'expected a Studio.Types.Pages Dict');
+    return raw as Pages;
+}
 
 const OVERVIEW: Key = { project: 'ops', page: 'overview' };
 const DETAIL: Key = { project: 'ops', page: 'detail' };
@@ -100,7 +115,7 @@ type Held = readonly (readonly [string, string, bigint, string | null, string])[
 /** A layout's placements as they were first stored: each a component's key. */
 const cellsBefore = (cells: Held) => cells.map(([key, row, span, title, component]) => ({ ...placed(key, row, span, title), component }));
 /** The same placements, each its content. */
-const cellsAfter = (cells: Held) => cells.map(([key, row, span, title, component]) => ({ ...placed(key, row, span, title), content: Studio.visual.component(component) }));
+const cellsAfter = (cells: Held) => cells.map(([key, row, span, title, component]) => ({ ...placed(key, row, span, title), content: variant('component', component) }));
 
 /** The record a workspace first held: a page published as v3 and edited since, a page never published, and a template. */
 const SEED = new SortedMap<Key, unknown>([
@@ -126,7 +141,7 @@ const SEED_CONTENT = new SortedMap<Key, unknown>([
 const noTags = () => new SortedSet<string>([], compareFor(StringType));
 
 /** The same record once an entry held its fields: each what it is, under its key's project and its layout's title, with no tags. */
-const SEED_FIELDS = new SortedMap<Key, unknown>([
+const SEED_FIELDS = new SortedMap<Key, EntryV2>([
     [OVERVIEW, {
         kind: variant('page', null), project: 'ops', title: 'Overview', tags: noTags(),
         draft: { title: 'Overview', cells: cellsAfter(HELD.overview), filters: [] },
@@ -237,12 +252,12 @@ describe('the Studio\'s pages record through a deploy, from the form whose place
         assert.deepEqual((await suite.history('pages')).slice(0, 4),
             ['$reindex', '$migrate:entry_published', '$migrate:entry_fields', '$migrate:cell_content']);
 
-        const carried = await suite.read(pagesPath) as Pages;
+        const carried = await readPages(suite);
         assert.ok(samePages(carried, CARRIED), 'every placement holds its component as content, and every entry what it is, its project, its title and no tags: a page its draft and its live version, the template its layout as its draft — the page with a live version published, the others not');
 
         // The steps are applied once: the next deploy of the release keeps the record.
         assert.deepEqual((await suite.deploy(withSteps('2.0.2'))).map((plan) => plan.action.type), ['keep']);
-        assert.ok(samePages(await suite.read(pagesPath) as Pages, CARRIED));
+        assert.ok(samePages(await readPages(suite), CARRIED));
     });
 
     it('M2: the record at the new type without its steps is refused, naming what changed, and the workspace keeps what it held', async () => {
@@ -258,7 +273,7 @@ describe('the Studio\'s pages record through a deploy, from the form whose place
         const plans = await suite.deploy(withSteps('2.0.0'));
         assert.deepEqual(plans, [{ record: 'records/pages', action: variant('migrate', { steps: ['entry_fields', 'entry_published'] }) }]);
         assert.deepEqual((await suite.history('pages')).slice(0, 3), ['$reindex', '$migrate:entry_published', '$migrate:entry_fields']);
-        assert.ok(samePages(await suite.read(pagesPath) as Pages, CARRIED), 'each entry holds what it is, its project, its title, no tags and whether it is published, its layouts as they were');
+        assert.ok(samePages(await readPages(suite), CARRIED), 'each entry holds what it is, its project, its title, no tags and whether it is published, its layouts as they were');
 
         // The indexes, each led by what an entry is, are built over the carried entries: each by its name, whether an
         // entry may stand under several of its keys, and whether the record holds it built.
@@ -281,7 +296,7 @@ describe('the Studio\'s pages record through a deploy, from a record that never 
         const plans = await suite.deploy(withEntrySteps('2.0.0'));
         assert.deepEqual(plans, [{ record: 'records/pages', action: variant('migrate', { steps: ['entry_fields', 'entry_published'] }) }]);
         assert.deepEqual((await suite.history('pages')).slice(0, 2), ['$migrate:entry_published', '$migrate:entry_fields']);
-        assert.ok(samePages(await suite.read(pagesPath) as Pages, CARRIED), 'each entry holds what it is, its project, its title, no tags and whether it is published, its layouts as they were');
+        assert.ok(samePages(await readPages(suite), CARRIED), 'each entry holds what it is, its project, its title, no tags and whether it is published, its layouts as they were');
 
         // The steps are applied once: the next deploy of the release keeps the record.
         assert.deepEqual((await suite.deploy(withEntrySteps('2.0.2'))).map((plan) => plan.action.type), ['keep']);
@@ -302,7 +317,7 @@ describe('the Studio\'s pages record through a deploy, from the form whose entri
         const plans = await suite.deploy(withSteps('2.0.0'));
         assert.deepEqual(plans, [{ record: 'records/pages', action: variant('migrate', { steps: ['entry_published'] }) }]);
         assert.deepEqual((await suite.history('pages')).slice(0, 2), ['$reindex', '$migrate:entry_published']);
-        const carried = await suite.read(pagesPath) as Pages;
+        const carried = await readPages(suite);
         assert.ok(samePages(carried, CARRIED), 'each entry as it was, saying whether it is published');
         assert.deepEqual([OVERVIEW, DETAIL, STARTER].map((key) => carried.get(key)?.published), [true, false, false]);
 
@@ -319,6 +334,6 @@ describe('the Studio\'s pages record through a deploy, from a record that listed
         const plans = await suite.deploy(withEntrySteps('2.0.0'));
         assert.deepEqual(plans, [{ record: 'records/pages', action: variant('migrate', { steps: ['entry_published'] }) }]);
         assert.deepEqual((await suite.history('pages')).slice(0, 1), ['$migrate:entry_published']);
-        assert.ok(samePages(await suite.read(pagesPath) as Pages, CARRIED), 'each entry as it was, saying whether it is published');
+        assert.ok(samePages(await readPages(suite), CARRIED), 'each entry as it was, saying whether it is published');
     });
 });

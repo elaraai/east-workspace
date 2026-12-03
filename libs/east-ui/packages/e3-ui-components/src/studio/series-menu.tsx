@@ -29,7 +29,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Box, chakra, useSlotRecipe, type SystemStyleObject } from "@chakra-ui/react";
+import { Box, chakra } from "@chakra-ui/react";
 import {
     BooleanType, SortedSet, StringType, StructType, compareFor, equalFor, isValueOf, some, variant,
     type EastType, type ValueTypeOf,
@@ -38,10 +38,10 @@ import { Fields, type FieldSpecValue } from "@elaraai/east-ui/internal";
 import {
     EMPTY_SERIES_STYLE, SERIES_COLOR_TOKENS, StudioSeriesStyleFormType,
     bandHighValue, editedSeriesStyle, pillFields, seriesStyleFields, seriesStyleForm, withSeriesSplit, withSplitValueStyle,
-    type StudioColorChoice, type StudioSeries, type StudioSeriesMarkLiteral, type StudioSeriesSplitType, type StudioSeriesStyle, type StudioStyleField,
+    type StudioColorChoice, type StudioSeries, type StudioSeriesMarkLiteral, type StudioSeriesSplitType, type StudioSeriesStyle,
 } from "@elaraai/e3-ui/internal";
 import { FieldForm } from "@elaraai/east-ui-components";
-import type { ChooserSection } from "@elaraai/east-ui-components/internal";
+import { useSlotStyles, type ChooserSection } from "@elaraai/east-ui-components/internal";
 
 import { useQueryCall, useQuerySummaries } from "../query/hooks.js";
 import { summaryAt, summaryHashes, type Summary } from "../query/model/summaries.js";
@@ -55,8 +55,6 @@ import { ValueMenu, type PillValue } from "./pill-menus.js";
 import { SegStrip, Tip, segControls, type SegOption } from "./seg.js";
 import { fieldLabel, type VisualSource } from "./visual/values.js";
 
-type Styles = Record<string, SystemStyleObject>;
-
 /** A combo chart's series, decoded. */
 export type PillSeries = StudioSeries;
 /** A series' split, decoded. */
@@ -64,6 +62,11 @@ type SeriesSplit = ValueTypeOf<StudioSeriesSplitType>;
 
 const stringEqual = equalFor(StringType);
 const stringCompare = compareFor(StringType);
+
+/** Whether an East value is a Boolean — `isValueOf`, which TypeScript then narrows by. */
+function isBoolean(value: unknown): value is boolean {
+    return isValueOf(value, BooleanType);
+}
 
 /** The six marks offered in Draw as, in order, each with its Font Awesome solid icon. */
 const MARKS: readonly { readonly key: StudioSeriesMarkLiteral; readonly icon: string }[] = [
@@ -101,7 +104,7 @@ export interface SeriesMenuProps {
  * @returns The menu's body
  */
 export function SeriesMenu({ series, source, onChange }: SeriesMenuProps) {
-    const styles = useSlotRecipe({ key: "studioInspector" })() as Styles;
+    const styles = useSlotStyles("studioInspector");
     const m = useStudioMessages();
 
     const markOptions = useMemo((): SegOption[] => MARKS.map((entry) => ({
@@ -119,7 +122,7 @@ export function SeriesMenu({ series, source, onChange }: SeriesMenuProps) {
     );
     const legendValue = useMemo(() => ({ legend: series.legend }), [series.legend]);
     const onLegend = useCallback((_path: readonly string[], next: unknown) => {
-        if (!isValueOf(next, BooleanType) || typeof next !== "boolean") return m.cannotSet({ label: m.seriesInLegend() });
+        if (!isBoolean(next)) return m.cannotSet({ label: m.seriesInLegend() });
         onChange({ ...series, legend: next });
         return undefined;
     }, [series, onChange, m]);
@@ -201,7 +204,11 @@ export function SeriesMenu({ series, source, onChange }: SeriesMenuProps) {
 
     return (
         <ValueMenu value={series.value} source={source} before={before} after={after}
-            onChange={(value: PillValue) => onChange({ ...series, value })} />
+            onChange={(value: PillValue) => onChange({
+                ...series,
+                value,
+                ...(series.high.type === "some" && highField !== undefined ? { high: some(bandHighValue(value, highField)) } : {}),
+            })} />
     );
 }
 
@@ -269,8 +276,8 @@ function StyleForm({ mark, style, inherited, onChange }: StyleFormProps) {
     }, [form, inherited]);
 
     const onForm = useCallback((path: readonly string[], next: unknown) => {
-        const name = path[0] as StudioStyleField | undefined;
-        if (name === undefined || !allowed.some((field) => stringEqual(field, name))) return undefined;
+        const name = path[0] === undefined ? undefined : allowed.find((field) => stringEqual(field, path[0]!));
+        if (name === undefined) return undefined;
         const result = editedSeriesStyle(style, name, next, inherited);
         if ("refused" in result) {
             if (result.refused === "range" && (name === "width" || name === "opacity" || name === "size" || name === "fill")) {
@@ -291,7 +298,7 @@ function StyleForm({ mark, style, inherited, onChange }: StyleFormProps) {
 
 /** Colour swatch strip: Auto / As the series, the five series tokens, and any seeded custom colour. */
 function ColorSwatches({ choice, inherited, onPick }: { choice: StudioColorChoice; inherited: boolean; onPick: (choice: StudioColorChoice) => void }) {
-    const styles = useSlotRecipe({ key: "studioInspector" })() as Styles;
+    const styles = useSlotStyles("studioInspector");
     const m = useStudioMessages();
     const autoOn = choice.type === "auto";
     return (
@@ -331,7 +338,7 @@ function SplitValueStyles({ series, split, source, onChange }: {
     source: VisualSource;
     onChange: (series: PillSeries) => void;
 }) {
-    const styles = useSlotRecipe({ key: "studioInspector" })() as Styles;
+    const styles = useSlotStyles("studioInspector");
     const m = useStudioMessages();
     const [picked, setPicked] = useState<string | undefined>(undefined);
 
@@ -347,22 +354,25 @@ function SplitValueStyles({ series, split, source, onChange }: {
     // Any other text field lazily reads top values from the source's summary.
     const root = useVisualRoot();
     const call = useQueryCall();
-    const summaries = useQuerySummaries(root ?? "", call);
+    const { cache, hashes } = useQuerySummaries(root ?? "", call);
     const request = useMemo(
         () => (closedCases !== undefined || root === undefined ? undefined : summaryAt({ source: source.binding.name, steps: [] }, 0, root.type)),
         [closedCases, root, source.binding.name],
     );
-    const [fetched, setFetched] = useState<Summary | undefined>(undefined);
-    const cached = request === undefined ? undefined : summaries.cache.get(request, summaryHashes(request, summaries.hashes));
-    const summary = cached ?? fetched;
+    const [fetched, setFetched] = useState<{ readonly request: typeof request; readonly summary: Summary } | undefined>(undefined);
+    const cached = request === undefined ? undefined : cache.get(request, summaryHashes(request, hashes));
+    const summary = cached ?? (fetched !== undefined && Object.is(fetched.request, request) ? fetched.summary : undefined);
     useEffect(() => {
         if (request === undefined || cached !== undefined) return undefined;
         const controller = new AbortController();
-        void summaries.cache.ensure(request, summaryHashes(request, summaries.hashes), controller.signal).then((result) => {
-            if (!controller.signal.aborted && result !== undefined) setFetched(result);
-        });
+        void cache.ensure(request, summaryHashes(request, hashes), controller.signal).then(
+            (result) => {
+                if (!controller.signal.aborted && result !== undefined) setFetched({ request, summary: result });
+            },
+            () => {},
+        );
         return () => controller.abort();
-    }, [request, cached, summaries]);
+    }, [request, cached, cache, hashes]);
 
     const summaryValues = useMemo(() => {
         if (summary === undefined) return [];

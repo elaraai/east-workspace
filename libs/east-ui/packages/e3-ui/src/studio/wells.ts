@@ -164,7 +164,7 @@ function measureFields(measure: StudioValue["measure"]): string[] {
 
 /**
  * The fields a pill reads: a value's measure's — a ratio's two, a count's
- * none — a series' value's, its high's and the field it is split by, a
+ * none — a series' value's, a band's high's and the field it is split by, a
  * group's or a field's own, and none of an empty one.
  *
  * @param pill - The pill
@@ -176,8 +176,8 @@ export function pillFields(pill: StudioPill): string[] {
         case "series": {
             const fields = [
                 ...measureFields(pill.value.value.measure),
-                ...(pill.value.high.type === "some" ? measureFields(pill.value.high.value.measure) : []),
-                ...(pill.value.split.type === "some" ? [pill.value.split.value.field] : []),
+                ...(pill.value.mark.type === "band" && pill.value.high.type === "some" ? measureFields(pill.value.high.value.measure) : []),
+                ...(pill.value.split.type === "some" && pill.value.split.value.field !== "" ? [pill.value.split.value.field] : []),
             ];
             const once: string[] = [];
             for (const field of fields) if (!once.includes(field)) once.push(field);

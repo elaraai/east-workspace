@@ -222,7 +222,7 @@ export const snapGridMessages: SnapGridMessages = {
     phoneSpanLabel: () => "Column span",
     phoneNarrower: () => "Decrease span",
     phoneWider: () => "Increase span",
-    phoneColumns: ({ first, last, free, freeCount, row }) => `Columns ${first}–${last} of 12 · ${free === 0 ? `row ${row} is full` : `${freeCount} free in row ${row}`}`,
+    phoneColumns: ({ first, last, free, freeCount, row }) => `Columns ${first}–${last} of 12 · ${free <= 0 ? `row ${row} is full` : `${freeCount} free in row ${row}`}`,
     phoneNewRow: () => "New row",
     phoneInto: ({ row, narrows }) => (narrows === undefined ? `Into row ${row}` : `Into row ${row} · narrows to ${narrows}`),
     phoneMoving: ({ label }) => `Moving · ${label}`,

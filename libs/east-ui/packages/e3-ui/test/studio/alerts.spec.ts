@@ -204,6 +204,7 @@ describe("deleteAlertsOf (#1895)", () => {
 
     test("a page with no alert gives a patch of no change", () => {
         const patch = deleteAlertsOf(ALERTS, { project: "Sales desk", page: "Region orders" });
+        assert.equal(patch.type, "unchanged");
         assert.ok(sameAlerts(applyAlerts(ALERTS, patch), ALERTS));
     });
 

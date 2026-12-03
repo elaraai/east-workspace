@@ -23,7 +23,7 @@
  */
 
 import type { KeyboardEvent, MouseEvent } from "react";
-import { Box, useSlotRecipe, type SystemStyleObject } from "@chakra-ui/react";
+import { Box, chakra, type SystemStyleObject } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { findIconDefinition, type IconName } from "@fortawesome/fontawesome-svg-core";
 import { faChevronDown, faChevronRight } from "@fortawesome/free-solid-svg-icons";
@@ -33,6 +33,7 @@ import { getSomeorUndefined } from "../../utils";
 import { EastChakraComponent } from "../../component";
 import { tickFormatter } from "../../charts/spec/tick-format.js";
 import { useFormatters, type Formatters } from "../../format/index.js";
+import { useSlotStyles } from "../../theme/slot-styles.js";
 
 /** A Deck item, decoded: one card. */
 export type DeckItemValue = ValueTypeOf<typeof Deck.Types.Item>;
@@ -212,7 +213,7 @@ export function DeckCard({ item, st, styles, libStyles, attrs, storageKey }: Dec
     const words = useFormatters();
     const face = getSomeorUndefined(item.face);
     const fill = getSomeorUndefined(item.fill);
-    const fillPct = fill !== undefined && fill.max > 0
+    const fillPct = fill !== undefined && Number.isFinite(fill.value) && Number.isFinite(fill.max) && fill.max > 0
         ? Math.min(100, Math.max(0, (fill.value / fill.max) * 100))
         : 0;
 
@@ -255,7 +256,9 @@ export function DeckCard({ item, st, styles, libStyles, attrs, storageKey }: Dec
                 {item.facts.map((fact, i) => {
                     const v = fact.value;
                     if (v.type === "meter") {
-                        const pct = v.value.max > 0 ? Math.min(100, Math.max(0, (v.value.value / v.value.max) * 100)) : 0;
+                        const pct = Number.isFinite(v.value.value) && Number.isFinite(v.value.max) && v.value.max > 0
+                            ? Math.min(100, Math.max(0, (v.value.value / v.value.max) * 100))
+                            : 0;
                         const text = getSomeorUndefined(v.value.text);
                         return (
                             <Box key={i} css={libStyles.meter}>
@@ -349,21 +352,21 @@ export interface DeckCardsProps {
  * @returns The deck's body
  */
 export function DeckCards({ groups, statuses, layout, minCardWidth, scrollable, collapsed, onToggle, cardAttrs, storageKey }: DeckCardsProps) {
-    const styles = useSlotRecipe({ key: "deck" })() as DeckSlotStyles;
-    const libStyles = useSlotRecipe({ key: "library" })() as DeckSlotStyles;
+    const styles = useSlotStyles("deck");
+    const libStyles = useSlotStyles("library");
     const words = useFormatters();
     return (
         <Box css={styles.body} data-scrollable={scrollable ? "" : undefined} data-deck-cards="">
             {groups.map(group => {
-                const folded = collapsed.includes(group.key);
+                const folded = group.key !== "" && collapsed.includes(group.key);
                 // A group head picks up the registry's swatch and hint where it is a status's.
                 const groupSt = resolveStatus(statuses, group.status);
                 const summary = group.summary ?? groupSt?.hint;
                 return (
                     <Box key={group.key || "∅"} css={styles.group} data-deck-group={group.key}>
                         {group.key !== "" && (
-                            <Box
-                                as="button"
+                            <chakra.button
+                                type="button"
                                 css={styles.groupHead}
                                 aria-expanded={!folded}
                                 onClick={() => onToggle(group.key)}
@@ -377,7 +380,7 @@ export function DeckCards({ groups, statuses, layout, minCardWidth, scrollable, 
                                 <Box as="span" css={styles.groupLabel}>{groupSt?.label ?? group.label}</Box>
                                 <Box as="span" css={styles.groupCount}>{words.number(group.items.length)}</Box>
                                 {summary !== undefined && <Box as="span" css={styles.groupSummary}>{summary}</Box>}
-                            </Box>
+                            </chakra.button>
                         )}
                         {!folded && (
                             <Box

@@ -208,6 +208,8 @@ export const inspectorSelection = East.function(
         const last = $.let(reachMap.get(cell.key));
         const reach = $.let(last.subtract(row).add(1n));
         const most = $.let(12n);
+        const fullSpan = $.const(12n, IntegerType);
+        const reachCap = $.const(10n, IntegerType);
         const r = $.let(row);
         $.while(r.lessEqual(last), ($2) => {
             const others = $2.let(0n);
@@ -224,17 +226,20 @@ export const inspectorSelection = East.function(
                     });
                 });
             });
-            const avail = $2.let(East.value(12n).subtract(others));
+            const avail = $2.let(fullSpan.subtract(others));
             $2.if(avail.less(most), ($3) => {
                 $3.assign(most, avail);
             });
             $2.if(last.greater(row), ($3) => {
-                const reachAvail = $3.let(East.value(10n).subtract(otherReaching));
+                const reachAvail = $3.let(reachCap.subtract(otherReaching));
                 $3.if(reachAvail.less(most), ($4) => {
                     $4.assign(most, reachAvail);
                 });
             });
             $2.assign(r, r.add(1n));
+        });
+        $.if(most.less(2n), ($2) => {
+            $2.assign(most, 2n);
         });
         const withoutSelf = $.let(cells.map((_$2, c) => c.key.equal(cell.key).ifElse(
             () => ({

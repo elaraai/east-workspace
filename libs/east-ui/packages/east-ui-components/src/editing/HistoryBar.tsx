@@ -416,8 +416,9 @@ function MoreControl({ choice, held, words, styles, discardOff, locked, onDiscar
  * @returns The bar
  */
 export function HistoryBar<W>(props: HistoryBarProps<W>) {
-    // Where its builder keeps a choice of an automatic Save, the bar binds one to the page while it is mounted.
-    const choice = autosaveChoiceOf(props.session);
+    // Where its builder keeps a choice of an automatic Save, the bar binds one to the page while it is mounted;
+    // a session with nowhere to save (`saves: false`) never autosaves and never draws the phone More menu for it.
+    const choice = props.saves === false ? undefined : autosaveChoiceOf(props.session);
     return choice === undefined ? <Bar {...props} autosave={undefined} /> : <AutosavingBar {...props} choice={choice} />;
 }
 

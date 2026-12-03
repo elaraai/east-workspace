@@ -126,4 +126,24 @@ describe("deckModel", () => {
         // A card with no status, no caption and no fill draws none of them.
         expect(cardsOf(model)[0]).toEqual({ title: "Northwind", caption: undefined, status: undefined, metrics: [["Revenue", "130.00 AUD"]], fill: undefined });
     });
+
+    it("caps shown at the cards actually held when top exceeds a cut answer, and ignores non-finite fill values", async () => {
+        const content = v.of("orders", v.deck({ item: v.group("customer", { top: 5n }), values: [], fill: v.sum("revenue") }));
+        const { asks, answers } = await answered(content);
+        const first = answers[0]!;
+        if (first.kind !== "answered") throw new Error("expected answered");
+        // Simulate a cut answer (of = 10, held = 3 < top = 5) with a NaN fill on the first row.
+        const mutated = {
+            ...first,
+            groups: 10,
+            rows: first.rows.map((row, idx) => (idx === 0 ? { ...row, v0: Number.NaN } : row)),
+        };
+        const model = deckModel(deckOf(content), asks, [mutated], LISTED_ORDERS, words, m)!;
+        expect(model.shown).toEqual({ shown: 3, of: 10 });
+        expect(cardsOf(model).map((card) => [card.title, card.fill])).toEqual([
+            ["Harbour", [0, 130, "no data"]],
+            ["Northwind", [130, 130, "130.00"]],
+            ["Summit", [90, 130, "90.00"]],
+        ]);
+    });
 });

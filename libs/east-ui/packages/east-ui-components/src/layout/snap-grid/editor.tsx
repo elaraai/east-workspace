@@ -466,7 +466,8 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
         // Past its row's bottom, where the canvas edits a reach, the drag reaches the rows below (#1868).
         const own = rowsRef.current.findIndex((r) => r.key === tile.row);
         const reachedAtPress = (reachOf(tilesRef.current).get(key) ?? own) > own;
-        const rowsAt = (): { keys: string[]; bottoms: (number | undefined)[]; heights: (number | undefined)[] } => {
+        // Snapshot row geometry once on pointerdown so live preview layout shifts never oscillate the target row.
+        const snapRows = ((): { keys: string[]; bottoms: (number | undefined)[]; heights: (number | undefined)[] } => {
             const keys = rowsRef.current.map((r) => r.key);
             const bottoms: (number | undefined)[] = keys.map(() => undefined);
             const heights: (number | undefined)[] = keys.map(() => undefined);
@@ -477,15 +478,14 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
                 heights[r] = el.offsetHeight;
             }
             return { keys, bottoms, heights };
-        };
+        })();
         let last: ResizePreview | undefined;
         const at = (ev: PointerEvent): ResizePreview => {
             const next: ResizePreview = { key, row: tile.row };
             if (kind !== "height") next.span = heldSpan(tilesRef.current, key, spanAt(ev.clientX, left, rowBox.width, gap));
             if (kind === "span") return next;
             if (reaches && own >= 0) {
-                const rows = rowsAt();
-                const target = reachAt(rows.bottoms, own, ev.clientY, REACH_PAST * scaleY);
+                const target = reachAt(snapRows.bottoms, own, ev.clientY, REACH_PAST * scaleY);
                 if (target !== undefined) {
                     // Reaching: an already-reaching tile adjusts across every row with room (`heldReach`); a plain tile only
                     // switches from height resize into reaching when the row below has free columns for its span (`dragReach`).
@@ -494,9 +494,13 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
                         : tilesRef.current;
                     const held = (reachedAtPress ? heldReach : dragReach)(candidate, key, target);
                     if (held > own) {
-                        next.through = rows.keys[held]!;
-                        next.guide = rows.heights[held];
-                        next.guideRow = rows.keys[held];
+                        next.through = snapRows.keys[held]!;
+                        if (kind === "both" && next.span !== undefined) {
+                            const withThrough = tilesRef.current.map((t) => (t.key === key ? { ...t, through: next.through ?? undefined } : t));
+                            next.span = heldSpan(withThrough, key, next.span);
+                        }
+                        next.guide = snapRows.heights[held];
+                        next.guideRow = snapRows.keys[held];
                         return next;
                     }
                 }
@@ -524,8 +528,10 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
                 if (last.span !== undefined) resize(key, last.span);
             } else if (last.through !== undefined) {
                 reach(key, last.through, kind === "both" ? last.span : undefined, last.through === null ? last.height ?? null : undefined);
-            } else {
+            } else if (heights) {
                 height(key, last.height ?? null, kind === "both" ? last.span : undefined);
+            } else if (kind === "both" && last.span !== undefined) {
+                resize(key, last.span);
             }
         };
         dropResize.current?.();
@@ -724,6 +730,7 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
                 if (tile === undefined || stacked) return;
                 e.preventDefault();
                 const span = heldSpan(tiles, tile.key, tile.span + (e.key === "]" ? 1 : -1));
+                if (e.key === "]" ? span <= tile.span : span >= tile.span) return;
                 if (resize(tile.key, span)) announce(m.announceSpan({ label: tile.label, span: words.number(span) }));
                 return;
             }

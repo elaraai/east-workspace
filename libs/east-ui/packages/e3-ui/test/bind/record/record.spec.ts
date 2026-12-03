@@ -441,6 +441,17 @@ describe("Record.onApply over one entry read by key", () => {
             return Record.toDraft(record, { ...options, current: read });
         });
         assert.ok(isTypeEqual(draft, FunctionType([CellBatch], RecordToDraftResultType)));
+        // A bare TS lambda coerces against the expected `() -> Option(entry)` type in both onApply and toDraft.
+        const bareOnApply = typeOf($ => {
+            const record = $.let(Record.bind(pages));
+            return Record.onApply(record, { ...options, current: (_$) => none });
+        });
+        assert.ok(isSaveOver(bareOnApply, CellBatch));
+        const bareToDraft = typeOf($ => {
+            const record = $.let(Record.bind(pages));
+            return Record.toDraft(record, { ...options, current: (_$) => none });
+        });
+        assert.ok(isTypeEqual(bareToDraft, FunctionType([CellBatch], RecordToDraftResultType)));
         assert.throws(() => typeOf($ => {
             const record = $.let(Record.bind(pages));
             return Record.onApply(record, { ...options, current: East.function([], Page, (_$) => ({ title: "", cells: [] })) as never });

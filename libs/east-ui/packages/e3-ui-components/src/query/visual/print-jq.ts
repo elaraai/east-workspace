@@ -398,7 +398,7 @@ function windowCondition(range: string, window: PrintWindow): JqNode {
  */
 export function periodsRows(
     source: PrintSource, periods: ReadonlyMap<VisualPeriod, readonly ValueAsk[]>, rowsOfPeriod: (period: VisualPeriod) => PeriodRows,
-): { readonly rows: string[]; readonly values: ValueAsk[]; readonly period: VisualPeriod; readonly readsNow: boolean } {
+): { readonly rows: string[]; readonly values: ValueAsk[]; readonly period: VisualPeriod; readonly readsNow: boolean; readonly extraPeriod?: string | undefined } {
     const all = [...periods.values()].flat().sort((a, b) => a.index - b.index);
     if (periods.size <= 1) {
         // One period: its rows, narrowed as they are.
@@ -417,7 +417,8 @@ export function periodsRows(
     const rows = rowsOf(source, [chain(narrowed.map((held) => held.condition), "or")], undefined, readsNow);
     const conditionOf = new Map(narrowed.map((held) => [held.at, printJq(held.condition).text]));
     const values = [...periods].flatMap(([at, asks]) => asks.map((ask) => ({ ...ask, period: conditionOf.get(at) }))).sort((a, b) => a.index - b.index);
-    return { rows, values, period: "current", readsNow };
+    const extraPeriod = conditionOf.get("current") ?? conditionOf.get(narrowed[0]!.at);
+    return { rows, values, period: "current", readsNow, extraPeriod };
 }
 
 /**
@@ -444,8 +445,15 @@ export function unbucketed(source: PrintSource, groups: readonly PrintGroup[]): 
  * @param read - How it is read
  * @returns The jq
  */
-function extraOf(source: PrintSource, path: string, read: ExtraRead): string {
+function extraOf(source: PrintSource, path: string, read: ExtraRead, scoped: boolean): string {
     const field = fieldRead(source, path);
+    if (scoped) {
+        switch (read) {
+            case "first": return `($e | (.[0] // error("empty")) | ${field})`;
+            case "latest": return source.range === undefined ? `($e | map(${field}) | unique)` : `($e | max_by(${fieldRead(source, source.range)}) | ${field})`;
+            case "values": return `($e | map(${field}) | unique)`;
+        }
+    }
     switch (read) {
         case "first": return `$f${field}`;
         case "latest": return source.range === undefined ? `(map(${field}) | unique)` : `(max_by(${fieldRead(source, source.range)}) | ${field})`;
@@ -462,16 +470,19 @@ function extraOf(source: PrintSource, path: string, read: ExtraRead): string {
  * @param extras - Each extra's name, the field it reads and how ({@link extraOf}): its first row's unless it says
  * @param values - The values
  * @param keys - What its keys are: a date bucket's period number, which a renderer orders and labels by ({@link keyOf}); or its first instant, a value of its own ({@link keyValueOf})
+ * @param extraPeriod - In a program over several periods, the jq condition scoping extras to the primary period (falling back to the group's rows when empty)
  * @returns The stage
  */
 export function groupRow(
-    source: PrintSource, groups: readonly PrintGroup[], extras: readonly ViewExtra[], values: readonly ValueAsk[], keys: "keys" | "values" = "keys",
+    source: PrintSource, groups: readonly PrintGroup[], extras: readonly ViewExtra[], values: readonly ValueAsk[], keys: "keys" | "values" = "keys", extraPeriod?: string,
 ): string {
     const key = keys === "keys" ? keyOf : keyValueOf;
     const firstRow = groups.map((group, i) => `g${i}: ($f | ${key(source, group)})`);
-    const extraParts = extras.map(([name, path, read]) => `${name}: ${extraOf(source, path, read ?? "first")}`);
+    const scoped = extraPeriod !== undefined && extras.length > 0;
+    const extraParts = extras.map(([name, path, read]) => `${name}: ${extraOf(source, path, read ?? "first", scoped)}`);
     const parts = [...firstRow, ...extraParts, ...values.flatMap((ask) => valueParts(source, ask)), "n: length"];
-    return `map((.[0] // error("empty")) as $f | {${parts.join(", ")}})`;
+    const extraLead = scoped ? `(map(select(${extraPeriod})) as $p | if ($p | length) > 0 then $p else . end) as $e | ` : "";
+    return `map((.[0] // error("empty")) as $f | ${extraLead}{${parts.join(", ")}})`;
 }
 
 /**
@@ -485,13 +496,14 @@ export function groupRow(
  * @param extras - Each extra's name, the field it reads and how
  * @param values - The values
  * @param keys - What each group's keys are in its row ({@link groupRow})
+ * @param extraPeriod - In a program over several periods, the jq condition scoping extras to the primary period
  * @returns The stages
  */
 export function groupStages(
-    source: PrintSource, groups: readonly PrintGroup[], extras: readonly ViewExtra[], values: readonly ValueAsk[], keys: "keys" | "values" = "keys",
+    source: PrintSource, groups: readonly PrintGroup[], extras: readonly ViewExtra[], values: readonly ValueAsk[], keys: "keys" | "values" = "keys", extraPeriod?: string,
 ): string[] {
     const by = groups.map((group, i) => `g${i}: ${keyOf(source, group)}`);
-    return [...unbucketed(source, groups), `group_by({${by.join(", ")}})`, groupRow(source, groups, extras, values, keys)];
+    return [...unbucketed(source, groups), `group_by({${by.join(", ")}})`, groupRow(source, groups, extras, values, keys, extraPeriod)];
 }
 
 /**
@@ -504,10 +516,13 @@ export function groupStages(
  * @param extras - Each extra's name, the field it reads and how
  * @param values - The values
  * @param ending - Its last stage
+ * @param extraPeriod - In a program over several periods, the jq condition scoping extras to the primary period
  * @returns The program
  */
-export function groupedProgram(rows: string[], source: PrintSource, groups: readonly PrintGroup[], extras: readonly ViewExtra[], values: readonly ValueAsk[], ending: string): string {
-    const stages = [...rows, ...groupStages(source, groups, extras, values)];
+export function groupedProgram(
+    rows: string[], source: PrintSource, groups: readonly PrintGroup[], extras: readonly ViewExtra[], values: readonly ValueAsk[], ending: string, extraPeriod?: string,
+): string {
+    const stages = [...rows, ...groupStages(source, groups, extras, values, "keys", extraPeriod)];
     const sort = groups[0] === undefined ? undefined : sortOf(groups[0], values[0]);
     if (sort !== undefined) stages.push(sort);
     stages.push(ending);

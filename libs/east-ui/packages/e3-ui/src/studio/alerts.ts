@@ -300,7 +300,10 @@ export const deleteAlertsOf = East.function(
                 $3(ops.insert(name, variant("delete", alert)));
             });
         });
-        return variant("patch", ops);
+        return ops.size().equal(0n).ifElse(
+            () => East.value(variant("unchanged", null), StudioAlertsPatchType),
+            () => East.value(variant("patch", ops), StudioAlertsPatchType),
+        );
     },
 );
 

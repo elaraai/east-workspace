@@ -14,17 +14,19 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 
-import { ArrayType, East, FloatType, StringType, StructType, checkJq, isTypeEqual, none, some, variant, type ValueTypeOf } from "@elaraai/east";
+import { ArrayType, East, FloatType, OptionType, SortedMap, StringType, StructType, checkJq, compareFor, equalFor, isTypeEqual, none, some, variant, type ValueTypeOf } from "@elaraai/east";
 import { describeEast, Assert, TestImpl } from "@elaraai/east-node-std";
 import { Text, UIComponentType } from "@elaraai/east-ui/internal";
 
 import { Studio } from "@elaraai/e3-ui";
 import {
-    StudioContentType, StudioStackType, StudioViewType, StudioVisualType, canvasTiles, componentFrames, componentNames, contentFramed, contentTile,
+    StudioContentType, StudioSeriesSplitType, StudioStackType, StudioViewType, StudioVisualType, canvasTiles, componentFrames, componentNames, contentFramed, contentTile,
     contentWords, textParagraphs, viewIcon, viewWords, visualWords,
 } from "@elaraai/e3-ui/internal";
 
 const v = Studio.visual;
+const compareString = compareFor(StringType);
+const splitEqual = equalFor(OptionType(StudioSeriesSplitType));
 const month = v.group("ordered_at", { bucket: "month" });
 const revenue = v.sum("revenue");
 /** A chart's series side by side: the stack's own `none` case, typed as the stack's so it is not read as an Option's. */
@@ -129,9 +131,9 @@ describe("Studio.visual — a visual's parts, each with its defaults (#1669)", (
             },
         });
         // A split by a field alone, or with the look of each value that has one of its own.
-        assert.deepEqual(v.series(v.sum("units"), { mark: "points", split: "kind" }).split, some({ field: "kind", styles: new Map() }));
-        assert.deepEqual(v.series(v.sum("units"), { split: { field: "kind", styles: { predicted: { dash: "dashed" } } } }).split,
-            some({ field: "kind", styles: new Map([["predicted", { ...NO_STYLE, dash: some(variant("dashed", null)) }]]) }));
+        assert.ok(splitEqual(v.series(v.sum("units"), { mark: "points", split: "kind" }).split, some({ field: "kind", styles: new SortedMap([], compareString) })));
+        assert.ok(splitEqual(v.series(v.sum("units"), { split: { field: "kind", styles: { predicted: { dash: "dashed" } } } }).split,
+            some({ field: "kind", styles: new SortedMap([["predicted", { ...NO_STYLE, dash: some(variant("dashed", null)) }]], compareString) })));
         // A combo of series keeps them in order, as given.
         const series = [v.series(v.sum("p25"), { mark: "band", high: v.sum("p75") }), v.series(v.sum("units"), { mark: "points" }), v.series(v.mean("price"), { right: true })];
         assert.deepEqual(v.combo({ x: month, series, stack: "stacked", legend: "hidden" }),

@@ -580,14 +580,14 @@ export interface LibraryGalleryCardProps extends LibraryCardProps {
     renderMedia: ((item: LibraryItemValue) => ReactNode) | undefined;
 }
 
-/** A press or a key on one of a card's own buttons stops at it: neither is the card's, nor a drag's start. */
+/** A press on one of a card's own buttons stops at it: neither is the card's, nor a drag's start. */
 const stopAtButton = (event: React.SyntheticEvent) => { event.stopPropagation(); };
 
-/**
- * A card's action as a button leaves a chord as it came (#1758): ⏎ held with ⌘ or Ctrl is a shortcut of the builder
- * the card is in, never the card's press, so the button's own click on ⏎ is not made — as the card that is itself a
- * button leaves it ({@link cardClick}).
- */
+/** Only activation keys stop at a card's own buttons so Escape and builder shortcuts still bubble to the frame. */
+const stopActivateAtButton = (event: React.KeyboardEvent) => {
+    if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+};
+/** A chord on a card's action button (⌘ ⏎, Ctrl ⏎) is left to bubble to the builder without clicking the button. */
 const leaveChord = (event: React.KeyboardEvent) => {
     if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) event.preventDefault();
 };
@@ -690,7 +690,7 @@ const LibraryGalleryFace = memo(function LibraryGalleryFace({ item, visibleDims,
                                 {glyphMark}
                                 {actions.end !== undefined && (
                                     <Box css={styles.galleryIcons} data-library-icons=""
-                                        onPointerDown={stopAtButton} onKeyDown={stopAtButton} onClick={stopAtButton}>
+                                        onPointerDown={stopAtButton} onKeyDown={stopActivateAtButton} onClick={stopAtButton}>
                                         {actions.end}
                                     </Box>
                                 )}
@@ -723,16 +723,17 @@ const LibraryGalleryFace = memo(function LibraryGalleryFace({ item, visibleDims,
  * @internal
  */
 export function LibraryGalleryCard({ libraryId, item, dimOrder, activeDims, filtered, styles, onCardClick, onCardEnter, storageKey, renderMedia, extras }: LibraryGalleryCardProps) {
-    const draggable = item.draggable && !filtered;
+    // With buttons of its own the card is a group: its action's button makes its click, and the card itself is neither a button nor draggable.
+    const actions = extras?.actions;
+    const draggable = item.draggable && !filtered && actions === undefined;
     const visibleDims = useMemo(() => shownDims(item, dimOrder, activeDims), [item, dimOrder, activeDims]);
 
     const from = useMemo(() => ({ library: libraryId, key: item.key, label: item.label }), [libraryId, item.key, item.label]);
     const ghost = useCardGhost(item.label, styles);
     const drag = useDragSourceItem(from, ghost, !draggable);
     const handle = useEnterHandle(drag, item.key, onCardEnter);
-    // With buttons of its own the card is a group: its action's button makes its click, and the card itself takes none.
-    const actions = extras?.actions;
     const click = actions === undefined ? cardClick(item.key, drag, onCardClick) : { role: "group", "aria-label": item.label, "data-actions": "" };
+    const clickable = actions === undefined ? onCardClick !== undefined : onCardClick !== undefined && item.action.type === "some";
 
     return (
         <Box
@@ -743,7 +744,7 @@ export function LibraryGalleryCard({ libraryId, item, dimOrder, activeDims, filt
             {...(filtered ? { "data-filtered": "" } : {})}
             {...(item.placed ? { "data-placed": "" } : {})}
             {...(draggable && drag ? { "data-draggable": "" } : {})}
-            {...(onCardClick !== undefined ? { "data-clickable": "" } : {})}
+            {...(clickable ? { "data-clickable": "" } : {})}
             {...(extras?.title !== undefined ? { title: extras.title } : {})}
         >
             <LibraryGalleryFace item={item} visibleDims={visibleDims} styles={styles} storageKey={storageKey} renderMedia={renderMedia} note={extras?.note}

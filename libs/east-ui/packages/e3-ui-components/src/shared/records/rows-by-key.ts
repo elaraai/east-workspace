@@ -17,7 +17,7 @@
  * @packageDocumentation
  */
 
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { ArrayType, SortedMap, SortedSet, compareFor, equalFor, isValueOf, type EastType, type ValueTypeOf } from "@elaraai/east";
 import type { RecordSliceBindType } from "@elaraai/east-ui/internal";
 import { useDataStable, useTrackedEvaluation } from "@elaraai/east-ui-components";
@@ -67,6 +67,8 @@ export function useRowsByKey<KT extends EastType, VT extends EastType>(
     const asked = useDataStable(useMemo(() => [...new SortedSet<K>(keys, keyOrder)], [keys, keyOrder]), keysEqual);
     const [attempt, setAttempt] = useState(0);
     const read = useCallback((): { readonly asked: readonly K[]; readonly rows: SortedMap<K, V> } | undefined => {
+        // `attempt` asks again after a read that failed.
+        void attempt;
         if (part === undefined || asked.length === 0) return { asked, rows: new SortedMap<K, V>([], keyOrder) };
         const found = recordSliceRows(part, asked);
         if (found.type === "none") return undefined;
@@ -75,14 +77,17 @@ export function useRowsByKey<KT extends EastType, VT extends EastType>(
             if (row.type === "some" && isValueOf(row.value, rowType)) held.push([asked[at]!, row.value as V]);
         });
         return { asked, rows: new SortedMap<K, V>(held, keyOrder) };
-        // `attempt` asks again after a read that failed.
-        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [part, asked, keyOrder, rowType, attempt]);
     const { result } = useTrackedEvaluation(read);
     // The last complete read, and the list of keys it answered: what stands while those keys are read again.
-    const last = useRef<{ readonly asked: readonly K[]; readonly rows: SortedMap<K, V> } | undefined>(undefined);
-    if (result.ok && result.value !== undefined) last.current = result.value;
-    const standing = last.current !== undefined && Object.is(last.current.asked, asked) ? last.current : undefined;
+    const [last, setLast] = useState<{ readonly asked: readonly K[]; readonly rows: SortedMap<K, V> } | undefined>(undefined);
+    const current = result.ok ? result.value : undefined;
+    if (current !== undefined && !Object.is(last, current)) {
+        setLast(current);
+    }
+    const standing = current !== undefined && Object.is(current.asked, asked)
+        ? current
+        : last !== undefined && Object.is(last.asked, asked) ? last : undefined;
     const retry = useCallback(() => setAttempt((n) => n + 1), []);
     const nothing = useMemo(() => new SortedMap<K, V>([], keyOrder), [keyOrder]);
     return {
