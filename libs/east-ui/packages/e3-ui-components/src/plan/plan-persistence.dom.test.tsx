@@ -18,6 +18,7 @@
 import { useLayoutEffect } from "react";
 import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
 import { render, fireEvent, waitFor, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { ChakraProvider } from "@chakra-ui/react";
 import { none, some, variant } from "@elaraai/east";
 import { Slice } from "@elaraai/east-ui/internal";
@@ -119,6 +120,7 @@ const rows = () => [
 function planRoot(body: PlanWireRow[], opts?: { source?: unknown; slice?: unknown; resolutions?: unknown[] }): PlanRootValue {
     return {
         rows: opts?.source !== undefined ? variant("paged", blocksSource(opts.source)) : variant("inline", oneBlock(body)),
+        rowsKeyType: none,
         windowEntries: BigInt(PLAN_PAGE_SIZE),
         links: [],
         axis: variant("time", {
@@ -151,7 +153,8 @@ async function scrollAndSettle(c: HTMLElement, top: number): Promise<void> {
     await act(async () => { await new Promise((r) => setTimeout(r, 250)); });
 }
 const storedAt = (key: string) => JSON.parse(localStorage.getItem(keptName(key)) ?? "null") as {
-    collapse: [string, boolean][]; charts: string[]; anchor: { key: string; offset: number; index: number } | null;
+    collapse: [string, boolean][]; charts: string[]; standing?: boolean | number;
+    anchor: { key: string; offset: number; index: number; ancestors?: string[] } | null;
     window?: { kind: string; min: number; max: number };
 };
 /** The ruler's first tick: the first bucket of the window the canvas draws. */
@@ -583,5 +586,293 @@ describe("the canvas's own window survives a remount (#1344)", () => {
         expect(firstTick(container)).toBe("W28");
         // The pan moved the source's window, which its own state keeps: storage holds what it held.
         expect(storedAt("plan-own-held").window).toEqual(kept);
+    });
+});
+
+describe("bulk folds keep saved state small and anchor returns by every route (#1901)", () => {
+    /** Three-level tree (H0..H2 -> L -> P -> S) plus spacer rows so every target can rest at the top of the 400px view. */
+    function deepRows(opts?: { declaredCollapsed?: boolean }) {
+        const out: PlanWireRow[] = [];
+        for (let h = 0; h < 3; h++) {
+            out.push(planRow(`H${h}`, group(), undefined, opts?.declaredCollapsed === true && h < 2));
+            out.push(planRow(`L${h}`, group(), `H${h}`));
+            out.push(planRow(`P${h}`, group(), `L${h}`));
+            for (let s = 0; s < 4; s++) out.push(planRow(`S${h}-${s}`, span(), `P${h}`));
+        }
+        // Enough rows beneath so scrolling any nested row to the top of the 400px viewport stays within extent.
+        for (let i = 0; i < 30; i++) out.push(planRow(`tail${pad(i, 2)}`, span()));
+        return out;
+    }
+
+    function deepRoot(body: PlanWireRow[], links: unknown[] = []): PlanRootValue {
+        return {
+            ...planRoot(body),
+            links,
+        } as unknown as PlanRootValue;
+    }
+
+    /** Click the level stepper's Fold a level (`in`) or Open a level (`out`) button `times` times. */
+    function stepLevels(c: HTMLElement, dir: "in" | "out", times: number): void {
+        const btn = c.querySelector<HTMLButtonElement>(`[data-plan-fold-level="${dir}"]`)!;
+        for (let i = 0; i < times; i++) fireEvent.click(btn);
+    }
+
+    test("legacy saved state with per-row collapse toggles beside standing reads cleanly and shrinks on the next bulk fold", async () => {
+        const body = deepRows();
+        const legacy = {
+            collapse: [
+                [rowKey("H0"), false], [rowKey("L0"), false], [rowKey("P0"), true],
+                [rowKey("H1"), false], [rowKey("L1"), false], [rowKey("P1"), true],
+                [rowKey("H2"), false], [rowKey("L2"), false], [rowKey("P2"), true],
+            ],
+            charts: [],
+            standing: 2,
+            anchor: { key: rowItem("L1"), offset: 0, index: 4, window: null },
+        };
+        localStorage.setItem(keptName("plan-1901-legacy"), JSON.stringify(legacy));
+        const { container } = renderPlan(deepRoot(body), "plan-1901-legacy");
+        // Restored under standing=2: H/L open, P folded; scroll restored to L1.
+        await waitFor(() => expect(container.querySelector(rowSel("L1", "data-plan-group"))).toBeTruthy());
+        expect(container.querySelector(rowSel("S1-0"))).toBeNull();
+        // Stepping down to 0 open levels (Collapse all) replaces all legacy per-row toggles with standing=true and collapse=[].
+        stepLevels(container, "in", 2);
+        await waitFor(() => expect(storedAt("plan-1901-legacy").collapse).toEqual([]));
+        expect(storedAt("plan-1901-legacy").standing).toBe(true);
+        expect(localStorage.getItem(keptName("plan-1901-legacy"))!.length).toBeLessThan(260);
+    });
+
+    test("route 1 (level step / Expand all): anchor returns to the exact nested row after remount with empty toggles", async () => {
+        const body = deepRows({ declaredCollapsed: true });
+        const first = renderPlan(deepRoot(body), "plan-1901-route-bulk");
+        // Step down to 2 levels open (H and L open, P folded): saves standing=2 and collapse=[].
+        stepLevels(first.container, "in", 1);
+        await waitFor(() => expect(storedAt("plan-1901-route-bulk").standing).toBe(2));
+        expect(storedAt("plan-1901-route-bulk").collapse).toEqual([]);
+        // Now step back up to all 3 levels open (Expand all): saves standing=false and collapse=[].
+        stepLevels(first.container, "out", 1);
+        await waitFor(() => expect(first.container.querySelector(rowSel("S1-2"))).toBeTruthy());
+        expect(storedAt("plan-1901-route-bulk").collapse).toEqual([]);
+        expect(storedAt("plan-1901-route-bulk").standing).toBe(false);
+        // S1-2 sits after H0(26)+L0(26)+P0(26)+4*32 + H1(26)+L1(26)+P1(26)+2*32 = 206 + 142 = 348px.
+        await scrollAndSettle(first.container, 348 + 6);
+        expect(storedAt("plan-1901-route-bulk").anchor).toMatchObject({
+            key: rowItem("S1-2"),
+            offset: 6,
+            ancestors: [rowKey("H1"), rowKey("L1"), rowKey("P1")],
+        });
+        first.unmount();
+
+        const second = renderPlan(deepRoot(body), "plan-1901-route-bulk");
+        await waitFor(() => expect(frameOf(second.container).scrollTop).toBe(348 + 6));
+        expect(second.container.querySelector(rowSel("S1-2"))).toBeTruthy();
+        expect(storedAt("plan-1901-route-bulk").collapse).toEqual([]);
+    });
+
+    test("route 2 (hand toggle after Collapse all): anchor returns with only the viewer's hand toggles persisted", async () => {
+        const body = deepRows();
+        const first = renderPlan(deepRoot(body), "plan-1901-route-hand");
+        // Fold all 3 levels -> Collapse all (standing=true, collapse=[]).
+        stepLevels(first.container, "in", 3);
+        await waitFor(() => expect(storedAt("plan-1901-route-hand").standing).toBe(true));
+        expect(storedAt("plan-1901-route-hand").collapse).toEqual([]);
+        // Open H1 -> L1 -> P1 by hand.
+        fireEvent.click(first.container.querySelector(rowSel("H1", "data-plan-group"))!);
+        fireEvent.click(first.container.querySelector(rowSel("L1", "data-plan-group"))!);
+        fireEvent.click(first.container.querySelector(rowSel("P1", "data-plan-group"))!);
+        await waitFor(() => expect(first.container.querySelector(rowSel("S1-1"))).toBeTruthy());
+        expect(storedAt("plan-1901-route-hand").collapse).toEqual([
+            [rowKey("H1"), false], [rowKey("L1"), false], [rowKey("P1"), false],
+        ]);
+        // H0(26) + H1(26) + L1(26) + P1(26) + S1-0(32) = 136px to S1-1.
+        await scrollAndSettle(first.container, 136 + 5);
+        expect(storedAt("plan-1901-route-hand").anchor?.key).toBe(rowItem("S1-1"));
+        first.unmount();
+
+        const second = renderPlan(deepRoot(body), "plan-1901-route-hand");
+        await waitFor(() => expect(frameOf(second.container).scrollTop).toBe(136 + 5));
+        expect(second.container.querySelector(rowSel("S1-1"))).toBeTruthy();
+        expect(second.container.querySelector(rowSel("S0-0"))).toBeNull();
+    });
+
+    test("route 3 (declared collapsed, nothing pressed): anchor under a declared-open parent returns on remount with no toggles saved", async () => {
+        const body = deepRows({ declaredCollapsed: true });
+        // H0 & H1 declared collapsed; H2 declared open.
+        const first = renderPlan(deepRoot(body), "plan-1901-route-declared");
+        expect(first.container.querySelector(rowSel("S2-1"))).toBeTruthy();
+        // H0(26) + H1(26) + H2(26) + L2(26) + P2(26) + S2-0(32) = 162px to S2-1.
+        await scrollAndSettle(first.container, 162 + 4);
+        expect(storedAt("plan-1901-route-declared").collapse).toEqual([]);
+        expect(storedAt("plan-1901-route-declared").anchor?.key).toBe(rowItem("S2-1"));
+        first.unmount();
+
+        const second = renderPlan(deepRoot(body), "plan-1901-route-declared");
+        await waitFor(() => expect(frameOf(second.container).scrollTop).toBe(162 + 4));
+        expect(second.container.querySelector(rowSel("S2-1"))).toBeTruthy();
+        expect(second.container.querySelector(rowSel("S0-0"))).toBeNull();
+    });
+
+    test("route 4 (Search Records reveal): picking a row under folded ancestors opens them, persists only those toggles, and returns on remount", async () => {
+        // Keys sorted lexicographically so `firstAtOrAfter` binary-searches them cleanly as a real e3 source serves them.
+        const sortedBody: PlanWireRow[] = [
+            planRow("00-H0", group()),
+            planRow("01-L0", group(), "00-H0"),
+            planRow("02-P0", group(), "01-L0"),
+            planRow("03-S0-0", span(), "02-P0"),
+            planRow("10-H1", group()),
+            planRow("11-L1", group(), "10-H1"),
+            planRow("12-P1", group(), "11-L1"),
+            planRow("13-S1-0", span(), "12-P1"),
+            planRow("14-S1-1", span(), "12-P1"),
+            planRow("15-S1-2", span(), "12-P1"),
+            ...Array.from({ length: 30 }, (_u, i) => planRow(`90-tail${pad(i, 2)}`, span())),
+        ];
+        const pagedSeek = {
+            id: "dom-1901-seek",
+            page: (offset: bigint, limit: bigint) => some(sortedBody.slice(Number(offset), Number(offset + limit))),
+            total: () => some(BigInt(sortedBody.length)),
+            seek: some((q: { type: string; value: unknown }) => {
+                const raw = typeof q.value === "string" ? q.value : "";
+                const key = raw.startsWith("\"") && raw.endsWith("\"") ? raw.slice(1, -1) : raw;
+                const idx = sortedBody.findIndex((r) => r.gutter.label.startsWith(key));
+                return some(idx >= 0 ? { found: true, row: BigInt(idx), count: 1n } : { found: false, row: 0n, count: 0n });
+            }),
+            revision: () => none,
+            refresh: () => null,
+        };
+        const first = renderPlan(planRoot([], { source: pagedSeek }), "plan-1901-route-reveal");
+        await waitFor(() => expect(first.container.querySelector(rowSel("00-H0", "data-plan-group"))).toBeTruthy());
+        // Fold all levels -> standing=true, collapse=[].
+        stepLevels(first.container, "in", 3);
+        await waitFor(() => expect(storedAt("plan-1901-route-reveal").standing).toBe(true));
+        expect(first.container.querySelector(rowSel("15-S1-2"))).toBeNull();
+        // Search Records for 15-S1-2: reveals 10-H1 -> 11-L1 -> 12-P1 and scrolls to 15-S1-2.
+        const input = first.container.querySelector<HTMLInputElement>('[data-part="dataset-key-search"] input')!;
+        await userEvent.type(input, "15-S1-2");
+        await waitFor(() => expect(document.querySelector('[role="option"]')?.textContent).toContain("15-S1-2"), { timeout: 5_000 });
+        fireEvent.click(document.querySelector('[role="option"]')!);
+        await waitFor(() => expect(first.container.querySelector(rowSel("15-S1-2"))).toBeTruthy(), { timeout: 5_000 });
+        // 00-H0(26) + 10-H1(26) + 11-L1(26) + 12-P1(26) + 2*32 = 168px to 15-S1-2.
+        await scrollAndSettle(first.container, 168 + 3);
+        expect(storedAt("plan-1901-route-reveal").collapse).toEqual([
+            [rowKey("12-P1"), false], [rowKey("11-L1"), false], [rowKey("10-H1"), false],
+        ]);
+        expect(storedAt("plan-1901-route-reveal").anchor?.key).toBe(rowItem("15-S1-2"));
+        first.unmount();
+
+        const second = renderPlan(planRoot([], { source: pagedSeek }), "plan-1901-route-reveal");
+        await waitFor(() => expect(frameOf(second.container).scrollTop).toBe(168 + 3));
+        expect(second.container.querySelector(rowSel("15-S1-2"))).toBeTruthy();
+        expect(second.container.querySelector(rowSel("03-S0-0"))).toBeNull();
+    });
+
+    test("route 5 (stepped through without opening anything — links focus under Collapse all): remount opens ancestors and restores the row at the top", async () => {
+        const body = deepRows();
+        const links = [{
+            key: "e0>e1",
+            from: { row: rowId("tail00"), run: "e0" },
+            to: { row: rowId("S1-2"), run: "e1" },
+            quantity: none,
+        }];
+        const first = renderPlan(deepRoot(body, links), "plan-1901-route-through");
+        // Fold all 3 levels -> Collapse all (standing=true, collapse=[]), every hall folded.
+        stepLevels(first.container, "in", 3);
+        await waitFor(() => expect(storedAt("plan-1901-route-through").standing).toBe(true));
+        expect(storedAt("plan-1901-route-through").collapse).toEqual([]);
+        // Enter links focus on tail00: S1-2 is gathered into the body even though H1/L1/P1 stay folded (0 toggles saved!).
+        fireEvent.click(first.container.querySelector(`${rowSel("tail00")} [data-plan-control="links"]`)!);
+        await waitFor(() => expect(first.container.querySelector(rowSel("S1-2"))).toBeTruthy());
+        expect(storedAt("plan-1901-route-through").collapse).toEqual([]);
+        // Scroll so S1-2 rests at the top of the view under the links focus:
+        // sum the explicit heights of the virtual items preceding S1-2, then scroll 7px into it.
+        const focusedItems = [...first.container.querySelectorAll<HTMLElement>("[data-plan-body] [data-plan-item]")];
+        const s12Idx = focusedItems.findIndex((el) => el.getAttribute("data-plan-item") === rowItem("S1-2"));
+        expect(s12Idx).toBeGreaterThan(0);
+        const s12Top = focusedItems.slice(0, s12Idx).reduce(
+            (sum, el) => sum + parseFloat((el.style.height || el.parentElement?.style.height) || "0"), 0);
+        expect(s12Top).toBeGreaterThan(0);
+        await scrollAndSettle(first.container, s12Top + 7);
+        const saved = storedAt("plan-1901-route-through");
+        expect(saved.collapse).toEqual([]);
+        expect(saved.standing).toBe(true);
+        expect(saved.anchor).toMatchObject({
+            key: rowItem("S1-2"),
+            offset: 7,
+            ancestors: [rowKey("H1"), rowKey("L1"), rowKey("P1")],
+        });
+        first.unmount();
+
+        // Remount: links focus is ephemeral (gone), standing=true, collapse=[], yet anchor opens H1/L1/P1 and places S1-2 at the top!
+        const second = renderPlan(deepRoot(body, links), "plan-1901-route-through");
+        // H0(26) + H1(26) + L1(26) + P1(26) + 2*32 = 168px to S1-2.
+        await waitFor(() => expect(frameOf(second.container).scrollTop).toBe(168 + 7));
+        expect(second.container.querySelector(rowSel("S1-2"))).toBeTruthy();
+        expect(second.container.querySelector(rowSel("S0-0"))).toBeNull();
+    });
+
+    test("multi-window paged remount onto a far window with folded ancestors holds viewport reports until placed and never evicts the target window (#1901)", async () => {
+        const asked: number[] = [];
+        const source = {
+            id: "dom-1901-far-window",
+            page: (offset: bigint) => {
+                const from = Number(offset);
+                asked.push(from / 200);
+                const count = Math.max(0, Math.min(200, 2_000 - from));
+                const out: PlanWireRow[] = [];
+                for (let i = 0; i < count; i++) {
+                    const id = pad(from + i, 4);
+                    out.push(planRow(`H${id}`, group()));
+                    out.push(planRow(`L${id}`, group(), `H${id}`));
+                    out.push(planRow(`S${id}`, span(), `L${id}`));
+                }
+                return some(out);
+            },
+            total: () => some(2_000n),
+            seek: none,
+            revision: () => none,
+            refresh: () => null,
+        };
+        // Anchor on deep row S1300 in window 6 under standing=true with 0 toggles (e.g. saved under links focus / through).
+        localStorage.setItem(keptName("plan-1901-far-window"), JSON.stringify({
+            collapse: [],
+            charts: [],
+            standing: true,
+            anchor: {
+                key: rowItem("S1300"), offset: 5, index: 1_302, window: 6, block: 0, entries: 200,
+                ancestors: [rowKey("H1300"), rowKey("L1300")],
+            },
+        }));
+        const { container } = renderPlan(planRoot([], { source }), "plan-1901-far-window");
+        // Must jump to window 6, reveal H1300/L1300, and scroll to S1300 without RangeReporter rebasing back to window 0!
+        await waitFor(() => expect(container.querySelector(rowSel("S1300"))).toBeTruthy(), { timeout: 5_000 });
+        expect(frameOf(container).scrollTop).toBeGreaterThan(10_000);
+        // Windows 3 and 4 in the middle were never walked.
+        expect(asked).not.toContain(3);
+        expect(asked).not.toContain(4);
+        // Only H1300 and L1300 were opened to show S1300; sibling H1301 stays folded.
+        expect(container.querySelector(rowSel("S1301"))).toBeNull();
+    });
+
+    test("scrolling to a nested row, clicking Collapse all, and immediately unmounting does not undo Collapse all on remount (#1901)", async () => {
+        const body = deepRows();
+        const first = renderPlan(deepRoot(body), "plan-1901-fold-immediate");
+        // Rest scroll on deep nested row S1-2: H0(26)+L0(26)+P0(26)+4*32 + H1(26)+L1(26)+P1(26)+2*32 = 348px.
+        await scrollAndSettle(first.container, 348 + 6);
+        expect(storedAt("plan-1901-fold-immediate").anchor).toMatchObject({
+            key: rowItem("S1-2"),
+            ancestors: [rowKey("H1"), rowKey("L1"), rowKey("P1")],
+        });
+        // Click Collapse all (3 steps in) and IMMEDIATELY unmount without waiting for any scroll settle!
+        stepLevels(first.container, "in", 3);
+        expect(storedAt("plan-1901-fold-immediate").standing).toBe(true);
+        expect(storedAt("plan-1901-fold-immediate").collapse).toEqual([]);
+        expect(storedAt("plan-1901-fold-immediate").anchor?.key).toBe(rowItem("H1"));
+        first.unmount();
+
+        // Remount: Collapse all stays in effect (H1 folded, S1-2 hidden, collapse=[]), view lands on H1!
+        const second = renderPlan(deepRoot(body), "plan-1901-fold-immediate");
+        await waitFor(() => expect(frameOf(second.container).scrollTop).toBe(26)); // H0(26) -> H1 at 26px
+        expect(second.container.querySelector(rowSel("S1-2"))).toBeNull();
+        expect(storedAt("plan-1901-fold-immediate").collapse).toEqual([]);
+        expect(storedAt("plan-1901-fold-immediate").standing).toBe(true);
     });
 });

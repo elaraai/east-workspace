@@ -1544,7 +1544,7 @@ export function usePlanCanvas({
     // source counted empty, settled with nothing to place (#1398).
     useEffect(() => {
         if (anchor.phase !== "settled") controller.placeAnchor(body.items, frameFills && !narrow);
-    }, [controller, anchor.phase, body.items, frameFills, narrow, paging.total, paging.replacing]);
+    }, [controller, anchor.phase, body.items, frameFills, narrow, paging.total, paging.replacing, paging.seq]);
     const onAnchorChange = useCallback(
         (at: { index: number; offset: number }) => controller.anchorChanged(at, body.items),
         [controller, body.items]);
