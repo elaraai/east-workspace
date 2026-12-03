@@ -1315,3 +1315,53 @@ export const studioDeck = example({
     )),
     inputs: [],
 });
+
+/** The plant floor's pages the deck's builder edits, as the builder's start, in a record of their own so no other example's edits meet them. */
+export const studioDeckBuilderPages = e3.record("studio_deck_builder_pages", Studio.Types.Pages, {
+    initial: studioDeckPages.default!,
+    mutations: (mutation) => ({
+        // The record's one write.
+        patch: mutation.patch(),
+    }),
+    // A record an earlier release wrote is carried by these steps, in order: its entries given fields of their own, then
+    // each saying whether it is published. The record never listed a step before them.
+    migrations: (migration) => [
+        migration.rows("entry_fields", Studio.migrations.entryFields),
+        migration.rows("entry_published", Studio.migrations.entryPublished),
+    ],
+});
+
+export const studioDeckBuilder = example({
+    keywords: [
+        "Studio", "Studio.Builder", "deck", "Deck", "palette", "Configure", "statuses", "status colour", "pulse", "rank", "wells", "Metrics",
+        "Status", "Fill", "Group by", "Layout", "Studio.source", "Record.bind",
+    ],
+    description: "The plant floor's Lines page in the builder: the palette offers a Deck beside the charts, the tables and the list, and a deck's Configure tab fills its wells as any visual's — Item, Caption, Metrics (four at most), Status (a text field), Fill and Group by — and sets its options: Layout (Grid · List), Status shown (Latest · By rank) and Statuses, a row a value of its status field with how many readings hold it, each value's colour picked from the theme's five status colours and its pulse switched, ⌥↑ and ⌥↓ moving a coloured value in the rank; each edit one gesture of the page's session",
+    fn: East.function([], UIComponentType, (_$) => (
+        <Reactive>{$ => {
+            const pages = $.let(Record.bind(studioDeckBuilderPages));
+            const readings = $.let(Data.bind(studioLineReadings));
+            return (
+                <Box height="760px">
+                    <Studio.Builder pages={pages} components={[]} project="Plant floor" id="studioDeck"
+                        sources={{
+                            lines: Studio.source(readings, {
+                                name: "Lines", icon: "industry", description: "One row per reading of a production line",
+                                fields: {
+                                    read_at: { label: "Read" },
+                                    line: { label: "Line" },
+                                    team: { label: "Team" },
+                                    state: { label: "State" },
+                                    temperature: { label: "Temperature" },
+                                    rate: { label: "Rate" },
+                                    load: { label: "Load", format: "percent" },
+                                },
+                                range: "read_at",
+                            }),
+                        }} />
+                </Box>
+            );
+        }}</Reactive>
+    )),
+    inputs: [],
+});

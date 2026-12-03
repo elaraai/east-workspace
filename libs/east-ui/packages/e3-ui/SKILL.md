@@ -130,6 +130,7 @@ Task → What do you need?
     │   ├─ Store the pages operators build                  → e3.record("pages", Studio.Types.Pages, { initial: Studio.value([{ key: { project, page }, draft: { title, cells, filters }, live?, tags? }, { key, template: { title, cells, filters } }]), mutations: (mutation) => ({ patch: mutation.patch() }), indexes: (index) => ({ pages_by_kind: index.on(["kind"]), pages_by_kind_project: index.on(["kind", "project"]), pages_by_kind_tag: index.on(["kind", "tags"]), pages_by_kind_title: index.on(["kind", "title"]) }), migrations: (migration) => [migration.rows("entry_fields", Studio.migrations.entryFields), migration.rows("entry_published", Studio.migrations.entryPublished)] }) — an entry is a struct (`kind`: page or template, `project`, `title`, `tags`, `draft`, `live`, `published`), its project its key's, its title its layout's and `published` whether it has a live version, as `Studio.value` and every write build it; each index is led by `kind`, so the pages and the templates list apart; the steps carry a record an earlier release wrote, each listed only by a record that has not applied it, in order: `cell_content`, `entry_fields`, `entry_published` (`e3-ui:studio.examples.tsx:studioBuilder`)
     │   ├─ List the data a page's visuals may read          → sources={{ orders: Studio.source(handle, { name, icon, description?, fields?, range?, search?, split? }) }} on the builder and the page (range: a date field every row has, never an optional one)
     │   ├─ Seed a page: a component, a visual, a text block → a placement's content: Studio.visual.component(key) · Studio.visual.of("orders", Studio.visual.column({ x: Studio.visual.group("ordered_at", { bucket: "month" }), values: [Studio.visual.sum("revenue")] })) · Studio.visual.text(body, heading?)
+    │   ├─ A source's items as cards, each status coloured  → Studio.visual.deck({ item: Studio.visual.group("line"), caption?, values (four at most), status?: a text field, read?: "latest" | "ranked", statuses?: [{ value, color: "success" | "warning" | "danger" | "info" | "neutral", pulse? }], fill?: a value, against its goal, group?, layout?: "grid" | "list" }) — east-ui's Deck look; its click selects its item, as a list's row (`e3-ui:studio.examples.tsx:studioDeck`)
     │   ├─ What a click on a visual does, and who follows it → Studio.visual.of(source, view, { click?: variant("select" | "filter" | "none", null) or variant("open", pageKey), follow?: { leader, from, to, empty: variant("all" | "prompt", null) } })
     │   ├─ Narrow one visual alone, or where readers start  → Studio.visual.of(source, view, { where: jq }) · a layout's filters: [{ key, source, where }], its starting filters
     │   ├─ Alerts: a condition on a visual's rows           → e3.record("alerts", Studio.Types.Alerts, { initial: new Map(), mutations: (mutation) => ({ patch: mutation.patch() }) }); alerts={Record.bind(alerts)} on the builder and the page · <Studio.AlertBell alerts onOpen? /> in the host's bar
@@ -521,8 +522,8 @@ end are `Option<DateTime>` when it can wait in the backlog. A
   navigates, or writes the State both read. A builder given no `page` holds
   its own; `page` without `onOpen` is refused when the surface is built.
   A placement holds `content` (`Studio.Types.Content`): a component's key, a
-  visual — a KPI, a chart, a table, a list or a slicer over a source — or a
-  text block. `Studio.visual` builds each with its defaults, for a record's
+  visual — a KPI, a chart, a table, a list, a deck or a slicer over a source —
+  or a text block. `Studio.visual` builds each with its defaults, for a record's
   seeds. A surface lists the sources its visuals may read as
   `sources={{ orders: Studio.source(handle, meta) }}`: the key is the name a
   query reads the source by, the handle a `Data.bind`, `Data.bindPaged` or
@@ -539,9 +540,19 @@ end are `Option<DateTime>` when it can wait in the backlog. A
   error, "no data", or its answer drawn with east-ui's own parts — a KPI's
   value with its change, trend and goal; a chart (a pie is `Chart.Pie`); the
   records; a summary's heads over its groups, with the query's own totals; a
-  pivot on the heat ramp; a list with its ranking bar. Records, a list, a
+  pivot on the heat ramp; a list with its ranking bar; a deck as east-ui's
+  Deck draws its cards (#1879) — a card an item, its caption, its metrics, its
+  status tag in the colour `statuses` gives its value (a value not listed a
+  neutral tag of its own words), pulsing where it pulses, its fill against the
+  fill value's goal or the largest card's, grouped by `group`, scrolling in
+  its placement. A deck's status is its item's latest row's by the source's
+  `range`, or, `read: "ranked"` (or a source with no range), the first of
+  `statuses` its rows hold, in their order; the builder's Configure tab colours
+  each value of the status field, and orders them
+  (`e3-ui:studio.examples.tsx:studioDeckBuilder`). Records, a list, a
   summary and a pivot are read a page at a time under the tile's pager; a
-  chart draws its first 500 groups and says how many it holds of how many.
+  chart, and a deck, draws its first 500 groups and says how many it holds of
+  how many.
   Its eyebrow names it — its placement's title, else its wells (`Revenue by
   month`) — and its menu shows its rows as a value tree in a popover, or
   exports them as CSV. `e3-ui:studio.examples.tsx:studioVisuals` is a page of
