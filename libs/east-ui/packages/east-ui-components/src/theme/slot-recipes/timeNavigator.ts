@@ -23,7 +23,8 @@ export const timeNavigatorSlotRecipe = defineSlotRecipe({
         trigger: { gap: "6px", fontFamily: "mono", fontSize: "11.5px", fontVariantNumeric: "tabular-nums", "& svg": fontAwesomeSize("10px"),
             "& svg[data-time-icon]": { ...fontAwesomeSize("14px"), [IN_PHONE_FRAME]: PHONE_ICON_ALONE }, _coarse: { minWidth: "44px" } },
         /* Centered in a stable width reserved by an invisible 0-height ::after sizer (data-time-sizer) so the Next arrow
-         * never shifts sideways when stepping across single/two-digit days or month boundaries within a year. */
+         * never shifts sideways when stepping across single/two-digit days or month boundaries within a year. Omitted on
+         * coarse/touch pointers where 44px touch targets make horizontal toolbar space tight and pointer hover is absent. */
         label: {
             display: "inline-flex",
             flexDirection: "column",
@@ -36,6 +37,7 @@ export const timeNavigatorSlotRecipe = defineSlotRecipe({
                 overflow: "hidden",
                 pointerEvents: "none",
                 userSelect: "none",
+                _coarse: { display: "none" },
             },
         },
         body: { display: "flex", flexDirection: "column", gap: "12px", minWidth: 0 },
