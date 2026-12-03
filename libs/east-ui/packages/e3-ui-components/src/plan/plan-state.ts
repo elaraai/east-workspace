@@ -85,7 +85,8 @@ export interface PlanUiState {
 /** Every interaction the surface can report. */
 export type PlanEvent =
     | { t: "grain.set"; grain: PlanGrain }
-    | { t: "group.toggle"; key: RowKey }
+    /** Flip one parent's fold; `depth`, when known, lets the store drop a toggle that returns to what stands (#1901). */
+    | { t: "group.toggle"; key: RowKey; depth?: number | undefined }
     /** One atomic fold of every parent, including nested parents. */
     | { t: "groups.set"; keys: readonly RowKey[]; collapsed: boolean }
     /**
@@ -377,10 +378,12 @@ export interface PlanStore {
      */
     seeded: ReadonlySet<RowKey>;
     /**
-     * The collapse of every row the USER toggled (`true` = collapsed) — what
-     * a remount restores (#813), and what a bound `ui` state's `collapsed` and
-     * `expanded` lists hold (#824). The declaration only seeds rows the user
-     * never touched; a toggle outranks it from then on, for rows resident or
+     * The collapse of every row the USER toggled against what stands (`true` =
+     * collapsed) — what a remount restores (#813, #1901), and what the lazy row
+     * walk is handed beside `standing` (#1847). A bulk fold leaves `standing`
+     * and clears these overrides; toggling a row back to what stands removes
+     * its entry. The declaration only seeds rows the user never touched; a
+     * toggle outranks both `standing` and the declaration, for rows resident or
      * not. Kept apart from `collapsed` because a restored toggle must outlive
      * the rows being absent (a paged window not yet landed).
      */
@@ -430,6 +433,12 @@ export interface PlanStoreStep {
 /** No effects — one shared list. */
 const NO_EFFECTS: readonly PlanEffect[] = [];
 
+/** No overrides — one shared map so clearing empty overrides keeps identity (#1901). */
+const NO_OVERRIDES: ReadonlyMap<RowKey, boolean> = new Map();
+
+/** No collapsed rows — one shared set for bulk expands (#1901). */
+const NO_COLLAPSED: ReadonlySet<RowKey> = new Set();
+
 /** Everything the store reducer handles. */
 export type PlanAction =
     /** An interaction event — the machine transition plus its effects. */
@@ -477,8 +486,8 @@ export type PlanAction =
         t: "external";
         /** The selected row, if any. */
         selected: RowKey | null;
-        /** Each overridden row's collapse (`true` = folded, `false` = opened). */
-        collapse: ReadonlyMap<RowKey, boolean>;
+        /** Each overridden row's collapse (`true` = folded, `false` = opened). Omit (`undefined`) when the host left folds untouched (#1901). */
+        collapse?: ReadonlyMap<RowKey, boolean>;
         /** The expanded chart rows. */
         charts: ReadonlySet<RowKey>;
     };
@@ -610,34 +619,51 @@ export function planStoreReducer(store: PlanStore, a: PlanAction): PlanStoreStep
         case "event": {
             const { state, effects } = planReducer(store.ui, a.e);
             if (state === store.ui && effects.length === 0) return { store, effects: NO_EFFECTS };
-            // A toggle is the user's word on that row from now on (#813).
+            // A toggle is the user's word on that row from now on (#813), kept only where it differs from what stands (#1901).
+            let ui = state;
             let overrides = store.overrides;
             let standing = store.standing;
-            if (a.e.t === "group.toggle") overrides = new Map(overrides).set(a.e.key, state.collapsed.has(a.e.key));
-            else if (a.e.t === "groups.levels") {
-                // The parents it names take their fold as toggles, as Collapse all's do; a toggle of a parent it could
-                // not name — not read, its depth unknown — goes, and the parent arrives by its depth when it is read.
-                overrides = new Map(a.e.keys.map((key) => [key, state.collapsed.has(key)] as const));
+            if (a.e.t === "group.toggle") {
+                const folded = ui.collapsed.has(a.e.key);
+                const stands = typeof standing === "boolean"
+                    ? standing
+                    : typeof standing === "number" && a.e.depth !== undefined
+                        ? standingFolds(standing, a.e.depth)
+                        : undefined;
+                if (stands !== undefined && folded === stands) {
+                    if (overrides.has(a.e.key)) {
+                        const next = new Map(overrides);
+                        next.delete(a.e.key);
+                        overrides = next.size === 0 ? NO_OVERRIDES : next;
+                    }
+                } else {
+                    overrides = new Map(overrides).set(a.e.key, folded);
+                }
+            } else if (a.e.t === "groups.levels") {
+                // The standing rule covers every parent by its depth; drop all per-row overrides (#1901) and any stale
+                // evicted rows from `collapsed` whose depth is not in `a.e.keys` (they land under `standing` on arrival).
+                overrides = overrides.size === 0 ? overrides : NO_OVERRIDES;
                 standing = a.e.open;
-            } else if (a.e.t === "groups.set") {
-                const next = new Map(overrides);
-                for (const key of a.e.keys) next.set(key, a.e.collapsed);
-                overrides = next;
-                // And it stands for every row with rows under it read from now on (#1777).
-                standing = a.e.collapsed;
-                // Expanding all also clears evicted parents that were standing-collapsed without an override.
-                if (!a.e.collapsed && state.collapsed.size > 0) {
-                    const collapsed = new Set<string>();
-                    for (const key of state.collapsed) if (overrides.get(key) === true) collapsed.add(key);
-                    if (collapsed.size !== state.collapsed.size) {
-                        const ui = { ...state, collapsed };
-                        return { store: { ...store, ui, overrides, standing }, effects };
+                if (ui.collapsed.size > 0) {
+                    const named = new Set(a.e.keys);
+                    let extra = false;
+                    for (const key of ui.collapsed) if (!named.has(key)) { extra = true; break; }
+                    if (extra) {
+                        const collapsed = new Set<RowKey>();
+                        for (const key of ui.collapsed) if (named.has(key)) collapsed.add(key);
+                        ui = { ...ui, collapsed };
                     }
                 }
+            } else if (a.e.t === "groups.set") {
+                // Collapse all / Expand all stands for every parent read now and later (#1777); leave no per-row toggles (#1901).
+                overrides = overrides.size === 0 ? overrides : NO_OVERRIDES;
+                standing = a.e.collapsed;
+                // Expanding all clears evicted parents that were folded without an override too.
+                if (!a.e.collapsed && ui.collapsed.size > 0) ui = { ...ui, collapsed: NO_COLLAPSED };
             }
-            const next = state === store.ui && overrides === store.overrides && standing === store.standing
+            const next = ui === store.ui && overrides === store.overrides && standing === store.standing
                 ? store
-                : { ...store, ui: state, overrides, standing };
+                : { ...store, ui, overrides, standing };
             return { store: next, effects };
         }
         case "reconcile": {
@@ -706,13 +732,13 @@ export function planStoreReducer(store: PlanStore, a: PlanAction): PlanStoreStep
             };
         }
         case "external": {
-            const overrides = sameToggles(store.overrides, a.collapse) ? store.overrides : a.collapse;
-            // The host's folds, where they moved, replace the canvas's, and what Collapse all or Expand all left
-            // standing (#1777). A write that leaves them as they were leaves every row's collapse as it is: one
-            // folded or opened by what stands has no toggle to fall back on.
-            const standing = overrides === store.overrides ? store.standing : undefined;
+            // When `a.collapse` is omitted, the host left folds untouched: keep overrides, standing, and collapsed as they are (#1901).
+            // Otherwise the host's folds replace both overrides and any standing rule (#1777).
+            const overrides = a.collapse === undefined || sameToggles(store.overrides, a.collapse) ? store.overrides : a.collapse;
+            const standing = a.collapse === undefined ? store.standing : undefined;
+            const foldsMoved = a.collapse !== undefined && (overrides !== store.overrides || store.standing !== undefined);
             let collapsed = store.ui.collapsed;
-            if (overrides !== store.overrides) {
+            if (foldsMoved) {
                 // Every row whose collapse could have moved: the ones overridden
                 // before or now, and the declared ones (a row no longer overridden
                 // falls back to its declaration — `seeded` holds the declared
@@ -724,7 +750,7 @@ export function planStoreReducer(store: PlanStore, a: PlanAction): PlanStoreStep
             }
             const chartsExpanded = sameKeys(store.ui.chartsExpanded, a.charts) ? store.ui.chartsExpanded : a.charts;
             const selected = a.selected;
-            if (overrides === store.overrides && collapsed === store.ui.collapsed
+            if (overrides === store.overrides && standing === store.standing && collapsed === store.ui.collapsed
                 && chartsExpanded === store.ui.chartsExpanded && selected === store.ui.selected) {
                 return { store, effects: NO_EFFECTS };
             }
@@ -749,7 +775,7 @@ function sameKeys(a: ReadonlySet<RowKey>, b: ReadonlySet<RowKey>): boolean {
 }
 
 /** Whether two toggle maps say the same of the same rows (in any order). */
-function sameToggles(a: ReadonlyMap<RowKey, boolean>, b: ReadonlyMap<RowKey, boolean>): boolean {
+export function sameToggles(a: ReadonlyMap<RowKey, boolean>, b: ReadonlyMap<RowKey, boolean>): boolean {
     if (a.size !== b.size) return false;
     for (const [key, v] of a) if (b.get(key) !== v) return false;
     return true;

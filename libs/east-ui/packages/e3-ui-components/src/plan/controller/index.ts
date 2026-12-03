@@ -179,7 +179,7 @@ import {
     type LinkFamily, type PlanBodyItem, type PlanFocusCtx, type PlanRootValue, type PlanRowId, type PlanRowValue, type SkeletonUi,
 } from "../model.js";
 import {
-    initialPlanStore, planStoreReducer, standingFolds,
+    initialPlanStore, planStoreReducer, sameToggles, standingFolds,
     type PlanEvent, type PlanGrain, type PlanStanding, type PlanStore, type PlanUiState, type RowKey,
 } from "../plan-state.js";
 import { type ResidencyOptions, getStore, windowedSourceOf } from "@elaraai/east-ui-components/internal";
@@ -1154,8 +1154,17 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
     // What the canvas last read from, or wrote to, the bound handle — an
     // outside write is a state it has not seen.
     let boundSeen: PlanUiStateValue | undefined;
+    // Bound-only per-row fold map kept alongside `store.standing` so a bound `Plan.Types.UiState` (which has no
+    // standing field) still receives the explicit `collapsed`/`expanded` lists while `store.overrides` stays minimal (#1901).
+    let boundFolds: Map<RowKey, boolean> | undefined;
     // A write-back queued for the end of the turn.
     let writing = false;
+    // Whether `placeAnchor` already revealed folded ancestors for the restored anchor (#1901) — guards against looping
+    // when the row stays absent from `items` (e.g. hidden by series visibility).
+    let anchorRevealed = false;
+    // The anchor row key `placeAnchor` asked `throughTo` to step through (#1901), cleared whenever the anchor reveals
+    // or settles so `revealing` never leaks or clobbers a concurrent `focusRequest`.
+    let anchorThrough: RowKey | undefined;
     // A `focus` request — bring the row into view — until it is served or
     // given up: `resolve` looks for it, `seeking` waits for the key search,
     // `opening` for its window.
@@ -1374,7 +1383,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         const read = readBound(bound);
         if (read !== undefined) {
             boundSeen = read;
-            adopt(read);
+            adopt(read, true);
         }
     }
 
@@ -2023,7 +2032,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
      * @returns The row, made; `"waiting"` while the windows are still to be read again for it; `undefined` where none is
      *   made for it
      */
-    function throughTo(key: RowKey): PlanRowValue | "waiting" | undefined {
+    function throughTo(key: RowKey, fallbackBeneath?: readonly string[]): PlanRowValue | "waiting" | undefined {
         if (!lazyRows()) return undefined;
         const p = paging.getSnapshot();
         const asked = revealing.get(key);
@@ -2039,12 +2048,12 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
             return "waiting";
         }
         const path = entryPathOf(key);
-        if (path === undefined || path.length < 2 || !entriesOf(rows()).has(path[0]!)) return undefined;
-        const beneath = path.slice(0, -1);
+        const beneath = path !== undefined && path.length >= 2 ? path.slice(0, -1) : fallbackBeneath;
+        if (beneath === undefined || beneath.length === 0 || !entriesOf(rows()).has(beneath[0]!)) return undefined;
         const now = foldsNow();
-        const w = entryPlacesOf(p).windowOf.get(path[0]!);
+        const w = entryPlacesOf(p).windowOf.get(beneath[0]!);
         const at = w === undefined ? undefined : w * p.windowEntries;
-        const windowPending = at !== undefined && (!paging.landedAt(at) || opening?.waiting.get(at)?.has(path[0]!) === false);
+        const windowPending = at !== undefined && (!paging.landedAt(at) || opening?.waiting.get(at)?.has(beneath[0]!) === false);
         // Every ancestor path was already stepped through in the landed window under the latest folds: no such row exists.
         if (!windowPending && refolded === now.version && beneath.every((_, i) => now.through.has(printPath(beneath.slice(0, i + 1))))) {
             return undefined;
@@ -2056,7 +2065,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         const made = rows().find((r) => r.key === key);
         if (made === undefined) {
             const after = paging.getSnapshot();
-            const afterW = entryPlacesOf(after).windowOf.get(path[0]!);
+            const afterW = entryPlacesOf(after).windowOf.get(beneath[0]!);
             const afterAt = afterW === undefined ? undefined : afterW * after.windowEntries;
             if (afterAt !== undefined && !paging.landedAt(afterAt) && paging.residentAt(afterAt)) return "waiting";
             revealed(key);
@@ -2067,6 +2076,37 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
     /** A row revealed: the walk need step through its path no more, its ancestors open (#1847). */
     function revealed(key: RowKey): void {
         if (revealing.delete(key)) revealingMoved += 1;
+    }
+
+    /** Releases any pending `throughTo` entry owned by `placeAnchor` without disturbing a concurrent `focusRequest` (#1901). */
+    function clearAnchorThrough(): void {
+        if (anchorThrough !== undefined) {
+            if (focusRequest?.key !== anchorThrough) revealed(anchorThrough);
+            anchorThrough = undefined;
+        }
+    }
+
+    /** Outermost-first parent row keys above `row` within `all`, or `undefined` for top-level rows (#1901). */
+    function ancestorsOf(row: PlanRowValue, all: readonly PlanRowValue[]): string[] | undefined {
+        if (row.parent.type !== "some") return undefined;
+        const parents = parentOfMap(all);
+        const chain: string[] = [];
+        const seen = new Set<string>();
+        for (let up: string | undefined = row.parent.value; up !== undefined && !seen.has(up); up = parents.get(up)) {
+            seen.add(up);
+            chain.push(up);
+        }
+        return chain.length > 0 ? chain.reverse() : undefined;
+    }
+
+    /** Deepest `entry` path among saved ancestor keys — lets lazy `throughTo` step beneath an entry for nested section rows (#1901). */
+    function deepestEntryPath(ancestors: readonly string[] | undefined): readonly string[] | undefined {
+        if (ancestors === undefined) return undefined;
+        for (let i = ancestors.length - 1; i >= 0; i--) {
+            const path = entryPathOf(ancestors[i]!);
+            if (path !== undefined && path.length > 0) return path;
+        }
+        return undefined;
     }
 
     /** Updates `focusRequest`, dropping any pending `revealing` entry for a superseded or cleared request (#1847). */
@@ -2200,12 +2240,62 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
 
     /** Fold or open every parent: Collapse all, or Expand all. */
     function setGroupsCollapsed(collapsed: boolean): void {
-        // Include previously visited parents whose pages are evicted.
-        // Changing a fold never reads the rest of the record.
-        const keys = [...new Set([...groupKeysOf(rows()), ...store.overrides.keys(), ...store.seeded])];
+        // Bound `Plan.Types.UiState` has no standing field, so include previously seen/seeded parents for it (#1901);
+        // unbound canvases include resident parents, existing overrides, and resident seeded rows (e.g. childless
+        // declared-collapsed groups) since `standing` covers evicted windows. Changing a fold never reads the rest of the record.
+        const current = rows();
+        const resident = residentKeysOf(current);
+        const keys = bound !== undefined
+            ? [...new Set([...groupKeysOf(current), ...(boundFolds?.keys() ?? []), ...store.overrides.keys(), ...store.seeded])]
+            : [...new Set([...groupKeysOf(current), ...store.overrides.keys(), ...[...store.seeded].filter((k) => resident.has(k))])];
         // With no parent held and none toggled — a view over rows not read — it still stands, for the parents the
         // windows away have shown (#1853), or, over lean rows, the levels their series nest to (#1847).
-        if (keys.length > 0 || levelsNow().count > 0) foldGroups({ t: "groups.set", keys, collapsed });
+        if (keys.length > 0 || store.seeded.size > 0 || levelsNow().count > 0) foldGroups({ t: "groups.set", keys, collapsed });
+    }
+
+    /**
+     * When an explicit fold action collapses an ancestor of the persisted scroll anchor, re-anchor synchronously onto
+     * that outermost collapsed ancestor so an immediate reload (before scroll settle fires) never undoes the fold (#1901).
+     *
+     * @returns Whether `persisted.anchor` changed
+     */
+    function reanchorIfFolded(e: PlanEvent): boolean {
+        const saved = persisted.anchor;
+        if (saved === null || saved.element !== undefined || !saved.key.startsWith(ROW_ITEM)) return false;
+        const current = rows();
+        const chain = saved.ancestors ?? (() => {
+            const savedRow = current.find((r) => r.key === saved.key.slice(ROW_ITEM.length));
+            return savedRow === undefined ? undefined : ancestorsOf(savedRow, current);
+        })();
+        if (chain === undefined || chain.length === 0) return false;
+        let collapsedIdx = -1;
+        if (e.t === "groups.set") {
+            if (e.collapsed) collapsedIdx = 0;
+        } else if (e.t === "groups.levels") {
+            if (e.open < chain.length) collapsedIdx = e.open;
+        } else if (e.t === "group.toggle") {
+            if (store.ui.collapsed.has(e.key)) collapsedIdx = chain.indexOf(e.key);
+        }
+        if (collapsedIdx < 0) return false;
+        const targetKey = chain[collapsedIdx]!;
+        const targetRow = current.find((r) => r.key === targetKey);
+        const targetAncestors = targetRow !== undefined
+            ? ancestorsOf(targetRow, current)
+            : collapsedIdx > 0 ? chain.slice(0, collapsedIdx) : undefined;
+        const origin = paging.getSnapshot().origin.get(targetKey);
+        const entries = origin !== undefined ? paging.getSnapshot().windowEntries : saved.entries;
+        const next: PlanAnchor = {
+            key: rowItemKey(targetKey),
+            offset: 0,
+            index: saved.index,
+            window: origin?.w ?? saved.window,
+            block: origin?.block ?? saved.block,
+            ...(entries !== undefined && (origin !== undefined || saved.window !== null) && { entries }),
+            ...(targetAncestors !== undefined && { ancestors: targetAncestors }),
+        };
+        if (sameAnchor(saved, next)) return false;
+        persisted = { ...persisted, anchor: next };
+        return true;
     }
 
     /** Fold or open every parent in one action — Collapse all, Expand all, or a number of open levels — anchored on the
@@ -2219,7 +2309,8 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
                 : paging.getSnapshot().origin.get(anchorKey) ?? paging.seenAt(anchorKey);
             const was = store.standing;
             step(e);
-            persistToggles();
+            const anchorMoved = reanchorIfFolded(e);
+            persistToggles(anchorMoved);
             // What stands anew — Collapse all, Expand all, a number of open levels — over lean rows opens the windows an
             // entry at a time (#1847): the entries whose rows held cut to it at once, a window every entry of which does
             // so handed on whole in the click with none of its rows made — so a level folded, or Collapse all, over rows
@@ -2249,14 +2340,22 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
     /** Write the user's toggles, and what Collapse all or Expand all left
      *  standing (#1777), when they differ from what storage holds (#813) —
      *  unless the root binds a `ui` state, which holds them instead (#824). */
-    function persistToggles(): void {
-        if (bound !== undefined) return;
+    function persistToggles(forcePersist = false): void {
+        if (bound !== undefined) {
+            if (forcePersist) options.persist?.(persisted);
+            return;
+        }
         const collapse = [...store.overrides];
         const charts = [...store.ui.chartsExpanded];
-        if (sameList(persisted.collapse, collapse, sameToggle) && sameList(persisted.charts, charts, sameKey)
+        if (!forcePersist && sameList(persisted.collapse, collapse, sameToggle) && sameList(persisted.charts, charts, sameKey)
             && persisted.standing === store.standing) return;
-        persisted = { ...persisted, collapse, charts };
-        if (store.standing !== undefined) persisted.standing = store.standing;
+        persisted = {
+            collapse,
+            charts,
+            ...(store.standing !== undefined ? { standing: store.standing } : {}),
+            anchor: persisted.anchor,
+            ...(persisted.window !== undefined ? { window: persisted.window } : {}),
+        };
         options.persist?.(persisted);
     }
 
@@ -2304,8 +2403,24 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
      *  interaction in it, and what it writes lands after the canvas's own
      *  write — the host's word, taken — rather than under it. */
     function step(e: PlanEvent): void {
-        const next = planStoreReducer(store, { t: "event", e });
+        const event = e.t === "group.toggle" && e.depth === undefined && typeof store.standing === "number"
+            ? { ...e, depth: levelsOf(rows()).depths.get(e.key) }
+            : e;
+        const prevOverrides = store.overrides;
+        const next = planStoreReducer(store, { t: "event", e: event });
         store = next.store;
+        if (bound !== undefined) {
+            if (event.t === "groups.set") {
+                const map = new Map<RowKey, boolean>();
+                for (const key of (boundFolds ?? prevOverrides).keys()) map.set(key, event.collapsed);
+                for (const key of event.keys) map.set(key, event.collapsed);
+                boundFolds = map;
+            } else if (event.t === "groups.levels") {
+                boundFolds = new Map(event.keys.map((key) => [key, store.ui.collapsed.has(key)] as const));
+            } else if (event.t === "group.toggle" && boundFolds !== undefined) {
+                boundFolds = new Map(boundFolds).set(event.key, store.ui.collapsed.has(event.key));
+            }
+        }
         writeBound();
         if (value !== undefined && next.effects.length > 0) runPlanEffects(next.effects, value, options.windowHold);
     }
@@ -2347,7 +2462,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
     function boundStateOf(): PlanUiStateValue {
         const folded: RowKey[] = [];
         const opened: RowKey[] = [];
-        for (const [key, collapsed] of store.overrides) (collapsed ? folded : opened).push(key);
+        for (const [key, collapsed] of (boundFolds ?? store.overrides)) (collapsed ? folded : opened).push(key);
         const selected = store.ui.selected !== null ? rowIdOfKey(store.ui.selected) : undefined;
         return {
             selected: selected !== undefined ? some(selected) : none,
@@ -2361,7 +2476,8 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
     /** Write the canvas's state back to the host, when it moved — at the end
      *  of the turn, the latest state once. */
     function writeBound(): void {
-        if (bound === undefined) return;
+        const target = bound;
+        if (target === undefined) return;
         const next = boundStateOf();
         if (boundSeen !== undefined && uiStateEqual(next, boundSeen)) return;
         boundSeen = next;
@@ -2369,11 +2485,10 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         writing = true;
         queueMicrotask(() => {
             writing = false;
-            const handle = bound;
             const state = boundSeen;
-            if (handle === undefined || state === undefined) return;
+            if (bound === undefined || state === undefined) return;
             try {
-                handle.write(state);
+                target.write(state);
             } catch (err) {
                 console.error("[Plan] ui state write failed:", err);
             }
@@ -2382,16 +2497,18 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
 
     /** Take the host's state: its selection, folds and charts replace the
      *  canvas's, and a `focus` request is spent and queued. */
-    function adopt(s: PlanUiStateValue): void {
+    function adopt(s: PlanUiStateValue, initial = false): void {
         const collapse = new Map<RowKey, boolean>();
         for (const id of s.expanded) collapse.set(rowKeyOf(id), false);
         // A row both folded and opened is folded.
         for (const id of s.collapsed) collapse.set(rowKeyOf(id), true);
         const wasStanding = store.standing;
+        const foldsUnchanged = !initial && sameToggles(boundFolds ?? store.overrides, collapse);
+        if (!foldsUnchanged) boundFolds = undefined;
         store = planStoreReducer(store, {
             t: "external",
             selected: s.selected.type === "some" ? rowKeyOf(s.selected.value) : null,
-            collapse,
+            ...(foldsUnchanged ? {} : { collapse }),
             charts: new Set(s.charts.map(rowKeyOf)),
         }).store;
         // Host-written ui state replaces standing folds: end any progressive opening targeting the prior standing (#1847).
@@ -2409,14 +2526,16 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         // Bound no more: the next binding is read afresh.
         if (bound === undefined) {
             boundSeen = undefined;
+            boundFolds = undefined;
             return;
         }
         // The canvas's own write is on its way: what the handle holds is older.
         if (writing) return;
         const read = readBound(bound);
         if (read === undefined || (boundSeen !== undefined && uiStateEqual(read, boundSeen))) return;
+        const initial = boundSeen === undefined;
         boundSeen = read;
-        adopt(read);
+        adopt(read, initial);
         serveFocus();
         // The host's folds, the windows of lean rows read under them before the heights follow (#1847).
         refold();
@@ -2614,11 +2733,44 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
                 if (prev !== undefined && src !== undefined && prev.axis.type !== next.axis.type) paging.reskeleton();
                 if (dataChanged) {
                     const grain = store.declaredGrain;
+                    const preOverrides = store.overrides;
                     reconcile(next);
                     const reconciled = store;
                     // Bound, the host's word outranks what the reconcile
                     // pruned: a row it names that only now arrives follows it.
-                    if (bound !== undefined && boundSeen !== undefined) adopt(boundSeen);
+                    if (bound !== undefined && boundSeen !== undefined) {
+                        if (boundFolds === undefined) {
+                            adopt(boundSeen);
+                        } else {
+                            // Keep `store.standing` intact while restoring any host-agreed hand toggles pruned during a
+                            // temporary absence, and keeping live rows aligned with `boundFolds` (#1901).
+                            let nextOverrides: Map<RowKey, boolean> | undefined;
+                            let nextCollapsed: Set<RowKey> | undefined;
+                            for (const [key, folded] of preOverrides) {
+                                if (!store.overrides.has(key) && boundFolds.get(key) === folded) {
+                                    (nextOverrides ??= new Map(store.overrides)).set(key, folded);
+                                }
+                            }
+                            for (const row of rows()) {
+                                const want = boundFolds.get(row.key);
+                                if (want === undefined) continue;
+                                const nowFolded = (nextCollapsed ?? store.ui.collapsed).has(row.key);
+                                if (nowFolded !== want) {
+                                    const col = nextCollapsed ??= new Set(store.ui.collapsed);
+                                    if (want) col.add(row.key);
+                                    else col.delete(row.key);
+                                    (nextOverrides ??= new Map(store.overrides)).set(row.key, want);
+                                }
+                            }
+                            if (nextOverrides !== undefined || nextCollapsed !== undefined) {
+                                store = {
+                                    ...store,
+                                    overrides: nextOverrides ?? store.overrides,
+                                    ui: nextCollapsed === undefined ? store.ui : { ...store.ui, collapsed: nextCollapsed },
+                                };
+                            }
+                        }
+                    }
                     // The canvas drew this value's reconciled view, so the
                     // commit moves nothing a reader shows — unless the declared
                     // grain changed, which clears the selection and focus of
@@ -2650,7 +2802,8 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
                 // Bound, what the user did is the host's to hold (#824) —
                 // written back by the step, ahead of the callbacks it fires.
                 step(e);
-                persistToggles();
+                const anchorMoved = reanchorIfFolded(e);
+                persistToggles(anchorMoved);
                 // A fold toggled, or a links focus, makes the windows of lean rows again under it (#1847): the render
                 // that first shows a row holds the rows beneath it.
                 refold();
@@ -2802,13 +2955,17 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
                 setGroupsCollapsed(open <= 0);
                 return;
             }
-            // The parents held, by their depths; and, as Collapse all keeps them, those the user toggled or that declared
-            // a fold whose windows have left, by the depths they were seen at (#1853). A parent of no depth known — never
-            // seen by this result — is set as it is read, by its depth: the level takes its toggle, as Collapse all and
-            // Expand all take every toggle for their own (`groups.levels`). Changing a fold never reads the rest of the record.
-            const resident = residentKeysOf(current);
-            const away = paging.depthsSeen([...new Set([...store.overrides.keys(), ...store.seeded])].filter((key) => !resident.has(key)));
-            const depths = away.size === 0 ? held : new Map([...held, ...away]);
+            // Bound `Plan.Types.UiState` has no standing field, so carry previously seen/seeded evicted parents by their
+            // seen depths (#1853, #1901). Unbound canvases only need resident parents since `standing` folds evicted windows
+            // on arrival by depth. Changing a fold never reads the rest of the record.
+            let depths = held;
+            if (bound !== undefined) {
+                const resident = residentKeysOf(current);
+                const away = paging.depthsSeen(
+                    [...new Set([...(boundFolds?.keys() ?? []), ...store.overrides.keys(), ...store.seeded])].filter((key) => !resident.has(key)),
+                );
+                if (away.size > 0) depths = new Map([...held, ...away]);
+            }
             foldGroups({ t: "groups.levels", keys: [...depths.keys()], depths, open });
         },
         setFoldAnchorReader(reader) {
@@ -2956,9 +3113,10 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
             });
         },
         reportViewport(at, scrolling) {
-            // The new result's top row still to be put back (#1344): where the view rests is the last result's place,
-            // held until the canvas places the row — honoured then only where nothing scrolls the view.
-            if (anchor.keeping && anchor.phase !== "settled") {
+            // While a remount anchor is seeking its window or revealing folded ancestors (#1901), or a new result's top
+            // row is still being placed (#1344), hold viewport reports so `RangeReporter` at scrollTop=0 cannot rebase
+            // residency away from the anchor's target window before the frame scrolls to it.
+            if (anchor.phase !== "settled" && (anchor.keeping || anchor.phase === "seeking")) {
                 heldReport = { at, scrolling };
                 return;
             }
@@ -3018,31 +3176,37 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
             if (anchor.phase === "settled") return;
             batch(() => {
                 const saved = anchor.saved;
+                const settle = (restore?: { index: number; offset: number }): void => {
+                    clearAnchorThrough();
+                    const held = heldReport;
+                    heldReport = undefined;
+                    anchor = restore !== undefined
+                        ? { ...anchor, phase: "settled", keeping: false, restore }
+                        : { ...anchor, phase: "settled", keeping: false };
+                    // When settling without scrolling the view, replay any held viewport report.
+                    if (restore === undefined && held !== undefined) paging.reportViewport(held.at, held.scrolling);
+                };
                 if (anchor.keeping) {
                     // A new result's rows (#1344, #1354): the row at the top of the view put back by its key and the px
                     // into it where they draw it, and else the view at the top — a bounded frame's, which scrolls
                     // itself; an unbounded canvas's place is its page's, and the narrow list keeps none.
-                    const held = heldReport;
                     if (bounded && saved !== null) {
                         if (items.length === 0) return;
                         // Only a row is kept: a run of rows not read is keyed by its side alone, and the new result's run
                         // on that side stands for other rows — a view that rested over one starts at the top.
                         const at = items.findIndex((it) => it.kind === "row" && bodyItemKey(it) === saved.key);
                         // The frame's scroll to the row reports where it lands.
-                        heldReport = undefined;
-                        anchor = { saved, phase: "settled", keeping: false, restore: at >= 0 ? { index: at, offset: saved.offset } : { index: 0, offset: 0 } };
+                        settle(at >= 0 ? { index: at, offset: saved.offset } : { index: 0, offset: 0 });
                         return;
                     }
                     // Nothing scrolls the view: where it rested while it was being placed is its place again.
-                    heldReport = undefined;
-                    anchor = { ...anchor, phase: "settled", keeping: false };
-                    if (held !== undefined) paging.reportViewport(held.at, held.scrolling);
+                    settle();
                     return;
                 }
                 // Only a bounded frame scrolls itself: an unbounded canvas's
                 // place is its page's, and the narrow list keeps none.
                 if (saved === null || !bounded) {
-                    anchor = { ...anchor, phase: "settled" };
+                    settle();
                     return;
                 }
                 if (items.length === 0) {
@@ -3051,7 +3215,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
                     // Then there is nothing to seek, and the place settles where the view is.
                     const snap = paging.getSnapshot();
                     const empty = value !== undefined && (value.rows.type === "inline" || (snap.total === 0 && !snap.replacing));
-                    if (empty) anchor = { ...anchor, phase: "settled" };
+                    if (empty) settle();
                     return;
                 }
                 if (saved.element !== undefined && value !== undefined && value.rows.type !== "inline") {
@@ -3078,41 +3242,91 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
                     // On its way still; once the jump has settled without an item of the window — its rows all folded
                     // away — the clamped index, as for a row gone.
                     if (first < 0 && paging.jumping()) return;
-                    anchor = {
-                        ...anchor,
-                        phase: "settled",
-                        restore: first >= 0
-                            ? { index: first, offset: w === savedW ? saved.offset : 0 }
-                            : { index: Math.min(saved.index, items.length - 1), offset: 0 },
-                    };
+                    settle(first >= 0
+                        ? { index: first, offset: w === savedW ? saved.offset : 0 }
+                        : { index: Math.min(saved.index, items.length - 1), offset: 0 });
                     return;
                 }
                 const at = items.findIndex((it) => bodyItemKey(it) === saved.key);
-                if (at < 0 && value !== undefined && value.rows.type !== "inline" && saved.window !== null) {
-                    // A paged canvas may simply not have loaded the row yet:
-                    // open its block at the window it came from before calling
-                    // it gone — a rebase, not a walk.
-                    const block = saved.block ?? undefined;
-                    if (anchor.phase === "pending") {
-                        anchor = { ...anchor, phase: "seeking" };
-                        // The entry its window began at, by the size the window was counted in (#1714): a window's size
-                        // is the root's to say, and may be another now. An anchor that names none is read at the size now.
-                        paging.openAt(saved.window * (saved.entries ?? paging.getSnapshot().windowEntries), block);
-                        return;
+                const anchorRowKey = saved.key.startsWith(ROW_ITEM) ? saved.key.slice(ROW_ITEM.length) : undefined;
+                if (at < 0) {
+                    const current = rows();
+                    const anchorEntry = anchorRowKey === undefined
+                        ? undefined
+                        : (entryPathOf(anchorRowKey)?.[0] ?? deepestEntryPath(saved.ancestors)?.[0]);
+                    const alreadyHeld = anchorRowKey !== undefined
+                        && (current.some((r) => r.key === anchorRowKey)
+                            || (lazyRows() && anchorEntry !== undefined && entriesOf(current).has(anchorEntry)));
+                    if (!alreadyHeld && value !== undefined && value.rows.type !== "inline" && saved.window !== null) {
+                        // A paged canvas may simply not have loaded the row yet:
+                        // open its block at the window it came from before calling
+                        // it gone — a rebase, not a walk.
+                        const block = saved.block ?? undefined;
+                        if (anchor.phase === "pending") {
+                            anchor = { ...anchor, phase: "seeking" };
+                            // The entry its window began at, by the size the window was counted in (#1714): a window's size
+                            // is the root's to say, and may be another now. An anchor that names none is read at the size now.
+                            paging.openAt(saved.window * (saved.entries ?? paging.getSnapshot().windowEntries), block);
+                            return;
+                        }
+                        // On its way still. Once the jump has settled — the window opened for it in and drawn: its last, past
+                        // the end of a source that has shrunk since (#1398), its rows or its failure's band — a row it did not
+                        // bring settles the place on the clamped index, as for a row gone: whatever drew none of it, a source
+                        // with no row left or blocks laid out anew, as the element path settles.
+                        if (paging.jumping()) return;
                     }
-                    // On its way still. Once the jump has settled — the window opened for it in and drawn: its last, past
-                    // the end of a source that has shrunk since (#1398), its rows or its failure's band — a row it did not
-                    // bring settles the place on the clamped index, as for a row gone: whatever drew none of it, a source
-                    // with no row left or blocks laid out anew, as the element path settles.
-                    if (paging.jumping()) return;
+                    // The window landed (or rows are inline), yet the anchor row is not drawn: on an unbound canvas it
+                    // may sit under folded ancestors — e.g. reached via `#1847`'s `through` (links focus) with no toggle
+                    // saved (#1901). Materialize it when lazy and open its live drawable ancestors as `reveal` does.
+                    // Bound hosts own their fold state (#824), and hidden-series rows are skipped without opening folds.
+                    const anchorId = anchorRowKey === undefined ? undefined : rowIdOfKey(anchorRowKey);
+                    const hiddenBySeries = rowsHidden !== undefined && anchorId !== undefined && hidesRow(rowsHidden, anchorId);
+                    if (anchorRowKey !== undefined && !anchorRevealed && bound === undefined && !hiddenBySeries) {
+                        let row = current.find((r) => r.key === anchorRowKey);
+                        if (row === undefined && lazyRows()) {
+                            anchorThrough = anchorRowKey;
+                            const fallbackBeneath = entryPathOf(anchorRowKey) === undefined ? deepestEntryPath(saved.ancestors) : undefined;
+                            const through = throughTo(anchorRowKey, fallbackBeneath);
+                            if (through === "waiting") {
+                                if (anchor.phase !== "seeking") anchor = { ...anchor, phase: "seeking" };
+                                return;
+                            }
+                            row = through;
+                            if (row === undefined) clearAnchorThrough();
+                        }
+                        if (row !== undefined) {
+                            const drawnByKey = new Map(drawnRows().map((r) => [r.key, r]));
+                            let drawable = drawnByKey.has(row.key);
+                            const seenUp = new Set<RowKey>();
+                            for (let up = row.parent; drawable && up.type === "some"; ) {
+                                if (seenUp.has(up.value)) { drawable = false; break; }
+                                seenUp.add(up.value);
+                                const parent = drawnByKey.get(up.value);
+                                if (parent === undefined) { drawable = false; break; }
+                                up = parent.parent;
+                            }
+                            if (drawable) {
+                                anchorRevealed = true;
+                                const beforeCollapsed = store.ui.collapsed;
+                                const beforeGrain = store.ui.grain;
+                                const beforePaging = paging.getSnapshot();
+                                reveal(row, drawnByKey);
+                                clearAnchorThrough();
+                                persistToggles();
+                                refold();
+                                syncHeights(paging.getSnapshot().origin.get(row.key));
+                                writeBound();
+                                if (store.ui.collapsed !== beforeCollapsed || store.ui.grain !== beforeGrain || paging.getSnapshot() !== beforePaging) {
+                                    if (anchor.phase !== "seeking") anchor = { ...anchor, phase: "seeking" };
+                                    return;
+                                }
+                            }
+                        }
+                    }
                 }
-                anchor = {
-                    ...anchor,
-                    phase: "settled",
-                    restore: at >= 0
-                        ? { index: at, offset: saved.offset }
-                        : { index: Math.min(saved.index, items.length - 1), offset: 0 },
-                };
+                settle(at >= 0
+                    ? { index: at, offset: saved.offset }
+                    : { index: Math.min(saved.index, items.length - 1), offset: 0 });
             });
         },
         anchorChanged(at, items) {
@@ -3130,6 +3344,9 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
             const origin = item.kind === "row" ? paging.getSnapshot().origin.get(item.row.row.key) : undefined;
             // A window's number is counted in windows of the size the canvas reads at now, which the place says (#1714).
             const entries = paging.getSnapshot().windowEntries;
+            // Parent keys above an anchored row, outermost first (#1901): tracks folded-anchor re-anchoring and lets a
+            // remount materialize nested section anchors even when no toggle was saved.
+            const ancestors = item.kind === "row" ? ancestorsOf(item.row.row, rows()) : undefined;
             const next: PlanAnchor = band !== undefined && unread !== undefined
                 ? {
                     key: bodyItemKey(item),
@@ -3147,6 +3364,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
                     window: origin?.w ?? null,
                     block: origin?.block ?? null,
                     ...(origin !== undefined && { entries }),
+                    ...(ancestors !== undefined && { ancestors }),
                 };
             if (sameAnchor(persisted.anchor, next)) return;
             persisted = { ...persisted, anchor: next };
@@ -3170,6 +3388,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
             openLater();
             return () => {
                 connected = false;
+                clearAnchorThrough();
                 if (opening?.timer !== undefined) {
                     clearTimeout(opening.timer);
                     opening.timer = undefined;
