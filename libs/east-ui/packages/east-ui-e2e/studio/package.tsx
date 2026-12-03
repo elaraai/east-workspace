@@ -106,7 +106,7 @@ const pages = e3.record("lab_pages", Studio.Types.Pages, {
                 title: "Overview",
                 cells: [
                     { key: "v-total", row: "r1", span: 4n, height: none, align: variant("top", null), title: none, content: vis.component("revenue_total") },
-                    { key: "v-table", row: "r2", span: 12n, height: some(320n), align: variant("top", null), title: some("Orders"), content: vis.component("orders_table") },
+                    { key: "v-table", row: "r2", span: 12n, height: some(320n), align: variant("stretch", null), title: some("Orders"), content: vis.component("orders_table") },
                 ],
                 filters: [],
             },
@@ -115,7 +115,7 @@ const pages = e3.record("lab_pages", Studio.Types.Pages, {
                 page: {
                     title: "Overview",
                     cells: [
-                        { key: "v-table", row: "r1", span: 12n, height: some(320n), align: variant("top", null), title: some("Orders"), content: vis.component("orders_table") },
+                        { key: "v-table", row: "r1", span: 12n, height: some(320n), align: variant("stretch", null), title: some("Orders"), content: vis.component("orders_table") },
                     ],
                     filters: [],
                 },
@@ -149,7 +149,7 @@ const pages = e3.record("lab_pages", Studio.Types.Pages, {
                 title: "Summary",
                 cells: [
                     { key: "t-total", row: "r1", span: 4n, height: none, align: variant("top", null), title: none, content: vis.component("revenue_total") },
-                    { key: "t-table", row: "r2", span: 12n, height: some(320n), align: variant("top", null), title: none, content: vis.component("orders_table") },
+                    { key: "t-table", row: "r2", span: 12n, height: some(320n), align: variant("stretch", null), title: none, content: vis.component("orders_table") },
                 ],
                 filters: [],
             },

@@ -930,6 +930,7 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
                     <SnapGridEditor
                         value={canvas}
                         storageKey={`${storageKey}.canvas`}
+                        fillLastRow
                         toolbar={toolbar}
                         joined={joined}
                         head={startingRail}

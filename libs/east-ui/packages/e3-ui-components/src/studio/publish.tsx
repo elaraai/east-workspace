@@ -403,7 +403,7 @@ export const StudioPublishPreview = memo(function StudioPublishPreview({ value, 
                 </chakra.button>
             </Box>
             <Box css={styles.main} data-publish-main="">
-                <Box ref={roomRef} data-publish-room="">
+                <Box ref={roomRef} css={styles.room} data-publish-room="">
                     <Box css={styles.frame} style={{ width: `${width}px`, ...(scale === 1 ? {} : { zoom: scale }) }} data-publish-frame={device}>
                         <Box css={styles.head}>
                             <Box as="span" css={styles.eyebrow}>{value.project}</Box>
