@@ -416,7 +416,7 @@ export const StudioPreview = memo(function StudioPreview({ value, page, storageK
                         <Box as="span" css={ps.previewSub} data-publish-versions="">{versions}</Box>
                         <StudioPublishPopover value={value} open={publishOpen} onOpenChange={setPublishOpen} trigger={
                             <chakra.button type="button" css={ps.target} data-studio-open-publish="">
-                                <Box as="span" css={ps.box}>{m.publishItem()}</Box>
+                                <Box as="span" css={ps.box}>{m.publish()}</Box>
                             </chakra.button>
                         } />
                     </Box>

@@ -71,7 +71,7 @@ export const StudioPhoneBar = memo(function StudioPhoneBar({ status, saveTemplat
     const template = <StudioSaveTemplate value={saveTemplate} phoneTrigger={trigger} project={project} />;
     const publishTrigger = (
         <chakra.button type="button" css={styles.target} data-studio-open-publish="">
-            <Box as="span" css={styles.box}>{m.publishItem()}</Box>
+            <Box as="span" css={styles.box}>{m.publish()}</Box>
         </chakra.button>
     );
     return (
