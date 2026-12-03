@@ -239,7 +239,8 @@ export function queryToolbarItems(options: QueryToolbarOptions): ToolbarItem[] {
     const more = (folded: boolean) => {
         const chip = <QueryMore copyText={copyText} onSaveAs={save === undefined ? undefined : onSaveAs} folded={folded} actions={actions} words={words} />;
         const hung = actions === undefined ? chip : actions.hang(chip);
-        return save === undefined ? hung : saveFrom(hung);
+        // Only hang the save popover from ⋯ once Save… has folded into it; before then Save… holds its own popover.
+        return folded && save !== undefined ? saveFrom(hung) : hung;
     };
     const held = saving || actions?.open === true;
     return [
