@@ -14,8 +14,8 @@
  *   it is, its project, its title and its tags as fields of its own — a
  *   page's draft and live version as they were, a template's layout its draft.
  * - `Studio.migrations.entryPublished` carries that entry to one that says
- *   whether it is published — while it has a published version — and nothing
- *   else changed.
+ *   whether it is published — while it has a published version — a combo's
+ *   columns and lines its series (#1873), and nothing else changed.
  *
  * The types each takes and leaves are frozen copies. The last step's is the
  * pages record's own today, which a test holds it to, and stays as it is when
@@ -61,7 +61,7 @@ const before = (key: string, component: string, span = 12n) =>
     ({ key, row: "r1", span, height: some(96n), align: variant("stretch", null), title: some("Headline"), component });
 /** The same placement, carried. */
 const after = (key: string, component: string, span = 12n) =>
-    ({ key, row: "r1", span, height: some(96n), align: variant("stretch", null), title: some("Headline"), content: Studio.visual.component(component) });
+    ({ key, row: "r1", span, height: some(96n), align: variant("stretch", null), title: some("Headline"), content: variant("component", component) });
 
 /** A jq condition over one row, parsed. */
 function jq(text: string): JqNode {
@@ -172,9 +172,9 @@ describe("Studio.migrations.cellContent (#1669)", () => {
 });
 
 describe("Studio.migrations.entryFields (#1759)", () => {
-    const OVERVIEW: Page = { title: "Overview", cells: [after("c-kpi", "kpi_rail", 8n), after("c-trend", "revenue_trend", 4n)], filters: [] };
-    const PUBLISHED: Page = { title: "Overview (v3)", cells: [after("c-kpi", "kpi_rail")], filters: [] };
-    const STARTER: Page = { title: "Starter", cells: [after("t-kpi", "kpi_rail")], filters: [] };
+    const OVERVIEW = { title: "Overview", cells: [after("c-kpi", "kpi_rail", 8n), after("c-trend", "revenue_trend", 4n)], filters: [] };
+    const PUBLISHED = { title: "Overview (v3)", cells: [after("c-kpi", "kpi_rail")], filters: [] };
+    const STARTER = { title: "Starter", cells: [after("t-kpi", "kpi_rail")], filters: [] };
 
     /** Holds a carried entry to the one expected, field for field. */
     const assertCarried = (carried: FieldsEntry, expected: FieldsEntry) =>
@@ -209,9 +209,9 @@ describe("Studio.migrations.entryFields (#1759)", () => {
 });
 
 describe("Studio.migrations.entryPublished (#1894)", () => {
-    const OVERVIEW: Page = { title: "Overview", cells: [after("c-kpi", "kpi_rail", 8n), after("c-trend", "revenue_trend", 4n)], filters: [] };
-    const PUBLISHED: Page = { title: "Overview (v3)", cells: [after("c-kpi", "kpi_rail")], filters: [] };
-    const STARTER: Page = { title: "Starter", cells: [after("t-kpi", "kpi_rail")], filters: [] };
+    const OVERVIEW = { title: "Overview", cells: [after("c-kpi", "kpi_rail", 8n), after("c-trend", "revenue_trend", 4n)], filters: [] };
+    const PUBLISHED = { title: "Overview (v3)", cells: [after("c-kpi", "kpi_rail")], filters: [] };
+    const STARTER = { title: "Starter", cells: [after("t-kpi", "kpi_rail")], filters: [] };
 
     /** Holds a carried entry to the one expected, field for field. */
     const assertCarried = (carried: Entry, expected: Entry) =>
@@ -253,6 +253,43 @@ describe("Studio.migrations.entryPublished (#1894)", () => {
         assertCarried(withPublished({ project: "ops", page: "tpl-every-kind" },
             { kind: variant("template", null), project: "ops", title: "Every kind", tags: noTags(), draft: EVERY_KIND, live: none }),
         { kind: variant("template", null), project: "ops", title: "Every kind", tags: noTags(), draft: EVERY_KIND_CARRIED, live: none, published: false });
+    });
+
+    test("a combo's columns and lines become its series (#1873): each column a column series, then each line a line with its points, each against its own axis, in its mark's own look, in the legend and not split", () => {
+        const COMBO: FieldsPage = {
+            title: "Combo",
+            cells: [heldBefore("c-combo", onOrders(variant("chart", variant("combo", {
+                x: byField("ordered_at", true),
+                columns: [{ value: total("revenue"), right: false }, { value: total("margin"), right: true }],
+                lines: [{ value: total("units"), right: true }, { value: total("returns"), right: false }],
+                stack: variant("stacked", null), legend: variant("hidden", null),
+            }))))],
+            filters: [],
+        };
+        const noStyle = { color: none, opacity: none, width: none, dash: none, curve: none, size: none, fill: none };
+        const drawn = (field: string, mark: "column" | "line_points", right: boolean) =>
+            ({ value: vis.sum(field), high: none, mark: variant(mark, null), right, style: noStyle, legend: true, split: none });
+        const CARRIED: Page = {
+            title: "Combo",
+            cells: [heldAfter("c-combo", variant("visual", {
+                source: "orders", where: none, click: variant("filter", null), follow: none,
+                view: variant("chart", variant("combo", {
+                    x: vis.group("ordered_at", { bucket: "month" }),
+                    series: [drawn("revenue", "column", false), drawn("margin", "column", true), drawn("units", "line_points", true), drawn("returns", "line_points", false)],
+                    stack: variant("stacked", null), legend: variant("hidden", null),
+                })),
+            }))],
+            filters: [],
+        };
+        assertCarried(withPublished(KEY, { kind: variant("page", null), project: "ops", title: "Combo", tags: noTags(), draft: COMBO, live: none }),
+            { kind: variant("page", null), project: "ops", title: "Combo", tags: noTags(), draft: CARRIED, live: none, published: false });
+        // The Studio's own sugar for a combo's columns and lines builds the same series.
+        assert.ok(equalFor(Studio.Types.Content)(CARRIED.cells[0]!.content, vis.of("orders", vis.combo({
+            x: vis.group("ordered_at", { bucket: "month" }),
+            columns: [vis.left(vis.sum("revenue")), vis.right(vis.sum("margin"))],
+            lines: [vis.right(vis.sum("units")), vis.left(vis.sum("returns"))],
+            stack: "stacked", legend: "hidden",
+        }))));
     });
 
     test("the three steps chain — a record held before a placement held content is carried through all three", () => {

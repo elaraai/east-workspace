@@ -34,7 +34,7 @@ import {
     type ValueTypeOf,
 } from "@elaraai/east";
 import { Fields } from "@elaraai/east-ui";
-import { StudioAxisValueType, StudioGroupType, StudioValueType } from "./content.js";
+import { StudioGroupType, StudioSeriesType, StudioValueType } from "./content.js";
 import { StudioFieldKindType } from "./source.js";
 
 // ============================================================================
@@ -67,11 +67,11 @@ export type StudioKindType = typeof StudioKindType;
  * What a well's pills are.
  *
  * @property value - A value: a measure of a field, its period, goal and label
- * @property axis - A combo chart's value, with the axis it reads against
+ * @property series - A combo chart's series: its value, what it draws, its axis, its look and its split (#1873)
  * @property group - A group: a field, its bucket, its order and how many it keeps
  * @property field - A field alone
  */
-export const StudioWellHoldsType = VariantType({ value: NullType, axis: NullType, group: NullType, field: NullType });
+export const StudioWellHoldsType = VariantType({ value: NullType, series: NullType, group: NullType, field: NullType });
 
 /** Type representing what a well's pills are. */
 export type StudioWellHoldsType = typeof StudioWellHoldsType;
@@ -162,13 +162,13 @@ export type StudioViewEditorType = typeof StudioViewEditorType;
  * One pill of a well: what it holds ({@link StudioWellHoldsType}).
  *
  * @property value - A value
- * @property axis - A combo chart's value, with its axis
+ * @property series - A combo chart's series
  * @property group - A group
  * @property field - A field
  */
 export const StudioPillType = VariantType({
     value: StudioValueType,
-    axis: StudioAxisValueType,
+    series: StudioSeriesType,
     group: StudioGroupType,
     field: StringType,
 });
@@ -275,7 +275,7 @@ export const studioEditors: readonly StudioViewEditor[] = [
             { kind: variant("area", null), label: "Area", icon: "chart-area", span: 6n, wells: [...SERIES_WELLS], options: [STACK, LEGEND] },
             {
                 kind: variant("combo", null), label: "Combo", icon: "chart-simple", span: 6n,
-                wells: [well("x", "X axis", "group"), well("columns", "Columns", "axis", { list: true }), well("lines", "Lines", "axis", { list: true })],
+                wells: [well("x", "X axis", "group"), well("series", "Series", "series", { list: true })],
                 options: [STACK, LEGEND],
             },
             {
