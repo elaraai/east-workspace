@@ -43,7 +43,7 @@ import { StudioFieldKindType } from "./source.js";
 
 /**
  * A kind a visual may be, as the inspector offers it: each view's kinds — a
- * KPI and a list are each their view's one kind.
+ * KPI, a list and a deck are each their view's one kind.
  */
 export const StudioKindType = VariantType({
     kpi: NullType,
@@ -58,6 +58,7 @@ export const StudioKindType = VariantType({
     summary: NullType,
     pivot: NullType,
     list: NullType,
+    deck: NullType,
 });
 
 /** Type representing a kind a visual may be. */
@@ -105,12 +106,12 @@ export type StudioWellType = typeof StudioWellType;
 
 /**
  * One option of a kind's editor: a field of the kind's struct, drawn by its
- * East type — a case of several as a choice, a yes or no as a box
- * (`optionSpecs`).
+ * East type — a case of several as a choice, a yes or no as a box, a deck's
+ * statuses as a row a value of its status field (`optionSpecs`).
  *
  * @property field - The field of the kind's struct it sets
  * @property label - Its name in the editor
- * @property cases - A choice's words for its cases, in the order offered; empty for a yes or no, or a choice whose names spelled out will do
+ * @property cases - A choice's words for its cases, in the order offered; empty for a yes or no, a deck's statuses, or a choice whose names spelled out will do
  */
 export const StudioKindOptionType = StructType({ field: StringType, label: StringType, cases: ArrayType(Fields.Types.Option) });
 
@@ -247,13 +248,25 @@ const PIE_LEGEND: StudioKindEditor["options"][number] = {
     field: "legend", label: "Legend",
     cases: [{ case: "values", label: "Values" }, { case: "names", label: "Names" }, { case: "hidden", label: "Hidden" }],
 };
+/** How a deck lays its cards out: a wrapping grid, or full-width rows. */
+const DECK_LAYOUT: StudioKindEditor["options"][number] = {
+    field: "layout", label: "Layout",
+    cases: [{ case: "grid", label: "Grid" }, { case: "list", label: "List" }],
+};
+/** Which of an item's statuses its card shows: its latest row's, or the first of the statuses its rows hold. */
+const DECK_READ: StudioKindEditor["options"][number] = {
+    field: "read", label: "Status shown",
+    cases: [{ case: "latest", label: "Latest" }, { case: "ranked", label: "By rank" }],
+};
 
 /**
  * Each view's editors, in the Configure tab's order: the KPI, the seven
- * charts, the three tables and the list (EDT-2, BLD-1). A KPI is placed at
- * span 3, the rest at 6 (BLD-2). A line takes no stack, and keeps the one it
- * has for when it switches back (CHT-1). Every chart says whether it draws its
- * legend, and a pie what its legend shows.
+ * charts, the three tables, the list and the deck (EDT-2, BLD-1). A KPI is
+ * placed at span 3, the rest at 6 (BLD-2). A line takes no stack, and keeps
+ * the one it has for when it switches back (CHT-1). Every chart says whether
+ * it draws its legend, and a pie what its legend shows. A deck's status well
+ * takes a text field, and its options set its layout, which of an item's
+ * statuses it shows and the colour of each of the field's values (#1879).
  */
 export const studioEditors: readonly StudioViewEditor[] = [
     {
@@ -318,6 +331,20 @@ export const studioEditors: readonly StudioViewEditor[] = [
                 well("values", "Values", "value", { list: true, most: 2n }),
             ],
             options: [yesNo("bar", "Ranking bar")],
+        }],
+    },
+    {
+        view: "deck", label: "Deck", icon: "layer-group", kinds: [{
+            kind: variant("deck", null), label: "Deck", icon: "layer-group", span: 6n,
+            wells: [
+                well("item", "Item", "group"),
+                well("caption", "Caption", "field", { optional: true, accepts: ANY }),
+                well("values", "Metrics", "value", { list: true, most: 4n }),
+                well("status", "Status", "field", { optional: true, accepts: [TEXT] }),
+                well("fill", "Fill", "value", { optional: true }),
+                well("group", "Group by", "field", { optional: true }),
+            ],
+            options: [DECK_LAYOUT, DECK_READ, { field: "statuses", label: "Statuses", cases: [] }],
         }],
     },
 ];

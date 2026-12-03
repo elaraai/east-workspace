@@ -134,6 +134,7 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
         "fields", "fieldsHead", "count", "fieldSearch", "fieldSearchIcon", "fieldSearchInput", "fieldRows", "fieldRow", "fieldGrip", "fieldKind", "fieldName",
         "fieldUnit", "fieldCheck", "fieldNone",
         "alerts", "alertEditor", "alertFoot", "alertFootStart", "alertFootActions",
+        "statuses", "status", "statusHead", "statusControls",
     ],
     base: {
         root: {
@@ -321,6 +322,13 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
             "&:last-of-type": { borderStartEndRadius: "5px", borderEndEndRadius: "5px" },
             _hover: { background: "bg.canvas", color: "fg.strong" },
             '&[data-state="on"]': { background: "brandTint", color: "brand.fg" },
+            /* A status colour's segment — a deck's statuses (#1879): its dot in that colour, chosen or not, as a deck's tag
+               draws it. */
+            "&[data-tone=success] svg": { color: "status.pos" },
+            "&[data-tone=warning] svg": { color: "status.warn" },
+            "&[data-tone=danger] svg": { color: "status.neg" },
+            "&[data-tone=info] svg": { color: "status.info" },
+            "&[data-tone=neutral] svg": { color: "fg.subtle" },
             _disabled: { color: "fg.faint", cursor: "not-allowed", background: "transparent" },
             /* The segments sit edge to edge inside the group's edge: the ring is drawn inside the segment. */
             "&:focus-visible": { outlineWidth: "2px", outlineStyle: "solid", outlineColor: "border.focus", outlineOffset: "-2px" },
@@ -546,5 +554,12 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
         },
         alertFootStart: { display: "inline-flex", alignItems: "center", minWidth: 0 },
         alertFootActions: { display: "inline-flex", alignItems: "center", gap: "{spacing.2}", marginInlineStart: "auto" },
+        /* A deck's statuses (#1879): a row a value of its status field, 12px apart, then what their order does under them.
+           A row is its value and how many rows hold it on the field list's 32px line — its `fieldName` and `fieldUnit` —
+           over its colours, the segment group of dots filling the row beside its pulse's switch. */
+        statuses: { display: "flex", flexDirection: "column", gap: "{spacing.3}", minWidth: 0 },
+        status: { display: "flex", flexDirection: "column", minWidth: 0 },
+        statusHead: { display: "flex", alignItems: "center", gap: "10px", minWidth: 0 },
+        statusControls: { display: "flex", alignItems: "center", gap: "{spacing.3}", minWidth: 0, "& > [data-seg-strip]": { flex: "1 1 0", width: "auto" } },
     },
 });

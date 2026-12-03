@@ -28,14 +28,14 @@ interface Program {
     readonly answer: VisualAnswered;
 }
 
-/** The extras a grouped program reads from a group's first row: a scatter's split, a list's caption. */
-const EXTRAS = ["s", "c"] as const;
+/** The extras a grouped program reads of a group's rows: a scatter's split, a list's and a deck's caption, a deck's group and its status (#1879). */
+const EXTRAS = ["s", "c", "p", "t"] as const;
 
 /**
  * One group of a visual's answers.
  *
  * @property keys - Its keys, `g0` then `g1`, as the answer gave them — a date bucket as its period number; Other's own key is `undefined`
- * @property extras - What its program read from its first row, by name: a scatter's split `s`, a list's caption `c`
+ * @property extras - What its program read of its rows, by name: a scatter's split `s`, a list's caption `c`, a deck's caption `c`, group `p` and status `t`
  * @property parts - Its values' parts, by their index among the visual's values; a value whose period has no such group is absent
  * @property rows - The source rows it holds, in the current period
  * @property other - Whether it is the rest of a group past its first N, folded
@@ -43,7 +43,7 @@ const EXTRAS = ["s", "c"] as const;
 export interface ReadGroup {
     /** Its keys, `g0` then `g1`, as the answer gave them — a date bucket as its period number; Other's own key is `undefined`. */
     readonly keys: readonly unknown[];
-    /** What its program read from its first row, by name: a scatter's split `s`, a list's caption `c`. */
+    /** What its program read of its rows, by name: a scatter's split `s`, a list's caption `c`, a deck's caption `c`, group `p` and status `t`. */
     readonly extras: ReadonlyMap<string, unknown>;
     /** Its values' parts, by their index among the visual's values; a value whose period has no such group is absent. */
     readonly parts: ReadonlyMap<number, ValueParts>;

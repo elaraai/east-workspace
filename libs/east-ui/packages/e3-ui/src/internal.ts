@@ -194,6 +194,8 @@ export {
     StudioStackType,
     StudioLegendType,
     StudioPieLegendType,
+    // A deck's status colours (#1879): what its Statuses option edits.
+    StudioDeckStatusType,
     // A value's format as its menu offers it (#1672).
     StudioFormatChoiceType,
     choiceFormat,

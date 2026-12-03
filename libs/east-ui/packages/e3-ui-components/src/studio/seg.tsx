@@ -24,7 +24,7 @@ import { useLayoutEffect, useMemo, useRef, useState, type ReactElement, type Rea
 import { Portal, Tooltip, chakra, useSlotRecipe, type SystemStyleObject } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import type { IconName } from "@fortawesome/fontawesome-svg-core";
-import { BooleanType, StringType, defaultValue, equalFor, isValueOf, isVariant, some, variant } from "@elaraai/east";
+import { BooleanType, StringType, defaultValue, equalFor, isValueOf, isVariant, none, some, variant } from "@elaraai/east";
 import { Switch, type FieldSpecValue } from "@elaraai/east-ui/internal";
 import { EastChakraSwitch, type SwitchValue } from "@elaraai/east-ui-components";
 
@@ -56,12 +56,14 @@ export function Tip({ tip, children }: { tip: string; children: ReactElement }) 
  * @property label - Its name: its words, or its icon's tooltip and accessible name
  * @property icon - A Font Awesome solid icon name, drawn in its words' place where the strip has more than three segments
  * @property disabled - Whether it cannot be chosen
+ * @property tone - A theme status colour its icon is drawn in (`data-tone`): a deck's statuses' dots (#1879)
  */
 export interface SegOption {
     readonly key: string;
     readonly label: string;
     readonly icon?: string | undefined;
     readonly disabled?: boolean | undefined;
+    readonly tone?: "success" | "warning" | "danger" | "info" | "neutral" | undefined;
 }
 
 /** Props of {@link SegStrip}. */
@@ -114,7 +116,7 @@ export function SegStrip({ label, name, options, current, onPick, fit }: SegStri
                 const on = current !== undefined && stringEqual(option.key, current);
                 const button = (
                     <chakra.button key={option.key} type="button" css={styles.segItem} data-state={on ? "on" : "off"} aria-pressed={on}
-                        aria-label={iconic ? option.label : undefined} disabled={option.disabled === true} data-seg={option.key}
+                        aria-label={iconic ? option.label : undefined} disabled={option.disabled === true} data-seg={option.key} data-tone={option.tone}
                         onClick={() => { if (!on) onPick(option.key); }}>
                         {option.icon !== undefined && <FontAwesomeIcon icon={["fas", option.icon as IconName]} />}
                         {!iconic && <span data-seg-name="">{option.label}</span>}
@@ -152,17 +154,19 @@ function namesFit(group: HTMLElement): boolean {
 
 /**
  * A yes or no, as a switch: one edit as it is flipped. Drawn in a form's
- * field, it is labelled by the field.
+ * field, it is labelled by the field; drawn in a row of its own — a deck's
+ * status's pulse (#1879) — by its own label, beside it.
  *
- * @param props - Whether it is on, and what a flip does
+ * @param props - Whether it is on, what a flip does, and its own label where no field labels it
  * @returns The switch
  */
-export function YesNo({ checked, onChange }: { checked: boolean; onChange: (next: boolean) => void }) {
+export function YesNo({ checked, onChange, label }: { checked: boolean; onChange: (next: boolean) => void; label?: string | undefined }) {
     const value = useMemo((): SwitchValue => ({
         ...SWITCH,
         checked,
+        label: label === undefined ? none : some(label),
         onChange: some((next: boolean) => { onChange(next); return null; }),
-    }), [checked, onChange]);
+    }), [checked, onChange, label]);
     return <EastChakraSwitch value={value} />;
 }
 

@@ -154,7 +154,7 @@ export interface StudioMessages {
     /** A follower that asks for a pick, with nothing selected: its title, naming the leader's field and the leader (LNK-5). */
     followPrompt: (p: { field: string; leader: string }) => string;
     /** Under it: what the follower then shows, named by what it draws — `This chart shows the machine you select.` */
-    followPromptHint: (p: { field: string; view: "kpi" | "chart" | "table" | "list" }) => string;
+    followPromptHint: (p: { field: string; view: "kpi" | "chart" | "table" | "list" | "deck" }) => string;
     /** The Configure tab's Follows field: the visual a visual follows (LNK-3). */
     follows: () => string;
     /** Its choice for following none. */
@@ -779,6 +779,20 @@ export interface StudioMessages {
     alertBanner: (p: { name: string; at: string }) => string;
     /** Under it: what met the condition — `2 rows met it`. */
     alertBannerRows: (p: { n: number; count: string }) => string;
+    /** A deck's metric (#1879): a value in short with its unit after it — `612k AUD`. */
+    valueWithUnit: (p: { value: string; unit: string }) => string;
+    /** A deck's statuses, edited: one of the theme's status colours, as its dot's tooltip names it. */
+    statusColor: (p: { color: "success" | "warning" | "danger" | "info" | "neutral" }) => string;
+    /** A status's colours — the dots' group's name, for the keyboard — `Colour of running`. */
+    statusColors: (p: { value: string }) => string;
+    /** Whether a status's tag pulses — its switch's label. */
+    statusPulse: () => string;
+    /** How many rows hold a status — `120 rows`; `count` is formatted. */
+    statusRows: (p: { n: number; count: string }) => string;
+    /** A deck with no field in its Status well: what colours its values. */
+    statusesNeedField: () => string;
+    /** Under the statuses: what the order is, and what a value with no colour draws. */
+    statusesHint: () => string;
 }
 
 const StudioMessagesContext = createContext<StudioMessages>(studioMessages);

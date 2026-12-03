@@ -153,7 +153,8 @@ export const deckSlotRecipe = defineSlotRecipe({
         },
         /* The card — quiet Card-family frame; a STATUS paints the faint
          * face wash (--dt) and the bold indicator (--dc) drives the
-         * hover border and selected ring. */
+         * hover border and the ring of a card open or selected — its
+         * popover open, or picked as a Studio deck's selection (#1879). */
         card: {
             position: "relative",
             display: "flex",
@@ -176,7 +177,7 @@ export const deckSlotRecipe = defineSlotRecipe({
                 _focusVisible: { outline: "none", boxShadow: "{shadows.focus}" },
             },
             "&[data-filtered]": { opacity: "0.4" },
-            "&[data-open]": {
+            "&[data-open], &[data-selected]": {
                 borderColor: "var(--dc, {colors.border.brand})",
                 boxShadow: "inset 0 0 0 1px var(--dc, {colors.border.brand})",
             },

@@ -52,9 +52,10 @@
  * the last one leaves, and spells out its own.
  *
  * Every type the Studio declares is copied, and the snap grid's alignment with
- * them. A date's resolution, a value's format and jq are east's and east-ui's
- * own wires, read here by name: a change of one changes every record
- * that holds it, and is those packages' to migrate.
+ * them. A date's resolution, a value's format, a status colour, a deck's
+ * layout and jq are east's and east-ui's own wires, read here by name: a
+ * change of one changes every record that holds it, and is those packages' to
+ * migrate.
  *
  * @packageDocumentation
  */
@@ -76,7 +77,7 @@ import {
     some,
     variant,
 } from "@elaraai/east";
-import { TimeResolutionType } from "@elaraai/east-ui";
+import { Deck, StatusTokenType, TimeResolutionType } from "@elaraai/east-ui";
 import { ValueFormatType } from "@elaraai/east-ui/internal";
 
 // ============================================================================
@@ -363,8 +364,24 @@ export const entryFields = East.function(
 // as `cell_content` left it — a key, an alignment, a value, a group, a
 // stack, a legend, a chart of series, a scatter, a pie, a table, a list, a
 // KPI, what a click does, what a visual follows, a text block and a starting
-// filter — is read from its copy.
+// filter — is read from its copy. A deck (#1879) is a view no form before
+// held, so no placement is carried into one; its status colour and its
+// layout are east-ui's own wires, read by name.
 
+/** One value of a deck's status field: the theme's status colour its tag is drawn in, and whether it pulses. */
+const DeckStatusV3 = StructType({ value: StringType, color: StatusTokenType, pulse: BooleanType });
+/** A deck: a card an item, its caption, its metrics, its status and their colours, its fill, its group and its layout. */
+const DeckV3 = StructType({
+    item: GroupV1,
+    caption: OptionType(StringType),
+    values: ArrayType(ValueV1),
+    status: OptionType(StringType),
+    read: VariantType({ latest: NullType, ranked: NullType }),
+    statuses: ArrayType(DeckStatusV3),
+    fill: OptionType(ValueV1),
+    group: OptionType(StringType),
+    layout: Deck.Types.Layout,
+});
 /** A chart, by its kind. */
 const ChartV3 = VariantType({
     column: SeriesV1,
@@ -381,6 +398,7 @@ const ViewV3 = VariantType({
     chart: ChartV3,
     table: ViewV1.cases.table,
     list: ViewV1.cases.list,
+    deck: DeckV3,
 });
 /** A visual: its source, its own filter, its view, what a click does and what it follows. */
 const VisualV3 = StructType({ ...ContentV1.cases.visual.fields, view: ViewV3 });

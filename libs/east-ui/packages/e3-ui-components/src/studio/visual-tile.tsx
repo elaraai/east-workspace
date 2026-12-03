@@ -55,6 +55,7 @@ import { useFollowing, usePageClicks, useTileClicks, useTileState } from "./page
 import { studioEast } from "./studio-east.js";
 import { ChartVisual } from "./visual/chart.js";
 import { VisualClicksProvider } from "./visual/clicks.js";
+import { DeckVisual } from "./visual/deck.js";
 import { KpiVisual } from "./visual/kpi.js";
 import { RecordsVisual } from "./visual/records.js";
 import { recordsCsv, recordsOf, rowsVisual } from "./visual/records-table.js";
@@ -74,9 +75,9 @@ type Visual = VisualContent["value"];
 /** One placement. */
 type Cell = ValueTypeOf<typeof StudioCellType>;
 
-/** Whether a view's rows run edge to edge in its tile: a table's and a list's. */
+/** Whether a view's rows run edge to edge in its tile: a table's, a list's and a deck's — its group heads and its cards' own padding (#1879). */
 function flush(visual: Visual): boolean {
-    return visual.view.type === "table" || visual.view.type === "list";
+    return visual.view.type === "table" || visual.view.type === "list" || visual.view.type === "deck";
 }
 
 /** Props of {@link StudioVisualTile}. */
@@ -430,6 +431,8 @@ function AskedVisual({ asks, visual, listed, read, sourceName, icon, storageKey,
                     }
                     break;
                 case "list": return <ListVisual visual={visual} list={view.value} source={listed} read={read} state={state} storageKey={storageKey} />;
+                // A deck asks every card in one program, as a chart asks its groups (#1879).
+                case "deck": return <DeckVisual deck={view.value} asks={asks} answers={asked.answers} source={listed} storageKey={storageKey} />;
                 default:
                     break;
             }

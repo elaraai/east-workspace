@@ -27,7 +27,12 @@ const KIND_SAYS: Readonly<Record<string, string>> = {
 };
 
 /** What a visual draws, mid-sentence: what a follower's prompt names it by. */
-const VIEW_NOUN: Readonly<Record<"kpi" | "chart" | "table" | "list", string>> = { kpi: "KPI", chart: "chart", table: "table", list: "list" };
+const VIEW_NOUN: Readonly<Record<"kpi" | "chart" | "table" | "list" | "deck", string>> = { kpi: "KPI", chart: "chart", table: "table", list: "list", deck: "deck" };
+
+/** The theme's status colours, as a deck's statuses name them. */
+const STATUS_COLOR: Readonly<Record<"success" | "warning" | "danger" | "info" | "neutral", string>> = {
+    success: "Success", warning: "Warning", danger: "Danger", info: "Info", neutral: "Neutral",
+};
 
 /** The Studio's English messages — the default table. */
 export const studioMessages: StudioMessages = {
@@ -470,4 +475,11 @@ export const studioMessages: StudioMessages = {
     alertWhere: ({ page, at }) => `${page} · fired ${at}`,
     alertBanner: ({ name, at }) => `${name} fired at ${at}`,
     alertBannerRows: ({ n, count }) => (n === 1 ? "1 row met it" : `${count} rows met it`),
+    valueWithUnit: ({ value, unit }) => `${value} ${unit}`,
+    statusColor: ({ color }) => STATUS_COLOR[color],
+    statusColors: ({ value }) => `Colour of ${value}`,
+    statusPulse: () => "Pulse",
+    statusRows: ({ n, count }) => (n === 1 ? "1 row" : `${count} rows`),
+    statusesNeedField: () => "Put a text field in Status to colour its values.",
+    statusesHint: () => "By rank shows the first of these an item's rows hold; ⌥↑ and ⌥↓ move one. A value with no colour is neutral.",
 };

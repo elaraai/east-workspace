@@ -17,7 +17,7 @@
 
 import { isValueOf, variant, type EastType, type StructType, type ValueTypeOf } from "@elaraai/east";
 import { Fields, type FieldSpecValue } from "@elaraai/east-ui";
-import { StudioChartType, StudioKpiType, StudioListType, StudioTableType, StudioViewType, type StudioView } from "./content.js";
+import { StudioChartType, StudioDeckType, StudioKpiType, StudioListType, StudioTableType, StudioViewType, type StudioView } from "./content.js";
 import { studioEditors, type StudioKindEditor, type StudioKindLiteral, type StudioViewEditor } from "./editors.js";
 
 /**
@@ -45,6 +45,7 @@ export function kindStruct(view: StudioView): { readonly kind: StudioKindLiteral
         case "chart": return { kind: view.value.type, struct: view.value.value };
         case "table": return { kind: view.value.type, struct: view.value.value };
         case "list": return { kind: "list", struct: view.value };
+        case "deck": return { kind: "deck", struct: view.value };
     }
 }
 
@@ -81,7 +82,7 @@ export function withKindField(view: StudioView, field: string, value: unknown): 
     const struct = { ...at.struct, [field]: value };
     let next: unknown;
     switch (view.type) {
-        case "kpi": case "list": next = variant(view.type, struct); break;
+        case "kpi": case "list": case "deck": next = variant(view.type, struct); break;
         case "chart": case "table": next = variant(view.type, variant(view.value.type, struct)); break;
     }
     if (!isOf(next, StudioViewType)) throw new Error(`Studio: the ${at.kind}'s "${field}" does not take that value`);
@@ -93,6 +94,7 @@ function kindStructType(kind: StudioKindLiteral): StructType {
     switch (kind) {
         case "kpi": return StudioKpiType;
         case "list": return StudioListType;
+        case "deck": return StudioDeckType;
         case "records": case "summary": case "pivot": return StudioTableType.cases[kind];
         default: return StudioChartType.cases[kind];
     }
@@ -113,7 +115,8 @@ export function kindFieldTypes(kind: StudioKindLiteral): Readonly<Record<string,
  * A kind's options as the form's fields (`Fields.specs` over its struct, every
  * field but its options left out): each by its declared label, in its
  * declared order — a yes or no a box, a choice its cases in the declared
- * order with their declared words.
+ * order with their declared words, a deck's statuses as `Fields` makes their
+ * list, which the Configure tab draws as a row a value.
  *
  * @param editor - The kind's editor
  * @returns The fields, for east-ui-components' `FieldForm`

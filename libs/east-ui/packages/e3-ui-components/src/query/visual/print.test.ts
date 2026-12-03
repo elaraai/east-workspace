@@ -412,3 +412,37 @@ describe("periodWindow", () => {
         expect(periodWindow(WINDOW, "current")).toBe(WINDOW);
     });
 });
+
+describe("printVisual's deck (#1879)", () => {
+    /** A deck of the customers: its caption and group each its first order's, its status its region, read as asked; its revenue and orders, then its units as its fill. */
+    const deckOf = (read: "latest" | "ranked") => visualOf(v.of("orders", v.deck({
+        item: v.group("customer"), caption: "region", values: [v.sum("revenue"), v.count()], status: "region", read, fill: v.sum("units"), group: "export",
+    })));
+
+    it("asks every card in one program: its caption and group from its first row, its status from its latest by the source's date, its metrics then its fill", () => {
+        const asks = asksOf(printVisual(deckOf("latest"), SOURCE, { filters: [] }));
+        expect(asks.map((ask) => [ask.role, ask.values])).toEqual([["groups", [0, 1, 2]]]);
+        expect(asks[0]!.program).toContain("t: (max_by(.ordered_at) | .region)");
+        // Northwind: SA in July 2026, VIC a year before — its first row's and its latest are both SA's; the latest of a group's
+        // rows is an option, which jq's `max_by` answers.
+        expect(answerOf(asks[0]!.program).rows.map((r) => [r["g0"], r["c"], r["p"], r["t"], r["v0"], r["v1"], r["v2"]])).toEqual([
+            ["Harbour", "NSW", false, some("NSW"), 50, 1n, 1n], ["Northwind", "SA", true, some("SA"), 140.5, 2n, 7n], ["Summit", "SA", true, some("SA"), 70, 1n, 2n],
+        ]);
+    });
+
+    it("ranked, reads every value an item's rows hold, each once; so does latest over a source with no date range", () => {
+        const values = (program: string) => answerOf(program).rows.map((r) => [r["g0"], r["t"]]);
+        const ranked = asksOf(printVisual(deckOf("ranked"), SOURCE, { filters: [] }))[0]!.program;
+        expect(values(ranked)).toEqual([["Harbour", ["NSW"]], ["Northwind", ["SA", "VIC"]], ["Summit", ["SA"]]]);
+        const undated = printSourceOf(sourceOver(ArrayType(Row), none))!;
+        const latest = asksOf(printVisual(deckOf("latest"), undated, { filters: [] }))[0]!.program;
+        expect([latest.includes("max_by"), values(latest)]).toEqual([false, [["Harbour", ["NSW"]], ["Northwind", ["SA", "VIC"]], ["Summit", ["SA"]]]]);
+    });
+
+    it("asks no well but its item, and refuses a status field its source does not have", () => {
+        const empty = visualOf(v.of("orders", v.deck({ item: v.group(""), values: [] })));
+        expect(printVisual(empty, SOURCE, { filters: [] })).toEqual({ kind: "empty", wells: ["item"] });
+        const missing = visualOf(v.of("orders", v.deck({ item: v.group("customer"), values: [], status: "state" })));
+        expect(printVisual(missing, SOURCE, { filters: [] })).toEqual({ kind: "missing", fields: ["state"] });
+    });
+});

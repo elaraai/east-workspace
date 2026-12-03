@@ -21,7 +21,8 @@
  * a visual draws (#1671), over two years of a trade supplier's orders, its
  * readers starting in the latest quarter; a fourth, a page of the options a
  * chart and a value take (#1672); another, a page over orders whose status is
- * a variant of `Null` cases, read as text (#1874).
+ * a variant of `Null` cases, read as text (#1874); and the last, a deck of a
+ * plant floor's production lines, each line's state coloured (#1879).
  */
 
 import {
@@ -1194,6 +1195,172 @@ export const studioOpsConsole = example({
             const components = $.let([kpiRail, breakdownBars, revenueTrend, ordersByWeek, visitsSparkline, assignmentBoard, shiftRoster]);
             const pages = $.let(Data.bind(studioPages));
             return <Studio.Page pages={pages.read()} components={components} page={{ project: "Ops console", page: "Overview" }} />;
+        }}</Reactive>
+    )),
+    inputs: [],
+});
+
+// ============================================================================
+// A deck — a source's items as east-ui's cards, its status coloured (#1879)
+// ============================================================================
+
+/** Where a production line stands: running, at fault or on standby — a closed set, read as text. */
+const LineState = VariantType({ running: NullType, fault: NullType, standby: NullType });
+
+/**
+ * The plant floor's readings this morning: each line read every two hours — its team, where it stands, its
+ * temperature, its rate in units an hour and its load, a share of its capacity. Line B ran, then faulted; Line E
+ * faulted, then ran again; Line F stood by, then started.
+ */
+export const studioLineReadings = e3.input("studio_line_readings", ArrayType(StructType({
+    read_at: DateTimeType, line: StringType, team: StringType, state: LineState, temperature: FloatType, rate: FloatType, load: FloatType,
+})), variant("value", [
+    { read_at: new Date("2026-03-19T06:00:00Z"), line: "Line A", team: "Alpha", state: variant("running", null), temperature: 43.8, rate: 118.0, load: 0.58 },
+    { read_at: new Date("2026-03-19T08:00:00Z"), line: "Line A", team: "Alpha", state: variant("running", null), temperature: 44.6, rate: 121.0, load: 0.62 },
+    { read_at: new Date("2026-03-19T10:00:00Z"), line: "Line A", team: "Alpha", state: variant("running", null), temperature: 45.1, rate: 122.0, load: 0.64 },
+    { read_at: new Date("2026-03-19T06:00:00Z"), line: "Line B", team: "Beta", state: variant("running", null), temperature: 52.4, rate: 104.0, load: 0.78 },
+    { read_at: new Date("2026-03-19T08:00:00Z"), line: "Line B", team: "Beta", state: variant("running", null), temperature: 63.9, rate: 96.0, load: 0.82 },
+    { read_at: new Date("2026-03-19T10:00:00Z"), line: "Line B", team: "Beta", state: variant("fault", null), temperature: 71.6, rate: 0.0, load: 0.86 },
+    { read_at: new Date("2026-03-19T06:00:00Z"), line: "Line C", team: "Alpha", state: variant("running", null), temperature: 47.2, rate: 124.0, load: 0.79 },
+    { read_at: new Date("2026-03-19T08:00:00Z"), line: "Line C", team: "Alpha", state: variant("running", null), temperature: 47.9, rate: 126.0, load: 0.81 },
+    { read_at: new Date("2026-03-19T10:00:00Z"), line: "Line C", team: "Alpha", state: variant("running", null), temperature: 48.3, rate: 127.0, load: 0.83 },
+    { read_at: new Date("2026-03-19T06:00:00Z"), line: "Line D", team: "Beta", state: variant("standby", null), temperature: 22.3, rate: 0.0, load: 0.12 },
+    { read_at: new Date("2026-03-19T08:00:00Z"), line: "Line D", team: "Beta", state: variant("standby", null), temperature: 22.1, rate: 0.0, load: 0.12 },
+    { read_at: new Date("2026-03-19T10:00:00Z"), line: "Line D", team: "Beta", state: variant("standby", null), temperature: 22.0, rate: 0.0, load: 0.11 },
+    { read_at: new Date("2026-03-19T06:00:00Z"), line: "Line E", team: "Gamma", state: variant("fault", null), temperature: 68.4, rate: 0.0, load: 0.40 },
+    { read_at: new Date("2026-03-19T08:00:00Z"), line: "Line E", team: "Gamma", state: variant("running", null), temperature: 51.0, rate: 88.0, load: 0.55 },
+    { read_at: new Date("2026-03-19T10:00:00Z"), line: "Line E", team: "Gamma", state: variant("running", null), temperature: 49.6, rate: 93.0, load: 0.57 },
+    { read_at: new Date("2026-03-19T06:00:00Z"), line: "Line F", team: "Gamma", state: variant("standby", null), temperature: 21.4, rate: 0.0, load: 0.10 },
+    { read_at: new Date("2026-03-19T08:00:00Z"), line: "Line F", team: "Gamma", state: variant("standby", null), temperature: 21.9, rate: 0.0, load: 0.10 },
+    { read_at: new Date("2026-03-19T10:00:00Z"), line: "Line F", team: "Gamma", state: variant("running", null), temperature: 39.2, rate: 64.0, load: 0.34 },
+]));
+
+/**
+ * The Lines page's placements: the lines as a deck — each card its line's name, its team under it, where its latest
+ * reading has it as its status, its mean temperature and rate as its metrics and its load as its fill, against all of
+ * its capacity; grouped by team — and the temperature of the line picked there, read by the hour, which asks for a
+ * pick until one is made.
+ */
+const lineCells = [
+    { key: "d-lines", row: "r1", span: 7n, height: some(360n), align: variant("stretch", null), title: none, content: vis.of("lines", vis.deck({
+        item: vis.group("line"),
+        caption: "team",
+        values: [vis.mean("temperature", { label: "Temp" }), vis.mean("rate", { label: "Rate" })],
+        status: "state",
+        statuses: [
+            { value: "fault", color: "danger" },
+            { value: "running", color: "success", pulse: true },
+            { value: "standby", color: "info" },
+        ],
+        fill: vis.mean("load", { label: "Load", goal: 1, format: "percent" }),
+        group: "team",
+    })) },
+    { key: "d-temperature", row: "r1", span: 5n, height: some(360n), align: variant("stretch", null), title: none, content: vis.of("lines", vis.line({
+        x: vis.group("read_at", { bucket: "hour" }), values: [vis.mean("temperature", { label: "Temperature" })],
+    }), {
+        follow: { leader: "d-lines", from: "line", to: "line", empty: variant("prompt", null) },
+    }) },
+];
+
+/** The pages of the plant floor's project: one page, Lines, live as it was drafted. */
+export const studioDeckPages = e3.record("studio_deck_pages", Studio.Types.Pages, {
+    initial: Studio.value([
+        {
+            key: { project: "Plant floor", page: "Lines" },
+            draft: { title: "Lines", cells: lineCells, filters: [] },
+            live: { version: 1n, page: { title: "Lines", cells: lineCells, filters: [] } },
+        },
+    ]),
+    mutations: (mutation) => ({
+        // The record's one write.
+        patch: mutation.patch(),
+    }),
+    // A record an earlier release wrote is carried by these steps, in order: its entries given fields of their own, then
+    // each saying whether it is published. The record never listed a step before them.
+    migrations: (migration) => [
+        migration.rows("entry_fields", Studio.migrations.entryFields),
+        migration.rows("entry_published", Studio.migrations.entryPublished),
+    ],
+});
+
+export const studioDeck = example({
+    keywords: [
+        "Studio", "Studio.Page", "Studio.visual", "deck", "Studio.visual.deck", "cards", "Deck", "status", "statuses", "pulse", "fill",
+        "metrics", "group", "layout", "grid", "latest", "ranked", "follow", "select", "Studio.source", "Data.bind",
+    ],
+    description: "A deck, on a published page over a plant floor's readings: a card a line (`Studio.visual.deck`), its name its title and its team under it (`caption`), its mean temperature and rate its metrics (`values`, four at most), its load its fill bar, drawn against its goal (`fill: Studio.visual.mean(\"load\", { goal: 1 })` — with no goal, against the largest card's); its state its status, as its latest reading has it by the source's `range` (`read: \"ranked\"` shows the first of `statuses` its rows hold), each value coloured by `statuses` in the theme's status colours — fault red, running green and pulsing, standby blue — and any other a neutral tag of its own words; its cards grouped by team (`group`) as a wrapping grid (`layout: \"list\"` for rows), scrolling inside its placement. A card's click selects its line, as a list's row does, and the line chart beside it follows (`follow: { leader, from, to, empty: \"prompt\" }`)",
+    fn: East.function([], UIComponentType, (_$) => (
+        <Reactive>{$ => {
+            const pages = $.let(Data.bind(studioDeckPages));
+            const readings = $.let(Data.bind(studioLineReadings));
+            return (
+                <Studio.Page pages={pages.read()} components={[]} page={{ project: "Plant floor", page: "Lines" }}
+                    sources={{
+                        lines: Studio.source(readings, {
+                            name: "Lines", icon: "industry", description: "One row per reading of a production line",
+                            fields: {
+                                read_at: { label: "Read" },
+                                line: { label: "Line" },
+                                team: { label: "Team" },
+                                state: { label: "State" },
+                                temperature: { label: "Temperature" },
+                                rate: { label: "Rate" },
+                                load: { label: "Load", format: "percent" },
+                            },
+                            range: "read_at",
+                        }),
+                    }} />
+            );
+        }}</Reactive>
+    )),
+    inputs: [],
+});
+
+/** The plant floor's pages the deck's builder edits, as the builder's start, in a record of their own so no other example's edits meet them. */
+export const studioDeckBuilderPages = e3.record("studio_deck_builder_pages", Studio.Types.Pages, {
+    initial: studioDeckPages.default!,
+    mutations: (mutation) => ({
+        // The record's one write.
+        patch: mutation.patch(),
+    }),
+    // A record an earlier release wrote is carried by these steps, in order: its entries given fields of their own, then
+    // each saying whether it is published. The record never listed a step before them.
+    migrations: (migration) => [
+        migration.rows("entry_fields", Studio.migrations.entryFields),
+        migration.rows("entry_published", Studio.migrations.entryPublished),
+    ],
+});
+
+export const studioDeckBuilder = example({
+    keywords: [
+        "Studio", "Studio.Builder", "deck", "Deck", "palette", "Configure", "statuses", "status colour", "pulse", "rank", "wells", "Metrics",
+        "Status", "Fill", "Group by", "Layout", "Studio.source", "Record.bind",
+    ],
+    description: "The plant floor's Lines page in the builder: the palette offers a Deck beside the charts, the tables and the list, and a deck's Configure tab fills its wells as any visual's — Item, Caption, Metrics (four at most), Status (a text field), Fill and Group by — and sets its options: Layout (Grid · List), Status shown (Latest · By rank) and Statuses, a row a value of its status field with how many readings hold it, each value's colour picked from the theme's five status colours and its pulse switched, ⌥↑ and ⌥↓ moving a coloured value in the rank; each edit one gesture of the page's session",
+    fn: East.function([], UIComponentType, (_$) => (
+        <Reactive>{$ => {
+            const pages = $.let(Record.bind(studioDeckBuilderPages));
+            const readings = $.let(Data.bind(studioLineReadings));
+            return (
+                <Box height="760px">
+                    <Studio.Builder pages={pages} components={[]} project="Plant floor" id="studioDeck"
+                        sources={{
+                            lines: Studio.source(readings, {
+                                name: "Lines", icon: "industry", description: "One row per reading of a production line",
+                                fields: {
+                                    read_at: { label: "Read" },
+                                    line: { label: "Line" },
+                                    team: { label: "Team" },
+                                    state: { label: "State" },
+                                    temperature: { label: "Temperature" },
+                                    rate: { label: "Rate" },
+                                    load: { label: "Load", format: "percent" },
+                                },
+                                range: "read_at",
+                            }),
+                        }} />
+                </Box>
+            );
         }}</Reactive>
     )),
     inputs: [],
