@@ -584,7 +584,9 @@ const NO_KEYS: ReadonlyMap<string, number> = new Map();
  * {@link evaluateAgain} decodes again. A builder mounted under another name is handed nothing, and
  * {@link evaluateAgain} says so.
  */
-const BUILDERS = ["Allocation", "Calendar", "Flowchart", "Plan", "Record", "Roster", "Schematic", "Sheet"] as const;
+const BUILDERS = [
+    "Allocation", "Calendar", "Flowchart", "Plan", "QueryBuilder", "QueryLibrary", "Record", "Roster", "Schematic", "Sheet", "StudioBuilder", "StudioLibrary",
+] as const;
 
 /** A builder's extension, as the dispatcher's registry holds it. */
 type ExtensionEntry = NonNullable<ReturnType<typeof getExtensionEntry>>;

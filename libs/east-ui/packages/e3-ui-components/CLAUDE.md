@@ -1265,8 +1265,9 @@ that refuses, goes into the e3-ui example module it belongs to.
   let go one at a time, what it draws of the edit read at every change of the
   page — from the press of Save until every read has landed, never as it stood
   before. Every builder runs it: the Roster, the Allocation, the Flowchart, the
-  Sheet and the Record in a `save-held.dom.test.tsx` of their own, the
-  Schematic, the Calendar and the Plan beside their other held-reload tests. A host whose rows
+  Sheet, the Record, Studio's page builder and the Query builder in a
+  `save-held.dom.test.tsx` of their own, the Schematic, the Calendar and the
+  Plan beside their other held-reload tests. A host whose rows
   are read apart from a Save's confirmation keeps what the Save landed on
   screen by east-ui-components' one rule (`readBeforeSave`, or `standingBeforeSave`
   where it knows of its rows only that they stand from before — the Sheet's
@@ -1280,8 +1281,9 @@ that refuses, goes into the e3-ui example module it belongs to.
   to draw a moment later is drawn only once the act is over. The Roster, the
   Allocation, the Schematic — its racks read by area and read whole — the
   Flowchart, the Calendar and the Plan, each for events read by their cells
-  and for events read over the window, and the Sheet and the Record, each over
-  a record read a window at a time, run it.
+  and for events read over the window, the Sheet and the Record, each over a
+  record read a window at a time, and Studio's page builder and the Query
+  builder, each in a library's frame and over its record read whole, run it.
 - Use responsive browser checks at 1440/1024/768/390/360, the light theme (dark too where a check holds a colour),
   narrow parent containers and state-preserving resize. Exercise explicit
   narrow actions, folded toolbar access and real drag previews. Verify computed
@@ -1557,7 +1559,10 @@ payload again at every step, decoded anew with nothing in it changed
 whenever a value in it moves. The Allocation, the Roster, the Flowchart, the
 Sheet — over its pages and under its lens — the Record, the Calendar and the
 Plan — its events read over the window, read by their cells, and its own paged
-rows — and the Schematic, by area and whole, run all three. The Plan's rows
+rows — the Schematic, by area and whole, Studio's page builder
+(`studio/save-held.dom.test.tsx`) and the Query builder
+(`query/save-held.dom.test.tsx`), each in a library's frame and over its record
+read whole, run all three. The Plan's rows
 read lean run the first, and hold a change made meanwhile to being taken and
 saved (`plan/frame/plan-nested-save-held.dom.test.tsx`).
 
