@@ -102,6 +102,8 @@ export { bindingOf } from "./editing/kept.js";
 export { RESENDS as SAVE_RESENDS } from "./editing/session.js";
 export { type EditSource, type EditWindow } from "./editing/use-edit-session.js";
 export { entryLookup, editWindow, type CarriedEntry, type EntryLookup } from "./editing/carried.js";
+// A version 4 UUID that falls back to `crypto.getRandomValues` on pages served over plain HTTP (no `crypto.randomUUID`).
+export { randomUuid } from "./editing/keys.js";
 // When a host that draws what a Save landed lets it go (`EditSession.landed`): the one rule that tells rows read before a
 // Save from rows read since — the Schematic's windows and a schedule's cells read by it, the Sheet's pages and the Plan's
 // windows by whether they stand from before the revision their source reads at now.

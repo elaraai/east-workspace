@@ -21,6 +21,7 @@
 import { useEffect, useMemo, useRef } from "react";
 import { equalFor, type ValueTypeOf } from "@elaraai/east";
 import { StudioAlertType, type StudioPagesType, type StudioSourceType } from "@elaraai/e3-ui/internal";
+import { randomUuid } from "@elaraai/east-ui-components/internal";
 import { useVisualAnswers, useVisualMinute } from "../query/visual/answers.js";
 import type { VisualAsk } from "../query/visual/print.js";
 import { useAlertsRead, useSaveAlerts, type AlertsHandle } from "./alert-context.js";
@@ -87,7 +88,7 @@ function AlertCheck({ name, alert, due, handle }: AlertCheckProps) {
     useEffect(() => {
         if (answer?.kind !== "answered" || minute === undefined) return;
         const step = east.alertFiring(alert.firing, alertFound(answer), minute);
-        const changes = firingChanges(name, alert, step, globalThis.crypto.randomUUID());
+        const changes = firingChanges(name, alert, step, randomUuid());
         if (changes === undefined) return;
         if (wrote.current !== undefined && wrote.current.step === step.type && alertEqual(wrote.current.alert, alert)) return;
         wrote.current = { alert, step: step.type };
