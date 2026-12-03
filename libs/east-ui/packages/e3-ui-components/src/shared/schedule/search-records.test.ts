@@ -54,7 +54,7 @@ import { useMemo } from "react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { renderHook, waitFor } from "@testing-library/react";
 import {
-    ArrayType, DictType, East, EastTypeType, IntegerType, NullType, OptionType, SetType, SortedMap, StringType, StructType, VariantType, compareFor, equalFor, none, printFor, some,
+    ArrayType, DateTimeType, DictType, East, EastTypeType, FloatType, IntegerType, NullType, OptionType, SetType, SortedMap, StringType, StructType, VariantType, compareFor, equalFor, none, printFor, some,
     toEastTypeValue, variant, type ValueTypeOf, type option,
 } from "@elaraai/east";
 import e3 from "@elaraai/e3";
@@ -1167,6 +1167,17 @@ describe("searchHeading and hasNameCollision (#1903)", () => {
             .toEqual({ parts: ["Works 1", "W-1"], text: "Works 1" });
         expect(searchHeading({ keys: integers, id: "10", keyLabel: "10", name: "Ten" }))
             .toEqual({ parts: ["10", "Ten"], text: "10" });
+        // Non-String scalar keys (DateTime, Float, Null) display formatted keyLabel while keeping canonical id in box text.
+        const dates = kindKeys(toEastTypeValue(DateTimeType));
+        const dText = printFor(DateTimeType)(new Date("2026-10-01T00:00:00.000Z"));
+        expect(searchHeading({ keys: dates, id: dText, keyLabel: dates.labelOfText(dText), name: "Launch" }))
+            .toEqual({ parts: ["2026-10-01", "Launch"], text: dText });
+        const floats = kindKeys(toEastTypeValue(FloatType));
+        expect(searchHeading({ keys: floats, id: "3.0", keyLabel: floats.labelOfText("3.0"), name: undefined }))
+            .toEqual({ parts: ["3"], text: "3.0" });
+        const nulls = kindKeys(toEastTypeValue(NullType));
+        expect(searchHeading({ keys: nulls, id: "null", keyLabel: nulls.labelOfText("null"), name: undefined }))
+            .toEqual({ parts: ["—"], text: "null" });
     });
 
     test("complex keys show name alone when unambiguous, disambiguate with formatted key on collision, and show formatted key when unnamed", () => {
@@ -1176,6 +1187,9 @@ describe("searchHeading and hasNameCollision (#1903)", () => {
         // Collision keeps text stable ("North") while appending the formatted key to the dropdown label.
         expect(searchHeading({ keys: halls, id: h100, keyLabel: "Hall: H100", name: "North", nameFirst: true, collides: true }))
             .toEqual({ parts: ["North", "Hall: H100"], text: "North" });
+        // Collision where name already equals keyLabel does not duplicate the label.
+        expect(searchHeading({ keys: halls, id: h100, keyLabel: "Hall: H100", name: "Hall: H100", collides: true }))
+            .toEqual({ parts: ["Hall: H100"], text: "Hall: H100" });
         // Unnamed rows show the formatted key instead of raw .east syntax.
         expect(searchHeading({ keys: halls, id: ".finishing", keyLabel: "Finishing", name: undefined, nameFirst: true }))
             .toEqual({ parts: ["Finishing"], text: "Finishing" });
@@ -1183,6 +1197,19 @@ describe("searchHeading and hasNameCollision (#1903)", () => {
             .toEqual({ parts: ["Hall"], text: "Hall" });
         expect(searchHeading({ keys: spots, id: '(row=1, col="A")', keyLabel: "1, A", name: undefined }))
             .toEqual({ parts: ["1, A"], text: "1, A" });
+    });
+
+    test("hasNameCollision scopes by sameGroup and detects unnamed-keyLabel vs named-row collisions", () => {
+        const multi: Found<{ id: string; kind: string; name: string | undefined; keyLabel: string }>[] = [
+            { at: 0, item: { id: ".finishing", kind: "racks", name: undefined, keyLabel: "Finishing" }, hidden: undefined },
+            { at: 1, item: { id: '.hall .some "H5"', kind: "racks", name: "Finishing", keyLabel: "Hall: H5" }, hidden: undefined },
+            { at: 2, item: { id: '.hall .some "H9"', kind: "ovens", name: "Finishing", keyLabel: "Hall: H9" }, hidden: undefined },
+        ];
+        const headingOf = (r: Found<typeof multi[number]["item"]>) => r.item.name ?? r.item.keyLabel;
+        const sameKind = (a: Found<typeof multi[number]["item"]>, b: Found<typeof multi[number]["item"]>) => a.item.kind === b.item.kind;
+        // Row 0 (unnamed "Finishing") collides with Row 1 (named "Finishing") in same kind "racks";
+        // Row 2 in kind "ovens" does NOT trigger a false cross-kind collision.
+        expect(multi.map((f) => hasNameCollision(f, multi, headingOf, sameKind))).toEqual([true, true, false]);
     });
 
     test("hasNameCollision detects duplicate non-empty names across a listed page and useSearchRecords passes the page to line", async () => {

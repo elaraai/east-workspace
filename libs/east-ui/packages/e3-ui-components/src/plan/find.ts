@@ -16,9 +16,10 @@
  * source holds a scope (#1621), the scope's rows alone — so it finds a row the
  * rail's choices hide, and a line says what hides it. A line names a row by the
  * value of its first search field in the row (or, on a lean unscoped binding,
- * the index key it is read through), followed by its key where they differ
- * (`"Hall 23 · H23"`), for a match by key as for one by name — on a scoped page
- * with no search field in the row, its key alone. The canvas pages the
+ * the index key it is read through); scalar keys show `Name · Key` where they
+ * differ (`"Hall 23 · H23"`), while complex keys (#1903) show `Name` alone
+ * (appending ` · <formatted key>` only on same-page heading collisions) or the
+ * human-formatted key when unnamed. The canvas pages the
  * narrowing's rows in its index's order, so a row's place in the record says
  * nothing of its place on the canvas: a pick asks e3 where the row stands among
  * the rows the narrowing holds (`recordSlicePosition`); where it holds none of
@@ -178,7 +179,7 @@ export function usePlanRowsFind({ part, keys, pick, clear, controller, words, on
         name: "Plan", resetKey: PLAN_ROWS_FIND, sources,
         line: (found, page) => {
             const { item, hidden } = found;
-            const collides = item.keys.complex && hasNameCollision(found, page, (row) => row.item.named);
+            const collides = item.keys.complex && hasNameCollision(found, page, (row) => row.item.named ?? row.item.keyLabel);
             const heading = searchHeading({
                 keys: item.keys, id: item.id, keyLabel: item.keyLabel, name: item.named,
                 nameFirst: true, collides, boxText: item.leanText,

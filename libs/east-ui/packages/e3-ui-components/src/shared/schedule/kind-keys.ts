@@ -107,7 +107,7 @@ export function kindKeys(keyType: EastTypeValue): KindKeys {
         const specs = keySpecsOf(keyType);
         keys = {
             keyType, text: true, complex: false, textOf: (key) => key as string,
-            labelOf: (key) => key as string, labelOfText: (text) => text,
+            labelOf: (key) => formatKeyLabel(keyType, key), labelOfText: (text) => formatKeyLabel(keyType, text),
             keyOf: (text) => text, order, ranks: ranksOf(order), isKey: () => true,
             specs, typed: true, readKey: (text) => text,
         };

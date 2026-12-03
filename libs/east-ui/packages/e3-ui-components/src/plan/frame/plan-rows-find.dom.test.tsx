@@ -275,6 +275,7 @@ describe("a Plan's rows source over rows keyed by a variant (east-workspace#1696
         await waitFor(() => expect(lines(c)).toEqual(["Erp: 10"]), { timeout: 10_000 });
         fireEvent.keyDown(input(c), { key: "Enter" });
         await settle();
+        await waitFor(() => expect(input(c).value).toBe("Erp: 10"));
         await waitFor(() => expect(document.activeElement?.closest("[role='row']")?.textContent ?? "").toContain("Posters"));
     });
 });

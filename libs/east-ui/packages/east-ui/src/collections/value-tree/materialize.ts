@@ -79,7 +79,7 @@ const KEY_DATE_HMS_MS = tokenizeDateTimeFormat('YYYY-MM-DD HH:mm:ss.SSS');
 const SCALAR_KEY_TYPES = new Set(['Null', 'Boolean', 'Integer', 'Float', 'String', 'DateTime']);
 
 /**
- * Whether a key type is composite (Variant, Option, Struct, collection, Blob, Recursive)
+ * Whether a key type is composite (Variant, Option, Struct, collection, Blob, Vector, Matrix, Recursive)
  * rather than a single scalar identifier (`String`, `Integer`, `Float`, `Boolean`, `DateTime`, `Null`).
  *
  * @param type - The key's East type (`EastType` or runtime `EastTypeValue`)
@@ -138,6 +138,26 @@ function bytesHex(bytes: Uint8Array, limit: number): string {
     return out;
 }
 
+/** Joins formatted collection items with `", "`, stopping once length exceeds `MAX_PRINT`. */
+function joinBounded(items: Iterable<string>): string | undefined {
+    const parts: string[] = [];
+    let len = 0;
+    for (const part of items) {
+        if (len > MAX_PRINT) {
+            parts.push('…');
+            break;
+        }
+        len += (parts.length > 0 ? 2 : 0) + part.length;
+        parts.push(part);
+    }
+    return parts.length === 0 ? undefined : parts.join(', ');
+}
+
+/** Lazily yields formatted parts for an iterable without pre-allocating O(N) arrays. */
+function* mapParts<T>(items: Iterable<T>, fmt: (item: T) => string): Iterable<string> {
+    for (const item of items) yield fmt(item);
+}
+
 /** One part of a human-readable key label; `undefined` means absent inside a composite. */
 function formatKeyPart(
     tv: EastTypeValue,
@@ -173,9 +193,17 @@ function formatKeyPart(
             const fields = tv.value as NamedType[];
             const obj = value as Record<string, unknown>;
             const parts: string[] = [];
+            let len = 0;
             for (const f of fields) {
+                if (len > MAX_PRINT) {
+                    parts.push('…');
+                    break;
+                }
                 const part = formatKeyPart(f.type, obj[f.name], sep, depth + 1, recs);
-                if (part !== undefined) parts.push(part);
+                if (part !== undefined) {
+                    len += (parts.length > 0 ? sep.length : 0) + part.length;
+                    parts.push(part);
+                }
             }
             return parts.length === 0 ? undefined : parts.join(sep);
         }
@@ -186,32 +214,41 @@ function formatKeyPart(
             }
             const tag = humanize(vv.type);
             const ct = (tv.value as NamedType[]).find(c => c.name === vv.type)?.type;
-            if (ct === undefined || ct.type === 'Null') return tag;
+            if (ct === undefined || ct.type === 'Null') return tag === '' ? undefined : tag;
             const inner = formatKeyPart(ct, vv.value, sep, depth + 1, recs);
+            if (tag === '') return inner;
             return inner === undefined ? tag : `${tag}: ${inner}`;
         }
         case 'Array': {
             const elem = elemType(tv);
-            const arr = value as unknown[];
-            if (arr.length === 0) return undefined;
-            return arr.map(x => formatKeyPart(elem, x, sep, depth + 1, recs) ?? '—').join(', ');
+            return joinBounded(mapParts(value as unknown[], x => formatKeyPart(elem, x, sep, depth + 1, recs) ?? '—'));
         }
         case 'Set': {
             const elem = elemType(tv);
-            const items = Array.from(value as Set<unknown>);
-            if (items.length === 0) return undefined;
-            return items.map(x => formatKeyPart(elem, x, sep, depth + 1, recs) ?? '—').join(', ');
+            return joinBounded(mapParts(value as Set<unknown>, x => formatKeyPart(elem, x, sep, depth + 1, recs) ?? '—'));
         }
         case 'Dict': {
             const kt = dictKeyType(tv);
             const vt = dictValueType(tv);
-            const entries = Array.from((value as Map<unknown, unknown>).entries());
-            if (entries.length === 0) return undefined;
-            return entries.map(([k, v]) => {
+            return joinBounded(mapParts(value as Map<unknown, unknown>, ([k, v]) => {
                 const kl = formatKeyPart(kt, k, sep, depth + 1, recs) ?? '—';
                 const vl = formatKeyPart(vt, v, sep, depth + 1, recs) ?? '—';
                 return `${kl}: ${vl}`;
-            }).join(', ');
+            }));
+        }
+        case 'Vector': {
+            const elem = elemType(tv);
+            const vec = value as Float64Array | BigInt64Array | Uint8ClampedArray;
+            return joinBounded(mapParts(vec as Iterable<number | bigint>, x => {
+                if (elem.type === 'Boolean') return x !== 0 ? 'true' : 'false';
+                if (elem.type === 'Float') return Object.is(x, -0) ? '0' : String(x);
+                return String(x);
+            }));
+        }
+        case 'Matrix': {
+            const m = value as { rows?: number; cols?: number };
+            if (typeof m.rows === 'number' && typeof m.cols === 'number') return `${m.rows}×${m.cols} matrix`;
+            return printEast(tv, value);
         }
         case 'Recursive': {
             const rec = tv.value as { type: 'wrapper'; value: { id: bigint; inner: EastTypeValue } } | { type: 'ref'; value: bigint };
@@ -238,7 +275,7 @@ function formatKeyPart(
  * - `Option` unwraps `some` and omits `none` inside composites (`—` standalone).
  * - `Variant` humanizes its tag (`Finishing`, `Hall: H100`, `Hall` for `.hall .none`).
  * - `Struct` joins its non-empty field labels with `structSeparator` (default `", "`).
- * - Collections (`Array`, `Set`, `Dict`), `Blob` and `Recursive` format concisely without raw `.east` syntax.
+ * - Collections (`Array`, `Set`, `Dict`), `Vector`, `Matrix`, `Blob` and `Recursive` format concisely without raw `.east` syntax.
  *
  * @param type - The key's East type (an `EastType` or a runtime `EastTypeValue`)
  * @param key - The decoded key value

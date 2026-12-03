@@ -21,19 +21,26 @@ import {
     DictType,
     FloatType,
     IntegerType,
+    MatrixType,
     NullType,
     OptionType,
     RecursiveType,
     SetType,
+    SortedMap,
+    SortedSet,
     StringType,
     StructType,
     VariantType,
+    VectorType,
+    compareFor,
+    matrix,
     none,
     parseFor,
     some,
     toEastTypeValue,
     variant,
     type EastType,
+    type ValueTypeOf,
 } from "@elaraai/east";
 import {
     ValueTree,
@@ -66,6 +73,8 @@ describe("isComplexKeyType (#1903)", () => {
             SetType(IntegerType),
             DictType(StringType, IntegerType),
             BlobType,
+            VectorType(FloatType),
+            MatrixType(FloatType),
             RecursiveType(self => VariantType({ nil: NullType, cons: StructType({ head: IntegerType, tail: self }) })),
         ];
         for (const t of complex) {
@@ -80,6 +89,7 @@ describe("formatKeyLabel — scalars (#1903)", () => {
         expectLabel(StringType, "H100", "H100");
         expectLabel(StringType, "North yard / bay 2", "North yard / bay 2");
         expectLabel(StringType, 'quoted "text"', 'quoted "text"');
+        expectLabel(StringType, "North · Bay, 2", "North · Bay, 2");
         expectLabel(StringType, "", "");
     });
 
@@ -119,6 +129,7 @@ describe("formatKeyLabel — scalars (#1903)", () => {
         expectLabel(DateTimeType, new Date("2026-10-01T00:00:05.000Z"), "2026-10-01 00:00:05");
         expectLabel(DateTimeType, new Date("2026-10-01T14:30:05.250Z"), "2026-10-01 14:30:05.250");
         expectLabel(DateTimeType, new Date("2026-10-01T00:00:00.001Z"), "2026-10-01 00:00:00.001");
+        assert.equal(formatKeyLabel(DateTimeType, new Date(Number.NaN)), "[DateTime]");
     });
 
     test("Blob prints short hex verbatim and summarizes longer blobs without ' · '", () => {
@@ -185,6 +196,16 @@ describe("formatKeyLabel — Option and Variant (#1903)", () => {
         expectLabel(NonOption, vSome.value, "Some: x");
         expectLabel(NonOption, vNone.value, "None: 5");
     });
+
+    test("empty variant tag omits tag cleanly without leading punctuation", () => {
+        const EmptyNull = VariantType({ "": NullType, named: StringType });
+        expectLabel(EmptyNull, variant("", null), "—");
+        const EmptyStr = VariantType({ "": StringType, named: StringType });
+        expectLabel(EmptyStr, variant("", "hello"), "hello");
+        expectLabel(EmptyStr, variant("", ""), "—");
+        const Wrapped = StructType({ a: EmptyNull, b: StringType });
+        expectLabel(Wrapped, { a: variant("", null), b: "x" }, "x");
+    });
 });
 
 describe("formatKeyLabel — Struct, collections, Recursive and clamping (#1903)", () => {
@@ -234,18 +255,44 @@ describe("formatKeyLabel — Struct, collections, Recursive and clamping (#1903)
         expectLabel(ArrayType(OptionType(StringType)), [some("a"), none, some("b")], "a, —, b");
         expectLabel(ArrayType(StringType), [], "—");
 
-        expectLabel(SetType(StringType), new Set(["x", "y"]), "x, y");
-        expectLabel(SetType(StringType), new Set(), "—");
+        expectLabel(SetType(StringType), new SortedSet(["x", "y"], compareFor(StringType)), "x, y");
+        expectLabel(SetType(StringType), new SortedSet([], compareFor(StringType)), "—");
 
-        expectLabel(DictType(StringType, IntegerType), new Map([["a", 1n], ["b", 2n]]), "a: 1, b: 2");
-        expectLabel(DictType(StringType, IntegerType), new Map(), "—");
+        expectLabel(DictType(StringType, IntegerType), new SortedMap([["a", 1n], ["b", 2n]], compareFor(StringType)), "a: 1, b: 2");
+        expectLabel(DictType(StringType, IntegerType), new SortedMap([], compareFor(StringType)), "—");
 
         const WithArr = VariantType({ items: ArrayType(StringType) });
         expectLabel(WithArr, variant("items", ["a", "b"]), "Items: a, b");
         expectLabel(WithArr, variant("items", []), "Items");
     });
 
-    test("Recursive keys unroll cleanly and cap runaway depth", () => {
+    test("Vector and Matrix keys format cleanly without raw vec/mat syntax", () => {
+        expectLabel(VectorType(IntegerType), new BigInt64Array([1n, 2n, 3n]), "1, 2, 3");
+        expectLabel(VectorType(FloatType), new Float64Array([-0, 3.0, 3.5]), "0, 3, 3.5");
+        expectLabel(VectorType(BooleanType), new Uint8ClampedArray([1, 0, 1]), "true, false, true");
+        expectLabel(VectorType(IntegerType), new BigInt64Array([]), "—");
+
+        expectLabel(MatrixType(FloatType), matrix(new Float64Array([1, 2, 3, 4, 5, 6]), 2, 3), "2×3 matrix");
+        expectLabel(MatrixType(IntegerType), matrix(new BigInt64Array([]), 0, 0), "0×0 matrix");
+    });
+
+    test("large collections short-circuit without formatting every element", () => {
+        const big = Array.from({ length: 10_000 }, (_, i) => BigInt(i));
+        const rendered = formatKeyLabel(ArrayType(IntegerType), big);
+        assert.equal(rendered.length, 201);
+        assert.ok(rendered.startsWith("0, 1, 2, "));
+        assert.ok(rendered.endsWith("…"));
+
+        const bigVec = new BigInt64Array(10_000);
+        for (let i = 0; i < bigVec.length; i++) bigVec[i] = BigInt(i);
+        const vecRendered = formatKeyLabel(VectorType(IntegerType), bigVec);
+        assert.equal(vecRendered, rendered);
+    });
+
+    test("Recursive keys unroll cleanly (including wrapping scalars) and cap runaway depth", () => {
+        const RecScalar = RecursiveType(() => StringType);
+        expectLabel(RecScalar, "plain", "plain");
+
         const ListType = RecursiveType(self => VariantType({
             nil: NullType,
             cons: StructType({ head: IntegerType, tail: self }),
@@ -274,8 +321,10 @@ describe("formatKeyLabel — Struct, collections, Recursive and clamping (#1903)
             [StructType({ order: StringType, on: VariantType({ press: StringType }) }), { order: "O1", on: variant("press", "P1") }],
             [BlobType, new Uint8Array(16)],
             [ArrayType(StringType), ["a", "b"]],
-            [SetType(StringType), new Set(["a", "b"])],
-            [DictType(StringType, IntegerType), new Map([["a", 1n]])],
+            [SetType(StringType), new SortedSet(["a", "b"], compareFor(StringType))],
+            [DictType(StringType, IntegerType), new SortedMap([["a", 1n]], compareFor(StringType))],
+            [VectorType(IntegerType), new BigInt64Array([1n, 2n])],
+            [MatrixType(FloatType), matrix(new Float64Array([1, 2, 3, 4]), 2, 2)],
         ];
         for (const [t, v] of cases) {
             const label = formatKeyLabel(t, v);
@@ -286,12 +335,12 @@ describe("formatKeyLabel — Struct, collections, Recursive and clamping (#1903)
     test("ValueTree.materialize uses dictKeyLabel for Variant and Option dict keys while preserving canonical key", () => {
         const HallKey = VariantType({ finishing: NullType, hall: OptionType(StringType), shared: StringType });
         const T = DictType(HallKey, IntegerType);
-        const data = new Map<unknown, bigint>([
+        const data = new SortedMap<ValueTypeOf<typeof HallKey>, bigint>([
             [variant("finishing", null), 1n],
             [variant("hall", none), 2n],
             [variant("hall", some("H100")), 3n],
             [variant("shared", "S1"), 4n],
-        ]);
+        ], compareFor(HallKey));
         const node = ValueTree.materialize(T, data);
         if (node.type !== "dict") assert.fail(`expected dict node, got ${node.type}`);
         assert.deepEqual(node.value.entries.map(e => [e.key, e.label]), [

@@ -447,7 +447,11 @@ export function nestedGrafted(blocks: readonly PlanWireBlock[], entries: Readonl
             }
             // The entry's old rows, together; an entry whose rows stand apart in a block is no window this lays out.
             const old: PlanWireRow[] = [];
-            for (; i < block.rows.length && stringEqual(entryOfRow(block.rows[i]!) ?? "", entry); i++) old.push(block.rows[i]!);
+            for (; i < block.rows.length; i++) {
+                const next = entryOfRow(block.rows[i]!);
+                if (next === undefined || !stringEqual(next, entry)) break;
+                old.push(block.rows[i]!);
+            }
             if (placed.has(entry)) refused = true;
             placed.add(entry);
             const was = new Map(old.map((one) => [nameOfRow(one), one] as const));

@@ -84,20 +84,23 @@ export interface FoundState {
  * @param found - The state
  * @param words - The Flowchart's words
  * @param dim - Whether the narrowing draws what it leaves out as context (`"dim"`), rather than hiding it
+ * @param options - Optional key formatting, collision disambiguation, or precomputed heading parts (#1903)
  * @returns Its line
  */
 export function foundLine(
     found: FoundState,
     words: FlowchartWords,
     dim: boolean,
-    options?: { readonly keys?: KindKeys | undefined; readonly collides?: boolean | undefined },
+    options?: { readonly keys?: KindKeys | undefined; readonly collides?: boolean | undefined; readonly heading?: readonly string[] | undefined },
 ): string {
-    const keys = options?.keys ?? STRING_KEYS;
-    const heading = searchHeading({
-        keys, id: found.key, keyLabel: keys.labelOfText(found.key), name: found.label, collides: options?.collides,
-    });
+    const parts = options?.heading ?? (() => {
+        const keys = options?.keys ?? STRING_KEYS;
+        return searchHeading({
+            keys, id: found.key, keyLabel: keys.labelOfText(found.key), name: found.label, collides: options?.collides,
+        }).parts;
+    })();
     const hidden = found.hidden === undefined ? [] : [hiddenLine(found.hidden, words, dim ? dimmedWords(words.m) : words.m)];
-    return [...heading.parts, ...hidden].join(" · ");
+    return [...parts, ...hidden].join(" · ");
 }
 
 /**
@@ -190,12 +193,17 @@ export function useFlowchartFind({ part, read, codec, keys, drawn, stored, pick,
         line: (found, page) => {
             const { item, hidden } = found;
             const stateKeys = latest.current.keys;
-            const collides = stateKeys.complex && hasNameCollision(found, page, (row) => row.item.label);
+            const keyLabel = stateKeys.labelOfText(item.key);
+            const collides = stateKeys.complex && hasNameCollision(
+                found,
+                page,
+                (row) => (row.item.label !== undefined && row.item.label.length > 0 ? row.item.label : stateKeys.labelOfText(row.item.key)),
+            );
             const heading = searchHeading({
-                keys: stateKeys, id: item.key, keyLabel: stateKeys.labelOfText(item.key), name: item.label, collides,
+                keys: stateKeys, id: item.key, keyLabel, name: item.label, collides,
             });
             return {
-                label: foundLine(said(item, hidden), latest.current.words, latest.current.dim, { keys: stateKeys, collides }),
+                label: foundLine(said(item, hidden), latest.current.words, latest.current.dim, { heading: heading.parts }),
                 text: heading.text,
             };
         },

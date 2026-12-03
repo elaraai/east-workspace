@@ -59,6 +59,8 @@ export interface FoundBin {
  * @param bin - The bin
  * @param value - The payload: the lanes and the arrivals that name a bin's
  * @param format - The app's formatters
+ * @param keys - The bins' keys for formatting non-String keys; String's by default (#1903)
+ * @param keyLabel - Optional precomputed display label for `bin.key`
  * @returns Its line
  */
 export function foundBinLine(
@@ -66,10 +68,11 @@ export function foundBinLine(
     value: Pick<AllocationValue, "lanes" | "arrivals" | "labels">,
     format: Pick<Formatters, "weekdayDate">,
     keys: KindKeys = STRING_KEYS,
+    keyLabel?: string,
 ): string {
     const lane = value.lanes.find(l => keyEqual(l.key, bin.lane))?.label ?? bin.lane;
     const arrival = bin.arrival === undefined ? "reserved" : value.arrivals.find(a => keyEqual(a.key, bin.arrival!))?.label ?? bin.arrival;
-    return [keys.labelOfText(bin.key), arrival, `${lane} ${formatDatePattern("HH:mm", bin.at)}`, format.weekdayDate(bin.at)].join(" · ");
+    return [keyLabel ?? keys.labelOfText(bin.key), arrival, `${lane} ${formatDatePattern("HH:mm", bin.at)}`, format.weekdayDate(bin.at)].join(" · ");
 }
 
 /** Props of {@link useAllocationFind}. */
@@ -114,8 +117,8 @@ export function useAllocationFind({ value, domain, part, words, hidden, onPick }
         name: "Allocation", resetKey: "allocation", sources,
         line: ({ item: bin, hidden: hides }) => {
             const { value: board, words: format } = latest.current;
-            const line = foundBinLine(bin, board, format, keys);
             const shownKey = keys.labelOfText(bin.key);
+            const line = foundBinLine(bin, board, format, keys, shownKey);
             // A pick shows the bin's key in the box (human-formatted for complex keys, #1903).
             return { label: hides === undefined ? line : `${line} · ${hiddenLine(hides, format, format.m)}`, text: keys.complex ? shownKey : bin.key };
         },

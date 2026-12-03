@@ -1577,9 +1577,14 @@ export function usePlanEventRoot(
                     const l = latest();
                     if (made?.blocks === undefined || l.seam === undefined) return made;
                     const now: PlacedWith = { seam: l.seam, placed: l.placed, shading: l.shading, hidden: l.hidden, period: l.period };
-                    const joined = joinWhole(made.blocks, now, l.landings ?? NO_LANDINGS);
-                    joinedProbe?.(made.blocks, joined, "ahead", now);
-                    return { ...made, blocks: joined };
+                    try {
+                        const joined = joinWhole(made.blocks, now, l.landings ?? NO_LANDINGS);
+                        joinedProbe?.(made.blocks, joined, "ahead", now);
+                        return { ...made, blocks: joined };
+                    } catch (error) {
+                        console.error("[Plan] rows made ahead could not be joined with events, so their window is made whole:", error);
+                        return undefined;
+                    }
                 },
             }),
         };

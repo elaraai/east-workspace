@@ -201,6 +201,23 @@ const SUMMED = [Plan.series.resources(Hall, {
 })] as unknown as PlanSeriesInput;
 
 /**
+ * A resource with `summaryAggregate` over a child `heat` that itself derives its cells by `aggregate` over
+ * grandchildren (#1847 review finding 3): the resource must walk whole when shown so the child derives its heat cells
+ * and populates the folded resource's summary strip identically to the eager walk.
+ */
+const SUMMED_DERIVED = [Plan.series.resources(Hall, {
+    key: "sd_halls", title: "Halls", label: (h) => h.name, summaryAggregate: "mean", collapsed: true,
+    children: Plan.children("lines", [Plan.series.heat(Line, {
+        key: "sd_lines", title: "Lines", label: (l) => l.name, collapsed: true, aggregate: "mean",
+        cells: () => Plan.heatCells([]),
+        children: Plan.children("rows", [Plan.series.heat(Press, {
+            key: "sd_presses", title: "Presses", label: (_p, code) => code,
+            cells: Plan.heatCells(Plan.values("utilisation", (u) => ({ value: some(u) }))),
+        })]),
+    })]),
+})] as unknown as PlanSeriesInput;
+
+/**
  * The works with each line's runs rolling up the rows beneath it — its presses over their steps and, made with them, a
  * chart of their use that pins a row; and its bays, which none does: rows made whole beneath a row that derives from
  * them, the presses' and the chart's — and the steps beneath a press — however that row is folded.
@@ -571,7 +588,7 @@ const hallsRecord = e3.record("walk_halls", Halls, {
                     // A hall's heat over its lines', and a hall's strip over them, subtotal them by their mean.
                     occupancy: index.nestedSeries.values({ rollup: "mean" }),
                     rows: index.nestedSeries.rows({
-                        utilisation: index.nestedSeries.values(),
+                        utilisation: index.nestedSeries.values({ rollup: "mean" }),
                         landing: index.nestedSeries.rows({ load: index.nestedSeries.values(), steps: index.nestedSeries.rows({}) }),
                     }),
                     bays: index.nestedSeries.rows({}),
@@ -684,7 +701,15 @@ describe("A Plan over rows read lean beside their nested series index carries it
         ], "a heat over its children, a span's rollup, a group's summaryAggregate through landings not drawn");
         assert.deepEqual(factsBy(seamOf(PINNED)), ["pin_lines < pin_halls pins", "pin_bays < pin_lines", "pin_presses < pin_lines pins"],
             "a chart that pins, and the lines above it; its sibling step");
-        assert.deepEqual(factsBy(seamOf(SUMMED)), ["s_lines < s_halls", "s_presses < s_lines"], "a resource's summaryAggregate");
+        assert.deepEqual(factsBy(seamOf(SUMMED)), ["s_lines < s_halls", "s_presses < s_lines"], "a resource's summaryAggregate over non-deriving children stays lean");
+        assert.deepEqual(factsBy(seamOf(SUMMED_DERIVED)), ["sd_lines < sd_halls whole", "sd_presses < sd_lines whole"],
+            "a resource's summaryAggregate over a deriving heat child walks whole so folded summary strips match eager");
+        // Folded at rest, SUMMED_DERIVED still makes grandchildren beneath its folded halls, matching the whole build.
+        const sdBuilt = built(SUMMED_DERIVED);
+        const sdLazy = rowsIn(sdBuilt.walked(HALLS, hiding(), under(foldsOf({ standing: 0 }))));
+        const sdWhole = rowsIn(sdBuilt.applied(HALLS, hiding()));
+        assert.deepEqual(sdLazy.map((r) => printId(r.id)), sdWhole.map((r) => printId(r.id)),
+            "folded resources summaryAggregate over deriving heat child makes the same rows as eager");
         assert.deepEqual(factsBy(seamOf(DERIVED_PINNED)), [
             "dp_lines < dp_halls pins", "dp_bays < dp_lines whole", "dp_presses < dp_lines whole pins", "dp_use < dp_lines whole pins",
             "dp_machine_steps < dp_presses", "dp_press_steps < dp_presses", "dp_store_steps < dp_presses",

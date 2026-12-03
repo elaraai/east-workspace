@@ -70,11 +70,12 @@ export interface FoundEvent {
     readonly hidden: readonly RowHidden[] | undefined;
 }
 
-/** An event as a list holds it: the event, its kind's name, and its kind's keys. */
+/** An event as a list holds it: the event, its kind's name, its kind's keys, and its formatted key label. */
 interface Listed {
     readonly item: CalendarItem;
     readonly kind: string;
     readonly keys: KindKeys;
+    readonly keyLabel: string;
 }
 
 /**
@@ -99,22 +100,25 @@ const fromSource = (listed: Listed): listed is SourceListed => "part" in listed;
  *
  * @param found - The event
  * @param words - The Calendar's words: the app's formatters, and its message table
+ * @param options - Optional key formatting, collision disambiguation, or precomputed heading parts (#1903)
  * @returns Its line
  */
 export function foundEventLine(
     found: FoundEvent,
     words: CalendarWords,
-    options?: { readonly keys?: KindKeys | undefined; readonly collides?: boolean | undefined },
+    options?: { readonly keys?: KindKeys | undefined; readonly collides?: boolean | undefined; readonly heading?: readonly string[] | undefined },
 ): string {
     const { item } = found;
-    const keys = options?.keys ?? STRING_KEYS;
-    const heading = searchHeading({
-        keys, id: item.key, keyLabel: keys.labelOfText(item.key), name: item.title, collides: options?.collides,
-    });
+    const parts = options?.heading ?? (() => {
+        const keys = options?.keys ?? STRING_KEYS;
+        return searchHeading({
+            keys, id: item.key, keyLabel: keys.labelOfText(item.key), name: item.title, collides: options?.collides,
+        }).parts;
+    })();
     const start = itemStart(item);
     const when = start !== undefined ? `${words.weekdayDate(start)} ${words.time(start)}` : words.backlog ?? "backlog";
     const hidden = found.hidden === undefined ? [] : [hiddenLine(found.hidden, words, words.m)];
-    return [...heading.parts, found.kind, when, ...hidden].join(" · ");
+    return [...parts, found.kind, when, ...hidden].join(" · ");
 }
 
 /**
@@ -208,7 +212,10 @@ export function useCalendarFind({ kinds, parts, editing, range, format, onPick, 
                     const drafts = draftsOf();
                     const event = kind.event(id, drafts, asTimeInstant(window.from), asTimeInstant(window.to), heldRowOf(cells, kind.key, id));
                     if (event.type === "none") return none;
-                    const listed: SourceListed = { item: event.value.item, kind: kind.name, keys, slot: kind.key, part, row: event.value.row, drafted: drafts.has(id) };
+                    const listed: SourceListed = {
+                        item: event.value.item, kind: kind.name, keys, keyLabel: keys.labelOfText(event.value.item.key),
+                        slot: kind.key, part, row: event.value.row, drafted: drafts.has(id),
+                    };
                     return some(some<Listed>(listed));
                 },
             }];
@@ -223,7 +230,7 @@ export function useCalendarFind({ kinds, parts, editing, range, format, onPick, 
                 const scheduled = kind.items(EVER.from, EVER.to, drafts, SCHEDULE_READ_WINDOW);
                 const backlog = kind.backlog ? kind.unscheduled(EVER.from, EVER.to, drafts, SCHEDULE_READ_WINDOW) : some<CalendarItem[]>([]);
                 if (scheduled.type === "none" || backlog.type === "none") return none;
-                return some([...scheduled.value, ...backlog.value].map((item) => ({ item, kind: kind.name, keys })));
+                return some([...scheduled.value, ...backlog.value].map((item) => ({ item, kind: kind.name, keys, keyLabel: keys.labelOfText(item.key) })));
             },
             idOf: (event) => event.item.key, keys,
             // Its commits: what tells the box the events were read again.
@@ -239,12 +246,17 @@ export function useCalendarFind({ kinds, parts, editing, range, format, onPick, 
         // A pick shows the event's key in the box (or its title / formatted key for complex keys, #1903).
         line: (found, page) => {
             const { item: listed, hidden } = found;
-            const collides = listed.keys.complex && hasNameCollision(found, page, (row) => row.item.item.title);
+            const collides = listed.keys.complex && hasNameCollision(
+                found,
+                page,
+                (row) => (row.item.item.title.length > 0 ? row.item.item.title : row.item.keyLabel),
+                (a, b) => keyEqual(a.item.kind, b.item.kind),
+            );
             const heading = searchHeading({
-                keys: listed.keys, id: listed.item.key, keyLabel: listed.keys.labelOfText(listed.item.key), name: listed.item.title, collides,
+                keys: listed.keys, id: listed.item.key, keyLabel: listed.keyLabel, name: listed.item.title, collides,
             });
             return {
-                label: foundEventLine({ item: listed.item, kind: listed.kind, hidden }, latest.current.format, { keys: listed.keys, collides }),
+                label: foundEventLine({ item: listed.item, kind: listed.kind, hidden }, latest.current.format, { heading: heading.parts }),
                 text: heading.text,
             };
         },

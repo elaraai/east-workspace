@@ -1681,11 +1681,13 @@ export function usePlanCanvas({
             encode: encodeBeast2For(entryType) as (value: unknown) => Uint8Array,
             derive,
             cache: cacheable ? new WeakMap<object, readonly PlanRowValue[]>() : undefined,
+            wholeCache: new WeakMap<Uint8Array, readonly PlanRowValue[]>(),
         };
     }, [hostData.rowsEntryType, hostData.rowsOfEntry, hostData.rowsKeyType]);
     // Under the folds (#1847) an entry's rows the canvas holds are those that show and those directly beneath them: every
-    // one of them is read whole by its key, as one not held is, where the rows can be read so.
-    const residentWhole = !(lazySeam && !narrow) || rowsPart === undefined || entryCodec === undefined;
+    // one of them is read whole by its key, as one not held is, where the rows can be read so (through a slice's part or
+    // the nested seam's whole-row reader on a bare Record.bind).
+    const residentWhole = !(lazySeam && !narrow) || (rowsPart === undefined && whole === undefined) || entryCodec === undefined;
     const entryRows = useCallback<PlanCanvasInspect["entryRows"]>((entryKeys) => {
         const out = new Map<string, readonly PlanRowValue[]>();
         const missing: string[] = [];
@@ -1721,6 +1723,25 @@ export function usePlanCanvas({
             }
             return out;
         }
+        if (whole !== undefined && entryCodec !== undefined) {
+            const valid = missing.filter((text) => entryCodec.keys.keyOf(text) !== undefined);
+            if (valid.length > 0) {
+                const read = whole.readAll(valid);
+                if (read.type === "some") {
+                    for (const text of valid) {
+                        const entry = read.value.get(text);
+                        if (entry === undefined || entry.type !== "some") continue;
+                        const bytes = entry.value;
+                        const cached = entryCodec.wholeCache.get(bytes);
+                        if (cached !== undefined) { out.set(text, cached); continue; }
+                        const derivedRows = canvasRowsOf(entryCodec.derive(text, bytes));
+                        entryCodec.wholeCache.set(bytes, derivedRows);
+                        out.set(text, derivedRows);
+                    }
+                }
+            }
+            return out;
+        }
         if (entryCodec !== undefined) {
             for (const text of missing) {
                 const drawn = entryRowsByKey(rowsDrawn, text, entryCodec.keys);
@@ -1730,7 +1751,7 @@ export function usePlanCanvas({
             }
         }
         return out;
-    }, [rowsByEntry, rowsPart, entryCodec, rowsDrawn, rowsUnnarrowed, residentWhole]);
+    }, [rowsByEntry, rowsPart, whole, entryCodec, rowsDrawn, rowsUnnarrowed, residentWhole]);
     // What the inspector reads of the rows (#1197): a row, what it draws at a bucket — as the canvas draws it — and a
     // resource's landing row, a series' every one only where the canvas holds them all.
     const inspect = useMemo<PlanCanvasInspect>(() => ({

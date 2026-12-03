@@ -39,12 +39,14 @@ import {
     type ValueTypeOf,
     ArrayType,
     type AsyncFunctionType,
+    BlobType,
     type BooleanType,
+    DateTimeType,
     type DictType,
     East,
     Expr,
     FunctionType,
-    type IntegerType,
+    IntegerType,
     NullType,
     RecursiveExpr,
     type RecursiveType,
@@ -141,6 +143,15 @@ const MAX_REBUILD_NODES = 4096;
 /** Longest opaque summary before the printed value is clamped. */
 const MAX_OPAQUE_PRINT = 80n;
 
+/** Longest dict key display label before clamping — matches host `MAX_PRINT`. */
+const MAX_KEY_PRINT = 200n;
+
+/** Structural nesting depth cap for East-side key labels — matches host `MAX_DEPTH`. */
+const MAX_KEY_DEPTH = 24;
+
+/** Maximum slice prefix needed before `MAX_KEY_PRINT` (68 items × min 3 chars − 2 = 202 > 200). */
+const MAX_KEY_ITEMS = 68n;
+
 /** Authoring-time expansion state threaded through {@link nodeOf}. */
 interface MaterializeState {
     /** Remaining expansion budget (decremented per nodeOf call). */
@@ -166,6 +177,13 @@ function isOptionType(t: EastType): boolean {
 const clampPrint = East.function([StringType], StringType, (_$, p) =>
     p.length().greater(MAX_OPAQUE_PRINT).ifElse(
         () => p.substring(0n, MAX_OPAQUE_PRINT).concat("…"),
+        () => p,
+    ));
+
+/** Clamps a dict key display label to match host {@link dictKeyLabel}. */
+const clampKeyPrint = East.function([StringType], StringType, (_$, p) =>
+    p.length().greater(MAX_KEY_PRINT).ifElse(
+        () => p.substring(0n, MAX_KEY_PRINT).concat("…"),
         () => p,
     ));
 
@@ -204,46 +222,155 @@ const tagKeyPart = East.function([StringType, StringType], StringType, (_$, tag,
 const fallbackKeyDash = East.function([StringType], StringType, (_$, s) =>
     s.equal("").ifElse(() => "—", () => s));
 
+/** Strips `-0.0` and integer `.0` suffixes from `East.print` on Floats. */
+const formatKeyFloat = East.function([StringType], StringType, (_$, p) =>
+    p.equal("-0.0").ifElse(
+        () => "0",
+        () => p.endsWith(".0").ifElse(
+            () => p.substring(0n, p.length().subtract(2n)),
+            () => p,
+        ),
+    ));
+
+/** Concise UTC DateTime for key display: omits trailing zero time parts. */
+const formatKeyDateTime = East.function([DateTimeType], StringType, (_$, d) =>
+    d.getMillisecond().notEquals(0n).ifElse(
+        () => d.printFormatted("YYYY-MM-DD HH:mm:ss.SSS"),
+        () => d.getSecond().notEquals(0n).ifElse(
+            () => d.printFormatted("YYYY-MM-DD HH:mm:ss"),
+            () => d.getHour().notEquals(0n).or(() => d.getMinute().notEquals(0n)).ifElse(
+                () => d.printFormatted("YYYY-MM-DD HH:mm"),
+                () => d.printFormatted("YYYY-MM-DD"),
+            ),
+        ),
+    ));
+
+const HEX_DIGITS = East.value("0123456789abcdef", StringType);
+
+/** Lowercase two-digit hex for one byte (`0..255`). */
+const byteHex = East.function([IntegerType], StringType, (_$, byte) => {
+    const hi = byte.divide(16n);
+    const lo = byte.remainder(16n);
+    return HEX_DIGITS.substring(hi, hi.add(1n)).concat(HEX_DIGITS.substring(lo, lo.add(1n)));
+});
+
+/** Concise Blob key label: full hex up to 8 bytes, else 4-byte preview + byte count. */
+const formatKeyBlob = East.function([BlobType], StringType, (_$, b) =>
+    b.size().lessThanOrEqual(8n).ifElse(
+        () => East.print(b),
+        () => East.str`0x${byteHex(b.getUint8(0n))}${byteHex(b.getUint8(1n))}${byteHex(b.getUint8(2n))}${byteHex(b.getUint8(3n))}… (${b.size()} bytes)`,
+    ));
+
 /** One part of an East-side dict key display label (`""` means absent inside a composite). */
-function keyPartExpr(t: EastType, k: Expr, depth: number): ExprType<StringType> {
-    if (depth > MAX_RECURSION_DEPTH) return East.value("…", StringType);
+function keyPartExpr(t: EastType, k: Expr, depth: number, recDepth: number): ExprType<StringType> {
+    if (depth > MAX_KEY_DEPTH || recDepth > MAX_RECURSION_DEPTH) return East.value("…", StringType);
     if (t.type === "Null") return East.value("", StringType);
     if (t.type === "String") return k as unknown as ExprType<StringType>;
+    if (t.type === "Float") return formatKeyFloat(East.print(k) as ExprType<StringType>);
+    if (t.type === "DateTime") return formatKeyDateTime(k as never);
+    if (t.type === "Blob") return formatKeyBlob(k as never);
     if (t.type === "Struct") {
         const fields = Object.entries((t as { fields: Record<string, EastType> }).fields);
         if (fields.length === 0) return East.value("", StringType);
         const parts = fields.map(([name, ft]) =>
-            keyPartExpr(ft, (k as unknown as Record<string, Expr>)[name] as Expr, depth + 1));
+            keyPartExpr(ft, (k as unknown as Record<string, Expr>)[name] as Expr, depth + 1, recDepth));
         return parts.reduce((acc, p) => joinKeyParts(acc, p));
     }
     if (t.type === "Variant") {
         const cases = (t as { cases: Record<string, EastType> }).cases;
         if (isOptionType(t)) {
             return (k as unknown as { match: (h: unknown) => ExprType<StringType> }).match({
-                some: (_$: unknown, inner: Expr) => keyPartExpr(cases["some"]!, inner, depth + 1),
+                some: (_$: unknown, inner: Expr) => keyPartExpr(cases["some"]!, inner, depth + 1, recDepth),
                 none: () => East.value("", StringType),
             });
         }
         const handlers: Record<string, ($: unknown, payload: Expr) => ExprType<StringType>> = {};
         for (const [tag, ct] of Object.entries(cases)) {
             const label = humanize(tag);
-            handlers[tag] = ct.type === "Null"
-                ? () => East.value(label, StringType)
-                : (_$: unknown, payload: Expr) => tagKeyPart(label, keyPartExpr(ct, payload, depth + 1));
+            if (ct.type === "Null") {
+                handlers[tag] = () => East.value(label, StringType);
+            } else if (label === "") {
+                handlers[tag] = (_$: unknown, payload: Expr) => keyPartExpr(ct, payload, depth + 1, recDepth);
+            } else {
+                handlers[tag] = (_$: unknown, payload: Expr) => tagKeyPart(label, keyPartExpr(ct, payload, depth + 1, recDepth));
+            }
         }
         return (k as unknown as { match: (h: unknown) => ExprType<StringType> }).match(handlers);
+    }
+    if (t.type === "Array") {
+        const elem = (t as { value: EastType }).value;
+        const arr = k as unknown as {
+            size: () => { equals: (n: bigint) => { ifElse: (a: () => Expr, b: () => Expr) => Expr }; lessThanOrEqual: (n: bigint) => { ifElse: (a: () => Expr, b: () => Expr) => Expr } };
+            slice: (s: bigint, e: Expr) => { map: (cb: (b: unknown, x: Expr) => Expr) => { stringJoin: (sep: string) => ExprType<StringType> } };
+        };
+        const len = arr.size();
+        const capped = len.lessThanOrEqual(MAX_KEY_ITEMS).ifElse(() => len as unknown as Expr, () => East.value(MAX_KEY_ITEMS, IntegerType));
+        return len.equals(0n).ifElse(
+            () => East.value("", StringType),
+            () => arr.slice(0n, capped).map((_$, x) => fallbackKeyDash(keyPartExpr(elem, x, depth + 1, recDepth))).stringJoin(", "),
+        ) as ExprType<StringType>;
+    }
+    if (t.type === "Set") {
+        const elem = (t as { key: EastType }).key;
+        const set = k as unknown as {
+            size: () => { equals: (n: bigint) => { ifElse: (a: () => Expr, b: () => Expr) => Expr } };
+            toArray: (cb: (b: unknown, x: Expr) => Expr) => { stringJoin: (sep: string) => ExprType<StringType> };
+        };
+        return set.size().equals(0n).ifElse(
+            () => East.value("", StringType),
+            () => set.toArray((_$, x) => fallbackKeyDash(keyPartExpr(elem, x, depth + 1, recDepth))).stringJoin(", "),
+        ) as ExprType<StringType>;
+    }
+    if (t.type === "Dict") {
+        const { key: kt, value: vt } = t as { key: EastType; value: EastType };
+        const dict = k as unknown as {
+            size: () => { equals: (n: bigint) => { ifElse: (a: () => Expr, b: () => Expr) => Expr } };
+            toArray: (cb: (b: unknown, v: Expr, dk: Expr) => Expr) => { stringJoin: (sep: string) => ExprType<StringType> };
+        };
+        return dict.size().equals(0n).ifElse(
+            () => East.value("", StringType),
+            () => dict.toArray((_$, v, dk) =>
+                East.str`${fallbackKeyDash(keyPartExpr(kt, dk, depth + 1, recDepth))}: ${fallbackKeyDash(keyPartExpr(vt, v, depth + 1, recDepth))}` as Expr,
+            ).stringJoin(", "),
+        ) as ExprType<StringType>;
+    }
+    if (t.type === "Vector") {
+        const elem = (t as { element: EastType }).element;
+        const vec = k as unknown as {
+            length: () => { equals: (n: bigint) => { ifElse: (a: () => Expr, b: () => Expr) => Expr }; lessThanOrEqual: (n: bigint) => { ifElse: (a: () => Expr, b: () => Expr) => Expr } };
+            slice: (s: bigint, e: Expr) => { toArray: () => { map: (cb: (b: unknown, x: Expr) => Expr) => { stringJoin: (sep: string) => ExprType<StringType> } } };
+        };
+        const len = vec.length();
+        const capped = len.lessThanOrEqual(MAX_KEY_ITEMS).ifElse(() => len as unknown as Expr, () => East.value(MAX_KEY_ITEMS, IntegerType));
+        return len.equals(0n).ifElse(
+            () => East.value("", StringType),
+            () => vec.slice(0n, capped).toArray().map((_$, x) => fallbackKeyDash(keyPartExpr(elem, x, depth + 1, recDepth))).stringJoin(", "),
+        ) as ExprType<StringType>;
+    }
+    if (t.type === "Matrix") {
+        const m = k as unknown as { rows: () => Expr; cols: () => Expr };
+        return East.str`${m.rows()}×${m.cols()} matrix` as ExprType<StringType>;
+    }
+    if (t.type === "Recursive") {
+        return keyPartExpr(
+            (t as { node: EastType }).node,
+            (k as unknown as { unwrap: () => Expr }).unwrap(),
+            depth + 1,
+            recDepth + 1,
+        );
     }
     return East.print(k) as ExprType<StringType>;
 }
 
 /** Display-label expression for a dict entry key — presentation only,
  *  mirroring the host-side {@link dictKeyLabel} (labels can collide; the
- *  entry's `key` carries the canonical print). Struct keys read as their
- *  " · "-joined field labels, Option unwraps, Variant humanizes its tag,
- *  string keys stay verbatim, every other kind prints canonically. */
+ *  entry's `key` carries the canonical print). Struct keys join non-empty
+ *  field labels with `" · "`, Option unwraps, Variant humanizes its tag,
+ *  DateTime/Float/Blob/collections/Vector/Matrix/Recursive format concisely,
+ *  and string keys stay verbatim. */
 function keyLabelExpr(t: EastType, k: Expr): ExprType<StringType> {
     if (t.type === "String") return k as unknown as ExprType<StringType>;
-    return fallbackKeyDash(keyPartExpr(t, k, 0));
+    return fallbackKeyDash(keyPartExpr(t, k, 0, 0));
 }
 
 /**
@@ -299,7 +426,7 @@ function nodeOf(t: EastType, v: Expr, depth: number, state: MaterializeState): E
                     : East.print(k),
                 label: editable
                     ? (k as unknown as ExprType<StringType>)
-                    : clampPrint(keyLabelExpr(key, k as unknown as Expr)),
+                    : clampKeyPrint(keyLabelExpr(key, k as unknown as Expr)),
                 node: nodeOf(value, x as unknown as Expr, depth, state),
             }));
             const entries = (v as unknown as { toArray: (cb: (b: unknown, x: Expr, k: Expr) => unknown) => Expr })

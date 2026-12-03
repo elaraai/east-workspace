@@ -22,7 +22,7 @@
  * kept for the blocks patched from left as it was for them.
  */
 
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { renderHook } from "@testing-library/react";
 import { ArrayType, SortedMap, StringType, compareFor, equalFor, none, printFor, some, variant } from "@elaraai/east";
 import { Plan } from "@elaraai/e3-ui/internal";
@@ -32,7 +32,7 @@ import type { PlanPagedSourceValue } from "../use-plan-paging.js";
 import { usePlanEventRoot, type PlanEventLead, type PlanEventPlacedValue, type PlanEventRows, type PlanEventSeamValue, type PlanLandingValue } from "./events.js";
 import { nestedMoved, type NestedReadDrawn, type PlanNestedShadingValue, type ReadBasis } from "./nested.js";
 import { NOTHING_MOVED, NestedMovedSteps, nestedGrafted, nestedPatched, nestedRefillPlan, nestedWindowIndex, type PlanNestedMoved } from "./nested-refill.js";
-import { noteRefilled, refilledFrom } from "./wrapped-source.js";
+import { graftedFrom, noteGrafted, noteRefilled, refilledFrom } from "./wrapped-source.js";
 
 const compareString = compareFor(StringType);
 const sameText = equalFor(StringType);
@@ -405,6 +405,27 @@ describe("an entry's rows made again under the folds, grafted in (#1847)", () =>
         const lone = [{ ...WINDOW[0]!, rows: [row(entry("halls", "h3"), "Hall 3")] }, { ...WINDOW[1]!, rows: [] }] as PlanWireBlock[];
         expect(nestedGrafted(WINDOW, new Set(["h3"]), lone)).toBeUndefined();
     });
+
+    test("an empty-string entry key adjacent to a non-entry row does not swallow the non-entry row (#1847 review finding 11)", () => {
+        const emptyRow = row(entry("halls", ""), "Blank");
+        const sectionRow = row(variant("section", { series: "sec", path: [] }) as unknown as PlanRowId, "Section");
+        const blocks = [{ fixed: false, parent: none, charts: none, rows: [emptyRow, sectionRow] }] as unknown as PlanWireBlock[];
+        const updated = relabelled(emptyRow, "Blank · updated");
+        const out = nestedGrafted(blocks, new Set([""]), [{ fixed: false, parent: none, charts: none, rows: [updated] }] as unknown as PlanWireBlock[])!;
+        expect(out).toBeDefined();
+        expect(out[0]!.rows).toEqual([updated, sectionRow]);
+    });
+
+    test("alternating noteRefilled and noteGrafted clears refilled links on grafted parts (#1847 review finding 10)", () => {
+        const b0 = WINDOW;
+        const b1 = [...WINDOW];
+        const b2 = [...WINDOW];
+        noteRefilled(b1, b0, new Map());
+        expect(refilledFrom(b1)?.from).toBe(b0);
+        noteGrafted(b2, [b1]);
+        expect(graftedFrom(b2)?.parts).toEqual([b1]);
+        expect(refilledFrom(b1)).toBeUndefined();
+    });
 });
 
 // ── The event kinds' join over a window patched ─────────────────────────────
@@ -519,5 +540,32 @@ describe("the event kinds' join over a window patched (#1438)", () => {
         const joined = read();
         expect(given[given.length - 1]).toHaveLength(odd[0]!.rows.length + odd[1]!.rows.length);
         expect(joined).toEqual(rowByRow([])(odd, placedOn([["p1", "J-1"]]), new SortedMap([], compareString), [], false));
+    });
+
+    test("events ahead catches a throw in seam.place and returns undefined so opening degrades cleanly (#1847 review finding 2)", () => {
+        const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        try {
+            const src: PlanPagedSourceValue = {
+                id: "window-ahead-err",
+                page: () => some({ rows: WINDOW as PlanWireBlock[], entries: [] }),
+                total: () => some(40n),
+                seek: none,
+                revision: () => some("R1"),
+                refresh: () => null,
+                ahead: () => ({ made: new Set(["h1"]), rest: 0, blocks: WINDOW }),
+            };
+            const root = { rows: variant("pinned", src), links: [] } as unknown as PlanRootValue;
+            const events: PlanEventRows = {
+                seam: { placed: () => none, place: () => { throw new Error("boom"); } } as unknown as PlanEventSeamValue,
+                landings: LANDINGS,
+                paged: true,
+            };
+            const { result } = renderHook(() => usePlanEventRoot(root, root, leadAt(1, placedOn([])), events, []));
+            const wrapped = (result.current.data.rows as unknown as { value: PlanPagedSourceValue }).value;
+            expect(wrapped.ahead?.(0n, 200n, ["h1"], 100)).toBeUndefined();
+            expect(errors).toHaveBeenCalled();
+        } finally {
+            errors.mockRestore();
+        }
     });
 });

@@ -162,7 +162,7 @@ export function createSeekDriver(options: SeekDriverOptions): SeekDriver {
     let source: PlanPagedSourceValue | undefined;
     let seekFn: PlanSeekFn | undefined;
     const labels = new Map<number, string | undefined>();
-    type Labels = { row: number; label: string }[];
+    type Labels = { row: number; label: string; text?: string }[];
     const labelRequests = new Set<{
         row: number; limit: number; raw?: boolean; resolve: (labels: Labels) => void; reject: (error: unknown) => void;
     }>();
@@ -214,7 +214,14 @@ export function createSeekDriver(options: SeekDriverOptions): SeekDriver {
             for (let i = request.row; i < request.row + request.limit; i++) {
                 if (!labels.has(i)) { complete = false; break; }
                 const key = labels.get(i);
-                if (key !== undefined) result.push({ row: i, label: keys === undefined ? key : keys.labelOfText(key) });
+                if (key !== undefined) {
+                    if (keys === undefined || keys.text) {
+                        result.push({ row: i, label: key });
+                    } else {
+                        const label = keys.labelOfText(key);
+                        result.push({ row: i, label, text: keys.complex ? label : key });
+                    }
+                }
             }
             if (complete) {
                 labelRequests.delete(request);

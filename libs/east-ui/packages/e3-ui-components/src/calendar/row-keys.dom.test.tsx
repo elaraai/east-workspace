@@ -388,6 +388,10 @@ describe("a Calendar's event kind keyed by any type, read through its source of 
         const options = await searchOptions(c, "A, 1");
         expect(options[0]).toMatch(/^Safety check · Booking · /);
         expect(options[0]).not.toContain("(desk=");
+        const box = slot(c, "toolbar").querySelector<HTMLInputElement>("[data-toolbar-item='seek'] [data-part='dataset-key-search'] input")!;
+        await act(async () => { fireEvent.keyDown(box, { key: "Enter" }); });
+        await settle();
+        expect(box.value).toBe("Safety check");
         await laterAnHourAndSaved(c, printFor(Placed)(A1));
         await waitFor(async () => expect((await h.read(placed)).get(A1)?.start.getTime()).toBe(TEN.getTime()), { timeout: 8_000 });
         const rows = await h.read(placed);
@@ -399,6 +403,10 @@ describe("a Calendar's event kind keyed by any type, read through its source of 
         const options = await searchOptions(c, '.erp "PO-7"');
         expect(options[0]).toMatch(/^Safety check · Booking · /);
         expect(options[0]).not.toContain(".erp");
+        const box = slot(c, "toolbar").querySelector<HTMLInputElement>("[data-toolbar-item='seek'] [data-part='dataset-key-search'] input")!;
+        await act(async () => { fireEvent.keyDown(box, { key: "Enter" }); });
+        await settle();
+        expect(box.value).toBe("Safety check");
         await laterAnHourAndSaved(c, printFor(Sourced)(PO7));
         await waitFor(async () => expect((await h.read(sourced)).get(PO7)?.start.getTime()).toBe(TEN.getTime()), { timeout: 8_000 });
         const rows = await h.read(sourced);

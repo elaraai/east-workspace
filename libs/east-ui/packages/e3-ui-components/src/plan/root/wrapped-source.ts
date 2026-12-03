@@ -203,7 +203,10 @@ const grafted = new WeakMap<readonly PlanWireBlock[], PlanGrafted>();
  * @param parts - The blocks their rows were taken from, each in the same layout
  */
 export function noteGrafted(blocks: readonly PlanWireBlock[], parts: readonly (readonly PlanWireBlock[])[]): void {
-    for (const part of parts) grafted.delete(part);
+    for (const part of parts) {
+        grafted.delete(part);
+        refilled.delete(part);
+    }
     grafted.set(blocks, { parts });
 }
 

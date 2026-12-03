@@ -2401,10 +2401,14 @@ export function usePlanNestedRoot(value: PlanRootValue, data: PlanRootValue, lea
                 let held = kept.get(at);
                 if (held === undefined) return madeWhole();
                 // Expand all opening the windows an entry at a time (#1847): the entries the page opened of this one while it
-                // waits — made under folds of which Collapse all or Expand all left another standing.
+                // waits — made under folds of which Collapse all or Expand all left another standing, or returning to its
+                // base standing while some entries were already opened or moved by overrides.
                 const base = held.folds;
-                const opening = lazy !== undefined && base !== undefined && base.standing !== lazy.folds.standing
-                    ? lazy.folds.waiting.get(Number(offset)) : undefined;
+                const waitingFor = lazy !== undefined && base !== undefined ? lazy.folds.waiting.get(Number(offset)) : undefined;
+                const opening = waitingFor !== undefined
+                    && (base!.standing !== lazy!.folds.standing || held.open !== undefined
+                        || staleEntries(held.blocks, entriesHeld(held), base!, lazy!.folds).size > 0)
+                    ? waitingFor : undefined;
                 if (lazy !== undefined && base !== undefined && opening !== undefined) {
                     const from = waitingFrom(held, base, under, now, l, lazy, offset, limit);
                     if (from === undefined) return none;
@@ -2599,11 +2603,12 @@ export function usePlanNestedRoot(value: PlanRootValue, data: PlanRootValue, lea
                 const base = held?.folds;
                 if (held === undefined || base === undefined) return undefined;
                 const under = underOf(l, l.seam, true);
-                if (base.standing === lazy.folds.standing) {
-                    // Made under what the folds now leave standing: nothing is left to make ahead once the source holds.
+                if (base.standing === lazy.folds.standing && held.open === undefined) {
+                    // Made under what the folds now leave standing: nothing is left to make ahead once the source holds
+                    // and no override or through path moved any entry.
                     if (!sameUnder(held.under, under)) return undefined;
                     const all = entriesHeld(held);
-                    return { made: all, rest: 0 };
+                    if (staleEntries(held.blocks, all, base, lazy.folds).size === 0) return { made: all, rest: 0 };
                 }
                 let window: NestedKept | undefined;
                 try {
@@ -2624,22 +2629,30 @@ export function usePlanNestedRoot(value: PlanRootValue, data: PlanRootValue, lea
                 // What it holds made under the folds now, none of it to make: the entries opened that no fold moved since,
                 // each entry whose rows in the window cut to them, and what was made ahead that still holds, or cuts to them.
                 const made = new Set<string>();
-                const open = window.open;
-                const stale = open === undefined ? NONE_HELD : staleEntries(window.blocks, open.entries, open.folds, shown);
-                for (const entry of all) {
-                    const opened = open?.entries.has(entry) === true;
-                    if (opened && !stale.has(entry)) made.add(entry);
-                    else if (entryCutOf(window.blocks, entry, opened ? open!.folds : base, shown, levelsNow) !== undefined) made.add(entry);
-                }
                 const ahead = new Map<string, NestedAhead>();
                 // Of those, what was made ahead under the folds now: what a slice is weighed by.
                 const holding = new Map<string, NestedAhead>();
-                for (const [entry, piece] of window.ahead) {
-                    if (made.has(entry) || !all.has(entry)) continue;
-                    if (aheadHolds(piece, entry, shown, lead, window.blocks.length)) holding.set(entry, piece);
-                    else if (aheadCut(piece, entry, shown, lead, window.blocks.length, levelsNow) === undefined) continue;
-                    ahead.set(entry, piece);
-                    made.add(entry);
+                try {
+                    const open = window.open;
+                    const stale = open === undefined ? NONE_HELD : staleEntries(window.blocks, open.entries, open.folds, shown);
+                    for (const entry of all) {
+                        const opened = open?.entries.has(entry) === true;
+                        if (opened && !stale.has(entry)) made.add(entry);
+                        else if (entryCutOf(window.blocks, entry, opened ? open!.folds : base, shown, levelsNow) !== undefined) made.add(entry);
+                    }
+                    for (const [entry, piece] of window.ahead) {
+                        if (made.has(entry) || !all.has(entry)) continue;
+                        if (aheadHolds(piece, entry, shown, lead, window.blocks.length)) holding.set(entry, piece);
+                        else if (aheadCut(piece, entry, shown, lead, window.blocks.length, levelsNow) === undefined) continue;
+                        ahead.set(entry, piece);
+                        made.add(entry);
+                    }
+                } catch (error) {
+                    if (!saidGraftThrown) {
+                        saidGraftThrown = true;
+                        console.error("[Plan] the rows a fold moved could not be made again alone, so their window is made whole:", error);
+                    }
+                    return undefined;
                 }
                 // The entries named first, in their order, then the window's others in its own: as many as come to about
                 // the slice's rows, one at least — none where no rows are asked for.

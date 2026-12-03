@@ -401,6 +401,9 @@ test("#1696 — over bins keyed by a struct, read a day at a time through the sl
     const optionText = list()!.querySelector('[role="option"]')?.textContent ?? "";
     expect(optionText).toMatch(/^3113, 1 · /);
     expect(optionText).not.toContain("(lot=");
+    await act(async () => { fireEvent.keyDown(searchInput, { key: "Enter" }); });
+    await settle();
+    expect(searchInput.value).toBe("3113, 1");
     await press(card(c, lot));
     await press(button(details(c), "Unlink"));
     await press(save(c));

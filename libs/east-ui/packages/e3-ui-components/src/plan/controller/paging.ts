@@ -455,6 +455,11 @@ export interface PagingDriver {
      */
     landedAt(at: number): boolean;
     /**
+     * Whether the window at a source position is still held by the driver — landed at this revision, or in flight while
+     * the previous revision's window stands in for it (#1847).
+     */
+    residentAt(at: number): boolean;
+    /**
      * Make ahead the rows of some entries of a window the source holds, under the page's folds now, handing nothing on
      * (#1847, the source's `ahead`): nothing is read again and the snapshot does not move.
      *
@@ -1533,6 +1538,10 @@ export function createPagingDriver(options: PagingDriverOptions): PagingDriver {
         },
         entryOf: (id, at) => store.entryOf(id, at, windowEntries),
         landedAt: (at) => store.windows.has(Math.floor(at / windowEntries)),
+        residentAt: (at) => {
+            const w = Math.floor(at / windowEntries);
+            return store.windows.has(w) || (store.stale?.has(w) === true && !store.failures.has(w) && last.inFlight.includes(w));
+        },
         // Asked of the source as its windows are read: by the window's offset and size.
         ahead: (w, entries, rows) => source?.ahead?.(BigInt(w * windowEntries), BigInt(windowEntries), entries, rows),
         retry(w) {

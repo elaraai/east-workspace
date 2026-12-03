@@ -2201,6 +2201,28 @@ function derivesFrom(recipe: KindRecipe): boolean {
     return "rollup" in recipe || "aggregate" in recipe;
 }
 
+/**
+ * Whether any direct drawn child of a landing series (crossing transparent `kinds` / `row: false` wrappers) derives
+ * its own cells from rows beneath it (#1847): a `heat` / `table` / `group` with an aggregate or rollup, or a nested
+ * `resources` / `kinds` case with `summaryAggregate`. When a `resources` / `kinds` row with `summaryAggregate` sits
+ * above such a child, making the child alone without descending beneath it would leave the child's derived cells — and
+ * therefore this row's collapsed summary strip — blank.
+ *
+ * @param specs - The series nested directly beneath the landing row
+ * @returns Whether any direct drawn child derives from rows beneath it
+ */
+function childDerives(specs: readonly PlanSeriesSpec[]): boolean {
+    for (const s of specs) {
+        const draws = s.arm !== "kinds" && s.landing?.row !== false;
+        if (!draws) {
+            if (childDerives(s.nested)) return true;
+            continue;
+        }
+        if (s.derives === true || s.nest?.aggregate !== undefined) return true;
+    }
+    return false;
+}
+
 // ── Writing a gesture back (#880) ─────────────────────────────────────────────
 
 /**
@@ -4456,6 +4478,12 @@ function landingSpec(rowType: EastType, cfg: AnyLandingConfig, members: readonly
     // Its own series, which the walk makes together beneath its row — however it is folded, where a series that can pin
     // a row stands among them, or beneath them.
     const own = walkGroup(memberSpecs);
+    const allNested = host === undefined ? memberSpecs : [...memberSpecs, ...host.nested];
+    // A resource / kinds row with `summaryAggregate` over direct non-deriving children (e.g. leaf heat rows or groups
+    // with explicit `summary`) stays lean — one level beneath suffices when it shows — while one above a child that
+    // itself derives (nested heat/table/group/resource aggregate) must walk whole so the child's derived cells populate
+    // this row's summary strip (#1847).
+    const derives = cfg.summaryAggregate !== undefined && childDerives(allNested);
     /**
      * Its rows by one walk, for entries of `collection`: the emitter's loop, each entry taken as the emitter takes it —
      * its landing row made by the same function, rolling nothing up as the emitter's rolls nothing with no tree. Made
@@ -4492,6 +4520,8 @@ function landingSpec(rowType: EastType, cfg: AnyLandingConfig, members: readonly
                 const { named, refill } = walkNamed($, walk);
                 const mine = drawn ? $.let(refill.rows.get(cfg.key, () => East.value(new Map(), RefillRowsType)), RefillRowsType) : undefined;
                 const asks = drawn && (memberRows.length > 0 || stepRows !== undefined) ? walkFolds($, walk, named) : undefined;
+                // Under the folds, a summaryAggregate row above deriving children walks its subtree whole when it shows.
+                const whole = asks === undefined || !derives ? undefined : $.let(asks.shown.ifElse(() => wholeWalk(), () => walk), PlanWalkType);
                 const out = $.let([], PlanRowsCollectionType);
                 // A series the canvas leaves out makes no row, and so none beneath one (#1541, U3).
                 $.if(hidden.has(cfg.key).not(), ($1) => {
@@ -4520,7 +4550,7 @@ function landingSpec(rowType: EastType, cfg: AnyLandingConfig, members: readonly
                                     const descend = $4.let(down.or(() => asks.descends).or(() => asks.folds.through.has(text)), BooleanType);
                                     const asked = named.or(() => descend);
                                     return {
-                                        walk: walkBeneath($4, walk, asks, id, fold),
+                                        walk: whole ?? walkBeneath($4, walk, asks, id, fold),
                                         series: memberRows.length === 0 ? undefined : $4.let(own.pins ? asked.or(() => asks.shown) : asked, BooleanType),
                                         steps: below.pins ? $4.let(descend.or(() => asks.shown), BooleanType) : descend,
                                         all: descend,
@@ -4562,11 +4592,11 @@ function landingSpec(rowType: EastType, cfg: AnyLandingConfig, members: readonly
         icon: cfg.icon,
         arm: "resources",
         keyType: cfg.keyType,
-        nested: host === undefined ? memberSpecs : [...memberSpecs, ...host.nested],
+        nested: allNested,
         nests: cfg.children !== undefined,
-        // Its walk makes its own series beneath its row, then its step-downs' — a summary's row (#1827) too — and never
-        // makes them whole.
-        derives: false,
+        // Its walk makes its own series beneath its row, then its step-downs' — walking whole only when its
+        // `summaryAggregate` depends on a child that itself derives from rows beneath it (#1847).
+        derives,
         beneath: [own, ...(host?.beneath ?? [])],
         charts,
         // Its summary's read, as a group's (#1827).

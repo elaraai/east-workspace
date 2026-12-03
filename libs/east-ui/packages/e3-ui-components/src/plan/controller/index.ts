@@ -1250,10 +1250,13 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         readonly made: Map<number, PlanMadeAhead>;
         view: number;
         near: string | undefined;
+        revision: string | undefined;
         timer: ReturnType<typeof setTimeout> | undefined;
     } | undefined;
     // A landing's notification in progress: the windows are read again as it ends, never inside the read that landed.
     let landing = 0;
+    // A fold-driven refresh in progress: distinguishes fold revision bumps from external commits/drafts/picks (#1847).
+    let refolding = 0;
     // Whether the narrow Groups tab asks the driver to keep the windows it has read (#1813): kept too while an opening has
     // windows waiting (#1847, {@link keepNow}).
     let keepGroups = false;
@@ -1340,10 +1343,18 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
                 if (pagingSnapshot !== undefined) seek.askAgain();
                 pagingSnapshot = landed.dataSnapshot;
             }
+            // A non-fold revision move (data commit, draft edit, pick switch, link-row load) may have rebuilt a waiting
+            // window with its `ahead` slices cleared (#1847): drop stale controller progress so `openStep` re-queries.
+            if (opening !== undefined && landed.revision !== opening.revision) {
+                if (refolding === 0) opening.made.clear();
+                opening.revision = landed.revision;
+            }
             // A row a `focus` request waits for may have landed (#824).
             serveFocus();
             // The narrowing a pick left may be what the source reads now (#1513).
             serveRowGoal();
+            // Resume progressive opening if `openStep` paused while waiting for an in-flight window to land (#1847).
+            if (opening !== undefined) openLater();
         }),
     });
     const seek = createSeekDriver({
@@ -1475,9 +1486,11 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
             return fn();
         } finally {
             // The folds the action, or a landing it served, moved: the windows of lean rows read again under them before
-            // anyone is told (#1847) — inside the batch, so what that read lands joins this notification. An opening that
-            // ended lets the driver trim its windows again first, never inside the read that landed.
+            // anyone is told (#1847) — inside the batch, so what that read lands joins this notification. Run `refold`
+            // before releasing `keepLoaded` so opened windows land and record their full heights before trimming, then
+            // re-check `refold` in case trimming changed `through`.
             if (depth === 1 && landing === 0) {
+                refold();
                 keepNow();
                 refold();
             }
@@ -1739,7 +1752,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         const waiting = new Map<number, ReadonlySet<string>>();
         for (const o of p.origin.values()) waiting.set(o.w * p.windowEntries, NONE_OPENED);
         const near = anchor === undefined ? undefined : entryPathOf(anchor)?.[0];
-        opening = { waiting, made: new Map(), view: first, near, timer: undefined };
+        opening = { waiting, made: new Map(), view: first, near, revision: p.revision, timer: undefined };
         // Every window kept until it is made: the heights synced in this click trim none of them.
         keepNow();
     }
@@ -1758,7 +1771,13 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         const whole: number[] = [];
         const held = new Map<number, ReadonlySet<string>>();
         for (const at of o.waiting.keys()) {
-            const made = paging.ahead(at / entries, [], 0);
+            let made: PlanMadeAhead | undefined;
+            try {
+                made = paging.ahead(at / entries, [], 0);
+            } catch (error) {
+                console.error("[Plan] probing waiting window failed; falling back to whole window:", error);
+                made = undefined;
+            }
             if (made === undefined || made.rest === 0) whole.push(at / entries);
             else {
                 o.made.set(at, made);
@@ -1769,14 +1788,28 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         openWhole(whole);
     }
 
+    /** First index of the enclosing entry (or root row) at or before `idx`, so skeleton collapse & depth are exact. */
+    function entryStart(all: readonly PlanRowValue[], idx: number): number {
+        let base = idx;
+        const entry = entryOfRow(all[base]!);
+        while (base > 0 && all[base]!.parent.type === "some") {
+            if (entry !== undefined && entryOfRow(all[base - 1]!) !== entry) break;
+            base -= 1;
+        }
+        return base;
+    }
+
     /**
      * Whether the rows from `from` up to `to` that draw fill the view and the overscan its frame mounts below it: weighed
      * a stretch at a time from `from`, as many rows as the view needs at most.
      */
-    function fillsFrom(all: readonly PlanRowValue[], from: number, to: number, viewPx: number, drawn: (some: readonly PlanRowValue[]) => number[]): boolean {
+    function fillsFrom(
+        all: readonly PlanRowValue[], from: number, to: number, viewPx: number,
+        drawn: (rows: readonly PlanRowValue[], sliceFrom: number, sliceTo: number) => number[],
+    ): boolean {
         for (let n = FILL_ROWS; ; n *= 2) {
             const end = Math.min(to, from + n);
-            if (fillsView(drawn(all.slice(from, end)), viewPx)) return true;
+            if (fillsView(drawn(all, from, end), viewPx)) return true;
             if (end >= to) return false;
         }
     }
@@ -1785,10 +1818,13 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
      * Whether the rows from `to` back to `from` that draw fill the overscan the frame mounts above the view: weighed a
      * stretch at a time back from `to`.
      */
-    function overscannedFrom(all: readonly PlanRowValue[], from: number, to: number, drawn: (some: readonly PlanRowValue[]) => number[]): boolean {
+    function overscannedFrom(
+        all: readonly PlanRowValue[], from: number, to: number,
+        drawn: (rows: readonly PlanRowValue[], sliceFrom: number, sliceTo: number) => number[],
+    ): boolean {
         for (let n = FILL_ROWS; ; n *= 2) {
             const start = Math.max(from, to - n);
-            if (drawn(all.slice(start, to)).length >= VIEW_OVERSCAN) return true;
+            if (drawn(all, start, to).length >= VIEW_OVERSCAN) return true;
             if (start <= from) return false;
         }
     }
@@ -1803,7 +1839,6 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
      */
     function fillView(anchor: RowKey | undefined, viewPx: number): void {
         const dense = value !== undefined && denseOf(value);
-        const drawn = (some: readonly PlanRowValue[]) => drawnHeights(windowSkeleton(some, value?.axis.type), skeletonUi, dense, expandFocus());
         for (let step = 0; opening !== undefined && step < FILL_STEPS; step++) {
             const p = paging.getSnapshot();
             const waiting = opening.waiting;
@@ -1814,7 +1849,17 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
                 const entry = entryOfRow(row);
                 return entry === undefined || !opened.has(entry);
             };
-            const all = p.rows;
+            const all = drawnRows();
+            const parents = parentOfMap(all);
+            const under = (parent: RowKey): number => depthIn(parent, parents) + 1;
+            const drawn = (rowsAll: readonly PlanRowValue[], sliceFrom: number, sliceTo: number): number[] => {
+                if (sliceFrom >= sliceTo) return [];
+                const base = entryStart(rowsAll, sliceFrom);
+                return drawnHeights(
+                    windowSkeleton(rowsAll.slice(base, sliceTo), value?.axis.type, under),
+                    skeletonUi, dense, expandFocus(), sliceFrom - base,
+                );
+            };
             const at = anchor === undefined ? 0 : all.findIndex((row) => row.key === anchor);
             if (at < 0) return;
             let end = at;
@@ -1868,8 +1913,15 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         o.timer = setTimeout(() => {
             o.timer = undefined;
             if (opening !== o || !connected) return;
-            batch(() => { openStep(o); });
-            openLater();
+            let more = false;
+            try {
+                more = batch(() => openStep(o));
+            } catch (error) {
+                console.error("[Plan] progressive opening step failed; opening remaining windows whole:", error);
+                batch(() => { endOpening(); });
+                return;
+            }
+            if (more) openLater();
         }, 0);
     }
 
@@ -1880,28 +1932,36 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
      * A window the source cannot make ahead, or makes no more of, is made whole.
      *
      * @param o - The opening
+     * @returns Whether another immediate task should be scheduled (false when finished or paused on in-flight reads)
      */
-    function openStep(o: NonNullable<typeof opening>): void {
+    function openStep(o: NonNullable<typeof opening>): boolean {
         // Below 480px, or a seam that makes no rows under the folds: every window is made whole as it is read.
         if (!lazyRows()) {
             endOpening();
-            return;
+            return false;
         }
         const p = paging.getSnapshot();
         const entries = p.windowEntries;
-        // Those the driver let go — a new result, a new count: it keeps every window read while one waits — wait no more:
-        // read again, each is made as it is.
+        // Separate landed windows, windows still in flight at a new revision (which wait to land), and genuinely evicted
+        // windows (`gone`) that wait no more (#1847).
         const gone: number[] = [];
         const held: number[] = [];
-        for (const at of o.waiting.keys()) (paging.landedAt(at) ? held : gone).push(at / entries);
+        let inFlight = false;
+        for (const at of o.waiting.keys()) {
+            const w = at / entries;
+            if (paging.landedAt(at)) held.push(w);
+            else if (paging.residentAt(at)) inFlight = true;
+            else gone.push(w);
+        }
         if (gone.length > 0) openWhole(gone);
+        if (opening !== o) return false;
         // Nearest the view first; of two as near, the one below.
         held.sort((a, b) => Math.abs(a - o.view) - Math.abs(b - o.view) || b - a);
-        // Every window made: they land together.
+        // Every window made: they land together (once no waiting window is still in flight at a new revision).
         const w = held.find((one) => o.made.get(one * entries)?.rest !== 0);
         if (w === undefined) {
-            openWhole(held);
-            return;
+            if (!inFlight) openWhole(held);
+            return false;
         }
         const at = w * entries;
         const opened = o.waiting.get(at) ?? NONE_OPENED;
@@ -1916,13 +1976,21 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
             const near = o.near === undefined ? -1 : place.get(o.near) ?? -1;
             order = [...left].sort((a, b) => Math.abs(place.get(a)! - near) - Math.abs(place.get(b)! - near) || place.get(b)! - place.get(a)!);
         }
-        const made = paging.ahead(w, order, aheadRows ?? AHEAD_ROWS);
-        // Keyed now, as the driver keys a window it reads (`readWindow`), each block's rows at their block's place: the
-        // window's landing finds them keyed.
-        made?.blocks?.forEach((block, b) => { toCanvasRows(block.rows, b); });
+        let made: PlanMadeAhead | undefined;
+        try {
+            made = paging.ahead(w, order, aheadRows ?? AHEAD_ROWS);
+            // Keyed now, as the driver keys a window it reads (`readWindow`), each block's rows at their block's place:
+            // the window's landing finds them keyed.
+            made?.blocks?.forEach((block, b) => { toCanvasRows(block.rows, b); });
+        } catch (error) {
+            console.error("[Plan] making rows ahead failed; opening window whole:", error);
+            openWhole([w]);
+            return opening === o;
+        }
         const more = made !== undefined && (made.rest === 0 || [...made.made].some((entry) => !opened.has(entry) && !before.has(entry)));
         if (made === undefined || !more) openWhole([w]);
         else o.made.set(at, made);
+        return opening === o;
     }
 
     /**
@@ -1937,7 +2005,12 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
             const version = foldsNow().version;
             if (version === refolded) return;
             refolded = version;
-            paging.refresh();
+            refolding += 1;
+            try {
+                paging.refresh();
+            } finally {
+                refolding -= 1;
+            }
         }
     }
 
@@ -1952,8 +2025,12 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
      */
     function throughTo(key: RowKey): PlanRowValue | "waiting" | undefined {
         if (!lazyRows()) return undefined;
+        const p = paging.getSnapshot();
         const asked = revealing.get(key);
         if (asked !== undefined) {
+            const w = entryPlacesOf(p).windowOf.get(asked.beneath[0]!);
+            const at = w === undefined ? undefined : w * p.windowEntries;
+            if (at !== undefined && !paging.landedAt(at) && paging.residentAt(at)) return "waiting";
             // Asked through before, and the windows read since without it: no such row.
             if (refolded > asked.at) {
                 revealed(key);
@@ -1963,18 +2040,39 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         }
         const path = entryPathOf(key);
         if (path === undefined || path.length < 2 || !entriesOf(rows()).has(path[0]!)) return undefined;
-        revealing.set(key, { beneath: path.slice(0, -1), at: foldsNow().version });
+        const beneath = path.slice(0, -1);
+        const now = foldsNow();
+        const w = entryPlacesOf(p).windowOf.get(path[0]!);
+        const at = w === undefined ? undefined : w * p.windowEntries;
+        const windowPending = at !== undefined && (!paging.landedAt(at) || opening?.waiting.get(at)?.has(path[0]!) === false);
+        // Every ancestor path was already stepped through in the landed window under the latest folds: no such row exists.
+        if (!windowPending && refolded === now.version && beneath.every((_, i) => now.through.has(printPath(beneath.slice(0, i + 1))))) {
+            return undefined;
+        }
+        revealing.set(key, { beneath, at: now.version });
         revealingMoved += 1;
         refold();
         if (landing > 0) return "waiting";
         const made = rows().find((r) => r.key === key);
-        if (made === undefined) revealed(key);
+        if (made === undefined) {
+            const after = paging.getSnapshot();
+            const afterW = entryPlacesOf(after).windowOf.get(path[0]!);
+            const afterAt = afterW === undefined ? undefined : afterW * after.windowEntries;
+            if (afterAt !== undefined && !paging.landedAt(afterAt) && paging.residentAt(afterAt)) return "waiting";
+            revealed(key);
+        }
         return made;
     }
 
     /** A row revealed: the walk need step through its path no more, its ancestors open (#1847). */
     function revealed(key: RowKey): void {
         if (revealing.delete(key)) revealingMoved += 1;
+    }
+
+    /** Updates `focusRequest`, dropping any pending `revealing` entry for a superseded or cleared request (#1847). */
+    function setFocusRequest(next: typeof focusRequest): void {
+        if (focusRequest !== undefined && focusRequest.key !== next?.key) revealed(focusRequest.key);
+        focusRequest = next;
     }
 
     /**
@@ -2289,14 +2387,17 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         for (const id of s.expanded) collapse.set(rowKeyOf(id), false);
         // A row both folded and opened is folded.
         for (const id of s.collapsed) collapse.set(rowKeyOf(id), true);
+        const wasStanding = store.standing;
         store = planStoreReducer(store, {
             t: "external",
             selected: s.selected.type === "some" ? rowKeyOf(s.selected.value) : null,
             collapse,
             charts: new Set(s.charts.map(rowKeyOf)),
         }).store;
+        // Host-written ui state replaces standing folds: end any progressive opening targeting the prior standing (#1847).
+        if (store.standing !== wasStanding) endOpening();
         if (s.focus.type === "some") {
-            focusRequest = { key: rowKeyOf(s.focus.value), id: s.focus.value, phase: "resolve" };
+            setFocusRequest({ key: rowKeyOf(s.focus.value), id: s.focus.value, phase: "resolve" });
             // Spent at once: the state says so whatever serving it takes.
             writeBound();
         }
@@ -2355,7 +2456,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
             row = through;
         }
         if (row !== undefined) {
-            focusRequest = undefined;
+            setFocusRequest(undefined);
             reveal(row, new Map(rows().map((r) => [r.key, r])));
             revealed(row.key);
             // To the top of the view, and the tab stop — DOM focus stays where
@@ -2372,7 +2473,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         }
         // Not on the canvas: a paged row may yet land; an inline one will not.
         if (value.rows.type === "inline") {
-            focusRequest = undefined;
+            setFocusRequest(undefined);
             return;
         }
         switch (req.phase) {
@@ -2380,7 +2481,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
                 // Seen before — its window, opened.
                 const seen = paging.seenAt(req.key);
                 if (seen !== undefined) {
-                    focusRequest = { ...req, phase: "opening" };
+                    setFocusRequest({ ...req, phase: "opening" });
                     // Its entry opened, where Expand all has yet to open its window (#1847).
                     const entry = req.id.type === "entry" ? req.id.value.path[0] : undefined;
                     if (entry === undefined) openWhole([seen.w]);
@@ -2392,11 +2493,11 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
                 // other type by its text, which is its literal (east-workspace#1696).
                 const element = req.id.type === "entry" ? req.id.value.path[0] : undefined;
                 if (element === undefined || value.rows.value.seek.type !== "some") {
-                    focusRequest = undefined;
+                    setFocusRequest(undefined);
                     return;
                 }
                 const waiting = { ...req, phase: "seeking" as const };
-                focusRequest = waiting;
+                setFocusRequest(waiting);
                 seek.find({ key: rowKeys().text ? printString(element) : element }).then(
                     (range) => batch(() => {
                         if (focusRequest !== waiting) return;
@@ -2404,15 +2505,15 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
                         // no query behind to take the scroll back.
                         seek.clear();
                         if (!range.found) {
-                            focusRequest = undefined;
+                            setFocusRequest(undefined);
                             return;
                         }
-                        focusRequest = { ...req, phase: "opening" };
+                        setFocusRequest({ ...req, phase: "opening" });
                         openAtElement(range.row);
                         paging.jumpToElement(range.row);
                         serveFocus();
                     }),
-                    () => batch(() => { if (focusRequest === waiting) focusRequest = undefined; }),
+                    () => batch(() => { if (focusRequest === waiting) setFocusRequest(undefined); }),
                 );
                 return;
             }
@@ -2420,7 +2521,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
                 return;
             case "opening":
                 // Its window settled without the row: nowhere left to look.
-                if (!paging.jumping()) focusRequest = undefined;
+                if (!paging.jumping()) setFocusRequest(undefined);
                 return;
         }
     }
@@ -2487,6 +2588,8 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         setValue(next, nextData) {
             batch(() => {
                 const prev = value;
+                const prevEntries = paging.getSnapshot().windowEntries;
+                const prevSrc = prev === undefined ? undefined : windowedSourceOf(prev.rows);
                 const dataChanged = !Object.is(nextData, data);
                 value = next;
                 data = nextData;
@@ -2498,6 +2601,12 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
                 const before = prev === undefined ? undefined : planPart(planSlices(prev), ROWS_SOURCE);
                 const after = planPart(planSlices(next), ROWS_SOURCE);
                 const keep = before !== undefined && after !== undefined && sameSource(before.sourceId, after.sourceId);
+                // End an active opening when the source, window size, or lazy eligibility changes so stale offsets and
+                // `keepLoaded` are never carried across mismatched windows (#1847).
+                if (opening !== undefined && (!lazyRows() || src === undefined || prevEntries !== Number(next.windowEntries)
+                    || (prevSrc !== undefined && !sameSource(prevSrc.id, src.id)))) {
+                    endOpening();
+                }
                 // Its windows hold as many entries as the root says (#1714).
                 paging.setSource(src, keep, Number(next.windowEntries));
                 // Which rows draw as diagnostics is the axis kind's to say:
@@ -2581,13 +2690,34 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
             }
             if (store.overrides.size > 0) {
                 const resident = residentKeysOf(current);
-                // Under the folds (#1847), a row a window holds the entry of and did not make stands beneath a row that
-                // does not show: folded away, as a whole build holding it beneath a folded row says.
-                const made = lazyRows() ? entriesOf(current) : undefined;
+                // Under the folds (#1847), a nested row (`path.length >= 2`) whose entry is resident in its own block
+                // and was not made stands beneath a row that does not show: folded away, as a whole build says.
+                const lazy = lazyRows();
+                let entriesByBlock: Map<number, Set<string>> | undefined;
+                let pagedBlocks: number[] | undefined;
+                if (lazy) {
+                    const p = paging.getSnapshot();
+                    entriesByBlock = new Map();
+                    for (const row of current) {
+                        const entry = entryOfRow(row);
+                        const o = entry === undefined ? undefined : p.origin.get(row.key);
+                        if (entry === undefined || o === undefined) continue;
+                        let mine = entriesByBlock.get(o.block);
+                        if (mine === undefined) { mine = new Set(); entriesByBlock.set(o.block, mine); }
+                        mine.add(entry);
+                    }
+                    pagedBlocks = p.blocks.filter((b) => !b.fixed).map((b) => b.index);
+                }
                 for (const [key, isCollapsed] of store.overrides) {
                     if (isCollapsed || resident.has(key)) continue;
-                    const entry = entryPathOf(key)?.[0];
-                    if (made === undefined || entry === undefined || !made.has(entry)) return false;
+                    const path = entryPathOf(key);
+                    const entry = path?.[0];
+                    if (!lazy || path === undefined || path.length < 2 || entry === undefined) return false;
+                    const seen = paging.seenAt(key);
+                    const held = seen !== undefined
+                        ? entriesByBlock!.get(seen.block)?.has(entry) === true
+                        : pagedBlocks!.length > 0 && pagedBlocks!.every((b) => entriesByBlock!.get(b)?.has(entry) === true);
+                    if (!held) return false;
                 }
             }
             return true;
@@ -2817,7 +2947,13 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
             });
         },
         refreshSource() {
-            batch(() => paging.refresh());
+            batch(() => {
+                if (opening !== undefined) {
+                    if (!lazyRows()) endOpening();
+                    else opening.made.clear();
+                }
+                paging.refresh();
+            });
         },
         reportViewport(at, scrolling) {
             // The new result's top row still to be put back (#1344): where the view rests is the last result's place,

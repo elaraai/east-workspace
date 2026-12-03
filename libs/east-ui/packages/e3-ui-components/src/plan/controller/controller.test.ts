@@ -17,7 +17,7 @@
  */
 
 import { describe, test, expect, afterEach, vi } from "vitest";
-import { IntegerType, StringType, VariantType, equalFor, none, printFor, some, toEastTypeValue, variant, type ValueTypeOf } from "@elaraai/east";
+import { DateTimeType, IntegerType, StringType, VariantType, equalFor, none, printFor, some, toEastTypeValue, variant, type ValueTypeOf } from "@elaraai/east";
 import { SeekQueryType } from "@elaraai/east-ui";
 import { Slice } from "@elaraai/east-ui/internal";
 import { registerReactiveTracker, type ReactiveTracker } from "@elaraai/east-ui-components";
@@ -1342,6 +1342,29 @@ describe("a key search over rows keyed by another type (east-workspace#1696)", (
         const { c } = show(root([], { source, rowsKeyType: some(toEastTypeValue(Sourced)) }));
         await c.search.find({ key: printSourced(variant("erp", 11n)) });
         expect(c.getSnapshot().scroll.targetKey).toBe(rowKey(printSourced(variant("own", "Annex"))));
+        // Complex key listRange formats labels human-readably and puts the formatted label in text (#1903).
+        expect(await c.search.listRange(0, 4)).toEqual([
+            { row: 0, label: "Erp: 2", text: "Erp: 2" },
+            { row: 1, label: "Erp: 9", text: "Erp: 9" },
+            { row: 2, label: "Erp: 10", text: "Erp: 10" },
+            { row: 3, label: "Own: Annex", text: "Own: Annex" },
+        ]);
+    });
+
+    test("#1903 — scalar DateTime listRange shows human date label while keeping canonical East text for input-box round-trip", async () => {
+        const d0 = printFor(DateTimeType)(new Date("2026-10-01T00:00:00.000Z"));
+        const d1 = printFor(DateTimeType)(new Date("2026-10-01T14:30:00.000Z"));
+        const source = {
+            id: "c1903-dates",
+            page: (offset: bigint, limit: bigint) => some([d0, d1].slice(Number(offset), Number(offset + limit)).map((text) => planRow(text))),
+            total: () => some(2n),
+            seek: some(() => some({ found: true, row: 0n, count: 2n })),
+        };
+        const { c } = show(root([], { source, rowsKeyType: some(toEastTypeValue(DateTimeType)) }));
+        expect(await c.search.listRange(0, 2)).toEqual([
+            { row: 0, label: "2026-10-01", text: d0 },
+            { row: 1, label: "2026-10-01 14:30", text: d1 },
+        ]);
     });
 });
 
@@ -2036,5 +2059,316 @@ describe("one level at a time", () => {
         }
         // Anything else is no number of levels.
         for (const standing of [0, -1, 1.5, "2"]) expect(persistedOf({ collapse: [], charts: [], anchor: null, standing })).not.toHaveProperty("standing");
+    });
+});
+
+describe("lazy nested rows progressive opening & controller invariants (#1847 review fixes)", () => {
+    const tick = () => new Promise<void>((r) => setTimeout(r, 0));
+
+    /** Minimal lazy nested seam stub (levels: lines under halls). */
+    const lazySeam = () => some({
+        lazy: some({
+            levels: () => [new Map([["lines", { under: "halls", whole: false, pins: false }]])],
+        }),
+    });
+
+    /** Build a 2-entry-per-window lazy paged source whose `ahead` and revision/in-flight behavior tests can control. */
+    function lazySource(opts: {
+        id: string;
+        windows?: number;
+        entriesPerWindow?: number;
+        onAhead?: (w: number, order: readonly string[], rows: number) => { made: ReadonlySet<string>; rest: number } | undefined;
+        inFlight?: () => boolean;
+        rev?: () => string;
+    }) {
+        const count = opts.windows ?? 2;
+        const per = opts.entriesPerWindow ?? 2;
+        const entryRows = (w: number, i: number): PlanWireRow[] => {
+            const h = `h${w}_${i}`;
+            const l = `l${w}_${i}`;
+            return [
+                { ...planRow(h, group(), undefined, "halls"), collapsed: true } as unknown as PlanWireRow,
+                {
+                    ...planRow(l, span(), undefined, "lines"),
+                    id: variant("entry", { series: "lines", path: [h, l] }),
+                    parent: some(rowId(h, "halls")),
+                } as unknown as PlanWireRow,
+            ];
+        };
+        return {
+            id: opts.id,
+            page: (offset: bigint) => {
+                if (opts.inFlight?.()) return none;
+                const w = Number(offset) / per;
+                const rows = Array.from({ length: per }, (_u, i) => entryRows(w, i)).flat();
+                return some({ rows: [{ fixed: false, parent: none, charts: none, rows }], entries: [] });
+            },
+            total: () => some(BigInt(count * per)),
+            seek: none,
+            revision: () => some(opts.rev?.() ?? "r0"),
+            refresh: () => null,
+            ahead: (offset: bigint, _limit: bigint, order: readonly string[], rows: number) =>
+                opts.onAhead?.(Number(offset) / per, order, rows),
+        };
+    }
+
+    test("finding 1 — a commit putting waiting windows in flight mid-opening pauses openStep instead of aborting and resumes once landed", async () => {
+        const state = { rev: "r0", inFlight: false, aheadCalls: 0 };
+        const madeByW = new Map<number, Set<string>>();
+        const src = lazySource({
+            id: "r1847-inflight",
+            windows: 2,
+            entriesPerWindow: 2,
+            rev: () => state.rev,
+            inFlight: () => state.inFlight,
+            onAhead: (w, order, rows) => {
+                state.aheadCalls += 1;
+                const set = madeByW.get(w) ?? new Set<string>();
+                madeByW.set(w, set);
+                if (rows > 0 && order[0] !== undefined) set.add(order[0]);
+                return { made: new Set(set), rest: 2 - set.size };
+            },
+        });
+        const c = createPlanController({ grain: "resource", collapsed: [] });
+        const v = root([], { rows: variant("pinned", src), windowEntries: 2n, nested: lazySeam() });
+        c.setValue(v, v);
+        // Load both windows so both wait under Expand all.
+        c.reportViewport({ kind: "window", block: 0, w: 1 }, false);
+        c.setGroupsCollapsed(false);
+        expect(c.folds().waiting.size).toBe(2);
+        // Simulate a data commit putting both windows in flight BEFORE the first openStep timer fires.
+        state.rev = "r1";
+        state.inFlight = true;
+        c.refreshSource();
+        await tick();
+        // Opening must stay active (NOT aborted to empty waiting!) while windows are in flight.
+        expect(c.folds().waiting.size).toBe(2);
+        // Commit lands: opening resumes and finishes cleanly across subsequent ticks.
+        state.inFlight = false;
+        c.refreshSource();
+        for (let i = 0; i < 10 && c.folds().waiting.size > 0; i++) await tick();
+        expect(c.folds().waiting.size).toBe(0);
+    });
+
+    test("finding 2 — a throw inside ahead degrades that window to whole and completes opening without wedging", async () => {
+        const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        try {
+            let calls = 0;
+            const src = lazySource({
+                id: "r1847-throw",
+                windows: 2,
+                entriesPerWindow: 2,
+                onAhead: (_w, _order, rows) => {
+                    calls += 1;
+                    if (rows === 0) return { made: new Set<string>(), rest: 2 };
+                    throw new Error("ahead boom");
+                },
+            });
+            const c = createPlanController({ grain: "resource", collapsed: [] });
+            const v = root([], { rows: variant("pinned", src), windowEntries: 2n, nested: lazySeam() });
+            c.setValue(v, v);
+            c.reportViewport({ kind: "window", block: 0, w: 1 }, false);
+            c.setGroupsCollapsed(false);
+            expect(c.folds().waiting.size).toBe(2);
+            for (let i = 0; i < 10 && c.folds().waiting.size > 0; i++) await tick();
+            expect(c.folds().waiting.size).toBe(0);
+            expect(calls).toBeGreaterThan(2);
+            expect(errors).toHaveBeenCalled();
+        } finally {
+            errors.mockRestore();
+        }
+    });
+
+    test("finding 4 — throughTo does not wedge when ancestor path is already in through, and superseding focus clears revealing", () => {
+        const h0 = rowId("h0", "halls");
+        const l0 = variant("entry", { series: "lines", path: ["h0", "l0"] }) as unknown as PlanRowId;
+        const missing = variant("entry", { series: "presses", path: ["h0", "l0", "p9"] }) as unknown as PlanRowId;
+        const other = variant("entry", { series: "presses", path: ["h0", "l0", "p8"] }) as unknown as PlanRowId;
+        let uiState: PlanUiStateValue = {
+            selected: some(l0), collapsed: [h0], expanded: [], charts: [], focus: none,
+        };
+        const uiBind: PlanUiBindValue = { read: () => uiState, write: (next) => { uiState = next; return null; }, has: () => true };
+        const src = {
+            id: "r1847-through",
+            page: () => some({
+                rows: [{
+                    fixed: false, parent: none, charts: none,
+                    rows: [
+                        { ...planRow("h0", group(), undefined, "halls"), collapsed: true } as unknown as PlanWireRow,
+                        { ...planRow("l0", span(), undefined, "lines"), id: l0, parent: some(h0) } as unknown as PlanWireRow,
+                    ],
+                }],
+                entries: [],
+            }),
+            total: () => some(1n),
+            seek: none,
+            revision: () => some("r0"),
+            refresh: () => null,
+        };
+        const c = createPlanController({ grain: "resource", collapsed: [], ui: uiBind });
+        const v = root([], { rows: variant("pinned", src), windowEntries: 2n, nested: lazySeam(), ui: some(uiBind) });
+        c.setValue(v, v);
+        // Selected row l0 under collapsed h0 already puts ["h0"] in through; now request focus on missing child p9.
+        uiState = { ...uiState, focus: some(missing) };
+        c.setValue(v, v);
+        // Supersede with another missing focus: the earlier request must not leak in through.
+        uiState = { ...uiState, focus: some(other) };
+        c.setValue(v, v);
+        // Once settled without finding `other`, `through` only keeps ["h0"] (from selected l0), not ["h0", "l0"].
+        expect([...c.folds().through.keys()]).toEqual(['["h0"]']);
+    });
+
+    test("finding 5 & 7 — external ui write, windowEntries resize, narrowing, and refreshSource cleanly end or reset opening", async () => {
+        let wide = true;
+        let uiState: PlanUiStateValue = { selected: none, collapsed: [], expanded: [], charts: [], focus: none };
+        const uiBind: PlanUiBindValue = { read: () => uiState, write: (next) => { uiState = next; return null; }, has: () => true };
+        let aheadCalls = 0;
+        const src = lazySource({
+            id: "r1847-lifecycle",
+            windows: 2,
+            entriesPerWindow: 2,
+            onAhead: (_w, order, rows) => {
+                aheadCalls += 1;
+                if (rows === 0) return { made: new Set<string>(), rest: 2 };
+                return { made: new Set(order.slice(0, 1)), rest: 1 };
+            },
+        });
+        const c = createPlanController({ grain: "resource", collapsed: [], ui: uiBind, wide: () => wide });
+        const v = root([], { rows: variant("pinned", src), windowEntries: 2n, nested: lazySeam(), ui: some(uiBind) });
+        c.setValue(v, v);
+        c.reportViewport({ kind: "window", block: 0, w: 1 }, false);
+
+        // 1. External bound ui write clears standing -> must end opening immediately.
+        c.setGroupsCollapsed(false);
+        await microtasks();
+        expect(c.folds().waiting.size).toBe(2);
+        uiState = { selected: none, collapsed: [rowId("h0_0", "halls")], expanded: [], charts: [], focus: none };
+        c.setValue(v, v);
+        expect(c.folds().waiting.size).toBe(0);
+
+        // 2. windowEntries resize mid-opening must end opening immediately.
+        c.setGroupsCollapsed(false);
+        expect(c.folds().waiting.size).toBe(2);
+        const resized = root([], { rows: variant("pinned", src), windowEntries: 4n, nested: lazySeam(), ui: some(uiBind) });
+        c.setValue(resized, resized);
+        expect(c.folds().waiting.size).toBe(0);
+
+        // 3. Layout narrowing (`wide = false` + `refreshSource()`) mid-opening ends opening immediately.
+        c.setValue(v, v);
+        c.setGroupsCollapsed(true);
+        c.setGroupsCollapsed(false);
+        expect(c.folds().waiting.size).toBeGreaterThan(0);
+        wide = false;
+        c.refreshSource();
+        expect(c.folds().waiting.size).toBe(0);
+        wide = true;
+        c.refreshSource();
+
+        // 4. Non-fold refreshSource mid-opening clears stale `opening.made` so openStep re-queries `ahead`.
+        c.setGroupsCollapsed(true);
+        c.setGroupsCollapsed(false);
+        await tick();
+        const before = aheadCalls;
+        c.refreshSource();
+        await tick();
+        expect(aheadCalls).toBeGreaterThan(before);
+    });
+
+    test("finding 12 — allGroupsFolded checks per-block residency and top-level path length across multiple paged blocks", () => {
+        const blockRow = (series: string, h: string, child?: string): PlanWireRow => (child === undefined
+            ? { ...planRow(h, group(), undefined, series), collapsed: true } as unknown as PlanWireRow
+            : {
+                ...planRow(child, group(), undefined, `${series}_child`),
+                id: variant("entry", { series: `${series}_child`, path: [h, child] }),
+                parent: some(rowId(h, series)),
+                collapsed: true,
+            } as unknown as PlanWireRow);
+        const src = {
+            id: "r1847-multiblock",
+            page: (offset: bigint) => {
+                const w = Number(offset) / 1;
+                const h = `h${w}`;
+                return some({
+                    rows: [
+                        { fixed: false, parent: none, charts: none, rows: [blockRow("a", h), blockRow("a", h, "c")] },
+                        { fixed: false, parent: none, charts: none, rows: [blockRow("b", h), blockRow("b", h, "c")] },
+                    ],
+                    entries: [],
+                });
+            },
+            total: () => some(40n),
+            seek: none,
+            revision: () => some("r0"),
+            refresh: () => null,
+        };
+        const c = createPlanController({ grain: "resource", collapsed: [], policy: { maxRows: 20, evictTo: 10, ahead: 1, behind: 1, rebaseGap: 3 } });
+        const v = root([], { rows: variant("pinned", src), windowEntries: 1n, nested: lazySeam() });
+        c.setValue(v, v);
+        // Open top-level row `b/h0` in block 1, then move ONLY block 1 far away so block 1 evicts `h0` while block 0 still holds `h0`.
+        const b0Key = rowKey("h0", "b");
+        c.dispatch({ t: "group.toggle", key: b0Key });
+        expect(c.allGroupsFolded()).toBe(false);
+        c.reportViewport({ kind: "window", block: 1, w: 30 }, false);
+        // Block 0 still holds `h0` (folded), block 1 evicted `h0` (which has open override `false`): NOT all groups folded!
+        expect(c.getSnapshot().paging.rows.some((r) => r.key === rowKey("h0", "a"))).toBe(true);
+        expect(c.getSnapshot().paging.rows.some((r) => r.key === b0Key)).toBe(false);
+        expect(c.allGroupsFolded()).toBe(false);
+    });
+
+    test("finding 6 — fillView respects rowsHidden and ancestor collapse/depths when anchored on a child row", () => {
+        // Entry h0 has 20 hidden rows under a folded line l0 plus a visible sibling h1 waiting unopened.
+        // Without filtering rowsHidden and backing up to h0's root, fillsFrom would count l0's hidden/collapsed children
+        // toward viewPx and stop before opening h1!
+        const h0 = rowId("h0", "halls");
+        const l0 = variant("entry", { series: "lines", path: ["h0", "l0"] }) as unknown as PlanRowId;
+        const p0 = variant("entry", { series: "presses", path: ["h0", "l0", "p0"] }) as unknown as PlanRowId;
+        const hiddenSteps = Array.from({ length: 20 }, (_u, i) => ({
+            ...planRow(`s${i}`, span(), undefined, "steps"),
+            id: variant("entry", { series: "steps", path: ["h0", "l0", "p0", `s${i}`] }),
+            parent: some(p0),
+        } as unknown as PlanWireRow));
+        const src = {
+            id: "r1847-fillview",
+            page: () => some({
+                rows: [{
+                    fixed: false, parent: none, charts: none,
+                    rows: [
+                        { ...planRow("h0", group(), undefined, "halls"), collapsed: false } as unknown as PlanWireRow,
+                        { ...planRow("l0", group(), undefined, "lines"), id: l0, parent: some(h0), collapsed: true } as unknown as PlanWireRow,
+                        { ...planRow("p0", group(), undefined, "presses"), id: p0, parent: some(l0), collapsed: false } as unknown as PlanWireRow,
+                        ...hiddenSteps,
+                        { ...planRow("h1", group(), undefined, "halls"), collapsed: true } as unknown as PlanWireRow,
+                    ],
+                }],
+                entries: [],
+            }),
+            total: () => some(2n),
+            seek: none,
+            revision: () => some("r0"),
+            refresh: () => null,
+            ahead: () => ({ made: new Set<string>(), rest: 2 }),
+        };
+        const deepSeam = some({
+            lazy: some({
+                levels: () => [
+                    new Map([["lines", { under: "halls", whole: false, pins: false }]]),
+                    new Map([["presses", { under: "lines", whole: false, pins: false }]]),
+                    new Map([["steps", { under: "presses", whole: false, pins: false }]]),
+                ],
+            }),
+        });
+        const c = createPlanController({ grain: "resource", collapsed: [] });
+        const v = root([], { rows: variant("pinned", src), windowEntries: 2n, nested: deepSeam });
+        c.setValue(v, v);
+        // Hide the "steps" series, set open levels to 1 (halls open, lines folded), anchored on child row l0!
+        c.setRowsHidden({ rows: new Set(), series: new Set(["steps"]) });
+        c.setFoldAnchorReader(() => ({ key: rowKey("h0", "halls"), viewPx: 400 }));
+        c.setOpenLevels(1);
+        // Now report viewport anchored on child row `l0` (depth 1, folded under standing=1) with tall viewPx:
+        // l0's children are folded AND steps are hidden, so `h0` alone does NOT fill 400px -> fillView MUST open `h1`!
+        const l0Key = c.getSnapshot().paging.rows.find((r) => r.id.type === "entry" && r.id.value.series === "lines")!.key;
+        c.reportViewport({ kind: "row", key: l0Key, top: l0Key, viewPx: 400 }, false);
+        // Both h0 and h1 are now opened -> window 0 is opened whole (waiting empty)!
+        expect(c.folds().waiting.size).toBe(0);
     });
 });
