@@ -12,7 +12,7 @@
  */
 
 import { describe, test, expect } from "vitest";
-import { waitFor, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import { East, NullType, encodeBeast2For, none } from "@elaraai/east";
 import { Reactive, State, UIComponentType } from "@elaraai/east-ui/internal";
 import { StateRuntime } from "@elaraai/east-ui-components";
@@ -163,13 +163,15 @@ describe("<Studio.Builder> — what a placement holds (#1669)", () => {
         expect([cell("n-note").hasAttribute("data-frame"), cell("n-sales").hasAttribute("data-frame")]).toEqual([false, true]);
         // Named as the canvas names it: by its wells (TIL-1).
         expect(cell("n-sales").querySelector("[data-studio-visual-name]")!.textContent).toBe("Revenue by region");
-        expect([...container.querySelectorAll("[data-studio-publish] [data-publish-change]")].map((row) => [row.getAttribute("data-publish-change"), row.textContent])).toEqual([
+        await press("Publish…");
+        const dialog = screen.getByRole("dialog");
+        expect([...dialog.querySelectorAll("[data-publish-change]")].map((row) => [row.getAttribute("data-publish-change"), row.textContent])).toEqual([
             ["configured", "Configured Texttext edited"],
             ["configured", "Configured Bar chart · Salesview Column chart → Bar chart · values 1 → 2"],
             ["added", "Added KPI · stockrow 2 · span 4"],
             ["added", "Added KPI railrow 3 · span 12"],
         ]);
-        expect(markOf(container.querySelector('[data-publish-change="configured"] [data-sign]'))).toBe("fas plus-minus");
+        expect(markOf(dialog.querySelector('[data-publish-change="configured"] [data-sign]'))).toBe("fas plus-minus");
     });
 
     test("the builder's toolbar holds no filter rail, and its canvas is the page as designed: a reader's filter narrows its Preview, never its canvas (ruled 19 November 2026)", async () => {
@@ -190,15 +192,15 @@ describe("<Studio.Builder> — what a placement holds (#1669)", () => {
         await waitFor(() => expect(frame.querySelector('[data-snap-grid-cell="n-sales"] [data-studio-visual=no-rows]')).not.toBeNull());
     });
 
-    test("the publish preview's change list says a component by its name, never its key: one swapped for another names both", async () => {
+    test("the publish popover's change list says a component by its name, never its key: one swapped for another names both", async () => {
         // The Notes page, live with the KPI rail; its draft holds the revenue trend in its place.
         const swapped = pageAt(NOTES,
             { title: "Notes", cells: [placed("n-kpi", "r1", 12n, Studio.visual.component("revenue_trend"))], filters: [] },
             { version: 1n, page: { title: "Notes", cells: [placed("n-kpi", "r1", 12n, Studio.visual.component("kpi_rail"))], filters: [] } });
         await h.patch(ex.studioPages, withEntry(NOTES, swapped)(PAGES));
-        const { container } = await h.mount(notesBuilder, { storageKey: "studio-builder" });
-        await press("Preview");
-        expect([...container.querySelectorAll("[data-studio-publish] [data-publish-change]")].map((row) => [row.getAttribute("data-publish-change"), row.textContent]))
+        await h.mount(notesBuilder, { storageKey: "studio-builder" });
+        await press("Publish…");
+        expect([...screen.getByRole("dialog").querySelectorAll("[data-publish-change]")].map((row) => [row.getAttribute("data-publish-change"), row.textContent]))
             .toEqual([["configured", "Configured Revenue trendKPI rail → Revenue trend"]]);
     });
 });

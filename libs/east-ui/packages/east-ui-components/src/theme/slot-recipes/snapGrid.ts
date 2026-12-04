@@ -50,6 +50,22 @@
  * the canvas stands stacked (`data-stacked`): every tile the full width, in
  * reading order, as the grid lays a page out under 480px.
  *
+ * A tile that reaches down the grid (#1868) joins the rows it reaches into a
+ * run (`run`): one grid of the 12 columns and its lines, each of its cells at
+ * the place the renderer's layout gives it, through the variables
+ * `--snap-grid-column`, `--snap-grid-columns`, `--snap-grid-line` and
+ * `--snap-grid-lines` (`runCell`, a page's; `runTile`, the canvas's). A cell
+ * that reaches (`data-snap-grid-reach`) stretches down its lines and takes no
+ * part in how tall they are. Under 960px a page's run lays its cells out as
+ * its rows would be — each row's first cell starting its line
+ * (`data-snap-grid-first`), at the medium spans or the full width — and a cell
+ * that reached stands at its own height there (`--snap-grid-height`,
+ * `--snap-grid-least`). On the canvas each row of a run is the drop cell its
+ * tiles stand over (`runFrame`), the gap above it in the run's row gap
+ * (`runGap`), and while a drag is under way the run's tiles take no pointer.
+ * A row no reach joins is drawn as it always was: every slot here is merged
+ * into a run's elements alone, so no other element's styles change.
+ *
  * @packageDocumentation
  */
 
@@ -101,6 +117,32 @@ const MICRO_LABEL = {
     whiteSpace: "nowrap",
 } as const;
 
+/** Track templates where every line before the last takes its own height and the last takes any height left. */
+function fillTrackRules(attr: string, max = 16): Record<string, { gridTemplateRows: string }> {
+    const out: Record<string, { gridTemplateRows: string }> = {};
+    for (let n = 1; n <= max; n++) {
+        out[`&[${attr}='${n}']`] = {
+            gridTemplateRows: n === 1 ? "minmax(auto, 1fr)" : `repeat(${n - 1}, auto) minmax(auto, 1fr)`,
+        };
+    }
+    return out;
+}
+
+/**
+ * The last row or run of a filling grid: takes any vertical room left in its
+ * frame, keeping every line before its last at its own height so only the last
+ * line grows — one rule per responsive tier on a page, and one on the canvas.
+ */
+const FILL_LAST_TRACKS = {
+    "&[data-snap-grid-last]": {
+        flex: "1 0 auto",
+        ...fillTrackRules("data-snap-grid-lines"),
+        "@container (min-width: 960px)": fillTrackRules("data-snap-grid-lines-wide"),
+        "@container (min-width: 480px) and (max-width: 959.98px)": fillTrackRules("data-snap-grid-lines-medium"),
+        "@container (max-width: 479.98px)": fillTrackRules("data-snap-grid-lines-narrow"),
+    },
+} as const;
+
 export const snapGridSlotRecipe = defineSlotRecipe({
     className: "elara-snap-grid",
     slots: [
@@ -109,20 +151,27 @@ export const snapGridSlotRecipe = defineSlotRecipe({
         "selectionBar", "selectionIcon", "selectionName", "selectionMeta", "selectionEmpty", "selectionHint", "pageHead",
         "chip", "saved", "readout", "divider",
         "viewport", "canvas", "ruler", "rulerMark", "bands", "band", "rows", "gap", "gapLine",
-        "tile", "frame", "handle", "tileBadge", "tileBar", "tileAction", "insertBefore", "insertAfter", "rule", "badge", "edgeBefore", "edgeAfter", "guide",
+        "tile", "frame", "handle", "tileBadge", "tileBar", "tileAction", "insertBefore", "insertAfter", "rule", "badge", "edgeBefore", "edgeAfter", "stackLine", "guide",
         "endZone", "endZoneBox", "endZoneRest", "endZoneDragging", "endZoneTarget", "ghost",
+        "run", "runCell", "runTile", "runFrame", "runGap", "runInsertBefore", "runInsertAfter",
     ],
     base: {
         root: {
             maxWidth: "100%",
             minWidth: 0,
             overflowX: "auto",
+            "&[data-fill-last-row]": {
+                flex: "1 0 auto",
+                display: "flex",
+                flexDirection: "column",
+            },
         },
         grid: {
             containerType: "inline-size",
             display: "flex",
             flexDirection: "column",
             gap: "{spacing.3}",
+            "[data-fill-last-row] > &": { flex: "1 0 auto" },
         },
         row: {
             position: "relative",
@@ -131,6 +180,7 @@ export const snapGridSlotRecipe = defineSlotRecipe({
             columnGap: "{spacing.3}",
             rowGap: "{spacing.3}",
             ...OWN_INDICATORS,
+            ...FILL_LAST_TRACKS,
         },
         cell: {
             gridColumn: "span var(--snap-grid-span)",
@@ -270,6 +320,7 @@ export const snapGridSlotRecipe = defineSlotRecipe({
             overflow: "auto",
             padding: "{spacing.4}",
             outline: "none",
+            "&[data-fill-last-row]": { display: "flex", flexDirection: "column" },
         },
         canvas: {
             position: "relative",
@@ -283,8 +334,10 @@ export const snapGridSlotRecipe = defineSlotRecipe({
             borderStyle: "solid",
             borderColor: "border.strong",
             borderRadius: "10px",
+            "[data-fill-last-row] > &": { flex: "1 0 auto", width: "100%", boxSizing: "border-box" },
         },
         ruler: {
+            flex: "none",
             display: "grid",
             gridTemplateColumns: "repeat(12, minmax(0, 1fr))",
             columnGap: "{spacing.3}",
@@ -326,9 +379,11 @@ export const snapGridSlotRecipe = defineSlotRecipe({
             display: "flex",
             flexDirection: "column",
             userSelect: "none",
+            "[data-fill-last-row] > [data-snap-grid-canvas] > &": { flex: "1 0 auto" },
         },
         // The gap between rows, and the narrower one above the first — each a place a drop makes a new row.
         gap: {
+            flex: "none",
             position: "relative",
             height: "{spacing.3}",
             "&[data-first]": { height: "6px" },
@@ -516,6 +571,17 @@ export const snapGridSlotRecipe = defineSlotRecipe({
             height: "{spacing.5}",
             [`${TAKEN}[data-snap-grid-drop='after'] > &`]: { display: "flex" },
         },
+        // A drop under a tile beside adjacent spanning visual(s) (#1868): sits directly below the target tile(s) across the
+        // columns the new sub-row will occupy.
+        stackLine: {
+            ...INDICATOR,
+            left: "var(--snap-grid-stack-left, 0px)",
+            width: "var(--snap-grid-stack-width, 100%)",
+            top: "var(--snap-grid-stack-top, 100%)",
+            marginTop: "-4px",
+            height: "{spacing.5}",
+            [`${TAKEN}[data-snap-grid-drop='stack'] > &`]: { display: "flex" },
+        },
         guide: {
             position: "absolute",
             left: "-8px",
@@ -528,8 +594,10 @@ export const snapGridSlotRecipe = defineSlotRecipe({
             zIndex: 2,
         },
         endZone: {
+            flex: "none",
             position: "relative",
             paddingTop: "{spacing.3}",
+            "&[data-snap-grid-fill]": { flex: "1 0 auto" },
             ...OWN_INDICATORS,
         },
         endZoneBox: {
@@ -555,6 +623,9 @@ export const snapGridSlotRecipe = defineSlotRecipe({
             [`[data-snap-grid-drop='end']${TAKEN} ~ [data-snap-grid-end] > &`]: {
                 borderColor: "brand.solid", bg: "bg.brand.subtle", color: "brand.fg",
             },
+            [`[data-snap-grid-run]:has(> [data-snap-grid-drop='end']${TAKEN}) ~ [data-snap-grid-end] > &`]: {
+                borderColor: "brand.solid", bg: "bg.brand.subtle", color: "brand.fg",
+            },
         },
         // The end zone's words: at rest, while a drag can land, and while a
         // drop there — or under the last row — would make a new row. The two
@@ -571,6 +642,7 @@ export const snapGridSlotRecipe = defineSlotRecipe({
             "[data-drop-valid] > * > &": { display: "inline-flex" },
             [`${TAKEN}:not([data-snap-grid-drop='none']) > * > &`]: { display: "none" },
             [`[data-snap-grid-drop='end']${TAKEN} ~ [data-snap-grid-end] > * > &`]: { display: "none" },
+            [`[data-snap-grid-run]:has(> [data-snap-grid-drop='end']${TAKEN}) ~ [data-snap-grid-end] > * > &`]: { display: "none" },
         },
         endZoneTarget: {
             "--fa-width": "auto",
@@ -579,6 +651,7 @@ export const snapGridSlotRecipe = defineSlotRecipe({
             gap: "{spacing.1.5}",
             [`${TAKEN}:not([data-snap-grid-drop='none']) > * > &`]: { display: "inline-flex" },
             [`[data-snap-grid-drop='end']${TAKEN} ~ [data-snap-grid-end] > * > &`]: { display: "inline-flex" },
+            [`[data-snap-grid-run]:has(> [data-snap-grid-drop='end']${TAKEN}) ~ [data-snap-grid-end] > * > &`]: { display: "inline-flex" },
         },
         // What follows the pointer: a one-line box (#1638), 32 tall in its edge, its name on the 30px of room inside.
         ghost: {
@@ -596,6 +669,54 @@ export const snapGridSlotRecipe = defineSlotRecipe({
             color: "fg",
             whiteSpace: "nowrap",
         },
+
+        // ── Rows a reach joins (#1868) ──────────────────────────────────
+        // A run: one grid of the 12 columns and its lines, its gaps a row's own.
+        run: {
+            position: "relative",
+            display: "grid",
+            gridTemplateColumns: "repeat(12, minmax(0, 1fr))",
+            columnGap: "{spacing.3}",
+            rowGap: "{spacing.3}",
+            ...FILL_LAST_TRACKS,
+        },
+        // A page's cell in a run, merged over `cell`: at its place; one that reaches stretches down its lines and takes no
+        // part in how tall they are, its own height and alignment given way.
+        runCell: {
+            gridColumn: "var(--snap-grid-column) / span var(--snap-grid-columns)",
+            gridRow: "var(--snap-grid-line) / span var(--snap-grid-lines)",
+            "&[data-snap-grid-reach]": { alignSelf: "stretch", contain: "size" },
+        },
+        // A tile of the canvas in a run, merged over `tile`: as a page's cell is. While a drag is under way it takes no
+        // pointer, so a drag rests on the frame of its row under it.
+        runTile: {
+            gridColumn: "var(--snap-grid-column) / span var(--snap-grid-columns)",
+            gridRow: "var(--snap-grid-line) / span var(--snap-grid-lines)",
+            "&[data-snap-grid-reach]": { alignSelf: "stretch", contain: "size" },
+            "[data-snap-grid-run][data-snap-grid-dragging] > &": { pointerEvents: "none" },
+        },
+        // A row of a run on the canvas, merged over `row`: the drop cell its tiles stand over, across the 12 columns and
+        // down the row's lines, drawn before them.
+        runFrame: {
+            gridColumn: "1 / -1",
+            gridRow: "var(--snap-grid-line) / span var(--snap-grid-lines)",
+        },
+        // The gap above a row of a run, merged over `gap`: the run's row gap over the row's frame, where a drop makes a new
+        // row as between two rows.
+        runGap: {
+            position: "absolute",
+            left: "0",
+            right: "0",
+            bottom: "100%",
+        },
+        // A tile's insertion lines in a run, merged over `insertBefore` and `insertAfter`: shown while its row's frame —
+        // beside it, not around it — takes the drag.
+        runInsertBefore: {
+            [`[data-snap-grid-run]:has(> [data-snap-grid-frame]${TAKEN}) > [data-snap-grid-insert='before'] > &`]: { display: "flex" },
+        },
+        runInsertAfter: {
+            [`[data-snap-grid-run]:has(> [data-snap-grid-frame]${TAKEN}) > [data-snap-grid-insert='after'] > &`]: { display: "flex" },
+        },
     },
     variants: {
         variant: {
@@ -611,6 +732,26 @@ export const snapGridSlotRecipe = defineSlotRecipe({
                     },
                     "@container (max-width: 479.98px)": { gridColumn: "1 / -1" },
                     "@container (min-width: 480px) and (max-width: 959.98px)": { gridColumn: "span var(--snap-grid-span-medium)" },
+                },
+                // Under 960px a run lays its cells out as its rows would be, each row's first starting its line; a cell
+                // that reached stands in its own row's place, at its own height, aligned as it says.
+                runCell: {
+                    "@container (max-width: 479.98px)": { gridColumn: "1 / -1", gridRow: "auto" },
+                    "@container (min-width: 480px) and (max-width: 959.98px)": {
+                        gridColumn: "span var(--snap-grid-span-medium)",
+                        gridRow: "auto",
+                        "&[data-snap-grid-first]": { gridColumn: "1 / span var(--snap-grid-span-medium)" },
+                    },
+                    "@container (max-width: 959.98px)": {
+                        "&[data-snap-grid-reach]": {
+                            contain: "none",
+                            alignSelf: "start",
+                            height: "var(--snap-grid-height, auto)",
+                            minHeight: "var(--snap-grid-least, auto)",
+                        },
+                        "&[data-snap-grid-reach][data-align='center']": { alignSelf: "center" },
+                        "&[data-snap-grid-reach][data-align='stretch']": { alignSelf: "stretch" },
+                    },
                 },
             },
             // The page library's thumbnail: outlined boxes, closer together
@@ -646,6 +787,9 @@ export const snapGridSlotRecipe = defineSlotRecipe({
                     borderColor: "border.strong",
                     borderRadius: "2px",
                 },
+                // A run in miniature, at a page's gaps in it; a cell that reaches is as tall as its lines, whatever it is.
+                run: { columnGap: "3px", rowGap: "5px" },
+                runCell: { "&[data-snap-grid-reach]": { minHeight: "0" } },
             },
         },
         // The editing canvas's frame (#995): its own bordered panel, or none

@@ -56,6 +56,23 @@ export function frameHeight(height: number | null | undefined, stretched: boolea
 }
 
 /**
+ * How a cell that reaches down the grid (#1868) takes the height it is given:
+ * as the variables `--snap-grid-height` and, where it stretches,
+ * `--snap-grid-least`, which its recipe applies only where it reaches no row —
+ * under 960px. Across the rows it reaches it is as tall as they are.
+ *
+ * @param height - The cell's height in px; `undefined` or `null` for its content's own
+ * @param stretched - Whether the cell stretches to its row
+ * @returns The cell's inline variables, and whether the height is a least height
+ */
+export function reachHeight(height: number | null | undefined, stretched: boolean): FrameHeight {
+    if (height === null || height === undefined) return AUTO;
+    return stretched
+        ? { style: { "--snap-grid-least": `${height}px` } as CSSProperties, least: true }
+        : { style: { "--snap-grid-height": `${height}px` } as CSSProperties, least: false };
+}
+
+/**
  * The height a tile's frame takes from its content alone.
  *
  * @param frame - The tile's frame: the element that takes the tile's height

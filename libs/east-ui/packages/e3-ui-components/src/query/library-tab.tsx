@@ -19,13 +19,19 @@
  *   so in a notice at the top of the tab instead of opening;
  * - the `Library`'s own search, over names and descriptions.
  *
+ * In a query library's frame (east-workspace#1896) it lists Recent alone
+ * (`listSaved={false}`): the saved queries are one Back away, and listing them
+ * would read the record whole. The saved queries it is then given are the
+ * ones this viewer's recent runs are of, read by key: what a recent run of a
+ * saved query opens, and is described by.
+ *
  * @packageDocumentation
  */
 
 import { memo, useCallback, useMemo, useState } from "react";
 import { Box, chakra } from "@chakra-ui/react";
 import { useSlotStyles } from "@elaraai/east-ui-components/internal";
-import { StringType, equalFor, none, some } from "@elaraai/east";
+import { SortedSet, StringType, compareFor, equalFor, none, some } from "@elaraai/east";
 import { SavedQueryType } from "@elaraai/e3-ui/internal";
 import { BannerView, EastChakraLibrary, type LibraryItemValue, type LibraryValue } from "@elaraai/east-ui-components";
 import { queryAbout, refusalGlyph, type QueryAbout } from "./about.js";
@@ -35,6 +41,7 @@ import type { PartStyles } from "./parts.js";
 import type { SavedQueries, SavedQuery } from "./session.js";
 
 const nameEqual = equalFor(StringType);
+const nameCompare = compareFor(StringType);
 const runEqual = equalFor(SavedQueryType);
 
 /** Props of {@link LibraryTab}. */
@@ -88,8 +95,10 @@ function countOnLine(words: readonly string[], end: number, line: string): numbe
 }
 
 export interface LibraryTabProps {
-    /** The saved queries. */
+    /** The saved queries: the record's, or — where it lists Recent alone — those this viewer's recent runs are of. */
     readonly record: SavedQueries;
+    /** Whether it lists the saved queries under Recent; `true` unless given. `false`, it lists Recent alone. */
+    readonly listSaved?: boolean | undefined;
     /** This viewer's recent runs, the most recent first. */
     readonly recent: readonly SavedQuery[];
     /** The root the builder's data sources make. */
@@ -116,7 +125,7 @@ export interface LibraryTabProps {
  * @param props - The saved queries, the recent runs, the root, the open query and what a click does ({@link LibraryTabProps})
  * @returns The tab's notice, and its library
  */
-export const LibraryTab = memo(function LibraryTab({ record, recent, root, open, onOpenSaved, onOpenRun, id, ps, storageKey, phoneWidth }: LibraryTabProps) {
+export const LibraryTab = memo(function LibraryTab({ record, listSaved = true, recent, root, open, onOpenSaved, onOpenRun, id, ps, storageKey, phoneWidth }: LibraryTabProps) {
     const { styles, words } = ps;
     const m = words.messages;
     const phone = useSlotStyles("queryPhone");
@@ -177,8 +186,8 @@ export const LibraryTab = memo(function LibraryTab({ record, recent, root, open,
             return item(`recent:${i}`, run.name, saved?.about ?? about, m.recentGroup(), "clock-rotate-left", saved === undefined ? isOpenRun(run) : isOpenSaved(run.name));
         });
         // The saved queries by the data source they start from, each by name; the record is in name order.
-        const sources = [...new Set(savedList.map((s) => s.about.source))].sort();
-        const saved = sources.flatMap((source) => savedList.filter((s) => s.about.source === source)
+        const sources = listSaved ? [...new SortedSet<string>(savedList.map((s) => s.about.source), nameCompare)] : [];
+        const saved = sources.flatMap((source) => savedList.filter((s) => nameEqual(s.about.source, source))
             .map((s) => item(`saved:${s.saved.name}`, s.saved.name, s.about, m.fromDatasetGroup({ dataset: source }), "diagram-project", isOpenSaved(s.saved.name))));
         return {
             id,
@@ -200,7 +209,7 @@ export const LibraryTab = memo(function LibraryTab({ record, recent, root, open,
             layout: none,
             toolbar: true,
         };
-    }, [runList, savedList, isOpenRun, isOpenSaved, onCardClick, id, m, phoneWidth]);
+    }, [runList, savedList, listSaved, isOpenRun, isOpenSaved, onCardClick, id, m, phoneWidth]);
 
     // A search that hides every query, on a phone (QP37): the × glyph, what it looked for, a checklist and the way back.
     const noMatchView = useCallback((query: string, clear: () => void) => (

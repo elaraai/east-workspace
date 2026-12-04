@@ -130,10 +130,11 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
         "seg", "segItem",
         "wells", "well", "wellSlots", "wellSlot", "wellHelp", "wellError",
         "pill", "pillKind", "pillOpen", "pillName", "pillNote", "pillAgg", "pillRemove",
-        "menu", "menuHead", "menuItem", "menuItemIcon", "menuRule", "menuForm",
+        "menu", "menuHead", "menuItem", "menuItemIcon", "menuRule", "menuForm", "swatches", "swatch", "swatchDot",
         "fields", "fieldsHead", "count", "fieldSearch", "fieldSearchIcon", "fieldSearchInput", "fieldRows", "fieldRow", "fieldGrip", "fieldKind", "fieldName",
         "fieldUnit", "fieldCheck", "fieldNone",
         "alerts", "alertEditor", "alertFoot", "alertFootStart", "alertFootActions",
+        "statuses", "status", "statusHead", "statusControls",
     ],
     base: {
         root: {
@@ -321,6 +322,13 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
             "&:last-of-type": { borderStartEndRadius: "5px", borderEndEndRadius: "5px" },
             _hover: { background: "bg.canvas", color: "fg.strong" },
             '&[data-state="on"]': { background: "brandTint", color: "brand.fg" },
+            /* A status colour's segment — a deck's statuses (#1879): its dot in that colour, chosen or not, as a deck's tag
+               draws it. */
+            "&[data-tone=success] svg": { color: "status.pos" },
+            "&[data-tone=warning] svg": { color: "status.warn" },
+            "&[data-tone=danger] svg": { color: "status.neg" },
+            "&[data-tone=info] svg": { color: "status.info" },
+            "&[data-tone=neutral] svg": { color: "fg.subtle" },
             _disabled: { color: "fg.faint", cursor: "not-allowed", background: "transparent" },
             /* The segments sit edge to edge inside the group's edge: the ring is drawn inside the segment. */
             "&:focus-visible": { outlineWidth: "2px", outlineStyle: "solid", outlineColor: "border.focus", outlineOffset: "-2px" },
@@ -472,6 +480,45 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
         menuItemIcon: { ...icon("11px"), width: "14px", color: "fg.subtle", '[aria-checked="true"] > &': { color: "brand.fg" } },
         menuRule: { height: "1px", marginBlock: "{spacing.1}", background: "border.subtle" },
         menuForm: { display: "flex", flexDirection: "column", gap: "10px", padding: "6px {spacing.2} {spacing.2}", minWidth: 0 },
+        /* A series' colour swatches (#1873): Auto / As the series + the five series tokens. */
+        swatches: { display: "flex", alignItems: "center", flexWrap: "wrap", gap: "{spacing.1}" },
+        swatch: {
+            display: "inline-flex",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: "{spacing.1}",
+            minWidth: "{spacing.6}",
+            height: "{spacing.6}",
+            paddingInline: "6px",
+            borderWidth: "1px",
+            borderStyle: "solid",
+            borderColor: "border.strong",
+            borderRadius: "{radii.md}",
+            background: "bg.surface",
+            color: "fg.subtle",
+            fontFamily: "mono",
+            fontSize: "{fontSizes.label.sm}",
+            fontWeight: "{fontWeights.semibold}",
+            letterSpacing: "0.08em",
+            lineHeight: centredLine(22, 12),
+            textTransform: "uppercase",
+            cursor: "pointer",
+            _hover: { background: "bg.canvas", color: "fg" },
+            '&[data-state="on"]': { borderColor: "brand.solid", background: "brandTint", color: "brand.fg" },
+            _focusVisible: { outline: "none", boxShadow: "focus" },
+        },
+        swatchDot: {
+            width: "12px",
+            height: "12px",
+            borderRadius: "{radii.full}",
+            flex: "none",
+            '&[data-token="series.1"]': { background: "series.1" },
+            '&[data-token="series.2"]': { background: "series.2" },
+            '&[data-token="series.3"]': { background: "series.3" },
+            '&[data-token="series.4"]': { background: "series.4" },
+            '&[data-token="series.5"]': { background: "series.5" },
+            '&[data-token="custom"]': { background: "fg.muted" },
+        },
         /* The source's fields, last: a section 8px apart, with no rule under it. */
         fields: { ...SECTION, gap: "{spacing.2}", borderBottomWidth: "0" },
         fieldsHead: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "{spacing.3}", minHeight: "{spacing.4}" },
@@ -546,5 +593,12 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
         },
         alertFootStart: { display: "inline-flex", alignItems: "center", minWidth: 0 },
         alertFootActions: { display: "inline-flex", alignItems: "center", gap: "{spacing.2}", marginInlineStart: "auto" },
+        /* A deck's statuses (#1879): a row a value of its status field, 12px apart, then what their order does under them.
+           A row is its value and how many rows hold it on the field list's 32px line — its `fieldName` and `fieldUnit` —
+           over its colours, the segment group of dots filling the row beside its pulse's switch. */
+        statuses: { display: "flex", flexDirection: "column", gap: "{spacing.3}", minWidth: 0 },
+        status: { display: "flex", flexDirection: "column", minWidth: 0 },
+        statusHead: { display: "flex", alignItems: "center", gap: "10px", minWidth: 0 },
+        statusControls: { display: "flex", alignItems: "center", gap: "{spacing.3}", minWidth: 0, "& > [data-seg-strip]": { flex: "1 1 0", width: "auto" } },
     },
 });

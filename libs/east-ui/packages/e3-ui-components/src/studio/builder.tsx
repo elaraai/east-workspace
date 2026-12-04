@@ -14,10 +14,10 @@
  *   placements: every gesture a draft of the page's editing session, Apply one
  *   patch through the record's patch write (`saveCells`). Its one toolbar
  *   holds the page's status, the canvas's own items, Save as template, Preview
- *   and Publish; its selection bar names the selected placement. A row short
+ *   and Publish…; its selection bar names the selected placement. A row short
  *   of room (#1229), once the canvas's own items have folded, folds Save as
- *   template, Preview and Publish into one ⋯ chip, whose menu holds the three
- *   — Save as template… opening its popover from the chip — then the status.
+ *   template, Preview and Publish… into one ⋯ chip, whose menu holds the three
+ *   — Save as template… and Publish… opening their popovers from the chip — then the status.
  * - **The palette** ({@link useStudioPalette}) is the pane before it: a
  *   visual dropped from it is placed at its kind's span, empty, over the
  *   source the page's visuals read most (#1672, BLD-2); a text block at the
@@ -38,18 +38,23 @@
  *   and of the placements is one step of it, which Undo and Redo walk in the
  *   order they were made, and Save sends each its own patch (`saveFilters`,
  *   `saveCells`).
- * - **The publish preview** ({@link StudioPublishPreview}) takes the canvas's
- *   place while it shows: Preview opens it on the page, its rail's change
- *   list shut, and Publish on what changed, the list shown over the rail's
- *   row. The canvas stays mounted, so its drafts stay its own,
- *   and it applies them when the preview asks before it publishes. The preview
- *   is the page as its readers see it — the rail of their filters over its
- *   grid, its clicks running — the reader's filters this browser holds of it,
- *   as the published page narrows by them, else its starting filters as
- *   drafted; an edit of the starting filters forgets the reader's, so the
- *   preview starts on them. The canvas is the page as designed, which no
- *   reader's filter narrows, and the builder's toolbar holds no filter rail
- *   (ruled 19 November 2026).
+ * - **Preview in-place** ({@link StudioPreview}) takes the canvas's place
+ *   while it shows, inside the same light `BuilderFrame` the editor and
+ *   library use (no dark bar, no bottom rail), with `Desktop · Tablet · Mobile`,
+ *   `Exit preview`, and `Publish…`. **Publish…** ({@link StudioPublishPopover})
+ *   opens an anchored `SliceEditPopover` (`sliceEdit` slot recipe, `size="lg"`,
+ *   full-frame `FramePhoneView` on a phone) directly from the editor's or
+ *   preview's `Publish…` button — or from `⋯` when folded — showing the page's
+ *   standing, version transition, change list, `Save as draft` when unsaved,
+ *   and `Publish vN`. The canvas
+ *   stays mounted while previewing, so its drafts stay its own, and it applies
+ *   them when Publish asks before committing. The preview is the page as its
+ *   readers see it — the rail of their filters over its grid, its clicks
+ *   running — the reader's filters this browser holds of it, as the published
+ *   page narrows by them, else its starting filters as drafted; an edit of the
+ *   starting filters forgets the reader's, so the preview starts on them. The
+ *   canvas is the page as designed, which no reader's filter narrows, and the
+ *   builder's toolbar holds no filter rail (ruled 19 November 2026).
  *
  * What each part shows is e3-ui's East, compiled once ({@link studioEast}).
  * The page open in the builder is its host's when it gives one — the builder
@@ -59,25 +64,38 @@
  * are the builder's own. The builder fills its host and draws no border
  * around itself.
  *
+ * The builder is a view over one entry of the pages record
+ * ({@link StudioBuilderView}, east-workspace#1892): the page it shows, the
+ * project's pages its clicks may open, and what it writes through
+ * ({@link StudioBuilderSource}). `<Studio.Builder>` gives it the record read
+ * whole, as before; a page library that shows the builder in its own frame
+ * (#1893) gives it the one entry it read by key, and writes that never read
+ * the record. There ({@link StudioBuilderInPlace}) its toolbar leads with Back
+ * to library, the page's status and View · Edit — Edit counting its unsaved
+ * changes — its More always stands at the row's end, holding the page's
+ * actions with Save as template, Preview and Publish over them once the row
+ * folds those in, and its palette lists no pages: the library is one Back
+ * away.
+ *
  * In a phone's frame (`Studio Mobile Spec.md`) the canvas is its phone form, which
  * the snap grid draws by itself; the builder gives it the page's head, Add a
  * component and what a card or the inspector's Move starts placing. A tap on a
  * card or a page closes the pane's view; opening a pane ends placing. Its first
- * row is {@link StudioPhoneBar}. The preview's two tabs are what Preview and
- * Publish open.
+ * row is {@link StudioPhoneBar}. Preview opens the in-place phone preview, and
+ * Publish… opens the full-frame publish view via `BuilderFrame`'s phone overlay slot.
  *
  * @packageDocumentation
  */
 
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Box, Button as ChakraButton, HStack as ChakraHStack, Menu as ChakraMenu, useSlotRecipe, type SystemStyleObject } from "@chakra-ui/react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Box, Button as ChakraButton, Menu as ChakraMenu } from "@chakra-ui/react";
 import { faDiagramNext, faEllipsis, faLink } from "@fortawesome/free-solid-svg-icons";
 import {
-    ArrayType, StringType, decodeBeast2For, encodeBeast2For, equalFor, none, printFor, some, toEastTypeValue, variant, type ValueTypeOf,
+    ArrayType, IntegerType, OptionType, StringType, decodeBeast2For, encodeBeast2For, equalFor, none, printFor, some, toEastTypeValue, variant, type ValueTypeOf,
 } from "@elaraai/east";
 import { Editing, EditingDraftFieldType, SnapGrid } from "@elaraai/east-ui/internal";
 import {
-    Studio, StudioBuilderComponent, StudioCellType, StudioContentType, StudioEntryType, StudioKeyType, builderKeys, studioEditors,
+    PalettePageType, Studio, StudioBuilderComponent, StudioCellType, StudioContentType, StudioEntryType, StudioKeyType, builderKeys, studioEditors,
 } from "@elaraai/e3-ui/internal";
 import {
     BannerView,
@@ -101,9 +119,11 @@ import {
     type SnapGridPlacing,
     type ToolbarItem,
 } from "@elaraai/east-ui-components";
+import { layoutRows, useSlotStyles } from "@elaraai/east-ui-components/internal";
 
 import { VisualAnswersProvider } from "../query/visual/answers.js";
 import { startingOf, type PageFilter, type StartingFilter } from "../query/visual/filters.js";
+import { useUnsavedChanges, type LibraryActions } from "../shared/library-frame.js";
 import { openCodec, useOpen } from "../shared/open.js";
 import { StudioConfigure } from "./configure.js";
 import { sourcesRead, useStudioFilterItems } from "./filter-rail.js";
@@ -116,15 +136,14 @@ import { clickFields } from "../query/visual/links.js";
 import { useLinking } from "./linking.js";
 import { PageClicksProvider } from "./page-clicks.js";
 import { PageFiltersProvider, forgetPageFilters } from "./page-filters.js";
+import { pageStanding, pageStatusItem } from "./page-status.js";
 import { useStartingFilters, type StartingFilterLabels, type StartingFiltersBatch } from "./starting-filters.js";
 import { visualName } from "./visual/values.js";
 import { useStudioPalette, visualCards, type PlacedCard } from "./palette.js";
 import { StudioPhoneBar } from "./phone.js";
-import { StudioPublishPreview } from "./publish.js";
+import { StudioPreview, StudioPublishPopover } from "./publish.js";
 import { StudioSaveTemplate } from "./save-template.js";
-import { studioEast } from "./studio-east.js";
-
-type Styles = Record<string, SystemStyleObject>;
+import { studioEast, type StudioEast } from "./studio-east.js";
 
 /** The renderer's payload, decoded. */
 type StudioBuilderValue = ValueTypeOf<typeof StudioBuilderComponent.schema>;
@@ -161,6 +180,8 @@ const CELL_TYPE = toEastTypeValue(StudioCellType);
 const CELL_DRAFT_TYPE = toEastTypeValue(EditingDraftFieldType(StudioCellType));
 const keyEqual = equalFor(StudioKeyType);
 const stringEqual = equalFor(StringType);
+const intEqual = equalFor(IntegerType);
+const throughEqual = equalFor(OptionType(StringType));
 const printKey = printFor(StudioKeyType);
 /** How the builder's own open page is kept, and one page told from another. */
 const OPEN_PAGE = openCodec(StudioKeyType);
@@ -177,6 +198,93 @@ const RANK_STATUS = SNAP_GRID_HOST_RANK + 10;
 /** The fold of Save as template, Preview and Publish into the ⋯ chip: one bundle, applied together. */
 const MORE_BUNDLE = "studio.more";
 
+/** A project's page, as the palette lists it — e3-ui's `palettePages`. */
+type PalettePage = ValueTypeOf<typeof PalettePageType>;
+/** A batch of the canvas's edits to a page's placements: what its Apply sends. */
+type CellsBatch = Parameters<StudioEast["save"]>[2];
+
+/**
+ * What a builder is over (east-workspace#1892): one entry of the pages
+ * record, the project's pages, and what it writes the record through — given
+ * by whoever reads the record, whole or by key.
+ */
+export interface StudioBuilderSource {
+    /** The page it shows. */
+    readonly open: StudioKey;
+    /** The page's entry, as it was last read; `undefined` while the record holds none under its key. */
+    readonly entry: Entry | undefined;
+    /** The project's pages, in key order — what the palette's Pages tab lists, and what a visual's click may open. */
+    readonly projectPages: readonly PalettePage[];
+    /** Whether the palette lists the project's pages: in a library's frame they are one Back away, and it lists none. */
+    readonly pagesTab: boolean;
+    /** Opens another page: the palette's Pages tab, and a click in the preview. */
+    readonly openAnother: (page: StudioKey) => void;
+    /** Another page's entry, where it is held: what a click that opens it in the preview starts its reader with. */
+    readonly entryOf: (page: StudioKey) => Entry | undefined;
+    /** The canvas's Apply: a batch of the page's placements, one patch through the record's patch write. */
+    readonly saveCells: (batch: CellsBatch) => ReturnType<StudioEast["save"]>;
+    /** The starting filters' Apply: a batch of them, one patch on them alone. */
+    readonly saveFilters: (batch: StartingFiltersBatch) => ReturnType<StudioEast["saveFilters"]>;
+    /**
+     * Publishes the page — one commit — and resolves to what refused it. It is handed the entry as the builder holds it
+     * once its drafts are applied: what a writer that reads the entry by key publishes from, since its own read lands
+     * after the Apply it follows.
+     */
+    readonly publish: (held: Entry) => Promise<ReturnType<StudioEast["publishRefusal"]>>;
+    /** Save as template: the names it knows the project holds, and the save under a name — one commit, resolving to what refused it. */
+    readonly template: {
+        readonly taken: Set<string>;
+        readonly save: (name: string) => Promise<ReturnType<StudioEast["nameWriteRefusal"]>>;
+    };
+    /** Why the record could not be read; `undefined` while it reads. */
+    readonly error: string | undefined;
+}
+
+/**
+ * A page's actions in a menu (east-workspace#1895) — Duplicate…, Delete… —
+ * as whoever holds the page gives them to the menu that shows them: a card's
+ * More, and a frame's toolbar's. The shape every library's entry gives its
+ * menu ({@link LibraryActions}).
+ */
+export type StudioPageActions = LibraryActions;
+
+/** A builder in a page library's frame (east-workspace#1893): the lead of its toolbar's row, and the page's actions. */
+export interface StudioBuilderInPlace {
+    /** Back to library, and the rule after it: the first of the toolbar's row. */
+    readonly back: readonly ToolbarItem[];
+    /** View · Edit, given the builder's unsaved changes, after the page's status; `undefined` where there is nothing to view — a template. */
+    readonly viewEdit: ((unsaved: number) => ToolbarItem) | undefined;
+    /** The page's actions: the toolbar's More then always stands at the row's end. */
+    readonly actions: StudioPageActions;
+}
+
+/** What a builder is given beside the page it is over: its payload's parts, but the record. */
+export type StudioBuilderParts = Pick<StudioBuilderValue, "components" | "sources" | "project" | "id" | "alerts">;
+
+/**
+ * Where a builder keeps a page's history — its placements' and its starting filters' drafts — under its storage key:
+ * what counts the page's unsaved changes while the builder is not drawn (east-workspace#1893).
+ *
+ * @param storageKey - The builder's storage key
+ * @param page - The page
+ * @returns The key its history is kept under
+ */
+export function builderHistoryKey(storageKey: string, page: StudioKey): string {
+    return `${storageKey}.history.${printKey(page)}`;
+}
+
+/** Props of {@link StudioBuilderView}. */
+export interface StudioBuilderViewProps {
+    /** What the surface lists, the project, the publish preview's words and the alerts record. */
+    value: StudioBuilderParts;
+    /** The page it is over, and what it writes through. */
+    source: StudioBuilderSource;
+    /** In a page library's frame: its toolbar's lead, and the page's actions. */
+    inPlace?: StudioBuilderInPlace | undefined;
+    /** The structural storage key. */
+    storageKey: string;
+}
+
 /** Props of {@link EastChakraStudioBuilder}. */
 export interface EastChakraStudioBuilderProps {
     /** The payload, decoded. */
@@ -186,25 +294,15 @@ export interface EastChakraStudioBuilderProps {
 }
 
 /**
- * Renders the builder — see the module docs.
+ * Renders `<Studio.Builder>`: the builder over the pages record read whole —
+ * the page its host gives it, else its own — see the module docs.
  *
  * @param props - The payload and its storage key
  * @returns The builder
  */
 export const EastChakraStudioBuilder = memo(function EastChakraStudioBuilder({ value, storageKey }: EastChakraStudioBuilderProps) {
-    const styles = useSlotRecipe({ key: "studioBuilder" })() as Styles;
-    const filterStyles = useSlotRecipe({ key: "studioFilters" })() as Styles;
-    const statusRecipe = useSlotRecipe({ key: "status" });
-    const m = useStudioMessages();
-    const words = useFormatters();
     const east = studioEast();
-    const { pages: handle, components, sources, project } = value;
-    const id = value.id.type === "some" ? value.id.value : undefined;
-    // Each listed source's name, by its key: what a visual's source is called.
-    const sourceNames = useMemo(() => east.sourceNames(sources), [east, sources]);
-    // Each listed component's name, by its key: what a placement of it is called in words.
-    const componentNames = useMemo(() => east.componentNames(components), [east, components]);
-    const keys = useMemo(() => builderKeys(id), [id]);
+    const { pages: handle, project } = value;
 
     // The record, read where the builder renders, and again when it moves.
     const read = useCallback(() => handle.read(), [handle]);
@@ -226,21 +324,79 @@ export const EastChakraStudioBuilder = memo(function EastChakraStudioBuilder({ v
         codec: OPEN_PAGE, storageKey: `${storageKey}.page`, given: value.page, first, stands,
         onOpen: value.onOpen.type === "some" ? value.onOpen.value : undefined,
     });
-    const openName = printKey(open);
     const entry: Entry | undefined = pages === undefined ? undefined : entryOf(pages, open);
+    const projectPages = useMemo(() => (pages === undefined ? [] : east.palettePages(pages, project)), [east, pages, project]);
+    // The names the open page's project holds: a template saved under one is refused before its write.
+    const taken = useMemo(() => {
+        const names = new Set<string>();
+        if (pages !== undefined) {
+            for (const [key] of pages) {
+                if (stringEqual(key.project, open.project)) names.add(key.page);
+            }
+        }
+        return names;
+    }, [pages, open.project]);
+    const error = result.ok ? undefined : result.error instanceof Error ? result.error.message : String(result.error);
+    const source = useMemo((): StudioBuilderSource => ({
+        open, entry, projectPages, pagesTab: true, openAnother,
+        entryOf: (page) => (pages === undefined ? undefined : entryOf(pages, page)),
+        // Each Apply: the batch, one patch on the page through the record's patch write.
+        saveCells: (batch) => east.save(handle, open, batch),
+        saveFilters: (batch) => east.saveFilters(handle, open, batch),
+        // The publish, from the record as it stands when it commits — what an Apply just before it left.
+        publish: async () => {
+            const now = handle.read();
+            const outcome = await handle.commit.patch("", east.publish(now, open));
+            return east.publishRefusal(outcome);
+        },
+        template: {
+            taken,
+            // The open page, as last saved, as a template under a name — one commit.
+            save: async (name) => {
+                const now = handle.read();
+                const outcome = await handle.commit.patch("", east.saveTemplate(now, open, { project: open.project, page: name }, name));
+                return east.nameWriteRefusal(outcome, name);
+            },
+        },
+        error,
+    }), [open, entry, projectPages, openAnother, pages, east, handle, taken, error]);
+    return <StudioBuilderView value={value} source={source} storageKey={storageKey} />;
+});
 
-    // The selection, the Apply the preview asks of the canvas, the placements
-    // the canvas draws, and whether the preview shows — the builder's own.
+/**
+ * Renders the builder over one entry of the pages record — see the module
+ * docs.
+ *
+ * @param props - What the surface lists, the page it is over and what it writes through, its frame's lead where a library shows it, and its storage key
+ * @returns The builder
+ */
+export function StudioBuilderView({ value, source, inPlace, storageKey }: StudioBuilderViewProps) {
+    const styles = useSlotStyles("studioBuilder");
+    const filterStyles = useSlotStyles("studioFilters");
+    const m = useStudioMessages();
+    const words = useFormatters();
+    const east = studioEast();
+    const { components, sources, project } = value;
+    const { open, entry, openAnother } = source;
+    const id = value.id.type === "some" ? value.id.value : undefined;
+    // Each listed source's name, by its key: what a visual's source is called.
+    const sourceNames = useMemo(() => east.sourceNames(sources), [east, sources]);
+    // Each listed component's name, by its key: what a placement of it is called in words.
+    const componentNames = useMemo(() => east.componentNames(components), [east, components]);
+    const keys = useMemo(() => builderKeys(id), [id]);
+    const openName = printKey(open);
+
+    // The selection, the Apply a publish asks of the canvas, the placements
+    // the canvas draws, and whether Preview or the Publish… popover shows.
     const [ui, setUi] = useState<UiState>(NOTHING_SELECTED);
     const [applying, setApplying] = useState<ApplyState>(variant("idle", null));
     const [drafted, setDrafted] = useState<{ page: string; cells: readonly Cell[] } | undefined>(undefined);
     const [previewing, setPreviewing] = useState(false);
+    const [publishing, setPublishing] = useState(false);
     // A phone's frame: the builder's own width, what is being placed, and its panes' views.
     const widthRef = useRef<HTMLDivElement | null>(null);
     const width = useContainerWidth(widthRef);
     const phone = width > 0 && width <= NARROW_FRAME;
-    // What the preview shows with the page — the page alone, or what changed — as Preview or Publish opened it.
-    const [previewTab, setPreviewTab] = useState<"page" | "changes">("page");
     const [placing, setPlacing] = useState<SnapGridPlacing | undefined>(undefined);
     const [collapsed, setCollapsed] = useState({ start: false, end: false });
     // The inspector's open tab: Configure, what the placement holds, or Layout (#1672).
@@ -256,6 +412,7 @@ export const EastChakraStudioBuilder = memo(function EastChakraStudioBuilder({ v
         shown.current = openName;
         setUi(NOTHING_SELECTED);
         setPlacing(undefined);
+        setPublishing(false);
         if (phone) setCollapsed((was) => (was.start ? was : { ...was, start: true }));
     }, [openName, phone]);
 
@@ -271,12 +428,13 @@ export const EastChakraStudioBuilder = memo(function EastChakraStudioBuilder({ v
     // What every reader of the page starts with, as its draft saved them, and as the builder draws them: one history over
     // them and the canvas's placements, kept per page — each edit of either one step of it, and Save each one's own patch.
     const savedFilters = useMemo((): readonly StartingFilter[] => (entry === undefined ? [] : entry.draft.filters), [entry]);
-    const history = useKeptHistory<SnapGridEntryRef>(`${storageKey}.history.${openName}`);
+    const history = useKeptHistory<SnapGridEntryRef>(builderHistoryKey(storageKey, open));
     const startingLabels = useMemo((): StartingFilterLabels => ({
         add: m.addStartingFilter(), change: m.changeStartingFilter(), remove: m.removeStartingFilter(), clear: m.clearStartingFilters(),
     }), [m]);
     // Their Apply: the batch, one patch on the open page's filters alone through the record's patch write.
-    const applyFilters = useCallback((batch: StartingFiltersBatch) => east.saveFilters(handle, open, batch), [east, handle, open]);
+    const saveFilters = source.saveFilters;
+    const applyFilters = useCallback((batch: StartingFiltersBatch) => saveFilters(batch), [saveFilters]);
     // An edit of what every reader starts with starts this browser's reading of the page afresh: the reader's filters it
     // holds of the page — what the Preview, as the published page, narrows by — are forgotten, so the Preview shows them.
     const readersAfresh = useCallback(() => forgetPageFilters(open), [open]);
@@ -286,6 +444,8 @@ export const EastChakraStudioBuilder = memo(function EastChakraStudioBuilder({ v
     const joined = useMemo((): SnapGridJoined => ({
         history, sessions: [{ key: starting.key, session: starting.session, name: m.startingFilters() }],
     }), [history, starting.key, starting.session, m]);
+    // The changes that wait unsaved — the placements' and the starting filters' — which Edit counts in a library's frame.
+    const unsaved = useUnsavedChanges(history);
     // Their rail over the canvas's grid, captioned, over the sources the page's visuals read; none for a page whose visuals
     // read no source the surface can filter.
     const readSources = useMemo(() => sourcesRead(cells), [cells]);
@@ -296,20 +456,23 @@ export const EastChakraStudioBuilder = memo(function EastChakraStudioBuilder({ v
             <Box css={filterStyles.bar}><Toolbar items={startingItems} /></Box>
         </Box>
     );
-    // The preview, on its tab: the page as this browser's reader of it sees it.
-    const showPreview = useCallback((tab: "page" | "changes") => {
-        setPreviewTab(tab);
+    // Open the in-place preview: the page as this browser's reader of it sees it.
+    const showPreview = useCallback(() => {
+        setPublishing(false);
         setPreviewing(true);
     }, []);
     // What a reader of a page starts with in the preview: the open page's starting filters as drafted, another's as saved.
+    const entryAt = source.entryOf;
     const previewStartsWith = useCallback((page: StudioKey): readonly PageFilter[] => {
         if (keyEqual(page, open)) return startingOf(starting.drafted);
-        const found = pages === undefined ? undefined : entryOf(pages, page);
+        const found = entryAt(page);
         return found === undefined ? [] : startingOf(found.draft.filters);
-    }, [open, starting.drafted, pages]);
+    }, [open, starting.drafted, entryAt]);
     // The placements the canvas draws, as a dropped visual reads them for its source.
     const cellsRef = useRef(cells);
-    cellsRef.current = cells;
+    useLayoutEffect(() => {
+        cellsRef.current = cells;
+    }, [cells]);
     // The palette's visuals: each kind's, while a source is listed for them to read, and the text block (BLD-1).
     const listedComponents = useMemo(() => components.filter((c) => !c.deprecated), [components]);
     const visuals = useMemo(() => visualCards(studioEditors, sources.length, listedComponents, m.textCard()), [sources.length, listedComponents, m]);
@@ -356,7 +519,7 @@ export const EastChakraStudioBuilder = memo(function EastChakraStudioBuilder({ v
         if (leader === undefined || from === undefined || chart === undefined || chart.kind === undefined) return;
         const content = Studio.visual.of(leader.source, east.emptyView(chart.kind), { follow: { leader: leaderKey, from, to: from, empty: variant("all", null) } });
         // Its key and its row are the canvas's to set: a fresh key from this one, in the new row.
-        const entry = encodeCell({ key: "linked", row: "", span: chart.span, height: none, align: variant("top", null), title: none, content });
+        const entry = encodeCell({ key: "linked", row: "", through: none, span: chart.span, height: none, align: variant("top", null), title: none, content });
         ask([
             ...(leader.click.type === "select" ? [] : [visualRequest(leaderKey, { ...leader, click: variant("select", null) })]),
             { key: leaderKey, change: variant("add", entry) },
@@ -371,6 +534,7 @@ export const EastChakraStudioBuilder = memo(function EastChakraStudioBuilder({ v
         return {
             key: cell.key,
             row: cell.row,
+            through: cell.through,
             span: cell.span,
             height: cell.height,
             minHeight: none,
@@ -385,6 +549,7 @@ export const EastChakraStudioBuilder = memo(function EastChakraStudioBuilder({ v
         };
     }, [tileOf]);
     const snapshot = useMemo(() => encodeCells([...saved]), [saved]);
+    const saveCells = source.saveCells;
     const editing = useMemo((): SnapGridEditorEditing => ({
         sourceId: `studio.page:${openName}`,
         entryType: CELL_TYPE,
@@ -399,16 +564,16 @@ export const EastChakraStudioBuilder = memo(function EastChakraStudioBuilder({ v
         },
         onPatch: none,
         // Apply: the batch, one patch on the page through the record's patch write.
-        onApply: some(variant("async", (bytes: Uint8Array) => east.save(handle, open, decodeBatch(bytes)))),
+        onApply: some(variant("async", (bytes: Uint8Array) => saveCells(decodeBatch(bytes)))),
         // A page's Save is the builder's own, over one entry of the pages record: it has no draft form.
         toDraft: none,
-        fields: { key: "key", row: "row", span: "span", height: some("height"), align: some("align") },
+        fields: { key: "key", row: "row", through: some("through"), span: "span", height: some("height"), align: some("align") },
         derive: (bytes: Uint8Array) => decodeCells(bytes).map(cellView),
         // A card dropped from the palette: a component's placement at its span; a visual's at its kind's, empty, over the
         // source the page's visuals read most (BLD-2); a text block's at the full width. The canvas fits the span to the row.
         create: some((card: { library: string; key: string }, at: { key: string; row: string }) => {
             const placement = (span: bigint, content: Content) => encodeCell({
-                key: at.key, row: at.row, span, height: none, align: variant("top", null), title: none, content,
+                key: at.key, row: at.row, through: none, span, height: none, align: variant("top", null), title: none, content,
             });
             const component = components.find((c) => c.key === card.key);
             if (component !== undefined) return placement(component.span, variant("component", component.key));
@@ -425,7 +590,7 @@ export const EastChakraStudioBuilder = memo(function EastChakraStudioBuilder({ v
             setDrafted({ page: openName, cells: decodeCells(bytes) });
             return null;
         }),
-    }), [openName, snapshot, saved, east, handle, open, cellView, components, visuals, sources, m]);
+    }), [openName, snapshot, saved, east, saveCells, cellView, components, visuals, sources, m]);
     const uiBind = useMemo(() => ({
         read: () => ui,
         write: (next: UiState) => {
@@ -512,74 +677,92 @@ export const EastChakraStudioBuilder = memo(function EastChakraStudioBuilder({ v
         );
     }, [listedByKey, sourceNames, storageKey, editPlacement, linking]);
 
-    // ── The toolbar: the page's status, Save as template, Preview and Publish ──
-    const status = entry === undefined ? undefined
-        : entry.kind.type === "template" ? { label: m.statusTemplate(), tone: "neutral" as const, ring: false }
-            : entry.live.type === "none" ? { label: m.statusDraft(), tone: "neutral" as const, ring: true }
-                : east.changes(entry.live.value.page, entry.draft, sourceNames, componentNames).length === 0
-                    ? { label: m.statusLive(), tone: "success" as const, ring: false }
-                    : { label: m.statusLiveEdited(), tone: "warning" as const, ring: false };
-    const statusStyles = status === undefined ? undefined : statusRecipe({ status: status.tone, size: "md", ring: status.ring }) as Styles;
-    const taken = useMemo(() => {
-        const names = new Set<string>();
-        if (pages !== undefined) {
-            for (const [key] of pages) {
-                if (key.project === open.project) names.add(key.page);
-            }
-        }
-        return names;
-    }, [pages, open.project]);
+    // ── The publish summary & payload (shared by Publish… popover and Preview) ──
+    const summary = useMemo(() => (entry === undefined ? undefined
+        // A template is not published: it is given no published version, whatever its entry holds.
+        : east.publishSummary(components, sourceNames, entry.kind.type === "template" ? none : entry.live,
+            { title, cells: [...cells], filters: [...starting.drafted] }, { title, cells: [...saved], filters: [...savedFilters] },
+            entry.kind.type === "template")),
+    [east, components, sourceNames, entry, title, cells, saved, starting.drafted, savedFilters]);
+    const publish = source.publish;
+    const preview = useMemo(() => (summary === undefined ? undefined : {
+        project: open.project,
+        title,
+        summary,
+        apply: applying,
+        // The canvas applies its drafts, and answers under the id.
+        onApply: (ask: string) => { setApplying(variant("asked", ask)); return null; },
+        // The publish — one commit — of the page as the builder holds it once an Apply just before it has landed: its
+        // entry, its draft the placements and the starting filters the canvas draws.
+        onPublish: () => (entry === undefined ? Promise.resolve(east.publishRefusal(variant("invalid", { message: m.noPageOpen() })))
+            : publish({ ...entry, draft: { title, cells: [...cells], filters: [...starting.drafted] } })),
+        onExit: some(() => { setPreviewing(false); return null; }),
+    }), [summary, open, title, applying, publish, entry, cells, starting.drafted, east, m]);
+
+    // ── The toolbar: the page's status, Save as template, Preview and Publish… ──
+    const status = useMemo(() => (entry === undefined ? undefined : pageStanding(entry, east, sourceNames, componentNames, m)),
+        [entry, east, sourceNames, componentNames, m]);
+    const template = source.template;
     const saveTemplate = useMemo(() => ({
         title,
         enabled: entry !== undefined && entry.kind.type === "page",
-        taken,
+        taken: template.taken,
         // The open page, as last saved, as a template under a name — one commit.
-        onSave: async (name: string) => {
-            const now = handle.read();
-            const patch = east.saveTemplate(now, open, { project: open.project, page: name }, name);
-            const outcome = await handle.commit.patch("", patch);
-            return east.nameWriteRefusal(outcome, name);
-        },
-    }), [title, entry, taken, handle, east, open]);
+        onSave: template.save,
+    }), [title, entry, template]);
     // Folded, the three are one ⋯ chip: its menu holds them, and Save as
-    // template… opens their popover from the chip, which holds its item open.
-    const more = (
-        <StudioSaveTemplate value={saveTemplate} open={naming} onOpenChange={setNaming} anchor={
+    // template… and Publish… hang their popovers from the chip ONLY while
+    // folded (unfolded, each button owns its own popover). In a library's
+    // frame the chip always stands, holding the page's actions: folded, the
+    // three stand over them, after a rule.
+    const actions = inPlace?.actions;
+    const canvasPublishing = !previewing && publishing;
+    const publishButton = <ChakraButton variant="outline" size="sm" data-studio-open-publish="">{m.publishItem()}</ChakraButton>;
+    const more = (folded: boolean) => {
+        const chip = (
             <ChipMenu label={m.more()} icon={faEllipsis} data="data-studio-more" onSelect={(picked) => {
                 if (picked === "save-template") setNaming(true);
-                else if (picked === "preview" || picked === "publish") showPreview(picked === "publish" ? "changes" : "page");
+                else if (picked === "preview") showPreview();
+                else if (picked === "publish") setPublishing(true);
+                else actions?.onSelect(picked);
             }}>
-                <ChakraMenu.Item value="save-template" disabled={!saveTemplate.enabled}
-                    {...(saveTemplate.enabled ? {} : { title: m.templateOpen() })}>{m.saveAsTemplateItem()}</ChakraMenu.Item>
-                <ChakraMenu.Item value="preview">{m.preview()}</ChakraMenu.Item>
-                <ChakraMenu.Item value="publish">{m.publish()}</ChakraMenu.Item>
+                {folded && (
+                    <>
+                        <ChakraMenu.Item value="save-template" disabled={!saveTemplate.enabled}
+                            {...(saveTemplate.enabled ? {} : { title: m.templateOpen() })}>{m.saveAsTemplateItem()}</ChakraMenu.Item>
+                        <ChakraMenu.Item value="preview">{m.preview()}</ChakraMenu.Item>
+                        <ChakraMenu.Item value="publish">{m.publishItem()}</ChakraMenu.Item>
+                    </>
+                )}
+                {folded && actions !== undefined && <ChakraMenu.Separator />}
+                {actions?.items}
             </ChipMenu>
-        } />
-    );
+        );
+        const hung = actions === undefined ? chip : actions.hang(chip);
+        if (!folded) return hung;
+        const withTemplate = <StudioSaveTemplate value={saveTemplate} open={naming} onOpenChange={setNaming} anchor={hung} />;
+        return preview === undefined ? withTemplate : <StudioPublishPopover value={preview} open={canvasPublishing} onOpenChange={setPublishing} anchor={withTemplate} />;
+    };
     // No filter rail in the toolbar: a reader's filters are the Preview's, over the page, and the page's starting filters
     // stand on their own rail over the canvas's grid (ruled 19 November 2026).
+    // In a library's frame the row leads with Back to library, then the page's status and View · Edit.
+    const back = inPlace?.back;
+    const viewEdit = inPlace?.viewEdit?.(unsaved);
+    const lead = useMemo(
+        (): ReadonlyArray<ToolbarItem | false | undefined> => [...(back ?? []), status !== undefined && pageStatusItem(status, RANK_STATUS), viewEdit],
+        [back, status, viewEdit],
+    );
     const toolbar = phone ? {
+        start: [...(back ?? []), viewEdit],
         end: [{
             key: "studio.phone", forms: [null], phone: {
                 grow: true,
                 form: <StudioPhoneBar status={status} saveTemplate={saveTemplate} project={open.project}
-                    onPreview={() => showPreview("page")} onPublish={() => showPreview("changes")} />,
+                    onPreview={showPreview} publish={preview} publishing={canvasPublishing} onPublishingChange={setPublishing} />,
             },
         } satisfies ToolbarItem],
     } : {
-        start: [status !== undefined && statusStyles !== undefined && {
-            key: "status",
-            side: "start",
-            version: status.label,
-            rank: RANK_STATUS,
-            forms: [
-                <ChakraHStack css={statusStyles.root} data-studio-status={status.tone}>
-                    <Box as="span" css={statusStyles.indicator} />
-                    <Box css={statusStyles.label}>{status.label}</Box>
-                </ChakraHStack>,
-                null,
-            ],
-        } satisfies ToolbarItem],
+        start: lead,
         end: [
             {
                 key: "save-template", side: "end", rank: RANK_MORE, bundle: MORE_BUNDLE,
@@ -588,20 +771,26 @@ export const EastChakraStudioBuilder = memo(function EastChakraStudioBuilder({ v
             // As tall as every control in the row (`sm`, 28px, ruled 23 Oct 2026).
             {
                 key: "preview", side: "end", rank: RANK_MORE, bundle: MORE_BUNDLE,
-                forms: [<ChakraButton variant="outline" size="sm" data-studio-preview="" onClick={() => showPreview("page")}>{m.preview()}</ChakraButton>, null],
+                forms: [<ChakraButton variant="outline" size="sm" data-studio-preview="" onClick={showPreview}>{m.preview()}</ChakraButton>, null],
             } satisfies ToolbarItem,
             {
-                key: "publish", side: "end", rank: RANK_MORE, bundle: MORE_BUNDLE,
-                forms: [<ChakraButton variant="outline" size="sm" data-studio-open-publish="" onClick={() => showPreview("changes")}>{m.publish()}</ChakraButton>, null],
+                key: "publish", side: "end", rank: RANK_MORE, bundle: MORE_BUNDLE, held: canvasPublishing,
+                forms: [
+                    preview === undefined ? publishButton : <StudioPublishPopover value={preview} open={canvasPublishing} onOpenChange={setPublishing} trigger={publishButton} />,
+                    null,
+                ],
             } satisfies ToolbarItem,
-            { key: "more", side: "end", rank: RANK_MORE, bundle: MORE_BUNDLE, held: naming, forms: [null, more] } satisfies ToolbarItem,
+            {
+                key: "more", side: "end", rank: RANK_MORE, bundle: MORE_BUNDLE, held: naming || canvasPublishing || actions?.open === true,
+                forms: [actions === undefined ? null : more(false), more(true)],
+            } satisfies ToolbarItem,
         ],
     };
 
     // ── The palette, before the canvas ───────────────────────────────────
     const listed = listedComponents;
     const cards = useMemo(() => east.paletteCards(listed, [...cells], phone ? none : ui.selected), [east, listed, cells, ui.selected, phone]);
-    const projectPages = useMemo(() => (pages === undefined ? [] : east.palettePages(pages, project)), [east, pages, project]);
+    const projectPages = source.projectPages;
     // A card's click selects its component's first placement on the page.
     const selectFirst = useCallback((component: string) => {
         const placement = cells.find((c) => c.content.type === "component" && c.content.value === component);
@@ -629,7 +818,7 @@ export const EastChakraStudioBuilder = memo(function EastChakraStudioBuilder({ v
     }), [phone, onPage, keys.components]);
     const paletteIds = useMemo(() => ({ components: keys.components, pages: keys.pages }), [keys.components, keys.pages]);
     const palette = useStudioPalette({
-        visuals, components: listed, cards, pages: projectPages, open: stringEqual(open.project, project) ? open.page : "", ids: paletteIds,
+        visuals, components: listed, cards, pages: projectPages, pagesTab: source.pagesTab, open: stringEqual(open.project, project) ? open.page : "", ids: paletteIds,
         onSelect: selectFirst, onOpen: openPage, storageKey, phone: palettePhone,
     });
 
@@ -662,15 +851,30 @@ export const EastChakraStudioBuilder = memo(function EastChakraStudioBuilder({ v
         if (!phone) return undefined;
         const rowKeys = [...new Set(cells.map((c) => c.row))];
         const key = selected?.key;
-        const cell = cells.find((c) => c.key === key);
+        const cell = key === undefined ? undefined : cells.find((c) => stringEqual(c.key, key));
         let first = 1;
-        for (const c of cells) {
-            if (c.key === key) break;
-            if (c.row === cell?.row) first += Number(c.span);
+        if (cell !== undefined) {
+            const layout = layoutRows(cells.map((c) => ({
+                key: c.key, row: c.row, span: Number(c.span), through: c.through.type === "some" ? c.through.value : undefined,
+            })));
+            const rowIndex = rowKeys.indexOf(cell.row);
+            const runIndex = rowIndex >= 0 ? layout.runOf[rowIndex] : undefined;
+            const place = runIndex === undefined ? undefined : layout.runs[runIndex]?.places.get(cell.key);
+            if (place !== undefined) {
+                first = place.column;
+            } else {
+                for (const c of cells) {
+                    if (stringEqual(c.key, cell.key)) break;
+                    if (stringEqual(c.row, cell.row)) first += Number(c.span);
+                }
+            }
         }
-        const was = saved.find((c) => c.key === key);
+        const was = key === undefined ? undefined : saved.find((c) => stringEqual(c.key, key));
         return {
-            rows: rowKeys.length, first, dirty: was !== undefined && cell !== undefined && was.span !== cell.span,
+            rows: rowKeys.length,
+            first,
+            dirty: was !== undefined && cell !== undefined && !intEqual(was.span, cell.span),
+            dirtyReach: was !== undefined && cell !== undefined && !throughEqual(was.through, cell.through),
             onMove: (moved: string) => {
                 setPlacing({ kind: "move", key: moved });
                 setCollapsed((c) => ({ ...c, end: true }));
@@ -718,39 +922,7 @@ export const EastChakraStudioBuilder = memo(function EastChakraStudioBuilder({ v
         if (!next && phone) setPlacing(undefined);
     };
 
-    // ── The publish preview, in the canvas's place ───────────────────────
-    // The layout that publishes, its drafts in place, against the page as saved — its placements and its starting filters.
-    const summary = useMemo(() => (entry === undefined ? undefined
-        // A template is not published: it is given no published version, whatever its entry holds.
-        : east.publishSummary(components, sourceNames, entry.kind.type === "template" ? none : entry.live,
-            { title, cells: [...cells], filters: [...starting.drafted] }, { title, cells: [...saved], filters: [...savedFilters] },
-            entry.kind.type === "template")),
-    [east, components, sourceNames, entry, title, cells, saved, starting.drafted, savedFilters]);
-    const preview = useMemo(() => (summary === undefined ? undefined : {
-        project: open.project,
-        title,
-        summary,
-        env: value.env,
-        audience: value.audience,
-        rollout: value.rollout,
-        apply: applying,
-        // The canvas applies its drafts, and answers under the id.
-        onApply: (ask: string) => { setApplying(variant("asked", ask)); return null; },
-        // The publish, from the record as it stands when it commits — what an
-        // Apply just before it left.
-        onPublish: async () => {
-            const now = handle.read();
-            const patch = east.publish(now, open);
-            const outcome = await handle.commit.patch("", patch);
-            return east.publishRefusal(outcome);
-        },
-        onExit: some(() => { setPreviewing(false); return null; }),
-    }), [summary, open, title, value.env, value.audience, value.rollout, applying, handle, east]);
-
-    if (!result.ok) {
-        const message = result.error instanceof Error ? result.error.message : String(result.error);
-        return <BannerView status="error" title={message} />;
-    }
+    if (source.error !== undefined) return <BannerView status="error" title={source.error} />;
     if (entry === undefined) {
         return (
             <EmptyStateView icon={{ prefix: "fas", name: "file-circle-question" }}
@@ -774,6 +946,7 @@ export const EastChakraStudioBuilder = memo(function EastChakraStudioBuilder({ v
                     <SnapGridEditor
                         value={canvas}
                         storageKey={`${storageKey}.canvas`}
+                        fillLastRow
                         toolbar={toolbar}
                         joined={joined}
                         head={startingRail}
@@ -793,25 +966,27 @@ export const EastChakraStudioBuilder = memo(function EastChakraStudioBuilder({ v
                 </Box>
                 </PageClicksProvider>
                 </PageFiltersProvider>
-                {/* The preview runs the page as its readers see it (BLD-4): its clicks select, filter and open — a page
-                    a click opens is the builder's to show, as its Pages tab opens one — each page starting on its
-                    starting filters. */}
+                {/* The in-place preview runs the page as its readers see it (BLD-4) inside the same light BuilderFrame:
+                    its clicks select, filter and open — a page a click opens is the builder's to show, as its Pages tab
+                    opens one — each page starting on its starting filters. */}
                 {previewing && preview !== undefined && (
-                    <StudioPublishPreview value={preview} tab={previewTab} onTab={setPreviewTab}
-                        page={<StudioLayout cells={cells} components={components} sources={sources} page={open} storageKey={`${storageKey}.preview`} onOpen={openAnother}
-                            startsWith={previewStartsWith} alerts={alerts === undefined ? undefined : { handle: alerts }} />}
-                        phone={!phone ? undefined : {
-                            width,
-                            tiles: cells.map((cell) => ({
-                                key: cell.key, row: cell.row, span: Number(cell.span),
-                                name: cell.title.type === "some" ? cell.title.value : tileOf(cell.content)?.name ?? east.contentWords(cell.content, sourceNames, componentNames),
-                            })),
-                        }} />
+                    <Box css={styles.canvas} data-studio-publish="">
+                        <StudioPreview value={preview} storageKey={storageKey} lead={lead} actions={actions}
+                            page={<StudioLayout cells={cells} components={components} sources={sources} page={open} storageKey={`${storageKey}.preview`} onOpen={openAnother}
+                                startsWith={previewStartsWith} alerts={alerts === undefined ? undefined : { handle: alerts }} />}
+                            phone={!phone ? undefined : {
+                                width,
+                                tiles: cells.map((cell) => ({
+                                    key: cell.key, row: cell.row, through: cell.through.type === "some" ? cell.through.value : undefined, span: Number(cell.span),
+                                    name: cell.title.type === "some" ? cell.title.value : tileOf(cell.content)?.name ?? east.contentWords(cell.content, sourceNames, componentNames),
+                                })),
+                            }} />
+                    </Box>
                 )}
                 </StudioAlertsProvider>
             </VisualAnswersProvider>
         </Box>
     );
-});
+}
 
 implementUIComponent(StudioBuilderComponent, EastChakraStudioBuilder);

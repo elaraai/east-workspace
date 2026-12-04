@@ -85,7 +85,7 @@ const TOGGLE_MOTION = {
 
 export const builderFrameSlotRecipe = defineSlotRecipe({
     className: "elara-builder-frame",
-    slots: ["root", "toolbar", "banners", "body", "pane", "sheet", "probe", "main", "scrim", "footer", "loading", "loadingBar", "loadingBody", "loadingRow", "loadingLine", "loadingCell", "loadingFooter",
+    slots: ["root", "toolbar", "banners", "body", "pane", "sheet", "probe", "main", "mainLayer", "scrim", "footer", "loading", "loadingBar", "loadingBody", "loadingRow", "loadingLine", "loadingCell", "loadingFooter",
         "sessionRow", "paneStrip", "paneTab", "paneTabIcon", "paneTabLabel", "paneTabMeta", "paneTabMark", "drawer", "bottomPanel", "sessionBand", "overlay"],
     base: {
         loading: { position: "absolute", inset: 0, display: "flex", flexDirection: "column", background: "bg.surface", overflow: "hidden" },
@@ -204,6 +204,16 @@ export const builderFrameSlotRecipe = defineSlotRecipe({
             flexDirection: "column",
             minWidth: "0",
             minHeight: "0",
+            overflow: "hidden",
+        },
+        /* Floating hints originating in main (such as chart tooltips): above main's sticky headers,
+         * under main's scrim (`overlay`) and inside main's stacking context — so they never paint
+         * over overlay drawers, pinned panes, phone drawers, the toolbar or body-level popovers. */
+        mainLayer: {
+            position: "absolute",
+            inset: "0",
+            zIndex: "banner",
+            pointerEvents: "none",
             overflow: "hidden",
         },
         scrim: {

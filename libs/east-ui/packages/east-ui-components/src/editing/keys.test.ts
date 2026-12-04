@@ -14,7 +14,7 @@
 
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { DateTimeType, IntegerType, StringType, StructType, parseFor, printFor } from "@elaraai/east";
-import { drawnFromKeys, madeFromKeys, nextIntegerKeys, onceKeys, pastKeys, placeholderKeys, randomKeys, type KnownKeys } from "./keys.js";
+import { drawnFromKeys, madeFromKeys, nextIntegerKeys, onceKeys, pastKeys, placeholderKeys, randomKeys, randomUuid, type KnownKeys } from "./keys.js";
 
 /** The keys taken, by their ids. */
 const known = (...ids: string[]): KnownKeys => {
@@ -38,6 +38,8 @@ describe("a key made up at random", () => {
     test("is a version 4 UUID on a page with no `crypto.randomUUID`, one served over plain HTTP", () => {
         vi.stubGlobal("crypto", { getRandomValues: (bytes: Uint8Array) => { bytes.fill(0xff); return bytes; } });
         expect(randomKeys().make(known(), undefined, undefined)).toBe("ffffffff-ffff-4fff-bfff-ffffffffffff");
+        vi.stubGlobal("crypto", { randomUUID: undefined, getRandomValues: (bytes: Uint8Array) => { bytes.fill(0xff); return bytes; } });
+        expect(randomUuid()).toBe("ffffffff-ffff-4fff-bfff-ffffffffffff");
     });
 });
 

@@ -160,20 +160,23 @@ export function usePageClicks(): PageClicks | undefined {
  *
  * @param placement - The tile's placement's key; `undefined` for a tile outside a layout
  * @param visual - The visual
+ * @param read - Its source, as the printer reads it: how a group's condition reads its field — a closed set of names by
+ *   its case's name (#1874); `undefined` for one the surface does not list
  * @returns The clicks: none where clicks do not run, the visual's click is `none`, or it opens a page no one is told of
  */
-export function useTileClicks(placement: string | undefined, visual: Visual): VisualClicks {
+export function useTileClicks(placement: string | undefined, visual: Visual, read: PrintSource | undefined): VisualClicks {
     const clicks = usePageClicks();
     const filters = usePageFilters();
     const selection = (placement === undefined ? undefined : clicks?.selections.get(placement)) ?? NO_SELECTION;
     // The groups the filter its click made holds: what a visual whose click filters marks, never narrowing to them (#1673).
     const marks = useMemo(() => (visual.click.type !== "filter" || placement === undefined || filters === undefined ? NO_MARKS
         : markedBy(filters.filters, visual.source, placement)), [visual.click.type, visual.source, placement, filters]);
+    const row = read?.row;
     return useMemo((): VisualClicks => {
         const selected = (groups: readonly ClickedGroup[]) => {
             const clicked = clickedOf(groups);
             if (clicked === undefined) return false;
-            return visual.click.type === "select" ? isSelected(selection, clicked) : isMarked(marks, clicked);
+            return visual.click.type === "select" ? isSelected(selection, clicked) : isMarked(marks, clicked, row);
         };
         const runs = clicks !== undefined && filters !== undefined && placement !== undefined && clicks.live
             && visual.click.type !== "none" && (visual.click.type !== "open" || clicks.open !== undefined);
@@ -183,7 +186,7 @@ export function useTileClicks(placement: string | undefined, visual: Visual): Vi
             onClick: (groups, add) => {
                 const clicked = clickedOf(groups);
                 if (clicked === undefined) return;
-                const done = clickDone(visual.click, visual.source, clicked, { placement, selection, filters: filters.filters }, add);
+                const done = clickDone(visual.click, visual.source, clicked, { placement, selection, filters: filters.filters }, add, row);
                 if (done === undefined) return;
                 switch (done.type) {
                     case "select": clicks.select(placement, done.selection); break;
@@ -192,20 +195,23 @@ export function useTileClicks(placement: string | undefined, visual: Visual): Vi
                 }
             },
         };
-    }, [clicks, filters, placement, visual.click, visual.source, selection, marks]);
+    }, [clicks, filters, placement, visual.click, visual.source, selection, marks, row]);
 }
 
 /**
  * What a tile's visual reads of the visual it follows (LNK-4, LNK-5).
  *
  * @param visual - The visual
+ * @param read - Its source, as the printer reads it: how the condition it carries reads its field — a closed set of names
+ *   by its case's name (#1874); `undefined` for one the surface does not list
  * @returns What it reads of its leader ({@link Following}); `undefined` for a visual that follows none, or outside a page
  */
-export function useFollowing(visual: Visual): Following | undefined {
+export function useFollowing(visual: Visual, read: PrintSource | undefined): Following | undefined {
     const clicks = usePageClicks();
     const follow = visual.follow.type === "some" ? visual.follow.value : undefined;
-    return useMemo(() => (follow === undefined || clicks === undefined ? undefined : followingOf(follow, clicks.cells, clicks.selections)),
-        [follow, clicks]);
+    const row = read?.row;
+    return useMemo(() => (follow === undefined || clicks === undefined ? undefined : followingOf(follow, clicks.cells, clicks.selections, row)),
+        [follow, clicks, row]);
 }
 
 /**
@@ -222,7 +228,7 @@ export function useFollowing(visual: Visual): Following | undefined {
  */
 export function useTileState(visual: Visual, read: PrintSource | undefined, placement: string | undefined): PrintState {
     const state = usePageState(visual.source, read, placement);
-    const following = useFollowing(visual);
+    const following = useFollowing(visual, read);
     // The condition by its value: a selection made elsewhere on the page leaves this visual's programs as they are.
     const held = useRef<JqNode | undefined>(undefined);
     const next = following?.kind === "selected" ? following.condition : undefined;

@@ -35,7 +35,8 @@
  * - **Summaries** (`useQuerySummaries`): #934's summary programs, run the same
  *   way, kept by prefix and the hashes of what they read.
  * - **Recent runs** (`useRecentQueries`): this viewer's last ten, kept in the
- *   browser under the builder's key.
+ *   browser under the builder's key, each remembering whether it was a run of
+ *   a saved query — what a deleted query's runs are forgotten by.
  *
  * @packageDocumentation
  */
@@ -43,7 +44,7 @@
 import { createContext, createElement, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
 import { QueryClientContext } from "@tanstack/react-query";
 import {
-    ArrayType, SummaryType, decodeBeast2, equalFor, isValueOf, parseFor, printFor, variant,
+    ArrayType, BooleanType, StringType, StructType, SummaryType, decodeBeast2, equalFor, isValueOf, parseFor, printFor, variant,
     type ValueTypeOf,
 } from "@elaraai/east";
 import { DataSourceType, SavedQueryType } from "@elaraai/e3-ui/internal";
@@ -70,9 +71,17 @@ export type DataSource = ValueTypeOf<typeof DataSourceType>;
 type SavedQuery = ValueTypeOf<typeof SavedQueryType>;
 
 const sourcesEqual = equalFor(ArrayType(DataSourceType));
-const printSaved = printFor(SavedQueryType);
 const parseSaved = parseFor(SavedQueryType);
 const savedEqual = equalFor(SavedQueryType);
+const nameEqual = equalFor(StringType);
+
+/**
+ * A recent run, as the browser keeps it: the run, in a saved query's form, and whether it was a run of a saved query —
+ * of the query saved under its name — or of one never saved.
+ */
+const RecentRunType = StructType({ run: SavedQueryType, saved: BooleanType });
+const printRecent = printFor(RecentRunType);
+const parseRecent = parseFor(RecentRunType);
 
 // ============================================================================
 // The root
@@ -641,27 +650,64 @@ export function useQuerySummaries(root: QueryRoot | string, call: QueryCall | un
 /** How many recent runs a viewer keeps. */
 export const RECENT_RUNS = 10;
 
+/** A recent run: the run, in a saved query's form, and whether it was a run of a saved query. */
+export type RecentRun = ValueTypeOf<typeof RecentRunType>;
+
+/**
+ * A recent run, read from the text the browser kept: a run with whether it
+ * was a saved query's; or a run kept before a run said so, which is read as
+ * one never saved, so nothing forgets it.
+ *
+ * @param text - The East text kept
+ * @returns The run, or `undefined` for text that is neither
+ */
+function readRecent(text: string): RecentRun | undefined {
+    const read = parseRecent(text);
+    if (read.success) return read.value;
+    const before = parseSaved(text);
+    return before.success ? { run: before.value, saved: false } : undefined;
+}
+
+/** This viewer's recent runs, and what remembers and forgets them. */
+export interface RecentQueries {
+    /** The runs, newest first, each in a saved query's form. */
+    readonly recent: readonly SavedQuery[];
+    /** The same runs, each with whether it was a run of a saved query. */
+    readonly runs: readonly RecentRun[];
+    /** Remembers a run, at the front: `saved`, it was a run of the query saved under its name. */
+    readonly remember: (run: SavedQuery, saved?: boolean) => void;
+    /** Forgets the runs of the saved query of a name: a deleted query's, which leave Recent with it (east-workspace#1898). */
+    readonly forget: (name: string) => void;
+}
+
 /**
  * This viewer's recent runs, newest first, kept in the browser under the
- * builder's key — each a saved query's form, printed as East text. A query run
- * again moves to the front.
+ * builder's key — each a saved query's form with whether it was a saved
+ * query's run, printed as East text. A query run again moves to the front.
  *
  * @param key - The builder's recent-runs key (`queryKeys(id).recent`)
- * @returns The runs, and `remember(run)`
+ * @returns The runs, `remember(run, saved)` and `forget(name)`
  */
-export function useRecentQueries(key: string): { recent: readonly SavedQuery[]; remember: (run: SavedQuery) => void } {
+export function useRecentQueries(key: string): RecentQueries {
     const { state, setState } = usePersistedState<string[]>(key, [], keptRead.array(keptRead.string));
-    const recent = useMemo(() => state.flatMap((text) => {
-        const read = parseSaved(text);
-        return read.success ? [read.value] : [];
+    const runs = useMemo(() => state.flatMap((text) => {
+        const read = readRecent(text);
+        return read === undefined ? [] : [read];
     }), [state]);
-    const remember = useCallback((run: SavedQuery) => {
-        const text = printSaved(run);
+    const recent = useMemo(() => runs.map((one) => one.run), [runs]);
+    const remember = useCallback((run: SavedQuery, saved = false) => {
+        const text = printRecent({ run, saved });
         setState(previous => [text, ...previous.filter((other) => {
-            const read = parseSaved(other);
+            const read = readRecent(other);
             // The same query, run before, gives way to this run.
-            return read.success && !savedEqual({ ...read.value, saved_at: run.saved_at }, run);
+            return read !== undefined && !savedEqual({ ...read.run, saved_at: run.saved_at }, run);
         })].slice(0, RECENT_RUNS));
     }, [setState]);
-    return { recent, remember };
+    const forget = useCallback((name: string) => {
+        setState(previous => previous.filter((other) => {
+            const read = readRecent(other);
+            return read === undefined || !read.saved || !nameEqual(read.run.name, name);
+        }));
+    }, [setState]);
+    return { recent, runs, remember, forget };
 }

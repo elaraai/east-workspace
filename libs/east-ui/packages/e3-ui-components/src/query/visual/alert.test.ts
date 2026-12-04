@@ -136,6 +136,47 @@ describe("printAlert (#1674)", () => {
         expect(drafted.draft.split.kind).toBe("split");
     });
 
+    it("checks a combo's whole category rows — every series' value and a band's high, ignoring series splits (#1873)", async () => {
+        const combo = v.of("orders", v.combo({
+            x: v.group("region"),
+            series: [
+                v.series(v.min("revenue"), { mark: "band", high: v.max("revenue") }),
+                v.series(v.sum("units"), { mark: "points", split: "customer" }),
+            ],
+        }));
+        const { answer, fields } = await alertAnswered(combo, condition(".max_revenue >= 100"));
+        expect(fields).toEqual([
+            { name: "region", kind: "group", index: 0 },
+            { name: "min_revenue", kind: "value", index: 0 },
+            { name: "max_revenue", kind: "value", index: 1 },
+            { name: "units", kind: "value", index: 2 },
+        ]);
+        const read = rowsOf(answer);
+        expect(read.rows).toEqual([{ region: "SA", min_revenue: some(70), max_revenue: some(100), units: 5n }]);
+        expect(read.groups).toBe(4);
+    });
+
+    it("scopes a multi-period deck's extras to the current period without mixing previous-period rows", async () => {
+        // Harbour had a QLD order a year ago (revenue = 10) and an NSW order in the current quarter (revenue = 50).
+        // In ranked mode (`read: "ranked"` -> `values`), the current period's regions must not include QLD.
+        const deck = v.of("orders", v.deck({
+            item: v.group("customer"),
+            caption: "region",
+            status: "region",
+            read: "ranked",
+            values: [v.sum("revenue", { period: "year_ago" }), v.sum("revenue")],
+        }));
+        const { answer } = await alertAnswered(deck, condition(`.customer == "Harbour"`));
+        const read = rowsOf(answer);
+        expect(read.rows).toEqual([{
+            customer: "Harbour",
+            region: "NSW",
+            region_2: ["NSW"],
+            revenue_year_ago: some(10),
+            revenue: some(50),
+        }]);
+    });
+
     it("refuses as its visual's printer does", () => {
         expect(printAlert(visualOf(v.of("orders", v.column({ x: v.group("region"), values: [] }))), ORDERS_SOURCE, QUARTER, condition("true")))
             .toEqual({ kind: "empty", wells: ["values"] });

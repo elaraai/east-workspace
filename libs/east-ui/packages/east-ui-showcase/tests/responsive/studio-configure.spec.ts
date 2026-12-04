@@ -141,7 +141,7 @@ test.describe("The Studio's Configure tab, as designed (#1672)", () => {
     test("C3: the view's and the kind's segment groups are 32px of equal icon segments filling the row, the chosen one tinted; an option's is 24px of mono 10.5 / 600 capitals", async ({ page }) => {
         const { tab } = await openConfigure(page);
         const tint = await token(page, "--chakra-colors-brand-tint");
-        for (const [name, count] of [["views", 4], ["kinds", 7]] as const) {
+        for (const [name, count] of [["views", 5], ["kinds", 7]] as const) {
             const [group] = await read(tab, `[data-seg-strip=${name}]`);
             const segments = await read(tab, `[data-seg-strip=${name}] > button`);
             const icons = await read(tab, `[data-seg-strip=${name}] > button > svg`);

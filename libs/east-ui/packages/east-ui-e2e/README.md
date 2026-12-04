@@ -94,6 +94,39 @@ a host. A request the server has not answered in time is answered 504, while
 the server works on. Given a size and a part of an address, it holds every
 such request until the limit, never passing it on: a read that cannot finish.
 
+## The studio and query labs
+
+The page library and the query library in place (east-workspace#1890): each
+shows what a card opens — a page, a saved query's result — and the builder
+over it, in its own frame, over a record it pages through its indexes and
+never reads whole. A real server refuses what a page's own e3 lets through: a
+read of a record whole on a surface that pages it. So these are where the
+libraries' reads by key, and the saves, the publishes, the copies and the
+deletes built from them, are tried end to end.
+
+```bash
+make studio                                    # deploy and run, workspace "studio"
+make query                                     # deploy and run, workspace "query"
+make page
+make serve-api                                 # leave running
+make serve-page                                # leave running, in another terminal
+```
+
+Then open, for an author and for a reader of each:
+
+- `http://<host>:4300/?task=studio_library#studio` and `?task=studio_readers#studio`
+- `http://<host>:4300/?task=query_library#query` and `?task=query_readers#query`
+
+The studio lab's pages are a small sales desk's: two components, visuals over
+its orders — the Regions page's bars open Region orders, narrowed to the bar
+clicked — a page never published, a template, another project's page, and an
+alert set on Regions, which a delete of that page removes with it. The query
+lab's saved queries read its orders and its customers.
+
+A workspace keeps what is saved, published, copied and deleted in it. Deploy
+the package to another name (`make studio WS=studio-2`), or remove the
+workspace (`e3 workspace remove`), to start again from the package's own.
+
 ## Adding a lab
 
 A lab is a directory holding an e3 package whose `ui()` task the page draws

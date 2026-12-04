@@ -21,7 +21,7 @@ const v = Studio.visual;
 type Cell = ValueTypeOf<typeof StudioCellType>;
 type Source = ValueTypeOf<typeof StudioSourceType>;
 
-const cell = (key: string, content: Cell["content"]): Cell => ({ key, row: "r1", span: 6n, height: none, align: variant("top", null), title: none, content });
+const cell = (key: string, content: Cell["content"]): Cell => ({ key, row: "r1", through: none, span: 6n, height: none, align: variant("top", null), title: none, content });
 /** A placement's visual. */
 function visualOf(of: Cell) {
     if (of.content.type !== "visual") throw new Error("not a visual");
@@ -44,6 +44,10 @@ describe("the fields a visual's clicks tell", () => {
         expect(fieldsOf(v.of("orders", v.column({ x: v.group("ordered_at", { bucket: "month" }), values: [v.count()], split: "region" })))).toEqual(["ordered_at", "region"]);
         expect(fieldsOf(v.of("orders", v.bar({ x: v.group("region"), values: [v.count()], split: "region" })))).toEqual(["region"]);
         expect(fieldsOf(v.of("orders", v.combo({ x: v.group("region"), columns: [v.left(v.count())], lines: [] })))).toEqual(["region"]);
+        expect(fieldsOf(v.of("orders", v.combo({
+            x: v.group("ordered_at", { bucket: "month" }),
+            series: [v.series(v.sum("units"), { split: "region" }), v.series(v.sum("revenue"), { split: "customer" }), v.series(v.count(), { split: "region" })],
+        })))).toEqual(["ordered_at", "region", "customer"]);
         expect(fieldsOf(v.of("orders", v.scatter({ point: "customer", x: v.sum("units"), y: v.sum("revenue") })))).toEqual(["customer"]);
         expect(fieldsOf(v.of("orders", v.pie({ slice: v.group("region"), value: v.count() })))).toEqual(["region"]);
         expect(fieldsOf(v.of("orders", v.kpi({ value: v.count() })))).toEqual([]);

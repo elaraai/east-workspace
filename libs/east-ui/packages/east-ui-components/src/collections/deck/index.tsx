@@ -22,13 +22,16 @@
  * `Deck.Rows` and `Deck.Note` are the recipe-styled popover-body
  * vocabulary. Filtering and search flow through the SLICE interface
  * (rail cluster + derived-count footer, like Table).
+ *
+ * The cards, their groups and their heads are the shared part `DeckCards`
+ * (`cards.tsx`), which a Studio visual's deck draws too (#1879); this draws
+ * the toolbar, the popovers, the footer and the legend around it.
  */
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState, Fragment } from "react";
 import { Box, Popover as ChakraPopover, Portal, chakra, useRecipe, useSlotRecipe, type SystemStyleObject } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
-import { findIconDefinition, type IconName } from "@fortawesome/fontawesome-svg-core";
-import { faChevronDown, faChevronRight, faXmark } from "@fortawesome/free-solid-svg-icons";
+import { faXmark } from "@fortawesome/free-solid-svg-icons";
 import { equivalentFor, type ValueTypeOf } from "@elaraai/east";
 import { Deck, Slice as SliceInternal } from "@elaraai/east-ui/internal";
 import { getSomeorUndefined } from "../../utils";
@@ -37,11 +40,11 @@ import { usePersistedState } from "../../hooks/usePersistedState";
 import { keptRead } from "../../platform/kept.js";
 import { useHoverCapable } from "../../contracts/adaptive.js";
 import { parseCssSize } from "../../style/parse-size.js";
-import { tickFormatter } from "../../charts/spec/tick-format.js";
-import { useFormatters, type Formatters } from "../../format/index.js";
+import { useFormatters } from "../../format/index.js";
 import { SliceRailCluster } from "../../slice/rail";
 import { railAffordanceKinds } from "../../slice/rail-kinds.js";
 import { useSliceReactivity } from "../../slice/use-slice-reactivity";
+import { DeckCards, StatusTag, resolveStatus, scalarText, solidIcon, statusVars, type DeckCardAttrs, type DeckCardsGroup, type ResolvedStatus } from "./cards.js";
 
 const deckEqual = equivalentFor(Deck.Types.Deck);
 const readoutEqual = equivalentFor(Deck.Types.Readout);
@@ -72,199 +75,6 @@ type SlotStyles = Record<string, SystemStyleObject>;
 
 /** Hover-peek intent delay (ms) — long enough to skip pass-through. */
 const PEEK_DELAY = 300;
-
-/** Standard status tokens → their theme colour variables. */
-const TOKEN_CSS: Record<string, string> = {
-    success: "var(--chakra-colors-status-pos)",
-    warning: "var(--chakra-colors-status-warn)",
-    danger: "var(--chakra-colors-status-neg)",
-    info: "var(--chakra-colors-brand-600)",
-    neutral: "var(--chakra-colors-fg-subtle)",
-};
-
-interface ResolvedStatus {
-    label: string;
-    /** The bold indicator colour (tag / dot / fill bar / hover border). */
-    color: string;
-    /** The faint face wash derived from it. */
-    tint: string;
-    pulse: boolean;
-    hint: string | undefined;
-}
-
-/** Resolve a card's status key against the registry. */
-function resolveStatus(
-    statuses: DeckValue["statuses"],
-    key: string | undefined,
-): ResolvedStatus | undefined {
-    if (key === undefined) return undefined;
-    const s = statuses.get(key);
-    if (s === undefined) return undefined;
-    const color = s.color.type === "token" ? (TOKEN_CSS[s.color.value.type] ?? TOKEN_CSS["neutral"]!) : s.color.value;
-    return {
-        label: s.label,
-        color,
-        tint: `color-mix(in srgb, ${color} 8%, var(--chakra-colors-bg-surface))`,
-        pulse: s.pulse,
-        hint: getSomeorUndefined(s.hint),
-    };
-}
-
-/** The status CSS vars a status paints onto a card / popover. */
-function statusVars(st: ResolvedStatus | undefined): Record<string, string> | undefined {
-    return st !== undefined ? { "--dc": st.color, "--dt": st.tint } : undefined;
-}
-
-/** A resolved FA solid icon, or undefined for unknown names. */
-function solidIcon(name: string | undefined) {
-    if (name === undefined) return undefined;
-    const def = findIconDefinition({ prefix: "fas", iconName: name as IconName });
-    return def ?? undefined;
-}
-
-/** Render a scalar (raw value + shared format / pre-rendered text), in the
- *  app's locale. */
-function scalarText(
-    value: number | undefined,
-    format: ValueTypeOf<typeof Deck.Types.Metric>["format"],
-    text: ValueTypeOf<typeof Deck.Types.Metric>["text"],
-    words: Formatters,
-): string {
-    if (value === undefined) return "—";
-    const pre = getSomeorUndefined(text);
-    if (pre !== undefined) return pre;
-    const spec = getSomeorUndefined(format);
-    if (spec !== undefined) return tickFormatter(spec, "linear", words.locale)(value);
-    return words.number(value);
-}
-
-/** The solid status tag — the explicit colour indicator. */
-function StatusTag({ st, styles }: { st: ResolvedStatus; styles: SlotStyles }) {
-    return (
-        <Box as="span" css={styles.stag} data-pulse={st.pulse ? "" : undefined}>
-            <Box as="span" css={styles.sdot} data-part="sdot" />
-            {st.label}
-        </Box>
-    );
-}
-
-// ============================================================================
-// Card
-// ============================================================================
-
-function DeckCard({ item, st, styles, libStyles, open, activatable, registerEl, onActivate, onHoverStart, onHoverEnd, storageKey }: {
-    item: DeckItemValue;
-    st: ResolvedStatus | undefined;
-    styles: SlotStyles;
-    libStyles: SlotStyles;
-    open: boolean;
-    activatable: boolean;
-    registerEl: (key: string, el: HTMLElement | null) => void;
-    onActivate: (item: DeckItemValue) => void;
-    onHoverStart: (item: DeckItemValue) => void;
-    onHoverEnd: () => void;
-    storageKey: string;
-}) {
-    const icon = solidIcon(getSomeorUndefined(item.icon));
-    const sublabel = getSomeorUndefined(item.sublabel);
-    const words = useFormatters();
-    const face = getSomeorUndefined(item.face);
-    const fill = getSomeorUndefined(item.fill);
-    const fillPct = fill !== undefined && fill.max > 0
-        ? Math.min(100, Math.max(0, (fill.value / fill.max) * 100))
-        : 0;
-
-    return (
-        <Box
-            css={styles.card}
-            ref={(el: HTMLElement | null) => registerEl(item.key, el)}
-            data-clickable={activatable ? "" : undefined}
-            data-filtered={item.filtered ? "" : undefined}
-            data-status={st !== undefined ? "" : undefined}
-            data-open={open ? "" : undefined}
-            style={statusVars(st)}
-            onMouseEnter={() => onHoverStart(item)}
-            onMouseLeave={onHoverEnd}
-            {...(activatable
-                ? { role: "button", tabIndex: 0,
-                    onClick: () => onActivate(item),
-                    onKeyDown: (e: React.KeyboardEvent) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            onActivate(item);
-                        }
-                    } }
-                : {})}
-        >
-            {icon !== undefined && (
-                <Box css={styles.cardIcon}><FontAwesomeIcon icon={icon} /></Box>
-            )}
-            <Box css={styles.cardBody}>
-                <Box css={styles.cardHead}>
-                    <Box css={styles.cardId}>
-                        <Box as="span" css={styles.cardName}>{item.title}</Box>
-                        {sublabel !== undefined && <Box as="span" css={styles.cardSub}>{sublabel}</Box>}
-                    </Box>
-                    {st !== undefined && <StatusTag st={st} styles={styles} />}
-                </Box>
-                {item.metrics.length > 0 && (
-                    <Box css={styles.metricsRow}>
-                        {item.metrics.map((m, i) => {
-                            const raw = getSomeorUndefined(m.value);
-                            return (
-                                <Box key={i} css={styles.metricCell}>
-                                    <Box as="span" css={styles.metricK}>{m.label}</Box>
-                                    <Box as="span" css={styles.metricV}
-                                        data-warn={m.warn ? "" : undefined}
-                                        data-muted={raw === undefined ? "" : undefined}>
-                                        {scalarText(raw, m.format, m.text, words)}
-                                    </Box>
-                                </Box>
-                            );
-                        })}
-                    </Box>
-                )}
-                {item.facts.map((fact, i) => {
-                    const v = fact.value;
-                    if (v.type === "meter") {
-                        const pct = v.value.max > 0 ? Math.min(100, Math.max(0, (v.value.value / v.value.max) * 100)) : 0;
-                        const text = getSomeorUndefined(v.value.text);
-                        return (
-                            <Box key={i} css={libStyles.meter}>
-                                <Box css={libStyles.meterTrack}><Box css={libStyles.meterFill} style={{ width: `${pct}%` }} /></Box>
-                                {text !== undefined && <Box as="span" css={libStyles.meterText}>{text}</Box>}
-                            </Box>
-                        );
-                    }
-                    if (v.type === "chips") {
-                        return (
-                            <Box key={i} css={libStyles.chips}>
-                                {v.value.map((chipText, j) => <Box key={j} as="span" css={libStyles.chip}>{chipText}</Box>)}
-                            </Box>
-                        );
-                    }
-                    return <Box key={i} as="span" css={libStyles.dimText}>{v.value}</Box>;
-                })}
-                {face !== undefined && (
-                    <Box css={styles.face}>
-                        <EastChakraComponent value={face} storageKey={`${storageKey}.face.${item.key}`} />
-                    </Box>
-                )}
-                {fill !== undefined && (
-                    <Box css={styles.fillRow}>
-                        <Box css={styles.fillTrack}><Box css={styles.fillBar} style={{ width: `${fillPct}%` }} /></Box>
-                        <Box as="span" css={styles.fillPct}>
-                            {getSomeorUndefined(fill.text)
-                                ?? (getSomeorUndefined(fill.format) !== undefined
-                                    ? tickFormatter(getSomeorUndefined(fill.format), "linear", words.locale)(fill.value)
-                                    : words.percent(fillPct / 100))}
-                        </Box>
-                    </Box>
-                )}
-            </Box>
-        </Box>
-    );
-}
 
 // ============================================================================
 // Popover card (the VIEW state — head inherited from the card face)
@@ -418,9 +228,7 @@ interface DeckGroup {
 
 function DeckCore({ value, storageKey }: EastChakraDeckProps) {
     const styles = useSlotRecipe({ key: "deck" })() as SlotStyles;
-    const libStyles = useSlotRecipe({ key: "library" })() as SlotStyles;
     const chip = useRecipe({ key: "chip" });
-    const words = useFormatters();
 
     const groupOptions = value.groupOptions;
     const { state: toolbar, setState: setToolbar } = usePersistedState<DeckToolbarState>(`${storageKey}.toolbar`, {
@@ -457,11 +265,20 @@ function DeckCore({ value, storageKey }: EastChakraDeckProps) {
         return [...out.values()];
     }, [value.items, value.groupSummaries, toolbar.groupKey]);
 
+    // The groups as the shared cards draw them: each folded by its label, and headed by its status where it is one.
+    const cardGroups = useMemo(() => groups.map((group): DeckCardsGroup => ({
+        key: group.label,
+        label: group.label,
+        status: group.label !== "" ? group.label : undefined,
+        summary: group.summary,
+        items: group.items,
+    })), [groups]);
+
     const onCardClickFn = useMemo(() => getSomeorUndefined(value.onCardClick), [value.onCardClick]);
     const onOpenFn = useMemo(() => getSomeorUndefined(value.onOpen), [value.onOpen]);
     const onCloseFn = useMemo(() => getSomeorUndefined(value.onClose), [value.onClose]);
     const statusOf = useCallback(
-        (item: DeckItemValue) => resolveStatus(value.statuses, getSomeorUndefined(item.status)),
+        (item: DeckItemValue): ResolvedStatus | undefined => resolveStatus(value.statuses, getSomeorUndefined(item.status)),
         [value.statuses]);
 
     // Card elements — the popover machine's virtual anchor source.
@@ -528,6 +345,29 @@ function DeckCore({ value, storageKey }: EastChakraDeckProps) {
         [value.items, peek]);
     const peekBody = peekItem !== undefined ? getSomeorUndefined(peekItem.hover) : undefined;
 
+    // Each card's own element: the popover's anchor, a tap target where it opens a view or reports its tap, and a hover peek.
+    const cardAttrs = useCallback((item: DeckItemValue): DeckCardAttrs => {
+        const activatable = onCardClickFn !== undefined || getSomeorUndefined(item.detail) !== undefined;
+        return {
+            ref: (el: HTMLElement | null) => registerEl(item.key, el),
+            "data-clickable": activatable ? "" : undefined,
+            "data-open": open === item.key ? "" : undefined,
+            onMouseEnter: () => hoverStart(item),
+            onMouseLeave: hoverEnd,
+            ...(activatable ? {
+                role: "button",
+                tabIndex: 0,
+                onClick: () => activate(item),
+                onKeyDown: (e: React.KeyboardEvent) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        activate(item);
+                    }
+                },
+            } : {}),
+        };
+    }, [onCardClickFn, registerEl, open, hoverStart, hoverEnd, activate]);
+
     const layout = getSomeorUndefined(value.layout)?.type ?? "grid";
     const style = useMemo(() => getSomeorUndefined(value.style), [value.style]);
     const height = parseCssSize(style ? getSomeorUndefined(style.height) : undefined);
@@ -561,61 +401,8 @@ function DeckCore({ value, storageKey }: EastChakraDeckProps) {
                     </Box>
                 </Box>
             )}
-            <Box css={styles.body} data-scrollable={scrollable ? "" : undefined}>
-                {groups.map(group => {
-                    const collapsed = toolbar.collapsed.includes(group.label);
-                    // Group heads pick up the registry swatch + hint when
-                    // grouping BY the status accessor.
-                    const groupSt = resolveStatus(value.statuses, group.label !== "" ? group.label : undefined);
-                    return (
-                        <Box key={group.label || "∅"} css={styles.group}>
-                            {group.label !== "" && (
-                                <Box
-                                    as="button"
-                                    css={styles.groupHead}
-                                    aria-expanded={!collapsed}
-                                    onClick={() => toggleCollapsed(group.label)}
-                                >
-                                    <Box as="span" css={styles.groupChevron}>
-                                        <FontAwesomeIcon icon={collapsed ? faChevronRight : faChevronDown} />
-                                    </Box>
-                                    {groupSt !== undefined && (
-                                        <Box as="span" css={styles.groupSwatch} style={{ background: groupSt.color }} />
-                                    )}
-                                    <Box as="span" css={styles.groupLabel}>{groupSt?.label ?? group.label}</Box>
-                                    <Box as="span" css={styles.groupCount}>{words.number(group.items.length)}</Box>
-                                    {(group.summary ?? groupSt?.hint) !== undefined && (
-                                        <Box as="span" css={styles.groupSummary}>{group.summary ?? groupSt?.hint}</Box>
-                                    )}
-                                </Box>
-                            )}
-                            {!collapsed && (
-                                <Box
-                                    css={layout === "list" ? styles.list : styles.grid}
-                                    style={layout === "grid" ? { gridTemplateColumns: `repeat(auto-fill, minmax(min(${minCardWidth}, 100%), 1fr))` } : undefined}
-                                >
-                                    {group.items.map(item => (
-                                        <DeckCard
-                                            key={item.key}
-                                            item={item}
-                                            st={statusOf(item)}
-                                            styles={styles}
-                                            libStyles={libStyles}
-                                            open={open === item.key}
-                                            activatable={onCardClickFn !== undefined || getSomeorUndefined(item.detail) !== undefined}
-                                            registerEl={registerEl}
-                                            onActivate={activate}
-                                            onHoverStart={hoverStart}
-                                            onHoverEnd={hoverEnd}
-                                            storageKey={storageKey}
-                                        />
-                                    ))}
-                                </Box>
-                            )}
-                        </Box>
-                    );
-                })}
-            </Box>
+            <DeckCards groups={cardGroups} statuses={value.statuses} layout={layout} minCardWidth={minCardWidth} scrollable={scrollable}
+                collapsed={toolbar.collapsed} onToggle={toggleCollapsed} cardAttrs={cardAttrs} storageKey={storageKey} />
             {value.footer.length > 0 && (
                 <Box css={styles.footRow}>
                     {value.footer.map((f, i) => (

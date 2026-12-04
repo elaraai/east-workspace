@@ -104,7 +104,7 @@ The public `Studio` namespace is exactly this: `Studio.component`,
 `<Studio.Builder>`, `<Studio.Library>`, `<Studio.Page>` and `Studio.Types` —
 and, since a placement holds content (a component's key, a visual or a text
 block), `Studio.source`, which declares a source a surface's visuals may read
-(`sources={{ orders: Studio.source(handle, meta) }}` on the builder and the page: the page library reads none),
+(`sources={{ orders: Studio.source(handle, meta) }}` on the builder and the page; the page library takes them as `inPlace.sources`, for the page and the builder it shows in its own frame, #1890),
 `Studio.visual`, which builds a placement's content for a record's seeds,
 `Studio.value`, which writes the pages and templates a record ships (#1759), and
 `Studio.migrations`, the steps a pages record lists
@@ -114,8 +114,12 @@ tags: a record first declared once a placement held content lists it alone,
 and one that lists
 `migration.rows("cell_content", Studio.migrations.cellContent)` — for pages
 stored when a placement held a component's key alone — or still holds that
-form lists it after that step. e3 runs the steps a record has not applied, so
-a step whose form the record never held is not added before it).
+form lists it after that step;
+`migration.rows("entry_published", Studio.migrations.entryPublished)` carries
+entries stored before one said whether it is published (#1894), listed after
+`entry_fields` by a record that lists that step or still holds the form before
+it. e3 runs the steps a record has not applied, so a step whose form the
+record never held is not added before it).
 
 ---
 

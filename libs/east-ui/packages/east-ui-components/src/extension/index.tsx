@@ -18,6 +18,7 @@ import { Box, Text } from "@chakra-ui/react";
 import { type ValueTypeOf } from "@elaraai/east";
 import { UIComponentType } from "@elaraai/east-ui/internal";
 
+import { useHostPlatform } from "../platform/host-platform.js";
 import { getExtensionEntry } from "./registry.js";
 
 export {
@@ -47,6 +48,12 @@ export interface EastChakraExtensionProps {
  * Dispatcher case for `Extension`-tagged UI components. Decodes the
  * payload using the registered schema and renders the registered renderer.
  *
+ * The payload's functions are compiled with the platform the host renders the
+ * page with — what an `EastChakraComponent` above was given as its `platform`
+ * — over the registered implementations, so a callback in the payload calls
+ * the host's own platform functions as a callback in a core component's props
+ * does (#1870). A payload is decoded again when that platform changes.
+ *
  * Fallbacks (visible to developers; never seen by end users in production):
  *   - **No renderer registered**: shows an inline diagnostic with the missing
  *     `kind`. Indicates the consuming `*-components` package didn't call
@@ -58,11 +65,14 @@ export const EastChakraExtension = memo(function EastChakraExtension({
     storageKey,
 }: EastChakraExtensionProps) {
     const entry = getExtensionEntry(value.kind);
+    const host = useHostPlatform();
 
+    // Keyed on the host's platform too: a payload decoded under one platform
+    // is never served under another (#1870).
     const decoded = useMemo<unknown>(() => {
         if (!entry) return null;
-        return entry.decode(value.payload);
-    }, [entry, value.payload]);
+        return entry.decode(value.payload, host);
+    }, [entry, value.payload, host]);
 
     if (!entry) {
         // Renderer missing. Render an inline diagnostic — better than

@@ -20,7 +20,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { none, some, variant } from "@elaraai/east";
+import { StringType, equalFor, none, some, variant } from "@elaraai/east";
 import {
     StateRuntime, useEditSession,
     type BatchReadiness, type EditSession, type EditingValue, type EntryVersion, type HistoryAction, type Origin,
@@ -29,16 +29,19 @@ import type { QueryWords } from "./model/words.js";
 import type { QueryRoot } from "./one-shot.js";
 import { querySourceId, type QueryOpen } from "./open-query.js";
 import {
-    QUERY_DRAFT_TYPE, QUERY_ENTRY_TYPE, encodeBase, entriesQuery, entryId, queryApply, queryBase, queryReadiness, readBaseEntry,
+    QUERY_DRAFT_TYPE, QUERY_ENTRY_TYPE, encodeBase, entriesQuery, entryId, queryApply, queryBase, queryCommit, queryReadiness, readBaseEntry,
     recordGesture,
-    type QueriesHandle, type QueryBase, type QueryEntry, type SavedQueries,
+    type QueriesWrite, type QueryApplyContext, type QueryBase, type QueryEntry, type SavedQueries,
 } from "./session.js";
 
 /** What the open query's session needs. */
 export interface QuerySessionOptions {
-    /** The saved queries record, bound with its patch. */
-    readonly handle: QueriesHandle;
-    /** The record as it reads now; `undefined` while it has not been read. */
+    /** The saved queries record's write: what a Save commits through. The session never reads the record through it. */
+    readonly handle: QueriesWrite;
+    /**
+     * The saved queries the builder holds, as they read now: the record whole, or — over a record read by key
+     * (east-workspace#1896) — the open query's entry alone. `undefined` while they have not been read.
+     */
     readonly record: SavedQueries | undefined;
     /** The root, or why it cannot be queried. */
     readonly root: QueryRoot | string;
@@ -72,6 +75,8 @@ export interface QuerySessionState {
     readonly gesture: (next: readonly QueryEntry[], origin: Origin, label: string) => boolean;
     /** Runs a history item's action. */
     readonly onAction: (action: HistoryAction) => void;
+    /** Commits a new query whose entries still match its initial base (`pending === 0`), returning what refused it or `undefined` once saved. */
+    readonly commitNew: (entries: readonly QueryEntry[]) => Promise<string | undefined>;
     /** Whether a query never saved has asked for its name, with Apply. */
     readonly naming: boolean;
     /** Asks for, or stops asking for, a name. */
@@ -84,6 +89,8 @@ export interface QuerySessionState {
  * @param options - The record, the root, the open query and the words
  * @returns The session, and what the surfaces do through it
  */
+const nameEqual = equalFor(StringType);
+
 export function useQuerySession(options: QuerySessionOptions): QuerySessionState {
     const { handle, record, root, open, writeOpen, storageKey, words } = options;
     const m = words.messages;
@@ -104,19 +111,32 @@ export function useQuerySession(options: QuerySessionOptions): QuerySessionState
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [record, root, store, sourceId, open, untitled, saves]);
 
-    const [renamedTo, setRenamedTo] = useState<string | undefined>(undefined);
+    const [renamedTo, setRenamedTo] = useState<{ readonly from: string; readonly name: string } | undefined>(undefined);
     const [naming, setNaming] = useState(false);
+    const shown = useRef(sourceId);
     const session = useRef<EditSession<QueryEntry> | undefined>(undefined);
     const snapshot = useMemo(() => (base === undefined ? undefined : encodeBase(base)), [base]);
-    const onApply = useMemo(() => (base === undefined || typeof root === "string" ? undefined : queryApply({
+    const applyContext = useMemo((): QueryApplyContext | undefined => (base === undefined || typeof root === "string" ? undefined : {
         handle, open, base, root, store, sourceId,
         sourceIdOf: (name) => querySourceId(variant("saved", name)),
         refused: (why, name, by) => (why === "renamed" ? m.nameTaken({ name }) : m.savedChanged({ name, by })),
         onSaved: (name) => {
             setSaves((n) => n + 1);
-            if (open.type === "new" || open.value !== name) setRenamedTo(name);
+            // Ignore late commits after the user has switched to another query.
+            if (shown.current !== sourceId) return;
+            if (open.type === "new" || !nameEqual(open.value, name)) setRenamedTo({ from: sourceId, name });
         },
-    })), [base, root, handle, open, store, sourceId, m]);
+    }), [base, root, handle, open, store, sourceId, m]);
+    const onApply = useMemo(() => (applyContext === undefined ? undefined : queryApply(applyContext)), [applyContext]);
+    const commitNew = useCallback(async (entries: readonly QueryEntry[]): Promise<string | undefined> => {
+        if (applyContext === undefined) return undefined;
+        try {
+            const result = await queryCommit(applyContext, entries, "");
+            return result.type === "applied" ? undefined : result.value[0]?.message;
+        } catch (err) {
+            return err instanceof Error ? err.message : String(err);
+        }
+    }, [applyContext]);
     const editing = useMemo((): EditingValue => ({
         sourceId,
         entryType: QUERY_ENTRY_TYPE,
@@ -165,19 +185,19 @@ export function useQuerySession(options: QuerySessionOptions): QuerySessionState
         [drafts, version]);
 
     // A save under a new name opens the query it saved, once its session has
-    // acknowledged the commit.
+    // acknowledged the commit — only if the user is still on the query that initiated it.
     useEffect(() => {
         if (renamedTo === undefined || edit.session.status !== "idle" || edit.session.pending !== 0) return;
-        writeOpen(variant("saved", renamedTo));
+        if (renamedTo.from === sourceId) writeOpen(variant("saved", renamedTo.name));
         setRenamedTo(undefined);
-    }, [renamedTo, edit.session, version, writeOpen]);
+    }, [renamedTo, sourceId, edit.session, version, writeOpen]);
 
-    // Another query opened: its own name is asked for afresh.
-    const shown = useRef(sourceId);
+    // Another query opened: its own name is asked for afresh, and any pending rename target from the old query is dropped.
     useEffect(() => {
         if (shown.current === sourceId) return;
         shown.current = sourceId;
         setNaming(false);
+        setRenamedTo(undefined);
     }, [sourceId]);
 
     // A gesture is taken against the drafts as they stand when it is made, so
@@ -204,5 +224,5 @@ export function useQuerySession(options: QuerySessionOptions): QuerySessionState
         }
     }, [edit.session, open]);
 
-    return { session: edit.session, sourceId, base, entries, available, version, current, gesture, onAction, naming, setNaming };
+    return { session: edit.session, sourceId, base, entries, available, version, current, gesture, onAction, commitNew, naming, setNaming };
 }

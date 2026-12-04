@@ -170,7 +170,6 @@ export const builder = {
         const go = $.const(East.function([StudioKeyType], NullType, ($2, key) => { $2(open.write(key)); }));
         return Studio.Builder({
             pages: record, components: listed, project: "ops", page: open.read(), onOpen: go,
-            env: "Staging", audience: "Field ops · 24 users", rollout: "Immediate",
         });
     }))),
 };
@@ -291,7 +290,7 @@ export const textIn = (el: Element) => [
 ];
 /** A placement at the top of its row, under no title of its own. */
 export const placed = (key: string, row: string, span: bigint, content: Cell["content"]): Cell =>
-    ({ key, row, span, height: none, align: variant("top", null), title: none, content });
+    ({ key, row, through: none, span, height: none, align: variant("top", null), title: none, content });
 
 /** Select a placement on the canvas. */
 export async function select(c: HTMLElement, key: string) {

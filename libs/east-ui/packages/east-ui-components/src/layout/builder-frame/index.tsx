@@ -116,6 +116,7 @@ import { useFormatters } from "../../format/index.js";
 import { FrameSessionBand } from "./session-row.js";
 import { escapeTakenWithin, useViewEscape } from "./view-escape.js";
 import { FrameOverlaySlot } from "./overlay-slot.js";
+import { FrameMainLayer } from "./main-layer.js";
 import { FrameDrawer } from "./drawer-context.js";
 import { FramePane, type FramePaneHandle } from "./pane-context.js";
 import { FrameBottomPanel } from "./bottom-panel.js";
@@ -134,6 +135,7 @@ export { FrameSessionBand } from "./session-row.js";
 /** A phone form's `version`: back on a wider row, what the toolbar measured of it says nothing of the item's own forms. */
 const PHONE_FORM = "phone";
 export { FrameOverlaySlot } from "./overlay-slot.js";
+export { FrameMainLayer } from "./main-layer.js";
 export { FrameDrawer } from "./drawer-context.js";
 export { FramePane, type FramePaneHandle } from "./pane-context.js";
 export { FrameBottomPanel } from "./bottom-panel.js";
@@ -641,6 +643,8 @@ export function BuilderFrame(props: BuilderFrameProps) {
     const secondRow = toolbar === undefined ? [] : toolbar.filter(inSecondRow).map((it) => ({ key: it.key, node: it.secondRow }));
     // The slot a toolbar item's full-height view draws itself in, over every region: the rail's Filters view (FR7).
     const [overlaySlot, setOverlaySlot] = useState<HTMLElement | null>(null);
+    // The layer inside main where floating hints (such as chart tooltips) portal — above main's sticky chrome, under scrim and panes.
+    const [mainLayer, setMainLayer] = useState<HTMLElement | null>(null);
     // The bottom panel's slots, where main's popovers and an open pane's draw (FR9): main's, and each pane's own.
     const [mainPanel, setMainPanel] = useState<HTMLElement | null>(null);
     const [startPanel, setStartPanel] = useState<HTMLElement | null>(null);
@@ -1027,9 +1031,12 @@ export function BuilderFrame(props: BuilderFrameProps) {
                 {/* The region a read after cold load is in flight for (#1398, CL12): nothing covered, main busy. */}
                 <Box ref={mainRef} css={styles.main} data-frame-slot="main" aria-busy={busy === undefined ? undefined : busy && !covered}
                     style={footInset > 0 ? { "--builder-foot-inset": `${footInset}px` } as CSSProperties : undefined}>
-                    <FrameOverlaySlot.Provider value={phoneViews === true && !covered ? overlaySlot : null}>
-                        <FrameBottomPanel.Provider value={panelOf(mainPanel)}>{children}</FrameBottomPanel.Provider>
-                    </FrameOverlaySlot.Provider>
+                    <FrameMainLayer.Provider value={mainLayer}>
+                        <FrameOverlaySlot.Provider value={phoneViews === true && !covered ? overlaySlot : null}>
+                            <FrameBottomPanel.Provider value={panelOf(mainPanel)}>{children}</FrameBottomPanel.Provider>
+                        </FrameOverlaySlot.Provider>
+                    </FrameMainLayer.Provider>
+                    <Box ref={setMainLayer} css={styles.mainLayer} data-frame-main-layer="" />
                     {scrim && <Box css={styles.scrim} data-scrim="" aria-hidden onClick={onScrim} />}
                 </Box>
                 {end !== undefined && !drawn("end") && pane("end", end)}

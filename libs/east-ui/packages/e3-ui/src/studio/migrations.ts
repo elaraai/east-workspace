@@ -4,16 +4,19 @@
  */
 
 /**
- * The pages record's migrations (#1669, #1759) — the steps a solution lists
- * in its record's `migrations`, in order, so a deploy carries a workspace's
- * pages from the type an earlier release stored them as to the one this
- * release reads.
+ * The pages record's migrations (#1669, #1759, #1894) — the steps a solution
+ * lists in its record's `migrations`, in order, so a deploy carries a
+ * workspace's pages from the type an earlier release stored them as to the
+ * one this release reads.
  *
  * ```ts
  * export const pages = e3.record("pages", Studio.Types.Pages, {
  *     initial: Studio.value([]),
  *     mutations: (mutation) => ({ patch: mutation.patch() }),
- *     migrations: (migration) => [migration.rows("entry_fields", Studio.migrations.entryFields)],
+ *     migrations: (migration) => [
+ *         migration.rows("entry_fields", Studio.migrations.entryFields),
+ *         migration.rows("entry_published", Studio.migrations.entryPublished),
+ *     ],
  * });
  * ```
  *
@@ -23,13 +26,16 @@
  * after the steps it listed before, and no others:
  *
  * - a record first declared once a placement held content has applied no
- *   step, and holds the form `entry_fields` takes: it lists `entry_fields`
- *   alone, as above;
- * - a record that listed `cell_content` lists `entry_fields` after it;
+ *   step, and holds the form `entry_fields` takes: it lists `entry_fields`,
+ *   then `entry_published`, as above;
+ * - a record that listed `cell_content` lists `entry_fields` after it, then
+ *   `entry_published`;
  * - a record that never listed a step and still holds the form before
  *   `cell_content`, a placement a component's key — its solution skipped the
  *   release that shipped that step — lists `cell_content`, then
- *   `entry_fields`.
+ *   `entry_fields`, then `entry_published`;
+ * - a record first declared once an entry held its fields, which listed no
+ *   step, lists `entry_published` alone.
  *
  * What decides is the form the workspace's record holds. Listing
  * `cell_content` on a record first declared at the content form has the
@@ -46,9 +52,10 @@
  * the last one leaves, and spells out its own.
  *
  * Every type the Studio declares is copied, and the snap grid's alignment with
- * them. A date's resolution, a value's format and jq are east's and east-ui's
- * own wires, read here by name: a change of one changes every record
- * that holds it, and is those packages' to migrate.
+ * them. A date's resolution, a value's format, a status colour, a deck's
+ * layout and jq are east's and east-ui's own wires, read here by name: a
+ * change of one changes every record that holds it, and is those packages' to
+ * migrate.
  *
  * @packageDocumentation
  */
@@ -56,6 +63,7 @@
 import {
     ArrayType,
     BooleanType,
+    DictType,
     East,
     FloatType,
     IntegerType,
@@ -70,8 +78,8 @@ import {
     some,
     variant,
 } from "@elaraai/east";
-import { TimeResolutionType } from "@elaraai/east-ui";
-import { ValueFormatType } from "@elaraai/east-ui/internal";
+import { Deck, StatusTokenType, TimeResolutionType } from "@elaraai/east-ui";
+import { ChartCurveType, ValueFormatType } from "@elaraai/east-ui/internal";
 
 // ============================================================================
 // The pages record's type as `cell_content` leaves it — frozen
@@ -269,10 +277,10 @@ export const cellContent = East.function(
 // The pages record's type as `entry_fields` leaves it — frozen
 // ============================================================================
 //
-// A copy, never edited once the step has shipped: the pages record's type the
-// release that ships `entry_fields` reads. Until then it follows the Studio's
-// types, held to them by `migrations.spec.ts`. A layout and a published
-// version are as `cell_content` left them, and are read from its copy.
+// A copy, never edited: the pages record's type the release that shipped
+// `entry_fields` read, and the type `entry_published` takes. A layout and a
+// published version are as `cell_content` left them, and are read from its
+// copy.
 
 const EntryV2Impl = StructType({
     kind: VariantType({ page: NullType, template: NullType }),
@@ -319,9 +327,8 @@ export const StudioEntryV2Type: StudioEntryV2Type = EntryV2Impl;
  * before it (the module docs say why).
  * A workspace applies it once, at the deploy that brings the release in. It
  * takes an entry as {@link StudioEntryV1Type} and leaves it as
- * {@link StudioEntryV2Type}, whatever the pages record's type is now: while
- * that is the Studio's own, the step is the record's last; once the Studio's
- * type moves on, the release that moves it ships the step after.
+ * {@link StudioEntryV2Type}, whatever the pages record's type is now: the
+ * step after it, {@link entryPublished}, takes it from there.
  */
 export const entryFields = East.function(
     [KeyV1, StudioEntryV1Type],
@@ -346,20 +353,251 @@ export const entryFields = East.function(
     }),
 );
 
+// ============================================================================
+// The pages record's type as `entry_published` leaves it — frozen
+// ============================================================================
+//
+// A copy, never edited once the step has shipped: the pages record's type the
+// release that ships `entry_published` reads. Until then it follows the
+// Studio's types, held to them by `migrations.spec.ts`: a layout, a placement,
+// what it holds, a visual and its view are copied here as the Studio declares
+// them, and the step carries the form `entry_fields` left into them. What is
+// as `cell_content` left it — a key, an alignment, a value, a group, a
+// stack, a legend, a chart of series, a scatter, a pie, a table, a list, a
+// KPI, what a click does, what a visual follows, a text block and a starting
+// filter — is read from its copy. A deck (#1879) is a view no form before
+// held, so no placement is carried into one; its status colour and its
+// layout are east-ui's own wires, read by name.
+
+/** One value of a deck's status field: the theme's status colour its tag is drawn in, and whether it pulses. */
+const DeckStatusV3 = StructType({ value: StringType, color: StatusTokenType, pulse: BooleanType });
+/** A deck: a card an item, its caption, its metrics, its status and their colours, its fill, its group and its layout. */
+const DeckV3 = StructType({
+    item: GroupV1,
+    caption: OptionType(StringType),
+    values: ArrayType(ValueV1),
+    status: OptionType(StringType),
+    read: VariantType({ latest: NullType, ranked: NullType }),
+    statuses: ArrayType(DeckStatusV3),
+    fill: OptionType(ValueV1),
+    group: OptionType(StringType),
+    layout: Deck.Types.Layout,
+});
+
+/** How a combo's series looks: each part `none` as its mark draws it (#1873). */
+const SeriesStyleV3 = StructType({
+    color: OptionType(StringType),
+    opacity: OptionType(FloatType),
+    width: OptionType(FloatType),
+    dash: OptionType(VariantType({ dashed: NullType, dotted: NullType, solid: NullType })),
+    curve: OptionType(ChartCurveType),
+    size: OptionType(FloatType),
+    fill: OptionType(FloatType),
+});
+/** One series of a combo chart, each drawn on its own (#1873). */
+const ComboSeriesV3 = StructType({
+    value: ValueV1,
+    high: OptionType(ValueV1),
+    mark: VariantType({ area: NullType, band: NullType, column: NullType, line: NullType, line_points: NullType, points: NullType }),
+    right: BooleanType,
+    style: SeriesStyleV3,
+    legend: BooleanType,
+    split: OptionType(StructType({ field: StringType, styles: DictType(StringType, SeriesStyleV3) })),
+});
+/** A combo chart: its series, in the order they are drawn (#1873). */
+const ComboV3 = StructType({ x: GroupV1, series: ArrayType(ComboSeriesV3), stack: StackV1, legend: LegendV1 });
+
+/** A chart, by its kind. */
+const ChartV3 = VariantType({
+    column: SeriesV1,
+    bar: SeriesV1,
+    line: SeriesV1,
+    area: SeriesV1,
+    combo: ComboV3,
+    scatter: ViewV1.cases.chart.cases.scatter,
+    pie: ViewV1.cases.chart.cases.pie,
+});
+/** What a visual draws. */
+const ViewV3 = VariantType({
+    kpi: ViewV1.cases.kpi,
+    chart: ChartV3,
+    table: ViewV1.cases.table,
+    list: ViewV1.cases.list,
+    deck: DeckV3,
+});
+/** A visual: its source, its own filter, its view, what a click does and what it follows. */
+const VisualV3 = StructType({ ...ContentV1.cases.visual.fields, view: ViewV3 });
+/** What a placement holds: a component's key, a visual or a text block. */
+const ContentV3 = VariantType({ component: StringType, visual: VisualV3, text: ContentV1.cases.text });
+/** One placement of a layout: the last row it reaches down the page, too (#1868). */
+const CellV3 = StructType({
+    key: StringType,
+    row: StringType,
+    through: OptionType(StringType),
+    span: IntegerType,
+    height: OptionType(IntegerType),
+    align: AlignV1,
+    title: OptionType(StringType),
+    content: ContentV3,
+});
+/** A page's layout: its title, its placements and its starting filters. */
+const PageV3 = StructType({ title: StringType, cells: ArrayType(CellV3), filters: ArrayType(PageFilterV1) });
+/** A published version of a page. */
+const LiveV3 = StructType({ version: IntegerType, page: PageV3 });
+
+const EntryV3Impl = StructType({
+    kind: VariantType({ page: NullType, template: NullType }),
+    project: StringType,
+    title: StringType,
+    tags: SetType(StringType),
+    draft: PageV3,
+    live: OptionType(LiveV3),
+    published: BooleanType,
+});
+type EntryV3Impl = typeof EntryV3Impl;
+
+/**
+ * Type representing one entry of the pages record as `entry_published` leaves it.
+ *
+ * @remarks
+ * An interface, for the reason {@link StudioEntryV1Type} is one.
+ */
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type -- the empty interface is the point: it attaches a symbol the declaration emitter can reference by name
+export interface StudioEntryV3Type extends EntryV3Impl {}
+
+/**
+ * One entry of the pages record as `entry_published` leaves it: the first type
+ * whose entries say whether they are published, as a field of their own.
+ * Frozen — see the module docs.
+ */
+export const StudioEntryV3Type: StudioEntryV3Type = EntryV3Impl;
+
+// ============================================================================
+// entry_published — an entry says whether it is published
+// ============================================================================
+
+/**
+ * Carries one entry of the pages record to the type whose entries say whether
+ * they are published (#1894): published while it has a published version. A
+ * template has none, so it is not. Its draft and its published version are
+ * carried placement by placement into the form the Studio declares them in —
+ * each placement, what it holds and a visual's view as they were, each
+ * placement reaching no row past its own (#1868), and a combo chart's columns
+ * and lines becoming its series (#1873): each column a `column` series and
+ * each line a `line_points` one — a combo drew its lines' points — the columns
+ * first, each against its axis, in its mark's own look, in the legend and not
+ * split — and nothing else changes.
+ *
+ * @remarks
+ * A solution lists it as a rows step of its pages record,
+ * `migration.rows("entry_published", Studio.migrations.entryPublished)`, after
+ * the steps it listed before (the module docs say which). A workspace applies
+ * it once, at the deploy that brings the release in. It takes an entry as
+ * {@link StudioEntryV2Type} and leaves it as {@link StudioEntryV3Type},
+ * whatever the pages record's type is now: while that is the Studio's own, the
+ * step is the record's last; once the Studio's type moves on, the release that
+ * moves it ships the step after.
+ */
+export const entryPublished = East.function(
+    [KeyV1, StudioEntryV2Type],
+    StudioEntryV3Type,
+    ($, _key, entry) => {
+        // A chart of each kind, as it was: a combo's columns and lines as its series.
+        const style = $.const(East.value({ color: none, opacity: none, width: none, dash: none, curve: none, size: none, fill: none }, SeriesStyleV3));
+        const axisSeries = $.const(East.function([AxisValueV1, ComboSeriesV3.fields.mark], ComboSeriesV3, (_$2, axis, mark) => East.value({
+            value: axis.value,
+            high: none,
+            mark,
+            right: axis.right,
+            style,
+            legend: true,
+            split: none,
+        }, ComboSeriesV3)));
+        const chart = $.const(East.function([ViewV1.cases.chart], ChartV3, (_$2, drawn) => drawn.match({
+            column: (_$3, series) => East.value(variant("column", series), ChartV3),
+            bar: (_$3, series) => East.value(variant("bar", series), ChartV3),
+            line: (_$3, series) => East.value(variant("line", series), ChartV3),
+            area: (_$3, series) => East.value(variant("area", series), ChartV3),
+            combo: (_$3, combo) => East.value(variant("combo", {
+                x: combo.x,
+                series: combo.columns.map((_$4, axis) => axisSeries(axis, East.value(variant("column", null), ComboSeriesV3.fields.mark)))
+                    .concat(combo.lines.map((_$4, axis) => axisSeries(axis, East.value(variant("line_points", null), ComboSeriesV3.fields.mark)))),
+                stack: combo.stack,
+                legend: combo.legend,
+            }), ChartV3),
+            scatter: (_$3, scatter) => East.value(variant("scatter", scatter), ChartV3),
+            pie: (_$3, pie) => East.value(variant("pie", pie), ChartV3),
+        })));
+        // A view of each kind, as it was: a chart carried by its kind.
+        const view = $.const(East.function([ViewV1], ViewV3, (_$2, drawn) => drawn.match({
+            kpi: (_$3, kpi) => East.value(variant("kpi", kpi), ViewV3),
+            chart: (_$3, held) => East.value(variant("chart", chart(held)), ViewV3),
+            table: (_$3, table) => East.value(variant("table", table), ViewV3),
+            list: (_$3, list) => East.value(variant("list", list), ViewV3),
+        })));
+        // What a placement holds, as it was: a visual's view carried.
+        const content = $.const(East.function([ContentV1], ContentV3, (_$2, held) => held.match({
+            component: (_$3, key) => East.value(variant("component", key), ContentV3),
+            visual: (_$3, visual) => East.value(variant("visual", {
+                source: visual.source,
+                where: visual.where,
+                view: view(visual.view),
+                click: visual.click,
+                follow: visual.follow,
+            }), ContentV3),
+            text: (_$3, text) => East.value(variant("text", text), ContentV3),
+        })));
+        // A layout, each placement carried and what it holds.
+        const page = $.const(East.function([PageV1], PageV3, (_$2, layout) => ({
+            title: layout.title,
+            cells: layout.cells.map((_$3, cell) => ({
+                key: cell.key,
+                row: cell.row,
+                // No placement reached down the page before (#1868): each keeps to its own row.
+                through: East.value(none, OptionType(StringType)),
+                span: cell.span,
+                height: cell.height,
+                align: cell.align,
+                title: cell.title,
+                content: content(cell.content),
+            })),
+            filters: layout.filters,
+        })));
+        return East.value({
+            kind: entry.kind,
+            project: entry.project,
+            title: entry.title,
+            tags: entry.tags,
+            draft: page(entry.draft),
+            live: entry.live.match({
+                some: (_$2, live) => East.value(some({ version: live.version, page: page(live.page) }), OptionType(LiveV3)),
+                none: (_$2) => East.value(none, OptionType(LiveV3)),
+            }),
+            published: entry.live.hasTag("some"),
+        }, StudioEntryV3Type);
+    },
+);
+
 /** The pages record's migration steps, on the `Studio` namespace. */
 export interface StudioMigrationsNamespace {
     /** A placement's component key becomes its content ({@link cellContent}): `migration.rows("cell_content", Studio.migrations.cellContent)`. */
     cellContent: typeof cellContent;
     /**
      * An entry holds what it is, its project, its title and its tags ({@link entryFields}):
-     * `migration.rows("entry_fields", Studio.migrations.entryFields)` — alone where the record was first declared once a
+     * `migration.rows("entry_fields", Studio.migrations.entryFields)` — first where the record was first declared once a
      * placement held content, and after `cell_content` where it lists that step or still holds the form before it.
      */
     entryFields: typeof entryFields;
+    /**
+     * An entry says whether it is published ({@link entryPublished}):
+     * `migration.rows("entry_published", Studio.migrations.entryPublished)`, after the steps the record listed before.
+     */
+    entryPublished: typeof entryPublished;
 }
 
 /**
  * The pages record's migration steps, in the order they shipped. A record lists the ones it has not applied, never
- * both by rote: `entryFields` alone where it was first declared once a placement held content (the module docs).
+ * all by rote: `entryFields` then `entryPublished` where it was first declared once a placement held content (the
+ * module docs).
  */
-export const StudioMigrations: StudioMigrationsNamespace = { cellContent, entryFields };
+export const StudioMigrations: StudioMigrationsNamespace = { cellContent, entryFields, entryPublished };

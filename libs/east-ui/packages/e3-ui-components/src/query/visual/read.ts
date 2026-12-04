@@ -18,7 +18,7 @@
  * @packageDocumentation
  */
 
-import { SortedMap, SortedSet, StructType, compareFor, type EastType } from "@elaraai/east";
+import { NullType, SortedMap, SortedSet, StructType, compareFor, type EastType } from "@elaraai/east";
 import { foldParts, partsValue, visualParts, type ValueParts, type VisualAnswer, type VisualAnswered, type VisualRest } from "./ask.js";
 import type { VisualAsk, VisualValue } from "./print.js";
 
@@ -28,14 +28,14 @@ interface Program {
     readonly answer: VisualAnswered;
 }
 
-/** The extras a grouped program reads from a group's first row: a scatter's split, a list's caption. */
-const EXTRAS = ["s", "c"] as const;
+/** The extras a grouped program reads of a group's rows: a scatter's split, a list's and a deck's caption, a deck's group and its status (#1879). */
+const EXTRAS = ["s", "c", "p", "t"] as const;
 
 /**
  * One group of a visual's answers.
  *
  * @property keys - Its keys, `g0` then `g1`, as the answer gave them — a date bucket as its period number; Other's own key is `undefined`
- * @property extras - What its program read from its first row, by name: a scatter's split `s`, a list's caption `c`
+ * @property extras - What its program read of its rows, by name: a scatter's split `s`, a list's caption `c`, a deck's caption `c`, group `p` and status `t`
  * @property parts - Its values' parts, by their index among the visual's values; a value whose period has no such group is absent
  * @property rows - The source rows it holds, in the current period
  * @property other - Whether it is the rest of a group past its first N, folded
@@ -43,7 +43,7 @@ const EXTRAS = ["s", "c"] as const;
 export interface ReadGroup {
     /** Its keys, `g0` then `g1`, as the answer gave them — a date bucket as its period number; Other's own key is `undefined`. */
     readonly keys: readonly unknown[];
-    /** What its program read from its first row, by name: a scatter's split `s`, a list's caption `c`. */
+    /** What its program read of its rows, by name: a scatter's split `s`, a list's caption `c`, a deck's caption `c`, group `p` and status `t`. */
     readonly extras: ReadonlyMap<string, unknown>;
     /** Its values' parts, by their index among the visual's values; a value whose period has no such group is absent. */
     readonly parts: ReadonlyMap<number, ValueParts>;
@@ -81,11 +81,11 @@ export interface ReadGroups {
     readonly heat: number | undefined;
 }
 
-/** The programs of one role that answered, each with its ask. */
-function programsOf(asks: readonly VisualAsk[], answers: readonly VisualAnswer[], role: VisualAsk["role"]): Program[] {
+/** The programs of one role (and split, when given) that answered, each with its ask. */
+function programsOf(asks: readonly VisualAsk[], answers: readonly VisualAnswer[], role: VisualAsk["role"], split?: string): Program[] {
     return asks.flatMap((ask, i): Program[] => {
         const answer = answers[i];
-        return ask.role === role && answer !== undefined && answer.kind === "answered" ? [{ ask, answer }] : [];
+        return ask.role === role && ask.split === split && answer !== undefined && answer.kind === "answered" ? [{ ask, answer }] : [];
     });
 }
 
@@ -109,6 +109,7 @@ interface Joining {
  * @param answers - Their answers, in the same order
  * @param values - The visual's values, which the asks' indexes name (`visualValues`)
  * @param role - Which programs: the groups, a summary's heads, a pivot's columns, or a KPI's trend
+ * @param split - A combo's split field whose programs to read (#1873); omitted reads only unsplit programs
  * @returns The groups; `undefined` when no program of the role answered
  *
  * @remarks
@@ -122,17 +123,22 @@ interface Joining {
  * - **Other, the largest and the heat ramp's top** are that program's: a
  *   paged view asks every value in one (#1667).
  */
-export function readGroups(asks: readonly VisualAsk[], answers: readonly VisualAnswer[], values: readonly VisualValue[], role: "groups" | "heads" | "columns" | "trend"): ReadGroups | undefined {
-    const programs = programsOf(asks, answers, role);
-    const leader = programs.find(p => p.ask.values.includes(0)) ?? programs.find(p => p.ask.period === "current") ?? programs[0];
+export function readGroups(asks: readonly VisualAsk[], answers: readonly VisualAnswer[], values: readonly VisualValue[], role: "groups" | "heads" | "columns" | "trend", split?: string): ReadGroups | undefined {
+    const programs = programsOf(asks, answers, role, split);
+    const first = programs.reduce<number | undefined>((best, p) => p.ask.values.reduce<number | undefined>((at, i) => (at === undefined || i < at ? i : at), best), undefined);
+    const leader = (first === undefined ? undefined : programs.find(p => p.ask.values.includes(first)))
+        ?? programs.find(p => p.ask.period === "current") ?? programs[0];
     if (leader === undefined) return undefined;
     const columns = leader.answer.columns;
     const keyTypes = ["g0", "g1"].flatMap(name => {
         const type = columns.get(name);
         return type === undefined ? [] : [type];
     });
+    // Prefer the current period's columns when several periods answer, so extras reflect the current period.
+    const current = programs.find(p => p.ask.period === "current");
+    const extraColumns = current?.answer.columns ?? columns;
     const extraTypes = new Map(EXTRAS.flatMap(name => {
-        const type = columns.get(name);
+        const type = extraColumns.get(name);
         return type === undefined ? [] : [[name, type] as const];
     }));
     // Keys matched by East's order: a group's key is the struct of its keys.
@@ -145,9 +151,13 @@ export function readGroups(asks: readonly VisualAsk[], answers: readonly VisualA
             const key = Object.fromEntries(keys.map((k, i) => [`g${i}`, k]));
             let group = byKey.get(key);
             if (group === undefined) {
-                group = { keys, extras: new Map(EXTRAS.filter(name => extraTypes.has(name)).map(name => [name, row[name]])), parts: new Map(), rows: undefined };
+                group = { keys, extras: new Map(EXTRAS.filter(name => extraTypes.has(name) && answer.columns.has(name)).map(name => [name, row[name]])), parts: new Map(), rows: undefined };
                 byKey.set(key, group);
                 order.push(group);
+            } else if (ask.period === "current") {
+                for (const name of EXTRAS) {
+                    if (extraTypes.has(name) && answer.columns.has(name)) group.extras.set(name, row[name]);
+                }
             }
             for (const index of ask.values) {
                 const value = values[index];
@@ -306,10 +316,24 @@ export function foldRest(read: ReadGroups, dim: 0 | 1, keep: (key: unknown) => b
     // One Other a key of the other dimension, in the order that key first appears.
     const across = read.keyTypes.length > 1 ? (1 - dim) as 0 | 1 : undefined;
     const acrossType = across === undefined ? undefined : read.keyTypes[across];
-    const folded = new SortedMap<unknown, ReadGroup>([], acrossType === undefined ? () => 0 : compareFor(acrossType));
+    const folded = new SortedMap<unknown, ReadGroup>([], compareFor(acrossType ?? NullType));
+    // A prior fold on the other dimension leaves its Other key as `undefined`, which is no East value of `acrossType`.
+    const OTHER_AT = Symbol("other");
+    let otherAt: ReadGroup | undefined;
     const order: unknown[] = [];
     for (const group of rest) {
         const at = across === undefined ? null : group.keys[across];
+        if (across !== undefined && at === undefined) {
+            if (otherAt === undefined) {
+                otherAt = { keys: read.keyTypes.map(() => undefined), extras: new Map(), parts: group.parts, rows: group.rows, other: true };
+                order.push(OTHER_AT);
+                continue;
+            }
+            const parts = foldedParts(otherAt.parts, group.parts);
+            if (parts === undefined) return { kept, other: [], hidden, exact: false };
+            otherAt = { ...otherAt, parts, rows: otherAt.rows + group.rows };
+            continue;
+        }
         const was = folded.get(at);
         if (was === undefined) {
             const keys = read.keyTypes.map((_, i) => (i === across ? at : undefined));
@@ -322,7 +346,7 @@ export function foldRest(read: ReadGroups, dim: 0 | 1, keep: (key: unknown) => b
         folded.set(at, { ...was, parts, rows: was.rows + group.rows });
     }
     // A lone group's distinct count is its own; two make none, and that is found folding.
-    return { kept, other: order.map(at => folded.get(at)!), hidden, exact: true };
+    return { kept, other: order.map(at => (at === OTHER_AT ? otherAt! : folded.get(at)!)), hidden, exact: true };
 }
 
 /**

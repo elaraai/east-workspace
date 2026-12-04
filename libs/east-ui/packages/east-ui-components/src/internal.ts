@@ -102,6 +102,8 @@ export { bindingOf } from "./editing/kept.js";
 export { RESENDS as SAVE_RESENDS } from "./editing/session.js";
 export { type EditSource, type EditWindow } from "./editing/use-edit-session.js";
 export { entryLookup, editWindow, type CarriedEntry, type EntryLookup } from "./editing/carried.js";
+// A version 4 UUID that falls back to `crypto.getRandomValues` on pages served over plain HTTP (no `crypto.randomUUID`).
+export { randomUuid } from "./editing/keys.js";
 // When a host that draws what a Save landed lets it go (`EditSession.landed`): the one rule that tells rows read before a
 // Save from rows read since — the Schematic's windows and a schedule's cells read by it, the Sheet's pages and the Plan's
 // windows by whether they stand from before the revision their source reads at now.
@@ -169,6 +171,8 @@ export { useMeasureAgain, type MeasureAgain } from "./hooks/useMeasureAgain.js";
 // Keyboard and sizing primitives, and a control's touch target on a coarse
 // pointer — its halo, the row's widths kept (#346, #1221).
 export { radioGroupKey } from "./primitives/radio-group.js";
+// What the focus can go to: where a library's frame sends it as the library shows again (east-workspace#1891).
+export { FOCUSABLE } from "./primitives/focusable.js";
 export { parseCssSize } from "./style/parse-size.js";
 export { coarseHitArea } from "./style/hit-area.js";
 // Where a popover opened inside a builder's frame keeps to (#1393): the frame's sides while it fits between them.
@@ -195,6 +199,12 @@ export { Chooser, type ChooserOption, type ChooserOptionState, type ChooserProps
 export { PageButtons, PageFoot, PageRange, type PageButtonsProps, type PageFootProps } from "./collections/pagination/page-foot.js";
 export { pagePlace, type PagePlace } from "./collections/page-place.js";
 
+// A Deck's cards by group — its heads, its cards painted by status, as a grid or a list — and how a card's status is drawn,
+// for a host that reads its cards elsewhere: a Studio visual's deck (#1879).
+export {
+    DeckCard, DeckCards, StatusTag, resolveStatus, statusVars,
+    type DeckCardAttrs, type DeckCardProps, type DeckCardsGroup, type DeckCardsProps, type DeckItemValue, type DeckStatusesValue, type ResolvedStatus,
+} from "./collections/deck/cards.js";
 // The metric chip's frame — the design system's DeltaPill — around a value a renderer has as text: a Studio KPI's change (#1671).
 export { MetricChipFrame, type MetricChipFrameProps, type MetricChipTone } from "./display/metric-chip/index.js";
 // The drawer's content, open as its host says, around what the host draws in it: a Studio tile's Show rows (#1671).
@@ -244,3 +254,9 @@ export { DockTab, type DockTabOpen } from "./layout/dock/tab-context.js";
 export { FrameMenuLayer, FramePhoneLayer, FrameSelectLayer, type FrameMenuLayerProps, type FrameSelectLayerProps } from "./layout/builder-frame/frame-layer.js";
 // Whether a portaled layer is open over the frame, or a control in it takes Esc itself (#1817).
 export { escapeTakenWithin, layerOpen } from "./layout/builder-frame/view-escape.js";
+// The snap grid's pure row-span layout (#1868): what the phone inspector's column readout, the phone preview's
+// wireframe, and Studio's layout parity tests share with the grid renderer.
+export {
+    heldReach, heldSpan, layoutRows, reachOf,
+    type SnapGridLayout, type SnapGridPlace, type SnapGridReachCell, type SnapGridTile,
+} from "./layout/snap-grid/model.js";

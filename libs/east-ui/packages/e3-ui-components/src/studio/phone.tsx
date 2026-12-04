@@ -19,6 +19,7 @@ import { faEllipsis } from "@fortawesome/free-solid-svg-icons";
 import { useContainerWidth } from "@elaraai/east-ui-components";
 import { useSlotStyles } from "@elaraai/east-ui-components/internal";
 import { useStudioMessages } from "./messages.js";
+import { StudioPublishPopover, type StudioPublishValue } from "./publish.js";
 import { StudioSaveTemplate, type StudioSaveTemplateProps } from "./save-template.js";
 
 /** The narrowest frame whose first row holds Save as template (ST3). */
@@ -32,10 +33,14 @@ export interface StudioPhoneBarProps {
     readonly saveTemplate: StudioSaveTemplateProps["value"];
     /** The project. */
     readonly project: string;
-    /** Opens the preview on Page (ST5). */
+    /** Opens the in-place preview (ST5). */
     readonly onPreview: () => void;
-    /** Opens the preview on Changes (ST5). */
-    readonly onPublish: () => void;
+    /** The publish payload, for the Publish… popover / phone view (ST5). */
+    readonly publish: StudioPublishValue | undefined;
+    /** Whether the Publish… popover / phone view is open. */
+    readonly publishing: boolean;
+    /** Opens or closes the Publish… popover / phone view. */
+    readonly onPublishingChange: (open: boolean) => void;
 }
 
 /**
@@ -44,7 +49,7 @@ export interface StudioPhoneBarProps {
  * @param props - The status, and what the buttons do
  * @returns The row
  */
-export const StudioPhoneBar = memo(function StudioPhoneBar({ status, saveTemplate, project, onPreview, onPublish }: StudioPhoneBarProps) {
+export const StudioPhoneBar = memo(function StudioPhoneBar({ status, saveTemplate, project, onPreview, publish, publishing, onPublishingChange }: StudioPhoneBarProps) {
     const styles = useSlotStyles("studioPhone");
     const m = useStudioMessages();
     // The row's own width, the frame's whatever holds it. Unmeasured, the narrow form: nothing to cut.
@@ -64,6 +69,11 @@ export const StudioPhoneBar = memo(function StudioPhoneBar({ status, saveTemplat
         ? <chakra.button type="button" css={styles.target} disabled={!saveTemplate.enabled} data-studio-save-template=""><Box as="span" css={styles.box}>{m.saveAsTemplate()}</Box></chakra.button>
         : <chakra.button type="button" css={styles.more} disabled={!saveTemplate.enabled} aria-label={m.saveAsTemplate()} data-studio-more=""><FontAwesomeIcon icon={faEllipsis} /></chakra.button>;
     const template = <StudioSaveTemplate value={saveTemplate} phoneTrigger={trigger} project={project} />;
+    const publishTrigger = (
+        <chakra.button type="button" css={styles.target} data-studio-open-publish="">
+            <Box as="span" css={styles.box}>{m.publish()}</Box>
+        </chakra.button>
+    );
     return (
         <Box ref={barRef} css={styles.bar} data-studio-phone-bar="" data-ends-more={inline ? undefined : ""}>
             {status !== undefined && (
@@ -73,7 +83,9 @@ export const StudioPhoneBar = memo(function StudioPhoneBar({ status, saveTemplat
             )}
             {inline && template}
             <chakra.button type="button" css={styles.target} data-studio-preview="" onClick={onPreview}><Box as="span" css={styles.box}>{m.preview()}</Box></chakra.button>
-            <chakra.button type="button" css={styles.target} data-studio-open-publish="" onClick={onPublish}><Box as="span" css={styles.box}>{m.publish()}</Box></chakra.button>
+            {publish !== undefined
+                ? <StudioPublishPopover value={publish} open={publishing} onOpenChange={onPublishingChange} trigger={publishTrigger} />
+                : publishTrigger}
             {!inline && template}
         </Box>
     );

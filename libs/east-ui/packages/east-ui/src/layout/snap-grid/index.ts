@@ -113,12 +113,14 @@ export {
  *
  * @remarks
  * Rows order by their first appearance among the cells, and the cells of a
- * row by their order in the SnapGrid's `data`.
+ * row by their order in the SnapGrid's `data`. A cell whose `through` names a
+ * row after its own reaches down the grid to that row (#1868).
  *
  * @property key - The cell's identity
  * @property row - The key of the row it sits in
+ * @property through - The key of the last row it reaches down the grid (#1868); `none`, or a key that names no row after its own, keeps it to its own row
  * @property span - Its width, in columns of 12
- * @property height - Its height in px; `none` is its content's height
+ * @property height - Its height in px; `none` is its content's height — unused while it reaches down the grid, where it is as tall as its rows
  * @property minHeight - The least height a height drag leaves it, in px; `none` stops it at its content's height
  * @property align - Where it sits in a taller row
  * @property frame - Drawn in a tile frame, or bare
@@ -244,6 +246,7 @@ export type SnapGridFieldOf<R, T> = R extends StructType<infer F>
  *
  * @property key - The cell's identity
  * @property row - The key of the row it sits in
+ * @property through - The key of the last row it reaches down the grid (#1868); omitted or `none`, its own row alone
  * @property span - Its width, in columns of 12
  * @property height - Its height in px; omitted or `none` is its content's height
  * @property minHeight - The least height a height drag leaves it; omitted or `none` stops it at its content's height
@@ -259,6 +262,13 @@ export interface SnapGridCellFields {
     key: SubtypeExprOrValue<StringType>;
     /** The key of the row it sits in. */
     row: SubtypeExprOrValue<StringType>;
+    /**
+     * The key of the last row it reaches down the grid (#1868): it runs from its row's top to that row's bottom, beside
+     * the cells of the rows between, which take the columns it leaves them — a list down the page's side beside a stack
+     * of tables. While it reaches, it is as tall as those rows. Omitted or `none` — or a key that names no row after its
+     * own — it keeps to its own row.
+     */
+    through?: SubtypeExprOrValue<OptionType<StringType>>;
     /** Its width, in columns of 12. */
     span: SubtypeExprOrValue<IntegerType>;
     /** Its height in px; omitted or `none` is its content's height. */
@@ -296,6 +306,13 @@ export interface SnapGridEditConfig<R extends EastType> {
     height?: SnapGridFieldOf<R, OptionType<IntegerType>>;
     /** The `SnapGrid.Types.Align` field an align request writes (#996); omitted, a request to align a tile is refused. */
     align?: SnapGridFieldOf<R, SnapGridAlignType>;
+    /**
+     * The `Option<String>` field holding the key of the last row a tile reaches down the grid (#1868) — what its cell's
+     * `through` reads. A drag of a tile's bottom edge past its row's bottom, the `{` and `}` keys and a `rows` request
+     * write it, each one gesture; a tile moved, copied or added reaches no row, and a tile whose last row goes is kept
+     * to the rows it still reaches. Omitted, a tile's reach is not edited.
+     */
+    through?: SnapGridFieldOf<R, OptionType<StringType>>;
     /**
      * A dropped card's new row, built in the block `$` — bind a lookup once with
      * `$.let`, as in any East function body: `card` is the drag grammar's
@@ -485,6 +502,7 @@ function createCell(fields: SnapGridCellFields): ExprType<SnapGridCellType> {
     return East.value({
         key: fields.key,
         row: fields.row,
+        through: fields.through ?? none,
         span: fields.span,
         height: fields.height ?? none,
         minHeight: fields.minHeight ?? none,
@@ -597,6 +615,16 @@ function createViewState(state?: {
  * medium one a span under 6 takes 6 and any other 12; from a wide one on, the
  * spans declared.
  *
+ * A cell reaches down the grid when its `through` names a later row (#1868):
+ * from a wide container on, it runs from its row's top to that row's bottom,
+ * and the cells of every row it reaches take the columns it leaves them, left
+ * to right — a list down the page's side beside a table and a chart stacked.
+ * It takes no part in how tall those rows are, so its own height and `align`
+ * give way to theirs; a row whose cells all reach further shares the next
+ * row's line. Under a medium or a narrow container it stands in its own row's
+ * place, as any cell does there. A grid in which no cell reaches is laid out
+ * exactly as before.
+ *
  * A framed tile has no header strip: the SnapGrid draws no chrome of its own and
  * no outer border — the host draws the panel around it.
  *
@@ -618,8 +646,12 @@ function createViewState(state?: {
  * reads the rows the canvas draws, which `editing.onDrafted` hears, and asks
  * for a change by writing a `request` to the bound `ui` — a span, a row, a
  * height or an alignment, a field of the tile's row that sets what it shows,
- * a copy of the tile (#1672), or an entry of its own to add in a new row
- * after the tile (#1673) — taken as one gesture of the session. A screen that
+ * a copy of the tile (#1672), an entry of its own to add in a new row after
+ * the tile (#1673), or how many rows it reaches (#1868) — taken as one
+ * gesture of the session. Where `edit.through` names the field a tile's reach
+ * is held in, a drag of its bottom edge past its row's bottom reaches the row
+ * whose bottom is nearest the pointer, and `{` and `}` take a row off its
+ * reach and add one. A screen that
  * must not leave drafts behind asks for an Apply through the bound `apply`
  * (#998), and the canvas answers once its drafts land or cannot.
  *
@@ -784,6 +816,7 @@ function snapGridEditing(
     field(edit.span, IntegerType, "span", "an Integer");
     field(edit.height, OptionType(IntegerType), "height", "an Option<Integer>");
     field(edit.align, SnapGridAlignType, "align", "a SnapGrid.Types.Align");
+    field(edit.through, OptionType(StringType), "through", "an Option<String>");
     if (input.onApply !== undefined && input.onUpdate !== undefined) {
         throw new Error("SnapGrid: editing takes onApply or the inline onUpdate adapter, not both");
     }
@@ -887,6 +920,7 @@ function snapGridEditing(
             key: keyField, row: edit.row, span: edit.span,
             height: edit.height !== undefined ? some(edit.height) : none,
             align: edit.align !== undefined ? some(edit.align) : none,
+            through: edit.through !== undefined ? some(edit.through) : none,
         },
         derive,
         create: create !== undefined ? some(create) : none,

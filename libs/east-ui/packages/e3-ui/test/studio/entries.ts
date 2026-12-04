@@ -25,13 +25,13 @@ const printEntry = printFor(Studio.Types.Entry);
 /** Tags, as an entry holds them. */
 export const tagged = (...tags: string[]): Entry["tags"] => new SortedSet(tags, compareFor(StringType));
 
-/** A page as the record holds it, each field written out: what a write is held to. */
+/** A page as the record holds it, each field written out — published while it has a published version: what a write is held to. */
 export const pageEntry = (key: Key, draft: Page, live: Entry["live"] = none, tags: Entry["tags"] = tagged()): Entry =>
-    ({ kind: variant("page", null), project: key.project, title: draft.title, tags, draft, live });
+    ({ kind: variant("page", null), project: key.project, title: draft.title, tags, draft, live, published: live.type === "some" });
 
-/** A template as the record holds it, each field written out. */
+/** A template as the record holds it, each field written out: it is never published. */
 export const templateEntry = (key: Key, layout: Page, tags: Entry["tags"] = tagged()): Entry =>
-    ({ kind: variant("template", null), project: key.project, title: layout.title, tags, draft: layout, live: none });
+    ({ kind: variant("template", null), project: key.project, title: layout.title, tags, draft: layout, live: none, published: false });
 
 /** Holds the entry a write left to the one expected, field for field. */
 export function assertEntry(actual: Entry | undefined, expected: Entry, message?: string): void {

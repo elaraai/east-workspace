@@ -360,12 +360,11 @@ test.describe("A Studio page's filter rail (#1673)", () => {
         await expect(rows).toBeVisible();
         await settled(page);
         /** Where the chip, its popover and `+ FILTER` stand, to the half pixel: the chip written, after the starting filter's. */
-        const where = () => page.evaluate(() => {
+        const where = () => rail.evaluate((filters) => {
             const at = (el: Element | null) => {
                 const box = el!.getBoundingClientRect();
                 return [box.left, box.top, box.width].map((n) => Math.round(n * 2) / 2);
             };
-            const filters = document.querySelector("[data-studio-filters]")!;
             return {
                 chip: at(filters.querySelectorAll("[data-slice-clause]")[1] ?? null),
                 add: at(filters.querySelector("[data-slice-add=filter]")),
@@ -704,17 +703,19 @@ test.describe("A Studio page's filter rail (#1673)", () => {
          * The editor by its chip: whether it stands above the chip and inside the screen, whether the picker stands whole
          * in it, and what in it scrolls but the list (F8's one scroller).
          */
-        const read = () => rows.evaluate((el) => {
-            const content = el.closest("[data-scope='popover'][data-part='content']")!;
-            const box = content.getBoundingClientRect();
-            const chip = document.querySelector("[data-studio-filters] [data-slice-add=filter]")!.getBoundingClientRect();
-            const picker = el.querySelector("[data-chooser]")!.getBoundingClientRect();
-            const scrolls = [...content.querySelectorAll("*")].filter((node) => {
-                const look = getComputedStyle(node);
-                return (look.overflowY === "auto" || look.overflowY === "scroll") && node.scrollHeight > node.clientHeight + 1 && node.getAttribute("role") !== "listbox";
-            }).map((node) => node.tagName.toLowerCase());
-            return { above: box.bottom <= chip.top, inside: box.top >= 0, whole: picker.top >= box.top && picker.bottom <= box.bottom + 0.5, scrolls };
-        });
+        const read = async () => {
+            const chipTop = await rail.locator("[data-slice-add=filter]").evaluate((el) => el.getBoundingClientRect().top);
+            return rows.evaluate((el, top) => {
+                const content = el.closest("[data-scope='popover'][data-part='content']")!;
+                const box = content.getBoundingClientRect();
+                const picker = el.querySelector("[data-chooser]")!.getBoundingClientRect();
+                const scrolls = [...content.querySelectorAll("*")].filter((node) => {
+                    const look = getComputedStyle(node);
+                    return (look.overflowY === "auto" || look.overflowY === "scroll") && node.scrollHeight > node.clientHeight + 1 && node.getAttribute("role") !== "listbox";
+                }).map((node) => node.tagName.toLowerCase());
+                return { above: box.bottom <= top, inside: box.top >= 0, whole: picker.top >= box.top && picker.bottom <= box.bottom + 0.5, scrolls };
+            }, chipTop);
+        };
         const HELD = { above: true, inside: true, whole: true, scrolls: [] };
         expect(await read(), "a field's list").toEqual(HELD);
         // A field picked: its values, the editor still above its chip.

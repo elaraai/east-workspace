@@ -25,7 +25,7 @@
  * @packageDocumentation
  */
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { Box, chakra, useSlotRecipe, type SystemStyleObject } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import type { IconName } from "@fortawesome/fontawesome-svg-core";
@@ -36,7 +36,7 @@ import { FieldForm } from "@elaraai/east-ui-components";
 import { Chooser, type ChooserSection } from "@elaraai/east-ui-components/internal";
 
 import { useStudioMessages } from "./messages.js";
-import { SegStrip, segControls } from "./seg.js";
+import { segControls } from "./seg.js";
 import { studioEast } from "./studio-east.js";
 import { fieldLabel, type VisualSource } from "./visual/values.js";
 
@@ -92,8 +92,10 @@ export interface ValueMenuProps {
     value: PillValue;
     /** The source its fields are of. */
     source: VisualSource;
-    /** A combo's value: the side it is drawn against, and what a change of it does. */
-    axis?: { right: boolean; onRight: (right: boolean) => void } | undefined;
+    /** Controls drawn in the menu's form before the value's fields (#1873). */
+    before?: ReactNode | undefined;
+    /** Controls drawn in the menu's form after the value's fields (#1873). */
+    after?: ReactNode | undefined;
     /** Told the value as an edit leaves it. */
     onChange: (value: PillValue) => void;
 }
@@ -101,10 +103,10 @@ export interface ValueMenuProps {
 /**
  * A value pill's menu — see the module docs.
  *
- * @param props - The value, its source, a combo's axis, and where an edit goes
+ * @param props - The value, its source, optional controls before/after its form, and where an edit goes
  * @returns The menu's body
  */
-export function ValueMenu({ value, source, axis, onChange }: ValueMenuProps) {
+export function ValueMenu({ value, source, before, after, onChange }: ValueMenuProps) {
     const styles = useSlotRecipe({ key: "studioInspector" })() as Styles;
     const m = useStudioMessages();
     const east = studioEast();
@@ -198,15 +200,9 @@ export function ValueMenu({ value, source, axis, onChange }: ValueMenuProps) {
             </Box>
             <Box css={styles.menuRule} role="separator" />
             <Box css={styles.menuForm}>
-                {axis !== undefined && (
-                    <Box css={styles.fld} role="group" aria-label={m.axis()}>
-                        <Box as="span" css={styles.fldLabel} aria-hidden>{m.axis()}</Box>
-                        <SegStrip label={m.axis()} name="axis" current={axis.right ? "right" : "left"}
-                            options={[{ key: "left", label: m.axisSide({ right: false }) }, { key: "right", label: m.axisSide({ right: true }) }]}
-                            onPick={(side) => axis.onRight(stringEqual(side, "right"))} />
-                    </Box>
-                )}
+                {before}
                 <FieldForm specs={specs} value={edited} renderControl={segControls(edited, VALUE_SHORT_NAMED)} onChange={onForm} />
+                {after}
             </Box>
         </Box>
     );

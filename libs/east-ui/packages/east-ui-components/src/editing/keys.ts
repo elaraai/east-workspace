@@ -102,8 +102,8 @@ function drawnUuid(): string {
  *
  * @returns The UUID
  */
-function uuid(): string {
-    return "randomUUID" in crypto ? crypto.randomUUID() : drawnUuid();
+export function randomUuid(): string {
+    return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function" ? crypto.randomUUID() : drawnUuid();
 }
 
 /**
@@ -117,7 +117,7 @@ export function randomKeys(): EntryKeys {
     return {
         make: (known) => {
             for (;;) {
-                const id = uuid();
+                const id = randomUuid();
                 if (!known.has(id)) return id;
             }
         },
@@ -163,7 +163,7 @@ export function drawnFromKeys(otherwise: EntryKeys): EntryKeys {
         make: (known, from, taken) => {
             if (from === undefined) return otherwise.make(known, from, taken);
             for (;;) {
-                const id = `${from}-${uuid().replaceAll("-", "").slice(0, 8)}`;
+                const id = `${from}-${randomUuid().replaceAll("-", "").slice(0, 8)}`;
                 if (!known.has(id)) return id;
             }
         },
@@ -252,7 +252,7 @@ export function placeholderKeys(isKey: (id: string) => boolean): EntryKeys {
     return {
         make: (known) => {
             for (;;) {
-                const id = uuid();
+                const id = randomUuid();
                 if (!isKey(id) && !known.has(id)) return id;
             }
         },

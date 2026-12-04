@@ -127,23 +127,28 @@ Task → What do you need?
     │
     ├─ Offer components for operators to arrange on pages (Studio)
     │   ├─ Declare one — self-contained, like a ui() body   → Studio.component(key, meta, fn)
-    │   ├─ Store the pages operators build                  → e3.record("pages", Studio.Types.Pages, { initial: Studio.value([{ key: { project, page }, draft: { title, cells, filters }, live?, tags? }, { key, template: { title, cells, filters } }]), mutations: (mutation) => ({ patch: mutation.patch() }), indexes: (index) => ({ pages_by_kind: index.on(["kind"]), pages_by_kind_project: index.on(["kind", "project"]), pages_by_kind_tag: index.on(["kind", "tags"]), pages_by_kind_title: index.on(["kind", "title"]) }), migrations: (migration) => [migration.rows("entry_fields", Studio.migrations.entryFields)] }) — an entry is a struct (`kind`: page or template, `project`, `title`, `tags`, `draft`, `live`), its project its key's and its title its layout's, as `Studio.value` and every write build it; each index is led by `kind`, so the pages and the templates list apart; the step carries a record an earlier release wrote, listed alone by a record first declared once a placement held content, and after `cell_content` by one that lists that step or still holds the form before it (`e3-ui:studio.examples.tsx:studioBuilder`)
+    │   ├─ Store the pages operators build                  → e3.record("pages", Studio.Types.Pages, { initial: Studio.value([{ key: { project, page }, draft: { title, cells, filters }, live?, tags? }, { key, template: { title, cells, filters } }]), mutations: (mutation) => ({ patch: mutation.patch() }), indexes: (index) => ({ pages_by_kind: index.on(["kind"]), pages_by_kind_project: index.on(["kind", "project"]), pages_by_kind_tag: index.on(["kind", "tags"]), pages_by_kind_title: index.on(["kind", "title"]) }), migrations: (migration) => [migration.rows("entry_fields", Studio.migrations.entryFields), migration.rows("entry_published", Studio.migrations.entryPublished)] }) — an entry is a struct (`kind`: page or template, `project`, `title`, `tags`, `draft`, `live`, `published`), its project its key's, its title its layout's and `published` whether it has a live version, as `Studio.value` and every write build it; each index is led by `kind`, so the pages and the templates list apart; the steps carry a record an earlier release wrote, each listed only by a record that has not applied it, in order: `cell_content`, `entry_fields`, `entry_published` (`e3-ui:studio.examples.tsx:studioBuilder`)
     │   ├─ List the data a page's visuals may read          → sources={{ orders: Studio.source(handle, { name, icon, description?, fields?, range?, search?, split? }) }} on the builder and the page (range: a date field every row has, never an optional one)
-    │   ├─ Seed a page: a component, a visual, a text block → a placement's content: Studio.visual.component(key) · Studio.visual.of("orders", Studio.visual.column({ x: Studio.visual.group("ordered_at", { bucket: "month" }), values: [Studio.visual.sum("revenue")] })) · Studio.visual.text(body, heading?)
+    │   ├─ Seed a page: a component, a visual, a text block → a placement's content: Studio.visual.component(key) · Studio.visual.of("orders", Studio.visual.column({ x: Studio.visual.group("ordered_at", { bucket: "month" }), values: [Studio.visual.sum("revenue")] })) · Studio.visual.combo({ x, series: [Studio.visual.series(value, { mark?, right?, high?, color?, dash?, width?, curve?, opacity?, size?, fill?, legend?, split? })] }) (`e3-ui:studio.examples.tsx:studioComboSeries`) · Studio.visual.text(body, heading?) · optional `through: some(rowKey)` reaches down through a later row (`e3-ui:studio.examples.tsx:studioSupportDesk`)
+    │   ├─ A source's items as cards, each status coloured  → Studio.visual.deck({ item: Studio.visual.group("line"), caption?, values (four at most), status?: a text field, read?: "latest" | "ranked", statuses?: [{ value, color: "success" | "warning" | "danger" | "info" | "neutral", pulse? }], fill?: a value, against its goal, group?, layout?: "grid" | "list" }) — east-ui's Deck look; its click selects its item, as a list's row (`e3-ui:studio.examples.tsx:studioDeck`)
     │   ├─ What a click on a visual does, and who follows it → Studio.visual.of(source, view, { click?: variant("select" | "filter" | "none", null) or variant("open", pageKey), follow?: { leader, from, to, empty: variant("all" | "prompt", null) } })
     │   ├─ Narrow one visual alone, or where readers start  → Studio.visual.of(source, view, { where: jq }) · a layout's filters: [{ key, source, where }], its starting filters
     │   ├─ Alerts: a condition on a visual's rows           → e3.record("alerts", Studio.Types.Alerts, { initial: new Map(), mutations: (mutation) => ({ patch: mutation.patch() }) }); alerts={Record.bind(alerts)} on the builder and the page · <Studio.AlertBell alerts onOpen? /> in the host's bar
-    │   ├─ The builder: canvas, palette, inspector, preview → <Studio.Builder pages components project sources? page? onOpen? alerts? env? audience? rollout? id? />
-    │   ├─ Pages, templates, and where new pages start      → <Studio.Library pages components project slice onOpen page? id? /> — Pages · Templates, a grid of cards its rail narrows: `slice={{ slice: Slice.bindRecords(key, { rows: { source: Data.bindPaged(pages, { indexes }), scope: { kind: ["page"] }, … }, templates: { …, scope: { kind: ["template"] } } }) }}`; `pages={Record.bind(pages)}` writes a new page and is never read whole (`e3-ui:studio.examples.tsx:studioLibrary`)
-    │   ├─ Open a page from the library in the builder      → hold the open page (a route's params, or State.bind([Studio.Types.Key], …)); give it to both as `page`, change it in `onOpen`
+    │   ├─ The builder: canvas, palette, inspector, preview → <Studio.Builder pages components project sources? page? onOpen? alerts? id? />
+    │   ├─ Pages, templates, and where new pages start      → <Studio.Library pages? components project slice inPlace? onOpen? page? shows? onShow? id? /> — Pages · Templates, a grid of cards its rail narrows: `slice={{ slice: Slice.bindRecords(key, { rows: { source: Data.bindPaged(pages, { indexes }), scope: { kind: ["page"] }, … }, templates: { …, scope: { kind: ["template"] } } }) }}`; `pages={Record.bind(pages)}` is what every write commits through, and is never read whole; give `inPlace`, or `onOpen` (`e3-ui:studio.examples.tsx:studioLibrary`)
+    │   ├─ Read and edit a page in the library's own frame  → inPlace={{ sources?, alerts?, edit?: true }} — a card's press shows its page under Back to library; with `edit: true` (given with `pages`), View · Edit switches it to the builder there, and More duplicates, saves as a template and deletes; one `ui()` holds it all, the page read by key. `shows` + `onShow` (a `Studio.Types.Shows`: library, page(key) or edit(key)) where a route holds what the frame shows (`e3-ui:studio.examples.tsx:studioLibraryInPlace`)
+    │   ├─ A readers' page library: published pages only    → omit `pages`: no Templates, New page, Edit or More; its `rows` source scoped `{ kind: ["page"], published: [true] }` over indexes led by both — `index.on(["kind", "published"])`, `…, "project"]`, `…, "tags"]`, `…, "title"]` (`e3-ui:studio.examples.tsx:studioLibraryReaders`)
+    │   ├─ Open a page from the library in a builder apart  → hold the open page (a route's params, or State.bind([Studio.Types.Key], …)); give it to both as `page`, change it in `onOpen` — each on a `ui()` of its own
     │   └─ Show one page, live or draft, with no chrome     → <Studio.Page pages components page sources? version? onOpen? alerts? /> (onOpen: a click, or an alert, that opens a page)
     │
     ├─ Let users query the bound datasets and save their queries (typed jq)
     │   ├─ Store the queries they save                    → e3.record("queries", Query.Types.Saved, { initial: new Map(), mutations: (mutation) => ({ patch: mutation.patch() }), indexes: (index) => ({ queries_by_source: index.on(["sources"]), queries_by_tag: index.on(["tags"]), queries_by_name: index.on(["name"]), queries_by_saved_at: index.on(["saved_at"]) }), migrations: (migration) => [migration.rows("sources_and_tags", Query.migrations.sourcesAndTags)] }) — a query holds the names of the data sources it reads (`sources`, written by a save) and its `tags`; an index led by either files it once under each, and the step carries a record written before a query held them (`e3-ui:query.examples.tsx:queryBuilder`)
     │   ├─ Ship queries in the record, checked at build   → Query.value({ orders, customers }, [{ name, jq, description?, tags?, savedAt }])
     │   ├─ The builder: steps or jq, checked, run, saved  → <Query.Builder queries datasets query? onOpen? id? />
-    │   ├─ The saved queries, and where new ones start    → <Query.Library datasets slice onOpen query? id? /> — a grid of cards its rail narrows: `slice={{ slice: Slice.bindRecords(key, { rows: { source: Data.bindPaged(queries, { indexes }), … } }) }}`; it writes nothing, so it takes no `Record.bind` (`e3-ui:query.examples.tsx:queryLibrary`)
-    │   └─ Open a query from the library in the builder   → hold the open query (Query.Types.Open: Query.open.saved(name), Query.open.on(source)); give it to both as `query`, change it in `onOpen` — each on a `ui()` of its own: the library pages the saved queries, the builder reads them whole
+    │   ├─ The saved queries, and where new ones start    → <Query.Library datasets slice queries? inPlace? onOpen? query? shows? onShow? id? /> — a grid of cards its rail narrows: `slice={{ slice: Slice.bindRecords(key, { rows: { source: Data.bindPaged(queries, { indexes }), … } }) }}`; joined to a builder elsewhere (`onOpen`) it writes nothing, and takes no `Record.bind`; give `inPlace`, or `onOpen` (`e3-ui:query.examples.tsx:queryLibrary`)
+    │   ├─ Run and edit a saved query in the library's frame → queries={Record.bind(queries)} inPlace={{ edit: { views?, resultViews? } }} — a card's press runs its query once and shows the result under Back to library, with Table · Tree and Download; View · Edit switches it to the builder there, New query opens in it, and More duplicates and deletes; one `ui()` holds it all, the query read by key. `shows` + `onShow` (a `Query.Types.Shows`: library, view(name) or edit(open)) where a route holds what the frame shows (`e3-ui:query.examples.tsx:queryLibraryInPlace`)
+    │   ├─ A readers' query library: run, never save      → omit `queries`: no Edit or More on a saved query; with `inPlace.edit`, New query starts a query that runs and never saves (`e3-ui:query.examples.tsx:queryLibraryReaders`)
+    │   └─ Open a query from the library in a builder apart → hold the open query (Query.Types.Open: Query.open.saved(name), Query.open.on(source)); give it to both as `query`, change it in `onOpen` — each on a `ui()` of its own: the library pages the saved queries, the builder reads them whole
     │
     ├─ Run the Decide loop over reasoning-task decisions
     │   ├─ Union the bound decision views into one handle → Decision.bind([Contract]?, { decisions, judgements })
@@ -505,8 +510,10 @@ end are `Option<DateTime>` when it can wait in the backlog. A
   fn)` declares a self-contained component written like a `ui()` body; the
   pages live in one `Studio.Types.Pages` record with a patch mutation.
   `<Studio.Builder>` takes `Record.bind(pages)` and reads it whole;
-  `<Studio.Library>` takes it to write a new page, and pages the record
-  through its `slice` — so the two are `ui()`s of their own;
+  `<Studio.Library>` takes it to write, and pages the record through its
+  `slice` — so the two are `ui()`s of their own, unless the library is given
+  `inPlace`: it then shows a page, and the builder over it, in its own frame,
+  each reading the one entry it shows by key, on the library's one `ui()`;
   `<Studio.Page>` takes `Data.bind(pages).read()`. Each takes the components
   as one `$.let([...])` list in palette order; the surface's manifest is the
   union of their reads. The open page is the host's: a builder shows the
@@ -515,23 +522,45 @@ end are `Option<DateTime>` when it can wait in the backlog. A
   navigates, or writes the State both read. A builder given no `page` holds
   its own; `page` without `onOpen` is refused when the surface is built.
   A placement holds `content` (`Studio.Types.Content`): a component's key, a
-  visual — a KPI, a chart, a table, a list or a slicer over a source — or a
-  text block. `Studio.visual` builds each with its defaults, for a record's
-  seeds. A surface lists the sources its visuals may read as
+  visual — a KPI, a chart, a table, a list, a deck or a slicer over a source —
+  or a text block; optional `through: Option<String>` names the last row it
+  reaches down through on wide layouts (from 960 px up, edited via the canvas
+  bottom handle, `{`/`}`, or the inspector's Rows stepper; `Studio.value`
+  defaults it to `none`, and `Studio.migrations.entryPublished` writes `none`
+  into existing cells; `e3-ui:studio.examples.tsx:studioSupportDesk`).
+  `Studio.visual` builds each with its defaults, for a record's seeds. A
+  surface lists the sources its visuals may read as
   `sources={{ orders: Studio.source(handle, meta) }}`: the key is the name a
   query reads the source by, the handle a `Data.bind`, `Data.bindPaged` or
   `Record.bind` whose rows are an Array or a Dict of Structs, and `fields`,
   `range`, `search` and `split` name the row's own fields, checked when the
-  surface is built. A visual's tile prints its jq programs and asks them on e3
+  surface is built. A field's kind is read from its type: a variant whose
+  every case is `Null` (an order's `open | shipped | returned`), or an option
+  of one, is text, its value its case's name — a filter lists its cases in
+  the variant's order — and one whose cases carry data is no well's
+  (`e3-ui:studio.examples.tsx:studioOrderStatusPage`). A visual's tile prints its jq programs and asks them on e3
   as `<Query.Builder>` runs a query — one call, or a split call over a large
   dataset's pieces — once a program and dataset hash however many tiles ask;
   it shows waiting, a well to fill, a field its source lacks, its source's
   error, "no data", or its answer drawn with east-ui's own parts — a KPI's
-  value with its change, trend and goal; a chart (a pie is `Chart.Pie`); the
+  value with its change, trend and goal; a chart (a pie is `Chart.Pie`; a
+  combo mixes lines, line+points, points, areas, columns and shaded bands on
+  one x axis, each series with its own axis, look, legend visibility and
+  optional per-value split styling: `e3-ui:studio.examples.tsx:studioComboSeries`); the
   records; a summary's heads over its groups, with the query's own totals; a
-  pivot on the heat ramp; a list with its ranking bar. Records, a list, a
+  pivot on the heat ramp; a list with its ranking bar; a deck as east-ui's
+  Deck draws its cards (#1879) — a card an item, its caption, its metrics, its
+  status tag in the colour `statuses` gives its value (a value not listed a
+  neutral tag of its own words), pulsing where it pulses, its fill against the
+  fill value's goal or the largest card's, grouped by `group`, scrolling in
+  its placement. A deck's status is its item's latest row's by the source's
+  `range`, or, `read: "ranked"` (or a source with no range), the first of
+  `statuses` its rows hold, in their order; the builder's Configure tab colours
+  each value of the status field, and orders them
+  (`e3-ui:studio.examples.tsx:studioDeckBuilder`). Records, a list, a
   summary and a pivot are read a page at a time under the tile's pager; a
-  chart draws its first 500 groups and says how many it holds of how many.
+  chart, and a deck, draws its first 500 groups and says how many it holds of
+  how many.
   Its eyebrow names it — its placement's title, else its wells (`Revenue by
   month`) — and its menu shows its rows as a value tree in a popover, or
   exports them as CSV. `e3-ui:studio.examples.tsx:studioVisuals` is a page of
@@ -569,7 +598,9 @@ end are `Option<DateTime>` when it can wait in the backlog. A
   saved jq queries; `Query.value(sources, queries)` ships some, checked at
   build. `<Query.Builder queries datasets />` edits a query as steps or jq,
   checks it, runs it on e3 (split over a large dataset's pieces) and saves it, tagged;
-  `<Query.Library>` lists them, a card each. Its steps say, beside the rest, a date in the
+  `<Query.Library>` lists them, a card each — and, given `inPlace`, runs a saved
+  query and shows its result, and the builder over it, in its own frame, the
+  query read by key. Its steps say, beside the rest, a date in the
   last N hours, days or weeks, a group by several fields, and a ratio total
   (one field added up over another), each of which splits. A query may read
   `.now`, the minute it is asked: the root's last field — unless a data source

@@ -48,7 +48,7 @@ import { SEP, bindSegment, nameFor } from "../steps/print.js";
 import { optionPayload, rowOf, type Shape } from "../steps/shape.js";
 import { comparison, freshId, type Condition, type Step, type StepQuery } from "../steps/values.js";
 import { filterQuery, rowsShape, whereOf } from "./filters.js";
-import { fieldOf, groupStages, periodsRows, rowsOf, totalRow, valueOf, type ValueAsk } from "./print-jq.js";
+import { fieldRead, groupStages, periodsRows, rowsOf, totalRow, valueOf, type ValueAsk } from "./print-jq.js";
 import {
     narrowingOf, recordsRefusal, shapeRefusal, valuesByPeriod, viewShape, visualReads, visualValues,
     type PrintSource, type PrintState, type RecordsView, type UnprintedVisual, type ViewShape, type VisualAsk,
@@ -120,7 +120,7 @@ function namedRow(entries: readonly { readonly name: string; readonly value: str
  * one row of its keys as values, its extras and its values by name; a view of
  * no groups — a KPI — one row, over every row read.
  */
-function groupedRows(shape: ViewShape, source: PrintSource, values: readonly ValueAsk[]): AlertRows {
+function groupedRows(shape: ViewShape, source: PrintSource, values: readonly ValueAsk[], extraPeriod?: string): AlertRows {
     const named = namer();
     const fieldShape = rowsShape(source);
     const fields: AlertField[] = [];
@@ -140,7 +140,7 @@ function groupedRows(shape: ViewShape, source: PrintSource, values: readonly Val
         fields.push({ name, kind: "value", index: ask.index });
         entries.push({ name, value: valueOf(ask, "null") });
     }
-    const grouped = shape.groups.length === 0 ? [`[${totalRow(source, values)}]`] : groupStages(source, shape.groups, shape.extras, values, "values");
+    const grouped = shape.groups.length === 0 ? [`[${totalRow(source, values)}]`] : groupStages(source, shape.groups, shape.extras, values, "values", extraPeriod);
     return { fields, stages: [...grouped, namedRow(entries)] };
 }
 
@@ -149,7 +149,7 @@ function recordsRows(records: RecordsView, source: PrintSource): AlertRows {
     const named = namer();
     const fieldShape = rowsShape(source);
     const fields = records.columns.map((column, i): AlertField => ({ name: named(nameFor(fieldShape, column)), kind: "column", index: i }));
-    return { fields, stages: [namedRow(fields.map((field, i) => ({ name: field.name, value: fieldOf(records.columns[i]!) })))] };
+    return { fields, stages: [namedRow(fields.map((field, i) => ({ name: field.name, value: fieldRead(source, records.columns[i]!) })))] };
 }
 
 // ─── The check's program ─────────────────────────────────────────────────────
@@ -179,7 +179,7 @@ function checkedRows(visual: Visual, source: PrintSource, state: PrintState): Ch
     const reads = visualReads(visual, shape, source, state);
     if ("kind" in reads) return reads;
     const merged = periodsRows(source, reads.periods, reads.rowsOfPeriod);
-    return { rows: merged.rows, made: groupedRows(shape, source, merged.values), readsNow: merged.readsNow, values: merged.values.map((ask) => ask.index) };
+    return { rows: merged.rows, made: groupedRows(shape, source, merged.values, merged.extraPeriod), readsNow: merged.readsNow, values: merged.values.map((ask) => ask.index) };
 }
 
 /**

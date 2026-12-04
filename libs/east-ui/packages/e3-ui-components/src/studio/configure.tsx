@@ -19,7 +19,8 @@
  *   change of view starts the kind empty (EDT-8); its wells
  *   ({@link StudioWells}); its own filter, written with the condition rows
  *   in place ({@link StudioOwnFilter}, ruled 19 November 2026); its options, a
- *   form over its kind's struct; what a click on it does; its alerts, where
+ *   form over its kind's struct — a deck's statuses a row a value of its
+ *   status field (`deck-statuses.tsx`, #1879); what a click on it does; its alerts, where
  *   the builder was given an alerts record ({@link StudioVisualAlerts}) — the
  *   record's own, saved as each is written, no part of the page's draft; and
  *   its source's fields, which drag onto its wells ({@link StudioFieldsList}).
@@ -58,6 +59,7 @@ import { EastChakraTextarea, FieldForm, type TextareaValue } from "@elaraai/east
 import type { ChooserSection } from "@elaraai/east-ui-components/internal";
 
 import { StudioVisualAlerts } from "./alert-section.js";
+import { withDeckStatuses } from "./deck-statuses.js";
 import { StudioFieldsList } from "./fields-list.js";
 import { StudioFollows, type ConfigurePlacement } from "./follows.js";
 import { InspectorEmpty, InspectorHead, type InspectorPhone, type Selection, type StudioInspectorValue } from "./inspector.js";
@@ -345,7 +347,7 @@ function VisualEditor({ placement, title, placements, visual, saved, sources, ed
             <Box css={styles.part} data-configure-section="options">
                 {specs.length > 0 && at !== undefined && (
                     <Box css={styles.form} data-configure="options" role="group" aria-label={m.options()}>
-                        <FieldForm specs={specs} value={at.struct} baseline={baseline} renderControl={segControls(at.struct)} onChange={onOption} />
+                        <FieldForm specs={specs} value={at.struct} baseline={baseline} renderControl={withDeckStatuses(segControls(at.struct), at.struct, visual, source)} onChange={onOption} />
                     </Box>
                 )}
                 <ClickPicker click={visual.click} changed={changed("click")} pages={pages} onPick={(click) => onEdit({ ...visual, click })} />

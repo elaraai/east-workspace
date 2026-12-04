@@ -23,6 +23,8 @@ import {
     contentFramed,
     contentTile,
     contentWords,
+    deleteAlertsOf,
+    deleteEntry,
     emptyView,
     fieldGroup,
     fieldMeasures,
@@ -31,14 +33,18 @@ import {
     layoutSummary,
     mostUsedSource,
     nameWriteRefusal,
+    newTemplate,
     paletteCards,
     palettePages,
     placedPill,
+    publishEntry,
     publishRefusal,
     publishSummary,
     saveAlerts,
     saveCells,
+    saveCellsAt,
     saveFilters,
+    saveFiltersAt,
     sourceName,
     sourceNames,
     switchedView,
@@ -103,6 +109,18 @@ export interface StudioEast {
     save: Compiled<typeof saveCells>;
     /** The starting filters' Apply (#1673): a batch of them, one patch on them alone through the record's patch write. */
     saveFilters: Compiled<typeof saveFilters>;
+    /** The canvas's Apply where the record is read a window at a time (#1892): over the record's write alone, checked against the entry read by key. */
+    saveAt: Compiled<typeof saveCellsAt>;
+    /** The starting filters' Apply where the record is read a window at a time (#1892). */
+    saveFiltersAt: Compiled<typeof saveFiltersAt>;
+    /** The patch that publishes a page, from its entry as read by key (#1892). */
+    publishEntry: Compiled<typeof publishEntry>;
+    /** The patch that starts a template from a layout (#1895). */
+    newTemplate: Compiled<typeof newTemplate>;
+    /** The patch that deletes an entry as it was read by key (#1895). */
+    deleteEntry: Compiled<typeof deleteEntry>;
+    /** The patch that deletes a page's alerts (#1895). */
+    deleteAlertsOf: Compiled<typeof deleteAlertsOf>;
     /** The pill a field makes placed in a well (#1672). */
     placedPill: Compiled<typeof placedPill>;
     /** The measures a value of a field may take. */
@@ -176,6 +194,18 @@ function compileStudio(): StudioEast {
         save: East.compileAsync(saveCells, []),
         /** The starting filters' Apply (#1673): a batch of them, one patch on them alone through the record's patch write. */
         saveFilters: East.compileAsync(saveFilters, []),
+        /** The canvas's Apply where the record is read a window at a time (#1892). */
+        saveAt: East.compileAsync(saveCellsAt, []),
+        /** The starting filters' Apply where the record is read a window at a time (#1892). */
+        saveFiltersAt: East.compileAsync(saveFiltersAt, []),
+        /** The patch that publishes a page, from its entry as read by key (#1892). */
+        publishEntry: East.compile(publishEntry, []),
+        /** The patch that starts a template from a layout (#1895). */
+        newTemplate: East.compile(newTemplate, []),
+        /** The patch that deletes an entry as it was read by key (#1895). */
+        deleteEntry: East.compile(deleteEntry, []),
+        /** The patch that deletes a page's alerts (#1895). */
+        deleteAlertsOf: East.compile(deleteAlertsOf, []),
         /** The pill a field makes placed in a well (#1672). */
         placedPill: East.compile(placedPill, []),
         /** The measures a value of a field may take. */

@@ -308,10 +308,11 @@ export function groupWords(group: VisualGroup, source: VisualSource, m: StudioMe
  * when its placement has no title of its own. A KPI by its value
  * (`Revenue`); a series chart, a pie or a summary by its first value and
  * what it groups by (`Revenue by month`, `Revenue by region and category`);
- * a combo by its first column and its first line (`Units and revenue per
+ * a combo by its first two series (`Units and revenue per
  * unit by month`); a pivot by its value and both its groups (`Late
- * dispatches by region · month`); a scatter or a list by what a point or a
- * row stands for (`Customers`); records by their source (`Orders`).
+ * dispatches by region · month`); a scatter, a list or a deck by what a
+ * point, a row or a card stands for (`Customers`); records by their source
+ * (`Orders`).
  *
  * @param view - What the visual draws
  * @param source - Its source
@@ -331,12 +332,12 @@ export function visualName(view: VisualView, source: VisualSource, m: StudioMess
             switch (chart.type) {
                 case "column": case "bar": case "line": case "area": return by(chart.value.values[0], words(chart.value.x));
                 case "combo": {
-                    const column = chart.value.columns[0]?.value;
-                    const line = chart.value.lines[0]?.value;
+                    const first = chart.value.series[0]?.value;
+                    const second = chart.value.series[1]?.value;
                     const x = words(chart.value.x);
                     if (x === undefined) return undefined;
-                    if (column === undefined || line === undefined) return by(column ?? line, x);
-                    return m.visualName({ value: m.valuesBoth({ first: named(column), second: midSentence(named(line)) }), by: x });
+                    if (first === undefined || second === undefined) return by(first ?? second, x);
+                    return m.visualName({ value: m.valuesBoth({ first: named(first), second: midSentence(named(second)) }), by: x });
                 }
                 case "scatter": return items(chart.value.point);
                 case "pie": return by(chart.value.value, words(chart.value.slice));
@@ -361,6 +362,7 @@ export function visualName(view: VisualView, source: VisualSource, m: StudioMess
             break;
         }
         case "list": return items(view.value.item.field);
+        case "deck": return items(view.value.item.field);
     }
     return undefined;
 }
@@ -370,7 +372,8 @@ export function visualName(view: VisualView, source: VisualSource, m: StudioMess
  * groups by (`by week`, `by region · month`), its first value's unit (`AUD`),
  * and what it holds of how many (`7 of 46`), joined — whichever its view
  * has. A KPI, a scatter and a records table have none of the first two: a
- * KPI's unit stands beside its number, and a scatter's axes say theirs.
+ * KPI's unit stands beside its number, and a scatter's axes say theirs; a
+ * deck says what its cards are grouped by, each metric its own unit.
  *
  * @param view - What the visual draws
  * @param source - Its source
@@ -410,6 +413,7 @@ export function visualMeta(view: VisualView, source: VisualSource, m: StudioMess
             break;
         }
         case "list": unit(view.value.values[0]); break;
+        case "deck": by(view.value.group.type === "some" ? midSentence(fieldLabel(source, view.value.group.value)) : undefined); break;
         case "kpi": break;
     }
     if (shown !== undefined) parts.push(m.metaShown(shown));

@@ -10,7 +10,7 @@ import {
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import {
-    faCheck, faFilter, faGrip, faGripVertical, faLayerGroup, faList, faMagnifyingGlass, faPlus, faSliders, faXmark,
+    faArrowRight, faCheck, faFilter, faGrip, faGripVertical, faLayerGroup, faList, faMagnifyingGlass, faPlus, faSliders, faXmark,
     type IconDefinition,
 } from "@fortawesome/free-solid-svg-icons";
 import { type IconName } from "@fortawesome/fontawesome-svg-core";
@@ -169,6 +169,28 @@ export interface LibraryCardExtras {
     look?: "dashed" | "sunken" | undefined;
     /** An × at its end that takes it back: its words, and what it does. */
     remove?: { label: string; onRemove: () => void } | undefined;
+    /**
+     * A gallery card's own buttons (east-workspace#1891). Given, the card is a group and no button itself: its action —
+     * its item's `action` words, where it takes a press — is a button in the action's voice, an arrow after its words,
+     * whose press is the card's click and whose target covers the card; and its host's quieter buttons stand at the
+     * foot's end, each a target of its own.
+     */
+    actions?: LibraryCardActions | undefined;
+}
+
+/** A gallery card's own buttons (east-workspace#1891): what its host adds to its action. */
+export interface LibraryCardActions {
+    /**
+     * The action's accessible name, where its words alone do not say which card it opens (`Open Regional rollup`). It
+     * holds the action's words, so whoever asks for the button by what it shows finds it. Its words, where none is given.
+     */
+    name?: string | undefined;
+    /**
+     * What its host draws at the foot's end, after the action: the card's quieter buttons — an Edit, a More — each its
+     * own target over the action's, 24px square at most so the foot keeps its line. A press and a key on one stop at it:
+     * neither is the card's.
+     */
+    end?: ReactNode;
 }
 
 /** A group head's mark: a Font Awesome solid icon in a tone before its label, and what it says. */
@@ -558,19 +580,35 @@ export interface LibraryGalleryCardProps extends LibraryCardProps {
     renderMedia: ((item: LibraryItemValue) => ReactNode) | undefined;
 }
 
+/** A press on one of a card's own buttons stops at it: neither is the card's, nor a drag's start. */
+const stopAtButton = (event: React.SyntheticEvent) => { event.stopPropagation(); };
+
+/** Only activation keys stop at a card's own buttons so Escape and builder shortcuts still bubble to the frame. */
+const stopActivateAtButton = (event: React.KeyboardEvent) => {
+    if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+};
+/** A chord on a card's action button (⌘ ⏎, Ctrl ⏎) is left to bubble to the builder without clicking the button. */
+const leaveChord = (event: React.KeyboardEvent) => {
+    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) event.preventDefault();
+};
+
 /**
  * What a gallery card shows, apart from the card itself, which is its drag
  * handle: its media and its face — and, of what its host draws beside it, its
- * note. Only the handle draws again as a drag starts or ends
- * ({@link LibraryCardFace}, #1594).
+ * note and its own buttons. Only the handle draws again as a drag starts or
+ * ends ({@link LibraryCardFace}, #1594).
  */
-const LibraryGalleryFace = memo(function LibraryGalleryFace({ item, visibleDims, styles, storageKey, renderMedia, note }: {
+const LibraryGalleryFace = memo(function LibraryGalleryFace({ item, visibleDims, styles, storageKey, renderMedia, note, actions, onPress }: {
     item: LibraryItemValue;
     visibleDims: readonly string[];
     styles: SlotStyles;
     storageKey: string;
     renderMedia: ((item: LibraryItemValue) => ReactNode) | undefined;
     note: LibraryCardExtras["note"];
+    /** The card's own buttons, where its host gives them: the action is then a button, and the card a group. */
+    actions: LibraryCardActions | undefined;
+    /** The card's click, which the action's button makes; `undefined` where the card takes none. */
+    onPress: ((key: string) => void) | undefined;
 }) {
     faceRenderProbe?.();
     const status = getSomeorUndefined(item.status);
@@ -586,6 +624,18 @@ const LibraryGalleryFace = memo(function LibraryGalleryFace({ item, visibleDims,
     const avatar = getSomeorUndefined(item.avatar);
     const byline = getSomeorUndefined(item.byline);
     const action = getSomeorUndefined(item.action);
+    const glyphMark = glyph !== undefined && (
+        <Box
+            as="span"
+            css={styles.glyph}
+            role="img"
+            aria-label={glyph.label}
+            title={glyph.label}
+            {...(glyphTone !== undefined ? { "data-tone": glyphTone.type } : {})}
+        >
+            <FontAwesomeIcon icon={["fas", glyph.icon as IconName]} />
+        </Box>
+    );
     return (
         <>
             {(renderMedia !== undefined || media !== undefined) && (
@@ -607,7 +657,7 @@ const LibraryGalleryFace = memo(function LibraryGalleryFace({ item, visibleDims,
                 {sublabel !== undefined && <Box as="span" css={styles.gallerySublabel} data-library-sublabel="">{sublabel}</Box>}
                 {note !== undefined && <Box as="span" css={styles.cardNote} data-library-note="" {...(note.tone !== undefined ? { "data-tone": note.tone } : {})}>{note.text}</Box>}
                 <LibraryDims item={item} keys={visibleDims} styles={styles} />
-                {(avatar !== undefined || byline !== undefined || action !== undefined || glyph !== undefined) && (
+                {(avatar !== undefined || byline !== undefined || action !== undefined || glyph !== undefined || actions !== undefined) && (
                     <Box css={styles.galleryFoot} data-library-foot="">
                         <Box css={styles.galleryByline}>
                             {avatar !== undefined && (
@@ -617,19 +667,33 @@ const LibraryGalleryFace = memo(function LibraryGalleryFace({ item, visibleDims,
                             )}
                             {byline !== undefined && <Box as="span" css={styles.galleryBylineText} data-library-byline="">{byline}</Box>}
                         </Box>
-                        {action !== undefined && (
-                            <Box as="span" css={styles.galleryAction} data-library-action="">{action}</Box>
-                        )}
-                        {glyph !== undefined && (
-                            <Box
-                                as="span"
-                                css={styles.glyph}
-                                role="img"
-                                aria-label={glyph.label}
-                                title={glyph.label}
-                                {...(glyphTone !== undefined ? { "data-tone": glyphTone.type } : {})}
-                            >
-                                <FontAwesomeIcon icon={["fas", glyph.icon as IconName]} />
+                        {actions === undefined ? (
+                            <>
+                                {action !== undefined && (
+                                    <Box as="span" css={styles.galleryAction} data-library-action="">{action}</Box>
+                                )}
+                                {glyphMark}
+                            </>
+                        ) : (
+                            // The card's own buttons (east-workspace#1891): its action a button whose target is the card, then its
+                            // glyph, then its host's quieter buttons, each its own target over the action's.
+                            <Box css={styles.galleryActions} data-library-actions="">
+                                {action !== undefined && onPress !== undefined && (
+                                    <chakra.button type="button" css={styles.galleryAction} data-library-action="" data-library-primary=""
+                                        {...(actions.name !== undefined ? { "aria-label": actions.name } : {})}
+                                        onKeyDown={leaveChord}
+                                        onClick={() => onPress(item.key)}>
+                                        {action}
+                                        <FontAwesomeIcon icon={faArrowRight} />
+                                    </chakra.button>
+                                )}
+                                {glyphMark}
+                                {actions.end !== undefined && (
+                                    <Box css={styles.galleryIcons} data-library-icons=""
+                                        onPointerDown={stopAtButton} onKeyDown={stopActivateAtButton} onClick={stopAtButton}>
+                                        {actions.end}
+                                    </Box>
+                                )}
                             </Box>
                         )}
                     </Box>
@@ -647,19 +711,29 @@ const LibraryGalleryFace = memo(function LibraryGalleryFace({ item, visibleDims,
  * click. The media is a thumbnail, so nothing in it takes the pointer or the
  * focus. A Library's gallery's, and a paged gallery's (east-workspace#1761).
  *
+ * Given buttons of its own by its host (`extras.actions`, east-workspace#1891)
+ * it is a group, named by its title, and no button itself: its action is a
+ * button whose target covers the card, so a press anywhere on it is still the
+ * action's, and whose focus rings the card; its host's quieter buttons stand
+ * at the foot's end, each its own target and its own tab stop after the
+ * action's. No button is nested in another.
+ *
  * @param props - The card, the secondary facts it shows, its click and its media
  * @returns The card
  * @internal
  */
 export function LibraryGalleryCard({ libraryId, item, dimOrder, activeDims, filtered, styles, onCardClick, onCardEnter, storageKey, renderMedia, extras }: LibraryGalleryCardProps) {
-    const draggable = item.draggable && !filtered;
+    // With buttons of its own the card is a group: its action's button makes its click, and the card itself is neither a button nor draggable.
+    const actions = extras?.actions;
+    const draggable = item.draggable && !filtered && actions === undefined;
     const visibleDims = useMemo(() => shownDims(item, dimOrder, activeDims), [item, dimOrder, activeDims]);
 
     const from = useMemo(() => ({ library: libraryId, key: item.key, label: item.label }), [libraryId, item.key, item.label]);
     const ghost = useCardGhost(item.label, styles);
     const drag = useDragSourceItem(from, ghost, !draggable);
     const handle = useEnterHandle(drag, item.key, onCardEnter);
-    const click = cardClick(item.key, drag, onCardClick);
+    const click = actions === undefined ? cardClick(item.key, drag, onCardClick) : { role: "group", "aria-label": item.label, "data-actions": "" };
+    const clickable = actions === undefined ? onCardClick !== undefined : onCardClick !== undefined && item.action.type === "some";
 
     return (
         <Box
@@ -670,10 +744,11 @@ export function LibraryGalleryCard({ libraryId, item, dimOrder, activeDims, filt
             {...(filtered ? { "data-filtered": "" } : {})}
             {...(item.placed ? { "data-placed": "" } : {})}
             {...(draggable && drag ? { "data-draggable": "" } : {})}
-            {...(onCardClick !== undefined ? { "data-clickable": "" } : {})}
+            {...(clickable ? { "data-clickable": "" } : {})}
             {...(extras?.title !== undefined ? { title: extras.title } : {})}
         >
-            <LibraryGalleryFace item={item} visibleDims={visibleDims} styles={styles} storageKey={storageKey} renderMedia={renderMedia} note={extras?.note} />
+            <LibraryGalleryFace item={item} visibleDims={visibleDims} styles={styles} storageKey={storageKey} renderMedia={renderMedia} note={extras?.note}
+                actions={actions} onPress={onCardClick} />
         </Box>
     );
 }

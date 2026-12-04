@@ -40,6 +40,7 @@ describeEast("SnapGrid", (test) => {
         snapGridPage: ex.snapGridPage,
         snapGridWireframe: ex.snapGridWireframe,
         snapGridEditor: ex.snapGridEditor,
+        snapGridReach: ex.snapGridReach,
     });
 
     test("the arm is SnapGrid.Types.Root, its cells spelled with the recursion node", _ => {
@@ -422,5 +423,61 @@ describeEast("SnapGrid", (test) => {
                 edit: { key: "id", row: "row", span: "span" }, editing: { onUpdate: write },
             });
         }), /editing\.onUpdate requires data=\{liveHandle\}/);
+    });
+
+    test("a cell reaches no row unless it says so, and one that names the last row it reaches carries it (#1868)", $ => {
+        const Reaching = StructType({ id: StringType, row: StringType, through: OptionType(StringType), span: IntegerType });
+        const tiles = $.const([
+            { id: "tickets", row: "detail", through: some("trend"), span: 3n },
+            { id: "messages", row: "detail", through: none, span: 9n },
+            { id: "response", row: "trend", through: none, span: 9n },
+        ], ArrayType(Reaching));
+        const reaching = $.let(SnapGrid.Root(tiles, {
+            cell: t => SnapGrid.cell({ key: t.id, row: t.row, through: t.through, span: t.span, content: Text.Root(t.id) }),
+        }));
+        $(Assert.equal(reaching.unwrap().unwrap("SnapGrid").cells.map((_$2, c) => c.through), [some("trend"), none, none]));
+        // Left out, a cell keeps to its own row.
+        const plain = $.let(SnapGrid.Root(tiles, {
+            cell: t => SnapGrid.cell({ key: t.id, row: t.row, span: t.span, content: Text.Root(t.id) }),
+        }));
+        $(Assert.equal(plain.unwrap().unwrap("SnapGrid").cells.map((_$2, c) => c.through), [none, none, none]));
+    });
+
+    test("an editing canvas takes the field a tile's reach is held in, and none when edit names none (#1868)", $ => {
+        const Reaching = StructType({ id: StringType, row: StringType, through: OptionType(StringType), span: IntegerType, name: StringType });
+        const rows = $.const([{ id: "a", row: "top", through: none, span: 12n, name: "A" }], ArrayType(Reaching));
+        const handle = $.const({
+            read: East.function([], ArrayType(Reaching), (_$) => rows),
+            write: East.function([ArrayType(Reaching)], NullType, (_$) => null),
+        }, StructType({ read: FunctionType([], ArrayType(Reaching)), write: FunctionType([ArrayType(Reaching)], NullType) }));
+        const reaching = $.let(SnapGrid.Root(handle, {
+            cell: r => SnapGrid.cell({ key: r.id, row: r.row, through: r.through, span: r.span, content: Text.Root(r.name) }),
+            edit: { key: "id", row: "row", span: "span", through: "through" },
+            editing: { onUpdate: handle.write },
+        }));
+        $(Assert.equal(reaching.unwrap().unwrap("SnapGrid").editing.unwrap("some").fields.through, some("through")));
+        const fixed = $.let(SnapGrid.Root(handle, {
+            cell: r => SnapGrid.cell({ key: r.id, row: r.row, span: r.span, content: Text.Root(r.name) }),
+            edit: { key: "id", row: "row", span: "span" },
+            editing: { onUpdate: handle.write },
+        }));
+        $(Assert.equal(fixed.unwrap().unwrap("SnapGrid").editing.unwrap("some").fields.through, none));
+    });
+
+    test("SnapGrid.uiState carries how many rows a tile reaches, counting its own (#1868)", $ => {
+        $(Assert.equal(
+            SnapGrid.uiState({ selected: "a", request: { key: "a", change: variant("rows", 3n) } }),
+            { selected: some("a"), request: some({ key: "a", change: variant("rows", 3n) }) },
+        ));
+    });
+
+    test("refuses edit.through naming a field that is no Option<String> of the rows (#1868)", _ => {
+        assert.throws(() => East.function([], UIComponentType, $ => {
+            const handle = $.const({ read: East.function([], Rows, (_$) => []), write: East.function([Rows], NullType, (_$) => null) }, Handle);
+            return SnapGrid.Root(handle, {
+                cell: r => SnapGrid.cell({ key: r.id, row: r.row, span: r.span, content: Text.Root(r.name) }),
+                edit: { key: "id", row: "row", span: "span", through: "height" } as never, editing: { onUpdate: handle.write },
+            });
+        }), /edit\.through names "height", which must be an Option<String> field of the rows/);
     });
 }, { platformFns: TestImpl });

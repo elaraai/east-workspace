@@ -45,7 +45,6 @@ import { dockSlotRecipe } from "./slot-recipes/dock.js";
 import { editConflictsSlotRecipe } from "./slot-recipes/editConflicts.js";
 import { editHistorySlotRecipe } from "./slot-recipes/editHistory.js";
 import { comboboxSlotRecipe } from "./slot-recipes/combobox.js";
-import { studioPublishSlotRecipe } from "./slot-recipes/studioPublish.js";
 import { editableChipSlotRecipe } from "./slot-recipes/editableChip.js";
 import { flowchartSlotRecipe } from "./slot-recipes/flowchart.js";
 import { iconButtonSlotRecipe } from "./slot-recipes/iconButton.js";
@@ -184,10 +183,6 @@ describe("a control of a toolbar's row that holds words", () => {
         expect([item.display, item.alignItems, item.justifyContent]).toEqual(["inline-flex", "center", "center"]);
         expect([item.lineHeight, item.paddingBlock, item.minHeight]).toEqual(["13px", "5px", "23px"]);
         expect(at(item, "& svg")).toEqual({ flex: "none", fontSize: "11px" });
-    });
-
-    test("the Studio preview's device icon is an even glyph in the even 26px of its device, out of the line's baseline", () => {
-        expect(at(studioPublishSlotRecipe.base, "deviceIcon")).toEqual({ display: "inline-flex", fontSize: "10px" });
     });
 
     test("a stepper is one at both sizes, in its 1px edge", () => {
@@ -440,9 +435,6 @@ describe("the small boxes whose words are centred in them (#1638)", () => {
         ["a Table group head's count", at(tableSlotRecipe.base, "rowCount"), "16px", "16px"],
         ["a metric chip: the 20px DeltaPill in its clear edge", at(metricChipSlotRecipe.base, "root"), "20px", "18px"],
         ["the Allocation inspector's resource field", at(allocationInspectorSlotRecipe.base, "resourceField"), "32px", "30px"],
-        ["the Studio preview's device", at(studioPublishSlotRecipe.base, "device"), "26px", "26px"],
-        ["the Studio preview's environment", at(studioPublishSlotRecipe.base, "env"), "26px", "24px"],
-        ["the Studio preview's Exit", at(studioPublishSlotRecipe.base, "exit"), "28px", "26px"],
         ["a phone inspector's draft chip", at(sheetInspectorSlotRecipe.base, "phoneChip"), "20px", "20px"],
         ["the Allocation inspector's rank", at(allocationInspectorSlotRecipe.base, "rank"), "16px", "16px"],
         ["the Allocation drop list's rank", at(allocationInspectorSlotRecipe.base, "dropRank"), "16px", "16px"],

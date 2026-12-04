@@ -7,7 +7,8 @@
  * Studio sources (#1669): `Studio.source(handle, meta)` over a `Data.bind`
  * and a `Data.bindPaged` handle, and the sources a surface lists as its
  * Studio components take them — each one's key, what operators see of it, its
- * binding and its fields, their kinds read from the row's type; the refusals,
+ * binding and its fields, their kinds read from the row's type — a variant
+ * whose every case is `Null`, or an option of one, text (#1874); the refusals,
  * where the surface is built, of a key a query can't read, of rows that are
  * not Structs, and of a field its rows lack; each source's name by key; and
  * a source's rows, which a visual's printer reads too (#1670).
@@ -17,7 +18,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-    ArrayType, BooleanType, DateTimeType, DictType, East, FloatType, IntegerType, NullType, OptionType, StringType, StructType,
+    ArrayType, BooleanType, DateTimeType, DictType, East, FloatType, IntegerType, NullType, OptionType, StringType, StructType, VariantType,
     equalFor, isTypeEqual, none, some, toEastTypeValue, variant, type ValueTypeOf,
 } from "@elaraai/east";
 import { DatasetStatusType, TreePathType } from "@elaraai/e3-types";
@@ -87,10 +88,39 @@ const boundRegions = East.function([], DataBindHandleType(RegionsType), (_$) => 
     binding: { source: REGIONS, patch: none, mode: variant("direct", null) },
 }));
 
+/**
+ * One row per shipment (#1874): where it stands — a closed set, a variant whose
+ * every case is `Null` — how it went out, an option of one, none while it is
+ * open; and when it was delivered, a variant whose case carries a date.
+ */
+const ShipmentsType = ArrayType(StructType({
+    region: StringType,
+    status: VariantType({ open: NullType, shipped: NullType, returned: NullType }),
+    carrier: OptionType(VariantType({ road: NullType, air: NullType })),
+    delivery: VariantType({ pending: NullType, delivered: DateTimeType }),
+}));
+const SHIPMENTS: TreePath = [variant("field", "inputs"), variant("field", "shipments")];
+
+/** A Data.bind handle over the shipments. */
+const boundShipments = East.function([], DataBindHandleType(ShipmentsType), (_$) => ({
+    read: East.function([], ShipmentsType, (_$2) => []),
+    write: East.function([ShipmentsType], NullType, (_$2) => null),
+    writeAndStart: East.function([ShipmentsType], NullType, (_$2) => null),
+    start: East.function([], NullType, (_$2) => null),
+    source: East.function([], ShipmentsType, (_$2) => []),
+    pending: East.function([], BooleanType, (_$2) => false),
+    commit: East.function([], NullType, (_$2) => null),
+    discard: East.function([], NullType, (_$2) => null),
+    has: East.function([], BooleanType, (_$2) => true),
+    status: East.function([], DatasetStatusType, (_$2) => variant("up-to-date", null)),
+    binding: { source: SHIPMENTS, patch: none, mode: variant("direct", null) },
+}));
+
 interface Handles {
     orders: ReturnType<typeof pagedOrders.call>;
     assets: ReturnType<typeof boundAssets.call>;
     regions: ReturnType<typeof boundRegions.call>;
+    shipments: ReturnType<typeof boundShipments.call>;
 }
 
 /** The sources a surface lists, as its Studio components take them, over the handles above. */
@@ -99,7 +129,8 @@ function listed(sources: (handles: Handles) => Record<string, StudioSourceDeclar
         const orders = $.let(pagedOrders());
         const assets = $.let(boundAssets());
         const regions = $.let(boundRegions());
-        return studioSources("Studio.Builder", sources({ orders, assets, regions }));
+        const shipments = $.let(boundShipments());
+        return studioSources("Studio.Builder", sources({ orders, assets, regions, shipments }));
     }), [])();
 }
 
@@ -155,6 +186,16 @@ describe("Studio.source — the sources a surface lists (#1669)", () => {
                 range: none,
             },
         ]), "in the order listed: a paged source's rows are its page's, a Dict's its values'");
+    });
+
+    test("a variant whose every case is Null is text, and so is an option of one; a variant whose cases carry data is other (#1874)", () => {
+        const [shipments] = listed(({ shipments }) => ({ shipments: Studio.source(shipments, { name: "Shipments", icon: "truck" }) }));
+        if (shipments === undefined) assert.fail("the source is listed");
+        assert.ok(equalFor(ArrayType(Studio.Types.Field))(shipments.fields, [
+            field("region", "Region", "text"), field("status", "Status", "text"), field("carrier", "Carrier", "text"), field("delivery", "Delivery", "other"),
+        ]), "a closed set of names reads as text; a case that carries a date makes the field no text");
+        // The binding still carries the row's type whole: what a visual's programs read the case's name from.
+        assert.ok(equalFor(Query.Types.DataSource)(shipments.binding, { name: "shipments", source: variant("value", SHIPMENTS), type: toEastTypeValue(ShipmentsType) }));
     });
 
     test("no sources listed is none: a surface without any still builds", () => {

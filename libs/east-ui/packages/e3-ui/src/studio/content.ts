@@ -5,8 +5,8 @@
 
 /**
  * What a placement holds (#1669): a developer's component, by its key; a
- * visual an operator builds — a KPI, a chart, a table or a list over a source
- * the surface lists; or a text block.
+ * visual an operator builds — a KPI, a chart, a table, a list or a deck over a
+ * source the surface lists; or a text block.
  *
  * A visual is data: the source it reads, a filter of its own, its view — what
  * it measures, groups by and draws — what a click on it does, and the visual
@@ -30,16 +30,18 @@ import {
     JqType,
     NullType,
     OptionType,
+    SortedMap,
     StringType,
     StructType,
     VariantType,
+    compareFor,
     none,
     some,
     variant,
     type ValueTypeOf,
 } from "@elaraai/east";
-import { TimeResolutionType, type TimeResolutionLiteral } from "@elaraai/east-ui";
-import { ValueFormatType, toValueFormat, type SliceFieldFormat } from "@elaraai/east-ui/internal";
+import { Deck, StatusTokenType, TimeResolutionType, type StatusTokenLiteral, type TimeResolutionLiteral } from "@elaraai/east-ui";
+import { ChartCurveType, ValueFormatType, toValueFormat, type ChartCurveLiteral, type SliceFieldFormat } from "@elaraai/east-ui/internal";
 import { StudioKeyType } from "./key.js";
 import { sourceName } from "./source.js";
 
@@ -247,7 +249,9 @@ export const StudioSeriesChartType = StructType({
 export type StudioSeriesChartType = typeof StudioSeriesChartType;
 
 /**
- * A value of a combo chart, and the axis it reads against.
+ * A value of a combo chart, and the axis it reads against: what
+ * {@link StudioVisuals}' `left` and `right` make, for a combo's columns and
+ * lines.
  *
  * @property value - The value
  * @property right - Whether it reads against the right axis
@@ -258,18 +262,136 @@ export const StudioAxisValueType = StructType({ value: StudioValueType, right: B
 export type StudioAxisValueType = typeof StudioAxisValueType;
 
 /**
- * A combo chart: columns and lines on one axis, each against the left or the right.
+ * What a series of a combo chart draws (#1873).
+ *
+ * @property area - An area, filled from zero
+ * @property band - A band, filled between its value and its high
+ * @property column - Columns, beside or on the combo's other columns as its stack says
+ * @property line - A line
+ * @property line_points - A line with a point at each of its values
+ * @property points - A point at each of its values, nothing joining them
+ */
+export const StudioSeriesMarkType = VariantType({
+    area: NullType,
+    band: NullType,
+    column: NullType,
+    line: NullType,
+    line_points: NullType,
+    points: NullType,
+});
+
+/** Type representing what a series of a combo chart draws. */
+export type StudioSeriesMarkType = typeof StudioSeriesMarkType;
+
+/** A series' mark's case name: `line_points`. */
+export type StudioSeriesMarkLiteral = keyof (typeof StudioSeriesMarkType)["cases"];
+
+/**
+ * A line's dash.
+ *
+ * @property dashed - Dashes: what is not yet so, a forecast's
+ * @property dotted - Dots
+ * @property solid - No dash
+ */
+export const StudioDashType = VariantType({ dashed: NullType, dotted: NullType, solid: NullType });
+
+/** Type representing a line's dash. */
+export type StudioDashType = typeof StudioDashType;
+
+/** A dash's case name: `dashed`. */
+export type StudioDashLiteral = keyof (typeof StudioDashType)["cases"];
+
+/**
+ * How a series of a combo chart looks (#1873): each part it leaves `none`
+ * looks as its mark draws it — and, for a value of its split, as its series
+ * looks. A part its mark does not draw is kept, unread: a dash on columns.
+ *
+ * @property color - Its colour: a theme token — `series.3` — or a CSS colour; `none` takes the chart rules' next series colour
+ * @property opacity - A line's or a point's strength, 0–1
+ * @property width - A line's width, px
+ * @property dash - A line's dash
+ * @property curve - How a line, an area or a band joins its points: east-ui's curve; `none` is smooth
+ * @property size - A point's radius, px
+ * @property fill - An area's or a band's fill strength, 0–1
+ */
+export const StudioSeriesStyleType = StructType({
+    color: OptionType(StringType),
+    opacity: OptionType(FloatType),
+    width: OptionType(FloatType),
+    dash: OptionType(StudioDashType),
+    curve: OptionType(ChartCurveType),
+    size: OptionType(FloatType),
+    fill: OptionType(FloatType),
+});
+
+/** Type representing how a series of a combo chart looks. */
+export type StudioSeriesStyleType = typeof StudioSeriesStyleType;
+
+/**
+ * A series split by a field (#1873): one series a value of the field, each
+ * value with its own look where it has one.
+ *
+ * @property field - The field: a text field, or a closed set of names read as text
+ * @property styles - The look of each value that has one of its own, by the value — a closed set's by its case's name; the series' own look under it
+ */
+export const StudioSeriesSplitType = StructType({
+    field: StringType,
+    styles: DictType(StringType, StudioSeriesStyleType),
+});
+
+/** Type representing a series split by a field. */
+export type StudioSeriesSplitType = typeof StudioSeriesSplitType;
+
+const StudioSeriesTypeImpl = StructType({
+    value: StudioValueType,
+    high: OptionType(StudioValueType),
+    mark: StudioSeriesMarkType,
+    right: BooleanType,
+    style: StudioSeriesStyleType,
+    legend: BooleanType,
+    split: OptionType(StudioSeriesSplitType),
+});
+type StudioSeriesTypeImpl = typeof StudioSeriesTypeImpl;
+
+/**
+ * Type representing one series of a combo chart.
+ *
+ * @remarks
+ * An interface, so a type that mentions it — a placement, a page, the pages
+ * record — refers to it by name in declaration output rather than spelling
+ * out its every case, which is past the length TypeScript will serialize
+ * (TS7056).
+ */
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type -- the empty interface is the point: it attaches a symbol the declaration emitter can reference by name
+export interface StudioSeriesType extends StudioSeriesTypeImpl {}
+
+/**
+ * One series of a combo chart (#1873), each drawn on its own.
+ *
+ * @property value - What it measures — a band's low
+ * @property high - A band's high; kept, unread, while it draws another mark — `none` for a band leaves it nothing to draw
+ * @property mark - What it draws
+ * @property right - Whether it reads against the right axis
+ * @property style - How it looks
+ * @property legend - Whether the legend lists it
+ * @property split - A field it is split by, one series a value; `none` draws it whole
+ */
+export const StudioSeriesType: StudioSeriesType = StudioSeriesTypeImpl;
+
+/**
+ * A combo chart (#1873): series along one axis, each drawn as its own — a
+ * line, points, a line and its points, an area, columns or a band — each
+ * against the left axis or the right, in its own look, and split by a field
+ * of its own where it is.
  *
  * @property x - What the axis groups by
- * @property columns - The values drawn as columns
- * @property lines - The values drawn as lines
- * @property stack - How the columns stack
+ * @property series - Its series, in the order they are drawn
+ * @property stack - How its columns stack
  * @property legend - Whether it draws its legend
  */
 export const StudioComboChartType = StructType({
     x: StudioGroupType,
-    columns: ArrayType(StudioAxisValueType),
-    lines: ArrayType(StudioAxisValueType),
+    series: ArrayType(StudioSeriesType),
     stack: StudioStackType,
     legend: StudioLegendType,
 });
@@ -317,7 +439,7 @@ export type StudioPieChartType = typeof StudioPieChartType;
  * @property bar - Bars lying along the axis
  * @property line - Lines
  * @property area - Filled areas
- * @property combo - Columns and lines together
+ * @property combo - Series each drawn as its own: lines, points, areas, columns and bands together
  * @property scatter - Points placed by two values
  * @property pie - Shares of one total
  */
@@ -368,11 +490,72 @@ export const StudioListType = StructType({
 /** Type representing a list. */
 export type StudioListType = typeof StudioListType;
 
+/**
+ * One value of a deck's status field, and how its tag is drawn: in one of the
+ * theme's status colours, pulsing or still (#1879).
+ *
+ * @property value - The status field's value, as the field reads as text — a closed set's case's name
+ * @property color - The theme's status colour its tag, its card's wash and its fill bar are drawn in
+ * @property pulse - Whether its tag's dot pulses: a state that is under way
+ */
+export const StudioDeckStatusType = StructType({
+    value: StringType,
+    color: StatusTokenType,
+    pulse: BooleanType,
+});
+
+/** Type representing one value of a deck's status field. */
+export type StudioDeckStatusType = typeof StudioDeckStatusType;
+
+/**
+ * Which of an item's statuses its card shows, where its rows hold more than
+ * one (#1879).
+ *
+ * @property latest - Its latest row's, by its source's date range field; ranked where its source has none
+ * @property ranked - The first of the deck's statuses its rows hold, in the order the deck lists them
+ */
+export const StudioDeckReadType = VariantType({ latest: NullType, ranked: NullType });
+
+/** Type representing which of an item's statuses its card shows. */
+export type StudioDeckReadType = typeof StudioDeckReadType;
+
+/**
+ * A deck: one card an item, as east-ui's `Deck` draws them (#1879) — its
+ * item's name its title, a caption under it, its values as the card's
+ * metrics, a status tag, a fill bar — grouped by a field, as a grid or a
+ * list.
+ *
+ * @property item - What a card stands for
+ * @property caption - A field shown under the card's title; `none` shows none
+ * @property values - The card's metrics, four at most
+ * @property status - A text field whose value is the card's status; `none` draws no status
+ * @property read - Which of an item's statuses its card shows, where its rows hold more than one
+ * @property statuses - The status field's values the deck colours, in rank order; a value not listed draws a neutral tag of its own text
+ * @property fill - A value drawn as the card's fill bar, against its goal, or the largest card's where it has none; `none` draws none
+ * @property group - A field the cards are grouped by, each group headed with its count; `none` groups none
+ * @property layout - The cards as a wrapping grid, or a list of full-width rows
+ */
+export const StudioDeckType = StructType({
+    item: StudioGroupType,
+    caption: OptionType(StringType),
+    values: ArrayType(StudioValueType),
+    status: OptionType(StringType),
+    read: StudioDeckReadType,
+    statuses: ArrayType(StudioDeckStatusType),
+    fill: OptionType(StudioValueType),
+    group: OptionType(StringType),
+    layout: Deck.Types.Layout,
+});
+
+/** Type representing a deck. */
+export type StudioDeckType = typeof StudioDeckType;
+
 const StudioViewTypeImpl = VariantType({
     kpi: StudioKpiType,
     chart: StudioChartType,
     table: StudioTableType,
     list: StudioListType,
+    deck: StudioDeckType,
 });
 type StudioViewTypeImpl = typeof StudioViewTypeImpl;
 
@@ -395,6 +578,7 @@ export interface StudioViewType extends StudioViewTypeImpl {}
  * @property chart - A chart, by its kind
  * @property table - A table, by its kind
  * @property list - A list of items with their values
+ * @property deck - A card an item, grouped, as east-ui's `Deck` draws them
  */
 export const StudioViewType: StudioViewType = StudioViewTypeImpl;
 
@@ -526,6 +710,7 @@ export const viewWords = East.function([StudioViewType], StringType, (_$, view) 
         pivot: (_$3) => East.value("Pivot table"),
     }),
     list: (_$2) => East.value("List"),
+    deck: (_$2) => East.value("Deck"),
 }));
 
 /** A view's icon: a Font Awesome solid icon name. */
@@ -546,6 +731,7 @@ export const viewIcon = East.function([StudioViewType], StringType, (_$, view) =
         pivot: (_$3) => East.value("table-cells"),
     }),
     list: (_$2) => East.value("list"),
+    deck: (_$2) => East.value("layer-group"),
 }));
 
 /**
@@ -565,7 +751,7 @@ const viewCount = East.function([StudioViewType], ViewCountType, (_$, view) => v
             bar: (_$3, series) => series.values.size(),
             line: (_$3, series) => series.values.size(),
             area: (_$3, series) => series.values.size(),
-            combo: (_$3, combo) => combo.columns.size().add(combo.lines.size()),
+            combo: (_$3, combo) => combo.series.size(),
             scatter: (_$3) => East.value(2n),
             pie: (_$3) => East.value(1n),
         }),
@@ -576,6 +762,7 @@ const viewCount = East.function([StudioViewType], ViewCountType, (_$, view) => v
         pivot: (_$3) => East.value({ noun: "values", count: 1n }, ViewCountType),
     }),
     list: (_$2, list) => East.value({ noun: "values", count: list.values.size() }, ViewCountType),
+    deck: (_$2, deck) => East.value({ noun: "values", count: deck.values.size().add(deck.fill.hasTag("some").ifElse(() => 1n, () => 0n)) }, ViewCountType),
 }));
 
 /** What a click does, in words: "select", "filter", "none", or the page it opens — "open Ops / Weekly". */
@@ -709,6 +896,12 @@ export type StudioValue = ValueTypeOf<StudioValueType>;
 export type StudioGroup = ValueTypeOf<StudioGroupType>;
 /** A combo chart's value, decoded. */
 export type StudioAxisValue = ValueTypeOf<StudioAxisValueType>;
+/** One value of a deck's status field and its colour, decoded. */
+export type StudioDeckStatus = ValueTypeOf<StudioDeckStatusType>;
+/** A combo chart's series, decoded. */
+export type StudioSeries = ValueTypeOf<StudioSeriesType>;
+/** How a combo chart's series looks, decoded. */
+export type StudioSeriesStyle = ValueTypeOf<StudioSeriesStyleType>;
 /** A view, decoded. */
 export type StudioView = ValueTypeOf<StudioViewType>;
 /** A visual, decoded. */
@@ -740,14 +933,113 @@ export interface StudioGroupOptions {
     top?: bigint;
 }
 
+/** One value of a deck's status field, and how its tag is drawn: still unless it pulses. */
+export interface StudioDeckStatusOptions {
+    /** The status field's value, as the field reads as text — a closed set's case's name. */
+    value: string;
+    /** The theme's status colour its tag, its card's wash and its fill bar are drawn in. */
+    color: StatusTokenLiteral;
+    /** Whether its tag's dot pulses; still unless given. */
+    pulse?: boolean;
+}
+
 /** What a visual has beside its view: each has a default. */
 export interface StudioVisualOptions {
     /** Its own filter: a checked jq condition over one row; every row unless given. */
     where?: ValueTypeOf<typeof JqType>;
-    /** What a click does; its view's default unless given — select for a table or a list, filter for a chart or a KPI. */
+    /** What a click does; its view's default unless given — select for a table, a list or a deck, filter for a chart or a KPI. */
     click?: ValueTypeOf<StudioClickType>;
     /** The visual it follows; none unless given. */
     follow?: ValueTypeOf<StudioFollowType>;
+}
+
+/** How a combo chart's series looks, beside what it draws: each part as its mark draws it unless given (#1873). */
+export interface StudioSeriesStyleOptions {
+    /** Its colour: a theme token — `series.3` — or a CSS colour; the chart rules' next series colour unless given. */
+    color?: string;
+    /** A line's or a point's strength, 0–1. */
+    opacity?: number;
+    /** A line's width, px. */
+    width?: number;
+    /** A line's dash; solid unless given. */
+    dash?: StudioDashLiteral;
+    /** How a line, an area or a band joins its points: east-ui's curve; smooth unless given. */
+    curve?: ChartCurveLiteral;
+    /** A point's radius, px. */
+    size?: number;
+    /** An area's or a band's fill strength, 0–1. */
+    fill?: number;
+}
+
+/** A combo chart's series, beside its value: each has a default (#1873). */
+export interface StudioSeriesOptions extends StudioSeriesStyleOptions {
+    /** What it draws; a line unless given. */
+    mark?: StudioSeriesMarkLiteral;
+    /** Whether it reads against the right axis; the left unless given. */
+    right?: boolean;
+    /** A band's high, its value its low; none unless given. */
+    high?: StudioValue;
+    /** Whether the legend lists it; it does unless given. */
+    legend?: boolean;
+    /**
+     * A field to split it by, one series a value: the field, or the field and
+     * the look of each value that has one of its own, by the value — a closed
+     * set's by its case's name.
+     */
+    split?: string | { readonly field: string; readonly styles?: Readonly<Record<string, StudioSeriesStyleOptions>> };
+}
+
+/** A series' look, with its defaults: each part none unless given. */
+function styleOf(options: StudioSeriesStyleOptions = {}): StudioSeriesStyle {
+    return {
+        color: options.color === undefined ? none : some(options.color),
+        opacity: options.opacity === undefined ? none : some(options.opacity),
+        width: options.width === undefined ? none : some(options.width),
+        dash: options.dash === undefined ? none : some(variant(options.dash, null)),
+        curve: options.curve === undefined ? none : some(variant(options.curve, null)),
+        size: options.size === undefined ? none : some(options.size),
+        fill: options.fill === undefined ? none : some(options.fill),
+    };
+}
+
+/** East comparator for split style keys (`DictType(StringType, StudioSeriesStyleType)`). */
+const compareStyleKeys = compareFor(StringType);
+
+/**
+ * A combo chart's series of a value, with its defaults (#1873): a line against
+ * the left axis, as its mark draws it, in the legend, not split.
+ *
+ * @param value - What it measures — a band's low
+ * @param options - What it draws, its axis, a band's high, its look, whether the legend lists it and a field to split it by
+ * @returns The series
+ */
+function comboSeries(value: StudioValue, options: StudioSeriesOptions = {}): StudioSeries {
+    const split = options.split === undefined ? none
+        : typeof options.split === "string" ? some({ field: options.split, styles: new SortedMap<string, StudioSeriesStyle>([], compareStyleKeys) })
+            : some({
+                field: options.split.field,
+                styles: new SortedMap<string, StudioSeriesStyle>(
+                    Object.entries(options.split.styles ?? {}).map(([held, style]) => [held, styleOf(style)]),
+                    compareStyleKeys,
+                ),
+            });
+    return {
+        value,
+        high: options.high === undefined ? none : some(options.high),
+        mark: variant(options.mark ?? "line", null),
+        right: options.right ?? false,
+        style: styleOf(options),
+        legend: options.legend ?? true,
+        split,
+    };
+}
+
+/** A combo chart's columns and lines, as its series (#1873): each column a `column` series, each line a `line_points` one — a combo's line draws its points — each against its axis. */
+function seriesOfColumnsAndLines(columns: readonly StudioAxisValue[], lines: readonly StudioAxisValue[]): StudioSeries[] {
+    return [
+        ...columns.map((axis) => comboSeries(axis.value, { mark: "column", right: axis.right })),
+        ...lines.map((axis) => comboSeries(axis.value, { mark: "line_points", right: axis.right })),
+    ];
 }
 
 /** A value of a measure, with its defaults. */
@@ -778,10 +1070,10 @@ function groupOf(field: string, options: StudioGroupOptions = {}): StudioGroup {
     };
 }
 
-/** The click a view takes unless one is given: select for a table or a list, filter for a chart or a KPI. */
+/** The click a view takes unless one is given: select for a table, a list or a deck, filter for a chart or a KPI. */
 function defaultClick(view: StudioView): ValueTypeOf<StudioClickType> {
     switch (view.type) {
-        case "table": case "list": return variant("select", null);
+        case "table": case "list": case "deck": return variant("select", null);
         case "chart": case "kpi": return variant("filter", null);
     }
 }
@@ -802,6 +1094,41 @@ function visualOf(source: string, view: StudioView, options: StudioVisualOptions
         click: options.click ?? defaultClick(view),
         follow: options.follow === undefined ? none : some(options.follow),
     });
+}
+
+/**
+ * What a combo chart is made from (#1873): its axis, and either its series —
+ * each made with `series` — or, as a combo was first written, its columns and
+ * its lines, each made with `left` or `right`; its stack and its legend.
+ */
+export type StudioComboOptions = {
+    /** What the axis groups by. */
+    x: StudioGroup;
+    /** How its columns stack; side by side unless given. */
+    stack?: "none" | "stacked" | "percent";
+    /** Whether it draws its legend; where it has more than one series to name unless given. */
+    legend?: "auto" | "hidden";
+} & (
+    | {
+        /** Its series, in the order they are drawn, each made with `series`. */
+        series: readonly StudioSeries[];
+    }
+    | {
+        /** Values drawn as columns, each a `column` series. */
+        columns: readonly StudioAxisValue[];
+        /** Values drawn as lines, each a `line_points` series — a combo's line draws its points — after the columns. */
+        lines: readonly StudioAxisValue[];
+    }
+);
+
+/** A combo chart, as a view ({@link StudioComboOptions}). */
+function comboOf(chart: StudioComboOptions): StudioView {
+    return variant("chart", variant("combo", {
+        x: chart.x,
+        series: "series" in chart ? [...chart.series] : seriesOfColumnsAndLines(chart.columns, chart.lines),
+        stack: variant(chart.stack ?? "none", null),
+        legend: variant(chart.legend ?? "auto", null),
+    }));
 }
 
 /** A chart of series along one axis, as a view. */
@@ -831,6 +1158,18 @@ function seriesOf(kind: "column" | "bar" | "line" | "area", chart: {
  *     stack: "stacked",
  * }));
  * const cell = { key: "c-revenue", row: "r1", span: 6n, height: none, align: variant("top", null), title: none, content: revenue };
+ *
+ * // A combo of daily units as points, split historic | predicted — predicted dashed — the
+ * // forecast's median as a dashed line inside its 50% band, and the price on the right axis.
+ * const sales = Studio.visual.of("daily_sales", Studio.visual.combo({
+ *     x: Studio.visual.group("day", { bucket: "day" }),
+ *     series: [
+ *         Studio.visual.series(Studio.visual.sum("p25"), { mark: "band", high: Studio.visual.sum("p75"), fill: 0.3 }),
+ *         Studio.visual.series(Studio.visual.sum("units"), { mark: "points", split: { field: "kind", styles: { predicted: { opacity: 0.5 } } } }),
+ *         Studio.visual.series(Studio.visual.sum("median"), { dash: "dashed" }),
+ *         Studio.visual.series(Studio.visual.mean("price"), { right: true }),
+ *     ],
+ * }));
  * ```
  */
 export const StudioVisuals = {
@@ -876,16 +1215,14 @@ export const StudioVisuals = {
     left: (value: StudioValue): StudioAxisValue => ({ value, right: false }),
     /** A value of a combo chart read against the right axis. */
     right: (value: StudioValue): StudioAxisValue => ({ value, right: true }),
-    /** A combo chart: columns and lines on one axis, each made with `left` or `right` for the axis it reads against. */
-    combo: (chart: {
-        x: StudioGroup; columns: readonly StudioAxisValue[]; lines: readonly StudioAxisValue[]; stack?: "none" | "stacked" | "percent"; legend?: "auto" | "hidden";
-    }): StudioView => variant("chart", variant("combo", {
-        x: chart.x,
-        columns: [...chart.columns],
-        lines: [...chart.lines],
-        stack: variant(chart.stack ?? "none", null),
-        legend: variant(chart.legend ?? "auto", null),
-    })),
+    /**
+     * A combo chart (#1873): its series, each made with `series` — or its
+     * columns and lines, each made with `left` or `right` for the axis it reads
+     * against, as `column` and `line_points` series ({@link comboOf}).
+     */
+    combo: comboOf,
+    /** A combo chart's series of a value: what it draws, its axis, a band's high, its look, its legend and its split ({@link comboSeries}). */
+    series: comboSeries,
     /** A scatter chart: a point for each value of a field, placed by two values. */
     scatter: (chart: { point: string; x: StudioValue; y: StudioValue; split?: string; legend?: "auto" | "hidden" }): StudioView => variant("chart", variant("scatter", {
         point: chart.point, x: chart.x, y: chart.y, split: chart.split === undefined ? none : some(chart.split),
@@ -910,5 +1247,24 @@ export const StudioVisuals = {
     /** A list: a row an item, with a caption, its values, and a ranking bar when asked. */
     list: (list: { item: StudioGroup; caption?: string; values: readonly StudioValue[]; bar?: boolean }): StudioView => variant("list", {
         item: list.item, caption: list.caption === undefined ? none : some(list.caption), values: [...list.values], bar: list.bar ?? false,
+    }),
+    /**
+     * A deck (#1879): a card an item, its caption under its title, its values as metrics; its status — its latest row's
+     * unless `read` is `ranked` — coloured by `statuses`, in rank order; a fill bar against the fill value's goal, or
+     * the largest card's; grouped by `group`; as a `grid` unless `layout` is `list`.
+     */
+    deck: (deck: {
+        item: StudioGroup; caption?: string; values: readonly StudioValue[]; status?: string; read?: "latest" | "ranked";
+        statuses?: readonly StudioDeckStatusOptions[]; fill?: StudioValue; group?: string; layout?: "grid" | "list";
+    }): StudioView => variant("deck", {
+        item: deck.item,
+        caption: deck.caption === undefined ? none : some(deck.caption),
+        values: [...deck.values],
+        status: deck.status === undefined ? none : some(deck.status),
+        read: variant(deck.read ?? "latest", null),
+        statuses: (deck.statuses ?? []).map((status): StudioDeckStatus => ({ value: status.value, color: variant(status.color, null), pulse: status.pulse ?? false })),
+        fill: deck.fill === undefined ? none : some(deck.fill),
+        group: deck.group === undefined ? none : some(deck.group),
+        layout: variant(deck.layout ?? "grid", null),
     }),
 };

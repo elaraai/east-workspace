@@ -101,14 +101,14 @@ describe("<Studio.Builder> — the Configure tab (#1672)", () => {
         await pressOn(screen.getByRole("option", { name: new RegExp(name) }));
     }
 
-    test("BLD-1: with a source listed, the palette offers each kind an operator configures — the KPI, the seven charts, the three tables and the list — and the text block, in order, over the developers' components", async () => {
+    test("BLD-1: with a source listed, the palette offers each kind an operator configures — the KPI, the seven charts, the three tables, the list and the deck — and the text block, in order, over the developers' components", async () => {
         const { container } = await mountBoard();
-        expect(within(palette(container)).getByPlaceholderText("Search 17 components…")).toBeTruthy();
-        expect(groupHeads(container, ["Visuals · you configure", "Built by developers"])).toEqual(["Visuals · you configure 13", "Built by developers 4"]);
+        expect(within(palette(container)).getByPlaceholderText("Search 18 components…")).toBeTruthy();
+        expect(groupHeads(container, ["Visuals · you configure", "Built by developers"])).toEqual(["Visuals · you configure 14", "Built by developers 4"]);
         const visuals = [
             ["KPI", "gauge-high"], ["Column", "chart-column"], ["Bar", "chart-bar"], ["Line", "chart-line"], ["Area", "chart-area"],
             ["Combo", "chart-simple"], ["Scatter", "braille"], ["Pie", "chart-pie"], ["Records", "table-list"], ["Summary", "table"],
-            ["Pivot", "table-cells"], ["List", "list"], ["Text", "heading"],
+            ["Pivot", "table-cells"], ["List", "list"], ["Deck", "layer-group"], ["Text", "heading"],
         ] as const;
         // In the declarations' order, before the first developer's component.
         const cards = [...visuals.map(([name]) => cardOf(container, name)), cardOf(container, "KPI rail")];

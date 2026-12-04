@@ -24,6 +24,8 @@ type Compiled<F> = ValueTypeOf<TypeOf<F>>;
 export interface QueryEast {
     /** The patch a save commits: the entries it writes, by name. */
     save: Compiled<typeof Query.save>;
+    /** The patch a delete commits: the saved query removed as it was read, so a delete that meets a newer save conflicts. */
+    delete: Compiled<typeof Query.delete>;
     /** The names of the data sources a saved query reads: what its `sources` holds, from its root. */
     sources: Compiled<typeof Query.sources>;
     /** A saved query's tags as they are kept: each without the spaces around it, and none empty. */
@@ -40,6 +42,7 @@ export interface QueryEast {
 function compileQuery(): QueryEast {
     return {
         save: East.compile(Query.save, []),
+        delete: East.compile(Query.delete, []),
         sources: East.compile(Query.sources, []),
         tags: East.compile(Query.tags, []),
         nameWriteRefusal: East.compile(Query.nameWriteRefusal, []),

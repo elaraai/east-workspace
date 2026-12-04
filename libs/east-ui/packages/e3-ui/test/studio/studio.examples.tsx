@@ -9,7 +9,8 @@
  * its components read (`studio-data.ts`, each re-exported here), the
  * components it offers, the one pages record its
  * operators build, and the three surfaces it mounts: the builder, the page
- * library and a published page. The record holds the mock of record's resting
+ * library and a published page — and the page library in place (#1890), for
+ * authors and for readers, over a copy of the record of its own. The record holds the mock of record's resting
  * state: the Ops console's Overview, live as v3 and drafted since, and the page
  * library's projects, pages and templates — each entry written with
  * `Studio.value` (#1759), some of them tagged — and declares the indexes a
@@ -19,11 +20,13 @@
  * pages from the types earlier releases stored them as. A third holds a page of every form
  * a visual draws (#1671), over two years of a trade supplier's orders, its
  * readers starting in the latest quarter; a fourth, a page of the options a
- * chart and a value take (#1672).
+ * chart and a value take (#1672); another, a page over orders whose status is
+ * a variant of `Null` cases, read as text (#1874); and the last, a deck of a
+ * plant floor's production lines, each line's state coloured (#1879).
  */
 
 import {
-    ArrayType, DateTimeType, East, FloatType, IntegerType, NullType, OptionType, StringType, StructType,
+    ArrayType, DateTimeType, East, FloatType, IntegerType, NullType, OptionType, StringType, StructType, VariantType,
     example, none, parseJq, some, variant,
 } from "@elaraai/east";
 import {
@@ -219,7 +222,8 @@ export const shiftRoster = Studio.component("shift_roster", {
  * and the other projects' pages. Its indexes are each led by what an entry is,
  * so the pages and the templates are read apart: by its kind alone — how one
  * is found among its kind's by its key — by project, by tag — an entry filed
- * once under each tag it holds — and by title.
+ * once under each tag it holds — and by title; and, for a readers' library,
+ * the same led by whether a page is published too (#1894).
  */
 export const studioPages = e3.record("studio_pages", Studio.Types.Pages, {
     initial: Studio.value([
@@ -376,10 +380,19 @@ export const studioPages = e3.record("studio_pages", Studio.Types.Pages, {
         pages_by_kind_project: index.on(["kind", "project"]),
         pages_by_kind_tag: index.on(["kind", "tags"]),
         pages_by_kind_title: index.on(["kind", "title"]),
+        // What a readers' library lists and narrows the published pages by (#1894), each led by what an entry is and whether
+        // it is published.
+        pages_by_kind_published: index.on(["kind", "published"]),
+        pages_by_kind_published_project: index.on(["kind", "published", "project"]),
+        pages_by_kind_published_tag: index.on(["kind", "published", "tags"]),
+        pages_by_kind_published_title: index.on(["kind", "published", "title"]),
     }),
-    // A record an earlier release wrote, its entries with no fields of their own, is carried by this step — listed
-    // alone: the record never listed one before it.
-    migrations: (migration) => [migration.rows("entry_fields", Studio.migrations.entryFields)],
+    // A record an earlier release wrote is carried by these steps, in order: its entries given fields of their own, then
+    // each saying whether it is published. The record never listed a step before them.
+    migrations: (migration) => [
+        migration.rows("entry_fields", Studio.migrations.entryFields),
+        migration.rows("entry_published", Studio.migrations.entryPublished),
+    ],
 });
 
 
@@ -391,7 +404,7 @@ export const studioBuilder = example({
     keywords: [
         "Studio", "Studio.Builder", "builder", "canvas", "palette", "inspector", "publish preview", "Preview", "Publish",
         "SnapGrid", "toolbar", "history", "Undo", "Save", "Save as template", "Record.bind", "patch", "e3.record",
-        "mutation.patch", "Studio.component", "components", "pages", "Desktop", "Tablet", "env", "audience", "rollout",
+        "mutation.patch", "Studio.component", "components", "pages", "Desktop", "Tablet",
         "Studio.value", "seed", "initial", "tags", "template", "index.on", "indexes", "kind", "project", "title",
     ],
     description: "The builder over the pages record — its pages and templates written with Studio.value (a page its `draft`, its `live` version and its `tags`; a template its `template`), its indexes led by what an entry is (`index.on([\"kind\"])`, `[\"kind\", \"project\"]`, `[\"kind\", \"tags\"]`, `[\"kind\", \"title\"]`): the Ops console's Overview on the canvas under one toolbar — its status, the zoom, the history item, Desktop · Tablet, Save as template, Preview and Publish — the palette of the seven components before it and the inspector after it; Preview and Publish open the publish preview in the canvas's place, its two changes since v3, and Exit returns; the page it shows is the surface's own state, given as `page` and changed in `onOpen` when the palette's Pages tab asks for another",
@@ -405,8 +418,7 @@ export const studioBuilder = example({
             return (
                 <Box height="760px">
                     <Studio.Builder pages={pages} components={components} project="Ops console" id="studio"
-                        page={open.read()} onOpen={go}
-                        env="Staging" audience="Field ops · 24 users" rollout="Immediate" />
+                        page={open.read()} onOpen={go} />
                 </Box>
             );
         }}</Reactive>
@@ -423,8 +435,7 @@ export const studioBuilderMobile = example({
             const pages = $.let(Record.bind(studioPages));
             return (
                 <Box width="390px" maxWidth="100%" height="760px">
-                    <Studio.Builder pages={pages} components={components} project="Ops console" id="studioMobile"
-                        env="Staging" audience="Field ops · 24 users" rollout="Immediate" />
+                    <Studio.Builder pages={pages} components={components} project="Ops console" id="studioMobile" />
                 </Box>
             );
         }}</Reactive>
@@ -436,7 +447,7 @@ export const studioBuilderMobile = example({
 const tilesNarrower = East.function([Studio.Types.Page], Studio.Types.Page, (_$, page) => ({
     title: page.title,
     cells: page.cells.map((_$2, cell) => ({
-        key: cell.key, row: cell.row,
+        key: cell.key, row: cell.row, through: cell.through,
         span: cell.span.greater(3n).ifElse(() => cell.span.subtract(1n), () => cell.span),
         height: cell.height, align: cell.align, title: cell.title, content: cell.content,
     })),
@@ -455,15 +466,18 @@ export const studioConflictPages = e3.record("studio_conflict_pages", Studio.Typ
             return pages.map((_$2, entry) => entry.kind.match({
                 page: (_$3) => East.value({
                     kind: entry.kind, project: entry.project, title: entry.title, tags: entry.tags,
-                    draft: narrower(entry.draft), live: entry.live,
+                    draft: narrower(entry.draft), live: entry.live, published: entry.published,
                 }, Studio.Types.Entry),
                 template: (_$3) => entry,
             }));
         })),
     }),
-    // A record an earlier release wrote, its entries with no fields of their own, is carried by this step — listed
-    // alone: the record never listed one before it.
-    migrations: (migration) => [migration.rows("entry_fields", Studio.migrations.entryFields)],
+    // A record an earlier release wrote is carried by these steps, in order: its entries given fields of their own, then
+    // each saying whether it is published. The record never listed a step before them.
+    migrations: (migration) => [
+        migration.rows("entry_fields", Studio.migrations.entryFields),
+        migration.rows("entry_published", Studio.migrations.entryPublished),
+    ],
 });
 
 /**
@@ -489,8 +503,7 @@ export const studioConflicts = example({
                         <Text color="fg.muted">Their change: every tile a column narrower</Text>
                     </HStack>
                     <Box height="760px">
-                        <Studio.Builder pages={pages} components={components} project="Ops console" id="conflicts"
-                            env="Staging" audience="Field ops · 24 users" rollout="Immediate" />
+                        <Studio.Builder pages={pages} components={components} project="Ops console" id="conflicts" />
                     </Box>
                 </VStack>
             );
@@ -537,6 +550,109 @@ export const studioLibrary = example({
     inputs: [],
 });
 
+/**
+ * The pages a page library reads and edits in place (#1890), as the page
+ * library's start, in a record of their own so no other example's edits — a
+ * page deleted, published or copied here — meet them. Its indexes are the
+ * pages record's: led by what an entry is for an author's library, and by
+ * whether a page is published too for a readers'.
+ */
+export const studioPlacePages = e3.record("studio_place_pages", Studio.Types.Pages, {
+    initial: studioPages.default!,
+    mutations: (mutation) => ({
+        // The record's one write.
+        patch: mutation.patch(),
+    }),
+    indexes: (index) => ({
+        pages_by_kind: index.on(["kind"]),
+        pages_by_kind_project: index.on(["kind", "project"]),
+        pages_by_kind_tag: index.on(["kind", "tags"]),
+        pages_by_kind_title: index.on(["kind", "title"]),
+        pages_by_kind_published: index.on(["kind", "published"]),
+        pages_by_kind_published_project: index.on(["kind", "published", "project"]),
+        pages_by_kind_published_tag: index.on(["kind", "published", "tags"]),
+        pages_by_kind_published_title: index.on(["kind", "published", "title"]),
+    }),
+    // A record an earlier release wrote is carried by these steps, in order: its entries given fields of their own, then
+    // each saying whether it is published. The record never listed a step before them.
+    migrations: (migration) => [
+        migration.rows("entry_fields", Studio.migrations.entryFields),
+        migration.rows("entry_published", Studio.migrations.entryPublished),
+    ],
+});
+
+export const studioLibraryInPlace = example({
+    keywords: [
+        "Studio", "Studio.Library", "page library", "inPlace", "in place", "one frame", "Back to library", "Open", "View", "Edit", "builder",
+        "Duplicate", "Save as template", "Delete", "More", "status", "Live", "Draft", "shows", "onShow", "Studio.Types.Shows", "breadcrumb", "route",
+        "deep link", "Slice.bindRecords", "Data.bindPaged", "Record.bind", "read by key", "pages", "templates", "cards",
+    ],
+    description: "The page library in place, for authors: one frame takes turns showing the cards, a page and the builder. A card's press opens its page to read — its published version, under a toolbar that leads with Back to library — and Edit, the pen at the card's foot or the View · Edit switch, shows the same page in the builder there; a page never published opens in the builder, as a new page and a copy do once made. More, on a card and in both views, duplicates a page, saves it as a template, and deletes it after asking in a popover. An author's card says where its page stands: Live, Live · edited or Draft. The record is bound to write (`pages`) and paged through its indexes (`slice`): the library never reads it whole, and the page it shows is one entry read by key. `inPlace.edit: true` turns on the builder in place. What the frame shows is the surface's here (`shows`, `onShow`, a `Studio.Types.Shows`), which draws its breadcrumb from it — the frame draws no title — as a host with routes holds it in its route",
+    fn: East.function([], UIComponentType, (_$) => (
+        <Reactive>{$ => {
+            const components = $.let([kpiRail, breakdownBars, revenueTrend, ordersByWeek, visitsSparkline, assignmentBoard, shiftRoster]);
+            // The record bound to write, and its rows paged through its indexes: the library never reads it whole.
+            const pages = $.let(Record.bind(studioPlacePages));
+            const rows = $.let(Data.bindPaged(studioPlacePages, { indexes: ["pages_by_kind", "pages_by_kind_project", "pages_by_kind_tag", "pages_by_kind_title"] }));
+            const slice = $.let(Slice.bindRecords("ex.studio.place", {
+                rows: {
+                    source: rows, label: "Pages", scope: { kind: ["page"] }, search: ["title", "project", "tags"],
+                    fields: { title: { label: "Name" }, project: { label: "Project" }, tags: { label: "Tag" } },
+                },
+                templates: { source: rows, label: "Templates", scope: { kind: ["template"] }, search: ["title"], fields: { title: { label: "Name" } } },
+            }));
+            // What the frame shows is the surface's, which draws its breadcrumb from it. A host with routes holds it in its route.
+            const shows = $.let(State.bind([Studio.Types.Shows], "ex.studio.place.shows", variant("library", null)));
+            const go = $.const(East.function([Studio.Types.Shows], NullType, ($2, next) => { $2(shows.write(next)); }));
+            const crumb = $.let(shows.read().match({
+                library: (_$2) => East.value("Library"),
+                page: (_$2, key) => East.str`Library / ${key.page}`,
+                edit: (_$2, key) => East.str`Library / ${key.page} / Edit`,
+            }));
+            return (
+                <VStack gap="2" align="stretch">
+                    <Text color="fg.muted">{crumb}</Text>
+                    <Box height="760px">
+                        <Studio.Library pages={pages} components={components} project="Ops console" slice={{ slice }}
+                            inPlace={{ edit: true }}
+                            shows={shows.read()} onShow={go} />
+                    </Box>
+                </VStack>
+            );
+        }}</Reactive>
+    )),
+    inputs: [],
+});
+
+export const studioLibraryReaders = example({
+    keywords: [
+        "Studio", "Studio.Library", "page library", "readers", "read only", "published", "inPlace", "in place", "Open", "Back to library",
+        "scope", "kind", "published pages", "indexes", "Slice.bindRecords", "Data.bindPaged", "no pages", "viewer",
+    ],
+    description: "The page library for readers: given no `pages`, nothing writes — no Templates, New page, Edit or More, and no status on a card — and its one source lists the published pages alone, scoped by what an entry is and whether it is published (`scope: { kind: [\"page\"], published: [true] }`) through indexes led by both. A card's press opens its page in the library's own frame, under Back to library alone; the library holds what its frame shows itself, kept for a reload",
+    fn: East.function([], UIComponentType, (_$) => (
+        <Reactive>{$ => {
+            const components = $.let([kpiRail, breakdownBars, revenueTrend, ordersByWeek, visitsSparkline, assignmentBoard, shiftRoster]);
+            // The published pages, paged through the indexes led by what an entry is and whether it is published.
+            const rows = $.let(Data.bindPaged(studioPlacePages, {
+                indexes: ["pages_by_kind_published", "pages_by_kind_published_project", "pages_by_kind_published_tag", "pages_by_kind_published_title"],
+            }));
+            const slice = $.let(Slice.bindRecords("ex.studio.readers", {
+                rows: {
+                    source: rows, label: "Pages", scope: { kind: ["page"], published: [true] }, search: ["title", "project", "tags"],
+                    fields: { title: { label: "Name" }, project: { label: "Project" }, tags: { label: "Tag" } },
+                },
+            }));
+            return (
+                <Box height="720px">
+                    <Studio.Library components={components} project="Ops console" slice={{ slice }} inPlace={{}} />
+                </Box>
+            );
+        }}</Reactive>
+    )),
+    inputs: [],
+});
+
 // ============================================================================
 // Content — a text block, and visuals over the sources the surface lists (#1669)
 // ============================================================================
@@ -574,8 +690,9 @@ const itemsReturned = Studio.visual.of("returns", Studio.visual.kpi({
  * steps carry a workspace's pages from the types earlier releases stored them
  * as: `cell_content`, for pages stored before a placement held content — each
  * component key becomes `component(key)` — then `entry_fields`, for entries
- * stored before one held what it is, its project, its title and its tags. A
- * workspace deployed fresh counts both applied.
+ * stored before one held what it is, its project, its title and its tags, then
+ * `entry_published`, for entries stored before one said whether it is
+ * published. A workspace deployed fresh counts all three applied.
  */
 export const studioContentPages = e3.record("studio_content_pages", Studio.Types.Pages, {
     initial: Studio.value([
@@ -604,6 +721,7 @@ export const studioContentPages = e3.record("studio_content_pages", Studio.Types
     migrations: (migration) => [
         migration.rows("cell_content", Studio.migrations.cellContent),
         migration.rows("entry_fields", Studio.migrations.entryFields),
+        migration.rows("entry_published", Studio.migrations.entryPublished),
     ],
 });
 
@@ -794,9 +912,12 @@ export const studioVisualPages = e3.record("studio_visual_pages", Studio.Types.P
         // The record's one write.
         patch: mutation.patch(),
     }),
-    // A record an earlier release wrote, its entries with no fields of their own, is carried by this step — listed
-    // alone: the record never listed one before it.
-    migrations: (migration) => [migration.rows("entry_fields", Studio.migrations.entryFields)],
+    // A record an earlier release wrote is carried by these steps, in order: its entries given fields of their own, then
+    // each saying whether it is published. The record never listed a step before them.
+    migrations: (migration) => [
+        migration.rows("entry_fields", Studio.migrations.entryFields),
+        migration.rows("entry_published", Studio.migrations.entryPublished),
+    ],
 });
 
 export const studioVisuals = example({
@@ -851,9 +972,12 @@ export const studioChartOptionPages = e3.record("studio_chart_option_pages", Stu
         // The record's one write.
         patch: mutation.patch(),
     }),
-    // A record an earlier release wrote, its entries with no fields of their own, is carried by this step — listed
-    // alone: the record never listed one before it.
-    migrations: (migration) => [migration.rows("entry_fields", Studio.migrations.entryFields)],
+    // A record an earlier release wrote is carried by these steps, in order: its entries given fields of their own, then
+    // each saying whether it is published. The record never listed a step before them.
+    migrations: (migration) => [
+        migration.rows("entry_fields", Studio.migrations.entryFields),
+        migration.rows("entry_published", Studio.migrations.entryPublished),
+    ],
 });
 
 export const studioChartOptions = example({
@@ -935,9 +1059,12 @@ export const studioClickPages = e3.record("studio_click_pages", Studio.Types.Pag
         // The record's one write.
         patch: mutation.patch(),
     }),
-    // A record an earlier release wrote, its entries with no fields of their own, is carried by this step — listed
-    // alone: the record never listed one before it.
-    migrations: (migration) => [migration.rows("entry_fields", Studio.migrations.entryFields)],
+    // A record an earlier release wrote is carried by these steps, in order: its entries given fields of their own, then
+    // each saying whether it is published. The record never listed a step before them.
+    migrations: (migration) => [
+        migration.rows("entry_fields", Studio.migrations.entryFields),
+        migration.rows("entry_published", Studio.migrations.entryPublished),
+    ],
 });
 
 export const studioClicks = example({
@@ -968,6 +1095,93 @@ export const studioClicks = example({
     inputs: [],
 });
 
+// ============================================================================
+// A closed set kept as a variant — read as text, each value its case's name (#1874)
+// ============================================================================
+
+/** Where an order stands: open, shipped or returned — a closed set, kept as a variant whose cases carry nothing. */
+const OrderStatus = VariantType({ open: NullType, shipped: NullType, returned: NullType });
+
+/** How an order went out: by road or by air — none while it is open. */
+const OrderCarrier = VariantType({ road: NullType, air: NullType });
+
+/** This week's orders: each one's date, region, where it stands, how it went out and its revenue. */
+export const studioOrderStatus = e3.input("studio_order_status", ArrayType(StructType({
+    ordered_at: DateTimeType, region: StringType, status: OrderStatus, carrier: OptionType(OrderCarrier), revenue: FloatType,
+})), variant("value", [
+    { ordered_at: new Date("2026-03-16T09:00:00Z"), region: "North", status: variant("shipped", null), carrier: some(variant("road", null)), revenue: 420.0 },
+    { ordered_at: new Date("2026-03-16T14:00:00Z"), region: "South", status: variant("shipped", null), carrier: some(variant("air", null)), revenue: 310.0 },
+    { ordered_at: new Date("2026-03-17T10:00:00Z"), region: "North", status: variant("returned", null), carrier: some(variant("road", null)), revenue: 95.0 },
+    { ordered_at: new Date("2026-03-17T16:00:00Z"), region: "West", status: variant("open", null), carrier: none, revenue: 260.0 },
+    { ordered_at: new Date("2026-03-18T11:00:00Z"), region: "South", status: variant("open", null), carrier: none, revenue: 180.0 },
+    { ordered_at: new Date("2026-03-18T15:00:00Z"), region: "West", status: variant("shipped", null), carrier: some(variant("road", null)), revenue: 540.0 },
+    { ordered_at: new Date("2026-03-19T09:00:00Z"), region: "North", status: variant("open", null), carrier: none, revenue: 150.0 },
+    { ordered_at: new Date("2026-03-19T13:00:00Z"), region: "South", status: variant("returned", null), carrier: some(variant("air", null)), revenue: 75.0 },
+]));
+
+/**
+ * The Order status page's placements: the orders by where they stand, revenue
+ * by region split by it, the orders by how they went out, and the orders
+ * themselves.
+ */
+const statusCells = [
+    { key: "t-status", row: "r1", span: 4n, height: some(240n), align: variant("stretch", null), title: none, content: vis.of("status_orders", vis.list({ item: vis.group("status"), values: [vis.count()] })) },
+    { key: "t-regions", row: "r1", span: 8n, height: some(240n), align: variant("stretch", null), title: none, content: vis.of("status_orders", vis.column({ x: vis.group("region"), values: [vis.sum("revenue")], split: "status", stack: "stacked" })) },
+    { key: "t-carrier", row: "r2", span: 4n, height: some(240n), align: variant("stretch", null), title: none, content: vis.of("status_orders", vis.pie({ slice: vis.group("carrier"), value: vis.count(), donut: true })) },
+    { key: "t-records", row: "r2", span: 8n, height: some(240n), align: variant("stretch", null), title: none, content: vis.of("status_orders", vis.records({ columns: ["ordered_at", "region", "status", "carrier", "revenue"], sort: "status" })) },
+];
+
+/** The pages of the order status' project: one page, Order status, live as it was drafted. */
+export const studioStatusPages = e3.record("studio_status_pages", Studio.Types.Pages, {
+    initial: Studio.value([
+        {
+            key: { project: "Sales desk", page: "Order status" },
+            draft: { title: "Order status", cells: statusCells, filters: [] },
+            live: { version: 1n, page: { title: "Order status", cells: statusCells, filters: [] } },
+        },
+    ]),
+    mutations: (mutation) => ({
+        // The record's one write.
+        patch: mutation.patch(),
+    }),
+    // A record an earlier release wrote is carried by these steps, in order: its entries given fields of their own, then
+    // each saying whether it is published. The record never listed a step before them.
+    migrations: (migration) => [
+        migration.rows("entry_fields", Studio.migrations.entryFields),
+        migration.rows("entry_published", Studio.migrations.entryPublished),
+    ],
+});
+
+export const studioOrderStatusPage = example({
+    keywords: [
+        "Studio", "Studio.Page", "Studio.source", "field", "kind", "text", "variant", "VariantType", "cases", "NullType", "closed set", "status",
+        "enum", "Option", "group", "split", "filter", "case name", "Data.bind",
+    ],
+    description: "A field kept as a closed set, as East keeps one — a variant whose every case is `Null`, an order's `open | shipped | returned` — is text to a page's visuals, each value its case's name, and so is an option of one (`carrier`, none while an order is open): a list groups the orders by where they stand, columns of revenue by region are split by it, a donut groups them by how they went out, and the records show both as names; a filter on it lists every case in the variant's order, those no order holds included. A variant whose cases carry data stays no well's",
+    fn: East.function([], UIComponentType, (_$) => (
+        <Reactive>{$ => {
+            const pages = $.let(Data.bind(studioStatusPages));
+            const orders = $.let(Data.bind(studioOrderStatus));
+            return (
+                <Studio.Page pages={pages.read()} components={[]} page={{ project: "Sales desk", page: "Order status" }}
+                    sources={{
+                        status_orders: Studio.source(orders, {
+                            name: "Orders", icon: "receipt", description: "One row per order this week",
+                            fields: {
+                                ordered_at: { label: "Ordered" },
+                                region: { label: "Region" },
+                                status: { label: "Status" },
+                                carrier: { label: "Carrier" },
+                                revenue: { label: "Revenue", format: { currency: { code: "USD" } } },
+                            },
+                        }),
+                    }} />
+            );
+        }}</Reactive>
+    )),
+    inputs: [],
+});
+
 export const studioOpsConsole = example({
     keywords: [
         "Studio", "Studio.Page", "published page", "live", "Data.bind", "e3.record", "components", "SnapGrid",
@@ -978,6 +1192,363 @@ export const studioOpsConsole = example({
             const components = $.let([kpiRail, breakdownBars, revenueTrend, ordersByWeek, visitsSparkline, assignmentBoard, shiftRoster]);
             const pages = $.let(Data.bind(studioPages));
             return <Studio.Page pages={pages.read()} components={components} page={{ project: "Ops console", page: "Overview" }} />;
+        }}</Reactive>
+    )),
+    inputs: [],
+});
+
+// ============================================================================
+// A deck — a source's items as east-ui's cards, its status coloured (#1879)
+// ============================================================================
+
+/** Where a production line stands: running, at fault or on standby — a closed set, read as text. */
+const LineState = VariantType({ running: NullType, fault: NullType, standby: NullType });
+
+/**
+ * The plant floor's readings this morning: each line read every two hours — its team, where it stands, its
+ * temperature, its rate in units an hour and its load, a share of its capacity. Line B ran, then faulted; Line E
+ * faulted, then ran again; Line F stood by, then started.
+ */
+export const studioLineReadings = e3.input("studio_line_readings", ArrayType(StructType({
+    read_at: DateTimeType, line: StringType, team: StringType, state: LineState, temperature: FloatType, rate: FloatType, load: FloatType,
+})), variant("value", [
+    { read_at: new Date("2026-03-19T06:00:00Z"), line: "Line A", team: "Alpha", state: variant("running", null), temperature: 43.8, rate: 118.0, load: 0.58 },
+    { read_at: new Date("2026-03-19T08:00:00Z"), line: "Line A", team: "Alpha", state: variant("running", null), temperature: 44.6, rate: 121.0, load: 0.62 },
+    { read_at: new Date("2026-03-19T10:00:00Z"), line: "Line A", team: "Alpha", state: variant("running", null), temperature: 45.1, rate: 122.0, load: 0.64 },
+    { read_at: new Date("2026-03-19T06:00:00Z"), line: "Line B", team: "Beta", state: variant("running", null), temperature: 52.4, rate: 104.0, load: 0.78 },
+    { read_at: new Date("2026-03-19T08:00:00Z"), line: "Line B", team: "Beta", state: variant("running", null), temperature: 63.9, rate: 96.0, load: 0.82 },
+    { read_at: new Date("2026-03-19T10:00:00Z"), line: "Line B", team: "Beta", state: variant("fault", null), temperature: 71.6, rate: 0.0, load: 0.86 },
+    { read_at: new Date("2026-03-19T06:00:00Z"), line: "Line C", team: "Alpha", state: variant("running", null), temperature: 47.2, rate: 124.0, load: 0.79 },
+    { read_at: new Date("2026-03-19T08:00:00Z"), line: "Line C", team: "Alpha", state: variant("running", null), temperature: 47.9, rate: 126.0, load: 0.81 },
+    { read_at: new Date("2026-03-19T10:00:00Z"), line: "Line C", team: "Alpha", state: variant("running", null), temperature: 48.3, rate: 127.0, load: 0.83 },
+    { read_at: new Date("2026-03-19T06:00:00Z"), line: "Line D", team: "Beta", state: variant("standby", null), temperature: 22.3, rate: 0.0, load: 0.12 },
+    { read_at: new Date("2026-03-19T08:00:00Z"), line: "Line D", team: "Beta", state: variant("standby", null), temperature: 22.1, rate: 0.0, load: 0.12 },
+    { read_at: new Date("2026-03-19T10:00:00Z"), line: "Line D", team: "Beta", state: variant("standby", null), temperature: 22.0, rate: 0.0, load: 0.11 },
+    { read_at: new Date("2026-03-19T06:00:00Z"), line: "Line E", team: "Gamma", state: variant("fault", null), temperature: 68.4, rate: 0.0, load: 0.40 },
+    { read_at: new Date("2026-03-19T08:00:00Z"), line: "Line E", team: "Gamma", state: variant("running", null), temperature: 51.0, rate: 88.0, load: 0.55 },
+    { read_at: new Date("2026-03-19T10:00:00Z"), line: "Line E", team: "Gamma", state: variant("running", null), temperature: 49.6, rate: 93.0, load: 0.57 },
+    { read_at: new Date("2026-03-19T06:00:00Z"), line: "Line F", team: "Gamma", state: variant("standby", null), temperature: 21.4, rate: 0.0, load: 0.10 },
+    { read_at: new Date("2026-03-19T08:00:00Z"), line: "Line F", team: "Gamma", state: variant("standby", null), temperature: 21.9, rate: 0.0, load: 0.10 },
+    { read_at: new Date("2026-03-19T10:00:00Z"), line: "Line F", team: "Gamma", state: variant("running", null), temperature: 39.2, rate: 64.0, load: 0.34 },
+]));
+
+/**
+ * The Lines page's placements: the lines as a deck — each card its line's name, its team under it, where its latest
+ * reading has it as its status, its mean temperature and rate as its metrics and its load as its fill, against all of
+ * its capacity; grouped by team — and the temperature of the line picked there, read by the hour, which asks for a
+ * pick until one is made.
+ */
+const lineCells = [
+    { key: "d-lines", row: "r1", span: 7n, height: some(360n), align: variant("stretch", null), title: none, content: vis.of("lines", vis.deck({
+        item: vis.group("line"),
+        caption: "team",
+        values: [vis.mean("temperature", { label: "Temp" }), vis.mean("rate", { label: "Rate" })],
+        status: "state",
+        statuses: [
+            { value: "fault", color: "danger" },
+            { value: "running", color: "success", pulse: true },
+            { value: "standby", color: "info" },
+        ],
+        fill: vis.mean("load", { label: "Load", goal: 1, format: "percent" }),
+        group: "team",
+    })) },
+    { key: "d-temperature", row: "r1", span: 5n, height: some(360n), align: variant("stretch", null), title: none, content: vis.of("lines", vis.line({
+        x: vis.group("read_at", { bucket: "hour" }), values: [vis.mean("temperature", { label: "Temperature" })],
+    }), {
+        follow: { leader: "d-lines", from: "line", to: "line", empty: variant("prompt", null) },
+    }) },
+];
+
+/** The pages of the plant floor's project: one page, Lines, live as it was drafted. */
+export const studioDeckPages = e3.record("studio_deck_pages", Studio.Types.Pages, {
+    initial: Studio.value([
+        {
+            key: { project: "Plant floor", page: "Lines" },
+            draft: { title: "Lines", cells: lineCells, filters: [] },
+            live: { version: 1n, page: { title: "Lines", cells: lineCells, filters: [] } },
+        },
+    ]),
+    mutations: (mutation) => ({
+        // The record's one write.
+        patch: mutation.patch(),
+    }),
+    // A record an earlier release wrote is carried by these steps, in order: its entries given fields of their own, then
+    // each saying whether it is published. The record never listed a step before them.
+    migrations: (migration) => [
+        migration.rows("entry_fields", Studio.migrations.entryFields),
+        migration.rows("entry_published", Studio.migrations.entryPublished),
+    ],
+});
+
+export const studioDeck = example({
+    keywords: [
+        "Studio", "Studio.Page", "Studio.visual", "deck", "Studio.visual.deck", "cards", "Deck", "status", "statuses", "pulse", "fill",
+        "metrics", "group", "layout", "grid", "latest", "ranked", "follow", "select", "Studio.source", "Data.bind",
+    ],
+    description: "A deck, on a published page over a plant floor's readings: a card a line (`Studio.visual.deck`), its name its title and its team under it (`caption`), its mean temperature and rate its metrics (`values`, four at most), its load its fill bar, drawn against its goal (`fill: Studio.visual.mean(\"load\", { goal: 1 })` — with no goal, against the largest card's); its state its status, as its latest reading has it by the source's `range` (`read: \"ranked\"` shows the first of `statuses` its rows hold), each value coloured by `statuses` in the theme's status colours — fault red, running green and pulsing, standby blue — and any other a neutral tag of its own words; its cards grouped by team (`group`) as a wrapping grid (`layout: \"list\"` for rows), scrolling inside its placement. A card's click selects its line, as a list's row does, and the line chart beside it follows (`follow: { leader, from, to, empty: \"prompt\" }`)",
+    fn: East.function([], UIComponentType, (_$) => (
+        <Reactive>{$ => {
+            const pages = $.let(Data.bind(studioDeckPages));
+            const readings = $.let(Data.bind(studioLineReadings));
+            return (
+                <Studio.Page pages={pages.read()} components={[]} page={{ project: "Plant floor", page: "Lines" }}
+                    sources={{
+                        lines: Studio.source(readings, {
+                            name: "Lines", icon: "industry", description: "One row per reading of a production line",
+                            fields: {
+                                read_at: { label: "Read" },
+                                line: { label: "Line" },
+                                team: { label: "Team" },
+                                state: { label: "State" },
+                                temperature: { label: "Temperature" },
+                                rate: { label: "Rate" },
+                                load: { label: "Load", format: "percent" },
+                            },
+                            range: "read_at",
+                        }),
+                    }} />
+            );
+        }}</Reactive>
+    )),
+    inputs: [],
+});
+
+/** The plant floor's pages the deck's builder edits, as the builder's start, in a record of their own so no other example's edits meet them. */
+export const studioDeckBuilderPages = e3.record("studio_deck_builder_pages", Studio.Types.Pages, {
+    initial: studioDeckPages.default!,
+    mutations: (mutation) => ({
+        // The record's one write.
+        patch: mutation.patch(),
+    }),
+    // A record an earlier release wrote is carried by these steps, in order: its entries given fields of their own, then
+    // each saying whether it is published. The record never listed a step before them.
+    migrations: (migration) => [
+        migration.rows("entry_fields", Studio.migrations.entryFields),
+        migration.rows("entry_published", Studio.migrations.entryPublished),
+    ],
+});
+
+export const studioDeckBuilder = example({
+    keywords: [
+        "Studio", "Studio.Builder", "deck", "Deck", "palette", "Configure", "statuses", "status colour", "pulse", "rank", "wells", "Metrics",
+        "Status", "Fill", "Group by", "Layout", "Studio.source", "Record.bind",
+    ],
+    description: "The plant floor's Lines page in the builder: the palette offers a Deck beside the charts, the tables and the list, and a deck's Configure tab fills its wells as any visual's — Item, Caption, Metrics (four at most), Status (a text field), Fill and Group by — and sets its options: Layout (Grid · List), Status shown (Latest · By rank) and Statuses, a row a value of its status field with how many readings hold it, each value's colour picked from the theme's five status colours and its pulse switched, ⌥↑ and ⌥↓ moving a coloured value in the rank; each edit one gesture of the page's session",
+    fn: East.function([], UIComponentType, (_$) => (
+        <Reactive>{$ => {
+            const pages = $.let(Record.bind(studioDeckBuilderPages));
+            const readings = $.let(Data.bind(studioLineReadings));
+            return (
+                <Box height="760px">
+                    <Studio.Builder pages={pages} components={[]} project="Plant floor" id="studioDeck"
+                        sources={{
+                            lines: Studio.source(readings, {
+                                name: "Lines", icon: "industry", description: "One row per reading of a production line",
+                                fields: {
+                                    read_at: { label: "Read" },
+                                    line: { label: "Line" },
+                                    team: { label: "Team" },
+                                    state: { label: "State" },
+                                    temperature: { label: "Temperature" },
+                                    rate: { label: "Rate" },
+                                    load: { label: "Load", format: "percent" },
+                                },
+                                range: "read_at",
+                            }),
+                        }} />
+                </Box>
+            );
+        }}</Reactive>
+    )),
+    inputs: [],
+});
+
+// ============================================================================
+// Combo of configurable series — bands, dashed lines, split styles, right axis (#1873)
+// ============================================================================
+
+/** Whether a day's unit figure is observed or forecasted — a closed set read as text. */
+const ForecastKind = VariantType({ historic: NullType, predicted: NullType });
+
+/** Daily sales forecast rows: observed vs predicted units, median forecast, 50% and 90% bands, and unit price. */
+export const studioDailyForecast = e3.input("studio_daily_forecast", ArrayType(StructType({
+    day: DateTimeType,
+    kind: ForecastKind,
+    units: IntegerType,
+    median: FloatType,
+    p25: FloatType,
+    p75: FloatType,
+    p05: FloatType,
+    p95: FloatType,
+    price: FloatType,
+})), variant("value", [
+    { day: new Date("2026-08-01T00:00:00Z"), kind: variant("historic", null), units: 118n, median: 120.0, p25: 112.0, p75: 128.0, p05: 102.0, p95: 138.0, price: 24.5 },
+    { day: new Date("2026-08-02T00:00:00Z"), kind: variant("historic", null), units: 126n, median: 123.0, p25: 115.0, p75: 131.0, p05: 105.0, p95: 141.0, price: 24.8 },
+    { day: new Date("2026-08-03T00:00:00Z"), kind: variant("historic", null), units: 122n, median: 126.0, p25: 118.0, p75: 134.0, p05: 108.0, p95: 144.0, price: 25.1 },
+    { day: new Date("2026-08-04T00:00:00Z"), kind: variant("historic", null), units: 134n, median: 130.0, p25: 122.0, p75: 138.0, p05: 112.0, p95: 148.0, price: 25.4 },
+    { day: new Date("2026-08-05T00:00:00Z"), kind: variant("historic", null), units: 129n, median: 133.0, p25: 125.0, p75: 141.0, p05: 114.0, p95: 152.0, price: 25.9 },
+    { day: new Date("2026-08-06T00:00:00Z"), kind: variant("historic", null), units: 141n, median: 137.0, p25: 128.0, p75: 146.0, p05: 117.0, p95: 157.0, price: 26.2 },
+    { day: new Date("2026-08-07T00:00:00Z"), kind: variant("historic", null), units: 138n, median: 140.0, p25: 131.0, p75: 149.0, p05: 119.0, p95: 161.0, price: 26.5 },
+    { day: new Date("2026-08-08T00:00:00Z"), kind: variant("historic", null), units: 147n, median: 144.0, p25: 134.0, p75: 154.0, p05: 121.0, p95: 167.0, price: 27.0 },
+    { day: new Date("2026-08-09T00:00:00Z"), kind: variant("historic", null), units: 145n, median: 148.0, p25: 137.0, p75: 159.0, p05: 123.0, p95: 173.0, price: 27.4 },
+    { day: new Date("2026-08-10T00:00:00Z"), kind: variant("predicted", null), units: 152n, median: 152.0, p25: 140.0, p75: 164.0, p05: 124.0, p95: 180.0, price: 27.9 },
+    { day: new Date("2026-08-11T00:00:00Z"), kind: variant("predicted", null), units: 158n, median: 156.0, p25: 142.0, p75: 170.0, p05: 124.0, p95: 188.0, price: 28.4 },
+    { day: new Date("2026-08-12T00:00:00Z"), kind: variant("predicted", null), units: 163n, median: 160.0, p25: 144.0, p75: 176.0, p05: 124.0, p95: 196.0, price: 29.0 },
+    { day: new Date("2026-08-13T00:00:00Z"), kind: variant("predicted", null), units: 168n, median: 165.0, p25: 147.0, p75: 183.0, p05: 125.0, p95: 205.0, price: 29.6 },
+    { day: new Date("2026-08-14T00:00:00Z"), kind: variant("predicted", null), units: 174n, median: 170.0, p25: 150.0, p75: 190.0, p05: 126.0, p95: 214.0, price: 30.2 },
+]));
+
+const comboSeriesCells = [
+    {
+        key: "cs-forecast", row: "r1", span: 12n, height: some(340n), align: variant("stretch", null), title: some("Daily units forecast and unit price"),
+        content: vis.of("daily_sales", vis.combo({
+            x: vis.group("day", { bucket: "day" }),
+            series: [
+                vis.series(vis.mean("p05", { label: "90% interval" }), { mark: "band", high: vis.mean("p95"), color: "series.2", fill: 0.12, legend: false }),
+                vis.series(vis.mean("p25", { label: "50% interval" }), { mark: "band", high: vis.mean("p75"), color: "series.2", fill: 0.28 }),
+                vis.series(vis.mean("median", { label: "Forecast median" }), { mark: "line", color: "series.2", dash: "dashed", width: 2 }),
+                vis.series(vis.sum("units", { label: "Units" }), {
+                    mark: "line_points",
+                    split: {
+                        field: "kind",
+                        styles: {
+                            historic: { color: "series.1" },
+                            predicted: { color: "series.1", dash: "dashed", opacity: 0.75 },
+                        },
+                    },
+                }),
+                vis.series(vis.mean("price", { label: "Unit price" }), { mark: "points", right: true, color: "series.4", size: 5 }),
+            ],
+        })),
+    },
+];
+
+/** The pages of the combo series example: one page, Forecast, live as it was drafted. */
+export const studioComboSeriesPages = e3.record("studio_combo_series_pages", Studio.Types.Pages, {
+    initial: Studio.value([
+        {
+            key: { project: "Sales desk", page: "Forecast" },
+            draft: { title: "Forecast", cells: comboSeriesCells, filters: [] },
+            live: { version: 1n, page: { title: "Forecast", cells: comboSeriesCells, filters: [] } },
+        },
+    ]),
+    mutations: (mutation) => ({
+        patch: mutation.patch(),
+    }),
+    migrations: (migration) => [
+        migration.rows("entry_fields", Studio.migrations.entryFields),
+        migration.rows("entry_published", Studio.migrations.entryPublished),
+    ],
+});
+
+export const studioComboSeries = example({
+    keywords: [
+        "Studio", "Studio.Page", "Studio.visual", "combo", "series", "Studio.visual.series", "band", "high", "dash", "dashed",
+        "line", "line_points", "points", "right axis", "split", "styles", "legend", "forecast", "interval",
+    ],
+    description: "A combo chart built from an ordered list of configurable series (`Studio.visual.combo({ x, series })` with `Studio.visual.series`): outer 90% (`p05–p95`, hidden from the legend with `legend: false`) and inner 50% (`p25–p75`) forecast bands behind a dashed forecast median line, daily units split by the closed-set `kind` (`historic` solid, `predicted` dashed), and unit price drawn as points against the right axis — all over a time x-axis because the combo has no column series",
+    fn: East.function([], UIComponentType, (_$) => (
+        <Reactive>{$ => {
+            const pages = $.let(Data.bind(studioComboSeriesPages));
+            const daily = $.let(Data.bind(studioDailyForecast));
+            return (
+                <Studio.Page pages={pages.read()} components={[]} page={{ project: "Sales desk", page: "Forecast" }}
+                    sources={{
+                        daily_sales: Studio.source(daily, {
+                            name: "Daily sales", icon: "chart-line", description: "One row per day with observed or predicted units, forecast bands and price",
+                            fields: {
+                                day: { label: "Day" },
+                                kind: { label: "Kind" },
+                                units: { label: "Units" },
+                                median: { label: "Forecast median" },
+                                p25: { label: "P25" },
+                                p75: { label: "P75" },
+                                p05: { label: "P05" },
+                                p95: { label: "P95" },
+                                price: { label: "Unit price", format: { currency: { code: "AUD" } } },
+                            },
+                            range: "day",
+                        }),
+                    }} />
+            );
+        }}</Reactive>
+    )),
+    inputs: [],
+});
+
+// ============================================================================
+// Row-spanning placement — a support desk page with a tall list beside stacked detail (#1868)
+// ============================================================================
+
+/** One support ticket message, with its day, ticket id, subject, priority and response time in minutes. */
+export const studioSupportTickets = e3.input("studio_support_tickets", ArrayType(StructType({
+    logged_at: DateTimeType, ticket: StringType, subject: StringType, priority: StringType, sender: StringType, response_min: FloatType,
+})), variant("value", [
+    { logged_at: new Date("2026-03-16T09:10:00Z"), ticket: "T-1042", subject: "Refund not received", priority: "High", sender: "Customer", response_min: 38.0 },
+    { logged_at: new Date("2026-03-16T09:48:00Z"), ticket: "T-1042", subject: "Refund not received", priority: "High", sender: "Agent", response_min: 24.0 },
+    { logged_at: new Date("2026-03-17T10:15:00Z"), ticket: "T-1043", subject: "Password reset link expired", priority: "Normal", sender: "Customer", response_min: 44.0 },
+    { logged_at: new Date("2026-03-17T11:02:00Z"), ticket: "T-1043", subject: "Password reset link expired", priority: "Normal", sender: "Agent", response_min: 19.0 },
+    { logged_at: new Date("2026-03-18T08:30:00Z"), ticket: "T-1047", subject: "Order arrived damaged", priority: "High", sender: "Customer", response_min: 52.0 },
+    { logged_at: new Date("2026-03-18T09:20:00Z"), ticket: "T-1047", subject: "Order arrived damaged", priority: "High", sender: "Agent", response_min: 31.0 },
+    { logged_at: new Date("2026-03-19T13:05:00Z"), ticket: "T-1050", subject: "Change delivery address", priority: "Low", sender: "Customer", response_min: 28.0 },
+    { logged_at: new Date("2026-03-20T14:40:00Z"), ticket: "T-1051", subject: "Invoice shows wrong total", priority: "Normal", sender: "Customer", response_min: 35.0 },
+]));
+
+/** The Support desk page's placements: open tickets down columns 1–3 through row `trend`, beside messages and response times stacked in columns 4–12. */
+const followTicket = { leader: "d-tickets", from: "ticket", to: "ticket", empty: variant("all", null) } as const;
+const supportDeskCells = [
+    { key: "d-tickets", row: "detail", through: some("trend"), span: 3n, height: none, align: variant("stretch", null), title: some("Open tickets"),
+        content: vis.of("tickets", vis.list({ item: vis.group("ticket", { sort: "high" }), values: [vis.count()] })) },
+    { key: "d-messages", row: "detail", through: none, span: 9n, height: some(220n), align: variant("stretch", null), title: some("Messages"),
+        content: vis.of("tickets", vis.records({ columns: ["logged_at", "ticket", "subject", "priority", "sender"], sort: "logged_at", descending: true }), { follow: followTicket }) },
+    { key: "d-response", row: "trend", through: none, span: 9n, height: some(220n), align: variant("stretch", null), title: some("Response times"),
+        content: vis.of("tickets", vis.line({ x: vis.group("logged_at", { bucket: "day" }), values: [vis.mean("response_min", { label: "Response min" })] }), { follow: followTicket }) },
+];
+
+/** The pages of the support desk project: one page, Support desk, live as it was drafted. */
+export const studioSupportPages = e3.record("studio_support_pages", Studio.Types.Pages, {
+    initial: Studio.value([
+        {
+            key: { project: "Support desk", page: "Support desk" },
+            draft: { title: "Support desk", cells: supportDeskCells, filters: [] },
+            live: { version: 1n, page: { title: "Support desk", cells: supportDeskCells, filters: [] } },
+        },
+    ]),
+    mutations: (mutation) => ({
+        patch: mutation.patch(),
+    }),
+    migrations: (migration) => [
+        migration.rows("entry_fields", Studio.migrations.entryFields),
+        migration.rows("entry_published", Studio.migrations.entryPublished),
+    ],
+});
+
+export const studioSupportDesk = example({
+    keywords: [
+        "Studio", "Studio.Page", "through", "row span", "span rows", "reach", "SnapGrid", "master-detail", "follow",
+        "support desk", "tickets", "messages", "response times", "list", "records", "line", "Data.bind",
+    ],
+    description: "A support desk page with a row-spanning placement (#1868): open tickets as a 3-column list reaching from row `detail` through row `trend` (`through: some(\"trend\")`), beside the ticket messages table and response times line chart stacked in columns 4 to 12, both following the picked ticket; below 960 px the list drops its row span and stacks in reading order",
+    fn: East.function([], UIComponentType, (_$) => (
+        <Reactive>{$ => {
+            const pages = $.let(Data.bind(studioSupportPages));
+            const tickets = $.let(Data.bind(studioSupportTickets));
+            return (
+                <Studio.Page pages={pages.read()} components={[]} page={{ project: "Support desk", page: "Support desk" }}
+                    sources={{
+                        tickets: Studio.source(tickets, {
+                            name: "Tickets", icon: "ticket", description: "Support ticket messages and response times",
+                            fields: {
+                                logged_at: { label: "Logged" },
+                                ticket: { label: "Ticket" },
+                                subject: { label: "Subject" },
+                                priority: { label: "Priority" },
+                                sender: { label: "From" },
+                                response_min: { label: "Response min" },
+                            },
+                        }),
+                    }} />
+            );
         }}</Reactive>
     )),
     inputs: [],

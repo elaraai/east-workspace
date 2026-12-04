@@ -216,6 +216,7 @@ export const sliceEditSlotRecipe = defineSlotRecipe({
         // for it (`data-generated`) rather than the author's own.
         textArea: {
             resize: "none",
+            paddingY: "{spacing.2}",
             /* A phone's view: never under its three lines (QP34). */
             "[data-frame-view] &": { height: "auto", minHeight: "84px", lineHeight: "20px", paddingY: "8px" },
             "&[data-generated]": { color: "fg.muted" },

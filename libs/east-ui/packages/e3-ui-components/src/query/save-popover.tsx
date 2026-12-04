@@ -45,20 +45,28 @@
  * It hangs from Save…, or — the row short of room, Save… folded into the
  * toolbar's ⋯ chip (#1229) — from that chip, as its anchor.
  *
+ * A query's Duplicate… (east-workspace#1898) is this popover whole, opened
+ * from the query — its name offered as its copy's, its description and its
+ * tags — under another head and commit (`head`, `confirm`).
+ *
  * @packageDocumentation
  */
 
-import { memo, useCallback, useId, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
-import { Box, chakra, useRecipe, useSlotRecipe, type SystemStyleObject } from "@chakra-ui/react";
-import { OptionType, StringType, equalFor, equivalentFor, none, some, type option } from "@elaraai/east";
+import { memo, useCallback, useId, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
+import { Box, chakra, useRecipe, type SystemStyleObject } from "@chakra-ui/react";
+import { OptionType, StringType, equalFor, equivalentFor, isValueOf, none, some, type option } from "@elaraai/east";
 import { Fields } from "@elaraai/east-ui";
 import { FieldForm, composingKey, useGrowWithText, useValueSync, type SliceEditPopoverAnchor } from "@elaraai/east-ui-components";
+import { useSlotStyles } from "@elaraai/east-ui-components/internal";
 import { NamePopover } from "../shared/name-popover.js";
 import { TagsFormType, TagsType, type Tags } from "../shared/tags-form.js";
 import { DESCRIPTION_MAX } from "./model/step-words.js";
 import { useQueryWords } from "./words.js";
 
-type Styles = Record<string, SystemStyleObject>;
+/** Whether an East value is a set of tags — `isValueOf`, which TypeScript then narrows by. */
+function isTags(value: unknown): value is Tags {
+    return isValueOf(value, TagsType);
+}
 
 /** A saved query's description: `none` shows the sentence generated from its steps. */
 const DescriptionType = OptionType(StringType);
@@ -92,6 +100,12 @@ export type QuerySavePopoverProps = SliceEditPopoverAnchor & {
     knownTags: readonly string[];
     /** Saves the query under the name, with the description — `none` for the generated sentence — and the tags, and resolves to what refused the save, or `undefined` once it is saved. */
     onSave: (name: string, description: option<string>, tags: Tags) => Promise<string | undefined>;
+    /** Its head's words, before the query's name; "Save query" unless given — a copy's is "Duplicate" (east-workspace#1898). */
+    head?: string | undefined;
+    /** Its commit's word; "Save" unless given — a copy's is "Duplicate". */
+    confirm?: string | undefined;
+    /** The query its head names; `name` unless given — a copy's head names the query copied, its name field the copy. */
+    of?: string | undefined;
     /** A phone's view (QP34): its fields labelled, its head the drafts' count, its Save the Primary. */
     phone?: boolean | undefined;
     /** How many drafts the session holds. */
@@ -105,9 +119,9 @@ export type QuerySavePopoverProps = SliceEditPopoverAnchor & {
  * @returns The trigger or the anchor, and the popover while open
  */
 export const QuerySavePopover = memo(function QuerySavePopover(props: QuerySavePopoverProps) {
-    const { open, onOpenChange, name, taken, description, generated, tags, knownTags, onSave, phone = false, pending = 0 } = props;
+    const { open, onOpenChange, name, taken, description, generated, tags, knownTags, onSave, head, confirm, of, phone = false, pending = 0 } = props;
     const hangs: SliceEditPopoverAnchor = props.trigger !== undefined ? { trigger: props.trigger } : { anchor: props.anchor };
-    const edit = useSlotRecipe({ key: "sliceEdit" })() as Styles;
+    const edit = useSlotStyles("sliceEdit");
     const input = useRecipe({ key: "input" })({}) as SystemStyleObject;
     const { messages: m, formatters: f } = useQueryWords();
     const id = useId();
@@ -123,25 +137,28 @@ export const QuerySavePopover = memo(function QuerySavePopover(props: QuerySaveP
     // by then.
     const [tagged, setTagged] = useState<Tags>(tags);
     const latest = useRef<Tags>(tags);
-    const hold = useCallback((next: Tags) => {
-        latest.current = next;
-        setTagged(next);
-    }, []);
     const [wasOpen, setWasOpen] = useState(open);
     if (open !== wasOpen) {
         setWasOpen(open);
         if (open) {
             setDraft(description);
-            hold(tags);
+            setTagged(tags);
         }
     }
     useValueSync(description, descriptionEqual, () => setDraft(description));
-    useValueSync(tags, tagsEqual, () => hold(tags));
+    useValueSync(tags, tagsEqual, () => setTagged(tags));
+    useLayoutEffect(() => {
+        latest.current = tagged;
+    }, [tagged]);
     // The tags' field, in the builder's words, the saved queries' tags suggested.
     const tagSpecs = useMemo(() => Fields.specs(TagsFormType, { tags: Fields.tags({ label: m.tagsLabel(), help: m.tagsHelp(), options: knownTags }) }), [m, knownTags]);
     const tagForm = useMemo(() => ({ tags: tagged }), [tagged]);
     // The form tells an edit's value typed as its field: the tags.
-    const onTags = useCallback((_path: readonly string[], next: unknown) => hold(next as Tags), [hold]);
+    const onTags = useCallback((_path: readonly string[], next: unknown) => {
+        if (!isTags(next)) return;
+        latest.current = next;
+        setTagged(next);
+    }, []);
 
     // Typing makes it the author's own, starting from what the field shows.
     const onDescription = useCallback((e: ChangeEvent<HTMLTextAreaElement>) => {
@@ -176,8 +193,8 @@ export const QuerySavePopover = memo(function QuerySavePopover(props: QuerySaveP
             open={open}
             onOpenChange={onOpenChange}
             label={phone
-                ? <>{m.saveQuery()}{pending > 0 && <> <Box as="span" css={edit.hint}>{m.changesCount({ n: pending, count: f.number(pending) })}</Box></>}</>
-                : <>{m.saveQuery()} · <Box as="span" css={edit.clauseField}>{name}</Box></>}
+                ? <>{head ?? m.saveQuery()}{pending > 0 && <> <Box as="span" css={edit.hint}>{m.changesCount({ n: pending, count: f.number(pending) })}</Box></>}</>
+                : <>{head ?? m.saveQuery()} · <Box as="span" css={edit.clauseField}>{of ?? name}</Box></>}
             nameLabel={phone ? m.nameLabel() : undefined}
             nameHelp={phone ? m.nameHelp() : undefined}
             primary={phone}
@@ -186,7 +203,7 @@ export const QuerySavePopover = memo(function QuerySavePopover(props: QuerySaveP
             taken={taken}
             missing={m.queryNameMissing()}
             nameTaken={(held) => m.queryNameHeld({ name: held })}
-            confirm={m.saveConfirm()}
+            confirm={confirm ?? m.saveConfirm()}
             cancel={m.cancel()}
             onConfirm={save}
         >
@@ -212,4 +229,5 @@ export const QuerySavePopover = memo(function QuerySavePopover(props: QuerySaveP
     && descriptionEquivalent(prev.description, next.description)
     && tagsEquivalent(prev.tags, next.tags) && Object.is(prev.knownTags, next.knownTags)
     && Object.is(prev.taken, next.taken) && Object.is(prev.trigger, next.trigger) && Object.is(prev.anchor, next.anchor)
-    && Object.is(prev.onOpenChange, next.onOpenChange) && Object.is(prev.onSave, next.onSave) && prev.phone === next.phone && prev.pending === next.pending);
+    && Object.is(prev.onOpenChange, next.onOpenChange) && Object.is(prev.onSave, next.onSave) && prev.phone === next.phone && prev.pending === next.pending
+    && prev.head === next.head && prev.confirm === next.confirm && prev.of === next.of);

@@ -103,10 +103,15 @@ indexes: (index) => ({
     pages_by_kind_tag:     index.on(["kind", "tags"]),
     pages_by_kind_title:   index.on(["kind", "title"]),
 }),
-migrations: (migration) => [migration.rows("entry_fields", Studio.migrations.entryFields)],
+migrations: (migration) => [
+    migration.rows("entry_fields", Studio.migrations.entryFields),
+    migration.rows("entry_published", Studio.migrations.entryPublished),
+],
 ```
 
 A record lists the steps it has not applied, and no others: `entry_fields` alone where it was first declared once a placement held content, and after `cell_content` where it lists that step or still holds the form before it, a placement a component's key. e3 runs the steps a record has not applied, so listing `cell_content` on a record first declared at the content form has the deploy refused, and so does listing `entry_fields` alone on one still at the form before it.
+
+Since #1894 an entry also holds `published`, a Boolean — whether it has a live version — which `entry_published` gives each entry an earlier release stored, from its `live`. A readers' page library lists published pages through indexes led by `kind` and `published` (`index.on(["kind", "published"])`, then `project`, `tags` and `title` after them), its `rows` source scoped to both. The libraries in place — a page, a saved query's result and the builder shown in the library's own frame — are specified in `Libraries In Place Spec.md` (#1890).
 
 An index on a Set field files a row once under each of its values, as the Roster files a person under each skill.
 

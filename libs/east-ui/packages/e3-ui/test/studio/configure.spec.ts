@@ -57,13 +57,17 @@ const FULL: { readonly [K in StudioKindLiteral]: View } = {
     bar: v.bar({ x: region, values: [revenue, units] }),
     line: v.line({ x: month, values: [revenue], stack: "percent" }),
     area: v.area({ x: month, values: [revenue, units] }),
-    combo: v.combo({ x: month, columns: [v.left(revenue)], lines: [v.right(v.count())] }),
+    combo: v.combo({ x: month, series: [v.series(revenue, { mark: "column", split: "region" }), v.series(v.count(), { mark: "band", high: units, right: true, dash: "dashed" })] }),
     scatter: v.scatter({ point: "region", x: revenue, y: units, split: "region" }),
     pie: v.pie({ slice: region, value: revenue, donut: true }),
     records: v.records({ columns: ["ordered_at", "region", "revenue"], sort: "revenue", descending: true }),
     summary: v.summary({ rows: [region, month], values: [revenue, units], total: true }),
     pivot: v.pivot({ rows: region, columns: month, value: revenue, heat: true }),
     list: v.list({ item: v.group("region", { sort: "high", top: 5n }), caption: "ordered_at", values: [revenue, units], bar: true }),
+    deck: v.deck({
+        item: v.group("region", { sort: "high" }), caption: "ordered_at", values: [revenue, units], status: "region", read: "ranked",
+        statuses: [{ value: "NSW", color: "danger", pulse: true }], fill: v.sum("units", { goal: 40 }), group: "region", layout: "list",
+    }),
 };
 
 /** A kind's well, by its field. */
@@ -77,7 +81,7 @@ function wellOf(kind: StudioKindLiteral, field: string): StudioWell {
 /** The wells the East rules are read through. */
 const KPI_VALUE = wellOf("kpi", "value");
 const BAR_VALUES = wellOf("bar", "values");
-const COMBO_COLUMNS = wellOf("combo", "columns");
+const COMBO_SERIES = wellOf("combo", "series");
 const COLUMN_X = wellOf("column", "x");
 const COLUMN_SPLIT = wellOf("column", "split");
 const PIE_SLICE = wellOf("pie", "slice");
@@ -96,14 +100,15 @@ describe("Each kind's editor (#1672, EDT-2)", () => {
         assert.deepEqual(kinds, [
             ["kpi", "kpi", 3], ["chart", "column", 6], ["chart", "bar", 6], ["chart", "line", 6], ["chart", "area", 6], ["chart", "combo", 6],
             ["chart", "scatter", 6], ["chart", "pie", 6], ["table", "records", 6], ["table", "summary", 6], ["table", "pivot", 6], ["list", "list", 6],
+            ["deck", "deck", 6],
         ]);
     });
 
     test("every well is a field of its kind's struct, holding what the well holds: one, an Option of one, or a list", () => {
         const comboStruct = structOf("chart", "combo");
-        const axis = (comboStruct.fields as Record<string, EastType>)["columns"]!;
-        if (axis.type !== "Array") assert.fail("a combo's columns are a list");
-        const PAYLOAD: Record<string, EastType> = { value: Studio.Types.Value, axis: axis.value, group: Studio.Types.Group, field: StringType };
+        const series = (comboStruct.fields as Record<string, EastType>)["series"]!;
+        if (series.type !== "Array") assert.fail("a combo's series are a list");
+        const PAYLOAD: Record<string, EastType> = { value: Studio.Types.Value, series: series.value, group: Studio.Types.Group, field: StringType };
         for (const viewEditor of studioEditors) {
             for (const editor of viewEditor.kinds) {
                 const struct = structOf(viewEditor.view, editor.kind.type);
@@ -117,7 +122,7 @@ describe("Each kind's editor (#1672, EDT-2)", () => {
         }
     });
 
-    test("every option is a switch or a case of several, three at most; a line takes no stack, and every chart says of its legend", () => {
+    test("every option is a switch, a case of several or a deck's statuses, three at most; a line takes no stack, and every chart says of its legend", () => {
         for (const viewEditor of studioEditors) {
             for (const editor of viewEditor.kinds) {
                 assert.ok(editor.options.length <= 3, `${editor.kind.type} has at most three options`);
@@ -125,8 +130,9 @@ describe("Each kind's editor (#1672, EDT-2)", () => {
                 for (const option of editor.options) {
                     const type = (struct.fields as Record<string, EastType>)[option.field];
                     const cases = type?.type === "Variant" ? Object.values(type.cases as Record<string, EastType>) : [];
-                    assert.ok(type !== undefined && (isTypeEqual(type, BooleanType) || (cases.length > 0 && cases.every((c) => isTypeEqual(c, NullType)))),
-                        `${editor.kind.type}.${option.field} is a switch or a case of several`);
+                    const statuses = type !== undefined && isTypeEqual(type, ArrayType(Studio.Types.DeckStatus));
+                    assert.ok(type !== undefined && (isTypeEqual(type, BooleanType) || statuses || (cases.length > 0 && cases.every((c) => isTypeEqual(c, NullType)))),
+                        `${editor.kind.type}.${option.field} is a switch, a case of several or a deck's statuses`);
                 }
             }
         }
@@ -159,6 +165,11 @@ describe("Each kind's editor (#1672, EDT-2)", () => {
         // An option a declaration adds is drawn from it alone: a line's stack.
         const line = { ...kindEditor(FULL.line)!, options: [...kindEditor(FULL.column)!.options] };
         assert.deepEqual(optionSpecs(line).map((spec) => [spec.path.join("."), spec.label]), [["stack", "Stack"], ["legend", "Legend"]]);
+        // A deck's layout and which status it shows are choices; its statuses a list the Configure tab draws a row a value (#1879).
+        assert.deepEqual(optionSpecs(kindEditor(FULL.deck)!).map((spec) => [spec.path.join("."), spec.label]),
+            [["layout", "Layout"], ["read", "Status shown"], ["statuses", "Statuses"]]);
+        const shown = optionSpecs(kindEditor(FULL.deck)!).find((spec) => spec.path.join(".") === "read")!.editor;
+        assert.deepEqual(shown.type === "select" ? shown.value : [], [{ case: "latest", label: "Latest" }, { case: "ranked", label: "By rank" }]);
     });
 
     test("a well takes the kinds of field it accepts: a trend a date, a records table's columns any field, a value no struct (EDT-4)", () => {
@@ -166,6 +177,8 @@ describe("Each kind's editor (#1672, EDT-2)", () => {
         assert.deepEqual([fieldFits(wellOf("records", "columns"), ADDRESS), fieldFits(wellOf("list", "caption"), ADDRESS)], [true, true]);
         assert.deepEqual([fieldFits(wellOf("kpi", "value"), REGION), fieldFits(wellOf("kpi", "value"), ADDRESS)], [true, false]);
         assert.equal(fieldFits(wellOf("column", "x"), ADDRESS), false);
+        // A deck's status is a text field's value: never a number or a date (#1879).
+        assert.deepEqual([REGION, REVENUE, ORDERED].map((field) => fieldFits(wellOf("deck", "status"), field)), [true, false, false]);
     });
 });
 
@@ -207,11 +220,12 @@ describe("A well, read and written by its declaration (#1672)", () => {
         assert.throws(() => withKindField(FULL.pie, "heat", true), /no field/);
     });
 
-    test("a chart's values hold one pill while it is split (CHT-2); a summary's rows two; a list's values two", () => {
+    test("a chart's values hold one pill while it is split (CHT-2); a summary's rows two; a list's values two; a deck's metrics four", () => {
         assert.equal(wellMost(FULL.column, wellOf("column", "values")), 1);
         assert.equal(wellMost(FULL.bar, wellOf("bar", "values")), undefined);
         assert.equal(wellMost(FULL.summary, wellOf("summary", "rows")), 2);
         assert.equal(wellMost(FULL.list, wellOf("list", "values")), 2);
+        assert.equal(wellMost(FULL.deck, wellOf("deck", "values")), 4);
     });
 });
 
@@ -252,7 +266,12 @@ describe("A well's pills, edited (#1672, EDT-3, EDT-5)", () => {
     test("the fields a pill reads — a ratio's two, a count's none, an empty group's none — and a view's, each once, for the Fields list's checks", () => {
         assert.deepEqual(pillFields(pill(v.ratio("revenue", "units"))), ["revenue", "units"]);
         assert.deepEqual(pillFields(pill(v.count())), []);
-        assert.deepEqual(pillFields(variant("axis", v.right(v.sum("units")))), ["units"]);
+        // A series' value's, a band's high's and the field it is split by (#1873), each once.
+        assert.deepEqual(pillFields(variant("series", v.series(v.sum("units"), { right: true }))), ["units"]);
+        assert.deepEqual(pillFields(variant("series", v.series(v.sum("p25"), { mark: "band", high: v.sum("p75"), split: "region" }))), ["p25", "p75", "region"]);
+        assert.deepEqual(pillFields(variant("series", v.series(v.sum("p25"), { mark: "line", high: v.sum("p75"), split: "" }))), ["p25"]);
+        assert.deepEqual(pillFields(variant("series", v.series(v.ratio("revenue", "units"), { mark: "band", high: v.sum("revenue"), split: "units" }))), ["revenue", "units"]);
+        assert.deepEqual(placedFields(FULL.combo, kindEditor(FULL.combo)!), ["ordered_at", "revenue", "region", "units"]);
         assert.deepEqual([pillFields(variant("group", v.group(""))), pillFields(variant("field", ""))], [[], []]);
         assert.deepEqual(placedFields(FULL.column, kindEditor(FULL.column)!), ["ordered_at", "revenue", "region"]);
         assert.deepEqual(placedFields(FULL.records, kindEditor(FULL.records)!), ["ordered_at", "region", "revenue"]);
@@ -281,7 +300,7 @@ describe("What an edit changed from what is saved (#1672, EDT-10)", () => {
         assert.ok(viewEqual(withKindField(FULL.column, "values", savedKindFields(FULL.bar, FULL.column)["values"]), v.column({
             x: month, values: [revenue, units], split: "region", stack: "stacked",
         })));
-        // A combo's columns are axis values, never a records table's fields: no field of the same name and type.
+        // A combo's series are no records table's fields: no field of the same name and type.
         assert.deepEqual(Object.keys(savedKindFields(FULL.records, FULL.combo)), []);
         assert.deepEqual(Object.keys(savedKindFields(FULL.kpi, FULL.list)), []);
         assert.deepEqual(savedKindFields(undefined, FULL.pie), {});
@@ -307,13 +326,13 @@ function sourceOf(key: string): ValueTypeOf<typeof StudioSourceType> {
 }
 /** A placement holding content. */
 function cellOf(key: string, content: ValueTypeOf<typeof StudioCellType>["content"]): ValueTypeOf<typeof StudioCellType> {
-    return { key, row: "r1", span: 6n, height: none, align: variant("top", null), title: none, content };
+    return { key, row: "r1", through: none, span: 6n, height: none, align: variant("top", null), title: none, content };
 }
 
 /** The values the East rules are checked against, made before the East blocks that read them. */
 const EXPECTED = {
     distinctRegion: variant("value", v.distinct("region")),
-    leftRevenue: variant("axis", v.left(revenue)),
+    lineRevenue: variant("series", v.series(revenue, { mark: "line_points" })),
     regionHighest: variant("group", v.group("region", { sort: "high" })),
     views: Object.values(FULL),
     kinds: Object.keys(FULL),
@@ -321,9 +340,13 @@ const EXPECTED = {
     countKpi: v.kpi({ value: v.count() }),
     emptyPivot: v.pivot({ rows: v.group(""), columns: v.group(""), value: v.count() }),
     emptyList: v.list({ item: v.group(""), values: [] }),
+    emptyDeck: v.deck({ item: v.group(""), values: [] }),
     columnAsLine: v.line({ x: month, values: [revenue], split: "region", stack: "stacked" }),
     lineAsArea: v.area({ x: month, values: [revenue], stack: "percent" }),
-    areaAsCombo: v.combo({ x: month, columns: [v.left(revenue), v.left(units)], lines: [] }),
+    areaAsCombo: v.combo({ x: month, series: [v.series(revenue, { mark: "column" }), v.series(units, { mark: "column" })] }),
+    columnAsCombo: v.combo({ x: month, series: [v.series(revenue, { mark: "column", split: "region" })], stack: "stacked" }),
+    splitTwiceAsCombo: v.combo({ x: region, series: [v.series(units, { mark: "column", split: "region" })] }),
+    splitTwice: v.bar({ x: region, values: [units, revenue], split: "region" }),
     comboAsColumn: v.column({ x: month, values: [revenue, v.count()] }),
     barAsScatter: v.scatter({ point: "region", x: revenue, y: units }),
     columnAsScatter: v.scatter({ point: "ordered_at", x: revenue, y: v.count(), split: "region" }),
@@ -339,7 +362,7 @@ const EXPECTED = {
     hiddenColumn: v.column({ x: region, values: [revenue], legend: "hidden" }),
     hiddenPie: v.pie({ slice: region, value: revenue, legend: "hidden" }),
     namesPie: v.pie({ slice: region, value: revenue, legend: "names" }),
-    hiddenCombo: v.combo({ x: region, columns: [v.left(revenue)], lines: [], legend: "hidden" }),
+    hiddenCombo: v.combo({ x: region, series: [v.series(revenue, { mark: "column" })], legend: "hidden" }),
     sources: [sourceOf("orders"), sourceOf("assets")],
     assetsTwice: [cellOf("c1", v.of("assets", FULL.kpi)), cellOf("c2", v.of("orders", FULL.bar)), cellOf("c3", v.of("assets", FULL.pie)), cellOf("c4", v.text("Note"))],
     tie: [cellOf("c1", v.of("assets", FULL.kpi)), cellOf("c2", v.of("orders", FULL.bar))],
@@ -357,10 +380,10 @@ describeEast("The Configure tab's rules (#1672)", (test) => {
         studioMostUsedSource: ex.studioMostUsedSource,
     });
 
-    test("a placed field's pill: a number in a value well summed, any other field counted by its values (MOD-6)", $ => {
+    test("a placed field's pill: a number in a value well summed, any other field counted by its values; in a combo's well a line with its points (MOD-6, #1873)", $ => {
         $(Assert.equal(placedPill(KPI_VALUE, REVENUE), variant("value", revenue)));
         $(Assert.equal(placedPill(BAR_VALUES, REGION), EXPECTED.distinctRegion));
-        $(Assert.equal(placedPill(COMBO_COLUMNS, REVENUE), EXPECTED.leftRevenue));
+        $(Assert.equal(placedPill(COMBO_SERIES, REVENUE), EXPECTED.lineRevenue));
     });
 
     test("a placed field's pill: a date grouped by month in time order, any other group highest first; a field's well the field (MOD-6)", $ => {
@@ -387,6 +410,8 @@ describeEast("The Configure tab's rules (#1672)", (test) => {
         $(Assert.equal(emptyView(variant("kpi", null)), EXPECTED.countKpi));
         $(Assert.equal(emptyView(variant("pivot", null)), EXPECTED.emptyPivot));
         $(Assert.equal(emptyView(variant("list", null)), EXPECTED.emptyList));
+        // A deck: no item, no metrics, its status uncoloured, as a grid (#1879).
+        $(Assert.equal(emptyView(variant("deck", null)), EXPECTED.emptyDeck));
     });
 
     test("between the four series kinds, x, values, split and stack carry over — a line keeps its stack for when it switches back (CHT-1)", $ => {
@@ -394,8 +419,10 @@ describeEast("The Configure tab's rules (#1672)", (test) => {
         $(Assert.equal(switchedView(FULL.line, variant("area", null), FIELDS), EXPECTED.lineAsArea));
     });
 
-    test("a combo takes the values as its columns, and gives its columns then its lines back as values", $ => {
+    test("a combo takes the values as its column series — a split chart's one value split by its field — and gives its series' values back, neither a band's high nor a split (#1873)", $ => {
         $(Assert.equal(switchedView(FULL.area, variant("combo", null), FIELDS), EXPECTED.areaAsCombo));
+        $(Assert.equal(switchedView(FULL.column, variant("combo", null), FIELDS), EXPECTED.columnAsCombo));
+        $(Assert.equal(switchedView(EXPECTED.splitTwice, variant("combo", null), FIELDS), EXPECTED.splitTwiceAsCombo));
         $(Assert.equal(switchedView(FULL.combo, variant("column", null), FIELDS), EXPECTED.comboAsColumn));
     });
 
@@ -427,6 +454,9 @@ describeEast("The Configure tab's rules (#1672)", (test) => {
         $(Assert.equal(switchedView(FULL.combo, variant("combo", null), FIELDS), FULL.combo));
         $(Assert.equal(switchedView(FULL.column, variant("records", null), FIELDS), EXPECTED.emptyRecords));
         $(Assert.equal(switchedView(FULL.kpi, variant("list", null), FIELDS), EXPECTED.emptyList));
+        // A deck is a view of its own: a list switched to one starts it empty, as any other view does (#1879).
+        $(Assert.equal(switchedView(FULL.list, variant("deck", null), FIELDS), EXPECTED.emptyDeck));
+        $(Assert.equal(switchedView(FULL.deck, variant("deck", null), FIELDS), FULL.deck));
     });
 
     test("a dropped visual reads the source the page's visuals read most, the first listed of a tie, the first listed when none is read (BLD-2)", $ => {

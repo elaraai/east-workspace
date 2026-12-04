@@ -34,11 +34,10 @@
  * @packageDocumentation
  */
 
-import { useId, useState, type KeyboardEvent, type ReactNode } from "react";
-import { Box, Button as ChakraButton, chakra, useRecipe, useSlotRecipe, type SystemStyleObject } from "@chakra-ui/react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { Box, Button as ChakraButton, chakra, useRecipe, type SystemStyleObject } from "@chakra-ui/react";
 import { SliceEditPopover, composingKey, type SliceEditPopoverAnchor } from "@elaraai/east-ui-components";
-
-type Styles = Record<string, SystemStyleObject>;
+import { useSlotStyles } from "@elaraai/east-ui-components/internal";
 
 /** Props of {@link NamePopover}: the button it hangs from (`trigger`) or its `anchor`, and the rest. */
 export type NamePopoverProps = SliceEditPopoverAnchor & {
@@ -83,12 +82,14 @@ export type NamePopoverProps = SliceEditPopoverAnchor & {
 export function NamePopover(props: NamePopoverProps) {
     const { open, onOpenChange, label, placeholder, initial, taken, missing, nameTaken, confirm, cancel, children, onConfirm, nameLabel, nameHelp, primary = false } = props;
     const hangs: SliceEditPopoverAnchor = props.trigger !== undefined ? { trigger: props.trigger } : { anchor: props.anchor };
-    const edit = useSlotRecipe({ key: "sliceEdit" })() as Styles;
+    const edit = useSlotStyles("sliceEdit");
     const input = useRecipe({ key: "input" })({}) as SystemStyleObject;
     const id = useId();
     const [name, setName] = useState(initial);
     const [refused, setRefused] = useState<string | undefined>(undefined);
     const [busy, setBusy] = useState(false);
+    const busyRef = useRef(false);
+    const genRef = useRef(0);
     // Each time it opens, it starts from the name it offers.
     const [wasOpen, setWasOpen] = useState(open);
     if (open !== wasOpen) {
@@ -99,6 +100,14 @@ export function NamePopover(props: NamePopoverProps) {
             setBusy(false);
         }
     }
+    useEffect(() => {
+        genRef.current += 1;
+        busyRef.current = false;
+        return () => {
+            genRef.current += 1;
+            busyRef.current = false;
+        };
+    }, [open]);
 
     const trimmed = name.trim();
     const isTaken = trimmed !== "" && taken.has(trimmed);
@@ -110,17 +119,24 @@ export function NamePopover(props: NamePopoverProps) {
         e.currentTarget.form?.requestSubmit();
     };
     const submit = async () => {
-        if (trimmed === "" || isTaken || busy) return;
+        if (trimmed === "" || isTaken || busyRef.current) return;
+        busyRef.current = true;
+        const gen = genRef.current;
         setBusy(true);
         setRefused(undefined);
         try {
             const why = await onConfirm(trimmed);
+            if (genRef.current !== gen) return;
             if (why === undefined) onOpenChange(false);
             else setRefused(why);
         } catch (err) {
+            if (genRef.current !== gen) return;
             setRefused(err instanceof Error ? err.message : String(err));
         } finally {
-            setBusy(false);
+            if (genRef.current === gen) {
+                busyRef.current = false;
+                setBusy(false);
+            }
         }
     };
 
@@ -128,7 +144,8 @@ export function NamePopover(props: NamePopoverProps) {
         <SliceEditPopover
             {...hangs}
             open={open}
-            onOpenChange={onOpenChange}
+            // While the write runs it stays: nothing closes it under its own commit.
+            onOpenChange={(next) => { if (next || (!busy && !busyRef.current)) onOpenChange(next); }}
             label={label}
             footActions={
                 <>

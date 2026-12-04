@@ -22,8 +22,13 @@
  *         pages_by_kind_project: index.on(["kind", "project"]),
  *         pages_by_kind_tag: index.on(["kind", "tags"]),
  *         pages_by_kind_title: index.on(["kind", "title"]),
+ *         // A readers' library lists published pages alone (#1894):
+ *         pages_by_kind_published: index.on(["kind", "published"]),
  *     }),
- *     migrations: (migration) => [migration.rows("entry_fields", Studio.migrations.entryFields)],
+ *     migrations: (migration) => [
+ *         migration.rows("entry_fields", Studio.migrations.entryFields),
+ *         migration.rows("entry_published", Studio.migrations.entryPublished),
+ *     ],
  * });
  * ```
  *
@@ -36,8 +41,8 @@
  *
  * An entry is a struct (#1759): what it is — a page or a template — its
  * project, its title and its tags as fields of its own, beside its layout and
- * its published version, so a page lists the entries in columns and narrows
- * them by an index. Each index is led by `kind`, so the pages and the
+ * its published version, and whether it has one (#1894), so a page lists the
+ * entries in columns and narrows them by an index. Each index is led by `kind`, so the pages and the
  * templates are read apart; the one on `kind` alone is how an entry is found
  * among its kind's by its key.
  *
@@ -53,10 +58,12 @@
  * operator builds, or a text block. A page holds its starting filters too
  * (#1673): the filters every reader of it starts with, which its builder sets
  * over its canvas and saves with it. A record an earlier release wrote is
- * carried by the steps of `Studio.migrations`: `entryFields`, for entries that
- * held no fields of their own — listed alone, as above, by a record that never
- * listed a step, and after `cellContent` by one that listed that step, for
- * placements that held a component's key alone (`studio/migrations.ts`).
+ * carried by the steps of `Studio.migrations`: `entryPublished`, for entries
+ * that did not say whether they are published, after `entryFields`, for
+ * entries that held no fields of their own — the two listed as above by a
+ * record that never listed a step, and after `cellContent` by one that listed
+ * that step, for placements that held a component's key alone
+ * (`studio/migrations.ts`).
  *
  * @packageDocumentation
  */
@@ -64,6 +71,7 @@
 import {
     ArrayType,
     AsyncFunctionType,
+    BooleanType,
     DictType,
     East,
     FunctionType,
@@ -77,6 +85,7 @@ import {
     StringType,
     StructType,
     VariantType,
+    dictPatchOpsType,
     none,
     some,
     variant,
@@ -102,12 +111,16 @@ export { StudioKeyType };
  * @remarks
  * Rows order by their first appearance among the cells, and the cells of a row
  * by their order in the page's `cells` — the SnapGrid's own layout, so a page's
- * cells are the rows the canvas edits.
+ * cells are the rows the canvas edits. A placement whose `through` names a row
+ * after its own reaches down the page to that row (#1868): a list down the
+ * page's side beside a table and a chart stacked, which take the columns it
+ * leaves them.
  *
  * @property key - The placement's identity on the page
  * @property row - The key of the row it sits in
+ * @property through - The key of the last row it reaches down the page (#1868); `none`, or a key that names no row after its own, keeps it to its own row
  * @property span - Its width, in columns of 12
- * @property height - Its height in px; `none` is its content's height
+ * @property height - Its height in px; `none` is its content's height — unused while it reaches down the page, where it is as tall as its rows
  * @property align - Where it sits in a taller row
  * @property title - Its title; `none` is its content's own name: its component's, or one made from its visual's view
  * @property content - What it holds: a component's key, a visual or a text block
@@ -115,6 +128,7 @@ export { StudioKeyType };
 export const StudioCellType = StructType({
     key: StringType,
     row: StringType,
+    through: OptionType(StringType),
     span: IntegerType,
     height: OptionType(IntegerType),
     align: SnapGrid.Types.Align,
@@ -206,6 +220,7 @@ const StudioEntryTypeImpl = StructType({
     tags: SetType(StringType),
     draft: StudioPageType,
     live: OptionType(StudioLiveType),
+    published: BooleanType,
 });
 type StudioEntryTypeImpl = typeof StudioEntryTypeImpl;
 
@@ -231,6 +246,7 @@ export interface StudioEntryType extends StudioEntryTypeImpl {}
  * @property tags - What a person tagged it, each a word or two to find it by
  * @property draft - A page's layout as last saved; a template's layout
  * @property live - A page's published version, `none` until its first publish; a template has none
+ * @property published - Whether it has a published version: what a readers' library lists a page by, through an index led by `kind` and `published` (#1894)
  */
 export const StudioEntryType: StudioEntryType = StudioEntryTypeImpl;
 
@@ -342,6 +358,24 @@ export type StudioPagesHandle = ExprType<StructType<{
 }>>;
 
 /**
+ * The pages record's write, as a surface that reads the record a window at a
+ * time takes it from the record's `Record.bind` handle (#1762, #1892): its
+ * patch write awaited, and its history. It holds no read of the record: such
+ * a surface reads the record through its slice alone, and a read of it whole
+ * fails on e3 beside a paged one.
+ *
+ * @property history - The record's commit chain, newest first — who changed a page last, for a conflict's words
+ * @property commit - The record's patch write, awaited: a request id and the patch, answered by the outcome
+ */
+export const StudioPagesWriteType = StructType({
+    history: StudioPagesHandleTypeImpl.fields.history,
+    commit: StudioPagesHandleTypeImpl.fields.commit,
+});
+
+/** Type representing the pages record's write. */
+export type StudioPagesWriteType = typeof StudioPagesWriteType;
+
+/**
  * One change to a placement.
  *
  * @property cell - The placement's key
@@ -369,6 +403,7 @@ export type StudioCellChangeType = typeof StudioCellChangeType;
  * @property aligned - Where it sits in a taller row changed
  * @property retitled - Its title changed; `default` is its content's own name
  * @property configured - What it holds changed: a visual's source, view, values, filter or click; a text block's text; or another component
+ * @property reached - How many rows it reaches down the page changed, counting its own: `rows 1 → 3` (#1868)
  */
 export const StudioChangeType = VariantType({
     filters: StructType({ detail: StringType }),
@@ -380,6 +415,7 @@ export const StudioChangeType = VariantType({
     aligned: StudioCellChangeType,
     retitled: StudioCellChangeType,
     configured: StudioCellChangeType,
+    reached: StudioCellChangeType,
 });
 
 /** Type representing one change between two layouts of a page. */
@@ -425,7 +461,7 @@ export const studioEntry = East.function(
         $.if(kind.hasTag("template").and(() => live.hasTag("some")), ($2) => {
             $2.error(East.str`${East.print(key)} is a template, and a template has no published version`);
         });
-        return { kind, project: key.project, title: draft.title, tags, draft, live };
+        return { kind, project: key.project, title: draft.title, tags, draft, live, published: live.hasTag("some") };
     },
 );
 
@@ -438,7 +474,7 @@ export const studioEntry = East.function(
 const withDraft = East.function(
     [StudioEntryType, StudioPageType],
     StudioEntryType,
-    (_$, entry, draft) => ({ kind: entry.kind, project: entry.project, title: draft.title, tags: entry.tags, draft, live: entry.live }),
+    (_$, entry, draft) => ({ kind: entry.kind, project: entry.project, title: draft.title, tags: entry.tags, draft, live: entry.live, published: entry.published }),
 );
 
 // ============================================================================
@@ -446,24 +482,23 @@ const withDraft = East.function(
 // ============================================================================
 
 /**
- * Publishes a page: its live version becomes its draft, numbered one past the
- * version it replaces, or 1 the first time.
+ * Publishes a page, from its entry as it was read by key: its live version
+ * becomes its draft, numbered one past the version it replaces, or 1 the first
+ * time.
  *
  * @remarks
- * The entry is built whole ({@link studioEntry}). The patch changes the page's
- * live version alone, and carries it as it was: a publish drafted before
- * another one landed is a conflict naming the page. Where a writer of the
- * solution's own left the entry's project or its title apart from its key and
- * its layout, the patch puts them back too.
+ * It reads nothing of the record, so a surface that pages the record
+ * publishes from the entry it read (east-workspace#1892). The entry is built
+ * whole ({@link studioEntry}). The patch changes the page's live version
+ * alone — and, the first time, that it is published — and carries them as
+ * they were: a publish drafted before another one landed is a conflict naming
+ * the page. Where a writer of the solution's own left the entry's project or
+ * its title apart from its key and its layout, the patch puts them back too.
  */
-export const publishPage = East.function(
-    [StudioPagesType, StudioKeyType],
+export const publishEntry = East.function(
+    [StudioKeyType, StudioEntryType],
     StudioPagesPatchType,
-    ($, pages, key) => {
-        const entry = $.let(pages.tryGet(key).match({
-            some: (_$, found) => found,
-            none: ($2) => $2.error(East.str`No page ${East.print(key)}`),
-        }), StudioEntryType);
+    ($, key, entry) => {
         $.if(entry.kind.hasTag("template"), ($2) => {
             $2.error(East.str`${East.print(key)} is a template, not a page`);
         });
@@ -481,13 +516,10 @@ export const publishPage = East.function(
 );
 
 /**
- * Reverts a page: its draft becomes its live version's layout.
- *
- * @remarks
- * The patch carries the draft's cells it changes as they were, so a revert that
- * meets cells another save changed is a conflict naming the page.
+ * Publishes a page of the record read whole: {@link publishEntry} over the
+ * entry the record holds under the key.
  */
-export const revertPage = East.function(
+export const publishPage = East.function(
     [StudioPagesType, StudioKeyType],
     StudioPagesPatchType,
     ($, pages, key) => {
@@ -495,6 +527,24 @@ export const revertPage = East.function(
             some: (_$, found) => found,
             none: ($2) => $2.error(East.str`No page ${East.print(key)}`),
         }), StudioEntryType);
+        const publish = $.const(publishEntry);
+        return publish(key, entry);
+    },
+);
+
+/**
+ * Reverts a page, from its entry as it was read by key: its draft becomes its
+ * live version's layout.
+ *
+ * @remarks
+ * It reads nothing of the record (east-workspace#1892). The patch carries the
+ * draft's cells it changes as they were, so a revert that meets cells another
+ * save changed is a conflict naming the page.
+ */
+export const revertEntry = East.function(
+    [StudioKeyType, StudioEntryType],
+    StudioPagesPatchType,
+    ($, key, entry) => {
         $.if(entry.kind.hasTag("template"), ($2) => {
             $2.error(East.str`${East.print(key)} is a template, not a page`);
         });
@@ -508,6 +558,23 @@ export const revertPage = East.function(
         const reverted = $.const(studioEntry);
         $(after.insert(key, reverted(key, entry.kind, live.page, entry.live, entry.tags)));
         return East.diff(before, after);
+    },
+);
+
+/**
+ * Reverts a page of the record read whole: {@link revertEntry} over the entry
+ * the record holds under the key.
+ */
+export const revertPage = East.function(
+    [StudioPagesType, StudioKeyType],
+    StudioPagesPatchType,
+    ($, pages, key) => {
+        const entry = $.let(pages.tryGet(key).match({
+            some: (_$, found) => found,
+            none: ($2) => $2.error(East.str`No page ${East.print(key)}`),
+        }), StudioEntryType);
+        const revert = $.const(revertEntry);
+        return revert(key, entry);
     },
 );
 
@@ -541,13 +608,37 @@ export const newPage = East.function(
 );
 
 /**
+ * Starts a template: a layout's placements and starting filters, under a key
+ * of its own and the title given, with no tags — a page's draft saved as a
+ * template from its card or its builder, and a template's copy.
+ *
+ * @remarks
+ * It reads nothing of the record (east-workspace#1892, #1895). The patch
+ * inserts the template, so a key another write took first — a page's or a
+ * template's of the project — is a conflict naming it, which is how a name the
+ * project holds is refused.
+ */
+export const newTemplate = East.function(
+    [StudioKeyType, StringType, StudioPageType],
+    StudioPagesPatchType,
+    ($, key, title, layout) => {
+        const before = $.let(new Map(), StudioPagesType);
+        const after = $.let(new Map(), StudioPagesType);
+        const entry = $.const(studioEntry);
+        $(after.insert(key, entry(key, variant("template", null), { title, cells: layout.cells, filters: layout.filters }, none, new Set())));
+        return East.diff(before, after);
+    },
+);
+
+/**
  * Saves a page's draft as a template, under a key of its own and the title
  * given — its placements and its starting filters, with no tags; the page
  * library lists it in its Templates row.
  *
  * @remarks
- * The patch inserts the template, so a key another write took first is a
- * conflict naming it.
+ * The record's form of {@link newTemplate}, over the record read whole: a key
+ * the record holds is refused before the write. The patch inserts the
+ * template, so a key another write took first is a conflict naming it.
  */
 export const saveTemplate = East.function(
     [StudioPagesType, StudioKeyType, StudioKeyType, StringType],
@@ -563,11 +654,40 @@ export const saveTemplate = East.function(
             }),
             none: ($2) => $2.error(East.str`No page ${East.print(from)}`),
         }), StudioPageType);
-        const before = $.let(new Map(), StudioPagesType);
-        const after = $.let(new Map(), StudioPagesType);
-        const entry = $.const(studioEntry);
-        $(after.insert(key, entry(key, variant("template", null), { title, cells: page.cells, filters: page.filters }, none, new Set())));
-        return East.diff(before, after);
+        const template = $.const(newTemplate);
+        return template(key, title, page);
+    },
+);
+
+/**
+ * One entry's operation in a patch of the pages record by key — the type
+ * `dictPatchOpsType` gives, which the patch system applies, typed.
+ */
+const StudioEntryOpType = dictPatchOpsType(StudioEntryType) as VariantType<{
+    delete: StudioEntryType;
+    insert: StudioEntryType;
+    update: PatchTypeOf<StudioEntryType>;
+}>;
+
+/**
+ * Deletes an entry — a page with its draft and its published version, or a
+ * template — from the entry as its surface read it by key.
+ *
+ * @remarks
+ * It reads nothing of the record (east-workspace#1895). The patch removes the
+ * entry by its key, as it was read, so a delete that meets a newer save — a
+ * Save, a publish, another delete — is a conflict naming the page, and
+ * nothing is deleted. It is written by key, never as the diff of a record
+ * holding the entry and an empty one: East states that diff as a replacement
+ * of the whole record, which would take every other entry with it.
+ */
+export const deleteEntry = East.function(
+    [StudioKeyType, StudioEntryType],
+    StudioPagesPatchType,
+    ($, key, entry) => {
+        const ops = $.let(new Map(), DictType(StudioKeyType, StudioEntryOpType));
+        $(ops.insert(key, variant("delete", entry)));
+        return variant("patch", ops);
     },
 );
 
@@ -627,16 +747,73 @@ export const saveFilters = East.asyncFunction(
     },
 );
 
+/**
+ * One entry of the pages record, read by key: what a surface that pages the
+ * record holds of the page it shows — `none` while it holds none, or the
+ * record holds none under the key.
+ */
+export const StudioEntryReadType = FunctionType([], OptionType(StudioEntryType));
+
+/** Type representing a read of one entry of the pages record by key. */
+export type StudioEntryReadType = typeof StudioEntryReadType;
+
+/** The record's read where a surface holds its write alone: refused, saying why — nothing there calls it. */
+const unread = East.function([], StudioPagesType, ($) => $.error("The pages record is read a window at a time here, by key, and never whole"));
+
+/**
+ * The record's write as the handle `Record.onApply` takes: its history and its
+ * patch write, and a read that is never made ({@link unread}).
+ */
+const handleOver = East.function([StudioPagesWriteType], StudioPagesHandleType, ($, write) => {
+    const read = $.const(unread);
+    return { read, history: write.history, commit: write.commit };
+});
+
+/**
+ * Saves a page's placements where the record is read a window at a time:
+ * {@link saveCells} over the record's write alone, checked against the entry
+ * its surface last read by key (`current`) — the record is never read
+ * (east-workspace#1892).
+ */
+export const saveCellsAt = East.asyncFunction(
+    [StudioPagesWriteType, StudioKeyType, StudioEntryReadType, StudioCellChangesType],
+    Editing.Types.ApplyResult,
+    ($, write, key, current, batch) => {
+        const over = $.const(handleOver);
+        const handle = $.const(over(write));
+        const apply = $.const(Record.onApply(handle, { entry: key, get: draftCellsOf, set: withDraftCells, idField: "key", current }));
+        return apply(batch);
+    },
+);
+
+/**
+ * Saves a page's starting filters where the record is read a window at a
+ * time: {@link saveFilters} over the record's write alone, checked against
+ * the entry its surface last read by key (`current`) — the record is never
+ * read (east-workspace#1892).
+ */
+export const saveFiltersAt = East.asyncFunction(
+    [StudioPagesWriteType, StudioKeyType, StudioEntryReadType, StudioPageFilterChangesType],
+    Editing.Types.ApplyResult,
+    ($, write, key, current, batch) => {
+        const over = $.const(handleOver);
+        const handle = $.const(over(write));
+        const apply = $.const(Record.onApply(handle, { entry: key, get: draftFiltersOf, set: withDraftFilters, idField: "key", current }));
+        return apply(batch);
+    },
+);
+
 // ============================================================================
 // The reads
 // ============================================================================
 
 /**
  * Where a placement sits: its row's number, counting from 1 in the order rows
- * first appear, its place in the row counting from 1, and its place in
- * reading order counting from 0.
+ * first appear, its place in the row counting from 1, its place in reading
+ * order counting from 0, and how many rows it reaches down the page, counting
+ * its own (#1868).
  */
-const PlaceType = StructType({ row: IntegerType, position: IntegerType, order: IntegerType });
+const PlaceType = StructType({ row: IntegerType, position: IntegerType, order: IntegerType, rows: IntegerType });
 
 /** A layout's placements by key, and their keys in reading order. */
 const LayoutType = StructType({
@@ -644,7 +821,79 @@ const LayoutType = StructType({
     order: ArrayType(StringType),
 });
 
-/** Where each placement of a layout sits, as the SnapGrid lays it out. */
+/** A placement's span as the grid draws it: 1 to 12 columns. */
+export const spanHeld = East.function(
+    [IntegerType],
+    IntegerType,
+    (_$, span) => span.less(1n).ifElse(() => East.value(1n), () => span.greater(12n).ifElse(() => East.value(12n), () => span)),
+);
+
+/**
+ * How far each placement reaches down the page, as the grid draws it (#1868):
+ * the 1-based row number of the last row it reaches, by placement key — its
+ * own row's for one that reaches no other.
+ *
+ * @remarks
+ * Matches `east-ui-components`' `reachOf`: the placements reaching into a row
+ * and its own reaching past it hold at most 10 of its 12 columns between them,
+ * so its other tiles keep room; past that, the last of them in reading order
+ * stops at the row before.
+ */
+export const cellReaches = East.function(
+    [ArrayType(StudioCellType), DictType(StringType, IntegerType)],
+    DictType(StringType, IntegerType),
+    ($, cells, numbers) => {
+        const heldSpanOf = $.const(spanHeld);
+        const reach = $.let(new Map(), DictType(StringType, IntegerType));
+        const anyReaches = $.let(false);
+        $.for(cells, ($2, cell) => {
+            const own = $2.let(numbers.get(cell.row));
+            const last = $2.let(cell.through.match({
+                some: (_$3, through) => numbers.has(through).and(() => numbers.get(through).greater(own)).ifElse(() => numbers.get(through), () => own),
+                none: (_$3) => own,
+            }));
+            $2.if(last.greater(own), ($3) => {
+                $3.assign(anyReaches, true);
+            });
+            $2(reach.insertOrUpdate(cell.key, last, (_$3, _existing) => last));
+        });
+        $.if(anyReaches.not(), ($2) => {
+            $2.return(reach);
+        });
+        const rowCount = $.let(numbers.size());
+        const r = $.let(1n);
+        $.while(r.lessEqual(rowCount), ($2) => {
+            const holding = $2.let(cells.filter(($3, cell) => {
+                const own = $3.let(numbers.get(cell.row));
+                const last = $3.let(reach.get(cell.key));
+                return last.greater(own).and(() => own.lessEqual(r)).and(() => r.lessEqual(last));
+            }));
+            const held = $2.let(0n);
+            $2.for(holding, ($3, cell) => {
+                $3.assign(held, held.add(heldSpanOf(cell.span)));
+            });
+            const i = $2.let(holding.size().subtract(1n));
+            $2.while(i.greaterEqual(0n).and(() => held.greater(10n)), ($3) => {
+                const cell = $3.let(holding.get(i));
+                const own = $3.let(numbers.get(cell.row));
+                const before = $3.let(r.subtract(1n));
+                const trimmed = $3.let(before.greater(own).ifElse(() => before, () => own));
+                $3(reach.update(cell.key, trimmed));
+                $3.assign(held, held.subtract(heldSpanOf(cell.span)));
+                $3.assign(i, i.subtract(1n));
+            });
+            $2.assign(r, r.add(1n));
+        });
+        return reach;
+    },
+);
+
+/**
+ * Where each placement of a layout sits, as the SnapGrid lays it out: a
+ * placement reaches the row its `through` names when that row comes after its
+ * own and the rows keep room ({@link cellReaches}), and its own row alone
+ * otherwise (#1868).
+ */
 const layoutOf = East.function([StudioPageType], LayoutType, ($, page) => {
     const numbers = $.let(new Map(), DictType(StringType, IntegerType));
     const rows = $.let(new Map(), DictType(IntegerType, ArrayType(StringType)));
@@ -655,11 +904,14 @@ const layoutOf = East.function([StudioPageType], LayoutType, ($, page) => {
         });
         $2(rows.get(numbers.get(cell.row)).pushLast(cell.key));
     });
+    // How many rows each placement reaches, counting its own, by key.
+    const reaches = $.const(cellReaches);
+    const lastOf = $.let(reaches(page.cells, numbers));
     const places = $.let(new Map(), DictType(StringType, PlaceType));
     const order = $.let([], ArrayType(StringType));
     $.for(rows, ($2, keys, number) => {
         $2.for(keys, ($3, key, index) => {
-            $3(places.insertOrUpdate(key, { row: number, position: index.add(1n), order: order.size() }, (_$4, existing) => existing));
+            $3(places.insertOrUpdate(key, { row: number, position: index.add(1n), order: order.size(), rows: lastOf.get(key).subtract(number).add(1n) }, (_$4, existing) => existing));
             $3(order.pushLast(key));
         });
     });
@@ -680,7 +932,9 @@ const layoutOf = East.function([StudioPageType], LayoutType, ($, page) => {
  * placement whose content changed is configured, its detail saying what
  * changed in words; `sources` is each listed source's name, by its key, and
  * `components` each listed component's, which those words name a visual's
- * source and a component by.
+ * source and a component by. A placement that reaches down the page (#1868)
+ * is added with how many rows it reaches, and one whose count of rows changed
+ * — its own counted — is reached.
  */
 export const pageChanges = East.function(
     [StudioPageType, StudioPageType, DictType(StringType, StringType), DictType(StringType, StringType)],
@@ -746,9 +1000,11 @@ export const pageChanges = East.function(
             const place = $2.let(now.places.get(key));
             $2.match(cellsBefore.tryGet(key), {
                 none: ($3) => {
+                    // How many rows it reaches, where it reaches past its own (#1868).
+                    const reach = $3.let(place.rows.greater(1n).ifElse(() => East.str` · rows ${East.print(place.rows)}`, () => East.value("")));
                     $3(changes.pushLast(variant("added", {
                         cell: key, content: cell.content,
-                        detail: East.str`row ${East.print(place.row)} · span ${East.print(cell.span)}`,
+                        detail: East.str`row ${East.print(place.row)} · span ${East.print(cell.span)}${reach}`,
                     })));
                 },
                 some: ($3, old) => {
@@ -791,6 +1047,12 @@ export const pageChanges = East.function(
                     });
                     $3.if(East.notEqual(old.content, cell.content), ($4) => {
                         $4(changes.pushLast(variant("configured", { cell: key, content: cell.content, detail: contentChange(old.content, cell.content, sources, components) })));
+                    });
+                    $3.if(East.notEqual(from.rows, place.rows), ($4) => {
+                        $4(changes.pushLast(variant("reached", {
+                            cell: key, content: cell.content,
+                            detail: East.str`rows ${East.print(from.rows)} → ${East.print(place.rows)}`,
+                        })));
                     });
                 },
             });
@@ -841,6 +1103,18 @@ export interface StudioPagesNamespace {
     newPage: typeof newPage;
     /** Saves a page's draft as a template ({@link saveTemplate}). */
     saveTemplate: typeof saveTemplate;
+    /** Saves a page's placements, checked against its entry as read by key ({@link saveCellsAt}). */
+    saveAt: typeof saveCellsAt;
+    /** Saves a page's starting filters, checked against its entry as read by key ({@link saveFiltersAt}). */
+    saveFiltersAt: typeof saveFiltersAt;
+    /** Publishes a page from its entry as read by key ({@link publishEntry}). */
+    publishEntry: typeof publishEntry;
+    /** Reverts a page from its entry as read by key ({@link revertEntry}). */
+    revertEntry: typeof revertEntry;
+    /** Starts a template from a layout ({@link newTemplate}). */
+    newTemplate: typeof newTemplate;
+    /** Deletes an entry as it was read by key ({@link deleteEntry}). */
+    deleteEntry: typeof deleteEntry;
     /** The changes from one layout of a page to another ({@link pageChanges}). */
     changes: typeof pageChanges;
     /** A page's status ({@link pageStatus}). */
@@ -856,6 +1130,12 @@ export const StudioPages: StudioPagesNamespace = {
     revert: revertPage,
     newPage,
     saveTemplate,
+    saveAt: saveCellsAt,
+    saveFiltersAt,
+    publishEntry,
+    revertEntry,
+    newTemplate,
+    deleteEntry,
     changes: pageChanges,
     status: pageStatus,
 };

@@ -49,6 +49,7 @@ export {
     type LibraryValue,
     type LibraryItemValue,
     type LibraryEmpty,
+    type LibraryCardActions,
     type LibraryCardExtras,
     type LibraryNarrowing,
     type LibraryGroupMark,

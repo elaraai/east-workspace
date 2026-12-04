@@ -237,8 +237,8 @@ function createBuilder(options: QueryBuilderOptions): ExprType<UIComponentType> 
         query: options.query === undefined ? none : some(openOf(options.query)),
         onOpen: options.onOpen === undefined ? none : some(options.onOpen),
         id: options.id === undefined ? none : some(options.id),
-        views: viewsProp("Query.Builder", QueryViewType, options.views) as never,
-        resultViews: viewsProp("Query.Builder", QueryResultViewType, options.resultViews) as never,
+        views: viewsProp("Query.Builder", QueryViewType, options.views),
+        resultViews: viewsProp("Query.Builder", QueryResultViewType, options.resultViews, undefined, "resultViews"),
     });
 }
 

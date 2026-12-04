@@ -52,13 +52,15 @@ export function collectXKeys(node: Spec, out: string[]): void {
     }, undefined);
 }
 
-/** Gather `{ key, colour }` legend entries from coloured series + bands. */
+/** Gather `{ key, colour }` legend entries from coloured series + bands. A
+ *  series or band layer whose per-layer `legend` flag is explicitly `false`
+ *  contributes no entry. */
 export function collectLegend(node: Spec, out: Array<{ key: string; color: string }>): void {
     match(node, {
         frame: f => { for (const c of f.children) collectLegend(c, out); },
         group: g => { for (const c of g.children) collectLegend(c, out); },
         series: s => { if (getSomeorUndefined(s.legend) === false) return; for (const ser of s.data) if (ser.key) out.push({ key: ser.key, color: ser.color }); },
-        bandArea: b => { for (const ser of b.data) if (ser.key) out.push({ key: ser.key, color: ser.color }); },
+        bandArea: b => { if (getSomeorUndefined(b.legend) === false) return; for (const ser of b.data) if (ser.key) out.push({ key: ser.key, color: ser.color }); },
     }, undefined);
 }
 
@@ -93,7 +95,7 @@ export function walkY(node: Spec, side: "left" | "right", consider: (v: number) 
             }
             for (const s of sm.data) for (const p of s.points) consider(p.value);
         },
-        bandArea: b => { if (side === "left") for (const s of b.data) for (const p of s.points) { consider(p.low); consider(p.high); } },
+        bandArea: b => { if (sideOf(b) === side) for (const s of b.data) for (const p of s.points) { consider(p.low); consider(p.high); } },
         area: v => { if (side === "left") for (const p of v.points) consider(p.value); },
         bars: v => { if (side === "left") for (const p of v.points) consider(p.value); },
         points: v => { if (side === "left") for (const p of v.points) consider(p.value); },

@@ -90,6 +90,9 @@ export const segSlotRecipe = defineSlotRecipe({
             "& svg": { flex: "none", fontSize: centredLine(LINE, 11) },
             // Before its label.
             "& [data-seg-icon]": { marginInlineEnd: "6px" },
+            // A count after its label (east-workspace#1891) — Edit's unsaved changes: a space, then a pane tab's count,
+            // in the quiet ink whether its segment is checked or not.
+            "& [data-seg-count]": { marginInlineStart: "1ch", fontWeight: "500", letterSpacing: "0.04em", fontVariantNumeric: "tabular-nums", color: "fg.subtle" },
             // In a row, the strip's height its own: the segment fills it, its label on a line the room's height, and its
             // icon an even glyph in that even room.
             [IN_TOOLBAR_ROW]: { paddingBlock: "0", lineHeight: toolbarControlBox().lineHeight, "& svg": { fontSize: centredLine(ROW_LINE, 10) } },

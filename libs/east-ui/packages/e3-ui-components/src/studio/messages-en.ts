@@ -21,13 +21,18 @@ const KIND_SAYS: Readonly<Record<string, string>> = {
     bar: "categories compared by length",
     line: "a value over time",
     area: "a value over time, filled to its base",
-    combo: "columns and lines on one x axis",
+    combo: "lines, points, areas, columns and bands on one x axis",
     scatter: "one point per group, at two values",
     pie: "one value's shares of its total",
 };
 
 /** What a visual draws, mid-sentence: what a follower's prompt names it by. */
-const VIEW_NOUN: Readonly<Record<"kpi" | "chart" | "table" | "list", string>> = { kpi: "KPI", chart: "chart", table: "table", list: "list" };
+const VIEW_NOUN: Readonly<Record<"kpi" | "chart" | "table" | "list" | "deck", string>> = { kpi: "KPI", chart: "chart", table: "table", list: "list", deck: "deck" };
+
+/** The theme's status colours, as a deck's statuses name them. */
+const STATUS_COLOR: Readonly<Record<"success" | "warning" | "danger" | "info" | "neutral", string>> = {
+    success: "Success", warning: "Warning", danger: "Danger", info: "Info", neutral: "Neutral",
+};
 
 /** The Studio's English messages — the default table. */
 export const studioMessages: StudioMessages = {
@@ -36,6 +41,7 @@ export const studioMessages: StudioMessages = {
     statusLiveEdited: () => "Live · edited",
     statusTemplate: () => "Template",
     publish: () => "Publish",
+    publishItem: () => "Publish…",
     more: () => "More",
     saveAsTemplateItem: () => "Save as template…",
     noPageOpen: () => "No page open",
@@ -148,6 +154,7 @@ export const studioMessages: StudioMessages = {
     goalLabel: ({ goal }) => `goal ${goal}`,
     otherCount: ({ n }) => `Other ${n}`,
     rightAxis: ({ name }) => `${name} · right`,
+    seriesSplitName: ({ name, value }) => `${name} · ${value}`,
     scatterCaption: ({ x, xUnit, y, yUnit }) => `x ${xUnit === undefined ? x : `${x}, ${xUnit}`} · y ${yUnit === undefined ? y : `${y}, ${yUnit}`}`,
     pieNote: ({ unit, total }) => (unit === undefined ? `share of ${total}` : `${unit} · share of ${total}`),
     pieCaption: ({ unit }) => `${unit} · total`,
@@ -205,6 +212,7 @@ export const studioMessages: StudioMessages = {
     movePill: ({ label }) => `Move ${label}`,
     changeField: ({ label }) => `Change ${label}`,
     wellMissing: ({ source, field }) => `${source} has no field ${field}. Pick another or remove it.`,
+    wellNeedsHigh: ({ name }) => `${name} is a band with no High field — pick one in its menu.`,
     wellTakesFirst: ({ well }) => `${well} takes the first value only`,
     dropInto: ({ field, well }) => `Add ${field} to ${well}`,
     dropRefused: ({ field, well }) => `${well} cannot take ${field}`,
@@ -236,6 +244,79 @@ export const studioMessages: StudioMessages = {
     currencyCodeNeeded: () => "A currency's code is three letters, as AUD",
     axis: () => "Axis",
     axisSide: ({ right }) => (right ? "Right" : "Left"),
+    seriesDrawAs: () => "Draw as",
+    seriesMark: ({ mark }) => {
+        switch (mark) {
+            case "line": return "Line";
+            case "line_points": return "Line + points";
+            case "points": return "Points";
+            case "area": return "Area";
+            case "column": return "Column";
+            case "band": return "Band";
+        }
+    },
+    seriesMarkHint: ({ mark }) => {
+        switch (mark) {
+            case "line": return "Line · a continuous trace";
+            case "line_points": return "Line + points · a trace with a dot at each bucket";
+            case "points": return "Points · a dot at each bucket";
+            case "area": return "Area · filled down to zero";
+            case "column": return "Column · bars side by side or stacked";
+            case "band": return "Band · shaded between this value and High";
+        }
+    },
+    seriesHigh: () => "High",
+    seriesHighPick: () => "Pick a number field",
+    seriesHighHint: () => "A band draws nothing until High is set.",
+    seriesInLegend: () => "In legend",
+    seriesStyle: () => "Style",
+    seriesColor: () => "Colour",
+    seriesColorAuto: ({ inherited }) => (inherited ? "As the series" : "Auto"),
+    seriesColorSwatch: ({ index }) => `Series ${index}`,
+    seriesColorCustom: ({ color }) => `Custom (${color})`,
+    seriesDash: () => "Dash",
+    seriesDashName: ({ dash }) => {
+        switch (dash) {
+            case "inherit": return "As the series";
+            case "solid": return "Solid";
+            case "dashed": return "Dashed";
+            case "dotted": return "Dotted";
+        }
+    },
+    seriesWidth: () => "Width",
+    seriesCurve: () => "Curve",
+    seriesCurveName: ({ curve }) => {
+        switch (curve) {
+            case "inherit": return "As the series";
+            case "smooth": return "Smooth";
+            case "straight": return "Straight";
+            case "step_before": return "Step before";
+            case "step_after": return "Step after";
+        }
+    },
+    seriesOpacity: () => "Opacity",
+    seriesSize: () => "Point size",
+    seriesFill: () => "Fill opacity",
+    seriesRangeRefused: ({ field }) => {
+        switch (field) {
+            case "width": return "Width is between 0.5 and 12";
+            case "opacity": return "Opacity is between 0 and 1";
+            case "size": return "Point size is between 1 and 24";
+            case "fill": return "Fill opacity is between 0 and 1";
+        }
+    },
+    seriesSplitBy: () => "Split by",
+    seriesSplitNone: () => "None",
+    seriesSplitValueStyle: () => "Value style",
+    seriesSplitPickValue: () => "Pick a value",
+    seriesSplitFindValue: () => "Find a value",
+    seriesSplitStyled: () => "Styled",
+    seriesSplitValues: () => "Values",
+    seriesSplitNoValues: () => "No values found yet.",
+    pillRightAxis: () => "right",
+    pillDash: ({ dash }) => dash,
+    pillSplitBy: ({ field }) => `split by ${field}`,
+    pillNeedsHigh: () => "needs high",
     pillGoal: ({ goal }) => `goal ${goal}`,
     pillPeriod: ({ period }) => (period === "previous" ? "previous" : "year ago"),
     bucket: () => "Period",
@@ -287,6 +368,48 @@ export const studioMessages: StudioMessages = {
     openInBuilder: () => "Open in builder →",
     startFromTemplate: () => "Start a page →",
     openNow: () => "Open",
+    openAction: () => "Open",
+    startPageAction: () => "Start a page",
+    cardActionOf: ({ action, title }) => `${action} ${title}`,
+    editOf: ({ title }) => `Edit ${title}`,
+    moreFor: ({ title }) => `More for ${title}`,
+    backToLibrary: () => "Back to library",
+    viewOrEdit: () => "View or edit",
+    viewPage: () => "View",
+    editPage: () => "Edit",
+    editUnsaved: ({ n, count }) => `Edit, ${count} unsaved ${n === 1 ? "change" : "changes"}`,
+    pageFrame: () => "Page",
+    pageLoading: () => "Loading page",
+    pageUnread: () => "The page could not be read",
+    duplicateItem: () => "Duplicate…",
+    deleteItem: () => "Delete…",
+    duplicate: () => "Duplicate",
+    copyNameFor: ({ title }) => `${title} copy`,
+    copyHint: ({ template }) => (template ? "Copies it as another template." : "Copies it as last saved. The copy starts as a draft."),
+    cannotUndo: () => "Can't be undone",
+    deleteAsk: ({ title }) => `Delete ${title}?`,
+    deleteLive: ({ version }) => `Readers lose it now, with its live version, ${version}.`,
+    deleteAlso: ({ draft, unsaved, unsavedCount, alerts, alertsCount }) => {
+        // Each named only where the page has it; the first takes "its", and so do the alerts wherever they stand.
+        const changes = `${unsavedCount} unsaved ${unsaved === 1 ? "change" : "changes"}`;
+        const held = [
+            ...(draft ? ["its draft"] : []),
+            ...(unsaved > 0 ? [draft ? changes : `its ${changes}`] : []),
+            ...(alerts > 0 ? [alerts === 1 ? "its alert" : `its ${alertsCount} alerts`] : []),
+        ];
+        if (held.length === 0) return undefined;
+        const listed = held.length === 1 ? held[0]! : `${held.slice(0, -1).join(", ")} and ${held.at(-1)}`;
+        // One thing goes; several go.
+        const one = held.length === 1 && (draft || unsaved === 1 || alerts === 1);
+        return `${capitalised(listed)} ${one ? "goes" : "go"} too.`;
+    },
+    deleteOpens: () => "A visual that opens it will show No page.",
+    deleteNeverPublished: () => "It was never published: no reader loses it.",
+    deleteTemplateKeeps: () => "Pages started from it keep what they took.",
+    deleteVerb: ({ template }) => (template ? "Delete template" : "Delete page"),
+    deleted: ({ title }) => `${title} deleted.`,
+    deleteConflict: ({ title }) => `${title} changed since it was read, so it was not deleted. Review it and delete it again.`,
+    alertsKept: ({ title, why }) => `${title} deleted, but its alerts could not be: ${why}`,
     selectedComponent: () => "Selected component",
     selectedVisual: () => "Selected visual",
     selectedText: () => "Selected text",
@@ -302,6 +425,11 @@ export const studioMessages: StudioMessages = {
     decreaseSpan: () => "Decrease span",
     increaseSpan: () => "Increase span",
     row: () => "Row",
+    reachRows: () => "Rows",
+    reachOf: ({ n, rows }) => (n === 1 ? "1 row" : `${rows} rows`),
+    decreaseRows: () => "Decrease rows",
+    increaseRows: () => "Increase rows",
+    reachHint: ({ first, last }) => `Fills rows ${first}–${last}; height and align apply under 960 px`,
     height: () => "Height",
     auto: () => "Auto",
     px: ({ px }) => `${px} px`,
@@ -349,7 +477,8 @@ export const studioMessages: StudioMessages = {
     preview: () => "Preview",
     devices: () => "Device",
     device: ({ device }) => (device === "desktop" ? "Desktop" : device === "tablet" ? "Tablet" : "Mobile"),
-    env: () => "Env",
+    exitPreview: () => "Exit preview",
+    previewFrame: () => "Preview",
     exit: () => "Exit",
     readyToPublish: () => "Ready to publish",
     upToDate: () => "Up to date",
@@ -366,16 +495,14 @@ export const studioMessages: StudioMessages = {
             case "added": return "Added";
             case "removed": return "Removed";
             case "moved": return "Moved";
-            case "resized": case "height": return "Resized";
+            case "resized": case "height": case "reached": return "Resized";
             case "aligned": return "Aligned";
             case "retitled": return "Retitled";
             case "configured": return "Configured";
         }
     },
-    audience: () => "Audience",
-    rollout: () => "Rollout",
     saveAsDraft: () => "Save as draft",
-    publishTo: ({ version, env }) => (version === undefined ? "Publish" : env === undefined ? `Publish ${version}` : `Publish ${version} to ${env}`),
+    publishTo: ({ version }) => (version === undefined ? "Publish" : `Publish ${version}`),
     phoneComponentsIntro: () => "Tap a component, then tap where it goes on the page. On desktop you drag it onto the grid.",
     phonePagesIntro: () => "Tap a page to open it in the builder.",
     phoneOnPage: () => "on page",
@@ -428,4 +555,11 @@ export const studioMessages: StudioMessages = {
     alertWhere: ({ page, at }) => `${page} · fired ${at}`,
     alertBanner: ({ name, at }) => `${name} fired at ${at}`,
     alertBannerRows: ({ n, count }) => (n === 1 ? "1 row met it" : `${count} rows met it`),
+    valueWithUnit: ({ value, unit }) => `${value} ${unit}`,
+    statusColor: ({ color }) => STATUS_COLOR[color],
+    statusColors: ({ value }) => `Colour of ${value}`,
+    statusPulse: () => "Pulse",
+    statusRows: ({ n, count }) => (n === 1 ? "1 row" : `${count} rows`),
+    statusesNeedField: () => "Put a text field in Status to colour its values.",
+    statusesHint: () => "By rank shows the first of these an item's rows hold; ⌥↑ and ⌥↓ move one. A value with no colour is neutral.",
 };

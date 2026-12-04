@@ -347,3 +347,60 @@ export const snapGridEditor = example({
     )),
     inputs: [],
 });
+
+export const snapGridReach = example({
+    keywords: [
+        "SnapGrid", "through", "reach", "span rows", "rows", "row span", "tall", "beside", "stacked", "column", "side",
+        "master-detail", "list", "detail", "support desk", "tickets", "messages", "response times", "Table", "Chart", "Line",
+    ],
+    description: "A cell that reaches down the grid — a support desk's open tickets as a list in columns 1 to 3, running the page's height through its last row (`through`), beside the picked ticket's messages as a table and, under it, the response times as a line chart, which take the columns the list leaves them",
+    fn: East.function([], UIComponentType, ($) => {
+        const Kind = VariantType({ tickets: NullType, messages: NullType, response: NullType });
+        // `through` names the last row a placement reaches; `none` keeps it to its own row.
+        const Placement = StructType({ id: StringType, row: StringType, through: OptionType(StringType), span: IntegerType, height: OptionType(IntegerType), kind: Kind });
+        const placements = $.const([
+            { id: "open-tickets", row: "detail", through: some("trend"), span: 3n, height: none, kind: variant("tickets", null) },
+            { id: "ticket-messages", row: "detail", through: none, span: 9n, height: none, kind: variant("messages", null) },
+            { id: "response-times", row: "trend", through: none, span: 9n, height: some(220n), kind: variant("response", null) },
+        ], ArrayType(Placement));
+        const Ticket = StructType({ ticket: StringType, subject: StringType, priority: StringType });
+        const tickets = $.const([
+            { ticket: "T-1042", subject: "Refund not received", priority: "High" },
+            { ticket: "T-1043", subject: "Cannot reset password", priority: "Normal" },
+            { ticket: "T-1047", subject: "Order arrived damaged", priority: "High" },
+            { ticket: "T-1050", subject: "Change delivery address", priority: "Low" },
+            { ticket: "T-1051", subject: "Invoice shows wrong total", priority: "Normal" },
+            { ticket: "T-1055", subject: "Account locked after update", priority: "Normal" },
+        ], ArrayType(Ticket));
+        const Message = StructType({ sent: StringType, from: StringType, text: StringType });
+        const messages = $.const([
+            { sent: "09:12", from: "Customer", text: "My refund for order 5521 has not arrived." },
+            { sent: "09:40", from: "Agent", text: "I can see it was issued on Monday; banks take up to five days." },
+            { sent: "10:05", from: "Customer", text: "It has been seven days now." },
+            { sent: "10:21", from: "Agent", text: "I have raised it with payments and will update you today." },
+        ], ArrayType(Message));
+        const Day = StructType({ day: StringType, minutes: FloatType });
+        const response = $.const([
+            { day: "Mon", minutes: 42.0 }, { day: "Tue", minutes: 38.0 }, { day: "Wed", minutes: 51.0 },
+            { day: "Thu", minutes: 33.0 }, { day: "Fri", minutes: 29.0 },
+        ], ArrayType(Day));
+        return (
+            <SnapGrid
+                data={placements}
+                cell={p => SnapGrid.cell({
+                    key: p.id, row: p.row, through: p.through, span: p.span, height: p.height,
+                    content: p.kind.match({
+                        tickets: () => <Table data={tickets} columns={["ticket", "subject", "priority"]} />,
+                        messages: () => <Table data={messages} columns={["sent", "from", "text"]} />,
+                        response: () => (
+                            <Box padding="4" height="100%">
+                                <Chart height="fill" grid layers={Chart.Line(response, { x: d => d.day, y: d => d.minutes }, { color: "brand.solid" })} />
+                            </Box>
+                        ),
+                    }),
+                })}
+            />
+        );
+    }),
+    inputs: [],
+});

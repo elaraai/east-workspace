@@ -18,7 +18,7 @@
  * @packageDocumentation
  */
 
-import { ArrayType, East, variant, type EastType, type SubtypeExprOrValue, type VariantType } from "@elaraai/east";
+import { ArrayType, East, variant, type EastType, type ExprType, type SubtypeExprOrValue, type VariantType } from "@elaraai/east";
 
 /**
  * Which views an instance offers: literal tags or variants, or an expression of an array of the variant.
@@ -64,10 +64,10 @@ export function firstView<L extends string>(order: readonly L[], given: unknown)
  * @throws {Error} Naming the change to make: an empty list written in the code, a literal tag that is no view of the
  *   component, or an `opening` view the code's list leaves out
  */
-export function viewsProp<V extends VariantType, L extends string>(builder: string, type: V, given: ViewsProp<V, L> | undefined, opening?: L, prop: string = "views", openingProp: string = prop === "viewPeriods" ? "view.period" : "view.layout"): SubtypeExprOrValue<ArrayType<V>> {
+export function viewsProp<V extends VariantType, L extends string>(builder: string, type: V, given: ViewsProp<NoInfer<V>, L> | undefined, opening?: L, prop: string = "views", openingProp: string = prop === "viewPeriods" ? "view.period" : "view.layout"): ExprType<ArrayType<V>> {
     const arrayType = ArrayType(type as EastType);
-    if (given === undefined) return East.value([], arrayType) as unknown as SubtypeExprOrValue<ArrayType<V>>;
-    if (!Array.isArray(given)) return East.value(given as never, arrayType) as unknown as SubtypeExprOrValue<ArrayType<V>>;
+    if (given === undefined) return East.value([], arrayType) as unknown as ExprType<ArrayType<V>>;
+    if (!Array.isArray(given)) return East.value(given as never, arrayType) as unknown as ExprType<ArrayType<V>>;
     const cases = Object.keys(type.cases).map(tag => `"${tag}"`).join(", ");
     if (given.length === 0) throw new Error(`${builder}: \`${prop}\` lists at least one of ${cases} — leave it out to offer every view`);
     for (const entry of given as readonly unknown[]) {
@@ -78,5 +78,5 @@ export function viewsProp<V extends VariantType, L extends string>(builder: stri
         throw new Error(`${builder}: \`${openingProp}\` is "${opening}", and \`${prop}\` leaves it out — list it, or open on one of ${listed.map(tag => `"${tag}"`).join(", ")}`);
     }
     const entries = (given as readonly unknown[]).map(entry => typeof entry === "string" ? variant(entry, null) : entry);
-    return East.value(entries as never, arrayType) as unknown as SubtypeExprOrValue<ArrayType<V>>;
+    return East.value(entries as never, arrayType) as unknown as ExprType<ArrayType<V>>;
 }

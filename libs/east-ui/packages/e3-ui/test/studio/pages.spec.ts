@@ -11,15 +11,19 @@
  * the page's starting filters (#1673), which a template and a new page from it
  * carry; and a page's status. An entry holds what it is, its project, its
  * title and its tags beside its layout (#1759): every write builds it so, and
- * `Studio.value` writes the entries a solution ships the same way. Each
- * surface's manifest (R4) is its own spec's.
+ * `Studio.value` writes the entries a solution ships the same way. A surface
+ * that reads the record a window at a time writes from the one entry it read
+ * by key (#1892): a publish and a revert are the record's own patches, a
+ * template starts from a layout, and a delete removes the entry as it was read
+ * (#1895) — none reading the record. An entry says whether it is published
+ * (#1894). Each surface's manifest (R4) is its own spec's.
  */
 
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-    East, SortedMap, applyFor, compareFor, equalFor, isValueOf, none, parseJq, some, variant,
+    East, PatchType, SortedMap, applyFor, compareFor, equalFor, isValueOf, none, parseJq, some, variant,
     type JqNode, type ValueTypeOf,
 } from "@elaraai/east";
 
@@ -38,6 +42,11 @@ const publish = East.compile(Studio.publish, []);
 const revert = East.compile(Studio.revert, []);
 const newPage = East.compile(Studio.newPage, []);
 const saveTemplate = East.compile(Studio.saveTemplate, []);
+const publishEntry = East.compile(Studio.publishEntry, []);
+const revertEntry = East.compile(Studio.revertEntry, []);
+const newTemplate = East.compile(Studio.newTemplate, []);
+const deleteEntry = East.compile(Studio.deleteEntry, []);
+const samePatch = equalFor(PatchType(StudioPagesType));
 const changesOf = East.compile(Studio.changes, []);
 /** The listed sources' names, by key: what a visual's source is called in a change's words. */
 const SOURCES = new Map([["orders", "Orders"], ["assets", "Assets"]]);
@@ -61,12 +70,12 @@ const NSW = { key: "f-nsw", source: "orders", where: jq(`.region == "NSW"`) };
 const OVERVIEW: Page = {
     title: "Overview",
     cells: [
-        { key: "c-kpi", row: "r1", span: 8n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
-        { key: "c-trend", row: "r2", span: 8n, height: none, align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
-        { key: "c-bars", row: "r2", span: 4n, height: none, align: variant("top", null), title: none, content: variant("component", "breakdown_bars") },
-        { key: "c-orders", row: "r3", span: 4n, height: none, align: variant("top", null), title: none, content: variant("component", "orders_by_week") },
-        { key: "c-spark", row: "r3", span: 4n, height: none, align: variant("top", null), title: none, content: variant("component", "visits_sparkline") },
-        { key: "c-roster", row: "r3", span: 4n, height: none, align: variant("top", null), title: none, content: variant("component", "shift_roster") },
+        { key: "c-kpi", row: "r1", through: none, span: 8n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
+        { key: "c-trend", row: "r2", through: none, span: 8n, height: none, align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
+        { key: "c-bars", row: "r2", through: none, span: 4n, height: none, align: variant("top", null), title: none, content: variant("component", "breakdown_bars") },
+        { key: "c-orders", row: "r3", through: none, span: 4n, height: none, align: variant("top", null), title: none, content: variant("component", "orders_by_week") },
+        { key: "c-spark", row: "r3", through: none, span: 4n, height: none, align: variant("top", null), title: none, content: variant("component", "visits_sparkline") },
+        { key: "c-roster", row: "r3", through: none, span: 4n, height: none, align: variant("top", null), title: none, content: variant("component", "shift_roster") },
     ],
     filters: [],
 };
@@ -81,7 +90,7 @@ const TEMPLATE_KEY: Key = { project: "ops", page: "tpl-kpis" };
 const KPIS: Page = {
     title: "KPIs",
     cells: [
-        { key: "t-kpi", row: "t1", span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
+        { key: "t-kpi", row: "t1", through: none, span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
     ],
     filters: [NSW],
 };
@@ -179,6 +188,61 @@ describe("Studio writes (#992)", () => {
     });
 });
 
+describe("Studio writes from one entry read by key (#1892, #1895)", () => {
+    test("#1892: a publish and a revert from the entry as it was read are the record's own patches, and read nothing of the record", () => {
+        assert.ok(samePatch(publishEntry(OVERVIEW_KEY, PAGES.get(OVERVIEW_KEY)!), publish(PAGES, OVERVIEW_KEY)), "the first publish");
+        assert.ok(samePatch(publishEntry(OVERVIEW_KEY, SAVED.get(OVERVIEW_KEY)!), publish(SAVED, OVERVIEW_KEY)), "the next one");
+        assert.ok(samePatch(revertEntry(OVERVIEW_KEY, SAVED.get(OVERVIEW_KEY)!), revert(SAVED, OVERVIEW_KEY)));
+        // Each names what it cannot write, as the record's form does.
+        assert.throws(() => publishEntry(TEMPLATE_KEY, PAGES.get(TEMPLATE_KEY)!), /is a template, not a page/);
+        assert.throws(() => revertEntry(OVERVIEW_KEY, PAGES.get(OVERVIEW_KEY)!), /has no published version to revert to/);
+        assert.throws(() => revertEntry(TEMPLATE_KEY, PAGES.get(TEMPLATE_KEY)!), /is a template, not a page/);
+    });
+
+    test("#1894: an entry says whether it is published — a page never published and a template do not, a first publish says so in its one patch, and a Save and a revert leave it", () => {
+        assert.equal(PAGES.get(OVERVIEW_KEY)?.published, false, "never published");
+        assert.equal(PAGES.get(TEMPLATE_KEY)?.published, false, "a template has no published version");
+        assert.equal(SAVED.get(OVERVIEW_KEY)?.published, true, "published, and drafted since");
+        const once = applyPages(PAGES, publishEntry(OVERVIEW_KEY, PAGES.get(OVERVIEW_KEY)!));
+        assert.equal(once.get(OVERVIEW_KEY)?.published, true);
+        assert.equal(applyPages(SAVED, revertEntry(OVERVIEW_KEY, SAVED.get(OVERVIEW_KEY)!)).get(OVERVIEW_KEY)?.published, true);
+    });
+
+    test("#1895: a template starts from a layout — its placements and its starting filters, under its key's project and the title given, with no tags — in one inserting patch that reads nothing of the record", () => {
+        const key: Key = { project: "ops", page: "tpl-overview" };
+        const patch = newTemplate(key, "Overview layout", SAVED.get(OVERVIEW_KEY)!.draft);
+        if (patch.type !== "patch") assert.fail(`expected a patch by key, got ${patch.type}`);
+        assert.deepEqual([...patch.value.entries()].map(([k, op]) => [k, op.type]), [[key, "insert"]]);
+        assertEntry(applyPages(SAVED, patch).get(key), templateEntry(key, { title: "Overview layout", cells: EDITED.cells, filters: [NSW] }));
+        // The record's form is this one, over the page's draft it holds.
+        assert.ok(samePatch(patch, saveTemplate(SAVED, OVERVIEW_KEY, key, "Overview layout")));
+        // A template's copy starts from the template's layout the same way.
+        assertEntry(applyPages(PAGES, newTemplate(key, "KPIs copy", KPIS)).get(key), templateEntry(key, { title: "KPIs copy", cells: KPIS.cells, filters: [NSW] }));
+        // A name the project holds — a page's or a template's — is an insert that no longer applies: its commit is refused.
+        assert.throws(() => applyPages(PAGES, newTemplate(OVERVIEW_KEY, "Again", KPIS)), /ConflictError: Cannot insert key \(project="ops", page="overview"\) - key already exists/);
+        assert.throws(() => applyPages(PAGES, newTemplate(TEMPLATE_KEY, "Again", KPIS)), /ConflictError: Cannot insert key \(project="ops", page="tpl-kpis"\) - key already exists/);
+    });
+
+    test("#1895: a delete removes the entry as it was read — a page with its draft and its published version, or a template — in one patch of it alone", () => {
+        const page = deleteEntry(OVERVIEW_KEY, SAVED.get(OVERVIEW_KEY)!);
+        if (page.type !== "patch") assert.fail(`expected a patch by key, got ${page.type}`);
+        assert.deepEqual([...page.value.entries()].map(([k, op]) => [k, op.type]), [[OVERVIEW_KEY, "delete"]]);
+        assert.equal(applyPages(SAVED, page).size, 0);
+        // Among other entries it takes the one alone: it is a patch by key, never a replacement of the whole record.
+        const left = applyPages(PAGES, deleteEntry(TEMPLATE_KEY, PAGES.get(TEMPLATE_KEY)!));
+        assert.deepEqual([...left.keys()], [OVERVIEW_KEY], "the template alone is gone");
+        assertEntry(left.get(OVERVIEW_KEY), pageEntry(OVERVIEW_KEY, OVERVIEW, none, tagged("weekly")), "nothing else changed");
+    });
+
+    test("#1895: a delete drafted over an entry another write changed since no longer applies — a Save, a publish or another delete — and nothing is deleted", () => {
+        const read = PAGES.get(OVERVIEW_KEY)!;
+        const stale = deleteEntry(OVERVIEW_KEY, read);
+        assert.throws(() => applyPages(applyPages(PAGES, publishEntry(OVERVIEW_KEY, read)), stale), /Cannot/, "published since");
+        assert.throws(() => applyPages(SAVED, stale), /Cannot/, "saved and published since");
+        assert.throws(() => applyPages(applyPages(PAGES, stale), stale), /Cannot/, "deleted since");
+    });
+});
+
 describe("Studio.changes (#992, R5)", () => {
     test("an unchanged page has no changes", () => {
         assert.deepEqual(changes(OVERVIEW, OVERVIEW), []);
@@ -189,7 +253,7 @@ describe("Studio.changes (#992, R5)", () => {
             ...OVERVIEW,
             cells: [
                 ...OVERVIEW.cells,
-                { key: "c-board", row: "r4", span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "assignment_board") },
+                { key: "c-board", row: "r4", through: none, span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "assignment_board") },
             ],
         };
         assert.deepEqual(changes(OVERVIEW, after), [variant("added", { cell: "c-board", content: variant("component", "assignment_board"), detail: "row 4 · span 12" })]);
@@ -245,6 +309,28 @@ describe("Studio.changes (#992, R5)", () => {
             variant("removed", { cell: "c-bars", content: variant("component", "breakdown_bars"), detail: "row 2 · span 4" }),
         ]);
     });
+
+    test("#1868: a placement that reaches down the page reports reached (`rows 1 → 3`), and an added reaching placement names its rows", () => {
+        const [kpi, trend, bars, orders, spark, roster] = OVERVIEW.cells;
+        const spanning: Page = {
+            ...OVERVIEW,
+            cells: [{ ...kpi!, through: some("r3") }, trend!, bars!, orders!, spark!, roster!],
+        };
+        assert.deepEqual(changes(OVERVIEW, spanning), [
+            variant("reached", { cell: "c-kpi", content: variant("component", "kpi_rail"), detail: "rows 1 → 3" }),
+        ]);
+        assert.deepEqual(changes(spanning, OVERVIEW), [
+            variant("reached", { cell: "c-kpi", content: variant("component", "kpi_rail"), detail: "rows 3 → 1" }),
+        ]);
+        // A `through` naming its own row or an unknown row spans 1 row alone — no change.
+        assert.deepEqual(changes(OVERVIEW, { ...OVERVIEW, cells: [{ ...kpi!, through: some("r1") }, trend!, bars!, orders!, spark!, roster!] }), []);
+        assert.deepEqual(changes(OVERVIEW, { ...OVERVIEW, cells: [{ ...kpi!, through: some("gone") }, trend!, bars!, orders!, spark!, roster!] }), []);
+        // Added while reaching: detail carries ` · rows 3`; added without reaching omits it.
+        const added = changes({ title: "Overview", cells: [trend!, bars!, orders!, spark!, roster!], filters: [] }, spanning);
+        assert.deepEqual(added, [
+            variant("added", { cell: "c-kpi", content: variant("component", "kpi_rail"), detail: "row 1 · span 8 · rows 3" }),
+        ]);
+    });
 });
 
 describe("Studio.changes — a page's starting filters (#1673)", () => {
@@ -271,7 +357,7 @@ describe("Studio.changes — a placement's content (#1669)", () => {
     }));
     const at = (content: Page["cells"][number]["content"]): Page => ({
         title: "Board",
-        cells: [{ key: "c-1", row: "r1", span: 6n, height: none, align: variant("top", null), title: none, content }],
+        cells: [{ key: "c-1", row: "r1", through: none, span: 6n, height: none, align: variant("top", null), title: none, content }],
         filters: [],
     });
     const configured = (before: Page["cells"][number]["content"], after: Page["cells"][number]["content"]) => {

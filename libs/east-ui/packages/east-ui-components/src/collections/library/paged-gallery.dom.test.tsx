@@ -11,7 +11,9 @@
  * over ten thousand rows reads the pages its view needs and mounts a
  * screenful; a card the Library's own — its media, its name, its status, its
  * note, its facts and its foot, its press and its keys; and, with no row, its
- * host's words — a narrowing's with Clear filters.
+ * host's words — a narrowing's with Clear filters. A card its host gives
+ * buttons of its own (east-workspace#1891) is a group: its action a button,
+ * its host's buttons after it, each its own target.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
@@ -72,7 +74,7 @@ afterAll(() => {
     Object.defineProperty(HTMLElement.prototype, "offsetWidth", offsetWidth);
     HTMLElement.prototype.getBoundingClientRect = boundingBox;
 });
-beforeEach(() => { initializeStore(new UIStore()); width = 1000; opened.length = 0; });
+beforeEach(() => { initializeStore(new UIStore()); width = 1000; opened.length = 0; pressed.length = 0; });
 afterEach(() => { cleanup(); localStorage.clear(); });
 
 /** A gallery's row: a tree, by its name — felled, it can't be opened. */
@@ -105,6 +107,28 @@ const GALLERY: PagedLibraryGallery<Tree> = {
     extras: (tree) => (tree.felled === true ? { title: "Felled last winter", note: { text: "Felled last winter", tone: "warning" } } : undefined),
     clicks: (tree) => tree.felled !== true,
     onOpen: (key, tree) => { opened.push(key === tree.name ? key : `${key}, told ${tree.name}`); },
+};
+/** What a card's own buttons were pressed for, newest last. */
+const pressed: string[] = [];
+/**
+ * The same gallery, each card with buttons of its own: its action, Climb, named for its tree, and Prune and More at its
+ * foot's end — a felled tree's too, which takes no press.
+ */
+const WITH_BUTTONS: PagedLibraryGallery<Tree> = {
+    ...GALLERY,
+    item: (tree) => ({ ...card(tree), action: tree.felled === true ? none : some("Climb") }),
+    extras: (tree) => ({
+        ...(tree.felled === true ? { title: "Felled last winter", note: { text: "Felled last winter", tone: "warning" as const } } : {}),
+        actions: {
+            name: `Climb ${tree.name}`,
+            end: (
+                <>
+                    <button type="button" aria-label={`Prune ${tree.name}`} onClick={() => { pressed.push(`prune ${tree.name}`); }} />
+                    <button type="button" aria-label={`More for ${tree.name}`} onClick={() => { pressed.push(`more ${tree.name}`); }} />
+                </>
+            ),
+        },
+    }),
 };
 const view = (rows: LibraryPageSource<Tree>, props: Partial<Parameters<typeof PagedGallery<Tree>>[0]> = {}) => (
     <ChakraProvider value={system}><PagedGallery source={rows} id="trees" gallery={GALLERY} {...props} /></ChakraProvider>
@@ -230,5 +254,74 @@ describe("a paged gallery (east-workspace#1761)", () => {
         expect(said().textContent).toContain("No trees match the filters");
         within(said()).getByRole("button", { name: /Clear filters/ }).click();
         expect(onClear).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe("a gallery card with buttons of its own (east-workspace#1891)", () => {
+    /** The names of a card's buttons, in the order the keyboard reaches them. */
+    const buttons = (within_: HTMLElement) => within(within_).getAllByRole("button").map((button) => button.getAttribute("aria-label") ?? button.textContent);
+
+    test("it is a group named by its title, and no button itself: its action is a button named for its card, an arrow after its words, then its host's buttons — none inside another", async () => {
+        render(view(source(trees(3)), { gallery: WITH_BUTTONS }));
+        await waitFor(() => expect(lines().flat()).toHaveLength(3));
+        const first = drawn("tree-0");
+        expect([first.getAttribute("role"), first.getAttribute("aria-label"), first.hasAttribute("tabindex"), first.hasAttribute("data-actions")])
+            .toEqual(["group", "tree-0", false, true]);
+        const action = within(first).getByRole("button", { name: "Climb tree-0" });
+        expect([action.tagName, action.textContent, action.hasAttribute("data-library-primary"), action.querySelector("svg") !== null]).toEqual(["BUTTON", "Climb", true, true]);
+        // Tab reaches the action, then its host's buttons, in the foot's order.
+        expect(buttons(first)).toEqual(["Climb tree-0", "Prune tree-0", "More for tree-0"]);
+        expect(first.querySelector("button button, [role=button] button")).toBeNull();
+        // Its face is as any card's: the title, the meta line, the byline and the facts.
+        const part = (name: string) => first.querySelector(`[data-library-${name}]`)?.textContent;
+        expect([part("title"), part("sublabel"), part("byline")]).toEqual(["tree-0", "By the river", "planted long ago"]);
+    });
+
+    test("a press on its action tells its host the card's key and its row; a press, a pointer and a key on one of its host's buttons are that button's alone", async () => {
+        const heard: string[] = [];
+        render(
+            <div onKeyDown={(event) => { heard.push(`key ${event.key}`); }} onPointerDown={() => { heard.push("pointer"); }} onClick={() => { heard.push("click"); }}>
+                {view(source(trees(3)), { gallery: WITH_BUTTONS })}
+            </div>,
+        );
+        await waitFor(() => expect(lines().flat()).toHaveLength(3));
+        const first = drawn("tree-0");
+        fireEvent.click(within(first).getByRole("button", { name: "Climb tree-0" }));
+        expect([opened, pressed]).toEqual([["tree-0"], []]);
+        heard.length = 0;
+        const prune = within(first).getByRole("button", { name: "Prune tree-0" });
+        fireEvent.pointerDown(prune);
+        fireEvent.keyDown(prune, { key: "Enter" });
+        fireEvent.click(prune);
+        fireEvent.click(within(drawn("tree-1")).getByRole("button", { name: "More for tree-1" }));
+        expect([opened, pressed, heard]).toEqual([["tree-0"], ["prune tree-0", "more tree-1"], []]);
+        // The card itself takes no key: ⏎ and Space are its buttons'.
+        fireEvent.keyDown(first, { key: "Enter" });
+        fireEvent.keyDown(first, { key: " " });
+        expect(opened).toEqual(["tree-0"]);
+    });
+
+    test("a chord on its action is left as it came, for the builder the gallery is in: ⌘ ⏎ and Ctrl ⏎ make no press", async () => {
+        const heard: string[] = [];
+        render(<div onKeyDown={(event) => { heard.push(event.key); }}>{view(source(trees(2)), { gallery: WITH_BUTTONS })}</div>);
+        await waitFor(() => expect(lines().flat()).toHaveLength(2));
+        const action = within(drawn("tree-0")).getByRole("button", { name: "Climb tree-0" });
+        // The button's own click on ⏎ is not made, and the key goes on to the builder.
+        expect([fireEvent.keyDown(action, { key: "Enter", metaKey: true }), fireEvent.keyDown(action, { key: "Enter", ctrlKey: true })]).toEqual([false, false]);
+        expect([heard, opened]).toEqual([["Enter", "Enter"], []]);
+        // A plain ⏎ is the button's own.
+        expect(fireEvent.keyDown(action, { key: "Enter" })).toBe(true);
+    });
+
+    test("a card that takes no press has no action's button, and keeps its note, its glyph and its host's buttons", async () => {
+        render(view(source([{ name: "fir" }, { name: "elm", felled: true }]), { gallery: WITH_BUTTONS }));
+        await waitFor(() => expect(lines().flat()).toHaveLength(2));
+        const felled = drawn("elm");
+        expect([felled.getAttribute("role"), felled.hasAttribute("data-clickable"), felled.querySelector("[data-library-primary]")]).toEqual(["group", false, null]);
+        expect(felled.querySelector("[data-library-note]")!.textContent).toBe("Felled last winter");
+        expect(within(felled).getByRole("img", { name: "Felled" }).getAttribute("data-tone")).toBe("warning");
+        expect(buttons(felled)).toEqual(["Prune elm", "More for elm"]);
+        fireEvent.click(felled);
+        expect(opened).toEqual([]);
     });
 });

@@ -46,6 +46,15 @@
  * id asked once they land or cannot. The history shortcuts work anywhere in
  * the frame, the panes too.
  *
+ * A tile reaches down the grid (#1868) where `edit.through` names the field
+ * its reach is held in: its bottom edge dragged more than 16px past its row's
+ * bottom reaches the row whose bottom is nearest the pointer — the guide at
+ * that row's bottom, the rows it joins laid out again as one run while the
+ * pointer holds — and back in its row it is a height again; `{` and `}` take a
+ * row off its reach and add one, and a `rows` request sets it. The rows a
+ * reach joins are a run: one grid, its tiles at the places the pure layout
+ * gives them, each row the frame its tiles stand over, which a drag rests on.
+ *
  * A host's own sessions edited beside the tiles — a page's starting filters
  * (#1673) — join the canvas's under one history ({@link SnapGridJoined}): the
  * canvas's gestures and the host's are its steps, in the order they were made,
@@ -77,7 +86,7 @@
  */
 
 import {
-    Fragment, memo, useCallback, useEffect, useId, useMemo, useRef, useState,
+    Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState,
     type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent,
     type PointerEvent as ReactPointerEvent, type ReactNode,
 } from "react";
@@ -111,12 +120,14 @@ import { followPointer } from "../../pointer/follow-pointer.js";
 import { useSnapGridEditing, type SnapGridJoined } from "./use-snap-grid-editing.js";
 import { useSnapGridWords, type SnapGridWords } from "./messages.js";
 import {
-    MAX_HEIGHT, MAX_TILES, SNAP_GRID_COLUMNS, SNAP_GRID_STACKED_BELOW, heightAt, heldSpan, landingOf, neighbourOf, rowsOf, spanAt, startColumn,
-    type SnapGridDrop,
+    MAX_HEIGHT, NO_RUNS, REACH_PAST, SNAP_GRID_COLUMNS, SNAP_GRID_STACKED_BELOW, dragReach, fullRow, heightAt, heldReach, heldSpan, landingOf, layoutRows,
+    neighbourOf, reachAt, reachOf, rowsOf, spanAt, startColumn,
+    type SnapGridDrop, type SnapGridRowModel, type SnapGridTile,
 } from "./model.js";
 import type { SnapGridEditorCell, SnapGridEditorValue } from "./index.js";
 import { contentHeight } from "./natural.js";
-import { SnapGridGapCell, SnapGridRowCell, boxOf, clientGap, tilesIn, type Hover, type Resting, type SnapGridStyles } from "./editor-cells.js";
+import { wrappedLastLineStart, wrappedLines } from "./run.js";
+import { SnapGridGapCell, SnapGridRowCell, boxOf, clientGap, rowTilesOf, tilesIn, type Hover, type Resting, type SnapGridStyles } from "./editor-cells.js";
 import { SnapGridTileBox, type ResizeKind, type ResizePreview, type SnapGridTileAction } from "./editor-tile.js";
 import { useCanvasToolbar, type ViewState } from "./editor-toolbar.js";
 
@@ -208,6 +219,13 @@ export interface SnapGridEditorProps {
      * menu of what the tile shows (#1673). Omitted, the tile draws its own.
      */
     tileActions?: ((key: string) => readonly SnapGridTileAction[]) | undefined;
+    /**
+     * Whether the last row grows to fill leftover vertical room in the canvas
+     * viewport when the page is shorter than the viewport, keeping any pinned
+     * height as its least height and keeping the end zone in view below it.
+     * Defaults to `false`.
+     */
+    fillLastRow?: boolean | undefined;
 }
 
 /**
@@ -217,7 +235,7 @@ export interface SnapGridEditorProps {
  * @param props - The value, its storage key and any host toolbar items
  * @returns The canvas
  */
-export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, toolbarItems, toolbar, panes, renderContent, phone: phoneOptions, onEdit, head, joined, banners: hostBanners, tileActions }: SnapGridEditorProps) {
+export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, toolbarItems, toolbar, panes, renderContent, phone: phoneOptions, onEdit, head, joined, banners: hostBanners, tileActions, fillLastRow = false }: SnapGridEditorProps) {
     const words = useSnapGridWords();
     const m = words.m;
     const recipe = useSlotRecipe({ key: "snapGrid" });
@@ -227,7 +245,7 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
     const editing = useSnapGridEditing(value, storageKey, joined);
     const {
         session, subject, key: canvasKey, available, tiles, cells, marks, creates, heights, move, rowTo, align, add, resize, height, remove, field, duplicate, insert,
-        action: sessionAction,
+        reach, reaches, action: sessionAction,
     } = editing;
 
     // ── A phone's frame: the canvas's phone form, by itself at 560px and narrower ──
@@ -304,6 +322,15 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
         else tileEls.current.delete(key);
     }, []);
     const focusTile = useCallback((key: string) => tileEls.current.get(key)?.focus(), []);
+    // A tile whose reach the keys changed keeps the keyboard (#1868): joining a run, or leaving one, it is drawn again.
+    const refocus = useRef<string | undefined>(undefined);
+    useLayoutEffect(() => {
+        const key = refocus.current;
+        const el = key === undefined ? undefined : tileEls.current.get(key);
+        if (el === undefined) return;
+        refocus.current = undefined;
+        if (!el.contains(document.activeElement)) el.focus({ preventScroll: true });
+    });
 
     // ── The drag surface ─────────────────────────────────────────────────
     const layer = useDragLayerOptional();
@@ -314,15 +341,21 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
     const irVeto = useIRCanDrop(canDropFn);
     // Whether the canvas stands stacked, as a phone shows the page: this render's, for the drag layer's callbacks.
     const stackedRef = useRef(false);
-    // A row holding its most tiles takes no other: the ⊘ stage. Stacked, a row's columns are the wider layout's, and a
-    // drop lands only between rows. Then the host's word.
+    // A row with no room for another tile takes no other — its most tiles, or what reaches into it (#1868): the ⊘ stage.
+    // Stacked, a row's columns are the wider layout's, and a drop lands only between rows. Then the host's word.
     const veto = useCallback<DropVeto>((event) => {
         const into = event.type === "add" ? event.value.into : event.type === "move" ? event.value.to : undefined;
         if (stackedRef.current && into !== undefined && into.row !== "") return false;
         if (into !== undefined && into.row !== "") {
             const moving = event.type === "move" && event.value.from.event.type === "some" ? event.value.from.event.value : undefined;
-            const row = rowsRef.current.find((r) => r.key === into.row);
-            if (row !== undefined && !row.tiles.some((t) => t.key === moving) && row.tiles.length >= MAX_TILES) return false;
+            if (into.slot.startsWith("stack:")) {
+                const last = resting.current;
+                if (last === undefined || last.row !== into.row || last.slot !== into.slot || last.drop.kind !== "stack") return false;
+                if (landingOf(rowsRef.current, last.drop, moving).kind !== "place") return false;
+                return irVeto?.(event) ?? true;
+            }
+            const r = rowsRef.current.findIndex((row) => row.key === into.row);
+            if (r >= 0 && !rowsRef.current[r]!.tiles.some((t) => t.key === moving) && fullRow(rowsRef.current, r, moving)) return false;
         }
         return irVeto?.(event) ?? true;
     }, [irVeto]);
@@ -382,9 +415,51 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
         }
         if (drop.kind === "join") {
             el.setAttribute("data-snap-grid-drop", "join");
-            const beside = tilesIn(el);
+            const beside = rowTilesOf(el);
             if (drop.pos < beside.length) beside[drop.pos]!.setAttribute("data-snap-grid-insert", "before");
             else beside[beside.length - 1]?.setAttribute("data-snap-grid-insert", "after");
+            return;
+        }
+        if (drop.kind === "stack") {
+            el.setAttribute("data-snap-grid-drop", "stack");
+            const rowTiles = rowTilesOf(el);
+            const targetIdx = rowTiles.findIndex((t) => t.getAttribute("data-snap-grid-tile") === drop.target);
+            const targetEl = targetIdx >= 0 ? rowTiles[targetIdx] : undefined;
+            if (targetEl !== undefined) {
+                const rowRect = el.getBoundingClientRect();
+                const scale = el.offsetWidth > 0 && rowRect.width > 0 ? rowRect.width / el.offsetWidth : 1;
+                const gap = clientGap(el, { left: rowRect.left, top: rowRect.top, width: rowRect.width, height: rowRect.height });
+                const targetRect = targetEl.getBoundingClientRect();
+                const besideSet = new Set(drop.beside);
+                const leftPx = Math.max(0, targetRect.left - rowRect.left);
+                // Inside a run, a tile reaching from above on the right of `target` also holds those columns.
+                let rightLimit = rowRect.width;
+                if (el.hasAttribute("data-snap-grid-frame") && el.parentElement !== null) {
+                    for (const tile of tilesIn(el.parentElement)) {
+                        if (!tile.hasAttribute("data-snap-grid-reach")) continue;
+                        if ((tile.getAttribute("data-snap-grid-tile") ?? "") === moving) continue;
+                        const r = tile.getBoundingClientRect();
+                        if (r.bottom <= rowRect.top + 1 || r.top >= rowRect.bottom - 1) continue;
+                        if (r.left >= targetRect.right - 2) rightLimit = Math.min(rightLimit, r.left - rowRect.left - gap);
+                    }
+                }
+                // Span horizontally across `target` and any contiguous unstretched tiles to its right so the indicator
+                // matches the exact columns the new sub-row will occupy beside the spanning visual(s).
+                let rightPx = targetRect.right - rowRect.left;
+                let blockedRight = false;
+                for (let i = targetIdx + 1; i < rowTiles.length; i++) {
+                    const sibling = rowTiles[i]!;
+                    const key = sibling.getAttribute("data-snap-grid-tile") ?? "";
+                    if (key === moving) continue;
+                    const siblingRect = sibling.getBoundingClientRect();
+                    if (besideSet.has(key) || siblingRect.left - rowRect.left >= rightLimit - 2) { blockedRight = true; break; }
+                    rightPx = Math.max(rightPx, siblingRect.right - rowRect.left);
+                }
+                if (!blockedRight) rightPx = Math.max(rightPx, rightLimit);
+                el.style.setProperty("--snap-grid-stack-left", `${leftPx / scale}px`);
+                el.style.setProperty("--snap-grid-stack-width", `${Math.max(0, rightPx - leftPx) / scale}px`);
+                el.style.setProperty("--snap-grid-stack-top", `${Math.max(0, targetRect.bottom - rowRect.top) / scale}px`);
+            }
             return;
         }
         if (!el.hasAttribute("data-snap-grid-row")) {
@@ -400,7 +475,12 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
         const root = rowsEl.current;
         if (dragging || root === null) return;
         for (const t of root.querySelectorAll("[data-snap-grid-insert]")) t.removeAttribute("data-snap-grid-insert");
-        for (const t of root.querySelectorAll("[data-snap-grid-drop]")) t.removeAttribute("data-snap-grid-drop");
+        for (const t of root.querySelectorAll<HTMLElement>("[data-snap-grid-drop]")) {
+            t.removeAttribute("data-snap-grid-drop");
+            t.style.removeProperty("--snap-grid-stack-left");
+            t.style.removeProperty("--snap-grid-stack-width");
+            t.style.removeProperty("--snap-grid-stack-top");
+        }
     }, [dragging]);
 
     // ── The resize handles — the canvas's own, each resize its pointer's ──
@@ -423,28 +503,73 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
         const gap = clientGap(rowEl, rowBox);
         const left = tileEl.getBoundingClientRect().left;
         // A height is in layout px: the pointer's travel through the zoom.
-        const scaleY = frameEl.offsetHeight > 0 ? frameEl.getBoundingClientRect().height / frameEl.offsetHeight : 1;
+        const frameRectHeight = frameEl.getBoundingClientRect().height;
+        const scaleY = frameEl.offsetHeight > 0 && frameRectHeight > 0 ? frameRectHeight / frameEl.offsetHeight : 1;
         const h0 = frameEl.offsetHeight;
         // Its content's own height — where a height drag stops, and returns it to its content's. Read with its height let
         // go: the height it stands at would hold every shorter one off.
         const natural = contentHeight(frameEl);
-        const siblings = tilesIn(rowEl).filter((el) => el !== tileEl)
+        // The tiles beside it in its row — in a run, the run's tiles of its row that reach no further (#1868).
+        const peers = tileEl.hasAttribute("data-snap-grid-tile-row")
+            ? tilesIn(rowEl).filter((el) => el.getAttribute("data-snap-grid-tile-row") === tile.row && !el.hasAttribute("data-snap-grid-reach"))
+            : tilesIn(rowEl);
+        const siblings = peers.filter((el) => el !== tileEl)
             .map((el) => (el.firstElementChild instanceof HTMLElement ? el.firstElementChild.offsetHeight : 0));
         const y0 = e.clientY;
+        // Past its row's bottom, where the canvas edits a reach, the drag reaches the rows below (#1868).
+        const own = rowsRef.current.findIndex((r) => r.key === tile.row);
+        const reachedAtPress = (reachOf(tilesRef.current).get(key) ?? own) > own;
+        // Snapshot row geometry once on pointerdown so live preview layout shifts never oscillate the target row.
+        const snapRows = ((): { keys: string[]; bottoms: (number | undefined)[]; heights: (number | undefined)[] } => {
+            const keys = rowsRef.current.map((r) => r.key);
+            const bottoms: (number | undefined)[] = keys.map(() => undefined);
+            const heights: (number | undefined)[] = keys.map(() => undefined);
+            for (const el of rowsEl.current?.querySelectorAll<HTMLElement>("[data-snap-grid-row]") ?? []) {
+                const r = Number(el.getAttribute("data-snap-grid-row-index"));
+                if (!Number.isInteger(r) || r < 0 || r >= keys.length) continue;
+                bottoms[r] = el.getBoundingClientRect().bottom;
+                heights[r] = el.offsetHeight;
+            }
+            return { keys, bottoms, heights };
+        })();
         let last: ResizePreview | undefined;
         const at = (ev: PointerEvent): ResizePreview => {
             const next: ResizePreview = { key, row: tile.row };
             if (kind !== "height") next.span = heldSpan(tilesRef.current, key, spanAt(ev.clientX, left, rowBox.width, gap));
-            if (kind !== "span") {
-                const rest = heightAt(h0 + (ev.clientY - y0) / scaleY, natural, tile.minHeight, siblings);
-                next.height = rest.height;
-                next.guide = rest.guide;
+            if (kind === "span") return next;
+            if (reaches && own >= 0) {
+                const target = reachAt(snapRows.bottoms, own, ev.clientY, REACH_PAST * scaleY);
+                if (target !== undefined) {
+                    // Reaching: an already-reaching tile adjusts across every row with room (`heldReach`); a plain tile only
+                    // switches from height resize into reaching when the row below has free columns for its span (`dragReach`).
+                    const candidate = kind === "both" && next.span !== undefined
+                        ? tilesRef.current.map((t) => (t.key === key ? { ...t, span: next.span! } : t))
+                        : tilesRef.current;
+                    const held = (reachedAtPress ? heldReach : dragReach)(candidate, key, target);
+                    if (held > own) {
+                        next.through = snapRows.keys[held]!;
+                        if (kind === "both" && next.span !== undefined) {
+                            const withThrough = tilesRef.current.map((t) => (t.key === key ? { ...t, through: next.through ?? undefined } : t));
+                            next.span = heldSpan(withThrough, key, next.span);
+                        }
+                        next.guide = snapRows.heights[held];
+                        next.guideRow = snapRows.keys[held];
+                        return next;
+                    }
+                }
+                // Back in its row: a height again, and no reach.
+                if (reachedAtPress) next.through = null;
             }
+            if (!heights) return next;
+            const rest = heightAt(h0 + (ev.clientY - y0) / scaleY, natural, tile.minHeight, siblings);
+            next.height = rest.height;
+            next.guide = rest.guide;
             return next;
         };
         const onMove = (ev: PointerEvent) => {
             const next = at(ev);
-            if (last !== undefined && next.span === last.span && next.height === last.height && next.guide === last.guide) return;
+            if (last !== undefined && next.span === last.span && next.height === last.height && next.guide === last.guide
+                && next.through === last.through && next.guideRow === last.guideRow) return;
             last = next;
             setPreview(next);
         };
@@ -454,8 +579,12 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
             if (!commit || last === undefined) return;
             if (kind === "span") {
                 if (last.span !== undefined) resize(key, last.span);
-            } else {
+            } else if (last.through !== undefined) {
+                reach(key, last.through, kind === "both" ? last.span : undefined, last.through === null ? last.height ?? null : undefined);
+            } else if (heights) {
                 height(key, last.height ?? null, kind === "both" ? last.span : undefined);
+            } else if (kind === "both" && last.span !== undefined) {
+                resize(key, last.span);
             }
         };
         dropResize.current?.();
@@ -468,7 +597,7 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
             stop();
             finish(false);
         };
-    }, [resize, height]);
+    }, [resize, height, reach, reaches, heights]);
 
     // ── A change a pane asks for (#996, #1672) — one gesture, then written back ─
     useEffect(() => {
@@ -520,6 +649,14 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
                     }
                     break;
                 }
+                case "rows": {
+                    // How many rows it reaches, counting its own (#1868): past the last row, the last.
+                    const rows = rowsOf(tilesRef.current);
+                    const own = rows.findIndex((r) => r.key === tile.row);
+                    const last = Math.min(rows.length - 1, own + Math.max(1, Number(change.value)) - 1);
+                    reach(tile.key, last > own ? rows[last]!.key : null);
+                    break;
+                }
             }
         }
         try {
@@ -527,7 +664,7 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
         } catch (err) {
             console.error("[SnapGrid] ui state write failed:", err);
         }
-    }, [request, bound, resize, rowTo, height, align, field, duplicate, insert, announce, m]);
+    }, [request, bound, resize, rowTo, height, align, field, duplicate, insert, reach, announce, m]);
 
     // ── An Apply a screen asks for (#998) — the drafts applied, then answered ─
     const applyBind = value.apply.type === "some" ? value.apply.value : undefined;
@@ -632,7 +769,7 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
                 return;
             case "ArrowLeft": case "ArrowRight": case "ArrowUp": case "ArrowDown": {
                 const arrow = e.key === "ArrowLeft" ? "left" : e.key === "ArrowRight" ? "right" : e.key === "ArrowUp" ? "up" : "down";
-                const next = tile === undefined ? tiles[0]?.key : neighbourOf(rows, tile.key, arrow, stacked);
+                const next = tile === undefined ? tiles[0]?.key : neighbourOf(rows, tile.key, arrow, stacked, columnOf);
                 const to = next !== undefined ? tiles.find((x) => x.key === next) : undefined;
                 if (to === undefined) return;
                 e.preventDefault();
@@ -646,7 +783,23 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
                 if (tile === undefined || stacked) return;
                 e.preventDefault();
                 const span = heldSpan(tiles, tile.key, tile.span + (e.key === "]" ? 1 : -1));
+                if (e.key === "]" ? span <= tile.span : span >= tile.span) return;
                 if (resize(tile.key, span)) announce(m.announceSpan({ label: tile.label, span: words.number(span) }));
+                return;
+            }
+            case "{": case "}": {
+                // A row off its reach, or one more (#1868). Stacked, its reach is the wider layout's: the keys leave it.
+                if (tile === undefined || stacked || !reaches) return;
+                const own = rows.findIndex((r) => r.key === tile.row);
+                const end = reachOf(tiles).get(tile.key) ?? own;
+                const target = e.key === "}" ? end + 1 : end - 1;
+                if (target < own || target >= rows.length) return;
+                e.preventDefault();
+                const held = heldReach(tiles, tile.key, target);
+                if (!reach(tile.key, held > own ? rows[held]!.key : null)) return;
+                // Joining a run, or leaving one, it is drawn again: it keeps the keyboard.
+                refocus.current = tile.key;
+                announce(m.announceRows({ label: tile.label, n: held - own + 1, rows: words.number(held - own + 1) }));
                 return;
             }
             case "Delete": case "Backspace":
@@ -690,20 +843,6 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
     const openIssues = () => { setPhoneTab("issues"); issuesDock?.onCollapsedChange?.(false); };
     const history = historyToolbarItem({ session: subject, words, editing: false, onAction: action, onIssue, where, onOpenIssues: issuesDock === undefined ? undefined : openIssues });
 
-    // ── The ruler: the selected tile's columns ───────────────────────────
-    const guides = value.guides;
-    const on = useMemo(() => {
-        if (selected === null) return undefined;
-        for (const row of rows) {
-            const tile = row.tiles.find((t) => t.key === selected);
-            if (tile === undefined) continue;
-            const first = startColumn(row.tiles, selected);
-            const span = preview?.key === selected && preview.span !== undefined ? preview.span : tile.span;
-            return { first, last: first + span - 1 };
-        }
-        return undefined;
-    }, [selected, rows, preview]);
-
     // ── The design width and the zoom — the host's bound view, or the canvas's own ──
     const viewBind = value.view.type === "some" ? value.view.value : undefined;
     const readView = useCallback(() => (viewBind === undefined ? undefined : viewBind.read()), [viewBind]);
@@ -732,6 +871,51 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
     const stacked = widthPx !== undefined && widthPx < SNAP_GRID_STACKED_BELOW;
     stackedRef.current = stacked;
     const tabStop = selected ?? tiles[0]?.key;
+
+    // ── The rows a reach joins (#1868): runs, laid out again as a resize rests — stacked, none ──
+    const drawnTiles = useMemo(() => (preview === undefined || (preview.span === undefined && preview.through === undefined) ? tiles
+        : tiles.map((t) => (t.key !== preview.key ? t : {
+            ...t, span: preview.span ?? t.span, through: preview.through === undefined ? t.through : preview.through ?? undefined,
+        }))), [tiles, preview]);
+    const layout = useMemo(() => (stacked ? NO_RUNS : layoutRows(drawnTiles)), [stacked, drawnTiles]);
+    const placeOf = useCallback((key: string) => {
+        for (const run of layout.runs) {
+            const place = run.places.get(key);
+            if (place !== undefined) return place;
+        }
+        return undefined;
+    }, [layout]);
+    // A tile's first column: where its run draws it, else the spans before it in its row.
+    const columnOf = useCallback((row: SnapGridRowModel, key: string) => placeOf(key)?.column ?? startColumn(row.tiles, key), [placeOf]);
+    // How far each tile reaches, as drawn: the row number of the last, by key, for one that reaches past its own.
+    const lastRows = useMemo(() => {
+        const out = new Map<string, number>();
+        if (layout.runs.length === 0) return out;
+        const reach = reachOf(drawnTiles);
+        rows.forEach((row, r) => {
+            for (const t of row.tiles) {
+                const last = reach.get(t.key) ?? r;
+                if (last > r) out.set(t.key, last + 1);
+            }
+        });
+        return out;
+    }, [layout, rows, drawnTiles]);
+
+    // ── The ruler: the selected tile's columns ───────────────────────────
+    const guides = value.guides;
+    const on = useMemo(() => {
+        if (selected === null) return undefined;
+        for (const row of rows) {
+            const tile = row.tiles.find((t) => t.key === selected);
+            if (tile === undefined) continue;
+            const place = placeOf(selected);
+            if (place !== undefined) return { first: place.column, last: place.column + place.columns - 1 };
+            const first = startColumn(row.tiles, selected);
+            const span = preview?.key === selected && preview.span !== undefined ? preview.span : tile.span;
+            return { first, last: first + span - 1 };
+        }
+        return undefined;
+    }, [selected, rows, preview, placeOf]);
 
     // ── The toolbar: the host's start items, the canvas's own, the history item, the host's end items ──
     const items = useCanvasToolbar({ value, storageKey, words, styles, phone, view, setView, width, widthPx, zoom, savedAt, history, toolbar, toolbarItems });
@@ -783,6 +967,67 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
     // The host's own after its sessions'.
     const banners = <>{sessionBanners}{hostBanners}</>;
 
+    // Only grow the last row/run to fill leftover viewport height when a tile on its last line actually stretches;
+    // otherwise the last row hugs its tiles and the end zone takes the leftover drop room below.
+    const lastFills = useMemo(() => {
+        if (!fillLastRow || rows.length === 0) return false;
+        const lastIndex = rows.length - 1;
+        const at = layout.runOf[lastIndex];
+        if (at === undefined) {
+            const row = rows[lastIndex]!;
+            if (row.tiles.length === 0) return false;
+            if (stacked) return cellOf.get(row.tiles[row.tiles.length - 1]!.key)?.align.type === "stretch";
+            const spans = row.tiles.map((t) => (preview?.key === t.key && preview.span !== undefined ? preview.span : t.span));
+            const start = wrappedLastLineStart(spans);
+            return row.tiles.slice(start).some((t) => cellOf.get(t.key)?.align.type === "stretch");
+        }
+        const run = layout.runs[at]!;
+        return run.rows.some((r) => rows[r.index]!.tiles.some((t) => {
+            const place = run.places.get(t.key);
+            if (place === undefined || place.line + place.lines - 1 !== run.lines) return false;
+            return cellOf.get(t.key)?.align.type === "stretch";
+        }));
+    }, [fillLastRow, rows, layout, stacked, cellOf, preview]);
+
+    // A resize's guide, in the row it rests in: its own, or the row a reach rests on (#1868).
+    const guideIn = (rowKey: string): number | undefined => ((preview?.guideRow ?? preview?.row) === rowKey ? preview?.guide : undefined);
+    // A tile, in its row or at its place in a run (#1868).
+    const tileBox = (tile: SnapGridTile, row: SnapGridRowModel, i: number) => {
+        const place = placeOf(tile.key);
+        return (
+            <SnapGridTileBox
+                key={tile.key}
+                tile={tile}
+                cell={cellOf.get(tile.key)!}
+                surface={surface}
+                start={place?.column ?? startColumn(row.tiles, tile.key)}
+                rowNumber={i + 1}
+                styles={styles}
+                words={words}
+                storageKey={storageKey}
+                selected={tile.key === selected}
+                tabStop={tile.key === tabStop}
+                mark={marks.get(tile.key)}
+                conflict={session.conflicts.has(tile.id)}
+                movable={available && !stacked}
+                heights={heights}
+                stacked={stacked}
+                preview={preview?.key === tile.key ? preview : undefined}
+                onSelect={select}
+                onResizeStart={onResizeStart}
+                onRemove={onRemove}
+                onDuplicate={onDuplicate}
+                onEdit={onEdit}
+                actions={tile.key === selected ? tileActions?.(tile.key) : undefined}
+                register={register}
+                renderContent={renderContent}
+                place={place}
+                lastRow={lastRows.get(tile.key)}
+                reaching={reaches && !stacked}
+            />
+        );
+    };
+
     return (
         <Box
             ref={widthRef}
@@ -790,6 +1035,7 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
             data-snap-grid=""
             data-snap-grid-editor=""
             data-surface={surfaceTag}
+            data-fill-last-row={fillLastRow ? "" : undefined}
             height={parseCssSize(getSomeorUndefined(value.height))}
             maxHeight={parseCssSize(getSomeorUndefined(value.maxHeight))}
         >
@@ -801,7 +1047,7 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
                 {phone ? (
                     <SnapGridPhoneCanvas rows={rows} cellOf={cellOf} savedSpans={savedSpans} selected={selected} select={select} available={available} conflicted={conflicted}
                         words={words} storageKey={storageKey} renderContent={renderContent} register={register} options={phoneOptions} placing={placing} onPlacing={onPlacing}
-                        move={move} add={add} resize={resize} remove={onRemove} head={head} />
+                        move={move} add={add} resize={resize} remove={onRemove} head={head} fillLastRow={fillLastRow} />
                 ) : (
                 <Box css={styles.column} data-snap-grid-main="">
                     <Box css={styles.selectionBar} data-snap-grid-selection="">
@@ -822,7 +1068,7 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
                     </Box>
                     {/* What the host draws over the grid: outside the canvas's zoom, its keys and its clicks (#1673). */}
                     {head !== undefined && <Box css={styles.pageHead} data-snap-grid-head="">{head}</Box>}
-                    <Box css={styles.viewport} onKeyDown={onKeyDown} onPointerDown={onPointerDown} onClick={onClick}>
+                    <Box css={styles.viewport} data-fill-last-row={fillLastRow ? "" : undefined} onKeyDown={onKeyDown} onPointerDown={onPointerDown} onClick={onClick}>
                         <Box css={styles.canvas} style={canvasStyle} role="group" aria-label={m.canvasLabel()} data-snap-grid-canvas=""
                             data-stacked={stacked ? "" : undefined}>
                             {guides && !stacked && (
@@ -840,44 +1086,50 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
                                 </Box>
                             )}
                             <Box ref={rowsEl} css={styles.rows} data-snap-grid-rows="">
-                                {rows.map((row, i) => (
-                                    <Fragment key={row.key}>
-                                        <SnapGridGapCell index={i} first={i === 0} end={false} surface={surface} veto={veto} styles={styles} words={words} hover={hover} />
-                                        <SnapGridRowCell row={row} index={i} surface={surface} veto={veto} styles={styles} words={words}
-                                            resting={resting} hover={hover} guide={preview?.row === row.key ? preview.guide : undefined}>
-                                            {row.tiles.map((tile) => (
-                                                <SnapGridTileBox
-                                                    key={tile.key}
-                                                    tile={tile}
-                                                    cell={cellOf.get(tile.key)!}
-                                                    surface={surface}
-                                                    start={startColumn(row.tiles, tile.key)}
-                                                    rowNumber={i + 1}
-                                                    styles={styles}
-                                                    words={words}
-                                                    storageKey={storageKey}
-                                                    selected={tile.key === selected}
-                                                    tabStop={tile.key === tabStop}
-                                                    mark={marks.get(tile.key)}
-                                                    conflict={session.conflicts.has(tile.id)}
-                                                    movable={available && !stacked}
-                                                    heights={heights}
-                                                    stacked={stacked}
-                                                    preview={preview?.key === tile.key ? preview : undefined}
-                                                    onSelect={select}
-                                                    onResizeStart={onResizeStart}
-                                                    onRemove={onRemove}
-                                                    onDuplicate={onDuplicate}
-                                                    onEdit={onEdit}
-                                                    actions={tile.key === selected ? tileActions?.(tile.key) : undefined}
-                                                    register={register}
-                                                    renderContent={renderContent}
-                                                />
-                                            ))}
-                                        </SnapGridRowCell>
-                                    </Fragment>
-                                ))}
-                                <SnapGridGapCell index={rows.length} first={rows.length === 0} end surface={surface} veto={veto} styles={styles} words={words} hover={hover} />
+                                {rows.map((row, i) => {
+                                    const at = layout.runOf[i];
+                                    if (at === undefined) {
+                                        const fillLines = lastFills && i === rows.length - 1
+                                            ? (stacked ? row.tiles.length : wrappedLines(row.tiles.map((t) => (preview?.key === t.key && preview.span !== undefined ? preview.span : t.span))))
+                                            : undefined;
+                                        return (
+                                            <Fragment key={row.key}>
+                                                <SnapGridGapCell index={i} first={i === 0} end={false} surface={surface} veto={veto} styles={styles} words={words} hover={hover} />
+                                                <SnapGridRowCell row={row} index={i} surface={surface} veto={veto} styles={styles} words={words}
+                                                    resting={resting} hover={hover} reaches={reaches && !stacked} tilesRef={tilesRef} guide={guideIn(row.key)} fillLines={fillLines}>
+                                                    {row.tiles.map((tile) => tileBox(tile, row, i))}
+                                                </SnapGridRowCell>
+                                            </Fragment>
+                                        );
+                                    }
+                                    // A run (#1868), where its first row stands: each of its rows with a line of its own the
+                                    // frame its tiles stand over, the gap above it in the run's row gap; then its rows' tiles.
+                                    const run = layout.runs[at]!;
+                                    if (run.rows[0]!.index !== i) return null;
+                                    const framed = run.rows.filter((r) => r.lines > 0);
+                                    const lastRunMarks = lastFills && run.rows[run.rows.length - 1]!.index === rows.length - 1
+                                        ? { "data-snap-grid-last": "", "data-snap-grid-lines": run.lines }
+                                        : {};
+                                    return (
+                                        <Fragment key={`run:${row.key}`}>
+                                            <SnapGridGapCell index={i} first={i === 0} end={false} surface={surface} veto={veto} styles={styles} words={words} hover={hover} />
+                                            <Box css={styles.run} data-snap-grid-run={row.key} data-snap-grid-dragging={dragging ? "" : undefined} {...lastRunMarks}>
+                                                {framed.map((r, k) => (
+                                                    <SnapGridRowCell key={r.key} row={rows[r.index]!} index={r.index} surface={surface} veto={veto} styles={styles} words={words}
+                                                        resting={resting} hover={hover} reaches={reaches && !stacked} tilesRef={tilesRef} guide={guideIn(r.key)}
+                                                        run={{
+                                                            line: r.line, lines: r.lines,
+                                                            gap: k === 0 ? undefined : (
+                                                                <SnapGridGapCell index={r.index} first={false} end={false} inRun surface={surface} veto={veto} styles={styles} words={words} hover={hover} />
+                                                            ),
+                                                        }} />
+                                                ))}
+                                                {run.rows.flatMap((r) => rows[r.index]!.tiles.map((tile) => tileBox(tile, rows[r.index]!, r.index)))}
+                                            </Box>
+                                        </Fragment>
+                                    );
+                                })}
+                                <SnapGridGapCell index={rows.length} first={rows.length === 0} end fill={fillLastRow && !lastFills} surface={surface} veto={veto} styles={styles} words={words} hover={hover} />
                             </Box>
                         </Box>
                     </Box>

@@ -39,7 +39,7 @@ import { createPortal } from "react-dom";
 import { Box, Button as ChakraButton, chakra, useRecipe } from "@chakra-ui/react";
 import { ArrayType, StructType, none, some, type JqNode } from "@elaraai/east";
 import { EastChakraCheckbox, EastChakraTable, useFormatters } from "@elaraai/east-ui-components";
-import { useSlotStyles } from "@elaraai/east-ui-components/internal";
+import { randomUuid, useSlotStyles } from "@elaraai/east-ui-components/internal";
 import { ALERT_ROW_LIMIT, alertConditionOf, alertQuery, alertRowType, alertRowsStage, alertStart, printAlert, type AlertField } from "../query/visual/alert.js";
 import type { VisualAnswer } from "../query/visual/ask.js";
 import { useVisualAnswers, useVisualAsk, useVisualMinute, useVisualRoot, useVisualSource } from "../query/visual/answers.js";
@@ -75,7 +75,7 @@ export interface HeldAlert {
 
 /** A write's request id: fresh for every Save, so a retry of one resolves to its commit and no other. */
 function requestId(): string {
-    return globalThis.crypto.randomUUID();
+    return randomUuid();
 }
 
 /** Where an alert stands, as its row in the list says it: firing since, cleared, paused or watching. */

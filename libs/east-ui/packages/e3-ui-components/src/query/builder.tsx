@@ -50,6 +50,17 @@
  * ("Opened “Big orders”."); ⌘/Ctrl / opens the Datasets tab. The builder fills
  * its host and draws no border around itself.
  *
+ * The builder itself is {@link QueryBuilderView}, over what it holds of the
+ * saved queries (east-workspace#1896): the record whole, as the tag reads it;
+ * or — in a query library's frame ({@link QueryBuilderInPlace}, `query-frame.tsx`)
+ * — the open query's entry alone, read by key. There its toolbar leads with
+ * Back to library and View · Edit, its More holds the query's actions, a name
+ * another query holds is refused by the commit, its tags' suggestions are the
+ * rail's, its Library tab lists Recent alone, and no saved query is offered
+ * to start from: the saved queries are one Back away, and listing them would
+ * read the record whole. A reader's new query has nowhere to save: no Save…,
+ * and no Save in its history.
+ *
  * @packageDocumentation
  */
 
@@ -60,7 +71,7 @@ import { QueryBuilderComponent, QueryBuilderPayloadType, queryKeys } from "@elar
 import {
     BannerView, BuilderFrame, EmptyStateView, NARROW_FRAME, SessionBanners, historyShortcut, historyToolbarItem, implementUIComponent, sessionErrorText, typedInto, useContainerWidth, usePersistedState,
     useTrackedEvaluation,
-    type BuilderFrameDock, type EditIssue, type EditSession, type EditingWords,
+    type BuilderFrameDock, type EditIssue, type EditSession, type EditingWords, type HistoryAction, type ToolbarItem,
 } from "@elaraai/east-ui-components";
 import { LoadingLine, keptRead } from "@elaraai/east-ui-components/internal";
 import { useE3ConfigOptional } from "../platform/e3-config.js";
@@ -70,7 +81,7 @@ import {
     useQueryCall, useQueryCollection, useQueryPlanOptions, useQueryRoot, useQuerySourceStatus, useQuerySplitCall, useQuerySplitExplain, useQuerySummaries, useRecentQueries,
 } from "./hooks.js";
 import { downloadResult } from "./downloads.js";
-import type { SlotItem } from "./model/slots.js";
+import type { SavedOffer, SlotItem } from "./model/slots.js";
 import { describeQuery } from "./model/step-words.js";
 import type { QueryWords } from "./model/words.js";
 import type { Card } from "./model/cards.js";
@@ -93,6 +104,7 @@ import { queryToolbarItems, type QueryView } from "./toolbar.js";
 import { useQueryEditor, type SlotPopover } from "./use-query-editor.js";
 import { useQuerySession, type QuerySessionState } from "./use-query-session.js";
 import { useQueryEditingWords, useQueryWords } from "./words.js";
+import type { LibraryActions } from "../shared/library-frame.js";
 import { useOpen } from "../shared/open.js";
 import { shownView, shownViews } from "../shared/views.js";
 
@@ -111,6 +123,11 @@ const RESULT_VIEWS = ["table", "tree"] as const;
 
 /** How long "Saved" keeps the success ink after a save. */
 const SAVED_MS = 1800;
+
+/** No name is taken before the commit, in a library's frame: the builder holds no other query's name, and the commit refuses one another holds. */
+const NONE_TAKEN: ReadonlySet<string> = new Set();
+/** No saved query is offered to start from, in a library's frame. */
+const NO_OFFERS: SavedOffer[] = [];
 
 /** A tab of the pane. */
 export type QueryTab = "query" | "datasets" | "library";
@@ -218,14 +235,36 @@ export const EastChakraQueryBuilder = memo(function EastChakraQueryBuilder({ val
     );
 }, (prev, next) => payloadEquivalent(prev.value, next.value) && prev.storageKey === next.storageKey);
 
+/**
+ * A builder in a query library's frame (east-workspace#1897): the lead of its
+ * toolbar's row, the query's actions, and what stands in for the record it
+ * does not read whole.
+ */
+export interface QueryBuilderInPlace {
+    /** Back to library, and the rule after it: the first of the toolbar's row. */
+    readonly back: readonly ToolbarItem[];
+    /** View · Edit, after it; `undefined` where there is nothing to view — a query never saved, or a reader's. */
+    readonly viewEdit: ToolbarItem | undefined;
+    /** The query's actions, in the toolbar's More, which then always stands at the row's end; `undefined` for a query never saved, and for a reader. */
+    readonly actions: LibraryActions | undefined;
+    /** Whether it saves: a reader's new query has nowhere to save, so no Save… and no Save in its history. */
+    readonly saves: boolean;
+    /** The tags suggested as one is typed in the save popover: the rail's. */
+    readonly knownTags: readonly string[];
+    /** The saved queries this viewer's recent runs are of, read by key: what a recent run of a saved query opens. None of them is listed. */
+    readonly recent: SavedQueries;
+}
+
 /** Props of {@link QueryBuilderView}. */
-interface QueryBuilderViewProps {
+export interface QueryBuilderViewProps {
     /** The open query's session. */
     readonly session: QuerySessionState;
     /** The query's entries as the drafts stand. */
     readonly entries: readonly QueryEntry[];
-    /** The saved queries. */
+    /** The saved queries it holds: the record whole, or — in a library's frame — the open query's entry alone, read by key. */
     readonly record: SavedQueries;
+    /** In a query library's frame: its toolbar's lead, the query's actions, and what stands in for the record it does not read whole. */
+    readonly inPlace?: QueryBuilderInPlace | undefined;
     /** The root. */
     readonly root: QueryRoot;
     /** The open query. */
@@ -246,14 +285,29 @@ interface QueryBuilderViewProps {
     readonly resultViews: readonly ResultView[];
 }
 
-/** The builder over a query it can edit: the toolbar, the pane, the results and the status line. */
-function QueryBuilderView({ session: state, entries, record, root, open, writeOpen, arrival, words, storageKey, recentKey, views, resultViews }: QueryBuilderViewProps) {
+/**
+ * The builder over a query it can edit: the toolbar, the pane, the results
+ * and the status line — see the module docs.
+ *
+ * @param props - The open query's session, what the builder holds of the saved queries, the root, and — in a library's frame — its lead ({@link QueryBuilderViewProps})
+ * @returns The builder
+ */
+export function QueryBuilderView({ session: state, entries, record, inPlace, root, open, writeOpen, arrival, words, storageKey, recentKey, views, resultViews }: QueryBuilderViewProps) {
     const ps = usePartStyles(words);
     const { styles } = ps;
     const seg = useSlotRecipe({ key: "seg" })() as Styles;
     const editingWords = useQueryEditingWords();
     const m = words.messages;
-    const { session, sourceId, onAction, naming, setNaming, base } = state;
+    const { session, sourceId, naming, setNaming, base, commitNew } = state;
+    // Whether it holds the record whole — the tag's — or, in a library's frame, the open query's entry alone.
+    const whole = inPlace === undefined;
+    const saves = inPlace?.saves !== false;
+    // A reader's new query has nowhere to save: its history's Save — the shortcut's too — does nothing.
+    const sessionAction = state.onAction;
+    const onAction = useCallback((action: HistoryAction) => {
+        if (action === "apply" && !saves) return;
+        sessionAction(action);
+    }, [sessionAction, saves]);
     const workspace = useE3ConfigOptional()?.workspace;
     const [element, setElement] = useState<HTMLDivElement | null>(null);
     const bounds = useCallback(() => element, [element]);
@@ -295,6 +349,7 @@ function QueryBuilderView({ session: state, entries, record, root, open, writeOp
     // run sends the counting program, which is not the query — its name and what it read. A run holds no tags: they
     // are a saved query's, given as it is saved.
     const { recent, remember } = useRecentQueries(recentKey);
+    const wasSaved = base?.saved !== undefined;
     const onRan = useCallback((result: QueryResult, plan: RunPlan) => {
         const own = checkJq(plan.canonical, root.type, { root: true }).program;
         if (own === null) return;
@@ -302,15 +357,17 @@ function QueryBuilderView({ session: state, entries, record, root, open, writeOp
         remember({
             name: plan.name, description: plan.description, tags: noTags(), program: own,
             root: read, sources: queryEast().sources(read), saved_at: new Date(),
-        });
-    }, [remember, root]);
+            // A run of a saved query is forgotten with it, when it is deleted.
+        }, wasSaved);
+    }, [remember, root, wasSaved]);
     const { state: lastRunState, run: start } = useQueryRun(root, seams, onRan);
     // A query never run has nothing to read on a phone, whatever the query before it gave (QP15, 5b).
     const ranQuery = useRef<string | undefined>(undefined);
     const neverRun = phone && ranQuery.current !== sourceId;
     const run = useMemo((): typeof lastRunState => (neverRun ? { status: "idle" } : lastRunState), [neverRun, lastRunState]);
     const summaries = useQuerySummaries(root, call);
-    const saved = useMemo(() => savedOffers(record, root), [record, root]);
+    // The saved queries offered to start from: the record's, where the builder holds it whole.
+    const saved = useMemo(() => (whole ? savedOffers(record, root) : NO_OFFERS), [whole, record, root]);
     const onOpenSaved = useCallback((name: string) => writeOpen(variant("saved", name)), [writeOpen]);
 
     // ── Opening and starting queries from the Datasets and Library tabs (#939) ──
@@ -459,21 +516,47 @@ function QueryBuilderView({ session: state, entries, record, root, open, writeOp
     }, [onAction, setPane]);
 
     // ── Saving ──────────────────────────────────────────────────────────
-    const taken = useMemo(() => {
+    // The names the other saved queries hold: the record's, where the builder holds it whole. In a library's frame it
+    // holds no other query's name, and the commit refuses one another holds, in the same words.
+    const taken = useMemo((): ReadonlySet<string> => {
+        if (!whole) return NONE_TAKEN;
         const names = new Set<string>();
         for (const name of record.keys()) {
             if (base?.saved === undefined || !nameEqual(name, base.saved.name)) names.add(name);
         }
         return names;
-    }, [record, base]);
+    }, [whole, record, base]);
     const generated = useMemo(() => (editor.checked === undefined ? "" : describeQuery(editor.query, editor.checked, words)),
         [editor.query, editor.checked, words]);
-    // The tags the saved queries hold, in East's order: what the save popover suggests as a tag is typed.
+    // The tags the saved queries hold, in East's order: what the save popover suggests as a tag is typed. In a library's
+    // frame, the rail's.
+    const railTags = inPlace?.knownTags;
     const knownTags = useMemo(() => {
+        if (railTags !== undefined) return railTags;
         const known = new SortedSet<string>([], nameCompare);
         for (const query of record.values()) for (const tag of query.tags) known.add(tag);
         return [...known];
-    }, [record]);
+    }, [railTags, record]);
+    // ── The save state: Saved for a moment after a save, then quiet ─────
+    const [fresh, setFresh] = useState(false);
+    const [savedAt, setSavedAt] = useState<Date | undefined>(undefined);
+    const freshTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+    const markSaved = useCallback(() => {
+        setFresh(true);
+        setSavedAt(new Date());
+        clearTimeout(freshTimer.current);
+        freshTimer.current = setTimeout(() => setFresh(false), SAVED_MS);
+    }, []);
+    useEffect(() => () => clearTimeout(freshTimer.current), []);
+    useEffect(() => {
+        let was = session.status;
+        const unsubscribe = session.subscribe(() => {
+            if (was === "reconciling" && session.status === "idle") markSaved();
+            was = session.status;
+        });
+        return unsubscribe;
+    }, [session, markSaved]);
+
     const { current, gesture } = state;
     const onSave = useCallback(async (name: string, description: option<string>, tags: SavedQuery["tags"]): Promise<string | undefined> => {
         // The jq as typed first, then the name, the description and the tags: one gesture each, on the drafts as they stand.
@@ -482,15 +565,25 @@ function QueryBuilderView({ session: state, entries, record, root, open, writeOp
         if (now === undefined) return undefined;
         const { header, query } = entriesQuery(now);
         // The tags as a save keeps them, so the query holds what its record will.
-        gesture(queryEntries({ ...header, name, description, tags: queryEast().tags(tags) }, query.steps), "typed", m.nameGesture());
-        // Nothing to save closes the popover; drafts that cannot be saved say why, and keep it open.
-        if (session.pending > 0 && !session.canApply) return refusalOf(session, editingWords);
+        const next = queryEntries({ ...header, name, description, tags: queryEast().tags(tags) }, query.steps);
+        gesture(next, "typed", m.nameGesture());
+        // Nothing changed on an already-saved query closes the popover; a new query never saved yet still commits
+        // as it stands (e.g. saved under its default untitled name with no edits yet).
+        if (session.pending === 0) {
+            if (base?.saved !== undefined) return undefined;
+            if (session.readiness.type !== "ready" || session.locked) return refusalOf(session, editingWords);
+            const why = await commitNew(next);
+            if (why === undefined) markSaved();
+            return why;
+        }
+        // Drafts that cannot be saved say why, and keep it open.
+        if (!session.canApply) return refusalOf(session, editingWords);
         await session.apply();
         switch (session.status) {
             case "rejected": case "conflict": case "unknown": return refusalOf(session, editingWords);
             default: return undefined;
         }
-    }, [leaveJq, current, gesture, session, editingWords, m]);
+    }, [leaveJq, current, gesture, session, base, commitNew, markSaved, editingWords, m]);
     const trigger = useMemo(() => <Button size="sm" variant="outline" data-query-save-open="">{m.saveAs()}</Button>, [m]);
     const phoneTrigger = useMemo(() => <Button size="md" variant="outline" css={styles.phoneSave} data-query-save-open="">{m.saveAs()}</Button>, [m, styles]);
     const savePopover = (
@@ -502,41 +595,24 @@ function QueryBuilderView({ session: state, entries, record, root, open, writeOp
         <QuerySavePopover open={naming} onOpenChange={setNaming} anchor={anchor} tags={editor.header.tags} knownTags={knownTags}
             name={editor.header.name} taken={taken} description={editor.header.description} generated={generated} onSave={onSave} />
     );
-
-    // ── The save state: Saved for a moment after a save, then quiet ─────
-    const [fresh, setFresh] = useState(false);
-    const [savedAt, setSavedAt] = useState<Date | undefined>(undefined);
-    useEffect(() => {
-        let was = session.status;
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const unsubscribe = session.subscribe(() => {
-            if (was === "reconciling" && session.status === "idle") {
-                setFresh(true);
-                setSavedAt(new Date());
-                clearTimeout(timer);
-                timer = setTimeout(() => setFresh(false), SAVED_MS);
-            }
-            was = session.status;
-        });
-        return () => {
-            unsubscribe();
-            clearTimeout(timer);
-        };
-    }, [session]);
     const saveState: QuerySaveLine["state"] = base?.saved === undefined ? "new" : session.pending > 0 ? "unsaved" : "saved";
     const save: QuerySaveLine = { state: saveState, fresh: fresh && saveState === "saved", word: m.saveState({ state: saveState }) };
 
     // ── The layout: the builder frame (#1125) ───────────────────────────
-    const history = historyToolbarItem({ session, words: editingWords, editing: false, onIssue, onAction });
-    const toolbar = phone ? phoneQueryToolbar({
+    const history = historyToolbarItem({ session, words: editingWords, editing: false, onIssue, onAction, saves });
+    // In a library's frame the row leads with Back to library and View · Edit — a phone's too.
+    const lead = useMemo((): readonly ToolbarItem[] => (inPlace === undefined ? [] : [...inPlace.back, ...(inPlace.viewEdit === undefined ? [] : [inPlace.viewEdit])]), [inPlace]);
+    const toolbar = phone ? [...lead, ...phoneQueryToolbar({
         history, state: run, view: phoneView, keptCount: lastCount.current, onView, views: resultViews, onDownload, onRun, name: editor.header.name, width, words,
-    }) : queryToolbarItems({
+    })] : queryToolbarItems({
+        lead,
         history,
         copyText: () => editor.program,
-        save: savePopover,
+        save: saves ? savePopover : undefined,
         saveFrom,
         onSaveAs: () => setNaming(true),
         saving: naming,
+        actions: inPlace?.actions,
         running: run.status === "running",
         onRun,
         words,
@@ -555,7 +631,7 @@ function QueryBuilderView({ session: state, entries, record, root, open, writeOp
             ? phone
                 ? <QueryPhoneView editor={editor} ps={ps} workspace={workspace} focus={focus?.entry} elsewhere={openedNotice} save={save}
                     description={editor.header.description.type === "some" ? editor.header.description.value : generated} running={run.status === "running"} onRun={onRunFromView} drafted={session.pending > 0} onOpenLibrary={() => setTab("library")}
-                    saveButton={<QuerySavePopover phone pending={session.pending} open={naming} onOpenChange={setNaming} trigger={phoneTrigger}
+                    saveButton={!saves ? undefined : <QuerySavePopover phone pending={session.pending} open={naming} onOpenChange={setNaming} trigger={phoneTrigger}
                         tags={editor.header.tags} knownTags={knownTags}
                         name={editor.header.name} taken={taken} description={editor.header.description} generated={generated} onSave={onSave} />} />
                 : <QueryTabPanel editor={editor} ps={ps} workspace={workspace} focus={focus?.entry} />
@@ -564,7 +640,9 @@ function QueryBuilderView({ session: state, entries, record, root, open, writeOp
                     {key === "datasets"
                         // Each tab's library has an id of its own, under the builder's keys.
                         ? <DatasetsTab root={root} reads={reads} onStart={onStart} id={`${recentKey}.datasets`} words={words} storageKey={`${storageKey}.datasets`} />
-                        : <LibraryTab record={record} recent={recent} root={root} open={open} onOpenSaved={onOpenFromLibrary} onOpenRun={onOpenRun}
+                        // In a library's frame it lists Recent alone: the saved queries are one Back away.
+                        : <LibraryTab record={inPlace === undefined ? record : inPlace.recent} listSaved={whole} recent={recent} root={root} open={open}
+                            onOpenSaved={onOpenFromLibrary} onOpenRun={onOpenRun}
                             id={`${recentKey}.library`} ps={ps} storageKey={`${storageKey}.library`} phoneWidth={phone ? width : undefined} />}
                     {phone && <Box css={styles.phoneTabHint} data-query-tab-hint="">{key === "datasets" ? m.tapDataset() : m.tapQuery()}</Box>}
                 </Box>
@@ -580,7 +658,7 @@ function QueryBuilderView({ session: state, entries, record, root, open, writeOp
         phoneTabs: [
             { key: "query", label: m.tab({ tab: "query" }), icon: "diagram-project", detail: editor.query.steps.length === 0 ? undefined : words.formatters.number(editor.query.steps.length) },
             { key: "datasets", label: m.tab({ tab: "datasets" }), icon: "database", detail: words.formatters.number(root.entries.length) },
-            { key: "library", label: m.tab({ tab: "library" }), icon: "layer-group", detail: words.formatters.number(record.size + recent.length) },
+            { key: "library", label: m.tab({ tab: "library" }), icon: "layer-group", detail: words.formatters.number((whole ? record.size : 0) + recent.length) },
         ],
         label: m.pane(),
         icon: "diagram-project",

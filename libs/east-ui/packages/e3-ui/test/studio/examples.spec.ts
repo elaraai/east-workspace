@@ -9,7 +9,7 @@ import * as component from "./component.examples.js";
 import * as page from "./page.examples.js";
 import * as studio from "./studio.examples.js";
 
-describeEast("Studio examples (#991–#1000, #1669, #1671, #1672, #1674)", (test) => {
+describeEast("Studio examples (#991–#1000, #1669, #1671, #1672, #1674, #1873, #1874, #1879, #1890)", (test) => {
     Assert.examples(test, {
         studioAlertsPage: alerts.studioAlertsPage,
         studioAlertsBuilder: alerts.studioAlertsBuilder,
@@ -18,11 +18,18 @@ describeEast("Studio examples (#991–#1000, #1669, #1671, #1672, #1674)", (test
         studioBuilder: studio.studioBuilder,
         studioBuilderMobile: studio.studioBuilderMobile,
         studioLibrary: studio.studioLibrary,
+        studioLibraryInPlace: studio.studioLibraryInPlace,
+        studioLibraryReaders: studio.studioLibraryReaders,
         studioOpsConsole: studio.studioOpsConsole,
         studioConflicts: studio.studioConflicts,
         studioContent: studio.studioContent,
         studioVisuals: studio.studioVisuals,
         studioChartOptions: studio.studioChartOptions,
         studioClicks: studio.studioClicks,
+        studioOrderStatusPage: studio.studioOrderStatusPage,
+        studioDeck: studio.studioDeck,
+        studioDeckBuilder: studio.studioDeckBuilder,
+        studioComboSeries: studio.studioComboSeries,
+        studioSupportDesk: studio.studioSupportDesk,
     });
 }, { platformFns: TestImpl });

@@ -86,10 +86,14 @@ export type SnapGridVariantLiteral = "tiles" | "wireframe";
  *   it shows, edited (#1672): never a field `edit` names, which is its identity
  *   or its place, and the other cases'; a `duplicate`: a copy of its entry
  *   under a fresh key, after it in its row while the row has room for it at its
- *   span — else in a new row after its row — and selected (#1672); or an `add`:
+ *   span — else in a new row after its row — and selected (#1672); an `add`:
  *   an entry the host built, encoded at the entries' type, placed in a new row
  *   after the tile's row and selected — its identity a fresh key made from the
- *   one it holds, its row the new row's, both the canvas's to set (#1673)
+ *   one it holds, its row the new row's, both the canvas's to set (#1673); or
+ *   its `rows`, counting its own from 1 — how far down the grid it reaches
+ *   (#1868): `1` its own row alone, a count past the last row the last, held
+ *   to the rows that leave it room beside it, and written to the field
+ *   `edit.through` names as the key of the last row it reaches
  */
 export const SnapGridRequestType = StructType({
     key: StringType,
@@ -101,6 +105,7 @@ export const SnapGridRequestType = StructType({
         field: StructType({ name: StringType, value: BlobType }),
         duplicate: NullType,
         add: BlobType,
+        rows: IntegerType,
     }),
 });
 
@@ -288,6 +293,7 @@ export type SnapGridPlaceType = typeof SnapGridPlaceType;
  * @property span - The Integer field holding the span
  * @property height - The `Option<Integer>` field holding the height, when a height is edited
  * @property align - The `SnapGrid.Types.Align` field an align request writes, when one is taken (#996)
+ * @property through - The `Option<String>` field holding the key of the last row a tile reaches, when a reach is edited (#1868)
  */
 export const SnapGridEditFieldsType = StructType({
     key:    StringType,
@@ -295,6 +301,7 @@ export const SnapGridEditFieldsType = StructType({
     span:   StringType,
     height: OptionType(StringType),
     align:  OptionType(StringType),
+    through: OptionType(StringType),
 });
 
 /**
@@ -312,7 +319,10 @@ export const SnapGridReadyEntryType = StructType({ id: StringType, entry: BlobTy
  *
  * @remarks
  * Rows order by their first appearance among the cells, and the cells of a
- * row by their order in the SnapGrid's `data`.
+ * row by their order in the SnapGrid's `data`. A cell whose `through` names a
+ * row after its own reaches down the grid to that row (#1868): it runs from
+ * its row's top to that row's bottom, and the cells of the rows it reaches
+ * take the columns it leaves them.
  *
  * @typeParam C - The content's type
  * @param content - The content's type — the recursion node in the inline arm, `UIComponentType` in `SnapGrid.Types.Cell`
@@ -320,8 +330,9 @@ export const SnapGridReadyEntryType = StructType({ id: StringType, entry: BlobTy
  *
  * @property key - The cell's identity
  * @property row - The key of the row it sits in
+ * @property through - The key of the last row it reaches down the grid (#1868); `none`, or a key that names no row after its own, keeps it to its own row
  * @property span - Its width, in columns of 12
- * @property height - Its height in px — the least it takes where it stretches (`align`), which is as tall as its row; `none` is its content's height
+ * @property height - Its height in px — the least it takes where it stretches (`align`), which is as tall as its row; `none` is its content's height. While it reaches down the grid it is as tall as the rows it reaches, and its height and `align` apply where it does not: under a medium container
  * @property minHeight - The least height a height drag leaves it, in px; `none` stops it at its content's height
  * @property align - Where it sits in a taller row
  * @property frame - Drawn in a tile frame, or bare
@@ -334,6 +345,7 @@ export function SnapGridCellOf<const C>(content: C) {
     return StructType({
         key:       StringType,
         row:       StringType,
+        through:   OptionType(StringType),
         span:      IntegerType,
         height:    OptionType(IntegerType),
         minHeight: OptionType(IntegerType),

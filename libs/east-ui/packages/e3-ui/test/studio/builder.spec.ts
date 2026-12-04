@@ -6,10 +6,9 @@
 /**
  * `<Studio.Builder>` (#1000): an interface the browser draws — the
  * `StudioBuilder` carrier, holding the pages record bound for its patch, the
- * listed components, the project, the page it shows and who to tell of
- * another (#1668), and the publish preview's words — and its surface's
- * manifest (R4), which holds the record it writes and what its components
- * read.
+ * listed components, the project, and the page it shows and who to tell of
+ * another (#1668) — and its surface's manifest (R4), which holds the record it
+ * writes and what its components read.
  */
 
 import { describe, test } from "node:test";
@@ -17,7 +16,7 @@ import assert from "node:assert/strict";
 
 import {
     ArrayType, East, FloatType, NullType, OptionType, PatchType, StringType, decodeBeast2For, equalFor, none,
-    some, variant, type ValueTypeOf,
+    variant, type ValueTypeOf,
 } from "@elaraai/east";
 import e3 from "@elaraai/e3";
 import { RecordCommitInfoType, TreePathType } from "@elaraai/e3-types";
@@ -77,7 +76,7 @@ describe("<Studio.Builder> (#1000)", () => {
         ]);
     });
 
-    test("it is an interface the browser draws — the StudioBuilder carrier, holding the bound record, the components, the project and the preview's words; a word not given is none", () => {
+    test("it is an interface the browser draws — the StudioBuilder carrier, holding the bound record, the components, and the project; optional fields not given are none", () => {
         const value = East.compile(East.function([], UIComponentType, ($) => {
             const components = $.let([revenueTrend, kpiRail]);
             const record = $.let({
@@ -88,14 +87,12 @@ describe("<Studio.Builder> (#1000)", () => {
                         (_$2) => variant("committed", { commitHash: "c", stateHash: "s" })),
                 },
             }, StudioPagesHandleType);
-            return Studio.Builder({ pages: record, components, project: "ops", env: "Staging" });
+            return Studio.Builder({ pages: record, components, project: "ops" });
         }), [])();
         if (value.type !== "Extension") assert.fail(`expected the StudioBuilder carrier, got ${value.type}`);
         assert.equal(value.value.kind, "StudioBuilder");
         const payload = decodeBeast2For(StudioBuilderPayloadType)(value.value.payload);
-        assert.deepEqual(
-            [payload.project, payload.env, payload.audience, payload.rollout, payload.id],
-            ["ops", some("Staging"), none, none, none]);
+        assert.deepEqual([payload.project, payload.id], ["ops", none]);
         assert.deepEqual(payload.components.map((component) => component.key), ["revenue_trend", "kpi_rail"]);
         assert.ok(equalFor(StudioPagesType)(payload.pages.read(), PAGES), "the record it reads is the bound record's");
         // Given no page and no one to tell, it holds its own open page.

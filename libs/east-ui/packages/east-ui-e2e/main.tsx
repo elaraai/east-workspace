@@ -56,7 +56,7 @@ function Harness() {
     }, []);
     const workspace = chosen ?? workspaces?.[0];
     return (
-        <Box height="100vh" display="flex" flexDirection="column" bg="bg.surface">
+        <Box height="100dvh" display="flex" flexDirection="column" bg="bg.surface">
             <HStack height="48px" flex="none" paddingInline="4" gap="5" borderBottomWidth="1px" borderColor="border.subtle">
                 <Text fontWeight="semibold">{TASK}</Text>
                 {workspaces?.map((name) => (

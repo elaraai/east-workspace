@@ -21,7 +21,8 @@
  *   component the canvas has selected is placed, `ON CANVAS · ×N`; a click on
  *   a component's card selects its first placement.
  * - **Pages.** The project's pages in key order, each with its status, and a
- *   status dot. The open page is placed; a click opens a page.
+ *   status dot. The open page is placed; a click opens a page. A builder in a
+ *   page library's frame lists none (`pagesTab: false`).
  * - **Collapsed**, the pane is a rail: the expand control, its icon, the
  *   number of components and its name.
  *
@@ -121,6 +122,8 @@ export interface StudioPaletteProps {
     cards: ReadonlyMap<string, PaletteCard>;
     /** The project's pages, in key order. */
     pages: readonly PalettePage[];
+    /** Whether it lists them, in a Pages tab: a builder in a page library's frame lists none (east-workspace#1893) — the library is one Back away. Listed unless `false`. */
+    pagesTab?: boolean | undefined;
     /** The open page's name in the project. */
     open: string;
     /** The ids of the palette's libraries — the components library's, which the canvas takes cards from, and the pages'. */
@@ -143,7 +146,7 @@ export interface StudioPaletteProps {
  * @returns The palette's pane: the Components and Pages tabs, 264px wide
  */
 export function useStudioPalette({
-    visuals, components, cards, pages, open, ids, onSelect, onOpen, storageKey, phone,
+    visuals, components, cards, pages, pagesTab = true, open, ids, onSelect, onOpen, storageKey, phone,
 }: StudioPaletteProps): BuilderFrameDock {
     const m = useStudioMessages();
     const styles = useSlotStyles("studioPhone");
@@ -279,11 +282,11 @@ export function useStudioPalette({
                 body: phone === undefined ? <EastChakraLibrary value={componentsLibrary} storageKey={`${storageKey}.palette.components`} />
                     : <Box css={styles.paneBody} data-library-phone="studio"><Box css={styles.intro} data-studio-intro="">{m.phoneComponentsIntro()}</Box><EastChakraLibrary value={componentsLibrary} storageKey={`${storageKey}.palette.components`} /></Box>,
             },
-            {
+            ...(pagesTab ? [{
                 key: "pages", label: m.pages(), count: phone === undefined ? undefined : words.number(pages.length),
                 body: phone === undefined ? <EastChakraLibrary value={pagesLibrary} storageKey={`${storageKey}.palette.pages`} />
                     : <Box css={styles.paneBody} data-library-phone="studio"><Box css={styles.intro} data-studio-intro="">{m.phonePagesIntro()}</Box><EastChakraLibrary value={pagesLibrary} storageKey={`${storageKey}.palette.pages`} /></Box>,
-            },
+            }] : []),
         ],
-    }), [m, words, offered, pages.length, componentsLibrary, pagesLibrary, storageKey, phone, styles]);
+    }), [m, words, offered, pages.length, pagesTab, componentsLibrary, pagesLibrary, storageKey, phone, styles]);
 }

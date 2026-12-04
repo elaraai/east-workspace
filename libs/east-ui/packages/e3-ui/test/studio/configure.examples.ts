@@ -135,15 +135,15 @@ export const studioMostUsedSource = example({
         }, Studio.Types.Value);
         const cells = $.const([
             {
-                key: "c-assets", row: "r1", span: 3n, height: none, align: variant("top", null), title: none,
+                key: "c-assets", row: "r1", through: none, span: 3n, height: none, align: variant("top", null), title: none,
                 content: variant("visual", { source: "assets", where: none, view: variant("kpi", { value: count, compare: none, trend: none }), click: variant("filter", null), follow: none }),
             },
             {
-                key: "c-orders", row: "r1", span: 3n, height: none, align: variant("top", null), title: none,
+                key: "c-orders", row: "r1", through: none, span: 3n, height: none, align: variant("top", null), title: none,
                 content: variant("visual", { source: "orders", where: none, view: variant("kpi", { value: count, compare: none, trend: none }), click: variant("filter", null), follow: none }),
             },
             {
-                key: "c-assets-2", row: "r1", span: 3n, height: none, align: variant("top", null), title: none,
+                key: "c-assets-2", row: "r1", through: none, span: 3n, height: none, align: variant("top", null), title: none,
                 content: variant("visual", { source: "assets", where: none, view: variant("kpi", { value: count, compare: none, trend: none }), click: variant("filter", null), follow: none }),
             },
         ], ArrayType(StudioCellType));

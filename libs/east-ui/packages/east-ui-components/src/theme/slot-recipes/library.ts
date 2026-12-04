@@ -23,7 +23,9 @@
  * name and status over the mono meta line; a foot under a rule holding the
  * byline and the action in the link voice; and a dashed card to add one. Its
  * status is the shared `status` recipe's and its byline avatar the shared
- * `avatar` recipe's.
+ * `avatar` recipe's. A card given buttons of its own (east-workspace#1891) is
+ * a group: its action a button whose target is the card, its host's quieter
+ * buttons at the foot's end.
  */
 
 import { defineSlotRecipe } from "@chakra-ui/react";
@@ -57,6 +59,7 @@ export const librarySlotRecipe = defineSlotRecipe({
         "footer", "hiddenNote", "showAll", "addAction", "ghost",
         "galleryGrid", "galleryCard", "galleryMedia", "galleryFace", "galleryHead", "galleryTitle",
         "gallerySublabel", "galleryFoot", "galleryByline", "galleryBylineText", "galleryAction",
+        "galleryActions", "galleryIcons",
         "galleryAdd", "galleryAddIcon", "galleryAddLabel",
         "newIcon", "newCaret",
     ],
@@ -685,6 +688,12 @@ export const librarySlotRecipe = defineSlotRecipe({
                 background: "bg.brand.subtle",
                 _hover: { borderColor: "brand.solid" },
             },
+            /* With buttons of its own (east-workspace#1891) it is a group: the
+             * pointer is its action's, whose target covers it, and the
+             * action's focus rings the card — the ring is drawn here, since
+             * the card clips what its action draws past its edge. */
+            "&[data-actions]": { cursor: "default" },
+            "&:has([data-library-primary]:focus-visible)": { boxShadow: "focus" },
         },
         /* The media on the sunken paper — a thumbnail, so the card takes its
          * pointer, nothing in it takes focus, and nothing in it scrolls: what
@@ -797,6 +806,43 @@ export const librarySlotRecipe = defineSlotRecipe({
             fontWeight: "600",
             color: "brand.solid",
             whiteSpace: "nowrap",
+            /* As a button, where the card has buttons of its own
+             * (east-workspace#1891): the same voice on the foot's 18px line,
+             * Font Awesome's arrow 10px, 8 after its words, and a target the
+             * whole card — the card rings as it takes the focus. */
+            "&:is(button)": {
+                "--fa-width": "auto",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "8px",
+                padding: "0",
+                background: "transparent",
+                border: "none",
+                lineHeight: "18px",
+                cursor: "pointer",
+                "& svg": { fontSize: "10px" },
+                "&::after": { content: '""', position: "absolute", inset: "0" },
+                _focusVisible: { outline: "none" },
+            },
+        },
+        /* A card's own buttons, at the foot's end: its action, its glyph and
+         * its host's quieter buttons, 8 after the action. */
+        galleryActions: {
+            flexShrink: "0",
+            display: "flex",
+            alignItems: "center",
+            gap: "8px",
+        },
+        /* Its host's quieter buttons — an Edit, a More: over the action's
+         * target, 4 apart, each 24px square, drawn 3 past the foot's 18px
+         * line above and below so the foot keeps it. */
+        galleryIcons: {
+            position: "relative",
+            zIndex: "1",
+            display: "flex",
+            alignItems: "center",
+            gap: "4px",
+            marginY: "-3px",
         },
         /* The dashed last card: a new one. */
         galleryAdd: {

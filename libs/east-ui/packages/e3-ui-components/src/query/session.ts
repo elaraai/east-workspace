@@ -33,7 +33,7 @@ import {
     type EastType, type ValueTypeOf, type option,
 } from "@elaraai/east";
 import { Editing, EditingDraftFieldType } from "@elaraai/east-ui/internal";
-import { QueryStepType, SavedQueriesType, SavedQueryType, type QueriesHandleType } from "@elaraai/e3-ui/internal";
+import { QueryStepType, SavedQueriesType, SavedQueryType, type QueriesHandleType, type QueriesWriteType } from "@elaraai/e3-ui/internal";
 import { pathToString } from "@elaraai/e3-types";
 import type { BatchReadiness, EditIssue, EditSession, EntryVersion, Origin } from "@elaraai/east-ui-components";
 import type { UIStoreInterface } from "@elaraai/east-ui-components";
@@ -120,6 +120,8 @@ export type SavedQuery = ValueTypeOf<typeof SavedQueryType>;
 export type SavedQueries = ValueTypeOf<typeof SavedQueriesType>;
 /** The bound saved queries record. */
 export type QueriesHandle = ValueTypeOf<typeof QueriesHandleType>;
+/** The saved queries record's write — its history and its patch write, and no read of it: all a save, a copy and a delete use of it. */
+export type QueriesWrite = ValueTypeOf<typeof QueriesWriteType>;
 
 /**
  * No tags: what a query never saved holds, and a recent run.
@@ -442,8 +444,8 @@ export function queryReadiness(
 
 /** What a query's Apply needs. */
 export interface QueryApplyContext {
-    /** The saved queries record, bound with its patch. */
-    readonly handle: QueriesHandle;
+    /** The saved queries record's write: its patch write, and its history. Its Apply never reads the record. */
+    readonly handle: QueriesWrite;
     /** The open query. */
     readonly open: QueryOpen;
     /** The base its session began from. */
@@ -467,6 +469,71 @@ export interface QueryApplyContext {
 const applyEntries = Editing.apply(QueryEntryType, "id");
 
 /**
+ * Prints, checks, prepares and commits a query's entries as one patch through
+ * the record's patch write: shared by {@link queryApply} (a session's drafted
+ * batch) and an untouched new query saved under its default name before any
+ * draft has moved it off its base.
+ *
+ * @param ctx - The record, the open query, its base and root, and the words
+ * @param entries - The query's header and steps to commit
+ * @param requestId - The request id handed to `commit.patch` (`""` outside a session batch)
+ * @returns The session's `ApplyResult`: applied, conflict, or rejected
+ */
+export async function queryCommit(ctx: QueryApplyContext, entries: readonly QueryEntry[], requestId: string): Promise<ApplyResult> {
+    const east = queryEast();
+    const { header, query } = entriesQuery(entries);
+    const program = queryProgram(header, query, ctx.root.type);
+    const prepared = prepareQuery(program, ctx.root);
+    if ("result" in prepared) {
+        const outcome = prepared.result.outcome;
+        const messages = outcome.type === "error" ? outcome.value.map(e => e.message) : [outcome.type];
+        return variant("rejected", messages.map(message => ({ entry: QUERY_HEADER_ID, row: none, field: none, message })));
+    }
+    const reads = new Set(prepared.prepared.checked.reads);
+    const root = ctx.root.entries.filter(e => reads.has(e.name)).map(e => ({ name: e.name, path: e.path }));
+    const next: SavedQuery = {
+        name: header.name,
+        description: header.description,
+        tags: east.tags(header.tags),
+        program: prepared.prepared.checked.program,
+        root,
+        sources: east.sources(root),
+        saved_at: (ctx.now ?? (() => new Date()))(),
+    };
+    // The record as the edit began: the open query's entry as its session's base holds it.
+    const began: SavedQueries = new SortedMap(ctx.base.saved === undefined ? [] : [[ctx.base.saved.name, ctx.base.saved]], stringCompare);
+    const open = ctx.base.saved === undefined ? none : some(ctx.base.saved.name);
+    const patch = east.save(began, open, next);
+    const outcome = await ctx.handle.commit.patch(requestId, patch);
+    switch (outcome.type) {
+        case "committed": {
+            rememberSave(ctx.store, [ctx.sourceId, ctx.sourceIdOf(next.name)], { saved: next, entries });
+            ctx.onSaved(next.name);
+            return variant("applied", { revision: some(outcome.value.stateHash) });
+        }
+        case "conflict": {
+            const renamed = open.type === "none" || stringCompare(open.value, next.name) !== 0;
+            const by = latestActor(ctx.handle);
+            return variant("conflict", [{ entry: QUERY_HEADER_ID, row: none, field: none, message: ctx.refused(renamed ? "renamed" : "changed", next.name, by) }]);
+        }
+        case "transport": {
+            if (requestId !== "") {
+                // It may have committed: the session keeps the request, and its
+                // retry sends the same id, which resolves to that commit.
+                throw new Error(outcome.value.message);
+            }
+            // Outside a session batch (`commitNew`): there is no idempotent retry, so surface East's transport refusal guidance.
+            const refusal = east.nameWriteRefusal(outcome, next.name);
+            return variant("rejected", [{ entry: QUERY_HEADER_ID, row: none, field: none, message: refusal.type === "some" ? refusal.value : outcome.value.message }]);
+        }
+        default: {
+            const refusal = east.nameWriteRefusal(outcome, next.name);
+            return variant("rejected", [{ entry: QUERY_HEADER_ID, row: none, field: none, message: refusal.type === "some" ? refusal.value : outcome.type }]);
+        }
+    }
+}
+
+/**
  * A query's `onApply`: the batch applied to the base, the program printed,
  * checked and prepared over the root, and the query committed as one patch —
  * its tags as they are kept, and its sources the names of the data sources it
@@ -477,56 +544,12 @@ const applyEntries = Editing.apply(QueryEntryType, "id");
  */
 export function queryApply(ctx: QueryApplyContext): (bytes: Uint8Array) => Promise<ApplyResult> {
     const apply = compiledApply();
-    const east = queryEast();
     return async (bytes) => {
         const batch: Batch = decodeBatch(bytes);
         const base = batch.base.type === "snapshot" ? batch.base.value : [...ctx.base.entries];
         const applied = apply(base, batch, none);
         if (applied.type === "conflict") return variant("conflict", applied.value);
-        const { header, query } = entriesQuery(applied.value);
-        const program = queryProgram(header, query, ctx.root.type);
-        const prepared = prepareQuery(program, ctx.root);
-        if ("result" in prepared) {
-            const outcome = prepared.result.outcome;
-            const messages = outcome.type === "error" ? outcome.value.map(e => e.message) : [outcome.type];
-            return variant("rejected", messages.map(message => ({ entry: QUERY_HEADER_ID, row: none, field: none, message })));
-        }
-        const reads = new Set(prepared.prepared.checked.reads);
-        const root = ctx.root.entries.filter(e => reads.has(e.name)).map(e => ({ name: e.name, path: e.path }));
-        const next: SavedQuery = {
-            name: header.name,
-            description: header.description,
-            tags: east.tags(header.tags),
-            program: prepared.prepared.checked.program,
-            root,
-            sources: east.sources(root),
-            saved_at: (ctx.now ?? (() => new Date()))(),
-        };
-        // The record as the edit began: the open query's entry as its session's base holds it.
-        const began: SavedQueries = new SortedMap(ctx.base.saved === undefined ? [] : [[ctx.base.saved.name, ctx.base.saved]], stringCompare);
-        const open = ctx.base.saved === undefined ? none : some(ctx.base.saved.name);
-        const patch = east.save(began, open, next);
-        const outcome = await ctx.handle.commit.patch(batch.requestId, patch);
-        switch (outcome.type) {
-            case "committed": {
-                rememberSave(ctx.store, [ctx.sourceId, ctx.sourceIdOf(next.name)], { saved: next, entries: applied.value });
-                ctx.onSaved(next.name);
-                return variant("applied", { revision: some(outcome.value.stateHash) });
-            }
-            case "conflict": {
-                const renamed = open.type === "none" || stringCompare(open.value, next.name) !== 0;
-                const by = latestActor(ctx.handle);
-                return variant("conflict", [{ entry: QUERY_HEADER_ID, row: none, field: none, message: ctx.refused(renamed ? "renamed" : "changed", next.name, by) }]);
-            }
-            case "transport":
-                // It may have committed: the session keeps the request, and its
-                // retry sends the same id, which resolves to that commit.
-                throw new Error(outcome.value.message);
-            default: {
-                const refusal = east.nameWriteRefusal(outcome, next.name);
-                return variant("rejected", [{ entry: QUERY_HEADER_ID, row: none, field: none, message: refusal.type === "some" ? refusal.value : outcome.type }]);
-            }
-        }
+        return queryCommit(ctx, applied.value, batch.requestId);
     };
 }
 
@@ -542,7 +565,7 @@ function compiledApply(): ApplyEntries {
 }
 
 /** The person who changed the record last, when its history is in and its last commit names one. */
-function latestActor(handle: QueriesHandle): string | undefined {
+function latestActor(handle: QueriesWrite): string | undefined {
     const history = handle.history();
     if (history.type !== "some") return undefined;
     const head = history.value[0];

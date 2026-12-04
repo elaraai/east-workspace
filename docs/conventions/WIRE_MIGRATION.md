@@ -1966,6 +1966,70 @@ Each wire changed under this rule, with the kind it is.
   are re-exported, and the dataflow computes each UI task's output again under
   the new type. A UI task's output is not stored state, and the pages record
   keeps its type, so no repository upgrade step ships with it.
+- **e3-ui's Studio pages record's entry says whether it is published
+  (#1894)** — an application's record, and package-borne.
+  `Studio.Types.Entry` gains `published`, a Boolean: true for a page with a
+  live version, false for one never published and for a template. It is what
+  a readers' page library lists its pages by — an index led by `kind` and
+  `published`, its `rows` source scoped to both — since a published page was
+  told only by its `live`, an option, which no index is on. Every write sets
+  it: `Studio.value`, a new page, a template, a publish and a revert. A pages
+  record an earlier release wrote is carried by that record's own migration:
+  the release ships the step, `Studio.migrations.entryPublished` — listed as
+  `migration.rows("entry_published", …)`, its types frozen copies (`e3-ui`'s
+  `studio/migrations.ts`) — which a deploy runs, giving each entry
+  `published` from its `live`, writing `through: none` into every cell of its
+  draft, its live version and its templates (`Studio.Types.Cell` gaining
+  `through: Option<String>` after `row` for row-spanning cells; #1868), and
+  carrying any combo chart's `columns` and `lines` into `series`
+  (`StudioSeriesType`, each column a `column` series and each line a
+  `line_points` series, preserving its axis; #1873). The same release gives a
+  visual's view a `deck` case (#1879), which the step's own copies hold: a
+  variant's cases are indexed in name order, so `kpi`, `list` and `table` each
+  move down one, and the step carries every placement into its copies, each
+  view as it was — no form before held a deck, so none is made. A record lists
+  the steps it has not applied
+  and no others, in order: `entry_published` after `entry_fields` where it
+  lists that step or still holds the form before it, and alone where it was
+  first declared once an entry held its own fields. A record declared at the
+  new type without the step is refused at the deploy, the workspace keeping
+  what it held; a seed written by hand writes the new form, or
+  `Studio.value`, which builds it. The type travels in the builder's, the
+  page library's and the page's payloads, as before, so a UI value encoded
+  under either type does not decode under the other: packages are
+  re-exported, and the dataflow computes each UI task's output again under
+  the new type.
+- **e3-ui's page library and query library show what a card opens in their
+  own frame (#1890)** — package-borne. The `StudioLibrary` extension's
+  payload: `pages`, the record's write, becomes an option of its history and
+  its patch write (`StudioPagesWriteType`) — none for a readers' library —
+  and `onOpen` an option; it gains `inPlace`, an option of the sources a
+  page's visuals read, the alerts record's handle and whether authors edit in
+  place (`edit`, a Boolean), and `shows` and `onShow`, what its frame shows
+  (`StudioShowsType`: the library, a page, or a page in the builder) where
+  its host holds it. `StudioBuilderPayloadType` and `StudioPublishPayloadType`
+  lose `env`, `audience` and `rollout`. The `QueryLibrary` extension's payload gains `queries`,
+  an option of the saved queries record's write (`QueriesWriteType`), with
+  `onOpen` an option, `inPlace`, an option of the builder's views, and
+  `shows` and `onShow` (`QueryShowsType`: the library, a saved query's
+  result by its name, or a query in the builder). Neither carries a read of
+  its record: in place, a page and a saved query are read by key through the
+  library's `rows` source, so one `ui()` holds the library, the page or the
+  result, and the builder (#1779 stands for a `<Studio.Builder>` or a
+  `<Query.Builder>` placed apart, which read their record whole). A UI value
+  encoded under either payload type does not decode under the other:
+  packages are re-exported, and the dataflow computes each UI task's output
+  again under the new type. A UI task's output is not stored state, and the
+  saved queries record keeps its type, so no repository upgrade step ships
+  with it. What a browser keeps: a library in place keeps what its frame
+  shows under its own storage key, new with it; and this viewer's recent
+  runs each say whether they were a saved query's, so a deleted query's runs
+  leave Recent with it — a run kept before one said so is read as one never
+  saved, and stays. The Studio's builder's inspector payload changes with
+  them (#1879): the kinds a visual may be (`StudioKindType`) gain `deck`, and
+  the views' editors (`studioEditors`, `StudioViewEditorType`) a deck's; the
+  view every Studio payload carries gains it too, under the pages record's
+  step above.
 - **A rack runs a whole run for one lease (`rack-runs`)** — three wires, and
   no stored form. A lease's event, which is JSON, gains a fourth mode of its
   `runnerEvent`, `run`: the description of a selection as an object, what the
@@ -2234,6 +2298,14 @@ Each wire changed under this rule, with the kind it is.
   output again under the new type. A UI task's output is not stored state, no
   browser keeps a payload, and an application's records keep their types, so
   no repository upgrade step ships with it.
+- **east-ui's `ChartBandAreaType` gains `axis` and `legend`, and e3-ui's Studio combo chart and well pills hold `series` (#1873)** —
+  package-borne (and `Studio.Types.Entry` carried in the unreleased `entry_published` step above).
+  `ChartBandAreaType` gains `axis` (`Option<YAxisSide>`) and `legend` (`Option<Boolean>`) after `opacity`,
+  so a band draws against its own y-axis and honours `legend: false`. In `e3-ui`, `StudioComboChartType`
+  replaces `columns` and `lines` with `series` (`Array<StudioSeriesType>`), and `StudioWellHoldsType` /
+  `StudioPillType` replace `axis` with `series`. `ChartSpecType` travels in `UIComponentType` and Studio
+  editor types travel in the Studio extensions' payloads, so packages are re-exported and UI task outputs
+  recomputed; existing Studio pages records are carried by `Studio.migrations.entryPublished` (above).
 - **e3-ui's `Sheet` says whether its toolbar holds Search Records (#1889)** —
   package-borne. The Sheet's payload (`SheetPayloadType`) gains
   `searchRecords`, a Boolean, after `autosave`, as the six payloads of #1885
@@ -2258,3 +2330,20 @@ Each wire changed under this rule, with the kind it is.
   current SDK. `SplitCallRequestType` keeps `Option<TaskPartitionType>`, and
   stored state (`UnitPlanType`, `ExecutionStatusType`, records, datasets) does
   not change form, so no repository upgrade step ships with it.
+- **east-ui's `SnapGrid` and e3-ui's Studio cells can span rows (#1868)** —
+  package-borne (with Studio's stored cell change carried by the unreleased
+  `entry_published` step above). `SnapGridCellOf` gains `through:
+  Option<String>` after `row` (`SnapGrid.cell` defaults it to `none`, so
+  existing callers compile unchanged); `SnapGridEditFieldsType` gains optional
+  `through: Option<String>` after `row`; and `SnapGridRequestType`'s `change`
+  variant gains `rows: Integer` (sorted between `row` and `span`). In e3-ui,
+  `StudioCellType` gains `through: Option<String>` after `row`,
+  `StudioChangeType` gains `reached: StudioCellChangeType` (sorted between
+  `moved` and `removed`), and `InspectorLayoutType` gains `reach: Integer` and
+  `reachMost: Integer` after `row`. They travel in east-ui's `SnapGrid` arm and
+  in Studio's `StudioBuilder`, `StudioLibrary` and `StudioPage` extension
+  payloads, so a UI value encoded under either type does not decode under the
+  other: packages are re-exported, and the dataflow computes each UI task's
+  output again under the new type. Because `historyKeyOf` hashes `entryType`,
+  unsaved Studio drafts kept in a browser under the old cell type are not
+  restored after the upgrade.

@@ -19,7 +19,11 @@
  * `Studio.saveFilters`, is one commit on them, and a Save of the placements
  * beside it, drafted over the same read, lands too (#1673). Every write
  * leaves an entry its fields — what it is, its project, its title, its tags —
- * as its key and its layout say (#1759).
+ * as its key and its layout say (#1759). A surface that reads the record a
+ * window at a time saves through `Studio.saveAt` and `Studio.saveFiltersAt`,
+ * each checked against the entry it read by key and never the record's own
+ * read (#1892), and a page's delete is one commit that a newer save refuses
+ * (#1895).
  */
 
 import { describe, it, beforeEach, afterEach } from "node:test";
@@ -81,8 +85,8 @@ const revenueTrend = Studio.component("revenue_trend", { name: "Revenue trend", 
 const OVERVIEW: Page = {
     title: "Overview",
     cells: [
-        { key: "c-kpi", row: "r1", span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
-        { key: "c-trend", row: "r2", span: 8n, height: none, align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
+        { key: "c-kpi", row: "r1", through: none, span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
+        { key: "c-trend", row: "r2", through: none, span: 8n, height: none, align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
     ],
     filters: [],
 };
@@ -318,6 +322,102 @@ describe("the pages record in e3 (#992)", () => {
         const after = (await current()).get(OVERVIEW_KEY)!;
         assert.deepEqual(after.draft.filters, [toSA]);
         assert.equal((await recordHistory(storage, repo, "main", "pages")).length, history.length + 1, "the refused save made no commit");
+    });
+
+    /** The record's patch door over the repository, by an actor, answering as a bound record's does. */
+    const door = (actor: string) => async (_requestId: string, patch: ValueTypeOf<ReturnType<typeof PatchType<typeof StudioPagesType>>>): Promise<ValueTypeOf<typeof RecordOutcomeType>> => {
+        const outcome = await commit(patch, actor);
+        switch (outcome.kind) {
+            case "committed": return variant("committed", { commitHash: outcome.commitHash, stateHash: outcome.stateHash });
+            case "conflict": return variant("conflict", { attempts: BigInt(outcome.attempts), detail: outcome.detail === undefined ? none : some(outcome.detail) });
+            case "invalid": return variant("invalid", { message: outcome.message });
+            case "failed": return variant("failed", { exitCode: BigInt(outcome.exitCode), stderr: outcome.stderr });
+            case "timed_out": return variant("timed_out", { ms: BigInt(outcome.ms), stderr: outcome.stderr });
+        }
+    };
+
+    it("#1892: the canvas's Apply where the record is read a window at a time — Studio.saveAt, and Studio.saveFiltersAt — is one patch commit on the page through the record's write alone, checked against the entry its surface read by key: nothing reads the record whole", async () => {
+        const saveAt = East.compileAsync(Studio.saveAt, []);
+        const saveFiltersAt = East.compileAsync(Studio.saveFiltersAt, []);
+        const cellPatch = diffFor(OptionType(Studio.Types.Cell));
+        const filterPatch = diffFor(OptionType(Studio.Types.PageFilter));
+        // The record's write, as a surface that pages it holds it: its history and its patch door, and no read of the
+        // record — one whole fails on e3 beside a paged read ("record state not loaded").
+        const handle = { history: () => none, commit: { patch: door("ana") } };
+        // The one entry the surface read by key, through its rows' source.
+        let entry: ValueTypeOf<OptionType<typeof Studio.Types.Entry>> = some((await current()).get(OVERVIEW_KEY)!);
+        const read = () => entry;
+        const overview = (await current()).get(OVERVIEW_KEY)!;
+        const cells = overview.draft.cells;
+
+        // The trend resized to 6 over the cells the canvas read: one commit, the page's fields as they were.
+        const applied = await saveAt(handle, OVERVIEW_KEY, read, {
+            requestId: "resize-6", base: variant("snapshot", [...cells]), label: "Resize Revenue trend",
+            changes: [{ id: "c-trend", patch: cellPatch(some(cells[1]!), some({ ...cells[1]!, span: 6n })), place: none }],
+        });
+        assert.equal(applied.type, "applied");
+        const history = await recordHistory(storage, repo, "main", "pages");
+        assert.deepEqual(history.map((commit) => [commit.commit.mutation, commit.commit.actor]).slice(0, 1), [["patch", "ana"]]);
+        const saved = (await current()).get(OVERVIEW_KEY)!;
+        assert.deepEqual(saved.draft.cells.map((c) => [c.key, c.span]), [["c-kpi", 12n], ["c-trend", 6n]]);
+        assert.ok(sameEntry(saved, { ...overview, draft: saved.draft }), "what it is, its project, its title, its tags and its published version as they were");
+
+        // A surface still holding the entry it read before that save resizes the trend to 10: its Apply reaches e3,
+        // which refuses it, and the first save stands.
+        const stale = await saveAt(handle, OVERVIEW_KEY, read, {
+            requestId: "resize-10", base: variant("snapshot", [...cells]), label: "Resize Revenue trend",
+            changes: [{ id: "c-trend", patch: cellPatch(some(cells[1]!), some({ ...cells[1]!, span: 10n })), place: none }],
+        });
+        if (stale.type !== "conflict") assert.fail(`expected a conflict, got ${stale.type}`);
+        assert.deepEqual(stale.value.map((issue) => issue.message), ["The entry changed since this edit began"]);
+        // Once it has read the entry again, an edit of the cells it began from is refused before it writes.
+        entry = some(saved);
+        const refused = await saveAt(handle, OVERVIEW_KEY, read, {
+            requestId: "resize-4", base: variant("snapshot", [...cells]), label: "Resize Revenue trend",
+            changes: [{ id: "c-trend", patch: cellPatch(some(cells[1]!), some({ ...cells[1]!, span: 4n })), place: none }],
+        });
+        if (refused.type !== "conflict") assert.fail(`expected a conflict, got ${refused.type}`);
+        assert.deepEqual(refused.value.map((issue) => issue.message), ["The entry changed since this edit began"]);
+        assert.deepEqual((await current()).get(OVERVIEW_KEY)!.draft.cells.map((c) => c.span), [12n, 6n]);
+        assert.equal((await recordHistory(storage, repo, "main", "pages")).length, history.length, "the refused saves made no commit");
+
+        // Its starting filters save the same way, beside the placements.
+        const nswParsed = parseJq(`.region == "NSW"`).program;
+        if (nswParsed.type === "none") assert.fail("the condition does not parse");
+        const nsw = { key: "f-nsw", source: "orders", where: nswParsed.value };
+        const filtered = await saveFiltersAt(handle, OVERVIEW_KEY, read, {
+            requestId: "start-nsw", base: variant("snapshot", []), label: "Add starting filter",
+            changes: [{ id: "f-nsw", patch: filterPatch(none, some(nsw)), place: some(variant("ordered", variant("start", null))) }],
+        });
+        assert.equal(filtered.type, "applied");
+        assert.deepEqual((await current()).get(OVERVIEW_KEY)!.draft.filters, [nsw]);
+
+        // An entry the surface no longer holds — deleted elsewhere — is said so, and nothing is written.
+        entry = none;
+        const gone = await saveAt(handle, OVERVIEW_KEY, read, {
+            requestId: "resize-8", base: variant("snapshot", [...saved.draft.cells]), label: "Resize Revenue trend",
+            changes: [{ id: "c-trend", patch: cellPatch(some(saved.draft.cells[1]!), some({ ...saved.draft.cells[1]!, span: 8n })), place: none }],
+        });
+        if (gone.type !== "conflict") assert.fail(`expected a conflict, got ${gone.type}`);
+        assert.deepEqual(gone.value.map((issue) => issue.message), ["The entry was removed since this edit began"]);
+    });
+
+    it("#1895: a page's delete is one commit — the entry removed as it was read by key — and one drafted before a newer save landed is a conflict that deletes nothing", async () => {
+        const deleteEntry = East.compile(Studio.deleteEntry, []);
+        const publishEntry = East.compile(Studio.publishEntry, []);
+        const read = (await current()).get(OVERVIEW_KEY)!;
+        // Another author publishes the page first: the delete drafted over the entry as it was read is refused.
+        assert.equal((await commit(publishEntry(OVERVIEW_KEY, read), "ben")).kind, "committed");
+        const stale = await commit(deleteEntry(OVERVIEW_KEY, read), "ana");
+        if (stale.kind !== "conflict") assert.fail(`expected a conflict, got ${stale.kind}`);
+        const published = (await current()).get(OVERVIEW_KEY)!;
+        assertEntry(published, pageEntry(OVERVIEW_KEY, OVERVIEW, some({ version: 1n, page: OVERVIEW }), tagged("weekly")), "the publish stands, and nothing was deleted");
+
+        // Read again, the delete lands: the page, its draft and its published version are gone in one commit.
+        assert.equal((await commit(deleteEntry(OVERVIEW_KEY, published), "ana")).kind, "committed");
+        assert.equal((await current()).size, 0);
+        const history = await recordHistory(storage, repo, "main", "pages");
+        assert.deepEqual(history.slice(0, 2).map((entry) => [entry.commit.mutation, entry.commit.actor]), [["patch", "ana"], ["patch", "ben"]], "one commit each");
     });
 
     it("R8: a saved template and a new page from it are one commit each", async () => {

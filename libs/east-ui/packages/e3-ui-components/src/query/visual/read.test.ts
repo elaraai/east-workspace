@@ -69,6 +69,44 @@ describe("readGroups", () => {
         const read = readGroups(asks, answers, values, "groups")!;
         expect(read.groups.map(g => [g.keys[0], g.extras.get("c")])).toEqual([["Harbour", "NSW"], ["Northwind", "SA"], ["Summit", "SA"]]);
     });
+
+    it("reads a combo's unsplit and split programs apart by split field (#1873)", async () => {
+        const { asks, answers, values } = await answered(v.of("orders", v.combo({
+            x: v.group("ordered_at", { bucket: "month" }),
+            series: [
+                v.series(v.sum("revenue"), { mark: "line" }),
+                v.series(v.sum("units"), { mark: "points", split: "region" }),
+            ],
+        })));
+        const unsplit = readGroups(asks, answers, values, "groups")!;
+        expect(unsplit.keyTypes.length).toBe(1);
+        expect(unsplit.groups.map(g => [g.keys[0], valueAt(g, 0), valueAt(g, 1)])).toEqual([
+            [2026n * 12n + 6n, 150, undefined], [2026n * 12n + 7n, 100, undefined], [2026n * 12n + 8n, 20, undefined],
+        ]);
+        const byRegion = readGroups(asks, answers, values, "groups", "region")!;
+        expect(byRegion.keyTypes.length).toBe(2);
+        expect(byRegion.groups.map(g => [g.keys, valueAt(g, 0), valueAt(g, 1)])).toEqual([
+            [[2026n * 12n + 6n, "NSW"], undefined, 1],
+            [[2026n * 12n + 6n, "SA"], undefined, 3],
+            [[2026n * 12n + 7n, "SA"], undefined, 2],
+            [[2026n * 12n + 7n, "VIC"], undefined, 5],
+            [[2026n * 12n + 8n, "WA"], undefined, 1],
+        ]);
+        expect(readGroups(asks, answers, values, "groups", "customer")).toBeUndefined();
+    });
+
+    it("refreshes extras from the current period when the first value is over another period", async () => {
+        // Northwind ordered in VIC a year ago and in SA (July) then VIC (August) in the current quarter;
+        // caption (`c`, first row) is VIC a year ago and SA in the current quarter.
+        const { asks, answers, values } = await answered(v.of("orders", v.deck({
+            item: v.group("customer"),
+            caption: "region",
+            values: [v.sum("revenue", { period: "year_ago" }), v.sum("revenue")],
+        })));
+        const read = readGroups(asks, answers, values, "groups")!;
+        const northwind = read.groups.find((g) => g.keys[0] === "Northwind")!;
+        expect([northwind.extras.get("c"), valueAt(northwind, 0), valueAt(northwind, 1), northwind.rows]).toEqual(["SA", 40, 130, 2]);
+    });
 });
 
 describe("readTotal", () => {
@@ -169,6 +207,23 @@ describe("foldRest", () => {
         expect(folded.kept.map(g => g.keys)).toEqual([[2026n * 12n + 6n, "NSW"]]);
         expect(folded.other.map(g => [g.keys, valueAt(g, 0)])).toEqual([
             [[2026n * 12n + 6n, undefined], 100], [[2026n * 12n + 7n, undefined], 100], [[2026n * 12n + 8n, undefined], 20],
+        ]);
+    });
+
+    it("keeps a prior fold's Other category separate when folding the split dimension", async () => {
+        const { asks, answers, values } = await answered(v.of("orders", v.column({
+            x: v.group("ordered_at", { bucket: "month", top: 1n }), values: [v.sum("revenue")], split: "region", stack: "stacked",
+        })));
+        const read = readGroups(asks, answers, values, "groups")!;
+        // First fold x (dim = 0) keeping July; August & September become Other (keys[0] === undefined) per region.
+        const byX = foldRest(read, 0, firstKeys(read, 0, 1));
+        const groupsAfterX = [...byX.kept, ...byX.other];
+        // Then fold split (dim = 1) keeping only NSW; SA, VIC and WA fold per x, with Other x kept distinct from July.
+        const bySplit = foldRest({ ...read, groups: groupsAfterX, of: groupsAfterX.length }, 1, (key) => key === "NSW");
+        expect(bySplit.kept.map((g) => g.keys)).toEqual([[2026n * 12n + 6n, "NSW"]]);
+        expect(bySplit.other.map((g) => [g.keys, valueAt(g, 0)])).toEqual([
+            [[2026n * 12n + 6n, undefined], 100],
+            [[undefined, undefined], 120],
         ]);
     });
 });

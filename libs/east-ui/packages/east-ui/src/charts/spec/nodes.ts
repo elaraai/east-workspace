@@ -306,20 +306,33 @@ export function chartSeries(
  * Creates a filled `bandArea` node — one band per series in `data`.
  *
  * @param data    - The coloured band series to draw (low/high per x)
- * @param options - Edge interpolation and fill opacity
+ * @param options - Edge interpolation, fill opacity, the y-axis the band scales against, and whether its series join the legend
  * @returns A `bandArea` {@link ChartSpecValue}
  *
  * @remarks
- * The area-range analogue of {@link chartSeries}; backs `Chart.Band`.
+ * The area-range analogue of {@link chartSeries}; backs `Chart.Band`. Like a
+ * series layer, a band bound with `axis: "right"` scales against the frame's
+ * secondary `yScale2`, and `legend: false` keeps its series out of the legend.
  */
 export function chartBandArea(
     data: SubtypeExprOrValue<ChartBandSeriesArrayType>,
-    options?: { curve?: SubtypeExprOrValue<ChartCurveType> | ChartCurveLiteral; fillOpacity?: SubtypeExprOrValue<FloatType> },
+    options?: {
+        /** Interpolation of the band edges. */
+        curve?: SubtypeExprOrValue<ChartCurveType> | ChartCurveLiteral;
+        /** Fill opacity of the band. */
+        fillOpacity?: SubtypeExprOrValue<FloatType>;
+        /** Which y-axis the layer scales against. */
+        axis?: SubtypeExprOrValue<YAxisSideType> | YAxisSideLiteral;
+        /** Include this layer's series in the legend (default true). */
+        legend?: SubtypeExprOrValue<BooleanType>;
+    },
 ): ChartSpecValue {
     return East.value(variant("bandArea", {
         data,
         curve:       options?.curve !== undefined ? some(typeof options.curve === "string" ? East.value(variant(options.curve, null), ChartCurveType) : options.curve) : none,
         fillOpacity: options?.fillOpacity !== undefined ? some(options.fillOpacity) : none,
+        axis:        options?.axis !== undefined ? some(typeof options.axis === "string" ? East.value(variant(options.axis, null), YAxisSideType) : options.axis) : none,
+        legend:      options?.legend !== undefined ? some(options.legend) : none,
     }), ChartSpecType);
 }
 

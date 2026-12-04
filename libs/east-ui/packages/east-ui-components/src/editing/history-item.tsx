@@ -43,6 +43,6 @@ export function historyToolbarItem<W>(props: HistoryBarProps<W>): ToolbarItem {
         rank: HISTORY_RANK,
         // The full form's width moves with its status line and its issue and warning counts; each form's with the conflicts
         // still to choose. What the session has to say beyond them is its banners' (`SessionBanners`), never the toolbar's.
-        version: `${session.stale ? "stale" : session.carrying ? "carrying" : session.status}|${issues}+${props.warnings?.length ?? 0}|${session.unsettled}`,
+        version: `${session.stale ? "stale" : session.carrying ? "carrying" : session.status}|${issues}+${props.warnings?.length ?? 0}|${session.unsettled}|${props.saves !== false}`,
     };
 }

@@ -11,7 +11,7 @@
  *   - intro (ST22, ST23): a pane's first line;
  *   - field*, heights, height* (ST24, ST25): the inspector's layout at touch size;
  *   - inspectorEmpty*, meta (ST24, ST26);
- *   - preview* (ST30–ST33): the publish preview in the builder's place.
+ *   - preview* (ST30–ST31): the in-place preview in the builder's place.
  *
  * @packageDocumentation
  */
@@ -40,10 +40,8 @@ export const studioPhoneSlotRecipe = defineSlotRecipe({
     className: "elara-studio-phone",
     slots: ["bar", "status", "statusDot", "target", "box", "more", "paneBody", "intro",
         "meta", "layoutRows", "layoutRow", "layoutLabel", "readout", "rowControl", "rowValue", "move", "heightTrigger", "heights", "heightRow", "alignSeg", "alignItem", "inspectorEmpty", "inspectorEmptyGlyph", "inspectorEmptyTitle", "inspectorEmptyList",
-        "preview", "previewHead", "previewBack", "previewTitle", "previewSub", "previewTabs", "previewTab", "previewBody", "devices", "device", "pageHead", "pageEyebrow", "pageTitle", "pageBody",
-        "wireCaption", "wire", "wireRow", "wireTile", "wireName", "wireSpan", "wireFree",
-        "changesHead", "changes", "change", "changeSign", "changeText", "changeLine", "changeDetail", "facts", "fact", "factLabel", "factValue", "refusal",
-        "foot", "footLine", "footButtons", "footButton"],
+        "preview", "previewHead", "previewBack", "previewTitle", "previewSub", "previewBody", "devices", "device", "pageHead", "pageEyebrow", "pageTitle", "pageBody",
+        "wireCaption", "wire", "wireRow", "wireTile", "wireName", "wireSpan", "wireFree"],
     base: {
         bar: {
             flex: "1", minWidth: "0", height: "44px", display: "flex", alignItems: "center", gap: "8px", paddingInlineStart: "16px", paddingInlineEnd: "12px", boxSizing: "border-box",
@@ -101,48 +99,30 @@ export const studioPhoneSlotRecipe = defineSlotRecipe({
         inspectorEmptyList: { margin: "0", paddingInlineStart: "16px", listStyle: "disc", display: "flex", flexDirection: "column", gap: "4px", fontSize: "body", lineHeight: "20px", color: "fg.strong" },
         /* The preview, in the builder's place. */
         preview: { flex: "1", minHeight: "0", height: "100%", display: "flex", flexDirection: "column", background: "bg.surface", overflow: "hidden" },
-        previewHead: { flex: "none", height: "44px", display: "flex", alignItems: "center", gap: "8px", paddingInlineEnd: "16px", boxSizing: "border-box", borderBottomWidth: "1px", borderBottomStyle: "solid", borderBottomColor: "border.subtle" },
+        previewHead: { flex: "1", minWidth: "0", height: "44px", display: "flex", alignItems: "center", gap: "8px", paddingInlineEnd: "12px", boxSizing: "border-box" },
         previewBack: { flex: "none", width: "44px", height: "44px", display: "inline-flex", alignItems: "center", justifyContent: "center", padding: "0", border: "none", background: "transparent", color: "fg.muted", cursor: "pointer", "& svg": { fontSize: "16px" }, _focusVisible: { outline: "none", boxShadow: "focusInset" } },
         previewTitle: { flex: "none", fontFamily: "heading", fontSize: "title.sm", fontWeight: "700", letterSpacing: "-0.01em", color: "fg" },
         previewSub: { flex: "1", minWidth: "0", fontFamily: "mono", fontSize: "label.md", color: "fg.subtle", whiteSpace: "nowrap", overflow: "hidden" },
-        previewTabs: { flex: "none", height: "44px", display: "flex", gap: "20px", paddingX: "20px", boxSizing: "border-box", borderBottomWidth: "1px", borderBottomStyle: "solid", borderBottomColor: "border.subtle" },
-        previewTab: {
-            ...CAPS, position: "relative", height: "100%", padding: "0", border: "none", background: "transparent", cursor: "pointer", fontSize: "label.lg", letterSpacing: "0.16em", color: "fg.subtle", whiteSpace: "nowrap",
-            "&[aria-selected=true]": { color: "fg", boxShadow: "inset 0 -2px 0 0 {colors.fg}" }, _focusVisible: { outline: "none", boxShadow: "focusInset" },
+        previewBody: {
+            flex: "1", minHeight: "0", display: "flex", flexDirection: "column", overflowY: "auto", overflowX: "hidden", background: "bg.canvas",
+            "& > *": { flexShrink: "0" },
         },
-        previewBody: { flex: "1", minHeight: "0", overflowY: "auto", overflowX: "hidden", background: "bg.canvas", "&[data-tab=changes]": { background: "bg.surface" } },
-        devices: { position: "sticky", top: "0", zIndex: "1", display: "flex", padding: "8px 16px", background: "bg.surface", borderBottomWidth: "1px", borderBottomStyle: "solid", borderBottomColor: "border.subtle" },
+        devices: { flex: "none", position: "sticky", top: "0", zIndex: "1", display: "flex", padding: "8px 16px", background: "bg.surface", borderBottomWidth: "1px", borderBottomStyle: "solid", borderBottomColor: "border.subtle" },
         device: {
             ...CAPS, flex: "1 1 0", minWidth: "0", height: "44px", border: "1px solid {colors.border.strong}", background: "bg.surface", cursor: "pointer", fontSize: "label.md", letterSpacing: "0.16em", color: "fg.muted",
             "& + &": { borderInlineStartWidth: "0" }, "&:first-of-type": { borderStartRadius: "md" }, "&:last-of-type": { borderEndRadius: "md" },
             "&[data-state=on]": { background: "brandTint", color: "brandPressed" }, _focusVisible: { outline: "none", boxShadow: "focusInset" },
         },
-        pageHead: { display: "flex", flexDirection: "column", gap: "4px", paddingTop: "16px", paddingX: "16px", paddingBottom: "8px" },
+        pageHead: { flex: "none", display: "flex", flexDirection: "column", gap: "4px", paddingTop: "16px", paddingX: "16px", paddingBottom: "8px" },
         pageEyebrow: { ...CAPS, fontSize: "label.xs", letterSpacing: "0.14em", color: "fg.subtle" },
         pageTitle: { fontFamily: "heading", fontSize: "18px", fontWeight: "700", lineHeight: "1.3", letterSpacing: "-0.01em", color: "fg" },
-        pageBody: { paddingX: "16px", paddingBottom: "16px" },
+        pageBody: { flex: "1 0 auto", display: "flex", flexDirection: "column", paddingX: "16px", paddingBottom: "16px" },
         wireCaption: { paddingBottom: "8px", fontFamily: "mono", fontSize: "label.md", lineHeight: "16px", color: "fg.muted" },
         wire: { display: "flex", flexDirection: "column", gap: "4px", padding: "8px", background: "bg.surface", borderWidth: "1px", borderStyle: "solid", borderColor: "border.strong", borderRadius: "10px" },
-        wireRow: { display: "grid", gridTemplateColumns: "repeat(12, minmax(0, 1fr))", columnGap: "4px" },
+        wireRow: { display: "grid", gridTemplateColumns: "repeat(12, minmax(0, 1fr))", columnGap: "4px", rowGap: "4px" },
         wireTile: { minWidth: "0", minHeight: "56px", display: "flex", flexDirection: "column", gap: "4px", padding: "8px", boxSizing: "border-box", overflow: "hidden", background: "bg.canvas", borderWidth: "1px", borderStyle: "solid", borderColor: "border.strong", borderRadius: "md" },
         wireName: { fontSize: "body.sm", lineHeight: "16px", color: "fg", whiteSpace: "nowrap", overflow: "hidden", "&[data-unfit]": { visibility: "hidden" } },
         wireSpan: { fontFamily: "mono", fontSize: "label.md", color: "fg.subtle" },
         wireFree: { minWidth: "0", borderWidth: "1px", borderStyle: "dashed", borderColor: "border.strong", borderRadius: "md" },
-        changesHead: { ...CAPS, paddingY: "16px", paddingX: "20px", fontSize: "label.xs", letterSpacing: "0.14em", color: "fg.muted", borderBottomWidth: "1px", borderBottomStyle: "solid", borderBottomColor: "border.subtle" },
-        changes: { margin: "0", padding: "0", listStyle: "none" },
-        change: { display: "grid", gridTemplateColumns: "16px minmax(0, 1fr)", gap: "8px", paddingY: "16px", paddingX: "20px", borderBottomWidth: "1px", borderBottomStyle: "solid", borderBottomColor: "border.subtle" },
-        changeSign: { "--fa-width": "auto", fontSize: "12px", lineHeight: "20px", color: "fg.muted" },
-        changeText: { display: "flex", flexDirection: "column", gap: "2px", minWidth: "0" },
-        changeLine: { fontSize: "body", lineHeight: "20px", color: "fg.strong", "& strong": { fontWeight: "600", color: "fg" } },
-        changeDetail: { fontFamily: "mono", fontSize: "label.md", lineHeight: "16px", color: "fg.subtle" },
-        facts: { display: "flex", flexDirection: "column", gap: "8px", paddingY: "16px", paddingX: "20px" },
-        fact: { minHeight: "24px", display: "grid", gridTemplateColumns: "96px minmax(0, 1fr)", columnGap: "16px", alignItems: "baseline" },
-        factLabel: { ...CAPS, fontSize: "label.xs", letterSpacing: "0.14em", color: "fg.muted" },
-        factValue: { fontSize: "body", lineHeight: "20px", color: "fg" },
-        refusal: { paddingX: "20px", paddingBottom: "16px", fontSize: "body.sm", lineHeight: "18px", color: "fg.danger" },
-        foot: { flex: "none", display: "flex", flexDirection: "column", gap: "8px", paddingTop: "12px", paddingX: "16px", paddingBottom: "calc(12px + env(safe-area-inset-bottom, 0px))", background: "bg.surface", borderTopWidth: "1px", borderTopStyle: "solid", borderTopColor: "border.strong" },
-        footLine: { fontFamily: "mono", fontSize: "label.md", lineHeight: "16px", color: "fg.muted" },
-        footButtons: { display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "8px", "&[data-stacked]": { gridTemplateColumns: "minmax(0, 1fr)" } },
-        footButton: { minHeight: "44px", width: "100%", whiteSpace: "normal" },
     },
 });

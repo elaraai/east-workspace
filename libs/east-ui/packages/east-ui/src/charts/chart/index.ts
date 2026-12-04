@@ -617,11 +617,13 @@ function seriesOptions(style: MarkStyle, stackOffset?: "none" | "expand", radius
     }) as ChartSeriesOptions;
 }
 
-/** {@link chartBandArea}-node options from a {@link MarkStyle}. */
-function bandOptions(style: MarkStyle): { curve?: SubtypeExprOrValue<ChartCurveType> | ChartCurveLiteral; fillOpacity?: SubtypeExprOrValue<FloatType> } {
+/** {@link chartBandArea}-node options from a {@link MarkStyle}: the band's edges, its fill, the y-axis it scales against and whether it joins the legend. */
+function bandOptions(style: MarkStyle): NonNullable<Parameters<typeof chartBandArea>[1]> {
     return compact({
         curve: style.curve,
         fillOpacity: style.fillOpacity,
+        axis: style.axis,
+        legend: style.legend,
     });
 }
 

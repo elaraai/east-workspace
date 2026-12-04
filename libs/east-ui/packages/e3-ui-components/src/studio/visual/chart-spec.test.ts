@@ -34,6 +34,8 @@ const m = studioMessages;
 
 /** A series layer, decoded. */
 type SeriesMark = ValueTypeOf<typeof Chart.Spec.Types.SeriesMark>;
+/** A band layer, decoded. */
+type BandArea = ValueTypeOf<typeof Chart.Spec.Types.BandArea>;
 
 /** A chart visual's model, over the orders: the quarter's, unless the page's state is given. */
 async function modelOf(content: ReturnType<typeof v.of>, state?: PrintState): Promise<ChartModel> {
@@ -59,6 +61,11 @@ function childrenOf(spec: ChartSpec): readonly ChartSpec[] {
 /** A frame's series layers, in order. */
 function layersOf(spec: ChartSpec): SeriesMark[] {
     return childrenOf(spec).flatMap((child): SeriesMark[] => (child.type === "series" ? [child.value] : []));
+}
+
+/** A frame's band layers, in order. */
+function bandsOf(spec: ChartSpec): BandArea[] {
+    return childrenOf(spec).flatMap((child): BandArea[] => (child.type === "bandArea" ? [child.value] : []));
 }
 
 /** A frame's axis of a side. */
@@ -243,6 +250,130 @@ describe("chartModel", () => {
         // Each side has its own three ticks: the columns' from zero, the line's over its own values.
         expect(axisOf(model.spec, "axisLeft")!.ticks).toEqual([0, 100, 200]);
         expect(axisOf(model.spec, "axisRight")!.ticks).toHaveLength(3);
+        // Migrated combos keep their series colours in order (`series.1`, `series.2`).
+        expect(layersOf(model.spec).map(layer => layer.data.map(s => s.color))).toEqual([["series.1"], ["series.2"]]);
+    });
+
+    it("draws a combo's marks, styles, bands, draw order, column grouping and right-axis band (#1873)", async () => {
+        const model = await modelOf(v.of("orders", v.combo({
+            x: v.group("region", { sort: "high" }),
+            series: [
+                v.series(v.min("revenue", { label: "Spread" }), { mark: "band", high: v.max("revenue"), color: "series.4", fill: 0.2, curve: "linear", legend: false }),
+                v.series(v.sum("revenue"), { mark: "column", color: "series.2", dash: "dashed", width: 4 }), // columns take colour only
+                v.series(v.mean("revenue"), { mark: "line", dash: "dashed", width: 2.5, opacity: 0.8, curve: "stepAfter" }),
+                v.series(v.sum("units"), { mark: "column" }), // joins the first left column bucket at slot 1
+                v.series(v.max("units"), { mark: "points", size: 6, opacity: 0.7 }),
+                v.series(v.min("units"), { mark: "area", fill: 0.35, width: 1.5, curve: "linear" }),
+                v.series(v.min("margin", { label: "Margin band" }), { mark: "band", high: v.max("margin"), right: true }),
+                v.series(v.count(), { mark: "band" }), // band with no high draws nothing
+            ],
+        })));
+        // Draw order: band (0), grouped left columns (1), line (2), scatter (3), area (4), right band (5).
+        const dataChildren = childrenOf(model.spec).filter((c) => c.type === "series" || c.type === "bandArea");
+        expect(dataChildren.map((c) => (c.type === "bandArea" ? "bandArea" : c.value.mark.type))).toEqual(["bandArea", "bar", "line", "scatter", "area", "bandArea"]);
+
+        const [leftBand, rightBand] = bandsOf(model.spec);
+        expect([leftBand!.data[0]!.key, leftBand!.data[0]!.color, leftBand!.fillOpacity, leftBand!.curve, leftBand!.axis, leftBand!.legend])
+            .toEqual(["Spread", "series.4", some(0.2), some(variant("linear", null)), none, some(false)]);
+        expect([rightBand!.data[0]!.key, rightBand!.axis, rightBand!.legend])
+            .toEqual(["Margin band · right", some(variant("right", null)), none]);
+        // Right band alone enables yScale2 and axisRight.
+        expect(frameOf(model.spec).yScale2).toEqual(some(variant("linear", null)));
+        expect(axisNode(model.spec, "axisRight")).toBeDefined();
+
+        const [bars, line, scatter, area] = layersOf(model.spec);
+        // Both left columns share ONE bar layer at the first column's slot, taking colour only (no dash/width).
+        expect(bars!.data.map((s) => [s.key, s.color])).toEqual([["Revenue", "series.2"], ["Units", "series.4"]]);
+        expect([bars!.dashArray, bars!.strokeWidth]).toEqual([none, none]);
+        // Line: dots false, dashed "6 4", width 2.5, opacity 0.8, stepAfter.
+        expect([line!.dots, line!.dashArray, line!.strokeWidth, line!.opacity, line!.curve])
+            .toEqual([some(false), some("6 4"), some(2.5), some(0.8), some(variant("stepAfter", null))]);
+        // Points: scatter with radius 6, opacity 0.7.
+        expect([scatter!.radius, scatter!.opacity]).toEqual([some(6), some(0.7)]);
+        // Area: fillOpacity 0.35, width 1.5, curve linear.
+        expect([area!.fillOpacity, area!.strokeWidth, area!.curve]).toEqual([some(0.35), some(1.5), some(variant("linear", null))]);
+    });
+
+    it("uses a time axis for a date-bucketed combo only when it has no column series (#1873)", async () => {
+        const x = v.group("ordered_at", { bucket: "month" });
+        const noColumns = await modelOf(v.of("orders", v.combo({
+            x,
+            series: [
+                v.series(v.min("revenue"), { mark: "band", high: v.max("revenue") }),
+                v.series(v.sum("units"), { mark: "points" }),
+                v.series(v.mean("revenue"), { mark: "line", dash: "dotted" }),
+            ],
+        })));
+        expect(frameOf(noColumns.spec).xScale.type).toBe("time");
+        expect(layersOf(noColumns.spec)[1]!.dashArray).toEqual(some("2 3"));
+
+        const withColumn = await modelOf(v.of("orders", v.combo({
+            x,
+            series: [
+                v.series(v.sum("units"), { mark: "column" }),
+                v.series(v.mean("revenue"), { mark: "line" }),
+            ],
+        })));
+        expect(frameOf(withColumn.spec).xScale.type).toBe("band");
+    });
+
+    it("draws a combo's split series with per-value styles and clicks on both unsplit and split marks (#1873)", async () => {
+        const model = await modelOf(v.of("orders", v.combo({
+            x: v.group("ordered_at", { bucket: "month" }),
+            series: [
+                v.series(v.sum("revenue"), { mark: "line" }),
+                v.series(v.sum("units"), {
+                    mark: "line_points",
+                    dash: "dashed",
+                    split: {
+                        field: "region",
+                        styles: {
+                            SA: { dash: "solid", color: "series.5" },
+                            VIC: { dash: "dotted" },
+                        },
+                    },
+                }),
+            ],
+        })));
+        // Unsplit line first, then split values ranked by total units (SA 5, VIC 5, NSW 1, WA 1).
+        const layers = layersOf(model.spec);
+        expect(layers.map((l) => [l.data[0]!.key, l.data[0]!.color, l.dashArray, l.dots])).toEqual([
+            ["Revenue", "series.1", none, some(false)],
+            ["Units · SA", "series.5", none, some(true)],
+            ["Units · VIC", "series.3", some("2 3"), some(true)],
+            ["Units · NSW", "series.4", some("6 4"), some(true)],
+            ["Units · WA", "series.5", some("6 4"), some(true)],
+        ]);
+        // Clicks: unsplit mark carries [x], split mark carries [x, region], split legend carries [region], unsplit legend carries none.
+        const said = (groups: ReturnType<ChartModel["clicked"]>) => groups?.map((clicked) => printJq(groupCondition(clicked.group, clicked.key, clicked.type)!).text);
+        const july = layers[0]!.data[0]!.points[0]!.x;
+        expect(said(model.clicked({ series: "Revenue", x: july, other: false }))).toEqual([`(.ordered_at | strftime("%Y-%m")) == "2026-07"`]);
+        expect(model.clicked({ series: "Revenue", x: undefined, other: false })).toBeUndefined();
+        expect(said(model.clicked({ series: "Units · SA", x: july, other: false }))).toEqual([`(.ordered_at | strftime("%Y-%m")) == "2026-07"`, `.region == "SA"`]);
+        expect(said(model.clicked({ series: "Units · SA", x: undefined, other: false }))).toEqual([`.region == "SA"`]);
+
+        // An all-split combo (no unsplit series) still draws on a time axis.
+        const allSplit = await modelOf(v.of("orders", v.combo({
+            x: v.group("ordered_at", { bucket: "month" }),
+            series: [v.series(v.sum("units"), { mark: "points", split: "region" })],
+        })));
+        expect([frameOf(allSplit.spec).xScale.type, layersOf(allSplit.spec).length]).toEqual(["time", 4]);
+    });
+
+    it("formats a percent-stacked combo column axis as shares and suppresses unscaled goals on that side", async () => {
+        const model = await modelOf(v.of("orders", v.combo({
+            x: v.group("region"),
+            stack: "percent",
+            series: [
+                v.series(v.sum("revenue", { goal: 5000 }), { mark: "column" }),
+                v.series(v.sum("units"), { mark: "column" }),
+                v.series(v.mean("margin"), { mark: "line", right: true }),
+            ],
+        })));
+        expect(axisNode(model.spec, "axisLeft")!.tickFormat).toEqual(some(variant("percent", null)));
+        expect(axisOf(model.spec, "axisLeft")).toEqual({ ticks: [0, 0.5, 1], domain: [0, 1], titled: false });
+        expect(ruleNode(model.spec)).toBeUndefined();
+        expect(axisNode(model.spec, "axisRight")).toBeDefined();
     });
 
     it("steps an axis of shares by whole percents, as its ticks print them: none prints rounded, and no two alike", async () => {

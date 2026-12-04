@@ -595,6 +595,13 @@ export interface RecordApplyInsideOptions<K extends EastType, V extends EastType
     idField: string;
     /** The patch mutation each Apply commits through; `patch` when omitted. */
     mutation?: string;
+    /**
+     * The entry as its surface last read it by key, where the record is read a
+     * window at a time and never whole (east-workspace#1892): given, an Apply
+     * checks its batch against this entry in place of the record's own read,
+     * which it then never calls. Omitted, the record is read.
+     */
+    current?: SubtypeExprOrValue<FunctionType<[], OptionType<V>>>;
 }
 
 /**
@@ -824,6 +831,20 @@ function checkWrite(
             throw new Error(`Record.${what}: \`set\` must be an East function from the record's entry and its new rows to the entry`);
         }
         const entryKey = East.value(options.entry as SubtypeExprOrValue<EastType>, recordType.key);
+        // The entry as its surface last read it by key, where the record is read a window at a time (#1892): read in
+        // place of the record, which the plan then never reads.
+        const currentType = FunctionType([], OptionType(entryType));
+        const current = options.current === undefined ? undefined
+            : typeof options.current === "function" && !(options.current instanceof Expr)
+                ? East.value(options.current as SubtypeExprOrValue<typeof currentType>, currentType)
+                : East.value(options.current as SubtypeExprOrValue<EastType>);
+        if (current !== undefined) {
+            const currentRead = (current instanceof Expr ? Expr.type(current) : undefined) as EastType | undefined;
+            if (currentRead?.type !== "Function" || currentRead.inputs.length !== 0 || !isTypeEqual(currentRead.output, OptionType(entryType))) {
+                throw new Error(`Record.${what}: \`current\` must be an East function of no inputs answering the entry as it was last read by key — ` +
+                    `an Option of the record's entry, ${printType(OptionType(entryType))}`);
+            }
+        }
         const apply = Editing.apply(rowType, options.idField);
         const batchType = Editing.Types.ChangeSet(rowType);
         const plan = (read: RecordRead, changedBy: RecordLastChange) => East.function([batchType], planType, ($, batch) => {
@@ -831,6 +852,7 @@ function checkWrite(
             const withRows = $.const(set as ExprType<FunctionType<[EastType, typeof rowsType], EastType>>);
             const applyRows = $.const(apply);
             const key = $.const(entryKey);
+            const lastRead = current === undefined ? undefined : $.const(current as ExprType<FunctionType<[], OptionType<EastType>>>);
             const planned = $.let(variant("conflict", []), planType);
             $.match(batch.base, {
                 revision: ($) => {
@@ -838,7 +860,7 @@ function checkWrite(
                         message: "Rows inside a record entry are checked against the rows the edit began from — a snapshot, never a revision" }]));
                 },
                 snapshot: ($, rows) => {
-                    $.match(read().tryGet(key), {
+                    $.match(lastRead === undefined ? read().tryGet(key) : lastRead(), {
                         none: ($) => {
                             $.assign(planned, variant("conflict", [{ entry: "", row: none, field: none,
                                 message: East.str`The entry was removed since this edit began${changedBy()}` }]));
@@ -1114,7 +1136,10 @@ type RecordDoors = {
  *   the rows of one entry's Array field — row structs, or a Sheet's entries of
  *   groups and loose rows, as `Editing.apply` takes them. The batch is applied
  *   to the rows it began from, and the patch is the diff of that entry before
- *   and after — it reaches the rows and nothing else.
+ *   and after — it reaches the rows and nothing else. Where the record is read
+ *   a window at a time and never whole, `current` hands the entry as its
+ *   surface last read it by key, which the Apply checks against in place of
+ *   the record's read (#1892).
  *
  * Every patch carries what the entries were when the edit began, and the
  * record checks it: an entry another write moved is a `conflict` naming it

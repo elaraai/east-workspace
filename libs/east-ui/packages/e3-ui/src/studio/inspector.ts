@@ -37,7 +37,7 @@ import { SnapGrid } from "@elaraai/east-ui/internal";
 import { StudioComponentType, componentNames, readNames } from "./component.js";
 import { contentWords, viewWords } from "./content.js";
 import { StudioViewEditorType } from "./editors.js";
-import { StudioCellType } from "./pages.js";
+import { StudioCellType, cellReaches, spanHeld } from "./pages.js";
 import { StudioSourceType, sourceName } from "./source.js";
 
 // ============================================================================
@@ -48,11 +48,13 @@ import { StudioSourceType, sourceName } from "./source.js";
  * The selected placement's layout, as the canvas draws it.
  *
  * @property span - Its span, in columns of 12
- * @property most - The most span its row leaves it: 12 less the row's other spans
+ * @property most - The most span its row — and every row it reaches — leaves it: 12 less the other spans holding each row, and at most 10 between spanning placements (#1868)
  * @property row - Its row, counting from 1 in the order the rows first appear
  * @property rows - How many rows the page has
  * @property height - Its height in px; `none` is its content's
  * @property align - Where it sits in a taller row
+ * @property reach - How many rows it reaches down the page, counting its own: `1` its own row alone (#1868)
+ * @property reachMost - The most rows it may reach without crowding a row past 10 spanning columns, counting its own (#1868)
  */
 export const InspectorLayoutType = StructType({
     span: IntegerType,
@@ -61,6 +63,8 @@ export const InspectorLayoutType = StructType({
     rows: IntegerType,
     height: OptionType(IntegerType),
     align: SnapGrid.Types.Align,
+    reach: IntegerType,
+    reachMost: IntegerType,
 });
 
 /** Type representing the selected placement's layout. */
@@ -182,25 +186,88 @@ export const inspectorSelection = East.function(
             }), InspectorContentType),
             text: (_$2) => East.value(variant("text", null), InspectorContentType),
         }), InspectorContentType);
-        // Its row among the rows, in the order they first appear, and the room
-        // the row's other placements leave it.
+        // Its row among the rows, in the order they first appear.
         const rows = $.let([], ArrayType(StringType));
         const seen = $.let(new Set<string>(), SetType(StringType));
-        const others = $.let(0n);
         $.for(cells, ($2, c) => {
             $2.if(seen.has(c.row).not(), ($3) => {
                 $3(seen.insert(c.row));
                 $3(rows.pushLast(c.row));
             });
-            $2.if(c.row.equal(cell.row).and(() => c.key.notEqual(cell.key)), ($3) => {
-                $3.assign(others, others.add(c.span));
-            });
         });
-        const row = $.let(0n);
+        const numbers = $.let(new Map(), DictType(StringType, IntegerType));
         $.for(rows, ($2, r, index) => {
-            $2.if(r.equal(cell.row), ($3) => {
-                $3.assign(row, index.add(1n));
+            $2(numbers.insert(r, index.add(1n)));
+        });
+        const row = $.let(numbers.get(cell.row));
+        // How far each placement reaches down the page (#1868), and the span and reach this placement may take —
+        // matching `east-ui-components`' `reachOf`, `heldSpan` and `heldReach`.
+        const reaches = $.const(cellReaches);
+        const heldSpanOf = $.const(spanHeld);
+        const reachMap = $.let(reaches(cells, numbers));
+        const last = $.let(reachMap.get(cell.key));
+        const reach = $.let(last.subtract(row).add(1n));
+        const most = $.let(12n);
+        const fullSpan = $.const(12n, IntegerType);
+        const reachCap = $.const(10n, IntegerType);
+        const r = $.let(row);
+        $.while(r.lessEqual(last), ($2) => {
+            const others = $2.let(0n);
+            const otherReaching = $2.let(0n);
+            $2.for(cells, ($3, c) => {
+                $3.if(c.key.notEqual(cell.key), ($4) => {
+                    const cOwn = $4.let(numbers.get(c.row));
+                    const cLast = $4.let(reachMap.get(c.key));
+                    $4.if(cOwn.equal(r).or(() => cOwn.less(r).and(() => cLast.greaterEqual(r))), ($5) => {
+                        $5.assign(others, others.add(c.span));
+                    });
+                    $4.if(cLast.greater(cOwn).and(() => cOwn.lessEqual(r)).and(() => r.lessEqual(cLast)), ($5) => {
+                        $5.assign(otherReaching, otherReaching.add(heldSpanOf(c.span)));
+                    });
+                });
             });
+            const avail = $2.let(fullSpan.subtract(others));
+            $2.if(avail.less(most), ($3) => {
+                $3.assign(most, avail);
+            });
+            $2.if(last.greater(row), ($3) => {
+                const reachAvail = $3.let(reachCap.subtract(otherReaching));
+                $3.if(reachAvail.less(most), ($4) => {
+                    $4.assign(most, reachAvail);
+                });
+            });
+            $2.assign(r, r.add(1n));
+        });
+        $.if(most.less(2n), ($2) => {
+            $2.assign(most, 2n);
+        });
+        const withoutSelf = $.let(cells.map((_$2, c) => c.key.equal(cell.key).ifElse(
+            () => ({
+                key: c.key, row: c.row, through: East.value(none, OptionType(StringType)),
+                span: c.span, height: c.height, align: c.align, title: c.title, content: c.content,
+            }),
+            () => c,
+        )));
+        const otherReach = $.let(reaches(withoutSelf, numbers));
+        const held = $.let(row);
+        const r2 = $.let(row);
+        const mySpan = $.let(heldSpanOf(cell.span));
+        $.while(r2.lessEqual(rows.size()), ($2, loop) => {
+            const otherReaching = $2.let(0n);
+            $2.for(withoutSelf, ($3, c) => {
+                const cOwn = $3.let(numbers.get(c.row));
+                const cLast = $3.let(otherReach.get(c.key));
+                $3.if(cLast.greater(cOwn).and(() => cOwn.lessEqual(r2)).and(() => r2.lessEqual(cLast)), ($4) => {
+                    $4.assign(otherReaching, otherReaching.add(heldSpanOf(c.span)));
+                });
+            });
+            $2.if(otherReaching.add(mySpan).greater(10n), ($3) => {
+                $3.break(loop);
+            });
+            $2.if(r2.greater(row), ($3) => {
+                $3.assign(held, r2);
+            });
+            $2.assign(r2, r2.add(1n));
         });
         return East.value(some({
             key: cell.key,
@@ -208,11 +275,13 @@ export const inspectorSelection = East.function(
             content,
             layout: {
                 span: cell.span,
-                most: East.value(12n).subtract(others),
+                most,
                 row,
                 rows: rows.size(),
                 height: cell.height,
                 align: cell.align,
+                reach,
+                reachMost: held.subtract(row).add(1n),
             },
             cell,
         }), OptionType(InspectorSelectionType));

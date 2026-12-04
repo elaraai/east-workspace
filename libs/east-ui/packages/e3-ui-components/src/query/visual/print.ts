@@ -52,12 +52,14 @@ type Visual = ValueTypeOf<typeof StudioVisualType>;
 type View = Visual["view"];
 /** One value of a visual. */
 export type VisualValue = Extract<View, { type: "kpi" }>["value"]["value"];
+/** A combo chart's view. */
+type ComboChart = Extract<Extract<View, { type: "chart" }>["value"], { type: "combo" }>["value"];
 /** What a visual groups by. */
 type Group = PrintGroup;
 /** A period a value is measured over. */
 export type VisualPeriod = VisualValue["period"]["type"];
 
-/** The most groups a grouped program answers that draws every group: a chart never draws more (CHT-9), and says so when it cuts; nor a pivot more columns. */
+/** The most groups a grouped program answers that draws every group: a chart never draws more (CHT-9), and says so when it cuts; nor a pivot more columns, nor a deck more cards (#1879). */
 export const VISUAL_GROUP_LIMIT = 500;
 
 /** The rows a page holds: a records table's (TBL-1), and a list's items, a summary's groups of its first field and a pivot's rows. */
@@ -174,6 +176,8 @@ export interface VisualAsk {
     readonly readsNow: boolean;
     /** A trend's bucket, which a KPI names under its sparkline — `by month`; `undefined` for any other program. */
     readonly bucket?: TrendBucket | undefined;
+    /** A combo's series split field this program groups by beside `x` (#1873); `undefined` for an unsplit program. */
+    readonly split?: string | undefined;
 }
 
 /** The bucket a KPI's trend is drawn in: one that fits the window. */
@@ -257,6 +261,38 @@ export function valueFields(value: VisualValue): string[] {
 }
 
 /**
+ * The indexes of one series of a combo chart among the combo's values (#1873):
+ * its value (a band's low), and a band's high when it has one.
+ *
+ * @property value - Its value's index among `visualValues`
+ * @property high - A band's high's index among `visualValues`; `undefined` for another mark or a band with none
+ */
+export interface ComboSeriesIndexes {
+    /** Its value's index among `visualValues`. */
+    readonly value: number;
+    /** A band's high's index among `visualValues`; `undefined` for another mark or a band with none. */
+    readonly high: number | undefined;
+}
+
+/**
+ * Each series of a combo chart's indexes among the combo's values, in series
+ * order (#1873): each series' value, then a band's high where it has one —
+ * shared with `chart-spec.ts` so the printer and the drawer name each value by
+ * the same index.
+ *
+ * @param combo - The combo chart
+ * @returns One entry per series, in order
+ */
+export function seriesIndexes(combo: ComboChart): ComboSeriesIndexes[] {
+    let next = 0;
+    return combo.series.map((series): ComboSeriesIndexes => {
+        const value = next++;
+        const high = series.mark.type === "band" && series.high.type === "some" ? next++ : undefined;
+        return { value, high };
+    });
+}
+
+/**
  * A view's wells that must hold something and hold nothing, by its kind's
  * fields: each group of no field — what a dropped visual starts with (#1672) —
  * and each list of values or groups that is empty.
@@ -283,6 +319,20 @@ interface Paging {
 }
 
 /**
+ * How an extra field of a group is read from its rows (#1879): its first
+ * row's value; its latest row's, by its source's date range field — every
+ * value, where its source has none; or every value its rows hold, each once,
+ * in order.
+ */
+export type ExtraRead = "first" | "latest" | "values";
+
+/**
+ * An extra field a grouped view reads of each group: its name in the group's
+ * row, the field, and how it is read — its first row's unless given.
+ */
+export type ViewExtra = readonly [name: string, field: string, read?: ExtraRead];
+
+/**
  * What a grouped view reads: its groups — a pivot's rows, then its columns —
  * its values, its extra fields, the fields it reads, its wells that are
  * empty, whether it draws a total, and how it pages.
@@ -292,8 +342,12 @@ export interface ViewShape {
     readonly groups: readonly Group[];
     /** Its values, in the order their indexes name them. */
     readonly values: readonly VisualValue[];
-    /** Each extra field's name in a group's row, and the field its group's first row gives it: a list's caption (`c`), a scatter's split (`s`). */
-    readonly extras: readonly [string, string][];
+    /**
+     * Each extra field's name in a group's row, the field, and how it is read: a list's caption (`c`) and a scatter's
+     * split (`s`), each its group's first row's; a deck's caption (`c`) and group (`p`) the same, and its status (`t`) its
+     * item's latest row's, or every value its rows hold (#1879).
+     */
+    readonly extras: readonly ViewExtra[];
     /** Every field it reads. */
     readonly fields: readonly string[];
     /** Its wells that must hold something and hold nothing. */
@@ -306,6 +360,12 @@ export interface ViewShape {
     readonly paging?: Paging | undefined;
     /** A pivot's columns, asked apart: the columns every page draws. */
     readonly columns?: Group | undefined;
+    /**
+     * A combo's per-series split fields (#1873): each field and the indexes among
+     * `values` asked grouped by `[x, field]`, in order of first appearance;
+     * `undefined` for any other view, or a combo with no split series.
+     */
+    readonly splits?: readonly { readonly field: string; readonly values: readonly number[] }[] | undefined;
 }
 
 /** A records table's view: its columns, and its sort. */
@@ -342,10 +402,36 @@ export function viewShape(view: View): ViewShape | { readonly records: RecordsVi
                 }
                 case "combo": {
                     const combo = chart.value;
-                    const values = [...combo.columns, ...combo.lines].map(axis => axis.value);
+                    const indexes = seriesIndexes(combo);
+                    const values: VisualValue[] = [];
+                    const bySplit = new Map<string, number[]>();
+                    const splitOrder: string[] = [];
+                    combo.series.forEach((series, i) => {
+                        const idx = indexes[i]!;
+                        values.push(series.value);
+                        if (idx.high !== undefined && series.high.type === "some") values.push(series.high.value);
+                        if (series.split.type === "some") {
+                            const field = series.split.value.field;
+                            let held = bySplit.get(field);
+                            if (held === undefined) {
+                                held = [];
+                                bySplit.set(field, held);
+                                splitOrder.push(field);
+                            }
+                            held.push(idx.value);
+                            if (idx.high !== undefined) held.push(idx.high);
+                        }
+                    });
+                    const splits = splitOrder.map((field) => ({ field, values: bySplit.get(field)! }));
                     return {
-                        groups: [combo.x], values, extras: [], fields: [combo.x.field, ...values.flatMap(valueFields)],
-                        empty: emptyWells([["x", combo.x]], [["columns", values]]), total: false, heads: false,
+                        groups: [combo.x],
+                        values,
+                        extras: [],
+                        fields: [combo.x.field, ...values.flatMap(valueFields), ...splitOrder],
+                        empty: emptyWells([["x", combo.x]], [["series", combo.series]]),
+                        total: false,
+                        heads: false,
+                        ...(splits.length > 0 ? { splits } : {}),
                     };
                 }
                 case "scatter": {
@@ -402,14 +488,30 @@ export function viewShape(view: View): ViewShape | { readonly records: RecordsVi
                 paging: { levels: 1, other: false, largest: list.bar, heat: false },
             };
         }
+        case "deck": {
+            // A card an item, every one in one program as a chart's groups are — the cards a deck draws, each group's count
+            // and its largest fill all of them — its metrics, then its fill (#1879).
+            const deck = view.value;
+            const values = [...deck.values.slice(0, 4), ...(deck.fill.type === "some" ? [deck.fill.value] : [])];
+            const extras: ViewExtra[] = [
+                ...(deck.caption.type === "some" ? [["c", deck.caption.value] as const] : []),
+                ...(deck.group.type === "some" ? [["p", deck.group.value] as const] : []),
+                ...(deck.status.type === "some" ? [["t", deck.status.value, deck.read.type === "latest" ? "latest" : "values"] as const] : []),
+            ];
+            return {
+                groups: [deck.item], values, extras, fields: [deck.item.field, ...extras.map(([, f]) => f), ...values.flatMap(valueFields)],
+                empty: emptyWells([["item", deck.item]], []), total: false, heads: false,
+            };
+        }
     }
 }
 
 /**
  * The values a view's programs answer, in the order their indexes name them:
  * what `v0`, `v1` read — a KPI's value then its compare; a chart's series, the
- * first alone when it is split; a combo's columns then its lines; a scatter's
- * x then its y; a list's first two.
+ * first alone when it is split; a combo's series' values, then a band's high
+ * where it has one; a scatter's x then its y; a list's first two; a deck's
+ * first four, then its fill.
  *
  * @param view - The view
  * @returns Its values; none for a records table
@@ -554,14 +656,14 @@ export function visualReads(visual: Visual, shape: ViewShape, source: PrintSourc
  * groups.
  */
 function pagedAsks(shape: ViewShape, paging: Paging, source: PrintSource, reads: VisualReads, page: VisualPage): VisualAsk[] {
-    const { rows, values, period, readsNow: now } = periodsRows(source, reads.periods, reads.rowsOfPeriod);
+    const { rows, values, period, readsNow: now, extraPeriod } = periodsRows(source, reads.periods, reads.rowsOfPeriod);
     const indexes = values.map((ask) => ask.index);
     const asks: VisualAsk[] = [];
     const [first, second] = shape.groups;
     if (first === undefined) return asks;
     if (paging.levels === 1 || second === undefined) {
         const ending = pagedEnding(page, topOf(first), values, paging);
-        asks.push({ role: "groups", period, values: indexes, program: groupedProgram(rows, source, [first], shape.extras, values, ending), readsNow: now });
+        asks.push({ role: "groups", period, values: indexes, program: groupedProgram(rows, source, [first], shape.extras, values, ending, extraPeriod), readsNow: now });
     } else {
         // A pivot folds its rows past their first N into an Other row of cells; a summary's Other head is its heads'.
         const beside = { other: paging.other && shape.columns !== undefined, heat: paging.heat };
@@ -621,7 +723,9 @@ function pagedAsks(shape: ViewShape, paging: Paging, source: PrintSource, reads:
  * - **Totals** are their own program: a KPI's value and what it is compared
  *   with, a pie's total, a summary's total row.
  * - **A chart** draws at most {@link VISUAL_GROUP_LIMIT} groups, and says so
- *   when it cuts (CHT-9).
+ *   when it cuts (CHT-9); and so does **a deck**, a card a group, in one
+ *   program, its status read from each item's latest row, or as every value
+ *   its rows hold (#1879).
  * - **A KPI's trend** is its value along its trend field, bucketed to fit the
  *   page's window: a day up to a month, a week up to half a year, else a
  *   month — as with no window.
@@ -629,6 +733,10 @@ function pagedAsks(shape: ViewShape, paging: Paging, source: PrintSource, reads:
  *   or every row — an export's ({@link VisualPage}); their `groups` is how
  *   many rows there are in all.
  * - A visual's own filter, then the page's filters, narrow every program.
+ * - **A closed set of names** — a variant whose every case is `Null`, or an
+ *   option of one (#1874) — is read as its case's name (`.status.type`)
+ *   wherever a program groups, splits, sorts or shows it (`print-jq.ts`'
+ *   `fieldRead`).
  * - **`.now`**: a program one of whose conditions reads `$now` binds
  *   `.now as $now` first, and its ask says it reads it (`readsNow`).
  *
@@ -646,7 +754,7 @@ export function printVisual(visual: Visual, source: PrintSource, state: PrintSta
         const refused = recordsRefusal(records, source);
         if (refused !== undefined) return refused;
         const { where, now } = narrowingOf(visual, state);
-        const program = recordsProgram(rowsOf(source, where, undefined, now), records.columns,
+        const program = recordsProgram(rowsOf(source, where, undefined, now), source, records.columns,
             records.sort.type === "some" ? records.sort.value : undefined, records.descending, page);
         return { kind: "asks", asks: [{ role: "records", period: "current", values: [], program, readsNow: now }] };
     }
@@ -654,12 +762,32 @@ export function printVisual(visual: Visual, source: PrintSource, state: PrintSta
     if ("kind" in reads) return reads;
     if (shape.paging !== undefined) return { kind: "asks", asks: pagedAsks(shape, shape.paging, source, reads, page) };
     const asks: VisualAsk[] = [];
+    const splitIndex = new Set(shape.splits?.flatMap((split) => split.values) ?? []);
     for (const [period, values] of reads.periods) {
         const held = reads.rowsOfPeriod(period);
         const rows = rowsOf(source, held.where, held.window, held.now);
         const indexes = values.map((ask) => ask.index);
         if (shape.groups.length > 0) {
-            asks.push({ role: "groups", period, values: indexes, program: groupedProgram(rows, source, shape.groups, shape.extras, values, limitEnding(VISUAL_GROUP_LIMIT)), readsNow: held.now });
+            if (shape.splits === undefined || shape.splits.length === 0) {
+                asks.push({ role: "groups", period, values: indexes, program: groupedProgram(rows, source, shape.groups, shape.extras, values, limitEnding(VISUAL_GROUP_LIMIT)), readsNow: held.now });
+            } else {
+                const unsplit = values.filter((ask) => !splitIndex.has(ask.index));
+                if (unsplit.length > 0) {
+                    asks.push({
+                        role: "groups", period, values: unsplit.map((ask) => ask.index),
+                        program: groupedProgram(rows, source, shape.groups, shape.extras, unsplit, limitEnding(VISUAL_GROUP_LIMIT)), readsNow: held.now,
+                    });
+                }
+                for (const split of shape.splits) {
+                    const ofSplit = values.filter((ask) => split.values.includes(ask.index));
+                    if (ofSplit.length === 0) continue;
+                    const splitGroup: Group = { field: split.field, bucket: none, sort: variant("natural", null), top: none };
+                    asks.push({
+                        role: "groups", period, values: ofSplit.map((ask) => ask.index), split: split.field,
+                        program: groupedProgram(rows, source, [...shape.groups, splitGroup], shape.extras, ofSplit, limitEnding(VISUAL_GROUP_LIMIT)), readsNow: held.now,
+                    });
+                }
+            }
         }
         if (shape.total) asks.push({ role: "total", period, values: indexes, program: totalProgram(rows, source, values), readsNow: held.now });
     }

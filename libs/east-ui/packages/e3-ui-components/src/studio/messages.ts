@@ -9,11 +9,10 @@
  * placeholders; the inspector's section heads, its fields and its controls'
  * names, its footer, and what it says with nothing selected; the page
  * library's toolbar, cards and empty states; the popovers that name a new page
- * or a template; the publish preview's bar and its rail; and what a
- * page says when it has nothing to draw. What the AUTHOR wrote — a component's name, key, reads and
- * description, a placement's title, a project's, a page's and an
- * environment's names, the audience and the rollout — is data, and never
- * passes through it.
+ * or a template; the preview toolbar and publish popover; and what a page says
+ * when it has nothing to draw. What the AUTHOR wrote — a component's name, key,
+ * reads and description, a placement's title, and a project's and a page's
+ * names — is data, and never passes through it.
  *
  * English is the default (`messages-en.ts`). A host overrides any subset for a subtree with
  * {@link StudioMessagesProvider}; numbers format in the locale react-aria's
@@ -41,8 +40,10 @@ export interface StudioMessages {
     statusLiveEdited: () => string;
     /** A template is open. */
     statusTemplate: () => string;
-    /** The builder toolbar's Publish. */
+    /** The publish popover's head, before the page's title, and the commit word for a template. */
     publish: () => string;
+    /** The builder toolbar's Publish… button and folded menu item, which opens the publish popover. */
+    publishItem: () => string;
     /** The ⋯ chip a row short of room folds Save as template, Preview and Publish into (#1229) — its accessible name. */
     more: () => string;
     /** Save as template in the ⋯ chip's menu, which opens its popover. */
@@ -154,7 +155,7 @@ export interface StudioMessages {
     /** A follower that asks for a pick, with nothing selected: its title, naming the leader's field and the leader (LNK-5). */
     followPrompt: (p: { field: string; leader: string }) => string;
     /** Under it: what the follower then shows, named by what it draws — `This chart shows the machine you select.` */
-    followPromptHint: (p: { field: string; view: "kpi" | "chart" | "table" | "list" }) => string;
+    followPromptHint: (p: { field: string; view: "kpi" | "chart" | "table" | "list" | "deck" }) => string;
     /** The Configure tab's Follows field: the visual a visual follows (LNK-3). */
     follows: () => string;
     /** Its choice for following none. */
@@ -255,6 +256,8 @@ export interface StudioMessages {
     otherCount: (p: { n: string }) => string;
     /** A combo's series read against its right axis, as the legend names it — `Revenue per unit · right`. */
     rightAxis: (p: { name: string }) => string;
+    /** A combo's split series, as the legend names one value of it — `Units · predicted` (#1873). */
+    seriesSplitName: (p: { name: string; value: string }) => string;
     /** What a scatter's axes are, over its plot — `x units · y revenue per unit, AUD/unit`; each name mid-sentence, a unit where its value has one. */
     scatterCaption: (p: { x: string; xUnit?: string | undefined; y: string; yUnit?: string | undefined }) => string;
     /** Under a pie's legend, what its values are — `AUD · share of 3.84M`; with no unit, `share of 1,284`. */
@@ -269,7 +272,7 @@ export interface StudioMessages {
     groupsBoth: (p: { first: string; second: string }) => string;
     /** A pivot's row group and column group, in its name — `region · month`. */
     groupsCross: (p: { rows: string; columns: string }) => string;
-    /** A combo's first column and first line, in its name — `Units and revenue per unit`; `second` is mid-sentence. */
+    /** A combo's first two series, in its name — `Units and revenue per unit`; `second` is mid-sentence. */
     valuesBoth: (p: { first: string; second: string }) => string;
     /** What a scatter's points or a list's rows stand for, as its name — `Customers`; `items` is the field's label in the plural, mid-sentence. */
     itemsName: (p: { items: string }) => string;
@@ -363,6 +366,8 @@ export interface StudioMessages {
     changeField: (p: { label: string }) => string;
     /** Under a well, a pill whose field its source does not have (MOD-5). */
     wellMissing: (p: { source: string; field: string }) => string;
+    /** Under a combo's series well, a band pill whose High field is not set (#1873). */
+    wellNeedsHigh: (p: { name: string }) => string;
     /** Under a well a list is held to one pill by, while the list holds more (CHT-2) — `Split by takes the first value only`. */
     wellTakesFirst: (p: { well: string }) => string;
     /** The drag's caption over a well that takes the field — `Add Region to X axis`. */
@@ -401,10 +406,76 @@ export interface StudioMessages {
     currencyCode: () => string;
     /** Why a currency's code is refused: it is three letters. */
     currencyCodeNeeded: () => string;
-    /** The axis a combo's value is drawn against — the value pill menu's segments. */
+    /** The axis a combo's series is drawn against — the series menu's segments. */
     axis: () => string;
     /** A side, as its segment says it. */
     axisSide: (p: { right: boolean }) => string;
+    /** A combo series' mark — the series menu's segments (#1873). */
+    seriesDrawAs: () => string;
+    /** A mark, as its segment tooltip and a series pill's chip say it — `Line`, `Band`. */
+    seriesMark: (p: { mark: "line" | "line_points" | "points" | "area" | "column" | "band" }) => string;
+    /** Under Draw as, what the chosen mark draws. */
+    seriesMarkHint: (p: { mark: "line" | "line_points" | "points" | "area" | "column" | "band" }) => string;
+    /** A band series' upper value field. */
+    seriesHigh: () => string;
+    /** Its picker's words while no High field is picked. */
+    seriesHighPick: () => string;
+    /** Under High while unset: a band draws nothing until High is set. */
+    seriesHighHint: () => string;
+    /** Whether a combo series appears in the chart's legend. */
+    seriesInLegend: () => string;
+    /** A combo series' style section head. */
+    seriesStyle: () => string;
+    /** A series' colour field. */
+    seriesColor: () => string;
+    /** The automatic colour swatch: `Auto` on a series, `As the series` on a split value. */
+    seriesColorAuto: (p: { inherited: boolean }) => string;
+    /** One of the five series colour swatches — `Series 1`. */
+    seriesColorSwatch: (p: { index: number }) => string;
+    /** A custom colour carried from a seed — `Custom (#336699)`. */
+    seriesColorCustom: (p: { color: string }) => string;
+    /** A line's dash field. */
+    seriesDash: () => string;
+    /** A dash choice, as its segment or select says it. */
+    seriesDashName: (p: { dash: "inherit" | "solid" | "dashed" | "dotted" }) => string;
+    /** A stroke width field. */
+    seriesWidth: () => string;
+    /** A curve shape field. */
+    seriesCurve: () => string;
+    /** A curve choice, as its select says it. */
+    seriesCurveName: (p: { curve: "inherit" | "smooth" | "straight" | "step_before" | "step_after" }) => string;
+    /** A series' overall opacity field. */
+    seriesOpacity: () => string;
+    /** A scatter series' point radius field. */
+    seriesSize: () => string;
+    /** An area or band series' fill opacity field. */
+    seriesFill: () => string;
+    /** Why a numeric style edit outside its bounds is refused. */
+    seriesRangeRefused: (p: { field: "width" | "opacity" | "size" | "fill" }) => string;
+    /** A combo series' split field. */
+    seriesSplitBy: () => string;
+    /** The unsplit choice in Split by. */
+    seriesSplitNone: () => string;
+    /** A split series' per-value style picker label. */
+    seriesSplitValueStyle: () => string;
+    /** Its picker's words while no value is chosen. */
+    seriesSplitPickValue: () => string;
+    /** Its picker's search placeholder. */
+    seriesSplitFindValue: () => string;
+    /** Its picker's section of already-styled values. */
+    seriesSplitStyled: () => string;
+    /** Its picker's section of values from the field's cases or summary. */
+    seriesSplitValues: () => string;
+    /** Under the picker while no values are known yet. */
+    seriesSplitNoValues: () => string;
+    /** A series pill's right-axis note — `right`. */
+    pillRightAxis: () => string;
+    /** A series pill's dash note — `dashed`, `dotted`. */
+    pillDash: (p: { dash: "dashed" | "dotted" }) => string;
+    /** A series pill's split note — `split by Kind`. */
+    pillSplitBy: (p: { field: string }) => string;
+    /** A band pill's missing High note — `needs high`. */
+    pillNeedsHigh: () => string;
     /** A value pill's goal, after its name — `goal 450k`. */
     pillGoal: (p: { goal: string }) => string;
     /** A value pill's period other than the page's, after its name — `year ago`. */
@@ -473,6 +544,71 @@ export interface StudioMessages {
     startFromTemplate: () => string;
     /** The mark on the card of the page open in the builder. */
     openNow: () => string;
+    /**
+     * A page's card's action where the page library shows the page in its own frame (east-workspace#1893): it opens the
+     * page to read. Its arrow is the card's own mark, never part of its words.
+     */
+    openAction: () => string;
+    /** A template's card's action there, which starts a new page from it. */
+    startPageAction: () => string;
+    /** A card's action's accessible name: the action, and its card — `Open Regional rollup`. */
+    cardActionOf: (p: { action: string; title: string }) => string;
+    /** A card's Edit, named for its card — `Edit Regional rollup`. */
+    editOf: (p: { title: string }) => string;
+    /** A card's More, named for its card — `More for Regional rollup`. */
+    moreFor: (p: { title: string }) => string;
+    /** Back to library: the first of the toolbar where the page library shows a page, or the builder, in its own frame. */
+    backToLibrary: () => string;
+    /** View · Edit — the switch's name, for the keyboard. */
+    viewOrEdit: () => string;
+    /** The switch's View: the page as its readers see it. */
+    viewPage: () => string;
+    /** The switch's Edit — the page in the builder — a card's Edit, and the action of the card of a page never published. */
+    editPage: () => string;
+    /** Edit's name while changes wait unsaved — `Edit, 3 unsaved changes`; `count` is formatted. */
+    editUnsaved: (p: { n: number; count: string }) => string;
+    /** A page shown in the library's frame, as its toolbar's landmark names it. */
+    pageFrame: () => string;
+    /** The frame while the page it shows is read. */
+    pageLoading: () => string;
+    /** A page that could not be read — its banner's title. */
+    pageUnread: () => string;
+    /** More's Duplicate…, which names a copy. */
+    duplicateItem: () => string;
+    /** More's Delete…, which asks first. */
+    deleteItem: () => string;
+    /** The copy's popover's head, before the entry's title, and its commit — `Duplicate`. */
+    duplicate: () => string;
+    /** The name a copy is offered — `Regional rollup copy`. */
+    copyNameFor: (p: { title: string }) => string;
+    /** Under the copy's name: what it copies, and how the copy starts. */
+    copyHint: (p: { template: boolean }) => string;
+    /** A delete's question's head: what cannot be undone. */
+    cannotUndo: () => string;
+    /** What a delete asks — `Delete Overview?`. */
+    deleteAsk: (p: { title: string }) => string;
+    /** What goes with a published page — `Readers lose it now, with its live version, v3.`; `version` is `v3`, as {@link StudioMessages.version} says it. */
+    deleteLive: (p: { version: string }) => string;
+    /**
+     * What else goes with a page, each named only where the page has it: a draft ahead of its live version, changes
+     * waiting unsaved, and alerts — `Its draft, 3 unsaved changes and its 2 alerts go too.`; `undefined` where it has
+     * none of them. The counts arrive formatted beside their numbers.
+     */
+    deleteAlso: (p: { draft: boolean; unsaved: number; unsavedCount: string; alerts: number; alertsCount: string }) => string | undefined;
+    /** A published page's last sentence: what a visual that opens it will show. */
+    deleteOpens: () => string;
+    /** A page never published: no reader loses it. */
+    deleteNeverPublished: () => string;
+    /** A template: what the pages started from it keep. */
+    deleteTemplateKeeps: () => string;
+    /** A delete's verb — `Delete page`, `Delete template`. */
+    deleteVerb: (p: { template: boolean }) => string;
+    /** The library's notice once it is deleted — `Overview deleted.`. */
+    deleted: (p: { title: string }) => string;
+    /** A delete that met a newer save — its refusal: nothing was deleted. */
+    deleteConflict: (p: { title: string }) => string;
+    /** The library's notice where a deleted page's alerts could not be deleted with it; `why` is the record's words. */
+    alertsKept: (p: { title: string; why: string }) => string;
     /** The inspector's selection block — its eyebrow. */
     selectedComponent: () => string;
     /** Its eyebrow while a visual is selected. */
@@ -503,6 +639,16 @@ export interface StudioMessages {
     increaseSpan: () => string;
     /** The row field's label. */
     row: () => string;
+    /** The row-reach stepper's label (#1868). */
+    reachRows: () => string;
+    /** How many rows a placement reaches, as the stepper shows it — `1 row`, `3 rows`. */
+    reachOf: (p: { n: number; rows: string }) => string;
+    /** The row-reach stepper's minus button. */
+    decreaseRows: () => string;
+    /** The row-reach stepper's plus button. */
+    increaseRows: () => string;
+    /** Under the row-reach stepper while a placement spans rows — `Fills rows 1–2; height and align apply under 960 px`. */
+    reachHint: (p: { first: string; last: string }) => string;
     /** The height field's label. */
     height: () => string;
     /** A height that is its content's own. */
@@ -591,8 +737,10 @@ export interface StudioMessages {
     devices: () => string;
     /** The device the page is drawn for. */
     device: (p: { device: "desktop" | "tablet" | "mobile" }) => string;
-    /** The Env pill's label, before the environment's name. */
-    env: () => string;
+    /** The preview toolbar's button back to the editing canvas. */
+    exitPreview: () => string;
+    /** The preview shown in the builder's frame, as its toolbar's landmark names it. */
+    previewFrame: () => string;
     /** Back to the builder. */
     exit: () => string;
     /** Where the page stands, on the preview's rail, while there is something to publish. */
@@ -614,15 +762,11 @@ export interface StudioMessages {
     /** How many changes while nothing changed — `No changes since v4`. */
     noChangesSince: (p: { version: string }) => string;
     /** A change's verb, before the placement's name — `Added`, `Resized` — or the page's starting filters' — `Changed`. */
-    changeVerb: (p: { change: "filters" | "added" | "removed" | "moved" | "resized" | "height" | "aligned" | "retitled" | "configured" }) => string;
-    /** The Audience row's label. */
-    audience: () => string;
-    /** The Rollout row's label. */
-    rollout: () => string;
-    /** The rail's Apply. */
+    changeVerb: (p: { change: "filters" | "added" | "removed" | "moved" | "resized" | "height" | "reached" | "aligned" | "retitled" | "configured" }) => string;
+    /** The publish popover's Apply. */
     saveAsDraft: () => string;
-    /** The rail's publish — `Publish v4 to Staging`; with no environment, `Publish v4`; for a template, `Publish`. */
-    publishTo: (p: { version?: string | undefined; env?: string | undefined }) => string;
+    /** The publish popover's commit button — `Publish v4`; for a template, `Publish`. */
+    publishTo: (p: { version?: string | undefined }) => string;
     /** A phone's Components tab: what to do. */
     phoneComponentsIntro: () => string;
     /** A phone's Pages tab: what to do. */
@@ -714,6 +858,20 @@ export interface StudioMessages {
     alertBanner: (p: { name: string; at: string }) => string;
     /** Under it: what met the condition — `2 rows met it`. */
     alertBannerRows: (p: { n: number; count: string }) => string;
+    /** A deck's metric (#1879): a value in short with its unit after it — `612k AUD`. */
+    valueWithUnit: (p: { value: string; unit: string }) => string;
+    /** A deck's statuses, edited: one of the theme's status colours, as its dot's tooltip names it. */
+    statusColor: (p: { color: "success" | "warning" | "danger" | "info" | "neutral" }) => string;
+    /** A status's colours — the dots' group's name, for the keyboard — `Colour of running`. */
+    statusColors: (p: { value: string }) => string;
+    /** Whether a status's tag pulses — its switch's label. */
+    statusPulse: () => string;
+    /** How many rows hold a status — `120 rows`; `count` is formatted. */
+    statusRows: (p: { n: number; count: string }) => string;
+    /** A deck with no field in its Status well: what colours its values. */
+    statusesNeedField: () => string;
+    /** Under the statuses: what the order is, and what a value with no colour draws. */
+    statusesHint: () => string;
 }
 
 const StudioMessagesContext = createContext<StudioMessages>(studioMessages);

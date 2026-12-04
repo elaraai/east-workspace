@@ -232,6 +232,12 @@ describe("EastChakraDeck interaction surface", () => {
         expect(screen.getByText("Card plain").closest("[role=button]")).toBeNull();
     });
 
+    test("a card's title and sublabel carry their whole words, for one its card cuts with an ellipsis (#1879)", () => {
+        renderDeck(deckValue([{ ...item("a"), sublabel: some("Team Alpha") }]));
+        expect(screen.getByText("Card a").getAttribute("title")).toBe("Card a");
+        expect(screen.getByText("Team Alpha").getAttribute("title")).toBe("Team Alpha");
+    });
+
     test("hover peeks stay unmounted on non-hover-capable pointers", () => {
         // jsdom matchMedia mock reports no hover capability by default —
         // the peek must never mount even after a mouseenter.

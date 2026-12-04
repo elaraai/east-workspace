@@ -55,6 +55,7 @@ import { useFollowing, usePageClicks, useTileClicks, useTileState } from "./page
 import { studioEast } from "./studio-east.js";
 import { ChartVisual } from "./visual/chart.js";
 import { VisualClicksProvider } from "./visual/clicks.js";
+import { DeckVisual } from "./visual/deck.js";
 import { KpiVisual } from "./visual/kpi.js";
 import { RecordsVisual } from "./visual/records.js";
 import { recordsCsv, recordsOf, rowsVisual } from "./visual/records-table.js";
@@ -74,9 +75,9 @@ type Visual = VisualContent["value"];
 /** One placement. */
 type Cell = ValueTypeOf<typeof StudioCellType>;
 
-/** Whether a view's rows run edge to edge in its tile: a table's and a list's. */
+/** Whether a view's rows run edge to edge in its tile: a table's, a list's and a deck's — its group heads and its cards' own padding (#1879). */
 function flush(visual: Visual): boolean {
-    return visual.view.type === "table" || visual.view.type === "list";
+    return visual.view.type === "table" || visual.view.type === "list" || visual.view.type === "deck";
 }
 
 /** Props of {@link StudioVisualTile}. */
@@ -186,8 +187,8 @@ export function StudioVisualTile({ content, names, storageKey, title, onEdit, pl
     const sourceName = east.sourceName(visual.source, names);
     const name = useVisualTitle(visual, title);
     // What its clicks do, and what it reads of the visual it follows.
-    const clicks = useTileClicks(placement, visual);
-    const following = useFollowing(visual);
+    const clicks = useTileClicks(placement, visual, read);
+    const following = useFollowing(visual, read);
     // On the builder's canvas, where a click edits: a follower names its leader, and a leader says how many follow it.
     const page = usePageClicks();
     const live = page?.live;
@@ -369,7 +370,7 @@ function VisualBody({ visual, source, read, sourceName, storageKey, onPick, plac
             const wells = kindEditor(visual.view)?.wells ?? [];
             const needed = printed.wells.map((field) => {
                 const well = wells.find((w) => w.field === field);
-                return m.wellNeeded({ label: well?.label ?? field, value: well?.holds.type === "value" || well?.holds.type === "axis" });
+                return m.wellNeeded({ label: well?.label ?? field, value: well?.holds.type === "value" || well?.holds.type === "series" });
             });
             return <>{named}<WellsEmpty icon={icon} needed={needed} /></>;
         }
@@ -430,6 +431,8 @@ function AskedVisual({ asks, visual, listed, read, sourceName, icon, storageKey,
                     }
                     break;
                 case "list": return <ListVisual visual={visual} list={view.value} source={listed} read={read} state={state} storageKey={storageKey} />;
+                // A deck asks every card in one program, as a chart asks its groups (#1879).
+                case "deck": return <DeckVisual deck={view.value} asks={asks} answers={asked.answers} source={listed} storageKey={storageKey} />;
                 default:
                     break;
             }
