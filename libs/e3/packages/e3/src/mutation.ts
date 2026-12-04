@@ -26,7 +26,7 @@ import { NullType, PatchType, printType } from '@elaraai/east';
 import { editTypeOf } from '@elaraai/e3-types';
 import type { MutationDef, RecordDef } from './types.js';
 import { hasKeyedDelta } from './record-programs.js';
-import { checkPure, sameEastType, signatureOf, type IndexFunction } from './record-guards.js';
+import { MUTATION_PURITY, checkPure, sameEastType, signatureOf, type IndexFunction } from './record-guards.js';
 import { DEFAULT_RECORD_RUNNER, runnerToVariant, type FunctionRunner } from './runner.js';
 
 /** A mutation's name is an identifier, as a migration's and an index's are: it
@@ -50,10 +50,7 @@ function checkBody(
   words: string, name: string, rec: RecordDef, fn: { toIR(): unknown },
 ): { inputs: readonly EastType[]; output: EastType } {
   checkName(words, name);
-  checkPure(`${words} '${name}' body`, fn, {
-    async: 'an async body implies platform IO, which the compare-and-swap retry loop cannot safely re-run against fresher state.',
-    platform: 'the compare-and-swap retry loop re-runs the mutation, so a platform call makes the committed record non-deterministic across retries.',
-  });
+  checkPure(`${words} '${name}' body`, fn, MUTATION_PURITY);
   const signature = signatureOf(fn);
   if (signature.inputs.length < 1 || !sameEastType(rec.type, signature.inputs[0]!)) {
     const got = signature.inputs.length ? printType(signature.inputs[0]!) : 'no parameters';

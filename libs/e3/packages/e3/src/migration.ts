@@ -24,7 +24,7 @@ import type { EastType } from '@elaraai/east';
 import { ArrayType, DictType, SetType, printType } from '@elaraai/east';
 import type { MigrationForm } from '@elaraai/e3-types';
 import type { MigrationDef, RecordDef } from './types.js';
-import { bundleOf, checkPure, sameEastType, signatureOf, type IndexFunction } from './record-guards.js';
+import { MIGRATION_PURITY, bundleOf, checkPure, sameEastType, signatureOf, type IndexFunction } from './record-guards.js';
 import { DEFAULT_RUNNER, runnerToVariant, type FunctionRunner } from './runner.js';
 
 /** A migration's name is an identifier, as an index's is: a workspace records
@@ -60,10 +60,7 @@ function declare(
   const runner = config?.runner ?? DEFAULT_RUNNER;
   // Validate eagerly so a bad runner fails at definition time, not export time.
   runnerToVariant(runner);
-  checkPure(`${subject} function`, fn, {
-    async: 'an async function implies platform IO, and a migration runs again in every workspace that has not applied it.',
-    platform: 'a migration runs again in every workspace that has not applied it, a piece at a time, so a platform call makes the migrated record depend on where and when it ran.',
-  });
+  checkPure(`${subject} function`, fn, MIGRATION_PURITY);
 
   const { inputs, output } = signatureOf(fn);
   let types: { from: EastType; to: EastType };

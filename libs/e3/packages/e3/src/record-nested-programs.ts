@@ -76,7 +76,11 @@ import {
 import { summaryMerge } from './record-series.js';
 import type { RecordDef, RecordIndexDef } from './types.js';
 import type { FunctionRunner } from './runner.js';
-import { lazyBuilds } from './lazy-build.js';
+import { lazyBuilds, withoutLocation } from './lazy-build.js';
+
+/** Largest signed 64-bit East Integer and overflow message for nested totals. */
+const INTEGER_MAX = (1n << 63n) - 1n;
+const PAST_INTEGER_MAX = 'nested series totals sum past the largest Integer: declare a finer tile, whose totals are smaller';
 
 // ── Fixed shapes ──────────────────────────────────────────────────────────────
 
@@ -481,9 +485,6 @@ const CountedFnType = FunctionType([SetType(DateTimeType), RecordLevelType, Tile
 const SummedFnType = FunctionType(
   [DictType(DateTimeType, FloatType), RecordLevelType, TileStepFnType], DictType(DateTimeType, RecordNestedTotalsType));
 
-/** `(span, level, at, startOf) → Boolean`: `inSpan`'s type. */
-const KeptFnType = FunctionType([SpanType, RecordLevelType, DateTimeType, TileStepFnType], BooleanType);
-
 /** `(tiles, level, nextOf) → Within`: `tilesWithin`'s type. */
 const WithinFnType = FunctionType([SetType(DateTimeType), RecordLevelType, TileStepFnType], WithinType);
 
@@ -521,9 +522,9 @@ function shapesFor(id: EastType, PathType: ReturnType<typeof NestedPathType<East
   const NodePlaceType = StructType({ collection: RecordNestedPathType, path: PathType });
   /** `(keys) → Path`: `pathOf`'s type. */
   const PathFnType = FunctionType([KeysType], PathType);
-  /** `(nodes, rollups, levels, tiles, startOf) → Dict<SubtotalKey, Float>`: `subtotalsOf`' type. */
+  /** `(nodes, rollups, levels, tiles, startOf, nextOf) → Dict<SubtotalKey, Float>`: `subtotalsOf`' type. */
   const SubtotalsFnType = FunctionType(
-    [ArrayType(SubtotalNodeType), ArrayType(RecordRollupType), ArrayType(RecordLevelType), SubtotalTilesType, TileStepFnType],
+    [ArrayType(SubtotalNodeType), ArrayType(RecordRollupType), ArrayType(RecordLevelType), SubtotalTilesType, TileStepFnType, TileStepFnType],
     DictType(SubtotalKeyType, FloatType));
   /**
    * A program's kit: the functions its parts call, bound once in the program's
@@ -548,8 +549,6 @@ function shapesFor(id: EastType, PathType: ReturnType<typeof NestedPathType<East
     counted: CountedFnType,
     /** `valueTotals` */
     summed: SummedFnType,
-    /** `inSpan` */
-    kept: KeptFnType,
     /** `tilesWithin` */
     within: WithinFnType,
     /** `subtotalTiles` */
@@ -589,7 +588,7 @@ function shapesFor(id: EastType, PathType: ReturnType<typeof NestedPathType<East
       return keysAboveOf(KeysType);
     },
     /**
-     * `(node, children, rollups, levels, tiles, startOf) → Composed`: a node's
+     * `(node, children, rollups, levels, tiles, startOf, nextOf) → Composed`: a node's
      * result, at the tiles asked for. One holding values of its own draws them,
      * and keeps no subtotal; one holding none draws its children's, and keeps what
      * it draws, where it draws, as its subtotals. Either way, it carries every
@@ -597,16 +596,16 @@ function shapesFor(id: EastType, PathType: ReturnType<typeof NestedPathType<East
      */
     get composed() {
       return East.function(
-        [SubtotalNodeType, ArrayType(ComposedType), ArrayType(RecordRollupType), ArrayType(RecordLevelType), SubtotalTilesType, TileStepFnType],
+        [SubtotalNodeType, ArrayType(ComposedType), ArrayType(RecordRollupType), ArrayType(RecordLevelType), SubtotalTilesType, TileStepFnType, TileStepFnType],
         ComposedType,
-        ($, node, children, rollups, levels, tiles, startOf) => {
+        ($, node, children, rollups, levels, tiles, startOf, nextOf) => {
           const own = $.const(NESTED_FNS.ownDraws);
           const gathered = $.const(NESTED_FNS.childDraws);
           const path = $.const(fns.pathOf);
           const beneath = $.let(children.flatMap((_$, child) => child.subtotals.toArray((_$, value, key) => ({ key, value })))
             .toDict((_$, subtotal) => subtotal.key, (_$, subtotal) => subtotal.value));
           $.if(East.greater(node.own.size(), 0n), ($) => {
-            $.return({ draws: own(node.own, rollups, levels, tiles, startOf), subtotals: beneath });
+            $.return({ draws: own(node.own, rollups, levels, tiles, startOf, nextOf), subtotals: beneath });
           });
           const draws = $.let(gathered(children.map((_$, child) => child.draws)));
           const here = $.let(path(node.key.path));
@@ -619,17 +618,17 @@ function shapesFor(id: EastType, PathType: ReturnType<typeof NestedPathType<East
       );
     },
     /**
-     * `(nodes, rollups, levels, tiles, startOf) → Dict<SubtotalKey, Float>`:
+     * `(nodes, rollups, levels, tiles, startOf, nextOf) → Dict<SubtotalKey, Float>`:
      * every parent's subtotals of a collection of values at the tiles asked for,
      * composed bottom-up by `toTree` over the nodes from the row down to the
      * collection, each node's result carried to its parent. A tile no
      * descendant's value touches has none.
      */
     get subtotalsOf() {
-      return East.function(SubtotalsFnType.inputs, SubtotalsFnType.output, ($, nodes, rollups, levels, tiles, startOf) => {
+      return East.function(SubtotalsFnType.inputs, SubtotalsFnType.output, ($, nodes, rollups, levels, tiles, startOf, nextOf) => {
         const compose = $.const(fns.composed);
         const roots = $.let(nodes.toTree(ComposedType, (_$, node) => node.key, (_$, node) => node.parent,
-          (_$, node, _i, children) => compose(node, children, rollups, levels, tiles, startOf)));
+          (_$, node, _i, children) => compose(node, children, rollups, levels, tiles, startOf, nextOf)));
         return roots.flatMap((_$, root) => root.subtotals.toArray((_$, value, key) => ({ key, value })))
           .toDict((_$, subtotal) => subtotal.key, (_$, subtotal) => subtotal.value);
       });
@@ -654,7 +653,7 @@ type SubtotalNodeType = NestedShapes['SubtotalNodeType'];
 type KitType = NestedShapes['KitType'];
 
 /** A function of a program's kit only some parts call, by its name: every part calls the tiles' steps and a path's. */
-type KitName = 'file' | 'share' | 'totalled' | 'counted' | 'summed' | 'kept' | 'within' | 'levelsWithin' | 'subtotals';
+type KitName = 'file' | 'share' | 'totalled' | 'counted' | 'summed' | 'within' | 'levelsWithin' | 'subtotals';
 
 
 
@@ -665,7 +664,6 @@ export const KIT_CALLED = lazyBuilds({
   get totalled() { return NESTED_FNS.sharedTotals; },
   get counted() { return NESTED_FNS.instantTotals; },
   get summed() { return NESTED_FNS.valueTotals; },
-  get kept() { return NESTED_FNS.inSpan; },
   get within() { return NESTED_FNS.tilesWithin; },
   get levelsWithin() { return NESTED_FNS.subtotalTiles; },
 });
@@ -683,7 +681,6 @@ export const KIT_UNCALLED = lazyBuilds({
   get totalled() { return East.function(TotalledFnType.inputs, TotalledFnType.output, () => new Map()); },
   get counted() { return East.function(CountedFnType.inputs, CountedFnType.output, () => new Map()); },
   get summed() { return East.function(SummedFnType.inputs, SummedFnType.output, () => new Map()); },
-  get kept() { return East.function(KeptFnType.inputs, KeptFnType.output, () => false); },
   get within() { return East.function(WithinFnType.inputs, WithinFnType.output, () => variant('all', null)); },
   get levelsWithin() { return East.function(LevelsWithinFnType.inputs, LevelsWithinFnType.output, () => variant('all', null)); },
 });
@@ -708,7 +705,6 @@ function programKit(shapes: NestedShapes, calls: ReadonlySet<KitName>): Callable
     totalled: calls.has('totalled') ? KIT_CALLED.totalled : KIT_UNCALLED.totalled,
     counted: calls.has('counted') ? KIT_CALLED.counted : KIT_UNCALLED.counted,
     summed: calls.has('summed') ? KIT_CALLED.summed : KIT_UNCALLED.summed,
-    kept: calls.has('kept') ? KIT_CALLED.kept : KIT_UNCALLED.kept,
     within: calls.has('within') ? KIT_CALLED.within : KIT_UNCALLED.within,
     levelsWithin: calls.has('levelsWithin') ? KIT_CALLED.levelsWithin : KIT_UNCALLED.levelsWithin,
     subtotals: calls.has('subtotals') ? fns.subtotalsOf : fns.noSubtotals,
@@ -1426,12 +1422,14 @@ function itemsSpan(types: NestedTypes, collection: NestedItems, nodesType: WalkF
   const { KitType } = types.shapes;
   return East.function([types.keyType, types.rowType, nodesType, KitType], SpanTotalsType, ($, key, row, nodes, kit) => {
     const shared = $.const(shares);
+    const totalled = $.const(kit.totalled);
     const at = $.let(placed, RecordNestedPathType);
     const periods = $.let([...levels], ArrayType(RecordLevelType));
-    return periods.flattenToDict((_$, period) => shared(key, row, period, variant('all', null), nodes, kit).flatMap((_$, node) => node.shares).groupReduce(
-      (_$, share) => ({ collection: at, level: period, tile: share.tile }),
-      ($) => $.const(NO_SPAN_TOTALS, RecordSummaryTotalsType),
-      (_$, totals, share) => ({ count: totals.count.add(1n), ms: totals.ms.add(share.ms) }),
+    return periods.flattenToDict((_$, period) => totalled(
+      shared(key, row, period, variant('all', null), nodes, kit).flatMap((_$, node) => node.shares),
+    ).toDict(
+      (_$, _totals, tile) => ({ collection: at, level: period, tile }),
+      (_$, totals) => ({ count: totals.count, ms: totals.ms }),
     ));
   });
 }
@@ -1508,8 +1506,7 @@ function valueTotalsOf(decl: NestedDeclaration, types: NestedTypes, collection: 
   const holding = fieldOf(group.type, collection.field, DictType(DateTimeType, collection.valueType));
   const totalsOf = valuesTotalled(types, collection);
   return East.function([keyType, rowType, RecordLevelType, WithinType, nodesType, KitType], entries, ($, key, row, level, within, nodes, kit) => {
-    const startOf = $.const(kit.startOf);
-    const kept = $.const(kit.kept);
+    const nextOf = $.const(kit.nextOf);
     const path = $.const(kit.path);
     const held = $.const(holding);
     const totalled = $.const(totalsOf);
@@ -1519,7 +1516,7 @@ function valueTotalsOf(decl: NestedDeclaration, types: NestedTypes, collection: 
       const values = $.let(held(node.node));
       const counted = $.let(within.match({
         all: () => values,
-        only: (_$, span) => values.filter((_$, _value, at) => kept(span, level, at, startOf)),
+        only: (_$, span) => span.tiles.flattenToDict((_$, tile) => values.range({ from: tile, to: nextOf(level, tile) })),
       }));
       return totalled(counted, level, kit).toDict(
         (_$, _totals, tile) => East.value({
@@ -1614,11 +1611,12 @@ function valueSubtotals(types: NestedTypes, collection: NestedValues): SubtotalE
   const { keyType, entryKey, entryValue, entries, levels } = types;
   return East.function([keyType, ArrayType(SubtotalNodeType), SubtotalTilesType, KitType], entries, ($, key, nodes, tiles, kit) => {
     const startOf = $.const(kit.startOf);
+    const nextOf = $.const(kit.nextOf);
     const compose = $.const(kit.subtotals);
     const collectionPath = $.let(placed, RecordNestedPathType);
     const rollups = $.let([...collection.rollups], ArrayType(RecordRollupType));
     const tiers = $.let([...levels], ArrayType(RecordLevelType));
-    return compose(nodes, rollups, tiers, tiles, startOf).toDict(
+    return compose(nodes, rollups, tiers, tiles, startOf, nextOf).toDict(
       (_$, _value, subtotal) => East.value({
         collection: collectionPath, row: key, path: subtotal.path, run: variant('subtotals', subtotal.rollup),
         level: subtotal.level, tile: subtotal.tile, item: variant('none', null),
@@ -1689,7 +1687,13 @@ function valuesSpan(decl: NestedDeclaration, types: NestedTypes, collection: Nes
     return periods.flattenToDict((_$, period) => instants.groupReduce(
       (_$, instant) => ({ collection: at, level: period, tile: startOf(period, instant) }),
       ($) => $.const(NO_SPAN_TOTALS, RecordSummaryTotalsType),
-      (_$, totals) => ({ count: totals.count.add(1n), ms: totals.ms }),
+      ($, totals) => {
+        const max = $.const(INTEGER_MAX);
+        $.if(totals.count.equal(max), ($) => {
+          $.error(PAST_INTEGER_MAX);
+        });
+        return { count: totals.count.add(1n), ms: totals.ms };
+      },
     ));
   });
 }
@@ -1790,11 +1794,11 @@ function groupsHolding(decl: NestedDeclaration): readonly NestedGroup[] {
  * @returns What it calls
  */
 function kitCalls(decl: NestedDeclaration, types: NestedTypes, collection: NestedCollection, program: 'entries' | 'byPatch' | 'span'): readonly KitName[] {
-  if (program === 'span') return collection.kind === 'items' ? ['share'] : [];
+  if (program === 'span') return collection.kind === 'items' ? ['share', 'totalled'] : [];
   const calls: KitName[] = ['file'];
   if (types.summary.length > 0) {
     if (collection.kind === 'items') calls.push('share', 'totalled');
-    else calls.push('kept', collection.numeric === undefined ? 'counted' : 'summed');
+    else calls.push(collection.numeric === undefined ? 'counted' : 'summed');
     if (program === 'byPatch') calls.push('within');
   }
   if (collection.kind === 'values' && collection.numeric !== undefined && collection.rollups.length > 0) {
@@ -2416,9 +2420,16 @@ export function nestedDefinition(
     throw new Error(`${constructor} '${name}': record '${rec.name}' has a nested series index already, '${already.name}' — one declares every collection a record nests`);
   }
   const decl = checkNested(constructor, name, valueType, written.collections);
-  const { entries, byPatch, entryKey, entryValue } = nestedEntries(decl, keyType, valueType, tile, summary);
-  const fill = nestedFill(decl, keyType, valueType, entryKey, entryValue);
   const runner = indexRunner(config);
+  const { entries, byPatch, entryKey, entryValue, fill, lean, span } = withoutLocation(() => {
+    const generated = nestedEntries(decl, keyType, valueType, tile, summary);
+    return {
+      ...generated,
+      fill: nestedFill(decl, keyType, valueType, generated.entryKey, generated.entryValue),
+      lean: nestedLean(decl, keyType, valueType),
+      span: nestedSpanDefinition(name, rec, decl, keyType, valueType, tile, totals, runner),
+    };
+  });
   checkPure(`${constructor} '${name}' entries`, entries, INDEX_PURITY);
   checkPure(`${constructor} '${name}' entries by a patch`, byPatch, INDEX_PURITY);
   checkEntryParams(constructor, name, 'entries', keyType, valueType, signatureOf(entries).inputs);
@@ -2429,8 +2440,7 @@ export function nestedDefinition(
     // No field leads it: a nested collection is read by its row's key.
     on: Object.freeze([]),
     nested: Object.freeze({
-      collections: written.collections, tile, summary, totals, declaration: decl.declaration, lean: nestedLean(decl, keyType, valueType), byPatch, fill,
-      span: nestedSpanDefinition(name, rec, decl, keyType, valueType, tile, totals, runner),
+      collections: written.collections, tile, summary, totals, declaration: decl.declaration, lean, byPatch, fill, span,
     }),
     keyFn: entries,
     // A row gives many entries, each with its own value.
@@ -2458,7 +2468,13 @@ export const NESTED_FNS = lazyBuilds({
       shares.groupReduce(
         (_$, share) => share.tile,
         ($) => $.const(NO_TOTALS, RecordNestedTotalsType),
-        (_$, totals, share) => ({ count: totals.count.add(1n), ms: totals.ms.add(share.ms), values: totals.values }),
+        ($, totals, share) => {
+          const max = $.const(INTEGER_MAX);
+          $.if(totals.count.equal(max).or(() => totals.ms.greater(max.subtract(share.ms))), ($) => {
+            $.error(PAST_INTEGER_MAX);
+          });
+          return { count: totals.count.add(1n), ms: totals.ms.add(share.ms), values: totals.values };
+        },
       ));
   },
   /**
@@ -2471,7 +2487,13 @@ export const NESTED_FNS = lazyBuilds({
       (_$, instants, level, startOf) => instants.groupReduce(
         (_$, at) => startOf(level, at),
         ($) => $.const(NO_TOTALS, RecordNestedTotalsType),
-        (_$, totals) => ({ count: totals.count.add(1n), ms: totals.ms, values: totals.values }),
+        ($, totals) => {
+          const max = $.const(INTEGER_MAX);
+          $.if(totals.count.equal(max), ($) => {
+            $.error(PAST_INTEGER_MAX);
+          });
+          return { count: totals.count.add(1n), ms: totals.ms, values: totals.values };
+        },
       ),
     );
   },
@@ -2487,14 +2509,20 @@ export const NESTED_FNS = lazyBuilds({
       (_$, values, level, startOf) => values.groupReduce(
         (_$, _value, at) => startOf(level, at),
         ($) => $.const(NO_TOTALS, RecordNestedTotalsType),
-        (_$, totals, value) => ({
-          count: totals.count.add(1n),
-          ms: totals.ms,
-          values: some(totals.values.match({
-            none: () => ({ sum: value, min: value, max: value, last: value }),
-            some: (_$, was) => ({ sum: was.sum.add(value), min: East.min(was.min, value), max: East.max(was.max, value), last: value }),
-          })),
-        }),
+        ($, totals, value) => {
+          const max = $.const(INTEGER_MAX);
+          $.if(totals.count.equal(max), ($) => {
+            $.error(PAST_INTEGER_MAX);
+          });
+          return {
+            count: totals.count.add(1n),
+            ms: totals.ms,
+            values: some(totals.values.match({
+              none: () => ({ sum: value, min: value, max: value, last: value }),
+              some: (_$, was) => ({ sum: was.sum.add(value), min: East.min(was.min, value), max: East.max(was.max, value), last: value }),
+            })),
+          };
+        },
       ),
     );
   },
@@ -2529,7 +2557,9 @@ export const NESTED_FNS = lazyBuilds({
         none: () => false,
         some: (_$, from) => within.match({
           all: () => true,
-          only: (_$, span) => East.less(from, span.to).and(() => East.greaterEqual(East.max(from, end.unwrap('some', () => from)), span.from)),
+          only: (_$, span) => East.greater(span.tiles.size(), 0n)
+            .and(() => East.less(from, span.to))
+            .and(() => East.greaterEqual(East.max(from, end.unwrap('some', () => from)), span.from)),
         }),
       }));
   },
@@ -2540,11 +2570,6 @@ export const NESTED_FNS = lazyBuilds({
         all: () => shares,
         only: (_$, span) => shares.filter((_$, share) => span.tiles.has(share.tile)),
       }));
-  },
-  /** `(span, level, at, startOf) → Boolean`: whether a value's instant is in one of a write's tiles. */
-  get inSpan() {
-    return East.function([SpanType, RecordLevelType, DateTimeType, TileStepFnType], BooleanType, (_$, span, level, at, startOf) =>
-      East.greaterEqual(at, span.from).and(() => East.less(at, span.to)).and(() => span.tiles.has(startOf(level, at))));
   },
   /** `(instants, levels, startOf, nextOf) → SubtotalTiles`: the tiles of each level some values' instants fall in. */
   get subtotalTiles() {
@@ -2559,17 +2584,14 @@ export const NESTED_FNS = lazyBuilds({
       },
     );
   },
-  /** `(own, level, tiles, startOf) → own`: a node's own values in the tiles of a level its subtotals are worked out at. */
+  /** `(own, level, tiles, nextOf) → own`: a node's own values in the tiles of a level its subtotals are worked out at. */
   get valuesAt() {
     return East.function(
       [DictType(DateTimeType, FloatType), RecordLevelType, SubtotalTilesType, TileStepFnType], DictType(DateTimeType, FloatType),
-      ($, own, level, tiles, startOf) => {
-        const kept = $.const(NESTED_FNS.inSpan);
-        return tiles.match({
-          all: () => own,
-          only: (_$, spans) => own.filter((_$, _value, at) => kept(spans.get(level), level, at, startOf)),
-        });
-      },
+      (_$, own, level, tiles, nextOf) => tiles.match({
+        all: () => own,
+        only: (_$, spans) => spans.get(level).tiles.flattenToDict((_$, tile) => own.range({ from: tile, to: nextOf(level, tile) })),
+      }),
     );
   },
   /** `(own, level, startOf) → Dict<tile, Folded>`: a node's own values a tile of a level at a time, in key order. */
@@ -2579,13 +2601,19 @@ export const NESTED_FNS = lazyBuilds({
       (_$, own, level, startOf) => own.groupReduce(
         (_$, _value, at) => startOf(level, at),
         ($) => $.const({ sum: 0.0, n: 0n, min: 0.0, max: 0.0, last: 0.0 }, FoldedType),
-        (_$, folded, value) => ({
-          sum: folded.sum.add(value),
-          n: folded.n.add(1n),
-          min: East.equal(folded.n, 0n).ifElse(() => value, () => East.min(folded.min, value)),
-          max: East.equal(folded.n, 0n).ifElse(() => value, () => East.max(folded.max, value)),
-          last: value,
-        }),
+        ($, folded, value) => {
+          const max = $.const(INTEGER_MAX);
+          $.if(folded.n.equal(max), ($) => {
+            $.error(PAST_INTEGER_MAX);
+          });
+          return {
+            sum: folded.sum.add(value),
+            n: folded.n.add(1n),
+            min: East.equal(folded.n, 0n).ifElse(() => value, () => East.min(folded.min, value)),
+            max: East.equal(folded.n, 0n).ifElse(() => value, () => East.max(folded.max, value)),
+            last: value,
+          };
+        },
       ),
     );
   },
@@ -2613,19 +2641,19 @@ export const NESTED_FNS = lazyBuilds({
     });
   },
   /**
-   * `(own, rollups, levels, tiles, startOf) → Dict<DrawKey, Float>`: what a
+   * `(own, rollups, levels, tiles, startOf, nextOf) → Dict<DrawKey, Float>`: what a
    * node holding values draws, by each rollup, at each level, in each tile its
    * values touch of those asked for.
    */
   get ownDraws() {
     return East.function(
-      [DictType(DateTimeType, FloatType), ArrayType(RecordRollupType), ArrayType(RecordLevelType), SubtotalTilesType, TileStepFnType],
+      [DictType(DateTimeType, FloatType), ArrayType(RecordRollupType), ArrayType(RecordLevelType), SubtotalTilesType, TileStepFnType, TileStepFnType],
       DictType(DrawKeyType, FloatType),
-      ($, own, rollups, levels, at, startOf) => {
+      ($, own, rollups, levels, at, startOf, nextOf) => {
         const tiles = $.const(NESTED_FNS.foldedTiles);
         const within = $.const(NESTED_FNS.valuesAt);
         const draw = $.const(NESTED_FNS.ownDraw);
-        return levels.flattenToDict((_$, level) => tiles(within(own, level, at, startOf), level, startOf).flattenToDict((_$, folded, tile) =>
+        return levels.flattenToDict((_$, level) => tiles(within(own, level, at, nextOf), level, startOf).flattenToDict((_$, folded, tile) =>
           rollups.toDict((_$, rollup) => ({ rollup, level, tile }), (_$, rollup) => draw(folded, rollup))));
       },
     );
@@ -2642,12 +2670,18 @@ export const NESTED_FNS = lazyBuilds({
       const gathered = $.let(drawn.groupReduce(
         (_$, draw) => draw.key,
         ($) => $.const({ sum: 0.0, n: 0n, min: 0.0, max: 0.0 }, GatheredType),
-        (_$, all, draw) => ({
-          sum: all.sum.add(draw.value),
-          n: all.n.add(1n),
-          min: East.equal(all.n, 0n).ifElse(() => draw.value, () => East.min(all.min, draw.value)),
-          max: East.equal(all.n, 0n).ifElse(() => draw.value, () => East.max(all.max, draw.value)),
-        }),
+        ($, all, draw) => {
+          const max = $.const(INTEGER_MAX);
+          $.if(all.n.equal(max), ($) => {
+            $.error(PAST_INTEGER_MAX);
+          });
+          return {
+            sum: all.sum.add(draw.value),
+            n: all.n.add(1n),
+            min: East.equal(all.n, 0n).ifElse(() => draw.value, () => East.min(all.min, draw.value)),
+            max: East.equal(all.n, 0n).ifElse(() => draw.value, () => East.max(all.max, draw.value)),
+          };
+        },
       ));
       return gathered.map((_$, all, key) => key.rollup.aggregate.match({
         sum: () => all.sum,

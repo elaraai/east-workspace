@@ -18,9 +18,10 @@
  * @packageDocumentation
  */
 import {
-  ArrayType, DateTimeType, East, OptionType, SetType, StructType, isTypeEqual, printType, some,
+  ArrayType, DateTimeType, East, OptionType, SetType, StructType, isImmutableType, isTypeEqual, printType, some,
   type EastType, type FunctionExpr,
 } from '@elaraai/east';
+import { withoutLocation } from './lazy-build.js';
 import { functionAt } from './record-guards.js';
 
 /** A record's Struct row type, its fields named at run time. */
@@ -51,10 +52,20 @@ export interface Leading {
  * @throws {Error} When a field is named twice, or is not one of the row's
  */
 export function checkLeading(constructor: string, name: string, rowType: RowType, on: readonly string[]): Leading {
+  if (!Array.isArray(on)) {
+    throw new Error(`${constructor} '${name}' on must be a list of row field names`);
+  }
   if (new Set(on).size !== on.length) throw new Error(`${constructor} '${name}' on must not repeat a field`);
   const fields = on.map((field): LeadingField => {
-    const type = rowType.fields[field];
-    if (type === undefined) throw new Error(`${constructor} '${name}' on names unknown row field '${field}'`);
+    const type = typeof field === 'string' && Object.hasOwn(rowType.fields, field) ? rowType.fields[field] : undefined;
+    if (type === undefined) throw new Error(`${constructor} '${name}' on names unknown row field '${String(field)}'`);
+    const keyType = type.type === 'Set' ? type.key : type;
+    if (!isImmutableType(keyType)) {
+      throw new Error(
+        `${constructor} '${name}' on names '${field}', of type ${printType(type)}, which is mutable — ` +
+        `an index key must be an immutable East type.`,
+      );
+    }
     return type.type === 'Set' ? { field, type: type.key, set: true } : { field, type, set: false };
   });
   return {
@@ -87,7 +98,7 @@ export interface OptionField<T extends EastType = EastType> {
  * @returns The field, and whether it is an Option; `undefined` for a field of another type, or none
  */
 export function optionField<T extends EastType>(rowType: RowType, field: string, type: T): OptionField<T> | undefined {
-  const held = rowType.fields[field];
+  const held = typeof field === 'string' && Object.hasOwn(rowType.fields, field) ? rowType.fields[field] : undefined;
   if (held === undefined) return undefined;
   if (isTypeEqual(held, type)) return { field, optional: false, type };
   if (isTypeEqual(held, OptionType(type))) return { field, optional: true, type };
@@ -106,8 +117,8 @@ export function optionField<T extends EastType>(rowType: RowType, field: string,
  * @throws {Error} When the row has no such field, or it is of another type, naming the option, the field and its type
  */
 export function checkTimeField(constructor: string, name: string, rowType: RowType, option: string, field: string): OptionField<DateTimeType> {
-  const type = rowType.fields[field];
-  if (type === undefined) throw new Error(`${constructor} '${name}' ${option} names unknown row field '${field}'`);
+  const type = typeof field === 'string' && Object.hasOwn(rowType.fields, field) ? rowType.fields[field] : undefined;
+  if (type === undefined) throw new Error(`${constructor} '${name}' ${option} names unknown row field '${String(field)}'`);
   const time = optionField(rowType, field, DateTimeType);
   if (time === undefined) {
     throw new Error(`${constructor} '${name}' ${option} names '${field}', of type ${printType(type)}: ${option} is a DateTime or an Option<DateTime> field`);
@@ -240,9 +251,11 @@ export function leadingValues(keyType: EastType, rowType: RowType, leading: Lead
  * @returns The key function
  */
 export function fieldKeyOf(keyType: EastType, rowType: RowType, leading: Leading): FunctionExpr<[EastType, RowType], EastType> {
-  const only = leading.fields.length === 1 ? leading.fields[0] : undefined;
-  if (only === undefined) return leading.multi ? leadingValues(keyType, rowType, leading) : leadingValue(keyType, rowType, leading);
-  // The one field: its value, or a Set field's elements, as they are.
-  const type: EastType = only.set ? SetType(only.type) : only.type;
-  return East.function([keyType, rowType], type, (_$, _key, row) => East.field(row, only.field, type));
+  return withoutLocation(() => {
+    const only = leading.fields.length === 1 ? leading.fields[0] : undefined;
+    if (only === undefined) return leading.multi ? leadingValues(keyType, rowType, leading) : leadingValue(keyType, rowType, leading);
+    // The one field: its value, or a Set field's elements, as they are.
+    const type: EastType = only.set ? SetType(only.type) : only.type;
+    return East.function([keyType, rowType], type, (_$, _key, row) => East.field(row, only.field, type));
+  });
 }
