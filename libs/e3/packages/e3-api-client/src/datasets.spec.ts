@@ -53,7 +53,8 @@ import {
 } from '@elaraai/east';
 import { BEAST2_CONTENT_TYPE, DatasetKeyFoundType, decodeDatasetBatchBody, type DatasetBatch } from '@elaraai/e3-types';
 import {
-  datasetFindKey, datasetFindKeys, datasetGet, datasetGetPage, datasetGetRows, datasetGetRuns, datasetGetStream, datasetPlace, datasetWithin,
+  datasetFindKey, datasetFindKeys, datasetGet, datasetGetPage, datasetGetRows, datasetGetRuns, datasetGetStream, datasetPlace, datasetSet,
+  datasetSetStream, datasetWithin,
 } from './datasets.js';
 import { ApiError, AuthError, DatasetHashMismatchError, type RequestOptions } from './http.js';
 // Through the root entry, as a host reaches them.
@@ -864,5 +865,42 @@ describe('batch read Content-Type validation and objectGet hash encoding', () =>
     );
     assert.equal(requested.length, 1);
     assert.ok(requested[0]!.endsWith('/objects/..%2Fescape%3Fx%3D1'), requested[0]);
+  });
+
+  it('datasetSet and datasetSetStream parse non-OK JSON and non-JSON 413/400 errors into typed ApiError with HTTP status', async () => {
+    const payload = encodeBeast2For(StringType)('hello');
+    const path = [variant('field', 'inputs'), variant('field', 'note')];
+    const fetch413 = (async () => new Response(JSON.stringify({
+      error: { type: 'payload_too_large', message: 'too big' },
+    }), { status: 413, headers: { 'Content-Type': 'application/json' } })) as typeof globalThis.fetch;
+    await assert.rejects(
+      datasetSet(BASE, 'r', 'ws', path, payload, { token: null, fetch: fetch413, retry: { attempts: 1 } }),
+      (err: unknown) => err instanceof ApiError && err.code === 'payload_too_large' && err.status === 413 && err.details === 'too big',
+    );
+
+    // Non-JSON proxy 413 falls back to STATUS_CODES[413] === 'payload_too_large'
+    const fetchPlain413 = (async () => new Response('Request Entity Too Large', {
+      status: 413, headers: { 'Content-Type': 'text/plain' },
+    })) as typeof globalThis.fetch;
+    await assert.rejects(
+      datasetSet(BASE, 'r', 'ws', path, payload, { token: null, fetch: fetchPlain413, retry: { attempts: 1 } }),
+      (err: unknown) => err instanceof ApiError && err.code === 'payload_too_large' && err.status === 413,
+    );
+
+    const fetch400 = (async () => new Response(JSON.stringify({
+      error: { type: 'bad_request', message: 'entry limit exceeded' },
+    }), { status: 400, headers: { 'Content-Type': 'application/json' } })) as typeof globalThis.fetch;
+    await assert.rejects(
+      datasetSet(BASE, 'r', 'ws', path, payload, { token: null, fetch: fetch400, retry: { attempts: 1 } }),
+      (err: unknown) => err instanceof ApiError && err.code === 'bad_request' && err.status === 400,
+    );
+
+    // datasetSetStream init refusal parses JSON error into typed ApiError
+    await assert.rejects(
+      datasetSetStream(BASE, 'r', 'ws', path, {
+        hash: sha256Hex(payload), size: payload.byteLength, slice: () => payload,
+      }, { token: null, fetch: fetch400, retry: { attempts: 1 } }),
+      (err: unknown) => err instanceof ApiError && err.code === 'bad_request' && err.status === 400,
+    );
   });
 });

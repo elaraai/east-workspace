@@ -6,6 +6,7 @@
 import { NullType, ArrayType, StringType, encodeBeast2For, some, none, variant, toEastTypeValue, isVariant, type EastTypeValue, type option } from '@elaraai/east';
 import { BEAST2_CONTENT_TYPE, DatasetKeyFoundType, type TreePath } from '@elaraai/e3-types';
 import {
+  DatasetPathError,
   workspaceListTree,
   workspaceGetDatasetHash,
   workspaceGetDatasetStatus,
@@ -16,8 +17,8 @@ import {
   type TreeNode,
 } from '@elaraai/e3-core/portable';
 import type { StorageBackend, TransferBackend } from '@elaraai/e3-core/portable';
-import { sendSuccess, sendError } from '../beast2.js';
-import { errorToVariant, sendJsonError } from '../errors.js';
+import { sendSuccess } from '../beast2.js';
+import { sendJsonError, sendRouteError } from '../errors.js';
 import { DatasetStatusDetailType, ListEntryType, type ListEntry, type DatasetStatusDetail } from '../types.js';
 import {
   PAGE_BYTE_BUDGET_DEFAULT, PAGE_DEFAULT_LIMIT, PAGE_MAX_LIMIT, cachedSegments, collectionOf, corruptRefusal, elementsOf, indexOf,
@@ -41,7 +42,7 @@ export async function listDatasets(
     const fields = await workspaceListTree(storage, repoPath, workspace, treePath);
     return sendSuccess(ArrayType(StringType), fields);
   } catch (err) {
-    return sendError(ArrayType(StringType), errorToVariant(err));
+    return sendRouteError(ArrayType(StringType), err);
   }
 }
 
@@ -628,12 +629,13 @@ export async function setDataset(
 ): Promise<Response> {
   try {
     if (treePath.length === 0) {
-      return sendError(NullType, errorToVariant(new Error('Path required for set')));
+      if (Symbol.asyncIterator in body) await body[Symbol.asyncIterator]().return?.();
+      throw new DatasetPathError(workspace, '', 'Path required for set');
     }
     await workspaceSetDatasetBytes(storage, repoPath, workspace, treePath, body);
     return sendSuccess(NullType, null);
   } catch (err) {
-    return sendError(NullType, errorToVariant(err));
+    return sendRouteError(NullType, err);
   }
 }
 
@@ -683,7 +685,7 @@ export async function getDatasetStatus(
 ): Promise<Response> {
   try {
     if (treePath.length === 0) {
-      return sendError(DatasetStatusDetailType, errorToVariant(new Error('Path required for status')));
+      throw new DatasetPathError(workspace, '', 'Path required for status');
     }
 
     const result = await workspaceGetDatasetStatus(storage, repoPath, workspace, treePath, { geometry: true });
@@ -713,7 +715,7 @@ export async function getDatasetStatus(
 
     return sendSuccess(DatasetStatusDetailType, detail);
   } catch (err) {
-    return sendError(DatasetStatusDetailType, errorToVariant(err));
+    return sendRouteError(DatasetStatusDetailType, err);
   }
 }
 
@@ -742,7 +744,7 @@ export async function listDatasetsRecursive(
 
     return sendSuccess(ArrayType(ListEntryType), result);
   } catch (err) {
-    return sendError(ArrayType(ListEntryType), errorToVariant(err));
+    return sendRouteError(ArrayType(ListEntryType), err);
   }
 }
 
@@ -785,7 +787,7 @@ export async function listDatasetsRecursivePaths(
 
     return sendSuccess(ArrayType(StringType), result);
   } catch (err) {
-    return sendError(ArrayType(StringType), errorToVariant(err));
+    return sendRouteError(ArrayType(StringType), err);
   }
 }
 
@@ -811,6 +813,6 @@ export async function listDatasetsWithStatus(
 
     return sendSuccess(ArrayType(ListEntryType), result);
   } catch (err) {
-    return sendError(ArrayType(ListEntryType), errorToVariant(err));
+    return sendRouteError(ArrayType(ListEntryType), err);
   }
 }

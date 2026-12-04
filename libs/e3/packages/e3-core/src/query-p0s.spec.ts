@@ -11,16 +11,21 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  DictType, IntegerType, SortedMap, StringType, StructType, compareFor, encodeBeast2For, none, some, toEastTypeValue, variant,
+  ArrayType, Beast2LimitError, BlobType, DictType, IntegerType, NullType, PatchType, SortedMap, StringType, StructType, compareFor,
+  encodeBeast2For, none, some, toEastTypeValue, variant,
 } from '@elaraai/east';
 import {
-  PackageObjectType, RecordCommitType, RecordIndexObjectType, RecordObjectType, TaskObjectType, WorkspaceRecordType, indexCollectionType,
+  MutationObjectType, PackageObjectType, RecordCommitType, RecordIndexObjectType, RecordObjectType, TaskObjectType, WorkspaceRecordType,
+  indexCollectionType,
 } from '@elaraai/e3-types';
-import { DatasetSegments, readManifest } from './dataset-open.js';
-import { DatasetNotFoundError, DatasetPathError, PayloadTooLargeError } from './errors.js';
+import { DatasetSegments, readManifest, readRecordStateObject } from './dataset-open.js';
+import { DatasetNotFoundError, DatasetPathError, DatasetTypeMismatchError, PayloadTooLargeError, RecordHistoryDepthError } from './errors.js';
 import { hashMemo, storageIdOf, storageMemoKey } from './memo.js';
 import { packageObjectRead } from './packages.js';
-import { recordHistory, resolveRecordIndex, writeRecordState } from './records.js';
+import {
+  MAX_RECORD_ACTOR_BYTES, recordCommitArgs, recordCompact, recordDraftMutation, recordHistory, recordIndexNames, recordLayDraft,
+  recordMutate, recordReindex, recordSystemCommit, resolveRecord, resolveRecordIndex, writeRecordState,
+} from './records.js';
 import { InMemoryStorage, encodeInSegmentsOf, storeSegmentsOf } from './test-helpers.js';
 import { taskObjectRead } from './tasks.js';
 import {
@@ -71,6 +76,12 @@ async function seedWorkspace(storage: InMemoryStorage, ws = WS): Promise<{ state
       ['plans', variant('value', { type: toEastTypeValue(PlansType), writable: false })],
     ]))],
   ]));
+  const plansRecObj = await storage.objects.write(REPO, encodeBeast2For(RecordObjectType)({
+    path: 'records/plans',
+    mutations: new Map(),
+    indexes: new Map([['by_due', decl], ['by_due_copy', decl]]),
+    migrations: [],
+  }));
   const pkgHash = await storage.objects.write(REPO, encodeBeast2For(PackageObjectType)({
     tasks: new Map(),
     data: {
@@ -81,7 +92,7 @@ async function seedWorkspace(storage: InMemoryStorage, ws = WS): Promise<{ state
       ]),
     },
     functions: new Map(),
-    records: new Map(),
+    records: new Map([['plans', plansRecObj]]),
     sources: new Map(),
   }));
   await storage.refs.workspaceWrite(REPO, ws, encodeBeast2For(WorkspaceRecordType)(some({
@@ -350,18 +361,64 @@ describe('recordHistory cursor ownership & validation', () => {
     // Non-SHA-256 cursor is rejected without reading objects
     assert.deepEqual(await recordHistory(storage, REPO, 'ws-a', 'alpha', { from: 'not-a-sha256' }), []);
 
-    // Bogus 64-hex hash fails in O(1) without walking the record's chain
-    let bogusReads = 0;
-    const origRead = storage.objects.read.bind(storage.objects);
-    storage.objects.read = async (repo: string, hash: string) => {
-      bogusReads++;
-      return origRead(repo, hash);
+    // Bogus 64-hex hash NEVER reads or caches the target hash (eliminates large-object OOM & cross-workspace oracle)
+    const touched: string[] = [];
+    const origReadRange = storage.objects.readRange.bind(storage.objects);
+    storage.objects.readRange = async (repo: string, hash: string, offset: number, length: number) => {
+      touched.push(hash);
+      return origReadRange(repo, hash, offset, length);
+    };
+    const bogusHash = 'f'.repeat(64);
+    try {
+      assert.deepEqual(await recordHistory(storage, REPO, 'ws-a', 'alpha', { from: bogusHash }), []);
+      assert.equal(touched.includes(bogusHash), false, 'unverified bogus cursor is never read from object storage');
+      assert.deepEqual(await recordHistory(storage, REPO, 'ws-a', 'alpha', { from: wsB.alpha![0]! }), []);
+      assert.equal(touched.includes(wsB.alpha![0]!), false, 'foreign workspace commit is never read or cached');
+    } finally {
+      storage.objects.readRange = origReadRange;
+    }
+
+    // Exceeding maxVerifySteps throws RecordHistoryDepthError (not silent []) on a fresh uncached store,
+    // while exact chain length == maxVerifySteps + 1 with a bogus cursor cleanly returns []
+    const exactStorage = new InMemoryStorage();
+    await exactStorage.repos.create(REPO);
+    await deployRecords(exactStorage, 'ws-exact', { exact: 4 }); // 4 commits = 3 hops to genesis
+    assert.deepEqual(
+      await recordHistory(exactStorage, REPO, 'ws-exact', 'exact', { from: bogusHash, maxVerifySteps: 3 }),
+      [],
+      'bogus cursor on a chain of exact length maxSteps + 1 returns [] (chain ended at genesis)',
+    );
+    // NaN maxVerifySteps falls back to default cap instead of disabling bounds
+    assert.deepEqual(
+      await recordHistory(exactStorage, REPO, 'ws-exact', 'exact', { from: bogusHash, maxVerifySteps: Number.NaN }),
+      [],
+    );
+
+    const depthStorage = new InMemoryStorage();
+    await depthStorage.repos.create(REPO);
+    const { deep } = await deployRecords(depthStorage, 'ws-cap', { deep: 10 });
+    const touchedDepth: string[] = [];
+    const origCapRange = depthStorage.objects.readRange.bind(depthStorage.objects);
+    depthStorage.objects.readRange = async (repo: string, hash: string, offset: number, length: number) => {
+      touchedDepth.push(hash);
+      return origCapRange(repo, hash, offset, length);
     };
     try {
-      assert.deepEqual(await recordHistory(storage, REPO, 'ws-a', 'alpha', { from: 'f'.repeat(64) }), []);
-      assert.equal(bogusReads, 1, 'nonexistent 64-hex cursor checks target once instead of walking from head');
+      // Fresh uncached store: deep[4] is 4 hops away (> maxVerifySteps = 3) -> throws RecordHistoryDepthError
+      // and never reads deep[4] itself (only checks parents along hops 0..3 -> 4 reads).
+      await assert.rejects(
+        recordHistory(depthStorage, REPO, 'ws-cap', 'deep', { from: deep![4]!, maxVerifySteps: 3 }),
+        (err: unknown) => err instanceof RecordHistoryDepthError && err.record === 'deep' && err.maxSteps === 3,
+      );
+      assert.equal(touchedDepth.includes(deep![4]!), false, 'must not read commit beyond maxVerifySteps');
+      assert.equal(touchedDepth.length, 4, 'reads exactly head + 3 parents to confirm chain continues past cap');
+
+      // At maxVerifySteps = 3, commit deep[3] (3 hops from head) is reachable
+      const atBoundary = await recordHistory(depthStorage, REPO, 'ws-cap', 'deep', { from: deep![3]!, limit: 1, maxVerifySteps: 3 });
+      assert.equal(atBoundary.length, 1);
+      assert.equal(atBoundary[0]!.hash, deep![3]!);
     } finally {
-      storage.objects.read = origRead;
+      depthStorage.objects.readRange = origCapRange;
     }
   });
 
@@ -376,17 +433,326 @@ describe('recordHistory cursor ownership & validation', () => {
 
     // Subsequent walk to commit #2155 reuses cached parent links (only reads the 5 returned commits if evicted from recordCommits, NOT 2155 commits!)
     let secondReads = 0;
-    const origRead = storage.objects.read.bind(storage.objects);
-    storage.objects.read = async (repo: string, hash: string) => {
+    const origReadRange = storage.objects.readRange.bind(storage.objects);
+    storage.objects.readRange = async (repo: string, hash: string, offset: number, length: number) => {
       secondReads++;
-      return origRead(repo, hash);
+      return origReadRange(repo, hash, offset, length);
     };
     try {
       const second = await recordHistory(storage, REPO, 'ws-deep', 'deep', { from: deep![2155]!, limit: 5 });
       assert.deepEqual(second.map((e) => e.hash), deep!.slice(2155, 2160));
       assert.ok(secondReads <= 10, `expected cached parent walk with <=10 reads, got ${secondReads}`);
     } finally {
-      storage.objects.read = origRead;
+      storage.objects.readRange = origReadRange;
     }
+  });
+});
+
+describe('PR 3.1 e3-core hardening: readHeadType, patchDelta, argPreview, actor cap, keptObject, state memo', () => {
+  it('readHeadType fails fast on bad magic, closes stream on type mismatch, and keeps small-chunk probing linear', async () => {
+    const storage = new InMemoryStorage();
+    await seedWorkspace(storage);
+
+    // Bad magic fails immediately on chunk 1 without reading chunks 2..N
+    let badChunksRead = 0;
+    const badStream = {
+      [Symbol.asyncIterator]() {
+        return {
+          async next() {
+            badChunksRead++;
+            if (badChunksRead > 100) return { done: true as const, value: undefined };
+            return { done: false as const, value: new Uint8Array(64).fill(0x41) };
+          },
+        };
+      },
+    };
+    await assert.rejects(
+      workspaceSetDatasetBytes(storage, REPO, WS, [variant('field', 'inputs'), variant('field', 'note')], badStream),
+      /not a beast2 container/,
+    );
+    assert.equal(badChunksRead, 1, 'bad magic must stop after first chunk');
+
+    // Type mismatch closes underlying stream iterator via return()
+    let returned = false;
+    const intBlob = encodeBeast2For(IntegerType)(42n);
+    const mismatchStream = {
+      [Symbol.asyncIterator]() {
+        let idx = 0;
+        return {
+          async next() {
+            if (idx === 0) {
+              idx++;
+              return { done: false as const, value: intBlob };
+            }
+            if (idx === 1) {
+              idx++;
+              return { done: false as const, value: new Uint8Array(1024) };
+            }
+            return { done: true as const, value: undefined };
+          },
+          async return() {
+            returned = true;
+            return { done: true as const, value: undefined };
+          },
+        };
+      },
+    };
+    await assert.rejects(
+      workspaceSetDatasetBytes(storage, REPO, WS, [variant('field', 'inputs'), variant('field', 'note')], mismatchStream),
+      DatasetTypeMismatchError,
+    );
+    assert.equal(returned, true, 'stream iterator must be closed when checkDatasetType rejects');
+
+    // 1-byte chunks with interspersed zero-length chunks succeed cleanly through readHeadType
+    const strBlob = encodeBeast2For(StringType)('trickle-ok');
+    async function* trickleWithEmpties(): AsyncGenerator<Uint8Array> {
+      for (let i = 0; i < strBlob.length; i++) {
+        yield new Uint8Array(0);
+        yield strBlob.subarray(i, i + 1);
+      }
+    }
+    await workspaceSetDatasetBytes(storage, REPO, WS, [variant('field', 'inputs'), variant('field', 'note')], trickleWithEmpties());
+    assert.equal(await workspaceGetDataset(storage, REPO, WS, [variant('field', 'inputs'), variant('field', 'note')]), 'trickle-ok');
+
+    // Oversized type section (> 16 MiB) declared in v5 header fails immediately with Beast2LimitError without reading further chunks
+    let limitChunks = 0;
+    async function* hugeTypeStream(): AsyncGenerator<Uint8Array> {
+      limitChunks++;
+      // v5 magic + structural kind (0x00) + varint(20_000_000) = [0x80, 0xD4, 0xC4, 0x09] + padding
+      yield new Uint8Array([0x89, 0x45, 0x61, 0x73, 0x74, 0x0D, 0x0A, 0x05, 0x00, 0x80, 0xD4, 0xC4, 0x09, 0x00]);
+      limitChunks++;
+      yield new Uint8Array(1024);
+    }
+    await assert.rejects(
+      workspaceSetDatasetBytes(storage, REPO, WS, [variant('field', 'inputs'), variant('field', 'note')], hugeTypeStream()),
+      (err: unknown) => err instanceof Beast2LimitError && err.limit === 'maxTypeSectionBytes',
+    );
+    assert.equal(limitChunks, 1, 'readHeadType stops on first chunk when Beast2LimitError triggers');
+
+    // Non-collection dataset with aliased (back-referenced) arrays succeeds (backReferences: true)
+    const SharedArrType = StructType({ a: ArrayType(IntegerType), b: ArrayType(IntegerType) });
+    const shared = [1n, 2n, 3n];
+    const sharedBlob = encodeBeast2For(SharedArrType)({ a: shared, b: shared });
+    const s2 = new InMemoryStorage();
+    await s2.repos.create(REPO);
+    const initHash = await datasetWrite(s2, REPO, { a: [], b: [] }, toEastTypeValue(SharedArrType));
+    const pkg2 = await s2.objects.write(REPO, encodeBeast2For(PackageObjectType)({
+      tasks: new Map(),
+      data: {
+        structure: variant('struct', new Map([['inputs', variant('struct', new Map([
+          ['pair', variant('value', { type: toEastTypeValue(SharedArrType), writable: true })],
+        ]))]])),
+        refs: new Map([['inputs/pair', variant('value', { hash: initHash, versions: new Map() })]]),
+      },
+      functions: new Map(),
+      records: new Map(),
+      sources: new Map(),
+    }));
+    await s2.refs.workspaceWrite(REPO, WS, encodeBeast2For(WorkspaceRecordType)(some({
+      packageName: 'pair-pkg', packageVersion: '1.0.0', packageHash: pkg2, deployedAt: new Date(0), currentRunId: none,
+    })));
+    await s2.datasets.write(REPO, WS, 'inputs/pair', variant('value', { hash: initHash, versions: new Map() }));
+    await workspaceSetDatasetBytes(s2, REPO, WS, [variant('field', 'inputs'), variant('field', 'pair')], [sharedBlob]);
+
+    // Non-collection Array<Null> exceeding 4M entries is rejected with Beast2LimitError
+    const NullArrType = StructType({ xs: ArrayType(NullType) });
+    const s3 = new InMemoryStorage();
+    await s3.repos.create(REPO);
+    const init3 = await datasetWrite(s3, REPO, { xs: [] }, toEastTypeValue(NullArrType));
+    const pkg3 = await s3.objects.write(REPO, encodeBeast2For(PackageObjectType)({
+      tasks: new Map(),
+      data: {
+        structure: variant('struct', new Map([['inputs', variant('struct', new Map([
+          ['nulls', variant('value', { type: toEastTypeValue(NullArrType), writable: true })],
+        ]))]])),
+        refs: new Map([['inputs/nulls', variant('value', { hash: init3, versions: new Map() })]]),
+      },
+      functions: new Map(),
+      records: new Map(),
+      sources: new Map(),
+    }));
+    await s3.refs.workspaceWrite(REPO, WS, encodeBeast2For(WorkspaceRecordType)(some({
+      packageName: 'nulls-pkg', packageVersion: '1.0.0', packageHash: pkg3, deployedAt: new Date(0), currentRunId: none,
+    })));
+    await s3.datasets.write(REPO, WS, 'inputs/nulls', variant('value', { hash: init3, versions: new Map() }));
+    // Non-collection Array<Null> exceeding 4M entries is rejected with Beast2LimitError
+    const bigNulls = encodeBeast2For(NullArrType)({ xs: new Array<null>(4_000_001).fill(null) });
+    await assert.rejects(
+      workspaceSetDatasetBytes(s3, REPO, WS, [variant('field', 'inputs'), variant('field', 'nulls')], [bigNulls]),
+      (err: unknown) => err instanceof Beast2LimitError && err.limit === 'maxEntries',
+    );
+  });
+
+  it('patchDelta rejects deflate and backref bombs without invoking runner; recordDraftMutation & recordLayDraft handle bombs cleanly; oversized actors refused', async () => {
+    const storage = new InMemoryStorage();
+    await storage.repos.create(REPO);
+    const recType = DictType(StringType, ArrayType(IntegerType));
+    const primaryHash = await storeSegmentsOf(storage, REPO, encodeInSegmentsOf(recType, 10)(new SortedMap([], compareFor(StringType))));
+    const mutHash = await storage.objects.write(REPO, encodeBeast2For(MutationObjectType)({
+      bodyIr: '0'.repeat(64),
+      programIr: '0'.repeat(64),
+      argTypes: [toEastTypeValue(PatchType(recType))],
+      runner: variant('east_node', { platforms: [], decode: variant('lazy', null) }),
+      form: variant('patch', null),
+    }));
+    const recObjHash = await storage.objects.write(REPO, encodeBeast2For(RecordObjectType)({
+      path: 'records/items',
+      mutations: new Map([['patch', mutHash]]),
+      indexes: new Map(),
+      migrations: [],
+    }));
+    const pkgHash = await storage.objects.write(REPO, encodeBeast2For(PackageObjectType)({
+      tasks: new Map(),
+      data: {
+        structure: variant('struct', new Map([['records', variant('struct', new Map([
+          ['items', variant('value', { type: toEastTypeValue(recType), writable: false })],
+        ]))]])),
+        refs: new Map([['records/items', variant('value', { hash: primaryHash, versions: new Map() })]]),
+      },
+      functions: new Map(),
+      records: new Map([['items', recObjHash]]),
+      sources: new Map(),
+    }));
+    await storage.refs.workspaceWrite(REPO, WS, encodeBeast2For(WorkspaceRecordType)(some({
+      packageName: 'rec-pkg', packageVersion: '1.0.0', packageHash: pkgHash, deployedAt: new Date(0), currentRunId: none,
+    })));
+    await storage.datasets.write(REPO, WS, 'records/items', variant('value', { hash: primaryHash, versions: new Map() }));
+
+    let runnerCalls = 0;
+    const runner = {
+      execute: async () => {
+        runnerCalls++;
+        throw new Error('runner should not be invoked for rejected patch bomb');
+      },
+    } as never;
+
+    // 1. 66 MiB logical deflate bomb inside args[0] -> terminal invalid without spawning runner
+    const bombArg = encodeBeast2For(StringType)('A'.repeat(66 * 1024 * 1024));
+    const outcome = await recordMutate(storage, runner, REPO, WS, 'items', 'patch', [bombArg], { actor: 'test' });
+    assert.equal(outcome.kind, 'invalid', 'patchDelta bomb returns terminal invalid instead of spawning runner');
+    assert.match(outcome.message, /inflates to/);
+    assert.equal(runnerCalls, 0, 'runner must not be called when patchDelta refuses a bomb');
+
+    // 2a. Legitimate small aliased patch (same array referenced across keys/fields, e.g. publish sharing draft + live) commits cleanly without runner
+    const sharedSmall = [1n, 2n, 3n];
+    const smallAliasedPatch = encodeBeast2For(PatchType(recType))(variant('patch', new SortedMap([
+      ['k1', variant('insert', sharedSmall)],
+      ['k2', variant('insert', sharedSmall)],
+    ], compareFor(StringType))));
+    const smallAliasOutcome = await recordMutate(storage, runner, REPO, WS, 'items', 'patch', [smallAliasedPatch], { actor: 'test' });
+    assert.equal(smallAliasOutcome.kind, 'committed', 'legitimate small aliased patch commits cleanly');
+    assert.equal(runnerCalls, 0);
+
+    // 2b. Amplifying back-reference bomb (50k-entry array aliased 100× -> 5M expanded entries > 4M cap) -> terminal invalid without spawning runner
+    const bigArr = Array.from({ length: 50_000 }, (_, i) => BigInt(i));
+    const ampEntries = Array.from({ length: 100 }, (_, i): [string, ReturnType<typeof variant<'insert', bigint[]>>] => [
+      `amp-${i}`,
+      variant('insert', bigArr),
+    ]);
+    const ampPatch = encodeBeast2For(PatchType(recType))(variant('patch', new SortedMap(ampEntries, compareFor(StringType))));
+    const aliasOutcome = await recordMutate(storage, runner, REPO, WS, 'items', 'patch', [ampPatch], { actor: 'test' });
+    assert.equal(aliasOutcome.kind, 'invalid', 'patchDelta rejects back-reference aliasing amplification bomb');
+    assert.match(aliasOutcome.message, /expands past/);
+    assert.equal(runnerCalls, 0);
+
+    // 3. recordDraftMutation rejects oversized type-section & deflate bombs in draft args up front
+    const resolved = await resolveRecord(storage, REPO, WS, 'items');
+    assert.ok(resolved !== null);
+    const bigDraftType = new Uint8Array([0x89, 0x45, 0x61, 0x73, 0x74, 0x0D, 0x0A, 0x05, 0x00, 0x80, 0x80, 0x20, 0x00, 0x00]); // 524,288 > 256 KiB
+    const draftTypeRes = await recordDraftMutation(storage, REPO, resolved, 'items', 'patch', [bigDraftType]);
+    assert.ok('invalid' in draftTypeRes, 'recordDraftMutation rejects oversized type section');
+    const draftBombRes = await recordDraftMutation(storage, REPO, resolved, 'items', 'patch', [bombArg]);
+    assert.ok('invalid' in draftBombRes && /inflates to/.test(draftBombRes.invalid), 'recordDraftMutation rejects deflate bomb');
+
+    // 4. recordLayDraft handles patchDelta refusal cleanly (returns kind: 'failed' instead of throwing invariant Error)
+    const laid = await recordLayDraft(
+      storage, runner, REPO, { primary: primaryHash, indexes: new Map() },
+      { mutation: mutHash, args: [ampPatch] },
+      { timeoutMs: 5000, maxLogBytes: 1024 },
+    );
+    assert.equal(laid.kind, 'failed', 'recordLayDraft converts patchDelta invalid refusal into clean failed draft');
+    assert.match(laid.stderr, /expands past/);
+    assert.equal(runnerCalls, 0);
+
+    // 5. Oversized actor (> MAX_RECORD_ACTOR_BYTES) refused specifically with actor message across all commit doors
+    const validPatch = encodeBeast2For(PatchType(recType))(variant('patch', new SortedMap([], compareFor(StringType))));
+    const hugeActor = 'x'.repeat(MAX_RECORD_ACTOR_BYTES + 1);
+    const mRes = await recordMutate(storage, runner, REPO, WS, 'items', 'patch', [validPatch], { actor: hugeActor });
+    assert.ok(mRes.kind === 'invalid' && /actor/.test(mRes.message));
+    const cRes = await recordCompact(storage, REPO, WS, 'items', { actor: hugeActor });
+    assert.ok(cRes.kind === 'invalid' && /actor/.test(cRes.message));
+    const rRes = await recordReindex(storage, runner, REPO, WS, 'items', { actor: hugeActor });
+    assert.ok(rRes.kind === 'invalid' && /actor/.test(rRes.message));
+    const sRes = await recordSystemCommit(storage, runner, REPO, WS, 'items', {
+      name: '$rollback', target: { commit: '0'.repeat(64) }, actor: hugeActor,
+    });
+    assert.ok(sRes.kind === 'invalid' && /actor/.test(sRes.message));
+  });
+
+  it('recordCommitArgs / argPreview truncates deflate bombs and huge collections without inflating or building megabyte strings', async () => {
+    const storage = new InMemoryStorage();
+    await storage.repos.create(REPO);
+    // Compressed string inflating to 2 MiB (> 64 KiB RECORD_ARG_TEXT_BYTES) whose wire length is tiny (~3 KiB)
+    const bombArg = encodeBeast2For(StringType)('B'.repeat(2 * 1024 * 1024));
+    assert.ok(bombArg.byteLength < 64 * 1024);
+    // Compressed Array<String> with 5,000 elements (> 1024 preview maxEntries) whose wire length is tiny (~5 KiB)
+    const manyStrings = encodeBeast2For(ArrayType(StringType))(Array.from({ length: 5000 }, () => 'hello'));
+    assert.ok(manyStrings.byteLength < 64 * 1024);
+    const normalArg = encodeBeast2For(StringType)('ok');
+
+    const tupleHash = await storage.objects.write(REPO, encodeBeast2For(ArrayType(BlobType))([bombArg, manyStrings, normalArg]));
+    const preview = await recordCommitArgs(storage, REPO, tupleHash);
+    assert.equal(preview.values.length, 3);
+    assert.equal(preview.values[0]!.truncated, true);
+    assert.equal(preview.values[0]!.text, '', 'deflate bomb arg truncated without inflating');
+    assert.equal(preview.values[1]!.truncated, true);
+    assert.equal(preview.values[1]!.text, '', 'oversized collection arg truncated by preview maxEntries');
+    assert.equal(preview.values[2]!.truncated, false);
+    assert.equal(preview.values[2]!.text, '"ok"');
+  });
+
+  it('keptObject isolates cached record/package objects across distinct backends and readRecordStateObject memoizes & defensively clones', async () => {
+    const storageA = new InMemoryStorage();
+    const { stateHash, pkgHash } = await seedWorkspace(storageA);
+    const storageB = new InMemoryStorage();
+    await storageB.repos.create(REPO);
+
+    // Populate keptObject cache in storageA via resolveRecord
+    const recA = await resolveRecord(storageA, REPO, WS, 'plans');
+    assert.ok(recA !== null);
+    // Point storageB's workspace at the same pkgHash without storing pkgHash in storageB's object store:
+    // if keptObject leaked across backends, resolveRecord(storageB, ...) would return recA instead of rejecting!
+    await storageB.refs.workspaceWrite(REPO, WS, encodeBeast2For(WorkspaceRecordType)(some({
+      packageName: 'p0-pkg', packageVersion: '1.0.0', packageHash: pkgHash, deployedAt: new Date(0), currentRunId: none,
+    })));
+    await assert.rejects(resolveRecord(storageB, REPO, WS, 'plans'), /not found|Object/i);
+
+    // ResolveRecordIndex miss populates recordStateCache; subsequent recordIndexNames does zero storage reads
+    const missA = await resolveRecordIndex(storageA, REPO, WS, 'records/plans', stateHash, 'no_such_index');
+    assert.equal(missA, null);
+
+    let stateReads = 0;
+    const origRange = storageA.objects.readRange.bind(storageA.objects);
+    storageA.objects.readRange = async (repo: string, hash: string, offset: number, length: number) => {
+      stateReads++;
+      return origRange(repo, hash, offset, length);
+    };
+    try {
+      const names = await recordIndexNames(storageA, REPO, stateHash);
+      assert.deepEqual(names, ['by_due', 'by_due_copy']);
+      assert.equal(stateReads, 0, 'recordIndexNames reuses cached RecordState from resolveRecordIndex');
+
+      // Mutating the Map returned by readRecordStateObject must not corrupt recordStateCache
+      const st1 = await readRecordStateObject(storageA, REPO, stateHash);
+      assert.ok(st1 !== null);
+      st1.indexes.clear();
+      const st2 = await readRecordStateObject(storageA, REPO, stateHash);
+      assert.deepEqual([...st2!.indexes.keys()], ['by_due', 'by_due_copy']);
+    } finally {
+      storageA.objects.readRange = origRange;
+    }
+
+    // Distinct backend with same stateHash does NOT see storageA's cached RecordState
+    await assert.rejects(recordIndexNames(storageB, REPO, stateHash));
   });
 });

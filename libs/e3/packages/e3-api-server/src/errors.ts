@@ -3,7 +3,8 @@
  * Licensed under BSL 1.1. See LICENSE for details.
  */
 
-import { variant, some, none } from '@elaraai/east';
+import { Beast2LimitError, variant, some, none, type EastType } from '@elaraai/east';
+import type { Context } from 'hono';
 import {
   RepoNotFoundError,
   RepositoryUpgradePendingError,
@@ -19,6 +20,7 @@ import {
   DatasetNotFoundError,
   DatasetPathError,
   PayloadTooLargeError,
+  RecordHistoryDepthError,
   DatasetTypeMismatchError,
   TaskNotFoundError,
   ExecutionNotFoundError,
@@ -27,6 +29,7 @@ import {
   DataflowAbortedError,
   PermissionDeniedError,
 } from '@elaraai/e3-core/portable';
+import { sendError } from './beast2.js';
 import type { Error } from './types.js';
 
 /**
@@ -47,6 +50,8 @@ export function errorToHttpStatus(err: unknown): number {
   if (err instanceof WorkspaceBundleInvalidError) return 422;
   if (err instanceof DatasetNotFoundError) return 404;
   if (err instanceof DatasetPathError) return 400;
+  if (err instanceof Beast2LimitError) return 400;
+  if (err instanceof RecordHistoryDepthError) return 400;
   if (err instanceof PayloadTooLargeError) return 413;
   // A write refused at the door is the client's payload, not a server fault.
   if (err instanceof DatasetTypeMismatchError) return 422;
@@ -76,6 +81,8 @@ function errorToType(err: unknown): string {
   if (err instanceof WorkspaceBundleInvalidError) return 'bundle_invalid';
   if (err instanceof DatasetNotFoundError) return 'dataset_not_found';
   if (err instanceof DatasetPathError) return 'bad_request';
+  if (err instanceof Beast2LimitError) return 'bad_request';
+  if (err instanceof RecordHistoryDepthError) return 'history_depth_exceeded';
   if (err instanceof PayloadTooLargeError) return 'payload_too_large';
   if (err instanceof DatasetTypeMismatchError) return 'dataset_type_mismatch';
   if (err instanceof TaskNotFoundError) return 'task_not_found';
@@ -124,6 +131,58 @@ export function sendUpgradePending(err: RepositoryUpgradePendingError): Response
   const refused = sendJsonError(err);
   refused.headers.set('Retry-After', String(UPGRADE_RETRY_AFTER_S));
   return refused;
+}
+
+/**
+ * Whether `err` is an HTTP-level request refusal (`PayloadTooLargeError` -> 413,
+ * `Beast2LimitError` / `DatasetPathError` / `RecordHistoryDepthError` -> 400)
+ * that routes answer with JSON error status codes rather than a 200 BEAST2
+ * `internal` error envelope.
+ *
+ * @param err - Caught error
+ * @returns `true` when `err` should be answered via {@link sendJsonError}
+ */
+export function isRequestRefusal(err: unknown): boolean {
+  return (
+    err instanceof PayloadTooLargeError ||
+    err instanceof Beast2LimitError ||
+    err instanceof DatasetPathError ||
+    err instanceof RecordHistoryDepthError
+  );
+}
+
+/**
+ * Answer an error from a BEAST2-envelope route: returns a JSON HTTP error
+ * (`413` / `400`) for request-level refusals ({@link isRequestRefusal}), and
+ * otherwise encodes `errorToVariant(err)` in the route's BEAST2 `ResponseType`.
+ *
+ * @param type - The route's BEAST2 success payload type
+ * @param err - Caught error
+ * @returns The HTTP response
+ */
+export function sendRouteError<T extends EastType>(type: T, err: unknown): Response {
+  if (isRequestRefusal(err)) return sendJsonError(err);
+  return sendError(type, errorToVariant(err));
+}
+
+/**
+ * Shared Hono `app.onError` handler for e3 HTTP apps (`createServer()` and
+ * custom hosts mounting `@elaraai/e3-api-server/portable` routes): maps
+ * uncaught request-level refusals (`PayloadTooLargeError` -> 413,
+ * `Beast2LimitError` / `DatasetPathError` / `RecordHistoryDepthError` -> 400)
+ * via {@link sendJsonError}, delegates Hono `HTTPException`-like responses,
+ * and falls back to 500 `Internal Server Error`.
+ *
+ * @param err - Uncaught route error
+ * @param c - Hono context
+ * @returns The HTTP error response
+ */
+export function e3ErrorHandler(err: globalThis.Error, c: Context): Response {
+  if (isRequestRefusal(err)) return sendJsonError(err);
+  if ('getResponse' in err && typeof err.getResponse === 'function') {
+    return (err as { getResponse(): Response }).getResponse();
+  }
+  return c.text('Internal Server Error', 500);
 }
 
 /**

@@ -17,8 +17,20 @@ import type { Error } from './types.js';
  *  bodies and deflate bombs. */
 export const DEFAULT_BODY_MAX_BYTES = 64 * 1024 * 1024;
 
-/** Maximum BEAST2 type-section bytes accepted by `decodeBody`. */
-const BODY_MAX_TYPE_SECTION_BYTES = 16 * 1024 * 1024;
+/** Maximum BEAST2 type-section bytes accepted by `decodeBody`. Control-plane
+ *  and RPC schemas are fixed small structs (well under 1 KiB); 16 KiB leaves
+ *  wide headroom for host-defined schemas while rejecting multi-megabyte
+ *  type-table amplification payloads before parsing. */
+const BODY_MAX_TYPE_SECTION_BYTES = 16 * 1024;
+
+/** Maximum entries in any single list/set/dict inside a `decodeBody` payload
+ *  (~7 MiB worst case per list at ~109 B/entry). */
+const BODY_MAX_ENTRIES = 65_536;
+
+/** Maximum total entries across all collections inside a `decodeBody` payload
+ *  (~28 MiB worst case; paired with `backReferences: false` so aliased arrays
+ *  cannot bypass the total entry budget). */
+const BODY_MAX_TOTAL_ENTRIES = 262_144;
 
 /** BEAST2 v5 container magic (`0x89 'E' 'a' 's' 't' 0x0D 0x0A 0x05`, matching `MAGIC_BYTES_V5`). */
 const V5_MAGIC = [0x89, 0x45, 0x61, 0x73, 0x74, 0x0D, 0x0A, 0x05] as const;
@@ -125,7 +137,14 @@ export async function decodeBody<T extends EastType>(
   }
   const bytes = await readBoundedRequestBytes(c, maxBytes);
   checkLogicalBytes(bytes, maxBytes);
-  return decodeBeast2For(type, { limits: { maxTypeSectionBytes: BODY_MAX_TYPE_SECTION_BYTES } })(bytes);
+  return decodeBeast2For(type, {
+    limits: {
+      maxTypeSectionBytes: BODY_MAX_TYPE_SECTION_BYTES,
+      maxEntries: BODY_MAX_ENTRIES,
+      maxTotalEntries: BODY_MAX_TOTAL_ENTRIES,
+      backReferences: false,
+    },
+  })(bytes);
 }
 
 /**

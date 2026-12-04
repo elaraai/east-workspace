@@ -87,16 +87,17 @@ interface Call { readonly name: string; readonly at: number; settled: number }
  * and its objects placed by a download, so a runner fetches the segments it
  * reads rather than having every segment linked in.
  */
-function counted(inner: StorageBackend, calls: Call[], delayMs: number): StorageBackend {
+function counted(inner: StorageBackend, calls: Call[], delayMs: () => number, recording: () => boolean): StorageBackend {
   const wrap = <T extends object>(store: T, name: string): T => new Proxy(store, {
     get(target, property, receiver) {
       if (name === 'objects' && property === 'placement') return 'download';
       const value = Reflect.get(target, property, receiver) as unknown;
       if (typeof value !== 'function') return value;
       return (...args: unknown[]) => {
+        if (!recording()) return (value as (...a: unknown[]) => unknown).apply(target, args);
         const call: Call = { name: `${name}.${String(property)}`, at: performance.now(), settled: 0 };
         calls.push(call);
-        const made = new Promise((resolve) => setTimeout(resolve, delayMs)).then(() => (value as (...a: unknown[]) => unknown).apply(target, args));
+        const made = new Promise((resolve) => setTimeout(resolve, delayMs())).then(() => (value as (...a: unknown[]) => unknown).apply(target, args));
         return made.finally(() => { call.settled = performance.now(); });
       };
     },
@@ -166,11 +167,16 @@ describe('the storage calls a record write makes', () => {
   }
 
   it('inserts ~1k entries into a record of ~50k with an interval index, in a budget of calls and rounds', async () => {
-    // A first write, so what the store holds and the runner knows are a running deployment's
-    await insertGroup(storage, 'x-00', ROWS);
     const calls: Call[] = [];
+    let measuring = false;
+    // One backend instance across both writes so backend-scoped caches (keptObject)
+    // reflect a running deployment rather than a cold process on the second write.
+    const on = counted(storage, calls, () => (measuring ? ROUND_TRIP_MS : 0), () => measuring);
+    // A first write, so what the store holds and the runner knows are a running deployment's
+    await insertGroup(on, 'x-00', ROWS);
+    measuring = true;
     const started = performance.now();
-    await insertGroup(counted(storage, calls, ROUND_TRIP_MS), 'x-01', ROWS + PATCHED);
+    await insertGroup(on, 'x-01', ROWS + PATCHED);
     const took = performance.now() - started;
     if (process.env.E3_MEASURE === '1') {
       const byName = new Map<string, number>();

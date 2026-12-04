@@ -26,7 +26,8 @@ import { SortedMap, SortedSet } from "../../index.js";
 import { compareFor } from "../../comparison.js";
 import { BufferWriter } from "../binary-utils.js";
 import {
-  Beast2LimitError, decodeBeast2, decodeBeast2For, decodeBeast2ForAsync, encodeBeast2For, readBeast2LogicalBytes, type Beast2DecodeLimits,
+  Beast2LimitError, decodeBeast2, decodeBeast2For, decodeBeast2ForAsync, encodeBeast2For,
+  readBeast2HeaderType, readBeast2LogicalBytes, readBeast2Type, type Beast2DecodeLimits,
 } from "./index.js";
 import { FOOTER_MAGIC_V5, MAGIC_BYTES_V5, TAG_NEW, writeSourceMapSectionV5 } from "./v5/codec.js";
 import { writeFrame } from "./v5/frames.js";
@@ -259,12 +260,35 @@ describe("beast2 decode limits: the type section", () => {
     assert.throws(() => decodeBeast2For(Ints)(v5), (err: unknown) => !(err instanceof Beast2LimitError));
   });
 
-  test("the async decode and the logical-size walk hold the type section to the limit too", async () => {
+  test("the async decode, logical-size walk, readBeast2Type, and readBeast2HeaderType hold the type section to the limit too", async () => {
     const v5 = v5WithSection([...varint(1_000_000), 0, 1], [0]);
+    const v4 = Uint8Array.from([...MAGIC_BYTES, ...varint(1_000_000), 0, 1]);
     await assert.rejects(decodeBeast2ForAsync(Ints, limitsOf({ maxTypeSectionBytes: 1024 }))(v5),
       (err: unknown) => err instanceof Beast2LimitError && err.limit === "maxTypeSectionBytes");
     refuses(() => readBeast2LogicalBytes(v5, { maxTypeSectionBytes: 1024 }), "maxTypeSectionBytes", 1_000_000);
     assert.throws(() => readBeast2LogicalBytes(v5), (err: unknown) => !(err instanceof Beast2LimitError));
+    refuses(() => readBeast2Type(v5, { maxTypeSectionBytes: 1024 }), "maxTypeSectionBytes", 1_000_000);
+    refuses(() => readBeast2Type(v4, { maxTypeSectionBytes: 1024 }), "maxTypeSectionBytes", 1_000_000);
+
+    // readBeast2HeaderType stops on the first probe when maxTypeSectionBytes is exceeded
+    let rangeReads = 0;
+    const huge = new Uint8Array(2 * 1024 * 1024);
+    huge.set(v5, 0);
+    refuses(() => readBeast2HeaderType({
+      size: huge.length,
+      read(offset, length) {
+        rangeReads++;
+        return huge.subarray(offset, offset + length);
+      },
+    }, { maxTypeSectionBytes: 1024 }), "maxTypeSectionBytes", 1_000_000);
+    assert.equal(rangeReads, 1, "readBeast2HeaderType must fail on first probe instead of reading further ranges");
+
+    // readBeast2Type with maxTypeSectionBytes does not populate the process type-section cache
+    const rec = v5WithSection(selfArray("bounded_read_type_hall"), [0, 0]);
+    const t1 = readBeast2Type(rec, { maxTypeSectionBytes: 1024 });
+    const t2 = readBeast2Type(rec, { maxTypeSectionBytes: 1024 });
+    assert.notStrictEqual(t1, t2, "bounded readBeast2Type skips the process cache");
+    assert.ok(isTypeValueEqual(t1, t2));
   });
 
   test("a section within the bound decodes as a decode given none decodes it", () => {

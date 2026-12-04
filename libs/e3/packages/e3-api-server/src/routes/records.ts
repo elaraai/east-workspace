@@ -23,7 +23,7 @@ import { Hono } from 'hono';
 import { variant } from '@elaraai/east';
 import type { StorageBackend } from '@elaraai/e3-core/portable';
 import { decodeBody, sendError } from '../beast2.js';
-import { errorToVariant } from '../errors.js';
+import { errorToVariant, sendRouteError } from '../errors.js';
 import type { Identity } from '../identity.js';
 import { MutationCallRequestType, MutationResultType, RecordSignatureType } from '../types.js';
 import { callMutationSync, getRecordHistory, describeRecord, compactRecord } from '../handlers/records.js';
@@ -121,7 +121,7 @@ export function createWorkspaceRecordRoutes(
         { signal: c.req.raw.signal, idempotencyKey, verbose: c.req.query('verbose') === '1', budgetMs: options.syncDeadlineMs },
       );
     } catch (err) {
-      return sendError(MutationResultType, errorToVariant(err));
+      return sendRouteError(MutationResultType, err);
     }
   });
 
@@ -135,7 +135,7 @@ export function createWorkspaceRecordRoutes(
     try {
       return await compactRecord(storage, repoPath, c.req.param('ws')!, c.req.param('rec')!, resolveActor(identity).actor, options.syncDeadlineMs);
     } catch (err) {
-      return sendError(MutationResultType, errorToVariant(err));
+      return sendRouteError(MutationResultType, err);
     }
   });
 

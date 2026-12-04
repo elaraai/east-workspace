@@ -17,9 +17,9 @@
  */
 
 import {
-  variant, some, none, isVariant, ArrayType, BlobType, DateTimeType, NullType, PatchType, SortedMap, compareFor, decodeBeast2, encodeBeast2For,
-  decodeBeast2For, fromEastTypeValue, isTypeValueStructurallyEqual, parseFor, printFor, printTypeValueSummary, readBeast2Type,
-  toEastTypeValue, type EastType, type EastTypeValue,
+  Beast2LimitError, variant, some, none, isVariant, ArrayType, BlobType, DateTimeType, NullType, PatchType, SortedMap, SortedSet, compareFor,
+  decodeBeast2, encodeBeast2For, decodeBeast2For, fromEastTypeValue, isTypeValueStructurallyEqual, parseFor, printFor,
+  printTypeValueSummary, readBeast2LogicalBytes, readBeast2Type, toEastTypeValue, type EastType, type EastTypeValue,
 } from '@elaraai/east';
 import {
   RECORD_ARGS_READ_BYTES,
@@ -33,7 +33,6 @@ import {
   decodeMigrationObject,
   decodeMutationObject,
   decodePackageObject,
-  decodeRecordCommit,
   decodeRecordIndexObject,
   decodeRecordObject,
   encodeDatasetBlob,
@@ -62,19 +61,191 @@ import { computeHash, isObjectHash } from './objects.js';
 import { inputsHash } from './executions.js';
 import { workspaceGetPackage } from './workspaces.js';
 import { refPathToKeypath } from './dataset-refs.js';
-import { DatasetRefConflictError, WorkspaceLockError, checkName, lockStateToHolderInfo } from './errors.js';
+import { DatasetRefConflictError, RecordHistoryDepthError, WorkspaceLockError, checkName, lockStateToHolderInfo } from './errors.js';
 import { touchReachable } from './gc-graph.js';
 import { acquireRunningWork } from './running-work.js';
 import type { StorageBackend, LockHandle } from './storage/interfaces.js';
 import type { TaskResult, TaskRunner } from './execution/interfaces.js';
 
+/** Maximum UTF-8 byte length accepted for a commit's `actor` string so a
+ *  caller cannot mint a {@link RecordCommit} exceeding {@link MAX_COMMIT_BYTES}. */
+export const MAX_RECORD_ACTOR_BYTES = 1024;
+
+/** Maximum wire and inflated (logical) bytes read for any `RecordCommit` object. */
+const MAX_COMMIT_BYTES = 64 * 1024;
+
+/** Maximum wire and inflated (logical) bytes accepted by `patchDelta`. */
+const PATCH_DELTA_MAX_BYTES = 64 * 1024 * 1024;
+
+/** Maximum type-section bytes accepted when decoding a client patch in `patchDelta`. */
+const PATCH_DELTA_MAX_TYPE_SECTION_BYTES = 256 * 1024;
+
+/** Maximum container entries accepted when decoding a client patch in `patchDelta`. */
+const PATCH_DELTA_MAX_ENTRIES = 4_000_000;
+
+/** Maximum expanded container entries across all back-referenced subtrees in a
+ *  decoded client patch before `storeDelta` / `applyDeltaEntries` serialize it. */
+const PATCH_DELTA_MAX_EXPANDED_ENTRIES = PATCH_DELTA_MAX_ENTRIES;
+
+/** Maximum expanded scalar/struct/variant node visits in a decoded client patch. */
+const PATCH_DELTA_MAX_EXPANDED_NODES = 32_000_000;
+
+/** Maximum expanded payload bytes across all back-referenced subtrees in a
+ *  decoded client patch (2× wire/logical cap so legitimate sharing such as
+ *  draft + live page publish passes while aliasing amplification is refused
+ *  before segment encoding). */
+const PATCH_DELTA_MAX_EXPANDED_BYTES = 2 * PATCH_DELTA_MAX_BYTES;
+
+/** Walks a decoded client patch without deduplicating aliased subtrees so
+ *  back-reference amplification (which `Beast2ManifestWriter` expands per
+ *  top-level entry) cannot exceed memory or storage budgets. */
+function checkExpandedPatchBudget(root: unknown): string | null {
+  const stack: unknown[] = [root];
+  let entries = 0;
+  let nodes = 0;
+  let bytes = 0;
+
+  const visitLeaf = (v: unknown): string | null => {
+    if (++nodes > PATCH_DELTA_MAX_EXPANDED_NODES) {
+      return `patch argument expands past ${PATCH_DELTA_MAX_EXPANDED_NODES} nodes`;
+    }
+    if (v === null || v === undefined) return null;
+    const t = typeof v;
+    if (t === 'string') {
+      bytes += (v as string).length;
+    } else if (t === 'boolean') {
+      bytes += 1;
+    } else if (v instanceof Uint8Array) {
+      bytes += v.byteLength;
+    } else {
+      bytes += 8;
+    }
+    if (bytes > PATCH_DELTA_MAX_EXPANDED_BYTES) {
+      return `patch argument expands past ${PATCH_DELTA_MAX_EXPANDED_BYTES} bytes`;
+    }
+    return null;
+  };
+
+  while (stack.length > 0) {
+    const v = stack.pop();
+    if (v === null || v === undefined || typeof v !== 'object' || v instanceof Uint8Array || v instanceof Date) {
+      const refusal = visitLeaf(v);
+      if (refusal !== null) return refusal;
+      continue;
+    }
+    if (++nodes > PATCH_DELTA_MAX_EXPANDED_NODES) {
+      return `patch argument expands past ${PATCH_DELTA_MAX_EXPANDED_NODES} nodes`;
+    }
+    if (Array.isArray(v)) {
+      entries += v.length;
+      if (entries > PATCH_DELTA_MAX_EXPANDED_ENTRIES) {
+        return `patch argument expands past ${PATCH_DELTA_MAX_EXPANDED_ENTRIES} entries`;
+      }
+      for (let i = v.length - 1; i >= 0; i--) {
+        const item = v[i];
+        if (item === null || item === undefined || typeof item !== 'object' || item instanceof Uint8Array || item instanceof Date) {
+          const refusal = visitLeaf(item);
+          if (refusal !== null) return refusal;
+        } else {
+          stack.push(item);
+        }
+      }
+      continue;
+    }
+    if (v instanceof SortedMap || v instanceof Map) {
+      entries += v.size;
+      if (entries > PATCH_DELTA_MAX_EXPANDED_ENTRIES) {
+        return `patch argument expands past ${PATCH_DELTA_MAX_EXPANDED_ENTRIES} entries`;
+      }
+      for (const [mk, mv] of v) {
+        if (mk === null || mk === undefined || typeof mk !== 'object' || mk instanceof Uint8Array || mk instanceof Date) {
+          const refusal = visitLeaf(mk);
+          if (refusal !== null) return refusal;
+        } else {
+          stack.push(mk);
+        }
+        if (mv === null || mv === undefined || typeof mv !== 'object' || mv instanceof Uint8Array || mv instanceof Date) {
+          const refusal = visitLeaf(mv);
+          if (refusal !== null) return refusal;
+        } else {
+          stack.push(mv);
+        }
+      }
+      continue;
+    }
+    if (v instanceof SortedSet || v instanceof Set) {
+      entries += v.size;
+      if (entries > PATCH_DELTA_MAX_EXPANDED_ENTRIES) {
+        return `patch argument expands past ${PATCH_DELTA_MAX_EXPANDED_ENTRIES} entries`;
+      }
+      for (const item of v) {
+        if (item === null || item === undefined || typeof item !== 'object' || item instanceof Uint8Array || item instanceof Date) {
+          const refusal = visitLeaf(item);
+          if (refusal !== null) return refusal;
+        } else {
+          stack.push(item);
+        }
+      }
+      continue;
+    }
+    for (const key in v as Record<string, unknown>) {
+      if (Object.prototype.hasOwnProperty.call(v, key)) {
+        const field = (v as Record<string, unknown>)[key];
+        if (field === null || field === undefined || typeof field !== 'object' || field instanceof Uint8Array || field instanceof Date) {
+          const refusal = visitLeaf(field);
+          if (refusal !== null) return refusal;
+        } else {
+          stack.push(field);
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/** Maximum type-section bytes read when previewing a commit argument. */
+const RECORD_ARG_PREVIEW_MAX_TYPE_BYTES = 64 * 1024;
+
+/** Maximum entries decoded for one collection / across all collections when
+ *  rendering a commit argument's 256-character preview text. */
+const RECORD_ARG_PREVIEW_MAX_ENTRIES = 1_024;
+const RECORD_ARG_PREVIEW_MAX_TOTAL_ENTRIES = 4_096;
+
+const UTF8_ENCODER = new TextEncoder();
+
+function actorRefusal(actor: string): string | null {
+  const bytes = UTF8_ENCODER.encode(actor).byteLength;
+  if (bytes > MAX_RECORD_ACTOR_BYTES) {
+    return `record commit actor is ${bytes} bytes, exceeding the ${MAX_RECORD_ACTOR_BYTES} byte limit`;
+  }
+  return null;
+}
+
 const encodeCommit = encodeBeast2For(RecordCommitType);
+const decodeBoundedCommit = decodeBeast2For(RecordCommitType, {
+  limits: { maxTypeSectionBytes: 4096, maxEntries: 256, maxTotalEntries: 256, backReferences: false },
+});
 const encodeRecordState = encodeBeast2For(RecordStateType);
 const encodeArgsTuple = encodeBeast2For(ArrayType(BlobType));
-const decodeArgsTuple = decodeBeast2For(ArrayType(BlobType));
+const decodeBoundedArgsTuple = decodeBeast2For(ArrayType(BlobType), {
+  limits: { maxTypeSectionBytes: 4096, maxEntries: 256, maxTotalEntries: 256, backReferences: false },
+});
 const encodeTaskObject = encodeBeast2For(TaskObjectType);
 const printTime = printFor(DateTimeType);
 const parseTime = parseFor(DateTimeType);
+
+/** Reads and decodes a `RecordCommit` object without buffering objects past
+ *  {@link MAX_COMMIT_BYTES} on wire or after frame inflation. */
+async function readBoundedCommit(storage: StorageBackend, repo: string, hash: string): Promise<RecordCommit | null> {
+  try {
+    const bytes = await storage.objects.readRange(repo, hash, 0, MAX_COMMIT_BYTES + 1);
+    if (bytes.byteLength > MAX_COMMIT_BYTES) return null;
+    if (readBeast2LogicalBytes(bytes, { maxTypeSectionBytes: 4096 }) > MAX_COMMIT_BYTES) return null;
+    return decodeBoundedCommit(bytes);
+  } catch {
+    return null;
+  }
+}
 
 /** How long a mutation's program may run, and how much of its stderr a
  *  failure returns. Its output is stored as segments and never read whole, so
@@ -528,9 +699,10 @@ export interface RecordStateRefs {
  * @returns the primary and the indexes the state names
  */
 export async function readRecordState(storage: StorageBackend, repo: string, hash: string): Promise<RecordStateRefs> {
-  // The one place a state is told from the plain manifest a record with no index keeps
+  // The one place a state is told from the plain manifest a record with no index keeps.
+  // Clone `indexes` so callers cannot mutate cached `RecordState` entries.
   const state = await readRecordStateObject(storage, repo, hash);
-  return state === null ? { primary: hash, indexes: new Map() } : { primary: state.primary, indexes: state.indexes };
+  return state === null ? { primary: hash, indexes: new Map() } : { primary: state.primary, indexes: new Map(state.indexes) };
 }
 
 /**
@@ -611,7 +783,7 @@ async function keptObject<T>(storage: StorageBackend, repo: string, hash: string
     kept = new Map();
     keptObjects.set(decode, kept);
   }
-  const key = `${repo}\n${hash}`;
+  const key = storageMemoKey(storage, repo, hash);
   const held = kept.get(key);
   if (held !== undefined) {
     kept.delete(key);
@@ -943,6 +1115,8 @@ export async function recordMutate(
   args: Uint8Array[],
   opts: RecordMutateOptions,
 ): Promise<MutationOutcome> {
+  const badActor = actorRefusal(opts.actor);
+  if (badActor !== null) return { kind: 'invalid', message: badActor };
   return withSharedWorkspaceLock(storage, repo, ws, opts.lock, async () => {
     const resolved = await resolveRecord(storage, repo, ws, recordName);
     if (!resolved) return { kind: 'invalid', message: `record '${recordName}' not found` };
@@ -1246,6 +1420,9 @@ async function writeDelta(
   const patch = ownDelta && state.indexes.size === 0 && args[0] !== undefined
     ? await patchDelta(storage, repo, state.primary, args[0])
     : null;
+  if (patch !== null && 'refused' in patch) {
+    return { failure: { kind: 'invalid', message: patch.refused } };
+  }
 
   // A program that found the write stale says so in the delta's first entry,
   // as the apply says so of an op that disagrees with the state: a caller
@@ -1338,7 +1515,19 @@ async function patchDelta(
   repo: string,
   primary: string,
   patchBytes: Uint8Array,
-): Promise<HeldDelta | null> {
+): Promise<HeldDelta | { refused: string } | null> {
+  if (patchBytes.byteLength > PATCH_DELTA_MAX_BYTES) {
+    return { refused: `patch argument is ${patchBytes.byteLength} bytes, exceeding the ${PATCH_DELTA_MAX_BYTES} byte limit` };
+  }
+  try {
+    const logical = readBeast2LogicalBytes(patchBytes, { maxTypeSectionBytes: PATCH_DELTA_MAX_TYPE_SECTION_BYTES });
+    if (logical > PATCH_DELTA_MAX_BYTES) {
+      return { refused: `patch argument inflates to ${logical} bytes, exceeding the ${PATCH_DELTA_MAX_BYTES} byte limit` };
+    }
+  } catch (err) {
+    if (err instanceof Beast2LimitError) return { refused: err.message };
+    return null;
+  }
   const manifest = await readManifest(storage, repo, primary);
   if (manifest === null) return null;
   // The state's own type, not the package's: a patch applies to what is
@@ -1348,13 +1537,26 @@ async function patchDelta(
   const keyType: EastType = primaryType.key;
   let patch: unknown;
   try {
-    patch = decodeBeast2For(PatchType(manifest.type))(patchBytes);
-  } catch {
+    patch = decodeBeast2For(PatchType(manifest.type), {
+      limits: {
+        maxTypeSectionBytes: PATCH_DELTA_MAX_TYPE_SECTION_BYTES,
+        maxEntries: PATCH_DELTA_MAX_ENTRIES,
+        maxTotalEntries: PATCH_DELTA_MAX_ENTRIES,
+        backReferences: true,
+      },
+    })(patchBytes);
+  } catch (err) {
+    if (err instanceof Beast2LimitError) return { refused: err.message };
     return null; // not a patch of this state — let the program refuse it by name
   }
   if (!isVariant(patch) || patch.type !== 'patch') return null;
   // The `patch` arm: each touched key's op.
   const patched: SortedMap<unknown, unknown> = patch.value;
+  // Allow legitimate client container sharing (e.g. publishing a page whose
+  // draft and live fields share the same value), while refusing back-reference
+  // DAGs whose un-aliased tree expansion exceeds our entry, node, or byte cap.
+  const expansionRefusal = checkExpandedPatchBudget(patched);
+  if (expansionRefusal !== null) return { refused: expansionRefusal };
 
   const deltaTargets: DeltaTarget[] = [{ name: 'primary', keyType, collectionType: primaryType }];
   const deltaType = mutationDeltaType(deltaTargets);
@@ -1400,7 +1602,7 @@ export function encodeMutationArgs(args: readonly Uint8Array[]): Uint8Array {
  * ```
  */
 export function decodeMutationArgs(tuple: Uint8Array): Uint8Array[] {
-  return decodeArgsTuple(tuple);
+  return decodeBoundedArgsTuple(tuple);
 }
 
 /**
@@ -1482,9 +1684,16 @@ export async function recordDraftMutation(
   if ('invalid' in checked) return checked;
   for (const [i, arg] of args.entries()) {
     const declared = checked.mutation.argTypes[i]!;
+    if (arg.byteLength > PATCH_DELTA_MAX_BYTES) {
+      return { invalid: `argument ${i + 1} of mutation '${mutationName}' is ${arg.byteLength} bytes, exceeding the ${PATCH_DELTA_MAX_BYTES} byte limit` };
+    }
     let held: EastTypeValue;
     try {
-      held = readBeast2Type(arg);
+      const logical = readBeast2LogicalBytes(arg, { maxTypeSectionBytes: PATCH_DELTA_MAX_TYPE_SECTION_BYTES });
+      if (logical > PATCH_DELTA_MAX_BYTES) {
+        return { invalid: `argument ${i + 1} of mutation '${mutationName}' inflates to ${logical} bytes, exceeding the ${PATCH_DELTA_MAX_BYTES} byte limit` };
+      }
+      held = readBeast2Type(arg, { maxTypeSectionBytes: PATCH_DELTA_MAX_TYPE_SECTION_BYTES });
     } catch (err) {
       return { invalid: `argument ${i + 1} of mutation '${mutationName}' is not beast2: ${err instanceof Error ? err.message : String(err)}` };
     }
@@ -1595,7 +1804,8 @@ export async function recordLayDraft(
     const stderrTruncated = write.stderrCut === true;
     if (failure.kind === 'timed_out') return { kind: 'timed_out', stderr: failure.stderr, stderrTruncated };
     if (failure.kind === 'failed') return { kind: 'failed', exitCode: failure.exitCode, stderr: failure.stderr, stderrTruncated };
-    // A write's run fails or runs out of time, and ends no other way
+    if (failure.kind === 'invalid') return { kind: 'failed', exitCode: -1, stderr: failure.message, stderrTruncated: false };
+    // A write's run fails, is refused, or runs out of time, and ends no other way
     throw new Error(`a draft's write ended ${failure.kind}, which no write's run does`);
   }
   if ('conflictDetail' in write) return { kind: 'conflict', detail: write.conflictDetail };
@@ -1730,6 +1940,8 @@ export async function recordReindex(
   recordName: string,
   opts: RecordReindexOptions,
 ): Promise<MutationOutcome> {
+  const badActor = actorRefusal(opts.actor);
+  if (badActor !== null) return { kind: 'invalid', message: badActor };
   return withSharedWorkspaceLock(storage, repo, ws, opts.lock, async () => {
     const resolved = await resolveRecord(storage, repo, ws, recordName);
     if (!resolved) return { kind: 'invalid', message: `record '${recordName}' not found` };
@@ -2364,6 +2576,8 @@ export async function recordCompact(
   recordName: string,
   opts: RecordCompactOptions,
 ): Promise<MutationOutcome> {
+  const badActor = actorRefusal(opts.actor);
+  if (badActor !== null) return { kind: 'invalid', message: badActor };
   return withSharedWorkspaceLock(storage, repo, ws, opts.lock, async () => {
     const resolved = await resolveRecord(storage, repo, ws, recordName);
     if (!resolved) return { kind: 'invalid', message: `record '${recordName}' not found` };
@@ -2535,6 +2749,8 @@ export async function recordSystemCommit(
   recordName: string,
   opts: RecordSystemCommitOptions,
 ): Promise<MutationOutcome> {
+  const badActor = actorRefusal(opts.actor);
+  if (badActor !== null) return { kind: 'invalid', message: badActor };
   const genesis = opts.name === GENESIS_COMMIT;
   if (!SYSTEM_COMMIT_NAME.test(opts.name) || (!genesis && OWN_COMMIT_NAMES.includes(opts.name))) {
     return {
@@ -2716,12 +2932,8 @@ async function systemCommitState(
   let at = head;
   while (at !== undefined && !seen.has(at)) {
     seen.add(at);
-    let commit: RecordCommit;
-    try {
-      commit = decodeRecordCommit(await storage.objects.read(repo, at));
-    } catch {
-      break;
-    }
+    const commit = await readBoundedCommit(storage, repo, at);
+    if (commit === null) break;
     if (at === target.commit) return { state: commit.state };
     if (commit.mutation === '$reset' || commit.mutation.startsWith('$migrate:')) {
       return {
@@ -2812,7 +3024,13 @@ export async function recordCommitArgs(storage: StorageBackend, repo: string, ha
   const object = await storage.objects.read(repo, hash);
   let args: { arg: Uint8Array; type: EastTypeValue }[];
   try {
-    args = decodeArgsTuple(object).map((arg) => ({ arg, type: readBeast2Type(arg) }));
+    if (readBeast2LogicalBytes(object, { maxTypeSectionBytes: 4096 }) > RECORD_ARGS_READ_BYTES) {
+      return { hash, bytes, values: [] };
+    }
+    args = decodeBoundedArgsTuple(object).map((arg) => ({
+      arg,
+      type: readBeast2Type(arg, { maxTypeSectionBytes: RECORD_ARG_PREVIEW_MAX_TYPE_BYTES }),
+    }));
   } catch {
     return { hash, bytes, values: [] };
   }
@@ -2826,11 +3044,22 @@ function argPreview(arg: Uint8Array, type: EastTypeValue): RecordArgPreview {
   if (arg.length > RECORD_ARG_TEXT_BYTES) return { type, bytes, text: '', truncated: true };
   let text: string;
   try {
-    const decoded = decodeBeast2(arg);
+    // Reject deflate bombs and oversized nested containers before decoding or printing.
+    if (readBeast2LogicalBytes(arg, { maxTypeSectionBytes: RECORD_ARG_PREVIEW_MAX_TYPE_BYTES }) > RECORD_ARG_TEXT_BYTES) {
+      return { type, bytes, text: '', truncated: true };
+    }
+    const decoded = decodeBeast2(arg, {
+      limits: {
+        maxTypeSectionBytes: RECORD_ARG_PREVIEW_MAX_TYPE_BYTES,
+        maxEntries: RECORD_ARG_PREVIEW_MAX_ENTRIES,
+        maxTotalEntries: RECORD_ARG_PREVIEW_MAX_TOTAL_ENTRIES,
+        backReferences: false,
+      },
+    });
     text = printFor(decoded.type)(decoded.value);
   } catch {
-    // An argument that does not print, such as a function naming a platform
-    // function this server does not have, is previewed by its type and size
+    // An argument that exceeds preview bounds or does not print (e.g., a
+    // platform function this server does not have) is previewed by type and size.
     return { type, bytes, text: '', truncated: true };
   }
   const cut = firstCodePoints(text, RECORD_ARG_TEXT_CHARS);
@@ -2874,14 +3103,11 @@ async function readCommitCached(storage: StorageBackend, repo: string, hash: str
   const key = storageMemoKey(storage, repo, hash);
   const cached = recordCommits.get(key);
   if (cached !== undefined) return cached;
-  try {
-    const commit = decodeRecordCommit(await storage.objects.read(repo, hash));
-    recordCommits.set(key, commit);
-    commitParents.set(key, commit.parent.type === 'some' ? commit.parent.value : null);
-    return commit;
-  } catch {
-    return null;
-  }
+  const commit = await readBoundedCommit(storage, repo, hash);
+  if (commit === null) return null;
+  recordCommits.set(key, commit);
+  commitParents.set(key, commit.parent.type === 'some' ? commit.parent.value : null);
+  return commit;
 }
 
 /** Reads a commit's parent link (`string | null`) from the lightweight parent
@@ -2909,13 +3135,17 @@ async function readCommitParentCached(storage: StorageBackend, repo: string, has
  * @param opts.args - Preview each commit's arguments
  *   ({@link recordCommitArgs}), reading at most {@link OBJECT_CONCURRENCY} of
  *   them at once
+ * @param opts.maxVerifySteps - Optional override for the cursor ownership walk
+ *   step limit (defaults to {@link MAX_HISTORY_CURSOR_VERIFY_STEPS})
+ * @throws {RecordHistoryDepthError} When `opts.from` could not be verified
+ *   within the step limit because the record's commit chain extends deeper
  */
 export async function recordHistory(
   storage: StorageBackend,
   repo: string,
   ws: string,
   recordName: string,
-  opts: { limit?: number; from?: string; args?: boolean } = {},
+  opts: { limit?: number; from?: string; args?: boolean; maxVerifySteps?: number } = {},
 ): Promise<RecordHistoryEntry[]> {
   const resolved = await resolveRecord(storage, repo, ws, recordName);
   if (!resolved) return [];
@@ -2930,15 +3160,18 @@ export async function recordHistory(
   if (opts.from !== undefined) {
     if (!isObjectHash(opts.from)) return [];
     if (opts.from !== head) {
-      // Pre-check that `opts.from` is at least a real commit object before walking
-      // from `head`, so bogus 64-hex hashes fail in O(1) instead of scanning the chain.
-      if ((await readCommitParentCached(storage, repo, opts.from)) === undefined) return [];
       // Verify `opts.from` lies on this record's own commit chain from `head`,
-      // preventing cross-workspace / cross-record commit & argument leaks.
+      // preventing cross-workspace / cross-record commit & argument leaks without
+      // pre-reading or caching unverified foreign commits.
+      const rawMax = opts.maxVerifySteps;
+      const maxSteps = rawMax !== undefined && Number.isFinite(rawMax)
+        ? Math.max(1, Math.min(Math.trunc(rawMax), MAX_HISTORY_CURSOR_VERIFY_STEPS))
+        : MAX_HISTORY_CURSOR_VERIFY_STEPS;
       let cursor: string | null = head;
       const walked = new Set<string>();
       let owned = false;
-      for (let steps = 0; cursor !== null && steps < MAX_HISTORY_CURSOR_VERIFY_STEPS; steps++) {
+      let hitCap = false;
+      for (let hops = 0; cursor !== null; hops++) {
         if (cursor === opts.from) {
           owned = true;
           break;
@@ -2946,10 +3179,19 @@ export async function recordHistory(
         if (walked.has(cursor)) break;
         walked.add(cursor);
         const parent = await readCommitParentCached(storage, repo, cursor);
-        if (parent === undefined) break;
+        if (parent === undefined || parent === null) break;
+        if (hops >= maxSteps) {
+          // The chain genuinely continues past `maxSteps` hops — do not mistake
+          // a deeper history for end-of-chain or missing cursor.
+          hitCap = true;
+          break;
+        }
         cursor = parent;
       }
-      if (!owned) return [];
+      if (!owned) {
+        if (hitCap) throw new RecordHistoryDepthError(recordName, maxSteps);
+        return [];
+      }
     }
     next = opts.from;
   }

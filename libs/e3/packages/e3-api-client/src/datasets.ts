@@ -16,8 +16,8 @@ import {
 } from '@elaraai/e3-types';
 import { computeHash } from './util.js';
 import {
-  ApiError, AuthError, DatasetHashMismatchError, RunsHashMismatchError, fetchWithAuth, fetchWithRetry, parseErrorBody, get, requestFetch, sleep,
-  type RequestOptions, type Response,
+  ApiError, AuthError, DatasetHashMismatchError, RunsHashMismatchError, decodeResponse, fetchWithAuth, fetchWithRetry, parseErrorBody, get,
+  requestFetch, sleep, type RequestOptions, type Response,
 } from './http.js';
 import {
   ResponseType,
@@ -30,7 +30,6 @@ import {
   type ListEntry,
   type DatasetStatusDetail,
   type IntakeFile,
-  type TransferUploadResponse,
   type TransferDoneResponse,
 } from './types.js';
 
@@ -1518,18 +1517,7 @@ export async function datasetSet(
     options
   );
 
-  if (!response.ok) {
-    throw new Error(`Failed to set dataset: ${response.status} ${response.statusText}`);
-  }
-
-  // Decode BEAST2 response to check for application-level errors
-  const buffer = await response.arrayBuffer();
-  const decode = decodeBeast2For(ResponseType(NullType));
-  const result = decode(new Uint8Array(buffer)) as Response<null>;
-
-  if (result.type === 'error') {
-    throw new ApiError(result.value.type, result.value.value);
-  }
+  await decodeResponse(response, NullType);
 }
 
 /**
@@ -1597,18 +1585,7 @@ async function datasetSetTransfer(
     body: encodeInit({ hash, size: BigInt(source.size) }),
   }, options);
 
-  if (!initRes.ok) {
-    throw new Error(`Transfer init failed: ${initRes.status} ${initRes.statusText}`);
-  }
-
-  const initBuffer = new Uint8Array(await initRes.arrayBuffer());
-  const decodeInit = decodeBeast2For(ResponseType(TransferUploadResponseType));
-  const initResult = decodeInit(initBuffer) as Response<TransferUploadResponse>;
-  if (initResult.type === 'error') {
-    throw new ApiError(initResult.value.type, initResult.value.value);
-  }
-
-  const init = initResult.value;
+  const init = await decodeResponse(initRes, TransferUploadResponseType);
 
   // Dedup — object already exists, ref updated
   if (init.type === 'completed') return;

@@ -43,12 +43,17 @@ export function datasetPathOf(c: Context, suffix = ''): string {
   const head = ['', 'api', 'repos', repo, 'workspaces', ws, 'datasets'];
   const segments = new URL(c.req.url).pathname.split('/');
   if (segments.length < head.length || !head.every((part, i) => decodesTo(segments[i]!, part))) return '';
-  let path = segments.slice(head.length).join('/');
+  const tail = segments.slice(head.length);
   if (suffix !== '') {
-    const bareSuffix = suffix.startsWith('/') ? suffix.slice(1) : suffix;
-    if (path === bareSuffix) path = '';
-    else if (path.endsWith(suffix)) path = path.slice(0, -suffix.length);
+    const suffixParts = (suffix.startsWith('/') ? suffix.slice(1) : suffix).split('/');
+    if (
+      tail.length >= suffixParts.length &&
+      suffixParts.every((part, i) => decodesTo(tail[tail.length - suffixParts.length + i]!, part))
+    ) {
+      tail.length -= suffixParts.length;
+    }
   }
+  let path = tail.join('/');
   if (path.endsWith('/')) path = path.slice(0, -1);
   return path;
 }

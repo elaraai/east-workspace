@@ -36,7 +36,7 @@ const TAKES: Record<QueryLeast, string> = {
 export function badQuery(message: string): Response {
   return new Response(JSON.stringify({ error: { type: 'bad_request', message } }), {
     status: 400,
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
   });
 }
 

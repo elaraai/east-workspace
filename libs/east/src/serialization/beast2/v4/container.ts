@@ -1071,13 +1071,17 @@ export function decodeIRWithSourceMapV4(data: Uint8Array): { ir: any; sourceMap:
  * value — the type table section sits right after the magic.
  *
  * @param data - a v4 beast2 blob
+ * @param maxTypeSectionBytes - the most bytes the type table section may hold;
+ *   when given, parses without populating the process type-section cache
  * @returns the declared root type
+ * @throws {Beast2LimitError} When the type table section exceeds
+ *   `maxTypeSectionBytes`.
  * @throws {Error} When the data is not a v4 container or its type table is
  *   malformed.
  */
-export function readBeast2V4Type(data: Uint8Array): EastTypeValue {
+export function readBeast2V4Type(data: Uint8Array, maxTypeSectionBytes?: number): EastTypeValue {
   verifyMagic(data);
-  return readTypeTableSection(new BufferReader(data, MAGIC_BYTES.length)).rootType;
+  return readTypeTableSection(new BufferReader(data, MAGIC_BYTES.length), maxTypeSectionBytes).rootType;
 }
 
 // =============================================================================
