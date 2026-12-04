@@ -725,3 +725,105 @@ it('names sealed-objects in the hello of a host that gives keys, and tells its h
   const bare = await fixture();
   assert.equal(readRackHello(await (await fetch(`${bare.origin}/api/rack/hello`)).text()).features.includes(RACK_SEALED_OBJECTS), false, 'one that gives none names none');
 });
+
+it('releases committed and held write targets for direct task leases, processes commits before new outputs, and handles releaseTargets failure safely', async () => {
+  const f = await fixture();
+  await f.enroll();
+  const lease = await f.create();
+  await f.success(await f.claim(), RackLeaseGrantType);
+  const req = { repo: 'repo', leaseId: lease.leaseId, need: [], output: none, envManifest: none };
+
+  // Write and commit 18 batches of 256 objects (4,608 > MAX_LEASE_TARGETS = 4,096) on a direct task lease
+  for (let batch = 0; batch < 18; batch++) {
+    const hashes = Array.from({ length: 256 }, (_, i) => (batch * 256 + i + 1).toString(16).padStart(64, '0'));
+    await f.success(await f.raw('storage', RackStorageRequestType, {
+      ...req, outputs: hashes.map((hash) => ({ hash, size: 1n })), commits: [],
+    }), RackStorageResponseType);
+    const committed = await f.success(await f.raw('storage', RackStorageRequestType, {
+      ...req, outputs: [], commits: hashes.map((hash) => ({ hash, size: 1n, version: 'v1' })),
+    }), RackStorageResponseType);
+    assert.equal(committed.committed.every((entry) => entry.committed), true);
+  }
+  assert.deepEqual((await f.leases.get('repo', lease.leaseId))!.targets, [], 'committed targets are released');
+
+  // Already-held outputs are also released on direct task leases when freshly declared
+  const heldHash = 'c'.repeat(64);
+  const origWriteTarget = f.bridge.writeTarget;
+  f.bridge.writeTarget = async () => null;
+  const heldReply = await f.success(await f.raw('storage', RackStorageRequestType, {
+    ...req, outputs: [{ hash: heldHash, size: 1n }], commits: [],
+  }), RackStorageResponseType);
+  assert.equal(heldReply.targets[0]!.target.type, 'held');
+  assert.deepEqual((await f.leases.get('repo', lease.leaseId))!.targets, [], 'fresh held targets are released');
+  f.bridge.writeTarget = origWriteTarget;
+
+  // An already-issued uncommitted hash that later returns `held` is NOT released (keeps uncommitted versions tracked for discardWrites)
+  const priorHash = 'b'.repeat(64);
+  await f.success(await f.raw('storage', RackStorageRequestType, {
+    ...req, outputs: [{ hash: priorHash, size: 1n }], commits: [],
+  }), RackStorageResponseType);
+  f.bridge.writeTarget = async () => null;
+  await f.success(await f.raw('storage', RackStorageRequestType, {
+    ...req, outputs: [{ hash: priorHash, size: 1n }], commits: [],
+  }), RackStorageResponseType);
+  assert.deepEqual((await f.leases.get('repo', lease.leaseId))!.targets, [priorHash], 'already-issued target stays tracked until committed or discarded');
+  f.bridge.writeTarget = origWriteTarget;
+  await f.success(await f.raw('storage', RackStorageRequestType, {
+    ...req, outputs: [], commits: [{ hash: priorHash, size: 1n, version: 'v1' }],
+  }), RackStorageResponseType);
+  assert.deepEqual((await f.leases.get('repo', lease.leaseId))!.targets, []);
+
+  // Combined request at the exact MAX_LEASE_TARGETS boundary commits first so the new output fits
+  const fill = Array.from({ length: 4096 }, (_, i) => (100_000 + i).toString(16).padStart(64, '0'));
+  for (let from = 0; from < fill.length; from += 256) {
+    const slice = fill.slice(from, from + 256);
+    await f.success(await f.raw('storage', RackStorageRequestType, {
+      ...req, outputs: slice.map((hash) => ({ hash, size: 1n })), commits: [],
+    }), RackStorageResponseType);
+  }
+  const extra = 'd'.repeat(64);
+  const combined = await f.success(await f.raw('storage', RackStorageRequestType, {
+    ...req, outputs: [{ hash: extra, size: 1n }], commits: [{ hash: fill[0]!, size: 1n, version: 'v1' }],
+  }), RackStorageResponseType);
+  assert.equal(combined.committed[0]!.committed, true);
+  assert.equal(combined.targets[0]!.hash, extra);
+
+  // If releaseTargets returns false (lease lost), route answers 403; if it throws after commit, route still answers 200
+  const origRelease = f.leases.releaseTargets.bind(f.leases);
+  f.leases.releaseTargets = async () => { throw new Error('transient store error'); };
+  const warned = await f.success(await f.raw('storage', RackStorageRequestType, {
+    ...req, outputs: [], commits: [{ hash: fill[1]!, size: 1n, version: 'v1' }],
+  }), RackStorageResponseType);
+  assert.equal(warned.committed[0]!.committed, true);
+  f.leases.releaseTargets = async () => false;
+  await f.refusal(await f.raw('storage', RackStorageRequestType, {
+    ...req, outputs: [], commits: [{ hash: fill[2]!, size: 1n, version: 'v1' }],
+  }), 403, 'forbidden');
+  f.leases.releaseTargets = origRelease;
+});
+
+it('skips a pre-v2 lease behind a line-holding lease without throwing 500', async () => {
+  const GiB = 1024 ** 3;
+  const f = await fixture();
+  await f.enroll();
+  // Aged GPU lease holding the line on a CPU-only offer
+  await f.dispatch.createLease({
+    ...leaseOf('task'),
+    resources: { kind: 'task', cores: 4, memoryBytes: 8 * GiB, gpu: true },
+  }, 'node');
+  f.advance(10_001);
+  // Pre-v2 lease (no runnerEvent / no resources) stored directly behind it
+  await f.leases.put({
+    leaseId: `pre-v2#${uuidv7()}`, repo: 'repo', workspace: 'dev',
+    taskHash: 'a'.repeat(64), inputsHash: 'b'.repeat(64), tier: 'node',
+    status: 'pending', createdAtMs: Date.now(),
+    event: { version: 1, taskName: 'legacy' } as unknown as RackLeaseEvent,
+  });
+  // Valid smaller CPU v2 lease behind the pre-v2 lease is granted cleanly
+  const cpu = await f.dispatch.createLease({
+    ...leaseOf('task'),
+    resources: { kind: 'task', cores: 2, memoryBytes: 4 * GiB, gpu: false },
+  }, 'node');
+  const reply = await f.claim(JSON.stringify({ cores: 8, memoryBytes: 32 * GiB, gpus: 0 }));
+  assert.equal((await f.success(reply, RackLeaseGrantType)).leaseId, cpu.leaseId);
+});

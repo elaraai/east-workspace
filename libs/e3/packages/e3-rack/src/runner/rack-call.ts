@@ -11,13 +11,14 @@
  * as the object its completion commits.
  */
 
+import { setTimeout as delay } from 'node:timers/promises';
 import { isObjectHash, uuidv7, type DetachedArg, type DetachedCallExecutor, type DetachedResult, type DetachedSpec, type StorageBackend } from '@elaraai/e3-core';
 import type { LeaseHandle } from '../client/session.js';
 import { detachedClosure, recordClosure } from '../lease/closure.js';
 import { RACK_INLINE_ARGS_MAX, RACK_LEASE_VERSION, type RackFunctionResult, type RackLeaseEvent, type RackReason } from '../protocol/task-envelope.js';
 import { detachedSpecToWire } from '../runner-event.js';
 import { selectTask, type RackPolicy } from '../routing/policy.js';
-import { RackPlacementReport, admitWork, awaitLease, fallbackReason, hostBound, leaveLease, outgrownCap, readDelegation, thrownFallback, transferFailed,
+import { ADMISSION_RETRY_MS, MAX_ADMISSION_RETRIES, RackPlacementReport, admissionRetryPauseMs, admitWork, awaitLease, fallbackReason, hostBound, leaveLease, outgrownCap, readDelegation, thrownFallback, transferFailed, transientNoRoom,
   wholeResources, type RackDelegationOptions } from './rack-lease.js';
 
 /** What a call that ends with no value of its own says: nothing. */
@@ -165,9 +166,12 @@ export function createRackCall(options: RackDelegationOptions): DetachedCallExec
     if (admitted.kind === 'aborted') return aborted();
     if (admitted.kind === 'local') return runLocal(admitted.why.reason, admitted.why.detail, admitted.why.said);
     const { verdict, fleet, resources, storage } = admitted;
-    const canSpill = () => delegation.spills(request.budget);
+    // Calls that require a GPU stay queued on the rack rather than spilling to local CPU.
+    const canSpill = () => !resources.gpu && delegation.spills(request.budget);
     // Under rack-only, a call whose transfer failed is leased once more.
     let leasedAgain = false;
+    // Bounded retries when a rack refuses pre-admission because room became occupied while a poll waited.
+    let admissionRetries = 0;
     const unreachable: { since?: number } = {};
     try {
       // The program, and a value argument past what a lease carries inline,
@@ -224,6 +228,22 @@ export function createRackCall(options: RackDelegationOptions): DetachedCallExec
           if (!signal?.aborted) return await fallback(result.error, 'the rack stopped the call');
           leavingRack = true;
           return aborted();
+        }
+        // A rack that refused pre-admission because another source or hosted run
+        // booked its GPU/memory while the poll waited is transient: pause with
+        // jitter, refresh capacity after the wait, and re-queue while a rack
+        // still holds the work and the call's deadline has not elapsed.
+        if (admissionRetries < MAX_ADMISSION_RETRIES && transientNoRoom(reason, result.phases)) {
+          if (signal?.aborted) { leavingRack = true; return aborted(); }
+          const left = deadline - Date.now();
+          if (left <= 0) { leavingRack = true; return timedOut(); }
+          admissionRetries++;
+          await delay(admissionRetryPauseMs(admissionRetries, left), undefined, { signal }).catch(() => {});
+          if (signal?.aborted) { leavingRack = true; return aborted(); }
+          await session.refreshCapacity(ADMISSION_RETRY_MS).catch(() => {});
+          if (signal?.aborted) { leavingRack = true; return aborted(); }
+          if (Date.now() >= deadline) { leavingRack = true; return timedOut(); }
+          if (fleet.unheld(resources) === null) continue leases;
         }
         // A transfer that failed its tries is the link's fault: a call kept
         // for a rack is leased once more before it runs here.

@@ -7,7 +7,7 @@ import { it } from 'node:test';
 import assert from 'node:assert/strict';
 import { unitCap } from '@elaraai/e3-core';
 import { leaseResources } from './rack-body.js';
-import { RackLayerBuilds } from './rack-lease.js';
+import { RackLayerBuilds, transientNoRoom } from './rack-lease.js';
 
 const GiB = 1024 ** 3;
 const rule = { eligible: true as const, tier: 'node' as const, size: 'large' as const, timeoutMinutes: 1440, memoryLimit: null, gpu: false, environment: null };
@@ -67,4 +67,21 @@ it('refuses a rack a unit whose cap would pass its rule\'s memory limit, with wh
     assert.deepEqual(leaseResources({ unit, options: { expectedPeakBytes: 2 * GiB, expectedPeakGuessed } }, { ...rule, memoryLimit: 3 * GiB - 1 }),
       { code: 'memory-limit-exceeded', needsBytes: 3 * GiB, limitBytes: 3 * GiB - 1 });
   }
+});
+
+it('classifies only pre-admission occupancy no-room refusals as transient', () => {
+  const preAdmit = { marks: {}, fetchedBytes: 0, fetchMs: 0, cachedBytes: 0, sentBytes: 0 };
+  const preAdmitBare = { marks: {} };
+  const postAdmit = { marks: { admitted: 2 }, fetchedBytes: 0, fetchMs: 0, cachedBytes: 0, sentBytes: 0 };
+  const occupied = { code: 'no-room' as const, detail: 'Worker VM memory is still occupied: 0 GPU(s) were free for it as it was granted' };
+  assert.equal(transientNoRoom(occupied, preAdmit), true);
+  assert.equal(transientNoRoom(occupied, preAdmitBare), true, 'explicit empty marks without zero counters is still pre-admission');
+  assert.equal(transientNoRoom(occupied, postAdmit), false, 'post-admission no-room is not retried');
+  assert.equal(transientNoRoom(occupied, { marks: { admitted: 0 } }), false, 'admitted at 0 ms is still post-admission');
+  assert.equal(transientNoRoom(occupied, undefined), false, 'missing phases are not assumed pre-admission');
+  assert.equal(transientNoRoom(occupied, {}), false, 'phases without marks object fail closed');
+  assert.equal(transientNoRoom({ code: 'no-room', detail: 'the lease needs 1 GPU(s), and this worker has 0' }, preAdmit), false, 'permanent fit mismatch is not retried');
+  assert.equal(transientNoRoom({ code: 'no-room', detail: 'no room on the ephemeral root' }, preAdmit), false, 'disk-full no-room is not retried');
+  assert.equal(transientNoRoom({ code: 'work-disk-full', detail: 'Worker VM memory is still occupied:' }, preAdmit), false);
+  assert.equal(transientNoRoom(undefined, preAdmit), false);
 });

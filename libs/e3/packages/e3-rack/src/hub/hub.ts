@@ -45,7 +45,7 @@ import { FairLeaseStore } from './fair-lease-store.js';
 import { SessionLeaseCoordinator, SessionProxyStorageBridge, type SessionEndpoint } from './session-bridge.js';
 import { RackLinkMeter } from './link-meter.js';
 import { RepoKeys } from './repo-keys.js';
-import { ScopeWrites } from './scope-writes.js';
+import { SCOPE_WRITES_MAX, ScopeWrites } from './scope-writes.js';
 
 interface Session {
   id: string;
@@ -277,6 +277,9 @@ export class RackHub {
   /** Of each scope, the rack each of its objects was written on: what a
    *  later lease of it reads there. */
   private readonly writes = new ScopeWrites();
+  /** Objects committed or held during each active feeding-scope lease so
+   *  `scopeWrote` records them even after `releaseTargets` clears `lease.targets`. */
+  private readonly leaseWrites = new Map<string, Set<string>>();
   /** By rack, the scopes it was granted a lease of that have ended, which its
    *  next heartbeat's answer names, in the order they ended. */
   private readonly scopesEnded = new Map<string, Set<string>>();
@@ -480,18 +483,40 @@ export class RackHub {
   }
 
   /**
-   * Notes what a lease of a scope that feeds it wrote on its rack, as it
-   * completes with success: its output, and every object it was given a
-   * target for. Not of a rack the scope was never granted to, which keeps
-   * none of it.
+   * Notes objects committed or found already held during an active lease whose
+   * scope feeds later leases, so `scopeWrote` still sees them after
+   * `releaseTargets` frees them from `lease.targets`.
    */
-  private scopeWrote(lease: RackLeaseRecord): void {
+  private noteLeaseWrites(lease: RackLeaseRecord, hashes: readonly string[]): void {
+    const scope = readRackLeaseScope(lease.event.scope);
+    if (scope?.feeds !== true || lease.claimedBy === undefined || this.scopes.get(scope.id)?.racks.has(lease.claimedBy) !== true) return;
+    let recorded = this.leaseWrites.get(lease.leaseId);
+    if (recorded === undefined) {
+      recorded = new Set();
+      this.leaseWrites.set(lease.leaseId, recorded);
+    }
+    for (const hash of hashes) {
+      recorded.delete(hash);
+      recorded.add(hash);
+      if (recorded.size > SCOPE_WRITES_MAX) {
+        const oldest = recorded.values().next().value;
+        if (oldest !== undefined) recorded.delete(oldest);
+      }
+    }
+  }
+
+  /**
+   * Notes what a lease of a scope that feeds it wrote on its rack, as it
+   * completes with success: its output, and every object it committed or held.
+   * Not of a rack the scope was never granted to, which keeps none of it.
+   */
+  private scopeWrote(lease: RackLeaseRecord, wrote?: ReadonlySet<string>): void {
     const scope = readRackLeaseScope(lease.event.scope);
     const rackId = lease.claimedBy;
     const outputHash = lease.result?.outputHash;
     if (scope?.feeds !== true || rackId === undefined || lease.result?.status !== 'success' || outputHash === undefined) return;
     if (this.scopes.get(scope.id)?.racks.has(rackId) !== true) return;
-    this.writes.wrote(scope.id, rackId, [outputHash, ...(lease.targets ?? [])]);
+    this.writes.wrote(scope.id, rackId, [outputHash, ...(lease.targets ?? []), ...(wrote ?? [])]);
   }
 
   /** The scopes of a rack's that ended, each named once, as many as one
@@ -709,6 +734,7 @@ export class RackHub {
       for (const wake of asks.waiters) wake();
     }
     if (sub.key !== undefined && this.dedupe.get(sub.key) === sub.id) this.dedupe.delete(sub.key);
+    this.leaseWrites.delete(sub.id);
     await this.bridge.discardWrites(sub.repo, sub.id, []).catch((error: unknown) => this.options.log?.(`rack cleanup: ${messageOf(error)}`));
   }
 
@@ -735,7 +761,8 @@ export class RackHub {
         }
         asks.claimed = true;
       }
-      // Reclaim invalidates every prior-attempt data URL before its new grant.
+      // Reclaim invalidates every prior-attempt data URL and recorded writes before its new grant.
+      this.leaseWrites.delete(lease.leaseId);
       await this.bridge.discardWrites(lease.repo, lease.leaseId, lease.targets ?? []);
       const event = await this.claimedEvent(lease);
       const attempt = lease.attempt;
@@ -751,8 +778,9 @@ export class RackHub {
       }
       this.publish(sub, event);
     } else if (signal.kind === 'completed' && signal.disposition === 'recorded') {
+      const wrote = this.leaseWrites.get(lease.leaseId);
       await this.finish(sub);
-      this.scopeWrote(lease);
+      this.scopeWrote(lease, wrote);
       const result = lease.result;
       const rack = lease.claimedBy === undefined ? null : await this.registry.getRack(lease.claimedBy);
       this.outcomes.unshift({ at: new Date(lease.completedAtMs!), workspace: lease.workspace, taskName: lease.event.taskName,
@@ -1211,6 +1239,7 @@ export class RackHub {
       // round trip of the rack's link
       inlineObjects: true,
       onLeaseSignal: (signal) => this.signal(signal),
+      onWritesCommitted: (lease, hashes) => this.noteLeaseWrites(lease, hashes),
       // A unit's lease carries its scope to a rack that keeps a scope's
       // outputs, which is told the scope's end with its next heartbeat
       splitScopes: { granted: (rackId, scope) => this.scopeGranted(rackId, scope), ended: (rackId) => this.scopesEndedFor(rackId) },

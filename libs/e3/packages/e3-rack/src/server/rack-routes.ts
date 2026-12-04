@@ -188,6 +188,8 @@ export interface RackRouteOptions {
   transfersAtOnce?: number;
   /** Notifies session waiters after a transition and its record writes. */
   onLeaseSignal?: (signal: RackLeaseSignal) => void | Promise<void>;
+  /** Told object hashes committed or found already held on a storage write for a held lease. */
+  onWritesCommitted?: (lease: RackLeaseRecord, hashes: readonly string[]) => void;
   /**
    * Long-poll window for /rack/lease. Must sit comfortably inside API
    * Gateway's hard 29 s response cap (design picks ≤ ~25 s; each idle agent
@@ -708,12 +710,15 @@ export function createRackRoutes(
 
     const deadline = Date.now() + leaseWindowMs;
     let waiting: RackWaiting | undefined;
+    let lineWaiting: RackWaiting | undefined;
     let waitMs = pollIntervalMs;
     let policyCheckedAt = Number.NEGATIVE_INFINITY;
     let requireStartApproval = false;
     const signal = options?.signal ? AbortSignal.any([c.req.raw.signal, options.signal]) : c.req.raw.signal;
     for (;;) {
       if (signal.aborted) return c.body(null, 204);
+      waiting = undefined;
+      lineWaiting = undefined;
       const currentRack = await settingsStore.getRack(rackId);
       if (currentRack === null) return unauthorized('Rack is deregistered');
       // Start-approval quarantine (D12): only the APPROVED boot receives
@@ -733,24 +738,47 @@ export function createRackRoutes(
       if (!quarantined && currentRack.healthy && compareInteger(currentRack.capacity, 0n) > 0
         && currentRack.lastSeenAt.getTime() >= now() - DEFAULT_HEALTHY_WINDOW_MS) {
         const candidates = await leaseStore.listClaimable(tiers, now(), claimLookahead);
-        waiting = undefined;
+        let available = offer;
+        let lineHeld = false;
+        let gpuLineHeld = false;
         for (const candidate of candidates) {
+          // A lease written before #214 is no work this build runs
+          if (!isLeaseEventV2(candidate.event)) continue;
           // A lease is granted to a rack whose offer holds what it asks. One
           // the offer does not hold is passed over for a while, by smaller
-          // work behind it, and then holds the line: nothing behind it is
-          // granted to this rack until the rack has room for it, as a unit
-          // that does not fit the local budget holds the line there.
+          // work behind it, and then holds the line: what it reserves is set
+          // aside from the remaining offer so work that would steal its room
+          // waits, while unrelated CPU work on spare cores/memory is not
+          // head-of-line blocked behind a lease waiting on a busy GPU.
           const needs = leaseNeeds(candidate);
           // A lease whose cap the rack's whole memory never holds is not its:
           // granted by what it reserves, its work could grow past the host.
           if (needs !== undefined && options?.canEverHold !== undefined && !options.canEverHold(currentRack, needs)) continue;
-          if (needs !== undefined && !leaseFits(needs, offer)) {
+          // An unsized non-run lease has an unknown VM footprint and must not
+          // pass a lease holding the line; a run lease books no VM of its own.
+          if (needs === undefined && lineHeld && !isRunLease(candidate.event)) continue;
+          if (needs !== undefined && !leaseFits(needs, available)) {
             // Nor does one this rack may not take: no line is held for work
             // it would never be granted.
             if (options?.canClaim !== undefined && !(await options.canClaim(currentRack, candidate, offer))) continue;
             const ms = Math.max(0, now() - candidate.createdAtMs);
-            waiting ??= { cores: needs.cores, memoryBytes: leaseReserve(needs), gpus: needs.gpu ? 1 : 0, ms };
-            if (ms >= RACK_PASS_OVER_MS) break;
+            const entry: RackWaiting = { cores: needs.cores, memoryBytes: leaseReserve(needs), gpus: needs.gpu ? 1 : 0, ms };
+            if (waiting === undefined || ms > waiting.ms) waiting = entry;
+            if (ms >= RACK_PASS_OVER_MS) {
+              lineHeld = true;
+              if (lineWaiting === undefined || ms > lineWaiting.ms) lineWaiting = entry;
+              // Additional GPU leases queued behind one already holding the
+              // GPU line do not carve extra CPU/RAM out of the remaining offer.
+              if (!(needs.gpu && available.gpus === 0 && gpuLineHeld)) {
+                available = {
+                  cores: Math.max(0, available.cores - needs.cores),
+                  memoryBytes: Math.max(0, available.memoryBytes - leaseReserve(needs)),
+                  gpus: Math.max(0, available.gpus - (needs.gpu ? 1 : 0)),
+                };
+                if (needs.gpu) gpuLineHeld = true;
+                if (available.cores < 1 || available.memoryBytes <= 0) break;
+              }
+            }
             continue;
           }
           const grant = await coordinator.run(candidate.repo, candidate.leaseId, async () => {
@@ -824,6 +852,10 @@ export function createRackRoutes(
             if (claimKind === 'initial' && Number.isSafeInteger(queueMs) && queueMs >= 0) {
               response.headers.set('x-e3-rack-queue-ms', String(queueMs));
             }
+            // If an older lease is holding the line ahead of this grant (e.g. a
+            // waiting GPU lease while CPU work runs on spare cores), carry it on
+            // the 200 grant too so the worker preserves its cross-source line.
+            if (lineWaiting !== undefined) response.headers.set(RACK_WAITING_HEADER, JSON.stringify(lineWaiting));
             return response;
           }
           return null;
@@ -835,7 +867,8 @@ export function createRackRoutes(
         const idle = c.body(null, 204);
         // What the oldest lease the offer did not hold asks, so the rack
         // holds that much back, across its sources, until it can offer it.
-        if (waiting !== undefined) idle.headers.set(RACK_WAITING_HEADER, JSON.stringify(waiting));
+        const reportWaiting = lineWaiting ?? waiting;
+        if (reportWaiting !== undefined) idle.headers.set(RACK_WAITING_HEADER, JSON.stringify(reportWaiting));
         return idle;
       }
       await delay(waitMs, undefined, { signal }).catch(() => {});
@@ -1064,9 +1097,10 @@ export function createRackRoutes(
     const disposition = await leaseStore.complete(request.repo, request.leaseId, rackId, result);
     if (held !== null) {
       // What the lease wrote and nothing committed leaves no version at a
-      // content address (#214)
-      if ((held.targets?.length ?? 0) > 0) {
-        await bridge.discardWrites(request.repo, request.leaseId, held.targets!).catch((err: unknown) => {
+      // content address (#214); also call when targets were recorded and later
+      // released (`[]`) so bridges free per-lease write state.
+      if (held.targets !== undefined) {
+        await bridge.discardWrites(request.repo, request.leaseId, held.targets).catch((err: unknown) => {
           console.warn(`rack lease ${request.leaseId}: the versions it wrote and never committed were not discarded: ${messageOf(err)}`);
         });
       }
@@ -1178,9 +1212,10 @@ export function createRackRoutes(
       env = some({ manifestJson, layers });
     }
 
-    // #214: a PUT target for each object the guest wrote, at its content
-    // address; the keys issued are recorded on the lease before the answer,
-    // so its end finds every version it may have made
+    // #214: commit any finished PUTs and release their targets BEFORE issuing
+    // new targets so a combined request frees target slots first, never
+    // releases a freshly issued target, and bounds MAX_LEASE_TARGETS to
+    // uncommitted in-flight writes for every lease (not only run leases).
     const issued = new Set(lease.targets ?? []);
     if (request.outputs.length > 0 || request.commits.length > 0) {
       if (isFunctionLease(lease.event)) {
@@ -1190,13 +1225,36 @@ export function createRackRoutes(
         return refuse(400, 'too-many-objects', `A request declares or commits at most ${MAX_STORAGE_OBJECTS} objects`);
       }
     }
-    // Validate and reserve the complete batch before issuing any capability.
+    // Validate the complete batch before committing or issuing any capability.
     // A rejected batch must leave no untracked upload for a later cleanup.
     for (const { hash, size } of [...request.outputs, ...request.commits]) {
       if (!isObjectHash(hash) || size < 0n || size > BigInt(MAX_RACK_OBJECT_BYTES)) {
         return invalid(`Output ${hash} is not an object this lease can write: a SHA-256, of at most ${MAX_RACK_OBJECT_BYTES} bytes`);
       }
     }
+
+    // #214: an object PUT through a target is taken in once the version it
+    // made is checked: never a body read. Commits are idempotent per the
+    // storage-bridge contract so retries after a dropped reply succeed even
+    // after the first commit released the target.
+    const committed: RackStorageResponse['committed'] = [];
+    const released = new Set<string>();
+    for (const { hash, size, version } of request.commits) {
+      const ok = await bridge.commitWrite(request.repo, lease.leaseId, rackId, hash, Number(size), version);
+      committed.push({ hash, committed: ok });
+      if (ok) released.add(hash);
+    }
+    const toRelease = [...released].filter((hash) => issued.has(hash));
+    if (toRelease.length > 0) {
+      try {
+        const stillHeld = await leaseStore.releaseTargets(request.repo, lease.leaseId, rackId, toRelease);
+        if (!stillHeld) return forbidden('No such lease held by this rack');
+        for (const hash of toRelease) issued.delete(hash);
+      } catch (err) {
+        console.warn(`rack lease ${lease.leaseId}: committed write targets were not released: ${messageOf(err)}`);
+      }
+    }
+
     const fresh = [...new Set(request.outputs.map(({ hash }) => hash))].filter((hash) => !issued.has(hash));
     if (issued.size + fresh.length > MAX_LEASE_TARGETS) {
       return refuse(400, 'too-many-objects', `The lease writes more than ${MAX_LEASE_TARGETS} objects`);
@@ -1214,22 +1272,22 @@ export function createRackRoutes(
           : variant('put', { url: target.url, headers: new Map(Object.entries(target.headers)) }) as RackWriteTarget,
       };
     });
-
-    // #214: an object PUT through a target is taken in once the version it
-    // made is checked: never a body read
-    const committed: RackStorageResponse['committed'] = [];
-    for (const { hash, size, version } of request.commits) {
-      const ok = issued.has(hash) && await bridge.commitWrite(request.repo, lease.leaseId, rackId, hash, Number(size), version);
-      committed.push({ hash, committed: ok });
+    const freshSet = new Set(fresh);
+    const putHashes = new Set(targets.filter(({ target }) => target.type === 'put').map(({ hash }) => hash));
+    const heldTargets = [...new Set(targets
+      .filter(({ hash, target }) => target.type === 'held' && freshSet.has(hash) && !putHashes.has(hash))
+      .map(({ hash }) => hash))];
+    if (heldTargets.length > 0) {
+      try {
+        const stillHeld = await leaseStore.releaseTargets(request.repo, lease.leaseId, rackId, heldTargets);
+        if (!stillHeld) return forbidden('No such lease held by this rack');
+      } catch (err) {
+        console.warn(`rack lease ${lease.leaseId}: held write targets were not released: ${messageOf(err)}`);
+      }
     }
-    // A run lease writes every output of its run: what is held here already,
-    // or committed, leaves its targets, so its bound is what is in flight. So
-    // a second write of an object, declared before the first's commit, is
-    // refused its commit: a run writes each object once at a time
-    if (isRunLease(lease.event)) {
-      const done = [...targets.filter(({ target }) => target.type === 'held').map(({ hash }) => hash),
-        ...committed.filter(({ committed: ok }) => ok).map(({ hash }) => hash)];
-      if (done.length > 0) await leaseStore.releaseTargets(request.repo, lease.leaseId, rackId, done);
+    if (options?.onWritesCommitted !== undefined) {
+      const noted = [...new Set([...released, ...targets.filter(({ target }) => target.type === 'held').map(({ hash }) => hash)])];
+      if (noted.length > 0) options.onWritesCommitted(lease, noted);
     }
     return answer(RackStorageResponseType, { objects, output, env, targets, committed });
     });

@@ -28,6 +28,8 @@ import type { EligibilityEvaluator } from '../routing/eligibility.js';
 import { openRackRun } from './rack-run.js';
 import { createRackRunBody } from './run-body.js';
 import { rackRunSelection } from './selection.js';
+import type { RackPlacementEvent } from '../protocol/placement.js';
+import { RackTally } from '../runner/summary.js';
 
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
@@ -418,5 +420,52 @@ describe('a run a rack\'s run runs part of', { concurrency: false }, () => {
     assert.deepEqual([...selection.tasks].sort(), ['first', 'other']);
     const bound = await rackRunSelection(r.storage, r.origin, 'dev', { evaluator, hostBound: true });
     assert.deepEqual(bound.tasks, [], 'and none when the run\'s processes are bound to this host');
+  });
+
+  it('emits rack placement before ask resolves, updates with again=true if the run lease moves to another rack, and emits nothing when pre-aborted', async () => {
+    const r = await rig(chain());
+    const taskHash = r.tasks.get('first')!;
+    const outHash = await r.storage.objects.write(r.origin, new Uint8Array([1, 2, 3]));
+    const { inputsHash: inHash } = await r.identity('first');
+    const events: RackPlacementEvent[] = [];
+    const tally = new RackTally();
+    let currentRack = { rackLabel: 'rack-a', leaseId: 'lease-1' };
+    const body = createRackRunBody({
+      run: {
+        grant: () => Promise.resolve(),
+        ask: async () => {
+          // Live placement must already be recorded before ask resolves
+          assert.equal(events.length, 1);
+          assert.deepEqual(events[0], { kind: 'placed', taskName: 'first', role: 'task', where: 'rack', rackLabel: 'rack-a', leaseId: 'lease-1' });
+          // Simulate run lease moving to another rack before completion
+          currentRack = { rackLabel: 'rack-b', leaseId: 'lease-1' };
+          return { kind: 'done', state: 'success', startedAtMs: Date.now(), durationMs: 5, outputHash: outHash };
+        },
+        cancel: () => Promise.resolve(),
+      },
+      selected: new Set(['first']),
+      retryTaskFailuresLocally: false,
+      placedOn: () => currentRack,
+      onPlacement: (event) => { events.push(event); tally.add(event); },
+    });
+    const result = await body({
+      storage: r.storage, repo: r.origin, taskHash, task: {} as never, inputHashes: [], role: 'task',
+      ids: { inHash, executionId: uuidv7(), startTime: Date.now() }, options: { taskName: 'first' },
+    }, () => { throw new Error('should not run locally'); });
+    assert.equal(result.state, 'success');
+    assert.deepEqual(events, [
+      { kind: 'placed', taskName: 'first', role: 'task', where: 'rack', rackLabel: 'rack-a', leaseId: 'lease-1' },
+      { kind: 'placed', taskName: 'first', role: 'task', where: 'rack', rackLabel: 'rack-b', leaseId: 'lease-1', again: true },
+    ]);
+    assert.equal(tally.take().placed.reduce((sum, each) => sum + each.tasks, 0), 1, 'counted once even when the run lease moves');
+
+    // Pre-aborted signal emits no rack placement event
+    events.length = 0;
+    const aborted = await body({
+      storage: r.storage, repo: r.origin, taskHash, task: {} as never, inputHashes: [], role: 'task',
+      ids: { inHash, executionId: uuidv7(), startTime: Date.now() }, options: { taskName: 'first', signal: AbortSignal.abort() },
+    }, () => { throw new Error('should not run locally'); });
+    assert.equal(aborted.cancelled, true);
+    assert.deepEqual(events, []);
   });
 });
