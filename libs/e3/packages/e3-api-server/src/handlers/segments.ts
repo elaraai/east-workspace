@@ -43,7 +43,9 @@
  * @packageDocumentation
  */
 
-import { compareFor, openBeast2PagesFor, segmentKeyTypeOf, type EastTypeValue } from '@elaraai/east';
+import {
+  compareFor, encodeBeast2For, fromEastTypeValue, openBeast2PagesFor, parseFor, printType, segmentKeyTypeOf, type EastTypeValue,
+} from '@elaraai/east';
 import { beast2SegmentRowsFor, type Beast2SegmentRows } from '@elaraai/east/internal';
 import { eachAtMost, type DatasetSegments, type StorageBackend } from '@elaraai/e3-core/portable';
 
@@ -222,6 +224,20 @@ export function keepDecodedSegments(storage: StorageBackend, budget: number): vo
   kept.evict(kept.newest());
 }
 
+/** Hooks notified when a host releases a backend's kept segments (e.g., to
+ *  also drop `DatasetSegments` manifest cache entries retaining that backend). */
+const releaseHooks: Array<(storage: StorageBackend) => void> = [];
+
+/**
+ * Registers a callback invoked when {@link releaseDecodedSegments} is called
+ * for a storage backend.
+ *
+ * @param hook - Callback receiving the released backend
+ */
+export function onReleaseDecodedSegments(hook: (storage: StorageBackend) => void): void {
+  releaseHooks.push(hook);
+}
+
 /**
  * Lets go of every segment a backend keeps to a budget of its own, as a host
  * does once it is done with the backend: a server, when it stops. The backend
@@ -245,9 +261,11 @@ export function keepDecodedSegments(storage: StorageBackend, budget: number): vo
  */
 export function releaseDecodedSegments(storage: StorageBackend): void {
   const kept = own.get(storage);
-  if (kept === undefined) return;
-  kept.entries.clear();
-  kept.weight = 0;
+  if (kept !== undefined) {
+    kept.entries.clear();
+    kept.weight = 0;
+  }
+  for (const hook of releaseHooks) hook(storage);
 }
 
 /** What the cache has done, for {@link decodedSegmentStats}. */
@@ -272,6 +290,55 @@ export function backendIdOf(storage: StorageBackend): number {
     backendIds.set(storage, id);
   }
   return id;
+}
+
+/** Canonical type key per EastTypeValue object, built once so distinct commits
+ *  with identical collection types share decoded segments while mistyped
+ *  manifests never bypass wire-type validation. */
+const typeKeyCache = new WeakMap<EastTypeValue, string>();
+
+function typeKeyOf(typeValue: EastTypeValue): string {
+  let key = typeKeyCache.get(typeValue);
+  if (key === undefined) {
+    key = printType(fromEastTypeValue(typeValue));
+    typeKeyCache.set(typeValue, key);
+  }
+  return key;
+}
+
+/**
+ * Reads segment `i`'s fence synchronously, wrapping any decode error as a
+ * {@link SegmentCorruptError} so routes answer 400 `dataset_not_canonical`
+ * instead of 500.
+ *
+ * @param segments - The opened collection
+ * @param i - Zero-based segment index
+ * @returns The decoded fence key
+ * @throws {SegmentCorruptError} When the fence bytes do not decode
+ */
+export function readFence(segments: DatasetSegments, i: number): unknown {
+  try {
+    return segments.fenceSync(i);
+  } catch (err) {
+    throw corrupt(err);
+  }
+}
+
+/**
+ * Finds the owning segment of `key` synchronously, wrapping any fence decode
+ * error as a {@link SegmentCorruptError}.
+ *
+ * @param segments - The opened Set or Dict collection
+ * @param key - The key to locate
+ * @returns The zero-based segment index
+ * @throws {SegmentCorruptError} When a probed fence does not decode
+ */
+export function segmentForKey(segments: DatasetSegments, key: unknown): number {
+  try {
+    return segments.segmentForSync(key);
+  } catch (err) {
+    throw corrupt(err);
+  }
 }
 
 /** Each collection type's reader of one segment object's rows, built once. */
@@ -328,7 +395,7 @@ function decodedSegment(
   storage: StorageBackend, repo: string, segments: DatasetSegments, i: number, read: boolean,
 ): Promise<DecodedSegment> | undefined {
   const kept = own.get(storage) ?? shared;
-  const key = `${backendIdOf(storage)}\u0000${repo}\u0000${segments.manifest.entries[i]!.hash}`;
+  const key = `${backendIdOf(storage)}\u0000${repo}\u0000${typeKeyOf(segments.typeValue)}\u0000${segments.manifest.entries[i]!.hash}`;
   let entry = kept.entries.get(key);
   if (!read && entry?.landed !== true) return undefined;
   if (entry !== undefined) {
@@ -361,7 +428,7 @@ function decodedSegment(
 /** A segment's rows once read, checked against the manifest of the collection it is read as a segment of. */
 async function checked(decoded: Promise<DecodedSegment>, segments: DatasetSegments, i: number): Promise<DecodedSegment> {
   const segment = await decoded;
-  await checkSegmentOrder(segments, i, segment);
+  checkSegmentOrder(segments, i, segment);
   return segment;
 }
 
@@ -469,7 +536,7 @@ export class SegmentCorruptError extends Error {
  * @param segment - Its rows
  * @throws {SegmentCorruptError} When it does not hold what the manifest says
  */
-async function checkSegmentOrder(segments: DatasetSegments, i: number, segment: DecodedSegment): Promise<void> {
+function checkSegmentOrder(segments: DatasetSegments, i: number, segment: DecodedSegment): void {
   if (segment.count !== segments.counts[i]) {
     throw new SegmentCorruptError(`beast2 v5: segment ${i} holds ${segment.count} elements, and its manifest says ${segments.counts[i]}`);
   }
@@ -477,10 +544,10 @@ async function checkSegmentOrder(segments: DatasetSegments, i: number, segment: 
   if (keyType === null || segment.count === 0) return;
   const cmp = comparators(keyType);
   const noun = segments.typeValue.type === 'Dict' ? 'key' : 'element';
-  if (cmp(segment.key(0), await segments.fence(i)) !== 0) {
+  if (cmp(segment.key(0), readFence(segments, i)) !== 0) {
     throw new SegmentCorruptError(`beast2 v5: segment ${i}'s first ${noun} is not its fence — the wire must hold the canonical value (corrupt or pre-contract blob)`);
   }
-  if (i + 1 < segments.segmentCount && cmp(segment.key(segment.count - 1), await segments.fence(i + 1)) >= 0) {
+  if (i + 1 < segments.segmentCount && cmp(segment.key(segment.count - 1), readFence(segments, i + 1)) >= 0) {
     throw new SegmentCorruptError(`beast2 v5: segments ${i} and ${i + 1} are not disjoint ascending ${noun} ranges — the wire must hold the canonical value (corrupt or pre-contract blob)`);
   }
 }
@@ -501,6 +568,44 @@ export function comparators(keyType: EastTypeValue): (a: unknown, b: unknown) =>
     comparatorCache.set(keyType, cmp);
   }
   return cmp;
+}
+
+/** Each type's BEAST2 encoder, built once per EastTypeValue object. */
+const encoderCache = new WeakMap<EastTypeValue, (value: unknown) => Uint8Array>();
+
+/**
+ * A type's BEAST2 encoder, built once per type object.
+ *
+ * @param typeValue - The East type value
+ * @returns Its BEAST2 encoder
+ */
+export function encoders(typeValue: EastTypeValue): (value: unknown) => Uint8Array {
+  let encode = encoderCache.get(typeValue);
+  if (encode === undefined) {
+    encode = encodeBeast2For(typeValue as never) as (value: unknown) => Uint8Array;
+    encoderCache.set(typeValue, encode);
+  }
+  return encode;
+}
+
+/** Each type's East literal parser, built once per EastTypeValue object. */
+const parserCache = new WeakMap<EastTypeValue, (literal: string) => { success: true; value: unknown } | { success: false; error: string }>();
+
+/**
+ * A type's East literal parser, built once per type object.
+ *
+ * @param typeValue - The East type value
+ * @returns Its East literal parser
+ */
+export function parsers(
+  typeValue: EastTypeValue,
+): (literal: string) => { success: true; value: unknown } | { success: false; error: string } {
+  let parse = parserCache.get(typeValue);
+  if (parse === undefined) {
+    parse = parseFor(typeValue as never) as (literal: string) => { success: true; value: unknown } | { success: false; error: string };
+    parserCache.set(typeValue, parse);
+  }
+  return parse;
 }
 
 /**

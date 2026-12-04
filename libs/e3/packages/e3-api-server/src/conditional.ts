@@ -23,6 +23,8 @@
  * @packageDocumentation
  */
 
+import { sha256Hex } from '@elaraai/east';
+import { pathToString, type TreePath } from '@elaraai/e3-types';
 import { workspaceStatusRevision, type StorageBackend } from '@elaraai/e3-core/portable';
 
 /**
@@ -85,12 +87,15 @@ export function sendNotModified(etag: string): Response {
  *
  * @remarks
  * Read before the status is computed, so the tag is never newer than the
- * answer it names.
+ * answer it names. When `paths` scopes the status to a subset of datasets,
+ * the tag incorporates the requested paths so polls with different `?path=`
+ * filters never collide on ETag.
  *
  * @param storage - Storage backend
  * @param repoPath - Repository identifier
  * @param workspace - Workspace name
  * @param ifNoneMatch - The request's `If-None-Match`, when it sent one
+ * @param paths - Optional dataset path filter (`?path=`), if scoped
  * @returns The tag, and whether the request holds the answer, in which case
  *   the route answers {@link sendNotModified}, and otherwise the answer with
  *   {@link conditionalHeaders}
@@ -101,7 +106,12 @@ export async function workspaceStatusTag(
   repoPath: string,
   workspace: string,
   ifNoneMatch?: string,
+  paths?: readonly TreePath[],
 ): Promise<{ etag: string; held: boolean }> {
-  const etag = etagOf(await workspaceStatusRevision(storage, repoPath, workspace));
+  const revision = await workspaceStatusRevision(storage, repoPath, workspace);
+  const scope = paths === undefined
+    ? ''
+    : `:p:${sha256Hex(new TextEncoder().encode([...new Set(paths.map(pathToString))].sort().join('\u0000'))).slice(0, 16)}`;
+  const etag = etagOf(`${revision}${scope}`);
   return { etag, held: ifNoneMatch !== undefined && etagMatches(ifNoneMatch, etag) };
 }

@@ -8,9 +8,11 @@ import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { serve, type ServerType } from '@hono/node-server';
 import {
-  Budget, DOOR_FRAME_WORKERS, LocalStorage, LocalTaskRunner, InMemoryTransferBackend, resolveBudget, checkName, repositoryOpen,
+  Budget, DOOR_FRAME_WORKERS, DatasetPathError, LocalStorage, LocalTaskRunner, InMemoryTransferBackend, PayloadTooLargeError,
+  resolveBudget, checkName, repositoryOpen,
 } from '@elaraai/e3-core';
 import type { BudgetSettings, StorageBackend, TaskRunner, TransferBackend } from '@elaraai/e3-core';
+import { sendJsonError } from './errors.js';
 import { createAuthMiddleware, type AuthConfig } from './middleware/auth.js';
 import { createRepositoryGate, createSingleRepositoryGate } from './middleware/repository.js';
 import { createOidcProvider, type OidcProvider, type OidcConfig } from './auth/index.js';
@@ -197,6 +199,16 @@ export async function createServer(config: ServerConfig): Promise<Server> {
 
   const app = new Hono();
 
+  app.onError((err, c) => {
+    if (err instanceof PayloadTooLargeError || err instanceof DatasetPathError) {
+      return sendJsonError(err);
+    }
+    if ('getResponse' in err && typeof err.getResponse === 'function') {
+      return (err as { getResponse(): Response }).getResponse();
+    }
+    return c.text('Internal Server Error', 500);
+  });
+
   // Enable CORS if configured. Response metadata rides on X-* headers
   // (content hash, paged-read totals), and a status's tag on `ETag` — expose
   // them so browser clients can read them cross-origin, and send a status's
@@ -205,8 +217,9 @@ export async function createServer(config: ServerConfig): Promise<Server> {
     app.use('*', cors({
       origin: '*',
       exposeHeaders: [
-        'ETag', 'X-Content-SHA256', 'X-Content-Length',
-        'X-Total-Bytes', 'X-Total-Elements', 'X-Total-Exactness', 'X-Segment-Count', 'X-Page-Offset', 'X-Page-Count',
+        'ETag', 'Retry-After', 'X-Content-SHA256', 'X-Content-Length',
+        'X-Total-Bytes', 'X-Total-Elements', 'X-Total-Exactness', 'X-Segment-Count',
+        'X-Page-Offset', 'X-Page-Count', 'X-Run-Entries', 'X-Window-Index', 'X-Window-Joined',
       ],
     }));
     // Allow Private Network Access (required for extension webviews on WiFi)
@@ -420,8 +433,8 @@ export async function createServer(config: ServerConfig): Promise<Server> {
         await closed;
       } finally {
         // Its storage is held past its stop (the routes' opened datasets name
-        // it), and so would be the segments it kept to its own budget.
-        if (keptSegmentsBytes !== undefined) releaseDecodedSegments(storage);
+        // it), so release both its decoded segments and cached manifests.
+        releaseDecodedSegments(storage);
       }
     },
 

@@ -11,11 +11,12 @@
  * An object's hash fixes its bytes, so what the bytes decode to never goes
  * stale: a package object or a task object read once is the same however
  * often it is read again. A repository's objects are kept apart from
- * another's ({@link memoKey}), so an object one repository holds is read from
- * the store when another first names it, and refused there when that one does
- * not hold it. The memo holds at most `kept` entries, the oldest going first,
- * so a process that reads many packages holds a bounded few. What it holds is
- * shared by every reader, so a reader never changes what it is given.
+ * A repository's objects are kept apart from another's ({@link storageMemoKey}),
+ * so an object one repository holds is read from the store when another first
+ * names it, and refused there when that one does not hold it. The memo holds at
+ * most `kept` entries, the least recently used going first, so a process that
+ * reads many packages holds a bounded few. What it holds is shared by every
+ * reader, so a reader never changes what it is given.
  *
  * @packageDocumentation
  */
@@ -29,20 +30,45 @@ export interface HashMemo<T> {
   /**
    * What the object decodes to, if the memo holds it.
    *
-   * @param key - The object's key ({@link memoKey})
+   * @param key - The object's key ({@link storageMemoKey})
    * @returns The decoded object, or `undefined` when the memo does not hold it
    */
   get(key: string): T | undefined;
   /**
-   * Keeps what an object decodes to, the oldest entry going once the memo is
-   * full.
+   * Keeps what an object decodes to, the least recently used entry going once
+   * the memo is full.
    *
-   * @param key - The object's key ({@link memoKey})
+   * @param key - The object's key ({@link storageMemoKey})
    * @param value - What it decodes to
    */
   set(key: string, value: T): void;
   /** Forgets everything: for a test that counts reads. */
   clear(): void;
+}
+
+/** Weak identity assigned to each storage backend so distinct backends never share memoized keys. */
+const storageIds = new WeakMap<object, number>();
+let nextStorageId = 0;
+
+/**
+ * A stable numeric identity for a storage backend without retaining it.
+ *
+ * Uses `storage.repos` when present so thin instrumentation wrappers around
+ * `storage.objects`/`refs`/`datasets` share the underlying backend's memo,
+ * while distinct backend instances remain strictly isolated.
+ *
+ * @param storage - Storage backend object
+ * @returns Numeric identifier unique to `storage`'s underlying backend within this process
+ */
+export function storageIdOf(storage: object): number {
+  const anchor = (storage as { repos?: object }).repos;
+  const target = anchor !== undefined && typeof anchor === 'object' && anchor !== null ? anchor : storage;
+  let id = storageIds.get(target);
+  if (id === undefined) {
+    id = nextStorageId++;
+    storageIds.set(target, id);
+  }
+  return id;
 }
 
 /**
@@ -58,19 +84,42 @@ export function memoKey(repo: string, hash: string): string {
 }
 
 /**
- * Makes a memo that keeps at most `kept` decoded objects.
+ * A memo key scoped by storage backend, repository, and one or more additional
+ * immutable key parts, preventing cross-backend and cross-repository leakage.
  *
- * @param kept - How many entries it keeps; past that the oldest goes first
+ * @param storage - Storage backend object
+ * @param repo - Repository identifier
+ * @param parts - Additional immutable key segments (hashes, index names, etc.)
+ * @returns The composite memo key
+ */
+export function storageMemoKey(storage: object, repo: string, ...parts: string[]): string {
+  return `${storageIdOf(storage)}\u0000${repo}\u0000${parts.join('\u0000')}`;
+}
+
+/**
+ * Makes an LRU memo that keeps at most `kept` decoded objects.
+ *
+ * @param kept - How many entries it keeps; past that the least recently used goes first
  * @returns The memo
  */
 export function hashMemo<T>(kept: number): HashMemo<T> {
   const held = new Map<string, T>();
   return {
     get(key) {
-      return held.get(key);
+      const value = held.get(key);
+      if (value !== undefined) {
+        held.delete(key);
+        held.set(key, value);
+      }
+      return value;
     },
     set(key, value) {
-      if (held.has(key)) return;
+      if (kept <= 0) return;
+      if (held.has(key)) {
+        held.delete(key);
+        held.set(key, value);
+        return;
+      }
       if (held.size >= kept) held.delete(held.keys().next().value!);
       held.set(key, value);
     },

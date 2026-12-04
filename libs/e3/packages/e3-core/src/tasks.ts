@@ -27,7 +27,7 @@ import {
   decodeTaskObject,
 } from '@elaraai/e3-types';
 import { OBJECT_CONCURRENCY, eachAtMost } from './concurrency.js';
-import { hashMemo, memoKey } from './memo.js';
+import { hashMemo, storageMemoKey } from './memo.js';
 import { packageObjectRead, packageRead } from './packages.js';
 import {
   TaskNotFoundError,
@@ -51,7 +51,7 @@ const taskObjects = hashMemo<TaskObject>(TASK_OBJECTS_KEPT);
  * @remarks
  * What it answers is shared by every reader, which reads it and never
  * changes it. A repository's objects are kept apart from another's
- * ({@link memoKey}), so an object one repository holds is read from the
+ * ({@link storageMemoKey}), so an object one repository holds is read from the
  * store when another first names it, and refused there when that one does
  * not hold it.
  *
@@ -63,7 +63,7 @@ const taskObjects = hashMemo<TaskObject>(TASK_OBJECTS_KEPT);
  *   nothing has read it from the repository before
  */
 export async function taskObjectRead(storage: StorageBackend, repo: string, hash: string): Promise<TaskObject> {
-  const key = memoKey(repo, hash);
+  const key = storageMemoKey(storage, repo, hash);
   const known = taskObjects.get(key);
   if (known !== undefined) return known;
   const task = decodeTaskObject(await storage.objects.read(repo, hash));

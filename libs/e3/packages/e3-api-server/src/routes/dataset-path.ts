@@ -44,7 +44,11 @@ export function datasetPathOf(c: Context, suffix = ''): string {
   const segments = new URL(c.req.url).pathname.split('/');
   if (segments.length < head.length || !head.every((part, i) => decodesTo(segments[i]!, part))) return '';
   let path = segments.slice(head.length).join('/');
-  if (suffix !== '' && path.endsWith(suffix)) path = path.slice(0, -suffix.length);
+  if (suffix !== '') {
+    const bareSuffix = suffix.startsWith('/') ? suffix.slice(1) : suffix;
+    if (path === bareSuffix) path = '';
+    else if (path.endsWith(suffix)) path = path.slice(0, -suffix.length);
+  }
   if (path.endsWith('/')) path = path.slice(0, -1);
   return path;
 }

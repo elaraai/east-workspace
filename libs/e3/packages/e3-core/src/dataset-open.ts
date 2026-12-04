@@ -51,7 +51,7 @@ import {
   type RecordState,
 } from '@elaraai/e3-types';
 import { readInOrder } from './concurrency.js';
-import { hashMemo, memoKey } from './memo.js';
+import { hashMemo, storageMemoKey } from './memo.js';
 import type { StorageBackend } from './storage/interfaces.js';
 
 /** The head read the manifest probe starts with — a manifest's own type
@@ -86,7 +86,10 @@ export class DatasetSegments {
   /** The manifest the dataset is stored as. */
   readonly manifest: CollectionManifest;
 
+  private readonly keyType: EastTypeValue | null;
   private readonly fences = new Map<number, unknown>();
+  private fenceDecoder: ((bytes: Uint8Array) => unknown) | undefined;
+  private keyComparator: ((a: unknown, b: unknown) => number) | undefined;
 
   private constructor(
     private readonly storage: StorageBackend,
@@ -98,6 +101,7 @@ export class DatasetSegments {
     const counts = manifest.entries.map((e) => Number(e.count));
     this.hash = hash;
     this.typeValue = manifest.type;
+    this.keyType = segmentKeyTypeOf(manifest.type);
     this.counts = counts;
     this.bytes = bytes;
     this.manifest = manifest;
@@ -168,6 +172,30 @@ export class DatasetSegments {
   }
 
   /**
+   * Segment `i`'s first key (Dict) or element (Set), decoded synchronously from
+   * the manifest's stored fence bytes and memoized so each probed fence decodes
+   * at most once using a cached decoder.
+   *
+   * @param i - zero-based segment index
+   * @returns the decoded fence, or `undefined` for an Array root
+   * @throws {Error} When `i` is out of range or the fence bytes do not decode
+   */
+  fenceSync(i: number): unknown {
+    if (!Number.isInteger(i) || i < 0 || i >= this.counts.length) {
+      throw new Error(`beast2 v5: segment ${i} out of range (${this.counts.length} segments)`);
+    }
+    if (!this.fences.has(i)) {
+      if (this.keyType === null) {
+        this.fences.set(i, undefined);
+      } else {
+        this.fenceDecoder ??= decodeBeast2FenceFor(this.keyType);
+        this.fences.set(i, this.fenceDecoder(this.manifest.entries[i]!.fence));
+      }
+    }
+    return this.fences.get(i);
+  }
+
+  /**
    * Segment `i`'s first key (Dict) or element (Set).
    *
    * @remarks
@@ -178,11 +206,11 @@ export class DatasetSegments {
    * @returns the decoded fence, or `undefined` for an Array root
    */
   fence(i: number): Promise<unknown> {
-    if (!this.fences.has(i)) {
-      const keyType = segmentKeyTypeOf(this.typeValue);
-      this.fences.set(i, keyType === null ? undefined : decodeBeast2FenceFor(keyType)(this.manifest.entries[i]!.fence));
+    try {
+      return Promise.resolve(this.fenceSync(i));
+    } catch (err) {
+      return Promise.reject(err instanceof Error ? err : new Error(String(err)));
     }
-    return Promise.resolve(this.fences.get(i));
   }
 
   /**
@@ -222,6 +250,36 @@ export class DatasetSegments {
   }
 
   /**
+   * Synchronous counterpart to {@link segmentFor}: returns the greatest segment
+   * whose fence is at most `key` (or 0 when `key` precedes them all or the
+   * collection is empty), compiling the comparator once and decoding only the
+   * O(log S) fences probed during bisection.
+   *
+   * @param key - the Dict key or Set element to seek to
+   * @returns the zero-based segment index
+   * @throws {Error} When the root is an Array, which has no key order, or a
+   *   probed fence does not decode
+   */
+  segmentForSync(key: unknown): number {
+    if (this.keyType === null) {
+      throw new Error('beast2 v5: a keyed seek addresses Set and Dict roots; this holds Array');
+    }
+    const n = this.counts.length;
+    if (n === 0) return 0;
+    this.keyComparator ??= compareFor(this.keyType as never) as (a: unknown, b: unknown) => number;
+    const cmp = this.keyComparator;
+    if (cmp(key, this.fenceSync(0)) < 0) return 0;
+    let lo = 0;
+    let hi = n - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (cmp(this.fenceSync(mid), key) <= 0) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo;
+  }
+
+  /**
    * The segment a canonical-order scan from `key` starts in: the greatest
    * segment whose fence is at most `key`, or 0 when `key` precedes them all.
    *
@@ -235,23 +293,12 @@ export class DatasetSegments {
    * @returns the zero-based segment index
    * @throws {Error} When the root is an Array, which has no key order.
    */
-  async segmentFor(key: unknown): Promise<number> {
-    const keyType = segmentKeyTypeOf(this.typeValue);
-    if (keyType === null) {
-      throw new Error('beast2 v5: a keyed seek addresses Set and Dict roots; this holds Array');
+  segmentFor(key: unknown): Promise<number> {
+    try {
+      return Promise.resolve(this.segmentForSync(key));
+    } catch (err) {
+      return Promise.reject(err instanceof Error ? err : new Error(String(err)));
     }
-    const n = this.counts.length;
-    if (n === 0) return 0;
-    const cmp = compareFor(keyType as never) as (a: unknown, b: unknown) => number;
-    if (cmp(key, await this.fence(0)) < 0) return 0;
-    let lo = 0;
-    let hi = n - 1;
-    while (lo < hi) {
-      const mid = (lo + hi + 1) >> 1;
-      if (cmp(await this.fence(mid), key) <= 0) lo = mid;
-      else hi = mid - 1;
-    }
-    return lo;
   }
 
   /**
@@ -489,7 +536,7 @@ const indexTables = hashMemo<ReadonlyMap<string, string> | null>(INDEX_TABLES_KE
  *   rows' manifest, or any other dataset
  */
 export async function recordIndexManifests(storage: StorageBackend, repo: string, hash: string): Promise<ReadonlyMap<string, string> | null> {
-  const key = memoKey(repo, hash);
+  const key = storageMemoKey(storage, repo, hash);
   const known = indexTables.get(key);
   if (known !== undefined) return known;
   const state = await readRecordStateObject(storage, repo, hash);

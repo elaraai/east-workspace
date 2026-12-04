@@ -29,12 +29,12 @@ export type HistoryPage = (limit: number | undefined, from: string | undefined) 
  * A record's commits over the API, newest first.
  *
  * @remarks
- * A host may answer a request that names no limit with one page of the chain
- * (e3-api-server's `historyLimit`), so asked for the whole chain, this walks
- * the pages to its end, each from the last commit's parent. Asked for a
- * limit, it makes the one request. The walk ends where the chain does: at its
- * root, at a page the server answers empty, as it answers a link it cannot
- * read, or before a commit already returned, where a damaged chain loops.
+ * A host may cap each history response at one page of the chain
+ * (e3-api-server's `historyLimit`), so this walks the pages from each page's
+ * last commit's parent until `limit` commits are collected or the chain ends:
+ * at its root, at a page the server answers empty (as it answers a link it
+ * cannot read), or before a commit already returned where a damaged chain
+ * loops.
  *
  * @param page - Makes one request
  * @param limit - The most commits to return; the whole chain when undefined
@@ -50,14 +50,17 @@ export async function remoteHistory(
   const seen = new Set<string>();
   let next = from;
   for (;;) {
-    const answered = (await page(limit, next)).commits;
+    const remaining = limit === undefined ? undefined : limit - commits.length;
+    if (remaining !== undefined && remaining <= 0) return commits;
+    const answered = (await page(remaining, next)).commits;
     for (const commit of answered) {
       if (seen.has(commit.hash)) return commits;
       seen.add(commit.hash);
       commits.push(commit);
+      if (limit !== undefined && commits.length >= limit) return commits;
     }
     const last = answered.at(-1);
-    if (limit !== undefined || last === undefined || last.parent.type !== 'some') return commits;
+    if (last === undefined || last.parent.type !== 'some') return commits;
     next = last.parent.value;
   }
 }
@@ -131,7 +134,7 @@ export async function historyCommand(
     let limit: number | undefined;
     if (options.limit !== undefined) {
       const parsed = Number(options.limit);
-      if (!Number.isFinite(parsed) || parsed <= 0) {
+      if (!Number.isSafeInteger(parsed) || parsed < 1) {
         exitError(`Invalid --limit '${options.limit}'`);
       }
       limit = parsed;

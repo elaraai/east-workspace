@@ -289,7 +289,7 @@ describe('record routes', () => {
     assert.equal(attempts, 2, 'no attempt was made once the deadline was spent');
   });
 
-  it('answers a history request that names no limit with the host\'s page, and one that names a limit with that', async () => {
+  it('caps history requests at the host\'s historyLimit and allows smaller request limits', async () => {
     const app = buildApp(storage, runner, undefined, { historyLimit: 2 });
     // Each run's output is a stored state, which the next mutation reads.
     runner.setDefaultResult({ state: 'success', cached: false, outputHash: await storage.objects.write(REPO, encodeInt(5n)) });
@@ -301,8 +301,10 @@ describe('record routes', () => {
 
     const page = await historyResult(await getHistory(app));
     assert.deepEqual(page.commits.map((commit) => commit.hash), all.slice(0, 2), 'the newest page');
-    const asked = await historyResult(await getHistory(app, '?limit=3'));
-    assert.deepEqual(asked.commits.map((commit) => commit.hash), all.slice(0, 3), 'a request\'s own limit wins');
+    const clamped = await historyResult(await getHistory(app, '?limit=3'));
+    assert.deepEqual(clamped.commits.map((commit) => commit.hash), all.slice(0, 2), 'a request limit above historyLimit is clamped');
+    const smaller = await historyResult(await getHistory(app, '?limit=1'));
+    assert.deepEqual(smaller.commits.map((commit) => commit.hash), all.slice(0, 1), 'a smaller request limit is honoured');
 
     // The client pages on from the page's last commit's parent.
     const last = page.commits.at(-1)!;
