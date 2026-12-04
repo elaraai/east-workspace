@@ -14,7 +14,7 @@
  */
 
 import * as path from 'node:path';
-import { promises as fs, type Stats } from 'node:fs';
+import { promises as fs, type Dirent, type Stats } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import { Readable } from 'node:stream';
 import { extract as tarExtract } from 'tar-stream';
@@ -234,19 +234,61 @@ export function changedSince(before: ReadonlyMap<string, string>, after: Readonl
 }
 
 /**
- * A wheel's distribution, and whether it runs on every platform, from its file
- * name: `{distribution}-{version}(-{build})?-{python}-{abi}-{platform}.whl`,
+ * A wheel's distribution, version, and whether it runs on every platform, from
+ * its file name:
+ * `{distribution}-{version}(-{build})?-{python}-{abi}-{platform}.whl`,
  * pure when its ABI tag is `none` and its platform tag `any`.
  *
  * @internal
  * @param filename - The wheel's file name
- * @returns Its distribution, and whether it is pure
+ * @returns Its distribution, its version, and whether it is pure
  * @throws {Error} When it is not a wheel's file name
  */
-export function wheelOf(filename: string): { distribution: string; pure: boolean } {
-  const parts = filename.replace(/\.whl$/, '').split('-');
-  if (parts.length < 5) throw new Error(`environment materialization: '${filename}' is not a wheel's file name`);
-  return { distribution: parts[0]!, pure: parts[parts.length - 2] === 'none' && parts[parts.length - 1] === 'any' };
+export function wheelOf(filename: string): { distribution: string; version: string; pure: boolean } {
+  if (!filename.endsWith('.whl')) throw new Error(`environment materialization: '${filename}' is not a wheel's file name`);
+  const parts = filename.slice(0, -'.whl'.length).split('-');
+  if ((parts.length !== 5 && parts.length !== 6) || parts.some((part) => part.length === 0)) {
+    throw new Error(`environment materialization: '${filename}' is not a wheel's file name`);
+  }
+  return {
+    distribution: parts[0]!,
+    version: parts[1]!,
+    pure: parts[parts.length - 2] === 'none' && parts[parts.length - 1] === 'any',
+  };
+}
+
+/**
+ * Removes the interactive shell activation scripts `uv venv --relocatable`
+ * places under `.venv/bin/`.
+ *
+ * @remarks
+ * Older `uv` releases (including 0.8.x) do not rewrite `activate.csh` or
+ * `activate.nu` under `--relocatable`, leaving the temporary build directory's
+ * literal absolute path in both files and busting the first package layer's
+ * content address on every rebuild while leaking the build host path and PID
+ * (#1918). Target-platform environments are never sourced interactively —
+ * runners prepend `.venv/bin` to `PATH` and invoke executables directly. Run
+ * immediately after `uv venv --relocatable`, before any dependency or project
+ * scripts are installed, so no package executable can be removed.
+ *
+ * @internal
+ * @param venv - Path to the virtualenv (`.venv`)
+ */
+export async function removeVenvActivators(venv: string): Promise<void> {
+  const bin = path.join(venv, 'bin');
+  let entries: Dirent[];
+  try {
+    entries = await fs.readdir(bin, { withFileTypes: true });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw err;
+  }
+  for (const entry of entries) {
+    if (entry.isSymbolicLink() || entry.isDirectory()) continue;
+    if (/^(?:activate(?:$|[._-])|deactivate\.bat$|pydoc\.bat$)/.test(entry.name)) {
+      await fs.rm(path.join(bin, entry.name), { force: true });
+    }
+  }
 }
 
 /**

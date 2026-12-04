@@ -24,7 +24,7 @@ import { pythonMinor, type NodeTier, type PythonTier } from '../tier-manifest.js
 import { giveDirectory, type ProcessSettings } from './processExec.js';
 import { giveDirectories, pathExists, run } from './environment-install.js';
 import {
-  carryInterpreter, changedSince, EnvironmentTargetRefused, leaveToTier, refuseNativeAddon, treeEntries, unbuiltWheel, wheelOf,
+  carryInterpreter, changedSince, EnvironmentTargetRefused, leaveToTier, refuseNativeAddon, removeVenvActivators, treeEntries, unbuiltWheel, wheelOf,
   type TargetParts, type TargetPlatform,
 } from './environment-target.js';
 import { keepNodeMembers, leaveNodeToTier } from './environment-node-tier.js';
@@ -97,6 +97,42 @@ export function nodeLockFilename(lock: Uint8Array): 'package-lock.json' | 'pnpm-
 /** A python environment's spec: a project that is its own root, or members
  *  of a workspace. */
 type PythonSpec = Extract<EnvironmentSpec, { type: 'python' | 'workspace_python' }>;
+
+/**
+ * `UV_*` environment variables that must not leak into the isolated local
+ * `--find-links` install of freshly built project wheels (e.g. a host's
+ * `UV_CONFIG_FILE` conflicts with `--no-config`, a remote `UV_FIND_LINKS`
+ * fails under `--offline`, and `UV_REQUIRE_HASHES` / `UV_NO_BINARY` /
+ * `UV_CONSTRAINT` / `UV_EXCLUDE_NEWER` would refuse local pure wheels).
+ */
+const LOCAL_WHEEL_INSTALL_STRIPPED_ENV = new Set([
+  'UV_BUILD_CONSTRAINT',
+  'UV_CONFIG_FILE',
+  'UV_CONSTRAINT',
+  'UV_EXCLUDE',
+  'UV_EXCLUDE_NEWER',
+  'UV_EXCLUDE_NEWER_PACKAGE',
+  'UV_FIND_LINKS',
+  'UV_NO_BINARY',
+  'UV_NO_BINARY_PACKAGE',
+  'UV_OVERRIDE',
+  'UV_PRERELEASE_PACKAGE',
+  'UV_REQUIRE_HASHES',
+  'UV_TORCH_BACKEND',
+]);
+
+/** Returns a copy of `settings` whose `env` strips conflicting `UV_*`
+ *  resolver/config variables for installing local `.wheels/` artifacts. */
+function localWheelInstallSettings(settings: ProcessSettings): ProcessSettings {
+  const base = settings.env ?? process.env;
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(base)) {
+    if (value !== undefined && !LOCAL_WHEEL_INSTALL_STRIPPED_ENV.has(key.toUpperCase())) {
+      env[key] = value;
+    }
+  }
+  return { ...settings, env };
+}
 
 /**
  * What a sync of a python environment's locked third-party closure is asked,
@@ -380,6 +416,12 @@ async function installPython(
   // tier's to run.
   await run('uv', ['venv', '--relocatable', ...(python === undefined ? [] : ['--python', python]), '.venv'], buildDir,
     'virtualenv creation', settings);
+  // Target environments run executables directly via PATH and never source
+  // shell activation scripts. Removing them right after venv creation (before
+  // any package scripts are installed) prevents uv versions that leave temp
+  // buildDir paths in activate.csh / activate.nu from busting the first
+  // package layer digest on every rebuild (#1918).
+  if (platform !== undefined) await removeVenvActivators(venv);
   // For another platform, its wheels alone: nothing is built. Copied, since
   // the tree is packed and sent, never linked into this machine's cache.
   const forPlatform = platform === undefined ? [] : ['--python-platform', platform.name, '--no-build', '--link-mode=copy'];
@@ -422,16 +464,29 @@ async function installPython(
         await run('uv', ['build', '--wheel', '--python', venv, '--out-dir', wheelDir, sdist], buildDir, 'project wheel build', settings);
       }
       const wheels = (await fs.readdir(wheelDir)).filter((name) => name.endsWith('.whl')).sort();
+      if (wheels.length < sdists.length) {
+        throw new Error(`environment materialization: expected ${sdists.length} built wheel(s) for project sdists, found ${wheels.length}`);
+      }
+      const specs: string[] = [];
       for (const wheel of wheels) {
-        const { distribution, pure } = wheelOf(wheel);
+        const { distribution, version, pure } = wheelOf(wheel);
         if (!pure) {
           throw new EnvironmentTargetRefused(`native-package:${distribution}`,
             `environment materialization: ${distribution} builds native code (its wheel is ${wheel}), ` +
             `and nothing is built for ${platform.name}`);
         }
+        specs.push(`${distribution}==${version}`);
       }
-      await run('uv', ['pip', 'install', '--python', venv, '--no-deps', ...forPlatform, ...wheels.map((wheel) => path.join(wheelDir, wheel))],
-        buildDir, 'project wheel install', settings);
+      // Install via `--no-config --offline --no-index --find-links` rather than
+      // direct wheel paths so uv does not write a PEP 610 `direct_url.json`
+      // embedding the temporary `buildDir` path (`file://.../.wheels/...`) into
+      // the packed project layer (#1918), and cannot read `[tool.uv.pip]`
+      // settings (`exact`, `require-hashes`, `find-links`) from `pyproject.toml`
+      // or ambient `UV_*` env vars. `--no-cache` avoids reusing a cached wheel
+      // from an earlier build of the same version.
+      await run('uv', ['pip', 'install', '--no-config', '--offline', '--python', venv, '--no-deps', '--no-index', '--find-links', wheelDir,
+        '--no-cache', '--prerelease=allow', '--reinstall', ...forPlatform, '--', ...specs],
+      buildDir, 'project wheel install', localWheelInstallSettings(settings));
       await fs.rm(wheelDir, { recursive: true, force: true });
       await fs.rm(path.join(buildDir, '.sdists'), { recursive: true, force: true });
     }

@@ -20,6 +20,7 @@ import { packEnvironmentLayers } from '../storage/local/environment-layers.js';
 import { readTierManifest, recordedSiteFiles } from '../tier-manifest.js';
 import { decodeEnvironmentFile, environmentFitsTier, EnvironmentTargetRefused, hostEnvironmentPlatform, materializeEnvironmentFor } from './environment.js';
 import { sharedInstall } from './environment-build.js';
+import { removeVenvActivators, wheelOf } from './environment-target.js';
 import { encodeFile, memberWorkspace, writeWheel } from './environment.test-utils.js';
 
 describe('materializeEnvironmentFor: an environment installed for a platform that is not this machine\'s', () => {
@@ -558,6 +559,24 @@ describe('materializeEnvironmentFor: an environment installed for a platform tha
         const config = fs.readFileSync(path.join(dir, '.venv', 'pyvenv.cfg'), 'utf8');
         assert.match(config, new RegExp(`^home = \\.\\./\\.python/${installed!.replaceAll('.', '\\.')}/bin$`, 'm'));
         assert.ok(!config.includes(os.homedir()) && !config.includes(tmpDir), 'its configuration names no path of this machine');
+        const binEntries = fs.readdirSync(path.join(dir, '.venv', 'bin'));
+        assert.ok(!binEntries.some((name) => /^(?:activate(?:$|[._-])|deactivate\.bat$|pydoc\.bat$)/.test(name)),
+          `target venv keeps no shell activation scripts: ${binEntries.join(', ')}`);
+        const dirReal = fs.realpathSync(dir);
+        const dirNeedles = [dir, dirReal].map((text) => Buffer.from(text));
+        const checkNoBuildDir = (at: string): void => {
+          for (const entry of fs.readdirSync(at, { withFileTypes: true })) {
+            const full = path.join(at, entry.name);
+            if (entry.isDirectory()) checkNoBuildDir(full);
+            else if (entry.isFile()) {
+              const raw = fs.readFileSync(full);
+              for (const needle of dirNeedles) {
+                assert.ok(!raw.includes(needle), `${path.relative(dir, full)} must not embed temp buildDir`);
+              }
+            }
+          }
+        };
+        checkNoBuildDir(path.join(dir, '.venv'));
 
         if (platform !== host) return;
         // Put somewhere else, and reached through a link as a guest reaches
@@ -584,6 +603,43 @@ describe('materializeEnvironmentFor: an environment installed for a platform tha
         const dir = scratch();
         await refused(materializeEnvironmentFor(storage, repo, await environment('platmark', [pureSdist, nativeSdist]), { platform }, dir),
           'native-package:ownnative', dir);
+      }
+    });
+
+    it('removeVenvActivators strips uv shell activation scripts (including uv 0.8 activate.csh/activate.nu) while keeping interpreters and console scripts (#1918)', async () => {
+      const venv = path.join(work, 'activator-venv');
+      const bin = path.join(venv, 'bin');
+      fs.mkdirSync(bin, { recursive: true });
+      const activators = [
+        ['activate', 'VIRTUAL_ENV="/tmp/tree-1/.venv"\n'],
+        ['activate.bat', '@set "VIRTUAL_ENV=/tmp/tree-1/.venv"\n'],
+        ['activate.csh', "setenv VIRTUAL_ENV '/repo/rack/env-layers/building/abc.tree-1-2.install/.venv'\n"],
+        ['activate.fish', 'set -gx VIRTUAL_ENV /tmp/tree-1/.venv\n'],
+        ['activate.nu', "let virtual_env = '/repo/rack/env-layers/building/abc.tree-1-2.install/.venv'\n"],
+        ['activate.ps1', '$VIRTUAL_ENV = "/tmp/tree-1/.venv"\n'],
+        ['activate.xsh', 'self.embedded_virtual_env = "/tmp/tree-1/.venv"\n'],
+        ['activate_this.py', 'base = "/tmp/tree-1/.venv"\n'],
+        ['deactivate.bat', '@set VIRTUAL_ENV=\n'],
+        ['pydoc.bat', '"python.exe" -m pydoc %*\n'],
+      ] as const;
+      for (const [name, content] of activators) fs.writeFileSync(path.join(bin, name), content);
+      fs.writeFileSync(path.join(bin, 'east-py'), '#!/bin/sh\n', { mode: 0o755 });
+      fs.writeFileSync(path.join(bin, 'my-activate-tool'), '#!/bin/sh\n', { mode: 0o755 });
+      fs.symlinkSync('../../.python/bin/python3.12', path.join(bin, 'python'));
+      fs.symlinkSync('python', path.join(bin, 'python3'));
+
+      await removeVenvActivators(venv);
+      assert.deepStrictEqual(fs.readdirSync(bin).sort(), ['east-py', 'my-activate-tool', 'python', 'python3']);
+    });
+
+    it('wheelOf parses PEP 427 wheel names strictly (build tags, epochs, prereleases, local versions) and rejects malformed names', () => {
+      assert.deepStrictEqual(wheelOf('demo_pkg-0.1.0-py3-none-any.whl'), { distribution: 'demo_pkg', version: '0.1.0', pure: true });
+      assert.deepStrictEqual(wheelOf('demo_pkg-1!0.1.0.dev0+local.1-2-py2.py3-none-any.whl'),
+        { distribution: 'demo_pkg', version: '1!0.1.0.dev0+local.1', pure: true });
+      assert.deepStrictEqual(wheelOf('native_pkg-1.2.3-cp312-cp312-manylinux_2_28_x86_64.whl'),
+        { distribution: 'native_pkg', version: '1.2.3', pure: false });
+      for (const bad of ['demo-1.0-py3-none-any', 'demo-1.0-none-any.whl', 'a-1-2-3-4-5-6.whl', '-1.0-py3-none-any.whl', 'demo--py3-none-any.whl']) {
+        assert.throws(() => wheelOf(bad), /is not a wheel's file name/, bad);
       }
     });
   });
