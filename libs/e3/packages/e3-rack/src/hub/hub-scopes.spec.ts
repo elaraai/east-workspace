@@ -15,6 +15,7 @@
 
 import { afterEach, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { uuidv7 } from '@elaraai/e3-core';
 import { IntegerType, encodeBeast2For, none, some } from '@elaraai/east';
 import { EmptyType, EndScopeType, FetchCostRequestType, FetchCostResultType } from '../protocol/control.js';
@@ -362,4 +363,37 @@ it('keeps at most a session\'s share of the hub\'s scopes open, so one session n
   // Once one of its scopes ends, a new one is the session's again
   await endScope(f, greedy, first!.id);
   assert.deepEqual(await granted(greedy, '6', third!), third);
+});
+
+it('records multi-object outputs written via outputs+commits in ScopeWrites even after releaseTargets clears lease.targets', async () => {
+  const f = await fixture({ leaseWindowMs: 40 });
+  const session = await f.session();
+  const keeps = await f.agent({ resources, splitScopes: true, label: 'keeps' });
+  const scope = { id: uuidv7(), feeds: true };
+  await session.create(task(['1'.repeat(64)], scope));
+  const grant = await keeps.claim(); assert(grant);
+
+  // Declare, PUT, and commit two child segment objects plus a root object (so releaseTargets empties lease.targets before completion)
+  const seg1 = encodeBeast2For(IntegerType)(101n);
+  const seg2 = encodeBeast2For(IntegerType)(102n);
+  const root = encodeBeast2For(IntegerType)(103n);
+  const hashes = [seg1, seg2, root].map((bytes) => ({ bytes, hash: createHash('sha256').update(bytes).digest('hex'), size: BigInt(bytes.length) }));
+  const declared = await keeps.storageRequest(grant, { outputs: hashes.map(({ hash, size }) => ({ hash, size })) });
+  const commits: Array<{ hash: string; size: bigint; version: string }> = [];
+  for (let i = 0; i < hashes.length; i++) {
+    const target = declared.targets[i]!.target;
+    assert(target.type === 'put');
+    const put = await f.fetch(target.value.url, { method: 'PUT', body: hashes[i]!.bytes });
+    assert.equal(put.status, 200); await put.arrayBuffer();
+    commits.push({ hash: hashes[i]!.hash, size: hashes[i]!.size, version: put.headers.get('x-amz-version-id')! });
+  }
+  const committed = await keeps.storageRequest(grant, { commits });
+  assert.equal(committed.committed.every((entry) => entry.committed), true);
+  assert.equal((await keeps.complete(grant, { taskName: 'task', status: 'success', outputHash: hashes[2]!.hash })).disposition.type, 'recorded');
+
+  // Every segment committed by the lease (not only the root outputHash) is recorded held on `keeps`
+  assert.deepEqual(
+    (await fetchCosts(f, session, hashes.map(({ hash }) => hash), scope.id)).get(keeps.rackId),
+    [true, true, true],
+  );
 });

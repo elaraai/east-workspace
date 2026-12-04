@@ -48,6 +48,7 @@ export function createObjectRoutes(
           return new Response(JSON.stringify({ url }), {
             headers: {
               'Content-Type': 'application/json',
+              'Cache-Control': 'no-store',
               'X-Content-Length': String(size),
               'X-Content-SHA256': hash,
             },
@@ -58,6 +59,7 @@ export function createObjectRoutes(
       return new Response(data, {
         headers: {
           'Content-Type': BEAST2_CONTENT_TYPE,
+          'Cache-Control': 'private, max-age=31536000, immutable',
           'Content-Length': String(data.byteLength),
           'X-Content-SHA256': hash,
         },

@@ -12,7 +12,7 @@
  */
 
 import type { EastType } from '@elaraai/east';
-import { AsyncEastIR, EastTypeType, Expr, FunctionExpr, FunctionType, equalFor, printType, toEastTypeValue, walkIR } from '@elaraai/east';
+import { AsyncEastIR, EastTypeType, Expr, FunctionExpr, FunctionType, IMPORT_PLATFORM, equalFor, isImmutableType, printType, toEastTypeValue, walkIR } from '@elaraai/east';
 import type { IRBundle, RecordDef } from './types.js';
 import { DEFAULT_RECORD_RUNNER, runnerToVariant, type FunctionRunner } from './runner.js';
 
@@ -29,6 +29,40 @@ const typeValueEqual = equalFor(EastTypeType);
  */
 export function sameEastType(a: EastType, b: EastType): boolean {
   return typeValueEqual(toEastTypeValue(a), toEastTypeValue(b));
+}
+
+/**
+ * Refuses an IR bundle that is async or reaches a platform function.
+ *
+ * @param subject - The function as the error names it
+ * @param ir - The IR bundle (`EastIR` or `AsyncEastIR`)
+ * @param why - Why the declaration refuses each, which ends its error
+ * @param allowImports - Whether to allow unresolved `East.importFunction`
+ *   placeholders (true at definition time before `export_` links them; false
+ *   after linking)
+ * @throws {Error} When the IR is async, contains nested async nodes, or calls a platform function.
+ */
+export function checkPureIR(
+  subject: string,
+  ir: unknown,
+  why: { async: string; platform: string },
+  allowImports = false,
+): void {
+  if (ir instanceof AsyncEastIR) {
+    throw new Error(`${subject} must be a synchronous East function — ${why.async}`);
+  }
+  if (typeof ir !== 'object' || ir === null || !('ir' in ir)) {
+    throw new Error(`${subject} must be a synchronous East function — ${why.async}`);
+  }
+  walkIR((ir as { ir: never }).ir, (node) => {
+    if (node.type === 'AsyncFunction' || node.type === 'CallAsync') {
+      throw new Error(`${subject} must be a synchronous East function — ${why.async}`);
+    }
+    if (node.type === 'Platform') {
+      if (allowImports && node.value.name === IMPORT_PLATFORM) return;
+      throw new Error(`${subject} must not call platform functions (found '${node.value.name}') — ${why.platform}`);
+    }
+  });
 }
 
 /**
@@ -49,15 +83,9 @@ export function checkPure(subject: string, fn: { toIR(): unknown }, why: { async
   if (fn === null || fn === undefined || typeof (fn as { toIR?: unknown }).toIR !== 'function') {
     throw new Error(`${subject} must be a synchronous East function — ${why.async}`);
   }
-  const ir = fn.toIR();
-  if (ir instanceof AsyncEastIR) {
-    throw new Error(`${subject} must be a synchronous East function — ${why.async}`);
-  }
-  walkIR((ir as { ir: never }).ir, (node) => {
-    if (node.type === 'Platform') {
-      throw new Error(`${subject} must not call platform functions (found '${node.value.name}') — ${why.platform}`);
-    }
-  });
+  // Allow East.importFunction placeholders at definition time; export_ links them
+  // and re-runs checkPureIR(..., false) to reject any platform calls they introduce.
+  checkPureIR(subject, fn.toIR(), why, true);
 }
 
 // ── An index's declaration ────────────────────────────────────────────────────
@@ -145,6 +173,20 @@ export function bundleOf(fn: IndexFunction): IRBundle {
 export const INDEX_PURITY = {
   async: 'an async function implies platform IO, and an index is rebuilt from the record whenever it is dropped or its declaration changes.',
   platform: 'the index is maintained on every commit and rebuilt on demand, so a platform call makes the two disagree.',
+};
+
+/** Why a mutation body may be neither async nor reach a platform function:
+ *  the CAS retry loop re-runs it against fresher state. */
+export const MUTATION_PURITY = {
+  async: 'an async body implies platform IO, which the compare-and-swap retry loop cannot safely re-run against fresher state.',
+  platform: 'the compare-and-swap retry loop re-runs the mutation, so a platform call makes the committed record non-deterministic across retries.',
+};
+
+/** Why a migration function may be neither async nor reach a platform function:
+ *  it runs again in every workspace that has not applied it. */
+export const MIGRATION_PURITY = {
+  async: 'an async function implies platform IO, and a migration runs again in every workspace that has not applied it.',
+  platform: 'a migration runs again in every workspace that has not applied it, a piece at a time, so a platform call makes the migrated record depend on where and when it ran.',
 };
 
 /** Refuses an index function whose parameters are not the record's entry. */
@@ -249,6 +291,12 @@ export function indexFunctions(
       );
     }
     indexKeyType = returned.key;
+  }
+  if (!isImmutableType(indexKeyType)) {
+    throw new Error(
+      `${constructor} '${name}' key type ${printType(indexKeyType)} is mutable — ` +
+      `an index key must be an immutable East type.`,
+    );
   }
 
   let projectionType: EastType | undefined;

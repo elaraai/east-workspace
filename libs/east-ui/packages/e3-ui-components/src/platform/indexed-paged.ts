@@ -459,6 +459,7 @@ export class IndexedPagedRuntime {
             return source;
         };
         return {
+            runtime: this,
             seekAll: (name, queries) => {
                 const source = sourceOf(name);
                 const found = this.paged.seekAll(source, queries.map(query => toFindQuery(query, source.selector)));

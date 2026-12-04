@@ -18,7 +18,7 @@
  * @packageDocumentation
  */
 
-import { East, some } from "@elaraai/east";
+import { East, SetType, StringType, some } from "@elaraai/east";
 import { Box, Format, Reactive, Slice, UIComponentType, VStack } from "@elaraai/east-ui";
 import { Data, Plan, Record, Schedule, ui } from "@elaraai/e3-ui";
 import e3 from "@elaraai/e3";
@@ -71,6 +71,10 @@ const jobs = e3.record("nest_jobs", NestJobs, {
         nest_jobs_by_step_month: index.summary({ on: ["step"], key: "on", from: "start", to: "end", tile: "month" }),
         nest_jobs_day_totals: index.totals({ from: "start", to: "end", tile: "day" }),
         nest_jobs_week_totals: index.totals({ from: "start", to: "end", tile: "week" }),
+        nest_jobs_state_week_totals: index.totals({ on: ["state"], from: "start", to: "end", tile: "week" }),
+        nest_jobs_team_week_totals: index.totals({ on: ["team"], from: "start", to: "end", tile: "week" }),
+        nest_jobs_capability_week_totals: index.totals({ on: ["capability"], from: "start", to: "end", tile: "week" }),
+        nest_jobs_worktype_week_totals: index.totals({ on: ["worktype"], from: "start", to: "end", tile: "week" }),
     }),
     mutations: (mutation) => ({ patch: mutation.patch() }),
 });
@@ -94,7 +98,10 @@ const planNested = ui("plan_nested", [], East.function([], UIComponentType, (_$)
                     indexes: ["nest_jobs_by_time", "nest_jobs_by_state", "nest_jobs_by_team", "nest_jobs_by_capability",
                         "nest_jobs_by_worktype", "nest_jobs_by_holder_week", "nest_jobs_by_row_month",
                         "nest_jobs_by_step_week", "nest_jobs_by_step_month"],
-                    totals: ["nest_jobs_day_totals", "nest_jobs_week_totals"],
+                    totals: [
+                        "nest_jobs_day_totals", "nest_jobs_week_totals", "nest_jobs_state_week_totals",
+                        "nest_jobs_team_week_totals", "nest_jobs_capability_week_totals", "nest_jobs_worktype_week_totals",
+                    ],
                 }),
                 label: "Jobs", range: "start",
                 fields: {
@@ -103,6 +110,22 @@ const planNested = ui("plan_nested", [], East.function([], UIComponentType, (_$)
                 },
                 search: ["team", "capability"],
             },
+        }));
+        // Read the rail's Line and Press choices in the page's block (#1830) so nested lines and presses prune
+        // alongside the top-level hall query while keeping lazy row paging intact.
+        const noKeys = $.const(new Set<string>(), SetType(StringType));
+        const where = $.const(slice.sources.rows.read().where);
+        const lines = $.const(where.tryGet("line").match({
+            none: () => noKeys,
+            some: (_$2, choice) => choice.match({
+                values: (_$3, keys) => keys.toSet((_$4, key) => key.parse(StringType)), range: () => noKeys, prefix: () => noKeys,
+            }),
+        }));
+        const presses = $.const(where.tryGet("code").match({
+            none: () => noKeys,
+            some: (_$2, choice) => choice.match({
+                values: (_$3, keys) => keys.toSet((_$4, key) => key.parse(StringType)), range: () => noKeys, prefix: () => noKeys,
+            }),
         }));
         const axis = $.let(Plan.axis({
             window: { min: new Date("2026-11-18T00:00:00Z"), max: new Date("2026-12-02T00:00:00Z") },
@@ -128,9 +151,13 @@ const planNested = ui("plan_nested", [], East.function([], UIComponentType, (_$)
                                 key: "lines", keyType: NestLineKey, title: "Lines",
                                 label: (line, key) => lineName(key, line),
                                 collapsed: (line, key) => lineFolded(key, line),
+                                match: (line, _key) => lines.size().equal(0n)
+                                    .or(() => line.name.match({ some: (_$2, name) => lines.has(name), none: () => false }))
+                                    .and(() => presses.size().equal(0n).or(() => line.rows.keys().isDisjointFrom(presses).not())),
                                 summary: Plan.heatCells(Plan.values("occupancy", (o) => ({ value: some(o) })), share),
                                 children: Plan.children("rows", [Plan.series.group(NestPress, {
                                     key: "rows", title: "Presses", label: (press, code) => pressName(code, press), collapsed: true,
+                                    match: (_press, code) => presses.size().equal(0n).or(() => presses.has(code)),
                                     summary: Plan.heatCells(Plan.values("utilisation", (u) => ({ value: some(u) })), share),
                                     children: Plan.children("landing", [Plan.series.kinds(NestLanding, "what", {
                                         press: {

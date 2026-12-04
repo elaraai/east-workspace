@@ -57,7 +57,8 @@ import { readManifest, readRecordStateObject } from './dataset-open.js';
 import { storedDatasetValue } from './dataset-adopt.js';
 import { manifestCutElsewhere } from './store-collection.js';
 import { OBJECT_CONCURRENCY, eachAtMost } from './concurrency.js';
-import { computeHash } from './objects.js';
+import { hashMemo, storageMemoKey } from './memo.js';
+import { computeHash, isObjectHash } from './objects.js';
 import { inputsHash } from './executions.js';
 import { workspaceGetPackage } from './workspaces.js';
 import { refPathToKeypath } from './dataset-refs.js';
@@ -996,6 +997,7 @@ export async function recordMutate(
           program.catch(() => { /* raised when the run takes it */ });
         }
         const state = await readRecordState(storage, repo, existing.ref.value.hash);
+        assertRecordIndexesMatch(recordName, resolved.indexes, state.indexes);
 
         // Clamp the program's time budget to what remains of the hard deadline,
         // so a single run cannot overrun it.
@@ -1011,7 +1013,7 @@ export async function recordMutate(
         };
         const write = mutObj.programIr === ''
           ? await writeWholeState(storage, runner, repo, mutObj, state, args, run, program)
-          : await writeDelta(storage, runner, repo, mutObj, state, args, run, program);
+          : await writeDelta(storage, runner, repo, mutObj, state, args, run, program, ownDelta);
         if ('failure' in write) return write.failure;
         if ('conflictDetail' in write) return { kind: 'conflict', attempts: attempt, detail: write.conflictDetail };
 
@@ -1169,6 +1171,40 @@ async function writeWholeState(
 }
 
 /**
+ * Verifies that a record's stored state holds the exact index set declared by
+ * the deployed package (no missing indexes, no stale index definitions, and no
+ * leftover dropped indexes), closing the window where a crashed deploy between
+ * `commitDeployRecords` and `commitDeployIndexes` could otherwise commit
+ * unindexed or drifted writes.
+ */
+function assertRecordIndexesMatch(
+  recordName: string,
+  declared: ReadonlyMap<string, string>,
+  held: ReadonlyMap<string, { manifest: string; index: string }>,
+): void {
+  for (const [name, indexHash] of declared) {
+    const entry = held.get(name);
+    if (entry === undefined) {
+      throw new Error(
+        `record '${recordName}' is missing deployed index '${name}' in its stored state — redeploy or run 'e3 reindex'`,
+      );
+    }
+    if (entry.index !== indexHash) {
+      throw new Error(
+        `record '${recordName}' index '${name}' does not match the deployed package declaration — redeploy or run 'e3 reindex'`,
+      );
+    }
+  }
+  for (const name of held.keys()) {
+    if (!declared.has(name)) {
+      throw new Error(
+        `record '${recordName}' stored state still carries dropped index '${name}' — redeploy or run 'e3 reindex'`,
+      );
+    }
+  }
+}
+
+/**
  * The delta protocol: run the mutation's program, apply what it emits.
  *
  * @remarks
@@ -1198,11 +1234,16 @@ async function writeDelta(
   args: Uint8Array[],
   run: RunContext,
   program: Promise<string[]> | undefined,
+  ownDelta: boolean,
 ): Promise<MutationWrite> {
   const targets = new Map<string, string>([['primary', state.primary]]);
   for (const [name, entry] of state.indexes) targets.set(name, entry.manifest);
 
-  const patch = mutObj.form.type === 'patch' && state.indexes.size === 0 && args[0] !== undefined
+  // Require BOTH the package declaration (ownDelta: resolved.indexes.size === 0)
+  // AND the stored state to have zero indexes before bypassing the mutation
+  // program, so a crashed deploy between commitDeployRecords and
+  // commitDeployIndexes cannot commit unindexed patches.
+  const patch = ownDelta && state.indexes.size === 0 && args[0] !== undefined
     ? await patchDelta(storage, repo, state.primary, args[0])
     : null;
 
@@ -1523,9 +1564,19 @@ export async function recordLayDraft(
   repo: string,
   state: RecordStateRefs,
   draft: { readonly mutation: string; readonly args: readonly Uint8Array[] },
-  run: { timeoutMs: number; maxLogBytes: number; signal?: AbortSignal; verbose?: boolean },
+  run: {
+    timeoutMs: number;
+    maxLogBytes: number;
+    signal?: AbortSignal;
+    verbose?: boolean;
+    /** Declared index table of the record, when known, to verify `state.indexes` matches before applying. */
+    declaredIndexes?: ReadonlyMap<string, string>;
+  },
 ): Promise<RecordDraftLaid> {
   if (run.signal?.aborted) return { kind: 'aborted' };
+  if (run.declaredIndexes !== undefined) {
+    assertRecordIndexesMatch('draft', run.declaredIndexes, state.indexes);
+  }
   const mutObj = await keptObject(storage, repo, draft.mutation, decodeMutationObject);
   const args = [...draft.args];
   const context: RunContext = {
@@ -1533,9 +1584,10 @@ export async function recordLayDraft(
     ...(run.signal !== undefined && { signal: run.signal }),
     ...(run.verbose !== undefined && { verbose: run.verbose }),
   };
+  const ownDelta = mutObj.form.type === 'patch' && (run.declaredIndexes !== undefined ? run.declaredIndexes.size === 0 : state.indexes.size === 0);
   const write = mutObj.programIr === ''
     ? await writeWholeState(storage, runner, repo, mutObj, state, args, context, undefined)
-    : await writeDelta(storage, runner, repo, mutObj, state, args, context, undefined);
+    : await writeDelta(storage, runner, repo, mutObj, state, args, context, undefined, ownDelta);
   if ('failure' in write) {
     // A run its caller stopped is no failure of the mutation's
     if (run.signal?.aborted) return { kind: 'aborted' };
@@ -2060,6 +2112,46 @@ export interface ResolvedRecordIndex {
   summary: boolean;
 }
 
+/** Bounded LRU memo of resolved record indexes, keyed by backend, repo, state
+ *  hash, and index name. Content-addressed states are immutable, so entries
+ *  never go stale; memoizing returns stable EastTypeValue references (avoiding
+ *  re-downloading multi-MB primary manifests and letting server WeakMap codec
+ *  caches hit). */
+const RESOLVED_INDEXES_KEPT = 1024;
+const resolvedIndexes = hashMemo<ResolvedRecordIndex | null>(RESOLVED_INDEXES_KEPT);
+const resolvedIndexesInFlight = new Map<string, Promise<ResolvedRecordIndex | null>>();
+
+/** Bounded LRU memo of primary collection manifest types by (backend, repo,
+ *  primaryHash) so resolving multiple indexes of one cold record state reads
+ *  the primary manifest at most once. */
+const PRIMARY_MANIFEST_TYPES_KEPT = 512;
+const primaryManifestTypes = hashMemo<EastTypeValue | null>(PRIMARY_MANIFEST_TYPES_KEPT);
+const primaryManifestTypesInFlight = new Map<string, Promise<EastTypeValue | null>>();
+
+async function cachedPrimaryManifestType(
+  storage: StorageBackend,
+  repo: string,
+  primaryHash: string,
+): Promise<EastTypeValue | null> {
+  const key = storageMemoKey(storage, repo, primaryHash);
+  const cached = primaryManifestTypes.get(key);
+  if (cached !== undefined) return cached;
+  const inflight = primaryManifestTypesInFlight.get(key);
+  if (inflight !== undefined) return inflight;
+  const loading = (async (): Promise<EastTypeValue | null> => {
+    const primaryManifest = await readManifest(storage, repo, primaryHash);
+    const type = primaryManifest === null ? null : primaryManifest.type as EastTypeValue;
+    primaryManifestTypes.set(key, type);
+    return type;
+  })();
+  primaryManifestTypesInFlight.set(key, loading);
+  try {
+    return await loading;
+  } finally {
+    if (primaryManifestTypesInFlight.get(key) === loading) primaryManifestTypesInFlight.delete(key);
+  }
+}
+
 /**
  * Resolve one of a record's indexes for reading.
  *
@@ -2067,7 +2159,8 @@ export interface ResolvedRecordIndex {
  * The types come from the state itself rather than from the package: a
  * manifest carries the collection type it describes, so a page read at an
  * older commit decodes under the type that state was written with — which is
- * the same reason a blob carries its own type section.
+ * the same reason a blob carries its own type section. Results are LRU-memoized
+ * per `(storage, repo, stateHash, indexName)` with in-flight deduplication.
  *
  * @param storage - Storage backend
  * @param repo - Repository identifier
@@ -2087,35 +2180,55 @@ export async function resolveRecordIndex(
 ): Promise<ResolvedRecordIndex | null> {
   void ws;
   void refPath;
-  const state = await readRecordState(storage, repo, stateHash);
-  const entry = state.indexes.get(indexName);
-  if (entry === undefined) return null;
+  const key = storageMemoKey(storage, repo, stateHash, indexName);
+  const cached = resolvedIndexes.get(key);
+  if (cached !== undefined) return cached;
+  const inflight = resolvedIndexesInFlight.get(key);
+  if (inflight !== undefined) return inflight;
 
-  const indexObj: RecordIndexObject = decodeRecordIndexObject(await storage.objects.read(repo, entry.index));
-  const primaryManifest = await readManifest(storage, repo, state.primary);
-  if (primaryManifest === null) return null;
-  // The manifest carries the collection's type as a homoiconic VALUE; the type
-  // constructors below build from EastTypes, so it is read back into one. A
-  // state written under an older declaration therefore decodes under the type
-  // it was written with, which is the same reason a blob carries its own type
-  // section.
-  const primaryType = fromEastTypeValue(primaryManifest.type);
-  if (primaryType.type !== 'Dict') return null;
-  const indexKeyType = fromEastTypeValue(indexObj.keyType);
-  const projectionType = fromEastTypeValue(indexObj.valueType);
-  // A summary's entry stands for every row of its key, so its `k` is Null
-  // (#1039): it names no row a read could join.
-  const summary = indexObj.form.type === 'summary';
-  const k = summary ? NullType : primaryType.key;
+  const loading = (async (): Promise<ResolvedRecordIndex | null> => {
+    const state = await readRecordState(storage, repo, stateHash);
+    const entry = state.indexes.get(indexName);
+    if (entry === undefined) return null;
 
-  return {
-    manifest: entry.manifest,
-    collectionType: toEastTypeValue(indexCollectionType(k, indexKeyType, projectionType)),
-    primary: state.primary,
-    primaryType: primaryManifest.type as EastTypeValue,
-    windowType: toEastTypeValue(indexWindowType(k, indexKeyType, projectionType, primaryType.value)),
-    summary,
-  };
+    const [indexBytes, primaryTypeValue] = await Promise.all([
+      storage.objects.read(repo, entry.index),
+      cachedPrimaryManifestType(storage, repo, state.primary),
+    ]);
+    if (primaryTypeValue === null) return null;
+    const indexObj: RecordIndexObject = decodeRecordIndexObject(indexBytes);
+    // The manifest carries the collection's type as a homoiconic VALUE; the type
+    // constructors below build from EastTypes, so it is read back into one. A
+    // state written under an older declaration therefore decodes under the type
+    // it was written with, which is the same reason a blob carries its own type
+    // section.
+    const primaryType = fromEastTypeValue(primaryTypeValue);
+    if (primaryType.type !== 'Dict') return null;
+    const indexKeyType = fromEastTypeValue(indexObj.keyType);
+    const projectionType = fromEastTypeValue(indexObj.valueType);
+    // A summary's entry stands for every row of its key, so its `k` is Null
+    // (#1039): it names no row a read could join.
+    const summary = indexObj.form.type === 'summary';
+    const k = summary ? NullType : primaryType.key;
+
+    const resolved: ResolvedRecordIndex = {
+      manifest: entry.manifest,
+      collectionType: toEastTypeValue(indexCollectionType(k, indexKeyType, projectionType)),
+      primary: state.primary,
+      primaryType: primaryTypeValue,
+      windowType: toEastTypeValue(indexWindowType(k, indexKeyType, projectionType, primaryType.value)),
+      summary,
+    };
+    resolvedIndexes.set(key, resolved);
+    return resolved;
+  })();
+
+  resolvedIndexesInFlight.set(key, loading);
+  try {
+    return await loading;
+  } finally {
+    if (resolvedIndexesInFlight.get(key) === loading) resolvedIndexesInFlight.delete(key);
+  }
 }
 
 /**
@@ -2439,6 +2552,10 @@ export async function recordSystemCommit(
     // applied, as a mint counts it
     const chain = resolved.migrations.map((step) => step.name);
 
+    // Cache reconciled indexes for a fixed target state across CAS retries so
+    // contending commits never re-run expensive index builds for the same state.
+    let reconciled: { state: string; primary: string; indexes: Map<string, { manifest: string; index: string }> } | undefined;
+
     const deadline = Date.now() + (opts.maxRetryMs ?? DEFAULT_MAX_RETRY_MS);
     for (let attempt = 1; ; attempt++) {
       const existing = await storage.datasets.readVersioned(repo, ws, resolved.refPath);
@@ -2460,24 +2577,27 @@ export async function recordSystemCommit(
         : await systemCommitState(storage, repo, recordName, head, current.versions, opts.target);
       if ('refusal' in target) return { kind: 'invalid', message: target.refusal };
 
-      const state = await readRecordState(storage, repo, target.state);
-      const refusal = await stateRefusal(storage, repo, recordName, target.state, state.primary, resolved.type);
-      if (refusal !== null) return { kind: 'invalid', message: refusal };
+      if (reconciled?.state !== target.state) {
+        const state = await readRecordState(storage, repo, target.state);
+        const refusal = await stateRefusal(storage, repo, recordName, target.state, state.primary, resolved.type);
+        if (refusal !== null) return { kind: 'invalid', message: refusal };
 
-      const build = new Map<string, string>();
-      for (const [name, indexHash] of resolved.indexes) {
-        if (state.indexes.get(name)?.index !== indexHash) build.set(name, indexHash);
+        const build = new Map<string, string>();
+        for (const [name, indexHash] of resolved.indexes) {
+          if (state.indexes.get(name)?.index !== indexHash) build.set(name, indexHash);
+        }
+        const outcome = build.size === 0
+          ? { built: new Map<string, { manifest: string; index: string }>() }
+          : await buildRecordIndexes(storage, runner, repo, build, state.primary, {
+            ...(opts.signal !== undefined && { signal: opts.signal }),
+          });
+        if ('failure' in outcome) return outcome.failure;
+        const indexes = new Map<string, { manifest: string; index: string }>();
+        for (const name of resolved.indexes.keys()) indexes.set(name, outcome.built.get(name) ?? state.indexes.get(name)!);
+        reconciled = { state: target.state, primary: state.primary, indexes };
       }
-      const outcome = build.size === 0
-        ? { built: new Map<string, { manifest: string; index: string }>() }
-        : await buildRecordIndexes(storage, runner, repo, build, state.primary, {
-          ...(opts.signal !== undefined && { signal: opts.signal }),
-        });
-      if ('failure' in outcome) return outcome.failure;
-      const indexes = new Map<string, { manifest: string; index: string }>();
-      for (const name of resolved.indexes.keys()) indexes.set(name, outcome.built.get(name) ?? state.indexes.get(name)!);
       const at = new Date();
-      const { stateHash, commitHash } = await storeCommit(storage, repo, { primary: state.primary, indexes }, {
+      const { stateHash, commitHash } = await storeCommit(storage, repo, { primary: reconciled.primary, indexes: reconciled.indexes }, {
         parent: head !== undefined ? some(head) : none,
         mutation: opts.name,
         actor: opts.actor,
@@ -2734,14 +2854,58 @@ export interface RecordHistoryEntry {
   args?: RecordCommitArgs;
 }
 
+/** Bounded LRU memo of decoded immutable RecordCommit objects by (backend, repo,
+ *  hash), keeping paginated history reads fast without unbounded memory growth. */
+const RECORD_COMMITS_KEPT = 2048;
+const recordCommits = hashMemo<RecordCommit>(RECORD_COMMITS_KEPT);
+
+/** Lightweight hash-only parent link LRU (`hash -> parentHash | null`) sized
+ *  strictly above {@link MAX_HISTORY_CURSOR_VERIFY_STEPS} so long cursor
+ *  ownership walks never thrash the commit cache or re-read storage. */
+const COMMIT_PARENTS_KEPT = 65_536;
+const commitParents = hashMemo<string | null>(COMMIT_PARENTS_KEPT);
+
+/** Maximum commits walked from head when verifying a caller-supplied `from`
+ *  cursor (strictly below {@link COMMIT_PARENTS_KEPT} to prevent LRU thrashing). */
+const MAX_HISTORY_CURSOR_VERIFY_STEPS = 50_000;
+
+async function readCommitCached(storage: StorageBackend, repo: string, hash: string): Promise<RecordCommit | null> {
+  if (!isObjectHash(hash)) return null;
+  const key = storageMemoKey(storage, repo, hash);
+  const cached = recordCommits.get(key);
+  if (cached !== undefined) return cached;
+  try {
+    const commit = decodeRecordCommit(await storage.objects.read(repo, hash));
+    recordCommits.set(key, commit);
+    commitParents.set(key, commit.parent.type === 'some' ? commit.parent.value : null);
+    return commit;
+  } catch {
+    return null;
+  }
+}
+
+/** Reads a commit's parent link (`string | null`) from the lightweight parent
+ *  LRU, falling back to `readCommitCached` on a miss; returns `undefined` when
+ *  `hash` is missing or does not decode as a `RecordCommit`. */
+async function readCommitParentCached(storage: StorageBackend, repo: string, hash: string): Promise<string | null | undefined> {
+  if (!isObjectHash(hash)) return undefined;
+  const key = storageMemoKey(storage, repo, hash);
+  const cachedParent = commitParents.get(key);
+  if (cachedParent !== undefined) return cachedParent;
+  const commit = await readCommitCached(storage, repo, hash);
+  if (commit === null) return undefined;
+  return commit.parent.type === 'some' ? commit.parent.value : null;
+}
+
 /**
  * Walk a record's commit chain newest-first.
  *
  * @param opts.limit - Maximum commits to return (default: the whole chain)
- * @param opts.from - Commit hash to start the walk at (a cursor for paging,
- *   trusted to be a hash this endpoint previously returned for this record);
- *   defaults to the record's head commit. A missing/undecodable cursor (or a
- *   corrupt link mid-walk) terminates the walk rather than throwing.
+ * @param opts.from - Commit hash to start the walk at (a cursor for paging);
+ *   defaults to the record's head commit. Verified reachable from this record's
+ *   current head commit so a caller cannot read commits belonging to another
+ *   workspace or record. A missing/undecodable/foreign cursor (or a corrupt
+ *   link mid-walk) terminates the walk rather than throwing.
  * @param opts.args - Preview each commit's arguments
  *   ({@link recordCommitArgs}), reading at most {@link OBJECT_CONCURRENCY} of
  *   them at once
@@ -2759,20 +2923,46 @@ export async function recordHistory(
   const ref = await storage.datasets.read(repo, ws, resolved.refPath);
   if (!ref || ref.type !== 'value') return [];
 
+  const head = ref.value.versions.get(resolved.selfKeypath);
+  if (head === undefined) return [];
+
+  let next: string | undefined = head;
+  if (opts.from !== undefined) {
+    if (!isObjectHash(opts.from)) return [];
+    if (opts.from !== head) {
+      // Pre-check that `opts.from` is at least a real commit object before walking
+      // from `head`, so bogus 64-hex hashes fail in O(1) instead of scanning the chain.
+      if ((await readCommitParentCached(storage, repo, opts.from)) === undefined) return [];
+      // Verify `opts.from` lies on this record's own commit chain from `head`,
+      // preventing cross-workspace / cross-record commit & argument leaks.
+      let cursor: string | null = head;
+      const walked = new Set<string>();
+      let owned = false;
+      for (let steps = 0; cursor !== null && steps < MAX_HISTORY_CURSOR_VERIFY_STEPS; steps++) {
+        if (cursor === opts.from) {
+          owned = true;
+          break;
+        }
+        if (walked.has(cursor)) break;
+        walked.add(cursor);
+        const parent = await readCommitParentCached(storage, repo, cursor);
+        if (parent === undefined) break;
+        cursor = parent;
+      }
+      if (!owned) return [];
+    }
+    next = opts.from;
+  }
+
   const entries: RecordHistoryEntry[] = [];
   const seen = new Set<string>();
-  let next = opts.from ?? ref.value.versions.get(resolved.selfKeypath);
   const limit = opts.limit ?? Infinity;
   while (next !== undefined && entries.length < limit) {
     // Bound the walk by distinct objects so a corrupted/cyclic parent can't hang.
     if (seen.has(next)) break;
     seen.add(next);
-    let commit: RecordCommit;
-    try {
-      commit = decodeRecordCommit(await storage.objects.read(repo, next));
-    } catch {
-      break; // missing object or non-commit cursor — end the walk gracefully
-    }
+    const commit = await readCommitCached(storage, repo, next);
+    if (commit === null) break; // missing object or non-commit cursor — end the walk gracefully
     entries.push({ hash: next, commit });
     next = commit.parent.type === 'some' ? commit.parent.value : undefined;
   }

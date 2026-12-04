@@ -152,17 +152,42 @@ export class PagedReads extends PagedChannels {
             this.touchWindow(key);
             // Any landed window teaches the revision's total — publish it on
             // the total's channel so a reader watching `total()` re-fires.
-            const totalKey = pagedTotalKey(workspace, path, revision, selector);
-            const totalEntry = this.channel(snapshot, totalKey);
-            const totalMoved = totalEntry.total !== page.totalElements;
-            if (totalMoved) {
-                totalEntry.total = page.totalElements;
-                totalEntry.status = "loaded";
-            }
+            const totalKey = this.publishTotal(workspace, path, snapshot, revision, selector, page.totalElements);
             // Its readers hear with the burst it lands in, once a frame (CL9).
-            this.notifyLanded(totalMoved ? [key, totalKey] : [key]);
+            this.notifyLanded(totalKey !== undefined ? [key, totalKey] : [key]);
         })();
         return entry;
+    }
+
+    /**
+     * Record a source's total elements learned from any landed read (window,
+     * runs, rows, or join), returning its total channel key when it moved so
+     * readers watching `total()` re-fire.
+     *
+     * @param workspace - The workspace
+     * @param path - The dataset's path
+     * @param snapshot - The dataset's snapshot
+     * @param revision - The pinned revision
+     * @param selector - The rows the total counts
+     * @param totalElements - The total reported by `X-Total-Elements`, if known
+     * @returns The total channel key if the total moved, else `undefined`
+     */
+    protected publishTotal(
+        workspace: string,
+        path: TreePath,
+        snapshot: Snapshot,
+        revision: string,
+        selector: PagedSelector,
+        totalElements: number | undefined,
+    ): string | undefined {
+        if (totalElements === undefined) return undefined;
+        const totalKey = pagedTotalKey(workspace, path, revision, selector);
+        const totalEntry = this.channel(snapshot, totalKey);
+        if (totalEntry.total === totalElements) return undefined;
+        totalEntry.total = totalElements;
+        totalEntry.status = "loaded";
+        delete totalEntry.error;
+        return totalKey;
     }
 
     /**
@@ -192,13 +217,11 @@ export class PagedReads extends PagedChannels {
             if (from === undefined) continue;
             const cut = cutWindow(sourceType, covering.window, from, limit);
             if (cut === undefined) return;
-            into.status = "loaded";
-            into.window = cut;
-            if (covering.total !== undefined) into.total = covering.total;
-            into.span = { family, offset, count: limit };
-            delete into.error;
-            delete into.failedAtMs;
-            delete into.permanent;
+            this.landFromCache(key, into, (e) => {
+                e.window = cut;
+                if (covering.total !== undefined) e.total = covering.total;
+                e.span = { family, offset, count: limit };
+            });
             // A one-row cut is kept apart from the windows it is cut from (#1596); one of more rows is a window of the cap's.
             if (limit === 1) this.keepCut(key);
             // The covering window was read, through its cut.

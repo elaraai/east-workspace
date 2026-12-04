@@ -28,7 +28,7 @@
 
 import {
   ArrayType, BooleanType, DictType, East, FunctionType, IntegerType, NullType, OptionType, PatchType, SetType, StructType,
-  VariantType, none, printType, some, variant, withLocationCapture,
+  VariantType, none, printType, some, variant,
   type EastIR, type EastType, type FunctionExpr, type Patches,
 } from '@elaraai/east';
 import {
@@ -41,7 +41,7 @@ import { emptiedRow } from './record-index.js';
 import { NestedPatchedType, NestedTouchedType } from './record-nested-programs.js';
 import { patchTypeOf } from './record-patches.js';
 import type { MigrationDef, MutationDef, RecordDef, RecordIndexDef } from './types.js';
-import { lazyBuilds } from './lazy-build.js';
+import { lazyBuilds, withoutLocation } from './lazy-build.js';
 
 /**
  * Builds a program's IR with no source location captured.
@@ -58,7 +58,7 @@ import { lazyBuilds } from './lazy-build.js';
  * @returns The program's IR bundle
  */
 function locationFree<I extends EastType[], O extends EastType>(build: () => FunctionExpr<I, O>): EastIR<I, O> {
-  return withLocationCapture(false, () => build().toIR());
+  return withoutLocation(() => build().toIR());
 }
 
 /**
@@ -146,7 +146,7 @@ function leanRowOf(rec: RecordDef): { toIR(): unknown } | undefined {
     const { keyType, valueType } = dictEntry(rec.type, `record '${rec.name}'`);
     // With no location captured, so its bytes are the declaration's alone, wherever it is first read.
     const emptied = fields.map((entries) => entries.field).sort();
-    lean = withLocationCapture(false, () => emptiedRow(keyType, valueType, emptied));
+    lean = withoutLocation(() => emptiedRow(keyType, valueType, emptied));
     ENTRIES_LEAN.set(rec, lean);
   }
   return lean;
@@ -455,6 +455,7 @@ export function dictPatchOps(types: DictWrite) {
       replace: ($, whole) => {
         $.if(verify.and(() => East.notEqual<EastType>(whole.before, state)), ($) => {
           $(emit(variant(DELTA_CONFLICT, 'the patch replaces a state the record no longer holds'), variant(DELTA_CONFLICT, null)));
+          $.return(ops);
         });
         $.for(state, ($, value, key) => {
           $.if(whole.after.has(key).not(), ($) => {
@@ -493,16 +494,27 @@ export function dictPatchOps(types: DictWrite) {
  */
 function rowChanges(types: DictWrite) {
   const { valueType, stateType, rows, opsType, changesType, emitType } = types;
-  return East.function([stateType, opsType, emitType], changesType, ($, state, ops, emit) => {
+  return East.function([stateType, opsType, emitType], OptionType(changesType), ($, state, ops, emit) => {
     const apply = $.const(rows.apply);
     const changes = $.let(new Map(), changesType);
+    const conflicted = $.let(false);
     $.for(ops, ($, op, key) => {
       const held = $.let(state.tryGet(key));
       const next = $.let(none, OptionType(valueType));
       const patched = $.let(none, OptionType(rows.patchType));
       $.match(op, {
         insert: ($, value) => {
-          $.assign(next, some(value));
+          $.match(held, {
+            some: ($) => {
+              $(emit(
+                variant(DELTA_CONFLICT, East.str`insert of ${East.print(key)}, which the record already holds`),
+                variant(DELTA_CONFLICT, null)));
+              $.assign(conflicted, true);
+            },
+            none: ($) => {
+              $.assign(next, some(value));
+            },
+          });
         },
         update: ($, patch) => {
           $.match(held, {
@@ -514,16 +526,44 @@ function rowChanges(types: DictWrite) {
                 $(emit(
                   variant(DELTA_CONFLICT, East.str`update of ${East.print(key)}, whose row no longer matches the patch`),
                   variant(DELTA_CONFLICT, null)));
+                $.assign(conflicted, true);
               });
             },
-            none: () => {},
+            none: ($) => {
+              $(emit(
+                variant(DELTA_CONFLICT, East.str`update of ${East.print(key)}, which the record does not hold`),
+                variant(DELTA_CONFLICT, null)));
+              $.assign(conflicted, true);
+            },
           });
         },
-        delete: () => {},
+        delete: ($, expected) => {
+          $.match(held, {
+            some: ($, value) => {
+              $.if(East.notEqual<EastType>(value, expected), ($) => {
+                $(emit(
+                  variant(DELTA_CONFLICT, East.str`delete of ${East.print(key)}, whose row no longer matches the patch`),
+                  variant(DELTA_CONFLICT, null)));
+                $.assign(conflicted, true);
+              });
+            },
+            none: ($) => {
+              $(emit(
+                variant(DELTA_CONFLICT, East.str`delete of ${East.print(key)}, which the record does not hold`),
+                variant(DELTA_CONFLICT, null)));
+              $.assign(conflicted, true);
+            },
+          });
+        },
+      });
+      // Stop immediately once a conflict is emitted so neither primary ops nor
+      // dead index maintenance run on stale rows.
+      $.if(conflicted, ($) => {
+        $.return(none);
       });
       $(changes.insert(key, { held, next, patch: patched }));
     });
-    return changes;
+    return some(changes);
   });
 }
 
@@ -541,8 +581,9 @@ function rowChanges(types: DictWrite) {
  * and gave, summed, and none where they cancel (#1039). A nested series index
  * is maintained by the row's patch where one is given and says what it touched
  * (#1434), and by the two rows whole otherwise, and its span the same way
- * (#1739); an entries index compares the two rows' entries key by key (#1521);
- * every other index compares the rows' entries whole.
+ * (#1739); an entries index extracts only the keys its row patch names
+ * (#1521) and falls back to the two rows whole on replace; every other index
+ * compares the rows' entries whole.
  *
  * A write's program runs it on each row the write touches, and a binding
  * carries it, so a page previews a drafted row's Save with the function the
@@ -563,10 +604,85 @@ export function indexMaintenance(rec: RecordDef, index: RecordIndexDef): IndexMa
 /** An index's maintenance for one row ({@link indexMaintenance}): `(K, Option<V>, Option<V>, Option<RowPatch>) → Dict<EntryKey, Op>`. */
 export type IndexMaintenance = FunctionExpr<[EastType, EastType, EastType, EastType], EastType>;
 
+/**
+ * Patch-driven extraction for an `index.entries` field (#1521): reads only the
+ * keys named by the row patch instead of diffing the whole Dict on every edit.
+ * Unrelated scalar-field edits return empty `{ before, after }` in O(1).
+ */
+function entriesByPatch(
+  keyType: EastType, valueType: EastType, field: string, indexKeyType: EastType, indexValueType: EastType,
+): IndexFunction {
+  const entriesType = DictType(indexKeyType, indexValueType);
+  const patchedType = NestedPatchedType(entriesType);
+  return withoutLocation(() => {
+    if (valueType.type === 'Recursive') {
+      const rowPatchType = VariantType({ unchanged: NullType, replace: StructType({ before: valueType, after: valueType }) });
+      if (!sameEastType(rowPatchType, patchTypeOf(valueType))) {
+        throw new Error(`an entries index's patch of ${printType(valueType)} is not East's ${printType(patchTypeOf(valueType))}`);
+      }
+      return East.function([keyType, valueType, valueType, rowPatchType], patchedType, ($, _key, _held, _next, patch) => {
+        $.match(patch, {
+          unchanged: ($) => {
+            $.return(variant('changed', { before: new Map(), after: new Map() }));
+          },
+          replace: () => {},
+        });
+        return variant('whole', null);
+      });
+    }
+    if (valueType.type !== 'Struct') {
+      throw new Error(`an entries index's row is a Struct, not ${printType(valueType)}`);
+    }
+    const patchesType = StructType(Object.entries(valueType.fields).map(([name, type]) => [name, patchTypeOf(type)] as const));
+    const rowPatchType = VariantType({ unchanged: NullType, replace: StructType({ before: valueType, after: valueType }), patch: patchesType });
+    if (!sameEastType(rowPatchType, patchTypeOf(valueType))) {
+      throw new Error(`an entries index's patch of ${printType(valueType)} is not East's ${printType(patchTypeOf(valueType))}`);
+    }
+    const fieldPatchType = VariantType({
+      unchanged: NullType,
+      replace: StructType({ before: entriesType, after: entriesType }),
+      patch: DictType(indexKeyType, VariantType({ insert: indexValueType, delete: indexValueType, update: patchTypeOf(indexValueType) })),
+    });
+    if (!sameEastType(fieldPatchType, patchTypeOf(entriesType))) {
+      throw new Error(`an entries index's field patch of ${printType(entriesType)} is not East's ${printType(patchTypeOf(entriesType))}`);
+    }
+    return East.function([keyType, valueType, valueType, rowPatchType], patchedType, ($, _key, held, next, patch) => {
+      $.match(patch, {
+        unchanged: ($) => {
+          $.return(variant('changed', { before: new Map(), after: new Map() }));
+        },
+        replace: () => {},
+        patch: ($, fields) => {
+          const fieldPatch = $.let(East.field(fields, field, fieldPatchType));
+          $.match(fieldPatch, {
+            unchanged: ($) => {
+              $.return(variant('changed', { before: new Map(), after: new Map() }));
+            },
+            replace: () => {},
+            patch: ($, ops) => {
+              const heldDict = $.let(East.field(held, field, entriesType));
+              const nextDict = $.let(East.field(next, field, entriesType));
+              $.return(variant('changed', {
+                before: ops.filterMap((_$, _op, ik) => heldDict.tryGet(ik)),
+                after: ops.filterMap((_$, _op, ik) => nextDict.tryGet(ik)),
+              }));
+            },
+          });
+        },
+      });
+      return variant('whole', null);
+    });
+  });
+}
+
 /** {@link indexMaintenance} for an index of entries — a nested series index, an entries index or any other but a summary — at a Dict record's types. */
 function entriesMaintenance(index: RecordIndexDef, keyType: EastType, valueType: EastType, rowPatchType: EastType) {
   if (index.nested !== undefined) return rowEntriesMaintenance(index, index.nested.byPatch, keyType, valueType, rowPatchType);
-  if (index.entries !== undefined) return rowEntriesMaintenance(index, undefined, keyType, valueType, rowPatchType);
+  if (index.entries !== undefined) {
+    return rowEntriesMaintenance(
+      index, entriesByPatch(keyType, valueType, index.entries.field, index.keyType, index.valueType), keyType, valueType, rowPatchType,
+    );
+  }
   return entryMaintenance(index, keyType, valueType, rowPatchType);
 }
 
@@ -607,6 +723,21 @@ function entryMaintenance(index: RecordIndexDef, keyType: EastType, valueType: E
     });
     return { keys: new Set([]), value: none };
   });
+  if (index.valueType.type === 'Null') {
+    return East.function([keyType, OptionType(valueType), OptionType(valueType), OptionType(rowPatchType)], opsType, ($, key, held, next, _patch) => {
+      const entries = $.const(entriesOf);
+      const ops = $.let(new Map(), opsType);
+      const before = $.let(entries(key, held));
+      const after = $.let(entries(key, next));
+      $.for(before.keys.difference(after.keys), ($, ik) => {
+        $(ops.insert({ ik, k: key }, variant('delete', before.value.unwrap())));
+      });
+      $.for(after.keys.difference(before.keys), ($, ik) => {
+        $(ops.insert({ ik, k: key }, variant('insert', after.value.unwrap())));
+      });
+      return ops;
+    });
+  }
   return East.function([keyType, OptionType(valueType), OptionType(valueType), OptionType(rowPatchType)], opsType, ($, key, held, next, _patch) => {
     const entries = $.const(entriesOf);
     const diff = $.const(projected.diff);
@@ -619,11 +750,15 @@ function entryMaintenance(index: RecordIndexDef, keyType: EastType, valueType: E
     $.for(after.keys.difference(before.keys), ($, ik) => {
       $(ops.insert({ ik, k: key }, variant('insert', after.value.unwrap())));
     });
-    $.for(before.keys.intersection(after.keys), ($, ik) => {
+    const retained = $.let(before.keys.intersection(after.keys));
+    $.if(retained.size().greater(0n), ($) => {
       const was = $.let(before.value.unwrap());
       const is = $.let(after.value.unwrap());
       $.if(East.notEqual<EastType>(was, is), ($) => {
-        $(ops.insert({ ik, k: key }, variant('update', diff(was, is))));
+        const patch = $.let(diff(was, is));
+        $.for(retained, ($, ik) => {
+          $(ops.insert({ ik, k: key }, variant('update', patch)));
+        });
       });
     });
     return ops;
@@ -634,13 +769,12 @@ function entryMaintenance(index: RecordIndexDef, keyType: EastType, valueType: E
  * The maintenance for one row ({@link indexMaintenance}) of an index whose row
  * gives its entries with their values — a nested series index's (#1434) or an
  * entries index's (#1521): its entries before and after compared by key — one
- * gone a delete, one come an insert, one whose value changed an update. A
- * nested series index's by the row's patch where one is given (`byPatchFn`):
- * only the entries of what it touched, before and after, are compared —
- * unless a replace on the way leaves the row to be compared whole, as a row
- * inserted or deleted is. Both give the same ops. An entries index's are the
- * two rows' whole. The entries are filed under the row's own key, so no two
- * rows share one.
+ * gone a delete, one come an insert, one whose value changed an update. Both
+ * kinds read the row's patch where one is given (`byPatchFn`) so only the
+ * entries it touched, before and after, are compared — unless a replace on the
+ * way leaves the row to be compared whole, as a row inserted or deleted is.
+ * Both give the same ops. The entries are filed under the row's own key, so no
+ * two rows share one.
  */
 function rowEntriesMaintenance(
   index: RecordIndexDef, byPatchFn: IndexFunction | undefined, keyType: EastType, valueType: EastType, rowPatchType: EastType,
@@ -882,9 +1016,15 @@ function dictApply(indexes: readonly RecordIndexDef[], types: DictWrite) {
     const own = $.const(primary);
     const rows = $.const(touched);
     const indexed = $.const(maintain);
-    $(own(ops, emit));
-    const changes = $.let(rows(state, ops, emit));
-    $(indexed(changes, emit));
+    // Validate row changes before emitting primary ops or running index
+    // maintenance so any stale-patch conflict emits only DELTA_CONFLICT.
+    $.match(rows(state, ops, emit), {
+      none: () => {},
+      some: ($, changes) => {
+        $(own(ops, emit));
+        $(indexed(changes, emit));
+      },
+    });
   });
 }
 
@@ -945,6 +1085,7 @@ function editOps(fn: IndexFunction, argTypes: readonly EastType[], types: DictWr
               $(emit(
                 variant(DELTA_CONFLICT, East.str`delete of ${East.print(key)}, which the record does not hold`),
                 variant(DELTA_CONFLICT, null)));
+              $.return(East.value(new Map(), opsType));
             },
           });
         },
@@ -957,6 +1098,7 @@ function editOps(fn: IndexFunction, argTypes: readonly EastType[], types: DictWr
               $(emit(
                 variant(DELTA_CONFLICT, East.str`update of ${East.print(key)}, which the record does not hold`),
                 variant(DELTA_CONFLICT, null)));
+              $.return(East.value(new Map(), opsType));
             },
           });
         },
@@ -1046,6 +1188,7 @@ function setPatchOps(keyType: EastType, emitType: DictWrite['emitType']) {
       replace: ($, whole) => {
         $.if(verify.and(() => East.notEqual<EastType>(whole.before, state)), ($) => {
           $(emit(variant(DELTA_CONFLICT, 'the patch replaces a state the record no longer holds'), variant(DELTA_CONFLICT, null)));
+          $.return(ops);
         });
         $.for(state, ($, key) => {
           $.if(whole.after.has(key).not(), ($) => {
@@ -1223,6 +1366,10 @@ function writeProgram(rec: RecordDef, mut: MutationDef): FunctionExpr<EastType[]
 
 // ── The functions, each built the first time it is read ──────────────────────
 
+/** Largest and smallest signed 64-bit East Integers. */
+const INTEGER_MAX = (1n << 63n) - 1n;
+const INTEGER_MIN = -(1n << 63n);
+
 /**
  * A summary's write's East functions, each built the first time it is read,
  * with no location captured ({@link lazyBuilds}, #1466): importing the SDK
@@ -1234,9 +1381,21 @@ export const PROGRAM_FNS = lazyBuilds({
     return East.function([RecordSummaryTotalsType, IntegerType], RecordSummaryTotalsType, (_$, totals, sign) =>
       ({ count: totals.count.multiply(sign), ms: totals.ms.multiply(sign) }));
   },
-  /** `(a, b) → a + b`: two changes to one key's totals. */
+  /** `(a, b) → a + b`: two signed changes to one key's totals, guarded against 64-bit Integer wraparound. */
   get addedTotals() {
-    return East.function([RecordSummaryTotalsType, RecordSummaryTotalsType], RecordSummaryTotalsType, (_$, a, b) =>
-      ({ count: a.count.add(b.count), ms: a.ms.add(b.ms) }));
+    return East.function([RecordSummaryTotalsType, RecordSummaryTotalsType], RecordSummaryTotalsType, ($, a, b) => {
+      const max = $.const(INTEGER_MAX);
+      const min = $.const(INTEGER_MIN);
+      $.if(
+        b.count.greater(0n).and(() => a.count.greater(max.subtract(b.count)))
+          .or(() => b.count.less(0n).and(() => a.count.less(min.subtract(b.count))))
+          .or(() => b.ms.greater(0n).and(() => a.ms.greater(max.subtract(b.ms))))
+          .or(() => b.ms.less(0n).and(() => a.ms.less(min.subtract(b.ms)))),
+        ($) => {
+          $.error('summary totals delta overflows 64-bit Integer');
+        },
+      );
+      return { count: a.count.add(b.count), ms: a.ms.add(b.ms) };
+    });
   },
 });

@@ -23,7 +23,7 @@
  * @packageDocumentation
  */
 
-import { encodeBeast2For, parseFor, segmentKeyTypeOf, type EastTypeValue } from '@elaraai/east';
+import { encodeBeast2For, segmentKeyTypeOf, type EastTypeValue } from '@elaraai/east';
 import {
   BEAST2_CONTENT_TYPE, DatasetPlaceAnswerType, DatasetWithinAnswerType, treePathToRefPath, type TreePath,
 } from '@elaraai/e3-types';
@@ -31,9 +31,9 @@ import type { DatasetSegments, StorageBackend } from '@elaraai/e3-core/portable'
 import { sendJsonError } from '../errors.js';
 import { DATASET_BATCH_MAX, runsRefusal, type DatasetBatchLimits } from './dataset-batches.js';
 import {
-  PAGE_BYTE_BUDGET_DEFAULT, PAGE_MAX_LIMIT, cachedSegments, corruptRefusal, elementsOf, indexOf, pageError, readDataset, type RowSpan,
+  PAGE_BYTE_BUDGET_DEFAULT, PAGE_MAX_LIMIT, cachedSegments, corruptRefusal, indexOf, keysOf, pageError, readDataset, type RowSpan,
 } from './dataset-reads.js';
-import { comparators, DeadlinePassedError } from './segments.js';
+import { comparators, DeadlinePassedError, parsers, SegmentCorruptError, segmentForKey } from './segments.js';
 
 const encodePlacement = encodeBeast2For(DatasetPlaceAnswerType);
 const encodeWithin = encodeBeast2For(DatasetWithinAnswerType);
@@ -117,9 +117,10 @@ export async function placeDatasetRuns(
     if (!Number.isSafeInteger(offset) || offset < 0) return pageError('bad_request', `offset ${offset} is not a row at least 0`);
     if (!Number.isSafeInteger(limit) || limit < 0) return pageError('bad_request', `limit ${limit} is not a count at least 0`);
     const opened = await openIndexed(storage, repoPath, workspace, treePath, request.index, request.hash, 'a placement of runs',
-      'to place in a record segment');
+      'to place in a record segment', true);
     if (opened instanceof Response) return opened;
-    const { hash, index, primary } = opened;
+    const { hash, index } = opened;
+    const primary = opened.primary!;
     const refused = runsRefusal(request.runs, index.elementCount);
     if (refused !== undefined) return pageError('bad_request', refused);
     const entries = request.runs.reduce((sum, [, count]) => sum + count, 0);
@@ -134,25 +135,32 @@ export async function placeDatasetRuns(
     let segments: DatasetPlacedSegment[];
     let placed: number;
     try {
-      const pairs = await elementsOf(storage, repoPath, index, windowSpans(request.runs, offset, wanted), limits.deadline) as
-        [{ k: unknown }, unknown][];
-      // A window is placed whole: a caller sizes its next windows by `placed`.
-      if (pairs.length < wanted) {
-        throw new DeadlinePassedError(`the deadline passed with ${wanted - pairs.length} of the window's ${wanted} entries unread`);
+      if (wanted === 0) {
+        segments = [];
+        placed = 0;
+      } else {
+        const entryKeys = await keysOf(storage, repoPath, index, windowSpans(request.runs, offset, wanted), limits.deadline) as
+          { k: unknown }[];
+        // A window is placed whole: a caller sizes its next windows by `placed`.
+        if (entryKeys.length < wanted) {
+          throw new DeadlinePassedError(`the deadline passed with ${wanted - entryKeys.length} of the window's ${wanted} entries unread`);
+        }
+        placed = entryKeys.length;
+        if (placed > 0 && primary.segmentCount === 0) {
+          throw new SegmentCorruptError('beast2 v5: record primary has no segments for non-empty index');
+        }
+        const held = new Map<number, number>();
+        for (const entry of entryKeys) {
+          const segment = segmentForKey(primary, entry.k);
+          held.set(segment, (held.get(segment) ?? 0) + 1);
+        }
+        segments = [...held].sort((a, b) => a[0] - b[0]).map(([segment, rows]) => ({
+          segment,
+          offset: segment === 0 ? 0 : primary.cumulative[segment - 1]!,
+          count: primary.counts[segment]!,
+          rows,
+        }));
       }
-      placed = pairs.length;
-      const owner = await segmentOfKey(primary);
-      const held = new Map<number, number>();
-      for (const [entry] of pairs) {
-        const segment = owner(entry.k);
-        held.set(segment, (held.get(segment) ?? 0) + 1);
-      }
-      segments = [...held].sort((a, b) => a[0] - b[0]).map(([segment, rows]) => ({
-        segment,
-        offset: segment === 0 ? 0 : primary.cumulative[segment - 1]!,
-        count: primary.counts[segment]!,
-        rows,
-      }));
     } catch (err) {
       return corruptRefusal(err, 'dataset_not_canonical');
     }
@@ -238,12 +246,12 @@ export async function withinDatasetRuns(
       return pageError('bad_request', `A membership read takes at most ${DATASET_BATCH_MAX} keys; this one has ${request.keys.length}`);
     }
     const opened = await openIndexed(storage, repoPath, workspace, treePath, request.index, request.hash, 'a membership read',
-      'to answer whether a narrowing holds it');
+      'to answer whether a narrowing holds it', false);
     if (opened instanceof Response) return opened;
     const { hash, index, entryKeyType } = opened;
     const refused = runsRefusal(request.runs, index.elementCount);
     if (refused !== undefined) return pageError('bad_request', refused);
-    const parse = parseFor(entryKeyType);
+    const parse = parsers(entryKeyType);
     const keys: unknown[] = [];
     for (const [i, literal] of request.keys.entries()) {
       const parsed = parse(literal);
@@ -253,33 +261,37 @@ export async function withinDatasetRuns(
 
     let within: boolean[];
     try {
-      // Each run's first and last entries, every segment they lie in read once.
-      const spans: RowSpan[] = request.runs.flatMap(([row, count]) =>
-        count === 1 ? [{ from: row, to: row + 1 }] : [{ from: row, to: row + 1 }, { from: row + count - 1, to: row + count }]);
-      const bounds = (await elementsOf(storage, repoPath, index, spans, limits.deadline) as [unknown, unknown][]).map(([key]) => key);
-      if (bounds.length < spans.length) {
-        throw new DeadlinePassedError(`the deadline passed with ${spans.length - bounds.length} of the runs' ${spans.length} bounds unread`);
-      }
-      const firsts: unknown[] = [];
-      const lasts: unknown[] = [];
-      let at = 0;
-      for (const [, count] of request.runs) {
-        firsts.push(bounds[at]);
-        lasts.push(bounds[count === 1 ? at : at + 1]);
-        at += count === 1 ? 1 : 2;
-      }
-      const cmp = comparators(entryKeyType);
-      within = keys.map((key) => {
-        // The last run starting at or before the key, then whether it reaches it.
-        let lo = 0;
-        let hi = firsts.length;
-        while (lo < hi) {
-          const mid = (lo + hi) >> 1;
-          if (cmp(firsts[mid], key) <= 0) lo = mid + 1;
-          else hi = mid;
+      if (keys.length === 0 || request.runs.length === 0) {
+        within = keys.map(() => false);
+      } else {
+        // Each run's first and last entries, every segment they lie in read once (keys only, never covering projections).
+        const spans: RowSpan[] = request.runs.flatMap(([row, count]) =>
+          count === 1 ? [{ from: row, to: row + 1 }] : [{ from: row, to: row + 1 }, { from: row + count - 1, to: row + count }]);
+        const bounds = await keysOf(storage, repoPath, index, spans, limits.deadline);
+        if (bounds.length < spans.length) {
+          throw new DeadlinePassedError(`the deadline passed with ${spans.length - bounds.length} of the runs' ${spans.length} bounds unread`);
         }
-        return lo > 0 && cmp(key, lasts[lo - 1]) <= 0;
-      });
+        const firsts: unknown[] = [];
+        const lasts: unknown[] = [];
+        let at = 0;
+        for (const [, count] of request.runs) {
+          firsts.push(bounds[at]);
+          lasts.push(bounds[count === 1 ? at : at + 1]);
+          at += count === 1 ? 1 : 2;
+        }
+        const cmp = comparators(entryKeyType);
+        within = keys.map((key) => {
+          // The last run starting at or before the key, then whether it reaches it.
+          let lo = 0;
+          let hi = firsts.length;
+          while (lo < hi) {
+            const mid = (lo + hi) >> 1;
+            if (cmp(firsts[mid], key) <= 0) lo = mid + 1;
+            else hi = mid;
+          }
+          return lo > 0 && cmp(key, lasts[lo - 1]) <= 0;
+        });
+      }
     } catch (err) {
       return corruptRefusal(err, 'dataset_not_canonical');
     }
@@ -304,17 +316,18 @@ interface Indexed {
   hash: string;
   /** The index's collection, `Dict<{ik, k}, P>`. */
   index: DatasetSegments;
-  /** The record's own collection, its primary. */
-  primary: DatasetSegments;
+  /** The record's own collection, its primary — opened only when needed (placement). */
+  primary: DatasetSegments | undefined;
   /** The index's entry key type, `{ik, k}`. */
   entryKeyType: EastTypeValue;
 }
 
 /**
- * The record, the index and its primary a read names, opened; or the refusal
- * of a pin, a path or an index — a summary's among them (#1039): its entries
- * stand for every row of their key and name none, so neither read has a row to
- * place or to answer of, and it is refused 400 as a joined read of one is.
+ * The record, the index and (when requested) its primary a read names, opened;
+ * or the refusal of a pin, a path or an index — a summary's among them (#1039):
+ * its entries stand for every row of their key and name none, so neither read
+ * has a row to place or to answer of, and it is refused 400 as a joined read
+ * of one is.
  *
  * @param storage - Storage backend
  * @param repoPath - Repository identifier
@@ -324,11 +337,12 @@ interface Indexed {
  * @param hash - The record's content hash the read is pinned to
  * @param what - How the refusal of an empty path names the read
  * @param unnamed - What the read needs of the row an entry names, as a summary's refusal says it
+ * @param needPrimary - Whether to open the record's primary collection (false for `within`)
  * @returns The opened index, or the refusal
  */
 async function openIndexed(
   storage: StorageBackend, repoPath: string, workspace: string, treePath: TreePath, name: string, hash: string, what: string,
-  unnamed: string,
+  unnamed: string, needPrimary: boolean,
 ): Promise<Indexed | Response> {
   const dataset = await readDataset(storage, repoPath, workspace, treePath, hash, what);
   if (dataset instanceof Response) return dataset;
@@ -338,8 +352,12 @@ async function openIndexed(
     const refPath = treePathToRefPath(treePath);
     return pageError('bad_request', `index '${name}' of '${refPath}' is a summary: each entry stands for every row of its key and names none ${unnamed}`);
   }
-  const index = await cachedSegments(storage, repoPath, resolved.manifest, (await storage.objects.stat(repoPath, resolved.manifest)).size);
-  const primary = await cachedSegments(storage, repoPath, resolved.primary, (await storage.objects.stat(repoPath, resolved.primary)).size);
+  const [index, primary] = needPrimary
+    ? await Promise.all([
+      cachedSegments(storage, repoPath, resolved.manifest),
+      cachedSegments(storage, repoPath, resolved.primary),
+    ])
+    : [await cachedSegments(storage, repoPath, resolved.manifest), undefined];
   const entryKeyType = segmentKeyTypeOf(resolved.collectionType)!;
   return { hash: dataset.hash, index, primary, entryKeyType };
 }
@@ -361,24 +379,4 @@ function windowSpans(runs: readonly (readonly [number, number])[], offset: numbe
     skip = 0;
   }
   return spans;
-}
-
-/**
- * The segment of a record that holds each key: a bisect of the record's fences,
- * which its manifest carries, so nothing is read. The greatest segment whose
- * fence is at most the key; segments are disjoint ascending ranges.
- */
-async function segmentOfKey(primary: DatasetSegments): Promise<(key: unknown) => number> {
-  const cmp = comparators(segmentKeyTypeOf(primary.typeValue)!);
-  const fences = await Promise.all(Array.from({ length: primary.segmentCount }, (_, i) => primary.fence(i)));
-  return (key) => {
-    let lo = 0;
-    let hi = fences.length - 1;
-    while (lo < hi) {
-      const mid = (lo + hi + 1) >> 1;
-      if (cmp(fences[mid], key) <= 0) lo = mid;
-      else hi = mid - 1;
-    }
-    return lo;
-  };
 }

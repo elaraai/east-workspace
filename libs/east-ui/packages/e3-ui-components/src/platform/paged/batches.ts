@@ -108,7 +108,7 @@ export class PagedBatches extends PagedReads {
         this.track(batchKey);
         const batch = this.channel(snapshot, batchKey);
         if (batch.status === "loaded" && batch.ranges !== undefined) {
-            this.touchWindow(batchKey);
+            this.touchSeekBatch(batchKey);
             return some(batch.ranges);
         }
         const family = pagedWindowFamily(workspace, path, revision, selector);
@@ -116,12 +116,9 @@ export class PagedBatches extends PagedReads {
         // What a part of a launch before answered is held on the batch's channel, whatever the revision holds apart.
         const known = keys.map((key, i) => batch.partial?.[i] ?? this.landedSearch(snapshot, key));
         if (known.every((range): range is DatasetFindResult => range !== undefined)) {
-            // Every search is held already: the answer is what is held, kept on the batch's channel for its reader.
-            batch.status = "loaded";
-            batch.ranges = known;
-            delete batch.partial;
-            delete batch.error;
-            this.touchWindow(batchKey);
+            // Every search is held already: abort any superseded in-flight fetch and answer from what is held.
+            this.landFromCache(batchKey, batch, (e) => { e.ranges = known; });
+            this.touchSeekBatch(batchKey);
             return some(known);
         }
         if (this.due(batch)) this.launchSeekBatch(workspace, path, snapshot, revision, selector, batchKey, queries, keys, known);
@@ -222,7 +219,7 @@ export class PagedBatches extends PagedReads {
             // The searches the batch answered: this launch's, and those a launch before kept on the channel.
             const fresh = keys.map((_, i) => answered[i] !== undefined || entry.partial?.[i] !== undefined);
             if (!this.apply(batchKey, seq, (e) => { e.status = "loaded"; e.ranges = ranges; delete e.partial; delete e.error; })) return;
-            this.touchWindow(batchKey);
+            this.touchSeekBatch(batchKey);
             // Each answer serves a later search of it: a search's channel waiting on it, and what the revision holds,
             // which each part's answers joined as it landed.
             const told = [batchKey];
@@ -230,9 +227,7 @@ export class PagedBatches extends PagedReads {
                 if (!fresh[i]) continue;
                 const own = this.entries.get(key);
                 if (own === undefined) continue;
-                own.status = "loaded";
-                own.range = ranges[i]!;
-                delete own.error;
+                this.landFromCache(key, own, (e) => { e.range = ranges[i]!; }, false);
                 told.push(key);
             }
             this.notifyAll(told);
@@ -317,9 +312,8 @@ export class PagedBatches extends PagedReads {
         const held = this.heldRowsOf(snapshot, family, keyType);
         const known = keys.map((key) => held.byKey.get(key) ?? this.rowInWindows(family, keyType, key));
         if (known.every((row): row is PagedRow => row !== undefined)) {
-            // Every key is held already: the answer is what is held.
-            batch.status = "loaded";
-            batch.rows = known;
+            // Every key is held already: abort any superseded in-flight fetch and answer from what is held.
+            this.landFromCache(batchKey, batch, (e) => { e.rows = known; });
             this.touchWindow(batchKey);
             return some(known);
         }
@@ -347,11 +341,13 @@ export class PagedBatches extends PagedReads {
         void (async () => {
             const rows = [...known];
             const asked = rows.flatMap((row, i) => (row === undefined ? [i] : []));
+            let totalElements: number | undefined;
             try {
                 if (api === null) throw new Error("no PagedApi installed");
                 for (let next = 0; next < asked.length;) {
                     const chunk = asked.slice(next, next + DATASET_BATCH_MAX);
                     const answer = await api.getRows(workspace, path, { keys: chunk.map((i) => literals[i]!), hash: revision }, signal);
+                    totalElements = answer.totalElements;
                     const decoded = decode(answer.data);
                     if (answer.count < 1 || decoded.length !== answer.count) {
                         throw new Error(`a read of ${chunk.length} rows by key answered ${decoded.length}, and said ${answer.count}`);
@@ -370,10 +366,16 @@ export class PagedBatches extends PagedReads {
             }
             if (!this.pinnedTo(snapshot, revision)) return;
             const answered = rows as PagedRow[];
-            if (!this.apply(batchKey, seq, (e) => { e.status = "loaded"; e.rows = answered; delete e.error; })) return;
+            if (!this.apply(batchKey, seq, (e) => {
+                e.status = "loaded";
+                e.rows = answered;
+                if (totalElements !== undefined) e.total = totalElements;
+                delete e.error;
+            })) return;
             this.hold(snapshot, pagedWindowFamily(workspace, path, revision, NO_INDEX), keyType, answered);
             this.touchWindow(batchKey);
-            this.notify(batchKey);
+            const totalKey = this.publishTotal(workspace, path, snapshot, revision, NO_INDEX, totalElements);
+            this.notifyAll(totalKey !== undefined ? [batchKey, totalKey] : [batchKey]);
         })();
     }
 
@@ -446,12 +448,14 @@ export class PagedBatches extends PagedReads {
             (bytes: Uint8Array) => { key: unknown; row: option<unknown>; position: bigint }[];
         void (async () => {
             const rows: PagedRow[] = [];
+            let totalElements: number | undefined;
             try {
                 if (api === null) throw new Error("no PagedApi installed");
                 for (let rest: PagedRun[] = [...runs]; rest.length > 0;) {
                     const chunk = rest.slice(0, DATASET_BATCH_MAX);
                     const answer = await api.getRows(workspace, dict.path,
                         { keysOf: { path: of.path, index, runs: chunk, hash: runsRevision }, hash: revision }, signal);
+                    totalElements = answer.totalElements;
                     const decoded = decode(answer.data);
                     if (answer.count < 1 || decoded.length !== answer.count) {
                         throw new Error(`a read of rows by ${chunk.length} runs answered ${decoded.length}, and said ${answer.count}`);
@@ -472,10 +476,16 @@ export class PagedBatches extends PagedReads {
                 return;
             }
             if (!this.pinnedTo(snapshot, revision) || !this.pinnedTo(runsSnapshot, runsRevision)) return;
-            if (!this.apply(batchKey, seq, (e) => { e.status = "loaded"; e.rows = rows; delete e.error; })) return;
+            if (!this.apply(batchKey, seq, (e) => {
+                e.status = "loaded";
+                e.rows = rows;
+                if (totalElements !== undefined) e.total = totalElements;
+                delete e.error;
+            })) return;
             this.hold(snapshot, pagedWindowFamily(workspace, dict.path, revision, NO_INDEX), keyType, rows);
             this.touchWindow(batchKey);
-            this.notify(batchKey);
+            const totalKey = this.publishTotal(workspace, dict.path, snapshot, revision, NO_INDEX, totalElements);
+            this.notifyAll(totalKey !== undefined ? [batchKey, totalKey] : [batchKey]);
         })();
     }
 
@@ -575,12 +585,10 @@ export class PagedBatches extends PagedReads {
             return this.answer(batch, batch.window);
         }
         // Every stretch in hand: the window is what they hold, kept on the read's channel for its reader.
-        batch.status = "loaded";
-        batch.window = joinWindows(source.type, cuts);
-        batch.runSpans = runSpansOf(family, runs);
-        delete batch.error;
-        delete batch.failedAtMs;
-        delete batch.permanent;
+        this.landFromCache(batchKey, batch, (e) => {
+            e.window = joinWindows(source.type, cuts);
+            e.runSpans = runSpansOf(family, runs);
+        });
         this.touchWindow(batchKey);
         return some(batch.window);
     }
@@ -610,6 +618,7 @@ export class PagedBatches extends PagedReads {
         entry.askingRuns = runSpans;
         void (async () => {
             const parts: unknown[] = [];
+            let totalElements: number | undefined;
             try {
                 if (api === null) throw new Error("no PagedApi installed");
                 for (let rest: PagedRun[] = [...runs]; rest.length > 0;) {
@@ -618,6 +627,7 @@ export class PagedBatches extends PagedReads {
                         runs: chunk, hash: revision,
                         ...(selector.index !== null && { index: selector.index, join: selector.join }),
                     }, signal);
+                    totalElements = answer.totalElements;
                     const part = decode(answer.data);
                     if (answer.count < 1 || elementCount(source.type, part) !== answer.count) {
                         throw new Error(`a read of runs answered ${elementCount(source.type, part)} entries, and said ${answer.count}`);
@@ -639,12 +649,14 @@ export class PagedBatches extends PagedReads {
                 e.status = "loaded";
                 e.window = window;
                 e.runSpans = runSpans;
+                if (totalElements !== undefined) e.total = totalElements;
                 delete e.askingRuns;
                 delete e.error;
             })) return;
             this.touchWindow(batchKey);
+            const totalKey = this.publishTotal(workspace, path, snapshot, revision, selector, totalElements);
             // A window across a narrowing's runs is a window: its readers hear with the burst it lands in, once a frame (CL9).
-            this.notifyLanded([batchKey]);
+            this.notifyLanded(totalKey !== undefined ? [batchKey, totalKey] : [batchKey]);
         })();
     }
 
@@ -818,15 +830,14 @@ export class PagedBatches extends PagedReads {
             else answers[i] = known;
         }
         if (missing.size === 0) {
-            // Every answer is held: the reader has read them, and no batch keeps them for it any longer.
-            if (held !== undefined) readWithin(snapshot, heldWithinOf(snapshot, family), keys);
+            // Every answer is held: the reader has read them, and no settled batch keeps them any longer;
+            // batches still in flight keep their pins until they settle or abort.
+            if (held !== undefined) readWithin(snapshot, heldWithinOf(snapshot, family), keys, (batch) => this.fetching.has(batch));
             return some(answers);
         }
         const asked = [...missing];
-        // The channel coordinates the read; the answers are held key by key, so
-        // two reads that share a channel each read their own keys again if need be.
-        const batchKey = pagedBatchKey(workspace, path, revision, selector, "within",
-            [family, String(asked.length), asked[0]!, asked[asked.length - 1]!]);
+        // Hash every missing key (never just first/last/length) so distinct batches with the same endpoints never collide.
+        const batchKey = pagedBatchKey(workspace, path, revision, selector, "within", [family, ...asked]);
         this.track(batchKey);
         const batch = this.channel(snapshot, batchKey);
         if (batch.status === "loaded") batch.status = "idle";
@@ -901,9 +912,12 @@ export class PagedBatches extends PagedReads {
         runs: readonly PagedRun[],
         keys: readonly string[],
     ): void {
+        const release = (): void => {
+            const held = snapshot.within.get(family);
+            if (held !== undefined) releaseWithin(snapshot, held, batchKey);
+        };
         // Aborted, the batch keeps nothing for a reader that has let it go.
-        const { seq, signal } = this.launchFetch(batchKey, this.channel(snapshot, batchKey),
-            () => { const held = snapshot.within.get(family); if (held !== undefined) releaseWithin(snapshot, held, batchKey); });
+        const { seq, signal } = this.launchFetch(batchKey, this.channel(snapshot, batchKey), release);
         const api = this.api;
         void (async () => {
             const within = new Array<boolean>(keys.length).fill(false);
@@ -921,12 +935,13 @@ export class PagedBatches extends PagedReads {
                 }
             } catch (err) {
                 if (signal.aborted) return;
+                release();
                 if (this.followed(workspace, path, snapshot, revision, err)) return;
                 this.fail(batchKey, seq, failureOf(path, err), isPermanentPageError(err));
                 console.error(`Data.bindPaged: membership read failed for ${batchKey}:`, err);
                 return;
             }
-            if (!this.pinnedTo(snapshot, revision)) return;
+            if (signal.aborted || !this.pinnedTo(snapshot, revision) || this.entries.get(batchKey)?.launchSeq !== seq) return;
             const held = heldWithinOf(snapshot, family);
             for (const [i, key] of keys.entries()) {
                 held.answers.delete(key);

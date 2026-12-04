@@ -17,6 +17,8 @@ import {
   PackageInvalidError,
   WorkspaceBundleInvalidError,
   DatasetNotFoundError,
+  DatasetPathError,
+  PayloadTooLargeError,
   DatasetTypeMismatchError,
   TaskNotFoundError,
   ExecutionNotFoundError,
@@ -44,6 +46,8 @@ export function errorToHttpStatus(err: unknown): number {
   if (err instanceof PackageInvalidError) return 422;
   if (err instanceof WorkspaceBundleInvalidError) return 422;
   if (err instanceof DatasetNotFoundError) return 404;
+  if (err instanceof DatasetPathError) return 400;
+  if (err instanceof PayloadTooLargeError) return 413;
   // A write refused at the door is the client's payload, not a server fault.
   if (err instanceof DatasetTypeMismatchError) return 422;
   if (err instanceof TaskNotFoundError) return 404;
@@ -71,6 +75,8 @@ function errorToType(err: unknown): string {
   if (err instanceof PackageInvalidError) return 'package_invalid';
   if (err instanceof WorkspaceBundleInvalidError) return 'bundle_invalid';
   if (err instanceof DatasetNotFoundError) return 'dataset_not_found';
+  if (err instanceof DatasetPathError) return 'bad_request';
+  if (err instanceof PayloadTooLargeError) return 'payload_too_large';
   if (err instanceof DatasetTypeMismatchError) return 'dataset_type_mismatch';
   if (err instanceof TaskNotFoundError) return 'task_not_found';
   if (err instanceof ExecutionNotFoundError) return 'execution_not_found';
@@ -93,7 +99,7 @@ export function sendJsonError(err: unknown): Response {
   const message = err instanceof Error ? err.message : String(err);
   return new Response(JSON.stringify({ error: { type, message } }), {
     status,
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
   });
 }
 

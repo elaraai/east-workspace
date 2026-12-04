@@ -96,6 +96,11 @@ export interface RequestOptions {
    * browser's `fetch` passed as it stands works.
    */
   fetch?: typeof globalThis.fetch;
+  /**
+   * Optional signal that cancels both in-flight requests and any retry backoff
+   * or `Retry-After` waits.
+   */
+  signal?: AbortSignal;
 }
 
 /**
@@ -221,13 +226,23 @@ export class AuthError extends Error {
 const TRANSIENT_STATUS: readonly number[] = [429, 502, 503, 504];
 
 /**
- * `errno` codes for connection-level failures where the request never completed,
- * making a retry safe even for a non-idempotent method. Node surfaces these as a
- * `TypeError: fetch failed` carrying the code on `.cause`.
+ * `errno` codes for pre-connect failures where the request could not have
+ * reached the server, making a retry safe even for a non-idempotent method.
+ */
+const PRE_CONNECT_NETWORK_CODES = new Set([
+  'EAI_AGAIN', 'ECONNREFUSED', 'ENOTFOUND', 'UND_ERR_CONNECT_TIMEOUT',
+]);
+
+/**
+ * `errno` codes for connection-level failures safe to retry for idempotent
+ * requests. Post-send/ambiguous codes (`ECONNRESET`, `ETIMEDOUT`, `EPIPE`,
+ * `UND_ERR_SOCKET`, `UND_ERR_HEADERS_TIMEOUT`) are excluded for non-idempotent
+ * requests because the server may already have applied the mutation.
  */
 const RETRYABLE_NETWORK_CODES = new Set([
-  'ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'ECONNREFUSED', 'EPIPE',
-  'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT',
+  ...PRE_CONNECT_NETWORK_CODES,
+  'ECONNRESET', 'ETIMEDOUT', 'EPIPE',
+  'UND_ERR_SOCKET', 'UND_ERR_HEADERS_TIMEOUT',
 ]);
 
 /** HTTP methods that are idempotent by definition, so retrying is always safe. */
@@ -333,9 +348,23 @@ function isAbortError(err: unknown): boolean {
 }
 
 /**
- * Whether a thrown `fetch` error is a connection-level failure where the request
- * did not complete, so a retry cannot double-apply. An `AbortError` is never
- * retryable — it is an intentional cancellation.
+ * Whether a thrown `fetch` error is a pre-connect failure where the request
+ * could not have reached the server, so retrying even a non-idempotent method
+ * cannot double-apply.
+ *
+ * @param err - The value thrown by `fetch`.
+ * @returns `true` when the failure is a pre-connect network fault.
+ */
+export function isPreConnectNetworkError(err: unknown): boolean {
+  if (isAbortError(err)) return false;
+  const code = errnoCode(err);
+  return code !== undefined && PRE_CONNECT_NETWORK_CODES.has(code);
+}
+
+/**
+ * Whether a thrown `fetch` error is a connection-level failure retryable for an
+ * idempotent request. An `AbortError` is never retryable — it is an intentional
+ * cancellation.
  *
  * @param err - The value thrown by `fetch`.
  * @returns `true` when the failure is a retryable network fault.
@@ -347,6 +376,22 @@ export function isRetryableNetworkError(err: unknown): boolean {
   // Node's WHATWG fetch reports every connection-level fault as `TypeError: fetch failed`.
   const message = err instanceof Error ? err.message.toLowerCase() : '';
   return message.includes('fetch failed') || message.includes('socket hang up');
+}
+
+/**
+ * Combine up to two optional `AbortSignal`s using `AbortSignal.any`, keeping
+ * weak links (zero listener leaks) and preserving abort propagation past
+ * response headers into subsequent body consumption.
+ */
+function combineSignals(
+  a?: AbortSignal | null,
+  b?: AbortSignal | null,
+): AbortSignal | undefined {
+  const first = a ?? undefined;
+  const second = b ?? undefined;
+  if (first === undefined) return second;
+  if (second === undefined || first === second) return first;
+  return AbortSignal.any([first, second]);
 }
 
 /**
@@ -417,49 +462,56 @@ export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
  * {@link fetchWithProgress}) route through it.
  *
  * Retries:
- * - a thrown connection-level error — the request never completed, see
- *   {@link isRetryableNetworkError} — for **any** method;
- * - a transient response status (`429`/`502`/`503`/`504`, or the policy's
- *   {@link RetryOptions.statuses}) **only** when `idempotent` is set, honouring a
- *   `Retry-After` header when present — unless its code is one of the policy's
- *   {@link RetryOptions.handBackCodes}.
+ * - a thrown pre-connect error ({@link isPreConnectNetworkError}) for **any**
+ *   method;
+ * - any other thrown connection-level error ({@link isRetryableNetworkError})
+ *   and any transient response status (`429`/`502`/`503`/`504`, or the
+ *   policy's {@link RetryOptions.statuses}) **only** when `idempotent` is set,
+ *   honouring a `Retry-After` header when present — unless its code is one of
+ *   the policy's {@link RetryOptions.handBackCodes}.
  *
  * Never retries a `4xx` other than `429`, a `500` (which may be a real
- * regression), or a transient status on a non-idempotent request — those are
- * returned for the caller to surface. Honours `init.signal`: an abort during a
+ * regression), or a transient status / post-send network drop on a
+ * non-idempotent request — those are surfaced immediately so mutations cannot
+ * be double-applied. Honours `init.signal` and `opts.signal`: an abort during a
  * request or a backoff delay rejects immediately with no further attempt.
  *
  * @param input - The request URL.
  * @param init - Standard `fetch` init; a re-readable body (string / `Uint8Array` / `Blob`) is required for a retry to resend it.
  *   Pass a function to build the init afresh for every attempt instead — the way to retry a body that is a stream, which
  *   one attempt consumes.
- * @param opts - `idempotent` gates transient-status retries; `retry` overrides the {@link DEFAULT_RETRY} policy (set `attempts: 1` to opt out);
- *   `fetch` is the `fetch` every attempt goes through ({@link RequestOptions.fetch}), the global one when absent.
+ * @param opts - `idempotent` gates transient-status and post-send network retries; `retry` overrides the {@link DEFAULT_RETRY} policy (set `attempts: 1` to opt out);
+ *   `fetch` is the `fetch` every attempt goes through ({@link RequestOptions.fetch}), the global one when absent;
+ *   `signal` is an optional cancellation signal combined with `init.signal`.
  * @returns The final `fetch` response — a success, or the last transient/non-retryable response for the caller to decode.
- * @throws The original error once retries are exhausted or the error is non-retryable; the abort reason if `init.signal` aborts.
+ * @throws The original error once retries are exhausted or the error is non-retryable; the abort reason if `init.signal` or `opts.signal` aborts.
  */
 export async function fetchWithRetry(
   input: string | URL,
   init: RequestInit | (() => RequestInit),
-  opts: { idempotent: boolean; retry?: RetryOptions; fetch?: typeof globalThis.fetch },
+  opts: { idempotent: boolean; retry?: RetryOptions; fetch?: typeof globalThis.fetch; signal?: AbortSignal },
 ): Promise<globalThis.Response> {
   const cfg = resolveRetry(opts.retry);
   const send = requestFetch(opts);
   for (let attempt = 0; ; attempt++) {
     const request = typeof init === 'function' ? init() : init;
-    const signal = request.signal ?? undefined;
+    const signal = combineSignals(request.signal, opts.signal);
+    const attemptRequest = signal !== undefined && request.signal !== signal
+      ? { ...request, signal }
+      : request;
     if (signal?.aborted) {
       // A built stream body that will never be sent is released here.
-      const body = request.body as { cancel?: () => Promise<void> } | null | undefined;
+      const body = attemptRequest.body as { cancel?: () => Promise<void> } | null | undefined;
       await body?.cancel?.().catch(() => { /* unsent body */ });
       throw signal.reason;
     }
     let response: globalThis.Response;
     try {
-      response = await send(input, request);
+      response = await send(input, attemptRequest);
     } catch (err) {
-      if (isAbortError(err)) throw err;
-      if (!isRetryableNetworkError(err) || attempt + 1 >= cfg.attempts) throw err;
+      if (isAbortError(err) || signal?.aborted) throw err;
+      const retryable = opts.idempotent ? isRetryableNetworkError(err) : isPreConnectNetworkError(err);
+      if (!retryable || attempt + 1 >= cfg.attempts) throw err;
       await sleep(computeBackoffMs(attempt, cfg, undefined), signal);
       continue;
     }
@@ -486,24 +538,25 @@ export async function fetchWithRetry(
  *
  * Use this for multi-step transfer flows where raw `fetch` is needed
  * (e.g. upload/download to presigned URLs, polling endpoints). Transient
- * failures are retried per {@link fetchWithRetry}: thrown network errors for any
- * method, and transient statuses for idempotent methods or requests carrying an
- * `Idempotency-Key`.
+ * failures are retried per {@link fetchWithRetry}: pre-connect network errors
+ * for any method, and transient statuses or post-send network errors for
+ * idempotent methods or requests carrying an `Idempotency-Key`.
  */
 export async function fetchWithAuth(
   input: string,
   init: RequestInit,
   options: RequestOptions
 ): Promise<globalThis.Response> {
-  const headers: Record<string, string> = { ...(init.headers as Record<string, string>) };
+  const headers = new Headers(init.headers);
   if (options.token) {
-    headers['Authorization'] = `Bearer ${options.token}`;
+    headers.set('Authorization', `Bearer ${options.token}`);
   }
   const withHeaders: RequestInit = { ...init, headers };
   const response = await fetchWithRetry(input, withHeaders, {
     idempotent: isIdempotentRequest(withHeaders),
     retry: options.retry,
     fetch: options.fetch,
+    signal: options.signal,
   });
   if (response.status === 401) {
     throw new AuthError(await response.text());
@@ -599,7 +652,7 @@ export async function get<T extends EastType>(
       ...(options.token ? { 'Authorization': `Bearer ${options.token}` } : {}),
     },
     ...(signal !== undefined && { signal }),
-  }, { idempotent: true, retry: options.retry, fetch: options.fetch });
+  }, { idempotent: true, retry: options.retry, fetch: options.fetch, signal: options.signal });
 
   return decodeResponse(response, successType);
 }
@@ -651,7 +704,7 @@ export async function getConditional<T extends EastType>(
       ...(etag === null ? {} : { 'If-None-Match': etag }),
       ...(options.token ? { 'Authorization': `Bearer ${options.token}` } : {}),
     },
-  }, { idempotent: true, retry: options.retry, fetch: options.fetch });
+  }, { idempotent: true, retry: options.retry, fetch: options.fetch, signal: options.signal });
   if (response.status === 304) {
     await response.body?.cancel().catch(() => { /* an empty body */ });
     return null;
@@ -691,7 +744,7 @@ export async function post<Req extends EastType, Res extends EastType>(
     },
     body: encode(body),
     ...(request.keepalive === true && { keepalive: true }),
-  }, { idempotent: hasIdempotencyKey(extraHeaders), retry: options.retry, fetch: options.fetch });
+  }, { idempotent: hasIdempotencyKey(extraHeaders), retry: options.retry, fetch: options.fetch, signal: options.signal });
 
   return decodeResponse(response, successType);
 }
@@ -718,7 +771,7 @@ export async function put<Req extends EastType, Res extends EastType>(
       ...(options.token ? { 'Authorization': `Bearer ${options.token}` } : {}),
     },
     body: encode(body),
-  }, { idempotent: true, retry: options.retry, fetch: options.fetch });
+  }, { idempotent: true, retry: options.retry, fetch: options.fetch, signal: options.signal });
 
   return decodeResponse(response, successType);
 }
@@ -740,7 +793,7 @@ export async function del<T extends EastType>(
       'Accept': BEAST2_CONTENT_TYPE,
       ...(options.token ? { 'Authorization': `Bearer ${options.token}` } : {}),
     },
-  }, { idempotent: true, retry: options.retry, fetch: options.fetch });
+  }, { idempotent: true, retry: options.retry, fetch: options.fetch, signal: options.signal });
 
   return decodeResponse(response, successType);
 }
@@ -762,7 +815,7 @@ export async function putEmpty<T extends EastType>(
       'Accept': BEAST2_CONTENT_TYPE,
       ...(options.token ? { 'Authorization': `Bearer ${options.token}` } : {}),
     },
-  }, { idempotent: true, retry: options.retry, fetch: options.fetch });
+  }, { idempotent: true, retry: options.retry, fetch: options.fetch, signal: options.signal });
 
   return decodeResponse(response, successType);
 }
@@ -784,7 +837,7 @@ export async function decodeResponse<T extends EastType>(
   // Handle HTTP-level errors
   if (!response.ok) {
     const text = await response.text();
-    const error = parseErrorBody(text, STATUS_CODES[response.status] ?? `http_${response.status}`);
+    const error = parseErrorBody(text, STATUS_CODES[response.status] ?? `http_${response.status}`, response.status);
     if (response.status === 401) {
       throw new AuthError(error.details as string ?? 'Authentication required');
     }
@@ -848,7 +901,7 @@ export async function requestAnswered<T extends EastType>(
       'Accept': BEAST2_CONTENT_TYPE,
       ...(options.token ? { 'Authorization': `Bearer ${options.token}` } : {}),
     },
-  }, { idempotent: true, retry: options.retry, fetch: options.fetch });
+  }, { idempotent: true, retry: options.retry, fetch: options.fetch, signal: options.signal });
   const location = response.headers.get('location');
   const retryAfterMs = parseRetryAfter(response.headers.get('retry-after'), Date.now());
   const value = await decodeResponse(response, successType);
@@ -895,7 +948,7 @@ export async function retryingRefusal<T>(code: string, call: () => Promise<T>, o
       if (!(err instanceof ApiError) || err.code !== code || err.retryAfterMs === undefined) throw err;
       const wait = Math.min(err.retryAfterMs, cfg.maxRetryAfterMs);
       if (Date.now() + wait > deadline) throw err;
-      await sleep(wait);
+      await sleep(wait, options.signal);
     }
   }
 }

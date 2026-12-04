@@ -785,6 +785,8 @@ export {
   ExportStoppedError,
   // Dataset
   DatasetNotFoundError,
+  DatasetPathError,
+  PayloadTooLargeError,
   DatasetRefConflictError,
   DatasetTypeMismatchError,
   DeliveryRefusedError,

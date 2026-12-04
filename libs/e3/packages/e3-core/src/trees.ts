@@ -25,6 +25,7 @@ import {
   decodeBeast2For,
   encodeBeast2For,
   printIdentifier,
+  readBeast2LogicalBytes,
   readBeast2Type,
   StructType,
   variant,
@@ -33,6 +34,7 @@ import {
 } from '@elaraai/east';
 import { DataRefType, WorkspaceRecordType, checkDatasetType, datasetAddress, encodeDatasetBlob, isCollectionRoot, manifestByteSize, manifestElementCount, treePathToRefPath, type DataRef, type DatasetRef, type Structure, type TreePath, type VersionVector } from '@elaraai/e3-types';
 import { openDatasetObject, readDatasetWhole } from './dataset-open.js';
+import { hashMemo, storageMemoKey } from './memo.js';
 import { storeCollection } from './store-collection.js';
 import { packageObjectRead, packageRead } from './packages.js';
 import { withRunningWork } from './running-work.js';
@@ -40,6 +42,9 @@ import {
   WorkspaceNotFoundError,
   WorkspaceNotDeployedError,
   WorkspaceLockError,
+  DatasetNotFoundError,
+  DatasetPathError,
+  PayloadTooLargeError,
   DatasetRefConflictError,
   DatasetTypeMismatchError,
   checkName,
@@ -226,29 +231,26 @@ export async function workspaceResolveDataset(
   treePath: TreePath
 ): Promise<DatasetLeaf> {
   if (treePath.length === 0) {
-    throw new Error('Cannot address a dataset at root path - root is always a tree');
+    throw new DatasetPathError(ws, '', 'Cannot address a dataset at root path - root is always a tree');
   }
   const { rootStructure } = await getWorkspaceStructure(storage, repo, ws);
+  const fullPath = treePath.map(s => s.value).join('.');
 
   let currentStructure = rootStructure;
   for (let i = 0; i < treePath.length; i++) {
     const segment = treePath[i]!;
     if (currentStructure.type !== 'struct') {
-      const pathSoFar = treePath.slice(0, i).map(s => s.value).join('.');
-      throw new Error(`Cannot descend into non-struct at path '${pathSoFar}'`);
+      throw new DatasetNotFoundError(ws, fullPath);
     }
     const childStructure = currentStructure.value.get(segment.value);
     if (!childStructure) {
-      const pathSoFar = treePath.slice(0, i).map(s => s.value).join('.');
-      const available = Array.from(currentStructure.value.keys()).join(', ');
-      throw new Error(`Field '${segment.value}' not found at '${pathSoFar}'. Available: ${available}`);
+      throw new DatasetNotFoundError(ws, fullPath);
     }
     currentStructure = childStructure;
   }
 
   if (currentStructure.type !== 'value') {
-    const pathStr = treePath.map(s => s.value).join('.');
-    throw new Error(`Path '${pathStr}' points to a tree, not a dataset`);
+    throw new DatasetPathError(ws, fullPath, `Path '${fullPath}' points to a tree, not a dataset`);
   }
 
   return {
@@ -358,8 +360,20 @@ export async function workspaceSetDatasetBytes(
       hash = await storeCollection(storage, repo, leaf.type, [{ chunks: body }]);
     } else {
       const parts: Uint8Array[] = [];
-      for await (const part of body) parts.push(part);
-      hash = await datasetWrite(storage, repo, decodeBeast2For(leaf.type)(concatBytes(parts)), leaf.type);
+      let totalBytes = 0;
+      for await (const part of body) {
+        totalBytes += part.byteLength;
+        if (totalBytes > NON_COLLECTION_MAX_BYTES) {
+          throw new PayloadTooLargeError(`Dataset payload exceeds the ${NON_COLLECTION_MAX_BYTES} byte limit for non-collection values`);
+        }
+        parts.push(part);
+      }
+      const raw = concatBytes(parts);
+      const logicalBytes = readBeast2LogicalBytes(raw, { maxTypeSectionBytes: HEAD_TYPE_MAX_BYTES });
+      if (logicalBytes > NON_COLLECTION_MAX_BYTES) {
+        throw new PayloadTooLargeError(`Dataset payload inflates to ${logicalBytes} bytes, exceeding the ${NON_COLLECTION_MAX_BYTES} byte limit`);
+      }
+      hash = await datasetWrite(storage, repo, decodeBeast2For(leaf.type, { limits: { maxTypeSectionBytes: HEAD_TYPE_MAX_BYTES } })(raw), leaf.type);
     }
     await setDatasetValueRef(storage, repo, ws, treePath, leaf, hash);
   });
@@ -403,7 +417,7 @@ export async function withDatasetWriteLock<T>(
 ): Promise<T> {
   checkName('workspace', ws);
   if (treePath.length === 0) {
-    throw new Error('Cannot set dataset at root path - root is always a tree');
+    throw new DatasetPathError(ws, '', 'Cannot set dataset at root path - root is always a tree');
   }
   let lock: LockHandle | null = externalLock ?? null;
   if (!lock) {
@@ -467,6 +481,11 @@ async function setDatasetValueRef(
 /** Bytes of a stream's head the wire type is read from, at most — a type
  *  section wider than 16 MiB is malformed, not merely large. */
 const HEAD_TYPE_MAX_BYTES = 16 * 1024 * 1024;
+
+/** Maximum wire and inflated (logical) bytes accepted for an inline
+ *  non-collection dataset write: guards against unbounded buffering and
+ *  deflate bombs. Collections stream segment-by-segment via `storeCollection`. */
+const NON_COLLECTION_MAX_BYTES = 64 * 1024 * 1024;
 
 /** The bytes of `parts`, one after another, in one new array. */
 function concatBytes(parts: readonly Uint8Array[]): Uint8Array {
@@ -599,6 +618,7 @@ export async function workspaceListTree(
   treePath: TreePath
 ): Promise<string[]> {
   const { rootStructure } = await getWorkspaceStructure(storage, repo, ws);
+  const fullPath = treePath.map(s => s.value).join('.');
 
   // Navigate structure to find the target node
   let currentStructure = rootStructure;
@@ -606,19 +626,18 @@ export async function workspaceListTree(
     const segment = treePath[i]!;
     if (currentStructure.type !== 'struct') {
       const pathStr = treePath.slice(0, i).map(s => s.value).join('.');
-      throw new Error(`Path '${pathStr}' points to a dataset, not a tree`);
+      throw new DatasetPathError(ws, pathStr, `Path '${pathStr}' points to a dataset, not a tree`);
     }
 
     const childStructure = currentStructure.value.get(segment.value);
     if (!childStructure) {
-      throw new Error(`Field '${segment.value}' not found in structure`);
+      throw new DatasetNotFoundError(ws, fullPath);
     }
     currentStructure = childStructure;
   }
 
   if (currentStructure.type !== 'struct') {
-    const pathStr = treePath.map(s => s.value).join('.');
-    throw new Error(`Path '${pathStr}' points to a dataset, not a tree`);
+    throw new DatasetPathError(ws, fullPath, `Path '${fullPath}' points to a dataset, not a tree`);
   }
 
   return Array.from(currentStructure.value.keys());
@@ -645,28 +664,14 @@ export async function workspaceGetDataset(
   treePath: TreePath
 ): Promise<unknown> {
   if (treePath.length === 0) {
-    throw new Error('Cannot get dataset at root path - root is always a tree');
+    throw new DatasetPathError(ws, '', 'Cannot get dataset at root path - root is always a tree');
   }
 
   // Validate path against structure
-  const { rootStructure } = await getWorkspaceStructure(storage, repo, ws);
-  let currentStructure = rootStructure;
-  for (let i = 0; i < treePath.length; i++) {
-    const segment = treePath[i]!;
-    if (currentStructure.type !== 'struct') throw new Error(`Cannot descend into non-struct`);
-    const child = currentStructure.value.get(segment.value);
-    if (!child) throw new Error(`Field '${segment.value}' not found in structure`);
-    currentStructure = child;
-  }
-
-  if (currentStructure.type !== 'value') {
-    const pathStr = treePath.map(s => s.value).join('.');
-    throw new Error(`Path '${pathStr}' points to a tree, not a dataset`);
-  }
+  const leaf = await workspaceResolveDataset(storage, repo, ws, treePath);
 
   // Read the ref file
-  const refPath = treePathToRefPath(treePath);
-  const ref = await storage.datasets.read(repo, ws, refPath);
+  const ref = await storage.datasets.read(repo, ws, leaf.refPath);
 
   if (!ref || ref.type === 'unassigned') {
     throw new Error(`Dataset at path is unassigned (pending task output)`);
@@ -705,7 +710,7 @@ export async function workspaceGetDatasetHash(
   // resolve a path: this one reads the ref alone.
   checkName('workspace', ws);
   if (treePath.length === 0) {
-    throw new Error('Cannot get dataset at root path - root is always a tree');
+    throw new DatasetPathError(ws, '', 'Cannot get dataset at root path - root is always a tree');
   }
 
   // Read the ref file directly using the path
@@ -749,7 +754,7 @@ export async function workspaceSetDatasetByHash(
   versions: VersionVector
 ): Promise<void> {
   if (treePath.length === 0) {
-    throw new Error('Cannot set dataset at root path - root is always a tree');
+    throw new DatasetPathError(ws, '', 'Cannot set dataset at root path - root is always a tree');
   }
 
   // Write the DatasetRef directly
@@ -824,7 +829,7 @@ export async function workspaceGetDatasetStatus(
   options: WorkspaceGetDatasetStatusOptions = {}
 ): Promise<DatasetStatusResult> {
   if (treePath.length === 0) {
-    throw new Error('Cannot get dataset status at root path - root is always a tree');
+    throw new DatasetPathError(ws, '', 'Cannot get dataset status at root path - root is always a tree');
   }
 
   const leaf = await workspaceResolveDataset(storage, repo, ws, treePath);
@@ -882,12 +887,13 @@ async function datasetGeometry(
   }
 }
 
-/** Stored bytes of the collections the listings have weighed, by the dataset
- *  object's hash: an object's content fixes what its value weighs, so an entry
- *  never goes stale, and a listing a client polls reads each manifest once.
- *  The oldest entry goes first past {@link STORED_SIZES_KEPT}. */
-const storedSizes = new Map<string, number>();
+/** Stored bytes of the collections the listings have weighed, keyed by storage
+ *  backend, repository, and dataset object hash: an object's content fixes what
+ *  its value weighs, so an entry never goes stale, and distinct backends or
+ *  repositories never share entries. Least recently used entry goes first past
+ *  {@link STORED_SIZES_KEPT}. */
 const STORED_SIZES_KEPT = 4096;
+const storedSizes = hashMemo<number>(STORED_SIZES_KEPT);
 
 /**
  * What a dataset's value weighs in the store: for a collection, its segments
@@ -901,14 +907,14 @@ async function storedSize(
   datasetType: EastTypeValue | undefined
 ): Promise<number> {
   const collection = datasetType !== undefined && isCollectionRoot(datasetType);
-  const known = collection ? storedSizes.get(hash) : undefined;
+  const key = collection ? storageMemoKey(storage, repo, hash) : '';
+  const known = collection ? storedSizes.get(key) : undefined;
   if (known !== undefined) return known;
   const { size } = await storage.objects.stat(repo, hash);
   if (!collection) return size;
   const { storedBytes } = await datasetGeometry(storage, repo, hash, datasetType, size);
   if (storedBytes === null) return size;
-  if (storedSizes.size >= STORED_SIZES_KEPT) storedSizes.delete(storedSizes.keys().next().value!);
-  storedSizes.set(hash, storedBytes);
+  storedSizes.set(key, storedBytes);
   return storedBytes;
 }
 
@@ -1019,19 +1025,23 @@ export async function workspaceGetTree(
   const { maxDepth, includeTypes, includeStatus } = options;
 
   // Navigate to the target structure
+  const fullPath = treePath.map(s => s.value).join('.');
   let targetStructure = rootStructure;
   let pathPrefix = '';
-  for (const segment of treePath) {
-    if (targetStructure.type !== 'struct') throw new Error('Cannot descend into non-struct');
+  for (let i = 0; i < treePath.length; i++) {
+    const segment = treePath[i]!;
+    if (targetStructure.type !== 'struct') {
+      const pathStr = treePath.slice(0, i).map(s => s.value).join('.');
+      throw new DatasetPathError(ws, pathStr, `Path '${pathStr}' points to a dataset, not a tree`);
+    }
     const child = targetStructure.value.get(segment.value);
-    if (!child) throw new Error(`Field '${segment.value}' not found`);
+    if (!child) throw new DatasetNotFoundError(ws, fullPath);
     pathPrefix = pathPrefix ? `${pathPrefix}/${segment.value}` : segment.value;
     targetStructure = child;
   }
 
   if (targetStructure.type !== 'struct') {
-    const pathStr = treePath.map(s => s.value).join('.');
-    throw new Error(`Path '${pathStr}' points to a dataset, not a tree`);
+    throw new DatasetPathError(ws, fullPath, `Path '${fullPath}' points to a dataset, not a tree`);
   }
 
   // The refs of the leaves the listing reaches, in one call, when their

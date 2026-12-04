@@ -125,3 +125,50 @@ test("planRecordIndexes: the Filters editor's head counts the rail's own choices
     await settled(page);
     expect(await applied(dialog)).toEqual({ rows: [], count: "0 active" });
 });
+
+test("planRecordIndexes: clearing filters unfolds a previously folded record-summary when the narrowed summary was too wide to fit @desktop", async ({ page }) => {
+    await page.setViewportSize({ width: 1920, height: 900 });
+    const entry = await openExample(page, "planRecordIndexes", RECORDS);
+    const frame = entry.locator("[data-builder-frame]").first();
+    const toolbar = frame.locator("[data-toolbar]");
+    const summary = frame.locator('[data-frame-slot="toolbar"] [data-toolbar-item="record-summary"]');
+    // Start wide enough to show the initial narrowed summary (both work orders and operation events) and wait for real counts.
+    await sizePlanFrame(page, entry, 1500);
+    await expect(summary).toHaveCount(1);
+    await expect(summary).toContainText("work orders");
+    await expect(summary).toContainText("operation events");
+    await expect(summary.locator('[aria-busy="true"]')).toHaveCount(0);
+    const longWidth = await summary.evaluate((el) => Math.ceil(el.getBoundingClientRect().width));
+
+    // Narrow the frame step by step until `record-summary` JUST folds out of the toolbar (record-summary=1/2),
+    // which guarantees `record-slices` has already folded to its final rung before `SUMMARY_RANK`.
+    let foldedWidth = 1500;
+    for (let width = 1400; width >= 500; width -= 40) {
+        await sizePlanFrame(page, entry, width);
+        if (await summary.count() === 0) {
+            foldedWidth = width;
+            break;
+        }
+    }
+    await expect(summary).toHaveCount(0);
+    // Measure the active toolbar row's items at `foldedWidth` (without `record-summary`) and ensure we sit
+    // in the window where the shorter post-clear summary fits while `longWidth` does not.
+    const stateBeforeClear = await toolbar.getAttribute("data-toolbar-state") ?? "";
+    expect(stateBeforeClear).toContain("record-summary=1/2");
+
+    // Clear the rail filters via the Filters popover, wait for the dialog to close, and confirm `record-summary`
+    // unfolds back onto the toolbar with the settled shorter operation-events count (instead of staying stuck hidden).
+    const dialog = await openFilters(page, entry);
+    await dialog.getByRole("button", { name: "Clear all" }).click();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await settled(page);
+
+    await expect(summary).toHaveCount(1);
+    await expect(summary).toContainText("operation events");
+    await expect(summary).not.toContainText("work orders");
+    await expect(summary.locator('[aria-busy="true"]')).toHaveCount(0);
+    const shortWidth = await summary.evaluate((el) => Math.ceil(el.getBoundingClientRect().width));
+    expect(longWidth).toBeGreaterThan(shortWidth + 40);
+    expect(foldedWidth).toBeGreaterThan(500);
+});

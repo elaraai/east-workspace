@@ -4,10 +4,9 @@
  */
 
 /**
- * `e3 history` over the API: asked for the whole chain, it walks a host's
- * pages to the chain's end, each from the last commit's parent; asked for a
- * limit, it makes the one request; and it stops where the chain does — at a
- * page answered empty, or before a commit it has already returned.
+ * `e3 history` over the API: walks a host's capped pages to the requested
+ * limit or chain end, each from the last commit's parent; and stops where the
+ * chain does — at a page answered empty, or before a commit already returned.
  */
 
 import { describe, it } from 'node:test';
@@ -39,20 +38,21 @@ function chain(n: number): Commit[] {
 }
 
 /**
- * A host holding `commits`, the first its record's head, that answers a
- * request naming no limit with `pageSize` of them, as e3-api-server does
- * under a `historyLimit`. Like the server, it walks the parents from the
- * commit a request names, ends a page at a commit it cannot find or has
- * walked, and records each request it is sent.
+ * A host holding `commits`, the first its record's head, that caps each
+ * response at `pageSize` commits, as e3-api-server does under a `historyLimit`.
+ * Like the server, it walks the parents from the commit a request names, ends
+ * a page at a commit it cannot find or has walked, and records each request it
+ * is sent.
  */
 function host(commits: Commit[], pageSize: number, requests: Request[]): HistoryPage {
   const byHash = new Map(commits.map((c) => [c.hash, c]));
   return async (limit, from) => {
     requests.push([limit, from]);
+    const cap = limit === undefined ? pageSize : Math.min(limit, pageSize);
     const answered: Commit[] = [];
     const walked = new Set<string>();
     let at: string | undefined = from ?? commits[0]?.hash;
-    while (at !== undefined && answered.length < (limit ?? pageSize) && !walked.has(at)) {
+    while (at !== undefined && answered.length < cap && !walked.has(at)) {
       walked.add(at);
       const found = byHash.get(at);
       if (found === undefined) break;
@@ -79,11 +79,18 @@ describe('remoteHistory', () => {
     assert.deepEqual(requests, [[undefined, 'c1'], [undefined, 'c3']]);
   });
 
-  it('asked for a limit, makes the one request', async () => {
+  it('asked for a limit larger than the host\'s page cap, keeps paging until the limit is met', async () => {
     const requests: Request[] = [];
     const commits = await remoteHistory(host(chain(5), 2, requests), 3, undefined);
-    assert.deepEqual(commits.map((c) => c.hash), ['c0', 'c1', 'c2'], 'a request\'s own limit, not the host\'s page');
-    assert.deepEqual(requests, [[3, undefined]]);
+    assert.deepEqual(commits.map((c) => c.hash), ['c0', 'c1', 'c2'], 'pages through capped responses up to limit');
+    assert.deepEqual(requests, [[3, undefined], [1, 'c2']]);
+  });
+
+  it('asked for a limit within the host\'s page cap, makes one request', async () => {
+    const requests: Request[] = [];
+    const commits = await remoteHistory(host(chain(5), 2, requests), 2, undefined);
+    assert.deepEqual(commits.map((c) => c.hash), ['c0', 'c1']);
+    assert.deepEqual(requests, [[2, undefined]]);
   });
 
   it('stops at a page answered empty, as the server answers a link it cannot read', async () => {

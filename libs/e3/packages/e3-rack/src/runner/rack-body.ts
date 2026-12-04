@@ -3,6 +3,7 @@
  * Licensed under BSL 1.1. See LICENSE for details.
  */
 
+import { setTimeout as delay } from 'node:timers/promises';
 import { ExecutionAttempt, touchReachable, unitCap, uuidv7, type ExecutionResult, type TaskBodyExecutor, type TaskBodyRequest } from '@elaraai/e3-core';
 import type { LeaseHandle } from '../client/session.js';
 import { recordClosure, stagedObjects, taskClosure } from '../lease/closure.js';
@@ -12,7 +13,7 @@ import { splitUnitToWire } from '../runner-event.js';
 import type { RackFetchCost } from '../protocol/placement.js';
 import { rackRanMs, weighFetch, type RackRunKind } from './fetch-cost.js';
 import type { SnapshotRack } from './capacity.js';
-import { RackPlacementReport, admitWork, awaitLease, fallbackReason, fitsHere, hereMs, hostBound, leaveLease, outgrownCap, readDelegation, thrownFallback, transferFailed,
+import { ADMISSION_RETRY_MS, MAX_ADMISSION_RETRIES, RackPlacementReport, admissionRetryPauseMs, admitWork, awaitLease, fallbackReason, fitsHere, hereMs, hostBound, leaveLease, outgrownCap, readDelegation, thrownFallback, transferFailed, transientNoRoom,
   wholeResources, type LocalReason, type RackDelegationOptions, type RackVerdict } from './rack-lease.js';
 
 /**
@@ -106,6 +107,7 @@ export function createRackBody(options: RackDelegationOptions): TaskBodyExecutor
     const report = new RackPlacementReport(options.onPlacement, { taskName, role: request.role });
     const signal = request.options.signal;
     let handle: LeaseHandle | undefined;
+    let leasedBefore = false;
     let untee: (() => void) | undefined;
     let leavingRack = false;
     const freshIds = () => ({ inHash: request.ids.inHash, executionId: uuidv7(), startTime: Date.now() });
@@ -118,7 +120,7 @@ export function createRackBody(options: RackDelegationOptions): TaskBodyExecutor
     const runLocal = async (reason: string, detail?: RackReason, said?: string, fetch?: RackFetchCost): Promise<ExecutionResult> => {
       leavingRack = true;
       await leaveLease(handle);
-      const ids = handle === undefined ? request.ids : freshIds();
+      const ids = !leasedBefore && handle === undefined ? request.ids : freshIds();
       report.local(reason, detail, fetch, handle?.leaseId);
       // What went wrong is in the task's log: a rack's attempt, or the build
       // of its environment for a rack, in the build tool's own words.
@@ -181,9 +183,12 @@ export function createRackBody(options: RackDelegationOptions): TaskBodyExecutor
     const { verdict, fleet } = admitted;
     // What the lease asks: a unit its cap stopped asks more of its next lease.
     let resources: RackLeaseResources = admitted.resources;
-    const canSpill = () => delegation.spills(request.options.budget, request.options.expectedPeakBytes ?? 0);
+    // Work that requires a GPU stays queued on the rack rather than spilling to local CPU.
+    const canSpill = () => !resources.gpu && delegation.spills(request.options.budget, request.options.expectedPeakBytes ?? 0);
     // Under rack-only, work whose transfer failed is leased once more.
     let leasedAgain = false;
+    // Bounded retries when a rack refuses pre-admission because room became occupied while a poll waited.
+    let admissionRetries = 0;
     // Since when a queued lease has had no rack that could claim it.
     const unreachable: { since?: number } = {};
     // When this lease was handed over, and when a rack last claimed it, by
@@ -216,6 +221,7 @@ export function createRackBody(options: RackDelegationOptions): TaskBodyExecutor
         { joins: true, canSpill, onWaiting: report.waiting(needs) });
       if (submitted === null) return await runLocal('spill');
       handle = submitted.handle;
+      leasedBefore = true;
       report.queued(submitted);
       const leaseId = handle.leaseId;
       const end = await awaitLease(handle, { session, fleet, policy, rackOnly, unreachableWaitMs, signal, canSpill,
@@ -324,6 +330,23 @@ export function createRackBody(options: RackDelegationOptions): TaskBodyExecutor
       // work disk filling killed fails, which is no failure of the task's. A
       // task's own failure is its verdict, whatever its message mentions,
       // unless the policy retries failures locally.
+      // A rack that refused pre-admission because another source or hosted run
+      // booked its GPU/memory while the poll waited is transient: pause with
+      // jitter, refresh capacity after the wait, and re-queue while a rack
+      // still holds the work and timeout budget remains.
+      if (admissionRetries < MAX_ADMISSION_RETRIES && transientNoRoom(reason, result.phases)) {
+        if (signal?.aborted) return await stop('cancelled', 'cancelled: e3 did not start the rack execution because the run was aborted');
+        const remaining = timeoutMs - duration();
+        if (remaining > 0) {
+          admissionRetries++;
+          untee?.(); untee = undefined;
+          await delay(admissionRetryPauseMs(admissionRetries, remaining), undefined, { signal }).catch(() => {});
+          if (signal?.aborted) return await stop('cancelled', 'cancelled: e3 did not start the rack execution because the run was aborted');
+          await session.refreshCapacity(ADMISSION_RETRY_MS).catch(() => {});
+          if (signal?.aborted) return await stop('cancelled', 'cancelled: e3 did not start the rack execution because the run was aborted');
+          if (fleet.unheld(resources) === null) continue leases;
+        }
+      }
       // A transfer that failed its tries is the link's fault: a run that
       // keeps its work for a rack leases it once more before it runs locally.
       if (rackOnly && !leasedAgain && transferFailed(reason)) {

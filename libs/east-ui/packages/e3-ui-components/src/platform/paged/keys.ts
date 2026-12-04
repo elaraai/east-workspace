@@ -102,15 +102,22 @@ function digestOf(parts: readonly string[]): string {
     return sha256Hex(batchText.encode(parts.map((part) => `${part.length}:${part}`).join("")));
 }
 
+/** Length-prefixed encoding of a list of strings so embedded delimiters never collide. */
+function lenList(items: readonly string[]): string {
+    return `${items.length}:${items.map((item) => `${item.length}:${item}`).join("")}`;
+}
+
 /** A key query's form and literals, as a channel's key names it. */
 export function seekQueryText(query: DatasetFindQuery): string {
-    return "key" in query
-        ? `k=${query.key}`
-        : "fields" in query
-            ? `f=${query.fields.join("\u0000")}|p=${query.prefix ?? ""}`
-            : "prefix" in query
-                ? `p=${query.prefix}`
-                : `r=${(query.from ?? []).join("\u0000")}|${(query.to ?? []).join("\u0000")}`;
+    if ("key" in query) return `k=${query.key.length}:${query.key}`;
+    if ("fields" in query) {
+        const prefix = query.prefix === undefined ? "-" : `+${query.prefix.length}:${query.prefix}`;
+        return `f=${lenList(query.fields)}|p=${prefix}`;
+    }
+    if ("prefix" in query) return `p=${query.prefix.length}:${query.prefix}`;
+    const from = query.from === undefined ? "-" : `+${lenList(query.from)}`;
+    const to = query.to === undefined ? "-" : `+${lenList(query.to)}`;
+    return `r=${from}|${to}`;
 }
 
 /**

@@ -68,12 +68,17 @@ function name<T extends object>(cache: WeakMap<T, string>, value: T, print: (val
 interface BindingEntry {
     controller: RecordSliceController;
     descriptor: Descriptor;
+    /** Batched reads attached when the controller was created; a new live handle with a different batches instance replaces a stale entry after runtime teardown. */
+    batches: RecordSliceBatches | undefined;
+    /** Creation sequence so fallback lookups by `(key, config)` always pick the most recently created binding even after LRU recency reordering. */
+    createdSeq: number;
     /** The descriptor every method of the binding captures: one Ref, so a payload writes it once and back-references it from each (#1352). */
     shared: Ref<{ key: string; source: RecordSliceBinding; config: Config; initial: State }>;
     /** The binding's one handle, whatever its narrowing (#1354). */
     handle?: Record<string, unknown>;
     factories: Map<string, (...args: never[]) => unknown>;
 }
+let nextBindingSeq = 0;
 // Store lifetime scopes the cache; visiting many tasks cannot retain unbounded
 // compiled handles or source caches. Serialization carries a complete descriptor
 // so a decoded handle also works without re-running its original bind.
@@ -112,7 +117,10 @@ function activeScan(key: string): PagedScan<unknown, unknown[]> {
  * hold (#1349), the rows of several of the record's own keys (#1039), and
  * another Dict's rows under the keys several runs' entries name (#1393).
  */
-export type RecordSliceBatches = Required<Pick<RecordSliceReader<RecordSliceEntry>, "seekAll" | "runsAll" | "placeAll" | "withinAll" | "rowsAll" | "joinAll">>;
+export type RecordSliceBatches = Required<Pick<RecordSliceReader<RecordSliceEntry>, "seekAll" | "runsAll" | "placeAll" | "withinAll" | "rowsAll" | "joinAll">> & {
+    /** Optional owning runtime identity: handles rebuilt on the same runtime across remounts share cached slice controllers, while handles from a new runtime replace stale ones. */
+    readonly runtime?: object;
+};
 
 /** How the host's runtime batches a binding's reads, when it does. */
 let batchesOf: ((binding: RecordSliceBinding) => RecordSliceBatches | undefined) | undefined;
@@ -146,8 +154,18 @@ function bind(types: EastType[], descriptor: Descriptor): BindingEntry {
     let entries = bindings.get(store);
     if (entries === undefined) { entries = new Map(); bindings.set(store, entries); }
     const identity = `${key}:${source.id}:${name(typeNames, types[0]!, value => printType(value as EastType))}:${name(configNames, config, printConfig)}:${name(initialNames, initial, printState)}`;
+    const currentBatches = batchesOf?.(source);
     let entry = entries.get(identity);
-    if (entry !== undefined) return entry;
+    if (entry !== undefined && (
+        currentBatches === undefined
+        || Object.is(currentBatches, entry.batches)
+        || (currentBatches.runtime !== undefined && Object.is(currentBatches.runtime, entry.batches?.runtime))
+    )) {
+        // Refresh LRU recency on hit so active mounted slices are never evicted behind older bindings.
+        entries.delete(identity);
+        entries.set(identity, entry);
+        return entry;
+    }
     const collection = types[1]!;
     if (collection.type !== "Array" || collection.value.type !== "Struct" || collection.value.fields.row?.type !== "Variant" || collection.value.fields.row.cases.some?.type !== "Struct") {
         throw new Error("Record Slice needs a window of joined record entries");
@@ -182,7 +200,8 @@ function bind(types: EastType[], descriptor: Descriptor): BindingEntry {
         if (seeded === undefined) { seeded = new Map(); seeds.set(store, seeded); }
         seeded.set(key, store.read(key)!);
     }
-    entry = { controller, descriptor, shared: ref({ key, source, config, initial }), factories: new Map() };
+    entry = { controller, descriptor, batches: currentBatches, createdSeq: ++nextBindingSeq, shared: ref({ key, source, config, initial }), factories: new Map() };
+    entries.delete(identity);
     entries.set(identity, entry);
     if (entries.size > 64) entries.delete(entries.keys().next().value!);
     return entry;
@@ -365,13 +384,32 @@ export function recordSliceSeeded(slice: Pick<ValueTypeOf<RecordSliceBindType>, 
  * @param slice - The record Slice
  * @returns Its controller; `undefined` when no binding of it lives in the page's store
  */
-function boundController(slice: Pick<ValueTypeOf<RecordSliceBindType>, "key" | "config">): RecordSliceController | undefined {
-    let found: RecordSliceController | undefined;
-    for (const entry of bindings.get(getStore())?.values() ?? []) {
+function boundController(slice: Pick<ValueTypeOf<RecordSliceBindType>, "key" | "config"> & { readonly source?: object }): RecordSliceController | undefined {
+    const entries = bindings.get(getStore());
+    if (entries === undefined) return undefined;
+    let foundKey: string | undefined;
+    let foundEntry: BindingEntry | undefined;
+    const handleSource = typeof slice.source === "object" && slice.source !== null ? slice.source : undefined;
+    for (const [id, entry] of entries) {
         // Compared by value: a handle decoded from a payload holds a copy of its controller's config.
-        if (entry.descriptor[0] === slice.key && sameConfig(entry.controller.config, slice.config)) found = entry.controller;
+        if (entry.descriptor[0] !== slice.key || !sameConfig(entry.controller.config, slice.config)) continue;
+        if (handleSource !== undefined && Object.is(entry.descriptor[1], handleSource)) {
+            foundKey = id;
+            foundEntry = entry;
+            break;
+        }
+        if (foundEntry === undefined || entry.createdSeq > foundEntry.createdSeq) {
+            foundKey = id;
+            foundEntry = entry;
+        }
     }
-    return found;
+    if (foundKey !== undefined && foundEntry !== undefined) {
+        // Refresh LRU recency on lookup so actively queried slices remain resident.
+        entries.delete(foundKey);
+        entries.set(foundKey, foundEntry);
+        return foundEntry.controller;
+    }
+    return undefined;
 }
 
 /**

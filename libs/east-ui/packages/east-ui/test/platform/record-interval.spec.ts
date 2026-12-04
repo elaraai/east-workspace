@@ -12,10 +12,12 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DateTimeType, StringType, StructType, none, printFor, variant, type ValueTypeOf } from "@elaraai/east";
+import { DateTimeType, StringType, StructType, none, printFor, some, variant, type ValueTypeOf } from "@elaraai/east";
 import type { SeekQueryType } from "../../src/contracts/source.js";
 import { intervalMarkerFields, intervalQueries, readIntervalMarker } from "../../src/platform/slice/record-interval.js";
 import { recordOnPrinter } from "../../src/platform/slice/record-on.js";
+import { planRecordSlice } from "../../src/platform/slice/record-plan.js";
+import type { RecordSliceIndexType } from "../../src/platform/slice/record-types.js";
 
 type Query = ValueTypeOf<typeof SeekQueryType>;
 const interval = { from: "start", to: "end", optional: false };
@@ -61,4 +63,32 @@ test("a window it cannot plan is refused, naming why", () => {
     assert.throws(() => intervalQueries([], variant("prefix", "2026"), interval, UNLED), /Choose a time range for interval overlap/);
     assert.throws(() => intervalQueries([], variant("range", { from: window.value.to, to: window.value.from }), interval, UNLED), /end must be after its start/);
     assert.throws(() => intervalQueries([], variant("range", { from: "monday", to: window.value.to }), interval, UNLED), /valid DateTime range endpoints/);
+});
+
+test("planRecordSlice refuses empty values: [] on an interval start field instead of emitting an unfiltered scan", () => {
+    const byTime: ValueTypeOf<RecordSliceIndexType> = {
+        name: "by_time",
+        fields: ["press"],
+        sets: new Set(),
+        structured: true,
+        interval: some(interval),
+        area: none,
+        series: none,
+        summary: none,
+        entries: false,
+    };
+    const printOn = () => BY_PRESS;
+    const emptyStart = new Map([
+        ["press", variant("values", ['"P-1"'])],
+        ["start", variant("values", [] as string[])],
+    ]);
+    assert.throws(() => planRecordSlice([byTime], emptyStart, "primary", undefined, printOn), /Clear 'start' instead of choosing no values/);
+    // Duplicate start values are deduplicated before checking MAX_RECORD_SLICE_RUNS.
+    const dupStart = printInstant(new Date(Date.UTC(2026, 9, 5)));
+    const repeated = new Map([
+        ["press", variant("values", ['"P-1"'])],
+        ["start", variant("values", Array.from({ length: 100 }, () => dupStart))],
+    ]);
+    const planned = planRecordSlice([byTime], repeated, "primary", undefined, printOn);
+    assert.ok(planned !== null && planned.queries.length === 1);
 });

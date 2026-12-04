@@ -65,9 +65,9 @@ async function hashOf(dataset: { readonly path: TreePath }, workspace: string = 
     return status.hash.type === "some" ? status.hash.value : null;
 }
 
-/** The tag e3 names its workspace's status by now: what a poll holding the current status sends. */
-async function tagNow(): Promise<string | null> {
-    return (await workspaceStatusSince(h.e3.apiUrl, h.e3.repo, h.workspace, null, h.e3.direct))!.etag;
+/** The tag e3 names its workspace's status by now for the given watched paths: what a poll holding the current status sends. */
+async function tagNow(paths?: readonly TreePath[]): Promise<string | null> {
+    return (await workspaceStatusSince(h.e3.apiUrl, h.e3.repo, h.workspace, null, h.e3.direct, paths === undefined ? {} : { paths }))!.etag;
 }
 
 /** A cache over e3 in the test's workspace, and the clock its polls are timed by. */
@@ -949,7 +949,7 @@ describe("ReactiveDatasetCache — conditional polls", () => {
         await h.settle();
         assert.deepEqual(asked(), [undefined], "a first poll asks in full");
         assert.deepEqual(cache.read(ws(), policyPath), int(0n));
-        const first = await tagNow();
+        const first = await tagNow([policyPath]);
         assert.notEqual(first, null, "e3 names its answer's tag");
 
         clock.tickAll();
@@ -961,7 +961,7 @@ describe("ReactiveDatasetCache — conditional polls", () => {
         assert.equal(clock.intervals[0]!.intervalMs, 4000, "an unchanged answer backs the poll off");
 
         await h.write(policy, 2n);
-        const second = await tagNow();
+        const second = await tagNow([policyPath]);
         clock.tickAll();
         await h.settle();
         assert.equal(asked().at(-1), first, "the tag held");
@@ -975,19 +975,20 @@ describe("ReactiveDatasetCache — conditional polls", () => {
         const { cache, clock } = newCache();
         cache.setRefetchInterval(ws(), policyPath, 1000);
         await h.settle();
-        const tag = await tagNow();
+        const tag = await tagNow([policyPath]);
         clock.tickAll();
         await h.settle();
         assert.deepEqual(asked(), [undefined, tag]);
 
         cache.setRefetchInterval(ws(), schedulePath, 1000);
+        const bothTag = await tagNow([policyPath, schedulePath]);
         clock.tickAll();
         await h.settle();
         assert.equal(asked().at(-1), undefined, "another path watched: in full");
         assert.deepEqual(cache.read(ws(), schedulePath), str(""));
         clock.tickAll();
         await h.settle();
-        assert.equal(asked().at(-1), tag, "then with the tag again");
+        assert.equal(asked().at(-1), bothTag, "then with the tag again");
 
         clock.advance(STATUS_UNCHANGED_MAX_MS);
         clock.tickAll();
@@ -995,7 +996,7 @@ describe("ReactiveDatasetCache — conditional polls", () => {
         assert.equal(asked().at(-1), undefined, "half a minute on: in full, so a runner gone shows");
         clock.tickAll();
         await h.settle();
-        assert.equal(asked().at(-1), tag, "and the fresh answer's tag after");
+        assert.equal(asked().at(-1), bothTag, "and the fresh answer's tag after");
     });
 
     test("asks in full every time while its answers arrive with no tag", async () => {
@@ -1013,7 +1014,7 @@ describe("ReactiveDatasetCache — conditional polls", () => {
         const { cache, clock } = newCache();
         cache.setRefetchInterval(ws(), policyPath, 1000);
         await h.settle();
-        const first = await tagNow();
+        const first = await tagNow([policyPath]);
         await h.write(policy, 2n);
         const recover = h.e3.fail(isRead("inputs.count"), FAILED);
         clock.tickAll();
@@ -1030,7 +1031,7 @@ describe("ReactiveDatasetCache — conditional polls", () => {
         const { cache, clock } = newCache();
         cache.setRefetchInterval(ws(), policyPath, 1000);
         await h.settle();
-        const tag = await tagNow();
+        const tag = await tagNow([policyPath]);
         clock.tickAll();
         await h.settle();
         assert.deepEqual(asked(), [undefined, tag]);
@@ -1129,7 +1130,7 @@ describe("createDefaultDatasetApi", () => {
 
         const full = await datasets.workspaceStatus(ws(), [policyPath], '"a tag e3 does not hold"');
         assert.ok(full !== null, "a tag e3 does not hold is answered in full");
-        assert.equal(full.etag, await tagNow(), "with the tag e3 names its answer by");
+        assert.equal(full.etag, await tagNow([policyPath]), "with the tag e3 names its answer by");
         assert.equal(await datasets.workspaceStatus(ws(), [policyPath], full.etag!), null, "a 304 is nothing");
         assert.deepEqual(polls().map((request) => request.ifNoneMatch), [undefined, '"a tag e3 does not hold"', full.etag]);
     });

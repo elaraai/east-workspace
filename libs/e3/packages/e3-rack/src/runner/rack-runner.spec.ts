@@ -1055,3 +1055,111 @@ it('runs here a task whose fetch over its rack\'s measured link would take longe
   assert.equal(fetchBound().length, 1, 'neither was weighed');
   assert.equal(asked, before, 'and the hub was asked no fetch cost of it');
 });
+
+it('re-leases a task or call refused pre-admission with transient occupancy no-room, and falls back immediately on post-admission or permanent no-room', async () => {
+  const f = await fixture();
+  const agent = await f.agent();
+  const rack = await f.open({ policy: { ...f.policy, spill: false }, selected: true });
+  const preAdmitPhases = { marks: {}, fetchedBytes: 0, fetchMs: 0, cachedBytes: 0, sentBytes: 0 };
+  const postAdmitPhases = { marks: { admitted: 3 }, fetchedBytes: 0, fetchMs: 0, cachedBytes: 0, sentBytes: 0 };
+
+  // 1. Task: transient pre-admission occupancy no-room -> retried, succeeds on 2nd lease, counted once, nothing local
+  const running = rack.runner.execute(f.storage, f.hash, f.inputs, { taskName: 'length' });
+  const first = await agent.claim(); assert(first);
+  await agent.complete(first, {
+    taskName: 'length', status: 'failed', state: 'error',
+    error: 'no-room: Worker VM memory is still occupied: 0 GPU(s) were free for it as it was granted',
+    reason: { code: 'no-room', detail: 'Worker VM memory is still occupied: 0 GPU(s) were free for it as it was granted' },
+    phases: preAdmitPhases,
+  });
+  const second = await agent.claim(); assert(second);
+  assert.notEqual(second.leaseId, first.leaseId);
+  assert.equal((await agent.execute(second)).status, 'success');
+  assert.equal((await running).state, 'success');
+  assert.equal(f.budget.peak, 0, 'transient no-room never ran locally');
+  assert.equal(rack.takeSummary().placed.reduce((sum, each) => sum + each.tasks, 0), 1, 'retried task counted once');
+
+  // 2. Call: transient pre-admission occupancy no-room -> retried, succeeds on 2nd lease
+  const calling = rack.runner.runDetached(callOf(double, [encodeInt(12n)]), { storage: f.storage, functionName: 'double' });
+  const callFirst = await agent.claim(); assert(callFirst);
+  await agent.complete(callFirst, {
+    taskName: 'fn:double', status: 'failed', state: 'error',
+    error: 'no-room: Worker VM memory is still occupied: 0 GPU(s) were free for it as it was granted',
+    reason: { code: 'no-room', detail: 'Worker VM memory is still occupied: 0 GPU(s) were free for it as it was granted' },
+    phases: preAdmitPhases,
+  });
+  const callSecond = await agent.claim(); assert(callSecond);
+  assert.equal((await agent.execute(callSecond)).status, 'success');
+  assert.equal(valueOf(await calling, IntegerType), 24n);
+  assert.equal(f.budget.peak, 0, 'transient no-room call never ran locally');
+  assert.equal(rack.takeSummary().placed.reduce((sum, each) => sum + each.calls, 0), 1, 'retried call counted once');
+
+  // 3. Post-admission no-room (disk full) and permanent fit mismatch fall back locally without retrying
+  for (const refusal of [
+    { detail: 'Worker VM memory is still occupied: 0 GPU(s) were free', phases: postAdmitPhases },
+    { detail: 'the lease needs 1 GPU(s), and this worker has 0', phases: preAdmitPhases },
+  ]) {
+    const inp = [await datasetWrite(f.storage, f.repo, refusal.detail, StringType)];
+    const task = rack.runner.execute(f.storage, f.hash, inp, { taskName: 'length' });
+    const g = await agent.claim(); assert(g);
+    await agent.complete(g, {
+      taskName: 'length', status: 'failed', state: 'error',
+      error: `no-room: ${refusal.detail}`, reason: { code: 'no-room', detail: refusal.detail }, phases: refusal.phases,
+    });
+    assert.equal((await task).state, 'success');
+    assert.equal((await f.client.status()).capacity.queued, 0n, 'non-transient no-room is not re-queued');
+  }
+  assert.equal(f.budget.peak, 1);
+
+  // 4. GPU task under default spill: true policy does NOT spill to local CPU after transient no-room (even with bare `{ marks: {} }`)
+  const GiB = 1024 ** 3;
+  const g = await fixture();
+  const gpuAgent = await g.agent({ resources: { cores: 4, memoryBytes: 16 * GiB, gpus: 1 }, tiers: ['py-datascience'] });
+  const baseTask = decodeTaskObject(await g.storage.objects.read(g.repo, g.hash));
+  const pyTask = await g.storage.objects.write(g.repo, encodeBeast2For(TaskObjectType)({
+    ...baseTask, runner: variant('east_py', { platforms: ['east-py-std'], decode: variant('lazy', null) }),
+  }));
+  // Keep default spill: true! Hold a busy GPU lease on `gpuAgent` during the retry so `free.gpus === 0` (`full === true`), genuinely exercising `!resources.gpu`.
+  const gpuRack = await g.open({ policy: setRule(g.policy, 'length', 'rack', { size: 'small', gpu: true }) });
+  assert.equal(g.policy.spill, true);
+  const gpuRun = gpuRack.runner.execute(g.storage, pyTask, g.inputs, { taskName: 'length' });
+  const gpuFirst = await gpuAgent.claim(); assert(gpuFirst);
+  const busyInp = [await datasetWrite(g.storage, g.repo, 'busy-gpu', StringType)];
+  const busyRun = gpuRack.runner.execute(g.storage, pyTask, busyInp, { taskName: 'length' });
+  // Refuse gpuFirst with bare `{ marks: {} }` (no zero counters), then immediately claim busyRun so GPU is 0 free while gpuRun retries
+  await gpuAgent.complete(gpuFirst, {
+    taskName: 'length', status: 'failed', state: 'error',
+    error: 'no-room: Worker VM memory is still occupied: 0 GPU(s) were free for it as it was granted',
+    reason: { code: 'no-room', detail: 'Worker VM memory is still occupied: 0 GPU(s) were free for it as it was granted' },
+    phases: { marks: {} },
+  });
+  const busyGrant = await gpuAgent.claim(); assert(busyGrant);
+  await gpuAgent.heartbeat([busyGrant]);
+  // Wait for gpuRun to finish its retry pause and queue (while free.gpus === 0, proving it did NOT spill locally)
+  await until(async () => (await g.client.status()).capacity.queued === 1n);
+  const outHash = await g.storage.objects.write(g.repo, encodeBeast2For(IntegerType)(4n));
+  await gpuAgent.complete(busyGrant, { taskName: 'length', status: 'success', state: 'success', outputHash: outHash });
+  assert.equal((await busyRun).state, 'success');
+  const gpuSecond = await gpuAgent.claim(); assert(gpuSecond, 'GPU task stayed queued on the rack instead of spilling locally');
+  await gpuAgent.complete(gpuSecond, { taskName: 'length', status: 'success', state: 'success', outputHash: outHash });
+  assert.equal((await gpuRun).state, 'success');
+  assert.equal(g.budget.peak, 0, 'GPU task never spilled to local CPU');
+
+  // 5. Signal aborted during transient no-room retry delay cancels cleanly without running locally
+  const abort = new AbortController();
+  const abortInp = [await datasetWrite(g.storage, g.repo, 'abort-retry', StringType)];
+  const abortedTask = gpuRack.runner.execute(g.storage, pyTask, abortInp, { taskName: 'length', signal: abort.signal });
+  const abortGrant = await gpuAgent.claim(); assert(abortGrant);
+  await gpuAgent.complete(abortGrant, {
+    taskName: 'length', status: 'failed', state: 'error',
+    error: 'no-room: Worker VM memory is still occupied: 0 GPU(s) were free for it as it was granted',
+    reason: { code: 'no-room', detail: 'Worker VM memory is still occupied: 0 GPU(s) were free for it as it was granted' },
+    phases: { marks: {} },
+  });
+  // Allow the session event loop to receive the completion and enter the retry delay before aborting
+  await delay(20);
+  abort.abort();
+  const abortedRes = await abortedTask;
+  assert.equal(abortedRes.cancelled, true);
+  assert.equal(g.budget.peak, 0);
+});

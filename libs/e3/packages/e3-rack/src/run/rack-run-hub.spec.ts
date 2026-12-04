@@ -14,7 +14,7 @@
 
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -34,6 +34,8 @@ import { readRackRun } from '../protocol/task-envelope.js';
 import { TestRackAgent, type TestRackAgentOptions } from '../testing/test-rack-agent.js';
 import { DEFAULT_RACK_POLICY, setMode, type RackPolicy } from '../routing/policy.js';
 import { openRackRunner, type OpenRackRunnerOptions } from '../runner/rack-runner.js';
+import type { RackPlacementEvent } from '../protocol/placement.js';
+import { decodePlacementRecord } from '../protocol/placement-record.js';
 
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
@@ -344,13 +346,19 @@ describe('a rack\'s run through a hub', { concurrency: false }, () => {
       options?.signal?.addEventListener('abort', () => resolve({ state: 'error', cached: false, executionId: uuidv7(), error: 'cancelled', cancelled: true }), { once: true });
     })) });
     void holding.then(() => peer.close());
-    const { status } = await f.runOnce();
+    const placements: RackPlacementEvent[] = [];
+    const { status } = await f.runOnce({ runner: { onPlacement: (event) => { placements.push(event); } } });
     assert.equal(status.state, 'completed');
     // `first` was answered from the rack, or, its answer still on its way
     // as the rack went away, here
     assert.ok(['success', 'interrupted,success'].includes((await f.attempts('first')).join(',')));
     assert.deepEqual(await f.attempts('second'), ['interrupted', 'success']);
     assert.deepEqual(await f.attempts('third'), ['interrupted', 'success']);
+    // `third` starts only after `second` ran locally (long after the run lease died), so it must never emit a bogus `where: 'rack'` placement
+    assert.deepEqual(
+      placements.filter((e) => e.kind === 'placed' && e.taskName === 'third').map((e) => e.where),
+      ['local'],
+    );
   });
 
   it('grants no rack\'s run to a runner of one piece of work, nor to one not told its run', async () => {
@@ -404,5 +412,84 @@ describe('a rack\'s run through a hub', { concurrency: false }, () => {
     assert.deepEqual(granted(hosting.grants.find(isRun)), ['first', 'other']);
     assert.ok(f.budget.peak > 0, '`second` ran here');
     assert.match((await f.logs('third')).stdout, /e3: running on rack/);
+  });
+
+  it('reports live rack placement for hosted-run tasks before completion, keeps summary counts single, and transitions to fell_back on hand-back', async () => {
+    const f = await fixture(chain());
+    let started!: () => void;
+    let release!: () => void;
+    const inFlight = new Promise<void>((resolve) => { started = resolve; });
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    await f.agent({
+      rackRuns: true,
+      runRunner: (repo) => new Steered(repo, 'second', async (_options, run) => {
+        started();
+        await gate;
+        return run();
+      }),
+    });
+    const placements: RackPlacementEvent[] = [];
+    const rack = await openRackRunner({
+      repoPath: f.repo, workspace: 'dev', storage: f.storage, label: 'live placement test', budget: f.budget, policy: f.policy,
+      home: f.home, waitForRackMs: 0, run: {}, onPlacement: (event) => { placements.push(event); },
+    });
+    const file = join(f.repo, 'rack', 'placement', 'dev.beast2');
+    const readRecord = async () => { try { return decodePlacementRecord(await readFile(file)); } catch { return null; } };
+    const orchestrator = new LocalOrchestrator(new InMemoryStateStore());
+    const handle = await orchestrator.start(f.storage, f.repo, 'dev', { runner: rack.runner, width: f.budget.cores + rack.rackSlots });
+    rack.record(handle.id);
+    try {
+      await inFlight;
+      // Wait for the placement recorder's debounced write while `second` is still running on the rack
+      let liveEntry = undefined;
+      for (let i = 0; i < 100 && liveEntry === undefined; i++) {
+        const record = await readRecord();
+        liveEntry = record?.tasks.find((entry) => entry.task === 'second');
+        if (liveEntry === undefined) await delay(25);
+      }
+      assert.ok(liveEntry !== undefined, 'placement record names `second` while it is still running');
+      assert.equal(liveEntry.where.type, 'rack');
+      assert.equal(liveEntry.where.value.rack, 'test rack');
+      assert.equal(placements.filter((e) => e.kind === 'placed' && e.where === 'rack' && e.taskName === 'second').length, 1);
+      release();
+      await orchestrator.wait(handle);
+    } finally {
+      await rack.close();
+    }
+    const summary = rack.takeSummary();
+    assert.equal(summary.placed.reduce((sum, each) => sum + each.tasks, 0), 4, 'each task counted once, not duplicated on completion');
+    assert.equal(placements.filter((e) => e.kind === 'placed' && e.where === 'rack' && e.taskName === 'second').length, 1);
+
+    // When a hosted-run task hands back, placement starts as rack and transitions to fell_back
+    const fb = await fixture(chain());
+    await fb.agent({
+      rackRuns: true,
+      runRunner: (repo) => new Steered(repo, 'second', () => Promise.resolve({
+        state: 'error', cached: false, executionId: uuidv7(), error: 'no room on its rack', handedBack: 'no-room',
+      })),
+    });
+    const fbPlacements: RackPlacementEvent[] = [];
+    const fbRack = await openRackRunner({
+      repoPath: fb.repo, workspace: 'dev', storage: fb.storage, label: 'handback placement test', budget: fb.budget, policy: fb.policy,
+      home: fb.home, waitForRackMs: 0, run: {}, onPlacement: (event) => { fbPlacements.push(event); },
+    });
+    const fbFile = join(fb.repo, 'rack', 'placement', 'dev.beast2');
+    const fbOrch = new LocalOrchestrator(new InMemoryStateStore());
+    const fbHandle = await fbOrch.start(fb.storage, fb.repo, 'dev', { runner: fbRack.runner, width: fb.budget.cores + fbRack.rackSlots });
+    fbRack.record(fbHandle.id);
+    try {
+      await fbOrch.wait(fbHandle);
+    } finally {
+      await fbRack.close();
+    }
+    const finalRecord = decodePlacementRecord(await readFile(fbFile));
+    assert.ok(finalRecord !== null);
+    const secondFinal = finalRecord.tasks.find((entry) => entry.task === 'second');
+    assert.ok(secondFinal !== undefined && secondFinal.where.type === 'fell_back');
+    assert.equal(secondFinal.where.value.reason, 'rack.handed_back');
+    assert.deepEqual(
+      fbPlacements.filter((e) => e.kind === 'placed' && e.taskName === 'second').map((e) => e.where),
+      ['rack', 'local'],
+    );
   });
 });

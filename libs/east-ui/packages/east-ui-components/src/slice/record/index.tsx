@@ -17,7 +17,7 @@ import { SliceRangeEditor, type SliceRangeKind } from "../range/editor.js";
 import { ResolutionSeg, type ResolutionTag } from "../range/index.js";
 import { useFormatters, type Formatters } from "../../format/index.js";
 import { narrowedCount } from "../../collections/library/count.js";
-import type { ToolbarItem } from "../../toolbar/index.js";
+import { useToolbarFoldedInvalidate, type ToolbarItem } from "../../toolbar/index.js";
 import { enableRecordSlicePersistence } from "../../platform/slice/record.js";
 import type { SlicePersistMode } from "../../platform/slice/index.js";
 import { usePressWait } from "../../pointer/press-wait.js";
@@ -494,6 +494,59 @@ function nounsKey(nouns: Readonly<Record<string, string>> | undefined): string {
 }
 
 /**
+ * Leaf watcher mounted via `record-summary`'s `keep` slot inside `Toolbar` so async count arrivals, retries,
+ * and record mutations invalidate a folded `record-summary`'s cached width without subscribing or re-rendering
+ * the host frame (#1343, #1344, #1398 CL9).
+ */
+function RecordSliceSummaryFoldWatcher({ slice }: { slice: Bind }) {
+    const invalidateIfFolded = useToolbarFoldedInvalidate();
+    const read = useCallback(() => {
+        try {
+            const count = slice.count();
+            const total = slice.total();
+            return `${count.type === "some" ? count.value : "?"}/${total.type === "some" ? total.value : "?"}`;
+        } catch {
+            return "err";
+        }
+    }, [slice]);
+    const { result } = useTrackedEvaluation(read);
+    const sig = result.ok ? `${slice.key}\u0001${result.value}` : `${slice.key}\u0001err`;
+    const prev = useRef(sig);
+    useLayoutEffect(() => {
+        if (prev.current === sig) return;
+        prev.current = sig;
+        invalidateIfFolded?.("record-summary");
+    }, [sig, invalidateIfFolded]);
+    return null;
+}
+
+/**
+ * Leaf watcher mounted via `record-summary`'s `keep` slot for multi-source `Slice.bindRecords` so async count
+ * arrivals, retries, and record mutations invalidate a folded `record-summary` without re-rendering the host frame.
+ */
+function RecordSlicesSummaryFoldWatcher({ slices }: { slices: Product }) {
+    const invalidateIfFolded = useToolbarFoldedInvalidate();
+    const read = useCallback(() => slices.parts.map(part => {
+        try {
+            const count = part.slice.count();
+            const total = part.slice.total();
+            return `${part.slice.key}:${count.type === "some" ? count.value : "?"}/${total.type === "some" ? total.value : "?"}`;
+        } catch {
+            return `${part.slice.key}:err`;
+        }
+    }).join("\u0001"), [slices]);
+    const { result } = useTrackedEvaluation(read);
+    const sig = result.ok ? result.value : "err";
+    const prev = useRef(sig);
+    useLayoutEffect(() => {
+        if (prev.current === sig) return;
+        prev.current = sig;
+        invalidateIfFolded?.("record-summary");
+    }, [sig, invalidateIfFolded]);
+    return null;
+}
+
+/**
  * Shared toolbar items used by every host of a record Slice. They are made
  * again only as the slice's state, its words or the host's options move
  * (#1398, CL9): a host drawn again with nothing of its rail moved hands its
@@ -555,9 +608,12 @@ export function useRecordSliceToolbarItems(slice: Bind | undefined, options: { p
     const phoneStyles = useSlotStyles("toolbarPhone");
     // The summary folds after every step of the rail, whose editor keeps it, and before the host's own items; a phone's
     // row draws it as its count line, after the views (`Mobile Builder Frame Spec.md` FR2).
-    return useMemo(() => (made.summary === undefined ? items
+    return useMemo(() => (made.summary === undefined || slice === undefined ? items
         : [...items, { key: "record-summary", side: "end" as const, rank: SUMMARY_RANK, forms: [made.summary, null],
-            phone: { form: <Box as="span" css={phoneStyles.count} data-toolbar-count="">{made.summary}</Box>, shrink: true } }]), [items, made.summary, phoneStyles]);
+            version: `${slice.key}\u0000${version}\u0000${words.locale}\u0000${noun ?? ""}`,
+            keep: <RecordSliceSummaryFoldWatcher slice={slice} />,
+            phone: { form: <Box as="span" css={phoneStyles.count} data-toolbar-count="">{made.summary}</Box>, shrink: true } }]),
+    [items, made.summary, slice, version, words.locale, noun, phoneStyles]);
 }
 
 /** A preset over several records: selected when every part holds it; a pick is the product's own toggle. */
@@ -660,8 +716,12 @@ export function useRecordSlicesToolbarItems(slices: Product | undefined, options
     }, [slices, version, words, nounsAt, withinAt, affordancesAt, excludeAt]);
     const items = useSliceRailItems(made.model, made.clusters);
     const phoneStyles = useSlotStyles("toolbarPhone");
+    const partKeys = slices?.parts.map(part => part.slice.key).join("\u0001") ?? "";
     // As one record's: after every step of the rail, before the host's own items; a phone's row's count line.
-    return useMemo(() => (made.summary === undefined ? items
+    return useMemo(() => (made.summary === undefined || slices === undefined ? items
         : [...items, { key: "record-summary", side: "end" as const, rank: SUMMARY_RANK, forms: [made.summary, null],
-            phone: { form: <Box as="span" css={phoneStyles.count} data-toolbar-count="">{made.phoneSummary}</Box>, shrink: true } }]), [items, made.summary, made.phoneSummary, phoneStyles]);
+            version: `${partKeys}\u0000${version}\u0000${words.locale}\u0000${nounsAt}\u0000${withinAt}`,
+            keep: <RecordSlicesSummaryFoldWatcher slices={slices} />,
+            phone: { form: <Box as="span" css={phoneStyles.count} data-toolbar-count="">{made.phoneSummary}</Box>, shrink: true } }]),
+    [items, made.summary, made.phoneSummary, slices, partKeys, version, words.locale, nounsAt, withinAt, phoneStyles]);
 }

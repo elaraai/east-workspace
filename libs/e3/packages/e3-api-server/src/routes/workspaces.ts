@@ -6,7 +6,7 @@
 import { Hono } from 'hono';
 import { variant, some } from '@elaraai/east';
 import type { StorageBackend, TransferBackend } from '@elaraai/e3-core/portable';
-import { workspaceGetState } from '@elaraai/e3-core/portable';
+import { PayloadTooLargeError, workspaceGetState } from '@elaraai/e3-core/portable';
 import { PackageJobResponseType } from '@elaraai/e3-types';
 import {
   listWorkspaces,
@@ -138,7 +138,8 @@ export function createWorkspaceRoutes(
       const body = await decodeBody(c, WorkspaceExportRequestType);
       if (body.name?.type === 'some') requestName = body.name.value;
       if (body.version?.type === 'some') requestVersion = body.version.value;
-    } catch {
+    } catch (err) {
+      if (err instanceof PayloadTooLargeError) throw err;
       // No body or invalid — use defaults
     }
 

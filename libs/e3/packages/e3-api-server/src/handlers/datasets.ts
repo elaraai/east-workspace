@@ -23,7 +23,7 @@ import {
   PAGE_BYTE_BUDGET_DEFAULT, PAGE_DEFAULT_LIMIT, PAGE_MAX_LIMIT, cachedSegments, collectionOf, corruptRefusal, elementsOf, indexOf,
   openForRead, openTarget, pageError, pinnedCacheControl, readDataset, rowsByKey, searchTarget, type PinnedCache,
 } from './dataset-reads.js';
-import { decodedSegments } from './segments.js';
+import { decodedSegments, encoders } from './segments.js';
 import { compileKeySearch, locateAll, type KeySearchQuery, type Located } from './key-search.js';
 
 export { PAGE_BYTE_BUDGET_DEFAULT, type PinnedCache } from './dataset-reads.js';
@@ -76,7 +76,7 @@ export async function getDataset(
     if (treePath.length === 0) {
       return new Response(JSON.stringify({ error: { type: 'bad_request', message: 'Path required for get' } }), {
         status: 400,
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
       });
     }
 
@@ -85,14 +85,14 @@ export async function getDataset(
     if (refType === 'unassigned') {
       return new Response(JSON.stringify({ error: { type: 'dataset_unassigned', message: 'Dataset is unassigned (pending task output)' } }), {
         status: 404,
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
       });
     }
 
     if (refType === 'null' || !hash) {
       return new Response(JSON.stringify({ error: { type: 'dataset_null', message: 'Dataset is null' } }), {
         status: 404,
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
       });
     }
 
@@ -110,6 +110,7 @@ export async function getDataset(
           status: 200,
           headers: {
             'Content-Type': 'application/json',
+            'Cache-Control': 'no-store',
             'X-Content-SHA256': hash,
           },
         });
@@ -130,6 +131,7 @@ export async function getDataset(
         status: 200,
         headers: {
           'Content-Type': BEAST2_CONTENT_TYPE,
+          'Cache-Control': 'no-store',
           'X-Content-SHA256': hash,
         },
       });
@@ -149,6 +151,7 @@ export async function getDataset(
           status: 200,
           headers: {
             'Content-Type': 'application/json',
+            'Cache-Control': 'no-store',
             'X-Content-Length': String(size),
             'X-Content-SHA256': hash,
           },
@@ -162,6 +165,7 @@ export async function getDataset(
       status: 200,
       headers: {
         'Content-Type': BEAST2_CONTENT_TYPE,
+        'Cache-Control': 'no-store',
         'Content-Length': String(data.byteLength),
         'X-Content-SHA256': hash,
       },
@@ -324,6 +328,9 @@ async function valuePage(
   cache: PinnedCache | undefined,
   size?: number,
 ): Promise<Response> {
+  if (window.join === true) {
+    return pageError('bad_request', "join fills an index entry's row from the record: name the index to read through");
+  }
   const segmentMode = window.segment !== undefined;
   if (segmentMode && (window.offset !== undefined || window.limit !== undefined)) {
     return pageError('bad_request', 'Pass either segment or offset/limit, not both');
@@ -408,7 +415,7 @@ async function valuePage(
     pageOffset = offset;
   }
 
-  const body = encodeBeast2For(typeValue)(windowValue);
+  const body = encoders(typeValue)(windowValue);
   return new Response(body, {
     status: 200,
     headers: {
@@ -440,6 +447,9 @@ async function indexPage(
   byteBudget: number,
   cache: PinnedCache | undefined,
 ): Promise<Response> {
+  if (window.segment !== undefined) {
+    return pageError('bad_request', 'segment addresses a collection directly and cannot be combined with index');
+  }
   const resolved = await indexOf(storage, repoPath, workspace, treePath, stateHash, window.index!, window.join === true);
   if (resolved instanceof Response) return resolved;
 
@@ -449,16 +459,16 @@ async function indexPage(
     return pageError('bad_request', `offset must be a non-negative integer and limit a positive integer, got offset=${offset} limit=${requestedLimit}`);
   }
 
-  const index = await cachedSegments(storage, repoPath, resolved.manifest,
-    (await storage.objects.stat(repoPath, resolved.manifest)).size);
-  const totalElements = index.elementCount;
   // A joined page carries whole rows, so its budget is the PRIMARY's average
   // row size, not the index entry's — a covering page of the same limit is far
   // smaller and is clamped on its own terms.
-  const primary = window.join === true
-    ? await cachedSegments(storage, repoPath, resolved.primary,
-      (await storage.objects.stat(repoPath, resolved.primary)).size)
-    : null;
+  const [index, primary] = window.join === true
+    ? await Promise.all([
+      cachedSegments(storage, repoPath, resolved.manifest),
+      cachedSegments(storage, repoPath, resolved.primary),
+    ])
+    : [await cachedSegments(storage, repoPath, resolved.manifest), null];
+  const totalElements = index.elementCount;
   const perRow = (primary !== null && primary.elementCount > 0 ? primary.bytes / primary.elementCount : 0)
     + (totalElements > 0 ? index.bytes / totalElements : 1);
   const limit = Math.max(1, Math.min(requestedLimit, PAGE_MAX_LIMIT,
@@ -481,7 +491,7 @@ async function indexPage(
     return corruptRefusal(err, 'dataset_not_canonical');
   }
 
-  const body = encodeBeast2For(resolved.windowType)(windowValue);
+  const body = encoders(resolved.windowType)(windowValue);
   return new Response(body, {
     status: 200,
     headers: {

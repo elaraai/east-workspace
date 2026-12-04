@@ -7,12 +7,13 @@ import { afterEach, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Hono } from 'hono';
-import { processOwner, uuidv7 } from '@elaraai/e3-core';
+import { LocalStorage, processOwner, repoInit, uuidv7 } from '@elaraai/e3-core';
 import { closeSocketServer, serveOnSocket } from '../client/local-http.js';
+import { startSessionDataServer } from '../client/session-data-server.js';
 import type { RackLeaseRecord, RackLeaseStore } from '../lease/lease-store.js';
 import { hubSocketPath } from '../paths.js';
 import { envManifestKey } from '../server/env-publication.js';
@@ -184,4 +185,62 @@ it('counts an object\'s read towards its rack\'s link until the answer to the ra
   now += 1000;
   dropped.emit('close');
   assert.equal(meter.link('rack-a').holds('r-repo', cut), false);
+});
+
+it('frees upload capabilities and removes .meta staging files on commit while keeping per-lease commit retries idempotent until discard', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'e3sb-'));
+  cleanup.push(() => rm(home, { recursive: true, force: true }));
+  const repo = join(home, 'repo');
+  assert.equal(repoInit(repo).success, true);
+  const storage = new LocalStorage();
+  const dataToken = 'a session credential';
+  const data = await startSessionDataServer({ storage, repoPath: repo, home, dataToken });
+  cleanup.push(() => data.close());
+
+  const lease1: RackLeaseRecord = { ...leaseOf('L1', 'e'.repeat(64)), status: 'claimed', claimedBy: 'rack-a', attempt: { executionId: uuidv7(), startedAtMs: 0 } };
+  const lease2: RackLeaseRecord = { ...leaseOf('L2', 'e'.repeat(64)), status: 'claimed', claimedBy: 'rack-a', attempt: { executionId: uuidv7(), startedAtMs: 0 } };
+  const byId = new Map([['L1', lease1], ['L2', lease2]]);
+  const coordinator = new SessionLeaseCoordinator();
+  const bridge = new SessionProxyStorageBridge({
+    leases: { get: (_r: string, id: string) => Promise.resolve(byId.get(id) ?? null) } as unknown as RackLeaseStore,
+    coordinator,
+    session: () => ({ dataSocket: data.socketPath, dataToken }),
+    owner: await processOwner(),
+    advertiseOrigin: () => 'https://hub.invalid',
+  });
+  cleanup.push(() => { bridge.close(); return Promise.resolve(); });
+  const routes = bridge.dataRoutes();
+
+  const uploadAndCommit = async (leaseId: string, payload: Uint8Array) => {
+    const hash = createHash('sha256').update(payload).digest('hex');
+    const target = await coordinator.run('r-repo', leaseId, () => bridge.writeTarget('r-repo', leaseId, hash, payload.length));
+    assert.ok(target !== null);
+    const put = await routes.fetch(new Request(target.url, { method: 'PUT', body: payload }));
+    assert.equal(put.status, 200);
+    const receipt = put.headers.get('x-amz-version-id')!;
+    assert.ok(receipt.length > 0);
+    assert.equal(await bridge.commitWrite('r-repo', leaseId, 'rack-a', hash, payload.length, 'wrong'), false);
+    assert.equal(await bridge.commitWrite('r-repo', leaseId, 'rack-a', hash, payload.length, receipt), true);
+    // PUT to the freed capability URL is now 404 (capability was removed on commit)
+    const afterPut = await routes.fetch(new Request(target.url, { method: 'PUT', body: payload }));
+    assert.equal(afterPut.status, 404);
+    return { hash, receipt };
+  };
+
+  const first = await uploadAndCommit('L1', Buffer.from('object-one'));
+  const second = await uploadAndCommit('L2', Buffer.from('object-two'));
+
+  // Committed uploads must leave zero orphaned `.meta` files in transfer staging
+  const staging = await readdir(join(repo, 'tmp', 'transfers')).catch(() => [] as string[]);
+  assert.deepEqual(staging.filter((name) => name.startsWith('rack-')), [], 'no orphaned rack upload or .meta files left on disk');
+
+  // Idempotent commit retry succeeds for both leases and rejects wrong receipts
+  assert.equal(await bridge.commitWrite('r-repo', 'L1', 'rack-a', first.hash, 'object-one'.length, first.receipt), true);
+  assert.equal(await bridge.commitWrite('r-repo', 'L2', 'rack-a', second.hash, 'object-two'.length, second.receipt), true);
+  assert.equal(await bridge.commitWrite('r-repo', 'L1', 'rack-a', first.hash, 'object-one'.length, 'wrong'), false);
+
+  // Discarding L1 clears L1's committed receipts without affecting L2
+  await bridge.discardWrites('r-repo', 'L1', []);
+  assert.equal(await bridge.commitWrite('r-repo', 'L1', 'rack-a', first.hash, 'object-one'.length, first.receipt), false);
+  assert.equal(await bridge.commitWrite('r-repo', 'L2', 'rack-a', second.hash, 'object-two'.length, second.receipt), true);
 });

@@ -18,7 +18,9 @@ import {
   DatasetSegments, recordIndexNames, resolveRecordIndex, workspaceGetDatasetStatus, type ResolvedRecordIndex, type StorageBackend,
 } from '@elaraai/e3-core/portable';
 import type { KeySearchTarget } from './key-search.js';
-import { backendIdOf, comparators, DeadlinePassedError, decodedSegments, rowUnder, SegmentCorruptError } from './segments.js';
+import {
+  backendIdOf, comparators, DeadlinePassedError, decodedSegments, onReleaseDecodedSegments, readFence, rowUnder, SegmentCorruptError, segmentForKey,
+} from './segments.js';
 
 /** Elements returned per page when the request names no limit. */
 export const PAGE_DEFAULT_LIMIT = 1_000;
@@ -52,7 +54,23 @@ const SEGMENTS_CACHE_MAX_ENTRIES = 64;
  *  be held — but never alongside others. */
 const SEGMENTS_CACHE_MAX_BYTES = 16 * 1024 * 1024;
 const segmentsCache = new Map<string, CachedSegments>();
+const segmentsInFlight = new Map<string, Promise<DatasetSegments>>();
+const releaseGenerations = new WeakMap<StorageBackend, number>();
 let segmentsCacheBytes = 0;
+
+/** Purges all manifest cache entries belonging to `storage` when the host
+ *  releases that backend (`releaseDecodedSegments`). */
+function purgeCachedSegments(storage: StorageBackend): void {
+  releaseGenerations.set(storage, (releaseGenerations.get(storage) ?? 0) + 1);
+  const prefix = `${backendIdOf(storage)}\u0000`;
+  for (const [key, entry] of segmentsCache) {
+    if (!key.startsWith(prefix)) continue;
+    segmentsCacheBytes -= entry.bytes;
+    segmentsCache.delete(key);
+  }
+}
+
+onReleaseDecodedSegments(purgeCachedSegments);
 
 /** Evicts oldest entries until the count and byte budgets hold, always
  *  keeping at least the newest entry. */
@@ -68,7 +86,8 @@ function evictSegments(): void {
 }
 
 /** Opens (or reuses) a stored collection, LRU-cached per backend, repository
- *  and content hash, and bounded by retained bytes.
+ *  and content hash, deduplicated while in flight, and bounded by retained
+ *  bytes.
  *
  *  All three key parts are load-bearing. An opened dataset holds the backend
  *  it reads segment objects through, and a manifest names objects that exist
@@ -89,14 +108,44 @@ export async function cachedSegments(
     segmentsCache.set(key, cached); // refresh recency
     return cached.segments;
   }
-  const segments = await DatasetSegments.open(storage, repoPath, hash, size);
-  // counts + prefix sums at 8 bytes each, plus the manifest's stored fences.
-  let bytes = 16 * segments.segmentCount;
-  for (const entry of segments.manifest.entries) bytes += entry.fence.byteLength + 80;
-  segmentsCache.set(key, { segments, bytes });
-  segmentsCacheBytes += bytes;
-  evictSegments();
-  return segments;
+  const inflight = segmentsInFlight.get(key);
+  if (inflight !== undefined) return inflight;
+
+  const gen = releaseGenerations.get(storage) ?? 0;
+  const opening = (async (): Promise<DatasetSegments> => {
+    const segments = await DatasetSegments.open(storage, repoPath, hash, size);
+    if ((releaseGenerations.get(storage) ?? 0) === gen) {
+      // counts + prefix sums at 8 bytes each, plus the manifest's stored fences.
+      let bytes = 16 * segments.segmentCount;
+      for (const entry of segments.manifest.entries) bytes += entry.fence.byteLength + 80;
+      const prev = segmentsCache.get(key);
+      if (prev !== undefined) {
+        segmentsCacheBytes -= prev.bytes;
+        segmentsCache.delete(key);
+      }
+      segmentsCache.set(key, { segments, bytes });
+      segmentsCacheBytes += bytes;
+      evictSegments();
+    }
+    return segments;
+  })();
+
+  segmentsInFlight.set(key, opening);
+  try {
+    return await opening;
+  } finally {
+    if (segmentsInFlight.get(key) === opening) segmentsInFlight.delete(key);
+  }
+}
+
+/**
+ * Current entry count and accounted bytes in the opened-manifest cache, for
+ * observability and tests.
+ *
+ * @returns Cache entry count and total accounted bytes
+ */
+export function cachedSegmentsStats(): { entries: number; bytes: number } {
+  return { entries: segmentsCache.size, bytes: segmentsCacheBytes };
 }
 
 /**
@@ -276,6 +325,50 @@ export async function elementsOf(
 }
 
 /**
+ * The keys (Set elements or Dict keys) of a collection's rows in some spans,
+ * in order — reading each touched segment once and decoding only keys (never
+ * Dict values or covering projections).
+ *
+ * @param storage - The backend the collection is read through
+ * @param repo - The repository it is in
+ * @param segments - The opened Set or Dict collection
+ * @param spans - The rows, each span inside the collection
+ * @param deadline - When no segment read may start, on `Date.now()`'s clock, if any
+ * @returns The keys, span after span: all of them, or under a deadline the
+ *   first so many, at least one
+ * @throws {SegmentCorruptError} When a segment does not hold what its manifest
+ *   says of it
+ * @throws {DeadlinePassedError} When the deadline passed before the segment of
+ *   the spans' first row was read
+ */
+export async function keysOf(
+  storage: StorageBackend, repo: string, segments: DatasetSegments, spans: readonly RowSpan[], deadline?: number,
+): Promise<unknown[]> {
+  const { cumulative } = segments;
+  const touched: number[] = [];
+  for (const { from, to } of spans) {
+    if (to <= from) continue;
+    for (let s = segmentOfRow(cumulative, from), last = segmentOfRow(cumulative, to - 1); s <= last; s++) touched.push(s);
+  }
+  if (touched.length === 0) return [];
+  const decoded = await decodedSegments(storage, repo, segments, touched, deadline);
+  const out: unknown[] = [];
+  for (const { from, to } of spans) {
+    let row = from;
+    while (row < to) {
+      const s = segmentOfRow(cumulative, row);
+      const base = s === 0 ? 0 : cumulative[s - 1]!;
+      const end = Math.min(to, cumulative[s]!);
+      const segment = decoded.get(s);
+      if (segment === undefined) return reached(out, 'row');
+      for (let i = row - base; i < end - base; i++) out.push(segment.key(i));
+      row = end;
+    }
+  }
+  return out;
+}
+
+/**
  * A collection's elements as a value of the collection's own type: the items
  * as an array, the elements as a `SortedSet` or the pairs as a `SortedMap`,
  * under the key type's comparator.
@@ -317,12 +410,30 @@ export function collectionOf(typeValue: EastTypeValue, elements: readonly unknow
 export async function rowsByKey(
   storage: StorageBackend, repo: string, segments: DatasetSegments, keys: readonly unknown[], deadline?: number,
 ): Promise<option<unknown>[]> {
-  const owners = await Promise.all(keys.map((key) => segments.segmentFor(key)));
-  const decoded = await decodedSegments(storage, repo, segments, owners, deadline);
+  if (keys.length === 0 || segments.segmentCount === 0) return keys.map(() => none);
   const cmp = comparators(segmentKeyTypeOf(segments.typeValue)!);
+  const firstFence = readFence(segments, 0);
+  const owners: number[] = new Array(keys.length);
+  const needed: number[] = [];
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i]!;
+    if (cmp(key, firstFence) < 0) {
+      owners[i] = -1;
+    } else {
+      const owner = segmentForKey(segments, key);
+      owners[i] = owner;
+      needed.push(owner);
+    }
+  }
+  const decoded = needed.length === 0 ? new Map() : await decodedSegments(storage, repo, segments, needed, deadline);
   const rows: option<unknown>[] = [];
   for (const [i, key] of keys.entries()) {
-    const segment = decoded.get(owners[i]!);
+    const owner = owners[i]!;
+    if (owner < 0) {
+      rows.push(none);
+      continue;
+    }
+    const segment = decoded.get(owner);
     if (segment === undefined) return reached(rows, 'key');
     const { pair } = rowUnder(segment, cmp, key);
     rows.push(pair === undefined ? none : some(pair[1]));
@@ -462,5 +573,5 @@ export async function searchTarget(
  * @returns The opened collection, or the refusal
  */
 export async function openTarget(storage: StorageBackend, repoPath: string, target: SearchTarget): Promise<DatasetSegments | Response> {
-  return openForRead(storage, repoPath, target.hash, target.size ?? (await storage.objects.stat(repoPath, target.hash)).size);
+  return openForRead(storage, repoPath, target.hash, target.size);
 }

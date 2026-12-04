@@ -8,7 +8,7 @@ import { Box, Button, chakra } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faCalendarWeek, faCaretDown, faChevronLeft, faChevronRight } from "@fortawesome/free-solid-svg-icons";
 import { DateTimeType, equalFor } from "@elaraai/east";
-import { SliceEditPopover, useFormatters } from "@elaraai/east-ui-components";
+import { SliceEditPopover, useFormatters, type Formatters } from "@elaraai/east-ui-components";
 import { useSlotStyles } from "@elaraai/east-ui-components/internal";
 import { Seg } from "../schedule/segments.js";
 import { DAY, dayStart, weekStart } from "../schedule/window.js";
@@ -24,6 +24,91 @@ const firstPanel = (period: Period, initial?: "day" | "week"): Panel => period =
 const monthStart = (date: number) => { const d = new Date(date); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1); };
 /** Whether two days, or two weeks' first days, are one: East's own equality (#1650). */
 const sameDate = equalFor(DateTimeType);
+
+/** Cached widest formatted sample strings per locale/formatter so step arrows stay stationary across dates. */
+interface NavigatorSizerSamples {
+    readonly dateTime: string;
+    readonly dateTimeRange: string;
+    readonly weekdayDate: string;
+    readonly monthYear: string;
+    readonly year: string;
+    readonly fullRange: string;
+    readonly weekRange: string;
+}
+
+const sizerCache = new WeakMap<Formatters, NavigatorSizerSamples>();
+
+function widestOf(values: readonly string[]): string {
+    let best = values[0] ?? "";
+    for (let i = 1; i < values.length; i += 1) {
+        if (values[i]!.length > best.length) best = values[i]!;
+    }
+    return best;
+}
+
+function sizerSamples(format: Formatters): NavigatorSizerSamples {
+    const cached = sizerCache.get(format);
+    if (cached !== undefined) return cached;
+    // Probe all 12 months (using day 28 so every month has a two-digit day) in format context (not standalone `month`,
+    // which differs from format-context abbreviations in locales like `de-DE` where standalone "Sep" becomes "Sept.").
+    const monthLengths: { month: number; len: number }[] = [];
+    const monthYears: string[] = [];
+    for (let m = 0; m < 12; m += 1) {
+        const probe = new Date(Date.UTC(2028, m, 28, 23, 59));
+        monthYears.push(format.monthYear(probe));
+        monthLengths.push({ month: m, len: format.dateTime(probe).length });
+    }
+    monthLengths.sort((a, b) => b.len - a.len || a.month - b.month);
+    const widestMonthIndex = monthLengths[0]?.month ?? 8;
+    const secondWidestMonthIndex = monthLengths[1]?.month ?? (widestMonthIndex === 11 ? 10 : widestMonthIndex + 1);
+    const weekdayDates = Array.from({ length: 7 }, (_, i) => format.weekdayDate(new Date(Date.UTC(2028, widestMonthIndex, 22 + i))));
+    // Pair the two widest distinct months in the SAME year so every same-year day/week/month step stays locked to one
+    // width without inflating the toolbar fold budget for the rare Dec -> Jan cross-year label.
+    const earlierMonth = Math.min(widestMonthIndex, secondWidestMonthIndex);
+    const laterMonth = Math.max(widestMonthIndex, secondWidestMonthIndex);
+    const a26 = new Date(Date.UTC(2026, earlierMonth, 28));
+    const b26 = new Date(Date.UTC(2026, laterMonth, 28));
+    const widestTime = new Date(Date.UTC(2026, widestMonthIndex, 28, 23, 59));
+    const fullRange = format.range(a26, b26);
+    const samples: NavigatorSizerSamples = {
+        dateTime: format.dateTime(widestTime),
+        dateTimeRange: `${format.dateTime(widestTime)} – ${format.dateTime(widestTime)}`,
+        weekdayDate: widestOf(weekdayDates),
+        monthYear: widestOf(monthYears),
+        year: format.year(a26),
+        fullRange,
+        weekRange: `W${format.number(53)} · ${fullRange}`,
+    };
+    sizerCache.set(format, samples);
+    return samples;
+}
+
+/**
+ * Worst-case formatted label text for reserving a stable trigger width between `<` and `>` arrows.
+ * Returns `undefined` in `compact` mode (no toolbar arrows) and `shortLabel` mode (tight toolbar fallback where
+ * preserving arrow room takes precedence over worst-case sizer padding).
+ *
+ * @param args - Formatter and display mode flags for the current navigator trigger
+ * @returns Invisible sizer text, or `undefined` when width reservation is disabled
+ */
+export function timeNavigatorSizer(args: {
+    readonly format: Formatters;
+    readonly period: Period;
+    readonly compact: boolean;
+    readonly shortLabel: boolean;
+    readonly hasRangeLabel: boolean;
+    readonly rangeSizer?: string | undefined;
+}): string | undefined {
+    const { format, period, compact, shortLabel, hasRangeLabel, rangeSizer } = args;
+    if (compact || shortLabel) return undefined;
+    const s = sizerSamples(format);
+    if (hasRangeLabel) return rangeSizer ?? (period === "hour" ? s.dateTimeRange : s.fullRange);
+    if (period === "hour") return s.dateTime;
+    if (period === "day") return s.weekdayDate;
+    if (period === "week") return s.weekRange;
+    if (period === "year") return s.year;
+    return s.monthYear;
+}
 
 /** A host's own step of its navigator's arrows: where each has anywhere to go, and the step. */
 export interface TimeNavigatorStep {
@@ -61,6 +146,8 @@ export interface TimeNavigatorProps {
     step?: TimeNavigatorStep | undefined;
     /** A truthful visible/custom range may replace the anchor's label. */
     rangeLabel?: string | undefined;
+    /** Optional worst-case sample string for a custom `rangeLabel` format so toolbar step arrows stay stationary. */
+    rangeSizer?: string | undefined;
     /**
      * The window's last instant, where it spans several periods — the Plan's window of buckets (#1680's review): the
      * short label names the periods from `date`'s to this one's, as `rangeLabel` names the range. Left out, the window
@@ -100,7 +187,7 @@ export function setNavigatorStylesProbe(fn: ((styles: object) => void) | undefin
 }
 
 /** One date/range trigger between arrows, with the same Today action in every popup. */
-export function TimeNavigator({ date, period, sunday, onChange, now: givenNow, compact = false, shortLabel = false, stride = 1, step, rangeLabel, end, label = "Choose date", scope, initialPanel, onWeeks, weekMarker, dayMarker, legend, controls, rangeEditor, onToday }: TimeNavigatorProps) {
+export function TimeNavigator({ date, period, sunday, onChange, now: givenNow, compact = false, shortLabel = false, stride = 1, step, rangeLabel, rangeSizer, end, label = "Choose date", scope, initialPanel, onWeeks, weekMarker, dayMarker, legend, controls, rangeEditor, onToday }: TimeNavigatorProps) {
     const format = useFormatters();
     const now = useNow(givenNow);
     // Its styles made once for the theme (#1398, CL9): the navigator draws again with every step of its builder's dates.
@@ -174,9 +261,17 @@ export function TimeNavigator({ date, period, sunday, onChange, now: givenNow, c
         <Button size="xs" variant="ghost" aria-label={`Previous ${stepped}`} {...earlier} onClick={() => move(-1)}><FontAwesomeIcon icon={faChevronLeft} /></Button>
         <Button size="xs" variant="ghost" aria-label={`Next ${stepped}`} {...later} onClick={() => move(1)}><FontAwesomeIcon icon={faChevronRight} /></Button>
     </>;
+    const sizerText = timeNavigatorSizer({
+        format,
+        period,
+        compact,
+        shortLabel,
+        hasRangeLabel: rangeLabel !== undefined,
+        rangeSizer,
+    });
     const picker = <SliceEditPopover open={open} onOpenChange={changeOpen} label={label}
         trigger={<Button size="sm" variant="ghost" css={styles.trigger} aria-label={label} title={fullLabel} data-time-trigger="">
-            {compact && controls !== undefined ? <FontAwesomeIcon icon={faCalendarWeek} data-time-icon="" /> : <><Box as="span" css={styles.label} data-time-label="">{compact || shortLabel ? shortText : fullLabel}</Box><FontAwesomeIcon icon={faCaretDown} /></>}
+            {compact && controls !== undefined ? <FontAwesomeIcon icon={faCalendarWeek} data-time-icon="" /> : <><Box as="span" css={styles.label} data-time-label="" data-time-sizer={sizerText}>{compact || shortLabel ? shortText : fullLabel}</Box><FontAwesomeIcon icon={faCaretDown} /></>}
         </Button>}
         footLeft={compact ? <Box css={styles.footer}>{arrows}</Box> : undefined}
         footActions={<Button size="xs" variant="solid" onClick={() => { choose(today.getTime()); onToday?.(); }}>Today</Button>}>

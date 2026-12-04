@@ -227,6 +227,7 @@ export async function startSessionDataServer(options: SessionDataOptions): Promi
     const files = paths(id);
     const info = await decodeBody(c, SessionUploadType);
     declaration(info);
+    const discardMeta = c.req.query('discardMeta') === '1';
     return serial.run(repo, id, async () => {
       let state: ReturnType<typeof decodeUpload>;
       try { state = decodeUpload(await readFile(files.meta)); } catch (err) {
@@ -238,8 +239,13 @@ export async function startSessionDataServer(options: SessionDataOptions): Promi
       const data = paths(state.fileId).data;
       const adopted = await storage.objects.adoptFile(repo, data, info.hash);
       if (adopted.size !== Number(info.size)) throw new Error('Adopted upload has a different size');
-      await atomicWriteFile(files.meta, encodeUpload({ declaration: info, fileId: state.fileId, committed: true }));
-      await remove(data);
+      if (discardMeta) {
+        await remove(data);
+        await remove(files.meta);
+      } else {
+        await atomicWriteFile(files.meta, encodeUpload({ declaration: info, fileId: state.fileId, committed: true }));
+        await remove(data);
+      }
       return answer(BooleanType, true);
     });
   });

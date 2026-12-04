@@ -24,7 +24,7 @@ import { E3_RELEASE, PackageObjectType, TASK_OBJECT_KIND, TaskObjectType, Functi
 import { buildMutationProgram, builtIndex, hasKeyedDelta, indexBuildProgram, migrationProgram, summaryMergeProgram, summed } from './record-programs.js';
 import { readDatasetFileHeader } from './dataset-file.js';
 import type { AsyncIRBundle, IRBundle, PackageDef, PackageItem } from './types.js';
-import { bundleOf } from './record-guards.js';
+import { INDEX_PURITY, MIGRATION_PURITY, MUTATION_PURITY, bundleOf, checkPureIR } from './record-guards.js';
 import { runnerProvides, runnerToVariant, type Runner } from './runner.js';
 import { captureEnvironment, captureAutoEnvironment, type BuiltSdists, type CaptureEvent } from './environment-capture.js';
 import { importedFunctions, resolveFunctionManifests, type ImportReference, type ResolveEvent } from './functions-resolve.js';
@@ -113,13 +113,30 @@ export async function export_<D extends Record<string, unknown>>(pkg: PackageDef
   }
   for (const [fname, fdef] of Object.entries(pkg.functions)) refer(fdef.body, `function "${fname}"`, fdef.runner);
   for (const [rname, rdef] of Object.entries(pkg.records)) {
+    // Lower each index's functions once per record rather than per mutation.
+    const indexBundles = Object.entries(rdef.indexes).map(([iname, idef]) => ({
+      iname,
+      idef,
+      key: bundleOf(idef.keyFn),
+      value: idef.valueFn !== undefined ? bundleOf(idef.valueFn) : undefined,
+    }));
     for (const [mname, mdef] of Object.entries(rdef.mutations)) {
-      if (mdef.body !== undefined) refer(mdef.body, `mutation "${rname}.${mname}"`, mdef.runner);
+      const owner = `mutation "${rname}.${mname}"`;
+      if (mdef.body !== undefined) refer(mdef.body, owner, mdef.runner);
+      // A Dict record's mutation program embeds every index's key and value
+      // functions and links them under the mutation's runner, so index imports
+      // must also be resolved for each mutation's runner.
+      if (rdef.type.type === 'Dict') {
+        for (const { key, value } of indexBundles) {
+          refer(key, owner, mdef.runner);
+          if (value !== undefined) refer(value, owner, mdef.runner);
+        }
+      }
     }
-    for (const [iname, idef] of Object.entries(rdef.indexes)) {
+    for (const { iname, idef, key, value } of indexBundles) {
       const owner = `index "${rname}.${iname}"`;
-      refer(bundleOf(idef.keyFn), owner, idef.runner);
-      if (idef.valueFn !== undefined) refer(bundleOf(idef.valueFn), owner, idef.runner);
+      refer(key, owner, idef.runner);
+      if (value !== undefined) refer(value, owner, idef.runner);
     }
     for (const step of rdef.migrations) refer(step.body, `migration "${rname}.${step.name}"`, step.runner);
   }
@@ -127,15 +144,26 @@ export async function export_<D extends Record<string, unknown>>(pkg: PackageDef
     ...(options?.cores !== undefined && { cores: options.cores }),
     ...(options?.onEvent !== undefined && { onEvent: (e: ResolveEvent) => options.onEvent!({ kind: 'functions', ...e }) }),
   });
-  const link = (bundle: IRBundle | AsyncIRBundle, owner: string, runner: Runner | undefined): IRBundle | AsyncIRBundle => {
+  const link = (
+    bundle: IRBundle | AsyncIRBundle,
+    owner: string,
+    runner: Runner | undefined,
+    purity?: { async: string; platform: string },
+  ): IRBundle | AsyncIRBundle => {
     const { ir, imports, sourceMap } = linkImports(bundle, manifests.forOwner(runner));
-    if (imports.length === 0) return bundle;
-    checkImportPlatforms(imports, runner, owner);
+    if (imports.length === 0) {
+      if (purity !== undefined) checkPureIR(owner, bundle, purity);
+      return bundle;
+    }
     // The linked function, sync or async as its bundle was.
     let linked: IRBundle | AsyncIRBundle;
     if (ir.type === 'Function') linked = new EastIR<EastType[], EastType>(ir);
     else if (ir.type === 'AsyncFunction') linked = new AsyncEastIR<EastType[], EastType>(ir);
     else throw new Error(`${owner}: linking its imports gave no function`);
+    // Re-check purity after inlining imports so East.importFunction cannot
+    // smuggle platform calls or async code into deterministic record programs.
+    if (purity !== undefined) checkPureIR(owner, linked, purity);
+    checkImportPlatforms(imports, runner, owner);
     // The importer's map with the embedded functions' locations added, so a
     // task's error trace and profile name the exporter's source (#1271).
     linked.source_map = sourceMap;
@@ -390,14 +418,14 @@ export async function export_<D extends Record<string, unknown>>(pkg: PackageDef
       const owner = `mutation "${rname}.${mname}"`;
       const programIr = hasKeyedDelta(rdef.type)
         ? addObject(zipfile, Buffer.from(
-          encodeEastIR(link(buildMutationProgram(rdef, mdef), owner, mdef.runner))))
+          encodeEastIR(link(buildMutationProgram(rdef, mdef), owner, mdef.runner, MUTATION_PURITY))))
         : '';
       if (mdef.body === undefined && programIr === '') {
         throw new Error(`${owner} has neither a body nor a program to run`);
       }
       const bodyIr = mdef.body === undefined
         ? programIr
-        : addObject(zipfile, Buffer.from(encodeEastIR(link(mdef.body, owner, mdef.runner))));
+        : addObject(zipfile, Buffer.from(encodeEastIR(link(mdef.body, owner, mdef.runner, MUTATION_PURITY))));
       const mutObject: MutationObject = {
         bodyIr,
         argTypes: mdef.argTypes.map((t) => toEastTypeValue(t)),
@@ -418,7 +446,7 @@ export async function export_<D extends Record<string, unknown>>(pkg: PackageDef
       const idef = builtIndex(rdef, declared);
       const owner = `index "${rname}.${iname}"`;
       const irHash = (expr: { toIR(): unknown }): string =>
-        addObject(zipfile, Buffer.from(encodeEastIR(link(bundleOf(expr), owner, idef.runner))));
+        addObject(zipfile, Buffer.from(encodeEastIR(link(bundleOf(expr), owner, idef.runner, INDEX_PURITY))));
       const indexObject: RecordIndexObject = {
         keyIr: irHash(idef.keyFn),
         multi: idef.multi,
@@ -426,12 +454,12 @@ export async function export_<D extends Record<string, unknown>>(pkg: PackageDef
         keyType: toEastTypeValue(idef.keyType),
         valueType: toEastTypeValue(idef.valueType),
         buildIr: addObject(zipfile, Buffer.from(
-          encodeEastIR(link(indexBuildProgram(idef.record.type, idef), owner, idef.runner)))),
+          encodeEastIR(link(indexBuildProgram(idef.record.type, idef), owner, idef.runner, INDEX_PURITY)))),
         runner: runnerToVariant(idef.runner),
         // A summary's build sums its pieces' totals by the merge it names (#1039).
         form: !summed(idef)
           ? variant('entries', null)
-          : variant('summary', { mergeIr: addObject(zipfile, Buffer.from(encodeEastIR(link(summaryMergeProgram(idef), owner, idef.runner)))) }),
+          : variant('summary', { mergeIr: addObject(zipfile, Buffer.from(encodeEastIR(link(summaryMergeProgram(idef), owner, idef.runner, INDEX_PURITY)))) }),
       };
       indexes.set(iname, addObject(zipfile, Buffer.from(indexEncoder(indexObject))));
     }
@@ -443,7 +471,7 @@ export async function export_<D extends Record<string, unknown>>(pkg: PackageDef
     for (const step of rdef.migrations) {
       const owner = `migration "${rname}.${step.name}"`;
       const irObject = (bundle: IRBundle): string =>
-        addObject(zipfile, Buffer.from(encodeEastIR(link(bundle, owner, step.runner))));
+        addObject(zipfile, Buffer.from(encodeEastIR(link(bundle, owner, step.runner, MIGRATION_PURITY))));
       const migrationObject: MigrationObject = {
         form: variant(step.form, null),
         from: toEastTypeValue(step.from),

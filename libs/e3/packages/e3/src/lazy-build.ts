@@ -20,6 +20,18 @@
 import { SourceMap, with_source_map, withLocationCapture } from '@elaraai/east';
 
 /**
+ * Runs `build` with location capture disabled under a fresh source map, so the
+ * generated IR carries no call-site file or line numbers and stays byte-for-byte
+ * invariant to comments or line-number edits in the caller.
+ *
+ * @param build - Builds one or more SDK-generated East functions
+ * @returns What `build` returns
+ */
+export function withoutLocation<T>(build: () => T): T {
+  return with_source_map(new SourceMap(), () => withLocationCapture(false, build));
+}
+
+/**
  * Makes each getter of an object build its value the first time it is read,
  * and keep it.
  *
@@ -46,7 +58,7 @@ export function lazyBuilds<L extends object>(library: L): L {
       enumerable: descriptor.enumerable ?? true,
       configurable: true,
       get: () => {
-        const built: unknown = with_source_map(new SourceMap(), () => withLocationCapture(false, () => build.call(library)));
+        const built: unknown = withoutLocation(() => build.call(library));
         Object.defineProperty(library, name, { value: built, enumerable: descriptor.enumerable ?? true, writable: false, configurable: false });
         return built;
       },

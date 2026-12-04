@@ -269,8 +269,8 @@ export class StoreRackDispatch implements RackDispatch {
         console.warn(`rack lease ${record.leaseId}: its attempt ${record.attempt!.executionId} was not recorded ${how}: ${messageOf(err)}`);
       });
     }
-    if (endings.writes !== undefined && (record.targets?.length ?? 0) > 0) {
-      await endings.writes.discardWrites(record.repo, record.leaseId, record.targets!).catch((err: unknown) => {
+    if (endings.writes !== undefined && record.targets !== undefined) {
+      await endings.writes.discardWrites(record.repo, record.leaseId, record.targets).catch((err: unknown) => {
         console.warn(`rack lease ${record.leaseId}: the versions it wrote were not discarded: ${messageOf(err)}`);
       });
     }

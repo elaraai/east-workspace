@@ -77,7 +77,7 @@
  * ladder still ends with the history's step.
  */
 
-import { Fragment, memo, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, Fragment, memo, useCallback, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { Box } from "@chakra-ui/react";
 import { useSlotStyles } from "../theme/slot-styles.js";
@@ -223,6 +223,23 @@ function foldItemOf(it: ToolbarItem, held: FoldRange | undefined): FoldItem {
 }
 
 /**
+ * Context letting a kept leaf component inside a {@link Toolbar} (such as a folded async count summary watcher)
+ * forget a folded item's cached widths and ask the toolbar to re-measure it without re-rendering the host frame.
+ * No-ops when the item is already at form 0 (where `ResizeObserver` observes its live DOM box directly).
+ */
+const ToolbarFoldedInvalidateContext = createContext<((key: string) => void) | null>(null);
+
+/**
+ * Returns a stable callback that invalidates a toolbar item's measured widths if the item is currently folded
+ * (`form > 0`), prompting its enclosing {@link Toolbar} to re-measure it without re-rendering the host frame.
+ *
+ * @returns Invalidation callback, or `null` outside a {@link Toolbar}
+ */
+export function useToolbarFoldedInvalidate(): ((key: string) => void) | null {
+    return useContext(ToolbarFoldedInvalidateContext);
+}
+
+/**
  * Renders one row of items, each in the widest form that lets the row fit —
  * folded by one ladder over every item's steps (see the module doc).
  */
@@ -230,10 +247,17 @@ export const Toolbar = memo(function Toolbar({ items, gap }: ToolbarProps) {
     const styles = useSlotStyles("toolbar", { gap });
     const list = items.filter(isItem);
     const [chosen, setChosen] = useState<ReadonlyMap<string, number>>(NO_FORMS);
+    const chosenRef = useRef(chosen);
+    chosenRef.current = chosen;
     // A width change asks for a render; the render's layout effect measures and chooses.
     const [, setTick] = useState(0);
     const rowRef = useRef<HTMLDivElement | null>(null);
     const measured = useRef(new Map<string, Measured>());
+    const invalidateIfFolded = useCallback((key: string) => {
+        if ((chosenRef.current.get(key) ?? 0) === 0) return;
+        measured.current.get(key)?.widths.clear();
+        setTick((t) => t + 1);
+    }, []);
     const passes = useRef(0);
     const rowWidth = useRef(0);
     const observer = useRef<ResizeObserver | null>(null);
@@ -461,11 +485,13 @@ export const Toolbar = memo(function Toolbar({ items, gap }: ToolbarProps) {
     // What each item keeps whatever its form: rendered whatever form it takes, and in no place of the row — a portal.
     const keeps = list.map((it) => (it.keep === undefined ? null : <Fragment key={it.key}>{it.keep}</Fragment>));
     return (
-        <Box ref={rowRef} css={styles.root} data-toolbar="" data-toolbar-folds={folds} data-toolbar-state={state}
-            data-toolbar-ladder={ladder} data-toolbar-floor={floor === "" ? undefined : floor}>
-            {startNodes}
-            {endNodes}
-            {keeps}
-        </Box>
+        <ToolbarFoldedInvalidateContext.Provider value={invalidateIfFolded}>
+            <Box ref={rowRef} css={styles.root} data-toolbar="" data-toolbar-folds={folds} data-toolbar-state={state}
+                data-toolbar-ladder={ladder} data-toolbar-floor={floor === "" ? undefined : floor}>
+                {startNodes}
+                {endNodes}
+                {keeps}
+            </Box>
+        </ToolbarFoldedInvalidateContext.Provider>
     );
 });

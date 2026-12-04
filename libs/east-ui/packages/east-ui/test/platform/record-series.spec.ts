@@ -574,3 +574,30 @@ test("neither a series nor a summary index serves the rail's narrowing: an ordin
     assert.equal(planRecordSlice(tiled, where([["crews", values('"C-1"')]]), "primary"), null, "nor the record's totals, led by a field the rail chooses");
     assert.equal(recordChoiceWhere({ indexes: tiled, scope: new Map() }, where([]), "state", values(".late")), null, "no choice is offered through one");
 });
+
+test("weighing entries fields do not break totalsIndexFor, tileIndexFor, or residualOf", () => {
+    const entriesIndex = {
+        name: "by_metrics",
+        fields: ["metrics"],
+        sets: new Set<string>(),
+        structured: false,
+        interval: none,
+        area: none,
+        series: none,
+        summary: none,
+        entries: true,
+    };
+    const withEntries = [...indexes, entriesIndex];
+    const weighingOnly = where([["metrics", values('"yield"')]]);
+    const stateAndWeighing = where([["state", values(".late")], ["metrics", values('"yield"')]]);
+    const monthTotalsIdx = totalsIndexFor(withEntries, weighingOnly, "month");
+    assert.equal(monthTotalsIdx?.name, "jobs_month", "totalsIndexFor ignores weighing entries fields");
+    assert.equal(totalsIndexFor(withEntries, stateAndWeighing, "month")?.name,
+        "jobs_by_state_month",
+        "filtered totals index still matches when an entries field is picked");
+    assert.equal(tileIndexFor(withEntries, stateAndWeighing, "series")?.name, "jobs_by_state_press_week");
+    assert.equal(tileIndexFor(withEntries, stateAndWeighing, "summary")?.name, "jobs_by_state_press_month");
+    const weighingSet = new Set(["metrics"]);
+    const cell = totalsCellQueries(monthTotalsIdx!, weighingOnly, { from: at("2026-10-01T00:00:00.000"), to: at("2026-11-01T00:00:00.000") }, weighingSet);
+    assert.deepEqual(cell.residual, []);
+});

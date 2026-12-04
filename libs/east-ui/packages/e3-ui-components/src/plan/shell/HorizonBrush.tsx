@@ -172,7 +172,7 @@ export function HorizonBrush({ styles, gridTemplate, parts, stated, span: dataSp
     const scale = usePlanScale();
     // Self-subscribe (#611): each source's domain is a STORE read through its choices, and a re-render does not
     // bust a memo whose deps did not move.
-    useSlicesReactivity(parts.map(({ part }) => part.key));
+    const slicesVersion = useSlicesReactivity(parts.map(({ part }) => part.key));
     const readDomain = useCallback(() => windowPartsDomain(parts), [parts]);
     const { result: recordDomain } = useTrackedEvaluation(readDomain);
     // No source holding the window, the canvas holds its own (#1344): the horizon is the axis's stated window and the
@@ -233,9 +233,13 @@ export function HorizonBrush({ styles, gridTemplate, parts, stated, span: dataSp
     }, [fits, domain?.min, domain?.max, own, scale, shownFrom, shownTo, statedFrom, statedTo]);
     // The period its bars count by: the finest there are counts at that keeps a bar its least width — over the rows' nested
     // series (#1438), of those its index keeps the record's totals at; over the sources holding the window (#1732), of
-    // those every source lists.
+    // those every source lists that serve its current narrowing.
     const kept = read?.periods;
-    const units = useMemo(() => (own ? kept ?? [] : totalsUnits(parts.map(({ part }) => part), HORIZON_BUCKET_UNITS)), [own, kept, parts]);
+    const units = useMemo(
+        () => (own ? (kept ?? []) : totalsUnits(parts.map(({ part }) => part), HORIZON_BUCKET_UNITS)),
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- `slicesVersion` tracks source narrowings read inside `totalsUnits`
+        [own, kept, parts, slicesVersion],
+    );
     const totalsUnit = extent === undefined || scale.kind !== "time" || !(trackPx > 0) ? undefined : horizonUnit(extent.lo, extent.hi, trackPx, units);
     // Over the sources, each period's totals read over the whole years around the horizon and summed — nothing counted, as
     // e3 keeps them.

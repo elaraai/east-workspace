@@ -192,7 +192,7 @@ export async function getWorkspaceStatus(
   ifNoneMatch?: string,
 ): Promise<Response> {
   try {
-    const tag = await workspaceStatusTag(storage, repoPath, name, ifNoneMatch);
+    const tag = await workspaceStatusTag(storage, repoPath, name, ifNoneMatch, paths);
     if (tag.held) return sendNotModified(tag.etag);
     const status = await workspaceStatus(storage, runner, repoPath, name, paths === undefined ? {} : { paths });
     // Convert numbers to bigints for BEAST2 serialization
