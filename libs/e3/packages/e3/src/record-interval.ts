@@ -8,7 +8,7 @@ import { DateTimeType, East, IntegerType, NullType, OptionType, SetType, StructT
 import type { RecordDef, RecordIndexDef } from './types.js';
 import { INDEX_PURITY, checkEntryParams, checkPure, indexRunner, indexedEntry, onlyOptions, signatureOf, type IndexConstructor } from './record-guards.js';
 import { checkLeading, checkTimeField, fieldReader, leadingValues, type RowType } from './record-keys.js';
-import { lazyBuilds } from './lazy-build.js';
+import { lazyBuilds, withoutLocation } from './lazy-build.js';
 
 /** The signed millisecond domain containing every valid JavaScript Date. */
 const BIAS = 1n << 53n;
@@ -52,33 +52,35 @@ export function intervalDefinition(
   const start = checkTimeField(constructor, name, rowType, 'from', spec.from);
   const end = checkTimeField(constructor, name, rowType, 'to', spec.to);
   const on = spec.on ?? [];
+  const leading = checkLeading(constructor, name, rowType, on);
   // Led by its start and ordered by it again, the index would answer nothing the interval does not.
   if (on.includes(spec.from)) {
     throw new Error(`${constructor} '${name}': its start '${spec.from}' cannot be a leading field — the index orders by it already`);
   }
-  const leading = checkLeading(constructor, name, rowType, on);
   // The row's leading fields under `on`, and e3's own parts beside them (#1432): the tree node an entry is filed at,
   // and the instant it is ordered by, at the start field's type.
   const indexType = StructType({ on: leading.onType, node: IntegerType, at: rowType.fields[spec.from]! });
-  const readStart = fieldReader(keyType, rowType, { option: start });
-  const readEnd = fieldReader(keyType, rowType, { option: end });
-  const leads = leadingValues(keyType, rowType, leading);
-  // An entry's instant at the start field's type.
-  const instant = start.optional ? INTERVAL_FNS.optionInstantAt : INTERVAL_FNS.instantAt;
-  // An event's entries under one combination of its leading values.
-  const entriesUnder = East.function([leading.onType, OptionType(DateTimeType), SetType(IntervalEntryType)], SetType(indexType), ($, on, from, entries) => {
-    const at = $.const(instant);
-    return entries.toSet((_$, entry) => ({ on, node: entry.node, at: at(from, entry.at) }));
-  });
-  const keyFn = East.function([keyType, rowType], SetType(indexType), ($, key, row) => {
-    const startOf = $.const(readStart);
-    const endOf = $.const(readEnd);
-    const locate = $.const(INTERVAL_FNS.eventEntries);
-    const combinations = $.const(leads);
-    const under = $.const(entriesUnder);
-    const from = $.let(startOf(key, row));
-    const entries = $.let(locate(from, endOf(key, row)));
-    return combinations(key, row).flattenToSet((_$, on) => under(on, from, entries));
+  const keyFn = withoutLocation(() => {
+    const readStart = fieldReader(keyType, rowType, { option: start });
+    const readEnd = fieldReader(keyType, rowType, { option: end });
+    const leads = leadingValues(keyType, rowType, leading);
+    // An entry's instant at the start field's type.
+    const instant = start.optional ? INTERVAL_FNS.optionInstantAt : INTERVAL_FNS.instantAt;
+    // An event's entries under one combination of its leading values.
+    const entriesUnder = East.function([leading.onType, OptionType(DateTimeType), SetType(IntervalEntryType)], SetType(indexType), ($, on, from, entries) => {
+      const at = $.const(instant);
+      return entries.toSet((_$, entry) => ({ on, node: entry.node, at: at(from, entry.at) }));
+    });
+    return East.function([keyType, rowType], SetType(indexType), ($, key, row) => {
+      const startOf = $.const(readStart);
+      const endOf = $.const(readEnd);
+      const locate = $.const(INTERVAL_FNS.eventEntries);
+      const combinations = $.const(leads);
+      const under = $.const(entriesUnder);
+      const from = $.let(startOf(key, row));
+      const entries = $.let(locate(from, endOf(key, row)));
+      return combinations(key, row).flattenToSet((_$, on) => under(on, from, entries));
+    });
   });
   const runner = indexRunner(config);
   checkPure(`${constructor} '${name}' 'keys' function`, keyFn, INDEX_PURITY);

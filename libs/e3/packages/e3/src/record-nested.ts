@@ -206,8 +206,8 @@ export type SeriesCollectionFor<F extends string, V, Self> =
             | Misfit<`'${F}' is keyed by an id: declare it with items({ from, to }), items({ at }) or rows({ … })`>)
   : Misfit<`'${F}' is not a Dict: a collection is a Dict<K, Item> keyed by an id, or a Dict<DateTime, V> keyed by its instant`>;
 
-/** The collections a row of type `V` nests, each by its field; `Self` is the type of the row listing them. */
-export type SeriesCollections<V, Self = V> = {
+/** The collections a row of type `V` nests, each by its field; `Self` is the type of the row listing them (`never` at the record's own root, where recursive fields live under `rows(…)`). */
+export type SeriesCollections<V, Self = never> = {
   readonly [F in DictField<V>]?: SeriesCollectionFor<F, StructFields<V>[F], Self>;
 };
 
@@ -398,12 +398,17 @@ export function rollupOf(where: string, input: unknown): RecordRollup {
   if (input === 'count') return { fold: FOLDS.count, aggregate: variant('count', null) };
   if (isKeyOf(AGGREGATES, input)) return { fold: FOLDS[input], aggregate: AGGREGATES[input] };
   if (typeof input === 'object' && input !== null && !Array.isArray(input)) {
-    const { fold, aggregate } = input as { readonly fold?: unknown; readonly aggregate?: unknown };
-    if (aggregate === 'count' && isKeyOf(FOLDS, fold)) {
-      throw new Error(`${where} rolls up by { fold: '${fold}', aggregate: 'count' } — a count counts the leaf rows with a value, ` +
-        'whatever they fold to: write rollup: "count"');
+    const keys = Object.keys(input);
+    const recordInput = input as Readonly<Record<string, unknown>>;
+    const fold = Object.hasOwn(recordInput, 'fold') ? recordInput.fold : undefined;
+    const aggregate = Object.hasOwn(recordInput, 'aggregate') ? recordInput.aggregate : undefined;
+    if (keys.every((k) => k === 'fold' || k === 'aggregate')) {
+      if (aggregate === 'count' && isKeyOf(FOLDS, fold)) {
+        throw new Error(`${where} rolls up by { fold: '${fold}', aggregate: 'count' } — a count counts the leaf rows with a value, ` +
+          'whatever they fold to: write rollup: "count"');
+      }
+      if (isKeyOf(FOLDS, fold) && isKeyOf(AGGREGATES, aggregate)) return { fold: FOLDS[fold], aggregate: AGGREGATES[aggregate] };
     }
-    if (isKeyOf(FOLDS, fold) && isKeyOf(AGGREGATES, aggregate)) return { fold: FOLDS[fold], aggregate: AGGREGATES[aggregate] };
   }
   throw new Error(`${where} rolls up by ${writtenWords(input)}, which is no rollup — a rollup is "sum", "mean", "min", "max", ` +
     '"count", or { fold, aggregate }');
@@ -477,7 +482,7 @@ export function checkNested(constructor: string, name: string, rowType: EastType
     for (const field of Object.keys(declared).sort()) {
       const at = `${where}.${field}`;
       const given: unknown = (declared as Record<string, unknown>)[field];
-      const fieldType = struct.fields[field];
+      const fieldType = Object.hasOwn(struct.fields, field) ? struct.fields[field] : undefined;
       if (fieldType === undefined) throw new Error(`${prefix} ${where} names unknown row field '${field}'`);
       const builder = builderOf(given);
       if (builder === undefined) {
@@ -494,6 +499,10 @@ export function checkNested(constructor: string, name: string, rowType: EastType
           throw new Error(`${prefix} ${at} is recursive(), and holds ${printTypeSummary(held)}, not ${printTypeSummary(type)} — ` +
             'a recursive field holds more rows like the one listing it');
         }
+        if (root) {
+          throw new Error(`${prefix} ${at} is recursive(), and a record's own rows cannot declare recursive() directly — ` +
+            `declare '${field}' with rows({ …, ${field}: recursive() }) so the nested rows share one key path`);
+        }
         // The rows beneath are keyed as the rows listing them are: one path of keys of one type (#1540).
         if (keyed !== undefined && !isTypeEqual(keyType, keyed.type)) {
           throw new Error(`${prefix} ${at} is recursive(), and '${field}' is keyed by ${printType(keyType)}, where the rows listing it are keyed by ` +
@@ -508,7 +517,15 @@ export function checkNested(constructor: string, name: string, rowType: EastType
           throw new Error(`${prefix} ${at} is values(), and '${field}' is keyed by ${printType(keyType)} — values are keyed by their instant: ` +
             'declare it with items({ from, to }) or items({ at })');
         }
-        const written = (given as SeriesValues)[VALUES].options.rollup;
+        const valuesOptions: unknown = (given as SeriesValues)[VALUES].options;
+        if (typeof valuesOptions !== 'object' || valuesOptions === null || Array.isArray(valuesOptions)) {
+          throw new Error(`${prefix} ${at} values options must be an object ({ rollup })`);
+        }
+        const extraValuesOptions = Object.keys(valuesOptions).filter((option) => option !== 'rollup');
+        if (extraValuesOptions.length > 0) {
+          throw new Error(`${prefix} ${at} takes rollup, not ${extraValuesOptions.join(', ')}`);
+        }
+        const written = (valuesOptions as SeriesValuesOptions).rollup;
         const rollups: RecordRollup[] = [];
         for (const input of written === undefined ? [] : Array.isArray(written) ? written : [written]) {
           const rollup = rollupOf(`${prefix} ${at}`, input);
@@ -548,11 +565,29 @@ export function checkNested(constructor: string, name: string, rowType: EastType
       if (held.type !== 'Struct') {
         throw new Error(`${prefix} ${at} is items(…), and '${field}' holds ${printType(held)} — items and child rows are a Dict<K, Struct> keyed by an id`);
       }
-      const { times, options } = (given as SeriesItems)[ITEMS] as { times: Readonly<Record<string, unknown>>; options: SeriesItemsOptions };
+      const { times: rawTimes, options: rawOptions } = (given as SeriesItems)[ITEMS] as { times: unknown; options: unknown };
+      if (typeof rawTimes !== 'object' || rawTimes === null || Array.isArray(rawTimes)) {
+        throw new Error(`${prefix} ${at} times must be { from, to } or { at }`);
+      }
+      if (typeof rawOptions !== 'object' || rawOptions === null || Array.isArray(rawOptions)) {
+        throw new Error(`${prefix} ${at} items options must be an object ({ rollup })`);
+      }
+      const extraItemOptions = Object.keys(rawOptions).filter((option) => option !== 'rollup');
+      if (extraItemOptions.length > 0) {
+        throw new Error(`${prefix} ${at} takes rollup, not ${extraItemOptions.join(', ')}`);
+      }
+      const times = rawTimes as Readonly<Record<string, unknown>>;
+      const options = rawOptions as SeriesItemsOptions;
+      const span = Object.hasOwn(times, 'from') || Object.hasOwn(times, 'to');
+      const allowedTimes = span ? ['from', 'to'] : ['at'];
+      const extraTimes = Object.keys(times).filter((option) => !allowedTimes.includes(option));
+      if (extraTimes.length > 0) {
+        throw new Error(`${prefix} ${at} times takes ${allowedTimes.join(', ')}, not ${extraTimes.join(', ')}`);
+      }
       const timeOf = (role: 'from' | 'to' | 'at'): OptionField<DateTimeType> => {
-        const named = times[role];
+        const named = Object.hasOwn(times, role) ? times[role] : undefined;
         if (typeof named !== 'string') throw new Error(`${prefix} ${at} times names no ${role}`);
-        const fieldOfItem = held.fields[named];
+        const fieldOfItem = Object.hasOwn(held.fields, named) ? held.fields[named] : undefined;
         if (fieldOfItem === undefined) throw new Error(`${prefix} ${at} times ${role} '${named}', which is no field of the ${field}`);
         const time = optionField(held, named, DateTimeType);
         if (time === undefined) {
@@ -560,7 +595,6 @@ export function checkNested(constructor: string, name: string, rowType: EastType
         }
         return time;
       };
-      const span = 'from' in times || 'to' in times;
       const start = timeOf(span ? 'from' : 'at');
       const end = span ? timeOf('to') : start;
       if (options.rollup !== undefined && options.rollup !== true) {

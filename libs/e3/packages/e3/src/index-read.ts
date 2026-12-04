@@ -817,10 +817,19 @@ function areaReaders(entries: Entries): AreaReaders {
               const y = $.const(unsigned(placeOf(row, yField)));
               const w = $.const(unsigned(sizeOf(row, area.width)));
               const h = $.const(unsigned(sizeOf(row, area.height)));
+              // Reject non-finite box coordinates/extents (NaN or ±Infinity): East Float uses
+              // total ordering (NaN > +Infinity), so raw bounds comparisons would otherwise
+              // match when e.g. x is finite and w is NaN.
+              const finiteBox = $.const(
+                x.subtract(x).equal(0.0)
+                  .and(() => y.subtract(y).equal(0.0))
+                  .and(() => w.subtract(w).equal(0.0))
+                  .and(() => h.subtract(h).equal(0.0)),
+              );
               const [minX, maxX, minY, maxY] = area.at === 'centre'
                 ? [x.subtract(w.abs().divide(2.0)), x.add(w.abs().divide(2.0)), y.subtract(h.abs().divide(2.0)), y.add(h.abs().divide(2.0))]
                 : [smaller(x, x.add(w)), larger(x, x.add(w)), smaller(y, y.add(h)), larger(y, y.add(h))];
-              $.if(minX.lessEqual(toX).and(() => maxX.greaterEqual(fromX)).and(() => minY.lessEqual(toY)).and(() => maxY.greaterEqual(fromY)), ($) => {
+              $.if(finiteBox.and(() => minX.lessEqual(toX)).and(() => maxX.greaterEqual(fromX)).and(() => minY.lessEqual(toY)).and(() => maxY.greaterEqual(fromY)), ($) => {
                 give($, row, rowKey(entry));
               });
             });

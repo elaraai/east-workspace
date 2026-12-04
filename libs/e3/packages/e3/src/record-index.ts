@@ -30,6 +30,7 @@ import { entriesRowsName } from '@elaraai/e3-types';
 import type { RecordDef, RecordIndexDef } from './types.js';
 import type { PlacesOf, SeriesCollections } from './record-nested.js';
 import type { RecordTile } from './record-tiles.js';
+import { withoutLocation } from './lazy-build.js';
 import { indexFunctions, indexRunner, indexedEntry } from './record-guards.js';
 import type { IndexConstructor, IndexFunction } from './record-guards.js';
 import { checkLeading, fieldKeyOf } from './record-keys.js';
@@ -330,6 +331,7 @@ function plainKey(
   const { on, key, keys } = spec;
   if (on !== undefined && key === undefined && keys === undefined) {
     if (valueType.type !== 'Struct') throw new Error(`${constructor} '${name}' on requires a record with Struct rows`);
+    if (!Array.isArray(on)) throw new Error(`${constructor} '${name}' on must be a list of row field names`);
     if (on.length === 0) throw new Error(`${constructor} '${name}' on requires at least one field`);
     const leading = checkLeading(constructor, name, valueType, on);
     return { keyFn: fieldKeyOf(keyType, valueType, leading), multi: leading.multi };
@@ -448,16 +450,19 @@ export function entriesDefinition(
   const fitting = Object.entries(fields).filter(([, type]) => type.type === 'Dict').map(([dict]) => `'${dict}'`);
   const fits = fitting.length === 0 ? 'the rows have no Dict field to file' : `it files a Dict field of the rows: ${fitting.join(', ')}`;
   if (typeof field !== 'string') throw new Error(`${constructor} '${name}' takes the field it files by its name — ${fits}`);
-  const held = fields[field];
+  const held = Object.hasOwn(fields, field) ? fields[field] : undefined;
   if (held === undefined) throw new Error(`${constructor} '${name}' files '${field}', which is no field of the rows — ${fits}`);
   if (held.type !== 'Dict') throw new Error(`${constructor} '${name}' files '${field}', of type ${printType(held)}, which is not a Dict — ${fits}`);
   const entriesType: EastType = held;
   // The row's entries: its field's Dict, as the row holds it.
-  const keyFn = East.function([keyType, valueType], entriesType, (_$, _key, row) => East.field(row, field, entriesType));
-  const lean = emptiedRow(keyType, valueType, [field]);
+  const { keyFn, lean, rowsKey } = withoutLocation(() => ({
+    keyFn: East.function([keyType, valueType], entriesType, (_$, _key, row) => East.field(row, field, entriesType)),
+    lean: emptiedRow(keyType, valueType, [field]),
+    rowsKey: East.function([keyType, valueType], keyType, (_$, key) => key),
+  }));
   // Its lean rows: each row under its own key, the field emptied, so a reader reads the rows without the entries.
   const rows = plainDefinition(constructor, entriesRowsName(name), rec,
-    { key: East.function([keyType, valueType], keyType, (_$, key) => key), value: lean }, config);
+    { key: rowsKey, value: lean }, config);
   return {
     kind: 'recordIndex',
     name,

@@ -997,6 +997,7 @@ export async function recordMutate(
           program.catch(() => { /* raised when the run takes it */ });
         }
         const state = await readRecordState(storage, repo, existing.ref.value.hash);
+        assertRecordIndexesMatch(recordName, resolved.indexes, state.indexes);
 
         // Clamp the program's time budget to what remains of the hard deadline,
         // so a single run cannot overrun it.
@@ -1012,7 +1013,7 @@ export async function recordMutate(
         };
         const write = mutObj.programIr === ''
           ? await writeWholeState(storage, runner, repo, mutObj, state, args, run, program)
-          : await writeDelta(storage, runner, repo, mutObj, state, args, run, program);
+          : await writeDelta(storage, runner, repo, mutObj, state, args, run, program, ownDelta);
         if ('failure' in write) return write.failure;
         if ('conflictDetail' in write) return { kind: 'conflict', attempts: attempt, detail: write.conflictDetail };
 
@@ -1170,6 +1171,40 @@ async function writeWholeState(
 }
 
 /**
+ * Verifies that a record's stored state holds the exact index set declared by
+ * the deployed package (no missing indexes, no stale index definitions, and no
+ * leftover dropped indexes), closing the window where a crashed deploy between
+ * `commitDeployRecords` and `commitDeployIndexes` could otherwise commit
+ * unindexed or drifted writes.
+ */
+function assertRecordIndexesMatch(
+  recordName: string,
+  declared: ReadonlyMap<string, string>,
+  held: ReadonlyMap<string, { manifest: string; index: string }>,
+): void {
+  for (const [name, indexHash] of declared) {
+    const entry = held.get(name);
+    if (entry === undefined) {
+      throw new Error(
+        `record '${recordName}' is missing deployed index '${name}' in its stored state — redeploy or run 'e3 reindex'`,
+      );
+    }
+    if (entry.index !== indexHash) {
+      throw new Error(
+        `record '${recordName}' index '${name}' does not match the deployed package declaration — redeploy or run 'e3 reindex'`,
+      );
+    }
+  }
+  for (const name of held.keys()) {
+    if (!declared.has(name)) {
+      throw new Error(
+        `record '${recordName}' stored state still carries dropped index '${name}' — redeploy or run 'e3 reindex'`,
+      );
+    }
+  }
+}
+
+/**
  * The delta protocol: run the mutation's program, apply what it emits.
  *
  * @remarks
@@ -1199,11 +1234,16 @@ async function writeDelta(
   args: Uint8Array[],
   run: RunContext,
   program: Promise<string[]> | undefined,
+  ownDelta: boolean,
 ): Promise<MutationWrite> {
   const targets = new Map<string, string>([['primary', state.primary]]);
   for (const [name, entry] of state.indexes) targets.set(name, entry.manifest);
 
-  const patch = mutObj.form.type === 'patch' && state.indexes.size === 0 && args[0] !== undefined
+  // Require BOTH the package declaration (ownDelta: resolved.indexes.size === 0)
+  // AND the stored state to have zero indexes before bypassing the mutation
+  // program, so a crashed deploy between commitDeployRecords and
+  // commitDeployIndexes cannot commit unindexed patches.
+  const patch = ownDelta && state.indexes.size === 0 && args[0] !== undefined
     ? await patchDelta(storage, repo, state.primary, args[0])
     : null;
 
@@ -1524,9 +1564,19 @@ export async function recordLayDraft(
   repo: string,
   state: RecordStateRefs,
   draft: { readonly mutation: string; readonly args: readonly Uint8Array[] },
-  run: { timeoutMs: number; maxLogBytes: number; signal?: AbortSignal; verbose?: boolean },
+  run: {
+    timeoutMs: number;
+    maxLogBytes: number;
+    signal?: AbortSignal;
+    verbose?: boolean;
+    /** Declared index table of the record, when known, to verify `state.indexes` matches before applying. */
+    declaredIndexes?: ReadonlyMap<string, string>;
+  },
 ): Promise<RecordDraftLaid> {
   if (run.signal?.aborted) return { kind: 'aborted' };
+  if (run.declaredIndexes !== undefined) {
+    assertRecordIndexesMatch('draft', run.declaredIndexes, state.indexes);
+  }
   const mutObj = await keptObject(storage, repo, draft.mutation, decodeMutationObject);
   const args = [...draft.args];
   const context: RunContext = {
@@ -1534,9 +1584,10 @@ export async function recordLayDraft(
     ...(run.signal !== undefined && { signal: run.signal }),
     ...(run.verbose !== undefined && { verbose: run.verbose }),
   };
+  const ownDelta = mutObj.form.type === 'patch' && (run.declaredIndexes !== undefined ? run.declaredIndexes.size === 0 : state.indexes.size === 0);
   const write = mutObj.programIr === ''
     ? await writeWholeState(storage, runner, repo, mutObj, state, args, context, undefined)
-    : await writeDelta(storage, runner, repo, mutObj, state, args, context, undefined);
+    : await writeDelta(storage, runner, repo, mutObj, state, args, context, undefined, ownDelta);
   if ('failure' in write) {
     // A run its caller stopped is no failure of the mutation's
     if (run.signal?.aborted) return { kind: 'aborted' };
@@ -2501,6 +2552,10 @@ export async function recordSystemCommit(
     // applied, as a mint counts it
     const chain = resolved.migrations.map((step) => step.name);
 
+    // Cache reconciled indexes for a fixed target state across CAS retries so
+    // contending commits never re-run expensive index builds for the same state.
+    let reconciled: { state: string; primary: string; indexes: Map<string, { manifest: string; index: string }> } | undefined;
+
     const deadline = Date.now() + (opts.maxRetryMs ?? DEFAULT_MAX_RETRY_MS);
     for (let attempt = 1; ; attempt++) {
       const existing = await storage.datasets.readVersioned(repo, ws, resolved.refPath);
@@ -2522,24 +2577,27 @@ export async function recordSystemCommit(
         : await systemCommitState(storage, repo, recordName, head, current.versions, opts.target);
       if ('refusal' in target) return { kind: 'invalid', message: target.refusal };
 
-      const state = await readRecordState(storage, repo, target.state);
-      const refusal = await stateRefusal(storage, repo, recordName, target.state, state.primary, resolved.type);
-      if (refusal !== null) return { kind: 'invalid', message: refusal };
+      if (reconciled?.state !== target.state) {
+        const state = await readRecordState(storage, repo, target.state);
+        const refusal = await stateRefusal(storage, repo, recordName, target.state, state.primary, resolved.type);
+        if (refusal !== null) return { kind: 'invalid', message: refusal };
 
-      const build = new Map<string, string>();
-      for (const [name, indexHash] of resolved.indexes) {
-        if (state.indexes.get(name)?.index !== indexHash) build.set(name, indexHash);
+        const build = new Map<string, string>();
+        for (const [name, indexHash] of resolved.indexes) {
+          if (state.indexes.get(name)?.index !== indexHash) build.set(name, indexHash);
+        }
+        const outcome = build.size === 0
+          ? { built: new Map<string, { manifest: string; index: string }>() }
+          : await buildRecordIndexes(storage, runner, repo, build, state.primary, {
+            ...(opts.signal !== undefined && { signal: opts.signal }),
+          });
+        if ('failure' in outcome) return outcome.failure;
+        const indexes = new Map<string, { manifest: string; index: string }>();
+        for (const name of resolved.indexes.keys()) indexes.set(name, outcome.built.get(name) ?? state.indexes.get(name)!);
+        reconciled = { state: target.state, primary: state.primary, indexes };
       }
-      const outcome = build.size === 0
-        ? { built: new Map<string, { manifest: string; index: string }>() }
-        : await buildRecordIndexes(storage, runner, repo, build, state.primary, {
-          ...(opts.signal !== undefined && { signal: opts.signal }),
-        });
-      if ('failure' in outcome) return outcome.failure;
-      const indexes = new Map<string, { manifest: string; index: string }>();
-      for (const name of resolved.indexes.keys()) indexes.set(name, outcome.built.get(name) ?? state.indexes.get(name)!);
       const at = new Date();
-      const { stateHash, commitHash } = await storeCommit(storage, repo, { primary: state.primary, indexes }, {
+      const { stateHash, commitHash } = await storeCommit(storage, repo, { primary: reconciled.primary, indexes: reconciled.indexes }, {
         parent: head !== undefined ? some(head) : none,
         mutation: opts.name,
         actor: opts.actor,

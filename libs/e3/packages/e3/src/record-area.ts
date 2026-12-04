@@ -26,7 +26,7 @@ import { East, FloatType, IntegerType, OptionType, SetType, StructType, isTypeEq
 import type { RecordDef, RecordIndexDef } from './types.js';
 import { INDEX_PURITY, checkEntryParams, checkPure, indexRunner, indexedEntry, onlyOptions, signatureOf, type IndexConstructor, type IndexFunction } from './record-guards.js';
 import { checkLeading, fieldReader, leadingValue, leadingValues, optionField, type RowType } from './record-keys.js';
-import { lazyBuilds } from './lazy-build.js';
+import { lazyBuilds, withoutLocation } from './lazy-build.js';
 
 /** The finest level: a level-28 cell is `cell` wide. */
 export const AREA_FINEST_LEVEL = 28;
@@ -117,8 +117,9 @@ export function areaDefinition(
   constructor: IndexConstructor, name: string, rec: RecordDef, spec: AreaSpec, config: { runner?: RecordIndexDef['runner'] } | undefined,
 ): RecordIndexDef {
   const { keyType, valueType } = indexedEntry(constructor, name, rec);
+  const hasValue = typeof spec === 'object' && spec !== null && !Array.isArray(spec) && 'value' in spec;
   onlyOptions(constructor, name, spec, ['on', 'x', 'y', 'width', 'height', 'at', 'cell'],
-    'value' in spec ? 'an area index carries the whole row as its projection, so it takes no value' : undefined);
+    hasValue ? 'an area index carries the whole row as its projection, so it takes no value' : undefined);
   const exponent = areaCellExponent(constructor, name, spec.cell);
   const box: AreaBox = {
     x: spec.x, y: spec.y,
@@ -129,8 +130,8 @@ export function areaDefinition(
   if (valueType.type !== 'Struct') throw new Error(`${constructor} '${name}' indexes a record with Struct rows`);
   const rowType: RowType = valueType;
   const typeOf = (option: string, field: string): EastType => {
-    const type = rowType.fields[field];
-    if (type === undefined) throw new Error(`${constructor} '${name}' ${option} names unknown row field '${field}'`);
+    const type = typeof field === 'string' && Object.hasOwn(rowType.fields, field) ? rowType.fields[field] : undefined;
+    if (type === undefined) throw new Error(`${constructor} '${name}' ${option} names unknown row field '${String(field)}'`);
     return type;
   };
   const placeOf = (option: string, field: string) => {
@@ -163,83 +164,86 @@ export function areaDefinition(
   const leading = checkLeading(constructor, name, rowType, on);
   const indexType = StructType({ on: leading.onType, area: IntegerType });
   // The row's box as the code reads it: its centre, `none` for a row not placed, and its larger side, a point's none.
-  const BoxType = StructType({ cx: OptionType(FloatType), cy: OptionType(FloatType), side: FloatType });
-  const readX = fieldReader(keyType, rowType, { option: x });
-  const readY = fieldReader(keyType, rowType, { option: y });
-  const size = box.width === undefined || box.height === undefined ? undefined : {
-    width: fieldReader(keyType, rowType, { field: box.width, type: FloatType }),
-    height: fieldReader(keyType, rowType, { field: box.height, type: FloatType }),
-  };
-  const boxOf = size === undefined
-    // A point: its place, no side.
-    ? East.function([keyType, rowType], BoxType, ($, key, row) => {
-      const xOf = $.const(readX);
-      const yOf = $.const(readY);
-      return { cx: xOf(key, row), cy: yOf(key, row), side: 0.0 };
-    })
-    : box.at === 'corner'
-      // A box by its minimum corner: its centre half the box on.
+  const { keyFn, valueFn } = withoutLocation(() => {
+    const BoxType = StructType({ cx: OptionType(FloatType), cy: OptionType(FloatType), side: FloatType });
+    const readX = fieldReader(keyType, rowType, { option: x });
+    const readY = fieldReader(keyType, rowType, { option: y });
+    const size = box.width === undefined || box.height === undefined ? undefined : {
+      width: fieldReader(keyType, rowType, { field: box.width, type: FloatType }),
+      height: fieldReader(keyType, rowType, { field: box.height, type: FloatType }),
+    };
+    const boxOf = size === undefined
+      // A point: its place, no side.
       ? East.function([keyType, rowType], BoxType, ($, key, row) => {
         const xOf = $.const(readX);
         const yOf = $.const(readY);
-        const widthOf = $.const(size.width);
-        const heightOf = $.const(size.height);
-        const larger = $.const(AREA_FNS.largerSide);
-        const width = $.let(widthOf(key, row));
-        const height = $.let(heightOf(key, row));
-        return {
-          cx: xOf(key, row).match({ some: (_$, cx) => some(cx.add(width.divide(2.0))), none: () => none }),
-          cy: yOf(key, row).match({ some: (_$, cy) => some(cy.add(height.divide(2.0))), none: () => none }),
-          side: larger(width, height),
-        };
+        return { cx: xOf(key, row), cy: yOf(key, row), side: 0.0 };
       })
-      // A box by its centre.
-      : East.function([keyType, rowType], BoxType, ($, key, row) => {
-        const xOf = $.const(readX);
-        const yOf = $.const(readY);
-        const widthOf = $.const(size.width);
-        const heightOf = $.const(size.height);
-        const larger = $.const(AREA_FNS.largerSide);
-        return { cx: xOf(key, row), cy: yOf(key, row), side: larger(widthOf(key, row), heightOf(key, row)) };
-      });
-  // The row's cell code: unplaced, or the cell of its box's centre and larger side.
-  const areaOf = East.function([keyType, rowType], IntegerType, ($, key, row) => {
-    const locate = $.const(AREA_FNS.areaCode);
-    const read = $.const(boxOf);
-    const at = $.let(read(key, row));
-    const area = $.let(AREA_UNPLACED, IntegerType);
-    $.match(at.cx, {
-      some: ($, cx) => {
-        $.match(at.cy, {
-          some: ($, cy) => { $.assign(area, locate(cx, cy, at.side, 2 ** exponent)); },
-          none: () => {},
+      : box.at === 'corner'
+        // A box by its minimum corner: its centre half the box on.
+        ? East.function([keyType, rowType], BoxType, ($, key, row) => {
+          const xOf = $.const(readX);
+          const yOf = $.const(readY);
+          const widthOf = $.const(size.width);
+          const heightOf = $.const(size.height);
+          const larger = $.const(AREA_FNS.largerSide);
+          const width = $.let(widthOf(key, row));
+          const height = $.let(heightOf(key, row));
+          return {
+            cx: xOf(key, row).match({ some: (_$, cx) => some(cx.add(width.divide(2.0))), none: () => none }),
+            cy: yOf(key, row).match({ some: (_$, cy) => some(cy.add(height.divide(2.0))), none: () => none }),
+            side: larger(width, height),
+          };
+        })
+        // A box by its centre.
+        : East.function([keyType, rowType], BoxType, ($, key, row) => {
+          const xOf = $.const(readX);
+          const yOf = $.const(readY);
+          const widthOf = $.const(size.width);
+          const heightOf = $.const(size.height);
+          const larger = $.const(AREA_FNS.largerSide);
+          return { cx: xOf(key, row), cy: yOf(key, row), side: larger(widthOf(key, row), heightOf(key, row)) };
         });
-      },
-      none: () => {},
+    // The row's cell code: unplaced, or the cell of its box's centre and larger side.
+    const areaOf = East.function([keyType, rowType], IntegerType, ($, key, row) => {
+      const locate = $.const(AREA_FNS.areaCode);
+      const read = $.const(boxOf);
+      const at = $.let(read(key, row));
+      const area = $.let(AREA_UNPLACED, IntegerType);
+      $.match(at.cx, {
+        some: ($, cx) => {
+          $.match(at.cy, {
+            some: ($, cy) => { $.assign(area, locate(cx, cy, at.side, 2 ** exponent)); },
+            none: () => {},
+          });
+        },
+        none: () => {},
+      });
+      return area;
     });
-    return area;
+    // One entry a row, under its leading values; one a combination of them where a Set among them fans it out.
+    let keyFn: IndexFunction;
+    if (leading.multi) {
+      const leads = leadingValues(keyType, rowType, leading);
+      keyFn = East.function([keyType, rowType], SetType(indexType), ($, key, row) => {
+        const areaFn = $.const(areaOf);
+        const combinations = $.const(leads);
+        const area = $.let(areaFn(key, row));
+        return combinations(key, row).toSet((_$, on) => ({ on, area }));
+      });
+    } else {
+      const lead = leadingValue(keyType, rowType, leading);
+      keyFn = East.function([keyType, rowType], indexType, ($, key, row) => {
+        const areaFn = $.const(areaOf);
+        const values = $.const(lead);
+        return { on: values(key, row), area: areaFn(key, row) };
+      });
+    }
+    // It carries its rows (D29): each entry's projection is the whole row, so a window reads the index alone and no
+    // record segment.
+    const valueFn = East.function([keyType, rowType], rowType, (_$, _key, row) => row);
+    return { keyFn, valueFn };
   });
-  // One entry a row, under its leading values; one a combination of them where a Set among them fans it out.
-  let keyFn: IndexFunction;
-  if (leading.multi) {
-    const leads = leadingValues(keyType, rowType, leading);
-    keyFn = East.function([keyType, rowType], SetType(indexType), ($, key, row) => {
-      const areaFn = $.const(areaOf);
-      const combinations = $.const(leads);
-      const area = $.let(areaFn(key, row));
-      return combinations(key, row).toSet((_$, on) => ({ on, area }));
-    });
-  } else {
-    const lead = leadingValue(keyType, rowType, leading);
-    keyFn = East.function([keyType, rowType], indexType, ($, key, row) => {
-      const areaFn = $.const(areaOf);
-      const values = $.const(lead);
-      return { on: values(key, row), area: areaFn(key, row) };
-    });
-  }
-  // It carries its rows (D29): each entry's projection is the whole row, so a window reads the index alone and no
-  // record segment.
-  const valueFn = East.function([keyType, rowType], rowType, (_$, _key, row) => row);
   const runner = indexRunner(config);
   const role = leading.multi ? "'keys' function" : "'key' function";
   checkPure(`${constructor} '${name}' ${role}`, keyFn, INDEX_PURITY);

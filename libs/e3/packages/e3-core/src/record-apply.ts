@@ -297,7 +297,9 @@ export async function summarizeDelta(
  * The ops are taken a batch at a time, {@link OPS_AHEAD} of them, and the
  * segments a batch falls in are read in order, {@link OBJECT_CONCURRENCY} at
  * a time, while the segments before them are applied and written (#1573). A
- * segment's ops are never split between two batches. Once the target has
+ * single segment receiving more than {@link OPS_AHEAD} ascending ops is
+ * streamed across batches using a forward cursor over its existing entries so
+ * peak memory stays bounded. Once the target has
  * taken its last op it touches the cursor no more, and says so, so the next
  * target's ops are taken while its segments are written.
  *
@@ -358,11 +360,44 @@ async function writeTarget(
   const segmentOf = async (key: unknown): Promise<number> =>
     segments.segmentCount === 0 ? 0 : segments.segmentFor(key);
 
-  /** A segment, as its bytes were read — or `null`, one past the last, which
-   *  an insert after every key joins — with `ops` applied, as elements, once
-   *  the door reads them. */
-  function* editedElements(bytes: Uint8Array | null, ops: Array<[unknown, unknown]>): Generator<unknown> {
-    const before = bytes !== null ? decodeSegment(bytes) : emptyOf(typeValue, keyCompare);
+  /** Forward cursor over a split segment's existing entries so streaming
+   *  more than {@link OPS_AHEAD} ascending ops through one segment advances in
+   *  O(B log B) total instead of rebuilding the tail on every chunk. */
+  type BeforeCursor = { readonly entries: readonly unknown[]; at: number };
+
+  function toCursor(before: unknown): BeforeCursor {
+    return {
+      entries: typeValue.type === 'Set'
+        ? [...(before as SortedSet<unknown>)]
+        : [...(before as SortedMap<unknown, unknown>).entries()],
+      at: 0,
+    };
+  }
+
+  function takeBeforeUntil(beforeCursor: BeforeCursor, cutKey: unknown | undefined): unknown {
+    if (typeValue.type === 'Set') {
+      const chunk = new SortedSet<unknown>(undefined, keyCompare);
+      while (beforeCursor.at < beforeCursor.entries.length) {
+        const k = beforeCursor.entries[beforeCursor.at]!;
+        if (cutKey !== undefined && keyCompare(k, cutKey) > 0) break;
+        chunk.add(k);
+        beforeCursor.at++;
+      }
+      return chunk;
+    }
+    const chunk = new SortedMap<unknown, unknown>(undefined, keyCompare);
+    while (beforeCursor.at < beforeCursor.entries.length) {
+      const [k, v] = beforeCursor.entries[beforeCursor.at] as [unknown, unknown];
+      if (cutKey !== undefined && keyCompare(k, cutKey) > 0) break;
+      chunk.set(k, v);
+      beforeCursor.at++;
+    }
+    return chunk;
+  }
+
+  /** Applies `ops` to a decoded segment (or chunk thereof) and yields its
+   *  resulting canonical elements once the door reads them. */
+  function* editedElementsFrom(before: unknown, ops: Array<[unknown, unknown]>): Generator<unknown> {
     const after = summary
       ? addToTotals(target, before as SortedMap<unknown, Totals>, ops, keyCompare, printKey!)
       : applyOps(apply, target, before, new SortedMap<unknown, unknown>(ops, keyCompare));
@@ -371,21 +406,31 @@ async function writeTarget(
       : (after as SortedMap<unknown, unknown>).entries();
   }
 
+  type BatchGroup = {
+    segment: number;
+    ops: Array<[unknown, unknown]>;
+    continues: boolean;
+    continued: boolean;
+  };
+
   /** Whether the target's last op is taken: the cursor is the next target's. */
   let ended = false;
+  /** Segment currently split across batches when its ops exceed {@link OPS_AHEAD}. */
+  let openSegment: number | undefined;
 
   /** The target's next ops by the segment each falls in, which arrive
-   *  together — the ops ascend, and so do the segments they fall in — at
-   *  least {@link OPS_AHEAD} of them unless its run ends first, and none of a
-   *  segment held back for the next batch. Once the run ends, the cursor is
-   *  released and none is taken. */
-  async function nextBatch(): Promise<Array<{ segment: number; ops: Array<[unknown, unknown]> }>> {
-    const groups: Array<{ segment: number; ops: Array<[unknown, unknown]> }> = [];
+   *  together — the ops ascend, and so do the segments they fall in — bounded
+   *  to {@link OPS_AHEAD} ops per batch even within a single segment (bulk
+   *  inserts into an empty target or monotonic tail appends). Once the run
+   *  ends, the cursor is released and none is taken. */
+  async function nextBatch(): Promise<BatchGroup[]> {
+    const groups: BatchGroup[] = [];
     let taken = 0;
     while (!ended) {
       const entry = await cursor.peek();
       if (entry === undefined || entry.target !== target) {
         ended = true;
+        openSegment = undefined;
         release();
         break;
       }
@@ -393,8 +438,17 @@ async function writeTarget(
       let last = groups.at(-1);
       if (last === undefined || last.segment !== segment) {
         if (taken >= OPS_AHEAD) break;
-        last = { segment, ops: [] };
+        const continues = last === undefined && openSegment === segment;
+        openSegment = undefined;
+        last = { segment, ops: [], continues, continued: false };
         groups.push(last);
+      } else if (taken >= OPS_AHEAD) {
+        const cutKey = last.ops[last.ops.length - 1]![0];
+        if (keyCompare(entry.key, cutKey) > 0) {
+          last.continued = true;
+          openSegment = segment;
+          break;
+        }
       }
       last.ops.push([entry.key, entry.op]);
       cursor.take();
@@ -409,16 +463,33 @@ async function writeTarget(
 
   async function* sources(): AsyncGenerator<CollectionSource> {
     let at = 0;
+    let pendingCursor: BeforeCursor | undefined;
     for (let groups = await nextBatch(); groups.length > 0; groups = await nextBatch()) {
       const reads = readInOrder(groups.length, OBJECT_CONCURRENCY, (k) => {
-        const i = groups[k]!.segment;
-        return i < segments.segmentCount ? segments.segment(i) : Promise.resolve(null);
+        const group = groups[k]!;
+        if (group.continues || group.segment >= segments.segmentCount) return Promise.resolve(null);
+        return segments.segment(group.segment);
       });
-      for (const { segment, ops } of groups) {
-        if (at < segment) yield untouched(at, segment);
+      for (const group of groups) {
+        if (!group.continues && at < group.segment) yield untouched(at, group.segment);
         const read = await reads.next();
-        yield { elements: editedElements(read.done === true ? null : read.value, ops) };
-        at = segment + 1;
+        const bytes = read.done === true ? null : read.value;
+        if (group.continues) {
+          const cutKey = group.continued ? group.ops[group.ops.length - 1]![0] : undefined;
+          const chunk = takeBeforeUntil(pendingCursor!, cutKey);
+          if (!group.continued) pendingCursor = undefined;
+          yield { elements: editedElementsFrom(chunk, group.ops) };
+        } else {
+          const before = bytes !== null ? decodeSegment(bytes) : emptyOf(typeValue, keyCompare);
+          if (group.continued) {
+            pendingCursor = toCursor(before);
+            const cutKey = group.ops[group.ops.length - 1]![0];
+            yield { elements: editedElementsFrom(takeBeforeUntil(pendingCursor, cutKey), group.ops) };
+          } else {
+            yield { elements: editedElementsFrom(before, group.ops) };
+          }
+          at = group.segment + 1;
+        }
       }
     }
     if (at < segments.segmentCount) yield untouched(at, segments.segmentCount);

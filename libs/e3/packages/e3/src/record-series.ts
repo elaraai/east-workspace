@@ -44,7 +44,7 @@
  * @packageDocumentation
  */
 import {
-  ArrayType, BooleanType, DateTimeType, DictType, East, NullType, SetType, StringType, StructType, printType, variant, withLocationCapture,
+  ArrayType, BooleanType, DateTimeType, DictType, East, NullType, SetType, StringType, StructType, isImmutableType, printType, variant,
   type EastType,
 } from '@elaraai/east';
 import { RecordLevelType, RecordSummaryTotalsType } from '@elaraai/e3-types';
@@ -56,7 +56,7 @@ import {
   checkLeading, checkTimeField, fieldReader, leadingValues, optionField, type Leading, type OptionField, type RowType,
 } from './record-keys.js';
 import { TILE_FNS, TileFilingType, TileShareType, checkTile, type RecordTile } from './record-tiles.js';
-import { lazyBuilds } from './lazy-build.js';
+import { lazyBuilds, withoutLocation } from './lazy-build.js';
 
 /** What a series index's, a summary index's or the record's totals' declaration names (`index.flatSeries`, `index.summary`, `index.totals`). */
 export interface TimeTileSpec {
@@ -135,12 +135,19 @@ function checkTimeTile(constructor: IndexConstructor, name: string, valueType: E
   const rowType: RowType = valueType;
   const tile = checkTile(constructor, name, spec.tile);
   const on = spec.on ?? [];
+  const leading = checkLeading(constructor, name, rowType, on);
   let key: TimeTileFields['key'];
   if (spec.key !== undefined) {
-    const keyType = rowType.fields[spec.key];
-    if (keyType === undefined) throw new Error(`${constructor} '${name}' key names unknown row field '${spec.key}'`);
+    const keyType = typeof spec.key === 'string' && Object.hasOwn(rowType.fields, spec.key) ? rowType.fields[spec.key] : undefined;
+    if (keyType === undefined) throw new Error(`${constructor} '${name}' key names unknown row field '${String(spec.key)}'`);
     if (keyType.type === 'Set') {
       throw new Error(`${constructor} '${name}' key names '${spec.key}', a Set: the key is the one field naming what an event is on`);
+    }
+    if (!isImmutableType(keyType)) {
+      throw new Error(
+        `${constructor} '${name}' key names '${spec.key}', of type ${printType(keyType)}, which is mutable — ` +
+        `an index key must be an immutable East type.`,
+      );
     }
     if (on.includes(spec.key)) throw new Error(`${constructor} '${name}': '${spec.key}' follows the leading fields, and cannot be one`);
     key = { field: spec.key, type: keyType };
@@ -152,7 +159,7 @@ function checkTimeTile(constructor: IndexConstructor, name: string, valueType: E
       throw new Error(`${constructor} '${name}': '${field}' is the event's ${what}, which its tiles are cut by, and cannot be a leading field`);
     }
   }
-  return { rowType, leading: checkLeading(constructor, name, rowType, on), key, start, end, tile };
+  return { rowType, leading, key, start, end, tile };
 }
 
 /**
@@ -234,30 +241,35 @@ export function seriesDefinition(
     ? StructType({ on: leading.onType, level: RecordLevelType, tile: DateTimeType, key: filedBy.type, past: BooleanType })
     : StructType({ on: leading.onType, key: filedBy.type, level: RecordLevelType, tile: DateTimeType });
   const level = variant(fields.tile, null);
-  const readKey = fieldReader(keyType, rowType, filedBy);
-  const readStart = fieldReader(keyType, rowType, { option: fields.start });
-  const readEnd = fieldReader(keyType, rowType, { option: fields.end });
-  const leads = leadingValues(keyType, rowType, leading);
-  // An event's entries under one combination of its leading values: one a place it is filed, its key's parts in the index's order.
-  const filedUnder = East.function([leading.onType, filedBy.type, ArrayType(TileFilingType)], SetType(indexType), (_$, on, key, filings) =>
-    filings.toSet((_$, filing) => (order === 'time'
-      ? { on, level: filing.level, tile: filing.tile, key, past: false }
-      : { on, key, level: filing.level, tile: filing.tile })));
-  const keyFn = East.function([keyType, rowType], SetType(indexType), ($, key, row) => {
-    const keyOf = $.const(readKey);
-    const startOf = $.const(readStart);
-    const endOf = $.const(readEnd);
-    const file = $.const(TILE_FNS.placedFilings);
-    const combinations = $.const(leads);
-    const under = $.const(filedUnder);
-    const eventKey = $.let(keyOf(key, row));
-    const filings = $.let(file(level, startOf(key, row), endOf(key, row), East.print(key)));
-    return combinations(key, row).flattenToSet((_$, on) => under(on, eventKey, filings));
+  const { keyFn, defaultValueFn } = withoutLocation(() => {
+    const readKey = fieldReader(keyType, rowType, filedBy);
+    const readStart = fieldReader(keyType, rowType, { option: fields.start });
+    const readEnd = fieldReader(keyType, rowType, { option: fields.end });
+    const leads = leadingValues(keyType, rowType, leading);
+    // An event's entries under one combination of its leading values: one a place it is filed, its key's parts in the index's order.
+    const filedUnder = East.function([leading.onType, filedBy.type, ArrayType(TileFilingType)], SetType(indexType), (_$, on, key, filings) =>
+      filings.toSet((_$, filing) => (order === 'time'
+        ? { on, level: filing.level, tile: filing.tile, key, past: false }
+        : { on, key, level: filing.level, tile: filing.tile })));
+    return {
+      keyFn: East.function([keyType, rowType], SetType(indexType), ($, key, row) => {
+        const keyOf = $.const(readKey);
+        const startOf = $.const(readStart);
+        const endOf = $.const(readEnd);
+        const file = $.const(TILE_FNS.placedFilings);
+        const combinations = $.const(leads);
+        const under = $.const(filedUnder);
+        const eventKey = $.let(keyOf(key, row));
+        const filings = $.let(file(level, startOf(key, row), endOf(key, row), East.print(key)));
+        return combinations(key, row).flattenToSet((_$, on) => under(on, eventKey, filings));
+      }),
+      defaultValueFn: config?.value === undefined ? East.function([keyType, rowType], rowType, (_$, _key, row) => row) : undefined,
+    };
   });
   // It carries its rows — each entry's projection the whole row — or what its `value` gives of each (#1710): either
   // way a cell reads the index alone and no record segment.
   const carried = config?.value === undefined ? undefined : seriesValue(constructor, name, keyType, rowType, spec, config.value);
-  const valueFn = config?.value ?? East.function([keyType, rowType], rowType, (_$, _key, row) => row);
+  const valueFn = config?.value ?? defaultValueFn!;
   const runner = indexRunner(config);
   checkPure(`${constructor} '${name}' 'keys' function`, keyFn, INDEX_PURITY);
   checkEntryParams(constructor, name, "'keys' function", keyType, valueType, signatureOf(keyFn).inputs);
@@ -295,7 +307,7 @@ const PAST_INTEGER_MAX = 'sum past the largest Integer: declare a finer tile, wh
  * @returns The merge
  */
 export function summaryMerge(name: string, indexType: EastType) {
-  return withLocationCapture(false, () => East.function(
+  return withoutLocation(() => East.function(
     [StructType({ ik: indexType, k: NullType }), RecordSummaryTotalsType, RecordSummaryTotalsType], RecordSummaryTotalsType,
     ($, entry, a, b) => {
       const add = $.const(SERIES_FNS.addTotals);
@@ -384,35 +396,35 @@ function tiledTotals(
   const fields = checkTimeTile(constructor, name, valueType, spec);
   const { rowType, leading } = fields;
   const level = variant(fields.tile, null);
-  const readStart = fieldReader(keyType, rowType, { option: fields.start });
-  const readEnd = fieldReader(keyType, rowType, { option: fields.end });
-  const leads = leadingValues(keyType, rowType, leading);
   const filedBy = fields.key;
-  let indexType: EastType;
-  let keyFn: IndexFunction;
-  if (filedBy === undefined) {
-    // The record's totals a tile (#1732): under each tile its event touches, once per combination of its leading values.
-    indexType = StructType({ on: leading.onType, tile: DateTimeType });
-    const totalsType = DictType(indexType, RecordSummaryTotalsType);
-    const sharesUnder = East.function([leading.onType, ArrayType(TileShareType)], totalsType, (_$, on, shares) =>
-      shares.toDict((_$, share) => ({ on, tile: share.tile }), (_$, share) => ({ count: 1n, ms: share.ms })));
-    keyFn = East.function([keyType, rowType], totalsType, ($, key, row) => {
-      const startOf = $.const(readStart);
-      const endOf = $.const(readEnd);
-      const share = $.const(TILE_FNS.placedShares);
-      const combinations = $.const(leads);
-      const under = $.const(sharesUnder);
-      const shares = $.let(share(level, startOf(key, row), endOf(key, row), East.print(key)));
-      return combinations(key, row).flattenToDict((_$, on) => under(on, shares));
-    });
-  } else {
-    indexType = StructType({ on: leading.onType, key: filedBy.type, tile: DateTimeType });
+  const { indexType, keyFn } = withoutLocation(() => {
+    const readStart = fieldReader(keyType, rowType, { option: fields.start });
+    const readEnd = fieldReader(keyType, rowType, { option: fields.end });
+    const leads = leadingValues(keyType, rowType, leading);
+    if (filedBy === undefined) {
+      // The record's totals a tile (#1732): under each tile its event touches, once per combination of its leading values.
+      const indexType = StructType({ on: leading.onType, tile: DateTimeType });
+      const totalsType = DictType(indexType, RecordSummaryTotalsType);
+      const sharesUnder = East.function([leading.onType, ArrayType(TileShareType)], totalsType, (_$, on, shares) =>
+        shares.toDict((_$, share) => ({ on, tile: share.tile }), (_$, share) => ({ count: 1n, ms: share.ms })));
+      const keyFn = East.function([keyType, rowType], totalsType, ($, key, row) => {
+        const startOf = $.const(readStart);
+        const endOf = $.const(readEnd);
+        const share = $.const(TILE_FNS.placedShares);
+        const combinations = $.const(leads);
+        const under = $.const(sharesUnder);
+        const shares = $.let(share(level, startOf(key, row), endOf(key, row), East.print(key)));
+        return combinations(key, row).flattenToDict((_$, on) => under(on, shares));
+      });
+      return { indexType, keyFn };
+    }
+    const indexType = StructType({ on: leading.onType, key: filedBy.type, tile: DateTimeType });
     const totalsType = DictType(indexType, RecordSummaryTotalsType);
     const readKey = fieldReader(keyType, rowType, filedBy);
     // An event's contributions under one combination of its leading values: the count 1 and its share, under each tile.
     const sharesUnder = East.function([leading.onType, filedBy.type, ArrayType(TileShareType)], totalsType, (_$, on, key, shares) =>
       shares.toDict((_$, share) => ({ on, key, tile: share.tile }), (_$, share) => ({ count: 1n, ms: share.ms })));
-    keyFn = East.function([keyType, rowType], totalsType, ($, key, row) => {
+    const keyFn = East.function([keyType, rowType], totalsType, ($, key, row) => {
       const keyOf = $.const(readKey);
       const startOf = $.const(readStart);
       const endOf = $.const(readEnd);
@@ -423,7 +435,8 @@ function tiledTotals(
       const shares = $.let(share(level, startOf(key, row), endOf(key, row), East.print(key)));
       return combinations(key, row).flattenToDict((_$, on) => under(on, eventKey, shares));
     });
-  }
+    return { indexType, keyFn };
+  });
   const mergeFn = summaryMerge(name, indexType);
   const runner = indexRunner(config);
   checkPure(`${constructor} '${name}' contributions`, keyFn, INDEX_PURITY);
