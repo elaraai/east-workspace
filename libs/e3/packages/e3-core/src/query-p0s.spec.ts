@@ -633,15 +633,26 @@ describe('PR 3.1 e3-core hardening: readHeadType, patchDelta, argPreview, actor 
     assert.match(outcome.message, /inflates to/);
     assert.equal(runnerCalls, 0, 'runner must not be called when patchDelta refuses a bomb');
 
-    // 2. Back-reference aliasing amplification bomb in patchDelta (backReferences: false) -> terminal invalid without spawning runner
-    const sharedArr = [1n, 2n, 3n];
-    const aliasedPatch = encodeBeast2For(PatchType(recType))(variant('patch', new SortedMap([
-      ['k1', variant('insert', sharedArr)],
-      ['k2', variant('insert', sharedArr)],
+    // 2a. Legitimate small aliased patch (same array referenced across keys/fields, e.g. publish sharing draft + live) commits cleanly without runner
+    const sharedSmall = [1n, 2n, 3n];
+    const smallAliasedPatch = encodeBeast2For(PatchType(recType))(variant('patch', new SortedMap([
+      ['k1', variant('insert', sharedSmall)],
+      ['k2', variant('insert', sharedSmall)],
     ], compareFor(StringType))));
-    const aliasOutcome = await recordMutate(storage, runner, REPO, WS, 'items', 'patch', [aliasedPatch], { actor: 'test' });
-    assert.equal(aliasOutcome.kind, 'invalid', 'patchDelta rejects back-reference aliasing bomb');
-    assert.match(aliasOutcome.message, /back-reference/);
+    const smallAliasOutcome = await recordMutate(storage, runner, REPO, WS, 'items', 'patch', [smallAliasedPatch], { actor: 'test' });
+    assert.equal(smallAliasOutcome.kind, 'committed', 'legitimate small aliased patch commits cleanly');
+    assert.equal(runnerCalls, 0);
+
+    // 2b. Amplifying back-reference bomb (50k-entry array aliased 100× -> 5M expanded entries > 4M cap) -> terminal invalid without spawning runner
+    const bigArr = Array.from({ length: 50_000 }, (_, i) => BigInt(i));
+    const ampEntries = Array.from({ length: 100 }, (_, i): [string, ReturnType<typeof variant<'insert', bigint[]>>] => [
+      `amp-${i}`,
+      variant('insert', bigArr),
+    ]);
+    const ampPatch = encodeBeast2For(PatchType(recType))(variant('patch', new SortedMap(ampEntries, compareFor(StringType))));
+    const aliasOutcome = await recordMutate(storage, runner, REPO, WS, 'items', 'patch', [ampPatch], { actor: 'test' });
+    assert.equal(aliasOutcome.kind, 'invalid', 'patchDelta rejects back-reference aliasing amplification bomb');
+    assert.match(aliasOutcome.message, /expands past/);
     assert.equal(runnerCalls, 0);
 
     // 3. recordDraftMutation rejects oversized type-section & deflate bombs in draft args up front
@@ -656,11 +667,11 @@ describe('PR 3.1 e3-core hardening: readHeadType, patchDelta, argPreview, actor 
     // 4. recordLayDraft handles patchDelta refusal cleanly (returns kind: 'failed' instead of throwing invariant Error)
     const laid = await recordLayDraft(
       storage, runner, REPO, { primary: primaryHash, indexes: new Map() },
-      { mutation: mutHash, args: [aliasedPatch] },
+      { mutation: mutHash, args: [ampPatch] },
       { timeoutMs: 5000, maxLogBytes: 1024 },
     );
     assert.equal(laid.kind, 'failed', 'recordLayDraft converts patchDelta invalid refusal into clean failed draft');
-    assert.match(laid.stderr, /back-reference/);
+    assert.match(laid.stderr, /expands past/);
     assert.equal(runnerCalls, 0);
 
     // 5. Oversized actor (> MAX_RECORD_ACTOR_BYTES) refused specifically with actor message across all commit doors

@@ -17,7 +17,7 @@
  */
 
 import {
-  Beast2LimitError, variant, some, none, isVariant, ArrayType, BlobType, DateTimeType, NullType, PatchType, SortedMap, compareFor,
+  Beast2LimitError, variant, some, none, isVariant, ArrayType, BlobType, DateTimeType, NullType, PatchType, SortedMap, SortedSet, compareFor,
   decodeBeast2, encodeBeast2For, decodeBeast2For, fromEastTypeValue, isTypeValueStructurallyEqual, parseFor, printFor,
   printTypeValueSummary, readBeast2LogicalBytes, readBeast2Type, toEastTypeValue, type EastType, type EastTypeValue,
 } from '@elaraai/east';
@@ -82,6 +82,126 @@ const PATCH_DELTA_MAX_TYPE_SECTION_BYTES = 256 * 1024;
 
 /** Maximum container entries accepted when decoding a client patch in `patchDelta`. */
 const PATCH_DELTA_MAX_ENTRIES = 4_000_000;
+
+/** Maximum expanded container entries across all back-referenced subtrees in a
+ *  decoded client patch before `storeDelta` / `applyDeltaEntries` serialize it. */
+const PATCH_DELTA_MAX_EXPANDED_ENTRIES = PATCH_DELTA_MAX_ENTRIES;
+
+/** Maximum expanded scalar/struct/variant node visits in a decoded client patch. */
+const PATCH_DELTA_MAX_EXPANDED_NODES = 32_000_000;
+
+/** Maximum expanded payload bytes across all back-referenced subtrees in a
+ *  decoded client patch (2× wire/logical cap so legitimate sharing such as
+ *  draft + live page publish passes while aliasing amplification is refused
+ *  before segment encoding). */
+const PATCH_DELTA_MAX_EXPANDED_BYTES = 2 * PATCH_DELTA_MAX_BYTES;
+
+/** Walks a decoded client patch without deduplicating aliased subtrees so
+ *  back-reference amplification (which `Beast2ManifestWriter` expands per
+ *  top-level entry) cannot exceed memory or storage budgets. */
+function checkExpandedPatchBudget(root: unknown): string | null {
+  const stack: unknown[] = [root];
+  let entries = 0;
+  let nodes = 0;
+  let bytes = 0;
+
+  const visitLeaf = (v: unknown): string | null => {
+    if (++nodes > PATCH_DELTA_MAX_EXPANDED_NODES) {
+      return `patch argument expands past ${PATCH_DELTA_MAX_EXPANDED_NODES} nodes`;
+    }
+    if (v === null || v === undefined) return null;
+    const t = typeof v;
+    if (t === 'string') {
+      bytes += (v as string).length;
+    } else if (t === 'boolean') {
+      bytes += 1;
+    } else if (v instanceof Uint8Array) {
+      bytes += v.byteLength;
+    } else {
+      bytes += 8;
+    }
+    if (bytes > PATCH_DELTA_MAX_EXPANDED_BYTES) {
+      return `patch argument expands past ${PATCH_DELTA_MAX_EXPANDED_BYTES} bytes`;
+    }
+    return null;
+  };
+
+  while (stack.length > 0) {
+    const v = stack.pop();
+    if (v === null || v === undefined || typeof v !== 'object' || v instanceof Uint8Array || v instanceof Date) {
+      const refusal = visitLeaf(v);
+      if (refusal !== null) return refusal;
+      continue;
+    }
+    if (++nodes > PATCH_DELTA_MAX_EXPANDED_NODES) {
+      return `patch argument expands past ${PATCH_DELTA_MAX_EXPANDED_NODES} nodes`;
+    }
+    if (Array.isArray(v)) {
+      entries += v.length;
+      if (entries > PATCH_DELTA_MAX_EXPANDED_ENTRIES) {
+        return `patch argument expands past ${PATCH_DELTA_MAX_EXPANDED_ENTRIES} entries`;
+      }
+      for (let i = v.length - 1; i >= 0; i--) {
+        const item = v[i];
+        if (item === null || item === undefined || typeof item !== 'object' || item instanceof Uint8Array || item instanceof Date) {
+          const refusal = visitLeaf(item);
+          if (refusal !== null) return refusal;
+        } else {
+          stack.push(item);
+        }
+      }
+      continue;
+    }
+    if (v instanceof SortedMap || v instanceof Map) {
+      entries += v.size;
+      if (entries > PATCH_DELTA_MAX_EXPANDED_ENTRIES) {
+        return `patch argument expands past ${PATCH_DELTA_MAX_EXPANDED_ENTRIES} entries`;
+      }
+      for (const [mk, mv] of v) {
+        if (mk === null || mk === undefined || typeof mk !== 'object' || mk instanceof Uint8Array || mk instanceof Date) {
+          const refusal = visitLeaf(mk);
+          if (refusal !== null) return refusal;
+        } else {
+          stack.push(mk);
+        }
+        if (mv === null || mv === undefined || typeof mv !== 'object' || mv instanceof Uint8Array || mv instanceof Date) {
+          const refusal = visitLeaf(mv);
+          if (refusal !== null) return refusal;
+        } else {
+          stack.push(mv);
+        }
+      }
+      continue;
+    }
+    if (v instanceof SortedSet || v instanceof Set) {
+      entries += v.size;
+      if (entries > PATCH_DELTA_MAX_EXPANDED_ENTRIES) {
+        return `patch argument expands past ${PATCH_DELTA_MAX_EXPANDED_ENTRIES} entries`;
+      }
+      for (const item of v) {
+        if (item === null || item === undefined || typeof item !== 'object' || item instanceof Uint8Array || item instanceof Date) {
+          const refusal = visitLeaf(item);
+          if (refusal !== null) return refusal;
+        } else {
+          stack.push(item);
+        }
+      }
+      continue;
+    }
+    for (const key in v as Record<string, unknown>) {
+      if (Object.prototype.hasOwnProperty.call(v, key)) {
+        const field = (v as Record<string, unknown>)[key];
+        if (field === null || field === undefined || typeof field !== 'object' || field instanceof Uint8Array || field instanceof Date) {
+          const refusal = visitLeaf(field);
+          if (refusal !== null) return refusal;
+        } else {
+          stack.push(field);
+        }
+      }
+    }
+  }
+  return null;
+}
 
 /** Maximum type-section bytes read when previewing a commit argument. */
 const RECORD_ARG_PREVIEW_MAX_TYPE_BYTES = 64 * 1024;
@@ -1422,7 +1542,7 @@ async function patchDelta(
         maxTypeSectionBytes: PATCH_DELTA_MAX_TYPE_SECTION_BYTES,
         maxEntries: PATCH_DELTA_MAX_ENTRIES,
         maxTotalEntries: PATCH_DELTA_MAX_ENTRIES,
-        backReferences: false,
+        backReferences: true,
       },
     })(patchBytes);
   } catch (err) {
@@ -1432,6 +1552,11 @@ async function patchDelta(
   if (!isVariant(patch) || patch.type !== 'patch') return null;
   // The `patch` arm: each touched key's op.
   const patched: SortedMap<unknown, unknown> = patch.value;
+  // Allow legitimate client container sharing (e.g. publishing a page whose
+  // draft and live fields share the same value), while refusing back-reference
+  // DAGs whose un-aliased tree expansion exceeds our entry, node, or byte cap.
+  const expansionRefusal = checkExpandedPatchBudget(patched);
+  if (expansionRefusal !== null) return { refused: expansionRefusal };
 
   const deltaTargets: DeltaTarget[] = [{ name: 'primary', keyType, collectionType: primaryType }];
   const deltaType = mutationDeltaType(deltaTargets);
