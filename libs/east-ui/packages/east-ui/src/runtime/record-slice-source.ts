@@ -153,16 +153,15 @@ interface AskedRuns {
 
 /**
  * A membership read of more entries than one read asks (#1596): its parts, each
- * the same array whenever it is asked again, and what each answered at the runs
- * it was asked of — kept from the pass it lands in until every part has.
+ * the same array whenever it is asked again, and what each answered keyed per
+ * resolved runs so concurrent narrowings over the same entries never clobber
+ * one another.
  */
 interface WithinParts {
     /** The entries, a read's worth at a time. */
     readonly parts: readonly (readonly RecordSliceEntryKey[])[];
-    /** The runs the answers are of; `undefined` before any is asked. */
-    runs: RecordSliceRuns | undefined;
-    /** Each part's answers, once landed, by its place among the parts. */
-    answers: (readonly boolean[] | undefined)[];
+    /** Each part's answers, keyed by the resolved runs they belong to. */
+    readonly byRuns: WeakMap<RecordSliceRuns, (readonly boolean[] | undefined)[]>;
 }
 
 /** Resolved, ascending, disjoint ranges within one immutable revision. */
@@ -260,8 +259,9 @@ export class RecordSliceSource<T> {
     private readonly cells = new Map<string, RecordSliceCellRuns>();
     private readonly askedCells: AskedCells[] = [];
     private readonly askedRuns: AskedRuns[] = [];
-    private readonly pages = new Map<RecordSliceRuns, Map<string, { rows: T[]; complete: boolean }>>();
-    private pageCount = 0;
+    private readonly pages = new Map<string, { runs: RecordSliceRuns; rows: T[]; complete: boolean }>();
+    private readonly runIds = new WeakMap<RecordSliceRuns, number>();
+    private nextRunId = 0;
     /**
      * What each membership read of more entries than one read asks has had answered (#1596), by the entries asked.
      * A reader holds the answers it read to a bound of its own — the paged runtime's, at twice a read's worth — so
@@ -289,7 +289,6 @@ export class RecordSliceSource<T> {
             this.askedCells.splice(0);
             this.askedRuns.splice(0);
             this.pages.clear();
-            this.pageCount = 0;
             this.revision = revision.value;
         }
         return revision.value;
@@ -745,16 +744,26 @@ export class RecordSliceSource<T> {
         const resolved = this.resolve(plan);
         if (resolved.type === "none") return none;
         const result = resolved.value;
-        const key = `${offset}:${limit}`;
-        let windows = this.pages.get(result);
-        let window = windows?.get(key);
-        if (window === undefined) {
-            // Partial windows count towards the same cap as completed ones.
-            if (this.pageCount >= MAX_CACHED_PAGES) { this.pages.clear(); this.pageCount = 0; windows = undefined; }
-            if (windows === undefined) { windows = new Map(); this.pages.set(result, windows); }
-            window = { rows: [], complete: false };
-            windows.set(key, window);
-            this.pageCount++;
+        let runId = this.runIds.get(result);
+        if (runId === undefined) { runId = ++this.nextRunId; this.runIds.set(result, runId); }
+        const key = `${runId}:${offset}:${limit}`;
+        let window = this.pages.get(key);
+        if (window !== undefined) {
+            // Refresh LRU recency on hit so active pages are never cliff-evicted.
+            this.pages.delete(key);
+            this.pages.set(key, window);
+        } else {
+            // Partial windows count towards the same cap as completed ones; evict a single
+            // coldest completed entry first so in-progress partial windows keep resuming.
+            if (this.pages.size >= MAX_CACHED_PAGES) {
+                let victim: string | undefined;
+                for (const [candidate, entry] of this.pages) {
+                    if (entry.complete) { victim = candidate; break; }
+                }
+                this.pages.delete(victim ?? this.pages.keys().next().value!);
+            }
+            window = { runs: result, rows: [], complete: false };
+            this.pages.set(key, window);
         }
         if (window.complete) return some(window.rows);
         if (this.reader.runsAll !== undefined) {
@@ -857,23 +866,23 @@ export class RecordSliceSource<T> {
         if (held === undefined) {
             const parts: (readonly RecordSliceEntryKey[])[] = [];
             for (let at = 0; at < entries.length; at += MAX_RECORD_SLICE_BATCH) parts.push(entries.slice(at, at + MAX_RECORD_SLICE_BATCH));
-            held = { parts, runs: undefined, answers: [] };
+            held = { parts, byRuns: new WeakMap() };
             this.withinParts.set(entries, held);
         }
-        // Answers of other runs — another narrowing, or the record at another revision — are not these.
-        if (!Object.is(held.runs, resolved.value)) {
-            held.runs = resolved.value;
-            held.answers = [];
+        let partAnswers = held.byRuns.get(resolved.value);
+        if (partAnswers === undefined) {
+            partAnswers = [];
+            held.byRuns.set(resolved.value, partAnswers);
         }
         let pending = false;
         for (const [i, part] of held.parts.entries()) {
-            if (held.answers[i] !== undefined) continue;
+            if (partAnswers[i] !== undefined) continue;
             const answer = this.reader.withinAll(resolved.value.index, resolved.value.runs, part);
             if (answer.type === "none") pending = true;
-            else held.answers[i] = answer.value;
+            else partAnswers[i] = answer.value;
         }
         if (this.movedFrom(resolved.value.revision) || pending) return none;
-        return some(held.answers.flatMap((answer) => [...answer!]));
+        return some(partAnswers.flatMap((answer) => [...answer!]));
     }
 
     /**

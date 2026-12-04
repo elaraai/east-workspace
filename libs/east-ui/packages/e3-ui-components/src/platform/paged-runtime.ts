@@ -96,8 +96,9 @@
  * API seam; once the channel's last reader lets it go — and has not
  * subscribed again by the next microtask — its requests are cancelled and the
  * channel goes back to `idle`, so a read that asks for it again fetches it
- * afresh. (A read of a revision the source moved past is not aborted: its
- * answer lands nowhere, its pin no longer holding.)
+ * afresh. A read of a revision the source moves past is likewise aborted in
+ * `moveTo()`, avoiding wasted network traffic and server 409s for superseded
+ * snapshots.
  *
  * The dataset store's CONTENT is deliberately not used: it holds whole values,
  * and a paged source is precisely the thing you cannot hold whole. A source
@@ -313,10 +314,10 @@ export class PagedRuntime extends PagedBatches {
                         const held = snapshot.held.get(family)?.byPosition.get(offset);
                         if (held !== undefined && held.row.type === "some") {
                             const keyType = fromEastTypeValue((sourceType.value as { key: EastTypeValue }).key);
-                            own.status = "loaded";
-                            own.window = new SortedMap([[held.key, held.row.value]], compareFor(keyType));
-                            own.span = { family, offset, count: 1 };
-                            delete own.error;
+                            this.landFromCache(key, own, (e) => {
+                                e.window = new SortedMap([[held.key, held.row.value]], compareFor(keyType));
+                                e.span = { family, offset, count: 1 };
+                            });
                             this.keepCut(key);
                         }
                     }
@@ -363,18 +364,16 @@ export class PagedRuntime extends PagedBatches {
                     // revision holds, never searched (#1351).
                     const landed = own.status === "loaded" ? undefined : heldSearch(snapshot, key);
                     if (landed !== undefined) {
-                        own.status = "loaded";
-                        own.range = landed;
-                        delete own.error;
+                        this.landFromCache(key, own, (e) => { e.range = landed; });
                     }
                     // A key a read by key holds is answered from it, never searched (#1351).
                     if (own.status !== "loaded" && selector.index === null && "key" in query) {
                         const held = this.heldRow(snapshot, pagedWindowFamily(workspace, path, revision, selector), sourceType, query.key);
                         if (held !== undefined) {
                             const found = held.row.type === "some";
-                            own.status = "loaded";
-                            own.range = { found, row: held.position, count: found ? 1 : 0, hash: revision };
-                            delete own.error;
+                            this.landFromCache(key, own, (e) => {
+                                e.range = { found, row: held.position, count: found ? 1 : 0, hash: revision };
+                            });
                         }
                     }
                     const entry = this.ensureSeek(workspace, path, snapshot, revision, selector, query, key);

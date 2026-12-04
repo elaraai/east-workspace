@@ -104,6 +104,11 @@ export class PagedChannels extends TrackedChannelStore<PageEntry> {
      *  insertion order; a read re-inserts). Bounds the decoded-window cache. */
     protected readonly loadedWindows = new Map<string, true>();
 
+    /** Loaded `seekAll` metadata batch keys in least-recently-READ order,
+     *  bounded independently of {@link loadedWindows} so small key-search
+     *  metadata batches never evict decoded multi-MB data windows. */
+    protected readonly loadedSeekBatches = new Map<string, true>();
+
     /** The one-row windows cut from a landed one, least-recently-READ order (#1596): apart from {@link loadedWindows}, whose cap they never press on. */
     protected readonly cutWindows = new Map<string, true>();
 
@@ -148,6 +153,7 @@ export class PagedChannels extends TrackedChannelStore<PageEntry> {
         this.snapshots.clear();
         this.clearChannels();
         this.loadedWindows.clear();
+        this.loadedSeekBatches.clear();
         this.cutWindows.clear();
         this.cutsSinceLook = undefined;
         this.bursts.clear();
@@ -378,13 +384,19 @@ export class PagedChannels extends TrackedChannelStore<PageEntry> {
         delete snapshot.findError;
         delete snapshot.findFailedAtMs;
         for (const key of snapshot.channels) {
-            // A read of the old revision still in flight lands nowhere (its pin no longer holds): it is no longer the channel's.
-            this.fetching.delete(key);
+            // Abort any read of the old revision still in flight: its pin no longer holds and its answer would land nowhere.
+            const inflight = this.fetching.get(key);
+            if (inflight !== undefined) {
+                this.fetching.delete(key);
+                inflight.controller.abort();
+            }
             // A read by another record's runs is that record's channel too: it goes from both.
             for (const owner of this.entries.get(key)?.owners ?? []) if (owner !== snapshot) owner.channels.delete(key);
             this.entries.delete(key);
             this.loadedWindows.delete(key);
+            this.loadedSeekBatches.delete(key);
             this.cutWindows.delete(key);
+            this.landed.delete(key);
             this.forgetVersion(key);
         }
         snapshot.channels.clear();
@@ -464,7 +476,9 @@ export class PagedChannels extends TrackedChannelStore<PageEntry> {
         }
         this.entries.delete(key);
         this.loadedWindows.delete(key);
+        this.loadedSeekBatches.delete(key);
         this.cutWindows.delete(key);
+        this.landed.delete(key);
         this.forgetVersion(key);
     }
 
@@ -507,6 +521,7 @@ export class PagedChannels extends TrackedChannelStore<PageEntry> {
             return;
         }
         if (this.loadedWindows.has(key)) this.trimWindows();
+        else if (this.loadedSeekBatches.has(key)) this.trimSeekBatches();
         else if (this.cutWindows.has(key)) {
             // A reader let a cut go, one the last look may have left for its sake: the cuts are looked at again.
             this.cutsSinceLook = undefined;
@@ -538,10 +553,9 @@ export class PagedChannels extends TrackedChannelStore<PageEntry> {
     /**
      * Mark a channel's fetch as started, as {@link launch} does, and hand it
      * the signal that aborts its requests (#1398, CL6): aborted once no read
-     * waits on the channel any longer ({@link unsubscribed}). A fetch it
-     * replaces is aborted. A fetch of a revision the source moves past is
-     * not: the move lets go of it and of its channel, and its answer lands
-     * nowhere, its pin no longer holding ({@link moveTo}).
+     * waits on the channel any longer ({@link unsubscribed}), when a newer
+     * launch or cache fill supersedes it, or when the source moves past its
+     * revision ({@link moveTo}).
      *
      * @param key - The channel
      * @param entry - Its entry
@@ -581,6 +595,39 @@ export class PagedChannels extends TrackedChannelStore<PageEntry> {
             entry.launchSeq = ++this.launches;
         }
         fetch.onAbort?.();
+    }
+
+    /**
+     * Fulfill a channel synchronously from cached or held data: aborts any
+     * superseded in-flight fetch, advances `launchSeq` so no stale settlement
+     * can overwrite the channel later, and clears stale error/partial/asking
+     * fields before applying `mutate`. When an in-flight fetch was aborted,
+     * schedules a microtask notification (unless `notify` is `false` because
+     * the caller notifies `key` directly) so other subscribers and
+     * `coveringInFlight` waiters are never left hanging at `none`.
+     *
+     * @param key - The channel key
+     * @param entry - Its entry
+     * @param mutate - Populates the channel's payload fields
+     * @param notify - Whether to notify subscribers on the next microtask if an in-flight fetch was superseded
+     */
+    protected landFromCache(key: string, entry: PageEntry, mutate: (entry: PageEntry) => void, notify = true): void {
+        const wasFetching = this.fetching.has(key);
+        if (wasFetching) this.abortFetch(key);
+        entry.launchSeq = ++this.launches;
+        entry.status = "loaded";
+        delete entry.error;
+        delete entry.failedAtMs;
+        delete entry.permanent;
+        delete entry.partial;
+        delete entry.asking;
+        delete entry.askingRuns;
+        mutate(entry);
+        if (notify && wasFetching) {
+            queueMicrotask(() => {
+                if (this.isSubscribed(key) && this.entries.get(key)?.status === "loaded") this.notify(key);
+            });
+        }
     }
 
     /** Apply a fetch's outcome if the channel still waits on it, letting
@@ -655,7 +702,12 @@ export class PagedChannels extends TrackedChannelStore<PageEntry> {
     /** Re-fire every channel a closed burst answered, once its last member is done. */
     protected flushBurst(burst: SearchBurst): void {
         if (burst.open || burst.pending > 0 || burst.answered.length === 0) return;
-        this.notifyAll(burst.answered.splice(0));
+        const answered = burst.answered.splice(0);
+        this.notifyAll(answered);
+        // Any channel dropped by a revision move before the burst closed must not retain a leaked version entry once unsubscribed.
+        for (const key of answered) {
+            if (!this.entries.has(key) && !this.isSubscribed(key)) this.forgetVersion(key);
+        }
     }
 
     /**
@@ -704,9 +756,32 @@ export class PagedChannels extends TrackedChannelStore<PageEntry> {
     /** Note a window as most-recently-read, and let the coldest windows no
      *  reader holds go once more have landed than the cap ({@link trimWindows}). */
     protected touchWindow(key: string): void {
+        this.cutWindows.delete(key);
         this.loadedWindows.delete(key);
         this.loadedWindows.set(key, true);
         this.trimWindows();
+    }
+
+    /** Note a `seekAll` metadata batch as most-recently-read, bounded apart
+     *  from {@link loadedWindows} so facet/search batches never evict decoded
+     *  data windows. */
+    protected touchSeekBatch(key: string): void {
+        this.loadedSeekBatches.delete(key);
+        this.loadedSeekBatches.set(key, true);
+        this.trimSeekBatches();
+    }
+
+    /** Past {@link MAX_RETAINED_WINDOWS} landed `seekAll` batches, let the
+     *  least recently read that no reader holds go, coldest first. */
+    protected trimSeekBatches(): void {
+        if (this.loadedSeekBatches.size <= MAX_RETAINED_WINDOWS) return;
+        for (const candidate of [...this.loadedSeekBatches.keys()]) {
+            if (this.loadedSeekBatches.size <= MAX_RETAINED_WINDOWS) break;
+            if (this.isTracked(candidate) || this.isSubscribed(candidate)) continue;
+            const entry = this.entries.get(candidate);
+            if (entry === undefined || entry.status !== "loaded") continue;
+            this.dropChannel(candidate);
+        }
     }
 
     /**
@@ -717,6 +792,7 @@ export class PagedChannels extends TrackedChannelStore<PageEntry> {
      * @param key - The cut's channel
      */
     protected keepCut(key: string): void {
+        this.loadedWindows.delete(key);
         this.cutWindows.set(key, true);
         if (this.cutsSinceLook !== undefined) this.cutsSinceLook += 1;
     }
@@ -729,6 +805,7 @@ export class PagedChannels extends TrackedChannelStore<PageEntry> {
      * @param key - The cut's channel
      */
     protected touchCut(key: string): void {
+        this.loadedWindows.delete(key);
         this.cutWindows.delete(key);
         this.cutWindows.set(key, true);
         this.trimCuts();

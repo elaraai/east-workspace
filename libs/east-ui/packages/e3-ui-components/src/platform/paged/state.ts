@@ -333,11 +333,23 @@ export function releaseWithin(snapshot: Snapshot, held: HeldWithin, batch: strin
 
 /**
  * A read that holds every key it asks of has read them: each moves to the
- * end, the most recently read, and no batch keeps it any longer — however
- * many kept it, since the read answers every reader asking of it alike. A
+ * end, the most recently read, and no settled batch keeps it any longer —
+ * however many kept it, since the read answers every reader asking of it alike.
+ * A batch for which `keep(batch)` returns true (for example, one still in
+ * flight waiting on other keys) keeps its pin until it settles or aborts. A
  * batch whose last kept key a read has read keeps nothing, and is done.
+ *
+ * @param snapshot - The revision's snapshot
+ * @param held - The answers one narrowing's runs hold
+ * @param keys - The keys read
+ * @param keep - Optional predicate for batches that must retain their pins
  */
-export function readWithin(snapshot: Snapshot, held: HeldWithin, keys: readonly string[]): void {
+export function readWithin(
+    snapshot: Snapshot,
+    held: HeldWithin,
+    keys: readonly string[],
+    keep?: (batch: string) => boolean,
+): void {
     for (const key of keys) {
         const answer = held.answers.get(key);
         if (answer === undefined) continue;
@@ -345,14 +357,16 @@ export function readWithin(snapshot: Snapshot, held: HeldWithin, keys: readonly 
         held.answers.set(key, answer);
         const by = held.pins.get(key);
         if (by === undefined) continue;
-        held.pins.delete(key);
-        for (const batch of by) {
+        for (const batch of [...by]) {
+            if (keep?.(batch)) continue;
+            by.delete(batch);
             const keeping = held.batches.get(batch);
             if (keeping !== undefined && --keeping.kept === 0) {
                 held.batches.delete(batch);
                 snapshot.pinning.delete(batch);
             }
         }
+        if (by.size === 0) held.pins.delete(key);
     }
     trimWithin(snapshot);
 }

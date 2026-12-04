@@ -1603,12 +1603,16 @@ function withoutTiled(where: Where, from: string): Map<string, ValueTypeOf<typeo
     return new Map([...where].filter(([field, choice]) => !(stringEqual(field, from) && choice.type === "range")));
 }
 
-/** The fields of a narrowing an index's cells do not answer: all but its leading fields, and a range of its start. */
-function residualOf(index: Index, where: Where): string[] {
+/** The fields of a narrowing an index's cells do not answer: all but its leading fields, a range of its start, and weighing entries fields (#1522). */
+function residualOf(indexes: readonly Index[], index: Index, where: Where): string[] {
     const tiling = tilingOf(index)!;
     // An index's fields are its leading fields alone, its key's `on` (#1432).
     const leading = index.fields;
-    return [...where].filter(([field, choice]) => !leading.some((l) => stringEqual(l, field)) && !(stringEqual(field, tiling.from) && choice.type === "range"))
+    const weighing = indexes.flatMap((candidate) => (candidate.entries ? candidate.fields : []));
+    return [...where].filter(([field, choice]) =>
+        !leading.some((l) => stringEqual(l, field))
+        && !weighing.some((w) => stringEqual(w, field))
+        && !(stringEqual(field, tiling.from) && choice.type === "range"))
         .map(([field]) => field);
 }
 
@@ -2774,7 +2778,7 @@ class CellsReader {
         // What the narrowing chooses beside an index's leading fields: asked of every row read, where any index leaves some.
         // For a copy-backed series index (#1725), `recordSliceWithin` requires full rows rather than lean copies, so fetch
         // the cells' primary rows only when residual narrowing is active.
-        const residual = [...plans.values()].some((plan) => residualOf(plan.series, where).length > 0);
+        const residual = [...plans.values()].some((plan) => residualOf(indexes, plan.series, where).length > 0);
         const residualKeys: unknown[] = [];
         if (residual) {
             if (copy) {
@@ -2868,7 +2872,7 @@ class CellsReader {
                 const summary = child === undefined
                     ? tileIndexFor(indexes, where, "summary", (t) => t === tile)
                     : childSummaryFor(indexes, where, child.field, tile);
-                if (summary === undefined || residualOf(summary, where).length > 0) continue;
+                if (summary === undefined || residualOf(indexes, summary, where).length > 0) continue;
                 const shaded = child === undefined
                     ? this.summaryCells(kind, part, where, summary, blocks, timeRange, totals)
                     : this.childCells(kind, child, part, where, summary, blocks, timeRange, totals);
@@ -2906,7 +2910,7 @@ class CellsReader {
         // no resolution, and names none to go to.
         const shades = timeRange === undefined ? [] : (["day", "week", "month", "quarter", "year"] as const).filter((tile) => {
             const summary = child === undefined ? tileIndexFor(indexes, where, "summary", (t) => t === tile) : childSummaryFor(indexes, where, child.field, tile);
-            return summary !== undefined && residualOf(summary, where).length === 0 && this.askedInOneBatch(kind, where, summary, blocks, timeRange);
+            return summary !== undefined && residualOf(indexes, summary, where).length === 0 && this.askedInOneBatch(kind, where, summary, blocks, timeRange);
         });
         return { mode: "shade", notice: { kind: kind.key, name: kind.name, events, shades }, paged };
     }

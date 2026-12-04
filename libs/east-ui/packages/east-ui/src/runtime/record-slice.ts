@@ -89,6 +89,8 @@ interface AskedRows {
     readonly revision: string;
     /** The index their entries are of. */
     readonly index: string;
+    /** The caller's held map reference used to construct this snapshot. */
+    readonly held: ReadonlyMap<string, Uint8Array> | undefined;
     /** The identities the record holds a row of, in the order their entries are asked. */
     readonly present: readonly string[];
     /** The identities the record holds no row of. */
@@ -140,8 +142,8 @@ export class RecordSliceController {
     private readonly print = new Map<string, ReturnType<typeof printFor>>();
     /** Each page of the record's own rows' entries, by the page read — the window the source keeps it in — and the index asked of. */
     private readonly pageEntries = new WeakMap<readonly RecordSliceEntry[], Map<string, RowEntries>>();
-    /** What a batched membership read made of its rows, by the identities asked: the same array while the question stands. */
-    private readonly askedRows = new WeakMap<readonly string[], AskedRows>();
+    /** What a batched membership read made of its rows, by the identities asked and index: the same array while the question stands. */
+    private readonly askedRows = new WeakMap<readonly string[], Map<string, AskedRows>>();
     /** Each generated index's `on` printer, by its name, from the binding's index key types (#1432): what a reader's planners name its leading values with. */
     readonly printOn: RecordOnPrinters;
     /** The entries fields (#1522): each a Dict field whose picked keys weigh a reader's rows and narrow none. */
@@ -600,11 +602,14 @@ export class RecordSliceController {
     private rowsAsked(index: string, ids: readonly string[], held: ReadonlyMap<string, Uint8Array> | undefined): option<AskedRows> {
         const revision = this.source.revision();
         if (revision.type === "none") return none;
-        const known = this.askedRows.get(ids);
-        if (known !== undefined && stringEqual(known.revision, revision.value) && stringEqual(known.index, index)) return some(known);
+        let byIndex = this.askedRows.get(ids);
+        const known = byIndex?.get(index);
+        if (known !== undefined && stringEqual(known.revision, revision.value) && Object.is(known.held, held)) return some(known);
         const unheld = ids.filter(id => held?.has(id) !== true);
         const read = this.rows(unheld.map(id => this.identity(id).key));
         if (read.type === "none") return none;
+        const current = this.source.revision();
+        if (current.type === "none" || !stringEqual(current.value, revision.value)) return none;
         const stored = new Map(unheld.map((id, i) => [id, read.value[i]!] as const));
         const present: string[] = [];
         const absent: string[] = [];
@@ -616,8 +621,15 @@ export class RecordSliceController {
             present.push(id);
             rows.push({ key: this.identity(id).key, row: row.value });
         }
-        const made: AskedRows = { revision: revision.value, index, present, absent, entries: index === "primary" ? { entries: [], owners: [] } : this.entriesOf(index, rows) };
-        this.askedRows.set(ids, made);
+        const made: AskedRows = { revision: revision.value, index, held, present, absent, entries: index === "primary" ? { entries: [], owners: [] } : this.entriesOf(index, rows) };
+        if (byIndex === undefined) {
+            byIndex = new Map();
+            this.askedRows.set(ids, byIndex);
+        } else {
+            // Drop stale entries from earlier revisions for this array.
+            for (const [k, entry] of byIndex) if (!stringEqual(entry.revision, revision.value)) byIndex.delete(k);
+        }
+        byIndex.set(index, made);
         return some(made);
     }
 
@@ -700,31 +712,41 @@ export class RecordSliceController {
         const plan = this.plan(where);
         // A narrowing that holds no row holds this one nowhere.
         if (plan.empty === true) return some(null);
+        const resolved = this.windows.resolve(plan);
+        if (resolved.type === "none") return none;
+        const revision = resolved.value.revision;
         const keys = plan.index === "primary" ? [this.printKey(key)] : this.source.entryKeys(plan.index, key, row);
-        let run: { row: bigint; count: bigint } | undefined;
+        const matched: { row: bigint; count: bigint }[] = [];
         let pending = false;
         for (const ik of keys) {
             const found = this.windows.seek(plan, variant("key", ik));
             if (found.type === "none") pending = true;
-            else if (found.value.found && (run === undefined || found.value.row < run.row)) run = found.value;
+            else if (found.value.found && found.value.count > 0n) matched.push(found.value);
         }
-        if (pending) return none;
-        if (run === undefined) return some(null);
+        const afterSeek = this.source.revision();
+        if (pending || afterSeek.type === "none" || !stringEqual(afterSeek.value, revision)) return none;
+        if (matched.length === 0) return some(null);
+        matched.sort((a, b) => (a.row < b.row ? -1 : a.row > b.row ? 1 : 0));
         const compare = compareFor(this.primaryKey);
-        let low = run.row;
-        let high = run.row + run.count - 1n;
-        while (low < high) {
-            const middle = (low + high) / 2n;
-            const page = this.windows.page(plan, middle, 1n);
-            if (page.type === "none") return none;
-            const entry = page.value[0];
-            if (entry === undefined) throw new Error("The results changed while finding the row; retry");
-            const order = compare(entry.key, key);
-            if (order === 0) return some(middle);
-            if (order < 0) low = middle + 1n;
-            else high = middle;
+        for (let i = 0; i < matched.length; i++) {
+            const run = matched[i]!;
+            if (i > 0 && run.row === matched[i - 1]!.row && run.count === matched[i - 1]!.count) continue;
+            let low = run.row;
+            let high = run.row + run.count - 1n;
+            while (low <= high) {
+                const middle = (low + high) / 2n;
+                const page = this.windows.page(plan, middle, 1n);
+                const current = this.source.revision();
+                if (page.type === "none" || current.type === "none" || !stringEqual(current.value, revision)) return none;
+                const entry = page.value[0];
+                if (entry === undefined) throw new Error("The results changed while finding the row; retry");
+                const order = compare(entry.key, key);
+                if (order === 0) return some(middle);
+                if (order < 0) low = middle + 1n;
+                else high = middle - 1n;
+            }
         }
-        return some(low);
+        return some(null);
     }
 
     /**
@@ -831,6 +853,8 @@ export class RecordSliceController {
             }
         }
         if (pending) return none;
+        const current = this.source.revision();
+        if (current.type === "none" || !stringEqual(current.value, runs.value.revision)) return none;
         segments.sort((a, b) => (a.offset < b.offset ? -1 : a.offset > b.offset ? 1 : 0));
         return some({ segments, placed, total, records: runs.value.total, complete });
     }
@@ -880,6 +904,8 @@ export class RecordSliceController {
             blocks.push({ found: true, row: value.offset + at.row, count: at.count });
         }
         if (pending) return none;
+        const current = this.source.revision();
+        if (current.type === "none" || !stringEqual(current.value, runs.value.revision)) return none;
         blocks.sort((a, b) => (a.row < b.row ? -1 : a.row > b.row ? 1 : 0));
         return some(blocks);
     }

@@ -767,3 +767,70 @@ test("a plan that holds no row reads nothing: no run, a count of none, an empty 
     assert.deepEqual(engine.resolve(nothing), none);
     assert.deepEqual(engine.place(nothing), none);
 });
+
+test("page() evicts LRU single pages instead of cliff-wiping all 32 cached pages", () => {
+    let pageCalls = 0;
+    const plan: RecordSlicePlan = { index: "primary", queries: [] };
+    const engine = new RecordSliceSource<bigint>({
+        revision: () => some("R1"),
+        total: () => some(1000n),
+        seek: () => some({ found: true, row: 0n, count: 1000n }),
+        page: (_index, offset, limit) => {
+            pageCalls++;
+            return some(Array.from({ length: Number(limit) }, (_, i) => offset + BigInt(i)));
+        },
+    });
+    // Fill all 32 cache slots (pages 0..31).
+    for (let i = 0; i < 32; i++) assert.deepEqual(unwrap(engine.page(plan, BigInt(i), 1n)), [BigInt(i)]);
+    assert.equal(pageCalls, 32);
+    // Touch page 0 so page 1 becomes the coldest entry.
+    assert.deepEqual(unwrap(engine.page(plan, 0n, 1n)), [0n]);
+    assert.equal(pageCalls, 32, "page 0 hit cache");
+    // Read page 32: must evict ONLY page 1 (coldest), keeping pages 0 and 2..31 cached!
+    assert.deepEqual(unwrap(engine.page(plan, 32n, 1n)), [32n]);
+    assert.equal(pageCalls, 33);
+    assert.deepEqual(unwrap(engine.page(plan, 0n, 1n)), [0n]);
+    assert.deepEqual(unwrap(engine.page(plan, 2n, 1n)), [2n]);
+    assert.deepEqual(unwrap(engine.page(plan, 31n, 1n)), [31n]);
+    assert.equal(pageCalls, 33, "recently used pages 0, 2, 31 survived eviction");
+    // Only evicted page 1 needs a refetch.
+    assert.deepEqual(unwrap(engine.page(plan, 1n, 1n)), [1n]);
+    assert.equal(pageCalls, 34);
+});
+
+test("within() isolates multi-batch partial answers across concurrent narrowings over the same entries array", () => {
+    const entries = Array.from({ length: MAX_RECORD_SLICE_BATCH + 2 }, (_, i) => ({ ik: `k${i}`, key: BigInt(i) }));
+    const planA: RecordSlicePlan = { index: "by_status", queries: [variant("key", '"a"')] };
+    const planB: RecordSlicePlan = { index: "by_status", queries: [variant("key", '"b"')] };
+    let holdPart1 = true;
+    const withinCalls: { runRow: bigint; len: number }[] = [];
+    const engine = new RecordSliceSource<bigint>({
+        revision: () => some("R1"),
+        total: () => some(100n),
+        seek: (_index, query) => some(query.type === "key" && query.value === '"a"'
+            ? { found: true, row: 0n, count: 10n }
+            : { found: true, row: 20n, count: 10n }),
+        page: () => some([]),
+        withinAll: (_index, runs, part) => {
+            const runRow = runs[0]!.row;
+            withinCalls.push({ runRow, len: part.length });
+            // First part (10,000 entries) lands immediately; second part (2 entries) is held.
+            if (part.length < MAX_RECORD_SLICE_BATCH && holdPart1) return none;
+            return some(part.map(() => runRow === 0n));
+        },
+    });
+    // Both narrowings ask part 0 (lands) and part 1 (pending) on the SAME entries array.
+    assert.deepEqual(engine.within(planA, entries), none);
+    assert.deepEqual(engine.within(planB, entries), none);
+    // Re-querying planA must NOT re-ask part 0 even though planB ran in between!
+    const beforeRetry = withinCalls.filter(c => c.runRow === 0n && c.len === MAX_RECORD_SLICE_BATCH).length;
+    assert.equal(beforeRetry, 1);
+    holdPart1 = false;
+    const ansA = unwrap(engine.within(planA, entries));
+    const ansB = unwrap(engine.within(planB, entries));
+    assert.equal(withinCalls.filter(c => c.runRow === 0n && c.len === MAX_RECORD_SLICE_BATCH).length, 1, "planA part 0 was not clobbered by planB");
+    assert.equal(withinCalls.filter(c => c.runRow === 20n && c.len === MAX_RECORD_SLICE_BATCH).length, 1, "planB part 0 was not clobbered by planA");
+    assert.equal(ansA.length, entries.length);
+    assert.ok(ansA.every(v => v === true));
+    assert.ok(ansB.every(v => v === false));
+});

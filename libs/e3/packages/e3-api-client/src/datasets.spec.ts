@@ -832,3 +832,37 @@ describe('a stored collection, a window at a time (#1106)', () => {
     }
   });
 });
+
+describe('batch read Content-Type validation and objectGet hash encoding', () => {
+  it('refuses a 200 non-BEAST2 batch response with answer_not_beast2 instead of decoding garbage', async () => {
+    const htmlFetch = (async () => new Response('<html>proxy ok</html>', {
+      status: 200,
+      headers: { 'Content-Type': 'text/html' },
+    })) as typeof globalThis.fetch;
+    const options: RequestOptions = { token: null, fetch: htmlFetch, retry: { attempts: 1 } };
+    const calls: Array<[string, () => Promise<unknown>]> = [
+      ['findKeys', () => datasetFindKeys(BASE, 'r', 'ws', lookupPath, { queries: [{ key: '"k1"' }], hash: HASH }, options)],
+      ['rows', () => datasetGetRows(BASE, 'r', 'ws', lookupPath, { keys: ['"k1"'], hash: HASH }, options)],
+      ['runs', () => datasetGetRuns(BASE, 'r', 'ws', lookupPath, { runs: [[0, 1]], hash: HASH }, options)],
+      ['place', () => datasetPlace(BASE, 'r', 'ws', lookupPath, { index: 'by_due', runs: [[0, 1]], hash: HASH }, options)],
+      ['within', () => datasetWithin(BASE, 'r', 'ws', lookupPath, { index: 'by_due', runs: [[0, 1]], keys: ['(ik=1, k="k1")'], hash: HASH }, options)],
+    ];
+    for (const [name, call] of calls) {
+      await assert.rejects(call, (err: unknown) => err instanceof ApiError && err.code === 'answer_not_beast2' && err.status === 200, name);
+    }
+  });
+
+  it('percent-encodes the hash segment in objectGet URLs', async () => {
+    const requested: string[] = [];
+    const customFetch = (async (input: string | URL | Request) => {
+      requested.push(String(input));
+      return new Response('not found', { status: 404 });
+    }) as typeof globalThis.fetch;
+    await assert.rejects(
+      objectGet(BASE, 'r', '../escape?x=1', { token: null, fetch: customFetch, retry: { attempts: 1 } }),
+      (err: unknown) => err instanceof ApiError && err.status === 404,
+    );
+    assert.equal(requested.length, 1);
+    assert.ok(requested[0]!.endsWith('/objects/..%2Fescape%3Fx%3D1'), requested[0]);
+  });
+});

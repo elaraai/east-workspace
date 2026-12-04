@@ -172,32 +172,18 @@ export interface PagedApi {
 }
 
 /**
- * A request's options with its read's signal: the `fetch` every one of its
- * requests goes through — its retries too — carries the signal, so aborting
- * the read rejects the request in flight as `fetch` does, and a retry is
- * never sent. The client's own options are otherwise as they were.
+ * Attach a read's cancellation signal directly to {@link RequestOptions.signal}
+ * so `fetchWithRetry` observes aborts both during in-flight requests and during
+ * backoff / `Retry-After` waits, with no wrapper listener leaks.
  *
  * @param options - The request's options
  * @param signal - The read's signal; absent, the options as they are
- * @returns The options
+ * @returns The options carrying the signal
  */
 function withSignal(options: RequestOptions, signal: AbortSignal | undefined): RequestOptions {
     if (signal === undefined) return options;
-    const send = options.fetch ?? globalThis.fetch;
-    return {
-        ...options,
-        fetch: (input, init) => {
-            const own = init?.signal ?? undefined;
-            if (own === undefined) return send(input, { ...init, signal });
-            // A request with a signal of its own is aborted by either.
-            const both = new AbortController();
-            const abort = () => both.abort();
-            if (own.aborted || signal.aborted) both.abort();
-            own.addEventListener("abort", abort, { once: true });
-            signal.addEventListener("abort", abort, { once: true });
-            return send(input, { ...init, signal: both.signal });
-        },
-    };
+    if (options.signal === undefined || options.signal === signal) return { ...options, signal };
+    return { ...options, signal: AbortSignal.any([options.signal, signal]) };
 }
 
 /**
