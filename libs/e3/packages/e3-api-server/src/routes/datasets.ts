@@ -3,10 +3,10 @@
  * Licensed under BSL 1.1. See LICENSE for details.
  */
 
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import {
   BEAST2_CONTENT_TYPE, DATASET_BATCH_REQUESTS, DatasetBatchBodyError, E3_RELEASE, decodeDatasetBatchBody, urlPathToTreePath,
-  type DatasetBatch, type DatasetBatchRequestValue, type DatasetKeySearchValue, type DatasetRowsRequestValue, type DatasetRun,
+  type DatasetBatch, type DatasetBatchRequestValue, type DatasetKeySearchValue, type DatasetRowsRequestValue, type DatasetRun, type TreePath,
 } from '@elaraai/e3-types';
 import type { StorageBackend, TransferBackend } from '@elaraai/e3-core/portable';
 import {
@@ -61,6 +61,17 @@ export interface DatasetRouteOptions {
    * `DatasetBatchLimits.deadline`.
    */
   batchDeadlineMs?: number;
+}
+
+/** Parses a dataset URL path into a `TreePath`, answering 400 instead of 500
+ *  when percent-encoding in the path is malformed. */
+function parseDatasetTreePath(c: Context): TreePath | Response {
+  try {
+    return urlPathToTreePath(datasetPathOf(c));
+  } catch (err) {
+    if (err instanceof URIError) return pageError('bad_request', 'Malformed percent-encoding in dataset path');
+    throw err;
+  }
 }
 
 /** Parses an integer query param; `undefined` when absent, `NaN` when
@@ -133,7 +144,8 @@ export function createDatasetRoutes(
     const repo = c.req.param('repo')!;
     const repoPath = getRepoPath(repo);
     const ws = c.req.param('ws')!;
-    const treePath = urlPathToTreePath(datasetPathOf(c));
+    const treePath = parseDatasetTreePath(c);
+    if (treePath instanceof Response) return treePath;
 
     const list = c.req.query('list') === 'true';
     const recursive = c.req.query('recursive') === 'true';
@@ -227,14 +239,15 @@ export function createDatasetRoutes(
     const deadline = batchDeadlineMs === undefined ? undefined : Date.now() + batchDeadlineMs;
     const repoPath = getRepoPath(c.req.param('repo')!);
     const ws = c.req.param('ws')!;
-    const treePath = urlPathToTreePath(datasetPathOf(c));
+    const treePath = parseDatasetTreePath(c);
+    if (treePath instanceof Response) return treePath;
     const hash = nonEmpty(c.req.query('hash'));
     const limits = {
       ...(options?.pageByteBudget !== undefined && { byteBudget: options.pageByteBudget }),
       ...(deadline !== undefined && { deadline }),
     };
     if (findKeys) {
-      const read = await batchBody(c.req.raw, DATASET_BATCH_BODY_MAX, 'findKeys');
+      const read = await batchBody(c, DATASET_BATCH_BODY_MAX, 'findKeys');
       if (read instanceof Response) return read;
       const index = nonEmpty(c.req.query('index'));
       return findDatasetKeys(storage, repoPath, ws, treePath, {
@@ -244,14 +257,14 @@ export function createDatasetRoutes(
       }, limits);
     }
     if (rows) {
-      const read = await batchBody(c.req.raw, DATASET_BATCH_BODY_MAX, 'rows');
+      const read = await batchBody(c, DATASET_BATCH_BODY_MAX, 'rows');
       if (read instanceof Response) return read;
       const asked = rowsOf(read.body);
       if ('refusal' in asked) return pageError('bad_request', asked.refusal);
       return getDatasetRows(storage, repoPath, ws, treePath, { ...asked, ...(hash !== undefined && { hash }) }, limits);
     }
     if (place) {
-      const read = await batchBody(c.req.raw, DATASET_BATCH_BODY_MAX, 'place');
+      const read = await batchBody(c, DATASET_BATCH_BODY_MAX, 'place');
       if (read instanceof Response) return read;
       const refused = indexedRefusal('A placement', hash, read.body.index);
       if (refused !== undefined) return refused;
@@ -265,7 +278,7 @@ export function createDatasetRoutes(
       }, limits);
     }
     if (within) {
-      const read = await batchBody(c.req.raw, DATASET_BATCH_BODY_MAX, 'within');
+      const read = await batchBody(c, DATASET_BATCH_BODY_MAX, 'within');
       if (read instanceof Response) return read;
       const refused = indexedRefusal('A membership read', hash, read.body.index);
       if (refused !== undefined) return refused;
@@ -273,7 +286,7 @@ export function createDatasetRoutes(
         index: read.body.index, runs: runsOf(read.body.runs), keys: read.body.keys, hash: hash!,
       }, limits);
     }
-    const read = await batchBody(c.req.raw, DATASET_BATCH_BODY_MAX, 'runs');
+    const read = await batchBody(c, DATASET_BATCH_BODY_MAX, 'runs');
     if (read instanceof Response) return read;
     if (hash === undefined) return pageError('bad_request', 'A read of runs names the content hash its runs are positions at: hash=<state>');
     const index = nonEmpty(c.req.query('index'));
@@ -290,7 +303,8 @@ export function createDatasetRoutes(
     const repo = c.req.param('repo')!;
     const repoPath = getRepoPath(repo);
     const ws = c.req.param('ws')!;
-    const treePath = urlPathToTreePath(datasetPathOf(c));
+    const treePath = parseDatasetTreePath(c);
+    if (treePath instanceof Response) return treePath;
 
     // Body is raw BEAST2, read as it arrives.
     return setDataset(storage, repoPath, ws, treePath, bodyChunks(c.req.raw.body));
@@ -339,19 +353,69 @@ function wireRefusal(status: 406 | 415, type: string, message: string): Response
   });
 }
 
+/** RFC 9110 §12.4.2 quality value: `0`..`1` with at most 3 fractional digits. */
+const RFC9110_QVALUE = /^(?:0(?:\.\d{1,3})?|1(?:\.0{1,3})?)$/;
+
+/** Splits a header list on `sep` outside RFC 9110 double-quoted strings. */
+function splitOutsideQuotes(header: string, sep: string): string[] {
+  const parts: string[] = [];
+  let start = 0;
+  let quoted = false;
+  let escaped = false;
+  for (let i = 0; i < header.length; i++) {
+    const ch = header[i]!;
+    if (escaped) {
+      escaped = false;
+    } else if (quoted && ch === '\\') {
+      escaped = true;
+    } else if (ch === '"') {
+      quoted = !quoted;
+    } else if (!quoted && ch === sep) {
+      parts.push(header.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(header.slice(start));
+  return parts;
+}
+
 /**
- * Whether a request's `Accept` takes beast2: none given, or a range naming it
- * — `application/beast2`, `application/*` or `*\/*` — that it does not weigh
- * at `q=0`.
+ * Whether a request's `Accept` takes beast2 per RFC 9110 §12.5.1 specificity:
+ * none given, or the most specific matching media range (`application/beast2`
+ * > `application/*` > `*\/*`) carries a valid RFC 9110 quality weight > 0.
  */
 function acceptsBeast2(accept: string | undefined): boolean {
   if (accept === undefined || accept.trim() === '') return true;
-  return accept.split(',').some((range) => {
-    const [type, ...params] = range.split(';').map((part) => part.trim().toLowerCase());
-    const weight = params.find((param) => param.startsWith('q='));
-    if (weight !== undefined && Number(weight.slice(2)) === 0) return false;
-    return type === BEAST2_CONTENT_TYPE || type === 'application/*' || type === '*/*';
-  });
+  let bestSpecificity = 0;
+  let bestQ = 0;
+  for (const range of splitOutsideQuotes(accept, ',')) {
+    const segments = splitOutsideQuotes(range, ';').map((part) => part.trim());
+    const type = (segments[0] ?? '').toLowerCase();
+    const specificity = type === BEAST2_CONTENT_TYPE ? 3 : type === 'application/*' ? 2 : type === '*/*' ? 1 : 0;
+    if (specificity === 0) continue;
+    let q = 1;
+    let malformed = false;
+    for (let i = 1; i < segments.length; i++) {
+      const seg = segments[i]!;
+      const eq = seg.indexOf('=');
+      if (eq < 0) continue;
+      const name = seg.slice(0, eq).trim().toLowerCase();
+      if (name !== 'q') continue;
+      const rawQ = seg.slice(eq + 1).trim();
+      if (!RFC9110_QVALUE.test(rawQ)) {
+        malformed = true;
+        break;
+      }
+      q = Number(rawQ);
+      break;
+    }
+    if (malformed) continue;
+    if (specificity > bestSpecificity || (specificity === bestSpecificity && q > bestQ)) {
+      bestSpecificity = specificity;
+      bestQ = q;
+    }
+  }
+  return bestSpecificity > 0 && bestQ > 0;
 }
 
 /** The media type a request names, without its parameters. */
@@ -376,15 +440,16 @@ function mediaType(contentType: string | null): string | null {
  * decode a host that reads a batch's body ahead of the route calls too, so
  * both read the same value under the same bounds.
  *
- * @param request - The request
+ * @param c - The route's Hono context
  * @param cap - The most bytes its body may hold, on the wire and inflated
  * @param batch - The batch, by its query flag
  * @returns The decoded body, or the refusal
  */
-async function batchBody<B extends DatasetBatch>(request: Request, cap: number, batch: B): Promise<{ body: DatasetBatchRequestValue<B> } | Response> {
+async function batchBody<B extends DatasetBatch>(c: Context, cap: number, batch: B): Promise<{ body: DatasetBatchRequestValue<B> } | Response> {
+  const request = c.req.raw;
   const contentType = request.headers.get('Content-Type');
   if (mediaType(contentType) !== BEAST2_CONTENT_TYPE) {
-    await request.body?.cancel().catch(() => { /* the body may already be errored */ });
+    if (!request.bodyUsed) await request.body?.cancel().catch(() => { /* the body may already be errored */ });
     return wireRefusal(415, 'batch_body_not_beast2',
       `A batch read's body is beast2 (Content-Type: ${BEAST2_CONTENT_TYPE}) of its request type, ${DATASET_BATCH_REQUESTS[batch].name} in @elaraai/e3-types, `
       + `and this server (e3 ${E3_RELEASE}) reads no other; this one is ${contentType ?? 'of no content type'}. `
@@ -392,24 +457,35 @@ async function batchBody<B extends DatasetBatch>(request: Request, cap: number, 
   }
   const declared = request.headers.get('Content-Length');
   if (declared !== null && Number(declared) > cap) {
+    if (!request.bodyUsed) await request.body?.cancel().catch(() => { /* the body may already be errored */ });
     return pageError('payload_too_large',
       `A batch read's body is ${declared} bytes, past the ${cap} a batch's body holds at most: split it into smaller batches`, 413);
   }
-  const chunks: Uint8Array[] = [];
-  let bytes = 0;
-  for await (const chunk of bodyChunks(request.body)) {
-    bytes += chunk.byteLength;
-    if (bytes > cap) {
+  let whole: Uint8Array;
+  if (request.bodyUsed) {
+    // A middleware ahead of the route read the body through Hono (`c.req.arrayBuffer()`): reuse Hono's cached copy.
+    whole = new Uint8Array(await c.req.arrayBuffer());
+    if (whole.byteLength > cap) {
       return pageError('payload_too_large',
         `A batch read's body is past the ${cap} bytes a batch's body holds at most: split it into smaller batches`, 413);
     }
-    chunks.push(chunk);
-  }
-  const whole = new Uint8Array(bytes);
-  let at = 0;
-  for (const chunk of chunks) {
-    whole.set(chunk, at);
-    at += chunk.byteLength;
+  } else {
+    const chunks: Uint8Array[] = [];
+    let bytes = 0;
+    for await (const chunk of bodyChunks(request.body)) {
+      bytes += chunk.byteLength;
+      if (bytes > cap) {
+        return pageError('payload_too_large',
+          `A batch read's body is past the ${cap} bytes a batch's body holds at most: split it into smaller batches`, 413);
+      }
+      chunks.push(chunk);
+    }
+    whole = new Uint8Array(bytes);
+    let at = 0;
+    for (const chunk of chunks) {
+      whole.set(chunk, at);
+      at += chunk.byteLength;
+    }
   }
   try {
     return { body: decodeDatasetBatchBody(batch, whole, cap) };

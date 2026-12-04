@@ -377,6 +377,31 @@ export class DatasetNotFoundError extends E3Error {
 }
 
 /**
+ * Thrown when a dataset or tree path addresses the wrong kind of node (for
+ * example, addressing a tree where a leaf dataset is required, addressing a
+ * leaf dataset where a tree is required, or addressing root as a dataset).
+ */
+export class DatasetPathError extends E3Error {
+  constructor(
+    public readonly workspace: string,
+    public readonly path: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+/**
+ * Thrown when an inline request or dataset body exceeds the allowed wire or
+ * logical (inflated) byte limit.
+ */
+export class PayloadTooLargeError extends E3Error {
+  constructor(message: string) {
+    super(message);
+  }
+}
+
+/**
  * Thrown by {@link DatasetRefStore.writeIf} when the stored revision no longer
  * matches the expected one — another writer committed in between.
  *

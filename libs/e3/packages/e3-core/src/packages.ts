@@ -32,7 +32,7 @@ import type { PackageObject } from '@elaraai/e3-types';
 import { ExportStoppedError, PackageInvalidError, PackageNotFoundError } from './errors.js';
 import { OBJECT_CONCURRENCY, TOUCH_BATCH, eachAtMost } from './concurrency.js';
 import { readManifest } from './dataset-open.js';
-import { hashMemo, memoKey } from './memo.js';
+import { hashMemo, storageMemoKey } from './memo.js';
 import { computeHash } from './objects.js';
 import { readRecordState } from './records.js';
 import { withRunningWork } from './running-work.js';
@@ -228,7 +228,7 @@ const packageObjects = hashMemo<PackageObject>(PACKAGE_OBJECTS_KEPT);
  * @remarks
  * What it answers is shared by every reader, which reads it and never
  * changes it. A repository's objects are kept apart from another's
- * ({@link memoKey}), so an object one repository holds is read from the
+ * ({@link storageMemoKey}), so an object one repository holds is read from the
  * store when another first names it, and refused there when that one does
  * not hold it.
  *
@@ -241,7 +241,7 @@ const packageObjects = hashMemo<PackageObject>(PACKAGE_OBJECTS_KEPT);
  * @throws {Error} When the object does not decode as a package
  */
 export async function packageObjectRead(storage: StorageBackend, repo: string, hash: string): Promise<PackageObject> {
-  const key = memoKey(repo, hash);
+  const key = storageMemoKey(storage, repo, hash);
   const known = packageObjects.get(key);
   if (known !== undefined) return known;
   const data = await storage.objects.read(repo, hash);

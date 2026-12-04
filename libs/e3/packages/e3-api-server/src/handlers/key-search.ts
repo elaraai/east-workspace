@@ -19,9 +19,9 @@
  * @packageDocumentation
  */
 
-import { compareFor, keyAtOrPast, keyLeaves, parseFor, some, type EastTypeValue, type option } from '@elaraai/east';
+import { keyAtOrPast, keyLeaves, some, type EastTypeValue, type option } from '@elaraai/east';
 import type { DatasetSegments, StorageBackend } from '@elaraai/e3-core/portable';
-import { DeadlinePassedError, decodedSegments, firstWhere } from './segments.js';
+import { comparators, DeadlinePassedError, decodedSegments, firstWhere, parsers, readFence } from './segments.js';
 
 /**
  * One key search: exactly one form — `key` (a whole-key `.east` literal),
@@ -51,10 +51,23 @@ export interface KeySearchRefusal {
   message: string;
 }
 
+/** A monotone predicate locating a search boundary, optionally annotated with
+ *  an exact-fence matcher: when `exact(fence)` holds, every key strictly before
+ *  `fence` is guaranteed not to satisfy the predicate, letting `locateAll`
+ *  resolve the boundary at `fence`'s row without reading the preceding segment. */
+export type KeyBound = ((key: unknown) => boolean) & {
+  readonly exact?: (fence: unknown) => boolean;
+};
+
+/** Annotates a monotone bound predicate with an exact-fence short-circuit matcher. */
+function withExact(pred: (key: unknown) => boolean, exact: (fence: unknown) => boolean): KeyBound {
+  return Object.assign(pred, { exact });
+}
+
 /** A compiled search: the bounds it locates, and its answer from where they fell. */
 export interface KeySearch {
   /** The monotone predicates to locate, in order. */
-  readonly bounds: readonly ((key: unknown) => boolean)[];
+  readonly bounds: readonly KeyBound[];
   /**
    * The answer, from where each bound fell.
    *
@@ -104,7 +117,7 @@ export function keySearchMemo(): KeySearchMemo {
     parse(place, type, literal) {
       let at = places.get(place);
       if (at === undefined) {
-        at = { parse: parseFor(type), parsed: new Map() };
+        at = { parse: parsers(type), parsed: new Map() };
         places.set(place, at);
       }
       let parsed = at.parsed.get(literal);
@@ -249,16 +262,33 @@ export function compileKeySearch(
     }
     keyValue = parsed.value;
   }
-  const cmp = compareFor(formKeyType);
+  const cmp = comparators(formKeyType);
 
   if (ranged) {
     // Two bisects, one contiguous range: `[from, to)` on the flattened
     // prefix. An absent bound is the collection's own end.
     const hasLower = query.from !== undefined && query.from.length > 0;
     const hasUpper = query.to !== undefined && query.to.length > 0;
-    const bounds = [
-      ...(hasLower ? [keyAtOrPast(leaves, lowerBound.values)] : []),
-      ...(hasUpper ? [keyAtOrPast(leaves, upperBound.values)] : []),
+    const fullExact = (values: unknown[]): ((fence: unknown) => boolean) | undefined => {
+      if (values.length !== leaves.length) return undefined;
+      const leafCmps = leaves.map((leaf) => comparators(leaf.type));
+      return (fence: unknown): boolean => {
+        for (let i = 0; i < leaves.length; i++) {
+          let cur: unknown = fence;
+          for (const seg of leaves[i]!.path) cur = (cur as Record<string, unknown>)[seg];
+          if (leafCmps[i]!(cur, values[i]) !== 0) return false;
+        }
+        return true;
+      };
+    };
+    const makeBound = (values: unknown[]): KeyBound => {
+      const pred = keyAtOrPast(leaves, values);
+      const exact = fullExact(values);
+      return exact === undefined ? pred : withExact(pred, exact);
+    };
+    const bounds: KeyBound[] = [
+      ...(hasLower ? [makeBound(lowerBound.values)] : []),
+      ...(hasUpper ? [makeBound(upperBound.values)] : []),
     ];
     return {
       bounds,
@@ -282,7 +312,7 @@ export function compileKeySearch(
       };
     }
     return {
-      bounds: [(k) => cmp(formKey(k), keyValue) >= 0],
+      bounds: [withExact((k) => cmp(formKey(k), keyValue) >= 0, (k) => cmp(k, keyValue) === 0)],
       answer(located) {
         const at = located[0]!;
         const found = at.hasKey && cmp(at.key, keyValue) === 0;
@@ -296,11 +326,11 @@ export function compileKeySearch(
   // declaration order, so they are monotone over the canonical key order;
   // prefix-extending strings form one contiguous interval in East
   // (code-point) order.
-  let lowerPred: (k: unknown) => boolean;
-  let upperPred: (k: unknown) => boolean;
+  let lowerPred: KeyBound;
+  let upperPred: KeyBound;
   const prefix = query.prefix;
   if (structMeta !== null) {
-    const fieldCmps = structMeta.map((f) => compareFor(f.type));
+    const fieldCmps = structMeta.map((f) => comparators(f.type));
     const lead = (k: unknown): number => {
       const key = formKey(k) as Record<string, unknown>;
       for (let j = 0; j < fieldValues.length; j++) {
@@ -310,16 +340,20 @@ export function compileKeySearch(
       return 0;
     };
     if (prefix === undefined) {
-      lowerPred = (k) => lead(k) >= 0;
+      const pred = (k: unknown) => lead(k) >= 0;
+      lowerPred = !indexed && fieldValues.length === structMeta.length ? withExact(pred, (k) => lead(k) === 0) : pred;
       upperPred = (k) => lead(k) > 0;
     } else {
       const prefixIdx = fieldValues.length;
       const prefixName = structMeta[prefixIdx]!.name;
       const prefixCmp = fieldCmps[prefixIdx]!;
-      lowerPred = (k) => {
+      const pred = (k: unknown) => {
         const c = lead(k);
         return c !== 0 ? c > 0 : prefixCmp((formKey(k) as Record<string, unknown>)[prefixName], prefixValue) >= 0;
       };
+      lowerPred = !indexed && prefixIdx === structMeta.length - 1
+        ? withExact(pred, (k) => lead(k) === 0 && prefixCmp((k as Record<string, unknown>)[prefixName], prefixValue) === 0)
+        : pred;
       upperPred = (k) => {
         const c = lead(k);
         if (c !== 0) return c > 0;
@@ -331,7 +365,8 @@ export function compileKeySearch(
     // Scalar String / Option<String> keys: none sorts before every
     // some(String), so the same pair of monotone predicates bounds only
     // present strings, including for an empty prefix.
-    lowerPred = (k) => cmp(formKey(k), prefixValue) >= 0;
+    const pred = (k: unknown) => cmp(formKey(k), prefixValue) >= 0;
+    lowerPred = !indexed ? withExact(pred, (k) => cmp(k, prefixValue) === 0) : pred;
     upperPred = (k) => cmp(formKey(k), prefixValue) > 0 && !matchesPrefix(formKey(k));
   }
   return {
@@ -374,19 +409,21 @@ export function compileKeySearch(
  *   lands in unread, saying how many predicates are not located
  */
 export async function locateAll(
-  storage: StorageBackend, repo: string, segments: DatasetSegments, preds: readonly ((key: unknown) => boolean)[], deadline?: number,
+  storage: StorageBackend, repo: string, segments: DatasetSegments, preds: readonly KeyBound[], deadline?: number,
 ): Promise<Located[]> {
+  if (preds.length === 0) return [];
   const located: (Located | number)[] = new Array(preds.length);
   const segmentCount = segments.segmentCount;
+  const firstFence = segmentCount > 0 ? readFence(segments, 0) : undefined;
+  const needed: number[] = [];
   for (let p = 0; p < preds.length; p++) {
     const pred = preds[p]!;
     if (segmentCount === 0) {
       located[p] = { row: 0, key: undefined, hasKey: false };
       continue;
     }
-    const first = await segments.fence(0);
-    if (pred(first)) {
-      located[p] = { row: 0, key: first, hasKey: true };
+    if (pred(firstFence)) {
+      located[p] = { row: 0, key: firstFence, hasKey: true };
       continue;
     }
     // Greatest segment whose fence is before the boundary.
@@ -394,13 +431,23 @@ export async function locateAll(
     let hi = segmentCount - 1;
     while (lo < hi) {
       const mid = (lo + hi + 1) >> 1;
-      if (!pred(await segments.fence(mid))) lo = mid;
+      if (!pred(readFence(segments, mid))) lo = mid;
       else hi = mid - 1;
     }
+    // When `exact(fence(lo + 1))` holds, every key in segment `lo` is strictly
+    // before the boundary — resolve at segment `lo + 1`'s first row with zero
+    // segment reads.
+    if (lo + 1 < segmentCount && pred.exact !== undefined) {
+      const nextFence = readFence(segments, lo + 1);
+      if (pred.exact(nextFence)) {
+        located[p] = { row: segments.cumulative[lo]!, key: nextFence, hasKey: true };
+        continue;
+      }
+    }
     located[p] = lo;
+    needed.push(lo);
   }
-  const decoded = await decodedSegments(storage, repo, segments,
-    located.filter((entry): entry is number => typeof entry === 'number'), deadline);
+  const decoded = needed.length === 0 ? new Map() : await decodedSegments(storage, repo, segments, needed, deadline);
   // The predicates landing in a segment the deadline left unread.
   const unread = located.filter((entry) => typeof entry === 'number' && !decoded.has(entry)).length;
   if (unread > 0) {
@@ -420,7 +467,7 @@ export async function locateAll(
     if (at < segment.count) {
       out[p] = { row: base + at, key: segment.key(at), hasKey: true };
     } else if (entry + 1 < segmentCount) {
-      out[p] = { row: segments.cumulative[entry]!, key: await segments.fence(entry + 1), hasKey: true };
+      out[p] = { row: segments.cumulative[entry]!, key: readFence(segments, entry + 1), hasKey: true };
     } else {
       out[p] = { row: segments.elementCount, key: undefined, hasKey: false };
     }

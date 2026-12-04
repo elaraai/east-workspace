@@ -23,7 +23,7 @@
  */
 
 import {
-  encodeBeast2For, fromEastTypeValue, isTypeValueEqual, none, parseFor, printType, some, type EastTypeValue, type option,
+  encodeBeast2For, fromEastTypeValue, isTypeValueEqual, none, printType, some, type EastTypeValue, type option,
 } from '@elaraai/east';
 import {
   BEAST2_CONTENT_TYPE, DATASET_BATCH_MAX, DatasetFindKeysAnswerType, datasetRowsType, treePathToRefPath, type TreePath,
@@ -31,11 +31,23 @@ import {
 import { workspaceGetDatasetStatus, type DatasetSegments, type StorageBackend } from '@elaraai/e3-core/portable';
 import { sendJsonError } from '../errors.js';
 import {
-  PAGE_BYTE_BUDGET_DEFAULT, PAGE_MAX_LIMIT, cachedSegments, collectionOf, corruptRefusal, elementsOf, indexOf, openForRead,
+  PAGE_BYTE_BUDGET_DEFAULT, PAGE_MAX_LIMIT, cachedSegments, collectionOf, corruptRefusal, elementsOf, indexOf, keysOf as readKeysOf, openForRead,
   openTarget, pageError, readDataset, reached, rowsByKey, searchTarget, type RowSpan,
 } from './dataset-reads.js';
 import { compileKeySearch, keySearchMemo, locateAll, type KeySearch, type KeySearchQuery, type Located } from './key-search.js';
-import { comparators, decodedSegments, firstPassDeadline, rowUnder } from './segments.js';
+import { comparators, decodedSegments, encoders, firstPassDeadline, parsers, readFence, rowUnder, segmentForKey } from './segments.js';
+
+/** Cached BEAST2 encoder for `datasetRowsType(K, V)` keyed by the Dict's EastTypeValue object. */
+const rowsEncoderCache = new WeakMap<EastTypeValue, (value: unknown) => Uint8Array>();
+
+function rowsEncoderFor(dictTypeValue: EastTypeValue, keyType: EastTypeValue, rowType: EastTypeValue): (value: unknown) => Uint8Array {
+  let encode = rowsEncoderCache.get(dictTypeValue);
+  if (encode === undefined) {
+    encode = encodeBeast2For(datasetRowsType(fromEastTypeValue(keyType), fromEastTypeValue(rowType))) as (value: unknown) => Uint8Array;
+    rowsEncoderCache.set(dictTypeValue, encode);
+  }
+  return encode;
+}
 
 /**
  * The most queries, keys or runs one batch read takes — 10,000, a page's cap
@@ -286,7 +298,7 @@ export async function getDatasetRows(
       return pageError('dataset_not_searchable', `A read of rows by key addresses a Dict; this dataset holds ${dataset.typeValue.type}`);
     }
     const { key: keyType, value: rowType } = dataset.typeValue.value as { key: EastTypeValue; value: EastTypeValue };
-    const parse = parseFor(keyType);
+    const parse = parsers(keyType);
     const keys: unknown[] = [];
     for (const [i, literal] of request.keys.entries()) {
       const parsed = parse(literal);
@@ -310,7 +322,7 @@ export async function getDatasetRows(
       return corruptRefusal(err, 'dataset_not_canonical');
     }
 
-    const body = encodeBeast2For(datasetRowsType(fromEastTypeValue(keyType), fromEastTypeValue(rowType)))(answers);
+    const body = rowsEncoderFor(dataset.typeValue, keyType, rowType)(answers);
     return new Response(body, {
       status: 200,
       headers: {
@@ -370,7 +382,7 @@ async function rowsOfRuns(
     return pageError('bad_request',
       `index '${keysOf.index}' of '${refPath}' names keys of ${printType(fromEastTypeValue(recordKeyType))}, and this Dict's keys are ${printType(fromEastTypeValue(keyType))}`);
   }
-  const index = await cachedSegments(storage, repoPath, resolved.manifest, (await storage.objects.stat(repoPath, resolved.manifest)).size);
+  const index = await cachedSegments(storage, repoPath, resolved.manifest);
   const refused = runsRefusal(keysOf.runs, index.elementCount);
   if (refused !== undefined) return pageError('bad_request', refused);
   const entries = keysOf.runs.reduce((sum, [, count]) => sum + count, 0);
@@ -393,14 +405,14 @@ async function rowsOfRuns(
 
   let answers: { key: unknown; row: option<unknown>; position: bigint }[];
   try {
-    // The entries take half the time left, so the rows they name have the rest.
-    const pairs = await elementsOf(storage, repoPath, index, spans, firstPassDeadline(limits.deadline)) as [{ ik: unknown; k: unknown }, unknown][];
-    answers = await rowsAt(storage, repoPath, segments, pairs.map(([entry]) => entry.k), keyType, limits.deadline);
+    // The entries take half the time left, so the rows they name have the rest; keys alone are decoded from the index.
+    const entryKeys = await readKeysOf(storage, repoPath, index, spans, firstPassDeadline(limits.deadline)) as { ik: unknown; k: unknown }[];
+    answers = await rowsAt(storage, repoPath, segments, entryKeys.map((entry) => entry.k), keyType, limits.deadline);
   } catch (err) {
     return corruptRefusal(err, 'dataset_not_canonical');
   }
 
-  const body = encodeBeast2For(datasetRowsType(fromEastTypeValue(keyType), fromEastTypeValue(rowType)))(answers);
+  const body = rowsEncoderFor(dataset.typeValue, keyType, rowType)(answers);
   return new Response(body, {
     status: 200,
     headers: {
@@ -422,13 +434,30 @@ async function rowsAt(
   storage: StorageBackend, repoPath: string, segments: DatasetSegments, keys: readonly unknown[], keyType: EastTypeValue,
   deadline: number | undefined,
 ): Promise<{ key: unknown; row: option<unknown>; position: bigint }[]> {
+  if (keys.length === 0) return [];
   if (segments.segmentCount === 0) return keys.map((key) => ({ key, row: none, position: 0n }));
   const cmp = comparators(keyType);
-  const owners = await Promise.all(keys.map((key) => segments.segmentFor(key)));
-  const decoded = await decodedSegments(storage, repoPath, segments, owners, deadline);
+  const firstFence = readFence(segments, 0);
+  const owners: number[] = new Array(keys.length);
+  const needed: number[] = [];
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i]!;
+    if (cmp(key, firstFence) < 0) {
+      owners[i] = -1;
+    } else {
+      const owner = segmentForKey(segments, key);
+      owners[i] = owner;
+      needed.push(owner);
+    }
+  }
+  const decoded = needed.length === 0 ? new Map() : await decodedSegments(storage, repoPath, segments, needed, deadline);
   const answers: { key: unknown; row: option<unknown>; position: bigint }[] = [];
   for (const [i, key] of keys.entries()) {
     const owner = owners[i]!;
+    if (owner < 0) {
+      answers.push({ key, row: none, position: 0n });
+      continue;
+    }
     const segment = decoded.get(owner);
     if (segment === undefined) return reached(answers, 'key');
     const base = owner === 0 ? 0 : segments.cumulative[owner - 1]!;
@@ -535,13 +564,15 @@ export async function getDatasetRuns(
     const resolved = request.index === undefined ? undefined
       : await indexOf(storage, repoPath, workspace, treePath, dataset.hash, request.index, request.join === true);
     if (resolved instanceof Response) return resolved;
-    const collection = resolved === undefined
-      ? await openForRead(storage, repoPath, dataset.hash, dataset.size)
-      : await cachedSegments(storage, repoPath, resolved.manifest, (await storage.objects.stat(repoPath, resolved.manifest)).size);
+    const [collection, primary] = resolved === undefined
+      ? [await openForRead(storage, repoPath, dataset.hash, dataset.size), null]
+      : request.join === true
+        ? await Promise.all([
+          cachedSegments(storage, repoPath, resolved.manifest),
+          cachedSegments(storage, repoPath, resolved.primary),
+        ])
+        : [await cachedSegments(storage, repoPath, resolved.manifest), null];
     if (collection instanceof Response) return collection;
-    const primary = resolved !== undefined && request.join === true
-      ? await cachedSegments(storage, repoPath, resolved.primary, (await storage.objects.stat(repoPath, resolved.primary)).size)
-      : null;
 
     const total = collection.elementCount;
     const refused = runsRefusal(request.runs, total);
@@ -588,7 +619,7 @@ export async function getDatasetRuns(
       return corruptRefusal(err, 'dataset_not_canonical');
     }
 
-    const body = encodeBeast2For(windowType)(windowValue);
+    const body = encoders(windowType)(windowValue);
     return new Response(body, {
       status: 200,
       headers: {

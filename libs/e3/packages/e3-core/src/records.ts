@@ -57,7 +57,8 @@ import { readManifest, readRecordStateObject } from './dataset-open.js';
 import { storedDatasetValue } from './dataset-adopt.js';
 import { manifestCutElsewhere } from './store-collection.js';
 import { OBJECT_CONCURRENCY, eachAtMost } from './concurrency.js';
-import { computeHash } from './objects.js';
+import { hashMemo, storageMemoKey } from './memo.js';
+import { computeHash, isObjectHash } from './objects.js';
 import { inputsHash } from './executions.js';
 import { workspaceGetPackage } from './workspaces.js';
 import { refPathToKeypath } from './dataset-refs.js';
@@ -2060,6 +2061,46 @@ export interface ResolvedRecordIndex {
   summary: boolean;
 }
 
+/** Bounded LRU memo of resolved record indexes, keyed by backend, repo, state
+ *  hash, and index name. Content-addressed states are immutable, so entries
+ *  never go stale; memoizing returns stable EastTypeValue references (avoiding
+ *  re-downloading multi-MB primary manifests and letting server WeakMap codec
+ *  caches hit). */
+const RESOLVED_INDEXES_KEPT = 1024;
+const resolvedIndexes = hashMemo<ResolvedRecordIndex | null>(RESOLVED_INDEXES_KEPT);
+const resolvedIndexesInFlight = new Map<string, Promise<ResolvedRecordIndex | null>>();
+
+/** Bounded LRU memo of primary collection manifest types by (backend, repo,
+ *  primaryHash) so resolving multiple indexes of one cold record state reads
+ *  the primary manifest at most once. */
+const PRIMARY_MANIFEST_TYPES_KEPT = 512;
+const primaryManifestTypes = hashMemo<EastTypeValue | null>(PRIMARY_MANIFEST_TYPES_KEPT);
+const primaryManifestTypesInFlight = new Map<string, Promise<EastTypeValue | null>>();
+
+async function cachedPrimaryManifestType(
+  storage: StorageBackend,
+  repo: string,
+  primaryHash: string,
+): Promise<EastTypeValue | null> {
+  const key = storageMemoKey(storage, repo, primaryHash);
+  const cached = primaryManifestTypes.get(key);
+  if (cached !== undefined) return cached;
+  const inflight = primaryManifestTypesInFlight.get(key);
+  if (inflight !== undefined) return inflight;
+  const loading = (async (): Promise<EastTypeValue | null> => {
+    const primaryManifest = await readManifest(storage, repo, primaryHash);
+    const type = primaryManifest === null ? null : primaryManifest.type as EastTypeValue;
+    primaryManifestTypes.set(key, type);
+    return type;
+  })();
+  primaryManifestTypesInFlight.set(key, loading);
+  try {
+    return await loading;
+  } finally {
+    if (primaryManifestTypesInFlight.get(key) === loading) primaryManifestTypesInFlight.delete(key);
+  }
+}
+
 /**
  * Resolve one of a record's indexes for reading.
  *
@@ -2067,7 +2108,8 @@ export interface ResolvedRecordIndex {
  * The types come from the state itself rather than from the package: a
  * manifest carries the collection type it describes, so a page read at an
  * older commit decodes under the type that state was written with — which is
- * the same reason a blob carries its own type section.
+ * the same reason a blob carries its own type section. Results are LRU-memoized
+ * per `(storage, repo, stateHash, indexName)` with in-flight deduplication.
  *
  * @param storage - Storage backend
  * @param repo - Repository identifier
@@ -2087,35 +2129,55 @@ export async function resolveRecordIndex(
 ): Promise<ResolvedRecordIndex | null> {
   void ws;
   void refPath;
-  const state = await readRecordState(storage, repo, stateHash);
-  const entry = state.indexes.get(indexName);
-  if (entry === undefined) return null;
+  const key = storageMemoKey(storage, repo, stateHash, indexName);
+  const cached = resolvedIndexes.get(key);
+  if (cached !== undefined) return cached;
+  const inflight = resolvedIndexesInFlight.get(key);
+  if (inflight !== undefined) return inflight;
 
-  const indexObj: RecordIndexObject = decodeRecordIndexObject(await storage.objects.read(repo, entry.index));
-  const primaryManifest = await readManifest(storage, repo, state.primary);
-  if (primaryManifest === null) return null;
-  // The manifest carries the collection's type as a homoiconic VALUE; the type
-  // constructors below build from EastTypes, so it is read back into one. A
-  // state written under an older declaration therefore decodes under the type
-  // it was written with, which is the same reason a blob carries its own type
-  // section.
-  const primaryType = fromEastTypeValue(primaryManifest.type);
-  if (primaryType.type !== 'Dict') return null;
-  const indexKeyType = fromEastTypeValue(indexObj.keyType);
-  const projectionType = fromEastTypeValue(indexObj.valueType);
-  // A summary's entry stands for every row of its key, so its `k` is Null
-  // (#1039): it names no row a read could join.
-  const summary = indexObj.form.type === 'summary';
-  const k = summary ? NullType : primaryType.key;
+  const loading = (async (): Promise<ResolvedRecordIndex | null> => {
+    const state = await readRecordState(storage, repo, stateHash);
+    const entry = state.indexes.get(indexName);
+    if (entry === undefined) return null;
 
-  return {
-    manifest: entry.manifest,
-    collectionType: toEastTypeValue(indexCollectionType(k, indexKeyType, projectionType)),
-    primary: state.primary,
-    primaryType: primaryManifest.type as EastTypeValue,
-    windowType: toEastTypeValue(indexWindowType(k, indexKeyType, projectionType, primaryType.value)),
-    summary,
-  };
+    const [indexBytes, primaryTypeValue] = await Promise.all([
+      storage.objects.read(repo, entry.index),
+      cachedPrimaryManifestType(storage, repo, state.primary),
+    ]);
+    if (primaryTypeValue === null) return null;
+    const indexObj: RecordIndexObject = decodeRecordIndexObject(indexBytes);
+    // The manifest carries the collection's type as a homoiconic VALUE; the type
+    // constructors below build from EastTypes, so it is read back into one. A
+    // state written under an older declaration therefore decodes under the type
+    // it was written with, which is the same reason a blob carries its own type
+    // section.
+    const primaryType = fromEastTypeValue(primaryTypeValue);
+    if (primaryType.type !== 'Dict') return null;
+    const indexKeyType = fromEastTypeValue(indexObj.keyType);
+    const projectionType = fromEastTypeValue(indexObj.valueType);
+    // A summary's entry stands for every row of its key, so its `k` is Null
+    // (#1039): it names no row a read could join.
+    const summary = indexObj.form.type === 'summary';
+    const k = summary ? NullType : primaryType.key;
+
+    const resolved: ResolvedRecordIndex = {
+      manifest: entry.manifest,
+      collectionType: toEastTypeValue(indexCollectionType(k, indexKeyType, projectionType)),
+      primary: state.primary,
+      primaryType: primaryTypeValue,
+      windowType: toEastTypeValue(indexWindowType(k, indexKeyType, projectionType, primaryType.value)),
+      summary,
+    };
+    resolvedIndexes.set(key, resolved);
+    return resolved;
+  })();
+
+  resolvedIndexesInFlight.set(key, loading);
+  try {
+    return await loading;
+  } finally {
+    if (resolvedIndexesInFlight.get(key) === loading) resolvedIndexesInFlight.delete(key);
+  }
 }
 
 /**
@@ -2734,14 +2796,58 @@ export interface RecordHistoryEntry {
   args?: RecordCommitArgs;
 }
 
+/** Bounded LRU memo of decoded immutable RecordCommit objects by (backend, repo,
+ *  hash), keeping paginated history reads fast without unbounded memory growth. */
+const RECORD_COMMITS_KEPT = 2048;
+const recordCommits = hashMemo<RecordCommit>(RECORD_COMMITS_KEPT);
+
+/** Lightweight hash-only parent link LRU (`hash -> parentHash | null`) sized
+ *  strictly above {@link MAX_HISTORY_CURSOR_VERIFY_STEPS} so long cursor
+ *  ownership walks never thrash the commit cache or re-read storage. */
+const COMMIT_PARENTS_KEPT = 65_536;
+const commitParents = hashMemo<string | null>(COMMIT_PARENTS_KEPT);
+
+/** Maximum commits walked from head when verifying a caller-supplied `from`
+ *  cursor (strictly below {@link COMMIT_PARENTS_KEPT} to prevent LRU thrashing). */
+const MAX_HISTORY_CURSOR_VERIFY_STEPS = 50_000;
+
+async function readCommitCached(storage: StorageBackend, repo: string, hash: string): Promise<RecordCommit | null> {
+  if (!isObjectHash(hash)) return null;
+  const key = storageMemoKey(storage, repo, hash);
+  const cached = recordCommits.get(key);
+  if (cached !== undefined) return cached;
+  try {
+    const commit = decodeRecordCommit(await storage.objects.read(repo, hash));
+    recordCommits.set(key, commit);
+    commitParents.set(key, commit.parent.type === 'some' ? commit.parent.value : null);
+    return commit;
+  } catch {
+    return null;
+  }
+}
+
+/** Reads a commit's parent link (`string | null`) from the lightweight parent
+ *  LRU, falling back to `readCommitCached` on a miss; returns `undefined` when
+ *  `hash` is missing or does not decode as a `RecordCommit`. */
+async function readCommitParentCached(storage: StorageBackend, repo: string, hash: string): Promise<string | null | undefined> {
+  if (!isObjectHash(hash)) return undefined;
+  const key = storageMemoKey(storage, repo, hash);
+  const cachedParent = commitParents.get(key);
+  if (cachedParent !== undefined) return cachedParent;
+  const commit = await readCommitCached(storage, repo, hash);
+  if (commit === null) return undefined;
+  return commit.parent.type === 'some' ? commit.parent.value : null;
+}
+
 /**
  * Walk a record's commit chain newest-first.
  *
  * @param opts.limit - Maximum commits to return (default: the whole chain)
- * @param opts.from - Commit hash to start the walk at (a cursor for paging,
- *   trusted to be a hash this endpoint previously returned for this record);
- *   defaults to the record's head commit. A missing/undecodable cursor (or a
- *   corrupt link mid-walk) terminates the walk rather than throwing.
+ * @param opts.from - Commit hash to start the walk at (a cursor for paging);
+ *   defaults to the record's head commit. Verified reachable from this record's
+ *   current head commit so a caller cannot read commits belonging to another
+ *   workspace or record. A missing/undecodable/foreign cursor (or a corrupt
+ *   link mid-walk) terminates the walk rather than throwing.
  * @param opts.args - Preview each commit's arguments
  *   ({@link recordCommitArgs}), reading at most {@link OBJECT_CONCURRENCY} of
  *   them at once
@@ -2759,20 +2865,46 @@ export async function recordHistory(
   const ref = await storage.datasets.read(repo, ws, resolved.refPath);
   if (!ref || ref.type !== 'value') return [];
 
+  const head = ref.value.versions.get(resolved.selfKeypath);
+  if (head === undefined) return [];
+
+  let next: string | undefined = head;
+  if (opts.from !== undefined) {
+    if (!isObjectHash(opts.from)) return [];
+    if (opts.from !== head) {
+      // Pre-check that `opts.from` is at least a real commit object before walking
+      // from `head`, so bogus 64-hex hashes fail in O(1) instead of scanning the chain.
+      if ((await readCommitParentCached(storage, repo, opts.from)) === undefined) return [];
+      // Verify `opts.from` lies on this record's own commit chain from `head`,
+      // preventing cross-workspace / cross-record commit & argument leaks.
+      let cursor: string | null = head;
+      const walked = new Set<string>();
+      let owned = false;
+      for (let steps = 0; cursor !== null && steps < MAX_HISTORY_CURSOR_VERIFY_STEPS; steps++) {
+        if (cursor === opts.from) {
+          owned = true;
+          break;
+        }
+        if (walked.has(cursor)) break;
+        walked.add(cursor);
+        const parent = await readCommitParentCached(storage, repo, cursor);
+        if (parent === undefined) break;
+        cursor = parent;
+      }
+      if (!owned) return [];
+    }
+    next = opts.from;
+  }
+
   const entries: RecordHistoryEntry[] = [];
   const seen = new Set<string>();
-  let next = opts.from ?? ref.value.versions.get(resolved.selfKeypath);
   const limit = opts.limit ?? Infinity;
   while (next !== undefined && entries.length < limit) {
     // Bound the walk by distinct objects so a corrupted/cyclic parent can't hang.
     if (seen.has(next)) break;
     seen.add(next);
-    let commit: RecordCommit;
-    try {
-      commit = decodeRecordCommit(await storage.objects.read(repo, next));
-    } catch {
-      break; // missing object or non-commit cursor — end the walk gracefully
-    }
+    const commit = await readCommitCached(storage, repo, next);
+    if (commit === null) break; // missing object or non-commit cursor — end the walk gracefully
     entries.push({ hash: next, commit });
     next = commit.parent.type === 'some' ? commit.parent.value : undefined;
   }

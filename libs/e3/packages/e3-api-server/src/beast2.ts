@@ -3,30 +3,109 @@
  * Licensed under BSL 1.1. See LICENSE for details.
  */
 
-import { decodeBeast2For } from '@elaraai/east';
+import {
+  decodeBeast2For, readBeast2LogicalBytes,
+} from '@elaraai/east';
 import type { EastType, ValueTypeOf } from '@elaraai/east';
-import { beast2Error, beast2Success, decodeBeast2Body } from '@elaraai/e3-types';
+import { BEAST2_CONTENT_TYPE, beast2Error, beast2Success } from '@elaraai/e3-types';
+import { PayloadTooLargeError } from '@elaraai/e3-core/portable';
 import type { Context } from 'hono';
 import type { Error } from './types.js';
 
+/** Default cap on wire and inflated (logical) BEAST2 request body bytes for
+ *  control-plane and RPC routes (`decodeBody`), protecting against oversized
+ *  bodies and deflate bombs. */
+export const DEFAULT_BODY_MAX_BYTES = 64 * 1024 * 1024;
+
+/** Maximum BEAST2 type-section bytes accepted by `decodeBody`. */
+const BODY_MAX_TYPE_SECTION_BYTES = 16 * 1024 * 1024;
+
+/** BEAST2 v5 container magic (`0x89 'E' 'a' 's' 't' 0x0D 0x0A 0x05`, matching `MAGIC_BYTES_V5`). */
+const V5_MAGIC = [0x89, 0x45, 0x61, 0x73, 0x74, 0x0D, 0x0A, 0x05] as const;
+
+function isV5Container(bytes: Uint8Array): boolean {
+  if (bytes.byteLength < V5_MAGIC.length) return false;
+  for (let i = 0; i < V5_MAGIC.length; i++) {
+    if (bytes[i] !== V5_MAGIC[i]) return false;
+  }
+  return true;
+}
+
+/** Reads a request body up to `maxBytes` without buffering unbounded streams. */
+async function readBoundedRequestBytes(c: Context, maxBytes: number): Promise<Uint8Array> {
+  const declared = c.req.header('content-length');
+  if (declared !== undefined && Number(declared) > maxBytes) {
+    if (!c.req.raw.bodyUsed) await c.req.raw.body?.cancel().catch(() => { /* ignore */ });
+    throw new PayloadTooLargeError(`Request body is ${declared} bytes, exceeding the ${maxBytes} byte limit`);
+  }
+  if (c.req.raw.bodyUsed || c.req.raw.body === null) {
+    const bytes = new Uint8Array(await c.req.arrayBuffer());
+    if (bytes.byteLength > maxBytes) {
+      throw new PayloadTooLargeError(`Request body is ${bytes.byteLength} bytes, exceeding the ${maxBytes} byte limit`);
+    }
+    return bytes;
+  }
+  const reader = c.req.raw.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let done = false;
+  try {
+    for (;;) {
+      const next = await reader.read();
+      if (next.done) {
+        done = true;
+        break;
+      }
+      total += next.value.byteLength;
+      if (total > maxBytes) {
+        throw new PayloadTooLargeError(`Request body exceeds the ${maxBytes} byte limit`);
+      }
+      chunks.push(next.value);
+    }
+  } finally {
+    if (!done) await reader.cancel().catch(() => { /* ignore */ });
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return out;
+}
+
+/** Checks a BEAST2 v5 container's declared inflated size BEFORE inflating any frame.
+ *  Indexed v5 footers are refused directly by `readBeast2LogicalBytes` so an attacker
+ *  cannot smuggle unindexed frames past the logical-size or type-section caps. */
+function checkLogicalBytes(bytes: Uint8Array, maxBytes: number): void {
+  if (!isV5Container(bytes)) return;
+  const logical = readBeast2LogicalBytes(bytes, { maxTypeSectionBytes: BODY_MAX_TYPE_SECTION_BYTES });
+  if (logical > maxBytes) {
+    throw new PayloadTooLargeError(`Request body inflates to ${logical} bytes, exceeding the ${maxBytes} byte limit`);
+  }
+}
+
 /**
- * Decodes a route's BEAST2 body as a value of a type, reading the body through
- * Hono, which keeps a body once it is read: a host's middleware that read its
- * bytes ahead of the route, with `c.req.arrayBuffer()` or `c.req.blob()`, or
- * from a clone of the raw request, leaves the route its copy. A body read as
- * text (`c.req.text()`, `c.req.json()`) is handed on re-encoded from the text,
- * which is not the BEAST2 sent. A body of another content type, or none, is
- * refused unread.
+ * Decodes a route's BEAST2 body as a value of a type, bounding both wire bytes
+ * and declared pre-inflation logical bytes to `maxBytes` (default 64 MiB).
  *
  * @remarks
- * Hono keeps the bytes it read until the request ends, beside the value
- * decoded from them, for a route that runs long after it decodes too.
+ * If middleware ahead of the route already read the body through Hono
+ * (`c.req.arrayBuffer()` or `c.req.blob()`), this reuses Hono's buffered copy;
+ * otherwise it streams `c.req.raw.body` up to `maxBytes` and cancels the stream
+ * immediately if exceeded. A body of another content type, or none, is refused
+ * unread.
  *
  * @param c - The route's context, whose request's `Content-Type` must be
  *   BEAST2's
  * @param type - The type of the body's value
+ * @param maxBytes - Maximum wire and inflated logical byte size (defaults to
+ *   {@link DEFAULT_BODY_MAX_BYTES})
  * @returns The decoded value
  *
+ * @throws {PayloadTooLargeError} When wire or declared inflated bytes exceed
+ *   `maxBytes`
  * @throws {Error} When the content type is another or none, without reading
  *   the body; when the body cannot be read; or when it does not decode
  *
@@ -35,11 +114,18 @@ import type { Error } from './types.js';
  * const body = await decodeBody(c, WorkspaceCreateRequestType);
  * ```
  */
-export function decodeBody<T extends EastType>(
+export async function decodeBody<T extends EastType>(
   c: Context,
-  type: T
+  type: T,
+  maxBytes: number = DEFAULT_BODY_MAX_BYTES,
 ): Promise<ValueTypeOf<T>> {
-  return decodeBeast2Body(c.req.header('content-type'), () => c.req.arrayBuffer(), type);
+  const contentType = c.req.header('content-type');
+  if (contentType !== BEAST2_CONTENT_TYPE) {
+    throw new Error(`Expected Content-Type: ${BEAST2_CONTENT_TYPE}, got ${contentType ?? 'none'}`);
+  }
+  const bytes = await readBoundedRequestBytes(c, maxBytes);
+  checkLogicalBytes(bytes, maxBytes);
+  return decodeBeast2For(type, { limits: { maxTypeSectionBytes: BODY_MAX_TYPE_SECTION_BYTES } })(bytes);
 }
 
 /**

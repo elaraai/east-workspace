@@ -48,9 +48,9 @@ export interface RecordRoutesOptions {
    *  under it rather than outlasting it. Unset, neither has one but its own
    *  limits. */
   syncDeadlineMs?: number;
-  /** How many commits a history request that names no `limit` is answered
-   *  with, the newest first; the client pages on from the last one's parent.
-   *  Unset, the whole chain. */
+  /** How many commits a history request may return at most (and the default
+   *  when a request names no `limit`), the newest first; the client pages on
+   *  from the last one's parent. Unset, no cap (the whole chain when omitted). */
   historyLimit?: number;
 }
 
@@ -100,7 +100,10 @@ export function createWorkspaceRecordRoutes(
     const window = wholeQuery(c, { limit: 1 });
     if (window instanceof Response) return window;
     const from = c.req.query('from') || undefined;
-    return getRecordHistory(storage, repoPath, c.req.param('ws')!, c.req.param('rec')!, window.limit ?? options.historyLimit, from);
+    const limit = options.historyLimit === undefined
+      ? window.limit
+      : Math.min(window.limit ?? options.historyLimit, options.historyLimit);
+    return getRecordHistory(storage, repoPath, c.req.param('ws')!, c.req.param('rec')!, limit, from);
   });
 
   // POST /:rec/mutations/:mut — apply a mutation synchronously (200 MutationResult)
