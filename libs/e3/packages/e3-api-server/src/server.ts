@@ -8,11 +8,11 @@ import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { serve, type ServerType } from '@hono/node-server';
 import {
-  Budget, DOOR_FRAME_WORKERS, DatasetPathError, LocalStorage, LocalTaskRunner, InMemoryTransferBackend, PayloadTooLargeError,
+  Budget, DOOR_FRAME_WORKERS, LocalStorage, LocalTaskRunner, InMemoryTransferBackend,
   resolveBudget, checkName, repositoryOpen,
 } from '@elaraai/e3-core';
 import type { BudgetSettings, StorageBackend, TaskRunner, TransferBackend } from '@elaraai/e3-core';
-import { sendJsonError } from './errors.js';
+import { e3ErrorHandler } from './errors.js';
 import { createAuthMiddleware, type AuthConfig } from './middleware/auth.js';
 import { createRepositoryGate, createSingleRepositoryGate } from './middleware/repository.js';
 import { createOidcProvider, type OidcProvider, type OidcConfig } from './auth/index.js';
@@ -199,15 +199,7 @@ export async function createServer(config: ServerConfig): Promise<Server> {
 
   const app = new Hono();
 
-  app.onError((err, c) => {
-    if (err instanceof PayloadTooLargeError || err instanceof DatasetPathError) {
-      return sendJsonError(err);
-    }
-    if ('getResponse' in err && typeof err.getResponse === 'function') {
-      return (err as { getResponse(): Response }).getResponse();
-    }
-    return c.text('Internal Server Error', 500);
-  });
+  app.onError(e3ErrorHandler);
 
   // Enable CORS if configured. Response metadata rides on X-* headers
   // (content hash, paged-read totals), and a status's tag on `ETag` — expose

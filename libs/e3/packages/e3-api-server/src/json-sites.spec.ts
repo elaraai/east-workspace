@@ -59,7 +59,6 @@ const ALLOWED: readonly JsonSite[] = [
   { file: 'handlers/dataset-reads.ts', kind: 'application/json', count: 1, reason: `${ERROR_BODY}: pageError` },
   { file: 'handlers/datasets.ts', kind: 'JSON.stringify(', count: 5, reason: `three are ${ERROR_BODY} (getDataset's path, unassigned and null refusals); two are ${POINTER}` },
   { file: 'handlers/datasets.ts', kind: 'application/json', count: 5, reason: 'the content types of the same five' },
-  { file: 'routes/datasets.ts', kind: '.json(', count: 2, reason: `${ERROR_BODY}: the refusal of recursive without list` },
   { file: 'routes/datasets.ts', kind: 'JSON.stringify(', count: 1, reason: `${ERROR_BODY}: wireRefusal, a JSON batch body (415) or an Accept that takes no beast2 (406)` },
   { file: 'routes/datasets.ts', kind: 'application/json', count: 1, reason: 'the content type of wireRefusal' },
   { file: 'routes/objects.ts', kind: 'JSON.stringify(', count: 1, reason: POINTER },

@@ -17,7 +17,7 @@ import { none, some, variant } from '@elaraai/east';
 import { recordMutate, recordHistory, recordDescribe, recordCompact, DatasetNotFoundError } from '@elaraai/e3-core/portable';
 import type { StorageBackend, TaskRunner, MutationOutcome } from '@elaraai/e3-core/portable';
 import { sendSuccess, sendError } from '../beast2.js';
-import { errorToVariant } from '../errors.js';
+import { errorToVariant, sendRouteError } from '../errors.js';
 import {
   MutationResultType,
   RecordHistoryResultType,
@@ -224,6 +224,6 @@ export async function getRecordHistory(
     }));
     return sendSuccess(RecordHistoryResultType, { commits });
   } catch (err) {
-    return sendError(RecordHistoryResultType, errorToVariant(err));
+    return sendRouteError(RecordHistoryResultType, err);
   }
 }

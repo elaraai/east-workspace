@@ -26,6 +26,7 @@ import {
     diffFor,
     ConflictError,
 } from "@elaraai/east";
+import { ApiError } from "@elaraai/e3-api-client";
 import type { E3Request } from "../src/e3-web.test-utils.js";
 
 import {
@@ -256,7 +257,7 @@ describe("BindRuntime — pending writes queue", () => {
         handle.write(2);
         await runtime.awaitPendingWrites();
         assert.equal(errors.length, 1);
-        assert.match(String(errors[0]), /Failed to set dataset: 500/);
+        assert.ok(errors[0] instanceof ApiError && errors[0].code === "internal" && errors[0].status === 500);
         assert.equal(await h.read(ex.thresholdInput), 1);
     });
 

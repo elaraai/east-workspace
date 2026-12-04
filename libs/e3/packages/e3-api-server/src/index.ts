@@ -47,4 +47,6 @@ export { conditionalHeaders, etagOf, etagMatches, sendNotModified, workspaceStat
 
 // Errors, answered as every route answers them: what a host's own routes
 // answer with, so they answer as upstream's do
-export { errorToVariant, errorToHttpStatus, sendJsonError, sendUpgradePending } from './errors.js';
+export {
+  errorToVariant, errorToHttpStatus, sendJsonError, sendUpgradePending, sendRouteError, isRequestRefusal, e3ErrorHandler,
+} from './errors.js';

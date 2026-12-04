@@ -21,7 +21,7 @@ import { describe, test } from "node:test";
 
 import { IntegerType, SortedMap, StringType, compareFor, encodeBeast2For, variant } from "@elaraai/east";
 import type { TreePath } from "@elaraai/e3-types";
-import { datasetGetStatus, workspaceStatusSince, type RequestOptions } from "@elaraai/e3-api-client";
+import { ApiError, datasetGetStatus, workspaceStatusSince, type RequestOptions } from "@elaraai/e3-api-client";
 import * as ex from "@elaraai/e3-ui/examples/bind/data/data";
 import type { E3Request } from "../src/e3-web.test-utils.js";
 import {
@@ -435,7 +435,10 @@ describe("ReactiveDatasetCache — write (failure rollback)", () => {
         const { cache } = newCache();
         await cache.write(ws(), policyPath, int(1n));
         h.e3.fail(isWrite("inputs.count"), FAILED);
-        await assert.rejects(() => cache.write(ws(), policyPath, int(2n)), /Failed to set dataset: 500/);
+        await assert.rejects(
+            () => cache.write(ws(), policyPath, int(2n)),
+            (err: unknown) => err instanceof ApiError && err.code === "internal" && err.status === 500,
+        );
         assert.deepEqual(cache.read(ws(), policyPath), int(1n));
     });
 

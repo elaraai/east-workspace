@@ -29,6 +29,7 @@ import type { KeySearchQuery } from '../handlers/key-search.js';
 import { pageError } from '../handlers/dataset-reads.js';
 import { keepDecodedSegments } from '../handlers/segments.js';
 import { batchReadsNamed, datasetPathOf } from './dataset-path.js';
+import { badQuery } from './query.js';
 
 /** Options for {@link createDatasetRoutes}. */
 export interface DatasetRouteOptions {
@@ -129,7 +130,7 @@ export function createDatasetRoutes(
     const status = c.req.query('status') === 'true';
 
     if (recursive && !list) {
-      return c.json({ error: 'recursive requires list=true' }, 400);
+      return badQuery('recursive requires list=true');
     }
 
     if (list && recursive && status) return listDatasetsRecursive(storage, repoPath, ws, []);
@@ -154,7 +155,7 @@ export function createDatasetRoutes(
     const find = c.req.query('find') === 'true';
 
     if (recursive && !list) {
-      return c.json({ error: 'recursive requires list=true' }, 400);
+      return badQuery('recursive requires list=true');
     }
 
     if (list && recursive && status) return listDatasetsRecursive(storage, repoPath, ws, treePath);
@@ -354,7 +355,7 @@ function wireRefusal(status: 406 | 415, type: string, message: string): Response
 }
 
 /** RFC 9110 §12.4.2 quality value: `0`..`1` with at most 3 fractional digits. */
-const RFC9110_QVALUE = /^(?:0(?:\.\d{1,3})?|1(?:\.0{1,3})?)$/;
+const RFC9110_QVALUE = /^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/;
 
 /** Splits a header list on `sep` outside RFC 9110 double-quoted strings. */
 function splitOutsideQuotes(header: string, sep: string): string[] {

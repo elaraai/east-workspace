@@ -21,6 +21,7 @@
  */
 
 import {
+  Beast2LimitError,
   decodeBeast2,
   decodeBeast2For,
   encodeBeast2For,
@@ -351,29 +352,41 @@ export async function workspaceSetDatasetBytes(
   options: WorkspaceSetDatasetOptions = {}
 ): Promise<void> {
   await withDatasetWriteLock(storage, repo, ws, treePath, options.lock, async (leaf) => {
-    const { typeValue, chunks: body } = await readHeadType(chunks);
-    const mismatch = checkDatasetType(`dataset '${leaf.address}'`, 'the value', leaf.type, typeValue);
-    if (mismatch) throw new DatasetTypeMismatchError(ws, leaf.address, mismatch);
-
+    const { typeValue, chunks: body, close } = await readHeadType(chunks);
     let hash: string;
-    if (isCollectionRoot(leaf.type)) {
-      hash = await storeCollection(storage, repo, leaf.type, [{ chunks: body }]);
-    } else {
-      const parts: Uint8Array[] = [];
-      let totalBytes = 0;
-      for await (const part of body) {
-        totalBytes += part.byteLength;
-        if (totalBytes > NON_COLLECTION_MAX_BYTES) {
-          throw new PayloadTooLargeError(`Dataset payload exceeds the ${NON_COLLECTION_MAX_BYTES} byte limit for non-collection values`);
+    try {
+      const mismatch = checkDatasetType(`dataset '${leaf.address}'`, 'the value', leaf.type, typeValue);
+      if (mismatch) throw new DatasetTypeMismatchError(ws, leaf.address, mismatch);
+
+      if (isCollectionRoot(leaf.type)) {
+        hash = await storeCollection(storage, repo, leaf.type, [{ chunks: body }]);
+      } else {
+        const parts: Uint8Array[] = [];
+        let totalBytes = 0;
+        for await (const part of body) {
+          totalBytes += part.byteLength;
+          if (totalBytes > NON_COLLECTION_MAX_BYTES) {
+            throw new PayloadTooLargeError(`Dataset payload exceeds the ${NON_COLLECTION_MAX_BYTES} byte limit for non-collection values`);
+          }
+          parts.push(part);
         }
-        parts.push(part);
+        const raw = concatBytes(parts);
+        const logicalBytes = readBeast2LogicalBytes(raw, { maxTypeSectionBytes: HEAD_TYPE_MAX_BYTES });
+        if (logicalBytes > NON_COLLECTION_MAX_BYTES) {
+          throw new PayloadTooLargeError(`Dataset payload inflates to ${logicalBytes} bytes, exceeding the ${NON_COLLECTION_MAX_BYTES} byte limit`);
+        }
+        const decoded = decodeBeast2For(leaf.type, {
+          limits: {
+            maxTypeSectionBytes: HEAD_TYPE_MAX_BYTES,
+            maxEntries: NON_COLLECTION_MAX_ENTRIES,
+            maxTotalEntries: NON_COLLECTION_MAX_ENTRIES,
+            backReferences: true,
+          },
+        })(raw);
+        hash = await datasetWrite(storage, repo, decoded, leaf.type);
       }
-      const raw = concatBytes(parts);
-      const logicalBytes = readBeast2LogicalBytes(raw, { maxTypeSectionBytes: HEAD_TYPE_MAX_BYTES });
-      if (logicalBytes > NON_COLLECTION_MAX_BYTES) {
-        throw new PayloadTooLargeError(`Dataset payload inflates to ${logicalBytes} bytes, exceeding the ${NON_COLLECTION_MAX_BYTES} byte limit`);
-      }
-      hash = await datasetWrite(storage, repo, decodeBeast2For(leaf.type, { limits: { maxTypeSectionBytes: HEAD_TYPE_MAX_BYTES } })(raw), leaf.type);
+    } finally {
+      await close();
     }
     await setDatasetValueRef(storage, repo, ws, treePath, leaf, hash);
   });
@@ -487,8 +500,38 @@ const HEAD_TYPE_MAX_BYTES = 16 * 1024 * 1024;
  *  deflate bombs. Collections stream segment-by-segment via `storeCollection`. */
 const NON_COLLECTION_MAX_BYTES = 64 * 1024 * 1024;
 
+/** Maximum total entries accepted across nested containers inside an inline
+ *  non-collection dataset write (~440 MiB ceiling; back-references stay enabled
+ *  since aliasing is legitimate in dataset values and stays linear). */
+const NON_COLLECTION_MAX_ENTRIES = 4_000_000;
+
+/** Geometric byte thresholds at which `readHeadType` probes `readBeast2Type`
+ *  so many small chunks do not trigger quadratic O(N^2) concatenation copies. */
+const HEAD_TYPE_PROBES = [
+  4 * 1024,
+  16 * 1024,
+  64 * 1024,
+  256 * 1024,
+  1024 * 1024,
+  4 * 1024 * 1024,
+  HEAD_TYPE_MAX_BYTES,
+] as const;
+
+/** BEAST2 container magic prefix (`0x89 'E' 'a' 's' 't' 0x0D 0x0A`) followed by version 0x04 or 0x05. */
+const BEAST2_MAGIC_PREFIX = [0x89, 0x45, 0x61, 0x73, 0x74, 0x0D, 0x0A] as const;
+
+/** Whether `bytes` starts with valid BEAST2 v4 or v5 container magic. */
+function hasBeast2Magic(bytes: Uint8Array): boolean {
+  if (bytes.byteLength < 8) return false;
+  for (let i = 0; i < 7; i++) {
+    if (bytes[i] !== BEAST2_MAGIC_PREFIX[i]) return false;
+  }
+  return bytes[7] === 0x04 || bytes[7] === 0x05;
+}
+
 /** The bytes of `parts`, one after another, in one new array. */
 function concatBytes(parts: readonly Uint8Array[]): Uint8Array {
+  if (parts.length === 1) return parts[0]!;
   let length = 0;
   for (const part of parts) length += part.length;
   const bytes = new Uint8Array(length);
@@ -506,28 +549,74 @@ function concatBytes(parts: readonly Uint8Array[]): Uint8Array {
  */
 async function readHeadType(
   chunks: AsyncIterable<Uint8Array> | Iterable<Uint8Array>
-): Promise<{ typeValue: EastTypeValue; chunks: AsyncIterable<Uint8Array> }> {
+): Promise<{ typeValue: EastTypeValue; chunks: AsyncIterable<Uint8Array>; close: () => Promise<void> }> {
   const iterator: AsyncIterator<Uint8Array> | Iterator<Uint8Array> = Symbol.asyncIterator in chunks
     ? (chunks as AsyncIterable<Uint8Array>)[Symbol.asyncIterator]()
     : (chunks as Iterable<Uint8Array>)[Symbol.iterator]();
   const head: Uint8Array[] = [];
   let length = 0;
   let ended = false;
+  let closed = false;
+  let magicChecked = false;
+  let probedOnce = false;
+  let probeIdx = 0;
   let typeValue: EastTypeValue | undefined;
+
+  const close = async (): Promise<void> => {
+    if (closed || ended) return;
+    closed = true;
+    await iterator.return?.();
+  };
+
   while (typeValue === undefined) {
     const next = await iterator.next();
     if (next.done === true) ended = true;
+    else if (next.value.length === 0) continue;
     else {
       head.push(next.value);
       length += next.value.length;
     }
+
+    // Fail fast once 8 bytes are available if the stream does not begin with
+    // valid BEAST2 v4/v5 magic — avoids buffering up to 16 MiB of garbage.
+    if (!magicChecked && (ended || length >= 8)) {
+      magicChecked = true;
+      const prefix = concatBytes(head);
+      if (!hasBeast2Magic(prefix)) {
+        await close();
+        throw new Error(
+          prefix.byteLength < 8
+            ? `Data too short for Beast2 format: ${prefix.byteLength} bytes`
+            : 'beast2: not a beast2 container (invalid magic header)',
+        );
+      }
+      probedOnce = true;
+      while (probeIdx < HEAD_TYPE_PROBES.length && length >= HEAD_TYPE_PROBES[probeIdx]!) probeIdx++;
+      try {
+        typeValue = readBeast2Type(prefix, { maxTypeSectionBytes: HEAD_TYPE_MAX_BYTES });
+        break;
+      } catch (err) {
+        if (err instanceof Beast2LimitError || ended || length >= HEAD_TYPE_MAX_BYTES) {
+          await close();
+          throw err;
+        }
+        continue;
+      }
+    }
+
+    if (!probedOnce) continue;
+
+    const nextThreshold = probeIdx < HEAD_TYPE_PROBES.length ? HEAD_TYPE_PROBES[probeIdx]! : HEAD_TYPE_MAX_BYTES;
+    if (!ended && length < nextThreshold) continue;
+    while (probeIdx < HEAD_TYPE_PROBES.length && length >= HEAD_TYPE_PROBES[probeIdx]!) probeIdx++;
+
     try {
-      typeValue = readBeast2Type(concatBytes(head));
+      typeValue = readBeast2Type(concatBytes(head), { maxTypeSectionBytes: HEAD_TYPE_MAX_BYTES });
     } catch (err) {
-      // A short head fails as a malformed one does: read on until the type
-      // section must be in hand.
-      if (ended || length >= HEAD_TYPE_MAX_BYTES) {
-        await iterator.return?.();
+      // A limit refusal is final; a short head fails like a malformed one, so
+      // read on to the next geometric threshold until the type section fits.
+      if (err instanceof Beast2LimitError || ended || length >= HEAD_TYPE_MAX_BYTES) {
+        await close();
         throw err;
       }
     }
@@ -541,10 +630,10 @@ async function readHeadType(
         else yield next.value;
       }
     } finally {
-      if (!ended) await iterator.return?.();
+      await close();
     }
   }
-  return { typeValue, chunks: whole() };
+  return { typeValue, chunks: whole(), close };
 }
 
 // =============================================================================

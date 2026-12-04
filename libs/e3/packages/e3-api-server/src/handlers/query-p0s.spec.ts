@@ -15,30 +15,34 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Hono } from 'hono';
 import {
-  DictType, IntegerType, SortedMap, StringType, StructType, compareFor, decodeBeast2For, encodeBeast2For,
+  Beast2LimitError, DictType, IntegerType, SortedMap, StringType, StructType, compareFor, decodeBeast2For, encodeBeast2For,
   encodeBeast2SegmentsFor, none, some, toEastTypeValue, variant,
 } from '@elaraai/east';
-import { InMemoryTransferBackend, PayloadTooLargeError, datasetWrite, repoInit, writeRecordState } from '@elaraai/e3-core';
+import {
+  DatasetPathError, InMemoryTransferBackend, PayloadTooLargeError, RecordHistoryDepthError, datasetWrite, repoInit, writeRecordState,
+} from '@elaraai/e3-core';
 import { InMemoryStorage, encodeInSegmentsOf, storeSegmentsOf } from '@elaraai/e3-core/test';
 import {
   BEAST2_CONTENT_TYPE, DatasetFindKeysAnswerType, DatasetFindKeysRequestType, DatasetKeyFoundType, DatasetPlaceAnswerType, DatasetPlaceRequestType,
-  DatasetRowsRequestType, DatasetWithinAnswerType, DatasetWithinRequestType, PackageObjectType, RecordCommitType,
-  RecordHistoryResultType, RecordIndexObjectType, RecordObjectType, TRANSFER_PROTOCOL_VERSION, WorkspaceRecordType, decodeCollectionManifest,
-  encodeCollectionManifest, indexCollectionType,
+  DatasetRowsRequestType, DatasetWithinAnswerType, DatasetWithinRequestType, FunctionCallRequestType, MutationCallRequestType, PackageObjectType,
+  RecordCommitType, RecordHistoryResultType, RecordIndexObjectType, RecordObjectType, TRANSFER_PROTOCOL_VERSION, WorkspaceRecordType,
+  decodeCollectionManifest, encodeCollectionManifest, indexCollectionType,
 } from '@elaraai/e3-types';
 import { decodeBody } from '../beast2.js';
-import { sendJsonError } from '../errors.js';
-import { ResponseType, TransferUploadRequestType, TransferUploadResponseType } from '../types.js';
+import { e3ErrorHandler, sendJsonError } from '../errors.js';
+import { ResponseType, TransferUploadRequestType } from '../types.js';
 import { datasetPathOf } from '../routes/dataset-path.js';
 import { createDatasetRoutes } from '../routes/datasets.js';
+import { allowEveryDraft, createOneShotRoutes, createPackageFunctionRoutes, createWorkspaceFunctionRoutes } from '../routes/functions.js';
 import { createObjectRoutes } from '../routes/objects.js';
 import { createWorkspaceRecordRoutes } from '../routes/records.js';
 import { createTransferRoutes } from '../routes/transfer.js';
+import { createWorkspaceRoutes } from '../routes/workspaces.js';
 import { createServer } from '../server.js';
 import { findDatasetKeys, getDatasetRows } from './dataset-batches.js';
 import { placeDatasetRuns, withinDatasetRuns } from './dataset-place.js';
 import { cachedSegments, cachedSegmentsStats, rowsByKey } from './dataset-reads.js';
-import { getDataset, getDatasetPage } from './datasets.js';
+import { getDataset, getDatasetPage, getDatasetStatus, listDatasets, setDataset } from './datasets.js';
 import { SegmentCorruptError, decodedSegmentStats, decodedSegments, releaseDecodedSegments } from './segments.js';
 import { getWorkspaceStatus } from './workspaces.js';
 
@@ -499,12 +503,10 @@ describe('HTTP route hardening, validation, CORS, ETags, and Cache-Control', () 
           hash: '0'.repeat(64), size: 10n,
         }),
       });
-      assert.equal(rootUpload.status, 200);
-      const uploadEnvelope = decodeBeast2For(ResponseType(TransferUploadResponseType))(new Uint8Array(await rootUpload.arrayBuffer()));
-      assert.equal(uploadEnvelope.type, 'error');
-      assert.notEqual(uploadEnvelope.value.type, 'dataset_not_found', 'root /datasets/upload must not resolve to dataset .upload');
-      assert.equal(uploadEnvelope.value.type, 'internal', 'empty root path fails at dataset path check rather than protocol check');
-      assert.match((uploadEnvelope.value as { value: { message: string } }).value.message, /root path|cannot set dataset/i);
+      assert.equal(rootUpload.status, 400, 'root /datasets/upload refuses empty dataset path with 400 bad_request');
+      const uploadErr = await rootUpload.json() as { error: { type: string; message: string } };
+      assert.equal(uploadErr.error.type, 'bad_request');
+      assert.match(uploadErr.error.message, /root path|cannot set dataset|tree/i, 'root /datasets/upload must not resolve to dataset .upload');
     } finally {
       releaseDecodedSegments(storage);
     }
@@ -655,5 +657,228 @@ describe('HTTP route hardening, validation, CORS, ETags, and Cache-Control', () 
     });
     assert.equal(fk.status, 200);
     releaseDecodedSegments(storage);
+  });
+});
+
+describe('PR 3.1 e3-api-server hardening: decodeBody limits, 413/400 error mapping, query/path edge cases', () => {
+  it('enforces tight type-section (16 KiB), entry count (65,536), and backReferences=false limits in decodeBody', async () => {
+    const app = new Hono();
+    app.onError(e3ErrorHandler);
+    app.post('/mut', async (c) => {
+      await decodeBody(c, MutationCallRequestType);
+      return c.text('ok');
+    });
+    app.post('/fn', async (c) => {
+      await decodeBody(c, FunctionCallRequestType);
+      return c.text('ok');
+    });
+
+    // 1. Entry-count bomb: 70,000 empty Blob args (> 65,536 maxEntries) -> HTTP 400 bad_request
+    const manyBlobs = encodeBeast2For(MutationCallRequestType)({
+      args: Array.from({ length: 70_000 }, () => new Uint8Array(0)),
+      actor: none,
+      limits: none,
+    });
+    const entryRes = await app.request('/mut', {
+      method: 'POST', headers: { 'Content-Type': BEAST2_CONTENT_TYPE }, body: manyBlobs,
+    });
+    assert.equal(entryRes.status, 400);
+    assert.equal(((await entryRes.json()) as { error: { type: string } }).error.type, 'bad_request');
+
+    // 2. Back-reference aliasing across drafts -> HTTP 400 bad_request
+    const sharedArgs = [new Uint8Array([1, 2, 3])];
+    const aliasedReq = encodeBeast2For(FunctionCallRequestType)({
+      args: [],
+      runner: none,
+      limits: none,
+      drafts: [
+        { record: 'r1', mutation: 'm1', args: sharedArgs },
+        { record: 'r2', mutation: 'm2', args: sharedArgs },
+      ],
+    });
+    const aliasRes = await app.request('/fn', {
+      method: 'POST', headers: { 'Content-Type': BEAST2_CONTENT_TYPE }, body: aliasedReq,
+    });
+    assert.equal(aliasRes.status, 400);
+    assert.equal(((await aliasRes.json()) as { error: { type: string } }).error.type, 'bad_request');
+
+    // 3. Oversized type section (> 16 KiB) declared in v5 header -> HTTP 400 bad_request (never 500)
+    // v5 magic + structural kind (0x00) + varint(20_000) = [0xA0, 0x9C, 0x01] + dummy bytes
+    const bigTypeSec = new Uint8Array([0x89, 0x45, 0x61, 0x73, 0x74, 0x0D, 0x0A, 0x05, 0x00, 0xA0, 0x9C, 0x01, 0x00, 0x00]);
+    const typeRes = await app.request('/mut', {
+      method: 'POST', headers: { 'Content-Type': BEAST2_CONTENT_TYPE }, body: bigTypeSec,
+    });
+    assert.equal(typeRes.status, 400);
+    assert.equal(((await typeRes.json()) as { error: { type: string } }).error.type, 'bad_request');
+
+    // 4. POST /workspaces/:ws/export does not swallow Beast2LimitError (returns 400 bad_request via e3ErrorHandler)
+    const wsStorage = new InMemoryStorage();
+    await wsStorage.repos.create(REPO);
+    const wsTransfer = new InMemoryTransferBackend({ storage: wsStorage, getRepoPath: () => REPO });
+    const wsApp = new Hono();
+    wsApp.onError(e3ErrorHandler);
+    wsApp.route('/api/repos/:repo/workspaces', createWorkspaceRoutes(wsStorage, () => REPO, wsTransfer, () => ({} as never)));
+    const expLimit = await wsApp.request(`/api/repos/${REPO}/workspaces/${WS}/export`, {
+      method: 'POST', headers: { 'Content-Type': BEAST2_CONTENT_TYPE }, body: bigTypeSec,
+    });
+    assert.equal(expLimit.status, 400);
+    assert.equal(((await expLimit.json()) as { error: { type: string } }).error.type, 'bad_request');
+  });
+
+  it('returns HTTP 413 (not 200 internal) across all 8 routes for deflate bombs, and 400 for Beast2LimitError & RecordHistoryDepthError', async () => {
+    const storage = new InMemoryStorage();
+    await seedRecord(storage, 5, 5);
+    const transfer = new InMemoryTransferBackend({ storage, getRepoPath: () => REPO });
+    const fakeRunner = {} as never;
+    const allowAll = () => 'any' as const;
+
+    const app = new Hono();
+    app.onError(e3ErrorHandler);
+    app.route('/api/repos/:repo/workspaces/:ws/datasets', createDatasetRoutes(storage, () => REPO, transfer));
+    app.route('/api/repos/:repo/workspaces/:ws/records', createWorkspaceRecordRoutes(storage, () => REPO, () => fakeRunner));
+    app.route('/api/repos/:repo/packages/:pkg/:version/functions', createPackageFunctionRoutes(storage, () => REPO, () => fakeRunner));
+    app.route('/api/repos/:repo/workspaces/:ws/functions', createWorkspaceFunctionRoutes(storage, () => REPO, transfer, {
+      access: allowAll, draftAccess: allowEveryDraft,
+    }));
+    app.route('/api/repos/:repo/workspaces/:ws/one-shot', createOneShotRoutes(storage, () => REPO, transfer, () => fakeRunner, {
+      access: allowAll,
+    }));
+
+    // Seed a writable String input so PUT /datasets/inputs/note exercises non-collection deflate cap
+    const noteHash = await datasetWrite(storage, REPO, 'hi', toEastTypeValue(StringType));
+    const pkg = await storage.objects.write(REPO, encodeBeast2For(PackageObjectType)({
+      tasks: new Map(),
+      data: {
+        structure: variant('struct', new Map([['inputs', variant('struct', new Map([
+          ['note', variant('value', { type: toEastTypeValue(StringType), writable: true })],
+        ]))]])),
+        refs: new Map([['inputs/note', variant('value', { hash: noteHash, versions: new Map() })]]),
+      },
+      functions: new Map(),
+      records: new Map(),
+      sources: new Map(),
+    }));
+    await storage.refs.workspaceWrite(REPO, 'put-ws', encodeBeast2For(WorkspaceRecordType)(some({
+      packageName: 'put-pkg', packageVersion: '1.0.0', packageHash: pkg, deployedAt: new Date(0), currentRunId: none,
+    })));
+    await storage.datasets.write(REPO, 'put-ws', 'inputs/note', variant('value', { hash: noteHash, versions: new Map() }));
+
+    const bomb = encodeBeast2For(StringType)('Q'.repeat(66 * 1024 * 1024));
+    const routes: Array<[string, string, string]> = [
+      ['PUT', `/api/repos/${REPO}/workspaces/put-ws/datasets/inputs/note`, 'PUT /datasets/*'],
+      ['POST', `/api/repos/${REPO}/workspaces/${WS}/records/plans/mutations/m`, 'POST /records/:rec/mutations/:mut'],
+      ['POST', `/api/repos/${REPO}/packages/p/1.0.0/functions/f`, 'POST /packages/.../functions/:fn'],
+      ['POST', `/api/repos/${REPO}/workspaces/${WS}/functions/f/calls`, 'POST /workspaces/:ws/functions/:fn/calls'],
+      ['POST', `/api/repos/${REPO}/workspaces/${WS}/functions/f`, 'POST /workspaces/:ws/functions/:fn'],
+      ['POST', `/api/repos/${REPO}/workspaces/${WS}/one-shot`, 'POST /one-shot'],
+      ['POST', `/api/repos/${REPO}/workspaces/${WS}/one-shot/calls`, 'POST /one-shot/calls'],
+      ['POST', `/api/repos/${REPO}/workspaces/${WS}/one-shot/split`, 'POST /one-shot/split'],
+    ];
+    for (const [method, url, label] of routes) {
+      const res = await app.request(url, {
+        method, headers: { 'Content-Type': BEAST2_CONTENT_TYPE }, body: bomb,
+      });
+      assert.equal(res.status, 413, `${label} must return 413 on deflate bomb (got ${res.status})`);
+      const body = await res.json() as { error: { type: string } };
+      assert.equal(body.error.type, 'payload_too_large', label);
+      assert.equal(res.headers.get('Cache-Control'), 'no-store', label);
+    }
+
+    // e3ErrorHandler maps RecordHistoryDepthError, Beast2LimitError, DatasetPathError -> 400 and PayloadTooLargeError -> 413
+    const errApp = new Hono();
+    errApp.onError(e3ErrorHandler);
+    errApp.get('/depth', () => { throw new RecordHistoryDepthError('plans', 50_000); });
+    errApp.get('/limit', () => { throw new Beast2LimitError('maxEntries', 70_000, null, 'too many entries'); });
+    errApp.get('/path', () => { throw new DatasetPathError(WS, 'bad', 'invalid segment'); });
+    errApp.get('/large', () => { throw new PayloadTooLargeError('too big'); });
+
+    const rDepth = await errApp.request('/depth');
+    assert.equal(rDepth.status, 400);
+    assert.equal(((await rDepth.json()) as { error: { type: string } }).error.type, 'history_depth_exceeded');
+
+    const rLimit = await errApp.request('/limit');
+    assert.equal(rLimit.status, 400);
+    assert.equal(((await rLimit.json()) as { error: { type: string } }).error.type, 'bad_request');
+
+    const rPath = await errApp.request('/path');
+    assert.equal(rPath.status, 400);
+    assert.equal(((await rPath.json()) as { error: { type: string } }).error.type, 'bad_request');
+
+    const rLarge = await errApp.request('/large');
+    assert.equal(rLarge.status, 413);
+    assert.equal(((await rLarge.json()) as { error: { type: string } }).error.type, 'payload_too_large');
+  });
+
+  it('fixes recursive=true structured 400 + Cache-Control, RFC 9110 q=1., percent-encoded /upload suffix, transfer URIError, and DatasetPathError', async () => {
+    const storage = new InMemoryStorage();
+    await seedRecord(storage, 5, 5);
+    const transfer = new InMemoryTransferBackend({ storage, getRepoPath: () => REPO });
+    const app = new Hono();
+    app.onError(e3ErrorHandler);
+    app.route('/api/repos/:repo/workspaces/:ws/datasets', createTransferRoutes(storage, () => REPO, transfer).api);
+    app.route('/api/repos/:repo/workspaces/:ws/datasets', createDatasetRoutes(storage, () => REPO, transfer));
+
+    // recursive=true without list=true returns structured { error: { type: 'bad_request', message } } + Cache-Control: no-store
+    for (const url of [
+      `/api/repos/${REPO}/workspaces/${WS}/datasets?recursive=true`,
+      `/api/repos/${REPO}/workspaces/${WS}/datasets/inputs?recursive=true`,
+    ]) {
+      const res = await app.request(url);
+      assert.equal(res.status, 400);
+      assert.equal(res.headers.get('Cache-Control'), 'no-store');
+      const body = await res.json() as { error: { type: string; message: string } };
+      assert.equal(body.error.type, 'bad_request');
+      assert.match(body.error.message, /recursive requires list=true/);
+    }
+
+    // RFC 9110 trailing-dot qvalue (`q=1.` accepted, `q=0.` rejected)
+    const q1 = await app.request(`/api/repos/${REPO}/workspaces/${WS}/datasets/inputs/dict?find=true&key=%22p-00000%22`, {
+      headers: { Accept: `${BEAST2_CONTENT_TYPE};q=1.` },
+    });
+    assert.equal(q1.status, 200, 'q=1. is valid RFC 9110 qvalue');
+    const q0 = await app.request(`/api/repos/${REPO}/workspaces/${WS}/datasets/inputs/dict?find=true&key=%22p-00000%22`, {
+      headers: { Accept: `${BEAST2_CONTENT_TYPE};q=0., */*;q=0.5` },
+    });
+    assert.equal(q0.status, 406, 'explicit q=0. rejects beast2 even with */*');
+
+    // datasetPathOf strips percent-encoded /%75pload suffix
+    const pathApp = new Hono();
+    pathApp.post('/api/repos/:repo/workspaces/:ws/datasets/*', (c) => c.text(datasetPathOf(c, '/upload')));
+    const encRes = await pathApp.request(`/api/repos/${REPO}/workspaces/${WS}/datasets/inputs/dict/%75pload`, { method: 'POST' });
+    assert.equal(await encRes.text(), 'inputs/dict');
+
+    // Transfer upload init with malformed percent-encoding returns 400 bad_request (not 200 internal / 500)
+    const badPct = await app.request(`/api/repos/${REPO}/workspaces/${WS}/datasets/foo%ZZ/upload?protocol=${TRANSFER_PROTOCOL_VERSION}`, {
+      method: 'POST',
+      headers: { 'Content-Type': BEAST2_CONTENT_TYPE },
+      body: encodeBeast2For(TransferUploadRequestType)({ hash: '0'.repeat(64), size: 10n }),
+    });
+    assert.equal(badPct.status, 400);
+    assert.equal(((await badPct.json()) as { error: { type: string } }).error.type, 'bad_request');
+
+    // DatasetPathError on BEAST2-envelope dataset handlers returns HTTP 400 bad_request JSON
+    // (list on a leaf dataset, status/set on a tree node, and empty root path with stream close)
+    const leafPath = [variant('field', 'inputs'), variant('field', 'dict')];
+    const treePath = [variant('field', 'inputs')];
+    let emptyClosed = false;
+    const emptyBody = {
+      [Symbol.asyncIterator]() {
+        return {
+          async next() { return { done: false as const, value: new Uint8Array(8) }; },
+          async return() { emptyClosed = true; return { done: true as const, value: undefined }; },
+        };
+      },
+    };
+    for (const res of [
+      await listDatasets(storage, REPO, WS, leafPath),
+      await getDatasetStatus(storage, REPO, WS, treePath),
+      await setDataset(storage, REPO, WS, treePath, [encodeBeast2For(StringType)('x')]),
+      await getDatasetStatus(storage, REPO, WS, []),
+      await setDataset(storage, REPO, WS, [], emptyBody),
+    ]) {
+      assert.equal(res.status, 400);
+      assert.equal(((await res.json()) as { error: { type: string } }).error.type, 'bad_request');
+    }
+    assert.equal(emptyClosed, true, 'setDataset closes body stream when rejecting empty root path');
   });
 });

@@ -402,6 +402,23 @@ export class PayloadTooLargeError extends E3Error {
 }
 
 /**
+ * Thrown when verifying a caller-supplied record history cursor (`from`)
+ * reaches the maximum walk depth from the record's current head without
+ * finding the cursor or reaching the end of the commit chain.
+ */
+export class RecordHistoryDepthError extends E3Error {
+  constructor(
+    public readonly record: string,
+    public readonly maxSteps: number,
+  ) {
+    super(
+      `Cannot verify history cursor for record '${record}' beyond ${maxSteps} commits from head; ` +
+      'compact history or read from a more recent commit',
+    );
+  }
+}
+
+/**
  * Thrown by {@link DatasetRefStore.writeIf} when the stored revision no longer
  * matches the expected one — another writer committed in between.
  *

@@ -6,7 +6,7 @@
 import { Hono } from 'hono';
 import { variant, some } from '@elaraai/east';
 import type { StorageBackend, TransferBackend } from '@elaraai/e3-core/portable';
-import { PayloadTooLargeError, workspaceGetState } from '@elaraai/e3-core/portable';
+import { workspaceGetState } from '@elaraai/e3-core/portable';
 import { PackageJobResponseType } from '@elaraai/e3-types';
 import {
   listWorkspaces,
@@ -20,7 +20,7 @@ import {
   getWorkspaceDeployStatus,
 } from '../handlers/workspaces.js';
 import { decodeBody, sendSuccess, sendError } from '../beast2.js';
-import { errorToVariant } from '../errors.js';
+import { errorToVariant, isRequestRefusal } from '../errors.js';
 import { WorkspaceCopyRequestType, WorkspaceCreateRequestType, WorkspaceDeployRequestType, WorkspaceExportRequestType } from '../types.js';
 import type { GetRunner } from './functions.js';
 import { pathsQuery } from './query.js';
@@ -139,7 +139,7 @@ export function createWorkspaceRoutes(
       if (body.name?.type === 'some') requestName = body.name.value;
       if (body.version?.type === 'some') requestVersion = body.version.value;
     } catch (err) {
-      if (err instanceof PayloadTooLargeError) throw err;
+      if (isRequestRefusal(err)) throw err;
       // No body or invalid — use defaults
     }
 

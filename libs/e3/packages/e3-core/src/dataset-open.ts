@@ -408,6 +408,12 @@ export async function readManifest(
 
 const decodeRecordState = decodeBeast2For(RecordStateType);
 
+/** Bounded LRU memo of decoded immutable RecordState objects (or `null` for
+ *  non-state hashes) keyed by `(backend, repo, hash)`, avoiding duplicate
+ *  storage reads when resolving record indexes or listing available names. */
+const RECORD_STATES_KEPT = 256;
+const recordStateCache = hashMemo<RecordState | null>(RECORD_STATES_KEPT);
+
 /** What one head read of an object found. */
 interface ObjectHead {
   /** The bytes read: the object's first {@link HEAD_PROBE_BYTES}, or all of it. */
@@ -432,7 +438,7 @@ async function readHead(storage: StorageBackend, repo: string, hash: string, siz
   const known = size ?? (whole ? head.length : undefined);
   let type: EastTypeValue | null;
   try {
-    type = readBeast2Type(head);
+    type = readBeast2Type(head, { maxTypeSectionBytes: HEAD_PROBE_BYTES });
   } catch {
     type = null;
   }
@@ -471,7 +477,14 @@ async function stateOf(storage: StorageBackend, repo: string, hash: string, prob
  * ```
  */
 export async function readRecordStateObject(storage: StorageBackend, repo: string, hash: string): Promise<RecordState | null> {
-  return stateOf(storage, repo, hash, await readHead(storage, repo, hash));
+  const key = storageMemoKey(storage, repo, hash);
+  const cached = recordStateCache.get(key);
+  if (cached !== undefined) {
+    return cached === null ? null : { ...cached, indexes: new Map(cached.indexes) };
+  }
+  const state = await stateOf(storage, repo, hash, await readHead(storage, repo, hash));
+  recordStateCache.set(key, state);
+  return state === null ? null : { ...state, indexes: new Map(state.indexes) };
 }
 
 /**

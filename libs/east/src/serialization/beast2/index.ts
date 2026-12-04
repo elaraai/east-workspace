@@ -20,7 +20,7 @@ import type { PlatformFunction } from "../../platform.js";
 import { EastIR, AsyncEastIR } from "../../eastir.js";
 import type { SourceMap } from "../../location.js";
 import { BufferReader } from "../binary-utils.js";
-import { type Beast2DecodeOptions } from "./shared.js";
+import { Beast2LimitError, decodeLimitsOf, type Beast2DecodeLimits, type Beast2DecodeOptions } from "./shared.js";
 import { readTypeSection } from "./v5/type-section.js";
 import {
   MAGIC_BYTES,
@@ -175,13 +175,19 @@ import type { Beast2SyncRangeReader } from "./v5/range.js";
  * (`blob.openBeast`, `FileSystem.openBeast`) check against on every runtime.
  *
  * @param data - the blob to inspect
+ * @param limits - decode limits (`maxTypeSectionBytes`); when given, holds the
+ *   type section to that bound and parses without populating the process-wide
+ *   type-section cache or registering recursive type IDs
  * @returns the declared root type
+ * @throws {Beast2LimitError} When the type section exceeds
+ *   `limits.maxTypeSectionBytes`.
  * @throws {Error} When the data is not a beast2 container, or its type
  *   section is malformed.
  */
-export function readBeast2Type(data: Uint8Array): EastTypeValue {
-  if (sniffVersion(data) !== 5) return readBeast2V4Type(data);
-  return readTypeSection(new BufferReader(data, MAGIC_BYTES_V5.length)).rootType;
+export function readBeast2Type(data: Uint8Array, limits?: Beast2DecodeLimits): EastTypeValue {
+  const bounds = decodeLimitsOf(limits === undefined ? undefined : { limits });
+  if (sniffVersion(data) !== 5) return readBeast2V4Type(data, bounds?.maxTypeSectionBytes);
+  return readTypeSection(new BufferReader(data, MAGIC_BYTES_V5.length), bounds?.maxTypeSectionBytes).rootType;
 }
 
 /** Head read sizes {@link readBeast2HeaderType} tries, in order. The first
@@ -205,19 +211,26 @@ const HEADER_TYPE_PROBE_BYTES = [64 * 1024, 1024 * 1024, 16 * 1024 * 1024];
  * roots that have no index.
  *
  * @param reader - synchronous ranged access to the blob
+ * @param limits - decode limits (`maxTypeSectionBytes`); when given, holds the
+ *   type section to that bound and fails immediately on {@link Beast2LimitError}
  * @returns the declared root type
+ * @throws {Beast2LimitError} When the type section exceeds
+ *   `limits.maxTypeSectionBytes`.
  * @throws {Error} When the blob is not a beast2 container, or its type section
  *   is malformed or implausibly large.
  */
-export function readBeast2HeaderType(reader: Beast2SyncRangeReader): EastTypeValue {
+export function readBeast2HeaderType(reader: Beast2SyncRangeReader, limits?: Beast2DecodeLimits): EastTypeValue {
   const size = reader.size;
   if (size < 8) {
     throw new Error(`Data too short for Beast2 format: ${size} bytes`);
   }
+  const maxProbe = limits?.maxTypeSectionBytes !== undefined
+    ? Math.min(size, limits.maxTypeSectionBytes + 64)
+    : size;
   let lastError: unknown;
   let read = 0;
   for (const probe of HEADER_TYPE_PROBE_BYTES) {
-    const length = Math.min(size, probe);
+    const length = Math.min(maxProbe, probe);
     if (length <= read && read > 0) break;
     read = length;
     const head = reader.read(0, length);
@@ -225,12 +238,14 @@ export function readBeast2HeaderType(reader: Beast2SyncRangeReader): EastTypeVal
       throw new Error(`beast2: reader returned ${head.length} bytes for a ${length}-byte range at offset 0`);
     }
     try {
-      return readBeast2Type(head);
+      return readBeast2Type(head, limits);
     } catch (err) {
+      // A limit refusal is final (growing the probe cannot satisfy maxTypeSectionBytes).
       // A short head fails the same way a malformed one does, so grow first
       // and only report the failure once the whole type section must be in
-      // hand. `read === size` means it is.
-      if (length === size) throw err;
+      // hand. `length === maxProbe` means we have reached the end of the blob
+      // or the configured maxTypeSectionBytes ceiling.
+      if (err instanceof Beast2LimitError || length === maxProbe) throw err;
       lastError = err;
     }
   }

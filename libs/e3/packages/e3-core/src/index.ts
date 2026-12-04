@@ -254,6 +254,7 @@ export type { SchemaPolicy, InputPolicy, RecordPlan, RecordIndexPlan, InputPlan 
 // Record mutations and history (the write half of the CQRS pair)
 export {
   recordMutate,
+  MAX_RECORD_ACTOR_BYTES,
   recordHistory,
   recordCommitArgs,
   recordDescribe,
@@ -640,6 +641,7 @@ export {
   DatasetNotFoundError,
   DatasetPathError,
   PayloadTooLargeError,
+  RecordHistoryDepthError,
   DatasetRefConflictError,
   DatasetTypeMismatchError,
   DeliveryRefusedError,

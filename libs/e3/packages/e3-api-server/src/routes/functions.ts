@@ -42,7 +42,7 @@ import { isUuidv7, oneShotExecute, packageObjectRead, workspaceGetPackage } from
 import type { PackageObject } from '@elaraai/e3-types';
 import type { ExecuteCeilings, FunctionCallLifetimes, OneShotGrant, StorageBackend, TaskRunner, TransferBackend } from '@elaraai/e3-core/portable';
 import { decodeBody, sendError, sendSuccess } from '../beast2.js';
-import { errorToVariant } from '../errors.js';
+import { errorToVariant, sendRouteError } from '../errors.js';
 import type { Identity } from '../identity.js';
 import {
   FunctionCallAnswerType,
@@ -256,7 +256,7 @@ export function createPackageFunctionRoutes(
       return await callFunctionSync(storage, repoPath, getRunner(repoPath), c.req.param('pkg')!, c.req.param('version')!, c.req.param('fn')!, req,
         c.req.query('verbose') === '1', options.syncDeadlineMs, grant, options.ceilings);
     } catch (err) {
-      return sendError(ExecuteResultType, errorToVariant(err));
+      return sendRouteError(ExecuteResultType, err);
     }
   });
 
@@ -367,7 +367,7 @@ export function createWorkspaceFunctionRoutes(
         ...(id !== undefined && { id }),
       });
     } catch (err) {
-      return sendError(FunctionCallAnswerType, errorToVariant(err));
+      return sendRouteError(FunctionCallAnswerType, err);
     }
   });
 
@@ -383,7 +383,7 @@ export function createWorkspaceFunctionRoutes(
         ...(options.syncDeadlineMs !== undefined && { syncDeadlineMs: options.syncDeadlineMs }),
       });
     } catch (err) {
-      return sendError(ExecuteResultType, errorToVariant(err));
+      return sendRouteError(ExecuteResultType, err);
     }
   });
 
@@ -454,7 +454,7 @@ export function createOneShotRoutes(
       });
       return sendSuccess(ExecuteResultType, result);
     } catch (err) {
-      return sendError(ExecuteResultType, errorToVariant(err));
+      return sendRouteError(ExecuteResultType, err);
     }
   });
 
@@ -480,7 +480,7 @@ export function createOneShotRoutes(
         ...(id !== undefined && { id }),
       });
     } catch (err) {
-      return sendError(FunctionCallAnswerType, errorToVariant(err));
+      return sendRouteError(FunctionCallAnswerType, err);
     }
   });
 
@@ -496,7 +496,7 @@ export function createOneShotRoutes(
         explain: c.req.query('explain') === '1',
       });
     } catch (err) {
-      return sendError(PackageJobResponseType, errorToVariant(err));
+      return sendRouteError(PackageJobResponseType, err);
     }
   });
 

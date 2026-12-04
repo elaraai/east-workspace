@@ -6,7 +6,7 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { none, variant } from '@elaraai/east';
-import { E3_RELEASE, TRANSFER_PROTOCOL_VERSION, transferPartCount, urlPathToTreePath } from '@elaraai/e3-types';
+import { E3_RELEASE, TRANSFER_PROTOCOL_VERSION, transferPartCount, urlPathToTreePath, type TreePath } from '@elaraai/e3-types';
 import {
   datasetAdoptKnown,
   type DatasetCommitStatus,
@@ -15,8 +15,9 @@ import {
   type TransferBackend,
 } from '@elaraai/e3-core/portable';
 import { decodeBody, sendSuccess, sendError } from '../beast2.js';
-import { errorToVariant } from '../errors.js';
+import { errorToVariant, sendRouteError } from '../errors.js';
 import { batchReadsNamed, datasetPathOf } from './dataset-path.js';
+import { badQuery } from './query.js';
 import {
   TransferUploadRequestType,
   TransferUploadResponseType,
@@ -206,6 +207,13 @@ export function createTransferRoutes(
     const ws = c.req.param('ws')!;
     const repoPath = getRepoPath(repo);
     const pathStr = datasetPathOf(c, '/upload');
+    let treePath: TreePath;
+    try {
+      treePath = urlPathToTreePath(pathStr);
+    } catch (err) {
+      if (err instanceof URIError) return badQuery('Malformed percent-encoding in dataset path');
+      throw err;
+    }
     const { hash, size } = await decodeBody(c, TransferUploadRequestType);
 
     // Dedup — the store knows these bytes as the manifest they were split
@@ -215,11 +223,11 @@ export function createTransferRoutes(
     // It takes nothing in, so the init answers at once: a collection the store
     // holds whole is left for the commit.
     try {
-      if (await datasetAdoptKnown(storage, repoPath, ws, urlPathToTreePath(pathStr), hash) !== null) {
+      if (await datasetAdoptKnown(storage, repoPath, ws, treePath, hash) !== null) {
         return sendSuccess(TransferUploadResponseType, variant('completed', null));
       }
     } catch (err) {
-      return sendError(TransferUploadResponseType, errorToVariant(err));
+      return sendRouteError(TransferUploadResponseType, err);
     }
 
     // The upload's record, and its plan as parts, which the store makes ready
