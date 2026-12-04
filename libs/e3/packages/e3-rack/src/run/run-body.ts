@@ -76,10 +76,20 @@ async function fromTheRack(
   { run, retryTaskFailuresLocally, onPlacement, placedOn }: RackRunBodyOptions,
 ): Promise<ExecutionResult> {
   const { storage, repo, taskHash, inputHashes, ids, options } = request;
-  // Said as the rack's when it gave a verdict, and as here's when it ran here
+  // Said as the rack's once asked, so live views show where the task runs while
+  // the rack runs it; if the run's lease moves to another rack before
+  // completion, update the placement with `again: true` so the run counts it once.
+  let placed: { readonly rackLabel: string; readonly leaseId: string } | undefined;
   const onTheRack = (): void => {
     const where = placedOn?.();
-    if (where !== undefined) onPlacement?.({ kind: 'placed', taskName, role: 'task', where: 'rack', rackLabel: where.rackLabel, leaseId: where.leaseId });
+    if (where === undefined) return;
+    if (placed !== undefined && placed.rackLabel === where.rackLabel && placed.leaseId === where.leaseId) return;
+    const again = placed !== undefined;
+    placed = where;
+    onPlacement?.({
+      kind: 'placed', taskName, role: 'task', where: 'rack', rackLabel: where.rackLabel, leaseId: where.leaseId,
+      ...(again && { again: true as const }),
+    });
   };
   const attempt = new ExecutionAttempt(storage, repo, taskHash, inputHashes, ids, false);
   const startedAt = new Date(ids.startTime);
@@ -104,6 +114,7 @@ async function fromTheRack(
     return local({ inHash: ids.inHash, executionId: uuidv7(), startTime: Date.now() });
   };
 
+  if (!options.signal?.aborted) onTheRack();
   let answer: ReplicaRunAnswer;
   try {
     answer = await run.ask({ taskName, taskHash, inputsHash: ids.inHash, onLog, ...(options.signal !== undefined && { signal: options.signal }) });

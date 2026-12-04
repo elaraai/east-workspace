@@ -288,6 +288,52 @@ export function thrownFallback(error: unknown): string {
 }
 
 /**
+ * Prefix of a rack's transient pre-admission occupancy refusal (`no-room`),
+ * emitted when another source or hosted run booked the rack's GPU or memory
+ * while the hub's long-poll waited with a stale offer.
+ */
+const ROOM_OCCUPIED = 'Worker VM memory is still occupied:';
+
+/** Most transient pre-admission `no-room` retries per task or call before falling back locally. */
+export const MAX_ADMISSION_RETRIES = 32;
+
+/** Base pause before re-queuing a pre-admission `no-room` refusal so the rack's next poll updates its offer. */
+export const ADMISSION_RETRY_MS = 50;
+
+/**
+ * Whether a rack refused a lease before admitting it because room became
+ * occupied while the poll that granted it waited (never post-admission disk-full
+ * or permanent capacity mismatch refusals). Inspects the raw `phases` object so
+ * an explicit `{ marks: {} }` without zero-valued byte counters is still
+ * recognized as pre-admission while an omitted `phases` field fails closed.
+ *
+ * @param reason - The rack's reason
+ * @param rawPhases - The lease result's raw `phases` field
+ * @returns Whether it is a transient pre-admission occupancy refusal
+ */
+export function transientNoRoom(reason: RackReason | undefined, rawPhases: unknown): boolean {
+  if (reason?.code !== 'no-room' || !(reason.detail ?? '').startsWith(ROOM_OCCUPIED)) return false;
+  if (typeof rawPhases !== 'object' || rawPhases === null || Array.isArray(rawPhases)) return false;
+  const marks = (rawPhases as Record<string, unknown>).marks;
+  if (typeof marks !== 'object' || marks === null || Array.isArray(marks)) return false;
+  return !('admitted' in marks) || (marks as Record<string, unknown>).admitted === undefined;
+}
+
+/**
+ * Jittered exponential pause before re-queuing a transient pre-admission
+ * `no-room` refusal, bounded by the caller's remaining timeout budget.
+ *
+ * @param attempt - 1-based retry attempt number
+ * @param remainingMs - Remaining timeout budget in ms
+ * @returns Pause duration in ms (at least 1)
+ */
+export function admissionRetryPauseMs(attempt: number, remainingMs = Infinity): number {
+  const base = Math.min(500, ADMISSION_RETRY_MS * Math.pow(2, Math.min(Math.max(0, attempt - 1), 4)));
+  const jitter = Math.floor(Math.random() * Math.max(1, Math.floor(base / 2)));
+  return Math.max(1, Math.min(base + jitter, remainingMs));
+}
+
+/**
  * Whether a lease ended because a transfer failed its tries: the link's
  * fault, for which work kept for a rack is leased once more before it runs
  * here.

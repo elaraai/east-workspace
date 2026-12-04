@@ -34,10 +34,10 @@ import type { RackLeaseStatus } from './rack-dispatch.js';
 import type { RackLeaseAttempt, RackLeaseEvent, RackLeaseResult } from '../protocol/task-envelope.js';
 
 /**
- * The most object keys a lease may be issued write targets for (#214): its
- * row records each, and a failed or expired lease deletes the uncatalogued
- * versions of each. A unit that writes more new objects than this falls back
- * to the cloud.
+ * The most uncommitted object keys a lease may hold write targets for at once
+ * (#214): its row records each in flight, committed and already-held targets
+ * are released, and a failed or expired lease deletes the uncatalogued
+ * versions of each remaining target.
  */
 export const MAX_LEASE_TARGETS = 4096;
 
@@ -192,8 +192,8 @@ export interface RackLeaseStore {
   /**
    * Forget object hashes a lease was issued write targets for, once each is
    * committed or held already, only by its claimant while it holds the lease:
-   * a run lease's, which writes every output of its run, so that what it may
-   * be issued bounds what it has in flight rather than all it writes.
+   * so that {@link MAX_LEASE_TARGETS} bounds what a lease has in flight rather
+   * than all it writes over its lifetime.
    *
    * @returns Whether they were forgotten: false when the lease is not held by
    *   the rack

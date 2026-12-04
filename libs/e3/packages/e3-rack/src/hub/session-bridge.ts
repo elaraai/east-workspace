@@ -21,7 +21,6 @@ import { LeaseDataType, LeaseOutcomeType, LeaseRunningType, LeaseStoppedType, Se
   SessionUploadType, TouchObjectsType, VerifyOutputType, type SessionUpload } from '../protocol/session-data.js';
 import type { RackLogChunk } from '../protocol/rack-wire.js';
 import { RACK_INLINE_OBJECT_DEFAULT, RACK_TRANSFERS_AT_ONCE } from '../protocol/rack-json.js';
-import { isRunLease } from '../protocol/task-envelope.js';
 import type { RackLinkMeter } from './link-meter.js';
 
 /** Identifies the session that currently owns repository I/O for a lease. */
@@ -135,6 +134,9 @@ export interface SessionBridgeOptions {
 /** How long a rack that was refused a transfer waits before it asks again. */
 const BUSY_RETRY_MS = 500;
 
+/** How many committed upload receipts are kept per active lease for idempotent commit retries after freeing their capability. */
+const COMMITTED_RECEIPTS_PER_LEASE = 4096;
+
 /** How many characters of manifests the hub keeps in memory, read once. */
 const MANIFESTS_KEPT_BYTES = 16 * 1024 * 1024;
 
@@ -173,6 +175,8 @@ export class SessionProxyStorageBridge implements RackStorageBridge {
   /** Forwards execution records and buffered logs to the repository session. */
   readonly attempts: RackAttemptStore;
   private readonly capabilities = new Map<string, Capability>();
+  /** Per-lease LRU of recent committed upload receipts for idempotent commit retries (O(1) cleanup on discard). */
+  private readonly committedReceipts = new Map<string, Set<string>>();
   private readonly logs = new Map<string, LogBuffer>();
   /** The transfers in flight, by the rack they serve. */
   private readonly transfers = new Map<string, number>();
@@ -346,14 +350,38 @@ export class SessionProxyStorageBridge implements RackStorageBridge {
   async commitWrite(repo: string, leaseId: string, rackId: string, hash: string, size: number, version: string): Promise<boolean> {
     const lease = await this.options.leases.get(repo, leaseId);
     if (lease?.status !== 'claimed' || lease.claimedBy !== rackId) return false;
+    const leaseKey = JSON.stringify([repo, leaseId]);
+    const receiptKey = JSON.stringify([lease.attempt?.executionId ?? '', hash, size, version]);
     const cap = [...this.capabilities.values()].find((c) => c.repo === repo && c.leaseId === leaseId &&
       c.hash === hash && c.executionId === lease.attempt?.executionId && c.upload?.receipt === version && Number(c.upload.size) === size);
-    if (cap?.upload === undefined || cap.revoked) return false;
-    const committed = await this.post(cap, `/v1/uploads/${cap.id}/commit`, SessionUploadType, cap.upload, BooleanType);
-    // A run lease writes every output of its run: an upload taken in is no
-    // longer held for it, so what it holds is what it has in flight, never
-    // the hub's every capability
-    if (committed && isRunLease(lease.event)) this.capabilities.delete(cap.id);
+    if (cap?.upload === undefined || cap.revoked) {
+      const receipts = this.committedReceipts.get(leaseKey);
+      if (receipts === undefined || !receipts.has(receiptKey)) return false;
+      // Refresh LRU recency on retry hit
+      receipts.delete(receiptKey);
+      receipts.add(receiptKey);
+      return (await this.post({ repo, leaseId }, '/v1/touch', TouchObjectsType, [hash], ArrayType(BooleanType)))[0] === true;
+    }
+    const committed = await this.post(cap, `/v1/uploads/${cap.id}/commit?discardMeta=1`, SessionUploadType, cap.upload, BooleanType);
+    // An upload taken in leaves `capabilities` (and its `.meta` file is removed
+    // by `discardMeta=1`) so a lease writing many objects bounds its live
+    // capabilities to what is in flight, while its receipt stays per-lease in
+    // `committedReceipts` for idempotent commit retries. Re-check `!cap.revoked`
+    // and live membership so a concurrent discard/close cannot resurrect state.
+    if (committed && !cap.revoked && this.capabilities.delete(cap.id)) {
+      let receipts = this.committedReceipts.get(leaseKey);
+      if (receipts === undefined) {
+        receipts = new Set();
+        this.committedReceipts.set(leaseKey, receipts);
+      }
+      receipts.delete(receiptKey);
+      receipts.add(receiptKey);
+      while (receipts.size > COMMITTED_RECEIPTS_PER_LEASE) {
+        const oldest = receipts.values().next().value;
+        if (oldest === undefined) break;
+        receipts.delete(oldest);
+      }
+    }
     return committed;
   }
 
@@ -489,7 +517,9 @@ export class SessionProxyStorageBridge implements RackStorageBridge {
   async discardWrites(repo: string, leaseId: string, _hashes: readonly string[]): Promise<number> {
     this.revoke(repo, leaseId);
     // Its next claim, by this rack or another, is served its manifest anew
-    for (const held of this.envKeys.keys()) if (held.startsWith(`${repo} ${leaseId} `)) this.envKeys.delete(held);
+    const leaseTag = `${repo} ${leaseId}`;
+    for (const held of this.envKeys.keys()) if (held.startsWith(`${leaseTag} `)) this.envKeys.delete(held);
+    this.committedReceipts.delete(JSON.stringify([repo, leaseId]));
     const caps = [...this.capabilities.values()].filter((cap) => cap.repo === repo && cap.leaseId === leaseId);
     for (const cap of caps) this.capabilities.delete(cap.id);
     const results = await Promise.allSettled(caps.map(async (cap) => {
@@ -645,6 +675,7 @@ export class SessionProxyStorageBridge implements RackStorageBridge {
     for (const cap of this.capabilities.values()) cap.abort.abort();
     for (const buffer of this.logs.values()) if (buffer.timer !== undefined) clearTimeout(buffer.timer);
     this.capabilities.clear();
+    this.committedReceipts.clear();
     this.logs.clear();
     this.transfers.clear();
     this.manifests.clear();

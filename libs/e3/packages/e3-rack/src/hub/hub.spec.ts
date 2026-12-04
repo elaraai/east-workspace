@@ -616,6 +616,93 @@ it('grants a lease to a rack whose offer holds it, lets smaller work pass a larg
   await assert.rejects(session.create({ ...event(['7'.repeat(64)]), resources: { kind: 'unit', cores: 0, memoryBytes: GiB, gpu: false } }), /a lease's cores is a whole number of one or more/);
 });
 
+it('carves a line-holding GPU lease\'s cores and memory without head-of-line blocking spare CPU work, and reports waiting on the 200 grant', async () => {
+  let time = Date.now();
+  const GiB = 1024 ** 3;
+  const f = await fixture({ now: () => time, leaseWindowMs: 40 });
+  const session = await f.session();
+  const agent = await f.agent({ resources: { cores: 48, memoryBytes: 96 * GiB, gpus: 1 } });
+  const failed = { taskName: 'task', status: 'failed' as const };
+  const task = (name: string, cores: number, memoryBytes: number, gpu: boolean) =>
+    session.create(event([name.repeat(64)], { kind: 'task', cores, memoryBytes, gpu }));
+
+  // GPU lease #1 occupies the rack's single GPU (leaving 32 cores, 64 GiB, 0 GPUs free)
+  const gpu1 = await task('1', 16, 32 * GiB, true);
+  const heldGpu = await agent.claim(); assert.equal(heldGpu?.leaseId, gpu1.leaseId);
+
+  // Two waiting GPU leases (16 cores, 32 GiB, 1 GPU each) age past RACK_PASS_OVER_MS
+  const gpu2 = await task('2', 16, 32 * GiB, true);
+  time += 1;
+  const gpu3 = await task('3', 16, 32 * GiB, true);
+  time += 10_000;
+  await agent.heartbeat([heldGpu]);
+
+  // A small CPU lease (8 cores, 16 GiB) fits in the spare 16 cores left after carving gpu2 once (gpu3 must not double-carve)
+  const cpuSmall = await task('4', 8, 16 * GiB, false);
+  time += 1;
+  // A large CPU lease (16 cores, 32 GiB) would steal gpu2's carved 16 cores once cpuSmall is running
+  const cpuLarge = await task('5', 16, 32 * GiB, false);
+
+  const gotCpu = await agent.claim();
+  assert.equal(gotCpu?.leaseId, cpuSmall.leaseId, 'spare CPU work is not head-of-line blocked behind a waiting GPU lease');
+  assert.deepEqual(agent.waitingFor, { cores: 16, memoryBytes: 32 * GiB, gpus: 1, ms: 10_002 },
+    'the 200 grant carries the line-holding GPU lease so the rack preserves its cross-source line');
+
+  // Now 24 cores / 48 GiB free; carving gpu2 (16 cores, 32 GiB) leaves 8 cores / 16 GiB, so cpuLarge (16 cores) waits
+  assert.equal(await agent.claim(), null, 'CPU work that would steal the waiting GPU lease\'s carved room is held back');
+  assert.deepEqual(agent.waitingFor, { cores: 16, memoryBytes: 32 * GiB, gpus: 1, ms: 10_002 });
+
+  await agent.complete(gotCpu, failed);
+  await agent.complete(heldGpu, failed);
+  // GPU is free again: gpu2 is granted first
+  const gotGpu2 = await agent.claim();
+  assert.equal(gotGpu2?.leaseId, gpu2.leaseId);
+  await agent.complete(gotGpu2, failed);
+  const gotGpu3 = await agent.claim();
+  assert.equal(gotGpu3?.leaseId, gpu3.leaseId);
+  await agent.complete(gotGpu3, failed);
+  const gotCpuLarge = await agent.claim();
+  assert.equal(gotCpuLarge?.leaseId, cpuLarge.leaseId);
+  await agent.complete(gotCpuLarge, failed);
+});
+
+it('reports the aged line-holding GPU lease on 200 grants even when FairLeaseStore places a younger non-fitting lease from another session ahead of it', async () => {
+  let time = Date.now();
+  const GiB = 1024 ** 3;
+  const f = await fixture({ now: () => time, leaseWindowMs: 40 });
+  const sessionA = await f.session();
+  const sessionB = await f.session();
+  const agent = await f.agent({ resources: { cores: 48, memoryBytes: 96 * GiB, gpus: 1 } });
+  const failed = { taskName: 'task', status: 'failed' as const };
+  const make = (session: typeof sessionA, name: string, cores: number, memoryBytes: number, gpu: boolean) =>
+    session.create(event([name.repeat(64)], { kind: 'task', cores, memoryBytes, gpu }));
+
+  // Session B claims gpu1 (sets FairLeaseStore's lastOwner to sessionB, leaves 32c / 64 GiB / 0 GPUs)
+  const gpu1 = await make(sessionB, '1', 16, 32 * GiB, true);
+  const heldGpu = await agent.claim(); assert.equal(heldGpu?.leaseId, gpu1.leaseId);
+
+  // Session B queues aged gpuOld at t=0
+  const gpuOld = await make(sessionB, '2', 16, 32 * GiB, true);
+  time += 14_000;
+  // Session A queues young oversized cpuNew (40c > 32c offered, ms=1_000 < RACK_PASS_OVER_MS) and small cpuSmall (8c)
+  await make(sessionA, '3', 40, 80 * GiB, false);
+  time += 1;
+  const cpuSmall = await make(sessionA, '4', 8, 16 * GiB, false);
+  time += 1_000;
+  await agent.heartbeat([heldGpu]);
+
+  // FairLeaseStore starts with sessionA: [cpuNew (1s), gpuOld (15s), cpuSmall].
+  // cpuSmall is granted AND waitingFor must name aged gpuOld (15s, 1 GPU), never young cpuNew (1s, 0 GPU).
+  const got = await agent.claim();
+  assert.equal(got?.leaseId, cpuSmall.leaseId);
+  assert.deepEqual(agent.waitingFor, { cores: 16, memoryBytes: 32 * GiB, gpus: 1, ms: 15_001 });
+  await agent.complete(got, failed);
+  await agent.complete(heldGpu, failed);
+  const gotGpu = await agent.claim();
+  assert.equal(gotGpu?.leaseId, gpuOld.leaseId);
+  await agent.complete(gotGpu, failed);
+});
+
 it('grants leases by what they reserve, not their caps, says what reservations leave free, and holds back a lease whose cap no rack\'s memory holds', async () => {
   const GiB = 1024 ** 3;
   const time = Date.now();

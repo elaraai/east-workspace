@@ -100,6 +100,7 @@ export function sessionReplicaRun(session: RackSession, options: SessionRunOptio
   const early = new Map<bigint, ReplicaRunAnswer>();
   const end = (why: string, lost: boolean): void => {
     ended ??= { why, lost };
+    placed = undefined;
     for (const each of waiting.values()) {
       if (lost) each.reject(new Error(why));
       else each.resolve({ kind: 'unknown' });
@@ -169,7 +170,7 @@ export function sessionReplicaRun(session: RackSession, options: SessionRunOptio
         for (;;) {
           const update = await leased.next();
           if (update.kind === 'claimed') {
-            placed = { rackLabel: update.rackLabel, leaseId: leased.leaseId };
+            if (ended === undefined) placed = { rackLabel: update.rackLabel, leaseId: leased.leaseId };
             continue;
           }
           end(`its rack's run ${update.kind === 'lost' ? `was lost: ${update.reason}` : update.kind}`, update.kind === 'lost');
