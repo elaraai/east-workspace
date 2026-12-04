@@ -19,7 +19,10 @@ import { LocalStorage } from './index.js';
 import { repoInit } from './repository.js';
 import { EnvironmentTargetRefused, hostEnvironmentPlatform, type TargetEnvironment } from '../../execution/environment.js';
 import { getPidStartTime } from '../../execution/processHelpers.js';
-import { ENVIRONMENT_LAYER_ROOT, unpackEnvironmentLayer } from '../../environment-layer-unpack.js';
+import { ENVIRONMENT_LAYER_ROOT, composeEnvironmentOverTier, unpackEnvironmentLayer } from '../../environment-layer-unpack.js';
+import { readTierManifest } from '../../tier-manifest.js';
+import { tierManifestOf, uvOnPath } from '../../test-helpers.js';
+import { pythonProject, storedSdist, writeWheel } from '../../execution/environment.test-utils.js';
 import {
   buildEnvironmentLayers, environmentLayerPath, environmentLayersDir, packEnvironmentLayers,
   readEnvironmentManifest, sweepEnvironmentLayers, type EnvironmentLayer,
@@ -365,6 +368,86 @@ describe('a repository\'s kept environment layers', {
       assert.deepStrictEqual(blobs(), shared.layers.map((layer) => layer.digest.replace(':', '-')).sort());
       assert.strictEqual(await sweepEnvironmentLayers(sweepRepo, new Set([kept])), 0);
       assert.strictEqual(await sweepEnvironmentLayers(path.join(tmpDir, 'no-such-repo'), new Set()), 0);
+    });
+
+    it('reuses every package layer on a Python workspace member source edit and leaks no temp build path (#1918)', {
+      skip: uvOnPath() ? false : 'uv not on PATH',
+    }, async () => {
+      const pyWork = fs.mkdtempSync(path.join(tmpDir, 'py-ws-layers-'));
+      const flatIndex = path.join(pyWork, 'index');
+      fs.mkdirSync(flatIndex);
+      writeWheel(flatIndex, 'pydep', '1.0', 'py3-none-any');
+
+      const wsDir = path.join(pyWork, 'ws');
+      fs.mkdirSync(path.join(wsDir, 'packages'), { recursive: true });
+      fs.writeFileSync(path.join(wsDir, 'pyproject.toml'),
+        '[project]\nname = "ws-root"\nversion = "0.1.0"\nrequires-python = ">=3.11"\n' +
+        'dependencies = ["member"]\n\n' +
+        '[tool.uv.workspace]\nmembers = ["packages/*"]\n\n' +
+        '[tool.uv.sources]\nmember = { workspace = true }\npydep = { index = "local" }\n\n' +
+        `[[tool.uv.index]]\nname = "local"\nurl = "${flatIndex}"\nformat = "flat"\nexplicit = true\n`);
+      const memberDir = path.join(wsDir, 'packages', 'member');
+      pythonProject(memberDir, 'member', ['pydep==1.0'], 'v1');
+      execFileSync('uv', ['lock'], { cwd: wsDir, stdio: 'ignore' });
+
+      const pyproject = await write(fs.readFileSync(path.join(wsDir, 'pyproject.toml')));
+      const lock = await write(fs.readFileSync(path.join(wsDir, 'uv.lock')));
+
+      // Build over a minimal local tier so sharedInstall (`...tree-<pid>-<start>.install`)
+      // and leaveToTier both run with zero network downloads.
+      const tierDir = path.join(pyWork, 'tier');
+      const systemPython = execFileSync('uv', ['python', 'find'], { encoding: 'utf8', cwd: pyWork }).trim();
+      execFileSync(systemPython, ['-m', 'venv', '--without-pip', tierDir], { stdio: 'ignore' });
+      const tierManifest = readTierManifest(Buffer.from(tierManifestOf(path.join(tierDir, 'bin', 'python'))));
+
+      const buildMember = async (tag: string, marker: string) => {
+        fs.writeFileSync(path.join(memberDir, 'src', 'member', '__init__.py'), `MARKER = "${marker}"\n`);
+        const sdist = await storedSdist(memberDir, path.join(pyWork, `dist-${tag}`), write);
+        const envHash = await storage.objects.write(repo, encodeBeast2For(EnvironmentSpecType)(
+          variant('workspace_python', { pyproject, lock, subjects: ['member'], sdists: [sdist], requires: [] })));
+        const name = `${envHash}-${platform}-tier.json`;
+        const res = await buildEnvironmentLayers(storage, repo, envHash, { platform, over: tierManifest }, name, manifestOf);
+        assert.ok(res.built !== null, `${tag} built layers`);
+        return res.built;
+      };
+
+      const first = await buildMember('first', 'v1');
+      assert.ok(first.layers.length >= 2, `at least package + project layers, got ${first.layers.length}`);
+
+      // Edit a single line in the local workspace member while keeping pyproject.toml and uv.lock identical.
+      const second = await buildMember('second', 'v2');
+      assert.strictEqual(second.fresh, 1, 'only the project layer is fresh when uv.lock did not change');
+      assert.deepStrictEqual(second.layers.slice(0, -1), first.layers.slice(0, -1),
+        'every package layer (including the first) keeps its exact SHA-256 digest across rebuilds');
+      assert.notStrictEqual(second.layers[second.layers.length - 1]!.digest, first.layers[first.layers.length - 1]!.digest,
+        'the project layer digest changes with the edited source');
+
+      // Inspect every packed layer across both builds: no activator scripts and no temp build paths anywhere.
+      const seenDigests = new Set([...first.layers, ...second.layers].map((layer) => layer.digest));
+      const repoReal = fs.realpathSync(repo);
+      for (const digest of seenDigests) {
+        const entries = await entriesOf(environmentLayerPath(repo, digest));
+        for (const { header, data } of entries) {
+          assert.doesNotMatch(header.name, /\/\.venv\/bin\/(?:activate(?:$|[._-])|deactivate\.bat$|pydoc\.bat$)/,
+            `packed layer must not contain venv activator script ${header.name}`);
+          for (const leaked of ['rack/env-layers/building/', '.tree-', repo, repoReal]) {
+            assert.ok(!header.name.includes(leaked), `${header.name} must not contain '${leaked}'`);
+            assert.ok(!(header.linkname ?? '').includes(leaked), `${header.name} linkname must not contain '${leaked}'`);
+            assert.ok(!data.includes(leaked), `${header.name} content must not contain '${leaked}'`);
+          }
+        }
+      }
+
+      // Composed over its tier, the rebuilt environment runs and sees the edited member and dependency.
+      const guest = path.join(pyWork, 'guest');
+      for (const layer of second.layers) {
+        await unpackEnvironmentLayer(fs.createReadStream(environmentLayerPath(repo, layer.digest)), guest);
+      }
+      const envDir = path.join(guest, ENVIRONMENT_LAYER_ROOT);
+      await composeEnvironmentOverTier(envDir, tierManifest);
+      const out = execFileSync(path.join(envDir, '.venv', 'bin', 'python'),
+        ['-c', 'import member, pydep; print(member.MARKER, pydep.PLATFORM)'], { encoding: 'utf8', cwd: os.tmpdir() }).trim();
+      assert.strictEqual(out, 'v2 any');
     });
   });
 });
