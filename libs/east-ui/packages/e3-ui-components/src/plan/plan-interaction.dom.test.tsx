@@ -679,7 +679,10 @@ describe("The toolbar's expand/collapse control", () => {
         const entries = async (container: HTMLElement) => {
             await user.click(chip(container));
             const read = within(await screen.findByRole("menu")).getAllByRole("menuitem").map((item) => item.textContent);
-            await user.keyboard("{Escape}");
+            // Toggle the trigger to close synchronously: Zag defers its Escape listener via `raf`, so `{Escape}` right
+            // after `findByRole("menu")` can race ahead of the frame and leave the menu open for the next call.
+            await user.click(chip(container));
+            await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
             return read;
         };
         // Halls, their lines and the lines' steps, titled; beside them a block of the Plan's own rows — a milestone, its
