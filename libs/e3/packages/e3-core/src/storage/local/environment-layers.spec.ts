@@ -31,14 +31,18 @@ import {
 /** An environment's file, as export stores it: a beast2 Blob of its bytes. */
 const encodeFile = encodeBeast2For(BlobType);
 
-/** What a layer's tar holds: each entry's header, and a file's bytes. */
-async function entriesOf(file: string): Promise<Array<{ header: Headers; data: string }>> {
-  const entries: Array<{ header: Headers; data: string }> = [];
+/** What a layer's tar holds: each entry's header, UTF-8 text, and raw bytes. */
+async function entriesOf(file: string): Promise<Array<{ header: Headers; data: string; raw: Buffer }>> {
+  const entries: Array<{ header: Headers; data: string; raw: Buffer }> = [];
   const extract = tarExtract();
   extract.on('entry', (header, stream, next) => {
     const chunks: Buffer[] = [];
     stream.on('data', (chunk: Buffer) => chunks.push(chunk));
-    stream.on('end', () => { entries.push({ header, data: Buffer.concat(chunks).toString('utf8') }); next(); });
+    stream.on('end', () => {
+      const raw = Buffer.concat(chunks);
+      entries.push({ header, data: raw.toString('utf8'), raw });
+      next();
+    });
   });
   await new Promise<void>((resolve, reject) => {
     extract.on('finish', resolve);
@@ -380,14 +384,21 @@ describe('a repository\'s kept environment layers', {
 
       const wsDir = path.join(pyWork, 'ws');
       fs.mkdirSync(path.join(wsDir, 'packages'), { recursive: true });
+      // Include hostile `[tool.uv.pip]` settings (`no-binary`, `require-hashes`, relative
+      // `find-links`) to verify the isolated project wheel install ignores project pip config
+      // and never fails on missing local directories, missing hashes, or no-binary vs --no-build.
       fs.writeFileSync(path.join(wsDir, 'pyproject.toml'),
         '[project]\nname = "ws-root"\nversion = "0.1.0"\nrequires-python = ">=3.11"\n' +
         'dependencies = ["member"]\n\n' +
         '[tool.uv.workspace]\nmembers = ["packages/*"]\n\n' +
         '[tool.uv.sources]\nmember = { workspace = true }\npydep = { index = "local" }\n\n' +
-        `[[tool.uv.index]]\nname = "local"\nurl = "${flatIndex}"\nformat = "flat"\nexplicit = true\n`);
+        `[[tool.uv.index]]\nname = "local"\nurl = "${flatIndex}"\nformat = "flat"\nexplicit = true\n\n` +
+        '[tool.uv.pip]\nno-binary = [":all:"]\nrequire-hashes = true\nfind-links = ["./nonexistent-vendor"]\n');
       const memberDir = path.join(wsDir, 'packages', 'member');
       pythonProject(memberDir, 'member', ['pydep==1.0'], 'v1');
+      // Use a prerelease + local version to exercise `--prerelease=allow` and PEP 427 version matching.
+      fs.writeFileSync(path.join(memberDir, 'pyproject.toml'),
+        fs.readFileSync(path.join(memberDir, 'pyproject.toml'), 'utf8').replace('version = "0.1.0"', 'version = "0.1.0.dev0+local.1"'));
       execFileSync('uv', ['lock'], { cwd: wsDir, stdio: 'ignore' });
 
       const pyproject = await write(fs.readFileSync(path.join(wsDir, 'pyproject.toml')));
@@ -396,17 +407,20 @@ describe('a repository\'s kept environment layers', {
       // Build over a minimal local tier so sharedInstall (`...tree-<pid>-<start>.install`)
       // and leaveToTier both run with zero network downloads.
       const tierDir = path.join(pyWork, 'tier');
-      const systemPython = execFileSync('uv', ['python', 'find'], { encoding: 'utf8', cwd: pyWork }).trim();
+      const systemPython = execFileSync('uv', ['python', 'find', '>=3.11'], { encoding: 'utf8', cwd: wsDir }).trim();
       execFileSync(systemPython, ['-m', 'venv', '--without-pip', tierDir], { stdio: 'ignore' });
       const tierManifest = readTierManifest(Buffer.from(tierManifestOf(path.join(tierDir, 'bin', 'python'))));
 
+      // Clear UV_COMPILE_BYTECODE in case the host shell exports it (bytecode embeds buildDir).
+      const buildEnv = { ...process.env, UV_COMPILE_BYTECODE: '0' };
       const buildMember = async (tag: string, marker: string) => {
         fs.writeFileSync(path.join(memberDir, 'src', 'member', '__init__.py'), `MARKER = "${marker}"\n`);
         const sdist = await storedSdist(memberDir, path.join(pyWork, `dist-${tag}`), write);
         const envHash = await storage.objects.write(repo, encodeBeast2For(EnvironmentSpecType)(
           variant('workspace_python', { pyproject, lock, subjects: ['member'], sdists: [sdist], requires: [] })));
         const name = `${envHash}-${platform}-tier.json`;
-        const res = await buildEnvironmentLayers(storage, repo, envHash, { platform, over: tierManifest }, name, manifestOf);
+        const res = await buildEnvironmentLayers(storage, repo, envHash, { platform, over: tierManifest }, name, manifestOf,
+          { settings: { env: buildEnv } });
         assert.ok(res.built !== null, `${tag} built layers`);
         return res.built;
       };
@@ -425,15 +439,16 @@ describe('a repository\'s kept environment layers', {
       // Inspect every packed layer across both builds: no activator scripts and no temp build paths anywhere.
       const seenDigests = new Set([...first.layers, ...second.layers].map((layer) => layer.digest));
       const repoReal = fs.realpathSync(repo);
+      const leakedNeedles = ['rack/env-layers/building/', '.tree-', repo, repoReal].map((text) => ({ text, bytes: Buffer.from(text) }));
       for (const digest of seenDigests) {
         const entries = await entriesOf(environmentLayerPath(repo, digest));
-        for (const { header, data } of entries) {
+        for (const { header, raw } of entries) {
           assert.doesNotMatch(header.name, /\/\.venv\/bin\/(?:activate(?:$|[._-])|deactivate\.bat$|pydoc\.bat$)/,
             `packed layer must not contain venv activator script ${header.name}`);
-          for (const leaked of ['rack/env-layers/building/', '.tree-', repo, repoReal]) {
-            assert.ok(!header.name.includes(leaked), `${header.name} must not contain '${leaked}'`);
-            assert.ok(!(header.linkname ?? '').includes(leaked), `${header.name} linkname must not contain '${leaked}'`);
-            assert.ok(!data.includes(leaked), `${header.name} content must not contain '${leaked}'`);
+          for (const { text, bytes } of leakedNeedles) {
+            assert.ok(!header.name.includes(text), `${header.name} must not contain '${text}'`);
+            assert.ok(!(header.linkname ?? '').includes(text), `${header.name} linkname must not contain '${text}'`);
+            assert.ok(!raw.includes(bytes), `${header.name} content must not contain '${text}'`);
           }
         }
       }

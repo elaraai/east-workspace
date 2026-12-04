@@ -245,8 +245,11 @@ export function changedSince(before: ReadonlyMap<string, string>, after: Readonl
  * @throws {Error} When it is not a wheel's file name
  */
 export function wheelOf(filename: string): { distribution: string; version: string; pure: boolean } {
-  const parts = filename.replace(/\.whl$/, '').split('-');
-  if (parts.length < 5) throw new Error(`environment materialization: '${filename}' is not a wheel's file name`);
+  if (!filename.endsWith('.whl')) throw new Error(`environment materialization: '${filename}' is not a wheel's file name`);
+  const parts = filename.slice(0, -'.whl'.length).split('-');
+  if ((parts.length !== 5 && parts.length !== 6) || parts.some((part) => part.length === 0)) {
+    throw new Error(`environment materialization: '${filename}' is not a wheel's file name`);
+  }
   return {
     distribution: parts[0]!,
     version: parts[1]!,
