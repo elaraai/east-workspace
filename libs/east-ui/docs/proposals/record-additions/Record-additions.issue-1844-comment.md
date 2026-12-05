@@ -6,6 +6,8 @@ Four of the ten additions. The cards are on the Design canvas **Record additions
 
 Two rules hold throughout: no dialogs and no toasts; and no text is ever cut inside a word — a line shows its full text, then a shorter form, then drops a part whole.
 
+**Symbols.** Where a table here writes ≠, ⚠, ✓, ▾, ⌄, →, ←, ⏎, ⌘ or ⇧ it stands for what the app draws — a Font Awesome solid icon, or a key spelt out — never for a typed character. The list is in `Record-additions.style-changes.md` under *Symbols*.
+
 ---
 
 ## A5 · A day picker in the Record's toolbar
@@ -310,10 +312,10 @@ columnsShowAllTip: () => "Show all columns",       // the chip's ×
 6. **A6-6** The tab's count is the number of columns, or `<shown> of <total>` while any is hidden. A group row's count is `<shown> of <total>`; `hidden · <total>` when none shows; `folded · <total>` when folded (A7); `<matches> match of <total>` while a search is on.
 7. **A6-7** The search matches headers, members' labels and group labels, ignoring case, as typed. A group with a match keeps its row and opens. With no match the list is the Pick panel's empty line. × in the field, or Esc, clears it.
 8. **A6-8** A group of more than 12 columns starts closed in the pane. Opening and closing a group in the pane never changes the grid.
-9. **A6-9** While any column is hidden: the rail shows the hidden chip after the app's slices; the pane shows its foot. With none hidden, neither is drawn.
+9. **A6-9** While any column is hidden: the rail shows the hidden chip after the app's slices; the pane shows its foot. With none hidden, neither is drawn (the foot is also drawn while a hold waits: B1-25).
 10. **A6-10** A click on the chip's body opens the pane. A click on its ×, or on SHOW ALL, shows every hidden column in one step. Neither unfolds a folded group (A7).
 11. **A6-11** The chip folds with the rail into Filters, by the rail's own ranks; folded, the Filters editor lists it as one line with the same ×.
-12. **A6-12** What a viewer hides is kept under the Record's storage key, with what they fold (A7) and hold (B1, B4), and comes back on a reload. It is not part of the record, is not saved by Save, and is no step of the history.
+12. **A6-12** What a viewer hides is kept under the Record's storage key, with what they fold (A7) and hold (B1), and comes back on a reload. It is not part of the record, is not saved by Save, and is no step of the history.
 13. **A6-13** A conflict or an issue in a hidden column is still counted by the banner, the history's ≠ and issues buttons and the Issues tab, and Save still waits on a conflict. In addition: the chip adds `· ≠ <n> conflict(s)` or `· ⚠ <n> issue(s)`; the collapsed pane's rail shows the dock's mark; the column's row and its group's row show the flag.
 14. **A6-14** Go to — from the conflicts card, the banner's Choose, or an issue — on a place in a hidden column shows that column, scrolls it into view and puts the ring on the cell. The column stays shown until the viewer hides it.
 15. **A6-15** On a phone's frame the pane is a tab of the pane strip (`phoneTabs`) before Inspector, its detail `<shown> of <total>`; it opens as the frame's view. The pager counts only the columns shown.
@@ -401,7 +403,7 @@ foldHeader: ({ group, total }) => `${group} · ${total} columns folded — unfol
 foldToggle: ({ group, folded }) => `${folded ? "Unfold" : "Fold"} ${group}`,   // the group's label, the pane's Fold
 foldStripLabel: ({ group, filled, total }) => `${group} · ${filled} of ${total}`,
 foldStripText: ({ row, columns }) => `${row} · folded: ${columns.join(", ")}`,
-foldStripKeys: () => "⏎ unfold",
+foldStripKeys: () => "unfold",                                              // after the strip's Enter key (see Symbols)
 ```
 
 ### Requirements

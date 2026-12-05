@@ -1,29 +1,62 @@
 # Record additions — B1, B2, B3, B4, B5, B8 (design spec for #1915)
 
-Six of the ten additions. The cards are on the Design canvas **Record additions**: B1–B5 on the page *Components · Collections*, B8 on *Components · Display*. Each has a wide card (1280) and the same card in dark; B4 and B5 also have a phone card (390 × 844).
+Six of the ten additions. The cards are on the Design canvas **Record additions**: B1–B5 on the page *Components · Collections*, B8 on *Components · Display*. Each card is drawn wide (1280) and again in dark. B1 has two wide cards — held at the left; held at the right, with a frame too narrow for both — and a phone card (390 × 844); B4 and B5 have a phone card each.
 
-**How to read this.** Every part that exists today is drawn as the running app draws it (measured on the showcase on 5 December 2026, and read from the recipes at `3e7d147`), and is marked *as built*. Everything new is marked *proposed*. For each addition: what was decided for every "Yours" line, every state with the words it prints, the measures, the literal styles in the recipes' own terms, and numbered requirements a developer can test against. Styles name the semantic tokens the recipes use; `Record-additions.style-changes.md` maps them to the design-system variables on the cards and lists every engineer change as current → target.
+**The sections follow the issue's items.** B1 is item 1: columns held at the left and at the right. B4 is item 4: the button cell, a column kind of its own beside the action column. Until the follow-up of 5 December B4 was "columns held at the right"; all of that is B1 now — its states are B1 · 7–12 and its requirements B1-12 to B1-19.
+
+**How to read this.** Parts that exist today are drawn as the running app draws them (measured on the showcase on 5 December 2026; recipes at `3e7d147`) and are marked *as built*; everything new is marked *proposed*. For each addition: the decision for every "Yours" line, every state with the words it prints, the measures, the literal styles in the recipes' own terms, and numbered requirements to test against. Every state's caption on a card starts with its id and number — `B4 · 3 — Pressed` — and the tables here cite those. Styles name semantic tokens; `Record-additions.style-changes.md` maps them to the cards' variables and lists every engineer change as current → target.
 
 Two rules hold throughout: no dialogs and no toasts; and no text is ever cut inside a word — a line shows its full text, then a shorter form, then drops a part whole.
+
+**Symbols.** Where a table here writes ≠, ⚠, ▾, ⌄, →, ←, ⏎, ⌘ or ⇧ it stands for what the app draws, never for a typed character: none of them reaches the page in the three faces. An icon is Font Awesome's solid one (⏎ is `arrow-turn-down` turned a quarter clockwise); a key with no icon is spelt — Cmd, Shift. The cards draw them so; the list is in the style-changes file under *Symbols*.
 
 **Four known defects are designed out here**, each listed as an engineer change in the style-changes file: a Trace step with no number prints "NaN" (B8); a conflict inside a by-day family rings no cell (B3); the conflicts card names such a place by its stored field and key (B3); one cell pasted over a range writes one cell (B2).
 
 ---
 
-## B1 · A column held at the left
+## B1 · Columns held at the left and at the right
 
-**Cards:** *B1 · Held column* (`collections-record-held-column`), *· dark*. The pane it uses is A6's.
+**Cards:** *B1 · Columns held at the left* (`collections-record-held-column`), *· dark* — states B1 · 1–6. *B1 · Columns held at the right* (`collections-record-held-column-right`), *· dark*, *· phone* — states B1 · 7–15. The pane both use is A6's.
+
+Item 1 of the issue asks for the left. Holding at the right, the Hold menu and the rule for a narrow frame come from the review and the follow-up of 5 December, and are marked *beyond item 1*.
 
 ### Decisions
 
 | "Yours" line | Decision |
 |---|---|
-| How held columns are told from those that scroll | **Nothing until something is under them, then an edge.** The edge is the one a phone's pinned title has today — a 1px `border.strong` rule at the held columns' inner side, through the group row, the header and every row — now on every frame. It is drawn only while a column is scrolled under it. No shadow. |
+| How held columns are told from those that scroll | **Nothing until something is under them, then an edge.** The edge is the one a phone's pinned title has today — a 1px `border.strong` rule on the held columns' inner side, through the group row, the header and every row — now on every frame. It is drawn only while a column is scrolled under it. No shadow. At the left that is from the first sideways scroll; at the right (*beyond item 1*) a Record wider than its frame has columns under the held ones from the start, so the edge is there at scroll 0 and goes at the far end. |
 | What a group's label does when its columns scroll under | It stands over the part of its group still in view, clear of the held columns, as a phone's does today. Once that part is narrower than the label, **the label is dropped whole** and the group's rule runs on under the columns left. It comes back whole as the group returns. (Today's phone cuts it with an ellipsis; that is an engineer change.) |
-| Where a viewer holds and lets go a column | **In the Columns pane (A6), and only there.** A column's row takes a Hold button before its eye (`fa-thumbtack`), shown on the row under the pointer or the focus and always while the column is held. The header takes no control for it: one place. |
-| How a range from a held cell into the scrolled ones reads | A range is its cells under the range wash (B2). The wash stops at the held edge on the held cell and starts again on the first column in view, so it reads as running on underneath. The ring stays on the range's anchor. **The toolbar's status line says what is out of view:** the range's size and the columns under the held ones — by name while they are three or fewer, by their count past that. |
+| What a held column shows of its group (follow-up, point 4) | **Its group goes with it.** A held column's own segment of the group row is held at the same offset, with the group's label over the held columns of that group and the group's rule under it. The part of the group that scrolls is a segment of its own, under the same label, by the line above. So Status of SETUP, held at the left, keeps `SETUP` over it after Hall and Crew lead have scrolled under (B1 · 6). Where the held segment is narrower than the label, the label is dropped whole and the rule stays. The spec did not say this before: it is requirement **B1-20**. |
+| Where a viewer holds and lets go a column | **In the Columns pane (A6), and only there.** A column's row takes a Hold button before its eye (`fa-thumbtack`), shown on the row under the pointer or the focus and always while the column is held. Where the Record lets a column be held at either end (*beyond item 1*), the button opens a menu of three — **Hold at the left · Hold at the right · Let go** — with the one in force checked. The header takes no control for it: one place. |
+| How a range from a held cell into the scrolled ones reads | A range is its cells under the range wash (B2). The wash stops at the held edge on the held cell and starts again on the first column in view, so it reads as running on underneath — at either edge. The ring stays on the range's anchor. **The toolbar's status line says what is out of view:** the range's size and the columns under the held ones — by name while they are three or fewer, by their count past that. |
+| A frame too narrow for both sides (follow-up, point 3) | **The scrolling columns keep 240px, and holds wait until there is room** — in a fixed order, like the toolbar's ladder. The rule is the next section. |
+| A phone | A phone's frame keeps its pinned title and its pager exactly as today. Nothing else is held there, at either side; a viewer's holds are kept and come back on a wider frame. |
 
-By default the select column and the title are held. The app may name others (`hold.start`); a viewer may let any go, the title too, and that is kept with what they hide. Held columns keep their order and stand together at the left, the edge after the last.
+By default the select column and the title are held. The app may name others at the start (`hold.start`) and at the end (`hold.end`); a viewer may let any go, the title too, and that is kept with what they hide. Held columns keep the grid's order and stand together at their end: at the left the edge after the last, at the right the edge before the first.
+
+### A frame too narrow for both sides
+
+The rule, in order, as the toolbar's ladder is:
+
+1. **The columns that scroll keep at least 240px** of the grid's width (`HELD_MIN_SCROLL`) — what a phone gives its paged columns beside its pinned title (390 less 150). The grid's width is the frame's less the panes and rails beside it: less 90 with both on their rails, less 318 with the Columns pane open.
+2. **Counted:** the grid's width, less the select column, less every hold in force. The app's holds and a viewer's count alike.
+3. **Holds let go one at a time until 240 is left:** the right side first, from its inside out — the column nearest the scrolling ones first, the one at the frame's edge last; then the left side, from its inside out; the title last; the select column never.
+4. **A hold that has let go** scrolls in its own place, with no edge. It is still set: nothing stored changes, a viewer's choice or the app's.
+5. **They come back in the reverse order**, each as soon as 240 would still be left with it. The rule reads only widths that a hold does not change, so it needs no margin and never flips.
+6. **The Record says so in the Columns pane, where holds are made.** A hold in force wears the brand on its tint; a hold that waits stays pressed, hollow — the thumbtack in `fg.muted` inside a 1px `border.strong` edge — with `waits` beside it, and is named `Day plan · held at the right · waiting for a wider frame`. The pane's foot counts them (`2 holds wait for a wider frame`; with columns hidden too, `5 hidden · 2 holds wait`), and so does its rail's detail when it is collapsed (`1 hold waits`). Nothing is said in the grid, the toolbar or the footer.
+7. **A phone's frame** (560 and under) takes no part: the pinned title and the pager.
+
+With the columns on the cards — select 46, Press 168, Status 132 (a viewer's), and at the right Day plan 296 and Page 104:
+
+| The grid's width | In force | Waiting | Left to scroll |
+|---|---|---|---|
+| 986 and over | Press, Status · Day plan, Page | — | the grid less 746 |
+| 690 – 985 | Press, Status · Page | Day plan | the grid less 450 |
+| 586 – 689 | Press, Status | Day plan, Page | the grid less 346 |
+| 454 – 585 | Press | Status, Day plan, Page | the grid less 214 |
+| under 454 | — | all four | the grid less 46 |
+
+Drawn at 960 (grid 870: Day plan waits, 420 left — B1 · 13), at 640 (grid 550: Day plan, Page and Status wait, 336 left — B1 · 14), and at 960 with the pane open (grid 642: Day plan and Page wait, 296 left, and the pane saying so — B1 · 15).
 
 ### States and words
 
@@ -34,11 +67,20 @@ By default the select column and the title are held. The app may name others (`h
 | A group's label | Over the part of its group in view; then dropped whole. | `PROCESS INKS · KG` | B1 · 3 |
 | Ring, range, note, lock, conflict on held cells | Each as on any cell. | strip `PRESS · PRESS 1` · `Hall 1 · A. Morgan · Running` · note `relined Dec 10` · lock `owned upstream` | B1 · 4 |
 | A range across the edge | The wash on both sides of the edge; the status line. | `3 × 6 selected · Hall, Crew lead and Status are under the held columns` | B1 · 5 |
-| Where a viewer holds | Hold on the rows of held columns, and on the row under the pointer. | Hold named `Hold Cyan` / `Status · held at the left` | B1 · 6 |
+| Where a viewer holds; a held column's group | Hold on the rows of held columns, and on the row under the pointer. Status held: its segment of the group row held with it, `SETUP` over it. | Hold named `Hold Cyan` / `Status · held at the left` · group `SETUP` | B1 · 6 |
+| Held at the right, unscrolled | The column at the frame's end; its edge on its left side, since columns are already under it. | header `DAY PLAN` · `PLANNED` `6 jobs` `Close day` · `OWNED` `upstream` · `CLOSED` `07:40` `Reopen` | B1 · 7 |
+| Scrolled, held at both ends | Both edges. | — | B1 · 8 |
+| Scrolled to the end | The right edge gone. | — | B1 · 9 |
+| The ring; a range across the right edge | The ring on a right-held cell; the wash on both sides. | `3 × 9 selected · 6 columns are under the held columns` | B1 · 10 |
+| Where a viewer holds at either end | The pane's Hold button opens a menu of three. | `Hold at the left` · `Hold at the right` (checked) · `Let go` · button named `Day plan · held at the right` | B1 · 11 |
+| Phone | Nothing held at the right: the column pages last. | pager `Columns 16–17 of 17` | B1 · 12 |
+| Too narrow for both · 960 | Day plan scrolls in its own place; Page held at the frame's end; Press and Status at the left. | rail detail `1 hold waits` | B1 · 13 |
+| Narrower still · 640 | Press alone held; Status, Page and Day plan scroll. | rail detail `3 holds wait` | B1 · 14 |
+| A hold set but not in force · 960, the pane open | The pane's Hold buttons: in force on the tint; waiting hollow, with the word beside it; the foot. | `waits` · button named `Day plan · held at the right · waiting for a wider frame` · foot `2 holds wait for a wider frame` | B1 · 15 |
 
 ### Measures
 
-Edge: 1px `border.strong`, on the inner side of the last held column, from the top of the group row to the foot of the last row; drawn only while a column is under it. Held cells: sticky at their offset, above the cells that scroll (`z-index` 5, as the select column's cell today), on their row's own paper. Hold button: a 9px thumbtack in a 24 × 24 target; held, `brand.solid` on `brandTint`. Group label: mono 9.5 / 600 at 0.14em (*as built*), never with an ellipsis.
+Edge: 1px `border.strong`, on the inner side of the last column held at the left and of the first held at the right, from the top of the group row to the foot of the last row; drawn only while a column is under it. Held cells: sticky at their offset from their side, above the cells that scroll (`z-index` 5, as the select column's cell today), on their row's own paper. Hold button: a 9px thumbtack in a 24 × 24 target; held, `brand.solid` on `brandTint`; waiting, `fg.muted` inside an inset 1px `border.strong` edge with no fill, `waits` 6 before it in the Pick panel's count voice (mono 10.5 / 500). Its menu: the theme's, hung bottom-start 8 under it. Group label: mono 9.5 / 600 at 0.14em (*as built*), never with an ellipsis. Left to scroll: 240 at least.
 
 ### Styles
 
@@ -46,37 +88,72 @@ Edge: 1px `border.strong`, on the inner side of the last held column, from the t
 // east-ui-components/src/theme/slot-recipes/record.ts
 /** A held column's edge at the start side: as built for a phone's pinned title (PINNED_EDGE), now on every frame. */
 const HELD_EDGE_START = PINNED_EDGE;   // borderInlineEnd 1px solid border.strong
-/** …and at the end side (B4). */
+/** …and at the end side. */
 const HELD_EDGE_END = { borderInlineStartWidth: "1px", borderInlineStartStyle: "solid", borderInlineStartColor: "border.strong" } as const;
+/** The least width the scrolling columns keep, px: holds go out of force before they have less (B1-21). */
+export const HELD_MIN_SCROLL = 240;
 
-/* The same four rules on groupSeg, headerCell and cell. The renderer sets, on each held cell, `data-held`
-   ("start" | "end"), its offset (`--record-held`, px from that side: the widths of the held columns before it),
-   and `data-held-edge` on the last held column at the start and the first at the end; and on the grid,
-   `data-under-start` / `data-under-end` while a column is scrolled under that side. */
+/* The same four rules on groupSeg, headerCell and cell. On each cell of a hold in force the renderer sets
+   `data-held` ("start" | "end"), its offset (`--record-held`: the widths of the held columns before it on that
+   side) and, on the last held column at the start and the first at the end, `data-held-edge`; on the grid,
+   `data-under-start` / `data-under-end` while a column is scrolled under that side. A hold out of force (B1-23)
+   sets none of these. */
 "&[data-held=start]": { position: "sticky", left: "var(--record-held)", zIndex: "5", background: "inherit" },
 "&[data-held=end]":   { position: "sticky", right: "var(--record-held)", zIndex: "5", background: "inherit" },
 "[data-under-start] &[data-held-edge=start]": HELD_EDGE_START,
 "[data-under-end] &[data-held-edge=end]": HELD_EDGE_END,
 /* `background: inherit` is the row's paper, as the select column's cell takes it today: hover, selection and the
-   draft wash run through a held cell, and the cell's own states ([data-dirty], [data-active], the conflict ring,
-   the range wash) still draw over it. The header row's and the group row's held cells take bg.surface. */
+   draft wash run through a held cell, and the cell's own states still draw over it. */
 headerCell: { "&[data-held]": { background: "bg.surface" } },
 groupSeg:   { "&[data-held]": { background: "bg.surface" } },
 
 groupLabel: {
     /* Over the part of its group in view, clear of the held columns — as a phone's is today — and, where that part
-       is narrower than the label, not drawn at all: never cut. The renderer measures the label once
-       (`--record-group-label`) and sets `data-dropped`; the rule under it still runs. */
+       is narrower than the label, not drawn at all: never cut. The renderer measures the label once and sets
+       `data-dropped`; the rule under it still runs. A held column's own segment (B1-20) is labelled the same way. */
     "&[data-dropped]": { visibility: "hidden" },
     /* Remove, for every frame: textOverflow "ellipsis" on this slot. */
 },
 ```
 
 ```ts
+// east-ui-components/src/theme/slot-recipes/pickPanel.ts — the pane's Hold control (A6's `control`), one state more
+control: {
+    /* …as in A6: a 9px icon in a 24px target; pressed, brand.solid on brandTint… */
+    /* A hold that is set but not in force at this width (B1-25): still pressed, hollow. */
+    "&[aria-pressed=true][data-waiting]": {
+        background: "transparent", boxShadow: "inset 0 0 0 1px {colors.border.strong}", color: "fg.muted",
+    },
+},
+/* `waits`, beside it, is the Pick panel's `count` as built: mono 10.5px / 500 in fg.muted. */
+```
+
+```ts
+// e3-ui-components/src/record — the Record's option
+/** Columns held as the grid scrolls sideways: at the start (the title, where left out) and at the end. */
+hold?: { start?: readonly string[]; end?: readonly string[] };
+
+// which holds are in force, from widths alone (B1-21 … B1-24)
+function holdsInForce(grid: number, select: number, start: Held[], end: Held[]): { start: Held[]; end: Held[] } {
+    const s = [...start], e = [...end];
+    const scrolls = () => grid - select - sum(s) - sum(e);
+    while (scrolls() < HELD_MIN_SCROLL && e.length > 0) e.shift();   // the right side, from its inside out
+    while (scrolls() < HELD_MIN_SCROLL && s.length > 0) s.pop();     // then the left, from its inside out; the title last
+    return { start: s, end: e };                                     // the select column never lets go
+}
+```
+
+```ts
 // e3-ui-components/src/record/messages.ts
 holdColumn: ({ name }) => `Hold ${name}`,                                  // the pane's Hold, off
 heldColumn: ({ name, side }) => `${name} · held at the ${side}`,             // on; side: "left" | "right"
-holdAtLeft: () => "Hold at the left",                                       // its menu (B4)
+heldWaiting: ({ name, side }) => `${name} · held at the ${side} · waiting for a wider frame`,
+holdWaits: () => "waits",                                                   // beside a waiting hold
+holdsWait: ({ n, count }) => `${count} ${plural(n, "hold waits", "holds wait")} for a wider frame`,   // the pane's foot
+holdsWaitRail: ({ n, count }) => `${count} ${plural(n, "hold waits", "holds wait")}`,                  // the rail's detail
+// its menu, where a column may be held at either end: the theme's Menu, bottom-start, 8px under the control —
+// three menuitemradio lines, the one in force checked
+holdAtLeft: () => "Hold at the left",
 holdAtRight: () => "Hold at the right",
 holdLetGo: () => "Let go",
 rangeSelected: ({ rows, cols }) => `${rows} × ${cols} selected`,
@@ -97,6 +174,21 @@ rangeUnder: ({ rows, cols, columns }) => `${rows} × ${cols} selected · ${colum
 9. **B1-9** A column's row in the Columns pane has a Hold button: `aria-pressed`, named `holdColumn` / `heldColumn`. Pressing it holds the column or lets it go. The button shows on the row under the pointer or holding the focus, and always while pressed.
 10. **B1-10** What a viewer holds and lets go is kept under the Record's storage key with what they hide (A6-12), and is no step of the history.
 11. **B1-11** A phone's frame keeps its pinned title and its pager exactly as today; a viewer's holds do not apply there.
+12. **B1-12** The app may name columns to hold at the end (`hold.end`). Any column may be named, an action column or a button column (B4) among them.
+13. **B1-13** Columns held at the end keep the grid's order among themselves and stand together at the right. The group row and the header hold with them.
+14. **B1-14** While any column is scrolled under them — which, for a Record wider than its frame, is so at scroll 0 — the edge is drawn on the inner side of the first column held there. At the far end of the scroll it is not drawn.
+15. **B1-15** Everything required of a held cell holds at the right: the row's paper, every cell state, nothing drawn over it (B1-5); a group's label clear of it, dropped whole when it does not fit (B1-6); a range across its edge (B1-7, B1-8).
+16. **B1-16** A column held at either end is its own cell unchanged. An action column's states, keys (Enter takes the next case), menu and form are the Sheet's; a button column's are B4's.
+17. **B1-17** Where a Record lets a viewer hold at either end, the pane's Hold button opens a menu of three radio items — `holdAtLeft`, `holdAtRight`, `holdLetGo` — with the one in force checked. The button is pressed while the column is held at either end. The choice is kept (B1-10).
+18. **B1-18** A paste or a fill over a range that includes action cells or button cells skips them and says so, in today's words for action cells and in B4-9's for button cells.
+19. **B1-19** On a phone's frame nothing is held at the right: the column pages with the others.
+20. **B1-20** A held column takes its group with it. The held columns of one group are one segment of the group row, sticky at their offsets, with the group's label over them by B1-6 and the group's rule under them. The columns of that group that scroll are a segment of their own, labelled by B1-6. This holds at either end.
+21. **B1-21** While any hold is in force the columns that scroll have at least `HELD_MIN_SCROLL` (240px): the grid's width, less the select column, less every hold in force.
+22. **B1-22** Where every hold would leave less, holds go out of force one at a time until 240 is left: the columns held at the end, from the one nearest the scrolling columns to the one at the frame's edge; then those held at the start, from the last back to the first, the title last. The select column is never let go. The app's holds and a viewer's are treated alike.
+23. **B1-23** A hold out of force sets none of the held attributes: its column scrolls in its own place, draws no edge and takes no part in its side's offsets; the edge is on the last (or first) column still in force. Nothing stored changes (B1-10).
+24. **B1-24** Holds come back in the reverse order, each as soon as 240 would still be left with it. The rule is worked again whenever the grid's width or a column's width changes — the frame, a pane opened or collapsed, a column hidden, shown, folded or unfolded, a hold set or let go — and reads nothing else.
+25. **B1-25** In the Columns pane a hold set but not in force keeps `aria-pressed="true"` and sets `data-waiting`: hollow, `holdWaits` beside it, named `heldWaiting`. While any hold waits the pane's foot says `holdsWait` — or, where columns are hidden too, the hidden note, ` · `, then the short form `holdsWaitRail` — and the collapsed pane's rail says `holdsWaitRail` in its detail.
+26. **B1-26** That a hold waits is said in the pane and on its rail and nowhere else. A viewer may let a waiting hold go, or set another, at any time.
 
 ---
 
@@ -250,68 +342,129 @@ conflictGoToDay: ({ day }) => `Go to ${day}`,       // day: month and day — `G
 
 ---
 
-## B4 · Columns held at the right (in place of "a button in a row")
+## B4 · The button cell
 
-**Cards:** *B4 · Columns held at the right* (`collections-record-held-column-right`), *· dark*, *· phone*.
+**Cards:** *B4 · Button cell* (`collections-record-button-cell`), *· dark* — states B4 · 1–14; *· phone* (`collections-record-button-cell-phone`) — states B4 · 15–16.
 
-At the reviewer's direction this addition was reworked: rather than a new kind of column that draws one button a row, **a column may be held at the right end as well as the left**, and the row's control is the action cell the Record already draws. The brief's questions are answered by that cell.
+A column kind of its own, beside the action column. It draws one control in each row, with a label or an icon the app gives, and a press calls the app with the row's key — to open the press's page, say.
+
+**Why the action column does not do this.** An action column calls nothing in the app: a case sets the row's state field and applies its updates. The only call a row makes into the app is its click, which any cell makes and nothing draws. So a row that opens another page has nothing to press; the button cell is that.
 
 ### Decisions
 
 | "Yours" line | Decision |
 |---|---|
-| A button, a link or an icon | The Sheet's **action cell**, *as built*: the row's state, its summary, then the offer's first case as a flush button in the cell (its icon and its verb), and ▾ for the rest. A Record already draws this cell in an action column; no new kind of column is needed. |
-| Its rest, hover, pressed, focused and disabled states | The action cell's own, *as built*: at rest transparent inside the cell's rules; under the pointer and while held `bg.subtle`; the ring on its cell is the Record's ring, and Enter takes the next case; where the row may not act the button is drawn in `fg.faint` and takes no hover. |
-| A row left without one | The state alone, with no next half and no ▾ (*as built* for an owned row or one offered nothing). |
-| Where the column sits, and whether it may be held | Where the app declares it. **It may be held at the left (B1) or at the right**; an action column is the usual one at the right, so the row's button stays in view as the grid scrolls. |
-| How it reads in a read-only Record | The state alone (*as built*). |
-| A phone | Nothing is held at the right on a phone: the column pages with the others, its cell the state over its summary; a tap opens its cases in the bottom container, the Sheet's action bar (*as built*). |
+| A button, a link or an icon | **A button, in the link's ink: the design system's ghost button at `xs`.** 26 tall, 8 at each side, 11.5 / 500, radius 6; no edge and no fill at rest, so a column of them stays quiet in a dense table; its words in `link`, the ink the app's text links wear, so it reads as *goes somewhere*. It is a `button`, not an anchor: it calls the app, and the app decides whether that is a page. The app gives a label, an icon, or both. **With both** — the form to prefer — the icon is 11px, 8 before the label. **With an icon alone** it is the ghost icon button at `xs` (26 × 26, a 14 icon, radius 4), its column 44 wide and centred with no words in its header; the app still gives the label, which is the control's name and its tooltip. |
+| At rest | Transparent, `link`. Its label starts on its column header's left edge: the button's own 8 of padding is taken back. |
+| Under the pointer | The ghost button's own hover: `bg.subtle` behind it, its ink one step darker, `link.hover`. The row's hover is the row's, unchanged. |
+| Pressed | The button recipe's own press: the hover's fill and the control at 98% of its size while the pointer is down. Nothing more. |
+| Focused | **The ring is the Record's, on the cell** — `bg.subtle` and the inset focus ring, as on any cell. The control draws no ring of its own and is no tab stop of its own: the grid is one stop and the arrow keys move the ring. **Enter presses it.** The strip names the control and the row, says what the app says it does, and gives the key: `OPEN · PRESS 2` · `Opens Press 2's page` · ⏎ `presses it`. |
+| Disabled | Where the app says a row's control is off, and why: `fg.faint`, no hover, no press, `aria-disabled`; Enter does nothing. The reason is its title and, with the ring on its cell, the strip's words: `Press 2 has no page yet`. It takes no fill: a toolbar's disabled button is a grey block, and one of those in every row that is off would be the loudest thing in the column. |
+| A row left without one | **An empty cell.** Nothing is drawn, and no dash: a dash says a value is missing, and nothing is. The ring passes over it as over any cell, the strip names its column, and Enter does nothing. |
+| In the same table as an action column | The two read apart by ink and by shape. **The action cell** (*as built*) is about the row's state: its dot and word, a summary, then the next case as a flush half of the cell behind a rule, in `fg.strong`, and ▾ — a press sets the row's field, makes a draft and can be undone. **The button cell** has no state, no rule and no ▾: one control, in the link's ink, inside the cell's padding — a press calls the app, makes no draft and is no step of the history. |
+| In a held column at either side, and in one that scrolls | The same cell everywhere. Held at the right it stands in the grid's order among the columns held there — on the cards after a held action column, at the frame's end — on its row's own paper. Held at the left it stands with the title, before the edge. Not held, it scrolls with the columns around it and passes under the held ones. It waits for room by B1's rule like any hold. |
+| In a read-only Record | **Unchanged, and it still presses.** It edits nothing, so there is nothing for read-only to stop. The app turns a row's control off where it should be off. |
+| A phone | It pages with the other columns, wherever the app put it; nothing is held at the right on a phone (B1-19). The control is 44 tall, as every button in a phone's main is (*as built*), so its target is 44; an icon alone is 44 × 44, centred. A tap presses it and leaves the ring on its cell; the strip names it and gives no key, as on any touch screen (*as built*). |
+
+**What a press does, and does not.** It calls the app once with the row's key, typed as the row click's is. It moves the ring to its cell, as a press on any cell does. It does **not** fire the row's click — as a tick of the row's box and a press that steps a value do not, today; a press in the cell beside the control is a click on the row like any other. It makes no draft, takes no place in the history, and leaves Save as it was.
 
 ### States and words
 
 | State | What draws | Words | Card |
 |---|---|---|---|
-| Held at the right, unscrolled | The column at the frame's end; its edge on its left side, since columns are already under it. | header `DAY PLAN` · `PLANNED` `6 jobs` `Close day` · `OWNED` `upstream` · `CLOSED` `07:40` `Reopen` | B4 · 1 |
-| Scrolled, held at both ends | Both edges. | — | B4 · 2 |
-| Scrolled to the end | The right edge gone. | — | B4 · 3 |
-| The ring; a range across the right edge | The ring on a right-held cell; the wash on both sides. | `3 × 9 selected · 6 columns are under the held columns` | B4 · 4 |
-| Where a viewer holds | The pane's Hold button opens a menu of three. | `Hold at the left` · `Hold at the right` ✓ · `Let go` · button named `Day plan · held at the right` | B4 · 5 |
-| Phone | The column pages last. | pager `Columns 16–17 of 17` | B4 · 6 |
+| At rest | A column of them among the columns: one control a row, in the link's ink. | header `PAGE` · `Open` with `arrow-up-right-from-square` | B4 · 1 |
+| Under the pointer | `bg.subtle` behind the control; `link.hover`. | — | B4 · 2 |
+| Pressed | The same, at 98%. | — | B4 · 3 |
+| Holding the ring | The Record's ring on the cell; the strip. | strip `OPEN · PRESS 2` · `Opens Press 2's page` · ⏎ `presses it` | B4 · 4 |
+| Disabled | `fg.faint`; no hover. | title and strip `Press 2 has no page yet` | B4 · 5 |
+| With a label | The label alone. | `Open` | B4 · 6 |
+| With an icon alone | The icon button, centred in a 44 column; its tooltip under the pointer. | tooltip `Open` · named `Open Press 2` | B4 · 7 |
+| With both | The icon, then the label. | `Open` | B4 · 8 |
+| A row without one | An empty cell. | — | B4 · 9 |
+| In the same table as an action column | The action cell and the button cell side by side. | `DAY PLAN` · `PLANNED` `6 jobs` `Close day` ▾ · `PAGE` · `Open` | B4 · 10 |
+| Held at the right, beside a held action column | Day plan and Page held, Page at the frame's end; the edge on Day plan's left side. | — | B4 · 11 |
+| Held at the left | Page with the title, before the edge. | — | B4 · 12 |
+| In a column that scrolls | Page between Status and the inks, passing under the title. | — | B4 · 13 |
+| In a read-only Record | Add and Delete off (*as built*); the button cells unchanged. | strip `Select a row to open it in the inspector` (*as built*) | B4 · 14 |
+| Phone | The column in the pager's window; the control 44 tall; one row's control off, one row without. The ring on a cell after a tap. | pager `Columns 3–4 of 17` · strip `OPEN · PRESS 2` · `Opens Press 2's page` | B4 · 15 |
+| Phone · an icon alone | The icon button 44 × 44, centred. | strip `OPEN · PRESS 3` · `Opens Press 3's page` | B4 · 16 |
 
 ### Measures
 
-The held edge at the right: 1px `border.strong` on the inner (left) side of the first column held there, through the group row, the header and the rows; drawn only while a column is under it. Action cell, *as built*: state — an 8px dot and its word, mono 10.5 / 600 at 0.1em in capitals, in its tone; summary 12.5 in `fg.muted`; the next case 112 wide, the cell's full height, behind a `border.subtle` rule, 12.5 / 500 with a 14 icon slot; ▾ 24 wide. Menu: the theme's, hung bottom-start 8 under the Hold button.
+With a label: 26 tall, 8 at each side, the body face at 11.5 / 500 and line-height 1.15, radius 6, 8 between an 11px icon and the label; set 8 to the left so its words sit on the column's text edge. An icon alone: 26 × 26, a 14px icon, radius 4, centred in a 44 column. Ink: `link` at rest; `link.hover` under the pointer and pressed; `fg.faint` off. Fill: none at rest; `bg.subtle` under the pointer and pressed. Pressed: `scale(0.98)`. The cell: the grid's own padding and row height; the ring and the strip, *as built*. A phone: 44 tall; an icon alone 44 × 44.
 
 ### Styles
 
 ```ts
-// the styles are B1's: [data-held=end], HELD_EDGE_END, [data-under-end]. Nothing more.
+// east-ui-components/src/theme/slot-recipes/record.ts
+slots: [/* …as built… */ "press"],
 
-// e3-ui-components/src/record — the Record's option
-/** Columns held as the grid scrolls sideways: at the start (the title, where left out) and at the end. */
-hold?: { start?: readonly string[]; end?: readonly string[] };
+/* The button cell's control: the design system's ghost button at xs, in the link's ink. Composed in cells.tsx as
+   [buttonRecipe({ variant: "ghost", size: "xs" }), styles.press] — 26px tall, 8px at each side, 11.5px / 500,
+   radius md, 8px to its icon — or, for an icon alone,
+   [iconButtonRecipe({ variant: "ghost", size: "xs" }), styles.press] — 26 × 26, radius sm. */
+press: {
+    color: "link",
+    /* its label starts where its column's header does: the button's own 8px of padding, taken back */
+    "&:not([data-icon-only])": { marginInlineStart: "-8px" },
+    "& > svg": fontAwesomeSize("11px"),
+    "&[data-icon-only] > svg": fontAwesomeSize("14px"),
+    _hover: { background: "bg.subtle", color: "link.hover" },
+    _active: { background: "bg.emphasized", color: "link.hover" },      // the recipe adds its own scale(0.98)
+    /* the ring is the Record's, on the cell: the control draws no focus ring of its own */
+    _focusVisible: { boxShadow: "none" },
+    /* off: the faint ink and nothing else — not the recipes' 50% block, which in a cell reads as a faded value */
+    "&:is(:disabled, [aria-disabled=true])": {
+        background: "transparent", color: "fg.faint", opacity: 1, cursor: "default",
+        _hover: { background: "transparent", color: "fg.faint" }, _active: { transform: "none" },
+    },
+    /* A phone's main: with a label it is 44px tall by the button recipe's own rule there. An icon alone is 44 × 44
+       by its box: the icon button's halo would be cut by the rows above and below it, which are 45. */
+    "[data-phone] &[data-icon-only]": { _coarse: { minWidth: "44px", minHeight: "44px" } },
+},
+/* The cell: nothing to step, nothing to edit; an icon-alone column is centred, as any centred cell is. */
+cell: { "&[data-kind=button]": { cursor: "default" } },
 ```
 
-```tsx
-// The pane's Hold control (A6, B1), where the Record lets a column be held at either end: the theme's Menu,
-// hung bottom-start, 8px under it — three menuitemradio lines, the one in force checked.
-<Menu>
-    <MenuItemRadio checked={side === "start"}>{m.holdAtLeft()}</MenuItemRadio>
-    <MenuItemRadio checked={side === "end"}>{m.holdAtRight()}</MenuItemRadio>
-    <MenuItemRadio checked={side === undefined}>{m.holdLetGo()}</MenuItemRadio>
-</Menu>
+```ts
+// the column kind — beside `action`, among the kinds a Record's column may be
+{ type: "button", value: {
+    label: string;                                // the control's words; with an icon alone, its name and its tooltip
+    icon?: string;                                // a Font Awesome solid name
+    shows?: "label" | "icon" | "both";            // what is drawn: "both" where an icon is given, else "label"
+    tip?: (row) => string;                        // what it does, for the strip — "Opens Press 2's page"
+    when?: (row) => boolean;                      // false: the row is left without one
+    disabled?: (row) => string | undefined;       // off for this row, and why — "Press 2 has no page yet"
+    onPress: (key) => void;                       // the row's key, typed as onRowClick's is
+} }
+```
+
+```ts
+// e3-ui-components/src/record/messages.ts
+buttonStripLabel: ({ label, name }) => `${label} · ${name}`,       // Open · Press 2
+buttonStripKeys: () => "presses it",                                // after the strip's Enter key (see Symbols)
+buttonName: ({ label, name }) => `${label} ${name}`,                // an icon alone: Open Press 2
+// e3-ui-components/src/sheet/messages.ts — noticePasted, noticeFilled: button cells are counted as action cells are
+//   … · 1 button cell skipped
 ```
 
 ### Requirements
 
-1. **B4-1** The app may name columns to hold at the end (`hold.end`). Any column may be named, an action column among them.
-2. **B4-2** Columns held at the end keep the grid's order among themselves and stand together at the right. The group row and the header hold with them.
-3. **B4-3** While any column is scrolled under them — which, for a Record wider than its frame, is so at scroll 0 — the edge is drawn on the inner side of the first column held there. At the far end of the scroll it is not drawn.
-4. **B4-4** Everything B1 requires of a held cell holds at the right: the row's paper, every cell state, nothing drawn over it (B1-5); a group's label clear of it, dropped whole when it does not fit (B1-6); a range across its edge (B1-7, B1-8).
-5. **B4-5** An action column held at the right is the action cell unchanged: its states, its keys (Enter takes the next case), its menu and its form are the Sheet's.
-6. **B4-6** Where a Record lets a viewer hold at either end, the pane's Hold button opens a menu of three radio items — `holdAtLeft`, `holdAtRight`, `holdLetGo` — with the one in force checked. The button is pressed while the column is held at either end. The choice is kept (B1-10).
-7. **B4-7** A paste or a fill over a range that includes action cells skips them and says so in today's words.
-8. **B4-8** On a phone's frame nothing is held at the right: the column pages with the others.
+1. **B4-1** A column may be of the kind `button`, beside `action`. It draws one control in each row: the column's label, its icon, or both (`shows`; both where an icon is given, the label where none is). The label is always given. A Record may have both kinds, and more than one of either.
+2. **B4-2** A press on the control, or Enter with the ring on its cell, calls `onPress` once with the row's key, typed as `onRowClick`'s is. Nothing in the record changes: no draft, no step of the history, no change to Save or to the Inspector.
+3. **B4-3** A press on the control does not call `onRowClick`; a press elsewhere in its cell does, as on any cell. A press on the control moves the ring to its cell and `onSelect` hears it, as for any press.
+4. **B4-4** The control is the ghost button at `xs` in `link` — with an icon alone, the ghost icon button at `xs`. No edge and no fill at rest; under the pointer `bg.subtle` and `link.hover`; pressed, the recipe's `scale(0.98)` as well.
+5. **B4-5** With a label, the control's words start on its column header's left edge. With an icon alone the column is 44 wide, the control is centred, the header cell draws no words, and the column's label is the control's name with the row's (`buttonName`: `Open Press 2`) and its tooltip.
+6. **B4-6** The ring on its cell is the Record's ring. The control draws no focus ring and is no tab stop of its own. With the ring on its cell the strip says `buttonStripLabel`, then the column's `tip` for the row, then — under a fine pointer — the Enter key and `buttonStripKeys`.
+7. **B4-7** Where `disabled(row)` gives a reason the control is `aria-disabled="true"`, is drawn in `fg.faint`, takes no hover and no press, and Enter does nothing. The reason is the control's title and, with the ring on its cell, the strip's words.
+8. **B4-8** Where `when(row)` is false the cell is empty: nothing is drawn, no dash, and Enter does nothing. The ring passes over it as over any cell.
+9. **B4-9** The cell takes no edit. Typing opens no editor; Delete clears nothing; a paste or a fill over it skips it and the notice counts it (`· 1 button cell skipped`); a copy of a range across it carries an empty field in its place, and a copy of it alone copies nothing.
+10. **B4-10** The column stands where the app declares it, in the grid's order, inside a column group or outside one. It has no default place.
+11. **B4-11** It may be held at the left or at the right, by the app or by a viewer, as any column is (B1-2, B1-12, B1-17), and waits for room by the same rule (B1-22). Held, it is on its row's paper with its control unchanged (B1-16).
+12. **B4-12** To the Columns pane it is a column like any other: listed under its header, hidden, shown and held there.
+13. **B4-13** In a read-only Record the cell is unchanged and presses.
+14. **B4-14** On a phone's frame the column pages with the others; the control is 44 tall, an icon alone 44 × 44; a tap presses it; the strip shows no key.
+15. **B4-15** Nothing of the action cell is borrowed: no state word, no rule, no ▾, no menu and no form.
 
 ---
 
@@ -416,7 +569,7 @@ severalRows: ({ count, noun }) => `${count} ${noun.plural}`,    // the name a fo
 
 ## B8 · A Trace step with no value
 
-**Cards:** *B8 · Trace empty step* (`display-data-trace-empty-step`), *· dark*; *B8 · Trace empty step · in a Record* (`display-data-trace-empty-step-record`), *· dark*.
+**Cards:** *B8 · Trace empty step* (`display-data-trace-empty-step`), *· dark*; *B8 · Trace empty step · in a Record* (`display-data-trace-empty-step-record`), *· dark* — states B8 · 1–11 and B8 · 12.
 
 ### Decisions
 
@@ -430,11 +583,13 @@ severalRows: ({ count, noun }) => `${count} ${noun.plural}`,    // the name a fo
 
 | State | What draws | Words (the step's title) | Card |
 |---|---|---|---|
-| Measured (*as built*) | A fill by level; its figure. | `Dec 3 · Press 2 41.2 · measured` | B8 · each scale and density |
-| Predicted (*as built*) | A lighter fill; a dashed edge; an italic figure. | `Dec 9 · Press 2 40.5 · predicted` | same |
-| Empty | No fill; a solid 1px edge; no figure. | `Dec 6 · Press 2 · no value` | same; hover; measured and predicted |
-| In a Record's row | The same, 22 tall, across the cell. | `Dec 5 · no value` | B8 · in a Record |
-| A row with no series (*as built*) | The absent mark. | `—` | B8 · in a Record |
+| Measured (*as built*) | A fill by level; its figure. | `Dec 3 · Press 2 41.2 · measured` | B8 · 1–9 |
+| Predicted (*as built*) | A lighter fill; a dashed edge; an italic figure. | `Dec 9 · Press 2 40.5 · predicted` | B8 · 1–9 |
+| Empty | No fill; a solid 1px edge; no figure. | `Dec 6 · Press 2 · no value` | B8 · 1–9 · under the pointer, B8 · 10 · among measured and among predicted, B8 · 11 |
+| In a Record's row | The same, 22 tall, across the cell. | `Dec 5 · no value` | B8 · 12 |
+| A row with no series (*as built*) | The absent mark. | `—` | B8 · 12 |
+
+B8 · 1–3 are comfortable (46 × 34) on the brand, categorical and diverging scales; B8 · 4–6 compact (30 × 22); B8 · 7–9 condensed (15 × 15).
 
 ### Measures
 

@@ -817,3 +817,23 @@ body{margin:0;padding:0;background:var(--paper-2)}
 .r-foot .dd{margin-top:1px}
 .r-foot .dd.still{background:var(--ink-4)}
 .r-rail .mk{flex:none;display:inline-flex;font-size:14px;color:var(--warn)}
+/* an icon standing in a line of words, where the app draws that icon (see the symbols note in the change list) */
+.r-sy{font-size:0.92em}
+.r-strip .kk .r-sy,.r-strip .r-sy{font-size:10px}
+/* Hold, set but not in force at this width (B1): pressed, without the brand */
+.r-pk .rc.on.wait{background:var(--paper-3);color:var(--ink-3)}
+/* B4 — the button cell: the design system's ghost button at xs (button.ts: 26 tall, 8 at each side, 11.5 / 500, radius md,
+   8 to its icon), in the link's ink; an icon alone the ghost icon button at xs (26 × 26, a 14 icon, radius sm) */
+.r-c.r-bcell{cursor:default}
+.r-bt{height:26px;box-sizing:border-box;flex:none;display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:0 8px;margin-inline-start:-8px;border-radius:var(--r-md);background:transparent;font-family:var(--font-body);font-size:11.5px;font-weight:500;line-height:1.15;color:var(--brand-d);white-space:nowrap;cursor:pointer}
+.r-bt i{font-size:11px}
+.r-bt.ic{width:26px;padding:0;margin:0;border-radius:var(--r-sm)}
+.r-bt.ic i{font-size:14px}
+.r-bt.hv,.r-bt.pr{background:var(--paper-3);color:var(--brand-dd)}
+.r-bt.pr{transform:scale(0.98)}
+.r-bt.dis{color:var(--ink-5);cursor:default}
+.r-bt.t44{height:44px}
+.r-bt.ic.t44{width:44px}
+.r-c.r-bcell.act .r-bt{background:transparent}
+.r-pk .rc.on.wait{background:transparent;box-shadow:inset 0 0 0 1px var(--rule-strong);color:var(--ink-3)}
+.r-ntip{font-family:var(--font-body);font-size:12px;line-height:16px}
