@@ -1,0 +1,19 @@
+/* East — typography tokens.
+ * Three families, three jobs:
+ *   --font-brand (DM Sans)      display: page, frame and dialog titles
+ *   --font-body  (Inter Tight)  running UI text
+ *   --font-mono  (Chivo Mono)   ALL numerals (tabular) incl. large numbers,
+ *                               labels/eyebrows, keys, statuses, kbd — the system's "data voice"
+ * Chivo Mono loads italic 400 for the muted "no data" value, the only italic.
+ * DM Sans is a flagged substitution for the rounded geometric sans in the
+ * Elara lockup. All three load from Google Fonts.
+ * The families, sizes, weights and line heights live in tokens.json, compiled to
+ * tokens.css. This file keeps the Google Fonts import and the ligature rule. */
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Inter+Tight:wght@400;500;600;700&family=Chivo+Mono:ital,wght@0,400;0,500;0,600;1,400&display=swap');
+
+:root {
+  /* No letters joined, as in the app: a mono letter takes one cell, and Chivo
+     Mono's joins draw ff, fi, fl, ffi and ffl each in one, which breaks its
+     columns. Inherited by every element of the page. */
+  font-variant-ligatures: no-common-ligatures;
+}

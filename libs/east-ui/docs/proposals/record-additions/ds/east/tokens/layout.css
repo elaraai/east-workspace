@@ -1,0 +1,19 @@
+/* East — spacing, radii, shadow, and motion tokens.
+ * Spacing, radii and shadows live in tokens.json, compiled to tokens.css. This file
+ * keeps what tokens.json cannot hold: the motion tokens, and the dark focus ring,
+ * which is a color-mix(). */
+:root {
+  /* motion — fast and matter-of-fact; no bounces. fast = hover/focus,
+     base = panels, banners, the Commit bar, slow = run pulse, diff settle.
+     --ease-out for everything that moves; --ease-in-out for state toggles only. */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1); /* @kind other */
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1); /* @kind other */
+  --dur-fast: 120ms; /* @kind other */ --dur-base: 200ms; /* @kind other */ --dur-slow: 360ms; /* @kind other */
+}
+
+/* Dark: 35% of --brand disappears on the dark papers, so the ring takes the
+   lifted --brand-d at 80% — 4.6 / 4.0 / 3.5:1 on --paper / -2 / -3. */
+[data-theme="dark"], .dark {
+  --shadow-focus: 0 0 0 3px color-mix(in oklch, var(--brand-d) 80%, transparent);
+  --shadow-focus-inset: inset 0 0 0 3px color-mix(in oklch, var(--brand-d) 80%, transparent);
+}

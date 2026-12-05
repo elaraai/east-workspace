@@ -1,0 +1,19 @@
+/* East — color tokens.
+ * The color tokens, light and dark, live in tokens.json, compiled to tokens.css
+ * (styles.css imports it first). This file keeps what tokens.json cannot hold:
+ * the color-mix() steps of the sequential ramp. */
+
+/* ===== SEMANTIC: sequential ramp — heat cells and map areas, one measure's magnitude =====
+   Declared in both theme scopes so each step mixes that theme's --brand-d and --paper.
+   Value text --ink on 1–3, --paper on 4–5. --heat-4 and --heat-5 are in tokens.json. */
+:root {
+  --heat-1: color-mix(in oklch, var(--brand-d) 12%, var(--paper));
+  --heat-2: color-mix(in oklch, var(--brand-d) 32%, var(--paper));
+  --heat-3: color-mix(in oklch, var(--brand-d) 56%, var(--paper));
+}
+
+[data-theme="dark"], .dark {
+  --heat-1: color-mix(in oklch, var(--brand-d) 12%, var(--paper));
+  --heat-2: color-mix(in oklch, var(--brand-d) 32%, var(--paper));
+  --heat-3: color-mix(in oklch, var(--brand-d) 56%, var(--paper));
+}
