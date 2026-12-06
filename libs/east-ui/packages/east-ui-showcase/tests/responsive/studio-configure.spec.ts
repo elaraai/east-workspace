@@ -41,6 +41,11 @@
  *    condition rows in place, every part inside the tab and nothing scrolling
  *    sideways — with its field's list open under the rows, and once a
  *    condition is written, with Remove filter under them.
+ *  - C9 a pill carrying a note (e.g. a combo series with `LINE + POINTS`,
+ *    `right`, `dashed`, and `split by …`): stacks to two rows inside its box —
+ *    full name on row 1 clear of `×`, chip and wrapping mono note below — so
+ *    nothing overflows the pill or overlaps `×` in light or dark mode, even in
+ *    a pane narrowed by a classic scroll bar.
  *
  * Every measurement is taken from the laid-out page, at rest.
  *
@@ -287,4 +292,80 @@ test.describe("The Studio's Configure tab, as designed (#1672)", () => {
         expect(parts.length).toBeGreaterThan(12);
         expect(parts.filter((part) => !Number.isInteger(part.y) || !Number.isInteger(part.h)).map((part) => [part.y, part.h])).toEqual([]);
     });
+
+    for (const theme of ["light", "dark"] as const) {
+        test(`C9 (${theme}): a combo series pill carrying right, dashed, split and LINE + POINTS stacks to two rows inside its box without crushing its name or overlapping ×`, async ({ page }) => {
+            const { tab } = await openConfigure(page, theme);
+            // Switch the selected visual to a Combo chart so its series well opens.
+            await tab.locator("[data-seg-strip=kinds]").getByRole("button", { name: "Combo" }).click();
+            const pill = tab.locator("[data-well=series] [data-well-pill]").first();
+            await expect(pill).toBeVisible();
+            await settled(page);
+
+            // Configure the widest realistic series pill: Line + points, Right axis, Dashed, Split by Channel.
+            await pill.locator("[data-pill-open]").click();
+            const menu = page.locator("[data-pill-menu=value]");
+            await expect(menu).toBeVisible();
+            await menu.locator('[data-seg-strip="mark"]').getByRole("button", { name: "Line + points" }).click();
+            await menu.locator('[data-seg-strip="axis"]').getByRole("button", { name: "Right" }).click();
+            await menu.locator('[data-seg-strip="dash"]').getByRole("button", { name: "Dashed" }).click();
+            await menu.locator("[data-series-split]").click();
+            await page.getByRole("option", { name: "Channel" }).click();
+            await page.keyboard.press("Escape");
+            await expect(menu).toBeHidden();
+            await expect(pill).toHaveAttribute("data-pill-stacked", "");
+            await settled(page);
+
+            const check = async () => {
+                const measured = await tab.evaluate((root) => {
+                    const p = root.querySelector<HTMLElement>("[data-well=series] [data-well-pill]")!;
+                    const name = p.querySelector<HTMLElement>("[data-pill-name]")!;
+                    const chip = p.querySelector<HTMLElement>("[data-pill-chip]")!;
+                    const meta = p.querySelector<HTMLElement>("[data-pill-meta]")!;
+                    const remove = p.querySelector<HTMLElement>("[data-pill-remove]")!;
+                    const pb = p.getBoundingClientRect();
+                    const nb = name.getBoundingClientRect();
+                    const cb = chip.getBoundingClientRect();
+                    const mb = meta.getBoundingClientRect();
+                    const rb = remove.getBoundingClientRect();
+                    const round = (n: number) => Math.round(n * 100) / 100;
+                    return {
+                        pillH: round(pb.height),
+                        pillY: round(pb.top - root.getBoundingClientRect().top),
+                        nameW: round(nb.width),
+                        nameTopOffset: round(nb.top - pb.top),
+                        nameClearsRemove: nb.right <= rb.left + 0.5,
+                        chipInside: cb.left >= pb.left - 0.5 && cb.right <= pb.right + 0.5 && cb.bottom <= pb.bottom + 0.5,
+                        chipBelowRemove: cb.top >= rb.bottom - 0.5,
+                        metaInside: mb.left >= pb.left - 0.5 && mb.right <= pb.right + 0.5 && mb.bottom <= pb.bottom + 0.5,
+                        pillNoOverflow: p.scrollWidth <= p.clientWidth + 1,
+                        tabNoOverflow: root.scrollWidth <= root.clientWidth + 1,
+                        metaText: meta.textContent ?? "",
+                        chipText: chip.textContent ?? "",
+                    };
+                });
+                expect(measured.chipText).toBe("Line + points");
+                expect(measured.metaText).toContain("right");
+                expect(measured.metaText).toContain("dashed");
+                expect(measured.metaText).toContain("split by Channel");
+                expect(Number.isInteger(measured.pillH)).toBe(true);
+                expect(Number.isInteger(measured.pillY)).toBe(true);
+                expect(measured.nameW).toBeGreaterThanOrEqual(80);
+                expect(measured.nameTopOffset).toBe(8);
+                expect(measured.nameClearsRemove).toBe(true);
+                expect(measured.chipInside).toBe(true);
+                expect(measured.chipBelowRemove).toBe(true);
+                expect(measured.metaInside).toBe(true);
+                expect(measured.pillNoOverflow).toBe(true);
+                expect(measured.tabNoOverflow).toBe(true);
+            };
+
+            await check();
+            // Still fits cleanly when a classic 16px scroll bar narrows the inspector pane.
+            await tab.evaluate((el) => { (el as HTMLElement).style.width = "303px"; });
+            await settled(page);
+            await check();
+            await tab.evaluate((el) => { (el as HTMLElement).style.width = ""; });
+        });
+    }
 });

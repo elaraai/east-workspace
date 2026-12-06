@@ -330,16 +330,29 @@ function WellPill({ held, pill, at, count, view, fields, source, dnd, onView, re
     const mark = <FontAwesomeIcon icon={missing || incomplete || listed === undefined ? faCircleExclamation : ["fas", kindIcon(listed) as IconName]} />;
     const note = pillNote(pill, source, words, m);
     const chip = pillChip(pill, listed, source, m);
-    // What the button holds: its name, then its note and its chip.
-    const face = (
+    const stacked = note !== undefined;
+    const chipEl = chip !== undefined && <Box as="span" css={styles.pillAgg} data-pill-chip="">{chip}<FontAwesomeIcon icon={faChevronDown} /></Box>;
+    // What the button holds: one line when there is no note (name + chip), or
+    // two rows when a note is present (full name across the top, then chip +
+    // wrapping note below) so neither the name nor the chip overflows the pill.
+    const face = stacked ? (
         <>
-            <Box as="span" css={styles.pillName} data-pill-name="">{name}</Box>
-            {note !== undefined && <Box as="span" css={styles.pillNote} data-pill-meta="">{note}</Box>}
-            {chip !== undefined && <Box as="span" css={styles.pillAgg} data-pill-chip="">{chip}<FontAwesomeIcon icon={faChevronDown} /></Box>}
+            <Box as="span" css={styles.pillHead}>
+                <Box as="span" css={styles.pillName} data-pill-name="" title={name}>{name}</Box>
+            </Box>
+            <Box as="span" css={styles.pillFoot}>
+                {chipEl}
+                <Box as="span" css={styles.pillNote} data-pill-meta="">{note}</Box>
+            </Box>
+        </>
+    ) : (
+        <>
+            <Box as="span" css={styles.pillName} data-pill-name="" title={name}>{name}</Box>
+            {chipEl}
         </>
     );
     return (
-        <Box ref={cell} css={styles.pill} role="listitem" data-well-pill={at} data-missing={missing || incomplete ? "" : undefined} data-needs-high={incomplete ? "" : undefined}>
+        <Box ref={cell} css={styles.pill} role="listitem" data-well-pill={at} data-pill-stacked={stacked ? "" : undefined} data-missing={missing || incomplete ? "" : undefined} data-needs-high={incomplete ? "" : undefined}>
             {held.list ? (
                 <Tip tip={m.movePill({ label: name })}>
                     <chakra.button type="button" css={styles.pillKind} aria-label={m.movePill({ label: name })} data-pill-grip=""
