@@ -425,14 +425,20 @@ describe("chartModel", () => {
         expect(bottomCategories(await withLaterOnly("high"))).toEqual(["SA", "NSW", "VIC", "WA", "QLD"]);
         expect(bottomCategories(await withLaterOnly("low"))).toEqual(["WA", "VIC", "NSW", "SA", "QLD"]);
 
-        // A date-bucketed combo WITHOUT columns stays a time axis (no category domain).
-        const timed = await modelOf(v.of("orders", v.combo({
-            x: v.group("ordered_at", { bucket: "month", sort: "label" }),
-            series: [v.series(v.sum("revenue"), { mark: "line" })],
-        })));
-        expect(frameOf(timed.spec).xScale.type).toBe("time");
-        const timedDomain = axisNode(timed.spec, "axisBottom")!.domain;
-        expect(timedDomain.type === "some" ? timedDomain.value.type : undefined).toBe("time");
+        // A date-bucketed combo WITHOUT columns stays a time axis (no category domain)
+        // and keeps its points strictly chronological even when x.sort is high or low.
+        for (const sort of ["label", "high", "low"] as const) {
+            const timed = await modelOf(v.of("orders", v.combo({
+                x: v.group("ordered_at", { bucket: "month", sort }),
+                series: [v.series(v.sum("revenue"), { mark: "line" })],
+            })));
+            expect(frameOf(timed.spec).xScale.type).toBe("time");
+            const timedDomain = axisNode(timed.spec, "axisBottom")!.domain;
+            expect(timedDomain.type === "some" ? timedDomain.value.type : undefined).toBe("time");
+            const times = layersOf(timed.spec)[0]!.data[0]!.points.map((p) => (p.x.type === "time" ? p.x.value.getTime() : -1));
+            expect(times.length).toBeGreaterThanOrEqual(2);
+            for (let k = 1; k < times.length; k++) expect(times[k]!).toBeGreaterThan(times[k - 1]!);
+        }
     });
 
     it("formats a percent-stacked combo column axis as shares and suppresses unscaled goals on that side", async () => {

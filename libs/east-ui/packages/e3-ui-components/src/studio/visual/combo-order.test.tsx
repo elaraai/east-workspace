@@ -209,4 +209,36 @@ describe("Studio combo chart category x-axis order (#1925)", () => {
         // Days 1 and 10..14 have neither `a` nor `b`, so only days 2..9 appear on the axis.
         expect(bottomTicks).toEqual(["2", "3", "4", "5", "6", "7", "8", "9"]);
     });
+
+    it("does not let undrawn all-none categories steal x.top slots or inflate Other", async () => {
+        const sparse: ValueTypeOf<typeof DayRow>[] = [
+            { day: 1n, kind: "actual", a: none, b: none },
+            { day: 5n, kind: "actual", a: some(50), b: some(10) },
+            { day: 6n, kind: "actual", a: none, b: some(20) },
+        ];
+        const seams = { call: createInMemoryQueryCall([{ path: PATH, type: ArrayType(DayRow), value: sparse }]), split: undefined, collection: undefined, status: undefined };
+        const content = v.of("daily", v.combo({
+            x: v.group("day", { sort: "high", top: 2n }),
+            series: [
+                v.series(v.max("a"), { mark: "line_points", right: true }),
+                v.series(v.max("b"), { mark: "line_points" }),
+            ],
+        }));
+        const visual = visualOf(content);
+        if (visual.view.type !== "chart") throw new Error("not a chart");
+        const printed = printVisual(visual, SOURCE, { filters: [] });
+        if (printed.kind !== "asks") throw new Error(`printed ${printed.kind}`);
+        const answers = await Promise.all(printed.asks.map(async (ask) => {
+            const kept = await askProgram(ask.program, ROOT, seams, { now: QUARTER_NOW }, new AbortController().signal);
+            if (kept === undefined) throw new Error("abandoned");
+            return kept.value;
+        }));
+        const model = chartModel(visual.view.value, printed.asks, answers, LISTED_DAILY, words, m);
+        if (model === undefined || model.spec.type !== "frame") throw new Error("no frame");
+        const sized: ChartSpec = variant("frame", { ...model.spec.value, width: some(600), height: 260 });
+        const { container } = render(<ChakraProvider value={system}><EastVisxChart value={sized} /></ChakraProvider>);
+        const bottomTicks = [...container.querySelectorAll(".visx-axis-bottom .visx-axis-tick text")].map((t) => t.textContent ?? "");
+        // Undrawn day 1 must not steal slot #2 from drawn day 6 or create an Other bucket.
+        expect(bottomTicks).toEqual(["5", "6"]);
+    });
 });

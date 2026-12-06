@@ -1010,4 +1010,21 @@ describe("Chart renderer — explicit category domain on a band axis (#1925)", (
         const ticks = [...container.querySelectorAll(".visx-axis-left .visx-axis-tick text")].map((t) => t.textContent);
         expect(ticks).toEqual(["Alpha", "Beta", "Delta"]);
     });
+
+    test("clicking an unpopulated category in an explicit category domain emits a valid category ChartMark instead of x: undefined", () => {
+        const marks: unknown[] = [];
+        const node = frame([
+            barNode([series("A", "series.1", [pt("Q1", 10), pt("Q2", 20)])]),
+            bandAxis("axisBottom", ["Q1", "Q2", "Q3", "Q4"]),
+            axisNode("axisLeft"),
+        ]);
+        const { container } = ui(<EastVisxChart value={node as never} onMark={(m) => marks.push(m)} />);
+        const overlay = container.querySelector<SVGRectElement>("rect[fill='transparent']")!;
+        vi.spyOn(overlay, "getBoundingClientRect").mockReturnValue({
+            left: 0, top: 0, width: 352, height: 208, right: 352, bottom: 208, x: 0, y: 0, toJSON: () => ({}),
+        });
+        // Click inside Q4's band (far right of the 352px plot) where no series drew a bar.
+        overlay.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: 320, clientY: 100 }));
+        expect(marks).toEqual([{ series: undefined, x: variant("category", "Q4"), other: false }]);
+    });
 });

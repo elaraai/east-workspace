@@ -2351,7 +2351,7 @@ Each wire changed under this rule, with the kind it is.
   `ChartDomainType` gains `category: Array<String>` so a band axis can fix its
   category order (used by Studio combo charts to apply `x.sort`). Because
   variant cases sort by name, `category` sorts before `number` and `time`,
-  shifting their tag indexes down by one. `ChartDomainType` travels in
+  shifting their tag indexes up by one. `ChartDomainType` travels in
   `ChartAxisType` (part of `ChartSpecType` under `UIComponentType.VisxChart`)
   and in `PlanChartAxisType` (part of e3-ui's `Plan` extension payload), so
   packages are re-exported and UI task outputs recomputed; no stored state or

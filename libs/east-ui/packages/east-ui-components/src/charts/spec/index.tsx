@@ -20,7 +20,7 @@ import { memo, useContext, useEffect, useId, useMemo, useCallback, useRef, type 
 import { createPortal } from "react-dom";
 import { Box, useChakraContext, useSlotRecipe } from "@chakra-ui/react";
 import { TooltipWithBounds, useTooltip, useTooltipInPortal } from "@visx/tooltip";
-import { match, equivalentFor, none, printFor, some, type ValueTypeOf } from "@elaraai/east";
+import { match, equivalentFor, none, printFor, some, variant, type ValueTypeOf } from "@elaraai/east";
 import { Slice as SliceInternal, SliceChromeType } from "@elaraai/east-ui/internal";
 import { useFormatters } from "../../format/index.js";
 import { SliceRailCluster, rangeOfWindow } from "../../slice/rail";
@@ -485,7 +485,7 @@ function Plot({ node, style, brush, onBrushEnd, brushKey, onMark, numberText, ma
                         const p = s.points.find(pt => xKeyOf(pt.x) === focus);
                         return p ? [{ key: s.key, color: style.color(s.color), text: rowText[sideOf(layer)](p.value) }] : [];
                     }));
-                    if (rows.length === 0) return;
+                    if (rows.length === 0) { hideTooltip(); return; }
                     const localLeft = margin.left + (horizontal ? px : cxKey(focus));
                     const localTop = legendAbove + margin.top + (horizontal ? cxKey(focus) : py);
                     let tipLeft = localLeft;
@@ -515,7 +515,10 @@ function Plot({ node, style, brush, onBrushEnd, brushKey, onMark, numberText, ma
                     if (onMark === undefined) return;
                     const r = e.currentTarget.getBoundingClientRect();
                     const hit = markAt(layers, geometry, e.clientX - r.left, e.clientY - r.top);
-                    if (hit !== undefined) onMark({ series: hit.series, x: coordOf.get(hit.key), other: false });
+                    if (hit !== undefined) {
+                        const x = coordOf.get(hit.key) ?? (horizontal || xKind === "band" ? variant("category", hit.key) : undefined);
+                        if (x !== undefined) onMark({ series: hit.series, x, other: false });
+                    }
                 };
                 const focusX = tooltipData?.x;
                 // The focused key as the tooltip's heading: a date or a number
