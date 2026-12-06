@@ -487,7 +487,7 @@ async function setDatasetValueRef(
   const selfKeypath = treePath.map(s => '.' + printIdentifier(s.value)).join('');
   const datasetRef: DatasetRef = variant('value', {
     hash,
-    versions: new Map([[selfKeypath, hash]]),
+    versions: new Map([[selfKeypath, hash], ['$userSet', '1']]),
   });
   for (let attempt = 0; ; attempt++) {
     const existing = await storage.datasets.readVersioned(repo, ws, leaf.refPath);

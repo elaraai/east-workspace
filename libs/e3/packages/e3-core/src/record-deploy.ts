@@ -24,11 +24,11 @@
  */
 
 import {
-  StringType, compareFor, diffTypeValues, encodeBeast2For, isTypeValueStructurallyEqual, none, printTypeValueSummary, renderTypeDiff, some, variant,
+  StringType, compareFor, diffTypeValues, encodeBeast2For, equalFor, isTypeValueStructurallyEqual, none, printTypeValueSummary, renderTypeDiff, some, variant,
   type EastTypeValue,
 } from '@elaraai/east';
 import {
-  COMPOSITE_SOURCE_NAME, MAX_COMPOSITE_SOURCES, TASK_OBJECT_KIND, TaskObjectType, decodeMigrationObject, decodeRecordObject,
+  COMPOSITE_SOURCE_NAME, MAX_COMPOSITE_SOURCES, RecordSourceObjectType, TASK_OBJECT_KIND, TaskObjectType, decodeMigrationObject, decodeRecordObject,
   type MigrationObject, type PackageObject, type RecordPlan, type RecordSourceObject, type SchemaPolicy, type TaskOutputKind,
 } from '@elaraai/e3-types';
 import { OBJECT_CONCURRENCY, eachAtMost } from './concurrency.js';
@@ -41,6 +41,7 @@ import type { TaskRunner } from './execution/interfaces.js';
 
 const encodeTaskObject = encodeBeast2For(TaskObjectType);
 const compareString = compareFor(StringType);
+const sameSourceObject = equalFor(RecordSourceObjectType);
 
 /** A workspace's deployment, as a deploy over it finds it. */
 export interface PriorDeployment {
@@ -51,8 +52,13 @@ export interface PriorDeployment {
   package: PackageObject;
   /** Record ref path -> the ref the workspace holds, the type the deployed
    *  package declares the record as, and (for composite records) its declared
-   *  source names. */
-  records: Map<string, { ref: RecordRef; type: EastTypeValue; sources?: ReadonlySet<string> }>;
+   *  source names & source objects. */
+  records: Map<string, {
+    ref: RecordRef;
+    type: EastTypeValue;
+    sources?: ReadonlySet<string>;
+    sourceObjects?: ReadonlyMap<string, RecordSourceObject>;
+  }>;
 }
 
 /** What a deploy does to one record, and what it needs to do it. */
@@ -76,6 +82,11 @@ export interface RecordDeployment {
   /** Declared sources for a composite record (`name -> RecordSourceObject`);
    *  absent for plain single-source records. */
   sources?: ReadonlyMap<string, RecordSourceObject>;
+  /** External load sources whose definition changed or was newly added on keep/migrate
+   *  and must be marked in `$pending` so dataflow re-runs the updated transform. */
+  pendingLoadSources?: readonly string[];
+  /** Sources removed by a migration whose `$load.<src>*` ref slots must be cleared. */
+  removedLoadSources?: readonly string[];
 }
 
 /** A type as a refusal names it: its head, and its members by name. */
@@ -165,6 +176,28 @@ export async function planRecordDeployments(
     };
 
     const held = prior?.records.get(path);
+    const loadSourceDiff = (
+      heldRecord: NonNullable<typeof held>,
+    ): { pendingLoadSources?: readonly string[]; removedLoadSources?: readonly string[] } => {
+      const pendingLoadSources: string[] = [];
+      for (const [srcName, srcObj] of recordObject.sources) {
+        if (srcObj.kind.type !== 'load') continue;
+        const prevObj = heldRecord.sourceObjects?.get(srcName);
+        if (prevObj !== undefined && !sameSourceObject(prevObj, srcObj)) {
+          pendingLoadSources.push(srcName);
+        } else if (prevObj === undefined && heldRecord.sourceObjects !== undefined) {
+          pendingLoadSources.push(srcName);
+        }
+      }
+      const removedLoadSources: string[] = [];
+      for (const prevName of heldRecord.sources ?? []) {
+        if (!recordObject.sources.has(prevName)) removedLoadSources.push(prevName);
+      }
+      return {
+        ...(pendingLoadSources.length > 0 && { pendingLoadSources: pendingLoadSources.sort(compareString) }),
+        ...(removedLoadSources.length > 0 && { removedLoadSources: removedLoadSources.sort(compareString) }),
+      };
+    };
     if (held === undefined) {
       const action = initial?.type === 'value' ? variant('mint', null) : variant('unassigned', null);
       deployments.push({ ...deployment, plan: { record: path, action } });
@@ -216,7 +249,12 @@ export async function planRecordDeployments(
                 `  Declare a migration ${chain.length === 0 ? 'for it' : `after '${chain[chain.length - 1]}'`} to carry its state.`,
           ));
         } else {
-          deployments.push({ ...deployment, prior: held.ref, plan: { record: path, action: variant('keep', { deploy: prior!.packageHash !== packageHash }) } });
+          deployments.push({
+            ...deployment,
+            ...loadSourceDiff(held),
+            prior: held.ref,
+            plan: { record: path, action: variant('keep', { deploy: prior!.packageHash !== packageHash }) },
+          });
         }
       }
       continue;
@@ -261,6 +299,7 @@ export async function planRecordDeployments(
     } else {
       deployments.push({
         ...deployment,
+        ...loadSourceDiff(held),
         prior: held.ref,
         steps,
         plan: { record: path, action: variant('migrate', { steps: steps.map((step) => step.name) }) },
@@ -480,11 +519,26 @@ export function recordDeployCommits(
   migrated: ReadonlyMap<string, ReadonlyArray<{ name: string; state: string }>>,
 ): DeployRecordCommit[] {
   const commits: DeployRecordCommit[] = [];
-  for (const { plan: { action }, path, initial, prior, chain } of deployments) {
+  for (const { plan: { action }, path, initial, prior, chain, pendingLoadSources, removedLoadSources } of deployments) {
     switch (action.type) {
       case 'mint': commits.push({ kind: 'mint', path, state: initial!, applied: chain }); break;
-      case 'keep': commits.push({ kind: 'keep', path, prior: prior!, deployed: action.value.deploy }); break;
-      case 'migrate': commits.push({ kind: 'migrate', path, prior: prior!, steps: migrated.get(path)!, applied: chain }); break;
+      case 'keep': commits.push({
+        kind: 'keep',
+        path,
+        prior: prior!,
+        deployed: action.value.deploy,
+        ...(pendingLoadSources !== undefined && { pendingLoadSources }),
+        ...(removedLoadSources !== undefined && { removedLoadSources }),
+      }); break;
+      case 'migrate': commits.push({
+        kind: 'migrate',
+        path,
+        prior: prior!,
+        steps: migrated.get(path)!,
+        applied: chain,
+        ...(pendingLoadSources !== undefined && { pendingLoadSources }),
+        ...(removedLoadSources !== undefined && { removedLoadSources }),
+      }); break;
       case 'reset': commits.push({ kind: 'reset', path, prior: prior!, state: initial!, applied: chain }); break;
       // A record declared with no initial value goes back to unassigned
       case 'unassign': commits.push({ kind: 'unassign', path, prior: prior! }); break;

@@ -2383,3 +2383,18 @@ Each wire changed under this rule, with the kind it is.
     is needed). Packages are re-exported with the current SDK.
   - **API wire:** `RecordSignatureType` gains `sources: Array<RecordSourceSignature>`;
     servers and clients upgrade together.
+- **e3-types' `DataflowGraphTaskType` gains `load` (`Option<DataflowLoad>`) and
+  `DataflowExecutionStateType` gains `loadFeeds` (#1465)** — stored state
+  (upgraded in place by repository upgrade step `dataflow-graph-loads`) and API
+  wire (`GET /dataflow/graph`). `DataflowGraphTaskType` appends
+  `load: Option<DataflowLoadType>` (`{ record: String, source: String }`) so
+  synthetic fed-source load nodes are first-class graph nodes, and
+  `DataflowExecutionStateType` appends
+  `loadFeeds: Dict<String, Dict<String, String>>` to track effective per-source
+  feed version vectors across the run (including content-identical no-op loads).
+  On open, `dataflow-graph-loads` rewrites stored runs from
+  `dataflow-align-barrier`'s frozen form (`DataflowStateWithAlignBarrierType`)
+  into the new form — upgrading both inline `graph` and separately stored
+  `graphHash` objects (writing each upgraded graph object before replacing the
+  run state, and clearing swept `graphHash` references on non-running historical
+  runs).

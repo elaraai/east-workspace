@@ -8,7 +8,7 @@ import { DATAFLOW_POLL_EVENTS_MAX } from '@elaraai/e3-types';
 import {
   dataflowGetGraph,
   workspaceStatus,
-  workspaceGetTaskHash,
+  workspaceResolveTaskHashes,
   executionFindCurrent,
   executionReadLog,
   checkName,
@@ -396,6 +396,7 @@ export async function getDataflowGraph(
         inputs: t.inputs,
         output: t.output,
         dependsOn: t.dependsOn,
+        load: t.load,
       })),
     });
   } catch (err) {
@@ -414,9 +415,12 @@ async function namedExecution(
   taskName: string,
   { inputsHash, executionId }: { inputsHash: string; executionId: string },
 ): Promise<Pick<CurrentExecutionRef, 'taskHash' | 'inputsHash' | 'executionId' | 'status'> | null> {
-  const taskHash = await workspaceGetTaskHash(storage, repoPath, workspace, taskName);
-  const status = await storage.refs.executionGet(repoPath, taskHash, inputsHash, executionId);
-  return status === null ? null : { taskHash, inputsHash, executionId, status };
+  const resolved = await workspaceResolveTaskHashes(storage, repoPath, workspace, taskName, { includeLoadStages: true });
+  for (const taskHash of resolved.hashes) {
+    const status = await storage.refs.executionGet(repoPath, taskHash, inputsHash, executionId);
+    if (status !== null) return { taskHash, inputsHash, executionId, status };
+  }
+  return null;
 }
 
 /**

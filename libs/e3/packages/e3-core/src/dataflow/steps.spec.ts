@@ -102,6 +102,7 @@ function makeState(
     alignBarrier: new Map(),
     pinnedOutputs: new Map(),
     alignStalls: 0n,
+    loadFeeds: new Map(),
   } as DataflowExecutionState;
 }
 
@@ -127,9 +128,9 @@ function makeTaskState(name: string, status: TaskState['status']): TaskState {
 describe('stepYield', () => {
   const graph: DataflowGraph = {
     tasks: [
-      { name: 'task-a', hash: 'hash-a', inputs: ['.input'], output: '.out_a', dependsOn: [] },
-      { name: 'task-b', hash: 'hash-b', inputs: ['.out_a'], output: '.out_b', dependsOn: ['task-a'] },
-      { name: 'task-c', hash: 'hash-c', inputs: ['.out_b'], output: '.out_c', dependsOn: ['task-b'] },
+      { name: 'task-a', hash: 'hash-a', inputs: ['.input'], output: '.out_a', dependsOn: [], load: none },
+      { name: 'task-b', hash: 'hash-b', inputs: ['.out_a'], output: '.out_b', dependsOn: ['task-a'], load: none },
+      { name: 'task-c', hash: 'hash-c', inputs: ['.out_b'], output: '.out_c', dependsOn: ['task-b'], load: none },
     ],
   };
 
@@ -195,9 +196,9 @@ describe('stepYield', () => {
 describe('stepTaskForced', () => {
   const graph: DataflowGraph = {
     tasks: [
-      { name: 'extract', hash: 'hash-a', inputs: ['.input'], output: '.out_a', dependsOn: [] },
-      { name: 'model', hash: 'hash-b', inputs: ['.out_a'], output: '.out_b', dependsOn: ['extract'] },
-      { name: 'report', hash: 'hash-c', inputs: ['.out_b'], output: '.out_c', dependsOn: ['model'] },
+      { name: 'extract', hash: 'hash-a', inputs: ['.input'], output: '.out_a', dependsOn: [], load: none },
+      { name: 'model', hash: 'hash-b', inputs: ['.out_a'], output: '.out_b', dependsOn: ['extract'], load: none },
+      { name: 'report', hash: 'hash-c', inputs: ['.out_b'], output: '.out_c', dependsOn: ['model'], load: none },
     ],
   };
 
@@ -225,9 +226,9 @@ describe('stepTaskForced', () => {
 describe('checkDataflowStart', () => {
   const graph: DataflowGraph = {
     tasks: [
-      { name: 'extract', hash: 'hash-a', inputs: ['.input'], output: '.out_a', dependsOn: [] },
-      { name: 'model', hash: 'hash-b', inputs: ['.out_a'], output: '.out_b', dependsOn: ['extract'] },
-      { name: 'report', hash: 'hash-c', inputs: ['.out_b'], output: '.out_c', dependsOn: ['model'] },
+      { name: 'extract', hash: 'hash-a', inputs: ['.input'], output: '.out_a', dependsOn: [], load: none },
+      { name: 'model', hash: 'hash-b', inputs: ['.out_a'], output: '.out_b', dependsOn: ['extract'], load: none },
+      { name: 'report', hash: 'hash-c', inputs: ['.out_b'], output: '.out_c', dependsOn: ['model'], load: none },
     ],
   };
 
@@ -252,10 +253,10 @@ describe('tasks waiting on an unassigned input', () => {
   // input → a → b → c, b reading another input too; d reads that input alone
   const graph: DataflowGraph = {
     tasks: [
-      { name: 'a', hash: 'hash-a', inputs: ['.input'], output: '.out_a', dependsOn: [] },
-      { name: 'b', hash: 'hash-b', inputs: ['.out_a', '.other'], output: '.out_b', dependsOn: ['a'] },
-      { name: 'c', hash: 'hash-c', inputs: ['.out_b'], output: '.out_c', dependsOn: ['b'] },
-      { name: 'd', hash: 'hash-d', inputs: ['.other'], output: '.out_d', dependsOn: [] },
+      { name: 'a', hash: 'hash-a', inputs: ['.input'], output: '.out_a', dependsOn: [], load: none },
+      { name: 'b', hash: 'hash-b', inputs: ['.out_a', '.other'], output: '.out_b', dependsOn: ['a'], load: none },
+      { name: 'c', hash: 'hash-c', inputs: ['.out_b'], output: '.out_c', dependsOn: ['b'], load: none },
+      { name: 'd', hash: 'hash-d', inputs: ['.other'], output: '.out_d', dependsOn: [], load: none },
     ],
   };
   /** Every task pending, under `filter` when given. */
@@ -335,8 +336,8 @@ describe('tasks waiting on an unassigned input', () => {
 describe('split task stages', () => {
   const graph: DataflowGraph = {
     tasks: [
-      { name: 'task-a', hash: 'hash-a', inputs: ['.input'], output: '.out_a', dependsOn: [] },
-      { name: 'task-b', hash: 'hash-b', inputs: ['.input'], output: '.out_b', dependsOn: [] },
+      { name: 'task-a', hash: 'hash-a', inputs: ['.input'], output: '.out_a', dependsOn: [], load: none },
+      { name: 'task-b', hash: 'hash-b', inputs: ['.input'], output: '.out_b', dependsOn: [], load: none },
     ],
   };
 
@@ -385,7 +386,7 @@ describe('stepInvalidateTasks', () => {
   it('does not invalidate failed tasks', () => {
     const graph: DataflowGraph = {
       tasks: [
-        { name: 'task-a', hash: 'hash-a', inputs: ['.input'], output: '.output', dependsOn: [] },
+        { name: 'task-a', hash: 'hash-a', inputs: ['.input'], output: '.output', dependsOn: [], load: none },
       ],
     };
 
@@ -403,7 +404,7 @@ describe('stepInvalidateTasks', () => {
   it('resets completed tasks to pending, forgetting the execution each completed with', () => {
     const graph: DataflowGraph = {
       tasks: [
-        { name: 'task-a', hash: 'hash-a', inputs: ['.input'], output: '.output', dependsOn: [] },
+        { name: 'task-a', hash: 'hash-a', inputs: ['.input'], output: '.output', dependsOn: [], load: none },
       ],
     };
 
@@ -428,7 +429,7 @@ describe('stepInvalidateTasks', () => {
   it('resets deferred tasks to pending without counting as invalidated', () => {
     const graph: DataflowGraph = {
       tasks: [
-        { name: 'task-a', hash: 'hash-a', inputs: ['.input'], output: '.output', dependsOn: [] },
+        { name: 'task-a', hash: 'hash-a', inputs: ['.input'], output: '.output', dependsOn: [], load: none },
       ],
     };
 
@@ -446,7 +447,7 @@ describe('stepInvalidateTasks', () => {
   it('does not invalidate skipped tasks', () => {
     const graph: DataflowGraph = {
       tasks: [
-        { name: 'task-a', hash: 'hash-a', inputs: ['.input'], output: '.output', dependsOn: [] },
+        { name: 'task-a', hash: 'hash-a', inputs: ['.input'], output: '.output', dependsOn: [], load: none },
       ],
     };
 
@@ -464,7 +465,7 @@ describe('stepInvalidateTasks', () => {
   it('does not invalidate pending tasks', () => {
     const graph: DataflowGraph = {
       tasks: [
-        { name: 'task-a', hash: 'hash-a', inputs: ['.input'], output: '.output', dependsOn: [] },
+        { name: 'task-a', hash: 'hash-a', inputs: ['.input'], output: '.output', dependsOn: [], load: none },
       ],
     };
 
@@ -482,7 +483,7 @@ describe('stepInvalidateTasks', () => {
   it('does not invalidate in-progress tasks', () => {
     const graph: DataflowGraph = {
       tasks: [
-        { name: 'task-a', hash: 'hash-a', inputs: ['.input'], output: '.output', dependsOn: [] },
+        { name: 'task-a', hash: 'hash-a', inputs: ['.input'], output: '.output', dependsOn: [], load: none },
       ],
     };
 
@@ -500,7 +501,7 @@ describe('stepInvalidateTasks', () => {
   it('decrements cached counter when invalidating cached task', () => {
     const graph: DataflowGraph = {
       tasks: [
-        { name: 'task-a', hash: 'hash-a', inputs: ['.input'], output: '.output', dependsOn: [] },
+        { name: 'task-a', hash: 'hash-a', inputs: ['.input'], output: '.output', dependsOn: [], load: none },
       ],
     };
 
@@ -619,7 +620,7 @@ describe('stepDetectInputChanges', () => {
     // Build a minimal state that mirrors what stepInitialize would produce
     const graph: DataflowGraph = {
       tasks: [
-        { name: 'task-a', hash: 'hash-a', inputs: ['.input'], output: '.output', dependsOn: [] },
+        { name: 'task-a', hash: 'hash-a', inputs: ['.input'], output: '.output', dependsOn: [], load: none },
       ],
     };
     const tasks = new Map<string, TaskState>();
@@ -652,7 +653,7 @@ describe('stepCheckVersionConsistency', () => {
   it('returns consistent for non-conflicting version vectors', () => {
     const graph: DataflowGraph = {
       tasks: [
-        { name: 'task-a', hash: 'hash-a', inputs: ['.x', '.y'], output: '.output', dependsOn: [] },
+        { name: 'task-a', hash: 'hash-a', inputs: ['.x', '.y'], output: '.output', dependsOn: [], load: none },
       ],
     };
 
@@ -680,7 +681,7 @@ describe('stepCheckVersionConsistency', () => {
   it('returns inconsistent for conflicting version vectors', () => {
     const graph: DataflowGraph = {
       tasks: [
-        { name: 'task-a', hash: 'hash-a', inputs: ['.x', '.y'], output: '.output', dependsOn: [] },
+        { name: 'task-a', hash: 'hash-a', inputs: ['.x', '.y'], output: '.output', dependsOn: [], load: none },
       ],
     };
 
@@ -706,7 +707,7 @@ describe('stepCheckVersionConsistency', () => {
   it('treats missing version vectors as consistent', () => {
     const graph: DataflowGraph = {
       tasks: [
-        { name: 'task-a', hash: 'hash-a', inputs: ['.x', '.y'], output: '.output', dependsOn: [] },
+        { name: 'task-a', hash: 'hash-a', inputs: ['.x', '.y'], output: '.output', dependsOn: [], load: none },
       ],
     };
 
@@ -745,9 +746,9 @@ describe('stepTaskResultStale', () => {
   // input → a → c: c reads a's output; x reads two outputs
   const graph: DataflowGraph = {
     tasks: [
-      { name: 'a', hash: 'hash-a', inputs: ['.input'], output: '.a_out', dependsOn: [] },
-      { name: 'c', hash: 'hash-c', inputs: ['.a_out'], output: '.c_out', dependsOn: ['a'] },
-      { name: 'x', hash: 'hash-x', inputs: ['.a_out', '.c_out'], output: '.x_out', dependsOn: ['a', 'c'] },
+      { name: 'a', hash: 'hash-a', inputs: ['.input'], output: '.a_out', dependsOn: [], load: none },
+      { name: 'c', hash: 'hash-c', inputs: ['.a_out'], output: '.c_out', dependsOn: ['a'], load: none },
+      { name: 'x', hash: 'hash-x', inputs: ['.a_out', '.c_out'], output: '.x_out', dependsOn: ['a', 'c'], load: none },
     ],
   };
 
@@ -785,10 +786,10 @@ describe('stepTaskCompleted', () => {
   // b, c → k; d reads the input alone
   const graph: DataflowGraph = {
     tasks: [
-      { name: 'b', hash: 'hash-b', inputs: ['.input'], output: '.b_out', dependsOn: [] },
-      { name: 'c', hash: 'hash-c', inputs: ['.input'], output: '.c_out', dependsOn: [] },
-      { name: 'k', hash: 'hash-k', inputs: ['.b_out', '.c_out'], output: '.k_out', dependsOn: ['b', 'c'] },
-      { name: 'd', hash: 'hash-d', inputs: ['.input'], output: '.d_out', dependsOn: [] },
+      { name: 'b', hash: 'hash-b', inputs: ['.input'], output: '.b_out', dependsOn: [], load: none },
+      { name: 'c', hash: 'hash-c', inputs: ['.input'], output: '.c_out', dependsOn: [], load: none },
+      { name: 'k', hash: 'hash-k', inputs: ['.b_out', '.c_out'], output: '.k_out', dependsOn: ['b', 'c'], load: none },
+      { name: 'd', hash: 'hash-d', inputs: ['.input'], output: '.d_out', dependsOn: [], load: none },
     ],
   };
   const execution = { inputsHash: 'inputs-c', executionId: 'execution-c' };
@@ -849,9 +850,9 @@ describe('forward-only cache, monotonicity guard, and coordinated alignBarrier',
   // input -> left, right -> join
   const diamond: DataflowGraph = {
     tasks: [
-      { name: 'left', hash: LEFT_HASH, inputs: ['.inputs.x'], output: '.tasks.left.output', dependsOn: [] },
-      { name: 'right', hash: RIGHT_HASH, inputs: ['.inputs.x'], output: '.tasks.right.output', dependsOn: [] },
-      { name: 'join', hash: JOIN_HASH, inputs: ['.tasks.left.output', '.tasks.right.output'], output: '.tasks.join.output', dependsOn: ['left', 'right'] },
+      { name: 'left', hash: LEFT_HASH, inputs: ['.inputs.x'], output: '.tasks.left.output', dependsOn: [], load: none },
+      { name: 'right', hash: RIGHT_HASH, inputs: ['.inputs.x'], output: '.tasks.right.output', dependsOn: [], load: none },
+      { name: 'join', hash: JOIN_HASH, inputs: ['.tasks.left.output', '.tasks.right.output'], output: '.tasks.join.output', dependsOn: ['left', 'right'], load: none },
     ],
   };
 

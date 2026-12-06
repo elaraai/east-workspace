@@ -1379,7 +1379,10 @@ async function readPriorDeployment(
       records.set(recObj.path, {
         ref: ref.value,
         type,
-        ...(recObj.sources.size > 0 && { sources: new Set(recObj.sources.keys()) }),
+        ...(recObj.sources.size > 0 && {
+          sources: new Set(recObj.sources.keys()),
+          sourceObjects: new Map(recObj.sources),
+        }),
       });
     }
   }
@@ -1532,7 +1535,13 @@ async function exportWorkspace(
   for (const refPath of refList) {
     const ref = await storage.datasets.read(repo, name, refPath);
     if (ref) {
-      workspaceRefs.set(refPath, ref);
+      if (ref.type === 'value' && ref.value.versions.has('$userSet')) {
+        const stripped = new Map(ref.value.versions);
+        stripped.delete('$userSet');
+        workspaceRefs.set(refPath, variant('value', { hash: ref.value.hash, versions: stripped }));
+      } else {
+        workspaceRefs.set(refPath, ref);
+      }
     }
   }
 

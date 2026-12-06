@@ -16,23 +16,35 @@
  * by `dataflow/orchestrator/LocalOrchestrator.ts`.
  */
 
-import { decodeBeast2For, variant } from '@elaraai/east';
+import { StringType, compareFor, decodeBeast2For, equalFor, none, some, variant } from '@elaraai/east';
 import {
   WorkspaceRecordType,
+  decodeRecordObject,
   pathToString,
+  type DataflowGraph,
+  type DataflowGraphTask,
   type DatasetRef,
+  type RecordObject,
   type TaskObject,
   type TreePath,
   type VersionVector,
 } from '@elaraai/e3-types';
 import { OBJECT_CONCURRENCY, eachAtMost } from './concurrency.js';
 import { taskInputRead } from './dataset-open.js';
-import { checkVersionConsistency, inputVersionVector, keypathToRefPath } from './dataset-refs.js';
+import { checkVersionConsistency, inputVersionVector, keypathToRefPath, refPathToKeypath } from './dataset-refs.js';
 import {
   executionGetOutput,
   inputsHash,
 } from './executions.js';
 import { packageObjectRead } from './packages.js';
+import {
+  decodeFeedSlot,
+  loadExecutionSlot,
+  loadFeedSlot,
+  loadSourceSlot,
+  pendingSourcesOf,
+} from './record-load.js';
+import { keptObject } from './records.js';
 import { taskObjectRead } from './tasks.js';
 import type { TaskRunner } from './execution/interfaces.js';
 import {
@@ -238,9 +250,13 @@ async function readWorkspaceState(storage: StorageBackend, repo: string, ws: str
 // Dependency Graph Building
 // =============================================================================
 
+const compareString = compareFor(StringType);
+const sameHash = equalFor(StringType);
+
 /**
- * Build the dependency graph for a workspace: from its package and its task
- * objects alone, reading no dataset ref.
+ * Build the dependency graph for a workspace: from its package, its task
+ * objects, and its composite records' fed external sources, reading no
+ * dataset ref.
  */
 async function buildDependencyGraph(
   storage: StorageBackend,
@@ -248,13 +264,14 @@ async function buildDependencyGraph(
   ws: string
 ): Promise<{
   taskNodes: Map<string, TaskNode>;
+  loadNodes: DataflowGraphTask[];
   outputToTask: Map<string, string>;
   taskDependents: Map<string, Set<string>>;
 }> {
   const state = await readWorkspaceState(storage, repo, ws);
 
-  // The package decoded once, and each task object read once, from memory
-  // after; the task objects a few at a time.
+  // The package decoded once, and each task/record object read once, from memory
+  // after; a few at a time.
   const pkgObject = await packageObjectRead(storage, repo, state.packageHash);
   const packaged = [...pkgObject.tasks];
   const tasks: TaskObject[] = new Array<TaskObject>(packaged.length);
@@ -262,7 +279,15 @@ async function buildDependencyGraph(
     tasks[i] = await taskObjectRead(storage, repo, packaged[i]![1]);
   });
 
+  const packagedRecords = [...pkgObject.records].sort(([a], [b]) => compareString(a, b));
+  const records: RecordObject[] = new Array<RecordObject>(packagedRecords.length);
+  await eachAtMost(packagedRecords.map((_, i) => i), OBJECT_CONCURRENCY, async (i) => {
+    records[i] = await keptObject(storage, repo, packagedRecords[i]![1], decodeRecordObject);
+  });
+
   const taskNodes = new Map<string, TaskNode>();
+  // Regular tasks ONLY — synthetic fed-load nodes are NEVER added to outputToTask,
+  // so composite records stay root inputs and no task depends on a load node.
   const outputToTask = new Map<string, string>();
 
   packaged.forEach(([taskName, taskHash], i) => {
@@ -280,9 +305,36 @@ async function buildDependencyGraph(
     });
   });
 
+  // Synthesize fed external source load nodes (`<record>.<source>`).
+  const loadNodes: DataflowGraphTask[] = [];
+  packagedRecords.forEach(([recordName, recHash], i) => {
+    const recObj = records[i]!;
+    if (recObj.sources.size === 0) return;
+    const recordOutputPath = refPathToKeypath(recObj.path);
+    const sourceEntries = [...recObj.sources].sort(([a], [b]) => compareString(a, b));
+    for (const [sourceName, sourceObj] of sourceEntries) {
+      if (sourceObj.kind.type !== 'load') continue;
+      const feed = sourceObj.kind.value.feed;
+      if (feed.type !== 'some') continue;
+      const feedPathStr = pathToString(feed.value);
+      const producerTask = outputToTask.get(feedPathStr);
+      loadNodes.push({
+        name: `${recordName}.${sourceName}`,
+        hash: recHash,
+        inputs: [feedPathStr],
+        output: recordOutputPath,
+        dependsOn: producerTask !== undefined ? [producerTask] : [],
+        load: some({ record: recordName, source: sourceName }),
+      });
+    }
+  });
+
   const taskDependents = new Map<string, Set<string>>();
   for (const taskName of taskNodes.keys()) {
     taskDependents.set(taskName, new Set());
+  }
+  for (const loadNode of loadNodes) {
+    taskDependents.set(loadNode.name, new Set());
   }
 
   for (const [taskName, node] of taskNodes) {
@@ -291,8 +343,13 @@ async function buildDependencyGraph(
       if (producerTask) taskDependents.get(producerTask)!.add(taskName);
     }
   }
+  for (const loadNode of loadNodes) {
+    for (const dep of loadNode.dependsOn) {
+      taskDependents.get(dep)?.add(loadNode.name);
+    }
+  }
 
-  return { taskNodes, outputToTask, taskDependents };
+  return { taskNodes, loadNodes, outputToTask, taskDependents };
 }
 
 // =============================================================================
@@ -315,34 +372,22 @@ export async function dataflowGetGraph(
   storage: StorageBackend,
   repo: string,
   ws: string
-): Promise<{
-  tasks: Array<{
-    name: string;
-    hash: string;
-    inputs: string[];
-    output: string;
-    dependsOn: string[];
-  }>;
-}> {
+): Promise<DataflowGraph> {
   let taskNodes: Map<string, TaskNode>;
+  let loadNodes: DataflowGraphTask[];
   let outputToTask: Map<string, string>;
 
   try {
     const graph = await buildDependencyGraph(storage, repo, ws);
     taskNodes = graph.taskNodes;
+    loadNodes = graph.loadNodes;
     outputToTask = graph.outputToTask;
   } catch (err) {
     if (err instanceof E3Error) throw err;
     throw new DataflowError(`Failed to build dependency graph: ${err instanceof Error ? err.message : err}`);
   }
 
-  const tasks: Array<{
-    name: string;
-    hash: string;
-    inputs: string[];
-    output: string;
-    dependsOn: string[];
-  }> = [];
+  const tasks: DataflowGraphTask[] = [];
 
   for (const [taskName, node] of taskNodes) {
     const dependsOnSet = new Set<string>();
@@ -367,7 +412,12 @@ export async function dataflowGetGraph(
       inputs: uniqueInputs,
       output: pathToString(node.outputPath),
       dependsOn: [...dependsOnSet],
+      load: none,
     });
+  }
+
+  for (const loadNode of loadNodes) {
+    tasks.push(loadNode);
   }
 
   return { tasks };
@@ -377,18 +427,7 @@ export async function dataflowGetGraph(
 // Graph Traversal Helpers (for distributed execution)
 // =============================================================================
 
-/**
- * Graph structure returned by dataflowGetGraph.
- */
-export interface DataflowGraph {
-  tasks: Array<{
-    name: string;
-    hash: string;
-    inputs: string[];
-    output: string;
-    dependsOn: string[];
-  }>;
-}
+export type { DataflowGraph, DataflowGraphTask };
 
 /**
  * Find all tasks affected by input changes (transitive dependents).
@@ -483,14 +522,90 @@ export function dataflowGetDependencyClosure(
 ): Set<string> {
   const byName = new Map(graph.tasks.map(task => [task.name, task]));
   const closure = new Set<string>();
-  const queue = [target];
 
-  while (queue.length > 0) {
-    const name = queue.shift()!;
-    if (closure.has(name)) continue;
-    closure.add(name);
-    for (const dep of byName.get(name)?.dependsOn ?? []) {
-      queue.push(dep);
+  const addWithDeps = (seed: string): void => {
+    const queue = [seed];
+    while (queue.length > 0) {
+      const name = queue.shift()!;
+      if (closure.has(name)) continue;
+      closure.add(name);
+      for (const dep of byName.get(name)?.dependsOn ?? []) {
+        queue.push(dep);
+      }
+    }
+  };
+
+  addWithDeps(target);
+
+  // Include fed load nodes targeting any composite record read by a task in
+  // `closure` whenever that load node's upstream feed (or any ancestor path of
+  // its feed) is also in `closure` (so `--filter reconcile` pulls in
+  // `orders.erp` instead of deadlocking on a diamond, while unrelated sibling
+  // sources stay isolated).
+  const loadTasks = graph.tasks.filter((t) => t.load.type === 'some');
+  if (loadTasks.length > 0) {
+    const loadsByOutput = new Map<string, DataflowGraphTask[]>();
+    for (const lt of loadTasks) {
+      const list = loadsByOutput.get(lt.output) ?? [];
+      list.push(lt);
+      loadsByOutput.set(lt.output, list);
+    }
+    const ancestorPathsOf = (seed: string): Set<string> => {
+      const paths = new Set<string>();
+      const visited = new Set<string>();
+      const queue = [seed];
+      while (queue.length > 0) {
+        const name = queue.shift()!;
+        if (visited.has(name)) continue;
+        visited.add(name);
+        const t = byName.get(name);
+        if (!t) continue;
+        for (const inp of t.inputs) {
+          paths.add(inp);
+          // Traverse chained composite records (`rec1.s1 -> rec1 -> rec2.s2`)
+          // while skipping self-reference on the same output record.
+          if (t.load.type === 'none' || inp !== t.output) {
+            for (const upstreamLoad of loadsByOutput.get(inp) ?? []) {
+              if (!visited.has(upstreamLoad.name)) queue.push(upstreamLoad.name);
+            }
+          }
+        }
+        if (t.load.type === 'none') paths.add(t.output);
+        for (const dep of t.dependsOn) queue.push(dep);
+      }
+      return paths;
+    };
+
+    let changed = true;
+    while (changed) {
+      changed = false;
+      const closureInputs = new Set<string>();
+      const closurePaths = new Set<string>();
+      for (const name of closure) {
+        const t = byName.get(name);
+        if (!t) continue;
+        for (const inp of t.inputs) {
+          closureInputs.add(inp);
+          closurePaths.add(inp);
+        }
+        if (t.load.type === 'none') closurePaths.add(t.output);
+      }
+      for (const loadTask of loadTasks) {
+        if (closure.has(loadTask.name)) continue;
+        if (!closureInputs.has(loadTask.output)) continue;
+        const loadPaths = ancestorPathsOf(loadTask.name);
+        let sharesFeed = false;
+        for (const p of loadPaths) {
+          if (closurePaths.has(p)) {
+            sharesFeed = true;
+            break;
+          }
+        }
+        if (sharesFeed) {
+          addWithDeps(loadTask.name);
+          changed = true;
+        }
+      }
     }
   }
 
@@ -630,6 +745,16 @@ async function resolveInputs(
   task: DataflowGraph['tasks'][0],
   valueOf: (inputPathStr: string) => Promise<string | null>,
 ): Promise<Array<string | null>> {
+  if (task.load.type === 'some') {
+    // Synthetic fed load node: `task.hash` is the RecordObject hash (not a TaskObject),
+    // and `task.inputs` holds the feed dataset path directly.
+    const hashes: Array<string | null> = [];
+    for (const inputPathStr of task.inputs) {
+      hashes.push(await valueOf(inputPathStr));
+    }
+    return hashes;
+  }
+
   const hashes: Array<string | null> = [];
   // Iterate `TaskObject.inputs` directly (not `task.inputs`, which deduplicates
   // dataset paths when a composite entry index expands into per-source params)
@@ -748,7 +873,8 @@ async function predictionRefs(
   ws: string,
   tasks: DataflowGraph['tasks'],
 ): Promise<ReadonlyMap<string, DatasetRef>> {
-  const made = new Set(tasks.map((task) => task.output));
+  // Exclude fed load nodes from `made` (Site #4) so composite records stay root inputs.
+  const made = new Set(tasks.filter((task) => task.load.type === 'none').map((task) => task.output));
   const paths = new Set<string>();
   for (const task of tasks) {
     paths.add(keypathToRefPath(task.output));
@@ -796,38 +922,108 @@ async function predictOver(
   };
   const byName = new Map(tasks.map((task) => [task.name, task]));
   const outputOf = new Map(tasks.map((task) => [task.name, task.output]));
+  const loadsForRecord = new Map<string, string[]>();
+  for (const task of tasks) {
+    if (task.load.type !== 'some') continue;
+    const list = loadsForRecord.get(task.output) ?? [];
+    list.push(task.name);
+    loadsForRecord.set(task.output, list);
+  }
+  // Transitive `dependsOn` ancestors per task, used to avoid false cycles when
+  // ordering regular readers after fed load nodes targeting the same record.
+  const ancestorsOf = new Map<string, Set<string>>();
+  const getAncestors = (name: string): Set<string> => {
+    let set = ancestorsOf.get(name);
+    if (set !== undefined) return set;
+    set = new Set<string>();
+    const stack = [...(byName.get(name)?.dependsOn ?? [])];
+    while (stack.length > 0) {
+      const cur = stack.pop()!;
+      if (set.has(cur) || !byName.has(cur)) continue;
+      set.add(cur);
+      for (const dep of byName.get(cur)!.dependsOn) stack.push(dep);
+    }
+    ancestorsOf.set(name, set);
+    return set;
+  };
+  const softLoadsBefore = (task: DataflowGraphTask): string[] => {
+    const before: string[] = [];
+    for (const inp of task.inputs) {
+      if (task.load.type === 'some' && inp === task.output) continue;
+      const loaders = loadsForRecord.get(inp);
+      if (loaders === undefined) continue;
+      for (const loader of loaders) {
+        if (loader !== task.name && !getAncestors(loader).has(task.name)) before.push(loader);
+      }
+    }
+    return before;
+  };
+
   const decided = new Map<string, 'answered' | 'unanswered' | 'waiting'>();
   const answered = new Map<string, { outputHash: string; executionId: string }>();
-  // Each decided task's output as the run will find it: an answered task's
-  // output, and for an unanswered one a stand-in, as the run makes it. A
-  // task's output is no record, so no index is read from a stand-in, and a
-  // task reading one is unanswered before any hash of its inputs is used.
+  // Each decided regular task's output as the run will find it: an answered
+  // task's output, and for an unanswered one a stand-in, as the run makes it.
+  // Fed load nodes NEVER write into `overlay` so composite records stay root refs.
   const overlay = new Map<string, string>();
   const MADE_IN_THE_RUN = '0'.repeat(64);
 
-  type Decision = { decision: 'answered' | 'unanswered' | 'waiting' } | { inHash: string };
+  type Decision =
+    | { decision: 'answered' | 'unanswered' | 'waiting'; loadAnswered?: { outputHash: string; executionId: string } }
+    | { inHash: string };
   /** A task's decision as far as its inputs take it, or the inputs hash the
    *  cache is asked about. */
   const beforeTheCache = async (name: string): Promise<Decision> => {
     const task = byName.get(name)!;
     const above = task.dependsOn.filter((dep) => byName.has(dep)).map((dep) => decided.get(dep)!);
     if (above.includes('waiting')) return { decision: 'waiting' };
+
+    if (task.load.type === 'some') {
+      const { source } = task.load.value;
+      const feedPath = task.inputs[0];
+      const feedHash = feedPath === undefined ? null : (overlay.get(feedPath) ?? held(feedPath));
+      if (feedHash === null) return { decision: 'waiting' };
+      const recRef = refs.get(keypathToRefPath(task.output));
+      if (!recRef || recRef.type !== 'value') return { decision: 'waiting' };
+      if (above.includes('unanswered') || forced(name) || softLoadsBefore(task).some((loader) => decided.get(loader) === 'unanswered')) {
+        return { decision: 'unanswered' };
+      }
+      const loadedHash = recRef.value.versions.get(loadSourceSlot(source));
+      const isPending = pendingSourcesOf(recRef.value.versions).has(source);
+      if (loadedHash !== undefined && sameHash(loadedHash, feedHash) && !isPending) {
+        return {
+          decision: 'answered',
+          loadAnswered: {
+            outputHash: recRef.value.hash,
+            executionId: recRef.value.versions.get(loadExecutionSlot(source)) ?? '',
+          },
+        };
+      }
+      return { decision: 'unanswered' };
+    }
+
     // An input no task of the run makes, unassigned: the task waits
     const inputs = await resolveInputs(storage, repo, task, (input) => Promise.resolve(overlay.get(input) ?? held(input)));
     if (inputs.some((hash) => hash === null)) return { decision: 'waiting' };
+    // A regular task reading a composite record whose fed load is unanswered
+    // must be predicted unanswered (its input record may advance when the load runs).
+    if (softLoadsBefore(task).some((loader) => decided.get(loader) === 'unanswered')) {
+      return { decision: 'unanswered' };
+    }
     if (above.includes('unanswered') || forced(name)) return { decision: 'unanswered' };
     return { inHash: inputsHash(inputs as string[]) };
   };
 
   // Dependency order: a level at a time, each task once every task of the run
-  // it depends on is decided. A level's tasks depend on none of each other,
-  // so they are decided side by side, at most OBJECT_CONCURRENCY at once,
-  // and their decisions recorded in the graph's order, whatever the timing.
+  // it depends on (and any fed load targeting a composite record it reads) is decided.
   let left = tasks.map((task) => task.name);
   const levels: string[][] = [];
   while (left.length > 0) {
     if (stop?.() === true) break;
-    const ready = left.filter((name) => byName.get(name)!.dependsOn.every((dep) => !byName.has(dep) || decided.has(dep)));
+    const ready = left.filter((name) => {
+      const task = byName.get(name)!;
+      if (!task.dependsOn.every((dep) => !byName.has(dep) || decided.has(dep))) return false;
+      return softLoadsBefore(task).every((loader) => decided.has(loader));
+    });
     if (ready.length === 0) throw new DataflowError(`the graph has a cycle among ${left.map((name) => `'${name}'`).join(', ')}`);
     const decisions = new Map<string, Decision>();
     await eachAtMost(ready, OBJECT_CONCURRENCY, async (name) => { decisions.set(name, await beforeTheCache(name)); });
@@ -859,15 +1055,16 @@ async function predictOver(
     });
 
     for (const name of ready) {
+      const task = byName.get(name)!;
       const before = decisions.get(name)!;
-      const cached = 'inHash' in before ? served.get(name) ?? null : null;
+      const cached = 'inHash' in before ? served.get(name) ?? null : (before.loadAnswered ?? null);
       const decision = 'decision' in before ? before.decision : cached === null ? 'unanswered' : 'answered';
       decided.set(name, decision);
       if (cached !== null) {
         answered.set(name, cached);
-        overlay.set(outputOf.get(name)!, cached.outputHash);
+        if (task.load.type === 'none') overlay.set(outputOf.get(name)!, cached.outputHash);
       } else if (decision === 'unanswered') {
-        overlay.set(outputOf.get(name)!, MADE_IN_THE_RUN);
+        if (task.load.type === 'none') overlay.set(outputOf.get(name)!, MADE_IN_THE_RUN);
       }
     }
     levels.push(ready);
@@ -1034,22 +1231,31 @@ export async function restoreCachedOutputs(
   } catch (err) {
     return { tasks: [], left: 0, stopped: messageOf(err) };
   }
+  const regularTaskCount = graph.tasks.filter((task) => task.load.type === 'none').length;
   // The graph read is not cut short — in a fresh process it reads every task
   // object — so the bound is asked once it is in
-  if (doneDeciding()) return { tasks: [], left: graph.tasks.length, stopped: haltedBy() };
+  if (doneDeciding()) return { tasks: [], left: regularTaskCount, stopped: haltedBy() };
   let refs: ReadonlyMap<string, DatasetRef>;
   let prediction: Awaited<ReturnType<typeof predictOver>>;
   try {
     refs = await predictionRefs(storage, repo, ws, graph.tasks);
     prediction = await predictOver(storage, repo, ws, graph, {}, refs, doneDeciding);
   } catch (err) {
-    return { tasks: [], left: graph.tasks.length, stopped: messageOf(err) };
+    return { tasks: [], left: regularTaskCount, stopped: messageOf(err) };
   }
   const { answered, levels, undecided } = prediction;
   const stopped = undecided.length === 0 ? null : haltedBy();
 
   const byName = new Map(graph.tasks.map((task) => [task.name, task]));
-  const made = new Set(graph.tasks.map((task) => task.output));
+  // Exclude fed load nodes from `made` (Site #5) so composite records stay root inputs.
+  const made = new Set(graph.tasks.filter((task) => task.load.type === 'none').map((task) => task.output));
+  const fedLoadsByRecord = new Map<string, string[]>();
+  for (const task of graph.tasks) {
+    if (task.load.type !== 'some') continue;
+    const list = fedLoadsByRecord.get(task.output) ?? [];
+    list.push(task.load.value.source);
+    fedLoadsByRecord.set(task.output, list);
+  }
   /** Each dataset's version vector as a run takes it: a root input's names
    *  the input at the hash the run's snapshot takes for it
    *  (`snapshotInputVersions`), and a task output's is the one worked out for
@@ -1074,6 +1280,8 @@ export async function restoreCachedOutputs(
         const cached = answered.get(name);
         if (cached === undefined) continue;
         const task = byName.get(name)!;
+        // Never overwrite a composite record ref with a cached task output.
+        if (task.load.type === 'some') continue;
         // Skip if an upstream produced input was not restored (e.g. VV conflict)
         if (task.inputs.some((input) => made.has(input) && !versions.has(input))) {
           skipped++;
@@ -1084,13 +1292,76 @@ export async function restoreCachedOutputs(
           skipped++;
           continue;
         }
+        // Also verify shared-root consistency transitively against any committed
+        // `$load.<src>.feed` slots on composite records in `checked.merged`
+        // (including chained composite records `rec1 -> rec2`).
+        let feedConflict = false;
+        const visitedRecords = new Set<string>();
+        const recordQueue = [...checked.merged.keys()].filter((p) => fedLoadsByRecord.has(p));
+        while (recordQueue.length > 0 && !feedConflict) {
+          const recordKeypath = recordQueue.shift()!;
+          if (visitedRecords.has(recordKeypath)) continue;
+          visitedRecords.add(recordKeypath);
+          const sources = fedLoadsByRecord.get(recordKeypath);
+          if (sources === undefined) continue;
+          const recRef = refs.get(keypathToRefPath(recordKeypath));
+          if (!recRef || recRef.type !== 'value') continue;
+          for (const src of sources) {
+            const feedVV = decodeFeedSlot(recRef.value.versions.get(loadFeedSlot(src)));
+            for (const [root, feedHash] of feedVV) {
+              const other = checked.merged.get(root);
+              if (other !== undefined && !sameHash(other, feedHash)) {
+                feedConflict = true;
+                break;
+              }
+              if (fedLoadsByRecord.has(root) && !visitedRecords.has(root)) {
+                const upstreamRef = refs.get(keypathToRefPath(root));
+                const liveCommit = upstreamRef?.type === 'value'
+                  ? (upstreamRef.value.versions.get(root) ?? upstreamRef.value.hash)
+                  : undefined;
+                if (liveCommit !== undefined && !sameHash(liveCommit, feedHash)) {
+                  // Upstream composite moved past the commit recorded in this
+                  // record's feed slot: check if any transitive root overlaps `checked.merged`.
+                  const upSeen = new Set<string>();
+                  const upQueue = [root];
+                  while (upQueue.length > 0 && !feedConflict) {
+                    const upRec = upQueue.shift()!;
+                    if (upSeen.has(upRec)) continue;
+                    upSeen.add(upRec);
+                    const upRef = refs.get(keypathToRefPath(upRec));
+                    if (!upRef || upRef.type !== 'value') continue;
+                    for (const upSrc of fedLoadsByRecord.get(upRec) ?? []) {
+                      const upFeed = decodeFeedSlot(upRef.value.versions.get(loadFeedSlot(upSrc)));
+                      for (const upRoot of upFeed.keys()) {
+                        if (checked.merged.has(upRoot)) {
+                          feedConflict = true;
+                          break;
+                        }
+                        if (fedLoadsByRecord.has(upRoot) && !upSeen.has(upRoot)) upQueue.push(upRoot);
+                      }
+                      if (feedConflict) break;
+                    }
+                  }
+                  if (feedConflict) break;
+                } else {
+                  recordQueue.push(root);
+                }
+              }
+            }
+            if (feedConflict) break;
+          }
+        }
+        if (feedConflict) {
+          skipped++;
+          continue;
+        }
         const merged = checked.merged;
         versions.set(task.output, merged);
         writes.push({ name, output: task.output, hash: cached.outputHash, merged });
       }
     }
   } catch (err) {
-    return { tasks: [], left: graph.tasks.length, stopped: messageOf(err) };
+    return { tasks: [], left: regularTaskCount, stopped: messageOf(err) };
   }
 
   // The writes go in the levels' order, a batch of OBJECT_CONCURRENCY at a
@@ -1100,9 +1371,10 @@ export async function restoreCachedOutputs(
   // The first batch goes whatever the bound, so a keep whose time ran out as
   // it decided writes the outputs it decided first
   const written = new Set<string>();
+  const undecidedRegular = undecided.filter((name) => byName.get(name)?.load.type === 'none').length;
   const outcome = (why: string | null): OutputsKept => ({
     tasks: writes.filter(({ name }) => written.has(name)).map(({ name }) => name),
-    left: undecided.length + skipped + writes.length - written.size,
+    left: undecidedRegular + skipped + writes.length - written.size,
     stopped: why,
   });
   for (let at = 0; at < writes.length; at += OBJECT_CONCURRENCY) {

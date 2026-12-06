@@ -197,7 +197,7 @@ export function refStoreTests(setup: BackendSetup): void {
         graph: none, graphHash: none, tasks: new Map(), executed: 0n, cached: 0n, failed: 0n, skipped: 0n, status: 'running',
         completedAt: none, error: none, versionVectors: new Map(), inputSnapshot: new Map(), taskOutputPaths: [], reexecuted: 0n,
         events: [variant('task_started', { seq: 1n, timestamp: AT, task: 'etl' })], eventSeq: 1n,
-        alignBarrier: new Map(), pinnedOutputs: new Map(), alignStalls: 0n,
+        alignBarrier: new Map(), pinnedOutputs: new Map(), alignStalls: 0n, loadFeeds: new Map(),
       });
       assert.equal((await states.getEventsSince(repo, 'ws', runId, 0)).length, 1);
 

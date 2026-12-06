@@ -251,7 +251,7 @@ describe('deploy route', () => {
       filter: none, graph: none, graphHash: none, tasks: new Map(), executed: 0n, cached: 0n, failed: 0n, skipped: 0n, status: 'cancelled',
       completedAt: some(new Date(Date.now() + 1_000)), error: none, versionVectors: new Map(), inputSnapshot: new Map(), taskOutputPaths: [],
       reexecuted: 0n, events: [], eventSeq: 0n,
-      alignBarrier: new Map(), pinnedOutputs: new Map(), alignStalls: 0n,
+      alignBarrier: new Map(), pinnedOutputs: new Map(), alignStalls: 0n, loadFeeds: new Map(),
     });
 
     const response = await app.request(`/api/repos/r/workspaces/${WS}/deploy`, {

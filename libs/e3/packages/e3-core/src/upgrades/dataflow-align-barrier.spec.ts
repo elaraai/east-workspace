@@ -14,12 +14,13 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { encodeBeast2For, equalFor, isTypeValueEqual, none, printFor, some, toEastTypeValue, type ValueTypeOf } from '@elaraai/east';
+import { decodeBeast2For, encodeBeast2For, equalFor, none, printFor, some, type ValueTypeOf } from '@elaraai/east';
 import { DataflowExecutionStateType, dataflowForce, decodeDataflowExecutionState, type DataflowExecutionState } from '@elaraai/e3-types';
 import { InMemoryStorage } from '../storage/in-memory/InMemoryStorage.js';
 import { uuidv7 } from '../uuid.js';
 import { DataflowStateWithForceTasksType } from './dataflow-force-tasks.js';
 import { DataflowStateWithAlignBarrierType, dataflowAlignBarrier } from './dataflow-align-barrier.js';
+import { dataflowGraphLoads } from './dataflow-graph-loads.js';
 
 /** A stored run in the form the step reads. */
 type Earlier = ValueTypeOf<typeof DataflowStateWithForceTasksType>;
@@ -57,19 +58,18 @@ function earlierRun(workspace: string, status: string): Earlier {
 function carriedOf(earlier: Earlier): DataflowExecutionState {
   return {
     ...earlier,
+    graph: earlier.graph.type === 'some'
+      ? some({ tasks: earlier.graph.value.tasks.map((t) => ({ ...t, load: none })) })
+      : none,
     alignBarrier: new Map(),
     pinnedOutputs: new Map(),
     alignStalls: 0n,
+    loadFeeds: new Map(),
   };
 }
 
 describe('dataflow-align-barrier', () => {
-  it('writes this release\'s form', () => {
-    assert.ok(isTypeValueEqual(toEastTypeValue(DataflowStateWithAlignBarrierType), toEastTypeValue(DataflowExecutionStateType)),
-      'the execution state\'s type changed: its form is the next upgrade\'s to carry, from this one\'s frozen form');
-  });
-
-  it('carries runs the release before it stored into this release\'s form and leaves current and corrupt runs untouched', async () => {
+  it('carries runs the release before it stored into align-barrier form, and the next step carries them into this release\'s form', async () => {
     const storage = new InMemoryStorage();
     const store = storage.runStates('repo');
     const encodeEarlier = encodeBeast2For(DataflowStateWithForceTasksType);
@@ -101,6 +101,16 @@ describe('dataflow-align-barrier', () => {
     await assert.rejects(store.read('repo', 'running', running.id), /written by e3 1\.0\.122/, 'before the upgrade, the earlier run does not read');
 
     assert.equal(await dataflowAlignBarrier.apply(storage, 'repo', null, Date.now() + 60_000), null, 'a part with time to spare does the step whole');
+
+    const sameAlign = equalFor(DataflowStateWithAlignBarrierType);
+    for (const earlier of [running, completed]) {
+      const afterAlign = await stored(earlier.workspace);
+      assert.ok(sameAlign(decodeBeast2For(DataflowStateWithAlignBarrierType)(afterAlign.bytes), {
+        ...earlier, alignBarrier: new Map(), pinnedOutputs: new Map(), alignStalls: 0n,
+      }), 'stored in align-barrier\'s form');
+    }
+
+    assert.equal(await dataflowGraphLoads.apply(storage, 'repo', null, Date.now() + 60_000), null, 'the next step, whole');
 
     const same = equalFor(DataflowExecutionStateType);
     const print = printFor(DataflowExecutionStateType);

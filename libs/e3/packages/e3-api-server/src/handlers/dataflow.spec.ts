@@ -34,7 +34,7 @@ function runState(id: string, status: 'running' | 'completed' | 'failed' | 'canc
     graph: none, graphHash: none, tasks: new Map(), executed: 0n, cached: 0n, failed: 0n, skipped: 0n, status,
     completedAt: none, error: none, versionVectors: new Map(), inputSnapshot: new Map(), taskOutputPaths: [], reexecuted: 0n,
     events: [], eventSeq: 0n,
-    alignBarrier: new Map(), pinnedOutputs: new Map(), alignStalls: 0n,
+    alignBarrier: new Map(), pinnedOutputs: new Map(), alignStalls: 0n, loadFeeds: new Map(),
   };
 }
 
@@ -116,7 +116,7 @@ describe('dataflow routes', () => {
           graph: none, graphHash: none, tasks: new Map(), executed: 0n, cached: 0n, failed: 0n, skipped: 0n, status: 'running',
           completedAt: none, error: none, versionVectors: new Map(), inputSnapshot: new Map(), taskOutputPaths: [], reexecuted: 0n,
           events: [], eventSeq: 0n,
-          alignBarrier: new Map(), pinnedOutputs: new Map(), alignStalls: 0n,
+          alignBarrier: new Map(), pinnedOutputs: new Map(), alignStalls: 0n, loadFeeds: new Map(),
         });
         return { id: 'run-1', repo, workspace };
       },

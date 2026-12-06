@@ -44,6 +44,7 @@ function makeState(overrides: Partial<DataflowExecutionState> = {}): DataflowExe
     alignBarrier: new Map(),
     pinnedOutputs: new Map(),
     alignStalls: 0n,
+    loadFeeds: new Map(),
     ...overrides,
   };
 }

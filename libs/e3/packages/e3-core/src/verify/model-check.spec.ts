@@ -10,6 +10,7 @@ import {
   assertModelHolds,
   canonicalStateKey,
   compositeRecordCommitGcModel,
+  fedLoadDataflowModel,
   fnv1a128Hex,
   formatModelViolation,
   lockHierarchyModel,
@@ -388,6 +389,32 @@ describe('Layer 1: exhaustive BFS safety & Tarjan SCC weak-fairness model checke
       assert.equal(res.violation?.kind, 'invariant');
       if (res.violation?.kind === 'invariant') {
         assert.equal(res.violation.property, 'summary-merged-consistency');
+      }
+    });
+
+    it('proves fed-load diamond convergence (including content-identical no-op) and forward-only alignBarrier liveness under continuous edits', () => {
+      const bounded = assertModelHolds(fedLoadDataflowModel({ maxUserEdits: 2 }));
+      assert.ok(bounded.exploredStates > 50, `expected rich fed-load bounded state space, got ${bounded.exploredStates}`);
+
+      const continuous = assertModelHolds(fedLoadDataflowModel({ continuousEdits: true }));
+      assert.ok(continuous.exploredStates > 100, `expected rich continuous fed-load state space, got ${continuous.exploredStates}`);
+    });
+
+    it('catches diamond deadlock when content-identical no-op omits loadFeeds advance (negative control)', () => {
+      const res = modelCheck(fedLoadDataflowModel({ maxUserEdits: 1, skipNoopFeedAdvanceBug: true }));
+      assert.equal(res.ok, false);
+      assert.equal(res.violation?.kind, 'liveness_deadlock');
+      if (res.violation?.kind === 'liveness_deadlock') {
+        assert.equal(res.violation.property, 'fed-diamond-converges-to-latest-feed');
+      }
+    });
+
+    it('catches backwards fed load under alignBarrier (negative control)', () => {
+      const res = modelCheck(fedLoadDataflowModel({ continuousEdits: true, runLoadBackwardsBug: true }));
+      assert.equal(res.ok, false);
+      assert.equal(res.violation?.kind, 'invariant');
+      if (res.violation?.kind === 'invariant') {
+        assert.equal(res.violation.property, 'never-load-backwards');
       }
     });
   });

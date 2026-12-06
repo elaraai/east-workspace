@@ -809,4 +809,210 @@ describe('Layer 2: Deterministic Simulation Testing (SimulatedCluster)', () => {
       assert.equal(report.kind, 'composite');
     }
   });
+
+  it('Step Functions Amnesia Mode (PR 4): fed composite record loads + diamond reconcile + concurrent own mutations + mid-run feed edits + retention GC', async () => {
+    const OrderRowType = StructType({
+      status: StringType,
+      amount: IntegerType,
+      start: OptionType(DateTimeType),
+      end: OptionType(DateTimeType),
+    });
+    const FeedRowType = StructType({ id: StringType, amount: IntegerType });
+    const FeedArrayType = ArrayType(FeedRowType);
+    const DAY_0 = new Date('2026-07-01T00:00:00.000Z');
+    const DAY_0_END = new Date('2026-07-01T08:00:00.000Z');
+
+    for (const seed of [401, 402]) {
+      const cluster = new SimulatedCluster({ seed });
+      await cluster.init();
+
+      const erpScale = e3.input('erp_scale', IntegerType, variant('value', 10n));
+      const extractErp = e3.task(
+        'extract_erp',
+        [erpScale],
+        East.function([IntegerType], FeedArrayType, (_$, scale) => [
+          { id: 'e-1', amount: scale.multiply(2n) },
+          { id: 'e-2', amount: scale.multiply(3n) },
+        ]),
+        { runner: { runtime: 'east-node', platforms: [] } },
+      );
+
+      const orders = e3.recordComposite('orders', OrderRowType, {
+        sources: (source) => ({
+          erp: source.loadDiff(StringType, extractErp, ($, rows, emit) => {
+            $.for(rows, ($, row) => {
+              $(emit(row.id, { status: 'open', amount: row.amount, start: some(DAY_0), end: some(DAY_0_END) }));
+            });
+          }, { runner: { runtime: 'east-node', platforms: [] } }),
+          own: source.mutations(StringType),
+        }),
+        initial: {
+          own: new Map([['o-0', { status: 'draft', amount: 5n, start: some(DAY_0), end: some(DAY_0_END) }]]),
+        },
+        indexes: (index) => ({
+          by_status: index.on(['status']),
+          totals: index.totals({ on: ['status'], from: 'start', to: 'end', tile: 'day' }),
+        }),
+        mutations: (mutation) => ({
+          patch: mutation.patch(),
+        }),
+      });
+
+      const reconcile = e3.task(
+        'reconcile',
+        [orders, erpScale],
+        East.function([orders.type, IntegerType], IntegerType, ($, rows, scale) => {
+          const sum = $.let(0n);
+          $.for(rows, ($, row) => { $.assign(sum, sum.add(row.amount)); });
+          return sum.add(scale);
+        }),
+        { runner: { runtime: 'east-node', platforms: [] } },
+      );
+
+      const pkg = e3.package(`fed_sfn_${seed}`, '1.0.0', reconcile, orders);
+      const api = cluster.createInstance();
+      await deployPkg(cluster, 'main', pkg, api.runner);
+
+      const KeyType = orders.type.key;
+      const keyCmp = compareFor(KeyType);
+      const encodePatch = encodeBeast2For(PatchType(orders.type));
+
+      let injectedEdit = false;
+      let injectedOwn = false;
+      cluster.storage.setPolicy({
+        seed,
+        ambiguousStateWriteRate: 0.15,
+        enforceDynamoDbLimit: true,
+      });
+
+      const runRes = await cluster.runStepFunctionDataflow({
+        workspace: 'main',
+        maxSteps: 80,
+        betweenSteps: async (step) => {
+          if (step === 2 && !injectedOwn) {
+            injectedOwn = true;
+            const patch = variant('patch', new SortedMap([[
+              variant('own', 'o-mid'),
+              variant('insert', { status: 'open', amount: 7n, start: some(DAY_0), end: some(DAY_0_END) }),
+            ]], keyCmp));
+            const mut = await recordMutate(
+              api.storage,
+              api.runner,
+              cluster.repo,
+              'main',
+              'orders',
+              'patch',
+              [encodePatch(patch as never)],
+              { actor: 'dst:own-mid' },
+            );
+            assert.equal(mut.kind, 'committed');
+          }
+          if (step === 3 && !injectedEdit) {
+            injectedEdit = true;
+            await workspaceSetDataset(
+              cluster.rawStorage,
+              cluster.repo,
+              'main',
+              [variant('field', 'inputs'), variant('field', 'erp_scale')],
+              20n,
+              IntegerType,
+            );
+            await cluster.runGc({ retention: { windowMs: 60_000 } });
+          }
+        },
+      });
+
+      assert.equal(runRes.finalized.success, true, `seed ${seed}: SFN fed-load run failed`);
+      assert.ok(runRes.maxSfnStateBytes < 256 * 1024, `SFN state exceeded 256 KiB: ${runRes.maxSfnStateBytes}`);
+
+      // Final erp_scale = 20 -> erp rows = 40 + 60 = 100; own rows = 5 + 7 = 12 -> orders sum = 112; reconcile = 112 + 20 = 132
+      const finalReconcile = await workspaceGetDataset(
+        cluster.rawStorage,
+        cluster.repo,
+        'main',
+        [variant('field', 'tasks'), variant('field', 'reconcile'), variant('field', 'output')],
+      );
+      assert.equal(finalReconcile, 132n, `seed ${seed}: expected exact consistent diamond output 132n`);
+
+      cluster.clock.advance(65_000);
+      await cluster.runGc({ retention: { windowMs: 60_000 } });
+      await assertReferentialIntegrity(cluster.storage, cluster.repo);
+
+      const report = await verifyRecord(cluster.rawStorage, cluster.repo, 'main', 'orders', { tier: 'equivalence' });
+      assert.equal(report.ok, true, `seed ${seed}: Tier 3 verifyRecord failed: ${JSON.stringify(report.issues)}`);
+    }
+  });
+
+  it('Step Functions Amnesia Mode (PR 4): continuous mid-run feed edits engage forward-only alignBarrier and converge with retention GC', async () => {
+    const OrderRowType = StructType({ amount: IntegerType });
+    const cluster = new SimulatedCluster({ seed: 409 });
+    await cluster.init();
+
+    const feed = e3.input('feed', IntegerType, variant('value', 1n));
+    const orders = e3.recordComposite('orders_bar', OrderRowType, {
+      sources: (source) => ({
+        erp: source.loadDiff(StringType, feed, ($, n, emit) => {
+          $(emit('k-1', { amount: n.multiply(10n) }));
+        }, { runner: { runtime: 'east-node', platforms: [] } }),
+        own: source.mutations(StringType),
+      }),
+      initial: { own: new Map([['o-0', { amount: 1n }]]) },
+      mutations: (m) => ({ patch: m.patch() }),
+    });
+    const reconcile = e3.task(
+      'reconcile_bar',
+      [orders, feed],
+      East.function([orders.type, IntegerType], IntegerType, ($, rows, n) => {
+        const sum = $.let(0n);
+        $.for(rows, ($, row) => { $.assign(sum, sum.add(row.amount)); });
+        return sum.add(n);
+      }),
+      { runner: { runtime: 'east-node', platforms: [] } },
+    );
+
+    const pkg = e3.package('fed_sfn_barrier', '1.0.0', reconcile, orders);
+    const api = cluster.createInstance();
+    await deployPkg(cluster, 'main', pkg, api.runner);
+
+    // Edit `feed` repeatedly on consecutive steps so alignStalls crosses threshold
+    // and engages forward-only alignBarrier across stateless SFN reloads!
+    let editVal = 1n;
+    const runRes = await cluster.runStepFunctionDataflow({
+      workspace: 'main',
+      maxSteps: 100,
+      betweenSteps: async (step) => {
+        if (step >= 2 && step <= 6) {
+          editVal += 1n;
+          await workspaceSetDataset(
+            cluster.rawStorage,
+            cluster.repo,
+            'main',
+            [variant('field', 'inputs'), variant('field', 'feed')],
+            editVal,
+            IntegerType,
+          );
+          await cluster.runGc({ retention: { windowMs: 60_000 } });
+        }
+      },
+    });
+
+    assert.equal(runRes.finalized.success, true, 'SFN barrier run must converge cleanly');
+    assert.ok(runRes.alignBarrierEngagements >= 1, `expected forward-only alignBarrier to engage at least once, got ${runRes.alignBarrierEngagements}`);
+    assert.ok(runRes.maxSfnStateBytes < 256 * 1024);
+
+    // Final feed = 6n -> orders = 60 + 1 = 61 -> reconcile = 61 + 6 = 67
+    const out = await workspaceGetDataset(
+      cluster.rawStorage,
+      cluster.repo,
+      'main',
+      [variant('field', 'tasks'), variant('field', 'reconcile_bar'), variant('field', 'output')],
+    );
+    assert.equal(out, editVal * 10n + 1n + editVal);
+
+    cluster.clock.advance(65_000);
+    await cluster.runGc({ retention: { windowMs: 60_000 } });
+    await assertReferentialIntegrity(cluster.storage, cluster.repo);
+    const report = await verifyRecord(cluster.rawStorage, cluster.repo, 'main', 'orders_bar', { tier: 'equivalence' });
+    assert.equal(report.ok, true, `Tier 3 verifyRecord failed: ${JSON.stringify(report.issues)}`);
+  });
 });

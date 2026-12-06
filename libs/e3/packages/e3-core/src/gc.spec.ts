@@ -1276,6 +1276,7 @@ describe('gc', () => {
         alignBarrier: new Map(),
         pinnedOutputs: new Map(),
         alignStalls: 0n,
+        loadFeeds: new Map(),
       };
       // Superseded older crashed 'running' run holding an old barrier hash
       await store.create({

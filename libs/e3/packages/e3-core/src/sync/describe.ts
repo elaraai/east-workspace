@@ -28,7 +28,7 @@ import { checkVersionConsistency, inputVersionVector, keypathToRefPath } from '.
 import { SyncSelectionError, WorkspaceLockError, checkHash, checkName, lockStateToHolderInfo } from '../errors.js';
 import { packageObjectRead } from '../packages.js';
 import { withRunningWork } from '../running-work.js';
-import type { StorageBackend } from '../storage/interfaces.js';
+import type { LockHandle, StorageBackend } from '../storage/interfaces.js';
 import { readStateOrThrow } from '../workspaces.js';
 import { selectionCut } from './selection.js';
 
@@ -45,6 +45,10 @@ export interface SyncDescribeOptions {
    * consulted only as such an input.
    */
   readonly values?: ReadonlyMap<string, string>;
+  /** Externally-held shared workspace lock (L2) to reuse without re-acquiring. */
+  readonly lock?: LockHandle;
+  /** Externally-held shared `TASKS_LOCK` (L1) acquired ahead of `lock`. */
+  readonly tasksLock?: LockHandle;
 }
 
 /**
@@ -82,10 +86,15 @@ export async function syncDescribe(
   options: SyncDescribeOptions = {},
 ): Promise<SyncDescription> {
   checkName('workspace', ws);
+  if (options.lock !== undefined && options.tasksLock === undefined) {
+    throw new Error('syncDescribe: options.lock requires options.tasksLock to preserve L1-before-L2 lock order');
+  }
   for (const hash of options.values?.values() ?? []) checkHash('object hash', hash);
-  return withRunningWork(storage, repo, async () => {
-    const lock = await storage.locks.acquire(repo, ws, variant('export', null), { mode: 'shared' });
-    if (lock === null) {
+  const describeLocked = async (): Promise<SyncDescription> => {
+    const ownLock = options.lock === undefined
+      ? await storage.locks.acquire(repo, ws, variant('export', null), { mode: 'shared' })
+      : null;
+    if (options.lock === undefined && ownLock === null) {
       const state = await storage.locks.getState(repo, ws);
       throw new WorkspaceLockError(ws, state ? lockStateToHolderInfo(state) : undefined);
     }
@@ -99,7 +108,9 @@ export async function syncDescribe(
       // input's is its own entry: its ref's, which for a record names its head
       // commit, or its value's hash. A task's output's is its ref's, or, for a
       // value given that its ref does not hold, its task's inputs' merged.
-      const producers = new Map(graph.tasks.map((task) => [task.output, task]));
+      // Exclude fed load nodes from `producers` so composite records stay root
+      // inputs (keeping their commit VV rather than colliding with load feeds).
+      const producers = new Map(graph.tasks.filter((task) => task.load.type === 'none').map((task) => [task.output, task]));
       const vectors = new Map<string, Promise<VersionVector>>();
       const vectorOf = (keypath: string): Promise<VersionVector> => {
         let vector = vectors.get(keypath);
@@ -174,9 +185,12 @@ export async function syncDescribe(
         executions: [],
       };
     } finally {
-      await lock.release();
+      await ownLock?.release();
     }
-  });
+  };
+  return options.tasksLock !== undefined
+    ? describeLocked()
+    : withRunningWork(storage, repo, describeLocked);
 }
 
 /**

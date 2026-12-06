@@ -14,8 +14,10 @@
 
 import {
   IntegerType,
+  StringType,
   decodeBeast2For,
   encodeBeast2For,
+  equalFor,
   lessFor,
   some,
   variant,
@@ -60,6 +62,8 @@ import {
   waitingTasks,
 } from '../dataflow/steps.js';
 import { findAffectedTasks } from '../dataflow.js';
+import { inputVersionVector, mergeVersionVectors } from '../dataset-refs.js';
+import { recordAdvanceLoadFeed, recordLoad } from '../record-load.js';
 import type {
   DataflowExecutionState,
   FinalizeResult,
@@ -70,7 +74,8 @@ import { SplitTask, isSplitTask, type ThrownUnit } from '../execution/engine.js'
 import { toTaskResult } from '../execution/attempt.js';
 import type { ExecutionResult } from '../execution/cache.js';
 import type { TaskResult } from '../execution/interfaces.js';
-import { inputsHash } from '../executions.js';
+import { inputsHash, resolveLoadExecutionById } from '../executions.js';
+import { workspaceFindLoadTask } from '../tasks.js';
 import { repoGc, repoGcStep, type GcOptions, type GcResult, type GcStep, type GcStepOptions } from '../gc.js';
 import { TASKS_LOCK } from '../running-work.js';
 import { InMemoryStorage } from '../storage/in-memory/InMemoryStorage.js';
@@ -377,7 +382,21 @@ export class SimulatedCluster {
         const detected = await withRetry(() => stepDetectInputChanges(stepStorage, state));
         if (detected.changes.length > 0) {
           const graph = state.graph.type === 'some' ? state.graph.value : null;
-          const affected = graph === null ? [] : findAffectedTasks(graph, detected.changes);
+          const affectedDirect = graph === null ? [] : findAffectedTasks(graph, detected.changes);
+          const affectedLoadTargets = graph === null
+            ? []
+            : affectedDirect
+                .map((name) => graph.tasks.find((t) => t.name === name))
+                .filter((t) => t !== undefined && t.load.type === 'some')
+                .map((t) => ({ path: t!.output }));
+          const affectedExpanded = graph === null || affectedLoadTargets.length === 0
+            ? affectedDirect
+            : [...new Set([...affectedDirect, ...findAffectedTasks(graph, affectedLoadTargets)])];
+          const affected = graph === null
+            ? []
+            : affectedExpanded.filter(
+                (name) => graph.tasks.find((t) => t.name === name)?.load.type === 'none',
+              );
           const hadUnconverged = affected.some((name) => {
             const st = state.tasks.get(name)?.status;
             return st !== 'completed' && st !== 'failed' && st !== 'skipped' && st !== 'waiting';
@@ -440,6 +459,7 @@ export class SimulatedCluster {
           const outputVersions = new Map<string, string>();
           if (candidate.graph.type === 'some') {
             for (const task of candidate.graph.value.tasks) {
+              if (task.load.type === 'some') continue;
               const ts = candidate.tasks.get(task.name);
               if (ts && ts.outputHash.type === 'some') {
                 outputVersions.set(task.output, ts.outputHash.value);
@@ -473,6 +493,13 @@ export class SimulatedCluster {
 
         const ready = stepGetReady(state);
         if (ready.length === 0) {
+          if (state.alignBarrier.size > 0 || state.pinnedOutputs.size > 0) {
+            const cleared = await withRetry(() => stepFlushAndClearAlignBarrier(stepStorage, state));
+            if (cleared) {
+              await persistState(stepStorage, 'clear-barrier-idle', state);
+              continue;
+            }
+          }
           // Check if only deferred tasks remain while no task is running — engage barrier / un-defer
           const deferred = [...state.tasks.values()].filter((t) => t.status === 'deferred').map((t) => t.name);
           if (deferred.length > 0) {
@@ -483,6 +510,11 @@ export class SimulatedCluster {
               if (ts?.status === 'deferred') ts.status = 'pending';
             }
             await persistState(stepStorage, 'undefer-barrier', state);
+            continue;
+          }
+          if (state.alignBarrier.size > 0 || state.pinnedOutputs.size > 0) {
+            await withRetry(() => stepFlushAndClearAlignBarrier(stepStorage, state, { force: true }));
+            await persistState(stepStorage, 'force-clear-barrier-idle', state);
             continue;
           }
           throw new Error(`Step Functions Amnesia stalled: no ready tasks and run not complete at step ${currentStepIndex}`);
@@ -556,6 +588,7 @@ export class SimulatedCluster {
         }
         if (prep.kind === 'waiting') {
           stepTasksWaiting(state, prep.task, prep.unassigned);
+          await withRetry(() => stepFlushAndClearAlignBarrier(stepStorage, state));
           await persistState(stepStorage, 'waiting', state);
           continue;
         }
@@ -571,6 +604,185 @@ export class SimulatedCluster {
         }
 
         const launchVV = new Map(prep.launchVV);
+
+        // Fed composite record load node: dispatch through `recordLoad`
+        // (or lightweight `$load.<src>.feed` advance on content-identical cache hit).
+        if (graphTask?.load.type === 'some') {
+          const loadSpec = graphTask.load.value;
+          const deliveryHash = prep.inputHashes[0]!;
+          if (prep.cached !== null) {
+            let served = { inputsHash: inputsHash(prep.inputHashes), executionId: prep.cached.executionId };
+            let resolvedTaskHash: string | null = null;
+            if (prep.cached.executionId !== '') {
+              const loadTask = await withRetry(() => workspaceFindLoadTask(stepStorage, this.repo, options.workspace, chosen));
+              if (loadTask !== null) {
+                const found = await withRetry(() => resolveLoadExecutionById(stepStorage, this.repo, loadTask.allTaskHashes, prep.cached!.executionId));
+                if (found !== null) {
+                  served = { inputsHash: found.inputsHash, executionId: found.executionId };
+                  resolvedTaskHash = found.taskHash;
+                }
+              }
+            }
+            const advanced = await withRetry(() => recordAdvanceLoadFeed(
+              stepStorage,
+              this.repo,
+              options.workspace,
+              loadSpec.record,
+              loadSpec.source,
+              deliveryHash,
+              launchVV,
+              { lock: wsSharedLock ?? undefined, tasksLock },
+            ));
+            const commitStorage = this.storage.createIsolatedView();
+            state = await reload(commitStorage);
+            if (!advanced) {
+              (state.tasks.get(chosen) as Mutable<TaskState>).status = 'pending';
+              await persistState(commitStorage, 'load-cache-retry', state);
+              continue;
+            }
+            stepTaskCompleted(state, chosen, prep.cached.outputHash, true, 0, served, undefined, launchVV, undefined, undefined);
+            if (resolvedTaskHash !== null) {
+              const prevRec = taskExecutions.get(chosen);
+              taskExecutions.set(chosen, {
+                ...served,
+                taskHash: resolvedTaskHash,
+                cached: true,
+                outputVersions: launchVV,
+                executionCount: (prevRec?.executionCount ?? 0n) + 1n,
+              });
+            }
+            await withRetry(() => stepFlushAndClearAlignBarrier(commitStorage, state));
+            await persistState(commitStorage, 'post-load-cached', state);
+            continue;
+          }
+
+          const runner = new InProcessUnitRunner({
+            repo: this.repo,
+            sessionId: `sfn-step-${currentStepIndex}`,
+            aliveSessions: this.aliveSessions,
+            now: () => this.clock.now(),
+            nextId: () => this.nextId(),
+            ...(this.platforms !== undefined && { platforms: this.platforms }),
+          });
+          let loadOutcome;
+          try {
+            loadOutcome = await withRetry(() => recordLoad(
+              stepStorage,
+              runner,
+              this.repo,
+              options.workspace,
+              loadSpec.record,
+              loadSpec.source,
+              deliveryHash,
+              {
+                actor: `dataflow:${executionId}`,
+                feedVV: launchVV,
+                taskName: chosen,
+                lock: wsSharedLock ?? undefined,
+                tasksLock,
+                wake: false,
+              },
+            ));
+          } finally {
+            runner.kill();
+          }
+
+          const commitStorage = this.storage.createIsolatedView();
+          state = await reload(commitStorage);
+          const sameHash = equalFor(StringType);
+
+          if (loadOutcome.kind === 'handed_back') {
+            stepYield(state);
+            await persistState(commitStorage, 'load-handed-back', state);
+            continue;
+          }
+          if (loadOutcome.kind === 'committed' || loadOutcome.kind === 'noop') {
+            const loadCommitHash = loadOutcome.kind === 'committed' ? loadOutcome.commitHash : undefined;
+            const loadParentCommitHash = loadOutcome.kind === 'committed' ? loadOutcome.parentCommitHash : undefined;
+            const latestChanges = await withRetry(() => stepDetectInputChanges(commitStorage, state));
+            if (latestChanges.changes.length > 0) {
+              const inv = stepInvalidateTasks(state, latestChanges.changes);
+              (state as Mutable<DataflowExecutionState>).reexecuted = state.reexecuted + BigInt(inv.invalidated.length);
+            }
+            if (stepTaskResultStale(state, chosen, launchVV)) {
+              if (!state.alignBarrier.has(prep.outputPath)) {
+                state.loadFeeds.set(chosen, mergeVersionVectors([launchVV]));
+                if (loadCommitHash !== undefined) {
+                  const prev = state.inputSnapshot.get(prep.outputPath);
+                  const canAdvance = prev === undefined
+                    || loadParentCommitHash === undefined
+                    || sameHash(prev, loadParentCommitHash);
+                  if (canAdvance && (prev === undefined || !sameHash(prev, loadCommitHash))) {
+                    state.inputSnapshot.set(prep.outputPath, loadCommitHash);
+                    state.versionVectors.set(prep.outputPath, inputVersionVector(prep.outputPath, loadCommitHash));
+                    const inv = stepInvalidateTasks(state, [{ path: prep.outputPath }]);
+                    (state as Mutable<DataflowExecutionState>).reexecuted = state.reexecuted + BigInt(inv.invalidated.length);
+                  }
+                }
+              }
+              (state.tasks.get(chosen) as Mutable<TaskState>).status = 'pending';
+              (state as Mutable<DataflowExecutionState>).reexecuted = state.reexecuted + 1n;
+              await persistState(commitStorage, 'load-stale-requeue', state);
+              continue;
+            }
+            const completed = { inputsHash: loadOutcome.inputsHash, executionId: loadOutcome.executionId };
+            stepTaskCompleted(
+              state,
+              chosen,
+              loadOutcome.stateHash,
+              loadOutcome.cached,
+              1,
+              completed,
+              loadOutcome.peakBytes,
+              launchVV,
+              loadCommitHash,
+              loadParentCommitHash,
+            );
+            await withRetry(() => stepFlushAndClearAlignBarrier(commitStorage, state));
+            const prevRec = taskExecutions.get(chosen);
+            taskExecutions.set(chosen, {
+              ...completed,
+              taskHash: loadOutcome.taskHash,
+              cached: loadOutcome.cached,
+              outputVersions: launchVV,
+              executionCount: (prevRec?.executionCount ?? 0n) + 1n,
+            });
+          } else {
+            const errMsg = loadOutcome.kind === 'failed'
+              ? loadOutcome.stderr
+              : loadOutcome.kind === 'invalid'
+                ? loadOutcome.message
+                : `CAS conflict after ${loadOutcome.attempts} attempts`;
+            const failedExec = (loadOutcome.kind === 'failed' || loadOutcome.kind === 'invalid')
+              && loadOutcome.inputsHash !== undefined
+              && loadOutcome.executionId !== undefined
+              ? { inputsHash: loadOutcome.inputsHash, executionId: loadOutcome.executionId }
+              : undefined;
+            const { result: failed } = stepTaskFailed(
+              state,
+              chosen,
+              errMsg,
+              loadOutcome.kind === 'failed' ? loadOutcome.exitCode : 1,
+              1,
+              failedExec,
+            );
+            if ((loadOutcome.kind === 'failed' || loadOutcome.kind === 'invalid') && failedExec !== undefined && loadOutcome.taskHash !== undefined) {
+              const prevRec = taskExecutions.get(chosen);
+              taskExecutions.set(chosen, {
+                ...failedExec,
+                taskHash: loadOutcome.taskHash,
+                cached: false,
+                outputVersions: launchVV,
+                executionCount: (prevRec?.executionCount ?? 0n) + 1n,
+              });
+            }
+            if (failed.toSkip.length > 0) {
+              stepTasksSkipped(state, failed.toSkip, chosen);
+            }
+          }
+          await persistState(commitStorage, 'post-load', state);
+          continue;
+        }
 
         // Execute either as a multi-step SplitTask across stateless reloads OR as a single unit!
         let taskResult: TaskResult;

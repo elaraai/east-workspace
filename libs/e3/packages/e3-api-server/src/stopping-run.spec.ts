@@ -38,7 +38,7 @@ function runState(id: string, status: 'running' | 'completed' | 'cancelled', com
     graph: none, graphHash: none, tasks: new Map(), executed: 0n, cached: 0n, failed: 0n, skipped: 0n, status,
     completedAt: completedAt === undefined ? none : some(completedAt), error: none, versionVectors: new Map(), inputSnapshot: new Map(),
     taskOutputPaths: [], reexecuted: 0n, events: [], eventSeq: 0n,
-    alignBarrier: new Map(), pinnedOutputs: new Map(), alignStalls: 0n,
+    alignBarrier: new Map(), pinnedOutputs: new Map(), alignStalls: 0n, loadFeeds: new Map(),
   };
 }
 

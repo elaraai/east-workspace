@@ -52,6 +52,7 @@ import {
   isCollectionRoot,
   manifestByteSize,
   manifestElementCount,
+  pathToString,
   type CollectionManifest,
   type IntakeFile,
   type TreePath,
@@ -540,8 +541,8 @@ export async function pointAt(
   // The self entry is what makes change detection exact: the ref's version
   // vector names the value's hash, so a new delivery invalidates precisely
   // this input's consumers.
-  const selfKeypath = treePath.map(s => `.${s.value}`).join('');
-  await workspaceSetDatasetByHash(storage, repo, ws, treePath, adopted.hash, new Map([[selfKeypath, adopted.hash]]));
+  const selfKeypath = pathToString(treePath);
+  await workspaceSetDatasetByHash(storage, repo, ws, treePath, adopted.hash, new Map([[selfKeypath, adopted.hash], ['$userSet', '1']]));
   await wakeWorkspace(storage, repo, ws);
   return { ...adopted, ...await geometry(storage, repo, adopted.hash, leaf.type) };
 }

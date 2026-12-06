@@ -17,6 +17,7 @@
 import { type ValueTypeOf } from '@elaraai/east';
 import {
   TaskStateType,
+  DataflowLoadType,
   DataflowGraphTaskType,
   DataflowGraphType,
   ExecutionEventType,
@@ -29,6 +30,7 @@ import {
 // Re-export EastType schemas for serialization
 export {
   TaskStateType,
+  DataflowLoadType,
   DataflowGraphTaskType,
   DataflowGraphType,
   ExecutionEventType,
@@ -54,6 +56,11 @@ export type { DataflowExecutionStatus, TaskStatus } from '@elaraai/e3-types';
  * Task state information.
  */
 export type TaskState = ValueTypeOf<typeof TaskStateType>;
+
+/**
+ * Composite record source targeted by a synthetic load node.
+ */
+export type DataflowLoad = ValueTypeOf<typeof DataflowLoadType>;
 
 /**
  * Task in the dataflow graph.

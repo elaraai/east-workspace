@@ -9,7 +9,7 @@ import type { QueryOverrides } from './types.js';
 import {
     dataflowExecute, dataflowExecuteLaunch, dataflowGraph, dataflowExecutePoll, dataflowCancel, taskLogs, pollRequestOptions,
 } from '@elaraai/e3-api-client';
-import type { RequestOptions, DataflowOptions, DataflowPollOptions, ExecutionStateOptions, LogOptions, DataflowResult, DataflowStartResult, DataflowExecutionState } from '@elaraai/e3-api-client';
+import type { RequestOptions, DataflowOptions, DataflowPollOptions, ExecutionStateOptions, LogOptions, DataflowGraph, DataflowResult, DataflowStartResult, DataflowExecutionState } from '@elaraai/e3-api-client';
 
 /** Prints a poll's cursor for its query key, which react-query hashes as
  *  JSON, where a bigint does not go. */
@@ -29,7 +29,7 @@ export function useDataflowStart(url: string, repo: string, workspace: string | 
     });
 }
 
-export function useDataflowGraph(url: string, repo: string, workspace: string | null, requestOptions?: RequestOptions, queryOptions?: QueryOverrides) {
+export function useDataflowGraph(url: string, repo: string, workspace: string | null, requestOptions?: RequestOptions, queryOptions?: QueryOverrides): UseQueryResult<DataflowGraph, Error> {
     return useQuery({
         queryKey: ['dataflowGraph', url, repo, workspace],
         queryFn: () => dataflowGraph(url, repo, workspace!, requestOptions ?? { token: null }),

@@ -145,3 +145,45 @@ export function isUuidv7(uuid: string): boolean {
   const pattern = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
   return pattern.test(uuid);
 }
+
+/**
+ * Compute the lexicographically smallest valid UUIDv7 strictly greater than
+ * `uuid`, or `null` when `uuid` is not a valid UUIDv7 or is already the
+ * maximum possible UUIDv7 (`ffffffff-ffff-7fff-bfff-ffffffffffff`).
+ *
+ * Used for O(1) exact-id lookup via `executionListRuns(..., { before: nextUuidv7(id), limit: 1 })`.
+ *
+ * @internal
+ */
+export function nextUuidv7(uuid: string): string | null {
+  if (!isUuidv7(uuid)) return null;
+  const nibbles = uuid
+    .toLowerCase()
+    .replace(/-/g, '')
+    .split('')
+    .map((ch) => parseInt(ch, 16));
+  // 32 nibbles: [0..11] timestamp, [12] fixed '7' version, [13..15] rand_a,
+  // [16] variant in [8..b], [17..31] rand_b.
+  let carried = true;
+  for (let i = 31; i >= 0 && carried; i--) {
+    if (i === 12) continue; // version nibble stays 7
+    if (i === 16) {
+      if (nibbles[i]! < 0xb) {
+        nibbles[i] = nibbles[i]! + 1;
+        carried = false;
+      } else {
+        nibbles[i] = 0x8;
+      }
+      continue;
+    }
+    if (nibbles[i]! < 0xf) {
+      nibbles[i] = nibbles[i]! + 1;
+      carried = false;
+    } else {
+      nibbles[i] = 0;
+    }
+  }
+  if (carried) return null;
+  const hex = nibbles.map((n) => n.toString(16)).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}

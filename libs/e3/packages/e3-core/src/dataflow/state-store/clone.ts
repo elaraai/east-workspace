@@ -53,6 +53,11 @@ export function cloneExecutionState(state: DataflowExecutionState): DataflowExec
     pinnedOutputs.set(k, { hash: pinned.hash, versions: new Map(pinned.versions) });
   }
 
+  const loadFeeds = new Map<string, Map<string, string>>();
+  for (const [k, v] of state.loadFeeds) {
+    loadFeeds.set(k, new Map(v));
+  }
+
   return {
     ...state,
     startedAt: new Date(state.startedAt.getTime()),
@@ -64,5 +69,6 @@ export function cloneExecutionState(state: DataflowExecutionState): DataflowExec
     taskOutputPaths: [...state.taskOutputPaths],
     alignBarrier,
     pinnedOutputs,
+    loadFeeds,
   } as DataflowExecutionState;
 }

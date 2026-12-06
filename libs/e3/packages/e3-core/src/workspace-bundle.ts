@@ -196,6 +196,7 @@ async function headOf(storage: StorageBackend, repo: string, ws: string): Promis
   // found in the record's state, as the dataflow keys the task's executions.
   const current: { taskHash: string; inputsHash: string; output: string }[] = [];
   for (const task of (await dataflowGetGraph(storage, repo, ws)).tasks) {
+    if (task.load.type === 'some') continue;
     const output = valueHash(datasets.get(keypathToRefPath(task.output)));
     const declaredInputs = (await taskObjectRead(storage, repo, task.hash)).inputs;
     const inputs: string[] = [];

@@ -21,8 +21,9 @@
  * affected tasks.
  */
 
-import { variant, some, none, equalFor, StringType } from '@elaraai/east';
-import { E3_RELEASE, dataflowForce, pathToString, type StageUnit, type VersionVector, type Structure } from '@elaraai/e3-types';
+import { decodeBeast2For, variant, some, none, equalFor, StringType } from '@elaraai/east';
+import { E3_RELEASE, RecordCommitType, dataflowForce, pathToString, type StageUnit, type VersionVector, type Structure } from '@elaraai/e3-types';
+import { touchReachable } from '../gc-graph.js';
 import type { StorageBackend } from '../storage/interfaces.js';
 import type { UnitRequeue } from '../execution/interfaces.js';
 import { DataflowError, TaskNotFoundError } from '../errors.js';
@@ -51,6 +52,14 @@ import {
   snapshotInputVersions,
   detectInputChanges,
 } from '../dataset-refs.js';
+import {
+  decodeFeedSlot,
+  encodeFeedSlot,
+  loadExecutionSlot,
+  loadFeedSlot,
+  loadSourceSlot,
+  pendingSourcesOf,
+} from '../record-load.js';
 import type { DataflowGraph } from '../dataflow.js';
 import type {
   AlignBarrierEntry,
@@ -126,10 +135,14 @@ export async function stepInitialize(
   const graph = await dataflowGetGraph(storage, repo, workspace);
   checkDataflowStart(graph, options);
 
-  // Compute task output paths (datasets produced by tasks)
+  // Compute task output paths (datasets produced by regular tasks ONLY — Site #2:
+  // exclude fed load nodes so composite records remain root inputs).
   const taskOutputPathsSet = new Set<string>();
+  const loadTasks = graph.tasks.filter((task) => task.load.type === 'some');
   for (const task of graph.tasks) {
-    taskOutputPathsSet.add(task.output);
+    if (task.load.type === 'none') {
+      taskOutputPathsSet.add(task.output);
+    }
   }
   const taskOutputPaths = Array.from(taskOutputPathsSet);
 
@@ -145,6 +158,23 @@ export async function stepInitialize(
   const versionVectors = new Map<string, Map<string, string>>();
   for (const [keypath, hash] of inputSnapshotMap) {
     versionVectors.set(keypath, inputVersionVector(keypath, hash));
+  }
+
+  // Initialize effective per-(record, source) feed VVs from committed `$load.<source>.feed` slots.
+  const loadFeeds = new Map<string, Map<string, string>>();
+  if (loadTasks.length > 0) {
+    const recRefPaths = [...new Set(loadTasks.map((t) => keypathToRefPath(t.output)))];
+    const recRefs = await storage.datasets.readMany(repo, workspace, recRefPaths);
+    for (const loadTask of loadTasks) {
+      if (loadTask.load.type !== 'some') continue;
+      const ref = recRefs.get(keypathToRefPath(loadTask.output));
+      if (ref?.type === 'value') {
+        const feedVV = decodeFeedSlot(ref.value.versions.get(loadFeedSlot(loadTask.load.value.source)));
+        if (feedVV.size > 0) {
+          loadFeeds.set(loadTask.name, feedVV);
+        }
+      }
+    }
   }
 
   // Initialize task states
@@ -193,6 +223,7 @@ export async function stepInitialize(
     alignBarrier: new Map(),
     pinnedOutputs: new Map(),
     alignStalls: 0n,
+    loadFeeds,
   } as DataflowExecutionState;
 
   // Find initially ready tasks
@@ -358,7 +389,78 @@ export function stepTaskForced(state: DataflowExecutionState, taskName: string):
  * @param state - Current execution state
  * @returns Array of task names that are ready to execute
  */
+/**
+ * Check whether `candidate` is a transitive `dependsOn` ancestor of `nodeName`
+ * in `graph` (used to avoid false soft-ordering cycles on self-feeding records).
+ */
+function isDependsOnAncestor(
+  byName: ReadonlyMap<string, DataflowGraph['tasks'][0]>,
+  nodeName: string,
+  candidate: string,
+): boolean {
+  const visited = new Set<string>();
+  const stack = [...(byName.get(nodeName)?.dependsOn ?? [])];
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    if (cur === candidate) return true;
+    if (visited.has(cur)) continue;
+    visited.add(cur);
+    for (const dep of byName.get(cur)?.dependsOn ?? []) stack.push(dep);
+  }
+  return false;
+}
+
+/**
+ * Whether a task has a failed, skipped, or waiting dependency and therefore
+ * cannot run in the current wave.
+ */
+function hasUnmetTerminalDep(
+  state: DataflowExecutionState,
+  task: DataflowGraph['tasks'][0],
+): boolean {
+  return task.dependsOn.some((dep) => {
+    const depState = state.tasks.get(dep);
+    return depState !== undefined && (
+      depState.status === 'failed' ||
+      depState.status === 'skipped' ||
+      depState.status === 'waiting'
+    );
+  });
+}
+
+/** Whether a fed load node is held back by an active `alignBarrier` covering
+ *  its target composite record or any root input in its ancestor cone. */
+function isFedLoadHeldByBarrier(
+  state: DataflowExecutionState,
+  graph: DataflowGraph,
+  taskOutputPathsSet: ReadonlySet<string>,
+  loadTask: DataflowGraph['tasks'][0],
+): boolean {
+  if (state.alignBarrier.size === 0) return false;
+  if (state.alignBarrier.has(loadTask.output)) return true;
+  const roots = ancestorRootsOf(graph, taskOutputPathsSet, [loadTask.name]);
+  for (const r of roots) {
+    if (state.alignBarrier.has(r)) return true;
+  }
+  return false;
+}
+
+/** Pure check for whether fed load task `taskName` is currently held back by
+ *  an active `alignBarrier`. Used under the orchestrator mutex before launching
+ *  or serving a cached fed load to close the Phase-1-to-Phase-3 race. */
+export function stepIsFedLoadHeldByBarrier(
+  state: DataflowExecutionState,
+  taskName: string,
+): boolean {
+  if (state.alignBarrier.size === 0) return false;
+  const graph = getGraph(state);
+  const task = graph.tasks.find((t) => t.name === taskName);
+  if (!task || task.load.type !== 'some') return false;
+  return isFedLoadHeldByBarrier(state, graph, new Set(state.taskOutputPaths), task);
+}
+
 export function stepGetReady(state: DataflowExecutionState): string[] {
+  const graph = getGraph(state);
   const completedTasks = new Set<string>();
   for (const [name, taskState] of state.tasks) {
     if (taskState.status === 'completed') {
@@ -367,10 +469,43 @@ export function stepGetReady(state: DataflowExecutionState): string[] {
   }
 
   // Get ready tasks from graph
-  const graphReady = dataflowGetReadyTasks(getGraph(state), completedTasks);
+  const graphReady = dataflowGetReadyTasks(graph, completedTasks);
 
   // Restrict to the filter's dependency closure (null = no filter)
   const runSet = stepGetRunSet(state);
+
+  // Soft-ordering for active fed loads: while an in-scope fed load targeting
+  // `.records.<rec>` is still pending/ready/in_progress/deferred (and not
+  // blocked on an unmet terminal dep or held back by alignBarrier), hold back
+  // tasks (including downstream fed loads on chained composites) reading
+  // `.records.<rec>` so they launch once on the fresh record instead of racing.
+  // Once the load settles (completed, waiting, failed, or skipped) or
+  // `.records.<rec>` is pinned in alignBarrier, readers proceed immediately
+  // (preserving source isolation and barrier liveness).
+  const byName = new Map(graph.tasks.map((t) => [t.name, t]));
+  const taskOutputPathsSet = new Set(state.taskOutputPaths);
+  const loadHeldByBarrier = (loadTask: DataflowGraph['tasks'][0]): boolean =>
+    isFedLoadHeldByBarrier(state, graph, taskOutputPathsSet, loadTask);
+  const activeLoadsByRecord = new Map<string, string[]>();
+  for (const task of graph.tasks) {
+    if (task.load.type !== 'some') continue;
+    if (runSet !== null && !runSet.has(task.name)) continue;
+    if (loadHeldByBarrier(task)) continue;
+    const ts = state.tasks.get(task.name);
+    if (!ts) continue;
+    if (
+      ts.status !== 'pending' &&
+      ts.status !== 'ready' &&
+      ts.status !== 'in_progress' &&
+      ts.status !== 'deferred'
+    ) {
+      continue;
+    }
+    if (hasUnmetTerminalDep(state, task)) continue;
+    const list = activeLoadsByRecord.get(task.output) ?? [];
+    list.push(task.name);
+    activeLoadsByRecord.set(task.output, list);
+  }
 
   return graphReady.filter(taskName => {
     const taskState = state.tasks.get(taskName);
@@ -387,6 +522,23 @@ export function stepGetReady(state: DataflowExecutionState): string[] {
     // Apply task filter (target + its transitive dependencies)
     if (runSet !== null && !runSet.has(taskName)) {
       return false;
+    }
+
+    const task = byName.get(taskName);
+    if (task && task.load.type === 'some' && loadHeldByBarrier(task)) {
+      // Fed loads are forward-only: never run on a barred root or race a
+      // pinned composite record; they run forward once alignBarrier clears.
+      return false;
+    }
+    if (task && activeLoadsByRecord.size > 0) {
+      for (const inp of task.inputs) {
+        if (task.load.type === 'some' && inp === task.output) continue;
+        const activeLoads = activeLoadsByRecord.get(inp);
+        if (activeLoads === undefined) continue;
+        if (activeLoads.some((loadName) => loadName !== taskName && !isDependsOnAncestor(byName, loadName, taskName))) {
+          return false;
+        }
+      }
     }
 
     return true;
@@ -502,6 +654,39 @@ export async function stepDetectInputChanges(
     events.push(event);
   }
 
+  // Refresh `state.loadFeeds` from live record refs for any non-barred fed load
+  // nodes (covers post-barrier catch-up and external no-op/manual loads).
+  if (state.graph.type === 'some') {
+    const nonBarredLoads = state.graph.value.tasks.filter(
+      (t) => t.load.type === 'some' && !state.alignBarrier.has(t.output),
+    );
+    if (nonBarredLoads.length > 0) {
+      const recRefPaths = [...new Set(nonBarredLoads.map((t) => keypathToRefPath(t.output)))];
+      const recRefs = await storage.datasets.readMany(state.repo, state.workspace, recRefPaths);
+      let loadFeedChanged = false;
+      for (const loadTask of nonBarredLoads) {
+        if (loadTask.load.type !== 'some') continue;
+        const ref = recRefs.get(keypathToRefPath(loadTask.output));
+        const liveFeedVV = ref?.type === 'value'
+          ? decodeFeedSlot(ref.value.versions.get(loadFeedSlot(loadTask.load.value.source)))
+          : new Map<string, string>();
+        const prevFeedVV = state.loadFeeds.get(loadTask.name);
+        if (encodeFeedSlot(liveFeedVV) !== encodeFeedSlot(prevFeedVV ?? new Map())) {
+          if (liveFeedVV.size === 0) state.loadFeeds.delete(loadTask.name);
+          else state.loadFeeds.set(loadTask.name, liveFeedVV);
+          loadFeedChanged = true;
+        }
+      }
+      if (loadFeedChanged) {
+        for (const ts of state.tasks.values()) {
+          if (ts.status === 'deferred') {
+            (ts as Mutable<TaskState>).status = 'pending';
+          }
+        }
+      }
+    }
+  }
+
   return { changes, events };
 }
 
@@ -596,6 +781,19 @@ export function stepInvalidateTasks(
     }
   }
 
+  // Wake any `waiting` fed load node whose target composite record ref was
+  // seeded/changed mid-run (its target record is `task.output`, not in `inputs`).
+  const changedPaths = new Set(changes.map((c) => c.path));
+  for (const task of graph.tasks) {
+    if (task.load.type !== 'some') continue;
+    if (!changedPaths.has(task.output)) continue;
+    const ts = state.tasks.get(task.name) as Mutable<TaskState> | undefined;
+    if (ts?.status === 'waiting' && !waitsOnDependency(state, graph, task.name)) {
+      ts.status = 'pending';
+      ts.plan = none;
+    }
+  }
+
   return { invalidated, events };
 }
 
@@ -609,6 +807,101 @@ export function stepInvalidateTasks(
  * @param taskName - Task to check
  * @returns Consistency result with merged VV or conflict path
  */
+/**
+ * Check shared-root consistency between `merged` (a regular task's merged input
+ * version vector) and the recorded `loadFeeds` of any fed load node targeting a
+ * composite record present in `merged`.
+ *
+ * Only roots that ALREADY appear in `merged` (i.e. roots shared with another
+ * input of the task, such as `.inputs.erp_book` in `reconcile(orders, erp_book)`)
+ * are checked, preserving source isolation across unrelated sibling sources.
+ */
+function checkLoadFeedConsistency(
+  state: DataflowExecutionState,
+  graph: DataflowGraph,
+  loadFeeds: ReadonlyMap<string, VersionVector>,
+  merged: VersionVector,
+): string | null {
+  if (loadFeeds.size === 0) return null;
+  const runSet = stepGetRunSet(state);
+  const activeLoadsByRecord = new Map<string, DataflowGraph['tasks'][0][]>();
+  for (const loadTask of graph.tasks) {
+    if (loadTask.load.type !== 'some') continue;
+    if (runSet !== null && !runSet.has(loadTask.name)) continue;
+    const loadState = state.tasks.get(loadTask.name);
+    if (
+      loadState !== undefined &&
+      (loadState.status === 'waiting' || loadState.status === 'failed' || loadState.status === 'skipped')
+    ) {
+      // Source isolation: a load that cannot run in this dataflow does not
+      // deadlock downstream readers of the composite record.
+      continue;
+    }
+    const list = activeLoadsByRecord.get(loadTask.output) ?? [];
+    list.push(loadTask);
+    activeLoadsByRecord.set(loadTask.output, list);
+  }
+  if (activeLoadsByRecord.size === 0) return null;
+
+  const taskOutputPathsSet = new Set(state.taskOutputPaths);
+  const sharesAnyMergedRoot = (startRec: string): boolean => {
+    const seenRecs = new Set<string>();
+    const q = [startRec];
+    while (q.length > 0) {
+      const rec = q.shift()!;
+      if (seenRecs.has(rec)) continue;
+      seenRecs.add(rec);
+      for (const lt of activeLoadsByRecord.get(rec) ?? []) {
+        const roots = ancestorRootsOf(graph, taskOutputPathsSet, [lt.name]);
+        for (const r of roots) {
+          if (merged.has(r)) return true;
+          if (activeLoadsByRecord.has(r) && !seenRecs.has(r)) q.push(r);
+        }
+        const fvv = loadFeeds.get(lt.name);
+        if (fvv !== undefined) {
+          for (const r of fvv.keys()) {
+            if (merged.has(r)) return true;
+            if (activeLoadsByRecord.has(r) && !seenRecs.has(r)) q.push(r);
+          }
+        }
+      }
+    }
+    return false;
+  };
+
+  // BFS transitively across chained composite records (`rec1 -> rec2`).
+  const visited = new Set<string>();
+  const queue = [...merged.keys()].filter((p) => activeLoadsByRecord.has(p));
+  while (queue.length > 0) {
+    const recPath = queue.shift()!;
+    if (visited.has(recPath)) continue;
+    visited.add(recPath);
+    for (const loadTask of activeLoadsByRecord.get(recPath) ?? []) {
+      const feedVV = loadFeeds.get(loadTask.name);
+      if (feedVV === undefined || feedVV.size === 0) continue;
+      for (const [root, feedHash] of feedVV) {
+        const other = merged.get(root);
+        if (other !== undefined && !sameHash(other, feedHash)) {
+          return root;
+        }
+        if (activeLoadsByRecord.has(root) && !visited.has(root)) {
+          const currentRootCommit = state.alignBarrier.get(root)?.vvHash ?? state.inputSnapshot.get(root);
+          if (currentRootCommit !== undefined && !sameHash(currentRootCommit, feedHash)) {
+            // Upstream composite record moved past `feedHash`: its current
+            // `loadFeeds` describes `currentRootCommit`, not `feedHash`. If its
+            // transitive roots overlap `merged`, report a conflict on `root` so
+            // the reader waits for `loadTask` to catch up.
+            if (sharesAnyMergedRoot(root)) return root;
+          } else {
+            queue.push(root);
+          }
+        }
+      }
+    }
+  }
+  return null;
+}
+
 export function stepCheckVersionConsistency(
   state: DataflowExecutionState,
   taskName: string
@@ -626,10 +919,16 @@ export function stepCheckVersionConsistency(
   }
 
   const result = checkVersionConsistency(inputVVs);
-  if (result.consistent) {
-    return { consistent: true, mergedVV: result.merged };
+  if (!result.consistent) {
+    return { consistent: false, conflictPath: result.conflictPath };
   }
-  return { consistent: false, conflictPath: result.conflictPath };
+  if (task.load.type === 'none') {
+    const feedConflict = checkLoadFeedConsistency(state, graph, state.loadFeeds, result.merged);
+    if (feedConflict !== null) {
+      return { consistent: false, conflictPath: feedConflict };
+    }
+  }
+  return { consistent: true, mergedVV: result.merged };
 }
 
 /** Whether two of a version vector's hashes are the same. */
@@ -779,6 +1078,9 @@ export function stepHasUnbarredAncestorRoot(
   taskName: string,
 ): boolean {
   const graph = getGraph(state);
+  const task = graph.tasks.find((t) => t.name === taskName);
+  // Fed loads are forward-only and never trigger alignBarrier.
+  if (task?.load.type === 'some') return false;
   const roots = ancestorRootsOf(graph, new Set(state.taskOutputPaths), [taskName]);
   for (const r of roots) {
     if (!state.alignBarrier.has(r)) return true;
@@ -796,6 +1098,7 @@ export interface PrepareTaskAtomicSnapshot {
   readonly pinnedOutputs: ReadonlyMap<string, PinnedOutput>;
   readonly inputSnapshot: ReadonlyMap<string, string>;
   readonly versionVectors: ReadonlyMap<string, VersionVector>;
+  readonly loadFeeds?: ReadonlyMap<string, VersionVector>;
 }
 
 /**
@@ -814,6 +1117,7 @@ async function readTaskInputsAtomic(
   movedRoots: string[];
 }> {
   const taskOutputPathsSet = new Set(state.taskOutputPaths);
+  const isFedLoad = task.load.type === 'some';
   const datasetHashes = new Map<string, string>();
   const inputVVs: VersionVector[] = [];
   const unassigned = new Set<string>();
@@ -824,13 +1128,14 @@ async function readTaskInputsAtomic(
     let entry = readDataset.get(inputPath);
     if (entry === undefined) {
       if (taskOutputPathsSet.has(inputPath)) {
-        const pinned = snap.pinnedOutputs.get(inputPath);
+        const pinned = isFedLoad ? undefined : snap.pinnedOutputs.get(inputPath);
         if (pinned !== undefined) {
           entry = { hash: pinned.hash, vv: pinned.versions };
         } else {
           const ref = await storage.datasets.read(state.repo, state.workspace, keypathToRefPath(inputPath));
           if (!ref || ref.type !== 'value') {
-            entry = null;
+            const fallback = isFedLoad ? snap.pinnedOutputs.get(inputPath) : undefined;
+            entry = fallback !== undefined ? { hash: fallback.hash, vv: fallback.versions } : null;
           } else {
             const refVV = mergeVersionVectors([ref.value.versions]);
             const vv = refVV.size > 0 ? refVV : (snap.versionVectors.get(inputPath) ?? new Map());
@@ -838,7 +1143,7 @@ async function readTaskInputsAtomic(
           }
         }
       } else {
-        const barred = snap.alignBarrier.get(inputPath);
+        const barred = isFedLoad ? undefined : snap.alignBarrier.get(inputPath);
         if (barred !== undefined) {
           entry = { hash: barred.contentHash, vv: inputVersionVector(inputPath, barred.vvHash) };
         } else {
@@ -846,12 +1151,17 @@ async function readTaskInputsAtomic(
           if (live === null) {
             entry = null;
           } else {
-            // Treat both unassigned -> assigned (`known === undefined`) and
-            // changed hashes as a root move so `handleInputChanges` populates
-            // `inputSnapshot` and `versionVectors` before launch.
-            const known = snap.inputSnapshot.get(inputPath);
-            if (known === undefined || !sameHash(known, live.vvHash)) {
-              movedRoots.push(inputPath);
+            // Fed load nodes have a single forward-only feed input and never
+            // bounce on `root_moved` (prevents cold-start starvation when a
+            // root feed is continuously edited before the first load commits).
+            if (!isFedLoad) {
+              // Treat both unassigned -> assigned (`known === undefined`) and
+              // changed hashes as a root move so `handleInputChanges` populates
+              // `inputSnapshot` and `versionVectors` before launch.
+              const known = snap.inputSnapshot.get(inputPath);
+              if (known === undefined || !sameHash(known, live.vvHash)) {
+                movedRoots.push(inputPath);
+              }
             }
             entry = { hash: live.contentHash, vv: inputVersionVector(inputPath, live.vvHash) };
           }
@@ -872,6 +1182,33 @@ async function readTaskInputsAtomic(
 }
 
 /**
+ * Resolve a historical root hash named by a composite record's committed
+ * `$load.<source>.feed` slot into an {@link AlignBarrierEntry}, verifying and
+ * touching all reachable objects so concurrent retention-window GC cannot
+ * sweep it before the barrier state is persisted.
+ */
+async function resolvePreferredFeedPin(
+  storage: StorageBackend,
+  repo: string,
+  rootPath: string,
+  vvHash: string,
+): Promise<AlignBarrierEntry | null> {
+  if (rootPath.startsWith('.records.')) {
+    const raw = await storage.objects.read(repo, vvHash).catch(() => null);
+    if (raw === null) return null;
+    try {
+      const commit = decodeBeast2For(RecordCommitType)(raw);
+      const alive = await touchReachable(storage, repo, [vvHash, commit.state]);
+      return alive ? { vvHash, contentHash: commit.state } : null;
+    } catch {
+      return null;
+    }
+  }
+  const alive = await touchReachable(storage, repo, [vvHash]);
+  return alive ? { vvHash, contentHash: vvHash } : null;
+}
+
+/**
  * Create or monotonically extend the coordinated alignment barrier covering all
  * root inputs in the transitive ancestor cone of `seedTasks` (and any explicit
  * `extraRoots`).
@@ -879,11 +1216,11 @@ async function readTaskInputsAtomic(
  * @remarks
  * Roots already present in `state.alignBarrier` keep their existing pinned
  * `(vvHash, contentHash)` verbatim (monotonicity: overlapping or multi-root
- * diamonds share one barrier without ping-ponging). Any newly pinned root is
- * snapshotted directly from storage once; completed tasks in the barred cone
- * whose recorded VV disagrees with the pinned barrier are invalidated back to
- * `pending`, deferred tasks in the cone are reset to `pending`, and tasks
- * waiting on a newly assigned root are woken back to `pending`.
+ * diamonds share one barrier without ping-ponging). For composite records
+ * targeted by fed load nodes, the record is snapshotted first and any shared
+ * feed root is pinned to the record's already-committed `$load.<source>.feed`
+ * hash (when still held in storage and non-conflicting), keeping fed loads
+ * strictly forward-only. Fed load nodes are never invalidated by the barrier.
  */
 export async function stepEngageAlignBarrier(
   storage: StorageBackend,
@@ -896,20 +1233,296 @@ export async function stepEngageAlignBarrier(
   events: ExecutionEvent[];
 }> {
   const graph = getGraph(state);
+  const byName = new Map(graph.tasks.map((t) => [t.name, t]));
+  const regularSeeds = seedTasks.filter((name) => byName.get(name)?.load.type === 'none');
+  if (regularSeeds.length === 0 && extraRoots.length === 0) {
+    return { pinnedRoots: [], invalidated: [], events: [] };
+  }
+
   const taskOutputPathsSet = new Set(state.taskOutputPaths);
-  const roots = ancestorRootsOf(graph, taskOutputPathsSet, seedTasks);
+  const roots = ancestorRootsOf(graph, taskOutputPathsSet, regularSeeds);
   for (const r of extraRoots) {
     if (!taskOutputPathsSet.has(r)) roots.add(r);
+  }
+
+  // Group fed load nodes by target composite record path.
+  const loadsByRecord = new Map<string, DataflowGraph['tasks'][0][]>();
+  for (const t of graph.tasks) {
+    if (t.load.type !== 'some') continue;
+    const list = loadsByRecord.get(t.output) ?? [];
+    list.push(t);
+    loadsByRecord.set(t.output, list);
+  }
+
+  const compositeRoots: string[] = [];
+  const plainRoots: string[] = [];
+  for (const root of roots) {
+    if (loadsByRecord.has(root)) compositeRoots.push(root);
+    else plainRoots.push(root);
+  }
+
+  // Inspect unbarred composite record roots first to derive consistent
+  // forward-only feed pins from their already-committed `$load.<src>.feed` slots.
+  const runSet = stepGetRunSet(state);
+  const activeLoad = (loadTask: DataflowGraph['tasks'][0]): boolean => {
+    if (runSet !== null && !runSet.has(loadTask.name)) return false;
+    const ts = state.tasks.get(loadTask.name);
+    return ts === undefined || (ts.status !== 'waiting' && ts.status !== 'failed' && ts.status !== 'skipped');
+  };
+
+  interface CompositeCandidate {
+    readonly root: string;
+    readonly snap: AlignBarrierEntry;
+    readonly feedSlots: Map<string, VersionVector>;
+    readonly sharedDemands: Map<string, string>;
+  }
+  const compositeCandidates: CompositeCandidate[] = [];
+  const preferredFeedPins = new Map<string, AlignBarrierEntry>();
+  const unpinnableFeedRoots = new Set<string>();
+  const demandCount = new Map<string, string | null>();
+  const recordDemand = (feedRoot: string, feedHash: string): boolean => {
+    const alreadyBarred = state.alignBarrier.get(feedRoot);
+    if (alreadyBarred !== undefined) {
+      if (!sameHash(alreadyBarred.vvHash, feedHash)) {
+        unpinnableFeedRoots.add(feedRoot);
+        return false;
+      }
+      return true;
+    }
+    const prev = demandCount.get(feedRoot);
+    if (prev === undefined) {
+      demandCount.set(feedRoot, feedHash);
+      return true;
+    }
+    if (prev === null || !sameHash(prev, feedHash)) {
+      demandCount.set(feedRoot, null);
+      unpinnableFeedRoots.add(feedRoot);
+      return false;
+    }
+    return true;
+  };
+
+  // First, honor EVERY already-barred composite record's frozen `state.loadFeeds`
+  // so extending the barrier to a new shared feed root pins that feed strictly
+  // to the barred composite's committed feed (never live, conflicting state).
+  const barredDemands = new Map<string, string>();
+  for (const barredRoot of state.alignBarrier.keys()) {
+    const barredLoads = loadsByRecord.get(barredRoot);
+    if (barredLoads === undefined) continue;
+    for (const loadTask of barredLoads) {
+      if (loadTask.load.type !== 'some' || !activeLoad(loadTask)) continue;
+      const frozenFeedVV = state.loadFeeds.get(loadTask.name);
+      if (frozenFeedVV === undefined || frozenFeedVV.size === 0) {
+        const loadRoots = ancestorRootsOf(graph, taskOutputPathsSet, [loadTask.name]);
+        for (const lr of loadRoots) {
+          if (roots.has(lr) && !state.alignBarrier.has(lr)) unpinnableFeedRoots.add(lr);
+        }
+        continue;
+      }
+      for (const [feedRoot, feedHash] of frozenFeedVV) {
+        if (!roots.has(feedRoot) && !state.alignBarrier.has(feedRoot)) continue;
+        if (recordDemand(feedRoot, feedHash) && !state.alignBarrier.has(feedRoot)) {
+          barredDemands.set(feedRoot, feedHash);
+        }
+      }
+    }
+  }
+  for (const [feedRoot, feedHash] of barredDemands) {
+    if (unpinnableFeedRoots.has(feedRoot) || demandCount.get(feedRoot) === null) {
+      unpinnableFeedRoots.add(feedRoot);
+      continue;
+    }
+    const resolved = await resolvePreferredFeedPin(storage, state.repo, feedRoot, feedHash);
+    if (resolved !== null) preferredFeedPins.set(feedRoot, resolved);
+    else unpinnableFeedRoots.add(feedRoot);
+  }
+
+  // Inspect unbarred composite record roots from a SINGLE atomic ref read each
+  // (zero double-read TOCTOU) to derive consistent forward-only feed pins.
+  for (const root of compositeRoots) {
+    if (state.alignBarrier.has(root)) continue;
+    const ref = await storage.datasets.read(state.repo, state.workspace, keypathToRefPath(root));
+    if (!ref || ref.type !== 'value') continue;
+    const snap: AlignBarrierEntry = {
+      vvHash: ref.value.versions.get(root) ?? ref.value.hash,
+      contentHash: ref.value.hash,
+    };
+    const pendingSources = pendingSourcesOf(ref.value.versions);
+    const feedSlots = new Map<string, VersionVector>();
+    const sharedDemands = new Map<string, string>();
+    let contradiction = false;
+
+    // Collect direct + transitive (chained composite) feed demands from active loads.
+    const collectDemands = async (
+      curRoot: string,
+      curVersions: ReadonlyMap<string, string>,
+      curPending: ReadonlySet<string>,
+      isPrimaryRoot: boolean,
+      visitedRecs: Set<string>,
+    ): Promise<void> => {
+      visitedRecs.add(curRoot);
+      for (const loadTask of loadsByRecord.get(curRoot) ?? []) {
+        if (loadTask.load.type !== 'some') continue;
+        const source = loadTask.load.value.source;
+        const committedFeedVV = decodeFeedSlot(curVersions.get(loadFeedSlot(source)));
+        if (isPrimaryRoot && committedFeedVV.size > 0) {
+          feedSlots.set(loadTask.name, committedFeedVV);
+        }
+        if (!activeLoad(loadTask)) continue;
+        if (committedFeedVV.size === 0 || curPending.has(source)) {
+          // Active fed load has not committed yet (or is `$pending` after redeploy):
+          // refuse to pin this composite or its shared feed roots so readers never
+          // run against unloaded/stale source data under the barrier.
+          const loadRoots = ancestorRootsOf(graph, taskOutputPathsSet, [loadTask.name]);
+          let touchesCone = false;
+          for (const lr of loadRoots) {
+            if (roots.has(lr) || state.alignBarrier.has(lr)) {
+              touchesCone = true;
+              unpinnableFeedRoots.add(lr);
+            }
+          }
+          if (touchesCone) {
+            contradiction = true;
+            return;
+          }
+          continue;
+        }
+        for (const [feedRoot, feedHash] of committedFeedVV) {
+          if (roots.has(feedRoot) || state.alignBarrier.has(feedRoot)) {
+            const alreadyBarred = state.alignBarrier.get(feedRoot);
+            if (alreadyBarred !== undefined && !sameHash(alreadyBarred.vvHash, feedHash)) {
+              contradiction = true;
+              unpinnableFeedRoots.add(feedRoot);
+              return;
+            }
+            const priorDemand = sharedDemands.get(feedRoot);
+            if (priorDemand !== undefined && !sameHash(priorDemand, feedHash)) {
+              contradiction = true;
+              unpinnableFeedRoots.add(feedRoot);
+              return;
+            }
+            sharedDemands.set(feedRoot, feedHash);
+          }
+          // Walk upstream chained composite records when their live commit still
+          // matches `feedHash`; if the upstream composite has already moved on
+          // and shares an ancestor root with this barrier cone, refuse pinning.
+          if (loadsByRecord.has(feedRoot) && !visitedRecs.has(feedRoot)) {
+            const upRef = await storage.datasets.read(state.repo, state.workspace, keypathToRefPath(feedRoot));
+            if (upRef?.type === 'value') {
+              const upCommit = upRef.value.versions.get(feedRoot) ?? upRef.value.hash;
+              if (sameHash(upCommit, feedHash)) {
+                await collectDemands(feedRoot, upRef.value.versions, pendingSourcesOf(upRef.value.versions), false, visitedRecs);
+                if (contradiction) return;
+              } else {
+                for (const upLoad of loadsByRecord.get(feedRoot) ?? []) {
+                  if (!activeLoad(upLoad)) continue;
+                  for (const lr of ancestorRootsOf(graph, taskOutputPathsSet, [upLoad.name])) {
+                    if (roots.has(lr) || state.alignBarrier.has(lr)) {
+                      contradiction = true;
+                      unpinnableFeedRoots.add(lr);
+                    }
+                  }
+                }
+                if (contradiction) return;
+              }
+            }
+          }
+        }
+      }
+    };
+
+    await collectDemands(root, ref.value.versions, pendingSources, true, new Set<string>());
+    if (contradiction) {
+      for (const feedRoot of sharedDemands.keys()) unpinnableFeedRoots.add(feedRoot);
+    } else {
+      compositeCandidates.push({ root, snap, feedSlots, sharedDemands });
+    }
+  }
+
+  // Resolve and validate all shared feed demands across composite candidates
+  // (and already-barred composites); only accept a candidate if every shared
+  // feed root it demands exists in storage and agrees with every other
+  // composite demanding (or representing) that root.
+  for (const cand of compositeCandidates) {
+    const requiredSelf = demandCount.get(cand.root);
+    if (requiredSelf !== undefined && (requiredSelf === null || !sameHash(requiredSelf, cand.snap.vvHash))) {
+      unpinnableFeedRoots.add(cand.root);
+    }
+    for (const [feedRoot, feedHash] of cand.sharedDemands) {
+      recordDemand(feedRoot, feedHash);
+    }
+  }
+  const resolvedByCand = new Map<string, Map<string, AlignBarrierEntry>>();
+  let surviving = [...compositeCandidates];
+  let pruned = true;
+  while (pruned) {
+    pruned = false;
+    const survivingByRoot = new Map(surviving.map((c) => [c.root, c]));
+    const nextSurviving: CompositeCandidate[] = [];
+    for (const cand of surviving) {
+      let ok = !unpinnableFeedRoots.has(cand.root);
+      let resolvedForCand = resolvedByCand.get(cand.root);
+      if (resolvedForCand === undefined) {
+        resolvedForCand = new Map<string, AlignBarrierEntry>();
+        resolvedByCand.set(cand.root, resolvedForCand);
+      }
+      for (const [feedRoot, feedHash] of cand.sharedDemands) {
+        if (!ok) break;
+        if (state.alignBarrier.has(feedRoot)) continue;
+        if (unpinnableFeedRoots.has(feedRoot)) {
+          ok = false;
+          break;
+        }
+        const agreed = demandCount.get(feedRoot);
+        if (agreed === null || agreed === undefined || !sameHash(agreed, feedHash)) {
+          ok = false;
+          break;
+        }
+        // If `feedRoot` is itself a composite record, verify it survives at the demanded commit.
+        if (loadsByRecord.has(feedRoot)) {
+          const targetCand = survivingByRoot.get(feedRoot);
+          if (targetCand === undefined || !sameHash(targetCand.snap.vvHash, feedHash)) {
+            ok = false;
+            break;
+          }
+          continue;
+        }
+        let resolved = preferredFeedPins.get(feedRoot) ?? resolvedForCand.get(feedRoot);
+        if (resolved === undefined) {
+          resolved = (await resolvePreferredFeedPin(storage, state.repo, feedRoot, feedHash)) ?? undefined;
+          if (resolved === undefined) {
+            ok = false;
+            break;
+          }
+        }
+        resolvedForCand.set(feedRoot, resolved);
+      }
+      if (ok) {
+        nextSurviving.push(cand);
+      } else {
+        pruned = true;
+        unpinnableFeedRoots.add(cand.root);
+        for (const feedRoot of cand.sharedDemands.keys()) unpinnableFeedRoots.add(feedRoot);
+      }
+    }
+    surviving = nextSurviving;
+  }
+  const acceptedComposites = surviving;
+  for (const cand of acceptedComposites) {
+    const resolvedForCand = resolvedByCand.get(cand.root);
+    if (resolvedForCand !== undefined) {
+      for (const [feedRoot, entry] of resolvedForCand) {
+        preferredFeedPins.set(feedRoot, entry);
+      }
+    }
   }
 
   const mutableState = state as Mutable<DataflowExecutionState>;
   const events: ExecutionEvent[] = [];
   const pinnedRoots: string[] = [];
   const changedPinnedRoots: string[] = [];
-  for (const root of roots) {
-    if (state.alignBarrier.has(root)) continue;
-    const snap = await readInputRefSnapshot(storage, state.repo, state.workspace, root);
-    if (snap === null) continue;
+
+  const recordPin = (root: string, snap: AlignBarrierEntry): void => {
     const prev = state.inputSnapshot.get(root);
     state.alignBarrier.set(root, snap);
     state.inputSnapshot.set(root, snap.vvHash);
@@ -928,6 +1541,21 @@ export async function stepEngageAlignBarrier(
       (mutableState.events as ExecutionEvent[]).push(evt);
       events.push(evt);
     }
+  };
+
+  for (const cand of acceptedComposites) {
+    recordPin(cand.root, cand.snap);
+    for (const [loadName, committedFeedVV] of cand.feedSlots) {
+      state.loadFeeds.set(loadName, committedFeedVV);
+    }
+  }
+
+  for (const root of plainRoots) {
+    if (state.alignBarrier.has(root) || unpinnableFeedRoots.has(root)) continue;
+    const preferred = preferredFeedPins.get(root);
+    const snap = preferred ?? await readInputRefSnapshot(storage, state.repo, state.workspace, root);
+    if (snap === null) continue;
+    recordPin(root, snap);
   }
 
   const invalidated: string[] = [];
@@ -935,8 +1563,8 @@ export async function stepEngageAlignBarrier(
     return { pinnedRoots, invalidated, events };
   }
 
-  // Reconcile every task in runSet that transitively depends on any barred root.
-  const runSet = stepGetRunSet(state);
+  // Reconcile every regular task in runSet that transitively depends on any
+  // barred root. Fed load nodes are NEVER invalidated or barred here.
   const barredTasks = findAffectedTasks(
     graph,
     [...state.alignBarrier.keys()].map((path) => ({ path })),
@@ -944,9 +1572,10 @@ export async function stepEngageAlignBarrier(
   const changedAffected = changedPinnedRoots.length === 0
     ? new Set<string>()
     : new Set(findAffectedTasks(graph, changedPinnedRoots.map((path) => ({ path }))));
-  const byName = new Map(graph.tasks.map((t) => [t.name, t]));
   for (const name of barredTasks) {
     if (runSet !== null && !runSet.has(name)) continue;
+    const task = byName.get(name);
+    if (!task || task.load.type === 'some') continue;
     const ts = state.tasks.get(name) as Mutable<TaskState> | undefined;
     if (!ts) continue;
     if (ts.status === 'deferred') {
@@ -956,7 +1585,6 @@ export async function stepEngageAlignBarrier(
       ts.status = 'pending';
       ts.plan = none;
     } else if (ts.status === 'completed') {
-      const task = byName.get(name)!;
       const outVV = state.versionVectors.get(task.output);
       const taskRoots = ancestorRootsOf(graph, taskOutputPathsSet, [name]);
       let stale = false;
@@ -983,8 +1611,8 @@ export async function stepEngageAlignBarrier(
 }
 
 /**
- * Pure check for whether every task in `runSet` inside the active barred cone
- * has completed on the pinned barrier version (or reached terminal
+ * Pure check for whether every regular task in `runSet` inside the active
+ * barred cone has completed on the pinned barrier version (or reached terminal
  * waiting/failed/skipped, or is permanently blocked on an unmet dependency).
  */
 export function stepAlignBarrierSatisfied(state: DataflowExecutionState): boolean {
@@ -1000,13 +1628,14 @@ export function stepAlignBarrierSatisfied(state: DataflowExecutionState): boolea
 
   for (const name of barredTasks) {
     if (runSet !== null && !runSet.has(name)) continue;
+    const task = byName.get(name);
+    if (!task || task.load.type === 'some') continue;
     const ts = state.tasks.get(name);
     if (!ts) continue;
     if (ts.status === 'pending' || ts.status === 'ready') {
       // Match stepIsComplete: a pending/ready task whose dependency is terminal
       // waiting/failed/skipped can never run and does not hold the barrier open.
-      const task = byName.get(name);
-      const hasUnmetDeps = task !== undefined && task.dependsOn.some((dep) => {
+      const hasUnmetDeps = task.dependsOn.some((dep) => {
         const depState = state.tasks.get(dep);
         return depState !== undefined && (
           depState.status === 'failed' ||
@@ -1021,7 +1650,6 @@ export function stepAlignBarrierSatisfied(state: DataflowExecutionState): boolea
       return false;
     }
     if (ts.status === 'completed') {
-      const task = byName.get(name)!;
       const outVV = state.versionVectors.get(task.output);
       const taskRoots = ancestorRootsOf(graph, taskOutputPathsSet, [name]);
       for (const r of taskRoots) {
@@ -1110,12 +1738,14 @@ export async function stepTryForwardCache(
 ): Promise<ForwardCacheResult> {
   const graph = getGraph(state);
   const task = graph.tasks.find((t) => t.name === taskName);
-  if (!task) return { kind: 'miss' };
+  if (!task || task.load.type === 'some') return { kind: 'miss' };
 
   const targetVV = state.alignBarrier.get(conflictPath)?.vvHash ?? state.inputSnapshot.get(conflictPath);
   if (targetVV === undefined) return { kind: 'miss' };
 
-  const outputToTask = new Map(graph.tasks.map((t) => [t.output, t]));
+  // Site #1: exclude fed load nodes from outputToTask so composite records
+  // stay root inputs and multiple fed loads on one record never collide.
+  const outputToTask = new Map(graph.tasks.filter((t) => t.load.type === 'none').map((t) => [t.output, t]));
 
   for (const inputPath of task.inputs) {
     const producer = outputToTask.get(inputPath);
@@ -1242,9 +1872,12 @@ export async function stepPrepareTask(
     throw new Error(`Task '${taskName}' not found in graph`);
   }
 
-  const overlay = options?.overlay ?? effectiveInputOverlay(state);
+  const overlay = task.load.type === 'some'
+    ? options?.overlay
+    : (options?.overlay ?? effectiveInputOverlay(state));
 
-  // Resolve input hashes (respecting alignBarrier & pinnedOutputs overlays)
+  // Resolve input hashes (respecting alignBarrier & pinnedOutputs overlays
+  // for regular tasks; fed load nodes resolve their single feed dataset).
   const inputHashes = await dataflowResolveInputHashes(
     storage,
     state.repo,
@@ -1252,6 +1885,39 @@ export async function stepPrepareTask(
     task,
     overlay,
   );
+
+  // Fed load node: never read a TaskObject or execution cache against the
+  // record hash; check target record ref + `$load.<source>` / `$pending`.
+  if (task.load.type === 'some') {
+    const feedHash = inputHashes[0];
+    if (feedHash === undefined || feedHash === null) {
+      return { kind: 'waiting', task: taskName, unassigned: [...task.inputs] };
+    }
+    const recRef = await storage.datasets.read(state.repo, state.workspace, keypathToRefPath(task.output));
+    if (!recRef || recRef.type !== 'value') {
+      return { kind: 'waiting', task: taskName, unassigned: [task.output] };
+    }
+    const source = task.load.value.source;
+    let cached: PrepareTaskResult['cached'] = null;
+    if (!stepTaskForced(state, taskName)) {
+      const loadedHash = recRef.value.versions.get(loadSourceSlot(source));
+      const pending = pendingSourcesOf(recRef.value.versions);
+      if (loadedHash !== undefined && sameHash(loadedHash, feedHash) && !pending.has(source)) {
+        cached = {
+          outputHash: recRef.value.hash,
+          executionId: recRef.value.versions.get(loadExecutionSlot(source)) ?? '',
+        };
+      }
+    }
+    return {
+      kind: 'prepared',
+      task: taskName,
+      taskHash: task.hash,
+      inputHashes: [feedHash],
+      outputPath: task.output,
+      cached,
+    };
+  }
 
   // An unassigned input: the task waits for it. Resolve missing paths from
   // `TaskObject.inputs[i]` (not deduplicated `task.inputs[i]`) because a
@@ -1360,6 +2026,12 @@ export async function stepPrepareTaskAtomic(
   if (!vvCheck.consistent) {
     return { kind: 'inconsistent', task: taskName, conflictPath: vvCheck.conflictPath };
   }
+  if (task.load.type === 'none') {
+    const feedConflict = checkLoadFeedConsistency(state, graph, snap.loadFeeds ?? state.loadFeeds, vvCheck.merged);
+    if (feedConflict !== null) {
+      return { kind: 'inconsistent', task: taskName, conflictPath: feedConflict };
+    }
+  }
 
   const prepared = await stepPrepareTask(storage, state, taskName, {
     overlay: datasetHashes,
@@ -1449,7 +2121,9 @@ export function stepTasksWaiting(
     if (!ts || (ts.status !== 'pending' && ts.status !== 'ready' && ts.status !== 'deferred')) return false;
     return runSet === null || runSet.has(name);
   });
-  const producerOf = new Map(graph.tasks.map((task) => [task.output, task.name] as const));
+  // Site #3: exclude fed load nodes from producerOf so composite records stay
+  // root inputs rather than appearing as a single task's output.
+  const producerOf = new Map(graph.tasks.filter((task) => task.load.type === 'none').map((task) => [task.output, task.name] as const));
   const nowWaiting = new Set([taskName, ...dependents]);
   for (const name of dependents) {
     (state.tasks.get(name) as Mutable<TaskState>).status = 'waiting';
@@ -1672,6 +2346,8 @@ export function stepTaskCompleted(
   execution: { inputsHash: string; executionId: string },
   peakBytes?: number,
   outputVV?: VersionVector,
+  loadCommitHash?: string,
+  loadParentCommitHash?: string,
 ): { result: TaskCompletedResult; event: ExecutionEvent; invalidationEvents: ExecutionEvent[] } {
   const taskState = state.tasks.get(taskName) as Mutable<TaskState> | undefined;
   if (!taskState) {
@@ -1706,9 +2382,15 @@ export function stepTaskCompleted(
 
   // Store explicit launchVV when given (never recomputing from live state);
   // fall back to merging current input VVs for legacy callers.
+  // For fed load nodes (`task.load.type === 'some'`), NEVER overwrite the
+  // composite record's root VV with `feedVV`: record `feedVV` in
+  // `state.loadFeeds` and, when a new commit landed on an unbarred record,
+  // advance the record's own root snapshot & VV to `loadCommitHash`.
   const graph = getGraph(state);
   const task = graph.tasks.find(t => t.name === taskName);
+  const isFedLoad = task?.load.type === 'some';
   let recordedVV: VersionVector | undefined;
+  let loadRecordAdvanced = false;
   if (task) {
     if (outputVV !== undefined) {
       recordedVV = mergeVersionVectors([outputVV]);
@@ -1720,7 +2402,24 @@ export function stepTaskCompleted(
       }
       recordedVV = mergeVersionVectors(inputVVs);
     }
-    state.versionVectors.set(task.output, recordedVV);
+    if (isFedLoad) {
+      if (!state.alignBarrier.has(task.output)) {
+        state.loadFeeds.set(taskName, recordedVV);
+        if (loadCommitHash !== undefined) {
+          const prevCommit = state.inputSnapshot.get(task.output);
+          const canAdvance = prevCommit === undefined
+            || loadParentCommitHash === undefined
+            || sameHash(prevCommit, loadParentCommitHash);
+          if (canAdvance && (prevCommit === undefined || !sameHash(prevCommit, loadCommitHash))) {
+            state.inputSnapshot.set(task.output, loadCommitHash);
+            state.versionVectors.set(task.output, inputVersionVector(task.output, loadCommitHash));
+            loadRecordAdvanced = true;
+          }
+        }
+      }
+    } else {
+      state.versionVectors.set(task.output, recordedVV);
+    }
   }
 
   // Emit task_completed BEFORE any downstream task_invalidated events so event
@@ -1748,14 +2447,48 @@ export function stepTaskCompleted(
   }
   const invalidated: string[] = [];
   const invalidationEvents: ExecutionEvent[] = [];
-  if (task && recordedVV !== undefined && recordedVV.size > 0) {
+  if (task && isFedLoad) {
+    // Wake deferred/waiting downstream tasks (including downstream fed loads on
+    // chained composites) reading `.records.<rec>` on both real commits and
+    // content-identical no-ops that advance `loadFeeds`, and invalidate completed
+    // readers whose recorded `.records.<rec>` hash disagrees with the new commit.
     const downstream = findAffectedTasks(graph, [{ path: task.output }]);
     const byName = new Map(graph.tasks.map((t) => [t.name, t]));
     for (const depName of downstream) {
+      if (depName === taskName) continue;
+      const depTask = byName.get(depName);
+      if (!depTask) continue;
+      const ts = state.tasks.get(depName) as Mutable<TaskState> | undefined;
+      if (!ts) continue;
+      if (ts.status === 'deferred') {
+        ts.status = 'pending';
+      } else if (ts.status === 'waiting' && !waitsOnDependency(state, graph, depName)) {
+        ts.status = 'pending';
+      } else if (ts.status === 'completed' && loadRecordAdvanced && loadCommitHash !== undefined) {
+        const depVV = depTask.load.type === 'some'
+          ? state.loadFeeds.get(depName)
+          : state.versionVectors.get(depTask.output);
+        const depHash = depVV?.get(task.output);
+        if (depHash === undefined || !sameHash(depHash, loadCommitHash)) {
+          const invEvent = resetCompletedTask(state, depName, `upstream '${taskName}' committed new record state`);
+          if (invEvent !== null) {
+            invalidated.push(depName);
+            invalidationEvents.push(invEvent);
+          }
+        }
+      }
+    }
+  } else if (task && recordedVV !== undefined && recordedVV.size > 0) {
+    const downstream = findAffectedTasks(graph, [{ path: task.output }]);
+    const byName = new Map(graph.tasks.map((t) => [t.name, t]));
+    for (const depName of downstream) {
+      const depTask = byName.get(depName);
+      if (!depTask) continue;
       const ts = state.tasks.get(depName);
       if (ts?.status !== 'completed') continue;
-      const depTask = byName.get(depName)!;
-      const depVV = state.versionVectors.get(depTask.output);
+      const depVV = depTask.load.type === 'some'
+        ? state.loadFeeds.get(depName)
+        : state.versionVectors.get(depTask.output);
       let disagrees = depVV === undefined;
       if (!disagrees && depVV !== undefined) {
         for (const [root, hash] of recordedVV) {
@@ -1798,6 +2531,7 @@ export function stepTaskCompleted(
  * @param error - Error message (optional)
  * @param exitCode - Exit code if process failed (optional)
  * @param duration - Execution duration in milliseconds
+ * @param execution - Optional execution identity (recorded on failure for workspace-scoped logs)
  * @returns Result with tasks to skip and event
  */
 export function stepTaskFailed(
@@ -1805,7 +2539,8 @@ export function stepTaskFailed(
   taskName: string,
   error: string | undefined,
   exitCode: number | undefined,
-  duration: number
+  duration: number,
+  execution?: { inputsHash: string; executionId: string },
 ): { result: TaskFailedResult; event: ExecutionEvent } {
   const taskState = state.tasks.get(taskName) as Mutable<TaskState> | undefined;
   if (!taskState) {
@@ -1821,6 +2556,9 @@ export function stepTaskFailed(
   taskState.completedAt = some(now);
   taskState.duration = some(BigInt(duration));
   taskState.plan = none;
+  if (execution !== undefined) {
+    taskState.execution = some(execution);
+  }
 
   // Update counters
   mutableState.failed = state.failed + 1n;

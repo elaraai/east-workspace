@@ -108,6 +108,18 @@ export type TaskState = ValueTypeOf<typeof TaskStateType>;
 // =============================================================================
 
 /**
+ * Identifies a composite record source fed by a synthetic load node in the
+ * dataflow graph (`DataflowGraphTaskType.load`).
+ */
+export const DataflowLoadType = StructType({
+  /** Record name (within `.records.<record>`) */
+  record: StringType,
+  /** Source name declared on the composite record */
+  source: StringType,
+});
+export type DataflowLoad = ValueTypeOf<typeof DataflowLoadType>;
+
+/**
  * A task within the dataflow graph.
  */
 export const DataflowGraphTaskType = StructType({
@@ -121,6 +133,8 @@ export const DataflowGraphTaskType = StructType({
   output: StringType,
   /** Names of tasks this depends on */
   dependsOn: ArrayType(StringType),
+  /** Composite record source fed by this node (`none` for regular tasks) */
+  load: OptionType(DataflowLoadType),
 });
 export type DataflowGraphTask = ValueTypeOf<typeof DataflowGraphTaskType>;
 
@@ -588,6 +602,10 @@ export const DataflowExecutionStateType = StructType({
   pinnedOutputs: DictType(StringType, PinnedOutputType),
   /** Consecutive alignment stalls (diamond VV deferrals or mid-wave invalidations) before engaging alignBarrier */
   alignStalls: IntegerType,
+
+  // Fed composite record loads (Upgrade #11: dataflow-graph-loads)
+  /** Per-`<record>.<source>` effective feed version vector snapshotted across the run */
+  loadFeeds: DictType(StringType, DictType(StringType, StringType)),
 });
 export type DataflowExecutionState = ValueTypeOf<typeof DataflowExecutionStateType>;
 

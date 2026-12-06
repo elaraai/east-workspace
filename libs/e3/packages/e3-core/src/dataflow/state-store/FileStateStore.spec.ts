@@ -60,6 +60,7 @@ function makeState(repo: string, workspace: string): DataflowExecutionState {
     alignBarrier: new Map(),
     pinnedOutputs: new Map(),
     alignStalls: 0n,
+    loadFeeds: new Map(),
   } as DataflowExecutionState;
 }
 

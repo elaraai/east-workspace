@@ -922,6 +922,9 @@ export async function verifyRecordInvariants<K, V>(
         indexSegments.set(idxName, verifiedMerged.segmentCount);
 
         const freshMerged = await mergeSummaryManifests(scratch, scratchRunner, repo, idxObj, held.sources);
+        if ('handedBack' in freshMerged) {
+          throw new Error(`${recordName}.${idxName}: fresh mergeSummaryManifests handed back: ${freshMerged.handedBack}`);
+        }
         if ('failure' in freshMerged) {
           throw new Error(
             `${recordName}.${idxName}: fresh mergeSummaryManifests failed: ${JSON.stringify(freshMerged.failure)}`,

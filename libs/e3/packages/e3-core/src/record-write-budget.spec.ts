@@ -58,8 +58,8 @@ const ROUND_TRIP_MS = 100;
 /** The most calls the write may make: 94 before #1573, 61 since, +1 for post-commit durable wake. */
 const CALL_BUDGET = 64;
 
-/** The most rounds the write may take: 56 before #1573, 23 since, +1 for post-commit durable wake. */
-const ROUND_BUDGET = 27;
+/** The most rounds the write may take: 56 before #1573, 23 since, +1 for post-commit durable wake, +1 for strict L1->L2 lock acquisition order. */
+const ROUND_BUDGET = 28;
 
 /** An entry, its key's `i`th in its group: eight hours long, an hour after the one before. */
 function entry(i: number, group: string): [string, EntryRow] {

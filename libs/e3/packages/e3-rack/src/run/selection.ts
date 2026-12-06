@@ -9,7 +9,7 @@
  * there before the run starts or made by another of them.
  */
 
-import { dataflowGetGraph, dataflowPredict, isSplitTask, type StorageBackend } from '@elaraai/e3-core';
+import { dataflowGetGraph, dataflowPredict, findAffectedTasks, isSplitTask, type StorageBackend } from '@elaraai/e3-core';
 import { decodeTaskObject } from '@elaraai/e3-types';
 import type { EligibilityEvaluator } from '../routing/eligibility.js';
 import type { RackVerdict } from '../runner/rack-lease.js';
@@ -78,11 +78,26 @@ export async function rackRunSelection(storage: StorageBackend, repo: string, ws
   const graph = await dataflowGetGraph(storage, repo, ws);
   const byName = new Map(graph.tasks.map((task) => [task.name, task]));
   const values = new Map<string, string>();
-  for (const [name, { outputHash }] of prediction.answered) values.set(byName.get(name)!.output, outputHash);
+  // Exclude fed load nodes from `values`: composite records are read from
+  // their workspace refs (never keyed by a single load node's outputHash).
+  for (const [name, { outputHash }] of prediction.answered) {
+    const task = byName.get(name)!;
+    if (task.load.type === 'none') values.set(task.output, outputHash);
+  }
   const verdicts = new Map<string, RackVerdict>();
   if (options.hostBound) return { tasks: [], values, verdicts };
 
   const unanswered = new Set(prediction.unanswered);
+  // Never grant a task downstream of a composite record whose fed load has not
+  // yet run (is unanswered): the load runs on the origin first, and granting a
+  // downstream consumer would hand the rack a stale pre-load record snapshot.
+  const unansweredLoadRecords = graph.tasks
+    .filter((task) => task.load.type === 'some' && unanswered.has(task.name))
+    .map((task) => ({ path: task.output }));
+  const blockedByUnansweredLoad = unansweredLoadRecords.length === 0
+    ? new Set<string>()
+    : new Set(findAffectedTasks(graph, unansweredLoadRecords));
+
   const decided = new Set<string>();
   const selected = new Set<string>();
   let left = graph.tasks.map((task) => task.name);
@@ -93,6 +108,8 @@ export async function rackRunSelection(storage: StorageBackend, repo: string, ws
       decided.add(name);
       if (!unanswered.has(name)) continue;
       const task = byName.get(name)!;
+      if (task.load.type === 'some') continue;
+      if (blockedByUnansweredLoad.has(name)) continue;
       if (!task.dependsOn.every((dep) => prediction.answered.has(dep) || selected.has(dep))) continue;
       const verdict = await options.evaluator.evaluateTask(storage, repo, task.hash, name);
       if (!verdict.eligible || verdict.environment !== null) continue;

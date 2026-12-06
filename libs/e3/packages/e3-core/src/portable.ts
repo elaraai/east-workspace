@@ -405,10 +405,38 @@ export {
   reconcileSummaryMerged,
   splitFlatManifestBySource,
   MAX_SUMMARY_DIFF_SEGMENTS,
+  type SummaryMergeOptions,
+  type SummaryMergeOutcome,
 } from './record-composite.js';
+
+// Composite record 3-stage external load engine and slot helpers
+export {
+  recordLoad,
+  recordAdvanceLoadFeed,
+  loadSourceMode,
+  buildLoadStage1TaskObject,
+  buildLoadDeltaTaskObject,
+  resolveLoadStage1Task,
+  resolveLoadDeltaTask,
+  LOAD_PENDING_SLOT,
+  loadSourceSlot,
+  loadCommitSlot,
+  loadFeedSlot,
+  loadAsOfSlot,
+  loadExecutionSlot,
+  encodeFeedSlot,
+  decodeFeedSlot,
+  pendingSourcesOf,
+  pendingWithout,
+  SMALL_DELIVERY_MAX_ROWS,
+  SMALL_DELIVERY_MAX_BYTES,
+  type RecordLoadOptions,
+  type RecordLoadOutcome,
+} from './record-load.js';
 
 // Composite records repository upgrade gate
 export { COMPOSITE_RECORDS_GATE, compositeRecordsGate } from './upgrades/composite-records-gate.js';
+export { DATAFLOW_GRAPH_LOADS, dataflowGraphLoads } from './upgrades/dataflow-graph-loads.js';
 
 // A delivery the store holds, or a value it holds as it is, taken into a
 // workspace as a dataset value; and a delivery taken in as a stored value
@@ -464,10 +492,14 @@ export {
   workspaceListTasks,
   workspaceListTaskObjects,
   workspaceFindTask,
+  workspaceFindLoadTask,
+  workspaceResolveTask,
+  workspaceResolveTaskHashes,
   workspaceGetTask,
   workspaceGetTaskHash,
   taskObjectRead,
   type WorkspaceTask,
+  type WorkspaceLoadTask,
 } from './tasks.js';
 
 // Execution operations
@@ -697,6 +729,7 @@ export type {
   TaskState,
   TaskStatus as DataflowTaskStatus,
   ExecutionEvent,
+  DataflowLoad,
   DataflowGraph as DataflowGraphType,
   DataflowGraphTask as DataflowGraphTaskType,
   InitializeResult,

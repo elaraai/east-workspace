@@ -15,7 +15,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ArrayType, DictType, East, IntegerType, SortedMap, compareFor, none, variant } from '@elaraai/east';
+import { ArrayType, DictType, East, IntegerType, SortedMap, StringType, StructType, compareFor, none, variant } from '@elaraai/east';
 import e3 from '@elaraai/e3';
 import type { SyncDescription } from '@elaraai/e3-types';
 import {
@@ -24,7 +24,7 @@ import {
   type ExecutionIds, type ExecutionResult, type ReplicaRun, type StorageBackend, type TaskBodyRequest, type TaskExecuteOptions, type TaskResult,
 } from '@elaraai/e3-core';
 import { DEFAULT_RACK_POLICY, setMode, type RackPolicy } from '../routing/policy.js';
-import type { EligibilityEvaluator } from '../routing/eligibility.js';
+import { EligibilityEvaluator } from '../routing/eligibility.js';
 import { openRackRun } from './rack-run.js';
 import { createRackRunBody } from './run-body.js';
 import { rackRunSelection } from './selection.js';
@@ -576,5 +576,65 @@ describe('a run a rack\'s run runs part of', { concurrency: false }, () => {
       false,
       'split task unknown routing units through inner must not emit bogus local fallback placement',
     );
+  });
+
+  it('rackRunSelection excludes fed load nodes and tasks downstream of unanswered fed loads, and allows them once answered', async () => {
+    const RowType = StructType({ amount: IntegerType });
+    const FeedRow = StructType({ id: StringType, amount: IntegerType });
+    const FeedArr = ArrayType(FeedRow);
+
+    const scale = e3.input('scale', IntegerType, variant('value', 5n));
+    const extract = e3.task(
+      'extract_erp',
+      [scale],
+      East.function([IntegerType], FeedArr, (_$, s) => [{ id: 'a', amount: s.multiply(2n) }]),
+    );
+    const orders = e3.recordComposite('orders', RowType, {
+      sources: (source) => ({
+        erp: source.loadDiff(StringType, extract, ($, rows, emit) => {
+          $.for(rows, ($, row) => { $(emit(row.id, { amount: row.amount })); });
+        }),
+        own: source.mutations(StringType),
+      }),
+      initial: { own: new Map() },
+      mutations: (m) => ({ patch: m.patch() }),
+    });
+    const report = e3.task(
+      'report',
+      [orders],
+      East.function([orders.type], IntegerType, ($, rows) => {
+        const sum = $.let(0n);
+        $.for(rows, ($, row) => { $.assign(sum, sum.add(row.amount)); });
+        return sum;
+      }),
+    );
+
+    const r = await rig(e3.package('flow', '1.0.0', report, orders), {
+      run: () => ({
+        grant: () => Promise.resolve(),
+        ask: () => Promise.resolve({ kind: 'unknown' as const }),
+        cancel: () => Promise.resolve(),
+      }),
+    });
+
+    // Before first run: `orders.erp` is unanswered -> rackRunSelection MUST select ONLY `extract_erp`
+    // (excluding BOTH `orders.erp` load node AND downstream `report`!)
+    const selBefore = await rackRunSelection(r.storage, r.origin, 'dev', {
+      evaluator: new EligibilityEvaluator(AUTO),
+      hostBound: false,
+    });
+    assert.deepEqual(selBefore.tasks, ['extract_erp'], 'only upstream extract_erp may be selected before fed load runs');
+
+    // Run dataflow to populate `orders.erp` and `report`
+    const { status } = await r.runOnce();
+    assert.equal(status.state, 'completed');
+
+    // Now force ONLY `report` while `orders.erp` IS answered/up-to-date -> `report` CAN be selected!
+    const selForced = await rackRunSelection(r.storage, r.origin, 'dev', {
+      evaluator: new EligibilityEvaluator(AUTO),
+      hostBound: false,
+      force: ['report'],
+    });
+    assert.deepEqual(selForced.tasks, ['report'], 'report is eligible for rack selection once orders.erp is answered');
   });
 });

@@ -15,11 +15,15 @@
  * Note: Local process execution is in execution/LocalTaskRunner.ts
  */
 
-import { decodeEastIR } from '@elaraai/east';
+import { StringType, compareFor, decodeEastIR } from '@elaraai/east';
 import { treePathToRefPath, type ExecutionStatus } from '@elaraai/e3-types';
 import type { StorageBackend, LogChunk } from './storage/interfaces.js';
 import { inputObject } from './dataset-open.js';
 import { computeHash } from './objects.js';
+import { loadExecutionSlot, loadSourceSlot } from './record-load.js';
+import { isUuidv7, nextUuidv7 } from './uuid.js';
+
+const compareString = compareFor(StringType);
 
 // ============================================================================
 // Execution Identity
@@ -172,6 +176,46 @@ export interface CurrentExecutionRef {
 }
 
 /**
+ * O(1) lookup of an exact composite load execution by its UUIDv7 across
+ * candidate task hashes (Stage 1, delta, Stage 2 index builds, Stage 3 summary
+ * merges), using `before: nextUuidv7(executionId), limit: 1` so busy repos with
+ * unbounded newer runs still resolve in one index probe per candidate hash.
+ *
+ * @internal
+ */
+export async function resolveLoadExecutionById(
+  storage: StorageBackend,
+  repo: string,
+  candidateHashes: readonly string[],
+  executionId: string,
+): Promise<{
+  readonly taskHash: string;
+  readonly inputsHash: string;
+  readonly executionId: string;
+  readonly status: ExecutionStatus;
+} | null> {
+  if (!isUuidv7(executionId)) return null;
+  const before = nextUuidv7(executionId);
+  for (const th of candidateHashes) {
+    const runs = await storage.refs.executionListRuns(
+      repo,
+      th,
+      before !== null ? { before, limit: 1 } : { limit: 1 },
+    );
+    const match = runs[0];
+    if (match !== undefined && match.executionId === executionId) {
+      return {
+        taskHash: th,
+        inputsHash: match.inputsHash,
+        executionId: match.executionId,
+        status: match.status,
+      };
+    }
+  }
+  return null;
+}
+
+/**
  * Find the execution reference for a task in a workspace.
  *
  * This looks up the task's current input hashes from the workspace state, and
@@ -199,9 +243,137 @@ export async function executionFindCurrent(
   taskName: string
 ): Promise<CurrentExecutionRef | null> {
   // Import here to avoid circular dependency
-  const { workspaceFindTask } = await import('./tasks.js');
+  const { workspaceResolveTask } = await import('./tasks.js');
 
-  const { hash: taskHash, task } = await workspaceFindTask(storage, repo, ws, taskName);
+  const resolvedTask = await workspaceResolveTask(storage, repo, ws, taskName);
+
+  // Composite record external load task (`<record>.<source>`): strictly
+  // workspace-scoped lookup across live state, DataflowRun history, this
+  // workspace's record ref `$load.<source>.execution`, and live running
+  // attempts matching this workspace's feed — NEVER falling back to repo-wide
+  // `executionListRuns` (zero cross-workspace leakage).
+  if (resolvedTask.kind === 'load') {
+    const loadTask = resolvedTask.value;
+    const candidateHashes = loadTask.allTaskHashes;
+
+    const recRefPath = `records/${loadTask.recordName}`;
+    const feedRefPath = loadTask.load.feed.type === 'some'
+      ? treePathToRefPath(loadTask.load.feed.value)
+      : null;
+    const refPaths = feedRefPath !== null && feedRefPath !== recRefPath
+      ? [recRefPath, feedRefPath]
+      : [recRefPath];
+    const refMap = await storage.datasets.readMany(repo, ws, refPaths);
+    const recRef = refMap.get(recRefPath) ?? null;
+    const feedRef = feedRefPath !== null ? (refMap.get(feedRefPath) ?? null) : null;
+    const feedHash = feedRef?.type === 'value' ? feedRef.value.hash : null;
+    const loadedHash = recRef?.type === 'value'
+      ? recRef.value.versions.get(loadSourceSlot(loadTask.sourceName)) ?? null
+      : null;
+    const recExecId = recRef?.type === 'value'
+      ? recRef.value.versions.get(loadExecutionSlot(loadTask.sourceName)) ?? null
+      : null;
+
+    let best: CurrentExecutionRef | null = null;
+    const consider = (cand: CurrentExecutionRef): void => {
+      if (best === null || compareString(cand.executionId, best.executionId) > 0) {
+        best = cand;
+      }
+    };
+    const isCurrentExec = (execId: string, status: ExecutionStatus): boolean => {
+      if (status.type === 'running') return true;
+      if (feedHash !== null) {
+        return loadedHash === feedHash && recExecId === execId;
+      }
+      return recExecId !== null && recExecId === execId;
+    };
+
+    const latestState = await storage.runStates(repo).readLatest(repo, ws);
+
+    // 1. Live running attempt — strictly gated on THIS workspace having an
+    //    active `in_progress` load for `taskName` (zero cross-workspace leakage
+    //    of live or crashed runs from sibling workspaces sharing the same package).
+    const wsLoadRunning = latestState?.status === 'running'
+      && latestState.tasks.get(taskName)?.status === 'in_progress';
+    if (wsLoadRunning) {
+      const runningLists = await storage.refs.executionListRunningMany(repo, candidateHashes);
+      for (const [idx, list] of runningLists.entries()) {
+        const th = candidateHashes[idx]!;
+        const isPrimaryOrDelta = th === loadTask.stage1.taskHash || th === loadTask.delta?.taskHash;
+        for (const item of list) {
+          if (item.status.type !== 'running' || item.status.value.unit) continue;
+          if (isPrimaryOrDelta && feedHash !== null && item.status.value.inputHashes[0] !== feedHash) continue;
+          consider({
+            taskHash: th,
+            inputsHash: item.inputsHash,
+            executionId: item.status.value.executionId,
+            isCurrent: true,
+            status: item.status,
+          });
+        }
+      }
+    }
+
+    // 2. Latest DataflowExecutionState for this workspace (captures live, completed,
+    //    and failed fed loads across Stage 1, delta, Stage 2, and Stage 3).
+    const stateExec = latestState?.tasks.get(taskName)?.execution;
+    if (stateExec?.type === 'some' && stateExec.value.executionId !== '') {
+      for (const th of candidateHashes) {
+        const status = await storage.refs.executionGet(repo, th, stateExec.value.inputsHash, stateExec.value.executionId);
+        if (status !== null) {
+          consider({
+            taskHash: th,
+            inputsHash: stateExec.value.inputsHash,
+            executionId: stateExec.value.executionId,
+            isCurrent: isCurrentExec(stateExec.value.executionId, status),
+            status,
+          });
+          break;
+        }
+      }
+    }
+
+    // 3. Recent DataflowRun records for this workspace (only needed when latestState
+    //    did not already yield an execution, e.g. latest run was filtered elsewhere).
+    if (best === null) {
+      const runIds = await storage.refs.dataflowRunList(repo, ws);
+      for (let i = runIds.length - 1, checked = 0; i >= 0 && checked < 20; i--, checked++) {
+        const run = await storage.refs.dataflowRunGet(repo, ws, runIds[i]!);
+        const rec = run?.taskExecutions.get(taskName);
+        if (!rec || rec.executionId === '') continue;
+        const status = await storage.refs.executionGet(repo, rec.taskHash, rec.inputsHash, rec.executionId);
+        if (status !== null) {
+          consider({
+            taskHash: rec.taskHash,
+            inputsHash: rec.inputsHash,
+            executionId: rec.executionId,
+            isCurrent: isCurrentExec(rec.executionId, status),
+            status,
+          });
+          break;
+        }
+      }
+    }
+
+    // 4. This workspace's own committed `$load.<source>.execution` UUIDv7 via O(1)
+    //    exact lookup (covers direct/manual loads even in busy repositories).
+    if (recExecId !== null && recExecId !== '' && (best === null || compareString(recExecId, (best as CurrentExecutionRef).executionId) > 0)) {
+      const match = await resolveLoadExecutionById(storage, repo, candidateHashes, recExecId);
+      if (match !== null) {
+        consider({
+          taskHash: match.taskHash,
+          inputsHash: match.inputsHash,
+          executionId: match.executionId,
+          isCurrent: isCurrentExec(match.executionId, match.status),
+          status: match.status,
+        });
+      }
+    }
+
+    return best;
+  }
+
+  const { hash: taskHash, task } = resolvedTask.value;
 
   // The current input hashes from the workspace: the inputs' refs, in one
   // read, as the store keys them (`inputs/sales` for `.inputs.sales`)

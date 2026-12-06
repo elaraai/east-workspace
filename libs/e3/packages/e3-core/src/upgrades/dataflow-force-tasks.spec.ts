@@ -13,11 +13,12 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { decodeBeast2For, equalFor, printFor } from '@elaraai/east';
+import { decodeBeast2For, equalFor, none, printFor, some } from '@elaraai/east';
 import { DataflowExecutionStateType, dataflowForce, decodeDataflowExecutionState } from '@elaraai/e3-types';
 import { InMemoryStorage } from '../storage/in-memory/InMemoryStorage.js';
 import { DataflowStateBeforeForceTasksType, DataflowStateWithForceTasksType, dataflowForceTasks } from './dataflow-force-tasks.js';
-import { dataflowAlignBarrier } from './dataflow-align-barrier.js';
+import { DataflowStateWithAlignBarrierType, dataflowAlignBarrier } from './dataflow-align-barrier.js';
+import { dataflowGraphLoads } from './dataflow-graph-loads.js';
 
 /** A run release 1.0.79 stored in workspace `ws` of `repo`, forcing no task:
  *  task `double` completed, `sum` split, and seven events. */
@@ -63,9 +64,13 @@ describe('dataflow-force-tasks', () => {
     const carried = {
       ...earlier,
       force: dataflowForce(false),
+      graph: earlier.graph.type === 'some'
+        ? some({ tasks: earlier.graph.value.tasks.map((t) => ({ ...t, load: none })) })
+        : none,
       alignBarrier: new Map(),
       pinnedOutputs: new Map(),
       alignStalls: 0n,
+      loadFeeds: new Map(),
     };
     await store.create(carried);
     const [stored] = await store.readStored('repo');
@@ -80,7 +85,14 @@ describe('dataflow-force-tasks', () => {
       { ...earlier, force: dataflowForce(false) },
     ), 'it is stored in the form the step writes');
 
-    assert.equal(await dataflowAlignBarrier.apply(storage, 'repo', null, Date.now() + 60_000), null, 'the next step, whole');
+    assert.equal(await dataflowAlignBarrier.apply(storage, 'repo', null, Date.now() + 60_000), null, 'the align-barrier step, whole');
+    const [afterAlign] = await store.readStored('repo');
+    assert.ok(afterAlign !== undefined && equalFor(DataflowStateWithAlignBarrierType)(
+      decodeBeast2For(DataflowStateWithAlignBarrierType)(afterAlign.bytes),
+      { ...earlier, force: dataflowForce(false), alignBarrier: new Map(), pinnedOutputs: new Map(), alignStalls: 0n },
+    ), 'it is stored in the form align-barrier writes');
+
+    assert.equal(await dataflowGraphLoads.apply(storage, 'repo', null, Date.now() + 60_000), null, 'the next step, whole');
     const read = await store.read('repo', 'ws', earlier.id);
     assert.ok(read !== null && equalFor(DataflowExecutionStateType)(read, carried),
       `the run reads as it was, forcing none: ${read === null ? 'none' : printFor(DataflowExecutionStateType)(read)}`);

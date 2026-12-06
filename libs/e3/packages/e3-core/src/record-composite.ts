@@ -57,11 +57,13 @@ import {
 } from '@elaraai/e3-types';
 import { OBJECT_CONCURRENCY, eachAtMost } from './concurrency.js';
 import { DatasetSegments, readManifest } from './dataset-open.js';
+import { inputsHash } from './executions.js';
 import { computeHash, isObjectHash } from './objects.js';
 import { SummaryIntegrityError, applyDeltaEntries, type DeltaEntry } from './record-apply.js';
 import { storeCollection, type CollectionSource } from './store-collection.js';
 import type { StorageBackend } from './storage/interfaces.js';
-import type { TaskRunner } from './execution/interfaces.js';
+import type { SplitScope, TaskRunner, UnitRequeue } from './execution/interfaces.js';
+import type { PartitionProgress } from '@elaraai/e3-types';
 
 const compareString = compareFor(StringType);
 const encodeTaskObject = encodeBeast2For(TaskObjectType);
@@ -214,6 +216,82 @@ export async function splicePrimaryManifest(
   return storage.objects.write(repo, splicedBytes);
 }
 
+/** Options forwarded to `TaskRunner.execute` during Stage 3 summary merges. */
+export interface SummaryMergeOptions {
+  readonly signal?: AbortSignal;
+  readonly verbose?: boolean;
+  readonly taskName?: string;
+  readonly onPartitionProgress?: (progress: PartitionProgress) => void;
+  readonly onWaiting?: (needs: number | null) => void;
+  readonly onRequeued?: (requeue: UnitRequeue) => void;
+  readonly splitScope?: SplitScope;
+  readonly whole?: boolean;
+}
+
+/** Result of a Stage 3 summary merge or reconciliation. */
+export type SummaryMergeOutcome =
+  | { readonly merged: string; readonly cached?: boolean; readonly peakBytes?: number }
+  | { readonly handedBack: string }
+  | {
+    readonly failure:
+      | {
+        readonly kind: 'failed';
+        readonly exitCode: number;
+        readonly stderr: string;
+        readonly taskHash?: string;
+        readonly inputsHash?: string;
+        readonly executionId?: string;
+      }
+      | { readonly kind: 'invalid'; readonly message: string };
+  };
+
+/** Builds the deterministic Stage 3 summary-merge `TaskObject` bytes and IR
+ *  bytes for merging `k >= 2` non-empty per-source summary manifests. */
+export function buildSummaryMergeTask(
+  indexObj: RecordIndexObject,
+  k: number,
+): { readonly programBytes: Uint8Array; readonly taskBytes: Uint8Array; readonly taskHash: string } {
+  if (indexObj.form.type !== 'summary') {
+    throw new Error(`buildSummaryMergeTask requires a summary index, got '${indexObj.form.type}'`);
+  }
+  const sumType = indexCollectionType(NullType, fromEastTypeValue(indexObj.keyType), RecordSummaryTotalsType);
+  const sumKeyType = (sumType as { readonly key: ReturnType<typeof fromEastTypeValue> }).key;
+  const emitType = FunctionType([sumKeyType, RecordSummaryTotalsType], NullType);
+  const ir = with_source_map(new SourceMap(), () => withLocationCapture(false, () => {
+    const program = East.function(
+      [...Array.from({ length: k }, () => sumType), emitType],
+      NullType,
+      ($, ...params) => {
+        const emit = params[k] as unknown as (key: unknown, totals: unknown) => unknown;
+        for (let i = 0; i < k; i++) {
+          $.for(params[i] as never, ($, totals, key) => {
+            $(emit(key, totals) as never);
+          });
+        }
+        return null;
+      },
+    );
+    return program.toIR();
+  }));
+  const programBytes = encodeEastIR(ir);
+  const programHash = computeHash(programBytes);
+  const taskBytes = encodeTaskObject({
+    kind: TASK_OBJECT_KIND,
+    body: variant('east', { program: programHash }),
+    runner: indexObj.runner,
+    inputs: Array.from({ length: k }, () => ({
+      path: [],
+      index: none,
+      source: none,
+      partition: some(variant('cut', { by: [] })),
+    })),
+    output: { path: [], kind: variant('dict', { merge: some(indexObj.form.value.mergeIr) }) },
+    role: variant('data', null),
+    environment: none,
+  });
+  return { programBytes, taskBytes, taskHash: computeHash(taskBytes) };
+}
+
 /**
  * Merges per-source summary index manifests into one materialized `merged`
  * `Dict<{ ik, k: Null }, RecordSummaryTotals>` manifest using `TaskRunner`
@@ -230,17 +308,17 @@ export async function splicePrimaryManifest(
  * @param repo - Repository identifier
  * @param indexObj - Summary `RecordIndexObject` (`form.type === 'summary'`)
  * @param sourceManifests - Source name -> per-source summary manifest hash
- * @param opts - Optional cancellation and verbosity
- * @returns Merged summary manifest hash, or a failure description
+ * @param opts - Optional cancellation, verbosity, and runner progress hooks
+ * @returns Merged summary manifest hash, handed-back reason, or failure description
  */
 export async function mergeSummaryManifests(
   storage: StorageBackend,
-  runner: TaskRunner,
+  runner: Pick<TaskRunner, 'execute'>,
   repo: string,
   indexObj: RecordIndexObject,
   sourceManifests: ReadonlyMap<string, string>,
-  opts: { readonly signal?: AbortSignal; readonly verbose?: boolean } = {},
-): Promise<{ readonly merged: string } | { readonly failure: { readonly kind: 'failed'; readonly exitCode: number; readonly stderr: string } | { readonly kind: 'invalid'; readonly message: string } }> {
+  opts: SummaryMergeOptions = {},
+): Promise<SummaryMergeOutcome> {
   if (indexObj.form.type !== 'summary') {
     return { failure: { kind: 'invalid', message: `mergeSummaryManifests requires a summary index, got '${indexObj.form.type}'` } };
   }
@@ -260,58 +338,70 @@ export async function mergeSummaryManifests(
     }
     if (manifest.entries.length > 0) nonEmpty.push(hash);
   }
-  if (nonEmpty.length === 0) return { merged: firstHash! };
-  if (nonEmpty.length === 1) return { merged: nonEmpty[0]! };
+  if (nonEmpty.length === 0) return { merged: firstHash!, cached: true };
+  if (nonEmpty.length === 1) return { merged: nonEmpty[0]!, cached: true };
 
-  const sumType = indexCollectionType(NullType, fromEastTypeValue(indexObj.keyType), RecordSummaryTotalsType);
-  const sumKeyType = (sumType as { readonly key: ReturnType<typeof fromEastTypeValue> }).key;
-  const emitType = FunctionType([sumKeyType, RecordSummaryTotalsType], NullType);
-  const k = nonEmpty.length;
-  const ir = with_source_map(new SourceMap(), () => withLocationCapture(false, () => {
-    const program = East.function(
-      [...Array.from({ length: k }, () => sumType), emitType],
-      NullType,
-      ($, ...params) => {
-        const emit = params[k] as unknown as (key: unknown, totals: unknown) => unknown;
-        for (let i = 0; i < k; i++) {
-          $.for(params[i] as never, ($, totals, key) => {
-            $(emit(key, totals) as never);
-          });
-        }
-        return null;
-      },
-    );
-    return program.toIR();
-  }));
-  const programHash = await storage.objects.write(repo, encodeEastIR(ir));
-  const taskHash = await storage.objects.write(repo, encodeTaskObject({
-    kind: TASK_OBJECT_KIND,
-    body: variant('east', { program: programHash }),
-    runner: indexObj.runner,
-    inputs: Array.from({ length: k }, () => ({
-      path: [],
-      index: none,
-      source: none,
-      partition: some(variant('cut', { by: [] })),
-    })),
-    output: { path: [], kind: variant('dict', { merge: some(indexObj.form.value.mergeIr) }) },
-    role: variant('data', null),
-    environment: none,
-  }));
+  const { programBytes, taskBytes } = buildSummaryMergeTask(indexObj, nonEmpty.length);
+  await storage.objects.write(repo, programBytes);
+  const taskHash = await storage.objects.write(repo, taskBytes);
 
+  const mergeInHash = inputsHash(nonEmpty);
   const result = await runner.execute(storage, taskHash, nonEmpty, {
     ...(opts.signal !== undefined && { signal: opts.signal }),
     ...(opts.verbose !== undefined && { verbose: opts.verbose }),
+    ...(opts.taskName !== undefined && { taskName: opts.taskName }),
+    ...(opts.onPartitionProgress !== undefined && { onPartitionProgress: opts.onPartitionProgress }),
+    ...(opts.onWaiting !== undefined && { onWaiting: opts.onWaiting }),
+    ...(opts.onRequeued !== undefined && { onRequeued: opts.onRequeued }),
+    ...(opts.splitScope !== undefined && { splitScope: opts.splitScope }),
+    ...(opts.whole !== undefined && { whole: opts.whole }),
     anyRuntime: true,
   });
-  if (result.cancelled) return { failure: { kind: 'failed', exitCode: -1, stderr: 'aborted' } };
+  if (result.handedBack !== undefined) return { handedBack: result.handedBack };
+  if (result.cancelled) {
+    return {
+      failure: {
+        kind: 'failed',
+        exitCode: -1,
+        stderr: 'aborted',
+        taskHash,
+        inputsHash: mergeInHash,
+        executionId: result.executionId,
+      },
+    };
+  }
   if (result.state === 'failed') {
-    return { failure: { kind: 'failed', exitCode: result.exitCode ?? -1, stderr: `merging summary index: ${result.error ?? `exit code ${result.exitCode}`}` } };
+    let stderr = '';
+    if (result.executionId !== '') {
+      try {
+        const maxBytes = 64 * 1024;
+        const { totalSize } = await storage.logs.read(repo, taskHash, mergeInHash, result.executionId, 'stderr', { offset: 0, limit: 0 });
+        const offset = Math.max(0, totalSize - maxBytes);
+        stderr = (await storage.logs.read(repo, taskHash, mergeInHash, result.executionId, 'stderr', { offset, limit: totalSize - offset })).data;
+      } catch {
+        // Ignore missing log; fall back to result.error
+      }
+    }
+    const detail = stderr !== '' ? stderr : (result.error ?? `exit code ${result.exitCode}`);
+    return {
+      failure: {
+        kind: 'failed',
+        exitCode: result.exitCode ?? -1,
+        stderr: `merging summary index: ${detail}`,
+        taskHash,
+        inputsHash: mergeInHash,
+        executionId: result.executionId,
+      },
+    };
   }
   if (result.state !== 'success' || result.outputHash === undefined) {
     return { failure: { kind: 'invalid', message: `merging summary index: ${result.error ?? 'the merge wrote no output'}` } };
   }
-  return { merged: result.outputHash };
+  return {
+    merged: result.outputHash,
+    cached: result.cached,
+    ...(result.peakBytes !== undefined && { peakBytes: result.peakBytes }),
+  };
 }
 
 /**
@@ -341,7 +431,7 @@ export async function mergeSummaryManifests(
  */
 export async function reconcileSummaryMerged(
   storage: StorageBackend,
-  runner: TaskRunner,
+  runner: Pick<TaskRunner, 'execute'>,
   repo: string,
   indexName: string,
   indexObj: RecordIndexObject,
@@ -349,8 +439,8 @@ export async function reconcileSummaryMerged(
   candidateMerged: string,
   latestSources: ReadonlyMap<string, string>,
   changedSource: string,
-  opts: { readonly signal?: AbortSignal; readonly verbose?: boolean } = {},
-): Promise<{ readonly merged: string } | { readonly failure: { readonly kind: 'failed'; readonly exitCode: number; readonly stderr: string } | { readonly kind: 'invalid'; readonly message: string } }> {
+  opts: SummaryMergeOptions = {},
+): Promise<SummaryMergeOutcome> {
   if (indexObj.form.type !== 'summary') {
     return { failure: { kind: 'invalid', message: `reconcileSummaryMerged requires a summary index, got '${indexObj.form.type}'` } };
   }
@@ -390,7 +480,12 @@ export async function reconcileSummaryMerged(
       readManifest(storage, repo, baseHash),
       readManifest(storage, repo, latestHash),
     ]);
-    if (baseManifest === null || latestManifest === null) {
+    if (
+      baseManifest === null
+      || latestManifest === null
+      || baseManifest.level !== 0n
+      || latestManifest.level !== 0n
+    ) {
       return mergeSummaryManifests(storage, runner, repo, indexObj, latestSources, opts);
     }
     sumTypeValue ??= latestManifest.type;

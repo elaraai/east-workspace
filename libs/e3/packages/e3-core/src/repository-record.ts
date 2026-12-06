@@ -23,6 +23,7 @@ import { compositeRecordsGate } from './upgrades/composite-records-gate.js';
 import { dataflowAlignBarrier } from './upgrades/dataflow-align-barrier.js';
 import { dataflowEventsApart } from './upgrades/dataflow-events-apart.js';
 import { dataflowForceTasks } from './upgrades/dataflow-force-tasks.js';
+import { dataflowGraphLoads } from './upgrades/dataflow-graph-loads.js';
 import { executionStopReasons } from './upgrades/execution-stop-reasons.js';
 import { functionCallDrafts } from './upgrades/function-call-drafts.js';
 import { functionCallIndexInputs } from './upgrades/function-call-index-inputs.js';
@@ -57,6 +58,8 @@ import { taskRunsIndexed } from './upgrades/task-runs-indexed.js';
  * - `composite-records-gate`: gates older e3 releases from opening or running
  *   GC over repositories that hold `$composite_record` envelopes or widened
  *   `RecordObjectType` declarations ({@link compositeRecordsGate}).
+ * - `dataflow-graph-loads`: a stored dataflow run's graph tasks carry `load`
+ *   and its state holds `loadFeeds` ({@link dataflowGraphLoads}).
  *
  * A release that changes a stored form appends its step, and never edits,
  * reorders or removes a step a release has shipped. A test registers a step of
@@ -66,7 +69,7 @@ import { taskRunsIndexed } from './upgrades/task-runs-indexed.js';
  */
 export const REPOSITORY_UPGRADES: RepositoryUpgrade[] = [
   executionStopReasons, dataflowForceTasks, dataflowEventsApart, runningExecutionsIndexed, taskRunsIndexed, statusRevisionTokens,
-  functionCallDrafts, functionCallIndexInputs, dataflowAlignBarrier, compositeRecordsGate,
+  functionCallDrafts, functionCallIndexInputs, dataflowAlignBarrier, compositeRecordsGate, dataflowGraphLoads,
 ];
 
 /** How long an open that owes upgrades waits for work running in the

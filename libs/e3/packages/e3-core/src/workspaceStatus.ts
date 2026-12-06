@@ -14,14 +14,17 @@
  * This is read-only and does not require a lock.
  */
 
-import { decodeBeast2For, printFor, variant } from '@elaraai/east';
+import { compareFor, decodeBeast2For, equalFor, printFor, StringType, variant } from '@elaraai/east';
 import {
   LockStateType,
   WorkspaceRecordType,
+  decodeRecordObject,
   pathToString,
   treePathToRefPath,
   type DatasetRef,
   type ExecutionStatus,
+  type RecordObject,
+  type RecordSourceLoad,
   type StopReason,
   type TaskObject,
   type TreePath,
@@ -40,8 +43,17 @@ import {
 import type { TaskRunner } from './execution/interfaces.js';
 import { computeHash } from './objects.js';
 import { packageObjectRead } from './packages.js';
+import {
+  loadExecutionSlot,
+  loadSourceSlot,
+  pendingSourcesOf,
+} from './record-load.js';
+import { keptObject } from './records.js';
 import type { StorageBackend } from './storage/interfaces.js';
-import { taskObjectRead } from './tasks.js';
+import { resolvePackageLoadTask, taskObjectRead, type WorkspaceLoadTask } from './tasks.js';
+
+const compareString = compareFor(StringType);
+const sameHash = equalFor(StringType);
 
 // =============================================================================
 // Types
@@ -166,9 +178,15 @@ export interface WorkspaceStatusResult {
 interface TaskNode {
   name: string;
   hash: string;
-  task: TaskObject;
+  task: TaskObject | null;
   inputPaths: TreePath[];
   outputPath: TreePath;
+  load?: {
+    readonly record: string;
+    readonly source: string;
+    readonly spec: RecordSourceLoad;
+    readonly loadTask: WorkspaceLoadTask;
+  };
 }
 
 // =============================================================================
@@ -263,9 +281,12 @@ export async function workspaceStatus(
     taskObjects[i] = await taskObjectRead(storage, repo, packaged[i]![1]);
   });
 
-  // Build task nodes
+  // Build task nodes (regular package tasks + fed composite record loads).
+  // Fed load nodes are NEVER registered in `outputToTask` so composite records
+  // stay root inputs rather than a single task's output.
   const taskNodes = new Map<string, TaskNode>();
-  const outputToTask = new Map<string, string>(); // output path -> task name
+  const outputToTask = new Map<string, string>(); // output path -> regular task name
+  const loadsByRecordPath = new Map<string, string[]>();
   packaged.forEach(([taskName, taskHash], i) => {
     const task = taskObjects[i]!;
     outputToTask.set(pathToString(task.output.path), taskName);
@@ -276,6 +297,61 @@ export async function workspaceStatus(
       inputPaths: task.inputs.map((input) => input.path),
       outputPath: task.output.path,
     });
+  });
+
+  // Synthesize fed load nodes (`<record>.<source>`) for composite records in
+  // canonical sorted order using memoized record/load-task decoders.
+  const packagedRecords = [...pkgObject.records].sort(([a], [b]) => compareString(a, b));
+  const recordObjects: RecordObject[] = new Array<RecordObject>(packagedRecords.length);
+  await eachAtMost(packagedRecords.map((_, i) => i), OBJECT_CONCURRENCY, async (i) => {
+    recordObjects[i] = await keptObject(storage, repo, packagedRecords[i]![1], decodeRecordObject);
+  });
+  const pendingLoads: Array<{
+    readonly recName: string;
+    readonly srcName: string;
+    readonly loadName: string;
+    readonly spec: RecordSourceLoad;
+    readonly recOutputPath: TreePath;
+    readonly recOutputStr: string;
+  }> = [];
+  packagedRecords.forEach(([recName], i) => {
+    const recObj = recordObjects[i]!;
+    if (recObj.sources.size === 0) return;
+    const recOutputPath: TreePath = [variant('field', 'records'), variant('field', recName)];
+    const recOutputStr = pathToString(recOutputPath);
+    const sources = [...recObj.sources].sort(([a], [b]) => compareString(a, b));
+    for (const [srcName, src] of sources) {
+      if (src.kind.type !== 'load') continue;
+      if (src.kind.value.feed.type !== 'some') continue;
+      pendingLoads.push({
+        recName,
+        srcName,
+        loadName: `${recName}.${srcName}`,
+        spec: src.kind.value,
+        recOutputPath,
+        recOutputStr,
+      });
+    }
+  });
+  const resolvedLoads: Array<WorkspaceLoadTask | null> = new Array<WorkspaceLoadTask | null>(pendingLoads.length);
+  await eachAtMost(pendingLoads.map((_, i) => i), OBJECT_CONCURRENCY, async (i) => {
+    resolvedLoads[i] = await resolvePackageLoadTask(storage, repo, pkgObject, pendingLoads[i]!.loadName);
+  });
+  pendingLoads.forEach((item, i) => {
+    const loadTask = resolvedLoads[i];
+    if (loadTask === null || loadTask === undefined) return;
+    if (item.spec.feed.type !== 'some') return;
+    taskNodes.set(item.loadName, {
+      name: item.loadName,
+      hash: loadTask.stage1.taskHash,
+      task: null,
+      inputPaths: [item.spec.feed.value],
+      outputPath: item.recOutputPath,
+      load: { record: item.recName, source: item.srcName, spec: item.spec, loadTask },
+    });
+    const list = loadsByRecordPath.get(item.recOutputStr) ?? [];
+    list.push(item.loadName);
+    loadsByRecordPath.set(item.recOutputStr, list);
   });
 
   // The datasets answered for: every one the structure holds, or those of
@@ -301,15 +377,56 @@ export async function workspaceStatus(
     taskDependsOn.set(taskName, deps);
   }
 
-  // The tasks answered for: every one, or those producing the datasets
-  // answered for. Each one's status is computed, and so is each of its direct
-  // upstream tasks', whose staleness makes a ready one wait; no other task's
-  // executions are read.
-  const producers = new Set(datasetPaths.map((path) => outputToTask.get(pathToString(path))));
+  // Soft-ordering helper: check whether `candidate` is a transitive `dependsOn`
+  // ancestor of `nodeName` so self-feeding records never create false cycles.
+  const isDependsOnAncestor = (nodeName: string, candidate: string): boolean => {
+    const visited = new Set<string>();
+    const stack = [...(taskDependsOn.get(nodeName) ?? [])];
+    while (stack.length > 0) {
+      const cur = stack.pop()!;
+      if (cur === candidate) return true;
+      if (visited.has(cur)) continue;
+      visited.add(cur);
+      for (const dep of taskDependsOn.get(cur) ?? []) stack.push(dep);
+    }
+    return false;
+  };
+  const softLoadsOf = (taskName: string): string[] => {
+    const node = taskNodes.get(taskName);
+    if (!node || loadsByRecordPath.size === 0) return [];
+    const selfOut = node.load !== undefined ? pathToString(node.outputPath) : null;
+    const result: string[] = [];
+    const seen = new Set<string>();
+    for (const inp of node.inputPaths) {
+      const inpStr = pathToString(inp);
+      if (selfOut !== null && inpStr === selfOut) continue;
+      for (const loadName of loadsByRecordPath.get(inpStr) ?? []) {
+        if (loadName === taskName || seen.has(loadName)) continue;
+        if (!isDependsOnAncestor(loadName, taskName)) {
+          seen.add(loadName);
+          result.push(loadName);
+        }
+      }
+    }
+    return result;
+  };
+
+  // The tasks answered for: every one, or those producing (or feeding) the
+  // datasets answered for. Each one's status is computed, and so is each of
+  // its direct upstream tasks' and non-ancestor fed loads', whose staleness
+  // makes a ready one wait; no other task's executions are read.
+  const producers = new Set<string>();
+  for (const path of datasetPaths) {
+    const pathStr = pathToString(path);
+    const prod = outputToTask.get(pathStr);
+    if (prod !== undefined) producers.add(prod);
+    for (const loadName of loadsByRecordPath.get(pathStr) ?? []) producers.add(loadName);
+  }
   const answered = [...taskNodes.keys()].filter((taskName) => named === null || producers.has(taskName));
   const computed = new Set(answered);
   for (const taskName of answered) {
     for (const depName of taskDependsOn.get(taskName) ?? []) computed.add(depName);
+    for (const loadName of softLoadsOf(taskName)) computed.add(loadName);
   }
 
   // The refs read, each once, in one store call: the whole workspace's, or
@@ -332,26 +449,32 @@ export async function workspaceStatus(
   const taskPeak = new Map<string, number | null>();
   const taskStopped = new Map<string, StopReason | null>();
 
-  // First pass: each computed task's status, its executions read in two
-  // calls of the store for all of them — the attempts recorded running, then
-  // the latest over each one's current inputs — and the runner asked of each
-  // attempt running, a few at a time.
-  const computedTasks = [...computed].map((taskName) => taskNodes.get(taskName)!);
-  const running = await storage.refs.executionListRunningMany(repo, computedTasks.map((node) => node.hash));
+  // First pass (regular tasks): each computed regular task's status, its
+  // executions read in two calls of the store for all of them.
+  const computedRegular = [...computed]
+    .map((taskName) => taskNodes.get(taskName)!)
+    .filter((node) => node.load === undefined);
+  const computedLoads = [...computed]
+    .map((taskName) => taskNodes.get(taskName)!)
+    .filter((node) => node.load !== undefined);
+
+  const running = computedRegular.length === 0
+    ? []
+    : await storage.refs.executionListRunningMany(repo, computedRegular.map((node) => node.hash));
   const inProgress = new Map<string, TaskStatus>();
-  await eachAtMost(computedTasks.map((_, i) => i), OBJECT_CONCURRENCY, async (i) => {
-    const status = await checkInProgress(storage, runner, computedTasks[i]!.hash, running[i]!);
-    if (status !== null) inProgress.set(computedTasks[i]!.name, status);
+  await eachAtMost(computedRegular.map((_, i) => i), OBJECT_CONCURRENCY, async (i) => {
+    const status = await checkInProgress(storage, runner, computedRegular[i]!.hash, running[i]!);
+    if (status !== null) inProgress.set(computedRegular[i]!.name, status);
   });
   // Each one's current inputs, a few tasks at a time: an index input reads its
   // record's state, once per state and from memory after
-  const found = new Array<string | TaskStatus>(computedTasks.length);
-  await eachAtMost(computedTasks.map((_, i) => i), OBJECT_CONCURRENCY, async (i) => {
-    const node = computedTasks[i]!;
+  const found = new Array<string | TaskStatus>(computedRegular.length);
+  await eachAtMost(computedRegular.map((_, i) => i), OBJECT_CONCURRENCY, async (i) => {
+    const node = computedRegular[i]!;
     found[i] = inProgress.get(node.name) ?? await inputsOf(storage, repo, refs, node, outputToTask);
   });
   const pending: Array<{ node: TaskNode; inHash: string }> = [];
-  computedTasks.forEach((node, i) => {
+  computedRegular.forEach((node, i) => {
     const current = found[i]!;
     if (typeof current === 'string') pending.push({ node, inHash: current });
     else {
@@ -359,7 +482,9 @@ export async function workspaceStatus(
       taskIsStale.set(node.name, true);
     }
   });
-  const latest = await storage.refs.executionGetLatestMany(repo, pending.map(({ node, inHash }) => ({ taskHash: node.hash, inputsHash: inHash })));
+  const latest = pending.length === 0
+    ? []
+    : await storage.refs.executionGetLatestMany(repo, pending.map(({ node, inHash }) => ({ taskHash: node.hash, inputsHash: inHash })));
   pending.forEach(({ node }, i) => {
     const { status, peakBytes, stopped } = statusOfLatest(refs, node, latest[i]!);
     taskStatus.set(node.name, status);
@@ -368,22 +493,233 @@ export async function workspaceStatus(
     taskIsStale.set(node.name, status.type !== 'up-to-date');
   });
 
-  // Second pass: mark tasks as waiting if their upstream is stale. A task that
-  // waits no longer reads ready for its stopped attempt, so its reason goes.
+  // First pass (fed composite record load nodes): O(1)-call status check using
+  // the already-read `refs` plus at most ONE `runStates.readLatest` (and at
+  // most one batched `executionListRunningMany` when this workspace has an
+  // active in-progress load) — zero history walks, zero cross-workspace leaks.
+  if (computedLoads.length > 0) {
+    const latestState = await storage.runStates(repo).readLatest(repo, ws);
+    const activeRunningLoads = latestState?.status === 'running'
+      ? computedLoads.filter((node) => latestState.tasks.get(node.name)?.status === 'in_progress')
+      : [];
+    const runningByTaskHash = new Map<string, Array<{ inputsHash: string; status: ExecutionStatus }>>();
+    if (activeRunningLoads.length > 0) {
+      const uniqueRunningHashes = [...new Set(activeRunningLoads.flatMap((n) => n.load!.loadTask.allTaskHashes))];
+      const runningLists = await storage.refs.executionListRunningMany(repo, uniqueRunningHashes);
+      uniqueRunningHashes.forEach((h, idx) => {
+        runningByTaskHash.set(h, runningLists[idx]!);
+      });
+    }
+
+    await eachAtMost(computedLoads, OBJECT_CONCURRENCY, async (node) => {
+      const load = node.load!;
+      const feedPath = node.inputPaths[0]!;
+      const feedPathStr = pathToString(feedPath);
+      const { refType: feedType, hash: feedHash } = refOf(refs, feedPath);
+      if (feedType === 'unassigned' || feedHash === null) {
+        const producerTask = outputToTask.get(feedPathStr);
+        const waitStatus: TaskStatus = producerTask !== undefined
+          ? { type: 'waiting', reason: `Waiting for task '${producerTask}'` }
+          : { type: 'waiting', reason: `Input '${feedPathStr}' is not set` };
+        taskStatus.set(node.name, waitStatus);
+        taskPeak.set(node.name, null);
+        taskStopped.set(node.name, null);
+        taskIsStale.set(node.name, true);
+        return;
+      }
+
+      const recRef = refs.get(treePathToRefPath(node.outputPath));
+      if (recRef === undefined || recRef.type !== 'value') {
+        taskStatus.set(node.name, { type: 'waiting', reason: `Record '${pathToString(node.outputPath)}' is not set` });
+        taskPeak.set(node.name, null);
+        taskStopped.set(node.name, null);
+        taskIsStale.set(node.name, true);
+        return;
+      }
+
+      const stateTask = latestState?.tasks.get(node.name);
+      const isWsInProgress = latestState?.status === 'running' && stateTask?.status === 'in_progress';
+      let staleRunning: { pid: number; startedAt: Date } | null = null;
+      if (isWsInProgress) {
+        for (const th of load.loadTask.allTaskHashes) {
+          const isPrimaryOrDelta = th === load.loadTask.stage1.taskHash || th === load.loadTask.delta?.taskHash;
+          for (const item of runningByTaskHash.get(th) ?? []) {
+            if (item.status.type !== 'running' || item.status.value.unit) continue;
+            if (isPrimaryOrDelta && item.status.value.inputHashes[0] !== feedHash) continue;
+            const alive = Object.is(
+              await runner.executionAlive(storage, th, item.inputsHash, item.status.value),
+              true,
+            );
+            if (alive) {
+              taskStatus.set(node.name, {
+                type: 'in-progress',
+                pid: Number(item.status.value.pid),
+                startedAt: item.status.value.startedAt,
+              });
+              taskPeak.set(node.name, null);
+              taskStopped.set(node.name, null);
+              taskIsStale.set(node.name, true);
+              return;
+            }
+            if (staleRunning === null) {
+              staleRunning = {
+                pid: Number(item.status.value.pid),
+                startedAt: item.status.value.startedAt,
+              };
+            }
+          }
+        }
+      }
+
+      const loadedHash = recRef.value.versions.get(loadSourceSlot(load.source));
+      const pendingSources = pendingSourcesOf(recRef.value.versions);
+      if (loadedHash !== undefined && sameHash(loadedHash, feedHash) && !pendingSources.has(load.source)) {
+        let peak: number | null = null;
+        const recExecId = recRef.value.versions.get(loadExecutionSlot(load.source));
+        const stateExec = stateTask?.execution;
+        if (
+          recExecId !== undefined
+          && stateExec?.type === 'some'
+          && stateExec.value.executionId === recExecId
+        ) {
+          for (const th of load.loadTask.allTaskHashes) {
+            const st = await storage.refs.executionGet(repo, th, stateExec.value.inputsHash, stateExec.value.executionId);
+            if (st !== null) {
+              if (st.type === 'success' && st.value.peakBytes.type === 'some') {
+                peak = Number(st.value.peakBytes.value);
+              }
+              break;
+            }
+          }
+        }
+        taskStatus.set(node.name, { type: 'up-to-date', cached: true });
+        taskPeak.set(node.name, peak);
+        taskStopped.set(node.name, null);
+        taskIsStale.set(node.name, false);
+        return;
+      }
+
+      // Inspect this workspace's latest run state for failures / stops across
+      // Stage 1, delta, Stage 2 index builds, and Stage 3 summary merges.
+      let stateStatus: { taskHash: string; status: ExecutionStatus } | null = null;
+      const stateExec = stateTask?.execution;
+      if (stateExec?.type === 'some' && stateExec.value.executionId !== '') {
+        for (const th of load.loadTask.allTaskHashes) {
+          const st = await storage.refs.executionGet(repo, th, stateExec.value.inputsHash, stateExec.value.executionId);
+          if (st !== null) {
+            stateStatus = { taskHash: th, status: st };
+            break;
+          }
+        }
+      }
+      const producerTask = outputToTask.get(feedPathStr);
+      const latestMatchesFeed = (() => {
+        if (stateStatus !== null) {
+          const isPrimaryOrDelta = stateStatus.taskHash === load.loadTask.stage1.taskHash
+            || stateStatus.taskHash === load.loadTask.delta?.taskHash;
+          if (isPrimaryOrDelta) {
+            return stateStatus.status.value.inputHashes[0] === feedHash;
+          }
+        }
+        if (latestState === null) return false;
+        if (producerTask !== undefined) {
+          const prodHash = latestState.tasks.get(producerTask)?.outputHash;
+          return prodHash?.type === 'some' && sameHash(prodHash.value, feedHash);
+        }
+        const snapFeed = latestState.inputSnapshot.get(feedPathStr);
+        return snapFeed !== undefined && sameHash(snapFeed, feedHash);
+      })();
+
+      if (latestMatchesFeed) {
+        if (stateStatus?.status.type === 'failed') {
+          taskStatus.set(node.name, {
+            type: 'failed',
+            exitCode: Number(stateStatus.status.value.exitCode),
+            completedAt: stateStatus.status.value.completedAt,
+          });
+          taskPeak.set(
+            node.name,
+            stateStatus.status.value.peakBytes.type === 'some' ? Number(stateStatus.status.value.peakBytes.value) : null,
+          );
+          taskStopped.set(node.name, null);
+          taskIsStale.set(node.name, true);
+          return;
+        }
+        if (stateStatus?.status.type === 'error') {
+          taskStatus.set(node.name, {
+            type: 'error',
+            message: stateStatus.status.value.message,
+            completedAt: stateStatus.status.value.completedAt,
+          });
+          taskPeak.set(node.name, null);
+          taskStopped.set(node.name, null);
+          taskIsStale.set(node.name, true);
+          return;
+        }
+        if (stateTask?.status === 'failed') {
+          taskStatus.set(node.name, {
+            type: 'failed',
+            exitCode: stateTask.exitCode.type === 'some' ? Number(stateTask.exitCode.value) : 1,
+            ...(stateTask.completedAt.type === 'some' && { completedAt: stateTask.completedAt.value }),
+          });
+          taskPeak.set(node.name, null);
+          taskStopped.set(node.name, null);
+          taskIsStale.set(node.name, true);
+          return;
+        }
+        if (stateStatus?.status.type === 'cancelled' || stateStatus?.status.type === 'interrupted') {
+          taskStatus.set(node.name, { type: 'ready' });
+          taskPeak.set(node.name, null);
+          taskStopped.set(node.name, stateStatus.status.value.reason);
+          taskIsStale.set(node.name, true);
+          return;
+        }
+      }
+      if (staleRunning !== null) {
+        taskStatus.set(node.name, {
+          type: 'stale-running',
+          pid: staleRunning.pid,
+          startedAt: staleRunning.startedAt,
+        });
+        taskPeak.set(node.name, null);
+        taskStopped.set(node.name, null);
+        taskIsStale.set(node.name, true);
+        return;
+      }
+      taskStatus.set(node.name, { type: 'ready' });
+      taskPeak.set(node.name, null);
+      taskStopped.set(node.name, null);
+      taskIsStale.set(node.name, true);
+    });
+  }
+
+  // Second pass: mark tasks as waiting if an upstream task or non-ancestor fed
+  // load targeting a composite record they read is stale. A task that waits no
+  // longer reads ready for its stopped attempt, so its reason goes.
   for (const taskName of answered) {
     const currentStatus = taskStatus.get(taskName)!;
     if (currentStatus.type === 'ready') {
-      // Check if any upstream task is stale
-      const deps = taskDependsOn.get(taskName) ?? [];
-      for (const depName of deps) {
+      let waitingOn: string | null = null;
+      for (const depName of taskDependsOn.get(taskName) ?? []) {
         if (taskIsStale.get(depName)) {
-          taskStatus.set(taskName, {
-            type: 'waiting',
-            reason: `Waiting for task '${depName}'`,
-          });
-          taskStopped.set(taskName, null);
+          waitingOn = depName;
           break;
         }
+      }
+      if (waitingOn === null) {
+        for (const loadName of softLoadsOf(taskName)) {
+          if (taskIsStale.get(loadName)) {
+            waitingOn = loadName;
+            break;
+          }
+        }
+      }
+      if (waitingOn !== null) {
+        taskStatus.set(taskName, {
+          type: 'waiting',
+          reason: `Waiting for task '${waitingOn}'`,
+        });
+        taskStopped.set(taskName, null);
       }
     }
   }
@@ -395,11 +731,13 @@ export async function workspaceStatus(
 
     const producerTask = outputToTask.get(pathStr) ?? null;
     const isTaskOutput = producerTask !== null;
+    const fedLoads = loadsByRecordPath.get(pathStr);
+    const hasStaleFedLoad = fedLoads !== undefined && fedLoads.some((loadName) => taskIsStale.get(loadName));
 
     let status: DatasetStatus;
     if (refType === 'unassigned') {
       status = { type: 'unset' };
-    } else if (isTaskOutput && producerTask && taskIsStale.get(producerTask)) {
+    } else if ((isTaskOutput && producerTask && taskIsStale.get(producerTask)) || hasStaleFedLoad) {
       status = { type: 'stale' };
     } else {
       status = { type: 'up-to-date' };
@@ -540,8 +878,8 @@ async function inputsOf(
         return { type: 'waiting', reason: `Input '${inputPathStr}' is not set` };
       }
     } else {
-      const index = node.task.inputs[at]!.index;
-      const source = node.task.inputs[at]!.source;
+      const index = node.task!.inputs[at]!.index;
+      const source = node.task!.inputs[at]!.source;
       // A state that holds no such index or source: the task waits until a deploy has built it
       const read = await taskInputRead(
         storage,

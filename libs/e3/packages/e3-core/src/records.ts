@@ -224,7 +224,7 @@ const RECORD_ARG_PREVIEW_MAX_TOTAL_ENTRIES = 4_096;
 
 const UTF8_ENCODER = new TextEncoder();
 
-function actorRefusal(actor: string): string | null {
+export function actorRefusal(actor: string): string | null {
   const bytes = UTF8_ENCODER.encode(actor).byteLength;
   if (bytes > MAX_RECORD_ACTOR_BYTES) {
     return `record commit actor is ${bytes} bytes, exceeding the ${MAX_RECORD_ACTOR_BYTES} byte limit`;
@@ -615,7 +615,7 @@ export async function withSharedWorkspaceLock<T>(
   repo: string,
   ws: string,
   externalLock: LockHandle | undefined,
-  fn: () => Promise<T>,
+  fn: (lock: LockHandle, tasksLock: LockHandle) => Promise<T>,
   externalTasksLock?: LockHandle,
 ): Promise<T> {
   // The name is checked as a workspace's before the lock is taken: a lock's
@@ -623,40 +623,34 @@ export async function withSharedWorkspaceLock<T>(
   // refuse a malformed one, if at all, as a lock's, and `main#dataflow` would
   // read as locked while main's dataflow runs.
   checkName('workspace', ws);
-  // Both locks are non-blocking shared try-locks (zero hold-and-wait, so no
-  // deadlock cycle is possible): acquire both in one round trip (#1573), and
-  // release whichever succeeded if the other is refused. Callers already
-  // holding the workspace lock pass both `lock` and `tasksLock` (acquired L1
-  // before L2).
-  const [workspace, tasks] = await Promise.allSettled([
-    externalLock !== undefined
-      ? Promise.resolve(externalLock)
-      : storage.locks.acquire(repo, ws, variant('dataset_write', null), { mode: 'shared' }),
-    externalTasksLock !== undefined
-      ? Promise.resolve(externalTasksLock)
-      : acquireRunningWork(storage, repo),
-  ]);
-  const ownWorkspace = externalLock === undefined && workspace.status === 'fulfilled' ? workspace.value : null;
-  const ownTasks = externalTasksLock === undefined && tasks.status === 'fulfilled' ? tasks.value : null;
-  if (workspace.status === 'rejected' || workspace.value === null || tasks.status === 'rejected') {
-    await Promise.all([ownWorkspace?.release(), ownTasks?.release()]);
-    if (workspace.status === 'rejected') throw workspace.reason;
-    if (workspace.value === null) {
-      const state = await storage.locks.getState(repo, ws);
-      throw new WorkspaceLockError(ws, state ? lockStateToHolderInfo(state) : undefined);
-    }
-    throw (tasks as PromiseRejectedResult).reason;
-  }
+  // Strict 4-level lock hierarchy (Design §5.2): acquire L1 (`TASKS_LOCK`)
+  // before L2 (`ws`), and release in LIFO order (L2 before L1).
+  const ownTasks = externalTasksLock === undefined ? await acquireRunningWork(storage, repo) : null;
+  const tasksLock = externalTasksLock ?? ownTasks!;
+  let ownWorkspace: LockHandle | null = null;
   try {
-    return await fn();
+    if (externalLock === undefined) {
+      ownWorkspace = await storage.locks.acquire(repo, ws, variant('dataset_write', null), { mode: 'shared' });
+      if (ownWorkspace === null) {
+        const state = await storage.locks.getState(repo, ws);
+        throw new WorkspaceLockError(ws, state ? lockStateToHolderInfo(state) : undefined);
+      }
+    }
+    const wsLock = externalLock ?? ownWorkspace!;
+    return await fn(wsLock, tasksLock);
   } finally {
-    await Promise.all([ownWorkspace?.release(), ownTasks?.release()]);
+    try {
+      await ownWorkspace?.release();
+    } finally {
+      await ownTasks?.release();
+    }
   }
 }
 
 /** Jittered exponential backoff (ms) before a compare-and-swap retry, so hot
- *  records don't lock-step their (expensive) reducer re-runs under contention. */
-function casBackoffMs(attempt: number): number {
+ *  records don't lock-step their (expensive) reducer re-runs under contention.
+ *  @internal */
+export function casBackoffMs(attempt: number): number {
   return Math.min(2 ** attempt, 64) * (0.5 + Math.random());
 }
 
@@ -668,8 +662,8 @@ function noStateYetMessage(recordName: string): string {
 }
 
 /** The outcome of a write to a record that holds no state
- *  ({@link noStateYetMessage}). */
-function noStateYet(recordName: string): MutationOutcome {
+ *  ({@link noStateYetMessage}). @internal */
+export function noStateYet(recordName: string): { kind: 'invalid'; message: string } {
   return { kind: 'invalid', message: noStateYetMessage(recordName) };
 }
 
@@ -837,7 +831,8 @@ const keptObjects = new WeakMap<(bytes: Uint8Array) => unknown, Map<string, unkn
  * @param decode - Its decoder
  * @returns The object, decoded
  */
-async function keptObject<T>(storage: StorageBackend, repo: string, hash: string, decode: (bytes: Uint8Array) => T): Promise<T> {
+/** @internal */
+export async function keptObject<T>(storage: StorageBackend, repo: string, hash: string, decode: (bytes: Uint8Array) => T): Promise<T> {
   let kept = keptObjects.get(decode) as Map<string, T> | undefined;
   if (kept === undefined) {
     kept = new Map();
@@ -904,7 +899,8 @@ async function storeNamed(storage: StorageBackend, repo: string, objects: readon
  * @param args - The arguments' tuple, when the commit has arguments
  * @returns The state's hash, which the ref names, and the commit's
  */
-async function storeCommit(
+/** @internal */
+export async function storeCommit(
   storage: StorageBackend,
   repo: string,
   state: RecordStateRefs,
@@ -1403,7 +1399,8 @@ export async function recordMutate(
  *   remembers, unless given
  * @returns the vector to write
  */
-function nextVersions(
+/** @internal */
+export function nextVersions(
   previous: ReadonlyMap<string, string> | undefined,
   selfKeypath: string,
   commitHash: string,
@@ -1553,6 +1550,9 @@ async function tryRebaseCompositePatch(
             ...(mergeSignal !== undefined && { signal: mergeSignal }),
             ...(run.verbose !== undefined && { verbose: run.verbose }),
           });
+          if ('handedBack' in merged) {
+            return { failure: { kind: 'failed', exitCode: -1, stderr: `summary merge handed back: ${merged.handedBack}` } };
+          }
           if ('failure' in merged) {
             // If aborted solely because `hardDeadline` expired, let `recordMutate` return `conflict`.
             if (deadlineCtrl?.signal.aborted && !run.signal?.aborted) return null;
@@ -1639,7 +1639,8 @@ async function writeWholeState(
  * `commitDeployRecords` and `commitDeployIndexes` could otherwise commit
  * unindexed or drifted writes.
  */
-function assertRecordIndexesMatch(
+/** @internal */
+export function assertRecordIndexesMatch(
   recordName: string,
   declared: ReadonlyMap<string, string>,
   held: ReadonlyMap<string, { readonly index: string }>,
@@ -2302,6 +2303,9 @@ async function buildCompositeRecordIndexes(
         ...(opts.signal !== undefined && { signal: opts.signal }),
         ...(opts.verbose !== undefined && { verbose: opts.verbose }),
       });
+      if ('handedBack' in mergedOutcome) {
+        return { failure: { kind: 'failed', exitCode: -1, stderr: `summary merge handed back: ${mergedOutcome.handedBack}` } };
+      }
       if ('failure' in mergedOutcome) return { failure: mergedOutcome.failure };
       merged = some(mergedOutcome.merged);
     }
@@ -2664,10 +2668,25 @@ export type DeployRecordCommit =
   | { kind: 'mint'; path: string; state: string; applied: readonly string[] }
   /** Kept as the workspace holds it: its ref restored, and a `$deploy` commit
    *  when the package under it changed, so its history says so. */
-  | { kind: 'keep'; path: string; prior: RecordRef; deployed: boolean }
+  | {
+    kind: 'keep';
+    path: string;
+    prior: RecordRef;
+    deployed: boolean;
+    pendingLoadSources?: readonly string[];
+    removedLoadSources?: readonly string[];
+  }
   /** Migrated: a `$migrate:<name>` commit per step over that step's state,
    *  chained onto the ref's head, and the whole chain counted applied. */
-  | { kind: 'migrate'; path: string; prior: RecordRef; steps: readonly { name: string; state: string }[]; applied: readonly string[] }
+  | {
+    kind: 'migrate';
+    path: string;
+    prior: RecordRef;
+    steps: readonly { name: string; state: string }[];
+    applied: readonly string[];
+    pendingLoadSources?: readonly string[];
+    removedLoadSources?: readonly string[];
+  }
   /** Reset to the package's initial value: a `$reset` root commit, and the
    *  whole chain counted applied. */
   | { kind: 'reset'; path: string; prior: RecordRef; state: string; applied: readonly string[] }
@@ -2707,6 +2726,46 @@ export type DeployRecordCommit =
  * @param ws - Workspace name
  * @param commits - what the deploy decided, one entry per record it keeps
  */
+/** Clears all `$load.<src>*` and `$pending` ref slots on a composite record
+ *  when `$rollback` or `$restore` resets state so fed loads re-sync cleanly. */
+function clearCompositeLoadSlots(versions: Map<string, string>): void {
+  for (const key of [...versions.keys()]) {
+    if (key === '$pending' || key.startsWith('$load.')) {
+      versions.delete(key);
+    }
+  }
+}
+
+/** Updates `$pending` and drops `$load.<removed>*` slots on composite keep/migrate
+ *  deploys when an external load source's transform changed or a source was removed. */
+function applyDeployLoadSlots(
+  versions: Map<string, string>,
+  pendingLoadSources: readonly string[] | undefined,
+  removedLoadSources: readonly string[] | undefined,
+): void {
+  if (removedLoadSources !== undefined && removedLoadSources.length > 0) {
+    const removed = new Set(removedLoadSources);
+    for (const key of [...versions.keys()]) {
+      if (!key.startsWith('$load.')) continue;
+      const rest = key.slice('$load.'.length);
+      const dot = rest.indexOf('.');
+      const src = dot === -1 ? rest : rest.slice(0, dot);
+      if (removed.has(src)) versions.delete(key);
+    }
+  }
+  const existingPending = new Set(
+    (versions.get('$pending') ?? '').split(',').filter((s) => s !== ''),
+  );
+  if (removedLoadSources !== undefined) {
+    for (const r of removedLoadSources) existingPending.delete(r);
+  }
+  if (pendingLoadSources !== undefined) {
+    for (const p of pendingLoadSources) existingPending.add(p);
+  }
+  if (existingPending.size === 0) versions.delete('$pending');
+  else versions.set('$pending', [...existingPending].sort(compareString).join(','));
+}
+
 export async function commitDeployRecords(
   storage: StorageBackend,
   repo: string,
@@ -2744,6 +2803,7 @@ export async function commitDeployRecords(
           ? nextVersions(commit.prior.versions, selfKeypath,
             await system(commit.prior.versions.get(selfKeypath), commit.prior.hash, '$deploy'))
           : new Map(commit.prior.versions);
+        applyDeployLoadSlots(versions, commit.pendingLoadSources, commit.removedLoadSources);
         await storage.datasets.write(repo, ws, commit.path, variant('value', { hash: commit.prior.hash, versions }));
         break;
       }
@@ -2756,16 +2816,18 @@ export async function commitDeployRecords(
           head = await system(head, step.state, `$migrate:${step.name}`);
           applied.set(step.name, { at, commit: head });
         }
+        const versions = nextVersions(commit.prior.versions, selfKeypath, head!, {
+          [SCHEMA_SLOT]: schema,
+          [MIGRATIONS_SLOT]: migrationsSlot(commit.applied.flatMap((name) => {
+            const known = applied.get(name);
+            return known === undefined ? [] : [[name, known] as const];
+          })),
+          ...(commit.prior.versions.has(IDEM_SLOT) && { [IDEM_COMMIT_SLOT]: head }),
+        }, answeredBy(head!, rememberedRequests(commit.prior.versions, selfKeypath)));
+        applyDeployLoadSlots(versions, commit.pendingLoadSources, commit.removedLoadSources);
         await storage.datasets.write(repo, ws, commit.path, variant('value', {
           hash: commit.steps[commit.steps.length - 1]!.state,
-          versions: nextVersions(commit.prior.versions, selfKeypath, head!, {
-            [SCHEMA_SLOT]: schema,
-            [MIGRATIONS_SLOT]: migrationsSlot(commit.applied.flatMap((name) => {
-              const known = applied.get(name);
-              return known === undefined ? [] : [[name, known] as const];
-            })),
-            ...(commit.prior.versions.has(IDEM_SLOT) && { [IDEM_COMMIT_SLOT]: head }),
-          }, answeredBy(head!, rememberedRequests(commit.prior.versions, selfKeypath))),
+          versions,
         }));
         break;
       }
@@ -3418,13 +3480,22 @@ export async function recordSystemCommit(
       }, argsTuple);
       // A first state writes the ref as a deploy's mint writes it: the chain
       // applied by this commit, and no idempotency slot, since no write came
-      // before it. A later commit carries every slot forward.
-      const versions = current === null
-        ? nextVersions(undefined, resolved.selfKeypath, commitHash, {
+      // before it. A later commit carries every slot forward — EXCEPT for
+      // composite records, where `$rollback`/`$restore` clears external
+      // `$load.<src>*` and `$pending` slots so fed loads re-sync cleanly
+      // instead of treating a rolled-back state as still up-to-date.
+      let versions: Map<string, string>;
+      if (current === null) {
+        versions = nextVersions(undefined, resolved.selfKeypath, commitHash, {
           [SCHEMA_SLOT]: chain.length === 0 ? undefined : chain.join(','),
           [MIGRATIONS_SLOT]: migrationsSlot(chain.map((name) => [name, { at, commit: commitHash }] as const)),
-        })
-        : nextVersions(current.versions, resolved.selfKeypath, commitHash);
+        });
+      } else {
+        versions = nextVersions(current.versions, resolved.selfKeypath, commitHash);
+        if (isComposite) {
+          clearCompositeLoadSlots(versions);
+        }
+      }
       try {
         await storage.datasets.writeIf(
           repo, ws, resolved.refPath,

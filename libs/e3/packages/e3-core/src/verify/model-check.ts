@@ -2536,3 +2536,410 @@ export function compositeRecordCommitGcModel(
     ],
   };
 }
+
+/** Options for {@link fedLoadDataflowModel}. */
+export interface FedLoadDataflowModelOptions {
+  /** Maximum user edits to `.inputs.erp_book` (ignored when `continuousEdits: true`; default 2). */
+  readonly maxUserEdits?: number;
+  /** When true, `.inputs.erp_book` cycles continuously (`0 -> 1 -> 2 -> 0 -> ...`) to test weak-fairness liveness of forward-only `alignBarrier`. */
+  readonly continuousEdits?: boolean;
+  /** Negative control: content-identical no-op load forgets to advance `loadFeeds`, causing `reconcile` to deadlock. */
+  readonly skipNoopFeedAdvanceBug?: boolean;
+  /** Negative control: `alignBarrier` allows the fed load node to run backwards against a pinned older feed instead of keeping fed loads strictly forward-only. */
+  readonly runLoadBackwardsBug?: boolean;
+  /** Maximum states allowed (default 60,000). */
+  readonly maxStates?: number;
+}
+
+interface FedLoadDataflowState {
+  /** Live `.inputs.erp_book` version (`0`, `1`, `2`). Version `1` is content-identical to `0` (tests no-op feed advance!). */
+  readonly liveFeed: number;
+  readonly editsLeft: number;
+  /** Non-colliding composite record commit tag & the feed version committed in `$load.erp.feed` (`-1` = cold start / unloaded). */
+  readonly recCommit: number;
+  readonly recLoadedFeed: number;
+  /** Orchestrator's snapshotted state. */
+  readonly snapFeed: number;
+  readonly snapRecCommit: number;
+  readonly loadFeed: number;
+  readonly loadStatus: 'pending' | 'in_progress' | 'completed';
+  readonly loadLaunchedFeed: number;
+  readonly reconcileStatus: 'pending' | 'deferred' | 'in_progress' | 'completed';
+  readonly reconcileLaunchedRecFeed: number;
+  readonly reconcileLaunchedDirectFeed: number;
+  readonly reconcileOutRecFeed: number;
+  readonly reconcileOutDirectFeed: number;
+  readonly alignStalls: number;
+  readonly barrierActive: boolean;
+  readonly barrierRecCommit: number;
+  readonly barrierRecFeed: number;
+  readonly barrierFeed: number;
+  /** Safety flag: tripped if a fed load ever executes against a feed version strictly behind live when barred. */
+  readonly backwardsLoad: boolean;
+}
+
+/**
+ * Exhaustive Layer 1 model of PR 4 fed composite record loads in a diamond
+ * (`erp_book -> orders.erp -> orders`, `reconcile(orders, erp_book)`):
+ * - Starts cold (`recLoadedFeed = -1`), proving `alignBarrier` refuses to pin
+ *   an unloaded composite record until the initial forward-only load lands.
+ * - Includes concurrent `user:mutate-own` commits advancing `recCommit`
+ *   independently of `$load.erp.feed`.
+ * - Forward-only fed loads (never run backwards under `alignBarrier`).
+ * - Coordinated `alignBarrier` pinning `erp_book` strictly to `orders`'s
+ *   already-committed `$load.erp.feed` (forward-consistent with `orders`).
+ * - Content-identical no-op feed advance (`v0 -> v1` produces identical rows,
+ *   advancing `loadFeeds` without creating a new commit).
+ * - Recurring weak-fairness liveness across unbounded waves (no sticky latch!)
+ *   under both bounded edits and continuous cyclic edits.
+ */
+export function fedLoadDataflowModel(
+  options: FedLoadDataflowModelOptions = {},
+): ModelSpec<FedLoadDataflowState, string> {
+  const continuous = options.continuousEdits ?? false;
+  const maxEdits = continuous ? 0 : (options.maxUserEdits ?? 2);
+  const skipNoopFeedAdvanceBug = options.skipNoopFeedAdvanceBug ?? false;
+  const runLoadBackwardsBug = options.runLoadBackwardsBug ?? false;
+
+  // Cold start: composite record starts seeded (commit 0) with NO loaded external source yet (`recLoadedFeed = -1`).
+  const init: FedLoadDataflowState = {
+    liveFeed: 0,
+    editsLeft: maxEdits,
+    recCommit: 0,
+    recLoadedFeed: -1,
+    snapFeed: 0,
+    snapRecCommit: 0,
+    loadFeed: -1,
+    loadStatus: 'pending',
+    loadLaunchedFeed: -1,
+    reconcileStatus: 'pending',
+    reconcileLaunchedRecFeed: -1,
+    reconcileLaunchedDirectFeed: -1,
+    reconcileOutRecFeed: -1,
+    reconcileOutDirectFeed: -1,
+    alignStalls: 0,
+    barrierActive: false,
+    barrierRecCommit: -1,
+    barrierRecFeed: -1,
+    barrierFeed: -1,
+    backwardsLoad: false,
+  };
+
+  // Version 1 produces content-identical rows to version 0 (tests no-op shortcut!)
+  const contentOf = (ver: number): number => (ver === 1 ? 0 : ver);
+
+  // Pick a fresh commit tag in continuous mode that NEVER collides with
+  // `snapRecCommit` or `barrierRecCommit` (eliminating mod-3 ABA wrap).
+  const bumpCommit = (s: FedLoadDataflowState): number => {
+    if (!continuous) return s.recCommit + 1;
+    for (const tag of [0, 1, 2]) {
+      if (tag !== s.snapRecCommit && tag !== s.barrierRecCommit) return tag;
+    }
+    return s.recCommit;
+  };
+
+  return {
+    name: `fed-load-dataflow(${continuous ? 'continuous' : `edits=${maxEdits}`}${skipNoopFeedAdvanceBug ? ',skip-noop-feed' : ''}${runLoadBackwardsBug ? ',backwards-load' : ''})`,
+    maxStates: options.maxStates ?? 80_000,
+    initial: [init],
+    stateKey: (s) => [
+      s.liveFeed, s.editsLeft, s.recCommit, s.recLoadedFeed,
+      s.snapFeed, s.snapRecCommit, s.loadFeed,
+      s.loadStatus, s.loadLaunchedFeed,
+      s.reconcileStatus, s.reconcileLaunchedRecFeed, s.reconcileLaunchedDirectFeed,
+      s.reconcileOutRecFeed, s.reconcileOutDirectFeed,
+      s.alignStalls, s.barrierActive ? 1 : 0, s.barrierRecCommit, s.barrierRecFeed, s.barrierFeed,
+      s.backwardsLoad ? 1 : 0,
+    ].join('|'),
+    actions: (s) => {
+      const steps: ModelStep<FedLoadDataflowState, string>[] = [];
+
+      // 1a. User edits `.inputs.erp_book`
+      if (continuous) {
+        const nextFeed = (s.liveFeed + 1) % 3;
+        steps.push({
+          action: `user:edit-feed(${s.liveFeed}->${nextFeed})`,
+          next: { ...s, liveFeed: nextFeed },
+        });
+      } else if (s.editsLeft > 0) {
+        const nextFeed = s.liveFeed + 1;
+        steps.push({
+          action: `user:edit-feed(${s.liveFeed}->${nextFeed})`,
+          next: { ...s, liveFeed: nextFeed, editsLeft: s.editsLeft - 1 },
+        });
+      }
+
+      // 1b. Concurrent `own` mutation on composite record (advances `recCommit`
+      //     without changing `$load.erp.feed`). Bounded by `editsLeft` in
+      //     bounded mode; always enabled in continuous mode.
+      if (continuous) {
+        const nextRecCommit = bumpCommit(s);
+        if (nextRecCommit !== s.recCommit) {
+          steps.push({
+            action: `user:mutate-own(c=${s.recCommit}->${nextRecCommit})`,
+            next: { ...s, recCommit: nextRecCommit },
+          });
+        }
+      } else if (s.editsLeft > 0) {
+        steps.push({
+          action: `user:mutate-own(c=${s.recCommit}->${s.recCommit + 1})`,
+          next: { ...s, recCommit: s.recCommit + 1, editsLeft: s.editsLeft - 1 },
+        });
+      }
+
+      // 2. Orchestrator detects unbarred input changes & invalidates affected tasks
+      //    (matching `LocalOrchestrator.handleInputChanges`: mid-wave invalidation
+      //    while an affected regular task is unconverged bumps `alignStalls` and
+      //    engages forward-only `alignBarrier` at threshold 2 — ONLY once
+      //    `recLoadedFeed >= 0` so unloaded composites are never pinned!).
+      if (!s.barrierActive && (s.snapFeed !== s.liveFeed || s.snapRecCommit !== s.recCommit || s.loadFeed !== s.recLoadedFeed)) {
+        const feedChanged = s.snapFeed !== s.liveFeed;
+        const recChanged = s.snapRecCommit !== s.recCommit;
+        const nextLoadStatus = feedChanged && s.loadStatus === 'completed' ? 'pending' : s.loadStatus;
+        const nextRecStatus = (feedChanged || recChanged) && (s.reconcileStatus === 'completed' || s.reconcileStatus === 'deferred')
+          ? 'pending'
+          : (s.loadFeed !== s.recLoadedFeed && s.reconcileStatus === 'deferred' ? 'pending' : s.reconcileStatus);
+        const hadUnconverged = (feedChanged || recChanged) && s.reconcileStatus !== 'completed';
+        const nextStalls = hadUnconverged ? Math.min(2, s.alignStalls + 1) : s.alignStalls;
+        if (hadUnconverged && nextStalls >= 2 && s.recLoadedFeed >= 0) {
+          steps.push({
+            action: `orch:detect-and-engage-barrier(c=${s.recCommit},feed=${s.recLoadedFeed})`,
+            next: {
+              ...s,
+              snapFeed: s.recLoadedFeed,
+              snapRecCommit: s.recCommit,
+              loadFeed: s.recLoadedFeed,
+              loadStatus: nextLoadStatus,
+              reconcileStatus: nextRecStatus === 'deferred' ? 'pending' : nextRecStatus,
+              alignStalls: nextStalls,
+              barrierActive: true,
+              barrierRecCommit: s.recCommit,
+              barrierRecFeed: s.recLoadedFeed,
+              barrierFeed: s.recLoadedFeed,
+            },
+            fairness: ['orch'],
+          });
+        } else {
+          steps.push({
+            action: `orch:detect-changes(feed=${s.liveFeed},rec=${s.recCommit})`,
+            next: {
+              ...s,
+              snapFeed: s.liveFeed,
+              snapRecCommit: s.recCommit,
+              loadFeed: s.recLoadedFeed,
+              loadStatus: nextLoadStatus,
+              reconcileStatus: nextRecStatus,
+              alignStalls: nextStalls,
+            },
+            fairness: ['orch'],
+          });
+        }
+      }
+
+      // 3. Fed load node `orders.erp`: held back while alignBarrier is active
+      //    (forward-only!), and adopts `liveFeed` directly on launch without
+      //    bouncing on `root_moved` (preventing cold-start starvation).
+      const loadAllowed = s.loadStatus === 'pending'
+        && (!s.barrierActive || runLoadBackwardsBug);
+      if (loadAllowed) {
+        const targetFeed = s.barrierActive ? s.barrierFeed : s.liveFeed;
+        const isBackwards = s.barrierActive && targetFeed !== s.liveFeed;
+        const adoptedMove = !s.barrierActive && s.snapFeed !== targetFeed;
+        const nextRecStatus = adoptedMove && (s.reconcileStatus === 'completed' || s.reconcileStatus === 'deferred')
+          ? 'pending'
+          : s.reconcileStatus;
+        steps.push({
+          action: `load:start(feed=${targetFeed})`,
+          next: {
+            ...s,
+            snapFeed: s.barrierActive ? s.snapFeed : targetFeed,
+            loadStatus: 'in_progress',
+            loadLaunchedFeed: targetFeed,
+            reconcileStatus: nextRecStatus,
+            backwardsLoad: s.backwardsLoad || isBackwards,
+          },
+          fairness: ['orch', 'load'],
+        });
+      }
+
+      if (s.loadStatus === 'in_progress') {
+        const launched = s.loadLaunchedFeed;
+        const isNoop = s.recLoadedFeed >= 0 && contentOf(launched) === contentOf(s.recLoadedFeed);
+        const nextRecCommit = isNoop ? s.recCommit : bumpCommit(s);
+        const nextRecLoadedFeed = isNoop && skipNoopFeedAdvanceBug ? s.recLoadedFeed : launched;
+        const nextLoadFeed = s.barrierActive ? s.loadFeed : nextRecLoadedFeed;
+        const nextSnapRec = s.barrierActive ? s.snapRecCommit : nextRecCommit;
+        const stale = s.snapFeed !== launched;
+        const nextReconcileStatus = !s.barrierActive && (s.reconcileStatus === 'deferred' || (!isNoop && s.reconcileStatus === 'completed'))
+          ? 'pending'
+          : s.reconcileStatus;
+        steps.push({
+          action: isNoop ? `load:finish-noop(feed=${launched})` : `load:finish-commit(feed=${launched},c=${nextRecCommit})`,
+          next: {
+            ...s,
+            recCommit: nextRecCommit,
+            recLoadedFeed: nextRecLoadedFeed,
+            snapRecCommit: nextSnapRec,
+            loadFeed: nextLoadFeed,
+            loadStatus: stale ? 'pending' : 'completed',
+            loadLaunchedFeed: -1,
+            reconcileStatus: nextReconcileStatus,
+          },
+          fairness: ['load'],
+        });
+      }
+
+      // 4. Diamond consumer `reconcile(orders, erp_book)`:
+      // Soft-ordered behind `orders.erp` when unbarred; unblocked when `.records.orders` is pinned in alignBarrier!
+      const softBlocked = !s.barrierActive && s.loadStatus !== 'completed';
+      if (s.reconcileStatus === 'pending' && !softBlocked) {
+        const effDirectFeed = s.barrierActive ? s.barrierFeed : s.snapFeed;
+        const effRecFeed = s.barrierActive ? s.barrierRecFeed : s.loadFeed;
+        if (effDirectFeed !== effRecFeed) {
+          const nextStalls = Math.min(2, s.alignStalls + 1);
+          if (nextStalls >= 2 && !s.barrierActive && s.recLoadedFeed >= 0) {
+            steps.push({
+              action: `reconcile:engage-barrier(c=${s.recCommit},feed=${s.recLoadedFeed})`,
+              next: {
+                ...s,
+                reconcileStatus: 'pending',
+                alignStalls: nextStalls,
+                barrierActive: true,
+                barrierRecCommit: s.recCommit,
+                barrierRecFeed: s.recLoadedFeed,
+                barrierFeed: s.recLoadedFeed,
+                snapRecCommit: s.recCommit,
+                snapFeed: s.recLoadedFeed,
+                loadFeed: s.recLoadedFeed,
+              },
+              fairness: ['reconcile'],
+            });
+          } else {
+            steps.push({
+              action: `reconcile:defer(recFeed=${effRecFeed},directFeed=${effDirectFeed})`,
+              next: {
+                ...s,
+                reconcileStatus: 'deferred',
+                alignStalls: nextStalls,
+              },
+              fairness: ['reconcile'],
+            });
+          }
+        } else {
+          steps.push({
+            action: `reconcile:start(feed=${effDirectFeed})`,
+            next: {
+              ...s,
+              reconcileStatus: 'in_progress',
+              reconcileLaunchedRecFeed: effRecFeed,
+              reconcileLaunchedDirectFeed: effDirectFeed,
+            },
+            fairness: ['reconcile'],
+          });
+        }
+      }
+
+      if (s.reconcileStatus === 'in_progress') {
+        const effDirectFeed = s.barrierActive ? s.barrierFeed : s.snapFeed;
+        const effRecFeed = s.barrierActive ? s.barrierRecFeed : s.loadFeed;
+        const stale = effDirectFeed !== s.reconcileLaunchedDirectFeed || effRecFeed !== s.reconcileLaunchedRecFeed;
+        if (stale) {
+          const nextStalls = Math.min(2, s.alignStalls + 1);
+          if (nextStalls >= 2 && !s.barrierActive && s.recLoadedFeed >= 0) {
+            steps.push({
+              action: `reconcile:stale-engage-barrier(c=${s.recCommit},feed=${s.recLoadedFeed})`,
+              next: {
+                ...s,
+                reconcileStatus: 'pending',
+                reconcileLaunchedRecFeed: -1,
+                reconcileLaunchedDirectFeed: -1,
+                alignStalls: nextStalls,
+                barrierActive: true,
+                barrierRecCommit: s.recCommit,
+                barrierRecFeed: s.recLoadedFeed,
+                barrierFeed: s.recLoadedFeed,
+                snapRecCommit: s.recCommit,
+                snapFeed: s.recLoadedFeed,
+                loadFeed: s.recLoadedFeed,
+              },
+              fairness: ['reconcile'],
+            });
+          } else {
+            steps.push({
+              action: 'reconcile:stale-requeue',
+              next: {
+                ...s,
+                reconcileStatus: 'pending',
+                reconcileLaunchedRecFeed: -1,
+                reconcileLaunchedDirectFeed: -1,
+                alignStalls: nextStalls,
+              },
+              fairness: ['reconcile'],
+            });
+          }
+        } else {
+          // Completed! Clear barrier if active so next wave runs forward on live feed.
+          steps.push({
+            action: `reconcile:complete(recFeed=${s.reconcileLaunchedRecFeed},directFeed=${s.reconcileLaunchedDirectFeed})`,
+            next: {
+              ...s,
+              reconcileStatus: 'completed',
+              reconcileOutRecFeed: s.reconcileLaunchedRecFeed,
+              reconcileOutDirectFeed: s.reconcileLaunchedDirectFeed,
+              reconcileLaunchedRecFeed: -1,
+              reconcileLaunchedDirectFeed: -1,
+              barrierActive: false,
+              barrierRecCommit: -1,
+              barrierRecFeed: -1,
+              barrierFeed: -1,
+              alignStalls: 0,
+            },
+            fairness: ['reconcile'],
+          });
+        }
+      }
+
+      return steps;
+    },
+    invariants: [
+      {
+        name: 'never-load-backwards',
+        check: (s) => !s.backwardsLoad || 'fed load node executed backwards on a pinned older feed',
+      },
+      {
+        name: 'never-reconcile-unloaded',
+        check: (s) => (s.reconcileStatus !== 'completed' || s.reconcileOutRecFeed >= 0)
+          ? true
+          : 'reconcile completed against an unloaded composite record (recFeed=-1)',
+      },
+      {
+        name: 'diamond-feed-consistency',
+        check: (s) => (s.reconcileOutRecFeed === s.reconcileOutDirectFeed)
+          ? true
+          : `reconcile produced mismatched diamond output (recFeed=${s.reconcileOutRecFeed}, directFeed=${s.reconcileOutDirectFeed})`,
+      },
+    ],
+    liveness: continuous
+      ? [
+        {
+          name: 'fed-diamond-recurring-alignment-under-continuous-edits',
+          when: (s) => s.reconcileStatus !== 'completed' || s.barrierActive,
+          goal: (s) => s.reconcileStatus === 'completed' && !s.barrierActive && s.reconcileOutRecFeed >= 0,
+          fairLabels: ['orch', 'load', 'reconcile'],
+        },
+      ]
+      : [
+        {
+          name: 'fed-diamond-converges-to-latest-feed',
+          goal: (s) =>
+            s.editsLeft === 0
+            && !s.barrierActive
+            && s.loadStatus === 'completed'
+            && s.reconcileStatus === 'completed'
+            && s.reconcileOutRecFeed === s.liveFeed
+            && s.reconcileOutDirectFeed === s.liveFeed,
+          fairLabels: ['orch', 'load', 'reconcile'],
+        },
+      ],
+  };
+}

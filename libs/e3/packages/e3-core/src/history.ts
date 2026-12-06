@@ -472,9 +472,12 @@ async function keepOf(storage: StorageBackend, repo: string, workspace: string, 
     }
     const resolved: (string | null)[][] = new Array<(string | null)[]>(graph.tasks.length);
     await eachAtMost(graph.tasks.map((_, i) => i), width, async (i) => {
-      resolved[i] = await dataflowResolveInputHashes(storage, repo, workspace, graph.tasks[i]!);
+      const task = graph.tasks[i]!;
+      if (task.load.type === 'some') return;
+      resolved[i] = await dataflowResolveInputHashes(storage, repo, workspace, task);
     });
     graph.tasks.forEach((task, i) => {
+      if (task.load.type === 'some') return;
       const inputs = resolved[i]!;
       const assigned = inputs.filter((hash): hash is string => hash !== null);
       if (assigned.length === inputs.length) identities.push(`${task.hash}/${inputsHash(assigned)}`);

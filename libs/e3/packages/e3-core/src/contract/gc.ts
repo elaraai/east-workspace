@@ -1328,7 +1328,7 @@ export function gcTests(setup: BackendSetup): void {
           release: E3_RELEASE, repo, startedAt: new Date(1_000), force: dataflowForce(false), filter: none,
           graph: none, graphHash: none, tasks: new Map(), executed: 0n, cached: 0n, failed: 0n, skipped: 0n,
           completedAt: none, error: none, versionVectors: new Map(), inputSnapshot: new Map(),
-          taskOutputPaths: [], reexecuted: 0n, events: [], eventSeq: 0n, alignStalls: 2n,
+          taskOutputPaths: [], reexecuted: 0n, events: [], eventSeq: 0n, alignStalls: 2n, loadFeeds: new Map(),
         };
         await storage.runStates(repo).create({
           ...base, id: uuidv7(), workspace: 'active', status: 'running',
