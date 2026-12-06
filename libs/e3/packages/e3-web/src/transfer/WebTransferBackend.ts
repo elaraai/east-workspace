@@ -63,6 +63,7 @@ import {
   handleProcessImport,
   handleProcessSplitCall,
   lockStateToHolderInfo,
+  withRunningWork,
   type DatasetAdoptProgress,
   type DatasetCommitStatus,
   type DatasetDownloadStore,
@@ -1016,74 +1017,97 @@ class WebPackageExportStore extends JobStore<PackageExport, ExportRecord> implem
   protected async work(id: string, record: ExportRecord): Promise<void> {
     const { repo, workspace } = record.job;
     const blobs = this.host.blobs;
-    // A workspace's export holds the workspace from its first round to its
-    // last, as one call of the local server's holds it.
-    let lock: LockHandle | null = null;
-    if (workspace.type === 'some') {
-      lock = await this.host.storage.locks.acquire(repo, workspace.value, variant('export', null));
-      if (lock === null) {
-        // Its holder, as e3-core names a lock's holder wherever a lock refuses.
-        const state = await this.host.storage.locks.getState(repo, workspace.value);
-        const refused = new WorkspaceLockError(workspace.value, state === null ? undefined : lockStateToHolderInfo(state));
-        await this.updateStatus(id, this.failure(refused.message));
-        return;
-      }
-    }
-    try {
-      let resume: PackageZipCheckpoint | undefined;
-      for (let round = 0; ; round++) {
-        this.writing.set(id, round);
-        const chunks: Uint8Array[] = [];
-        let written = 0;
-        const stop = new AbortController();
-        const key = stagedKeys.exported(repo, id, round);
-        const sink = new WritableStream<Uint8Array>({
-          // The zip writer hands over each chunk it writes, and keeps none.
-          write: (chunk) => {
-            chunks.push(chunk);
-            written += chunk.length;
-            // Past its share, the round stops once the entry it writes is
-            // written.
-            if (written >= this.roundBytes) stop.abort();
-          },
-          // The zip is whole: its last round is written before the job is
-          // recorded completed, which counts it.
-          close: async () => {
-            await blobs.write(key, joined(chunks));
-          },
-        });
-        try {
-          await handleProcessExport({ storage: this.host.storage, exportStore: this, signal: stop.signal, ...(lock !== null && { lock }) }, {
-            id,
-            repo,
-            zip: sink,
-            ...(resume !== undefined && { resume }),
-          });
+    // Strict global lock hierarchy: acquire L1 (TASKS_LOCK shared) BEFORE L2
+    // (exclusive workspace lock), and release L2 before L1.
+    const runExport = async (tasksLock?: LockHandle): Promise<void> => {
+      // A workspace's export holds the workspace from its first round to its
+      // last, as one call of the local server's holds it.
+      let lock: LockHandle | null = null;
+      if (workspace.type === 'some') {
+        lock = await this.host.storage.locks.acquire(repo, workspace.value, variant('export', null));
+        if (lock === null) {
+          // Its holder, as e3-core names a lock's holder wherever a lock refuses.
+          const state = await this.host.storage.locks.getState(repo, workspace.value);
+          const refused = new WorkspaceLockError(workspace.value, state === null ? undefined : lockStateToHolderInfo(state));
+          await this.updateStatus(id, this.failure(refused.message));
           return;
-        } catch (err) {
-          if (!(err instanceof ExportStoppedError)) throw err;
-          await blobs.write(key, joined(chunks));
-          const next = await changeRecord(this.host.records, this.key(id), exportForm, (current) => ({ ...current, rounds: BigInt(round + 1) }));
-          if (next === null) return;
-          resume = err.checkpoint;
-          // The worker answers what waits — a page's requests — before the
-          // next round: over storage in memory, a round never leaves the
-          // microtask queue, and the rounds of a large export would hold the
-          // worker until the last.
-          await nextTask();
         }
       }
-    } catch (err) {
-      // The handler records an export's own failure; one of its rounds' blob
-      // or record is recorded here, so the job ends rather than waits.
-      const current = await this.record(id);
-      if (current !== null && !this.finished(current.job.status)) {
-        await this.updateStatus(id, this.failure(messageOf(err)));
+      try {
+        let resume: PackageZipCheckpoint | undefined;
+        for (let round = 0; ; round++) {
+          this.writing.set(id, round);
+          const chunks: Uint8Array[] = [];
+          let written = 0;
+          const stop = new AbortController();
+          const key = stagedKeys.exported(repo, id, round);
+          const sink = new WritableStream<Uint8Array>({
+            // The zip writer hands over each chunk it writes, and keeps none.
+            write: (chunk) => {
+              chunks.push(chunk);
+              written += chunk.length;
+              // Past its share, the round stops once the entry it writes is
+              // written.
+              if (written >= this.roundBytes) stop.abort();
+            },
+            // The zip is whole: its last round is written before the job is
+            // recorded completed, which counts it.
+            close: async () => {
+              await blobs.write(key, joined(chunks));
+            },
+          });
+          try {
+            await handleProcessExport({
+              storage: this.host.storage,
+              exportStore: this,
+              signal: stop.signal,
+              ...(lock !== null && { lock }),
+              ...(tasksLock !== undefined && { tasksLock }),
+            }, {
+              id,
+              repo,
+              zip: sink,
+              ...(resume !== undefined && { resume }),
+            });
+            return;
+          } catch (err) {
+            if (!(err instanceof ExportStoppedError)) throw err;
+            await blobs.write(key, joined(chunks));
+            const next = await changeRecord(this.host.records, this.key(id), exportForm, (current) => ({ ...current, rounds: BigInt(round + 1) }));
+            if (next === null) return;
+            resume = err.checkpoint;
+            // The worker answers what waits — a page's requests — before the
+            // next round: over storage in memory, a round never leaves the
+            // microtask queue, and the rounds of a large export would hold the
+            // worker until the last.
+            await nextTask();
+          }
+        }
+      } catch (err) {
+        // The handler records an export's own failure; one of its rounds' blob
+        // or record is recorded here, so the job ends rather than waits.
+        const current = await this.record(id);
+        if (current !== null && !this.finished(current.job.status)) {
+          await this.updateStatus(id, this.failure(messageOf(err)));
+        }
+        throw err;
+      } finally {
+        this.writing.delete(id);
+        await lock?.release().catch(() => undefined);
       }
-      throw err;
-    } finally {
-      this.writing.delete(id);
-      await lock?.release().catch(() => undefined);
+    };
+    if (workspace.type === 'some') {
+      try {
+        await withRunningWork(this.host.storage, repo, (tasksLock) => runExport(tasksLock));
+      } catch (err) {
+        const current = await this.record(id);
+        if (current !== null && !this.finished(current.job.status)) {
+          await this.updateStatus(id, this.failure(messageOf(err)));
+        }
+        throw err;
+      }
+    } else {
+      await runExport();
     }
   }
 }

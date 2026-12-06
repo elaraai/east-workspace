@@ -462,6 +462,38 @@ export function dataflowForceOption(force: DataflowForce): boolean | string[] {
 }
 
 // =============================================================================
+// Coordinated Alignment Barrier & Pinned Outputs
+// =============================================================================
+
+/**
+ * A root input pinned by the coordinated monotonic alignment barrier:
+ * both its version-vector hash (commit hash for records, value hash for plain
+ * inputs) and its snapshotted content object hash (RecordState/manifest/value)
+ * so barred tasks read a coherent snapshot without racing concurrent mutations
+ * or `$compact`.
+ */
+export const AlignBarrierEntryType = StructType({
+  /** Root version-vector hash pinned by the barrier */
+  vvHash: StringType,
+  /** Snapshotted content object hash pinned by the barrier (rooted by GC while active) */
+  contentHash: StringType,
+});
+export type AlignBarrierEntry = ValueTypeOf<typeof AlignBarrierEntryType>;
+
+/**
+ * A task output kept in execution state rather than overwriting a newer
+ * workspace ref: lets a barred consumer read the exact version-consistent
+ * output without regressing the workspace.
+ */
+export const PinnedOutputType = StructType({
+  /** Object hash of the pinned task output (rooted by GC while active) */
+  hash: StringType,
+  /** Version vector (root keypath -> vvHash) the output was produced under */
+  versions: DictType(StringType, StringType),
+});
+export type PinnedOutput = ValueTypeOf<typeof PinnedOutputType>;
+
+// =============================================================================
 // Main Execution State
 // =============================================================================
 
@@ -548,6 +580,14 @@ export const DataflowExecutionStateType = StructType({
   /** The sequence number of the run's last event, which the next event's
    *  follows: 0 while it has none */
   eventSeq: IntegerType,
+
+  // Coordinated forward-only alignment barrier (Upgrade #9: dataflow-align-barrier)
+  /** Coordinated monotonic alignment barrier: root input keypath -> pinned (vvHash, contentHash) */
+  alignBarrier: DictType(StringType, AlignBarrierEntryType),
+  /** Non-regressing pinned task outputs for active barred consumers: output keypath -> (hash, versions) */
+  pinnedOutputs: DictType(StringType, PinnedOutputType),
+  /** Consecutive alignment stalls (diamond VV deferrals or mid-wave invalidations) before engaging alignBarrier */
+  alignStalls: IntegerType,
 });
 export type DataflowExecutionState = ValueTypeOf<typeof DataflowExecutionStateType>;
 
@@ -643,6 +683,8 @@ export const ExecutionStateSummaryType = StructType({
    *  has not yet stopped. A poll answers such a run `stopping`. A store whose
    *  runs a cancel stops in place records none. */
   cancelRequested: BooleanType,
+  /** The task filter the run was started with, if any (`none` for a whole-workspace run) */
+  filter: OptionType(StringType),
 });
 export type ExecutionStateSummary = ValueTypeOf<typeof ExecutionStateSummaryType>;
 
@@ -701,6 +743,7 @@ export function executionStateSummary(state: DataflowExecutionState): ExecutionS
     error: state.error,
     lastSeq: lastEventSeq(state),
     cancelRequested: false,
+    filter: state.filter,
   };
 }
 

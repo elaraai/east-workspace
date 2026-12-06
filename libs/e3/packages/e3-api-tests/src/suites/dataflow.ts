@@ -657,6 +657,23 @@ export function dataflowTests(setup: TestSetup<TestContext>): void {
     // Concurrent execution tests must remain serial within their describe
     // because they test locking behavior with timing-sensitive operations
     describe('concurrent execution', () => {
+      it('hands off a non-forced, non-filtered dataflowExecuteLaunch to an active healthy run', async (t) => {
+        const ctx = await withSlow(t);
+        const opts = await ctx.opts();
+
+        const first = await dataflowExecuteLaunch(ctx.config.baseUrl, ctx.repoName, 'slow-ws', {}, opts);
+        assert.strictEqual(first.type, 'started');
+        await waitForRunning(ctx.config.baseUrl, ctx.repoName, 'slow-ws', opts);
+
+        try {
+          const second = await dataflowExecuteLaunch(ctx.config.baseUrl, ctx.repoName, 'slow-ws', {}, opts);
+          assert.strictEqual(second.type, 'handed');
+          assert.strictEqual(second.value.runId, first.value.runId);
+        } finally {
+          await dataflowCancel(ctx.config.baseUrl, ctx.repoName, 'slow-ws', opts).catch(() => undefined);
+        }
+      });
+
       it('rejects second dataflowExecuteLaunch while execution is running', async (t) => {
         const ctx = await withSlow(t);
         const opts = await ctx.opts();

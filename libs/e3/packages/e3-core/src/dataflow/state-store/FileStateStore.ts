@@ -12,11 +12,12 @@
  */
 
 import { promises as fs } from 'node:fs';
-import { join } from 'node:path';
-import { IntegerType, encodeBeast2For, parseFor, printFor, some } from '@elaraai/east';
+import { basename, dirname, join, resolve } from 'node:path';
+import { IntegerType, decodeBeast2For, encodeBeast2For, equalFor, parseFor, printFor, some, variant } from '@elaraai/east';
 import { decodeDataflowExecutionState, executionStateSummary } from '@elaraai/e3-types';
 import type {
   ExecutionStateStore,
+  StateUpdateOptions,
   StateWriteOutcome,
   StoredRunState,
   TaskStatusDetails,
@@ -30,24 +31,33 @@ import {
   type TaskState,
   type TaskStatus,
 } from '../types.js';
-import { checkId, checkName, isNotFoundError } from '../../errors.js';
+import { WorkspaceLockError, checkId, checkName, isNotFoundError, lockStateToHolderInfo } from '../../errors.js';
 import { withKeyedLock } from '../../keyed-mutex.js';
 import { isUuidv7 } from '../../uuid.js';
 // The one atomic write every local record goes through: staged as a `.partial`
 // gc sweeps, and renamed over the record with the shared Windows retry budget;
 // and its read, in the file's turn, which no rename of this process meets.
 import { atomicWriteFile, readReplacedFile } from '../../storage/local/localHelpers.js';
+import { LocalLockService } from '../../storage/local/LocalLockService.js';
+import type { LockService } from '../../storage/interfaces.js';
 import { compareEventSeqs, eventsSince, planEventAppend, segmentBefore, stateWithoutEvents, type EventSegment } from './events.js';
 
 // The state is written at this e3's version, and read at any version it
 // reads (decodeDataflowExecutionState).
 const encode = encodeBeast2For(DataflowExecutionStateType);
+const encodeWake = encodeBeast2For(IntegerType);
+const decodeWake = decodeBeast2For(IntegerType);
 
 /** The directory, in a workspace's, of its runs' events. */
 const EVENTS_DIR = 'execution-events';
+/** The workspace's durable wake generation file. */
+const WAKE_FILE = 'execution-wake.beast2';
+/** Cross-process lock wait timeout for `${ws}~state` (L4 leaf lock). */
+const STATE_LOCK_TIMEOUT_MS = 30_000;
 
 const printSeq = printFor(IntegerType);
 const parseSeq = parseFor(IntegerType);
+const sameWake = equalFor(IntegerType);
 
 /** A segment's file name: its first event's sequence number, in twenty
  *  digits, so the names sort as the numbers do. */
@@ -91,12 +101,20 @@ type Mutable<T> = { -readonly [P in keyof T]: T[P] extends object ? Mutable<T[P]
  * - Suitable for local CLI and API server usage
  */
 export class FileStateStore implements ExecutionStateStore {
+  private readonly locks: LockService;
+  private readonly lockRepo: string;
+
   /**
    * Create a new FileStateStore.
    *
    * @param workspacesDir - Path to the workspaces directory (e.g., repo/workspaces)
+   * @param locks - Optional lock service for cross-process L4 `${ws}~state` synchronization
+   * @param repoPath - Optional repository path holding `locks/`; inferred from `workspacesDir` when omitted
    */
-  constructor(private readonly workspacesDir: string) {}
+  constructor(private readonly workspacesDir: string, locks?: LockService, repoPath?: string) {
+    this.locks = locks ?? new LocalLockService();
+    this.lockRepo = repoPath ?? (basename(workspacesDir) === 'workspaces' ? dirname(workspacesDir) : workspacesDir);
+  }
 
   /**
    * Get the path to a workspace's directory.
@@ -113,6 +131,51 @@ export class FileStateStore implements ExecutionStateStore {
     return join(this.workspacePath(workspace), 'execution.beast2');
   }
 
+  /**
+   * Get the path to a workspace's durable wake generation file.
+   */
+  private wakePath(workspace: string): string {
+    return join(this.workspacePath(workspace), WAKE_FILE);
+  }
+
+  /**
+   * Two-layer synchronization for state/wake writes: outer in-process keyed
+   * mutex (preventing same-process polling stampede) around an inner
+   * cross-process L4 `${workspace}~state` exclusive lock.
+   */
+  private async withStateLock<T>(workspace: string, fn: () => Promise<T>): Promise<T> {
+    const key = resolve(this.statePath(workspace));
+    const resource = `${workspace}~state`;
+    return withKeyedLock(key, async () => {
+      const handle = await this.locks.acquire(this.lockRepo, resource, variant('dataflow', null), {
+        mode: 'exclusive',
+        wait: true,
+        timeout: STATE_LOCK_TIMEOUT_MS,
+      });
+      if (handle === null) {
+        const state = await this.locks.getState(this.lockRepo, resource);
+        throw new WorkspaceLockError(resource, state ? lockStateToHolderInfo(state) : undefined);
+      }
+      try {
+        return await fn();
+      } finally {
+        await handle.release();
+      }
+    });
+  }
+
+  /** Read the current durable wake generation (0n when absent). */
+  private async readWakeFile(workspace: string): Promise<bigint> {
+    const path = this.wakePath(workspace);
+    try {
+      const data = await readReplacedFile(path);
+      return decodeWake(data);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return 0n;
+      throw err;
+    }
+  }
+
   /** The directory of a run's events, its id checked: a UUIDv7, which names
    *  a directory of the workspace's and no other. */
   private eventsPath(workspace: string, runId: string): string {
@@ -122,7 +185,7 @@ export class FileStateStore implements ExecutionStateStore {
 
   async create(state: DataflowExecutionState): Promise<void> {
     const path = this.statePath(state.workspace);
-    await withKeyedLock(path, async () => {
+    await this.withStateLock(state.workspace, async () => {
       // Check if execution already exists
       const existing = await this.read(state.repo, state.workspace, state.id);
       if (existing) {
@@ -184,9 +247,23 @@ export class FileStateStore implements ExecutionStateStore {
     return state === null ? null : executionStateSummary(state);
   }
 
-  async update(state: DataflowExecutionState): Promise<StateWriteOutcome> {
+  async update(state: DataflowExecutionState, options?: StateUpdateOptions): Promise<StateWriteOutcome> {
     const path = this.statePath(state.workspace);
-    return withKeyedLock(path, () => this.put(path, state));
+    return this.withStateLock(state.workspace, () => this.put(path, state, options?.expectedWake));
+  }
+
+  async wake(_repo: string, workspace: string): Promise<bigint> {
+    checkName('workspace', workspace);
+    return this.withStateLock(workspace, async () => {
+      const next = (await this.readWakeFile(workspace)) + 1n;
+      await atomicWriteFile(this.wakePath(workspace), encodeWake(next));
+      return next;
+    });
+  }
+
+  async readWake(_repo: string, workspace: string): Promise<bigint> {
+    checkName('workspace', workspace);
+    return this.readWakeFile(workspace);
   }
 
   async updateTaskStatus(
@@ -286,7 +363,7 @@ export class FileStateStore implements ExecutionStateStore {
 
   async delete(_repo: string, workspace: string, executionId: string): Promise<void> {
     const statePath = this.statePath(workspace);
-    await withKeyedLock(statePath, async () => {
+    await this.withStateLock(workspace, async () => {
       // Only delete if the stored execution matches the requested ID
       const state = await this.readLatest(_repo, workspace);
       if (state && state.id === executionId) {
@@ -332,8 +409,8 @@ export class FileStateStore implements ExecutionStateStore {
       stored.push({
         workspace,
         bytes,
-        replace: (next) => withKeyedLock(path, () => atomicWriteFile(path, next)),
-        writeEvents: (runId: string, segment: EventSegment) => withKeyedLock(path, () =>
+        replace: (next) => this.withStateLock(workspace, () => atomicWriteFile(path, next)),
+        writeEvents: (runId: string, segment: EventSegment) => this.withStateLock(workspace, () =>
           atomicWriteFile(join(this.eventsPath(workspace, runId), segmentName(segment.first)), segment.bytes)),
       });
     }
@@ -372,7 +449,7 @@ export class FileStateStore implements ExecutionStateStore {
     change: (state: DataflowExecutionState) => void
   ): Promise<StateWriteOutcome> {
     const path = this.statePath(workspace);
-    return withKeyedLock(path, async () => {
+    return this.withStateLock(workspace, async () => {
       const state = await this.read(repo, workspace, executionId);
       if (!state) {
         throw new Error(`Execution ${executionId} not found in workspace '${workspace}'`);
@@ -390,14 +467,22 @@ export class FileStateStore implements ExecutionStateStore {
   /**
    * Writes a run's state over the workspace's file, which its caller holds the
    * lock of, after the events it holds: unless the file holds a run that has
-   * ended, or another run, which a later one replaced this one with.
+   * ended, or another run, which a later one replaced this one with, or the
+   * workspace's durable wake generation moved past `expectedWake`.
    */
-  private async put(path: string, state: DataflowExecutionState): Promise<StateWriteOutcome> {
+  private async put(path: string, state: DataflowExecutionState, expectedWake?: bigint): Promise<StateWriteOutcome> {
     try {
       const current = decodeDataflowExecutionState(await readReplacedFile(path));
       if (current.id !== state.id || current.status !== 'running') return 'dropped';
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+        throw new Error(`Execution ${state.id} not found in workspace '${state.workspace}'`);
+      }
+      throw err;
+    }
+    if (expectedWake !== undefined) {
+      const currentWake = await this.readWakeFile(state.workspace);
+      if (!sameWake(currentWake, expectedWake)) return 'wake_changed';
     }
     await this.appendEvents(state.workspace, state.id, state.events);
     await atomicWriteFile(path, encode(stateWithoutEvents(state)));

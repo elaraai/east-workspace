@@ -26,6 +26,9 @@ import {
   refPathToKeypath,
   computeRootHash,
   writeRefsFromTree,
+  checkVersionConsistency,
+  mergeVersionVectors,
+  readInputRefSnapshot,
 } from './dataset-refs.js';
 import { LocalStorage } from './storage/local/index.js';
 import type { StorageBackend } from './storage/interfaces.js';
@@ -137,5 +140,66 @@ describe('refs <-> tree conversion', () => {
     await writeRefsFromTree(storage, repoPath, ws2, structure, rootHash);
     const b = await storage.datasets.read(repoPath, ws2, 'inputs/b');
     assert.equal(b?.type, 'unassigned');
+  });
+});
+
+describe('version vector $ vs . namespace separation & atomic snapshot', () => {
+  it('checkVersionConsistency and mergeVersionVectors ignore $-prefixed metadata slots while checking . keypaths', () => {
+    const vvA = new Map([
+      ['.records.orders', 'commit-1'],
+      ['$commit', 'c1'],
+      ['$load.erp.feed', 'hash-a'],
+    ]);
+    const vvB = new Map([
+      ['.records.orders', 'commit-1'],
+      ['$commit', 'c2'],
+      ['$load.erp.feed', 'hash-b'],
+      ['.inputs.rate', 'rate-1'],
+    ]);
+
+    const ok = checkVersionConsistency([vvA, vvB]);
+    assert.equal(ok.consistent, true);
+    const merged = mergeVersionVectors([vvA, vvB]);
+    assert.deepEqual([...merged.entries()].sort(), [
+      ['.inputs.rate', 'rate-1'],
+      ['.records.orders', 'commit-1'],
+    ]);
+
+    const vvConflict = new Map([
+      ['.records.orders', 'commit-2'],
+      ['$commit', 'c1'],
+    ]);
+    const bad = checkVersionConsistency([vvA, vvConflict]);
+    assert.equal(bad.consistent, false);
+    assert.equal(bad.conflictPath, '.records.orders');
+  });
+
+  it('readInputRefSnapshot reads hash and $commit vvHash atomically from the same dataset ref', async () => {
+    const repoPath = createTestRepo();
+    try {
+      const storage = new LocalStorage(dirname(repoPath));
+      const ws = 'snap-ws';
+      const contentHash = await storage.objects.write(repoPath, encodeBeast2For(StringType)('v1'));
+
+      // Plain input (no $commit slot): vvHash === contentHash
+      await storage.datasets.write(repoPath, ws, 'inputs/x', variant('value', { hash: contentHash, versions: new Map() }) as DatasetRef);
+      const plain = await readInputRefSnapshot(storage, repoPath, ws, '.inputs.x');
+      assert.deepEqual(plain, { vvHash: contentHash, contentHash });
+
+      // Record input (has self-keypath commit entry): vvHash === commit hash, contentHash === ref.hash
+      await storage.datasets.write(repoPath, ws, 'records/orders', variant('value', {
+        hash: contentHash,
+        versions: new Map([['.records.orders', 'c'.repeat(64)], ['$idem', 'req-1']]),
+      }) as DatasetRef);
+      const rec = await readInputRefSnapshot(storage, repoPath, ws, '.records.orders');
+      assert.deepEqual(rec, { vvHash: 'c'.repeat(64), contentHash });
+
+      // Unassigned or missing input returns null
+      await storage.datasets.write(repoPath, ws, 'inputs/unset', variant('unassigned', null) as DatasetRef);
+      assert.equal(await readInputRefSnapshot(storage, repoPath, ws, '.inputs.unset'), null);
+      assert.equal(await readInputRefSnapshot(storage, repoPath, ws, '.inputs.missing'), null);
+    } finally {
+      removeTestRepo(repoPath);
+    }
   });
 });

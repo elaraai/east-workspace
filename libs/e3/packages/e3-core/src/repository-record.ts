@@ -19,6 +19,7 @@ import { RepoLayoutError, RepositoryBusyError, RepositoryUpgradePendingError } f
 import { withKeyedLock } from './keyed-mutex.js';
 import { withRepositoryHeld } from './running-work.js';
 import type { RepositoryUpgrade, StorageBackend } from './storage/interfaces.js';
+import { dataflowAlignBarrier } from './upgrades/dataflow-align-barrier.js';
 import { dataflowEventsApart } from './upgrades/dataflow-events-apart.js';
 import { dataflowForceTasks } from './upgrades/dataflow-force-tasks.js';
 import { executionStopReasons } from './upgrades/execution-stop-reasons.js';
@@ -49,6 +50,9 @@ import { taskRunsIndexed } from './upgrades/task-runs-indexed.js';
  *   ({@link functionCallDrafts}).
  * - `function-call-index-inputs`: a kept function call's input names the
  *   index of a record it read ({@link functionCallIndexInputs}).
+ * - `dataflow-align-barrier`: a stored dataflow run holds its coordinated
+ *   alignment barrier, pinned task outputs, and stall counter
+ *   ({@link dataflowAlignBarrier}).
  *
  * A release that changes a stored form appends its step, and never edits,
  * reorders or removes a step a release has shipped. A test registers a step of
@@ -58,7 +62,7 @@ import { taskRunsIndexed } from './upgrades/task-runs-indexed.js';
  */
 export const REPOSITORY_UPGRADES: RepositoryUpgrade[] = [
   executionStopReasons, dataflowForceTasks, dataflowEventsApart, runningExecutionsIndexed, taskRunsIndexed, statusRevisionTokens,
-  functionCallDrafts, functionCallIndexInputs,
+  functionCallDrafts, functionCallIndexInputs, dataflowAlignBarrier,
 ];
 
 /** How long an open that owes upgrades waits for work running in the

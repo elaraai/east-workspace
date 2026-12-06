@@ -88,4 +88,6 @@ export const recordKeys = {
    *  state: a segment of them under each key it extends this by, its first
    *  event's sequence number in decimal zero-padded to twenty digits */
   events: (repo: string, workspace: string, id: string): RecordKey => ['repo', repo, 'event', workspace, id],
+  /** A workspace's durable wake generation counter for reactive dataflow */
+  wake: (repo: string, workspace: string): RecordKey => ['repo', repo, 'wake', workspace],
 };

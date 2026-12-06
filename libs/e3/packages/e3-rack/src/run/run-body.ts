@@ -17,7 +17,7 @@
 
 import { variant } from '@elaraai/east';
 import {
-  ExecutionAttempt, processOwner, touchReachable, uuidv7,
+  ExecutionAttempt, isSplitTask, processOwner, touchReachable, uuidv7,
   type ExecutionIds, type ExecutionResult, type ReplicaRun, type ReplicaRunAnswer, type TaskBodyExecutor, type TaskBodyRequest,
 } from '@elaraai/e3-core';
 import type { RackPlacementEvent } from '../protocol/placement.js';
@@ -37,6 +37,10 @@ export interface RackRunBodyOptions {
   readonly onPlacement?: (event: RackPlacementEvent) => void;
   /** The rack holding the run, and its lease, once one has taken it up */
   readonly placedOn?: () => { readonly rackLabel: string; readonly leaseId: string } | undefined;
+  /** Called when an `unknown` answer hands a previously-placed non-split task
+   *  off to `inner`, so shared placement tallies mark `inner`'s placement as
+   *  `again: true` instead of double-counting the task. */
+  readonly onHandOffToInner?: (taskName: string) => void;
 }
 
 /** Why an error that is not the task's own is no verdict: a deadline's is. */
@@ -54,10 +58,19 @@ const TIMED_OUT = 'timed out:';
  */
 export function createRackRunBody(options: RackRunBodyOptions): TaskBodyExecutor {
   const { selected, inner } = options;
+  // Split tasks falling back locally (handed-back / rack.lost / rack.failed /
+  // rack.error / rack.incomplete_output) run `local(freshIds)` (`planHere`),
+  // whose pieces and merges re-enter this body with `role: 'unit'`. Tracking
+  // them here ensures their units execute strictly locally instead of being
+  // routed back onto the rack via `inner`.
+  const localOnlyTasks = new Set<string>();
   const body = (request: TaskBodyRequest, local: (ids?: ExecutionIds) => Promise<ExecutionResult>): Promise<ExecutionResult> => {
     const name = request.options.taskName;
+    if (request.role === 'unit' && name !== undefined && localOnlyTasks.has(name)) {
+      return local();
+    }
     if (request.role !== 'task' || name === undefined || !selected.has(name)) return inner === undefined ? local() : inner(request, local);
-    return fromTheRack(request, local, name, options);
+    return fromTheRack(request, local, name, options, localOnlyTasks);
   };
   // With no body it wraps, every unit runs through `local()`, under the
   // budget's guard, as a runner with no body runs it: it stops units
@@ -73,7 +86,8 @@ async function fromTheRack(
   request: TaskBodyRequest,
   local: (ids?: ExecutionIds) => Promise<ExecutionResult>,
   taskName: string,
-  { run, retryTaskFailuresLocally, onPlacement, placedOn }: RackRunBodyOptions,
+  { run, retryTaskFailuresLocally, inner, onPlacement, placedOn, onHandOffToInner }: RackRunBodyOptions,
+  localOnlyTasks: Set<string>,
 ): Promise<ExecutionResult> {
   const { storage, repo, taskHash, inputHashes, ids, options } = request;
   // Said as the rack's once asked, so live views show where the task runs while
@@ -102,16 +116,43 @@ async function fromTheRack(
     (stream === 'stdout' ? options.onStdout : options.onStderr)?.(text);
   };
 
-  /** The attempt ended here as interrupted, why in its log, and the task run here. */
-  const runHere = async (code: string, cause: string): Promise<ExecutionResult> => {
-    onPlacement?.({ kind: 'placed', taskName, role: 'task', where: 'local', reason: `fallback:${code}` });
-    await logs.stderr.push(`e3: ${cause}: running it here\n`);
+  /** The attempt ended here as interrupted, why in its log, and the task run here (or via `inner` on `unknown`). */
+  const runHere = async (code: string, cause: string, delegateToInner = false): Promise<ExecutionResult> => {
+    const split = isSplitTask(request.task);
+    const viaInner = delegateToInner && inner !== undefined && !split;
+    const splitViaInner = delegateToInner && inner !== undefined && split;
+    if (!viaInner && !splitViaInner) {
+      onPlacement?.({ kind: 'placed', taskName, role: 'task', where: 'local', reason: `fallback:${code}` });
+    }
+    const whereLog = viaInner
+      ? 'running it through the inner body'
+      : splitViaInner
+        ? 'planning here and routing units through the inner body'
+        : 'running it here';
+    await logs.stderr.push(`e3: ${cause}: ${whereLog}\n`);
     await attempt.flushLog();
     await storage.refs.executionWrite(repo, taskHash, ids.inHash, ids.executionId, variant('interrupted', {
       executionId: ids.executionId, inputHashes, startedAt, completedAt: new Date(), pid: 0n, unit: false,
       reason: { kind: variant('host', code), message: cause },
     }));
-    return local({ inHash: ids.inHash, executionId: uuidv7(), startTime: Date.now() });
+    const freshIds: ExecutionIds = { inHash: ids.inHash, executionId: uuidv7(), startTime: Date.now() };
+    // Only `unknown` delegates non-split tasks to `inner` (wrapping `local` so
+    // no-arg fallbacks preserve `freshIds`) and split tasks' units through `inner`.
+    // Hand-backs, lost racks, and rack failures always run strictly locally via
+    // `local(freshIds)` (forcing split-task units to bypass `inner`).
+    if (viaInner) {
+      if (placed !== undefined) onHandOffToInner?.(taskName);
+      return inner({ ...request, ids: freshIds }, (attempt = freshIds) => local(attempt));
+    }
+    if (!delegateToInner && split) {
+      localOnlyTasks.add(taskName);
+      try {
+        return await local(freshIds);
+      } finally {
+        localOnlyTasks.delete(taskName);
+      }
+    }
+    return local(freshIds);
   };
 
   if (!options.signal?.aborted) onTheRack();
@@ -131,7 +172,7 @@ async function fromTheRack(
     case 'handed-back':
       return runHere('rack.handed_back', `its rack handed it back (${answer.reason})`);
     case 'unknown':
-      return runHere('rack.unknown', 'its rack run has no result for it');
+      return runHere('rack.unknown', 'its rack run has no result for it', true);
     case 'done': {
       const durationMs = answer.durationMs;
       if (answer.state === 'success') {

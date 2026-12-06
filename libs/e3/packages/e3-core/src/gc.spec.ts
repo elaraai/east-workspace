@@ -19,6 +19,9 @@ import type { PackageObject, TaskObject } from '@elaraai/e3-types';
 import { gcTests } from './contract/index.js';
 import { GcReadError } from './errors.js';
 import { repoGc, markReachable, sweepBatch } from './gc.js';
+import { runStateRoots } from './gc-roots.js';
+import { InMemoryStateStore } from './dataflow/state-store/InMemoryStateStore.js';
+import { E3_RELEASE, dataflowForce } from '@elaraai/e3-types';
 import { executionPath, packageStagingPath, transferStagingPath } from './storage/local/localHelpers.js';
 import { objectWrite } from './storage/local/LocalObjectStore.js';
 import { sweepEnvironments } from './execution/environment.js';
@@ -1242,6 +1245,59 @@ describe('gc', () => {
 
       const reachable = await markReachable(trace(objects), new Set([root]));
       assert.deepStrictEqual([...reachable], [root]);
+    });
+  });
+
+  describe('runStateRoots', () => {
+    it('roots only each workspace\'s latest run (reclaiming superseded crashed running runs) and fails closed on corrupt bytes', async () => {
+      const store = new InMemoryStateStore();
+      const base = {
+        release: E3_RELEASE,
+        repo: 'repo',
+        workspace: 'main',
+        startedAt: new Date(1000),
+        force: dataflowForce(false),
+        filter: none,
+        graph: none,
+        graphHash: none,
+        tasks: new Map(),
+        executed: 0n,
+        cached: 0n,
+        failed: 0n,
+        skipped: 0n,
+        completedAt: none,
+        error: none,
+        versionVectors: new Map(),
+        inputSnapshot: new Map(),
+        taskOutputPaths: [],
+        reexecuted: 0n,
+        events: [],
+        eventSeq: 0n,
+        alignBarrier: new Map(),
+        pinnedOutputs: new Map(),
+        alignStalls: 0n,
+      };
+      // Superseded older crashed 'running' run holding an old barrier hash
+      await store.create({
+        ...base,
+        id: '01900000-0000-7000-8000-000000000001',
+        status: 'running',
+        alignBarrier: new Map([['.inputs.x', { vvHash: '1'.repeat(64), contentHash: '1'.repeat(64) }]]),
+      });
+      // Newer completed run supersedes it -> older crashed run's barrier hash must NOT remain rooted
+      await store.create({
+        ...base,
+        id: '01900000-0000-7000-8000-000000000002',
+        status: 'completed',
+        completedAt: some(new Date(2000)),
+      });
+      assert.deepStrictEqual(await runStateRoots(store, 'repo'), []);
+
+      // Corrupt run state bytes must fail closed instead of silently skipping
+      const [stored] = await store.readStored('repo');
+      assert.ok(stored !== undefined);
+      await stored.replace(new Uint8Array([0xff, 0x00, 0x42]));
+      await assert.rejects(runStateRoots(store, 'repo'), /gc sweeps nothing while it cannot read run state/);
     });
   });
 });

@@ -29,7 +29,8 @@ import {
 import { decodeBeast2For, encodeBeast2For, variant } from '@elaraai/east';
 import { RepoMetadataType } from '@elaraai/e3-types';
 import { OBJECT_CONCURRENCY, eachAtMost } from '../../concurrency.js';
-import { callRoots, executionRoots, packageRoots, workspaceRoots } from '../../gc-roots.js';
+import { callRoots, executionRoots, packageRoots, runStateRoots, workspaceRoots } from '../../gc-roots.js';
+import type { ExecutionStateStore } from '../../dataflow/state-store/interfaces.js';
 import type { LocalFunctionCallStore } from './LocalFunctionCallStore.js';
 import { newRepositoryRecord } from '../../repository-record.js';
 import {
@@ -96,6 +97,7 @@ export class LocalRepoStore implements RepoStore {
     private readonly refs: RefStore,
     private readonly datasets: DatasetRefStore,
     private readonly calls: LocalFunctionCallStore,
+    private readonly runStates: (repo: string) => ExecutionStateStore,
   ) {}
 
   /**
@@ -355,6 +357,10 @@ export class LocalRepoStore implements RepoStore {
 
   async gcScanCallRoots(repo: string, _cursor?: unknown): Promise<GcRootScanResult> {
     return { roots: await callRoots(this.refs, this.calls, repo) };
+  }
+
+  async gcScanRunStateRoots(repo: string, _cursor?: unknown): Promise<GcRootScanResult> {
+    return { roots: await runStateRoots(this.runStates(repo), repo) };
   }
 
   /**

@@ -63,7 +63,7 @@ import { workspaceGetPackage } from './workspaces.js';
 import { refPathToKeypath } from './dataset-refs.js';
 import { DatasetRefConflictError, RecordHistoryDepthError, WorkspaceLockError, checkName, lockStateToHolderInfo } from './errors.js';
 import { touchReachable } from './gc-graph.js';
-import { acquireRunningWork } from './running-work.js';
+import { acquireRunningWork, wakeWorkspace } from './running-work.js';
 import type { StorageBackend, LockHandle } from './storage/interfaces.js';
 import type { TaskResult, TaskRunner } from './execution/interfaces.js';
 
@@ -545,6 +545,8 @@ export interface RecordMutateOptions {
   signal?: AbortSignal;
   /** Externally-held shared workspace lock; acquired internally when omitted. */
   lock?: LockHandle;
+  /** Externally-held shared tasks lock (`TASKS_LOCK`) acquired ahead of `lock`. */
+  tasksLock?: LockHandle;
   /** Pass `-v` to the program's runner (known runtimes only) so it prints
    *  timing/perf to stderr. Runtime-only; never affects hashing or caching. */
   verbose?: boolean;
@@ -600,33 +602,36 @@ export async function withSharedWorkspaceLock<T>(
   ws: string,
   externalLock: LockHandle | undefined,
   fn: () => Promise<T>,
+  externalTasksLock?: LockHandle,
 ): Promise<T> {
   // The name is checked as a workspace's before the lock is taken: a lock's
   // name may hold the `#` and `~` no workspace's may, so the lock store would
   // refuse a malformed one, if at all, as a lock's, and `main#dataflow` would
   // read as locked while main's dataflow runs.
   checkName('workspace', ws);
-  const [workspace, tasks] = await Promise.allSettled([
-    externalLock !== undefined
-      ? Promise.resolve(externalLock)
-      : storage.locks.acquire(repo, ws, variant('dataset_write', null), { mode: 'shared' }),
-    acquireRunningWork(storage, repo),
-  ]);
-  // The workspace's lock, when this took it
-  const own = externalLock === undefined && workspace.status === 'fulfilled' ? workspace.value : null;
-  if (workspace.status === 'rejected' || workspace.value === null || tasks.status === 'rejected') {
-    await Promise.all([own?.release(), tasks.status === 'fulfilled' ? tasks.value.release() : undefined]);
-    if (workspace.status === 'rejected') throw workspace.reason;
-    if (workspace.value === null) {
-      const state = await storage.locks.getState(repo, ws);
-      throw new WorkspaceLockError(ws, state ? lockStateToHolderInfo(state) : undefined);
-    }
-    throw (tasks as PromiseRejectedResult).reason;
-  }
+  // Strict global lock hierarchy: acquire L1 (TASKS_LOCK shared) strictly before
+  // L2 (workspace shared), and release L2 strictly before L1.
+  const ownTasks = externalTasksLock === undefined ? await acquireRunningWork(storage, repo) : null;
+  let ownWorkspace: LockHandle | null = null;
   try {
+    if (externalLock === undefined) {
+      ownWorkspace = await storage.locks.acquire(repo, ws, variant('dataset_write', null), { mode: 'shared' });
+      if (ownWorkspace === null) {
+        const state = await storage.locks.getState(repo, ws);
+        throw new WorkspaceLockError(ws, state ? lockStateToHolderInfo(state) : undefined);
+      }
+    }
     return await fn();
   } finally {
-    await Promise.all([tasks.value.release(), own?.release()]);
+    if (ownWorkspace !== null) {
+      try {
+        await ownWorkspace.release();
+      } finally {
+        await ownTasks?.release();
+      }
+    } else {
+      await ownTasks?.release();
+    }
   }
 }
 
@@ -1163,6 +1168,8 @@ export async function recordMutate(
         // written since, which a read pinned to it is refused.
         const keyed = keyedCommit(existing.ref.value.versions, resolved.selfKeypath, opts.idempotencyKey);
         if (keyed !== undefined) {
+          // Ensure a retry after a prior post-commit wake failure delivers wake.
+          await wakeWorkspace(storage, repo, ws);
           return { kind: 'committed', commitHash: keyed, stateHash: existing.ref.value.hash };
         }
         // The call runs: its program is stored beside the state's read
@@ -1219,6 +1226,7 @@ export async function recordMutate(
             variant('value', { hash: newStateHash, versions }),
             existing.revision,
           );
+          await wakeWorkspace(storage, repo, ws);
           return { kind: 'committed', commitHash, stateHash: newStateHash };
         } catch (err) {
           if (!(err instanceof DatasetRefConflictError)) throw err;
@@ -1233,7 +1241,7 @@ export async function recordMutate(
       // The program's objects are stored, or have failed, before it returns
       await program?.catch(() => undefined);
     }
-  });
+  }, opts.tasksLock);
 }
 
 /**
@@ -1900,6 +1908,8 @@ export interface RecordReindexOptions {
   signal?: AbortSignal;
   /** Externally-held shared workspace lock; acquired internally when omitted. */
   lock?: LockHandle;
+  /** Externally-held shared tasks lock (`TASKS_LOCK`) acquired ahead of `lock`. */
+  tasksLock?: LockHandle;
   /** Pass `-v` to each build's runner (known runtimes only) so it prints
    *  timing/perf to stderr. Runtime-only; never affects hashing or caching. */
   verbose?: boolean;
@@ -1993,6 +2003,7 @@ export async function recordReindex(
           }),
           existing.revision,
         );
+        await wakeWorkspace(storage, repo, ws);
         return { kind: 'committed', commitHash, stateHash };
       } catch (err) {
         if (!(err instanceof DatasetRefConflictError)) throw err;
@@ -2002,7 +2013,7 @@ export async function recordReindex(
         await new Promise((resolve) => setTimeout(resolve, casBackoffMs(attempt)));
       }
     }
-  });
+  }, opts.tasksLock);
 }
 
 /**
@@ -2549,6 +2560,8 @@ export interface RecordCompactOptions {
   maxAttempts?: number;
   /** Externally-held shared workspace lock; acquired internally when omitted. */
   lock?: LockHandle;
+  /** Externally-held shared tasks lock (`TASKS_LOCK`) acquired ahead of `lock`. */
+  tasksLock?: LockHandle;
 }
 
 /**
@@ -2622,6 +2635,7 @@ export async function recordCompact(
           }),
           existing.revision,
         );
+        await wakeWorkspace(storage, repo, ws);
         return { kind: 'committed', commitHash, stateHash };
       } catch (err) {
         if (!(err instanceof DatasetRefConflictError)) throw err;
@@ -2631,7 +2645,7 @@ export async function recordCompact(
         await new Promise((resolve) => setTimeout(resolve, casBackoffMs(attempt)));
       }
     }
-  });
+  }, opts.tasksLock);
 }
 
 /** A system commit's name: `$` and an identifier. The names deploy's
@@ -2684,6 +2698,8 @@ export interface RecordSystemCommitOptions {
   signal?: AbortSignal;
   /** Externally-held shared workspace lock; acquired internally when omitted. */
   lock?: LockHandle;
+  /** Externally-held shared tasks lock (`TASKS_LOCK`) acquired ahead of `lock`. */
+  tasksLock?: LockHandle;
 }
 
 /**
@@ -2835,6 +2851,7 @@ export async function recordSystemCommit(
           variant('value', { hash: stateHash, versions }),
           existing?.revision ?? null,
         );
+        await wakeWorkspace(storage, repo, ws);
         return { kind: 'committed', commitHash, stateHash };
       } catch (err) {
         if (!(err instanceof DatasetRefConflictError)) throw err;
@@ -2844,7 +2861,7 @@ export async function recordSystemCommit(
         await new Promise((resolve) => setTimeout(resolve, casBackoffMs(attempt)));
       }
     }
-  });
+  }, opts.tasksLock);
 }
 
 /**

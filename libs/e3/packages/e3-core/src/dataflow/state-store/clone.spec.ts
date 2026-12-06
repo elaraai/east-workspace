@@ -60,6 +60,9 @@ function runningState(): DataflowExecutionState {
     reexecuted: 0n,
     events: [],
     eventSeq: 0n,
+    alignBarrier: new Map([['.input', { vvHash: 'vv-in', contentHash: 'content-in' }]]),
+    pinnedOutputs: new Map([['.out_a', { hash: 'hash-a', versions: new Map([['.input', 'vv-in']]) }]]),
+    alignStalls: 2n,
   } as DataflowExecutionState;
 }
 
@@ -71,11 +74,16 @@ describe('cloneExecutionState', () => {
     (state.tasks.get('a') as Mutable<TaskState>).status = 'in_progress';
     state.versionVectors.get('.input')!.set('.input', 'hash-changed');
     state.inputSnapshot.set('.input', 'hash-changed');
+    state.alignBarrier.set('.input', { vvHash: 'vv-mutated', contentHash: 'content-mutated' });
+    state.pinnedOutputs.get('.out_a')!.versions.set('.input', 'vv-mutated');
     (state.events as ExecutionEvent[]).push(variant('task_started', { seq: 1n, timestamp: new Date(), task: 'a' }));
 
     assert.equal(copy.tasks.get('a')!.status, 'pending');
     assert.equal(copy.versionVectors.get('.input')!.get('.input'), 'hash-in');
     assert.equal(copy.inputSnapshot.get('.input'), 'hash-in');
+    assert.deepEqual(copy.alignBarrier.get('.input'), { vvHash: 'vv-in', contentHash: 'content-in' });
+    assert.equal(copy.pinnedOutputs.get('.out_a')!.versions.get('.input'), 'vv-in');
+    assert.equal(copy.alignStalls, 2n);
     assert.equal(copy.events.length, 0);
   });
 

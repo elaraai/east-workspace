@@ -75,6 +75,7 @@ import {
   isUuidv7,
   newRepositoryRecord,
   packageRoots,
+  runStateRoots,
   workspaceRoots,
   type BatchResult,
   type DatasetRefStore,
@@ -84,6 +85,7 @@ import {
   type GcObjectEntry,
   type GcObjectScanResult,
   type GcRootScanResult,
+  type LockAcquireOptions,
   type LockHandle,
   type LockOperation,
   type LockService,
@@ -98,7 +100,7 @@ import {
   type RepositoryUpgrade,
   type StorageBackend,
 } from '@elaraai/e3-core/portable';
-import type { BlobKey, BlobsAdapter, FilesAdapter, LocksAdapter, RecordKey, RecordsAdapter, RecordsRead, RecordsTransaction } from './adapters.js';
+import type { BlobKey, BlobsAdapter, FilesAdapter, LockRequest, LocksAdapter, RecordKey, RecordsAdapter, RecordsRead, RecordsTransaction } from './adapters.js';
 import { openIndexedDbRecords } from './indexeddb.js';
 import { MemoryBlobs, MemoryFiles, MemoryLockSpace, openMemoryRecords } from './memory.js';
 import { OpfsBlobs, OpfsFiles, opfsDirectory } from './opfs.js';
@@ -678,6 +680,7 @@ class WebRefStore implements RefStore {
       tx.deletePrefix([...recordKeys.kind(repo, 'state'), name]);
       tx.deletePrefix([...recordKeys.kind(repo, 'event'), name]);
       tx.deletePrefix([...recordKeys.kind(repo, 'call'), name]);
+      tx.delete(recordKeys.wake(repo, name));
     });
   }
 
@@ -977,13 +980,16 @@ class WebLockService implements LockService {
     repo: string,
     resource: string,
     operation: LockOperation,
-    options?: { wait?: boolean; timeout?: number; mode?: 'shared' | 'exclusive' },
+    options?: LockAcquireOptions,
   ): Promise<LockHandle | null> {
     checkName('lock', resource);
     const mode = options?.mode ?? 'exclusive';
     // A waiting acquire waits 30 s unless told otherwise, as every service's does.
-    const wait = options?.wait === true ? { wait: true, timeout: options.timeout ?? 30_000 } : {};
-    const hold = await this.locks.acquire(this.nameOf(repo, resource), mode, wait);
+    const request: LockRequest = {
+      ...(options?.wait === true && { wait: true, timeout: options.timeout ?? 30_000 }),
+      ...(options?.signal !== undefined && { signal: options.signal }),
+    };
+    const hold = await this.locks.acquire(this.nameOf(repo, resource), mode, request);
     if (hold === null) return null;
     if (mode === 'shared') {
       // A shared holder's report is not kept: progress is the exclusive holder's.
@@ -1299,6 +1305,7 @@ class WebRepoStore implements RepoStore {
     private readonly refs: RefStore,
     private readonly datasets: DatasetRefStore,
     private readonly calls: WebFunctionCallStore,
+    private readonly states: ExecutionStateStore,
     private readonly upgrades: readonly RepositoryUpgrade[],
   ) {}
 
@@ -1383,6 +1390,10 @@ class WebRepoStore implements RepoStore {
 
   async gcScanCallRoots(repo: string, _cursor?: unknown): Promise<GcRootScanResult> {
     return { roots: await callRoots(this.refs, this.calls, repo) };
+  }
+
+  async gcScanRunStateRoots(repo: string, _cursor?: unknown): Promise<GcRootScanResult> {
+    return { roots: await runStateRoots(this.states, repo) };
   }
 
   /** A page of the catalogue, a thousand objects at a time; the cursor is the
@@ -1651,8 +1662,8 @@ export class WebStorage implements StorageBackend {
     this.logs = new WebLogStore(records);
     this.datasets = new WebDatasetRefStore(records);
     this.calls = new WebFunctionCallStore(records);
-    this.repos = new WebRepoStore(records, blobs, this.refs, this.datasets, this.calls, this.upgrades);
     this.states = new WebStateStore(records);
+    this.repos = new WebRepoStore(records, blobs, this.refs, this.datasets, this.calls, this.states, this.upgrades);
   }
 
   /**

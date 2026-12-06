@@ -101,7 +101,7 @@ export {
 
 // The roots gc marks from, read through a backend's ref stores: what a
 // `RepoStore` serves its gc root scans from
-export { packageRoots, workspaceRoots, executionRoots, callRoots } from './gc-roots.js';
+export { packageRoots, workspaceRoots, executionRoots, callRoots, runStateRoots } from './gc-roots.js';
 
 // The history gc keeps: which runs and executions, and the deletion of the rest
 export {
@@ -215,6 +215,7 @@ export {
   workspaceLockStatus,
   type WorkspaceExportResult,
   type WorkspaceExportOptions,
+  type WorkspaceCopyOptions,
   type WorkspaceRemoveOptions,
   type WorkspaceListed,
   type WorkspaceDeployOptions,
@@ -482,6 +483,8 @@ export {
 // Resumable dataflow execution
 export {
   // Types (re-exported from e3-types)
+  type AlignBarrierEntry,
+  type PinnedOutput,
   type DataflowExecutionState,
   type DataflowExecutionStatus,
   type ExecutionStateSummary,
@@ -494,16 +497,27 @@ export {
   type InitializeResult,
   type PrepareTaskResult,
   type PrepareTaskWaiting,
+  type PrepareTaskAtomicResult,
+  type ForwardCacheResult,
   type TaskExecuteResult,
   type TaskCompletedResult,
   type TaskFailedResult,
   type TasksWaitingResult,
   type FinalizeResult,
   // Step functions, and the refusals a start makes before anything runs
+  ALIGN_BARRIER_THRESHOLD,
   checkDataflowStart,
   stepInitialize,
   stepGetReady,
   stepPrepareTask,
+  stepPrepareTaskAtomic,
+  stepTryForwardCache,
+  stepEngageAlignBarrier,
+  stepAlignBarrierSatisfied,
+  stepClearAlignBarrierIfSatisfied,
+  stepFlushAndClearAlignBarrier,
+  stepHasUnbarredAncestorRoot,
+  stepIsWorkspaceRegression,
   stepTaskStarted,
   stepTaskSplit,
   stepTaskMergeStarted,
@@ -524,9 +538,11 @@ export {
   stepCheckVersionConsistency,
   stepTaskResultStale,
   type StepInitializeOptions,
+  type PrepareTaskAtomicSnapshot,
   // State store
   type ExecutionStateStore,
   type StateWriteOutcome,
+  type StateUpdateOptions,
   type StoredRunState,
   type TaskStatusDetails,
   type ExecutionStatusDetails,
@@ -596,6 +612,7 @@ export {
   inputVersionVector,
   keypathToRefPath,
   refPathToKeypath,
+  readInputRefSnapshot,
   snapshotInputVersions,
   detectInputChanges,
   computeRootHash,

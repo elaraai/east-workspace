@@ -47,6 +47,7 @@
 export type {
   ObjectStore,
   RefStore,
+  LockAcquireOptions,
   LockHandle,
   LockService,
   LockState,
@@ -163,7 +164,7 @@ export {
 
 // The roots gc marks from, read through a backend's ref stores: what a
 // `RepoStore` serves its gc root scans from
-export { packageRoots, workspaceRoots, executionRoots, callRoots } from './gc-roots.js';
+export { packageRoots, workspaceRoots, executionRoots, callRoots, runStateRoots } from './gc-roots.js';
 
 // The history gc keeps: which runs and executions, and the deletion of the rest
 export {
@@ -232,6 +233,7 @@ export {
   workspaceLockStatus,
   workspaceDeploy,
   workspaceExport,
+  type WorkspaceCopyOptions,
   type WorkspaceRemoveOptions,
   type WorkspaceListed,
   type WorkspaceDeployOptions,
@@ -410,6 +412,7 @@ export {
   inputVersionVector,
   keypathToRefPath,
   refPathToKeypath,
+  readInputRefSnapshot,
   snapshotInputVersions,
   detectInputChanges,
   computeRootHash,
@@ -653,6 +656,8 @@ export {
 // Resumable dataflow execution: its types (re-exported from e3-types) and
 // results
 export type {
+  AlignBarrierEntry,
+  PinnedOutput,
   DataflowExecutionState,
   DataflowExecutionStatus,
   ExecutionStateSummary,
@@ -664,6 +669,8 @@ export type {
   InitializeResult,
   PrepareTaskResult,
   PrepareTaskWaiting,
+  PrepareTaskAtomicResult,
+  ForwardCacheResult,
   TaskExecuteResult,
   TaskCompletedResult,
   TaskFailedResult,
@@ -673,10 +680,19 @@ export type {
 
 // Step functions, and the refusals a start makes before anything runs
 export {
+  ALIGN_BARRIER_THRESHOLD,
   checkDataflowStart,
   stepInitialize,
   stepGetReady,
   stepPrepareTask,
+  stepPrepareTaskAtomic,
+  stepTryForwardCache,
+  stepEngageAlignBarrier,
+  stepAlignBarrierSatisfied,
+  stepClearAlignBarrierIfSatisfied,
+  stepFlushAndClearAlignBarrier,
+  stepHasUnbarredAncestorRoot,
+  stepIsWorkspaceRegression,
   stepTaskStarted,
   stepTaskSplit,
   stepTaskMergeStarted,
@@ -697,12 +713,14 @@ export {
   stepCheckVersionConsistency,
   stepTaskResultStale,
   type StepInitializeOptions,
+  type PrepareTaskAtomicSnapshot,
 } from './dataflow/steps.js';
 
 // State store
 export type {
   ExecutionStateStore,
   StateWriteOutcome,
+  StateUpdateOptions,
   StoredRunState,
   TaskStatusDetails,
   ExecutionStatusDetails,

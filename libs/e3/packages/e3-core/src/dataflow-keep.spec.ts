@@ -260,4 +260,45 @@ describe('a prediction over an output ref that holds a value', () => {
     await failedSince(storage, repo);
     assert.deepEqual((await dataflowPredict(storage, repo, 'ws')).unanswered.includes('first'), true);
   });
+
+  it('restoreCachedOutputs refuses to restore a diamond join whose upstream outputs disagree on root version vector', async (t) => {
+    const dir = createTempDir();
+    t.after(() => removeTempDir(dir));
+    const storage = new InMemoryStorage();
+    await storage.repos.create('r');
+    const repo = 'r';
+    const x = e3.input('x', IntegerType, variant('value', 1n));
+    const left = e3.task('left', [x], East.function([IntegerType], IntegerType, ($, v) => v.add(1n)));
+    const right = e3.task('right', [x], East.function([IntegerType], IntegerType, ($, v) => v.add(2n)));
+    const joinTask = e3.task('join', [left.output, right.output], East.function([IntegerType, IntegerType], IntegerType, ($, a, b) => a.add(b)));
+    const zip = join(dir, 'diamond.zip');
+    await e3.export(e3.package('diamond', '1.0.0', x, left, right, joinTask), zip);
+    await packageImport(storage, repo, zip);
+    await workspaceCreate(storage, repo, 'ws');
+    await workspaceDeploy(storage, repo, 'ws', 'diamond', '1.0.0');
+
+    const runner = new StoreRunner(repo);
+    const orchestrator = new LocalOrchestrator(new InMemoryStateStore());
+    assert.equal((await orchestrator.wait(await orchestrator.start(storage, repo, 'ws', { runner }))).success, true);
+
+    // Leave left holding a non-matching hash with a failed latest attempt so left
+    // cannot be restored from cache; join must NOT be restored while left is missing.
+    const otherHash = await storage.objects.write(repo, encodeInteger(99n));
+    await storage.datasets.write(repo, 'ws', 'tasks/left/output', variant('value', { hash: otherHash, versions: new Map([['.inputs.x', otherHash]]) }));
+    await storage.datasets.write(repo, 'ws', 'tasks/right/output', variant('unassigned', null));
+    await storage.datasets.write(repo, 'ws', 'tasks/join/output', variant('unassigned', null));
+
+    const pkgTasks = (await packageRead(storage, repo, 'diamond', '1.0.0')).tasks;
+    const xRef = await storage.datasets.read(repo, 'ws', 'inputs/x');
+    assert.ok(xRef?.type === 'value');
+    const failId = uuidv7();
+    await storage.refs.executionWrite(repo, pkgTasks.get('left')!, inputsHash([xRef.value.hash]), failId, variant('failed', {
+      executionId: failId, inputHashes: [xRef.value.hash], startedAt: new Date(), completedAt: new Date(), exitCode: 1n, peakBytes: none, unit: false,
+    }));
+
+    const kept = await restoreCachedOutputs(storage, repo, 'ws', undefined, () => 0);
+    assert.deepEqual(kept.tasks, ['right'], `only right should restore when left is unanswered: ${JSON.stringify(kept)}`);
+    const joinRef = await storage.datasets.read(repo, 'ws', 'tasks/join/output');
+    assert.equal(joinRef?.type, 'unassigned');
+  });
 });

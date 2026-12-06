@@ -260,6 +260,89 @@ describe('Layer 2: Deterministic Simulation Testing (SimulatedCluster)', () => {
     }
   });
 
+  it('Step Functions Amnesia Mode: continuous edits engage alignBarrier, mid-run retention GC preserves pinned barrier hashes, and wake_changed retries finalize cleanly', async () => {
+    const cluster = new SimulatedCluster({ seed: 1234 });
+    await cluster.init();
+
+    const x = e3.input('x', IntegerType, variant('value', 1n));
+    const taskB = e3.task('b', [x], East.function([IntegerType], IntegerType, (_$, v) => v.multiply(10n)), { runner: { runtime: 'east-node', platforms: [] } });
+    const taskC = e3.task('c', [x], East.function([IntegerType], IntegerType, (_$, v) => v.add(3n)), { runner: { runtime: 'east-node', platforms: [] } });
+    const taskD = e3.task('d', [taskB.output, taskC.output], East.function([IntegerType, IntegerType], IntegerType, (_$, bVal, cVal) => bVal.add(cVal)), { runner: { runtime: 'east-node', platforms: [] } });
+    const pkg = e3.package('barrier_sfn', '1.0.0', taskD);
+    await deployPkg(cluster, 'main', pkg);
+
+    let editValue = 2n;
+    let gcUnderBarrier = false;
+    let injectedWakeRace = false;
+
+    const res = await cluster.runStepFunctionDataflow({
+      workspace: 'main',
+      betweenSteps: async (stepIndex) => {
+        // Edit x repeatedly on early steps so diamond D hits >=2 deferrals and engages alignBarrier!
+        if (stepIndex >= 1 && stepIndex <= 6) {
+          const nextVal = editValue++;
+          await workspaceSetDataset(
+            cluster.rawStorage,
+            cluster.repo,
+            'main',
+            [variant('field', 'inputs'), variant('field', 'x')],
+            nextVal,
+            IntegerType,
+          );
+        }
+        // Check if alignBarrier is active on the stored run state; if so, advance clock
+        // past the retention window and run GC to prove gcScanRunStateRoots protects pinned hashes!
+        const stored = await cluster.rawStorage.runStates(cluster.repo).readLatest(cluster.repo, 'main');
+        if (stored !== null && stored.alignBarrier.size > 0 && !gcUnderBarrier) {
+          gcUnderBarrier = true;
+          // Mutate x one more time while barrier is active so the pinned hash is no longer the live ref!
+          const liveVal = editValue++;
+          await workspaceSetDataset(
+            cluster.rawStorage,
+            cluster.repo,
+            'main',
+            [variant('field', 'inputs'), variant('field', 'x')],
+            liveVal,
+            IntegerType,
+          );
+          cluster.clock.advance(120_000);
+          await cluster.runGc({ retention: { windowMs: 30_000 } });
+          await assertReferentialIntegrity(cluster.storage, cluster.repo);
+        }
+      },
+      beforeFinalizeUpdate: async () => {
+        // Inject one edit + wake right between readWake/finalScan and conditional
+        // store.update(candidate, { expectedWake }) to exercise 'wake_changed'!
+        if (!injectedWakeRace) {
+          injectedWakeRace = true;
+          const finalVal = editValue++;
+          await workspaceSetDataset(
+            cluster.rawStorage,
+            cluster.repo,
+            'main',
+            [variant('field', 'inputs'), variant('field', 'x')],
+            finalVal,
+            IntegerType,
+          );
+        }
+      },
+    });
+
+    assert.equal(res.finalized.success, true);
+    assert.ok(res.alignBarrierEngagements >= 1, `expected alignBarrier to engage under repeated diamond edits, got ${res.alignBarrierEngagements}`);
+    assert.equal(gcUnderBarrier, true, 'expected mid-run retention GC to execute while alignBarrier held pinned roots');
+    assert.ok(res.wakeRetries >= 1, `expected finalize to observe wake_changed at least once, got ${res.wakeRetries}`);
+
+    const finalX = editValue - 1n;
+    const outB = await workspaceGetDataset(cluster.rawStorage, cluster.repo, 'main', taskB.output.path);
+    const outC = await workspaceGetDataset(cluster.rawStorage, cluster.repo, 'main', taskC.output.path);
+    const outD = await workspaceGetDataset(cluster.rawStorage, cluster.repo, 'main', taskD.output.path);
+    assert.ok(intEq(outB as bigint, finalX * 10n), `expected b=${finalX * 10n}, got ${String(outB)}`);
+    assert.ok(intEq(outC as bigint, finalX + 3n), `expected c=${finalX + 3n}, got ${String(outC)}`);
+    assert.ok(intEq(outD as bigint, finalX * 10n + finalX + 3n), `expected d=${finalX * 10n + finalX + 3n}, got ${String(outD)}`);
+    await assertReferentialIntegrity(cluster.storage, cluster.repo);
+  });
+
   it('Step Functions Amnesia Mode steps split tasks (e3.forEach) across stateless reloads, plus SimulatedClock lock TTL expiry & runner.kill() takeover', async () => {
     const cluster = new SimulatedCluster({ seed: 909, lockTtlMs: 5_000 });
     await cluster.init();

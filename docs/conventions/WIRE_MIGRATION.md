@@ -2347,3 +2347,18 @@ Each wire changed under this rule, with the kind it is.
   output again under the new type. Because `historyKeyOf` hashes `entryType`,
   unsaved Studio drafts kept in a browser under the old cell type are not
   restored after the upgrade.
+- **e3-types' `DataflowExecutionStateType` gains `alignBarrier`, `pinnedOutputs`,
+  and `alignStalls`, and `POST /dataflow` returns `DataflowStartResultType`
+  (#1465)** — stored state (upgraded in place by repository upgrade step
+  `dataflow-align-barrier`) and API wire. `DataflowExecutionStateType` appends
+  `alignBarrier: Dict<String, AlignBarrierEntry>`, `pinnedOutputs: Dict<String,
+  PinnedOutput>`, and `alignStalls: Integer` to support strictly forward-only
+  reactive dataflow with a coordinated monotonic alignment barrier. On open,
+  `dataflow-align-barrier` rewrites stored runs from the form
+  `dataflow-force-tasks` wrote (`DataflowStateWithForceTasksType`) into the new
+  form with empty maps and zero stalls; local repositories also persist a
+  workspace's durable wake counter in `workspaces/<ws>/execution-wake.beast2`
+  (`IntegerType`). `ExecutionStateSummaryType` (derived, never stored in that
+  type's form) appends `filter: Option<String>`. `POST /dataflow` now returns
+  `DataflowStartResultType` (`started { runId }` | `handed { runId, since }`)
+  instead of `NullType` (`ResponseType(NullType)`); servers and clients upgrade together.

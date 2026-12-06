@@ -95,6 +95,7 @@ import {
   type Budget,
   type DetachedArg,
   type DetachedSpec,
+  type LockHandle,
   type TaskRunner,
 } from '@elaraai/e3-core';
 import {
@@ -582,7 +583,7 @@ async function callOnRack<T>(
   budget: Budget,
   options: CallOptions,
   policy: RackPolicy,
-  run: (runner: TaskRunner, signal: AbortSignal) => Promise<T>,
+  run: (runner: TaskRunner, signal: AbortSignal, tasksLock: LockHandle) => Promise<T>,
   finished: (result: T) => boolean,
 ): Promise<T | null> {
   // Ctrl-C ends the wait for a rack and leaves the call's lease, from before
@@ -594,7 +595,7 @@ async function callOnRack<T>(
       // A call always runs: with no session, here
       const unattached = unattachedLine(rack, `fn:${program.name}`, true);
       if (unattached !== undefined) console.error(unattached);
-      return await withRunningWork(storage, repoPath, () => run(rack.runner, signal));
+      return await withRunningWork(storage, repoPath, (tasksLock) => run(rack.runner, signal, tasksLock));
     } finally {
       await rack.close();
     }
@@ -646,12 +647,13 @@ async function callLocal(
     // result names what was read. Nothing of the call is kept, and nothing of a
     // draft is saved. With --rack its drafts are laid here and its function
     // runs on the rack
-    const call = (functionRunner?: TaskRunner, signal?: AbortSignal): Promise<ExecuteResult> =>
+    const call = (functionRunner?: TaskRunner, signal?: AbortSignal, tasksLock?: LockHandle): Promise<ExecuteResult> =>
       functionCallUnkept(storage, local, repoPath, workspace, program.name, { args, drafts }, {
         limits,
         ...(options.verbose !== undefined && { verbose: options.verbose }),
         ...(functionRunner !== undefined && { functionRunner }),
         ...(signal !== undefined && { signal }),
+        ...(tasksLock !== undefined && { tasksLock }),
       });
     const result = policy !== undefined
       ? await callOnRack(storage, repoPath, program, label, budget, options, policy, call, (answer) => answer.outcome.type === 'success')

@@ -27,7 +27,7 @@ import {
 } from '@elaraai/e3-types';
 import { OBJECT_CONCURRENCY, eachAtMost } from './concurrency.js';
 import { taskInputRead } from './dataset-open.js';
-import { inputVersionVector, keypathToRefPath, mergeVersionVectors } from './dataset-refs.js';
+import { checkVersionConsistency, inputVersionVector, keypathToRefPath } from './dataset-refs.js';
 import {
   executionGetOutput,
   inputsHash,
@@ -184,6 +184,8 @@ export interface DataflowOptions {
   filter?: string;
   /** External workspace lock to use. */
   lock?: LockHandle;
+  /** External shared tasks lock (`TASKS_LOCK`) acquired ahead of `lock`. */
+  tasksLock?: LockHandle;
   /** AbortSignal for cancellation. */
   signal?: AbortSignal;
   /** Task runner for executing individual tasks. */
@@ -1056,13 +1058,24 @@ export async function restoreCachedOutputs(
   // decides, and in a level before it, so the vectors are worked out in the
   // levels' order
   const writes: Array<{ name: string; output: string; hash: string; merged: VersionVector }> = [];
+  let skipped = 0;
   try {
     for (const level of levels) {
       for (const name of level) {
         const cached = answered.get(name);
         if (cached === undefined) continue;
         const task = byName.get(name)!;
-        const merged = mergeVersionVectors(task.inputs.map(vectorOf));
+        // Skip if an upstream produced input was not restored (e.g. VV conflict)
+        if (task.inputs.some((input) => made.has(input) && !versions.has(input))) {
+          skipped++;
+          continue;
+        }
+        const checked = checkVersionConsistency(task.inputs.map(vectorOf));
+        if (!checked.consistent) {
+          skipped++;
+          continue;
+        }
+        const merged = checked.merged;
         versions.set(task.output, merged);
         writes.push({ name, output: task.output, hash: cached.outputHash, merged });
       }
@@ -1080,7 +1093,7 @@ export async function restoreCachedOutputs(
   const written = new Set<string>();
   const outcome = (why: string | null): OutputsKept => ({
     tasks: writes.filter(({ name }) => written.has(name)).map(({ name }) => name),
-    left: undecided.length + writes.length - written.size,
+    left: undecided.length + skipped + writes.length - written.size,
     stopped: why,
   });
   for (let at = 0; at < writes.length; at += OBJECT_CONCURRENCY) {

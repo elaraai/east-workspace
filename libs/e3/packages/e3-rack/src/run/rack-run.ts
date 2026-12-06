@@ -49,6 +49,9 @@ export interface OpenRackRunOptions {
   readonly open: (description: SyncDescription, verdicts: ReadonlyMap<string, RackVerdict>) => Promise<PlacedRun>;
   /** Told where each granted task ran: on the run's rack, or here */
   readonly onPlacement?: (event: RackPlacementEvent) => void;
+  /** Called when an `unknown` answer hands a previously-placed non-split task
+   *  off to `inner`, so shared placement tallies avoid double-counting. */
+  readonly onHandOffToInner?: (taskName: string) => void;
   /** The body for everything the rack's run is not granted */
   readonly inner?: TaskBodyExecutor;
   /** The executor of a detached call, which no rack's run is granted */
@@ -130,6 +133,7 @@ export async function openRackRun(options: OpenRackRunOptions): Promise<RackRunH
       retryTaskFailuresLocally: policy.retryTaskFailuresLocally,
       ...(options.inner !== undefined && { inner: options.inner }),
       ...(options.onPlacement !== undefined && { onPlacement: options.onPlacement, placedOn: () => granted.placedOn?.() }),
+      ...(options.onHandOffToInner !== undefined && { onHandOffToInner: options.onHandOffToInner }),
     });
     return {
       runner: new LocalTaskRunner(repoPath, budget, { ...settings, body, ...(options.detached !== undefined && { detached: options.detached }) }),

@@ -19,8 +19,9 @@ import {
 } from '@elaraai/east';
 import e3 from '@elaraai/e3';
 import {
-  FunctionObjectType, GcResultType, PackageObjectType, StopReasonType, UNIT_PLAN_KIND, WorkspaceRecordType, decodeCollectionManifest,
-  decodeMigrationObject, decodeRecordObject, encodeUnitPlan, type DataflowRun, type PackageObject, type StopReason, type WorkspaceState,
+  E3_RELEASE, FunctionObjectType, GcResultType, PackageObjectType, StopReasonType, UNIT_PLAN_KIND, WorkspaceRecordType,
+  dataflowForce, decodeCollectionManifest, decodeMigrationObject, decodeRecordObject, encodeUnitPlan,
+  type DataflowRun, type PackageObject, type StopReason, type WorkspaceState,
 } from '@elaraai/e3-types';
 import { readDatasetWhole } from '../dataset-open.js';
 import { GcReadError, ObjectNotFoundError } from '../errors.js';
@@ -1315,6 +1316,36 @@ export function gcTests(setup: BackendSetup): void {
         const hash = 'a'.repeat(64);
         await storage.refs.packageWrite(repo, 'test-pkg', '1.0.0', hash);
         assert.ok((await collectAllRoots(storage.repos, repo)).has(hash));
+      });
+
+      it('roots alignBarrier contentHash and pinnedOutputs hash only while a dataflow run is running', async (t) => {
+        const { storage, repo } = await setup(t);
+        const barrierHash = '1'.repeat(64);
+        const pinnedHash = '2'.repeat(64);
+        const doneBarrierHash = '3'.repeat(64);
+        const donePinnedHash = '4'.repeat(64);
+        const base = {
+          release: E3_RELEASE, repo, startedAt: new Date(1_000), force: dataflowForce(false), filter: none,
+          graph: none, graphHash: none, tasks: new Map(), executed: 0n, cached: 0n, failed: 0n, skipped: 0n,
+          completedAt: none, error: none, versionVectors: new Map(), inputSnapshot: new Map(),
+          taskOutputPaths: [], reexecuted: 0n, events: [], eventSeq: 0n, alignStalls: 2n,
+        };
+        await storage.runStates(repo).create({
+          ...base, id: uuidv7(), workspace: 'active', status: 'running',
+          alignBarrier: new Map([['.inputs.a', { vvHash: 'a'.repeat(64), contentHash: barrierHash }]]),
+          pinnedOutputs: new Map([['.tasks.t.output', { hash: pinnedHash, versions: new Map([['.inputs.a', 'a'.repeat(64)]]) }]]),
+        });
+        await storage.runStates(repo).create({
+          ...base, id: uuidv7(), workspace: 'finished', status: 'completed', completedAt: some(new Date(2_000)),
+          alignBarrier: new Map([['.inputs.a', { vvHash: 'b'.repeat(64), contentHash: doneBarrierHash }]]),
+          pinnedOutputs: new Map([['.tasks.t.output', { hash: donePinnedHash, versions: new Map([['.inputs.a', 'b'.repeat(64)]]) }]]),
+        });
+
+        const roots = await collectAllRoots(storage.repos, repo);
+        assert.ok(roots.has(barrierHash), 'active alignBarrier contentHash is rooted');
+        assert.ok(roots.has(pinnedHash), 'active pinnedOutputs hash is rooted');
+        assert.ok(!roots.has(doneBarrierHash), 'completed run alignBarrier is not rooted');
+        assert.ok(!roots.has(donePinnedHash), 'completed run pinnedOutputs is not rooted');
       });
     });
   });

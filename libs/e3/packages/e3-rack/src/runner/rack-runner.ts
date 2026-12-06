@@ -193,10 +193,21 @@ export async function openRackRunner(options: OpenRackRunnerOptions): Promise<Ra
     const board = new RackPlacementBoard();
     let recorder: RackPlacementRecorder | undefined;
     // A task's body and a call go to a rack alike, sharing the session's
-    // environment builds and its run's tally
+    // environment builds and its run's tally. Tasks handed off from a rack run
+    // to `inner` on `unknown` were already tallied once when asked, so `inner`'s
+    // rack placement carries `again: true`.
+    const handedOff = new Set<string>();
     const delegation = { session: attached, policy, workspace: options.workspace, rackOnly: options.rackOnly, selected: options.selected,
       unreachableWaitMs: options.unreachableWaitMs, onEnvironment: options.onEnvironment, layerBuilds,
-      onPlacement: (event: RackPlacementEvent) => { tally.add(event); board.add(event); recorder?.changed(); options.onPlacement?.(event); } };
+      onPlacement: (event: RackPlacementEvent) => {
+        let normalized = event;
+        if (event.kind === 'placed' && event.role === 'task' && event.where === 'rack' && event.again !== true && handedOff.delete(event.taskName)) {
+          normalized = { ...event, again: true };
+        } else if (event.kind === 'placed' && event.role === 'task' && event.where === 'local') {
+          handedOff.delete(event.taskName);
+        }
+        tally.add(normalized); board.add(normalized); recorder?.changed(); options.onPlacement?.(normalized);
+      } };
     const body = createRackBody(delegation);
     const detached = createRackCall(delegation);
     const runner = new LocalTaskRunner(options.repoPath, options.budget, { ...options.settings, body, detached });
@@ -207,6 +218,7 @@ export async function openRackRunner(options: OpenRackRunnerOptions): Promise<Ra
     // runs are each granted afresh.
     let run: RackRunHandle | undefined;
     const endRun = async (): Promise<void> => {
+      handedOff.clear();
       await run?.close().catch(() => undefined);
       run = undefined;
     };
@@ -226,6 +238,7 @@ export async function openRackRunner(options: OpenRackRunnerOptions): Promise<Ra
         repoPath: options.repoPath, workspace: options.workspace, storage: options.storage, policy, inner: body, detached,
         tiers: new Set(host.tiers),
         onPlacement: delegation.onPlacement,
+        onHandOffToInner: (name) => { handedOff.add(name); },
         ...(options.budget !== undefined && { budget: options.budget }),
         ...(options.settings !== undefined && { settings: options.settings }),
         ...(given.force !== undefined && { force: given.force }),

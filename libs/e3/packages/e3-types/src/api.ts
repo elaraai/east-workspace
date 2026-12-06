@@ -793,6 +793,20 @@ export const DataflowRequestType = StructType({
 });
 
 /**
+ * Result of starting dataflow execution (`POST /dataflow`).
+ *
+ * - `started`: a fresh run was started on this workspace (`runId`)
+ * - `handed`: a healthy, non-filtered reactive run was already executing on
+ *   this workspace; the server durably woke it (`wake`) before answering, so
+ *   it will pick up every edit committed before this call returned. Follow the
+ *   active run from `since` (`latest.lastSeq`) to observe work triggered here.
+ */
+export const DataflowStartResultType = VariantType({
+  started: StructType({ runId: StringType }),
+  handed: StructType({ runId: StringType, since: IntegerType }),
+});
+
+/**
  * Chunk of log data from task execution.
  *
  * @property data - Log content (UTF-8 text)
@@ -2042,6 +2056,7 @@ export type WorkspaceStatusResult = ValueTypeOf<typeof WorkspaceStatusResultType
 export type TaskListItem = ValueTypeOf<typeof TaskListItemType>;
 export type TaskDetails = ValueTypeOf<typeof TaskDetailsType>;
 export type DataflowRequest = ValueTypeOf<typeof DataflowRequestType>;
+export type DataflowStartResult = ValueTypeOf<typeof DataflowStartResultType>;
 export type LogChunk = ValueTypeOf<typeof LogChunkType>;
 export type TaskLogChunk = ValueTypeOf<typeof TaskLogChunkType>;
 export type TaskExecutionResult = ValueTypeOf<typeof TaskExecutionResultType>;

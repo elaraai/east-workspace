@@ -24,7 +24,7 @@ import { variant } from '@elaraai/east';
 import type { CallArg, ExecuteResult, FunctionCallRequest } from '@elaraai/e3-types';
 import { withSharedWorkspaceLock } from '../records.js';
 import { withRunningWork } from '../running-work.js';
-import type { StorageBackend } from '../storage/interfaces.js';
+import type { LockHandle, StorageBackend } from '../storage/interfaces.js';
 import { workspaceFunctionResolve } from './functionCall.js';
 import { callDraftsRead, checkCallDrafts, draftedInputs, layAndStage, type StagedCallArg } from './functionDrafts.js';
 import type { TaskRunner } from './interfaces.js';
@@ -47,6 +47,8 @@ export interface FunctionCallUnkeptOptions {
   /** Stops its function's run: a rack's runner then leaves its lease. Its
    *  drafts' laying is never stopped. */
   readonly signal?: AbortSignal;
+  /** Externally-held shared tasks lock (`TASKS_LOCK`) to reuse without re-acquiring. */
+  readonly tasksLock?: LockHandle;
 }
 
 /**
@@ -125,7 +127,7 @@ export async function functionCallUnkept(
   const { limits, verbose } = options;
   const deadline = now() + limits.timeoutMs;
 
-  const call = async (): Promise<ExecuteResult> => {
+  const call = async (heldTasksLock?: LockHandle): Promise<ExecuteResult> => {
     // Resolved, checked and pinned as one workspace's, as a Save reads it
     const started = await withSharedWorkspaceLock(storage, repo, workspace, undefined, async () => {
       const { pkg, fn } = await workspaceFunctionResolve(storage, repo, workspace, fnName);
@@ -137,7 +139,7 @@ export async function functionCallUnkept(
       const pinned = await pinCallArguments(storage, repo, workspace, request.args, { inputs: fn.inputs });
       if (!('args' in pinned)) return pinned;
       return { fn, drafted, pinned };
-    });
+    }, heldTasksLock);
     if (!('fn' in started)) return started;
     const { fn, drafted, pinned } = started;
 
@@ -191,7 +193,9 @@ export async function functionCallUnkept(
     }
   };
   // The states its drafts leave are named by nothing until its function has read them
-  return request.drafts.length > 0 ? withRunningWork(storage, repo, call) : call();
+  return request.drafts.length > 0
+    ? withRunningWork(storage, repo, (tasksLock) => call(tasksLock), options.tasksLock)
+    : call(options.tasksLock);
 }
 
 /**

@@ -33,6 +33,7 @@ import type { DataflowRunnerLease, OpenDataflowRunner } from '../dataflow-runner
 import {
   WorkspaceStatusResultType,
   DataflowGraphType,
+  DataflowStartResultType,
   TaskLogChunkType,
   DataflowExecutionStateType,
   DataflowBudgetType,
@@ -194,12 +195,14 @@ function convertWorkspaceStatus(result: CoreWorkspaceStatusResult): WorkspaceSta
 /**
  * Start dataflow execution (non-blocking).
  *
- * Returns 202 Accepted once the orchestrator has started the run, and leaves
- * nothing of the run in the request's host: the orchestrator runs it where it
- * runs its runs, and keeps its state in its state store, which
- * getDataflowExecution() polls. A run's end is the orchestrator's to handle
- * where it starts the run — a local one in its own process — so this never
- * waits on it.
+ * Returns 202 Accepted with {@link DataflowStartResultType}:
+ * - `started`: once the orchestrator has started a fresh run, leaving nothing
+ *   of the run in the request's host.
+ * - `handed`: for a non-forced, non-filtered request when a healthy,
+ *   non-filtered run already holds the workspace's `#dataflow` lock. The
+ *   server durably wakes the workspace (`stateStore.wake`) **before**
+ *   inspecting the active run's summary so the running orchestrator cannot
+ *   finalize without re-scanning every edit committed before this call.
  *
  * The workspace's name is checked before the orchestrator is asked, so a name
  * no workspace can have is refused alike whichever orchestrator runs the
@@ -208,16 +211,17 @@ function convertWorkspaceStatus(result: CoreWorkspaceStatusResult): WorkspaceSta
  * @param storage - Storage backend
  * @param orchestrator - The orchestrator that runs the repository's dataflows
  * @param stateStore - The store the repository's runs keep their state in,
- *   which says whether a run holding the workspace is stopping
+ *   which says whether a run holding the workspace is stopping and accepts
+ *   durable wake bumps for handed starts
  * @param repoPath - The repository's path
  * @param workspace - The workspace whose dataflow runs
  * @param options - The runner the run's tasks and units run on, which holds
  *   the server's budget; the tasks and units the loop keeps in flight, the
  *   orchestrator's own default when absent; what the run forces — `true` for
  *   every task, or the tasks' names — its filter and its verbosity
- * @returns 202 once the run has started, or the error that stopped it: a name
- *   no workspace can have is `invalid_name`, a forced task the graph does not
- *   have `task_not_found`, one the filter's run set leaves out
+ * @returns 202 with `started` or `handed`, or the error that stopped it: a
+ *   name no workspace can have is `invalid_name`, a forced task the graph does
+ *   not have `task_not_found`, one the filter's run set leaves out
  *   `dataflow_error`, and a workspace something holds `workspace_locked`, with
  *   a `Retry-After` when the holder is a run that is stopping
  */
@@ -236,6 +240,8 @@ export async function startDataflow(
     lease = undefined;
     try { await owned?.close(); } catch (error) { console.error('Dataflow runner cleanup failed:', error); }
   };
+  const noForce = options.force === false || (Array.isArray(options.force) && options.force.length === 0);
+  const canHandOff = noForce && options.filter === undefined;
   try {
     // A host's own orchestrator may take a lock named for whatever it is
     // given, and a lock's name may hold the `#` and `~` no workspace's may.
@@ -253,28 +259,84 @@ export async function startDataflow(
       console.warn('Dataflow runner unavailable; running locally:', error);
     }
 
-    // Start execution via orchestrator (acquires lock internally). The loop
-    // keeps `width` tasks and units in flight, and the runner decides which
-    // of them spawn.
-    const run = await orchestrator.start(storage, repoPath, workspace, {
-      runner: lease?.runner ?? options.runner,
-      ...(lease !== undefined ? { width: (options.width ?? 4) + lease.extraConcurrency }
-        : options.width !== undefined ? { width: options.width } : {}),
-      force: options.force,
-      filter: options.filter,
-      verbose: options.verbose,
-    });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        // Start execution via orchestrator (acquires lock internally). The loop
+        // keeps `width` tasks and units in flight, and the runner decides which
+        // of them spawn.
+        const run = await orchestrator.start(storage, repoPath, workspace, {
+          runner: lease?.runner ?? options.runner,
+          ...(lease !== undefined ? { width: (options.width ?? 4) + lease.extraConcurrency }
+            : options.width !== undefined ? { width: options.width } : {}),
+          force: options.force,
+          filter: options.filter,
+          verbose: options.verbose,
+        });
 
-    // Only hosts opting into an in-process attachment wait here. A portable
-    // cloud orchestrator may finish elsewhere and never exposes such a lease.
-    if (lease !== undefined) void orchestrator.wait(run).then(close, close);
+        // Only hosts opting into an in-process attachment wait here. A portable
+        // cloud orchestrator may finish elsewhere and never exposes such a lease.
+        if (lease !== undefined) void orchestrator.wait(run).then(close, close);
 
-    // How the run ends is in its state, which a poll reads.
-    return sendSuccessWithStatus(NullType, null, 202);
+        // How the run ends is in its state, which a poll reads.
+        return sendSuccessWithStatus(DataflowStartResultType, variant('started', { runId: run.id }), 202);
+      } catch (err) {
+        if (!(err instanceof WorkspaceLockError)) throw err;
+
+        // Atomic wake-then-inspect handed-start for whole-workspace non-forced
+        // requests: only wake when `${workspace}#dataflow` is actually held by
+        // a live dataflow (never on workspaceRemove/workspaceDeploy/workspaceCopy),
+        // then re-read lock state + latest summary strictly AFTER wake() so an
+        // active run about to finalize either hits expectedWake mismatch and
+        // stays running or has already recorded terminal status.
+        if (canHandOff) {
+          const preLock = await storage.locks.getState(repoPath, `${workspace}#dataflow`);
+          if (preLock !== null && preLock.operation.type === 'dataflow') {
+            await stateStore.wake(repoPath, workspace);
+          }
+          const dataflowLock = await storage.locks.getState(repoPath, `${workspace}#dataflow`);
+          const latest = await stateStore.readLatestSummary(repoPath, workspace);
+          if (
+            dataflowLock !== null
+            && dataflowLock.operation.type === 'dataflow'
+            && latest !== null
+            && latest.status === 'running'
+            && !latest.cancelRequested
+            && latest.failed === 0n
+            && latest.filter.type === 'none'
+          ) {
+            await close();
+            return sendSuccessWithStatus(
+              DataflowStartResultType,
+              variant('handed', { runId: latest.id, since: latest.lastSeq }),
+              202,
+            );
+          }
+          // If the active run finished and released all locks right as we
+          // checked, retry orchestrator.start once so we start immediately
+          // instead of returning a transient workspace_locked refusal.
+          if (
+            attempt === 0
+            && !stopping
+            && dataflowLock === null
+            && latest !== null
+            && latest.status !== 'running'
+            && (await storage.locks.getState(repoPath, workspace)) === null
+          ) {
+            continue;
+          }
+        }
+
+        await close();
+        return await sendLockRefusal(DataflowStartResultType, err, stopping, storage, stateStore, repoPath, workspace);
+      }
+    }
+
+    // Unreachable: loop always returns or throws on attempt 1
+    await close();
+    return sendError(DataflowStartResultType, variant('internal', { message: 'Failed to start dataflow' }));
   } catch (err) {
     await close();
-    if (err instanceof WorkspaceLockError) return sendLockRefusal(NullType, err, stopping, storage, stateStore, repoPath, workspace);
-    return sendError(NullType, errorToVariant(err));
+    return sendError(DataflowStartResultType, errorToVariant(err));
   }
 }
 

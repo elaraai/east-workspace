@@ -34,7 +34,9 @@ import {
   dataflowResolveInputHashes,
   dataflowCheckCache,
   findAffectedTasks,
+  parsePathString,
 } from '../dataflow.js';
+import { inputsHash } from '../executions.js';
 import {
   workspaceGetDatasetHash,
   workspaceSetDatasetByHash,
@@ -43,16 +45,22 @@ import {
   checkVersionConsistency,
   mergeVersionVectors,
   inputVersionVector,
+  keypathToRefPath,
+  readInputRefSnapshot,
   snapshotInputVersions,
   detectInputChanges,
 } from '../dataset-refs.js';
 import type { DataflowGraph } from '../dataflow.js';
 import type {
+  AlignBarrierEntry,
   DataflowExecutionState,
+  PinnedOutput,
   TaskState,
   InitializeResult,
   PrepareTaskResult,
   PrepareTaskWaiting,
+  PrepareTaskAtomicResult,
+  ForwardCacheResult,
   TaskCompletedResult,
   TaskFailedResult,
   TasksWaitingResult,
@@ -61,6 +69,10 @@ import type {
   ExecutionEvent,
   Mutable,
 } from './types.js';
+
+/** Consecutive alignment stalls (diamond VV deferrals or mid-wave invalidations)
+ *  before the coordinated monotonic alignment barrier engages. */
+export const ALIGN_BARRIER_THRESHOLD = 2n;
 
 // =============================================================================
 // Initialization
@@ -177,6 +189,9 @@ export async function stepInitialize(
     reexecuted: 0n,
     events: [] as ExecutionEvent[],
     eventSeq: 0n,
+    alignBarrier: new Map(),
+    pinnedOutputs: new Map(),
+    alignStalls: 0n,
   } as DataflowExecutionState;
 
   // Find initially ready tasks
@@ -454,10 +469,14 @@ export async function stepDetectInputChanges(
   const structure = cachedStructure ?? await getWorkspaceStructure(storage, state.repo, state.workspace);
   const taskOutputPathsSet = new Set(state.taskOutputPaths);
 
-  const changes = await detectInputChanges(
+  const allChanges = await detectInputChanges(
     storage, state.repo, state.workspace,
     state.inputSnapshot, structure, taskOutputPathsSet
   );
+  // Barred roots stay pinned at their barrier snapshot until the barrier clears.
+  const changes = state.alignBarrier.size === 0
+    ? allChanges
+    : allChanges.filter((c) => !state.alignBarrier.has(c.path));
 
   const events: ExecutionEvent[] = [];
   const mutableState = state as Mutable<DataflowExecutionState>;
@@ -562,11 +581,17 @@ export function stepInvalidateTasks(
       // Un-defer — it will be re-evaluated for readiness
       // Don't add to invalidated — task was never executed
       taskState.status = 'pending';
+      taskState.plan = none;
     } else if (taskState.status === 'waiting' && !waitsOnDependency(state, graph, taskName)) {
       // Stop waiting — the input it waited on may be the one that changed,
       // and the loop decides it again — unless a task it reads still waits,
       // which decides it again as that task completes
       taskState.status = 'pending';
+      taskState.plan = none;
+    } else if (taskState.status === 'pending' || taskState.status === 'ready') {
+      // Clear any stale split plan from before the input moved so takenWhole
+      // and SplitTask.open do not treat the old plan as current.
+      taskState.plan = none;
     }
   }
 
@@ -635,17 +660,546 @@ export function stepTaskResultStale(
   taskName: string,
   givenVV: VersionVector
 ): boolean {
+  const cleanGiven = mergeVersionVectors([givenVV]);
   // A root input the task was given has changed since
-  for (const [path, hash] of givenVV) {
+  for (const [path, hash] of cleanGiven) {
     const current = state.inputSnapshot.get(path);
     if (current !== undefined && !sameHash(current, hash)) return true;
   }
   // Its inputs' version vectors have moved, or no longer agree
   const check = stepCheckVersionConsistency(state, taskName);
-  if (!check.consistent || check.mergedVV.size !== givenVV.size) return true;
-  for (const [path, hash] of givenVV) {
+  if (!check.consistent || check.mergedVV.size !== cleanGiven.size) return true;
+  for (const [path, hash] of cleanGiven) {
     const current = check.mergedVV.get(path);
     if (current === undefined || !sameHash(current, hash)) return true;
+  }
+  return false;
+}
+
+/**
+ * Build the effective dataset hash overlay from active `alignBarrier` roots
+ * and `pinnedOutputs` task outputs.
+ */
+function effectiveInputOverlay(
+  state: DataflowExecutionState,
+): Map<string, string> | undefined {
+  if (state.alignBarrier.size === 0 && state.pinnedOutputs.size === 0) {
+    return undefined;
+  }
+  const overlay = new Map<string, string>();
+  for (const [rootPath, entry] of state.alignBarrier) {
+    overlay.set(rootPath, entry.contentHash);
+  }
+  for (const [outPath, pinned] of state.pinnedOutputs) {
+    overlay.set(outPath, pinned.hash);
+  }
+  return overlay;
+}
+
+/**
+ * Collect all root inputs in the transitive ancestor cone of `seedTasks`.
+ */
+function ancestorRootsOf(
+  graph: DataflowGraph,
+  taskOutputPathsSet: ReadonlySet<string>,
+  seedTasks: readonly string[],
+): Set<string> {
+  const byName = new Map(graph.tasks.map((t) => [t.name, t]));
+  const visited = new Set<string>();
+  const queue = [...seedTasks];
+  const roots = new Set<string>();
+
+  while (queue.length > 0) {
+    const name = queue.shift()!;
+    if (visited.has(name)) continue;
+    visited.add(name);
+    const task = byName.get(name);
+    if (!task) continue;
+    for (const inp of task.inputs) {
+      if (!taskOutputPathsSet.has(inp)) {
+        roots.add(inp);
+      }
+    }
+    for (const dep of task.dependsOn) {
+      if (!visited.has(dep)) queue.push(dep);
+    }
+  }
+  return roots;
+}
+
+/**
+ * Reset a single `completed` task back to `pending`, keeping `executed + cached`
+ * strictly equal to the count of `completed` tasks.
+ */
+function resetCompletedTask(
+  state: DataflowExecutionState,
+  taskName: string,
+  reason: string,
+): ExecutionEvent | null {
+  const taskState = state.tasks.get(taskName) as Mutable<TaskState> | undefined;
+  if (!taskState || taskState.status !== 'completed') return null;
+
+  const mutableState = state as Mutable<DataflowExecutionState>;
+  const wasCached = taskState.cached.type === 'some' && taskState.cached.value;
+
+  taskState.status = 'pending';
+  taskState.cached = none;
+  taskState.outputHash = none;
+  taskState.completedAt = none;
+  taskState.duration = none;
+  taskState.plan = none;
+  taskState.execution = none;
+
+  if (wasCached) {
+    mutableState.cached = state.cached - 1n;
+  } else {
+    mutableState.executed = state.executed - 1n;
+  }
+  mutableState.reexecuted = state.reexecuted + 1n;
+
+  mutableState.eventSeq = state.eventSeq + 1n;
+  const event: ExecutionEvent = variant('task_invalidated', {
+    seq: mutableState.eventSeq,
+    timestamp: new Date(),
+    task: taskName,
+    reason,
+  });
+  (mutableState.events as ExecutionEvent[]).push(event);
+  return event;
+}
+
+/**
+ * Return true if `taskName` has at least one ancestor root input not yet pinned
+ * in `state.alignBarrier`. Used to allow monotonic multi-root barrier extension
+ * while ignoring pre-barrier stragglers draining out of an already-barred cone.
+ */
+export function stepHasUnbarredAncestorRoot(
+  state: DataflowExecutionState,
+  taskName: string,
+): boolean {
+  const graph = getGraph(state);
+  const roots = ancestorRootsOf(graph, new Set(state.taskOutputPaths), [taskName]);
+  for (const r of roots) {
+    if (!state.alignBarrier.has(r)) return true;
+  }
+  return false;
+}
+
+/**
+ * Shallow snapshot of mutable reactive tracking state captured under the
+ * orchestrator mutex before Phase 2 async ref reads so concurrent completions
+ * cannot tear reads across a task's inputs.
+ */
+export interface PrepareTaskAtomicSnapshot {
+  readonly alignBarrier: ReadonlyMap<string, AlignBarrierEntry>;
+  readonly pinnedOutputs: ReadonlyMap<string, PinnedOutput>;
+  readonly inputSnapshot: ReadonlyMap<string, string>;
+  readonly versionVectors: ReadonlyMap<string, VersionVector>;
+}
+
+/**
+ * Atomically read each distinct input dataset ref of `task` once, pairing its
+ * object hash with its exact version vector from the same read.
+ */
+async function readTaskInputsAtomic(
+  storage: StorageBackend,
+  state: DataflowExecutionState,
+  task: DataflowGraph['tasks'][0],
+  snap: PrepareTaskAtomicSnapshot,
+): Promise<{
+  datasetHashes: Map<string, string>;
+  inputVVs: VersionVector[];
+  unassigned: Set<string>;
+  movedRoots: string[];
+}> {
+  const taskOutputPathsSet = new Set(state.taskOutputPaths);
+  const datasetHashes = new Map<string, string>();
+  const inputVVs: VersionVector[] = [];
+  const unassigned = new Set<string>();
+  const movedRoots: string[] = [];
+
+  const readDataset = new Map<string, { hash: string; vv: VersionVector } | null>();
+  for (const inputPath of task.inputs) {
+    let entry = readDataset.get(inputPath);
+    if (entry === undefined) {
+      if (taskOutputPathsSet.has(inputPath)) {
+        const pinned = snap.pinnedOutputs.get(inputPath);
+        if (pinned !== undefined) {
+          entry = { hash: pinned.hash, vv: pinned.versions };
+        } else {
+          const ref = await storage.datasets.read(state.repo, state.workspace, keypathToRefPath(inputPath));
+          if (!ref || ref.type !== 'value') {
+            entry = null;
+          } else {
+            const refVV = mergeVersionVectors([ref.value.versions]);
+            const vv = refVV.size > 0 ? refVV : (snap.versionVectors.get(inputPath) ?? new Map());
+            entry = { hash: ref.value.hash, vv };
+          }
+        }
+      } else {
+        const barred = snap.alignBarrier.get(inputPath);
+        if (barred !== undefined) {
+          entry = { hash: barred.contentHash, vv: inputVersionVector(inputPath, barred.vvHash) };
+        } else {
+          const live = await readInputRefSnapshot(storage, state.repo, state.workspace, inputPath);
+          if (live === null) {
+            entry = null;
+          } else {
+            // Treat both unassigned -> assigned (`known === undefined`) and
+            // changed hashes as a root move so `handleInputChanges` populates
+            // `inputSnapshot` and `versionVectors` before launch.
+            const known = snap.inputSnapshot.get(inputPath);
+            if (known === undefined || !sameHash(known, live.vvHash)) {
+              movedRoots.push(inputPath);
+            }
+            entry = { hash: live.contentHash, vv: inputVersionVector(inputPath, live.vvHash) };
+          }
+        }
+      }
+      readDataset.set(inputPath, entry);
+    }
+
+    if (entry === null) {
+      unassigned.add(inputPath);
+    } else {
+      datasetHashes.set(inputPath, entry.hash);
+      inputVVs.push(entry.vv);
+    }
+  }
+
+  return { datasetHashes, inputVVs, unassigned, movedRoots };
+}
+
+/**
+ * Create or monotonically extend the coordinated alignment barrier covering all
+ * root inputs in the transitive ancestor cone of `seedTasks` (and any explicit
+ * `extraRoots`).
+ *
+ * @remarks
+ * Roots already present in `state.alignBarrier` keep their existing pinned
+ * `(vvHash, contentHash)` verbatim (monotonicity: overlapping or multi-root
+ * diamonds share one barrier without ping-ponging). Any newly pinned root is
+ * snapshotted directly from storage once; completed tasks in the barred cone
+ * whose recorded VV disagrees with the pinned barrier are invalidated back to
+ * `pending`, deferred tasks in the cone are reset to `pending`, and tasks
+ * waiting on a newly assigned root are woken back to `pending`.
+ */
+export async function stepEngageAlignBarrier(
+  storage: StorageBackend,
+  state: DataflowExecutionState,
+  seedTasks: readonly string[],
+  extraRoots: readonly string[] = [],
+): Promise<{
+  pinnedRoots: string[];
+  invalidated: string[];
+  events: ExecutionEvent[];
+}> {
+  const graph = getGraph(state);
+  const taskOutputPathsSet = new Set(state.taskOutputPaths);
+  const roots = ancestorRootsOf(graph, taskOutputPathsSet, seedTasks);
+  for (const r of extraRoots) {
+    if (!taskOutputPathsSet.has(r)) roots.add(r);
+  }
+
+  const mutableState = state as Mutable<DataflowExecutionState>;
+  const events: ExecutionEvent[] = [];
+  const pinnedRoots: string[] = [];
+  const changedPinnedRoots: string[] = [];
+  for (const root of roots) {
+    if (state.alignBarrier.has(root)) continue;
+    const snap = await readInputRefSnapshot(storage, state.repo, state.workspace, root);
+    if (snap === null) continue;
+    const prev = state.inputSnapshot.get(root);
+    state.alignBarrier.set(root, snap);
+    state.inputSnapshot.set(root, snap.vvHash);
+    state.versionVectors.set(root, inputVersionVector(root, snap.vvHash));
+    pinnedRoots.push(root);
+    if (prev === undefined || !sameHash(prev, snap.vvHash)) {
+      changedPinnedRoots.push(root);
+      mutableState.eventSeq = state.eventSeq + 1n;
+      const evt: ExecutionEvent = variant('input_changed', {
+        seq: mutableState.eventSeq,
+        timestamp: new Date(),
+        path: root,
+        previousHash: prev ?? '',
+        newHash: snap.vvHash,
+      });
+      (mutableState.events as ExecutionEvent[]).push(evt);
+      events.push(evt);
+    }
+  }
+
+  const invalidated: string[] = [];
+  if (state.alignBarrier.size === 0) {
+    return { pinnedRoots, invalidated, events };
+  }
+
+  // Reconcile every task in runSet that transitively depends on any barred root.
+  const runSet = stepGetRunSet(state);
+  const barredTasks = findAffectedTasks(
+    graph,
+    [...state.alignBarrier.keys()].map((path) => ({ path })),
+  );
+  const changedAffected = changedPinnedRoots.length === 0
+    ? new Set<string>()
+    : new Set(findAffectedTasks(graph, changedPinnedRoots.map((path) => ({ path }))));
+  const byName = new Map(graph.tasks.map((t) => [t.name, t]));
+  for (const name of barredTasks) {
+    if (runSet !== null && !runSet.has(name)) continue;
+    const ts = state.tasks.get(name) as Mutable<TaskState> | undefined;
+    if (!ts) continue;
+    if (ts.status === 'deferred') {
+      ts.status = 'pending';
+      ts.plan = none;
+    } else if (ts.status === 'waiting' && changedAffected.has(name) && !waitsOnDependency(state, graph, name)) {
+      ts.status = 'pending';
+      ts.plan = none;
+    } else if (ts.status === 'completed') {
+      const task = byName.get(name)!;
+      const outVV = state.versionVectors.get(task.output);
+      const taskRoots = ancestorRootsOf(graph, taskOutputPathsSet, [name]);
+      let stale = false;
+      for (const r of taskRoots) {
+        const entry = state.alignBarrier.get(r);
+        if (entry === undefined) continue;
+        const got = outVV?.get(r);
+        if (got === undefined || !sameHash(got, entry.vvHash)) {
+          stale = true;
+          break;
+        }
+      }
+      if (stale) {
+        const evt = resetCompletedTask(state, name, 'alignment barrier engaged');
+        if (evt !== null) {
+          invalidated.push(name);
+          events.push(evt);
+        }
+      }
+    }
+  }
+
+  return { pinnedRoots, invalidated, events };
+}
+
+/**
+ * Pure check for whether every task in `runSet` inside the active barred cone
+ * has completed on the pinned barrier version (or reached terminal
+ * waiting/failed/skipped, or is permanently blocked on an unmet dependency).
+ */
+export function stepAlignBarrierSatisfied(state: DataflowExecutionState): boolean {
+  if (state.alignBarrier.size === 0) return false;
+  const graph = getGraph(state);
+  const taskOutputPathsSet = new Set(state.taskOutputPaths);
+  const runSet = stepGetRunSet(state);
+  const barredTasks = findAffectedTasks(
+    graph,
+    [...state.alignBarrier.keys()].map((path) => ({ path })),
+  );
+  const byName = new Map(graph.tasks.map((t) => [t.name, t]));
+
+  for (const name of barredTasks) {
+    if (runSet !== null && !runSet.has(name)) continue;
+    const ts = state.tasks.get(name);
+    if (!ts) continue;
+    if (ts.status === 'pending' || ts.status === 'ready') {
+      // Match stepIsComplete: a pending/ready task whose dependency is terminal
+      // waiting/failed/skipped can never run and does not hold the barrier open.
+      const task = byName.get(name);
+      const hasUnmetDeps = task !== undefined && task.dependsOn.some((dep) => {
+        const depState = state.tasks.get(dep);
+        return depState !== undefined && (
+          depState.status === 'failed' ||
+          depState.status === 'skipped' ||
+          depState.status === 'waiting'
+        );
+      });
+      if (hasUnmetDeps) continue;
+      return false;
+    }
+    if (ts.status !== 'completed' && ts.status !== 'waiting' && ts.status !== 'failed' && ts.status !== 'skipped') {
+      return false;
+    }
+    if (ts.status === 'completed') {
+      const task = byName.get(name)!;
+      const outVV = state.versionVectors.get(task.output);
+      const taskRoots = ancestorRootsOf(graph, taskOutputPathsSet, [name]);
+      for (const r of taskRoots) {
+        const entry = state.alignBarrier.get(r);
+        if (entry === undefined) continue;
+        const got = outVV?.get(r);
+        if (got === undefined || !sameHash(got, entry.vvHash)) {
+          return false;
+        }
+      }
+    }
+  }
+
+  return true;
+}
+
+/**
+ * Clear `alignBarrier` (and `pinnedOutputs`, resetting `alignStalls` to 0)
+ * once every task in `runSet` inside the barred cone has completed on the
+ * pinned barrier version (or reached terminal waiting/failed/skipped).
+ *
+ * Callers running against storage should prefer {@link stepFlushAndClearAlignBarrier}
+ * so any outputs held in `pinnedOutputs` are safely flushed back to workspace
+ * refs if live roots reverted (ABA) before the barrier clears.
+ *
+ * @returns `true` if the barrier was active and has now been cleared
+ */
+export function stepClearAlignBarrierIfSatisfied(state: DataflowExecutionState): boolean {
+  if (!stepAlignBarrierSatisfied(state)) return false;
+  state.alignBarrier.clear();
+  state.pinnedOutputs.clear();
+  (state as Mutable<DataflowExecutionState>).alignStalls = 0n;
+  return true;
+}
+
+/**
+ * Flush any `pinnedOutputs` whose root versions still match live workspace
+ * roots (e.g. root ABA revert while the barrier was held) back to workspace
+ * refs via `stepApplyTreeUpdate(..., { state, pinOnRegression: false })`, then
+ * clear `alignBarrier`, `pinnedOutputs`, and reset `alignStalls` to 0.
+ *
+ * @returns `true` if an active barrier or pinned output set was cleared
+ */
+export async function stepFlushAndClearAlignBarrier(
+  storage: StorageBackend,
+  state: DataflowExecutionState,
+  options?: { readonly force?: boolean },
+): Promise<boolean> {
+  if (state.alignBarrier.size === 0 && state.pinnedOutputs.size === 0) return false;
+  if (!options?.force && !stepAlignBarrierSatisfied(state)) return false;
+
+  const pinned = [...state.pinnedOutputs.entries()];
+  for (const [outPath, entry] of pinned) {
+    await stepApplyTreeUpdate(
+      storage,
+      state.repo,
+      state.workspace,
+      outPath,
+      entry.hash,
+      entry.versions,
+      { state, pinOnRegression: false },
+    );
+  }
+
+  state.alignBarrier.clear();
+  state.pinnedOutputs.clear();
+  (state as Mutable<DataflowExecutionState>).alignStalls = 0n;
+  return true;
+}
+
+/**
+ * Strictly forward-only diamond cache probe (§5.1.2): when a join task's inputs
+ * disagree on `conflictPath`, check if a lagging direct upstream producer
+ * already has a valid latest `success` execution at the target (forward) root
+ * version (`executionGetLatest`, never `executionGetOutput`).
+ *
+ * Reads each of the producer's inputs once atomically so the returned
+ * `outputVV` and cache-lookup `inputsHash` always come from the exact same ref
+ * snapshot (zero VV-vs-hash TOCTOU). Never probes backwards to an older version.
+ */
+export async function stepTryForwardCache(
+  storage: StorageBackend,
+  state: DataflowExecutionState,
+  taskName: string,
+  conflictPath: string,
+): Promise<ForwardCacheResult> {
+  const graph = getGraph(state);
+  const task = graph.tasks.find((t) => t.name === taskName);
+  if (!task) return { kind: 'miss' };
+
+  const targetVV = state.alignBarrier.get(conflictPath)?.vvHash ?? state.inputSnapshot.get(conflictPath);
+  if (targetVV === undefined) return { kind: 'miss' };
+
+  const outputToTask = new Map(graph.tasks.map((t) => [t.output, t]));
+
+  for (const inputPath of task.inputs) {
+    const producer = outputToTask.get(inputPath);
+    if (!producer) continue;
+
+    const currentProdVV = state.versionVectors.get(producer.output)?.get(conflictPath);
+    if (currentProdVV !== undefined && sameHash(currentProdVV, targetVV)) continue;
+
+    const prodState = state.tasks.get(producer.name);
+    if (!prodState) continue;
+    if (prodState.status === 'in_progress' || prodState.status === 'failed' || prodState.status === 'skipped') continue;
+    if (stepTaskForced(state, producer.name)) continue;
+    if (!producer.dependsOn.every((dep) => state.tasks.get(dep)?.status === 'completed')) continue;
+
+    const prodCheck = stepCheckVersionConsistency(state, producer.name);
+    if (!prodCheck.consistent) continue;
+    const expectedConflictHash = prodCheck.mergedVV.get(conflictPath);
+    if (expectedConflictHash === undefined || !sameHash(expectedConflictHash, targetVV)) continue;
+
+    // Atomically read each of the producer's inputs once so hashes and VV
+    // cannot tear under concurrent writers holding the shared workspace lock.
+    const atomic = await readTaskInputsAtomic(storage, state, producer, state);
+    if (atomic.movedRoots.length > 0 || atomic.unassigned.size > 0) continue;
+
+    const atomicCheck = checkVersionConsistency(atomic.inputVVs);
+    if (!atomicCheck.consistent) continue;
+    const atomicConflict = atomicCheck.merged.get(conflictPath);
+    if (atomicConflict === undefined || !sameHash(atomicConflict, targetVV)) continue;
+    if (atomicCheck.merged.size !== prodCheck.mergedVV.size) continue;
+    let vvMatches = true;
+    for (const [k, v] of prodCheck.mergedVV) {
+      const got = atomicCheck.merged.get(k);
+      if (got === undefined || !sameHash(got, v)) {
+        vvMatches = false;
+        break;
+      }
+    }
+    if (!vvMatches) continue;
+
+    const resolved = await dataflowResolveInputHashes(
+      storage,
+      state.repo,
+      state.workspace,
+      producer,
+      atomic.datasetHashes,
+    );
+    if (resolved.some((h) => h === null)) continue;
+
+    const validHashes = resolved as string[];
+    const inHash = inputsHash(validHashes);
+    const latest = await storage.refs.executionGetLatest(state.repo, producer.hash, inHash);
+    if (latest?.type !== 'success') continue;
+
+    return {
+      kind: 'hit',
+      producer: producer.name,
+      taskHash: producer.hash,
+      outputPath: producer.output,
+      outputHash: latest.value.outputHash,
+      inputsHash: inHash,
+      executionId: latest.value.executionId,
+      outputVV: atomicCheck.merged,
+    };
+  }
+
+  return { kind: 'miss' };
+}
+
+/**
+ * Pure check for whether writing `outputVV` to a workspace ref whose current
+ * version vector is `wsVV` would regress the workspace behind a live root
+ * version in `liveRoots`.
+ */
+export function stepIsWorkspaceRegression(
+  wsVV: VersionVector,
+  outputVV: VersionVector,
+  liveRoots: ReadonlyMap<string, string>,
+): boolean {
+  for (const [root, outHash] of outputVV) {
+    if (!root.startsWith('.')) continue;
+    const wsHash = wsVV.get(root);
+    const liveHash = liveRoots.get(root);
+    if (liveHash !== undefined && wsHash !== undefined && sameHash(wsHash, liveHash) && !sameHash(outHash, liveHash)) {
+      return true;
+    }
   }
   return false;
 }
@@ -675,7 +1229,11 @@ export function stepTaskResultStale(
 export async function stepPrepareTask(
   storage: StorageBackend,
   state: DataflowExecutionState,
-  taskName: string
+  taskName: string,
+  options?: {
+    readonly overlay?: ReadonlyMap<string, string>;
+    readonly pinnedOutputs?: ReadonlyMap<string, PinnedOutput>;
+  },
 ): Promise<PrepareTaskResult | PrepareTaskWaiting> {
   const graph = getGraph(state);
   const task = graph.tasks.find(t => t.name === taskName);
@@ -683,12 +1241,15 @@ export async function stepPrepareTask(
     throw new Error(`Task '${taskName}' not found in graph`);
   }
 
-  // Resolve input hashes
+  const overlay = options?.overlay ?? effectiveInputOverlay(state);
+
+  // Resolve input hashes (respecting alignBarrier & pinnedOutputs overlays)
   const inputHashes = await dataflowResolveInputHashes(
     storage,
     state.repo,
     state.workspace,
-    task
+    task,
+    overlay,
   );
 
   // An unassigned input: the task waits for it
@@ -711,19 +1272,23 @@ export async function stepPrepareTask(
       validInputHashes
     );
 
-    // Also verify the workspace output matches the cached output
+    // Also verify the workspace (or pinned) output matches the cached output
     if (cached !== null) {
-      const { parsePathString } = await import('../dataflow.js');
-      const outputPath = parsePathString(task.output);
-      const { refType, hash: wsOutputHash } = await workspaceGetDatasetHash(
-        storage,
-        state.repo,
-        state.workspace,
-        outputPath
-      );
-      if (refType !== 'value' || wsOutputHash !== cached.outputHash) {
-        // Workspace output doesn't match cached output, need to re-execute
-        cached = null;
+      const pinned = (options?.pinnedOutputs ?? state.pinnedOutputs).get(task.output);
+      if (pinned !== undefined && sameHash(pinned.hash, cached.outputHash)) {
+        // Pinned output matches cached output under active barrier
+      } else {
+        const outputPath = parsePathString(task.output);
+        const { refType, hash: wsOutputHash } = await workspaceGetDatasetHash(
+          storage,
+          state.repo,
+          state.workspace,
+          outputPath
+        );
+        if (refType !== 'value' || wsOutputHash === null || !sameHash(wsOutputHash, cached.outputHash)) {
+          // Workspace output doesn't match cached output, need to re-execute
+          cached = null;
+        }
       }
     }
   }
@@ -736,6 +1301,58 @@ export async function stepPrepareTask(
     outputPath: task.output,
     cached,
   };
+}
+
+/**
+ * Atomically prepare a task: reads each input dataset ref once (respecting
+ * `alignBarrier` and `pinnedOutputs`) so the resolved `inputHashes` and
+ * `launchVV` are guaranteed to come from the exact same ref snapshot.
+ *
+ * If a non-barred root input has moved ahead of `state.inputSnapshot` (or
+ * transitioned from unassigned to assigned), reports `{ kind: 'root_moved', movedRoots }`
+ * so the orchestrator runs `stepDetectInputChanges` + `stepInvalidateTasks`
+ * before launching.
+ */
+export async function stepPrepareTaskAtomic(
+  storage: StorageBackend,
+  state: DataflowExecutionState,
+  taskName: string,
+  options?: { readonly snapshot?: PrepareTaskAtomicSnapshot },
+): Promise<PrepareTaskAtomicResult> {
+  const graph = getGraph(state);
+  const task = graph.tasks.find((t) => t.name === taskName);
+  if (!task) {
+    throw new Error(`Task '${taskName}' not found in graph`);
+  }
+
+  const snap = options?.snapshot ?? state;
+  const { datasetHashes, inputVVs, unassigned, movedRoots } = await readTaskInputsAtomic(
+    storage,
+    state,
+    task,
+    snap,
+  );
+
+  if (movedRoots.length > 0) {
+    return { kind: 'root_moved', movedRoots };
+  }
+  if (unassigned.size > 0) {
+    return { kind: 'waiting', task: taskName, unassigned: task.inputs.filter((p) => unassigned.has(p)) };
+  }
+
+  const vvCheck = checkVersionConsistency(inputVVs);
+  if (!vvCheck.consistent) {
+    return { kind: 'inconsistent', task: taskName, conflictPath: vvCheck.conflictPath };
+  }
+
+  const prepared = await stepPrepareTask(storage, state, taskName, {
+    overlay: datasetHashes,
+    pinnedOutputs: snap.pinnedOutputs,
+  });
+  if (prepared.kind === 'waiting') {
+    return prepared;
+  }
+  return { ...prepared, launchVV: vvCheck.merged };
 }
 
 // =============================================================================
@@ -1037,8 +1654,9 @@ export function stepTaskCompleted(
   cached: boolean,
   duration: number,
   execution: { inputsHash: string; executionId: string },
-  peakBytes?: number
-): { result: TaskCompletedResult; event: ExecutionEvent } {
+  peakBytes?: number,
+  outputVV?: VersionVector,
+): { result: TaskCompletedResult; event: ExecutionEvent; invalidationEvents: ExecutionEvent[] } {
   const taskState = state.tasks.get(taskName) as Mutable<TaskState> | undefined;
   if (!taskState) {
     throw new Error(`Task '${taskName}' not found in state`);
@@ -1046,6 +1664,14 @@ export function stepTaskCompleted(
 
   const now = new Date();
   const mutableState = state as Mutable<DataflowExecutionState>;
+
+  // If advancing a previously-completed task (e.g. forward cache hit), keep
+  // executed + cached strictly equal to count(status === 'completed').
+  if (taskState.status === 'completed') {
+    const wasCached = taskState.cached.type === 'some' && taskState.cached.value;
+    if (wasCached) mutableState.cached = state.cached - 1n;
+    else mutableState.executed = state.executed - 1n;
+  }
 
   taskState.status = 'completed';
   taskState.cached = some(cached);
@@ -1062,38 +1688,27 @@ export function stepTaskCompleted(
     mutableState.executed = state.executed + 1n;
   }
 
-  // Compute and store merged VV for the task's output
+  // Store explicit launchVV when given (never recomputing from live state);
+  // fall back to merging current input VVs for legacy callers.
   const graph = getGraph(state);
   const task = graph.tasks.find(t => t.name === taskName);
+  let recordedVV: VersionVector | undefined;
   if (task) {
-    const inputVVs: VersionVector[] = [];
-    for (const inputPath of task.inputs) {
-      const vv = state.versionVectors.get(inputPath) ?? new Map();
-      inputVVs.push(vv);
+    if (outputVV !== undefined) {
+      recordedVV = mergeVersionVectors([outputVV]);
+    } else {
+      const inputVVs: VersionVector[] = [];
+      for (const inputPath of task.inputs) {
+        const vv = state.versionVectors.get(inputPath) ?? new Map();
+        inputVVs.push(vv);
+      }
+      recordedVV = mergeVersionVectors(inputVVs);
     }
-    const mergedVV = mergeVersionVectors(inputVVs);
-    state.versionVectors.set(task.output, mergedVV);
+    state.versionVectors.set(task.output, recordedVV);
   }
 
-  // Its deferred dependents are decided again, and so are its waiting ones
-  // that wait on no other task: left waiting with this task, which has since
-  // run
-  for (const dependent of graph.tasks) {
-    if (!dependent.dependsOn.includes(taskName)) continue;
-    const ts = state.tasks.get(dependent.name) as Mutable<TaskState> | undefined;
-    if (ts?.status === 'deferred') ts.status = 'pending';
-    else if (ts?.status === 'waiting' && !waitsOnDependency(state, graph, dependent.name)) ts.status = 'pending';
-  }
-
-  // Find newly ready tasks
-  const newlyReady = stepGetReady(state);
-  for (const name of newlyReady) {
-    const ts = state.tasks.get(name) as Mutable<TaskState> | undefined;
-    if (ts && ts.status === 'pending') {
-      ts.status = 'ready';
-    }
-  }
-
+  // Emit task_completed BEFORE any downstream task_invalidated events so event
+  // sequence order reflects cause before effect.
   mutableState.eventSeq = state.eventSeq + 1n;
   const event: ExecutionEvent = variant('task_completed', {
     seq: mutableState.eventSeq,
@@ -1106,7 +1721,55 @@ export function stepTaskCompleted(
   });
   (mutableState.events as ExecutionEvent[]).push(event);
 
-  return { result: { newlyReady }, event };
+  // Its deferred dependents are decided again, its unblocked waiting ones too,
+  // and any completed transitive dependent whose recorded output VV disagrees
+  // with this task's new recordedVV is invalidated back to pending (§5.1.1).
+  for (const dependent of graph.tasks) {
+    if (!dependent.dependsOn.includes(taskName)) continue;
+    const ts = state.tasks.get(dependent.name) as Mutable<TaskState> | undefined;
+    if (ts?.status === 'deferred') ts.status = 'pending';
+    else if (ts?.status === 'waiting' && !waitsOnDependency(state, graph, dependent.name)) ts.status = 'pending';
+  }
+  const invalidated: string[] = [];
+  const invalidationEvents: ExecutionEvent[] = [];
+  if (task && recordedVV !== undefined && recordedVV.size > 0) {
+    const downstream = findAffectedTasks(graph, [{ path: task.output }]);
+    const byName = new Map(graph.tasks.map((t) => [t.name, t]));
+    for (const depName of downstream) {
+      const ts = state.tasks.get(depName);
+      if (ts?.status !== 'completed') continue;
+      const depTask = byName.get(depName)!;
+      const depVV = state.versionVectors.get(depTask.output);
+      let disagrees = depVV === undefined;
+      if (!disagrees && depVV !== undefined) {
+        for (const [root, hash] of recordedVV) {
+          const depHash = depVV.get(root);
+          if (depHash === undefined || !sameHash(depHash, hash)) {
+            disagrees = true;
+            break;
+          }
+        }
+      }
+      if (disagrees) {
+        const invEvent = resetCompletedTask(state, depName, `upstream '${taskName}' version vector updated`);
+        if (invEvent !== null) {
+          invalidated.push(depName);
+          invalidationEvents.push(invEvent);
+        }
+      }
+    }
+  }
+
+  // Find newly ready tasks
+  const newlyReady = stepGetReady(state);
+  for (const name of newlyReady) {
+    const ts = state.tasks.get(name) as Mutable<TaskState> | undefined;
+    if (ts && ts.status === 'pending') {
+      ts.status = 'ready';
+    }
+  }
+
+  return { result: { newlyReady, invalidated }, event, invalidationEvents };
 }
 
 /**
@@ -1245,9 +1908,12 @@ export function stepFinalize(state: DataflowExecutionState): {
   // Determine success
   const success = state.failed === 0n;
 
-  // Update state
+  // Update state and release any active barrier/pinned state
   mutableState.status = success ? 'completed' : 'failed';
   mutableState.completedAt = some(now);
+  state.alignBarrier.clear();
+  state.pinnedOutputs.clear();
+  mutableState.alignStalls = 0n;
 
   mutableState.eventSeq = state.eventSeq + 1n;
   const event: ExecutionEvent = variant('execution_completed', {
@@ -1359,9 +2025,49 @@ export async function stepApplyTreeUpdate(
   workspace: string,
   outputPathStr: string,
   outputHash: string,
-  versions: VersionVector
+  versions: VersionVector,
+  options?: { readonly state?: DataflowExecutionState; readonly pinOnRegression?: boolean },
 ): Promise<TreeUpdateResult> {
-  const { parsePathString } = await import('../dataflow.js');
+  const cleanVersions = mergeVersionVectors([versions]);
+
+  // Monotonic workspace-write guard (§5.1.1): never overwrite a workspace ref
+  // that already reflects a newer live root version with an older/barred output.
+  // Keep the non-regressing output in state.pinnedOutputs for barred consumers.
+  if (options?.state !== undefined) {
+    const state = options.state;
+    const existing = await storage.datasets.read(repo, workspace, keypathToRefPath(outputPathStr));
+    if (existing?.type === 'value') {
+      const wsVV = mergeVersionVectors([existing.value.versions]);
+      const liveRoots = new Map<string, string>();
+      let barredMismatch = false;
+      for (const [root, outHash] of cleanVersions) {
+        const wsHash = wsVV.get(root);
+        if (wsHash === undefined || sameHash(wsHash, outHash)) continue;
+        // Read live root unconditionally on conflict (zero extra I/O on the common
+        // non-conflicting path) so stale state.inputSnapshot cannot mask a regression.
+        const liveSnap = await readInputRefSnapshot(storage, repo, workspace, root);
+        if (liveSnap !== null) {
+          liveRoots.set(root, liveSnap.vvHash);
+          // Under an active barrier, if the live root has moved past the barred
+          // output (`outHash !== liveSnap.vvHash`), do not clobber a differing
+          // workspace ref (protects against 3-version regression v2 -> v1 while live is v3).
+          if (state.alignBarrier.has(root) && !sameHash(outHash, liveSnap.vvHash)) {
+            barredMismatch = true;
+          }
+        }
+      }
+      if (barredMismatch || stepIsWorkspaceRegression(wsVV, cleanVersions, liveRoots)) {
+        if (options.pinOnRegression !== false) {
+          state.pinnedOutputs.set(outputPathStr, { hash: outputHash, versions: cleanVersions });
+        }
+        return { ok: true, pinned: options.pinOnRegression !== false };
+      }
+    }
+    if (options.pinOnRegression !== false) {
+      state.pinnedOutputs.delete(outputPathStr);
+    }
+  }
+
   const outputPath = parsePathString(outputPathStr);
 
   // Write the output ref with version vector
@@ -1371,8 +2077,8 @@ export async function stepApplyTreeUpdate(
     workspace,
     outputPath,
     outputHash,
-    versions
+    cleanVersions
   );
 
-  return { ok: true };
+  return { ok: true, pinned: false };
 }

@@ -19,6 +19,7 @@ import { ArrayType, IntegerType, StringType, StructType, none, some, variant } f
 import e3 from '@elaraai/e3';
 import { ExportStoppedError, PackageInvalidError, RepositoryBusyError, WorkspaceLockError } from './errors.js';
 import { repoGc } from './gc.js';
+import { acquireRunningWork } from './running-work.js';
 import { packageExport, packageImport, packageZipCheckpointWithin, packageZipOpen } from './package-files.js';
 import { workspaceDeploy, workspaceExport } from './workspace-files.js';
 import { InMemoryStorage } from './storage/in-memory/InMemoryStorage.js';
@@ -470,23 +471,29 @@ describe('package zips with no local file', () => {
       await backend.packageExport.create('job', {
         repo, name: 'tables-ws', version: '2.0.0', workspace: some('ws'), status: variant('processing', variant('pending', null)), createdAt: new Date(),
       });
-      // The caller takes the workspace as the export would, and holds it until
-      // the job ends
-      const lock = await storage.locks.acquire(repo, 'ws', variant('export', null));
-      assert.ok(lock);
+      // The caller takes L1 (TASKS_LOCK shared) then L2 (workspace) in strict
+      // global hierarchy order, holding them until the job ends.
+      const tasksLock = await acquireRunningWork(storage, repo);
+      let lock = null;
       try {
+        lock = await storage.locks.acquire(repo, 'ws', variant('export', null));
+        assert.ok(lock);
         const stop = new AbortController();
         stop.abort();
         const sink = new Collector();
-        const stopped = await stoppedBy(handleProcessExport({ storage, exportStore: backend.packageExport, lock, signal: stop.signal }, { id: 'job', repo, zip: sink }));
+        const stopped = await stoppedBy(handleProcessExport({ storage, exportStore: backend.packageExport, tasksLock, lock, signal: stop.signal }, { id: 'job', repo, zip: sink }));
         await assert.rejects(workspaceDeploy(storage, repo, 'ws', 'tables', '1.0.0'), WorkspaceLockError, 'a deploy between the calls finds the workspace held');
 
-        await handleProcessExport({ storage, exportStore: backend.packageExport, lock }, { id: 'job', repo, zip: sink, resume: stopped.checkpoint });
+        await handleProcessExport({ storage, exportStore: backend.packageExport, tasksLock, lock }, { id: 'job', repo, zip: sink, resume: stopped.checkpoint });
         assert.deepEqual(sink.bytes, whole.bytes);
         assert.deepEqual((await backend.packageExport.get('job'))?.status, variant('completed', { size: BigInt(whole.bytes.byteLength) }));
         assert.notEqual(await storage.locks.getState(repo, 'ws'), null, 'the export leaves the lock to its holder');
       } finally {
-        await lock.release();
+        try {
+          if (lock !== null) await lock.release();
+        } finally {
+          await tasksLock.release();
+        }
       }
     });
   });

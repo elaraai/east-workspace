@@ -20,6 +20,7 @@ export {
   // Reference store
   type RefStore,
   // Locking
+  type LockAcquireOptions,
   type LockHandle,
   type LockService,
   type LockState,

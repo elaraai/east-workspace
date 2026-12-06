@@ -90,7 +90,7 @@ export class LocalStorage implements StorageBackend {
     this.datasets = new LocalDatasetRefStore();
     const calls = new LocalFunctionCallStore();
     this.calls = calls;
-    this.repos = new LocalRepoStore(reposDir ?? null, this.refs, this.datasets, calls);
+    this.repos = new LocalRepoStore(reposDir ?? null, this.refs, this.datasets, calls, (repo) => this.runStates(repo));
   }
 
   /**
@@ -101,7 +101,7 @@ export class LocalStorage implements StorageBackend {
    * @returns The repository's run state store
    */
   runStates(repo: string): ExecutionStateStore {
-    return new FileStateStore(path.join(repo, 'workspaces'));
+    return new FileStateStore(path.join(repo, 'workspaces'), this.locks, repo);
   }
 
   /**

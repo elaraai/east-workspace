@@ -162,16 +162,23 @@ export function workspaceCopyTests(setup: BackendSetup): void {
       assert.deepEqual(await refs(ws, STAGING), await refs(ws, PROD), 'the stray ref went');
     });
 
-    it('holds both workspaces as a copy, so what either lock refuses, and what reads them, sees a copy', async (t) => {
+    it('holds both workspaces as a copy in strict L1 -> sorted L2 -> L3 order, so what either lock refuses, and what reads them, sees a copy', async (t) => {
       const ws = await production(t);
       const taken: string[] = [];
       const acquire = ws.storage.locks.acquire.bind(ws.storage.locks);
       ws.storage.locks.acquire = (repo, resource, operation, options) => {
-        if (resource === PROD || resource === STAGING) taken.push(`${resource} ${operation.type} ${options?.mode ?? 'exclusive'}`);
+        if (resource === TASKS_LOCK || resource === PROD || resource === STAGING || resource === `${PROD}#dataflow`) {
+          taken.push(`${resource} ${operation.type} ${options?.mode ?? 'exclusive'}`);
+        }
         return acquire(repo, resource, operation, options);
       };
       await workspaceCopy(ws.storage, ws.repo, PROD, STAGING);
-      assert.deepEqual(taken, [`${STAGING} workspace_copy exclusive`, `${PROD} workspace_copy shared`]);
+      assert.deepEqual(taken, [
+        `${TASKS_LOCK} dataflow shared`,
+        `${PROD} workspace_copy shared`,
+        `${STAGING} workspace_copy exclusive`,
+        `${PROD}#dataflow workspace_copy exclusive`,
+      ]);
     });
 
     it('copies a workspace nothing is deployed to as one nothing is deployed to', async (t) => {
@@ -204,6 +211,15 @@ export function workspaceCopyTests(setup: BackendSetup): void {
       await workspaceCopy(ws.storage, ws.repo, PROD, STAGING);
       await writing.release();
       assert.deepEqual(await refs(ws, STAGING), await refs(ws, PROD));
+      assert.equal(await ws.storage.locks.getState(ws.repo, STAGING), null, 'the copy let the target go');
+
+      // Active dataflow on the source (holding from#dataflow) is refused by default for snapshot consistency,
+      // unless allowActiveDataflow is opted in.
+      const activeDf = await ws.storage.locks.acquire(ws.repo, `${PROD}#dataflow`, variant('dataflow', null));
+      assert.ok(activeDf !== null);
+      await assert.rejects(workspaceCopy(ws.storage, ws.repo, PROD, STAGING), WorkspaceLockError);
+      await workspaceCopy(ws.storage, ws.repo, PROD, STAGING, { allowActiveDataflow: true });
+      await activeDf.release();
       assert.equal(await ws.storage.locks.getState(ws.repo, STAGING), null, 'the copy let the target go');
     });
 

@@ -64,6 +64,7 @@ import { openDatasetObject, readRecordStateObject } from '../dataset-open.js';
 import type {
   ExecutionStateStore,
   ExecutionStatusDetails,
+  StateUpdateOptions,
   StateWriteOutcome,
   StoredRunState,
   TaskStatusDetails,
@@ -118,6 +119,7 @@ import type {
   DatasetRefStore,
   FunctionCallEnd,
   FunctionCallStore,
+  LockAcquireOptions,
   LockOperation,
   LockService,
   LogStore,
@@ -412,7 +414,7 @@ export class FaultInjectingStateStore implements ExecutionStateStore {
     return this.inner.readLatestSummary(repo, workspace);
   }
 
-  async update(state: DataflowExecutionState): Promise<StateWriteOutcome> {
+  async update(state: DataflowExecutionState, options?: StateUpdateOptions): Promise<StateWriteOutcome> {
     this.metrics.stateUpdates++;
     const policy = this.getPolicy();
     this.maybeTransient(`runStates.update(${state.workspace}/${state.id})`);
@@ -426,12 +428,25 @@ export class FaultInjectingStateStore implements ExecutionStateStore {
       this.metrics.injectedStateRefusals++;
       return 'refused';
     }
-    const outcome = await this.inner.update(state);
+    const outcome = await this.inner.update(state, options);
     if (outcome === 'applied' && (policy.ambiguousStateWriteRate ?? 0) > 0 && this.nextRand() < policy.ambiguousStateWriteRate!) {
       this.metrics.injectedAmbiguousWrites++;
       throw new AmbiguousWriteError(`runStates.update(${state.workspace}/${state.id})`);
     }
     return outcome;
+  }
+
+  async wake(repo: string, workspace: string): Promise<bigint> {
+    this.maybeTransient(`runStates.wake(${workspace})`);
+    const gen = await this.inner.wake(repo, workspace);
+    // Dedicated WAKE item (< 100 bytes on DynamoDB): still assert item limit.
+    this.checkDynamoBytes(`wake:${workspace}`, encodeBeast2For(IntegerType)(gen).byteLength);
+    return gen;
+  }
+
+  async readWake(repo: string, workspace: string): Promise<bigint> {
+    this.maybeTransient(`runStates.readWake(${workspace})`);
+    return this.inner.readWake(repo, workspace);
   }
 
   async updateTaskStatus(
@@ -843,7 +858,7 @@ export class FaultInjectingStorage implements StorageBackend {
             repo: string,
             resource: string,
             operation: LockOperation,
-            options?: { wait?: boolean; timeout?: number; mode?: 'shared' | 'exclusive' },
+            options?: LockAcquireOptions,
           ) => {
             this.metrics.lockAcquires++;
             maybeTransientLock(`locks.acquire(${resource})`);
@@ -1621,6 +1636,14 @@ export async function assertReferentialIntegrity(storage: StorageBackend, repo: 
         }
         if (ts.outputHash.type === 'some') {
           await checkHashExists(ts.outputHash.value, `runState '${stored.workspace}/${state.id}' task '${taskName}' outputHash`);
+        }
+      }
+      if (state.status === 'running') {
+        for (const [rootPath, entry] of state.alignBarrier) {
+          await checkHashExists(entry.contentHash, `runState '${stored.workspace}/${state.id}' alignBarrier '${rootPath}' contentHash`);
+        }
+        for (const [outPath, pinned] of state.pinnedOutputs) {
+          await checkHashExists(pinned.hash, `runState '${stored.workspace}/${state.id}' pinnedOutputs '${outPath}' hash`);
         }
       }
     } catch (err) {

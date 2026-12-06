@@ -18,6 +18,7 @@ import { DictType, East, StringType, StructType, encodeBeast2For, none, some, va
 import e3, { type PackageDef } from '@elaraai/e3';
 import { packageImport } from '../package-files.js';
 import { workspaceCreate, workspaceGetState } from '../workspaces.js';
+import { acquireRunningWork } from '../running-work.js';
 import { packageRead } from '../packages.js';
 import { workspaceGetDatasetHash } from '../trees.js';
 import { inputsHash } from '../executions.js';
@@ -177,18 +178,24 @@ describe('a deploy job run over several calls', () => {
 
   it('deploys under the workspace lock its caller holds, and leaves it held', async () => {
     await job('locked', plain());
-    const lock = await storage.locks.acquire(repo, ws, variant('deployment', null));
-    assert.ok(lock);
+    const tasksLock = await acquireRunningWork(storage, repo);
+    let lock = null;
     try {
-      // The caller holds the workspace exclusively: a deploy that took a lock
-      // of its own would be refused it.
-      await handleProcessDeploy({ storage, deployStore, lock }, { id: 'locked', repo });
+      lock = await storage.locks.acquire(repo, ws, variant('deployment', null));
+      assert.ok(lock);
+      // The caller holds L1 (TASKS_LOCK shared) then L2 (workspace exclusive):
+      // a deploy that took a lock of its own would be refused it.
+      await handleProcessDeploy({ storage, deployStore, tasksLock, lock }, { id: 'locked', repo });
       assert.equal((await deployStore.get('locked'))!.status.type, 'completed');
       assert.equal((await workspaceGetState(storage, repo, ws))?.packageName, 'notes');
       assert.equal(await storage.locks.acquire(repo, ws, variant('deployment', null)), null,
         'the caller still holds the workspace');
     } finally {
-      await lock.release();
+      try {
+        if (lock !== null) await lock.release();
+      } finally {
+        await tasksLock.release();
+      }
     }
   });
 });

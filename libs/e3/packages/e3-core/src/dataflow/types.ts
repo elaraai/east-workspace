@@ -20,6 +20,8 @@ import {
   DataflowGraphTaskType,
   DataflowGraphType,
   ExecutionEventType,
+  AlignBarrierEntryType,
+  PinnedOutputType,
   DataflowExecutionStateType,
   ExecutionStateSummaryType,
 } from '@elaraai/e3-types';
@@ -30,9 +32,15 @@ export {
   DataflowGraphTaskType,
   DataflowGraphType,
   ExecutionEventType,
+  AlignBarrierEntryType,
+  PinnedOutputType,
   DataflowExecutionStateType,
   ExecutionStateSummaryType,
   executionStateSummary,
+} from '@elaraai/e3-types';
+
+import type {
+  VersionVector,
 } from '@elaraai/e3-types';
 
 // Re-export status type aliases
@@ -61,6 +69,16 @@ export type DataflowGraph = ValueTypeOf<typeof DataflowGraphType>;
  * Execution event (discriminated union via VariantType).
  */
 export type ExecutionEvent = ValueTypeOf<typeof ExecutionEventType>;
+
+/**
+ * Alignment barrier entry (root vvHash + snapshotted contentHash).
+ */
+export type AlignBarrierEntry = ValueTypeOf<typeof AlignBarrierEntryType>;
+
+/**
+ * Pinned task output (hash + version vector).
+ */
+export type PinnedOutput = ValueTypeOf<typeof PinnedOutputType>;
 
 /**
  * Dataflow execution state.
@@ -125,6 +143,33 @@ export interface PrepareTaskWaiting {
 }
 
 /**
+ * Result of atomic input preparation ({@link stepPrepareTaskAtomic}):
+ * pairs input hashes with the exact version vector read from the same refs,
+ * or reports waiting / moved roots / version conflict.
+ */
+export type PrepareTaskAtomicResult =
+  | (PrepareTaskResult & { readonly launchVV: VersionVector })
+  | PrepareTaskWaiting
+  | { readonly kind: 'root_moved'; readonly movedRoots: string[] }
+  | { readonly kind: 'inconsistent'; readonly task: string; readonly conflictPath: string };
+
+/**
+ * Result of strictly forward-only diamond cache probe ({@link stepTryForwardCache}).
+ */
+export type ForwardCacheResult =
+  | { readonly kind: 'miss' }
+  | {
+    readonly kind: 'hit';
+    readonly producer: string;
+    readonly taskHash: string;
+    readonly outputPath: string;
+    readonly outputHash: string;
+    readonly inputsHash: string;
+    readonly executionId: string;
+    readonly outputVV: VersionVector;
+  };
+
+/**
  * Result of stepTasksWaiting.
  */
 export interface TasksWaitingResult {
@@ -156,6 +201,8 @@ export interface TaskExecuteResult {
 export interface TaskCompletedResult {
   /** Tasks that became ready after this completion */
   newlyReady: string[];
+  /** Downstream completed tasks invalidated because their version vector disagreed */
+  invalidated?: string[];
 }
 
 /**
@@ -206,6 +253,9 @@ export interface FinalizeResult {
 export interface TreeUpdateResult {
   /** Placeholder — per-dataset ref writes don't produce a root hash */
   ok: true;
+  /** True when the output was stored in `state.pinnedOutputs` instead of
+   *  overwriting a newer workspace ref (monotonicity guard). */
+  pinned?: boolean;
 }
 
 // =============================================================================

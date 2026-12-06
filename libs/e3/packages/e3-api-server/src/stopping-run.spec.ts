@@ -16,7 +16,7 @@
 import { describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { Hono } from 'hono';
-import { NullType, decodeBeast2For, encodeBeast2For, none, some, variant } from '@elaraai/east';
+import { NullType, decodeBeast2For, encodeBeast2For, none, some, variant, type EastType } from '@elaraai/east';
 import {
   InMemoryStateStore, LocalOrchestrator, MockTaskRunner, WorkspaceLockError, workspaceCreate,
   type DataflowExecutionState, type DataflowOrchestrator, type ExecutionStateStore,
@@ -26,7 +26,7 @@ import { BEAST2_CONTENT_TYPE, E3_RELEASE, dataflowForce } from '@elaraai/e3-type
 import { deleteWorkspace } from './handlers/workspaces.js';
 import { createExecutionRoutes } from './routes/executions.js';
 import { heldByStoppingRun } from './stopping-run.js';
-import { DataflowExecutionStateType, DataflowRequestType, ResponseType } from './types.js';
+import { DataflowExecutionStateType, DataflowRequestType, DataflowStartResultType, ResponseType } from './types.js';
 
 const REPO = 'test-repo';
 const WS = 'main';
@@ -38,6 +38,7 @@ function runState(id: string, status: 'running' | 'completed' | 'cancelled', com
     graph: none, graphHash: none, tasks: new Map(), executed: 0n, cached: 0n, failed: 0n, skipped: 0n, status,
     completedAt: completedAt === undefined ? none : some(completedAt), error: none, versionVectors: new Map(), inputSnapshot: new Map(),
     taskOutputPaths: [], reexecuted: 0n, events: [], eventSeq: 0n,
+    alignBarrier: new Map(), pinnedOutputs: new Map(), alignStalls: 0n,
   };
 }
 
@@ -54,7 +55,9 @@ function cancelling(inner: ExecutionStateStore): ExecutionStateStore {
       const summary = await inner.readLatestSummary(repo, workspace);
       return summary === null ? null : { ...summary, cancelRequested: summary.status === 'running' };
     },
-    update: (state) => inner.update(state),
+    update: (state, options) => inner.update(state, options),
+    wake: (repo, workspace) => inner.wake(repo, workspace),
+    readWake: (repo, workspace) => inner.readWake(repo, workspace),
     updateTaskStatus: (repo, workspace, id, task, status, details) => inner.updateTaskStatus(repo, workspace, id, task, status, details),
     updateStatus: (repo, workspace, id, status, details) => inner.updateStatus(repo, workspace, id, status, details),
     recordEvent: (repo, workspace, id, event) => inner.recordEvent(repo, workspace, id, event),
@@ -169,7 +172,7 @@ describe('a run that is stopping (#1286)', () => {
         headers: { 'Content-Type': BEAST2_CONTENT_TYPE },
         body: encodeBeast2For(DataflowRequestType)({ force: dataflowForce(false), filter: none }),
       });
-      const answer = decodeBeast2For(ResponseType(NullType))(new Uint8Array(await response.arrayBuffer()));
+      const answer = decodeBeast2For(ResponseType(DataflowStartResultType))(new Uint8Array(await response.arrayBuffer()));
       return { refused: answer.type === 'error' ? answer.value.type : null, retryAfter: response.headers.get('retry-after') };
     };
     assert.deepEqual(await start(cancelling(inner)), { refused: 'workspace_locked', retryAfter: '1' });
@@ -203,8 +206,8 @@ describe('a run that is stopping (#1286)', () => {
   });
 
   it('names a wait for a refusal the run lets go of its locks just after, before the server asks why', async () => {
-    const answered = async (response: Response) => {
-      const answer = decodeBeast2For(ResponseType(NullType))(new Uint8Array(await response.arrayBuffer()));
+    const answered = async <T extends EastType>(response: Response, type: T) => {
+      const answer = decodeBeast2For(ResponseType(type))(new Uint8Array(await response.arrayBuffer()));
       return { refused: answer.type === 'error' ? answer.value.type : null, retryAfter: response.headers.get('retry-after') };
     };
 
@@ -225,7 +228,7 @@ describe('a run that is stopping (#1286)', () => {
       }
       return lock;
     });
-    assert.deepEqual(await answered(await deleteWorkspace(storage, REPO, WS)), { refused: 'workspace_locked', retryAfter: '1' });
+    assert.deepEqual(await answered(await deleteWorkspace(storage, REPO, WS), NullType), { refused: 'workspace_locked', retryAfter: '1' });
 
     // A start: the run lets go of its dataflow lock as the orchestrator is refused.
     const starting = new InMemoryStorage();
@@ -254,6 +257,6 @@ describe('a run that is stopping (#1286)', () => {
       headers: { 'Content-Type': BEAST2_CONTENT_TYPE },
       body: encodeBeast2For(DataflowRequestType)({ force: dataflowForce(false), filter: none }),
     });
-    assert.deepEqual(await answered(response), { refused: 'workspace_locked', retryAfter: '1' });
+    assert.deepEqual(await answered(response, DataflowStartResultType), { refused: 'workspace_locked', retryAfter: '1' });
   });
 });

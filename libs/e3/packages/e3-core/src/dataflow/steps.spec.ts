@@ -30,8 +30,17 @@ import {
   stepTasksWaiting,
   stepIsComplete,
   stepFinalize,
+  stepPrepareTaskAtomic,
+  stepTryForwardCache,
+  stepApplyTreeUpdate,
+  stepIsWorkspaceRegression,
+  stepEngageAlignBarrier,
+  stepClearAlignBarrierIfSatisfied,
+  stepFlushAndClearAlignBarrier,
   waitingTasks,
 } from './steps.js';
+import { InMemoryStorage } from '../storage/in-memory/InMemoryStorage.js';
+import { inputsHash } from '../executions.js';
 import { DataflowError, TaskNotFoundError } from '../errors.js';
 import * as root from '../index.js';
 import * as portable from '../portable.js';
@@ -90,6 +99,9 @@ function makeState(
     reexecuted: 0n,
     events: [],
     eventSeq: 0n,
+    alignBarrier: new Map(),
+    pinnedOutputs: new Map(),
+    alignStalls: 0n,
   } as DataflowExecutionState;
 }
 
@@ -804,5 +816,315 @@ describe('stepTaskCompleted', () => {
     const { result } = stepTaskCompleted(state, 'c', 'c-v2', false, 10, execution);
     assert.deepStrictEqual(result.newlyReady, []);
     assert.strictEqual(state.tasks.get('k')!.status, 'pending');
+  });
+
+  it('uses explicit outputVV and invalidates stale completed dependents while keeping executed+cached exact', () => {
+    const state = makeState(graph, new Map([
+      ['b', { ...makeTaskState('b', 'completed'), cached: some(false), outputHash: some('b-v1') } as TaskState],
+      ['c', makeTaskState('c', 'in_progress')],
+      ['k', { ...makeTaskState('k', 'completed'), cached: some(true), outputHash: some('k-v1') } as TaskState],
+      ['d', { ...makeTaskState('d', 'completed'), cached: some(false), outputHash: some('d-v1') } as TaskState],
+    ]), { executed: 2n, cached: 1n });
+    state.versionVectors.set('.input', new Map([['.input', 'v99']]));
+    state.versionVectors.set('.b_out', new Map([['.input', 'v2']]));
+    state.versionVectors.set('.k_out', new Map([['.input', 'v1']]));
+    state.versionVectors.set('.d_out', new Map([['.input', 'v1']]));
+
+    // Complete c with explicit outputVV v2 (NOT live state.versionVectors '.input' = v99!)
+    const { result } = stepTaskCompleted(state, 'c', 'c-v2', false, 10, execution, undefined, new Map([['.input', 'v2']]));
+    assert.deepStrictEqual(state.versionVectors.get('.c_out'), new Map([['.input', 'v2']]));
+    // k was completed on v1 and disagrees with c's new v2 -> invalidated back to pending, cached decremented
+    assert.strictEqual(state.tasks.get('k')!.status, 'ready', 'k invalidated to pending and made ready since b and c are both completed');
+    assert.ok(result.newlyReady.includes('k'));
+    assert.strictEqual(state.tasks.get('d')!.status, 'completed', 'independent task d unaffected');
+    const completedCount = BigInt([...state.tasks.values()].filter((t) => t.status === 'completed').length);
+    assert.strictEqual(state.executed + state.cached, completedCount, 'executed + cached === count(completed)');
+  });
+});
+
+describe('forward-only cache, monotonicity guard, and coordinated alignBarrier', () => {
+  const LEFT_HASH = 'a'.repeat(64);
+  const RIGHT_HASH = 'b'.repeat(64);
+  const JOIN_HASH = 'c'.repeat(64);
+  // input -> left, right -> join
+  const diamond: DataflowGraph = {
+    tasks: [
+      { name: 'left', hash: LEFT_HASH, inputs: ['.inputs.x'], output: '.tasks.left.output', dependsOn: [] },
+      { name: 'right', hash: RIGHT_HASH, inputs: ['.inputs.x'], output: '.tasks.right.output', dependsOn: [] },
+      { name: 'join', hash: JOIN_HASH, inputs: ['.tasks.left.output', '.tasks.right.output'], output: '.tasks.join.output', dependsOn: ['left', 'right'] },
+    ],
+  };
+
+  it('stepTryForwardCache advances a lagging branch only when executionGetLatest is success (never after a later failure)', async () => {
+    const storage = new InMemoryStorage();
+    await storage.repos.create('repo');
+    const x2Hash = await storage.objects.write('repo', encodeBeast2For(StringType)('x2'));
+    await storage.datasets.write('repo', 'ws', 'inputs/x', variant('value', { hash: x2Hash, versions: new Map() }));
+    const rightTaskHash = await storage.objects.write('repo', encodeBeast2For(TaskObjectType)({
+      kind: TASK_OBJECT_KIND,
+      body: variant('command', { commandIr: '0'.repeat(64) }),
+      runner: variant('custom', { command: [] }),
+      inputs: [{ path: [variant('field', 'inputs'), variant('field', 'x')], index: none, partition: none }],
+      output: { path: [variant('field', 'tasks'), variant('field', 'right'), variant('field', 'output')], kind: variant('value', null) },
+      role: variant('data', null),
+      environment: none,
+    }));
+    const graphWithRight: DataflowGraph = {
+      tasks: diamond.tasks.map((t) => (t.name === 'right' ? { ...t, hash: rightTaskHash } : t)),
+    };
+
+    const state = makeState(graphWithRight, new Map([
+      ['left', { ...makeTaskState('left', 'completed'), cached: some(false), outputHash: some('l2') } as TaskState],
+      ['right', { ...makeTaskState('right', 'completed'), cached: some(false), outputHash: some('r1') } as TaskState],
+      ['join', makeTaskState('join', 'pending')],
+    ]), { repo: 'repo', workspace: 'ws', taskOutputPaths: ['.tasks.left.output', '.tasks.right.output', '.tasks.join.output'] });
+    state.inputSnapshot.set('.inputs.x', x2Hash);
+    state.versionVectors.set('.inputs.x', new Map([['.inputs.x', x2Hash]]));
+    state.versionVectors.set('.tasks.left.output', new Map([['.inputs.x', x2Hash]]));
+    state.versionVectors.set('.tasks.right.output', new Map([['.inputs.x', 'x1-hash']]));
+
+    const inHash = inputsHash([x2Hash]);
+    const okId = '01900000-0000-7000-8000-000000000010';
+    await storage.refs.executionWrite('repo', rightTaskHash, inHash, okId, variant('success', {
+      executionId: okId, inputHashes: [x2Hash], outputHash: 'r2-cached',
+      startedAt: new Date(1000), completedAt: new Date(1001), peakBytes: none, plan: none, unit: false,
+    }));
+
+    const hit = await stepTryForwardCache(storage, state, 'join', '.inputs.x');
+    assert.strictEqual(hit.kind, 'hit');
+    if (hit.kind === 'hit') {
+      assert.strictEqual(hit.producer, 'right');
+      assert.strictEqual(hit.outputHash, 'r2-cached');
+      assert.strictEqual(hit.outputVV.get('.inputs.x'), x2Hash);
+    }
+
+    // Now record a newer failed attempt for the exact same inputsHash:
+    // stepTryForwardCache MUST NOT serve the older success (executionGetLatest === failed)!
+    const failId = '01900000-0000-7000-8000-000000000020';
+    await storage.refs.executionWrite('repo', rightTaskHash, inHash, failId, variant('failed', {
+      executionId: failId, inputHashes: [x2Hash], startedAt: new Date(2000), completedAt: new Date(2001),
+      exitCode: 1n, peakBytes: none, unit: false,
+    }));
+    const miss = await stepTryForwardCache(storage, state, 'join', '.inputs.x');
+    assert.strictEqual(miss.kind, 'miss', 'must never serve an older success superseded by a later failure');
+  });
+
+  it('stepApplyTreeUpdate guards against workspace regression and records older aligned outputs in state.pinnedOutputs', async () => {
+    const storage = new InMemoryStorage();
+    await storage.repos.create('repo');
+    const xLive = await storage.objects.write('repo', encodeBeast2For(StringType)('x-live'));
+    const xPinned = await storage.objects.write('repo', encodeBeast2For(StringType)('x-pinned'));
+    await storage.datasets.write('repo', 'ws', 'inputs/x', variant('value', { hash: xLive, versions: new Map() }));
+    await storage.datasets.write('repo', 'ws', 'tasks/left/output', variant('value', {
+      hash: 'left-live', versions: new Map([['.inputs.x', xLive]]),
+    }));
+
+    const state = makeState(diamond, new Map([
+      ['left', makeTaskState('left', 'in_progress')],
+      ['right', makeTaskState('right', 'pending')],
+      ['join', makeTaskState('join', 'pending')],
+    ]), { repo: 'repo', workspace: 'ws', taskOutputPaths: ['.tasks.left.output', '.tasks.right.output', '.tasks.join.output'] });
+    state.alignBarrier.set('.inputs.x', { vvHash: xPinned, contentHash: xPinned });
+
+    // Pure regression predicate
+    assert.strictEqual(
+      stepIsWorkspaceRegression(new Map([['.inputs.x', xLive]]), new Map([['.inputs.x', xPinned]]), new Map([['.inputs.x', xLive]])),
+      true,
+    );
+    assert.strictEqual(
+      stepIsWorkspaceRegression(new Map([['.inputs.x', xPinned]]), new Map([['.inputs.x', xLive]]), new Map([['.inputs.x', xLive]])),
+      false,
+    );
+
+    const pinnedVV = new Map([['.inputs.x', xPinned]]);
+    await stepApplyTreeUpdate(storage, 'repo', 'ws', '.tasks.left.output', 'left-pinned', pinnedVV, { state, pinOnRegression: true });
+
+    // Workspace ref MUST NOT regress from left-live -> left-pinned
+    const wsRef = await storage.datasets.read('repo', 'ws', 'tasks/left/output');
+    assert.ok(wsRef !== null && wsRef.type === 'value');
+    assert.strictEqual(wsRef.value.hash, 'left-live', 'workspace ref must remain at live version');
+    // Older aligned output is held in state.pinnedOutputs for downstream barred consumers
+    const pinned = state.pinnedOutputs.get('.tasks.left.output');
+    assert.ok(pinned !== undefined);
+    assert.strictEqual(pinned.hash, 'left-pinned');
+    assert.strictEqual(pinned.versions.get('.inputs.x'), xPinned);
+  });
+
+  it('stepEngageAlignBarrier pins monotonically, hides barred root edits from stepDetectInputChanges, and clears on completion', async () => {
+    const storage = new InMemoryStorage();
+    await storage.repos.create('repo');
+    const x1 = await storage.objects.write('repo', encodeBeast2For(StringType)('x1'));
+    const x2 = await storage.objects.write('repo', encodeBeast2For(StringType)('x2'));
+    await storage.datasets.write('repo', 'ws', 'inputs/x', variant('value', { hash: x1, versions: new Map() }));
+
+    const state = makeState(diamond, new Map([
+      ['left', { ...makeTaskState('left', 'completed'), cached: some(false), outputHash: some('l0') } as TaskState],
+      ['right', makeTaskState('right', 'pending')],
+      ['join', makeTaskState('join', 'deferred')],
+    ]), { repo: 'repo', workspace: 'ws', executed: 1n, taskOutputPaths: ['.tasks.left.output', '.tasks.right.output', '.tasks.join.output'] });
+    state.inputSnapshot.set('.inputs.x', x1);
+    state.versionVectors.set('.tasks.left.output', new Map([['.inputs.x', 'x0']]));
+
+    const engaged = await stepEngageAlignBarrier(storage, state, ['join']);
+    assert.deepStrictEqual(engaged.pinnedRoots, ['.inputs.x']);
+    assert.deepStrictEqual(engaged.invalidated, ['left'], 'stale completed task in cone invalidated');
+    assert.strictEqual(state.tasks.get('join')!.status, 'pending');
+    assert.strictEqual(state.alignBarrier.get('.inputs.x')?.contentHash, x1);
+
+    const inputsStructure: Structure = variant('struct', new Map([
+      ['inputs', writableStrings(['x'])],
+    ]));
+
+    // Mutate .inputs.x while barrier is active: stepDetectInputChanges MUST skip barred root
+    await storage.datasets.write('repo', 'ws', 'inputs/x', variant('value', { hash: x2, versions: new Map() }));
+    const detectedWhilePinned = await stepDetectInputChanges(storage, state, inputsStructure);
+    assert.deepStrictEqual(detectedWhilePinned.changes, [], 'barred root edits are hidden until barrier clears');
+
+    // Re-engaging monotonically keeps existing pinned x1 (never overwrites with x2)
+    const reengaged = await stepEngageAlignBarrier(storage, state, ['join']);
+    assert.deepStrictEqual(reengaged.pinnedRoots, []);
+    assert.strictEqual(state.alignBarrier.get('.inputs.x')?.contentHash, x1);
+
+    // Complete all barred tasks at x1 -> barrier clears -> x2 edit is now detected!
+    for (const name of ['left', 'right', 'join'] as const) {
+      (state.tasks.get(name) as Mutable<TaskState>).status = 'completed';
+    }
+    state.versionVectors.set('.tasks.left.output', new Map([['.inputs.x', x1]]));
+    state.versionVectors.set('.tasks.right.output', new Map([['.inputs.x', x1]]));
+    state.versionVectors.set('.tasks.join.output', new Map([['.inputs.x', x1]]));
+    assert.strictEqual(stepClearAlignBarrierIfSatisfied(state), true);
+    assert.strictEqual(state.alignBarrier.size, 0);
+    assert.strictEqual(state.pinnedOutputs.size, 0);
+
+    const detectedAfterClear = await stepDetectInputChanges(storage, state, inputsStructure);
+    assert.strictEqual(detectedAfterClear.changes.length, 1);
+    assert.strictEqual(detectedAfterClear.changes[0]!.path, '.inputs.x');
+    assert.strictEqual(detectedAfterClear.changes[0]!.newHash, x2);
+  });
+
+  it('stepPrepareTaskAtomic returns root_moved when a previously-unassigned root becomes assigned (no livelock)', async () => {
+    const storage = new InMemoryStorage();
+    await storage.repos.create('repo');
+    const x1 = await storage.objects.write('repo', encodeBeast2For(StringType)('x1'));
+    await storage.datasets.write('repo', 'ws', 'inputs/x', variant('value', { hash: x1, versions: new Map() }));
+
+    const state = makeState(diamond, new Map([
+      ['left', makeTaskState('left', 'ready')],
+      ['right', makeTaskState('right', 'ready')],
+      ['join', makeTaskState('join', 'pending')],
+    ]), { repo: 'repo', workspace: 'ws', taskOutputPaths: ['.tasks.left.output', '.tasks.right.output', '.tasks.join.output'] });
+    // inputSnapshot deliberately omits .inputs.x (was unassigned at stepInitialize)
+
+    const prep = await stepPrepareTaskAtomic(storage, state, 'left');
+    assert.strictEqual(prep.kind, 'root_moved');
+    if (prep.kind === 'root_moved') {
+      assert.deepStrictEqual(prep.movedRoots, ['.inputs.x']);
+    }
+  });
+
+  it('stepTryForwardCache refuses VV-vs-hash TOCTOU when a root advances concurrently in storage', async () => {
+    const storage = new InMemoryStorage();
+    await storage.repos.create('repo');
+    const x2 = await storage.objects.write('repo', encodeBeast2For(StringType)('x2'));
+    const x3 = await storage.objects.write('repo', encodeBeast2For(StringType)('x3'));
+    // Storage ALREADY moved ahead to x3 while state.inputSnapshot still holds x2!
+    await storage.datasets.write('repo', 'ws', 'inputs/x', variant('value', { hash: x3, versions: new Map() }));
+    const rightTaskHash = await storage.objects.write('repo', encodeBeast2For(TaskObjectType)({
+      kind: TASK_OBJECT_KIND,
+      body: variant('command', { commandIr: '0'.repeat(64) }),
+      runner: variant('custom', { command: [] }),
+      inputs: [{ path: [variant('field', 'inputs'), variant('field', 'x')], index: none, partition: none }],
+      output: { path: [variant('field', 'tasks'), variant('field', 'right'), variant('field', 'output')], kind: variant('value', null) },
+      role: variant('data', null),
+      environment: none,
+    }));
+    const graphWithRight: DataflowGraph = {
+      tasks: diamond.tasks.map((t) => (t.name === 'right' ? { ...t, hash: rightTaskHash } : t)),
+    };
+    const inHash3 = inputsHash([x3]);
+    const id3 = '01900000-0000-7000-8000-000000000030';
+    await storage.refs.executionWrite('repo', rightTaskHash, inHash3, id3, variant('success', {
+      executionId: id3, inputHashes: [x3], outputHash: 'right-v3',
+      startedAt: new Date(1000), completedAt: new Date(1001), peakBytes: none, plan: none, unit: false,
+    }));
+
+    const state = makeState(graphWithRight, new Map([
+      ['left', { ...makeTaskState('left', 'completed'), cached: some(false), outputHash: some('l2') } as TaskState],
+      ['right', { ...makeTaskState('right', 'completed'), cached: some(false), outputHash: some('r1') } as TaskState],
+      ['join', makeTaskState('join', 'pending')],
+    ]), { repo: 'repo', workspace: 'ws', taskOutputPaths: ['.tasks.left.output', '.tasks.right.output', '.tasks.join.output'] });
+    state.inputSnapshot.set('.inputs.x', x2);
+    state.versionVectors.set('.inputs.x', new Map([['.inputs.x', x2]]));
+    state.versionVectors.set('.tasks.left.output', new Map([['.inputs.x', x2]]));
+    state.versionVectors.set('.tasks.right.output', new Map([['.inputs.x', 'x1']]));
+
+    // Must return miss instead of stamping right-v3 with outputVV={'.inputs.x': x2}!
+    const res = await stepTryForwardCache(storage, state, 'join', '.inputs.x');
+    assert.strictEqual(res.kind, 'miss');
+  });
+
+  it('stepFlushAndClearAlignBarrier flushes pinnedOutputs back to workspace ref under root ABA revert', async () => {
+    const storage = new InMemoryStorage();
+    await storage.repos.create('repo');
+    const x2 = await storage.objects.write('repo', encodeBeast2For(StringType)('x2'));
+    const x3 = await storage.objects.write('repo', encodeBeast2For(StringType)('x3'));
+    // Initially live x=x3 and workspace ref .tasks.left.output holds left@x3
+    await storage.datasets.write('repo', 'ws', 'inputs/x', variant('value', { hash: x3, versions: new Map() }));
+    await storage.datasets.write('repo', 'ws', 'tasks/left/output', variant('value', {
+      hash: 'left-v3', versions: new Map([['.inputs.x', x3]]),
+    }));
+
+    const state = makeState(diamond, new Map([
+      ['left', { ...makeTaskState('left', 'completed'), cached: some(false), outputHash: some('left-v2') } as TaskState],
+      ['right', { ...makeTaskState('right', 'completed'), cached: some(false), outputHash: some('right-v2') } as TaskState],
+      ['join', { ...makeTaskState('join', 'completed'), cached: some(false), outputHash: some('join-v2') } as TaskState],
+    ]), { repo: 'repo', workspace: 'ws', taskOutputPaths: ['.tasks.left.output', '.tasks.right.output', '.tasks.join.output'] });
+    state.alignBarrier.set('.inputs.x', { vvHash: x2, contentHash: x2 });
+    state.inputSnapshot.set('.inputs.x', x2);
+    state.versionVectors.set('.tasks.left.output', new Map([['.inputs.x', x2]]));
+    state.versionVectors.set('.tasks.right.output', new Map([['.inputs.x', x2]]));
+    state.versionVectors.set('.tasks.join.output', new Map([['.inputs.x', x2]]));
+
+    // left finishes at barred x2 while live x=x3 -> pinned into state.pinnedOutputs
+    await stepApplyTreeUpdate(storage, 'repo', 'ws', '.tasks.left.output', 'left-v2', new Map([['.inputs.x', x2]]), { state });
+    assert.strictEqual(state.pinnedOutputs.get('.tasks.left.output')?.hash, 'left-v2');
+
+    // Live root reverts back to x2 (ABA) before barrier clears
+    await storage.datasets.write('repo', 'ws', 'inputs/x', variant('value', { hash: x2, versions: new Map() }));
+
+    const cleared = await stepFlushAndClearAlignBarrier(storage, state);
+    assert.strictEqual(cleared, true);
+    assert.strictEqual(state.alignBarrier.size, 0);
+    assert.strictEqual(state.pinnedOutputs.size, 0);
+    const refAfter = await storage.datasets.read('repo', 'ws', 'tasks/left/output');
+    assert.ok(refAfter !== null && refAfter.type === 'value');
+    assert.strictEqual(refAfter.value.hash, 'left-v2', 'ABA revert flushes pinned left-v2 into workspace ref');
+  });
+
+  it('stepClearAlignBarrierIfSatisfied clears when a pending task is permanently blocked by a waiting dep, and stepTaskCompleted orders task_completed before task_invalidated', () => {
+    const state = makeState(diamond, new Map([
+      ['left', makeTaskState('left', 'waiting')],
+      ['right', { ...makeTaskState('right', 'completed'), cached: some(false), outputHash: some('r1') } as TaskState],
+      ['join', makeTaskState('join', 'pending')],
+    ]), { taskOutputPaths: ['.tasks.left.output', '.tasks.right.output', '.tasks.join.output'] });
+    state.alignBarrier.set('.inputs.x', { vvHash: 'x1', contentHash: 'x1' });
+    state.versionVectors.set('.tasks.right.output', new Map([['.inputs.x', 'x1']]));
+
+    assert.strictEqual(stepIsComplete(state), true);
+    assert.strictEqual(stepClearAlignBarrierIfSatisfied(state), true, 'pending task blocked by waiting dep must not hold barrier open');
+
+    // Event seq order in stepTaskCompleted: task_completed MUST precede downstream task_invalidated
+    const state2 = makeState(diamond, new Map([
+      ['left', makeTaskState('left', 'in_progress')],
+      ['right', { ...makeTaskState('right', 'completed'), cached: some(false), outputHash: some('r2') } as TaskState],
+      ['join', { ...makeTaskState('join', 'completed'), cached: some(false), outputHash: some('j1') } as TaskState],
+    ]), { executed: 2n, taskOutputPaths: ['.tasks.left.output', '.tasks.right.output', '.tasks.join.output'] });
+    state2.versionVectors.set('.tasks.right.output', new Map([['.inputs.x', 'x2']]));
+    state2.versionVectors.set('.tasks.join.output', new Map([['.inputs.x', 'x1']]));
+    const { event, invalidationEvents } = stepTaskCompleted(
+      state2, 'left', 'l2', false, 5, { inputsHash: 'ih', executionId: 'ex' }, undefined, new Map([['.inputs.x', 'x2']]),
+    );
+    assert.strictEqual(invalidationEvents.length, 1);
+    assert.ok(event.value.seq < invalidationEvents[0]!.value.seq, 'task_completed seq must precede downstream task_invalidated seq');
   });
 });

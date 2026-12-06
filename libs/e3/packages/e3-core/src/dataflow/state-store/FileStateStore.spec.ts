@@ -57,6 +57,9 @@ function makeState(repo: string, workspace: string): DataflowExecutionState {
     reexecuted: 0n,
     events: [],
     eventSeq: 0n,
+    alignBarrier: new Map(),
+    pinnedOutputs: new Map(),
+    alignStalls: 0n,
   } as DataflowExecutionState;
 }
 

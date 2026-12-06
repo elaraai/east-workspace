@@ -41,6 +41,9 @@ function makeState(overrides: Partial<DataflowExecutionState> = {}): DataflowExe
     inputSnapshot: new Map(),
     taskOutputPaths: [],
     reexecuted: 0n,
+    alignBarrier: new Map(),
+    pinnedOutputs: new Map(),
+    alignStalls: 0n,
     ...overrides,
   };
 }

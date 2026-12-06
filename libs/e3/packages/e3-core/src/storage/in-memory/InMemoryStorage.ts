@@ -17,6 +17,7 @@ import type {
   RefStore,
   DatasetRefStore,
   GcObjectEntry,
+  LockAcquireOptions,
   LockService,
   LockHandle,
   LockOperation,
@@ -864,15 +865,19 @@ class InMemoryLockService implements LockService, InMemoryRepositoryRecords {
     repo: string,
     resource: string,
     operation: LockOperation,
-    options?: { wait?: boolean; timeout?: number; mode?: 'shared' | 'exclusive' }
+    options?: LockAcquireOptions
   ): Promise<LockHandle | null> {
+    checkName('lock', resource);
+    const signal = options?.signal;
+    if (signal?.aborted) throw lockAbortReason(signal);
     // A waiting acquire polls until the lock is free or its time is up, as the
     // local service's does, with the same default timeout.
     const deadline = this.now() + (options?.wait === true ? (options.timeout ?? 30_000) : 0);
     for (;;) {
+      if (signal?.aborted) throw lockAbortReason(signal);
       const handle = this.tryAcquire(repo, resource, operation, options?.mode ?? 'exclusive');
       if (handle !== null || this.now() >= deadline) return handle;
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      await sleepAbortable(10, signal);
     }
   }
 
@@ -977,6 +982,30 @@ class InMemoryLockService implements LockService, InMemoryRepositoryRecords {
     this.sharedLockCounts.clear();
     this.progress.clear();
   }
+}
+
+/** Error reason to throw when an AbortSignal aborts a lock acquisition. */
+function lockAbortReason(signal: AbortSignal): unknown {
+  if (signal.reason !== undefined) return signal.reason;
+  const error = new Error('aborted while waiting for the lock');
+  error.name = 'AbortError';
+  return error;
+}
+
+/** Sleep that rejects immediately when `signal` aborts, cleaning up both timer and listener. */
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(lockAbortReason(signal));
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      reject(lockAbortReason(signal!));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 /**
@@ -1238,7 +1267,7 @@ export class InMemoryStorage implements StorageBackend {
     this.refs = new InMemoryRefStore(this.states, this.datasets, this.revisions, this.calls);
     this.locks = new InMemoryLockService(now, options.lockTtlMs);
     this.logs = new InMemoryLogStore();
-    this.repos = new InMemoryRepoStore(this.refs, this.datasets, this.calls, this.objects, this.upgrades,
+    this.repos = new InMemoryRepoStore(this.refs, this.datasets, this.calls, this.states, this.objects, this.upgrades,
       [this.refs, this.datasets, this.logs, this.locks, this.states, this.calls]);
   }
 

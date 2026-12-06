@@ -994,6 +994,25 @@ export interface LockHandle {
 }
 
 /**
+ * Options for acquiring a lock through {@link LockService.acquire}.
+ */
+export interface LockAcquireOptions {
+  /** Wait for the lock when a current holder's mode excludes it. Default: false */
+  wait?: boolean;
+  /** Maximum milliseconds to wait when `wait` is true. Default: 30000 */
+  timeout?: number;
+  /** Lock mode (`'exclusive'` excludes all others; `'shared'` coexists with other shared holders). Default: `'exclusive'` */
+  mode?: 'shared' | 'exclusive';
+  /**
+   * Optional cancellation signal. If already aborted, or if it aborts while
+   * waiting, `acquire` rejects with `signal.reason` (or an `AbortError` when
+   * `signal.reason` is undefined) rather than returning `null`, and removes
+   * any queued waiter immediately.
+   */
+  signal?: AbortSignal;
+}
+
+/**
  * Workspace locking service mediating concurrent access.
  *
  * A second implementation (e.g. the cloud's DynamoDB-lease backend) must honour
@@ -1019,24 +1038,26 @@ export interface LockService {
    * (process ID for local, request ID for Lambda, etc.) and writes the lock
    * state.
    *
-   * Null is the answer for a holder, and for nothing else: a caller reports a
-   * null as the resource held (a gc, a deploy, a running dataflow), so any
-   * other failure to take the lock is thrown as itself.
+   * Null is the answer for a holder (or wait timeout), and for nothing else:
+   * a caller reports a null as the resource held (a gc, a deploy, a running
+   * dataflow), so an aborted `options.signal` or any other failure to take the
+   * lock is thrown as itself.
    *
    * @param repo - Repository identifier
    * @param resource - Resource identifier (e.g., "workspaces/production")
    * @param operation - What operation is acquiring the lock
    * @param options - Lock options (`mode` defaults to `exclusive`)
-   * @returns Lock handle, or null if a current holder's mode excludes it
+   * @returns Lock handle, or null if a current holder's mode excludes it (or wait timed out)
    * @throws {InvalidNameError} When the resource is a name the store cannot key
    *   by
+   * @throws When `options.signal` is aborted (throws `signal.reason`, or an `AbortError`)
    * @throws When the store fails to take the lock for any other reason
    */
   acquire(
     repo: string,
     resource: string,
     operation: LockOperation,
-    options?: { wait?: boolean; timeout?: number; mode?: 'shared' | 'exclusive' }
+    options?: LockAcquireOptions
   ): Promise<LockHandle | null>;
 
   /**
@@ -1529,6 +1550,15 @@ export interface RepoStore {
    * @returns Root hashes and optional cursor for next batch
    */
   gcScanCallRoots(repo: string, cursor?: unknown): Promise<GcRootScanResult>;
+
+  /**
+   * Scan active dataflow run states for root hashes pinned by `alignBarrier`
+   * and `pinnedOutputs`.
+   * @param repo - Repository name
+   * @param cursor - Opaque cursor from previous call (undefined for first call)
+   * @returns Root hashes and optional cursor for next batch
+   */
+  gcScanRunStateRoots(repo: string, cursor?: unknown): Promise<GcRootScanResult>;
 
   /**
    * Scan object catalogue entries for GC, a page at a time, each with the

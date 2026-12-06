@@ -12,7 +12,7 @@
  * @packageDocumentation
  */
 
-import { IntegerType, encodeBeast2For, parseFor, printFor, some } from '@elaraai/east';
+import { IntegerType, decodeBeast2For, encodeBeast2For, equalFor, parseFor, printFor, some } from '@elaraai/east';
 import { DataflowExecutionStateType, decodeDataflowExecutionState, executionStateSummary, type ExecutionStateSummary } from '@elaraai/e3-types';
 import {
   checkName,
@@ -26,6 +26,7 @@ import {
   type ExecutionEvent,
   type ExecutionStateStore,
   type ExecutionStatusDetails,
+  type StateUpdateOptions,
   type StateWriteOutcome,
   type StoredRunState,
   type TaskState,
@@ -35,9 +36,12 @@ import type { RecordKey, RecordsAdapter, RecordsRead, RecordsTransaction } from 
 import { recordKeys } from './record-keys.js';
 
 const encodeState = encodeBeast2For(DataflowExecutionStateType);
+const encodeWake = encodeBeast2For(IntegerType);
+const decodeWake = decodeBeast2For(IntegerType);
 
 const printSeq = printFor(IntegerType);
 const parseSeq = parseFor(IntegerType);
+const sameWake = equalFor(IntegerType);
 
 /** A run's key, its workspace checked. */
 function stateKey(repo: string, workspace: string, id: string): RecordKey {
@@ -192,8 +196,25 @@ export class WebStateStore implements ExecutionStateStore {
     return state === null ? null : executionStateSummary(state);
   }
 
-  async update(state: DataflowExecutionState): Promise<StateWriteOutcome> {
-    return this.change(state.repo, state.workspace, state.id, () => state);
+  async update(state: DataflowExecutionState, options?: StateUpdateOptions): Promise<StateWriteOutcome> {
+    return this.change(state.repo, state.workspace, state.id, () => state, options?.expectedWake);
+  }
+
+  async wake(repo: string, workspace: string): Promise<bigint> {
+    checkName('workspace', workspace);
+    const key = recordKeys.wake(repo, workspace);
+    return this.records.transact(async (tx) => {
+      const data = await tx.get(key);
+      const next = (data === null ? 0n : decodeWake(data)) + 1n;
+      tx.put(key, encodeWake(next));
+      return next;
+    });
+  }
+
+  async readWake(repo: string, workspace: string): Promise<bigint> {
+    checkName('workspace', workspace);
+    const data = await this.records.get(recordKeys.wake(repo, workspace));
+    return data === null ? 0n : decodeWake(data);
   }
 
   async updateTaskStatus(
@@ -280,12 +301,19 @@ export class WebStateStore implements ExecutionStateStore {
     workspace: string,
     id: string,
     next: (state: DataflowExecutionState) => DataflowExecutionState,
+    expectedWake?: bigint,
   ): Promise<StateWriteOutcome> {
     const key = stateKey(repo, workspace, id);
+    const wakeKey = recordKeys.wake(repo, workspace);
     return this.records.transact(async (tx) => {
       const current = await readState(tx, key);
       if (current === null) throw notFound(repo, workspace, id);
       if (current.status !== 'running') return 'dropped';
+      if (expectedWake !== undefined) {
+        const wakeData = await tx.get(wakeKey);
+        const currentWake = wakeData === null ? 0n : decodeWake(wakeData);
+        if (!sameWake(currentWake, expectedWake)) return 'wake_changed';
+      }
       const state = next(current);
       await appendEvents(tx, repo, workspace, id, state.events);
       tx.put(key, encodeState(stateWithoutEvents(state)));

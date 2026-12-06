@@ -18,14 +18,14 @@ import {
   IntegerType, NullType, OptionType, decodeBeast2For, encodeBeast2For, equalFor, none, printFor, some, toEastTypeValue, variant,
 } from '@elaraai/east';
 import {
-  Budget, InMemoryStateStore, LocalOrchestrator, MockTaskRunner, stateToStatus, storeDatasetBytes,
+  Budget, InMemoryStateStore, LocalOrchestrator, MockTaskRunner, WorkspaceLockError, stateToStatus, storeDatasetBytes,
   type DataflowExecutionState, type DataflowOrchestrator, type ExecutionStateStore,
 } from '@elaraai/e3-core';
 import { InMemoryStorage } from '@elaraai/e3-core/test';
 import { BEAST2_CONTENT_TYPE, E3_RELEASE, PackageObjectType, WorkspaceRecordType, dataflowForce } from '@elaraai/e3-types';
 import { createExecutionRoutes } from '../routes/executions.js';
 import { createServer } from '../server.js';
-import { DataflowBudgetType, DataflowExecutionStateType, DataflowRequestType, ResponseType, WorkspaceStatusResultType } from '../types.js';
+import { DataflowBudgetType, DataflowExecutionStateType, DataflowRequestType, DataflowStartResultType, ResponseType, WorkspaceStatusResultType } from '../types.js';
 
 /** A run's state, of no tasks, in workspace `main` of `test-repo`. */
 function runState(id: string, status: 'running' | 'completed' | 'failed' | 'cancelled'): DataflowExecutionState {
@@ -34,6 +34,7 @@ function runState(id: string, status: 'running' | 'completed' | 'failed' | 'canc
     graph: none, graphHash: none, tasks: new Map(), executed: 0n, cached: 0n, failed: 0n, skipped: 0n, status,
     completedAt: none, error: none, versionVectors: new Map(), inputSnapshot: new Map(), taskOutputPaths: [], reexecuted: 0n,
     events: [], eventSeq: 0n,
+    alignBarrier: new Map(), pinnedOutputs: new Map(), alignStalls: 0n,
   };
 }
 
@@ -62,7 +63,9 @@ function countingStore(inner: ExecutionStateStore): {
       reads.push('readLatestSummary');
       return inner.readLatestSummary(repo, workspace);
     },
-    update: (state) => inner.update(state),
+    update: (state, options) => inner.update(state, options),
+    wake: (repo, workspace) => inner.wake(repo, workspace),
+    readWake: (repo, workspace) => inner.readWake(repo, workspace),
     updateTaskStatus: (repo, workspace, id, task, status, details) => inner.updateTaskStatus(repo, workspace, id, task, status, details),
     updateStatus: (repo, workspace, id, status, details) => inner.updateStatus(repo, workspace, id, status, details),
     recordEvent: (repo, workspace, id, event) => inner.recordEvent(repo, workspace, id, event),
@@ -113,6 +116,7 @@ describe('dataflow routes', () => {
           graph: none, graphHash: none, tasks: new Map(), executed: 0n, cached: 0n, failed: 0n, skipped: 0n, status: 'running',
           completedAt: none, error: none, versionVectors: new Map(), inputSnapshot: new Map(), taskOutputPaths: [], reexecuted: 0n,
           events: [], eventSeq: 0n,
+          alignBarrier: new Map(), pinnedOutputs: new Map(), alignStalls: 0n,
         });
         return { id: 'run-1', repo, workspace };
       },
@@ -135,27 +139,33 @@ describe('dataflow routes', () => {
       getStateStore: () => stateStore,
     }));
     const decodeNull = decodeBeast2For(ResponseType(NullType));
+    const decodeStart = decodeBeast2For(ResponseType(DataflowStartResultType));
     const decodeState = decodeBeast2For(ResponseType(DataflowExecutionStateType));
-    const post = async (path: string, body?: Uint8Array) => decodeNull(new Uint8Array(await (await app.request(`/api/repos/r/workspaces/main/dataflow${path}`, {
+    const postStart = async (body?: Uint8Array) => decodeStart(new Uint8Array(await (await app.request('/api/repos/r/workspaces/main/dataflow', {
       method: 'POST',
       headers: { 'Content-Type': BEAST2_CONTENT_TYPE },
       ...(body !== undefined && { body }),
     })).arrayBuffer()));
+    const postCancel = async () => decodeNull(new Uint8Array(await (await app.request('/api/repos/r/workspaces/main/dataflow/cancel', {
+      method: 'POST',
+      headers: { 'Content-Type': BEAST2_CONTENT_TYPE },
+    })).arrayBuffer()));
     const poll = async () => decodeState(new Uint8Array(await (await app.request('/api/repos/r/workspaces/main/dataflow/execution')).arrayBuffer()));
 
-    assert.equal((await post('', encodeBeast2For(DataflowRequestType)({ force: dataflowForce(false), filter: none }))).type, 'success');
+    const started = await postStart(encodeBeast2For(DataflowRequestType)({ force: dataflowForce(false), filter: none }));
+    assert.deepEqual(started, variant('success', variant('started', { runId: 'run-1' })));
     const running = await poll();
     if (running.type !== 'success') assert.fail(`the poll was refused: ${running.value.type}`);
     assert.equal(running.value.status.type, 'running');
     assert.deepEqual(running.value.waiting.map((wait) => wait.task), ['train'], 'the orchestrator running the run answers its waits');
 
-    assert.equal((await post('/cancel')).type, 'success');
+    assert.equal((await postCancel()).type, 'success');
     assert.deepEqual(cancelled, ['run-1'], 'the host\'s orchestrator cancels the run its state names');
     const ended = await poll();
     if (ended.type !== 'success') assert.fail(`the poll was refused: ${ended.value.type}`);
     assert.equal(ended.value.status.type, 'aborted');
 
-    const again = await post('/cancel');
+    const again = await postCancel();
     assert.equal(again.type, 'error', 'no run is running');
   });
 
@@ -187,7 +197,10 @@ describe('dataflow routes', () => {
       body: encodeBeast2For(DataflowRequestType)({ force: dataflowForce(false), filter: none }),
     });
     assert.equal(response.status, 202);
-    assert.equal(decodeBeast2For(ResponseType(NullType))(new Uint8Array(await response.arrayBuffer())).type, 'success');
+    assert.deepEqual(
+      decodeBeast2For(ResponseType(DataflowStartResultType))(new Uint8Array(await response.arrayBuffer())),
+      variant('success', variant('started', { runId: 'run-1' })),
+    );
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.equal(waits, 0);
   });
@@ -214,7 +227,7 @@ describe('dataflow routes', () => {
       getOrchestrator: () => orchestrator,
       getStateStore: () => new InMemoryStateStore(),
     }));
-    const Answer = ResponseType(NullType);
+    const Answer = ResponseType(DataflowStartResultType);
     const decode = decodeBeast2For(Answer);
     const joins = 'holds "#", which joins the parts of a lock\'s name';
 
@@ -461,6 +474,142 @@ describe('dataflow routes', () => {
     const without = new Hono();
     without.route('/api/repos/:repo/workspaces/:ws/dataflow', createExecutionRoutes(new InMemoryStorage(), () => 'test-repo', seams));
     assert.deepEqual(await budgetOf(without), variant('success', none));
+  });
+
+  it('hands off a plain start to a healthy active run via atomic wake-then-inspect, and refuses forced, filtered, failing, or deploy-locked starts', async () => {
+    const storage = new InMemoryStorage();
+    const inner = new InMemoryStateStore();
+    const order: string[] = [];
+    const store: ExecutionStateStore = {
+      ...countingStore(inner).store,
+      wake: async (repo, ws) => {
+        order.push('wake');
+        return inner.wake(repo, ws);
+      },
+      readLatestSummary: async (repo, ws) => {
+        order.push('readLatestSummary');
+        return inner.readLatestSummary(repo, ws);
+      },
+    };
+    const refusing: DataflowOrchestrator = {
+      start: () => Promise.reject(new WorkspaceLockError('main')),
+      wait: () => new Promise(() => {}),
+      getStatus: () => Promise.reject(new Error('not polled')),
+      getProgress: () => Promise.reject(new Error('not polled')),
+      cancel: async () => {},
+      getEvents: async () => [],
+    };
+    const app = new Hono();
+    app.route('/api/repos/:repo/workspaces/:ws/dataflow', createExecutionRoutes(storage, () => 'test-repo', {
+      getRunner: () => new MockTaskRunner(),
+      getOrchestrator: () => refusing,
+      getStateStore: () => store,
+    }));
+    const decodeStart = decodeBeast2For(ResponseType(DataflowStartResultType));
+    const postStart = async (req: { force: ReturnType<typeof dataflowForce>; filter: typeof none | ReturnType<typeof some<string>> }) => {
+      const response = await app.request('/api/repos/r/workspaces/main/dataflow', {
+        method: 'POST',
+        headers: { 'Content-Type': BEAST2_CONTENT_TYPE },
+        body: encodeBeast2For(DataflowRequestType)(req),
+      });
+      return { status: response.status, answer: decodeStart(new Uint8Array(await response.arrayBuffer())) };
+    };
+
+    // Active healthy whole-workspace run holding main#dataflow with eventSeq=7
+    const lock = await storage.locks.acquire('test-repo', 'main#dataflow', variant('dataflow', null));
+    assert.ok(lock !== null);
+    await inner.create({ ...runState('run-active', 'running'), eventSeq: 7n });
+
+    order.length = 0;
+    const handed = await postStart({ force: dataflowForce(false), filter: none });
+    assert.equal(handed.status, 202);
+    assert.deepEqual(handed.answer, variant('success', variant('handed', { runId: 'run-active', since: 7n })));
+    assert.equal(await inner.readWake('test-repo', 'main'), 1n, 'wake counter incremented before inspecting summary');
+    // stoppingRunBefore calls readLatestSummary once before orchestrator.start;
+    // on lock contention, wake MUST precede the post-wake readLatestSummary.
+    const wakeIdx = order.indexOf('wake');
+    assert.ok(wakeIdx >= 0 && order.indexOf('readLatestSummary', wakeIdx) > wakeIdx, `expected wake before inspect, got ${order.join(' -> ')}`);
+
+    // Forced or filtered requests MUST NOT hand off
+    const forced = await postStart({ force: dataflowForce(true), filter: none });
+    assert.equal(forced.answer.type, 'error');
+    assert.equal(forced.answer.value.type, 'workspace_locked');
+
+    const filteredReq = await postStart({ force: dataflowForce(false), filter: some('taskA') });
+    assert.equal(filteredReq.answer.type, 'error');
+    assert.equal(filteredReq.answer.value.type, 'workspace_locked');
+
+    // Active run with filter set MUST NOT accept a whole-workspace handoff
+    await inner.create({ ...runState('run-filtered', 'running'), filter: some('taskA') });
+    const againstFiltered = await postStart({ force: dataflowForce(false), filter: none });
+    assert.equal(againstFiltered.answer.type, 'error');
+    assert.equal(againstFiltered.answer.value.type, 'workspace_locked');
+
+    // Active run with failed tasks MUST NOT accept handoff
+    await inner.create({ ...runState('run-failing', 'running'), failed: 1n });
+    const againstFailing = await postStart({ force: dataflowForce(false), filter: none });
+    assert.equal(againstFailing.answer.type, 'error');
+    assert.equal(againstFailing.answer.value.type, 'workspace_locked');
+
+    // Stale running summary while deploy holds workspace (no #dataflow lock) MUST NOT hand off
+    // AND MUST NOT call stateStore.wake() (avoiding resurrecting removed workspace wake files).
+    await lock.release();
+    const wakeBeforeDeploy = await inner.readWake('test-repo', 'main');
+    const deployLock = await storage.locks.acquire('test-repo', 'main', variant('deployment', null));
+    await inner.create(runState('run-crashed', 'running'));
+    const againstDeploy = await postStart({ force: dataflowForce(false), filter: none });
+    assert.equal(againstDeploy.answer.type, 'error');
+    assert.equal(againstDeploy.answer.value.type, 'workspace_locked');
+    assert.equal(await inner.readWake('test-repo', 'main'), wakeBeforeDeploy, 'must not wake when no dataflow holds #dataflow');
+    await deployLock?.release();
+
+    // workspaceCopy holding main#dataflow over a stale crashed 'running' summary MUST NOT hand off or wake
+    const copyLock = await storage.locks.acquire('test-repo', 'main#dataflow', variant('workspace_copy', null));
+    const againstCopy = await postStart({ force: dataflowForce(false), filter: none });
+    assert.equal(againstCopy.answer.type, 'error');
+    assert.equal(againstCopy.answer.value.type, 'workspace_locked');
+    assert.equal(await inner.readWake('test-repo', 'main'), wakeBeforeDeploy, 'must not wake when workspace_copy holds #dataflow');
+    await copyLock?.release();
+  });
+
+  it('retries orchestrator.start once when the active run finishes and releases its locks right as wake inspects', async () => {
+    const storage = new InMemoryStorage();
+    const inner = new InMemoryStateStore();
+    await inner.create(runState('run-old', 'running'));
+    let attempts = 0;
+    const racing: DataflowOrchestrator = {
+      start: async (_storage, repo, workspace) => {
+        attempts++;
+        if (attempts === 1) {
+          // Simulate run-old finishing and releasing locks right before we wake/inspect
+          await inner.updateStatus(repo, workspace, 'run-old', 'completed');
+          throw new WorkspaceLockError(workspace);
+        }
+        return { id: 'run-fresh', repo, workspace };
+      },
+      wait: () => new Promise(() => {}),
+      getStatus: () => Promise.reject(new Error('not polled')),
+      getProgress: () => Promise.reject(new Error('not polled')),
+      cancel: async () => {},
+      getEvents: async () => [],
+    };
+    const app = new Hono();
+    app.route('/api/repos/:repo/workspaces/:ws/dataflow', createExecutionRoutes(storage, () => 'test-repo', {
+      getRunner: () => new MockTaskRunner(),
+      getOrchestrator: () => racing,
+      getStateStore: () => inner,
+    }));
+    const response = await app.request('/api/repos/r/workspaces/main/dataflow', {
+      method: 'POST',
+      headers: { 'Content-Type': BEAST2_CONTENT_TYPE },
+      body: encodeBeast2For(DataflowRequestType)({ force: dataflowForce(false), filter: none }),
+    });
+    assert.equal(response.status, 202);
+    assert.deepEqual(
+      decodeBeast2For(ResponseType(DataflowStartResultType))(new Uint8Array(await response.arrayBuffer())),
+      variant('success', variant('started', { runId: 'run-fresh' })),
+    );
+    assert.equal(attempts, 2);
   });
 });
 

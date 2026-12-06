@@ -31,8 +31,9 @@ import { packageImport } from '../package-files.js';
 import { recordHistory, recordSystemCommit } from '../records.js';
 import { REPOSITORY_UPGRADES, repositoryOpen, repositoryUpgradeStep } from '../repository-record.js';
 import { withRunningWork } from '../running-work.js';
+import { DATAFLOW_ALIGN_BARRIER, dataflowAlignBarrier } from '../upgrades/dataflow-align-barrier.js';
 import { DATAFLOW_EVENTS_APART, dataflowEventsApart } from '../upgrades/dataflow-events-apart.js';
-import { DATAFLOW_FORCE_TASKS, DataflowStateBeforeForceTasksType, dataflowForceTasks } from '../upgrades/dataflow-force-tasks.js';
+import { DATAFLOW_FORCE_TASKS, DataflowStateBeforeForceTasksType, DataflowStateWithForceTasksType, dataflowForceTasks } from '../upgrades/dataflow-force-tasks.js';
 import { EXECUTION_STOP_REASONS, ExecutionStatusBeforeReasonsType, executionStopReasons } from '../upgrades/execution-stop-reasons.js';
 import { FUNCTION_CALL_DRAFTS, FunctionCallJobBeforeDraftsType, FunctionCallJobWithDraftsType, functionCallDrafts } from '../upgrades/function-call-drafts.js';
 import { FUNCTION_CALL_INDEX_INPUTS, functionCallIndexInputs } from '../upgrades/function-call-index-inputs.js';
@@ -725,8 +726,12 @@ export function repositoryRecordTests(setup: BackendSetup): void {
     it('carries every dataflow run an earlier release stored into the form that names the tasks a run forces, and leaves the rest as they are', async (t) => {
       const { storage, repo } = await setup(t);
       const record = await repositoryOpen(storage, repo);
-      // A repository an earlier release wrote, which has not had the upgrade.
-      const before = { release: '1.0.84', upgrades: record.upgrades.filter(({ name }) => name !== DATAFLOW_FORCE_TASKS) };
+      // A repository an earlier release wrote, which has not had either upgrade
+      // of a run state's schema.
+      const before = {
+        release: '1.0.84',
+        upgrades: record.upgrades.filter(({ name }) => name !== DATAFLOW_FORCE_TASKS && name !== DATAFLOW_ALIGN_BARRIER),
+      };
       await storage.refs.repositoryWrite(repo, before);
 
       // A run in each of four workspaces, each the workspace's latest, as
@@ -740,6 +745,7 @@ export function repositoryRecordTests(setup: BackendSetup): void {
         completedAt: status === 'running' ? none : some(new Date(2_000)), error: none, versionVectors: new Map(),
         inputSnapshot: new Map([['.inputs.sales', 'b'.repeat(64)]]), taskOutputPaths: ['.tasks.etl.output'], reexecuted: 0n,
         events: [variant('task_started', { seq: 1n, timestamp: new Date(1_500), task: 'etl' })], eventSeq: 1n,
+        alignBarrier: new Map(), pinnedOutputs: new Map(), alignStalls: 0n,
       });
       const forced = run('forced', dataflowForce(true), 'completed');
       const unforced = run('unforced', dataflowForce(false), 'running');
@@ -777,8 +783,13 @@ export function repositoryRecordTests(setup: BackendSetup): void {
       };
       try {
         const opened = await repositoryOpen(storage, repo);
-        assert.deepEqual(opened.upgrades, [...before.upgrades, { name: DATAFLOW_FORCE_TASKS, release: E3_RELEASE }]);
-        assert.deepEqual([...replaced].sort(), ['forced', 'unforced'], 'every run in the earlier form is rewritten, and no other');
+        assert.deepEqual(opened.upgrades, [
+          ...before.upgrades,
+          { name: DATAFLOW_FORCE_TASKS, release: E3_RELEASE },
+          { name: DATAFLOW_ALIGN_BARRIER, release: E3_RELEASE },
+        ]);
+        assert.deepEqual([...replaced].sort(), ['forced', 'forced', 'unforced', 'unforced'],
+          'every run in the earlier form is rewritten by each step, and no other');
 
         const equal = equalFor(DataflowExecutionStateType);
         const print = printFor(DataflowExecutionStateType);
@@ -819,7 +830,10 @@ export function repositoryRecordTests(setup: BackendSetup): void {
       const { storage, repo } = await setup(t);
       const record = await repositoryOpen(storage, repo);
       // A repository an earlier release wrote, which has not had the upgrade.
-      const before = { release: '1.0.85', upgrades: record.upgrades.filter(({ name }) => name !== DATAFLOW_EVENTS_APART) };
+      const before = {
+        release: '1.0.85',
+        upgrades: record.upgrades.filter(({ name }) => name !== DATAFLOW_EVENTS_APART && name !== DATAFLOW_ALIGN_BARRIER),
+      };
       await storage.refs.repositoryWrite(repo, before);
 
       // A run in each of four workspaces, each the workspace's latest, as an
@@ -833,6 +847,7 @@ export function repositoryRecordTests(setup: BackendSetup): void {
         graph: none, graphHash: none, tasks: new Map(), executed: 1n, cached: 0n, failed: 0n, skipped: 0n, status: 'completed',
         completedAt: some(new Date(2_000)), error: none, versionVectors: new Map(), inputSnapshot: new Map(), taskOutputPaths: [],
         reexecuted: 0n, events, eventSeq: events.at(-1)?.value.seq ?? 0n,
+        alignBarrier: new Map(), pinnedOutputs: new Map(), alignStalls: 0n,
       });
       const few = { ...run('few', [event(1n), event(2n)]), eventSeq: 0n };
       const many = run('many', Array.from({ length: 2_500 }, (_, i) => event(BigInt(i + 1))));
@@ -840,9 +855,9 @@ export function repositoryRecordTests(setup: BackendSetup): void {
       const crashed = run('crashed', [event(1n)]);
       for (const each of [few, many, idle, crashed]) await storage.runStates(repo).create({ ...each, events: [] });
       const stored = async (workspace: string) => (await storage.runStates(repo).readStored(repo)).find((each) => each.workspace === workspace)!;
-      const encodeState = encodeBeast2For(DataflowExecutionStateType);
+      const encodeEarlierState = encodeBeast2For(DataflowStateWithForceTasksType);
       const storedInline = async () => {
-        for (const each of [few, many]) await (await stored(each.workspace)).replace(encodeState(each));
+        for (const each of [few, many]) await (await stored(each.workspace)).replace(encodeEarlierState(each));
       };
       await storedInline();
       await (await stored('crashed')).replace(new TextEncoder().encode('not a run'));
@@ -875,8 +890,13 @@ export function repositoryRecordTests(setup: BackendSetup): void {
       };
       try {
         const opened = await repositoryOpen(storage, repo);
-        assert.deepEqual(opened.upgrades, [...before.upgrades, { name: DATAFLOW_EVENTS_APART, release: E3_RELEASE }]);
-        assert.deepEqual([...replaced].sort(), ['few', 'many'], 'every run whose state holds events is rewritten, and no other');
+        assert.deepEqual(opened.upgrades, [
+          ...before.upgrades,
+          { name: DATAFLOW_EVENTS_APART, release: E3_RELEASE },
+          { name: DATAFLOW_ALIGN_BARRIER, release: E3_RELEASE },
+        ]);
+        assert.deepEqual([...replaced].sort(), ['few', 'few', 'many', 'many'],
+          'every run whose state holds events is rewritten by events-apart then align-barrier, and no other');
         assert.deepEqual(segments.filter((workspace) => workspace === 'many').length, 3, 'its events in segments of a thousand');
 
         const equal = equalFor(DataflowExecutionStateType);
@@ -895,11 +915,11 @@ export function repositoryRecordTests(setup: BackendSetup): void {
 
         // Cut short by a crash between a run's events and its state, the step
         // runs again, writing the events over themselves.
-        await (await stored('few')).replace(encodeState(few));
+        await (await stored('few')).replace(encodeEarlierState(few));
         await storage.refs.repositoryWrite(repo, before);
         replaced.length = 0;
         await repositoryOpen(storage, repo);
-        assert.deepEqual(replaced, ['few']);
+        assert.deepEqual(replaced, ['few', 'few']);
         assert.ok(sameEvents(await runStates(repo).getEventsSince(repo, 'few', few.id, 0), few.events), 'the events, once');
 
         // In parts, a workspace at a time in the order of their names, each
@@ -914,6 +934,95 @@ export function repositoryRecordTests(setup: BackendSetup): void {
         } while (stopped !== null && stops.length < 4);
         assert.deepEqual(stops, ['crashed', 'few', 'idle', null]);
         assert.deepEqual(replaced, ['few', 'many']);
+      } finally {
+        storage.runStates = runStates;
+      }
+    });
+
+    it('carries every dataflow run an earlier release stored into the form that holds alignBarrier, pinnedOutputs and alignStalls, and leaves the rest as they are', async (t) => {
+      const { storage, repo } = await setup(t);
+      const record = await repositoryOpen(storage, repo);
+      const before = { release: '1.0.122', upgrades: record.upgrades.filter(({ name }) => name !== DATAFLOW_ALIGN_BARRIER) };
+      await storage.refs.repositoryWrite(repo, before);
+
+      const run = (workspace: string, status: string): DataflowExecutionState => ({
+        release: '1.0.122', id: uuidv7(), repo, workspace, startedAt: new Date(1_000), force: dataflowForce(false), filter: none,
+        graph: some({ tasks: [{ name: 'etl', hash: 'a'.repeat(64), inputs: ['.inputs.sales'], output: '.tasks.etl.output', dependsOn: [] }] }),
+        graphHash: none, tasks: new Map(), executed: 1n, cached: 0n, failed: 0n, skipped: 0n, status,
+        completedAt: status === 'running' ? none : some(new Date(2_000)), error: none, versionVectors: new Map(),
+        inputSnapshot: new Map([['.inputs.sales', 'b'.repeat(64)]]), taskOutputPaths: ['.tasks.etl.output'], reexecuted: 0n,
+        events: [], eventSeq: 2n,
+        alignBarrier: new Map(), pinnedOutputs: new Map(), alignStalls: 0n,
+      });
+      const running = run('running', 'running');
+      const completed = run('completed', 'completed');
+      const current: DataflowExecutionState = {
+        ...run('current', 'running'),
+        alignBarrier: new Map([['.inputs.sales', { vvHash: '1'.repeat(64), contentHash: '2'.repeat(64) }]]),
+        pinnedOutputs: new Map([['.tasks.etl.output', { hash: '3'.repeat(64), versions: new Map([['.inputs.sales', '1'.repeat(64)]]) }]]),
+        alignStalls: 2n,
+      };
+      const crashed = run('crashed', 'failed');
+      for (const state of [running, completed, current, crashed]) await storage.runStates(repo).create(state);
+      const stored = async (workspace: string) => (await storage.runStates(repo).readStored(repo)).find((each) => each.workspace === workspace)!;
+      const encodeEarlier = encodeBeast2For(DataflowStateWithForceTasksType);
+      await (await stored('running')).replace(encodeEarlier(running));
+      await (await stored('completed')).replace(encodeEarlier(completed));
+      await (await stored('crashed')).replace(new TextEncoder().encode('not a run'));
+      const currentBytes = new Uint8Array((await stored('current')).bytes);
+      await assert.rejects(storage.runStates(repo).read(repo, 'running', running.id), /written by e3 1\.0\.122/,
+        'before the upgrade, a run in the earlier form does not read');
+
+      const replaced: string[] = [];
+      const watched = new WeakSet<object>();
+      const runStates = storage.runStates.bind(storage);
+      storage.runStates = (of) => {
+        const store = runStates(of);
+        if (!watched.has(store)) {
+          watched.add(store);
+          const readStored = store.readStored.bind(store);
+          store.readStored = async (r) => (await readStored(r)).map((each) => ({
+            ...each,
+            replace: (bytes: Uint8Array) => {
+              replaced.push(each.workspace);
+              return each.replace(bytes);
+            },
+          }));
+        }
+        return store;
+      };
+      try {
+        const opened = await repositoryOpen(storage, repo);
+        assert.deepEqual(opened.upgrades, [...before.upgrades, { name: DATAFLOW_ALIGN_BARRIER, release: E3_RELEASE }]);
+        assert.deepEqual([...replaced].sort(), ['completed', 'running'], 'every run in the earlier form is rewritten, and no other');
+
+        const equal = equalFor(DataflowExecutionStateType);
+        const print = printFor(DataflowExecutionStateType);
+        for (const state of [running, completed]) {
+          const read = await runStates(repo).read(repo, state.workspace, state.id);
+          assert.ok(read !== null && equal(read, state), `the ${state.workspace} run reads as it was: ${read === null ? 'none' : print(read)}`);
+        }
+        assert.deepEqual(new Uint8Array((await stored('current')).bytes), currentBytes, 'a run in the current form is left as it is');
+        assert.deepEqual(new Uint8Array((await stored('crashed')).bytes), new TextEncoder().encode('not a run'), 'a run in neither form is left as it is');
+
+        // Idempotent on re-open
+        replaced.length = 0;
+        await storage.refs.repositoryWrite(repo, before);
+        await repositoryOpen(storage, repo);
+        assert.deepEqual(replaced, []);
+
+        // In parts, a workspace at a time in the order of their names
+        await (await stored('running')).replace(encodeEarlier(running));
+        await (await stored('completed')).replace(encodeEarlier(completed));
+        replaced.length = 0;
+        const stops: (string | null)[] = [];
+        let stopped: string | null = null;
+        do {
+          stopped = await dataflowAlignBarrier.apply(storage, repo, stopped, 0);
+          stops.push(stopped);
+        } while (stopped !== null && stops.length < 4);
+        assert.deepEqual(stops, ['completed', 'crashed', 'current', null]);
+        assert.deepEqual(replaced, ['completed', 'running']);
       } finally {
         storage.runStates = runStates;
       }
