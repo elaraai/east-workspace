@@ -52,7 +52,7 @@ import {
     labelWidth, marginsThatFit, plotLeast, tickPx,
 } from "./labels.js";
 import { chartMarking, markAttributes } from "./marking.js";
-import { AreaMark, BandAreaMark, BarsMark, LinePathMark, PointsMark, RefAreaMark, RefDotMark, RuleMark, SeriesMarks, TextMark } from "./marks.js";
+import { AreaMark, BandAreaMark, BarsMark, LinePathMark, PointsMark, RefAreaMark, RefDotMark, RuleMark, SeriesMarks, TextMark, textAnchorFor } from "./marks.js";
 import { measuredFrame } from "./measured.js";
 import { PieFrame } from "./pie-frame.js";
 import { domainReach, measureFormatter, tickFormatter, tooltipFormatter } from "./tick-format.js";
@@ -270,10 +270,13 @@ function Plot({ node, style, brush, onBrushEnd, brushKey, onMark, numberText, ma
                 const px = tickPx(s, getSomeorUndefined(axis.tickStyle));
                 return labels.reduce((widest, label) => Math.max(widest, labelWidth(label, px)), 0);
             };
+            // Auto-derived measure domain shared by tick-margin measurement and the rendered scale so
+            // all-negative ranges stay `[lo, 0]` instead of falling back to `[lo, 1]`.
+            const autoMeasureDomain = (lo: number, hi: number): [number, number] => [Math.min(0, lo), Math.max(0, hi) || (lo < 0 ? 0 : 1)];
             // The labels a measure axis draws: its own tick values, else the
             // scale's for its tick count — over the domain the plot will use.
             const measureLabels = (axis: Axis, domain: [number, number] | undefined, lo: number, hi: number): string[] => {
-                const scale = domain ? scaleLinear<number>({ domain, range: [0, 1] }) : scaleLinear<number>({ domain: [Math.min(0, lo), hi || 1], range: [0, 1], nice: true });
+                const scale = domain ? scaleLinear<number>({ domain, range: [0, 1] }) : scaleLinear<number>({ domain: autoMeasureDomain(lo, hi), range: [0, 1], nice: true });
                 const fmt = measureFormatter(numberText, getSomeorUndefined(axis.tickFormat), domainReach(scale), words.locale);
                 const own = getSomeorUndefined(axis.tickValues);
                 const ticks: unknown[] = own !== undefined ? [...own.value] : scale.ticks(Number(getSomeorUndefined(axis.numTicks) ?? 4));
@@ -291,14 +294,14 @@ function Plot({ node, style, brush, onBrushEnd, brushKey, onMark, numberText, ma
                 : measureLabels(axes.left, leftDomain, yMin, yMax);
             const rightLabels = !horizontal && hasY2 && axes.right !== undefined ? measureLabels(axes.right, rightDomain, y2Min, y2Max) : undefined;
             const bottomLabels = horizontal && axes.bottom !== undefined ? measureLabels(axes.bottom, bottomDomain, yMin, yMax) : undefined;
-            // A horizontal frame's labels at its bars' ends stand after the bars: the margin after the plot holds the widest.
-            const endLabels = horizontal ? f.children.flatMap(c => match(c, {
-                text: (label: ValueTypeOf<typeof T.Text>): ValueTypeOf<typeof T.Text>[] => {
-                    const anchor = getSomeorUndefined(label.anchor);
-                    const after = anchor === undefined || match(anchor, { start: () => true, middle: () => false, end: () => false });
-                    return after ? [label] : [];
-                },
+            // A horizontal frame's end labels: right-extending (`start`) labels reserve right margin;
+            // left-extending (`end`, including unanchored negative bar labels) inset the start of the
+            // horizontal measure scale inside the plot so they clear both the bar and the left category axis.
+            const horizontalTexts = horizontal ? f.children.flatMap(c => match(c, {
+                text: (label: ValueTypeOf<typeof T.Text>): ValueTypeOf<typeof T.Text>[] => [label],
             }, [])) : [];
+            const endLabels = horizontalTexts.filter(label => textAnchorFor(label, true) === "start");
+            const startLabels = horizontalTexts.filter(label => textAnchorFor(label, true) === "end");
             // What each side's labels need in a chrome — their glyphs and their room — beside the least the chart rules
             // keep there, which `marginsThatFit` weighs at the chart's width (#1692).
             const needsAt = (s: ChartStyle): { left: number; right: number } => {
@@ -340,7 +343,13 @@ function Plot({ node, style, brush, onBrushEnd, brushKey, onMark, numberText, ma
             const legendRaw: Array<{ key: string; color: string }> = [];
             if (legendOn) for (const c of f.children) collectLegend(c, legendRaw);
             const legend: Array<{ key: string; color: string }> = [];
-            { const seen = new Set<string>(); for (const e of legendRaw) { const id = `${e.key}\0${e.color}`; if (!seen.has(id)) { seen.add(id); legend.push(e); } } }
+            {
+                const seen = new Set<string>();
+                for (const e of legendRaw) {
+                    const id = JSON.stringify([e.key, style.color(e.color)]);
+                    if (!seen.has(id)) { seen.add(id); legend.push(e); }
+                }
+            }
             const showLegend = legendOn && legend.length > 0;
             // What the host marks, over the marks a click reaches: each series' point and each legend row (#1673).
             const marking = chartMarking(marked, [
@@ -385,9 +394,24 @@ function Plot({ node, style, brush, onBrushEnd, brushKey, onMark, numberText, ma
                 // override comes from the matching axis node (left normally,
                 // bottom when horizontal).
                 const mkMeasure = (dom: [number, number] | undefined, dMin: number, dMax: number, range: [number, number]): YScale =>
-                    dom ? scaleLinear<number>({ domain: dom, range }) : scaleLinear<number>({ domain: [Math.min(0, dMin), Math.max(0, dMax) || (dMin < 0 ? 0 : 1)], range, nice: true });
+                    dom ? scaleLinear<number>({ domain: dom, range }) : scaleLinear<number>({ domain: autoMeasureDomain(dMin, dMax), range, nice: true });
+                let startPad = 0;
+                if (horizontal && startLabels.length > 0 && innerW > 0) {
+                    const probe = mkMeasure(bottomDomain, yMin, yMax, [0, 1]);
+                    const [domLo, domHi] = probe.domain() as [number, number];
+                    const span = domHi - domLo;
+                    for (const label of startLabels) {
+                        const need = Math.ceil(labelWidth(label.text, getSomeorUndefined(label.fontSize) ?? tickPx(fit.chrome, undefined))) + MARK_LABEL_GAP + 2;
+                        const t = span > 0 ? Math.min(1, Math.max(0, (label.point.value - domLo) / span)) : 0;
+                        if (t < 1) {
+                            const required = Math.ceil((need - t * innerW) / (1 - t));
+                            if (required > startPad) startPad = required;
+                        }
+                    }
+                    startPad = Math.min(startPad, Math.floor(innerW / 3));
+                }
                 const y = horizontal
-                    ? mkMeasure(bottomDomain, yMin, yMax, [0, innerW])
+                    ? mkMeasure(bottomDomain, yMin, yMax, [startPad, innerW])
                     : mkMeasure(leftDomain, yMin, yMax, [innerH, 0]);
                 const y2 = !horizontal && hasY2 ? mkMeasure(rightDomain, y2Min, y2Max, [innerH, 0]) : undefined;
 
@@ -477,13 +501,18 @@ function Plot({ node, style, brush, onBrushEnd, brushKey, onMark, numberText, ma
                 };
                 // A click on the plot: the mark it falls on, which the host is told (CHT-8).
                 const measureOf = (side: "left" | "right"): YScale => (side === "right" && y2 !== undefined ? y2 : y);
+                const measureRange = (side: "left" | "right"): readonly [number, number] => {
+                    const [a, b] = measureOf(side).range() as [number, number];
+                    return [Math.min(a, b), Math.max(a, b)];
+                };
                 const geometry: PlotGeometry = {
                     keys: xDomain, centre: cxKey, bandWidth, horizontal, keyOf: xKeyOf,
                     measure: measureOf,
                     baseline: (side) => {
-                        const z = measureOf(side)(0);
-                        return horizontal ? Math.min(innerW, Math.max(0, z)) : Math.min(innerH, Math.max(0, z));
+                        const [lo, hi] = measureRange(side);
+                        return Math.min(hi, Math.max(lo, measureOf(side)(0)));
                     },
+                    range: measureRange,
                 };
                 const onPlotClick = (e: React.MouseEvent<SVGRectElement>) => {
                     if (onMark === undefined) return;

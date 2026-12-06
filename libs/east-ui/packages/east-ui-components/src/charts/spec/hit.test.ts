@@ -126,26 +126,71 @@ describe("markAt", () => {
         expect(markAt([], { ...vertical, keys: [] }, 50, 50)).toBeUndefined();
     });
 
-    test("unstacked bars with negative values hit between the per-side zero baseline and the bar end", () => {
-        // Plot 200 high spanning [-100, 100]: zero sits at y = 100; +50 is at y = 50, -60 is at y = 160.
+    test("unstacked bars with negative values hit between distinct per-side zero baselines and the bar end", () => {
+        // Plot 200 high: left spans [-100, 100] (zero at y = 100); right spans [-50, 150] (zero at y = 150).
+        const signed: PlotGeometry = {
+            ...vertical,
+            measure: (side) => (side === "right" ? (v) => 150 - v : (v) => 100 - v),
+            baseline: (side) => (side === "right" ? 150 : 100),
+            range: () => [0, 200],
+        };
+        const leftBars = layer("bar", [["delta", [["A", 50], ["B", -60]]]]);
+        // A's positive bar spans y = 50..100; misses below zero (y = 120).
+        expect(markAt([leftBars], signed, 50, 75)).toEqual({ key: "A", series: "delta" });
+        expect(markAt([leftBars], signed, 50, 120)).toEqual({ key: "A", series: undefined });
+        // B's negative bar spans y = 100..160; misses above zero (y = 80) and below end (y = 180).
+        expect(markAt([leftBars], signed, 150, 130)).toEqual({ key: "B", series: "delta" });
+        expect(markAt([leftBars], signed, 150, 80)).toEqual({ key: "B", series: undefined });
+        expect(markAt([leftBars], signed, 150, 180)).toEqual({ key: "B", series: undefined });
+        // Right-axis bar: -40 runs from right baseline y = 150 down to y = 190 (misses y = 120 which is above right zero).
+        const rightBars = layer("bar", [["rightDelta", [["A", -40]]]], { right: true });
+        expect(markAt([rightBars], signed, 50, 170)).toEqual({ key: "A", series: "rightDelta" });
+        expect(markAt([rightBars], signed, 50, 120)).toEqual({ key: "A", series: undefined });
+    });
+
+    test("horizontal negative bars and out-of-domain bars respect the clamped plot range", () => {
+        const horizSigned: PlotGeometry = {
+            ...vertical, horizontal: true,
+            measure: () => (v) => 100 + v,
+            baseline: 100,
+            range: () => [0, 200],
+        };
+        const bars = [layer("bar", [["delta", [["A", 50], ["B", -60]]]])];
+        expect(markAt(bars, horizSigned, 125, 50)).toEqual({ key: "A", series: "delta" });
+        expect(markAt(bars, horizSigned, 70, 50)).toEqual({ key: "A", series: undefined });
+        expect(markAt(bars, horizSigned, 70, 150)).toEqual({ key: "B", series: "delta" });
+        expect(markAt(bars, horizSigned, 120, 150)).toEqual({ key: "B", series: undefined });
+
+        // Explicit off-zero domain [100, 200]: zero maps to 400 (clamped to 200), out-of-domain v = 50 maps to 300 (clamped to 200 -> zero height).
+        const offZero: PlotGeometry = {
+            ...vertical,
+            measure: () => (v) => 200 - (v - 100) * 2,
+            baseline: 200,
+            range: () => [0, 200],
+        };
+        const clipped = [layer("bar", [["v", [["A", 50], ["B", 150]]]])];
+        expect(markAt(clipped, offZero, 50, 200)).toEqual({ key: "A", series: undefined });
+        expect(markAt(clipped, offZero, 150, 150)).toEqual({ key: "B", series: "v" });
+    });
+
+    test("diverging mixed-sign stacked bars hit each sign on its own side of zero and honour painter's order on boundaries", () => {
         const signed: PlotGeometry = {
             ...vertical,
             measure: () => (v) => 100 - v,
-            baseline: (side) => (side === "right" ? 100 : 100),
+            baseline: 100,
+            range: () => [0, 200],
         };
-        const bars = [layer("bar", [["delta", [["A", 50], ["B", -60]]]])];
-        // A's positive bar spans y = 50..100; misses below zero (y = 120).
-        expect(markAt(bars, signed, 50, 75)).toEqual({ key: "A", series: "delta" });
-        expect(markAt(bars, signed, 50, 120)).toEqual({ key: "A", series: undefined });
-        // B's negative bar spans y = 100..160; misses above zero (y = 80) and below end (y = 180).
-        expect(markAt(bars, signed, 150, 130)).toEqual({ key: "B", series: "delta" });
-        expect(markAt(bars, signed, 150, 80)).toEqual({ key: "B", series: undefined });
-        expect(markAt(bars, signed, 150, 180)).toEqual({ key: "B", series: undefined });
+        const stacked = [layer("bar", [["pos", [["A", 60]]], ["neg", [["A", -40]]]], { stack: true })];
+        expect(markAt(stacked, signed, 50, 70)).toEqual({ key: "A", series: "pos" });
+        expect(markAt(stacked, signed, 50, 120)).toEqual({ key: "A", series: "neg" });
+        // Boundary between stacked segments resolves to the later-painted series (SVG painter's order).
+        const adj = [layer("bar", [["low", [["A", 30]]], ["high", [["A", 50]]]], { stack: true })];
+        expect(markAt(adj, vertical, 50, 170)).toEqual({ key: "A", series: "high" });
     });
 });
 
 describe("stackBoundsOf", () => {
-    test("an unstacked layer's marks run from zero; a stacked one's on the series before it, and as shares when it stacks to 100%", () => {
+    test("an unstacked layer's marks run from zero; a stacked one's diverge by sign from zero, and normalize by absolute total when expanding to 100%", () => {
         const flat = layer("bar", [["a", [["A", 5]]]]);
         expect(stackBoundsOf(flat, keyOf)(0, "A", 5)).toEqual([0, 5]);
         const stacked = layer("bar", [["a", [["A", 1], ["B", 2]]], ["b", [["A", 3]]]], { stack: true });
@@ -154,5 +199,19 @@ describe("stackBoundsOf", () => {
         expect(stackBoundsOf(stacked, keyOf)(0, "B", 2)).toEqual([0, 2]);
         const expand = layer("bar", [["a", [["A", 1]]], ["b", [["A", 3]]]], { stack: true, expand: true });
         expect(stackBoundsOf(expand, keyOf)(1, "A", 3)).toEqual([0.25, 1]);
+
+        // Mixed-sign stacks diverge cleanly around zero instead of overlapping.
+        const mixed = layer("bar", [["p1", [["A", 100]]], ["n1", [["A", -80]]], ["p2", [["A", 40]]], ["n2", [["A", -20]]]], { stack: true });
+        const mb = stackBoundsOf(mixed, keyOf);
+        expect(mb(0, "A", 100)).toEqual([0, 100]);
+        expect(mb(1, "A", -80)).toEqual([0, -80]);
+        expect(mb(2, "A", 40)).toEqual([100, 140]);
+        expect(mb(3, "A", -20)).toEqual([-80, -100]);
+
+        // 100% expand with mixed signs normalizes by sum(|v|) = 100.
+        const mixedExpand = layer("bar", [["pos", [["A", 60]]], ["neg", [["A", -40]]]], { stack: true, expand: true });
+        const meb = stackBoundsOf(mixedExpand, keyOf);
+        expect(meb(0, "A", 60)).toEqual([0, 0.6]);
+        expect(meb(1, "A", -40)).toEqual([0, -0.4]);
     });
 });

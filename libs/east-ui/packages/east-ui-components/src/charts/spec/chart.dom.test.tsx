@@ -1082,4 +1082,113 @@ describe("Chart renderer — negative unstacked bars & duplicate series keys", (
             spy.mockRestore();
         }
     });
+
+    test("all-negative small values widen the left axis margin to fit their formatted tick labels", () => {
+        const node = variant("frame", {
+            height: 240, width: some(400), margin: none,
+            xScale: variant("band", null), yScale: variant("linear", null), yScale2: none,
+            tooltip: none, legend: none, slice: none,
+            children: [
+                barNode([series("Delta", "series.1", [pt("A", -0.0005), pt("B", -0.0001)])]),
+                axis("axisBottom"),
+                axis("axisLeft"),
+            ],
+        });
+        const { container } = ui(<EastVisxChart value={node as never} />);
+        const [left] = container.querySelector("svg")!.getAttribute("data-chart-plot")!.split(" ").map(Number);
+        // "-0.0005" is 7 glyphs wide at 11px mono (~49px) + 15px label room = 64px (> default 44px floor).
+        expect(left).toBeGreaterThan(55);
+    });
+
+    test("explicit off-zero domains clamp out-of-domain bars to zero size instead of drawing outside the plot", () => {
+        const nodePos = frame([
+            barNode([series("High", "series.1", [pt("Out", 50), pt("In", 150)])]),
+            axis("axisBottom"),
+            axis("axisLeft", [100, 200]),
+        ]);
+        const pos = ui(<EastVisxChart value={nodePos as never} />);
+        const { innerH } = plotBox(pos.container);
+        const [outBar, inBar] = barRects(pos.container);
+        expect(outBar!.height).toBe(0);
+        expect(inBar!.y).toBeCloseTo(innerH / 2, 3);
+        expect(inBar!.height).toBeCloseTo(innerH / 2, 3);
+
+        const nodeNeg = frame([
+            barNode([series("Low", "series.1", [pt("Out", -50), pt("In", -150)])]),
+            axis("axisBottom"),
+            axis("axisLeft", [-200, -100]),
+        ]);
+        const neg = ui(<EastVisxChart value={nodeNeg as never} />);
+        const negH = plotBox(neg.container).innerH;
+        const [negOut, negIn] = barRects(neg.container);
+        expect(negOut!.height).toBe(0);
+        expect(negIn!.y).toBeCloseTo(0, 3);
+        expect(negIn!.height).toBeCloseTo(negH / 2, 3);
+    });
+
+    test("mixed-sign stacked bars diverge above and below zero without overlapping, including 100% expand stacks", () => {
+        const stacked = (expand: boolean) => variant("series", {
+            data: [series("Pos", "series.1", [pt("A", 60)]), series("Neg", "series.2", [pt("A", -40)])],
+            mark: variant("bar", null), curve: none,
+            stackId: some("s"), stackOffset: expand ? some(variant("expand", null)) : none,
+            axis: none, strokeWidth: none, dashArray: none, dots: none, fillOpacity: none, radius: none, opacity: none, legend: none, tooltip: none,
+        });
+        const regular = ui(<EastVisxChart value={frame([stacked(false), axis("axisBottom"), axis("axisLeft")]) as never} />);
+        const [posR, negR] = barRects(regular.container);
+        // Positive bar sits strictly above negative bar (touching at zero, never overlapping).
+        expect(posR!.height).toBeGreaterThan(0);
+        expect(negR!.height).toBeGreaterThan(0);
+        expect(posR!.y + posR!.height).toBeCloseTo(negR!.y, 3);
+
+        const expanded = ui(<EastVisxChart value={frame([stacked(true), axis("axisBottom"), axis("axisLeft")]) as never} />);
+        const { innerH } = plotBox(expanded.container);
+        const [posE, negE] = barRects(expanded.container);
+        // Domain [-1, 1] puts zero at innerH / 2; +0.6 spans 30% of innerH above zero, -0.4 spans 20% below zero.
+        expect(posE!.y + posE!.height).toBeCloseTo(innerH / 2, 2);
+        expect(negE!.y).toBeCloseTo(innerH / 2, 2);
+        expect(posE!.height).toBeCloseTo(innerH * 0.3, 2);
+        expect(negE!.height).toBeCloseTo(innerH * 0.2, 2);
+    });
+
+    test("negative horizontal bar end labels anchor to the left of the bar tip and stay clear of the left category axis", () => {
+        const end = (x: string, value: number, text: string) => variant("text", { point: pt(x, value), text, anchor: none, fill: none, fontSize: some(10), fontWeight: none });
+        const node = hframe([
+            barNode([series("Delta", "series.1", [pt("Gain", 50), pt("Loss", -50)])]),
+            end("Gain", 50, "50k"),
+            end("Loss", -50, "-50k"),
+            axis("axisLeft"),
+            axis("axisBottom", [-50, 50]),
+        ]);
+        const { container } = ui(<EastVisxChart value={node as never} />);
+        const [gainBar, lossBar] = barRects(container);
+        const texts = [...container.querySelectorAll("svg > g > text")] as SVGTextElement[];
+        const gainText = texts.find((t) => t.textContent === "50k")!;
+        const lossText = texts.find((t) => t.textContent === "-50k")!;
+        expect(gainText.getAttribute("text-anchor")).toBe("start");
+        expect(Number(gainText.getAttribute("x"))).toBeCloseTo(gainBar!.x + gainBar!.width + 6, 3);
+        expect(lossText.getAttribute("text-anchor")).toBe("end");
+        // Sits 6px to the left of the negative bar's left edge, and inset inside the plot so it clears axisLeft (x <= 0).
+        expect(Number(lossText.getAttribute("x"))).toBeCloseTo(lossBar!.x - 6, 3);
+        expect(lossBar!.x).toBeGreaterThan(20);
+    });
+
+    test("legend deduplicates equivalent colour token spellings and bandArea with duplicate keys renders without React key warnings", () => {
+        const errors: string[] = [];
+        const spy = vi.spyOn(console, "error").mockImplementation((...args) => { errors.push(args.map(String).join(" ")); });
+        try {
+            const band = variant("bandArea", {
+                data: [
+                    { key: "Range", color: "series.1", points: [{ x: variant("category", "Jan"), low: 10, high: 20 }] },
+                    { key: "Range", color: "{colors.series.1}", points: [{ x: variant("category", "Jan"), low: 12, high: 18 }] },
+                ],
+                curve: none, fillOpacity: none, axis: none, legend: none,
+            });
+            const { container } = ui(<EastVisxChart value={frame([band, axis("axisBottom"), axis("axisLeft")], { legend: true }) as never} />);
+            expect(errors.filter((msg) => msg.includes("same key"))).toEqual([]);
+            const entries = [...container.querySelectorAll("[data-chart-legend-entry]")].map((e) => e.getAttribute("data-chart-legend-entry"));
+            expect(entries).toEqual(["Range"]);
+        } finally {
+            spy.mockRestore();
+        }
+    });
 });

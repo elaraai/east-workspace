@@ -86,19 +86,39 @@ export function walkY(node: Spec, side: "left" | "right", consider: (v: number) 
             const stacked = getSomeorUndefined(sm.stackId) !== undefined;
             const off = getSomeorUndefined(sm.stackOffset);
             const expand = off ? match(off, { none: () => false, expand: () => true }) : false;
-            if (stacked && expand) { consider(0); consider(1); return; }
+            if (stacked && expand) {
+                consider(0);
+                let hasPos = false;
+                let hasNeg = false;
+                for (const s of sm.data) for (const p of s.points) {
+                    if (!Number.isFinite(p.value)) continue;
+                    if (p.value > 0) hasPos = true;
+                    else if (p.value < 0) hasNeg = true;
+                }
+                if (hasPos || !hasNeg) consider(1);
+                if (hasNeg) consider(-1);
+                return;
+            }
             if (stacked) {
-                const totals = new Map<string, number>();
+                const posTotals = new Map<string, number>();
+                const negTotals = new Map<string, number>();
                 consider(0);
                 for (const s of sm.data) for (const p of s.points) {
+                    if (!Number.isFinite(p.value)) continue;
                     const k = xKeyOf(p.x);
-                    const next = (totals.get(k) ?? 0) + p.value;
-                    totals.set(k, next);
-                    consider(next);
+                    if (p.value < 0) {
+                        const next = (negTotals.get(k) ?? 0) + p.value;
+                        negTotals.set(k, next);
+                        consider(next);
+                    } else {
+                        const next = (posTotals.get(k) ?? 0) + p.value;
+                        posTotals.set(k, next);
+                        consider(next);
+                    }
                 }
                 return;
             }
-            for (const s of sm.data) for (const p of s.points) consider(p.value);
+            for (const s of sm.data) for (const p of s.points) if (Number.isFinite(p.value)) consider(p.value);
         },
         bandArea: b => { if (sideOf(b) === side) for (const s of b.data) for (const p of s.points) { consider(p.low); consider(p.high); } },
         area: v => { if (side === "left") for (const p of v.points) consider(p.value); },

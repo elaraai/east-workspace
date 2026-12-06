@@ -34,19 +34,33 @@ export type StackBounds = (index: number, key: string, value: number) => readonl
  * @returns The bounds of the series at an index, at an x's key, of its value there
  */
 export function stackBoundsOf(layer: SeriesLayer, keyOf: (x: XCoord) => string): StackBounds {
-    if (getSomeorUndefined(layer.stackId) === undefined) return (_index, _key, value) => [0, value];
+    if (getSomeorUndefined(layer.stackId) === undefined) return (_index, _key, value) => [0, Number.isFinite(value) ? value : 0];
     const expand = getSomeorUndefined(layer.stackOffset)?.type === "expand";
-    // Each series' value at each x, and each x's total.
-    const values = layer.data.map((s) => new Map(s.points.map((p) => [keyOf(p.x), p.value] as const)));
-    const totals = new Map<string, number>();
-    for (const byKey of values) for (const [key, value] of byKey) totals.set(key, (totals.get(key) ?? 0) + value);
-    return (index, key, value) => {
+    // Each series' value at each x, and each x's absolute total for 100% stacks.
+    // Positive values stack upward from 0 and negative values stack downward from 0 (diverging),
+    // so mixed-sign series never paint over and occlude each other.
+    const values = layer.data.map((s) => new Map(s.points.map((p) => [keyOf(p.x), Number.isFinite(p.value) ? p.value : 0] as const)));
+    const absTotals = new Map<string, number>();
+    if (expand) {
+        for (const byKey of values) {
+            for (const [key, value] of byKey) absTotals.set(key, (absTotals.get(key) ?? 0) + Math.abs(value));
+        }
+    }
+    return (index, key, raw) => {
+        const value = Number.isFinite(raw) ? raw : 0;
+        const neg = value < 0;
         let base = 0;
-        for (let j = 0; j < index; j++) base += values[j]!.get(key) ?? 0;
+        for (let j = 0; j < index; j++) {
+            const v = values[j]!.get(key) ?? 0;
+            if (neg ? v < 0 : v >= 0) base += v;
+        }
         let lo = base;
         let hi = base + value;
-        const total = totals.get(key) ?? 0;
-        if (expand && total > 0) { lo /= total; hi /= total; }
+        if (expand) {
+            const total = absTotals.get(key) ?? 0;
+            if (total > 0) { lo /= total; hi /= total; }
+            else { lo = 0; hi = 0; }
+        }
         return [lo, hi];
     };
 }
