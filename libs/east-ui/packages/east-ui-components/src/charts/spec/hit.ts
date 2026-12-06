@@ -40,8 +40,8 @@ export interface PlotGeometry {
     readonly horizontal: boolean;
     /** A value's position along the measure axis, on a layer's side. */
     readonly measure: (side: "left" | "right") => (value: number) => number;
-    /** Where an unstacked bar starts along the measure axis: the plot's bottom, or its left edge when horizontal. */
-    readonly baseline: number;
+    /** Where an unstacked bar starts along the measure axis (per side when the left and right axes differ): the clamped zero baseline. */
+    readonly baseline: number | ((side: "left" | "right") => number);
     /** An x coordinate's key, as the plot keys its domain. */
     readonly keyOf: (x: XCoord) => string;
 }
@@ -93,7 +93,8 @@ function layerHit(layer: SeriesLayer, key: string, along: number, across: number
             const series = layer.data[index];
             const point = series === undefined ? undefined : pointAt(series);
             if (series === undefined || point === undefined) return undefined;
-            return between(across, g.baseline, at(point.value)) ? series.key : undefined;
+            const base = typeof g.baseline === "function" ? g.baseline(sideOf(layer)) : g.baseline;
+            return between(across, base, at(point.value)) ? series.key : undefined;
         }
         case "area": {
             if (stacked) return segmentsAt(layer, key, g).find((seg) => between(across, at(seg.lo), at(seg.hi)))?.series;

@@ -89,8 +89,13 @@ export function walkY(node: Spec, side: "left" | "right", consider: (v: number) 
             if (stacked && expand) { consider(0); consider(1); return; }
             if (stacked) {
                 const totals = new Map<string, number>();
-                for (const s of sm.data) for (const p of s.points) { const k = xKeyOf(p.x); totals.set(k, (totals.get(k) ?? 0) + p.value); }
-                consider(0); for (const t of totals.values()) consider(t);
+                consider(0);
+                for (const s of sm.data) for (const p of s.points) {
+                    const k = xKeyOf(p.x);
+                    const next = (totals.get(k) ?? 0) + p.value;
+                    totals.set(k, next);
+                    consider(next);
+                }
                 return;
             }
             for (const s of sm.data) for (const p of s.points) consider(p.value);

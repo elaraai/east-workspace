@@ -125,6 +125,23 @@ describe("markAt", () => {
     test("a plot with no x falls on nothing", () => {
         expect(markAt([], { ...vertical, keys: [] }, 50, 50)).toBeUndefined();
     });
+
+    test("unstacked bars with negative values hit between the per-side zero baseline and the bar end", () => {
+        // Plot 200 high spanning [-100, 100]: zero sits at y = 100; +50 is at y = 50, -60 is at y = 160.
+        const signed: PlotGeometry = {
+            ...vertical,
+            measure: () => (v) => 100 - v,
+            baseline: (side) => (side === "right" ? 100 : 100),
+        };
+        const bars = [layer("bar", [["delta", [["A", 50], ["B", -60]]]])];
+        // A's positive bar spans y = 50..100; misses below zero (y = 120).
+        expect(markAt(bars, signed, 50, 75)).toEqual({ key: "A", series: "delta" });
+        expect(markAt(bars, signed, 50, 120)).toEqual({ key: "A", series: undefined });
+        // B's negative bar spans y = 100..160; misses above zero (y = 80) and below end (y = 180).
+        expect(markAt(bars, signed, 150, 130)).toEqual({ key: "B", series: "delta" });
+        expect(markAt(bars, signed, 150, 80)).toEqual({ key: "B", series: undefined });
+        expect(markAt(bars, signed, 150, 180)).toEqual({ key: "B", series: undefined });
+    });
 });
 
 describe("stackBoundsOf", () => {

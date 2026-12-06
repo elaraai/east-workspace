@@ -968,3 +968,118 @@ describe("Chart renderer — a band reads against its own axis, and keeps out of
         expect(container.querySelectorAll("path.visx-area").length).toBe(2);
     });
 });
+
+describe("Chart renderer — negative unstacked bars & duplicate series keys", () => {
+    const plotBox = (container: HTMLElement) => {
+        const [, , w, h] = container.querySelector("svg")!.getAttribute("data-chart-plot")!.split(" ").map(Number);
+        return { innerW: w!, innerH: h! };
+    };
+    const barRects = (container: HTMLElement) => [...container.querySelectorAll("rect.visx-bar")].map((b) => ({
+        x: Number(b.getAttribute("x")),
+        y: Number(b.getAttribute("y")),
+        width: Number(b.getAttribute("width")),
+        height: Number(b.getAttribute("height")),
+    }));
+    const axis = (side: "axisBottom" | "axisLeft", domain?: [number, number]) =>
+        variant(side, {
+            label: none, numTicks: none, tickValues: none, hideTicks: none, hideLine: none,
+            domain: domain === undefined ? none : some(variant("number", { min: domain[0], max: domain[1] })),
+            tickFormat: none, tickStyle: none, titleStyle: none, titleGap: none,
+        });
+
+    test("unstacked vertical bars anchor positive and negative values to the zero baseline", () => {
+        const node = frame([
+            barNode([series("Delta", "series.1", [pt("A", 50), pt("B", -50)])]),
+            axis("axisBottom"),
+            axis("axisLeft", [-50, 50]),
+        ]);
+        const { container } = ui(<EastVisxChart value={node as never} />);
+        const { innerH } = plotBox(container);
+        const zeroY = innerH / 2;
+        const [pos, neg] = barRects(container);
+        // Positive bar runs from top (0) down to zeroY; negative bar runs from zeroY down to innerH.
+        expect(pos!.y).toBeCloseTo(0, 3);
+        expect(pos!.height).toBeCloseTo(zeroY, 3);
+        expect(neg!.y).toBeCloseTo(zeroY, 3);
+        expect(neg!.height).toBeCloseTo(zeroY, 3);
+    });
+
+    test("all-negative unstacked vertical bars include zero in their auto-derived domain so every bar draws downward from zero", () => {
+        const node = frame([
+            barNode([series("Loss", "series.1", [pt("A", -40), pt("B", -10)])]),
+            axis("axisBottom"),
+            axis("axisLeft"),
+        ]);
+        const { container } = ui(<EastVisxChart value={node as never} />);
+        const [a, b] = barRects(container);
+        // Both bars hang down from y = 0, with -40 four times taller than -10.
+        expect(a!.y).toBeCloseTo(0, 3);
+        expect(b!.y).toBeCloseTo(0, 3);
+        expect(a!.height).toBeCloseTo(b!.height * 4, 2);
+        expect(b!.height).toBeGreaterThan(0);
+    });
+
+    test("unstacked horizontal bars anchor positive and negative values to the zero baseline", () => {
+        const node = hframe([
+            barNode([series("Delta", "series.1", [pt("A", 50), pt("B", -50)])]),
+            axis("axisBottom", [-50, 50]),
+            axis("axisLeft"),
+        ]);
+        const { container } = ui(<EastVisxChart value={node as never} />);
+        const { innerW } = plotBox(container);
+        const zeroX = innerW / 2;
+        const [pos, neg] = barRects(container);
+        // Positive bar runs right from zeroX to innerW; negative bar runs left from zeroX to 0.
+        expect(pos!.x).toBeCloseTo(zeroX, 3);
+        expect(pos!.width).toBeCloseTo(zeroX, 3);
+        expect(neg!.x).toBeCloseTo(0, 3);
+        expect(neg!.width).toBeCloseTo(zeroX, 3);
+    });
+
+    test("primitive BarsMark anchors negative values to zero on both vertical and horizontal frames", () => {
+        const rawBars = variant("bars", { points: [pt("A", 50), pt("B", -50)], fill: "series.1", fillOpacity: none });
+        const vNode = frame([rawBars, axis("axisBottom"), axis("axisLeft", [-50, 50])]);
+        const v = ui(<EastVisxChart value={vNode as never} />);
+        const vZero = plotBox(v.container).innerH / 2;
+        const [vPos, vNeg] = barRects(v.container);
+        expect(vPos!.y).toBeCloseTo(0, 3);
+        expect(vPos!.height).toBeCloseTo(vZero, 3);
+        expect(vNeg!.y).toBeCloseTo(vZero, 3);
+        expect(vNeg!.height).toBeCloseTo(vZero, 3);
+
+        const hNode = hframe([rawBars, axis("axisBottom", [-50, 50]), axis("axisLeft")]);
+        const h = ui(<EastVisxChart value={hNode as never} />);
+        const hZero = plotBox(h.container).innerW / 2;
+        const [hPos, hNeg] = barRects(h.container);
+        expect(hPos!.x).toBeCloseTo(hZero, 3);
+        expect(hPos!.width).toBeCloseTo(hZero, 3);
+        expect(hNeg!.x).toBeCloseTo(0, 3);
+        expect(hNeg!.width).toBeCloseTo(hZero, 3);
+    });
+
+    test("two series sharing a label with distinct colours render without React key warnings and keep both legend entries; identical (key, colour) across layers still deduplicates", () => {
+        const errors: string[] = [];
+        const spy = vi.spyOn(console, "error").mockImplementation((...args) => { errors.push(args.map(String).join(" ")); });
+        try {
+            const node = frame([
+                barNode([
+                    series("Revenue", "series.1", [pt("Jan", 10), pt("Feb", 20)]),
+                    series("Revenue", "series.2", [pt("Jan", 15), pt("Feb", 25)]),
+                ]),
+                lineNode([
+                    series("Revenue", "series.1", [pt("Jan", 10), pt("Feb", 20)]),
+                ]),
+                axis("axisBottom"),
+                axis("axisLeft"),
+            ], { legend: true });
+            const { container } = ui(<EastVisxChart value={node as never} />);
+            expect(errors.filter((msg) => msg.includes("same key"))).toEqual([]);
+            expect(barRects(container)).toHaveLength(4);
+            const entries = [...container.querySelectorAll("[data-chart-legend-entry]")].map((e) => e.getAttribute("data-chart-legend-entry"));
+            // series.1 (deduplicated across bar + line) and series.2 (distinct colour) both appear.
+            expect(entries).toEqual(["Revenue", "Revenue"]);
+        } finally {
+            spy.mockRestore();
+        }
+    });
+});

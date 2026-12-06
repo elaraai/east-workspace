@@ -340,7 +340,7 @@ function Plot({ node, style, brush, onBrushEnd, brushKey, onMark, numberText, ma
             const legendRaw: Array<{ key: string; color: string }> = [];
             if (legendOn) for (const c of f.children) collectLegend(c, legendRaw);
             const legend: Array<{ key: string; color: string }> = [];
-            { const seen = new Set<string>(); for (const e of legendRaw) if (!seen.has(e.key)) { seen.add(e.key); legend.push(e); } }
+            { const seen = new Set<string>(); for (const e of legendRaw) { const id = `${e.key}\0${e.color}`; if (!seen.has(id)) { seen.add(id); legend.push(e); } } }
             const showLegend = legendOn && legend.length > 0;
             // What the host marks, over the marks a click reaches: each series' point and each legend row (#1673).
             const marking = chartMarking(marked, [
@@ -385,7 +385,7 @@ function Plot({ node, style, brush, onBrushEnd, brushKey, onMark, numberText, ma
                 // override comes from the matching axis node (left normally,
                 // bottom when horizontal).
                 const mkMeasure = (dom: [number, number] | undefined, dMin: number, dMax: number, range: [number, number]): YScale =>
-                    dom ? scaleLinear<number>({ domain: dom, range }) : scaleLinear<number>({ domain: [Math.min(0, dMin), dMax || 1], range, nice: true });
+                    dom ? scaleLinear<number>({ domain: dom, range }) : scaleLinear<number>({ domain: [Math.min(0, dMin), Math.max(0, dMax) || (dMin < 0 ? 0 : 1)], range, nice: true });
                 const y = horizontal
                     ? mkMeasure(bottomDomain, yMin, yMax, [0, innerW])
                     : mkMeasure(leftDomain, yMin, yMax, [innerH, 0]);
@@ -476,10 +476,14 @@ function Plot({ node, style, brush, onBrushEnd, brushKey, onMark, numberText, ma
                     });
                 };
                 // A click on the plot: the mark it falls on, which the host is told (CHT-8).
+                const measureOf = (side: "left" | "right"): YScale => (side === "right" && y2 !== undefined ? y2 : y);
                 const geometry: PlotGeometry = {
                     keys: xDomain, centre: cxKey, bandWidth, horizontal, keyOf: xKeyOf,
-                    measure: side => (side === "right" && y2 !== undefined ? y2 : y),
-                    baseline: horizontal ? 0 : innerH,
+                    measure: measureOf,
+                    baseline: (side) => {
+                        const z = measureOf(side)(0);
+                        return horizontal ? Math.min(innerW, Math.max(0, z)) : Math.min(innerH, Math.max(0, z));
+                    },
                 };
                 const onPlotClick = (e: React.MouseEvent<SVGRectElement>) => {
                     if (onMark === undefined) return;
