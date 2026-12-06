@@ -4,72 +4,33 @@
  */
 
 /**
- * Layer 2 formal verification: Deterministic Simulation Testing (DST) harness.
- *
- * Provides:
- * - {@link InProcessUnitRunner}: a portable `TaskRunner` that executes real
- *   East units (tasks, split tasks, merges, mutations, index builds, intakes)
- *   in-process through `@elaraai/east`'s `executeUnit` and `InMemoryUnitIO`,
- *   without spawning subprocesses or touching the host filesystem.
- * - {@link SimulatedClock}: deterministic monotonic clock for retention-window
- *   GC and timeout testing.
- * - {@link FaultInjectingStorage} and {@link FaultInjectingStateStore}: seeded
- *   fault-injection wrappers (`randomStream(seed)`) supporting transient I/O
- *   errors, ambiguous-write faults (commit succeeds on storage, then throws
- *   timeout to caller), deterministic async interleaving hooks, and hard cloud
- *   payload assertions (400 KiB DynamoDB item limit, 256 KiB Step Functions
- *   state limit).
- * - {@link SimulatedCluster}: multi-instance API mode, Step Functions Amnesia
- *   mode (wiping all in-process orchestrator state and reloading fresh from
- *   storage between every step), concurrent GC sweeps, and full referential
- *   integrity verification.
+ * Layer 2 formal verification: Deterministic Simulation Testing (DST) cluster
+ * combining {@link FaultInjectingStorage}, {@link SimulatedClock},
+ * {@link InProcessUnitRunner}, Multi-Instance API Mode, Step Functions Amnesia
+ * Mode, concurrent retention-window GC, and {@link assertReferentialIntegrity}.
  *
  * @packageDocumentation
  */
 
 import {
-  EastTypeValueType,
-  InMemoryUnitIO,
-  IntegerType,
+  decodeBeast2For,
   encodeBeast2For,
-  encodeBeast2SegmentsFor,
-  equalFor,
-  executeUnit,
-  readBeast2Manifest,
-  spliceBeast2,
-  type Unit,
+  some,
+  variant,
 } from '@elaraai/east';
 import { randomStream, type PlatformFunction } from '@elaraai/east/internal';
 import {
   DataflowExecutionStateType,
-  DataflowRunType,
-  DatasetRefType,
-  ExecutionStatusType,
-  FunctionCallJobType,
-  decodeCollectionManifest,
-  decodePackageObject,
-  decodeRecordObject,
-  manifestByteSize,
+  WorkspaceRecordType,
+  decodeTaskObject,
   type DataflowRun,
-  type DatasetRef,
-  type ExecutionOwner,
-  type ExecutionStatus,
-  type FunctionCallJob,
-  type TaskObject,
+  type TaskExecutionRecord,
 } from '@elaraai/e3-types';
-import { OBJECT_CONCURRENCY, eachAtMost } from '../concurrency.js';
-import { openDatasetObject, readRecordStateObject } from '../dataset-open.js';
 import { LocalOrchestrator } from '../dataflow/orchestrator/LocalOrchestrator.js';
-import type {
-  ExecutionStateStore,
-  ExecutionStatusDetails,
-  StateWriteOutcome,
-  StoredRunState,
-  TaskStatusDetails,
-} from '../dataflow/state-store/interfaces.js';
 import { stateWithoutEvents } from '../dataflow/state-store/events.js';
 import {
   stepApplyTreeUpdate,
+  stepCancel,
   stepCheckVersionConsistency,
   stepDetectInputChanges,
   stepFinalize,
@@ -80,7 +41,10 @@ import {
   stepPrepareTask,
   stepTaskCompleted,
   stepTaskFailed,
+  stepTaskMergeCompleted,
+  stepTaskMergeStarted,
   stepTaskResultStale,
+  stepTaskSplit,
   stepTaskStarted,
   stepTasksSkipped,
   stepTasksWaiting,
@@ -88,890 +52,45 @@ import {
 } from '../dataflow/steps.js';
 import type {
   DataflowExecutionState,
-  ExecutionEvent,
-  ExecutionStateSummary,
   FinalizeResult,
   Mutable,
   TaskState,
-  TaskStatus,
 } from '../dataflow/types.js';
-import { deliveryPiece } from '../delivery-intake.js';
-import { DeliveryRefusedError } from '../errors.js';
-import { ExecutionAttempt, readTaskObject, toTaskResult } from '../execution/attempt.js';
-import { probeExecutionCache, type ExecutionIds, type ExecutionResult } from '../execution/cache.js';
-import { executeSplitTask, isSplitTask } from '../execution/engine.js';
-import type {
-  DetachedResult,
-  DetachedRunOptions,
-  DetachedSpec,
-  ExecutionLiveness,
-  IntakeOptions,
-  IntakeResult,
-  IntakeSpec,
-  MergeParts,
-  RunningExecution,
-  SplitUnit,
-  TaskExecuteOptions,
-  TaskResult,
-  TaskRunner,
-} from '../execution/interfaces.js';
-import {
-  INTAKE_OUTPUT_FILE,
-  INTAKE_TYPE_FILE,
-  UNIT_OUTPUT_DIR,
-  callUnitOf,
-  emitsRuns,
-  emittedCollectionType,
-  intakeUnitOf,
-  mergeUnitOf,
-  outputMergeUnitOf,
-  outputRunsOf,
-  runUnitOf,
-  unitOutputOf,
-  type UnitForm,
-} from '../execution/unit-forms.js';
+import { SplitTask, isSplitTask, type ThrownUnit } from '../execution/engine.js';
+import { toTaskResult } from '../execution/attempt.js';
+import type { ExecutionResult } from '../execution/cache.js';
+import type { TaskResult } from '../execution/interfaces.js';
 import { inputsHash } from '../executions.js';
-import { collectAllRoots, gcObjectReaders, markReachable, repoGc, type GcOptions, type GcResult } from '../gc.js';
-import { storeCollection, storeDatasetBytes } from '../store-collection.js';
+import { repoGc, repoGcStep, type GcOptions, type GcResult, type GcStep, type GcStepOptions } from '../gc.js';
+import { TASKS_LOCK } from '../running-work.js';
 import { InMemoryStorage } from '../storage/in-memory/InMemoryStorage.js';
-import type {
-  DatasetRefStore,
-  FunctionCallStore,
-  LockService,
-  LogStore,
-  ObjectStore,
-  RefStore,
-  RepoStore,
-  StorageBackend,
-} from '../storage/interfaces.js';
-import { uuidv7 } from '../uuid.js';
-import { workspaceGetPackage } from '../workspaces.js';
+import type { LockHandle, StorageBackend } from '../storage/interfaces.js';
+import {
+  AmbiguousWriteError,
+  CloudPayloadLimitError,
+  FaultInjectingStorage,
+  InProcessUnitRunner,
+  MAX_SFN_STATE_BYTES,
+  SimulatedClock,
+  SimulatedTransientError,
+  sfnEnvelopeBytes,
+  type FaultPolicy,
+} from './sim-runner.js';
 
-/** Hard DynamoDB single-item size ceiling enforced in cloud simulation (400 KiB). */
-export const MAX_DYNAMODB_ITEM_BYTES = 400 * 1024;
+export * from './sim-runner.js';
 
-/** Hard AWS Step Functions state payload ceiling enforced in amnesia simulation (256 KiB). */
-export const MAX_SFN_STATE_BYTES = 256 * 1024;
-
-const encodeDatasetRef = encodeBeast2For(DatasetRefType);
-const encodeExecutionStatus = encodeBeast2For(ExecutionStatusType);
-const encodeDataflowRun = encodeBeast2For(DataflowRunType);
 const encodeExecutionState = encodeBeast2For(DataflowExecutionStateType);
-const encodeFunctionCallJob = encodeBeast2For(FunctionCallJobType);
-const sameInteger = equalFor(IntegerType);
-
-/** Error thrown when a simulated write exceeds a cloud service payload limit. */
-export class CloudPayloadLimitError extends Error {
-  /** Service limit violated (`'dynamodb'` or `'sfn'`). */
-  readonly service: 'dynamodb' | 'sfn';
-  /** Encoded byte length that exceeded the ceiling. */
-  readonly bytes: number;
-  /** Maximum permitted bytes. */
-  readonly limit: number;
-  /** Human-readable item description. */
-  readonly item: string;
-
-  constructor(service: 'dynamodb' | 'sfn', item: string, bytes: number, limit: number) {
-    super(`Cloud payload limit exceeded (${service}): ${item} is ${bytes} bytes (limit ${limit})`);
-    this.name = 'CloudPayloadLimitError';
-    this.service = service;
-    this.bytes = bytes;
-    this.limit = limit;
-    this.item = item;
-  }
-}
-
-/** Error thrown when an injected ambiguous write committed on storage before timing out to the caller. */
-export class AmbiguousWriteError extends Error {
-  /** Store operation whose write landed before the simulated timeout. */
-  readonly operation: string;
-
-  constructor(operation: string) {
-    super(`Simulated ambiguous write timeout after durable commit on ${operation}`);
-    this.name = 'AmbiguousWriteError';
-    this.operation = operation;
-  }
-}
-
-/** Error thrown for an injected transient backend failure (write did not land). */
-export class SimulatedTransientError extends Error {
-  /** Store operation that failed transiently. */
-  readonly operation: string;
-
-  constructor(operation: string) {
-    super(`Simulated transient storage failure on ${operation}`);
-    this.name = 'SimulatedTransientError';
-    this.operation = operation;
-  }
-}
-
-/** Error thrown when {@link assertReferentialIntegrity} finds dangling or corrupt references. */
-export class ReferentialIntegrityError extends Error {
-  /** Every missing or corrupt edge observed. */
-  readonly findings: readonly string[];
-
-  constructor(findings: readonly string[]) {
-    super(`Referential integrity violation (${findings.length} finding(s)):\n  - ${findings.join('\n  - ')}`);
-    this.name = 'ReferentialIntegrityError';
-    this.findings = findings;
-  }
-}
-
-/** Controllable monotonic logical clock for deterministic simulation tests. */
-export class SimulatedClock {
-  private currentMs: number;
-
-  /**
-   * @param initialMs - Starting epoch milliseconds (defaults to `1_767_225_600_000`, 2026-01-01T00:00:00Z)
-   */
-  constructor(initialMs: number = 1_767_225_600_000) {
-    this.currentMs = initialMs;
-  }
-
-  /** Returns the current simulated epoch milliseconds. */
-  now(): number {
-    return this.currentMs;
-  }
-
-  /** Returns the current simulated instant as a Date. */
-  date(): Date {
-    return new Date(this.currentMs);
-  }
-
-  /** Advances the clock forward by `deltaMs` (must be >= 0). */
-  advance(deltaMs: number): number {
-    if (deltaMs < 0) throw new RangeError(`SimulatedClock.advance requires deltaMs >= 0, got ${deltaMs}`);
-    this.currentMs += deltaMs;
-    return this.currentMs;
-  }
-}
-
-/** Fault injection knobs for {@link FaultInjectingStorage}. */
-export interface FaultPolicy {
-  /** Seed for deterministic fault selection via `@elaraai/east/internal`'s `randomStream`. */
-  readonly seed?: number;
-  /** Probability [0, 1] of throwing {@link SimulatedTransientError} BEFORE an object read/write. */
-  readonly transientObjectErrorRate?: number;
-  /** Probability [0, 1] of throwing {@link SimulatedTransientError} BEFORE a dataset ref write. */
-  readonly transientRefErrorRate?: number;
-  /**
-   * Probability [0, 1] of committing `datasets.writeIf` durably and THEN throwing
-   * {@link AmbiguousWriteError} (simulating gateway/network timeout after commit).
-   */
-  readonly ambiguousDatasetWriteRate?: number;
-  /**
-   * Probability [0, 1] of committing `ExecutionStateStore.update` durably and THEN
-   * throwing {@link AmbiguousWriteError}.
-   */
-  readonly ambiguousStateWriteRate?: number;
-  /** Enforce DynamoDB 400 KiB item size cap on every metadata/ref/state write (default `true`). */
-  readonly enforceDynamoDbLimit?: boolean;
-  /** Override DynamoDB item limit in bytes (default {@link MAX_DYNAMODB_ITEM_BYTES}). */
-  readonly dynamoDbLimitBytes?: number;
-  /** Optional deterministic interleaving hook called before `datasets.writeIf`. */
-  readonly beforeDatasetWriteIf?: (repo: string, ws: string, path: string, expectedRevision: string | null) => Promise<void> | void;
-  /** Optional deterministic interleaving hook called after `datasets.writeIf` commits. */
-  readonly afterDatasetWriteIf?: (repo: string, ws: string, path: string) => Promise<void> | void;
-  /** Optional deterministic interleaving hook called before `objects.write` / `writeMany`. */
-  readonly beforeObjectWrite?: (repo: string, count: number) => Promise<void> | void;
-  /** Optional deterministic interleaving hook called before `ExecutionStateStore.update`. */
-  readonly beforeStateUpdate?: (state: DataflowExecutionState) => Promise<void> | void;
-}
-
-/** Counters and payload high-water marks recorded by {@link FaultInjectingStorage}. */
-export interface StorageFaultMetrics {
-  objectReads: number;
-  objectWrites: number;
-  datasetReads: number;
-  datasetWrites: number;
-  datasetWriteIfs: number;
-  stateUpdates: number;
-  injectedTransientErrors: number;
-  injectedAmbiguousWrites: number;
-  maxDynamoDbItemBytes: number;
-}
-
-/**
- * ExecutionStateStore wrapper adding deterministic fault injection and
- * DynamoDB 400 KiB item-size assertions.
- */
-export class FaultInjectingStateStore implements ExecutionStateStore {
-  constructor(
-    private readonly inner: ExecutionStateStore,
-    private readonly nextRand: () => number,
-    private readonly getPolicy: () => FaultPolicy,
-    private readonly metrics: StorageFaultMetrics,
-    private readonly checkDynamoBytes: (item: string, bytes: number) => void,
-  ) {}
-
-  async create(state: DataflowExecutionState): Promise<void> {
-    const encoded = encodeExecutionState(stateWithoutEvents(state));
-    this.checkDynamoBytes(`run-state:${state.workspace}/${state.id}`, encoded.byteLength);
-    await this.inner.create(state);
-  }
-
-  read(repo: string, workspace: string, id: string): Promise<DataflowExecutionState | null> {
-    return this.inner.read(repo, workspace, id);
-  }
-
-  readLatest(repo: string, workspace: string): Promise<DataflowExecutionState | null> {
-    return this.inner.readLatest(repo, workspace);
-  }
-
-  readLatestSummary(repo: string, workspace: string): Promise<ExecutionStateSummary | null> {
-    return this.inner.readLatestSummary(repo, workspace);
-  }
-
-  async update(state: DataflowExecutionState): Promise<StateWriteOutcome> {
-    this.metrics.stateUpdates++;
-    const policy = this.getPolicy();
-    const encoded = encodeExecutionState(stateWithoutEvents(state));
-    this.checkDynamoBytes(`run-state:${state.workspace}/${state.id}`, encoded.byteLength);
-    if (policy.beforeStateUpdate !== undefined) {
-      await policy.beforeStateUpdate(state);
-    }
-    const outcome = await this.inner.update(state);
-    if (outcome === 'applied' && (policy.ambiguousStateWriteRate ?? 0) > 0 && this.nextRand() < policy.ambiguousStateWriteRate!) {
-      this.metrics.injectedAmbiguousWrites++;
-      throw new AmbiguousWriteError(`runStates.update(${state.workspace}/${state.id})`);
-    }
-    return outcome;
-  }
-
-  updateTaskStatus(
-    repo: string,
-    workspace: string,
-    executionId: string,
-    task: string,
-    status: TaskStatus,
-    details?: TaskStatusDetails,
-  ): Promise<StateWriteOutcome> {
-    return this.inner.updateTaskStatus(repo, workspace, executionId, task, status, details);
-  }
-
-  updateStatus(
-    repo: string,
-    workspace: string,
-    executionId: string,
-    status: 'running' | 'completed' | 'failed' | 'cancelled',
-    details?: ExecutionStatusDetails,
-  ): Promise<StateWriteOutcome> {
-    return this.inner.updateStatus(repo, workspace, executionId, status, details);
-  }
-
-  recordEvent(repo: string, workspace: string, executionId: string, event: ExecutionEvent): Promise<StateWriteOutcome> {
-    return this.inner.recordEvent(repo, workspace, executionId, event);
-  }
-
-  getEventsSince(
-    repo: string,
-    workspace: string,
-    executionId: string,
-    sinceSeq: number,
-    limit?: number,
-    lastSeq?: number,
-  ): Promise<ExecutionEvent[]> {
-    return this.inner.getEventsSince(repo, workspace, executionId, sinceSeq, limit, lastSeq);
-  }
-
-  delete(repo: string, workspace: string, executionId: string): Promise<void> {
-    return this.inner.delete(repo, workspace, executionId);
-  }
-
-  readStored(repo: string): Promise<StoredRunState[]> {
-    return this.inner.readStored(repo);
-  }
-}
-
-/**
- * StorageBackend decorator providing seeded fault injection, ambiguous-write
- * timeout simulation, interleaving hooks, and hard DynamoDB 400 KiB payload
- * ceiling checks while delegating to any inner {@link StorageBackend}.
- */
-export class FaultInjectingStorage implements StorageBackend {
-  readonly upgrades: StorageBackend['upgrades'];
-  readonly objects: ObjectStore;
-  readonly refs: RefStore;
-  readonly locks: LockService;
-  readonly logs: LogStore;
-  readonly repos: RepoStore;
-  readonly datasets: DatasetRefStore;
-  readonly calls: FunctionCallStore;
-  readonly metrics: StorageFaultMetrics;
-
-  private readonly inner: StorageBackend;
-  private readonly nextRand: () => number;
-  private policy: FaultPolicy;
-  private readonly stateStores = new Map<string, FaultInjectingStateStore>();
-
-  /**
-   * @param inner - Underlying storage backend (e.g. `InMemoryStorage` or `LocalStorage`)
-   * @param policy - Seeded fault-injection & payload-limit configuration
-   */
-  constructor(inner: StorageBackend, policy: FaultPolicy = {}) {
-    this.inner = inner;
-    this.policy = policy;
-    this.nextRand = randomStream(policy.seed ?? 0x51a7_d571);
-    this.upgrades = inner.upgrades;
-    this.locks = inner.locks;
-    this.logs = inner.logs;
-    this.repos = inner.repos;
-    this.metrics = {
-      objectReads: 0,
-      objectWrites: 0,
-      datasetReads: 0,
-      datasetWrites: 0,
-      datasetWriteIfs: 0,
-      stateUpdates: 0,
-      injectedTransientErrors: 0,
-      injectedAmbiguousWrites: 0,
-      maxDynamoDbItemBytes: 0,
-    };
-
-    const checkDynamoBytes = (item: string, bytes: number): void => {
-      if (bytes > this.metrics.maxDynamoDbItemBytes) {
-        this.metrics.maxDynamoDbItemBytes = bytes;
-      }
-      if (this.policy.enforceDynamoDbLimit !== false) {
-        const limit = this.policy.dynamoDbLimitBytes ?? MAX_DYNAMODB_ITEM_BYTES;
-        if (bytes > limit) {
-          throw new CloudPayloadLimitError('dynamodb', item, bytes, limit);
-        }
-      }
-    };
-
-    const maybeTransientObject = (op: string): void => {
-      const rate = this.policy.transientObjectErrorRate ?? 0;
-      if (rate > 0 && this.nextRand() < rate) {
-        this.metrics.injectedTransientErrors++;
-        throw new SimulatedTransientError(op);
-      }
-    };
-
-    const maybeTransientRef = (op: string): void => {
-      const rate = this.policy.transientRefErrorRate ?? 0;
-      if (rate > 0 && this.nextRand() < rate) {
-        this.metrics.injectedTransientErrors++;
-        throw new SimulatedTransientError(op);
-      }
-    };
-
-    this.objects = new Proxy(inner.objects, {
-      get: (target, prop, receiver) => {
-        if (prop === 'read') {
-          return async (repo: string, hash: string) => {
-            this.metrics.objectReads++;
-            maybeTransientObject(`objects.read(${hash.slice(0, 8)})`);
-            return target.read(repo, hash);
-          };
-        }
-        if (prop === 'readRange') {
-          return async (repo: string, hash: string, offset: number, length: number) => {
-            this.metrics.objectReads++;
-            maybeTransientObject(`objects.readRange(${hash.slice(0, 8)})`);
-            return target.readRange(repo, hash, offset, length);
-          };
-        }
-        if (prop === 'write') {
-          return async (repo: string, data: Uint8Array) => {
-            this.metrics.objectWrites++;
-            maybeTransientObject('objects.write');
-            if (this.policy.beforeObjectWrite !== undefined) await this.policy.beforeObjectWrite(repo, 1);
-            return target.write(repo, data);
-          };
-        }
-        if (prop === 'writeMany') {
-          return async (repo: string, objects: readonly Uint8Array[]) => {
-            this.metrics.objectWrites += objects.length;
-            maybeTransientObject(`objects.writeMany(${objects.length})`);
-            if (this.policy.beforeObjectWrite !== undefined) await this.policy.beforeObjectWrite(repo, objects.length);
-            return target.writeMany(repo, objects);
-          };
-        }
-        const value = Reflect.get(target, prop, receiver) as unknown;
-        return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value;
-      },
-    });
-
-    this.datasets = new Proxy(inner.datasets, {
-      get: (target, prop, receiver) => {
-        if (prop === 'read' || prop === 'readVersioned' || prop === 'readAll' || prop === 'readMany') {
-          const fn = Reflect.get(target, prop, receiver) as (...args: unknown[]) => unknown;
-          return (...args: unknown[]) => {
-            this.metrics.datasetReads++;
-            return fn.apply(target, args);
-          };
-        }
-        if (prop === 'write') {
-          return async (repo: string, ws: string, path: string, ref: DatasetRef) => {
-            this.metrics.datasetWrites++;
-            checkDynamoBytes(`dataset-ref:${ws}/${path}`, encodeDatasetRef(ref).byteLength);
-            maybeTransientRef(`datasets.write(${ws}/${path})`);
-            return target.write(repo, ws, path, ref);
-          };
-        }
-        if (prop === 'writeIf') {
-          return async (repo: string, ws: string, path: string, ref: DatasetRef, expectedRevision: string | null) => {
-            this.metrics.datasetWriteIfs++;
-            checkDynamoBytes(`dataset-ref:${ws}/${path}`, encodeDatasetRef(ref).byteLength);
-            maybeTransientRef(`datasets.writeIf(${ws}/${path})`);
-            if (this.policy.beforeDatasetWriteIf !== undefined) {
-              await this.policy.beforeDatasetWriteIf(repo, ws, path, expectedRevision);
-            }
-            const res = await target.writeIf(repo, ws, path, ref, expectedRevision);
-            if (this.policy.afterDatasetWriteIf !== undefined) {
-              await this.policy.afterDatasetWriteIf(repo, ws, path);
-            }
-            const ambigRate = this.policy.ambiguousDatasetWriteRate ?? 0;
-            if (ambigRate > 0 && this.nextRand() < ambigRate) {
-              this.metrics.injectedAmbiguousWrites++;
-              throw new AmbiguousWriteError(`datasets.writeIf(${ws}/${path})`);
-            }
-            return res;
-          };
-        }
-        const value = Reflect.get(target, prop, receiver) as unknown;
-        return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value;
-      },
-    });
-
-    this.refs = new Proxy(inner.refs, {
-      get: (target, prop, receiver) => {
-        if (prop === 'workspaceWrite') {
-          return async (repo: string, name: string, state: Uint8Array) => {
-            checkDynamoBytes(`workspace:${name}`, state.byteLength);
-            return target.workspaceWrite(repo, name, state);
-          };
-        }
-        if (prop === 'executionWrite') {
-          return async (repo: string, taskHash: string, inHash: string, executionId: string, status: ExecutionStatus) => {
-            checkDynamoBytes(`execution:${taskHash.slice(0, 8)}/${executionId}`, encodeExecutionStatus(status).byteLength);
-            return target.executionWrite(repo, taskHash, inHash, executionId, status);
-          };
-        }
-        if (prop === 'dataflowRunWrite') {
-          return async (repo: string, workspace: string, run: DataflowRun) => {
-            checkDynamoBytes(`dataflow-run:${workspace}/${run.runId}`, encodeDataflowRun(run).byteLength);
-            return target.dataflowRunWrite(repo, workspace, run);
-          };
-        }
-        const value = Reflect.get(target, prop, receiver) as unknown;
-        return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value;
-      },
-    });
-
-    this.calls = new Proxy(inner.calls, {
-      get: (target, prop, receiver) => {
-        if (prop === 'create') {
-          return async (repo: string, job: FunctionCallJob) => {
-            checkDynamoBytes(`function-call:${job.call.id}`, encodeFunctionCallJob(job).byteLength);
-            return target.create(repo, job);
-          };
-        }
-        const value = Reflect.get(target, prop, receiver) as unknown;
-        return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value;
-      },
-    });
-  }
-
-  /** Replaces the active fault policy dynamically (e.g. toggling chaos on/off between phases). */
-  setPolicy(next: FaultPolicy): void {
-    this.policy = next;
-  }
-
-  runStates(repo: string): ExecutionStateStore {
-    let wrapped = this.stateStores.get(repo);
-    if (wrapped === undefined) {
-      wrapped = new FaultInjectingStateStore(
-        this.inner.runStates(repo),
-        this.nextRand,
-        () => this.policy,
-        this.metrics,
-        (item, bytes) => {
-          if (bytes > this.metrics.maxDynamoDbItemBytes) this.metrics.maxDynamoDbItemBytes = bytes;
-          if (this.policy.enforceDynamoDbLimit !== false) {
-            const limit = this.policy.dynamoDbLimitBytes ?? MAX_DYNAMODB_ITEM_BYTES;
-            if (bytes > limit) throw new CloudPayloadLimitError('dynamodb', item, bytes, limit);
-          }
-        },
-      );
-      this.stateStores.set(repo, wrapped);
-    }
-    return wrapped;
-  }
-
-  validateRepository(repo: string): Promise<void> {
-    return this.inner.validateRepository(repo);
-  }
-}
-
-// =============================================================================
-// In-Process East Unit Runner (Zero Subprocess, 100% Portable)
-// =============================================================================
-
-/** Options for {@link InProcessUnitRunner}. */
-export interface InProcessUnitRunnerOptions {
-  /** Repository identifier. */
-  readonly repo: string;
-  /** Optional platform function packages served to units by package name. */
-  readonly platforms?: Readonly<Record<string, readonly PlatformFunction[]>>;
-  /** Session / boot identifier stamped on execution owner records. */
-  readonly sessionId?: string;
-  /** Maximum concurrent units inside `executeSplitTask` (default `4`). */
-  readonly width?: number;
-  /** Optional hook invoked before each unit executes (e.g. for deterministic scheduling / fault injection). */
-  readonly beforeUnit?: (taskHash: string, inputHashes: readonly string[]) => Promise<void> | void;
-}
-
-function namesInDir(files: ReadonlyMap<string, Uint8Array>, dir: string): string[] {
-  const names = new Set<string>();
-  const prefix = `${dir}/`;
-  for (const path of files.keys()) {
-    if (path.startsWith(prefix)) {
-      names.add(path.slice(prefix.length).split('/')[0]!);
-    }
-  }
-  return [...names];
-}
-
-function segmentFileOf(files: ReadonlyMap<string, Uint8Array>, manifest: string, hash: string): Uint8Array {
-  const seg = files.get(`${manifest}.segments/${hash}.beast2`);
-  if (seg === undefined) throw new Error(`InProcessUnitRunner: missing segment ${hash} of ${manifest}`);
-  return seg;
-}
-
-async function storeUnitWritten(
-  storage: StorageBackend,
-  repo: string,
-  files: ReadonlyMap<string, Uint8Array>,
-  file: string,
-): Promise<string> {
-  const bytes = files.get(file);
-  if (bytes === undefined) throw new Error(`InProcessUnitRunner: unit wrote no ${file}`);
-  const manifest = readBeast2Manifest(bytes);
-  if (manifest === null) return storeDatasetBytes(storage, repo, bytes);
-  const segHashes = [...new Set(manifest.entries.map((entry) => entry.hash))];
-  await eachAtMost(segHashes, OBJECT_CONCURRENCY, async (hash) => {
-    const stored = await storage.objects.write(repo, segmentFileOf(files, file, hash));
-    if (stored !== hash) throw new Error(`InProcessUnitRunner: segment ${hash} stored as ${stored}`);
-  });
-  const manifestHash = await storage.objects.write(repo, bytes);
-  return storeCollection(storage, repo, manifest.type, [{ stored: manifestHash }]);
-}
-
-async function collectBytes(source: AsyncIterable<Uint8Array>): Promise<Uint8Array> {
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for await (const chunk of source) {
-    chunks.push(chunk);
-    total += chunk.byteLength;
-  }
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    out.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return out;
-}
-
-/**
- * Portable, subprocess-free {@link TaskRunner} executing pure East units
- * directly in memory via `@elaraai/east`'s `executeUnit` and `InMemoryUnitIO`.
- *
- * @remarks
- * Runs the exact same compiled IR as `east-node` for record mutations, index
- * builds, split tasks, merges, and intakes, enabling thousands of verified
- * multi-segment operations in seconds without spawning child processes.
- */
-export class InProcessUnitRunner implements TaskRunner {
-  readonly wholeIntakeLimit: number = 256 * 1024 * 1024;
-  private readonly repo: string;
-  private readonly platforms: Readonly<Record<string, readonly PlatformFunction[]>>;
-  private readonly owner: ExecutionOwner;
-  private readonly width: number;
-  private readonly beforeUnit?: (taskHash: string, inputHashes: readonly string[]) => Promise<void> | void;
-  private readonly liveness: ExecutionLiveness;
-  private alive = true;
-  /** Number of non-cached units executed so far. */
-  executedUnits = 0;
-
-  constructor(options: InProcessUnitRunnerOptions) {
-    this.repo = options.repo;
-    this.platforms = options.platforms ?? {};
-    this.owner = { pid: 0n, pidStartTime: 0n, bootId: options.sessionId ?? `sim-${uuidv7()}` };
-    this.width = options.width ?? 4;
-    this.beforeUnit = options.beforeUnit;
-    this.liveness = (storage, taskHash, inHash, running) => this.executionAlive(storage, taskHash, inHash, running);
-  }
-
-  /** Marks this runner instance dead so cache probes treat its running records as interrupted. */
-  kill(): void {
-    this.alive = false;
-  }
-
-  async execute(storage: StorageBackend, taskHash: string, inputHashes: string[], options: TaskExecuteOptions = {}): Promise<TaskResult> {
-    const inHash = inputsHash(inputHashes);
-    const startTime = Date.now();
-    if (options.force !== true) {
-      const cached = await probeExecutionCache(storage, this.repo, taskHash, inHash, this.liveness);
-      if (cached !== null) return toTaskResult(cached);
-    }
-    const ids: ExecutionIds = { inHash, executionId: uuidv7(), startTime };
-    const task = await readTaskObject(storage, this.repo, taskHash, inputHashes, ids, false);
-    if (!('body' in task)) return toTaskResult(task);
-    if (isSplitTask(task)) {
-      return toTaskResult(await executeSplitTask(
-        storage,
-        this.repo,
-        taskHash,
-        task,
-        inputHashes,
-        ids,
-        {
-          ...(options.force !== undefined && { force: options.force }),
-          ...(options.signal !== undefined && { signal: options.signal }),
-          ...(options.onPartitionProgress !== undefined && { onPartitionProgress: options.onPartitionProgress }),
-        },
-        (unitInputs, unitIds, merge, _expectedPeakBytes, own) =>
-          this.runUnit(storage, taskHash, task, unitInputs, unitIds, options, merge, !own),
-        { width: this.width, owner: this.owner, executionAlive: this.liveness },
-      ));
-    }
-    return toTaskResult(await this.runUnit(storage, taskHash, task, inputHashes, ids, options, null, false));
-  }
-
-  async executeUnit(storage: StorageBackend, taskHash: string, unit: SplitUnit, options: TaskExecuteOptions = {}): Promise<TaskResult> {
-    const inHash = inputsHash(unit.inputs);
-    if (options.force !== true) {
-      const cached = await probeExecutionCache(storage, this.repo, taskHash, inHash, this.liveness);
-      if (cached !== null) return toTaskResult(cached);
-    }
-    const ids: ExecutionIds = { inHash, executionId: uuidv7(), startTime: Date.now() };
-    const task = await readTaskObject(storage, this.repo, taskHash, unit.inputs, ids, !unit.own);
-    if (!('body' in task)) return toTaskResult(task);
-    return toTaskResult(await this.runUnit(storage, taskHash, task, unit.inputs, ids, options, unit.merge, !unit.own));
-  }
-
-  async executionAlive(storage: StorageBackend, taskHash: string, inHash: string, running: RunningExecution): Promise<boolean> {
-    const owner = await storage.refs.executionOwnerRead(this.repo, taskHash, inHash, running.executionId);
-    if (owner === null || !sameInteger(owner.pid, 0n)) return false;
-    return this.alive && owner.bootId === this.owner.bootId;
-  }
-
-  async runDetached(spec: DetachedSpec, options: DetachedRunOptions = {}): Promise<DetachedResult> {
-    if (spec.runner.type === 'custom') {
-      return { kind: 'failed', exitCode: -1, stdout: '', stderr: 'InProcessUnitRunner does not run custom commands', stdoutTruncated: false, stderrTruncated: false };
-    }
-    const files = new Map<string, Uint8Array>([['program.beast2', spec.bodyIr.slice()]]);
-    const inputs: string[] = [];
-    for (const [i, arg] of spec.args.entries()) {
-      const at = `input-${i}.beast2`;
-      if (arg instanceof Uint8Array) {
-        files.set(at, arg.slice());
-      } else if (options.storage === undefined) {
-        throw new Error(`InProcessUnitRunner.runDetached: dataset argument ${i + 1} requires options.storage`);
-      } else {
-        await this.stageDataset(options.storage, arg.dataset, at, files);
-      }
-      inputs.push(at);
-    }
-    const unit = callUnitOf(spec.runner, 'program.beast2', inputs, 'output.beast2', 1, false);
-    const io = new InMemoryUnitIO([...files.entries()]);
-    const result = await executeUnit(unit, io, { platforms: (name) => this.resolvePlatforms(name) });
-    if (result.outcome.type === 'failed') {
-      return {
-        kind: 'failed',
-        exitCode: 1,
-        stdout: '',
-        stderr: result.outcome.value.message,
-        stdoutTruncated: false,
-        stderrTruncated: false,
-      };
-    }
-    const written = io.files.get('output.beast2');
-    if (written === undefined) {
-      return { kind: 'failed', exitCode: 0, stdout: '', stderr: 'Unit wrote no output file', stdoutTruncated: false, stderrTruncated: false };
-    }
-    const limit = spec.limits.maxResultBytes;
-    if (written.byteLength > limit) {
-      return { kind: 'too_large', bytes: written.byteLength, limit, stdout: '', stderr: '', stdoutTruncated: false, stderrTruncated: false };
-    }
-    const manifest = readBeast2Manifest(written);
-    if (manifest === null) {
-      return { kind: 'success', value: written, stdout: '', stderr: '', stdoutTruncated: false, stderrTruncated: false };
-    }
-    const totalBytes = manifestByteSize(manifest);
-    if (totalBytes > limit) {
-      return { kind: 'too_large', bytes: totalBytes, limit, stdout: '', stderr: '', stdoutTruncated: false, stderrTruncated: false };
-    }
-    const value = manifest.entries.length === 0
-      ? encodeBeast2SegmentsFor(manifest.type)([])
-      : spliceBeast2(manifest.entries.map((entry) => segmentFileOf(io.files, 'output.beast2', entry.hash)));
-    return { kind: 'success', value, stdout: '', stderr: '', stdoutTruncated: false, stderrTruncated: false };
-  }
-
-  async intake(storage: StorageBackend, spec: IntakeSpec, options: IntakeOptions = {}): Promise<IntakeResult> {
-    if (!('object' in spec.source)) {
-      throw new Error('InProcessUnitRunner.intake only accepts object sources');
-    }
-    if (options.signal?.aborted) {
-      const err = new Error('intake: aborted');
-      err.name = 'AbortError';
-      throw err;
-    }
-    const files = new Map<string, Uint8Array>([[INTAKE_TYPE_FILE, encodeBeast2For(EastTypeValueType)(spec.type)]]);
-    let segments = spec.segments ?? null;
-    const piece = segments === null ? null : await deliveryPiece(storage, this.repo, spec.source.object, segments);
-    if (piece === null) {
-      files.set('delivery.beast2', await storage.objects.read(this.repo, spec.source.object));
-    } else {
-      files.set('delivery.beast2', await collectBytes(piece.bytes));
-      segments = piece.segments;
-    }
-    const io = new InMemoryUnitIO([...files.entries()]);
-    const result = await executeUnit(intakeUnitOf('delivery.beast2', segments, 1), io, {
-      platforms: (name) => this.resolvePlatforms(name),
-    });
-    if (result.outcome.type === 'failed') {
-      const msg = result.outcome.value.message;
-      throw new DeliveryRefusedError('sim-in-process', piece === null ? msg : piece.inDelivery(msg), msg);
-    }
-    return { hash: await storeUnitWritten(storage, this.repo, io.files, INTAKE_OUTPUT_FILE), runner: 'sim-in-process' };
-  }
-
-  private resolvePlatforms(name: string): readonly PlatformFunction[] {
-    return this.platforms[name] ?? [];
-  }
-
-  private async runUnit(
-    storage: StorageBackend,
-    taskHash: string,
-    task: TaskObject,
-    inputHashes: string[],
-    ids: ExecutionIds,
-    options: TaskExecuteOptions,
-    merge: MergeParts | null,
-    isUnit: boolean,
-  ): Promise<ExecutionResult> {
-    const attempt = new ExecutionAttempt(storage, this.repo, taskHash, inputHashes, ids, isUnit);
-    if (task.body.type === 'command' || task.runner.type === 'custom') {
-      return attempt.recordError('InProcessUnitRunner does not execute custom/command tasks');
-    }
-    if (options.signal?.aborted) {
-      return attempt.recordStopped('cancelled', 'cancelled: aborted before unit start');
-    }
-    if (this.beforeUnit !== undefined) {
-      await this.beforeUnit(taskHash, inputHashes);
-    }
-    if (options.signal?.aborted) {
-      return attempt.recordStopped('cancelled', 'cancelled: aborted during unit hook');
-    }
-
-    const files = new Map<string, Uint8Array>();
-    const staged = new Map<string, string>();
-    const stage = async (name: string, hash: string): Promise<void> => {
-      staged.set(name, hash);
-      files.set(name, await storage.objects.read(this.repo, hash));
-    };
-
-    let form: UnitForm;
-    if (merge === null) {
-      form = await runUnitOf(task, await this.stageDatasets(storage, inputHashes, files), 1, false, stage);
-    } else {
-      const parts = await this.stageDatasets(storage, [...(merge.range === null ? [] : [merge.range]), ...merge.parts], files);
-      form = merge.range === null
-        ? await mergeUnitOf(task, parts, null, 1, false, stage)
-        : await mergeUnitOf(task, parts.slice(1), parts[0]!, 1, false, stage);
-    }
-
-    const startedAt = new Date();
-    await attempt.recordOwner(this.owner, startedAt);
-    await attempt.recordRunning(this.owner, startedAt);
-
-    this.executedUnits++;
-    const io = new InMemoryUnitIO([...files.entries()]);
-    let unitResult = await executeUnit(form.unit, io, { platforms: (name) => this.resolvePlatforms(name) });
-    let runs: string[] = [];
-    let outputFiles: ReadonlyMap<string, Uint8Array> = io.files;
-
-    if (unitResult.outcome.type === 'ok' && emitsRuns(form.unit)) {
-      runs = outputRunsOf(namesInDir(io.files, UNIT_OUTPUT_DIR));
-      const merging = outputMergeUnitOf(form.unit, runs);
-      if (merging !== null) {
-        const mergeEntries: Array<[string, Uint8Array]> = [...io.files.entries()]
-          .filter(([path]) => path.startsWith(`${UNIT_OUTPUT_DIR}/`));
-        const outKind = form.unit.work.type === 'run' ? form.unit.work.value.output : null;
-        if (outKind?.type === 'dict' && outKind.value.merge.type === 'some') {
-          const name = outKind.value.merge.value;
-          mergeEntries.push([name, await storage.objects.read(this.repo, staged.get(name)!)]);
-        }
-        const mergeIo = new InMemoryUnitIO(mergeEntries);
-        unitResult = await executeUnit(merging, mergeIo, { platforms: (name) => this.resolvePlatforms(name) });
-        const combined = new Map<string, Uint8Array>(io.files);
-        for (const [k, v] of mergeIo.files) combined.set(k, v);
-        outputFiles = combined;
-      }
-    }
-
-    if (unitResult.outcome.type === 'failed') {
-      const msg = unitResult.outcome.value.message;
-      const stderrLog = attempt.log('stderr');
-      void stderrLog.push(`Error: ${msg}\n`);
-      await stderrLog.idle();
-      return attempt.recordFailed(1, `Exit code: 1\nstderr:\nError: ${msg}`);
-    }
-
-    const outputHash = await this.storeUnitOutput(storage, form.unit, runs, outputFiles, staged);
-    return attempt.recordSuccess(outputHash);
-  }
-
-  private async storeUnitOutput(
-    storage: StorageBackend,
-    unit: Unit,
-    runs: readonly string[],
-    files: ReadonlyMap<string, Uint8Array>,
-    staged: ReadonlyMap<string, string>,
-  ): Promise<string> {
-    const place = unitOutputOf(unit, runs);
-    if ('file' in place) return storeUnitWritten(storage, this.repo, files, place.file);
-    const program = staged.get(place.program);
-    if (program === undefined) throw new Error(`InProcessUnitRunner: program ${place.program} not staged`);
-    return storeCollection(storage, this.repo, emittedCollectionType(await storage.objects.read(this.repo, program), place.empty), []);
-  }
-
-  private async stageDatasets(storage: StorageBackend, hashes: readonly string[], files: Map<string, Uint8Array>): Promise<string[]> {
-    const names: string[] = [];
-    for (const [i, hash] of hashes.entries()) {
-      const at = `input-${i}.beast2`;
-      await this.stageDataset(storage, hash, at, files);
-      names.push(at);
-    }
-    return names;
-  }
-
-  private async stageDataset(storage: StorageBackend, dataset: string, at: string, files: Map<string, Uint8Array>): Promise<void> {
-    const { hash, manifest } = await openDatasetObject(storage, this.repo, dataset);
-    files.set(at, await storage.objects.read(this.repo, hash));
-    if (manifest === null) return;
-    const segments = [...new Set(manifest.entries.map((entry) => entry.hash))];
-    await eachAtMost(segments, OBJECT_CONCURRENCY, async (seg) => {
-      files.set(`${at}.segments/${seg}.beast2`, await storage.objects.read(this.repo, seg));
-    });
-  }
-}
-
-// =============================================================================
-// Simulated Cluster: Multi-Instance API & Step Functions Amnesia Mode
-// =============================================================================
+const decodeWorkspaceRecord = decodeBeast2For(WorkspaceRecordType);
 
 /** One independent simulated API/orchestrator instance sharing a cluster backend. */
 export interface SimulatedInstance {
   /** Unique instance identifier. */
   readonly id: string;
+  /** Isolated `StorageBackend` view with its own empty `hashMemo` cache identity. */
+  readonly storage: StorageBackend;
   /** Independent `LocalOrchestrator` backed by the cluster's shared `ExecutionStateStore`. */
   readonly orchestrator: LocalOrchestrator;
-  /** Independent `InProcessUnitRunner` with its own owner identity. */
+  /** Independent `InProcessUnitRunner` sharing cluster session liveness & logical clock. */
   readonly runner: InProcessUnitRunner;
 }
 
@@ -979,26 +98,32 @@ export interface SimulatedInstance {
 export interface StepFunctionAmnesiaOptions {
   /** Workspace to execute. */
   readonly workspace: string;
-  /** Optional hook invoked BETWEEN every stateless Step Functions step (e.g. inject user edits or GC!). */
+  /** Optional hook invoked once BETWEEN every stateless Step Functions step (monotonic `stepIndex`: 0, 1, 2, ...). */
   readonly betweenSteps?: (stepIndex: number, state: DataflowExecutionState) => Promise<void> | void;
-  /** Maximum step iterations before failing as non-terminating (default `200`). */
+  /** Optional step index at which to inject a stateless Lambda crash and exercise `stepYield` crash recovery. */
+  readonly simulateCrashAtStep?: number;
+  /** Maximum step iterations before failing as non-terminating (default `250`). */
   readonly maxSteps?: number;
-  /** Enforce AWS Step Functions 256 KiB payload ceiling on every step handoff (default `true`). */
+  /** Enforce AWS Step Functions 256 KiB Base64-JSON payload ceiling on every step handoff (default `true`). */
   readonly enforceSfnLimit?: boolean;
   /** Override SFN state payload limit in bytes (default {@link MAX_SFN_STATE_BYTES}). */
   readonly sfnLimitBytes?: number;
+  /** Maximum retries on transient/ambiguous state store errors per step (default `8`). */
+  readonly maxStateRetries?: number;
 }
 
 /** Summary returned by {@link SimulatedCluster.runStepFunctionDataflow}. */
 export interface StepFunctionAmnesiaResult {
-  /** Finalize result produced by `stepFinalize`. */
+  /** Finalize result produced by `stepFinalize` (or `null` when cancelled). */
   readonly finalized: FinalizeResult;
   /** Number of stateless amnesia step boundaries crossed. */
   readonly stepsExecuted: number;
-  /** Maximum serialized Step Functions handoff size observed (in bytes). */
+  /** Maximum serialized Step Functions Base64-JSON handoff size observed (in bytes). */
   readonly maxSfnStateBytes: number;
   /** Execution ID of the completed run. */
   readonly executionId: string;
+  /** Number of split-task unit executions driven across stateless reloads. */
+  readonly splitUnitsExecuted: number;
 }
 
 /** Options for {@link SimulatedCluster}. */
@@ -1007,7 +132,11 @@ export interface SimulatedClusterOptions {
   readonly seed?: number;
   /** Repository name (default `'sim-repo'`). */
   readonly repo?: string;
-  /** Optional custom underlying backend (defaults to fresh `InMemoryStorage`). */
+  /** Initial logical clock epoch ms (defaults to `SimulatedClock` default). */
+  readonly initialClockMs?: number;
+  /** Optional simulated exclusive lock lease TTL in ms (driven by `cluster.clock`). */
+  readonly lockTtlMs?: number;
+  /** Optional custom underlying backend (defaults to fresh `InMemoryStorage` wired to `cluster.clock`). */
   readonly innerStorage?: StorageBackend;
   /** Fault injection policy applied to the shared backend. */
   readonly faultPolicy?: FaultPolicy;
@@ -1018,25 +147,38 @@ export interface SimulatedClusterOptions {
 /**
  * Deterministic Simulation Testing cluster combining a shared
  * {@link FaultInjectingStorage}, {@link SimulatedClock}, multi-instance API
- * workers, Step Functions Amnesia dataflow driver, and referential integrity
- * verifier.
+ * workers (with isolated RAM caches and shared cluster session liveness),
+ * Step Functions Amnesia dataflow driver (with real locks, split-task stepping,
+ * and Base64-JSON SFN limits), and {@link SimulatedClock}-driven GC.
  */
 export class SimulatedCluster {
   readonly repo: string;
   readonly clock: SimulatedClock;
+  /** Unwrapped underlying storage backend (safe for fault-free invariant assertions). */
+  readonly rawStorage: StorageBackend;
   readonly storage: FaultInjectingStorage;
   readonly rand: () => number;
+  /** Live session IDs across all active cluster workers (used by `executionAlive`). */
+  readonly aliveSessions = new Set<string>();
   private readonly platforms?: Readonly<Record<string, readonly PlatformFunction[]>>;
   private instanceSeq = 0;
 
   constructor(options: SimulatedClusterOptions = {}) {
     const seed = options.seed ?? 0xe3_d570;
     this.repo = options.repo ?? 'sim-repo';
-    this.clock = new SimulatedClock();
+    this.clock = new SimulatedClock(options.initialClockMs);
     this.rand = randomStream(seed);
     this.platforms = options.platforms;
-    const inner = options.innerStorage ?? new InMemoryStorage();
-    this.storage = new FaultInjectingStorage(inner, { seed, ...options.faultPolicy });
+    this.rawStorage = options.innerStorage ?? new InMemoryStorage({
+      now: () => this.clock.now(),
+      ...(options.lockTtlMs !== undefined && { lockTtlMs: options.lockTtlMs }),
+    });
+    this.storage = new FaultInjectingStorage(this.rawStorage, { seed, ...options.faultPolicy });
+  }
+
+  /** Generates a deterministic valid UUIDv7 stamped with the cluster's simulated clock. */
+  nextId(): string {
+    return this.clock.nextUuidv7(this.rand);
   }
 
   /** Initializes the simulated repository if it does not yet exist. */
@@ -1047,266 +189,487 @@ export class SimulatedCluster {
   }
 
   /**
-   * Spawns a fresh, completely isolated server instance sharing only the
-   * cluster's {@link storage} (Multi-Instance API Mode).
+   * Spawns a fresh, isolated server instance sharing the cluster's storage &
+   * live-session registry, with its own empty `hashMemo` cache view,
+   * `LocalOrchestrator`, and `InProcessUnitRunner`.
    */
   createInstance(): SimulatedInstance {
     const id = `api-${++this.instanceSeq}`;
     const runner = new InProcessUnitRunner({
       repo: this.repo,
       sessionId: id,
+      aliveSessions: this.aliveSessions,
+      now: () => this.clock.now(),
+      nextId: () => this.nextId(),
       ...(this.platforms !== undefined && { platforms: this.platforms }),
     });
-    const orchestrator = new LocalOrchestrator(this.storage.runStates(this.repo));
-    return { id, orchestrator, runner };
+    const isolatedStorage = this.storage.createIsolatedView();
+    const orchestrator = new LocalOrchestrator(isolatedStorage.runStates(this.repo));
+    return { id, storage: isolatedStorage, orchestrator, runner };
   }
 
   /**
    * Executes a workspace dataflow in **Step Functions Amnesia Mode**:
-   * between every step transition, all in-process state is discarded and
-   * reloaded fresh from `ExecutionStateStore.read()`, verifying that:
-   * - every step handoff stays within the 256 KiB Step Functions payload limit,
-   * - no step relies on unpersisted in-memory orchestrator state,
-   * - reactive input changes & concurrent GC sweeps between steps converge cleanly.
+   * - Holds real L1 (`TASKS_LOCK` shared) -> L2 (`ws` shared) -> L3 (`ws#dataflow` exclusive)
+   *   locks (releasing L2 before L3 before L1 in `finally`).
+   * - Between every step boundary, discards ALL in-process state, swaps in a
+   *   fresh isolated `StorageBackend` view (wiping all 11 module-level `hashMemo`
+   *   caches!), reloads state through BEAST2 encode+decode, and spawns a fresh runner.
+   * - Enforces conservative Base64-in-JSON 256 KiB Step Functions payload limits.
+   * - Drives both normal tasks and split tasks (`SplitTask.open` + per-unit
+   *   `executeUnit` + `advance`) across stateless reloads.
+   * - Never calls `stepYield` unconditionally on `waiting` or `deferred` tasks;
+   *   only yields on explicit crash/recovery or `handedBack` outcomes.
    *
-   * @param options - Workspace, inter-step chaos hook, and payload limit settings
-   * @returns Completion summary with step count and max observed SFN payload bytes
+   * @param options - Workspace, inter-step chaos hook, crash injection, and payload limits
+   * @returns Completion summary with step count, split unit count, and max SFN payload bytes
    */
   async runStepFunctionDataflow(options: StepFunctionAmnesiaOptions): Promise<StepFunctionAmnesiaResult> {
-    const stateStore = this.storage.runStates(this.repo);
-    const maxSteps = options.maxSteps ?? 200;
+    const maxSteps = options.maxSteps ?? 250;
     const enforceSfn = options.enforceSfnLimit !== false;
     const sfnLimit = options.sfnLimitBytes ?? MAX_SFN_STATE_BYTES;
-    const executionId = uuidv7();
+    const maxRetries = options.maxStateRetries ?? 8;
+    const executionId = this.nextId();
     let maxSfnStateBytes = 0;
+    let splitUnitsExecuted = 0;
 
-    const assertSfnPayload = (label: string, state: DataflowExecutionState): void => {
-      const bytes = encodeExecutionState(stateWithoutEvents(state)).byteLength;
-      if (bytes > maxSfnStateBytes) maxSfnStateBytes = bytes;
-      if (enforceSfn && bytes > sfnLimit) {
-        throw new CloudPayloadLimitError('sfn', `${label} (${options.workspace}/${executionId})`, bytes, sfnLimit);
-      }
-    };
+    // Acquire real locks in strict 4-level order: L1 TASKS(shared) -> L2 ws(shared) -> L3 ws#dataflow(excl)
+    const tasksLock: LockHandle | null = await this.storage.locks.acquire(
+      this.repo,
+      TASKS_LOCK,
+      variant('dataflow', null),
+      { mode: 'shared', wait: true },
+    );
+    if (tasksLock === null) throw new Error('Step Functions Amnesia: could not acquire TASKS_LOCK (shared)');
+    let wsSharedLock: LockHandle | null = null;
+    let dfLock: LockHandle | null = null;
 
-    const reload = async (): Promise<DataflowExecutionState> => {
-      const fresh = await stateStore.read(this.repo, options.workspace, executionId);
-      if (fresh === null) throw new Error(`Amnesia reload failed: execution ${executionId} disappeared`);
-      assertSfnPayload('reload', fresh);
-      return fresh;
-    };
-
-    const initResult = await stepInitialize(this.storage, this.repo, options.workspace, executionId);
-    assertSfnPayload('initialize', initResult.state);
-    await stateStore.create(initResult.state);
-
-    let stepsExecuted = 0;
-    for (;;) {
-      if (stepsExecuted >= maxSteps) {
-        throw new Error(`Step Functions Amnesia run exceeded maxSteps=${maxSteps} without converging`);
-      }
-      // Fresh stateless Lambda invocation: reload everything from storage, fresh runner!
-      let state = await reload();
-      if (options.betweenSteps !== undefined) {
-        await options.betweenSteps(stepsExecuted, state);
-        state = await reload();
-      }
-      stepsExecuted++;
-
-      // Check for reactive root input edits made by concurrent writers
-      const detected = await stepDetectInputChanges(this.storage, state);
-      if (detected.changes.length > 0) {
-        stepInvalidateTasks(state, detected.changes);
-        assertSfnPayload('invalidate', state);
-        await stateStore.update(state);
-        continue;
-      }
-
-      if (stepIsComplete(state)) {
-        const { result: finalized } = stepFinalize(state);
-        assertSfnPayload('finalize', state);
-        await stateStore.update(state);
-        return { finalized, stepsExecuted, maxSfnStateBytes, executionId };
-      }
-
-      // Recover any stranded in-progress/deferred tasks (simulating Lambda crash/yield)
-      stepYield(state);
-
-      const ready = stepGetReady(state);
-      if (ready.length === 0) {
-        throw new Error(`Step Functions Amnesia stalled: no ready tasks and run not complete at step ${stepsExecuted}`);
-      }
-
-      // Pick a single ready task deterministically from our seeded PRNG
-      const chosen = ready[Math.floor(this.rand() * ready.length)]!;
-      const prep = await stepPrepareTask(this.storage, state, chosen);
-      if (prep.kind === 'waiting') {
-        stepTasksWaiting(state, prep.task, prep.unassigned);
-        assertSfnPayload('waiting', state);
-        await stateStore.update(state);
-        continue;
-      }
-
-      const vvCheck = stepCheckVersionConsistency(state, chosen);
-      if (!vvCheck.consistent) {
-        (state.tasks.get(chosen) as Mutable<TaskState>).status = 'deferred';
-        assertSfnPayload('vv-deferred', state);
-        await stateStore.update(state);
-        continue;
-      }
-
-      stepTaskStarted(state, chosen);
-      assertSfnPayload('started', state);
-      await stateStore.update(state);
-
-      // Fresh runner per task invocation (zero cross-step memory)
-      const runner = new InProcessUnitRunner({
-        repo: this.repo,
-        sessionId: `sfn-step-${stepsExecuted}`,
-        ...(this.platforms !== undefined && { platforms: this.platforms }),
-      });
-      const launchVV = new Map(vvCheck.mergedVV);
-      const taskResult = await runner.execute(this.storage, prep.taskHash, prep.inputHashes);
-
-      // Reload fresh state before committing task completion (another step/edit may have landed!)
-      state = await reload();
-      if (options.betweenSteps !== undefined) {
-        await options.betweenSteps(stepsExecuted, state);
-        state = await reload();
-      }
-
-      if (taskResult.state === 'success' && taskResult.outputHash !== undefined) {
-        const latestChanges = await stepDetectInputChanges(this.storage, state);
-        if (latestChanges.changes.length > 0) {
-          stepInvalidateTasks(state, latestChanges.changes);
-        }
-        if (stepTaskResultStale(state, chosen, launchVV)) {
-          // Discard stale result forward-only and re-queue
-          stepYield(state);
-          assertSfnPayload('stale-discard', state);
-          await stateStore.update(state);
-          continue;
-        }
-        stepTaskCompleted(
-          state,
-          chosen,
-          taskResult.outputHash,
-          taskResult.cached,
-          1,
-          { inputsHash: inputsHash(prep.inputHashes), executionId: taskResult.executionId },
-        );
-        await stepApplyTreeUpdate(this.storage, this.repo, options.workspace, prep.outputPath, taskResult.outputHash, launchVV);
-      } else {
-        const { result: failed } = stepTaskFailed(
-          state,
-          chosen,
-          taskResult.error ?? 'task failed',
-          taskResult.exitCode ?? 1,
-          1,
-        );
-        if (failed.toSkip.length > 0) {
-          stepTasksSkipped(state, failed.toSkip, chosen);
-        }
-      }
-
-      assertSfnPayload('post-task', state);
-      await stateStore.update(state);
-    }
-  }
-
-  /** Runs a full repository GC sweep against the cluster storage. */
-  async runGc(options: GcOptions = {}): Promise<GcResult> {
-    return repoGc(this.storage, this.repo, { minAge: 0, ...options });
-  }
-}
-
-/**
- * Walks every root, workspace ref, record state object, collection manifest,
- * and segment in `repo` and asserts zero missing or corrupt object references.
- *
- * @param storage - Storage backend to inspect
- * @param repo - Repository identifier
- * @throws {ReferentialIntegrityError} When any reachable object, manifest, or segment is missing/corrupt
- */
-export async function assertReferentialIntegrity(storage: StorageBackend, repo: string): Promise<void> {
-  const findings: string[] = [];
-
-  // 1. Walk full GC reachability graph (packages, workspaces, executions, calls, commit chains, manifests)
-  const roots = await collectAllRoots(storage.repos, repo);
-  for (const root of roots) {
-    if (!(await storage.objects.exists(repo, root))) {
-      findings.push(`missing GC root object ${root}`);
-    }
-  }
-  try {
-    const { readObject, readHead } = gcObjectReaders(storage, repo);
-    const reachable = await markReachable(readObject, roots, { readHead });
-    for (const hash of reachable) {
-      if (!(await storage.objects.exists(repo, hash))) {
-        findings.push(`missing reachable object ${hash}`);
-      }
-    }
-  } catch (err) {
-    findings.push(`markReachable failed: ${err instanceof Error ? err.message : String(err)}`);
-  }
-
-  // 2. Independently verify every workspace's dataset refs, record states, manifests & segments
-  const workspaces = await storage.refs.workspaceList(repo);
-  for (const ws of workspaces) {
-    const refs = await storage.datasets.readAll(repo, ws);
-    for (const [path, ref] of refs) {
-      if (ref.type !== 'value') continue;
-      if (!(await storage.objects.exists(repo, ref.value.hash))) {
-        findings.push(`workspace '${ws}' dataset '${path}' points to missing object ${ref.value.hash}`);
-        continue;
-      }
-      // If it's a record state object or collection manifest, verify every referenced manifest & segment exists
-      const recState = await readRecordStateObject(storage, repo, ref.value.hash);
-      const manifestHashes = recState !== null
-        ? [recState.primary, ...[...recState.indexes.values()].map((e) => e.manifest)]
-        : [ref.value.hash];
-      for (const mHash of manifestHashes) {
-        if (!(await storage.objects.exists(repo, mHash))) {
-          findings.push(`workspace '${ws}' dataset '${path}' references missing manifest ${mHash}`);
-          continue;
-        }
-        const bytes = await storage.objects.read(repo, mHash);
-        const rawManifest = readBeast2Manifest(bytes);
-        if (rawManifest !== null) {
-          const decoded = decodeCollectionManifest(bytes);
-          if (!(await storage.objects.exists(repo, decoded.header))) {
-            findings.push(`manifest ${mHash} in '${ws}/${path}' references missing header ${decoded.header}`);
-          }
-          for (const entry of decoded.entries) {
-            if (!(await storage.objects.exists(repo, entry.hash))) {
-              findings.push(`manifest ${mHash} in '${ws}/${path}' references missing segment ${entry.hash}`);
-            }
-          }
-        }
-      }
-    }
-
-    // Verify deployed package record objects are intact
     try {
-      const { hash: pkgHash } = await workspaceGetPackage(storage, repo, ws);
-      const pkg = decodePackageObject(await storage.objects.read(repo, pkgHash));
-      for (const [recName, recHash] of pkg.records) {
-        if (!(await storage.objects.exists(repo, recHash))) {
-          findings.push(`workspace '${ws}' package record '${recName}' missing object ${recHash}`);
-          continue;
+      wsSharedLock = await this.storage.locks.acquire(
+        this.repo,
+        options.workspace,
+        variant('dataflow', null),
+        { mode: 'shared', wait: true },
+      );
+      if (wsSharedLock === null) throw new Error(`Step Functions Amnesia: workspace '${options.workspace}' locked`);
+      dfLock = await this.storage.locks.acquire(
+        this.repo,
+        `${options.workspace}#dataflow`,
+        variant('dataflow', null),
+        { mode: 'exclusive', wait: true },
+      );
+      if (dfLock === null) throw new Error(`Step Functions Amnesia: dataflow '${options.workspace}#dataflow' locked`);
+
+      const assertSfnPayload = (label: string, state: DataflowExecutionState): void => {
+        const rawBytes = encodeExecutionState(stateWithoutEvents(state)).byteLength;
+        const wireBytes = sfnEnvelopeBytes(rawBytes);
+        if (wireBytes > maxSfnStateBytes) maxSfnStateBytes = wireBytes;
+        if (enforceSfn && wireBytes > sfnLimit) {
+          throw new CloudPayloadLimitError('sfn', `${label} (${options.workspace}/${executionId})`, wireBytes, sfnLimit);
         }
-        const recObj = decodeRecordObject(await storage.objects.read(repo, recHash));
-        for (const [idxName, idxHash] of recObj.indexes) {
-          if (!(await storage.objects.exists(repo, idxHash))) {
-            findings.push(`workspace '${ws}' record '${recName}' index '${idxName}' missing object ${idxHash}`);
+      };
+
+      const withRetry = async <T>(op: () => Promise<T>): Promise<T> => {
+        for (let attempt = 0; attempt <= maxRetries; attempt++) {
+          try {
+            return await op();
+          } catch (err) {
+            if (err instanceof SimulatedTransientError && attempt < maxRetries) continue;
+            throw err;
           }
         }
+        throw new Error('Step Functions Amnesia: retry budget exhausted');
+      };
+
+      const persistState = async (
+        stepStorage: StorageBackend,
+        label: string,
+        state: DataflowExecutionState,
+      ): Promise<void> => {
+        assertSfnPayload(label, state);
+        const store = stepStorage.runStates(this.repo);
+        for (let attempt = 0; attempt <= maxRetries; attempt++) {
+          try {
+            const outcome = await store.update(state);
+            if (outcome === 'applied') return;
+            throw new Error(`Step Functions Amnesia: stateStore.update(${label}) returned '${outcome}'`);
+          } catch (err) {
+            if (err instanceof AmbiguousWriteError) {
+              // Commit already landed durably on storage before simulated timeout: verify on reload!
+              const check = await withRetry(() => store.read(this.repo, options.workspace, executionId));
+              if (check !== null) return;
+              continue;
+            }
+            if (err instanceof SimulatedTransientError && attempt < maxRetries) continue;
+            throw err;
+          }
+        }
+        throw new Error(`Step Functions Amnesia: persistState(${label}) exhausted retries`);
+      };
+
+      const reload = async (stepStorage: StorageBackend): Promise<DataflowExecutionState> => {
+        const fresh = await withRetry(() => stepStorage.runStates(this.repo).read(this.repo, options.workspace, executionId));
+        if (fresh === null) throw new Error(`Amnesia reload failed: execution ${executionId} disappeared`);
+        assertSfnPayload('reload', fresh);
+        return fresh;
+      };
+
+      const taskExecutions = new Map<string, TaskExecutionRecord>();
+      let pkgRef = '';
+      const wsBytes = await withRetry(() => this.storage.refs.workspaceRead(this.repo, options.workspace));
+      if (wsBytes !== null) {
+        const rec = decodeWorkspaceRecord(wsBytes);
+        if (rec.type === 'some') pkgRef = `${rec.value.packageName}@${rec.value.packageVersion}`;
       }
-    } catch {
-      // Undeployed workspace has no package yet
+
+      const initStorage = this.storage.createIsolatedView();
+      const initResult = await withRetry(() => stepInitialize(initStorage, this.repo, options.workspace, executionId));
+      assertSfnPayload('initialize', initResult.state);
+      await withRetry(() => initStorage.runStates(this.repo).create(initResult.state));
+
+      let stepsExecuted = 0;
+      let crashInjected = false;
+      let needCrashRecovery = false;
+
+      for (;;) {
+        if (stepsExecuted >= maxSteps) {
+          throw new Error(`Step Functions Amnesia run exceeded maxSteps=${maxSteps} without converging`);
+        }
+
+        // Fresh stateless Lambda invocation: brand-new isolated storage view (zero RAM hashMemo cache!)
+        const stepStorage = this.storage.createIsolatedView();
+        let state = await reload(stepStorage);
+        const currentStepIndex = stepsExecuted++;
+
+        if (options.betweenSteps !== undefined) {
+          await options.betweenSteps(currentStepIndex, state);
+          state = await reload(stepStorage);
+        }
+
+        // Only run `stepYield` when recovering from an actual crash / yielded execution!
+        if (needCrashRecovery) {
+          needCrashRecovery = false;
+          stepYield(state);
+          await persistState(stepStorage, 'crash-yield-recover', state);
+          continue;
+        }
+
+        // Check for reactive root input edits made by concurrent writers
+        const detected = await withRetry(() => stepDetectInputChanges(stepStorage, state));
+        if (detected.changes.length > 0) {
+          stepInvalidateTasks(state, detected.changes);
+          await persistState(stepStorage, 'invalidate', state);
+          continue;
+        }
+
+        if (stepIsComplete(state)) {
+          const { result: finalized } = stepFinalize(state);
+          await persistState(stepStorage, 'finalize', state);
+          const runRecord: DataflowRun = {
+            runId: executionId,
+            workspaceName: options.workspace,
+            packageRef: pkgRef,
+            startedAt: state.startedAt,
+            completedAt: some(this.clock.date()),
+            status: finalized.success
+              ? variant('completed', {})
+              : variant('failed', { failedTask: '', error: 'Dataflow failed' }),
+            inputVersions: new Map(state.inputSnapshot),
+            outputVersions: some(new Map(
+              [...state.taskOutputPaths.values()].map((p) => [p, state.versionVectors.get(p)?.get(p) ?? ''] as const),
+            )),
+            taskExecutions,
+            summary: {
+              total: BigInt(state.tasks.size),
+              completed: state.executed + state.cached,
+              cached: state.cached,
+              failed: state.failed,
+              skipped: state.skipped,
+              reexecuted: state.reexecuted,
+            },
+          };
+          await withRetry(() => stepStorage.refs.dataflowRunWrite(this.repo, options.workspace, runRecord));
+          return { finalized, stepsExecuted, maxSfnStateBytes, executionId, splitUnitsExecuted };
+        }
+
+        const ready = stepGetReady(state);
+        if (ready.length === 0) {
+          // Check if only deferred tasks remain while no task is running — un-defer once if needed
+          const hasDeferred = [...state.tasks.values()].some((t) => t.status === 'deferred');
+          if (hasDeferred) {
+            for (const t of state.tasks.values()) {
+              if (t.status === 'deferred') (t as Mutable<TaskState>).status = 'pending';
+            }
+            await persistState(stepStorage, 'undefer', state);
+            continue;
+          }
+          throw new Error(`Step Functions Amnesia stalled: no ready tasks and run not complete at step ${currentStepIndex}`);
+        }
+
+        // Pick a single ready task deterministically from our seeded PRNG
+        const chosen = ready[Math.floor(this.rand() * ready.length)]!;
+        const prep = await withRetry(() => stepPrepareTask(stepStorage, state, chosen));
+        if (prep.kind === 'waiting') {
+          stepTasksWaiting(state, prep.task, prep.unassigned);
+          await persistState(stepStorage, 'waiting', state);
+          continue;
+        }
+
+        const vvCheck = stepCheckVersionConsistency(state, chosen);
+        if (!vvCheck.consistent) {
+          (state.tasks.get(chosen) as Mutable<TaskState>).status = 'deferred';
+          await persistState(stepStorage, 'vv-deferred', state);
+          continue;
+        }
+
+        stepTaskStarted(state, chosen);
+        await persistState(stepStorage, 'started', state);
+
+        // Simulate mid-step Lambda crash if requested
+        if (options.simulateCrashAtStep !== undefined && !crashInjected && currentStepIndex === options.simulateCrashAtStep) {
+          crashInjected = true;
+          needCrashRecovery = true;
+          continue;
+        }
+
+        const launchVV = new Map(vvCheck.mergedVV);
+
+        // Execute either as a multi-step SplitTask across stateless reloads OR as a single unit!
+        let taskResult: TaskResult;
+        const taskObj = decodeTaskObject(await withRetry(() => stepStorage.objects.read(this.repo, prep.taskHash)));
+        if (isSplitTask(taskObj)) {
+          taskResult = await this.runSplitTaskAmnesia(
+            options.workspace,
+            executionId,
+            chosen,
+            prep.taskHash,
+            taskObj,
+            prep.inputHashes,
+            currentStepIndex,
+            persistState,
+            reload,
+            withRetry,
+            () => { splitUnitsExecuted++; },
+          );
+        } else {
+          const runner = new InProcessUnitRunner({
+            repo: this.repo,
+            sessionId: `sfn-step-${currentStepIndex}`,
+            aliveSessions: this.aliveSessions,
+            now: () => this.clock.now(),
+            nextId: () => this.nextId(),
+            ...(this.platforms !== undefined && { platforms: this.platforms }),
+          });
+          try {
+            taskResult = await runner.execute(stepStorage, prep.taskHash, prep.inputHashes);
+          } finally {
+            runner.kill();
+          }
+        }
+
+        // Fresh Lambda invocation to commit task completion (brand-new isolated storage view!)
+        const commitStorage = this.storage.createIsolatedView();
+        state = await reload(commitStorage);
+
+        if (taskResult.handedBack !== undefined) {
+          stepYield(state);
+          await persistState(commitStorage, 'handed-back', state);
+          continue;
+        }
+        if (taskResult.cancelled === true) {
+          stepCancel(state, taskResult.error ?? 'Task cancelled');
+          await persistState(commitStorage, 'cancelled', state);
+          const { result: finalized } = stepFinalize(state);
+          return { finalized, stepsExecuted, maxSfnStateBytes, executionId, splitUnitsExecuted };
+        }
+
+        if (taskResult.state === 'success' && taskResult.outputHash !== undefined) {
+          const latestChanges = await withRetry(() => stepDetectInputChanges(commitStorage, state));
+          if (latestChanges.changes.length > 0) {
+            stepInvalidateTasks(state, latestChanges.changes);
+          }
+          if (stepTaskResultStale(state, chosen, launchVV)) {
+            (state.tasks.get(chosen) as Mutable<TaskState>).status = 'pending';
+            await persistState(commitStorage, 'stale-requeue', state);
+            continue;
+          }
+          const inHash = inputsHash(prep.inputHashes);
+          stepTaskCompleted(
+            state,
+            chosen,
+            taskResult.outputHash,
+            taskResult.cached,
+            1,
+            { inputsHash: inHash, executionId: taskResult.executionId },
+          );
+          const prevRec = taskExecutions.get(chosen);
+          taskExecutions.set(chosen, {
+            executionId: taskResult.executionId,
+            taskHash: prep.taskHash,
+            inputsHash: inHash,
+            cached: taskResult.cached,
+            outputVersions: launchVV,
+            executionCount: (prevRec?.executionCount ?? 0n) + 1n,
+          });
+          await withRetry(() => stepApplyTreeUpdate(commitStorage, this.repo, options.workspace, prep.outputPath, taskResult.outputHash!, launchVV));
+        } else {
+          const { result: failed } = stepTaskFailed(
+            state,
+            chosen,
+            taskResult.error ?? 'task failed',
+            taskResult.exitCode ?? 1,
+            1,
+          );
+          if (failed.toSkip.length > 0) {
+            stepTasksSkipped(state, failed.toSkip, chosen);
+          }
+        }
+
+        await persistState(commitStorage, 'post-task', state);
+      }
+    } finally {
+      // Release in LocalOrchestrator contract order: L2 ws(shared) BEFORE L3 ws#dataflow BEFORE L1 TASKS
+      if (wsSharedLock !== null) await wsSharedLock.release();
+      if (dfLock !== null) await dfLock.release();
+      await tasksLock.release();
     }
   }
 
-  if (findings.length > 0) {
-    throw new ReferentialIntegrityError(findings);
+  /** Drives a split task stage-by-stage across stateless amnesia storage views & fresh runners. */
+  private async runSplitTaskAmnesia(
+    workspace: string,
+    _executionId: string,
+    taskName: string,
+    taskHash: string,
+    taskObj: ReturnType<typeof decodeTaskObject>,
+    inputHashes: string[],
+    stepIndex: number,
+    persistState: (stepStorage: StorageBackend, label: string, state: DataflowExecutionState) => Promise<void>,
+    reload: (stepStorage: StorageBackend) => Promise<DataflowExecutionState>,
+    withRetry: <T>(op: () => Promise<T>) => Promise<T>,
+    onUnit: () => void,
+  ): Promise<TaskResult> {
+    const planStorage = this.storage.createIsolatedView();
+    const state = await reload(planStorage);
+    const existingPlan = state.tasks.get(taskName)?.plan;
+    const owner = { pid: 0n, pidStartTime: 0n, bootId: `sfn-split-${stepIndex}` };
+    this.aliveSessions.add(owner.bootId);
+    try {
+      const opened = await SplitTask.open(
+        planStorage,
+        this.repo,
+        taskHash,
+        taskObj,
+        inputHashes,
+        { inHash: inputsHash(inputHashes), executionId: this.nextId(), startTime: this.clock.now() },
+        {},
+        existingPlan?.type === 'some' ? existingPlan.value : null,
+        owner,
+      );
+      if (!(opened instanceof SplitTask)) {
+        return toTaskResult(opened);
+      }
+      if (opened.stage.plan !== null && !opened.resumed) {
+        stepTaskSplit(state, taskName, opened.stage.plan, opened.stage.units.length);
+        await persistState(planStorage, 'split-stage', state);
+      }
+
+      for (let stageIdx = 0; ; stageIdx++) {
+        const { units, merge } = opened.stage;
+        const results: Array<ExecutionResult | undefined> = [];
+        const thrown: ThrownUnit[] = [];
+        for (let u = 0; u < units.length; u++) {
+          // Each unit runs in a completely fresh isolated storage view & fresh runner!
+          const unitStorage = this.storage.createIsolatedView();
+          const unitRunner = new InProcessUnitRunner({
+            repo: this.repo,
+            sessionId: `sfn-split-${stepIndex}-${stageIdx}-${u}`,
+            aliveSessions: this.aliveSessions,
+            now: () => this.clock.now(),
+            nextId: () => this.nextId(),
+            ...(this.platforms !== undefined && { platforms: this.platforms }),
+          });
+          try {
+            const res = await withRetry(() => unitRunner.executeUnit(unitStorage, taskHash, units[u]!));
+            results.push({
+              state: res.state,
+              cached: res.cached,
+              executionId: res.executionId,
+              outputHash: res.outputHash ?? null,
+              exitCode: res.exitCode ?? null,
+              error: res.error ?? null,
+              inputsHash: inputsHash(units[u]!.inputs),
+              duration: 1,
+              cancelled: res.cancelled ?? false,
+              ...(res.peakBytes !== undefined ? { peakBytes: res.peakBytes } : {}),
+              ...(res.handedBack !== undefined ? { handedBack: res.handedBack } : {}),
+            });
+            onUnit();
+          } catch (err) {
+            results.push(undefined);
+            thrown.push({ index: u, error: err });
+          } finally {
+            unitRunner.kill();
+          }
+        }
+        const endedMerge = merge;
+        const done = await opened.advance(results, thrown);
+        const advStorage = this.storage.createIsolatedView();
+        const advState = await reload(advStorage);
+        if (done === null) {
+          if (endedMerge !== null) {
+            stepTaskMergeCompleted(advState, taskName, endedMerge.level, endedMerge.levels);
+          }
+          if (opened.stage.merge !== null && opened.stage.plan !== null) {
+            stepTaskMergeStarted(
+              advState,
+              taskName,
+              opened.stage.plan,
+              opened.stage.merge.level,
+              opened.stage.merge.levels,
+              opened.stage.units.length,
+            );
+          }
+          await persistState(advStorage, `split-merge-${stageIdx}`, advState);
+          continue;
+        }
+        if (endedMerge !== null && done.state === 'success') {
+          stepTaskMergeCompleted(advState, taskName, endedMerge.level, endedMerge.levels);
+          await persistState(advStorage, `split-merge-done-${stageIdx}`, advState);
+        }
+        return toTaskResult(done);
+      }
+    } finally {
+      this.aliveSessions.delete(owner.bootId);
+    }
+  }
+
+  /**
+   * Runs garbage collection against the cluster storage.
+   *
+   * @remarks
+   * When `options.retention` is set, drives {@link repoGcStep} directly with
+   * `now: this.clock.now()` so retention windows advance strictly according to
+   * {@link SimulatedClock} while concurrent dataflows or mutations hold locks!
+   */
+  async runGc(options: GcOptions = {}): Promise<GcResult> {
+    if (options.retention !== undefined) {
+      const stepOptions: GcStepOptions = {
+        windowMs: options.retention.windowMs,
+        now: this.clock.now(),
+        ...(options.minAge !== undefined ? { minAge: options.minAge } : { minAge: 0 }),
+        ...(options.dryRun !== undefined && { dryRun: options.dryRun }),
+        ...(options.keepRuns !== undefined && { keepRuns: options.keepRuns }),
+        ...(options.keepDays !== undefined && { keepDays: options.keepDays }),
+        ...(options.executionAlive !== undefined && { executionAlive: options.executionAlive }),
+      };
+      let step: GcStep | null = null;
+      for (;;) {
+        const next = await repoGcStep(this.storage, this.repo, step, stepOptions);
+        if (next.step === null) return next.result;
+        step = next.step;
+      }
+    }
+    return repoGc(this.storage, this.repo, { minAge: 0, ...options });
   }
 }

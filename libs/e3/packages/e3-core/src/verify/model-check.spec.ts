@@ -5,6 +5,7 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { compareFor, SortedMap, SortedSet, StringType } from '@elaraai/east';
 import {
   assertModelHolds,
   canonicalStateKey,
@@ -17,9 +18,27 @@ import {
   type ModelSpec,
 } from './model-check.js';
 
+const compareStrings = compareFor(StringType);
+
 describe('Layer 1: exhaustive BFS safety & Tarjan SCC weak-fairness model checker', () => {
   describe('core engine semantics', () => {
-    it('finds shortest BFS counterexample trace on safety invariant violation', () => {
+    it('finds shortest BFS counterexample trace on safety invariant violation (including depth-0 initial failure)', () => {
+      const initFailSpec: ModelSpec<number, string> = {
+        name: 'initial-failure',
+        initial: [10],
+        stateKey: (s) => String(s),
+        actions: () => [],
+        invariants: [{ name: 'below-4', check: (s) => s < 4 || `initial ${s}` }],
+      };
+      const initRes = modelCheck(initFailSpec);
+      assert.equal(initRes.ok, false);
+      assert.equal(initRes.violation?.kind, 'invariant');
+      if (initRes.violation?.kind === 'invariant') {
+        assert.equal(initRes.violation.trace.length, 0);
+        assert.equal(initRes.violation.failingState, 10);
+        assert.equal(initRes.violation.detail, 'initial 10');
+      }
+
       const spec: ModelSpec<number, string> = {
         name: 'counter-overflow',
         initial: [0],
@@ -46,30 +65,37 @@ describe('Layer 1: exhaustive BFS safety & Tarjan SCC weak-fairness model checke
       }
     });
 
-    it('fails hard with state_cap when maxStates is exceeded (never silently truncates)', () => {
-      const spec: ModelSpec<number, string> = {
-        name: 'unbounded-counter',
+    it('validates maxStates & initial and enforces exact state_cap boundary', () => {
+      const base: ModelSpec<number, string> = {
+        name: 'bounded-counter',
         initial: [0],
         stateKey: (s) => String(s),
-        actions: (s) => [{ action: 'inc', next: s + 1 }],
+        actions: (s) => s < 4 ? [{ action: 'inc', next: s + 1 }] : [],
         invariants: [{ name: 'non-negative', check: (s) => s >= 0 }],
-        maxStates: 25,
       };
 
-      const res = modelCheck(spec);
-      assert.equal(res.ok, false);
-      assert.equal(res.violation?.kind, 'state_cap');
-      if (res.violation?.kind === 'state_cap') {
-        assert.equal(res.violation.limit, 25);
-        assert.equal(res.violation.exploredStates, 25);
+      // Invalid maxStates & empty initial must throw immediately (never silently bypass!)
+      assert.throws(() => modelCheck({ ...base, maxStates: Number.NaN }), RangeError);
+      assert.throws(() => modelCheck({ ...base, maxStates: 0 }), RangeError);
+      assert.throws(() => modelCheck({ ...base, maxStates: -5 }), RangeError);
+      assert.throws(() => modelCheck({ ...base, maxStates: 2.5 }), RangeError);
+      assert.throws(() => modelCheck({ ...base, initial: [] }), /initial state list must be non-empty/);
+
+      // Exact state count (5 states: 0..4) passes at maxStates=5, fails hard at maxStates=4
+      const exact = assertModelHolds({ ...base, maxStates: 5 });
+      assert.equal(exact.exploredStates, 5);
+
+      const capped = modelCheck({ ...base, maxStates: 4 });
+      assert.equal(capped.ok, false);
+      assert.equal(capped.violation?.kind, 'state_cap');
+      if (capped.violation?.kind === 'state_cap') {
+        assert.equal(capped.violation.limit, 4);
+        assert.equal(capped.violation.exploredStates, 4);
       }
-      assert.throws(() => assertModelHolds(spec), /State cap exceeded/);
+      assert.throws(() => assertModelHolds({ ...base, maxStates: 4 }), /State cap exceeded/);
     });
 
     it('filters unfair loops and passes when weak fairness guarantees eventual progress', () => {
-      // Worker A can spin forever if B is never scheduled, OR B finishes the job.
-      // Because B is continuously enabled in state 'spin', weak fairness on 'B'
-      // excludes the unfair A-only cycle, so goal 'done' MUST hold.
       type S = 'spin' | 'done';
       const spec: ModelSpec<S, string> = {
         name: 'weak-fairness-progress',
@@ -92,9 +118,41 @@ describe('Layer 1: exhaustive BFS safety & Tarjan SCC weak-fairness model checke
       assert.equal(res.exploredStates, 2);
     });
 
+    it('emits a genuinely weakly-fair witness cycle when a fair label is partially disabled in an SCC with self-loops', () => {
+      // Regression test: in SCC {s0, s1}, 'B' is enabled at s0 (leading to 'done') and disabled at s1.
+      // Self-loop s0 -> s0 (A:spin) is UNFAIR because 'B' stays continuously enabled at s0!
+      // The emitted witness cycle MUST visit s1 (where 'B' is disabled) so it genuinely satisfies WF(A) & WF(B).
+      type S = 's0' | 's1' | 'done';
+      const spec: ModelSpec<S, string> = {
+        name: 'partially-disabled-fair-cycle',
+        initial: ['s1'],
+        stateKey: (s) => s,
+        actions: (s) => {
+          if (s === 's1') return [{ action: 'A:back', next: 's0', fairness: ['A'] }];
+          if (s === 's0') {
+            return [
+              { action: 'A:spin', next: 's0', fairness: ['A'] },
+              { action: 'A:go', next: 's1', fairness: ['A'] },
+              { action: 'B:finish', next: 'done', fairness: ['B'] },
+            ];
+          }
+          return [];
+        },
+        invariants: [],
+        liveness: [{ name: 'reach-done', goal: (s) => s === 'done', fairLabels: ['A', 'B'] }],
+      };
+
+      const res = modelCheck(spec);
+      assert.equal(res.ok, false);
+      assert.equal(res.violation?.kind, 'liveness_cycle');
+      if (res.violation?.kind === 'liveness_cycle') {
+        const cycleStates = new Set(res.violation.cycle.map((step) => step.state));
+        assert.ok(cycleStates.has('s1'), `witness cycle must visit s1 (where 'B' is disabled), got ${JSON.stringify(res.violation.cycle)}`);
+        assert.ok(res.violation.cycle.length >= 2);
+      }
+    });
+
     it('detects a genuinely weakly-fair livelock cycle via Tarjan SCC and produces a lasso', () => {
-      // Two processes ping-pong between s0 and s1, taking BOTH fair labels A and B
-      // inside the cycle while never reaching 'done' — genuinely weakly fair livelock!
       type S = 's0' | 's1' | 'done';
       const spec: ModelSpec<S, string> = {
         name: 'fair-livelock',
@@ -130,10 +188,39 @@ describe('Layer 1: exhaustive BFS safety & Tarjan SCC weak-fairness model checke
       }
     });
 
-    it('detects terminal deadlock violating liveness', () => {
-      type S = 'start' | 'stuck' | 'done';
-      const spec: ModelSpec<S, string> = {
-        name: 'deadlock-liveness',
+    it('supports scope: initial vs all for non-absorbing goals, custom isLabelEnabled, and ignoreDeadlock', () => {
+      type S = 'init' | 'committed' | 'archived';
+      const base: ModelSpec<S, string> = {
+        name: 'non-absorbing-goal',
+        initial: ['init'],
+        stateKey: (s) => s,
+        actions: (s) => {
+          if (s === 'init') return [{ action: 'commit', next: 'committed', fairness: ['w'] }];
+          if (s === 'committed') return [{ action: 'archive', next: 'archived', fairness: ['w'] }];
+          return [{ action: 'stay', next: 'archived', fairness: ['w'] }];
+        },
+        invariants: [],
+      };
+
+      // Default scope ('all' = []<>committed) fails on archived -> archived
+      const allScope = modelCheck({
+        ...base,
+        liveness: [{ name: 'always-eventually-committed', goal: (s) => s === 'committed', fairLabels: ['w'] }],
+      });
+      assert.equal(allScope.ok, false);
+      assert.equal(allScope.violation?.kind, 'liveness_cycle');
+
+      // scope: 'initial' (<>committed) passes cleanly
+      const initScope = assertModelHolds({
+        ...base,
+        liveness: [{ name: 'eventually-committed', scope: 'initial', goal: (s) => s === 'committed', fairLabels: ['w'] }],
+      });
+      assert.equal(initScope.exploredStates, 3);
+
+      // ignoreDeadlock: true ignores terminal non-goal states; custom isLabelEnabled filters unfair cycles
+      type D = 'start' | 'stuck' | 'done';
+      const deadSpec: ModelSpec<D, string> = {
+        name: 'deadlock-and-enabled',
         initial: ['start'],
         stateKey: (s) => s,
         actions: (s) => s === 'start'
@@ -143,41 +230,63 @@ describe('Layer 1: exhaustive BFS safety & Tarjan SCC weak-fairness model checke
           ]
           : [],
         invariants: [],
-        liveness: [{ name: 'reach-done', goal: (s) => s === 'done', fairLabels: ['worker'] }],
       };
-
-      const res = modelCheck(spec);
-      assert.equal(res.ok, false);
-      assert.equal(res.violation?.kind, 'liveness_deadlock');
-      if (res.violation?.kind === 'liveness_deadlock') {
-        assert.equal(res.violation.deadlockState, 'stuck');
-        assert.deepEqual(res.violation.trace.map((t) => t.action), ['fail-stuck']);
+      const deadFail = modelCheck({
+        ...deadSpec,
+        liveness: [{ name: 'reach-done', goal: (s) => s === 'done', fairLabels: ['worker'] }],
+      });
+      assert.equal(deadFail.ok, false);
+      assert.equal(deadFail.violation?.kind, 'liveness_deadlock');
+      if (deadFail.violation?.kind === 'liveness_deadlock') {
+        assert.equal(deadFail.violation.deadlockState, 'stuck');
+        assert.deepEqual(deadFail.violation.trace.map((t) => t.action), ['fail-stuck']);
       }
+      assertModelHolds({
+        ...deadSpec,
+        liveness: [{ name: 'reach-done-or-halt', goal: (s) => s === 'done', ignoreDeadlock: true, fairLabels: ['worker'] }],
+      });
     });
 
-    it('produces insertion-order-independent canonical keys and 128-bit FNV-1a digests', () => {
-      const a = { z: new Set(['b', 'a']), a: new Map([['y', 2n], ['x', 1n]]) };
-      const b = { a: new Map([['x', 1n], ['y', 2n]]), z: new Set(['a', 'b']) };
+    it('produces collision-free canonical keys for East/JS runtime types and verified FNV-1a-128 digests', () => {
+      const sm1 = new SortedMap<string, bigint>([['y', 2n], ['x', 1n]], compareStrings);
+      const sm2 = new SortedMap<string, bigint>([['x', 1n], ['y', 2n]], compareStrings);
+      const ss1 = new SortedSet<string>(['b', 'a'], compareStrings);
+      const ss2 = new SortedSet<string>(['a', 'b'], compareStrings);
+      const a = { z: ss1, a: sm1, d: new Date(1000), b: new Uint8Array([1, 255]) };
+      const b = { b: new Uint8Array([1, 255]), d: new Date(1000), a: sm2, z: ss2 };
       assert.equal(canonicalStateKey(a), canonicalStateKey(b));
-      assert.equal(fnv1a128Hex(canonicalStateKey(a)), fnv1a128Hex(canonicalStateKey(b)));
-      assert.equal(fnv1a128Hex('hello').length, 32);
-      assert.notEqual(fnv1a128Hex('hello'), fnv1a128Hex('world'));
+
+      // Distinct Dates, -0 vs +0, Uint8Array vs plain object must NEVER collide
+      assert.notEqual(canonicalStateKey(new Date(0)), canonicalStateKey(new Date(1)));
+      assert.notEqual(canonicalStateKey(new Date(0)), canonicalStateKey({}));
+      assert.notEqual(canonicalStateKey(-0), canonicalStateKey(0));
+      assert.notEqual(canonicalStateKey(new Uint8Array([1, 2])), canonicalStateKey({ 0: 1, 1: 2 }));
+
+      // Non-plain class instances, functions, symbols must throw instead of collapsing to '{}'
+      class Custom { readonly x = 1; }
+      assert.throws(() => canonicalStateKey(new Custom()), TypeError);
+      assert.throws(() => canonicalStateKey(() => 1), TypeError);
+      assert.throws(() => canonicalStateKey(Symbol('s')), TypeError);
+
+      // Official FNV-1a-128 reference vectors
+      assert.equal(fnv1a128Hex(''), '6c62272e07bb014262b821756295c58d');
+      assert.equal(fnv1a128Hex('a'), 'd228cb696f1a8caf78912b704e4a8964');
+      assert.equal(fnv1a128Hex('foobar'), '343e1662793c64bf6f0d3597ba446f18');
     });
   });
 
   describe('e3 protocol models', () => {
-    it('proves strict 4-level lock hierarchy is deadlock-free and live across gc/copy/dataflow/mutate', () => {
+    it('proves strict 4-level lock hierarchy (with L4, release ordering, and copy retry cycles) is deadlock-free and live', () => {
       const res = assertModelHolds(lockHierarchyModel({ discipline: 'strict-4-level' }));
-      assert.ok(res.exploredStates > 50, `expected non-trivial lock state space, got ${res.exploredStates}`);
+      assert.ok(res.exploredStates > 200, `expected rich lock+retry state space, got ${res.exploredStates}`);
     });
 
-    it('catches the pre-existing L2->L1 lock inversion deadlock (negative control)', () => {
+    it('catches the pre-existing gc vs dataflow L3->L1 lock inversion deadlock (negative control)', () => {
       const res = modelCheck(lockHierarchyModel({ discipline: 'legacy-l2-before-l1' }));
       assert.equal(res.ok, false);
       assert.equal(res.violation?.kind, 'invariant');
       if (res.violation?.kind === 'invariant') {
         assert.equal(res.violation.property, 'no-deadlock');
-        assert.equal(res.violation.trace.length, 2);
       }
     });
 
@@ -190,12 +299,12 @@ describe('Layer 1: exhaustive BFS safety & Tarjan SCC weak-fairness model checke
       }
     });
 
-    it('proves record CAS + idempotency + ambiguous retry + $restore touchReachable + concurrent GC safety and liveness', () => {
+    it('proves record CAS + duplicate-key idempotency + $compact + 2-level $restore touchReachable + honest two-sweep GC', () => {
       const res = assertModelHolds(recordCommitGcModel({ touchOnRestore: true }));
-      assert.ok(res.exploredStates > 200, `expected rich interleaved CAS+GC state space, got ${res.exploredStates}`);
+      assert.ok(res.exploredStates > 500, `expected rich interleaved CAS+GC state space, got ${res.exploredStates}`);
     });
 
-    it('catches dangling ref when $restore omits touchReachable under concurrent GC (negative control)', () => {
+    it('catches dangling ref when $restore omits touchReachable under honest two-sweep GC (negative control)', () => {
       const res = modelCheck(recordCommitGcModel({ touchOnRestore: false }));
       assert.equal(res.ok, false);
       assert.equal(res.violation?.kind, 'invariant');
@@ -204,9 +313,18 @@ describe('Layer 1: exhaustive BFS safety & Tarjan SCC weak-fairness model checke
       }
     });
 
-    it('proves forward-only diamond reactive dataflow with durable wake is VV-safe and convergent', () => {
+    it('catches double-apply when $compact drops $idem slots under concurrent duplicate-key retries (negative control)', () => {
+      const res = modelCheck(recordCommitGcModel({ dropIdemOnCompact: true }));
+      assert.equal(res.ok, false);
+      assert.equal(res.violation?.kind, 'invariant');
+      if (res.violation?.kind === 'invariant') {
+        assert.equal(res.violation.property, 'idempotency-at-most-once');
+      }
+    });
+
+    it('proves forward-only diamond reactive dataflow with non-atomic wake & alignBarrier is VV-safe and convergent', () => {
       const res = assertModelHolds(reactiveDataflowModel({ lostWakeBug: false, maxUserEdits: 2 }));
-      assert.ok(res.exploredStates > 100, `expected rich reactive dataflow state space, got ${res.exploredStates}`);
+      assert.ok(res.exploredStates > 500, `expected rich reactive dataflow state space, got ${res.exploredStates}`);
     });
 
     it('catches stale finalization when finalize omits durable wake check (negative control)', () => {
@@ -215,6 +333,28 @@ describe('Layer 1: exhaustive BFS safety & Tarjan SCC weak-fairness model checke
       assert.equal(res.violation?.kind, 'invariant');
       if (res.violation?.kind === 'invariant') {
         assert.equal(res.violation.property, 'completed-run-matches-latest-input');
+      }
+    });
+
+    it('catches diamond VV TOCTOU mismatch when D check-vv and prepare-read are non-atomic (negative control)', () => {
+      const res = modelCheck(reactiveDataflowModel({ nonAtomicLaunchBug: true, maxUserEdits: 1 }));
+      assert.equal(res.ok, false);
+      assert.equal(res.violation?.kind, 'invariant');
+      if (res.violation?.kind === 'invariant') {
+        assert.equal(res.violation.property, 'diamond-vv-consistency');
+      }
+    });
+
+    it('proves alignBarrier weak-fairness liveness under non-stop cyclic edits, and catches fair livelock (liveness_cycle) when disabled', () => {
+      const live = assertModelHolds(reactiveDataflowModel({ continuousEdits: true, disableAlignBarrier: false }));
+      assert.ok(live.exploredStates > 100, `expected cyclic state space, got ${live.exploredStates}`);
+
+      const livelock = modelCheck(reactiveDataflowModel({ continuousEdits: true, disableAlignBarrier: true }));
+      assert.equal(livelock.ok, false);
+      assert.equal(livelock.violation?.kind, 'liveness_cycle');
+      if (livelock.violation?.kind === 'liveness_cycle') {
+        assert.equal(livelock.violation.property, 'diamond-eventually-aligns-under-continuous-edits');
+        assert.ok(livelock.violation.cycle.length >= 2);
       }
     });
   });

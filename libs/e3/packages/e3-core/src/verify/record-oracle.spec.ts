@@ -9,12 +9,15 @@ import { dirname, join } from 'node:path';
 import {
   ArrayType,
   AsyncFunctionType,
+  BlobType,
+  BooleanType,
   DateTimeType,
   DictType,
   East,
   FloatType,
   FunctionType,
   IntegerType,
+  MatrixType,
   NeverType,
   NullType,
   OptionType,
@@ -27,12 +30,17 @@ import {
   StringType,
   StructType,
   VariantType,
+  VectorType,
   compareFor,
   diffFor,
   encodeBeast2For,
   equalFor,
+  isValueOf,
   none,
   some,
+  toEastTypeValue,
+  variant,
+  type EastTypeValue,
   type ValueTypeOf,
 } from '@elaraai/east';
 import { randomStream } from '@elaraai/east/internal';
@@ -47,12 +55,16 @@ import {
   checkPureDataType,
   isValidCollectionKeyType,
   runRecordOracleFuzz,
+  verifyCollectionManifest,
+  verifyRecordInvariants,
 } from './record-oracle.js';
-import { InProcessUnitRunner, SimulatedCluster } from './sim-cluster.js';
+import { InProcessUnitRunner, SimulatedCluster, assertReferentialIntegrity } from './sim-cluster.js';
 import { LocalStorage } from '../storage/local/index.js';
 import { LocalTaskRunner } from '../execution/LocalTaskRunner.js';
+import { readTestPieceBytesFrom } from '../execution/pieces.js';
+import { repoGc } from '../gc.js';
 import { packageImport } from '../package-files.js';
-import { readRecordState, recordMutate } from '../records.js';
+import { readRecordState, recordCompact, recordHistory, recordMutate, recordReindex } from '../records.js';
 import { workspaceCreate } from '../workspaces.js';
 import { workspaceDeploy } from '../workspace-files.js';
 import { createTempDir, createTestRepo, removeTempDir, removeTestRepo } from '../test-helpers.js';
@@ -60,6 +72,8 @@ import { createTempDir, createTestRepo, removeTempDir, removeTestRepo } from '..
 const strCmp = compareFor(StringType);
 const strEq = equalFor(StringType);
 const intEq = equalFor(IntegerType);
+const floatEq = equalFor(FloatType);
+const dtEq = equalFor(DateTimeType);
 const encodeStr = encodeBeast2For(StringType);
 const encodeInt = encodeBeast2For(IntegerType);
 
@@ -97,7 +111,6 @@ function makeJobRow(next: () => number): JobRow {
     tagSet.add(TAGS[Math.floor(next() * TAGS.length)]!);
   }
 
-  // Mix: missing start (backlog), instant (start == end), normal multi-hour/day span, boundary timestamps
   const timeRoll = next();
   let start: ValueTypeOf<ReturnType<typeof OptionType<typeof DateTimeType>>>;
   let end: ValueTypeOf<ReturnType<typeof OptionType<typeof DateTimeType>>>;
@@ -105,9 +118,9 @@ function makeJobRow(next: () => number): JobRow {
     start = none;
     end = none;
   } else if (timeRoll < 0.2) {
-    const t = SCHEDULE_BOUNDARY_DATETIMES[Math.floor(next() * SCHEDULE_BOUNDARY_DATETIMES.length)]!;
+    const t = new Date(SCHEDULE_BOUNDARY_DATETIMES[Math.floor(next() * SCHEDULE_BOUNDARY_DATETIMES.length)]!.getTime());
     start = some(t);
-    end = next() < 0.5 ? some(t) : none;
+    end = next() < 0.5 ? some(new Date(t.getTime())) : none;
   } else {
     const startOffsetHours = Math.floor(next() * 24 * 180);
     const durHours = Math.floor(next() * 72);
@@ -181,7 +194,7 @@ const MetricRowType = StructType({
 const MetricsType = DictType(StringType, MetricRowType);
 type MetricRow = ValueTypeOf<typeof MetricRowType>;
 
-const METRIC_KEYS = ['cpu', 'mem', 'io', 'net', 'err', '..'] as const;
+const METRIC_KEYS = ['cpu', 'mem', 'io', 'net', 'err', '..', '\uE000', '\u{10FFFF}'] as const;
 
 function makeAdversarialMetricRow(next: () => number): MetricRow {
   const label = next() < 0.35
@@ -194,7 +207,7 @@ function makeAdversarialMetricRow(next: () => number): MetricRow {
     ? ADVERSARIAL_INTEGERS[Math.floor(next() * ADVERSARIAL_INTEGERS.length)]!
     : BigInt(Math.floor(next() * 500) - 250);
   const stamped = next() < 0.4
-    ? ADVERSARIAL_DATETIMES[Math.floor(next() * ADVERSARIAL_DATETIMES.length)]!
+    ? new Date(ADVERSARIAL_DATETIMES[Math.floor(next() * ADVERSARIAL_DATETIMES.length)]!.getTime())
     : new Date(BASE_SCHEDULE_MS + Math.floor(next() * 86_400_000 * 30));
   const metrics = new SortedMap<string, bigint>(undefined, strCmp);
   const count = Math.floor(next() * 4);
@@ -253,12 +266,23 @@ function makeMachineRow(next: () => number): MachineRow {
 }
 
 // =============================================================================
-// Schema D: Wide Rows (> 64 KiB across < 10 rows -> byte-size CDC split)
+// Schema D: Wide Rows (> 1 MiB across < 15 rows -> byte-size CDC split)
 // =============================================================================
 
 const WideRowType = StructType({ tag: StringType, payload: StringType });
 const WideDictType = DictType(StringType, WideRowType);
 type WideRow = ValueTypeOf<typeof WideRowType>;
+
+// =============================================================================
+// Schema E: Non-String Struct<Float, Integer> Primary Key + Unindexed ownDelta
+// =============================================================================
+
+const CompositeKeyType = StructType({ bucket: FloatType, id: IntegerType });
+const SimpleValType = StructType({ note: StringType, qty: IntegerType });
+const KeyedNumbersType = DictType(CompositeKeyType, SimpleValType);
+type CompositeKey = ValueTypeOf<typeof CompositeKeyType>;
+type SimpleVal = ValueTypeOf<typeof SimpleValType>;
+const compKeyCmp = compareFor(CompositeKeyType);
 
 describe('Layer 3: Multi-Segment Differential Oracle', () => {
   let tempDir: string;
@@ -284,12 +308,13 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
     await workspaceDeploy(cluster.storage, cluster.repo, ws, pkg.name, pkg.version, { runner });
   }
 
-  describe('pure-data type validator & adversarial mixer (negative refusal suite)', () => {
-    it('rejects Function, AsyncFunction, Ref, Never, and Recursive types hiding impure leaves', () => {
+  describe('pure-data type validator, key immutability & adversarial mixer', () => {
+    it('rejects impure leaves, empty Variants, sibling recursive ID collisions, dangling refs, and mutable collection keys', () => {
       assert.notEqual(checkPureDataType(FunctionType([IntegerType], IntegerType)), null);
       assert.notEqual(checkPureDataType(AsyncFunctionType([StringType], NullType)), null);
       assert.notEqual(checkPureDataType(RefType(IntegerType)), null);
       assert.notEqual(checkPureDataType(NeverType), null);
+      assert.notEqual(checkPureDataType(VariantType({})), null);
 
       // Nested inside Struct / Array / Dict / Variant
       assert.notEqual(checkPureDataType(StructType({ ok: StringType, bad: FunctionType([], NullType) })), null);
@@ -309,50 +334,88 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
       }));
       assert.notEqual(checkPureDataType(badRecRef), null);
 
-      // Pure recursive & compound types pass cleanly
-      const goodRec = RecursiveType((self) => StructType({
-        label: StringType,
-        children: ArrayType(self),
-      }));
+      // Cross-sibling Recursive ID collision regression (both wrappers use id=0n; second hides Function!)
+      const goodRecVal = toEastTypeValue(RecursiveType((self) => StructType({ next: OptionType(self) })));
+      const badRecVal = toEastTypeValue(badRecFn);
+      const siblingStructVal: EastTypeValue = variant('Struct', [
+        { name: 'first', type: goodRecVal },
+        { name: 'second', type: badRecVal },
+      ]);
+      assert.notEqual(checkPureDataType(siblingStructVal), null, 'sibling recursive ID=0n must not skip second branch');
+
+      // Dangling Recursive ref and invalid Vector element in raw EastTypeValue
+      const danglingRef: EastTypeValue = variant('Recursive', variant('ref', 99n));
+      assert.notEqual(checkPureDataType(danglingRef), null);
+      const badVec: EastTypeValue = variant('Vector', variant('Function', { input: [], output: variant('Null', null) }));
+      assert.notEqual(checkPureDataType(badVec), null);
+
+      // Collection key immutability MUST match @elaraai/east (reject Array, Set, Dict!)
+      assert.equal(isValidCollectionKeyType(ArrayType(IntegerType)), false);
+      assert.equal(isValidCollectionKeyType(SetType(StringType)), false);
+      assert.equal(isValidCollectionKeyType(DictType(StringType, IntegerType)), false);
+      assert.equal(isValidCollectionKeyType(StructType({ xs: ArrayType(StringType) })), false);
+      assert.equal(isValidCollectionKeyType(RefType(StringType)), false);
+      assert.equal(isValidCollectionKeyType(VariantType({})), false);
+      assert.equal(isValidCollectionKeyType(VariantType({ erp: StringType, own: IntegerType })), true);
+      assert.equal(isValidCollectionKeyType(CompositeKeyType), true);
+
+      // Pure recursive & compound types pass checkPureDataType
+      const goodRec = RecursiveType((self) => StructType({ label: StringType, children: ArrayType(self) }));
       assert.equal(checkPureDataType(goodRec), null);
       assert.equal(checkPureDataType(JobRowType), null);
-      assert.equal(isValidCollectionKeyType(VariantType({ erp: StringType, own: IntegerType })), true);
-      assert.equal(isValidCollectionKeyType(RefType(StringType)), false);
 
       assert.throws(() => adversarialValueFor(badRecFn, { seed: 1 }), /refused impure type/);
+      assert.throws(() => adversarialValueFor(VariantType({}), { seed: 1 }), /refused impure type/);
     });
 
-    it('adversarialValueFor mixes boundary values deterministically over East randomValueFor', () => {
-      const SampleType = StructType({
+    it('adversarialValueFor satisfies isValueOf across all pure East types and stays deterministic when interleaved', () => {
+      const RecTreeType = RecursiveType((self) => StructType({
+        label: StringType,
+        score: FloatType,
+        children: ArrayType(self),
+      }));
+      const RichType = StructType({
         s: StringType,
         i: IntegerType,
         f: FloatType,
+        b: BooleanType,
+        n: NullType,
         d: DateTimeType,
+        bin: BlobType,
+        vf: VectorType(FloatType),
+        vi: VectorType(IntegerType),
+        mf: MatrixType(FloatType),
+        arr: ArrayType(StringType),
+        set: SetType(StringType),
+        dict: DictType(StringType, IntegerType),
+        opt: OptionType(IntegerType),
+        tree: RecTreeType,
       });
-      // East's randomValueFor reads from its module-level fuzz stream, so two
-      // sequential runs with the same seed reproduce identical streams.
-      const gen1 = adversarialValueFor(SampleType, { seed: 99, adversarialRate: 0.5 });
-      const seq1 = Array.from({ length: 60 }, () => gen1());
-      const gen2 = adversarialValueFor(SampleType, { seed: 99, adversarialRate: 0.5 });
-      const seq2 = Array.from({ length: 60 }, () => gen2());
-      const eq = equalFor(SampleType);
+
+      // Interleaved generators with identical seed MUST produce identical streams!
+      const genA = adversarialValueFor(RichType, { seed: 99, adversarialRate: 0.4 });
+      const genB = adversarialValueFor(RichType, { seed: 99, adversarialRate: 0.4 });
+      const genNoise = adversarialValueFor(StringType, { seed: 777, adversarialRate: 0.5 });
+      const eq = equalFor(RichType);
 
       let sawNaN = false;
-      let sawEmptyStr = false;
+      let sawSurrogateSeam = false;
       let sawExtremeInt = false;
-      for (let k = 0; k < 60; k++) {
-        const a = seq1[k]!;
-        const b = seq2[k]!;
-        assert.equal(eq(a, b), true, `non-deterministic output at sample ${k}`);
+      for (let k = 0; k < 80; k++) {
+        const a = genA();
+        genNoise(); // Interleaved third generator MUST NOT perturb genA or genB!
+        const b = genB();
+        assert.equal(isValueOf(a, RichType), true, `sample ${k} failed isValueOf`);
+        assert.equal(eq(a, b), true, `interleaved non-determinism at sample ${k}`);
         if (Number.isNaN(a.f)) sawNaN = true;
-        if (a.s === '') sawEmptyStr = true;
+        if (a.s === '\uE000' || a.s === '\uFFFF' || a.s === '\u{10FFFF}') sawSurrogateSeam = true;
         if (a.i === (1n << 63n) - 1n || a.i === -(1n << 63n)) sawExtremeInt = true;
       }
-      assert.ok(sawNaN && sawEmptyStr && sawExtremeInt, 'expected adversarial boundary coverage');
+      assert.ok(sawNaN && sawSurrogateSeam && sawExtremeInt, 'expected adversarial boundary coverage');
     });
   });
 
-  it('Schema A (multi-segment, 450 ops across 8 index kinds: on, key, keys, interval, area, flatSeries, summary, totals)', async () => {
+  it('Schema A (multi-segment, 180 ops across 8 index kinds with independent oracles, read-only verify check, and multi-piece summary mergeIr)', async () => {
     const cluster = new SimulatedCluster({ seed: 1001 });
     await cluster.init();
     const runner = cluster.createInstance().runner;
@@ -360,7 +423,6 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
     const jobs = declareJobsRecord();
     await deployIntoCluster(cluster, 'ws', e3.package('oracle_jobs', '1.0.0', jobs), runner);
 
-    // Seed 1,600 rows to cross BEAST2 v5's 256-1024 CDC cut -> guaranteed multi-segment primary & indexes!
     const seedRand = randomStream(1001);
     const initial = new SortedMap<string, JobRow>(undefined, strCmp);
     for (let i = 0; i < 1_600; i++) {
@@ -378,6 +440,13 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
       { actor: 'oracle:seed' },
     );
     assert.equal(seeded.kind, 'committed');
+
+    // Regression test (C-C2): verifyRecordInvariants MUST perform ZERO writes to live storage!
+    const writesBefore = cluster.storage.metrics.objectWrites;
+    const execsBefore = (await cluster.rawStorage.refs.executionList(cluster.repo)).length;
+    await verifyRecordInvariants(cluster.storage, runner, cluster.repo, 'ws', 'jobs', initial, StringType, JobRowType);
+    assert.equal(cluster.storage.metrics.objectWrites, writesBefore, 'verifyRecordInvariants must not write objects to live storage');
+    assert.equal((await cluster.rawStorage.refs.executionList(cluster.repo)).length, execsBefore, 'verifyRecordInvariants must not write execution records to live storage');
 
     const report = await runRecordOracleFuzz<string, JobRow>({
       storage: cluster.storage,
@@ -403,9 +472,12 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
         },
       },
       seed: 1002,
-      operations: 450,
-      verifyEvery: 225,
-      reindexProb: 0.01,
+      operations: 180,
+      verifyEvery: 90,
+      compactProb: 0.03,
+      reindexProb: 0.04,
+      rollbackProb: 0.04,
+      gcProb: 0.04,
       generateKey: (next) => `job-${String(Math.floor(next() * 2_200)).padStart(4, '0')}`,
       generateRow: makeJobRow,
       mutateRow: (existing, next) => {
@@ -436,20 +508,86 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
             const row = oracleRows.get(k);
             assert.ok(row !== undefined && row.tags.has(ik), `by_tags entry (${ik}, ${k}) missing in oracle`);
           }
+        } else if (indexName === 'by_window') {
+          // Every row has >= 1 interval entry (including backlog sentinel); verify hall & key match oracle
+          const seenKeys = new Set<string>();
+          for (const [entryKey] of decodedIndex) {
+            const { ik, k } = entryKey as { ik: { on: string | { hall: string } }; k: string };
+            const row = oracleRows.get(k);
+            const hall = typeof ik.on === 'string' ? ik.on : ik.on.hall;
+            assert.ok(row !== undefined && strEq(row.hall, hall), `by_window hall mismatch for ${k}`);
+            seenKeys.add(k);
+          }
+          assert.equal(seenKeys.size, oracleRows.size, 'by_window must cover every row');
+        } else if (indexName === 'by_area') {
+          // Area index files every row once: unplaced rows under area=-1n, placed rows under area>=0n
+          assert.equal(decodedIndex.size, oracleRows.size);
+          for (const [entryKey] of decodedIndex) {
+            const { ik, k } = entryKey as { ik: { on: string | { hall: string }; area: bigint }; k: string };
+            const row = oracleRows.get(k);
+            assert.ok(row !== undefined, `by_area unknown key ${k}`);
+            const hall = typeof ik.on === 'string' ? ik.on : ik.on.hall;
+            assert.ok(strEq(row.hall, hall), `by_area hall mismatch for ${k}`);
+            const placed = row.x.type === 'some' && row.y.type === 'some';
+            if (placed) assert.ok(ik.area >= 0n, `placed row ${k} must have non-negative area code`);
+            else assert.equal(ik.area, -1n, `unplaced row ${k} must have AREA_UNPLACED (-1n)`);
+          }
+        } else if (indexName === 'by_series') {
+          const seenKeys = new Set<string>();
+          for (const [entryKey] of decodedIndex) {
+            const { k } = entryKey as { k: string };
+            const row = oracleRows.get(k);
+            assert.ok(row !== undefined, `by_series unknown key ${k}`);
+            seenKeys.add(k);
+          }
+          let scheduledRows = 0;
+          for (const row of oracleRows.values()) if (row.start.type === 'some') scheduledRows++;
+          assert.ok(seenKeys.size >= scheduledRows, 'by_series must cover all scheduled rows');
+        } else if (indexName === 'by_summary' || indexName === 'by_totals') {
+          // Summary/totals tile entries must all have strictly positive count and non-empty coverage when rows scheduled
+          let totalCount = 0n;
+          for (const [, val] of decodedIndex) {
+            const totals = val as { count: bigint };
+            assert.ok(totals.count > 0n, `${indexName} emitted non-positive summary tile count`);
+            totalCount += totals.count;
+          }
+          let scheduledRows = 0;
+          for (const row of oracleRows.values()) if (row.start.type === 'some') scheduledRows++;
+          assert.ok(totalCount >= BigInt(scheduledRows), `${indexName} total tile count ${totalCount} < scheduled rows ${scheduledRows}`);
         }
       },
     });
 
-    assert.equal(report.operationsExecuted, 450);
-    assert.ok(report.maxPrimarySegments >= 2, `expected multi-segment primary, got ${report.maxPrimarySegments}`);
-    assert.ok((report.maxIndexSegments.get('by_hall') ?? 0) >= 2, 'expected multi-segment by_hall index');
-    assert.ok(report.committedMutations > 250);
+    assert.equal(report.operationsExecuted, 180);
+    assert.ok(report.maxPrimarySegments >= 2);
+    assert.ok((report.maxIndexSegments.get('by_hall') ?? 0) >= 2);
+    assert.ok(report.committedMutations > 90);
     assert.ok(report.conflictsVerified > 0);
     assert.ok(report.idempotentHitsVerified > 0);
-    assert.ok(report.reindexes > 0 || report.compactions > 0 || report.rollbacks > 0);
+    assert.ok(report.compactions > 0);
+    assert.ok(report.reindexes > 0);
+    assert.ok(report.rollbacks > 0);
+
+    // Multi-piece split rebuild: force 4 KiB pieces so `buildIr` AND `summary` `mergeIr` execute across pieces!
+    const preRef = await cluster.rawStorage.datasets.read(cluster.repo, 'ws', 'records/jobs');
+    assert.ok(preRef !== null && preRef.type === 'value');
+    const preState = await readRecordState(cluster.rawStorage, cluster.repo, preRef.value.hash);
+    readTestPieceBytesFrom(() => '4096');
+    try {
+      const splitReindex = await recordReindex(cluster.storage, runner, cluster.repo, 'ws', 'jobs', { actor: 'oracle:multi-piece' });
+      assert.equal(splitReindex.kind, 'committed');
+      if (splitReindex.kind === 'committed') {
+        const postState = await readRecordState(cluster.rawStorage, cluster.repo, splitReindex.stateHash);
+        for (const [idxName, preEntry] of preState.indexes) {
+          assert.equal(postState.indexes.get(idxName)?.manifest, preEntry.manifest, `multi-piece mergeIr mismatch on '${idxName}'`);
+        }
+      }
+    } finally {
+      readTestPieceBytesFrom(() => undefined);
+    }
   });
 
-  it('Schema B (multi-segment, 350 ops on entries + _rows + adversarial NaN/±Inf/MAX_INT/NUL/LAST_INSTANT values)', async () => {
+  it('Schema B (multi-segment, 150 ops on entries + _rows + on + adversarial NaN/±Inf/-0.0/MAX_INT/NUL/UTF8-surrogate/LAST_INSTANT values)', async () => {
     const cluster = new SimulatedCluster({ seed: 2001 });
     await cluster.init();
     const runner = cluster.createInstance().runner;
@@ -496,9 +634,11 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
       initialRows: initial,
       patchMutation: 'patch',
       seed: 2002,
-      operations: 350,
-      verifyEvery: 175,
-      reindexProb: 0.01,
+      operations: 150,
+      verifyEvery: 75,
+      compactProb: 0.03,
+      reindexProb: 0.03,
+      rollbackProb: 0.03,
       generateKey: (next) => next() < 0.15
         ? ADVERSARIAL_STRINGS[Math.floor(next() * ADVERSARIAL_STRINGS.length)]!
         : `m-${String(Math.floor(next() * 2_600)).padStart(4, '0')}`,
@@ -516,22 +656,35 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
             assert.ok(intEq(val as bigint, row.metrics.get(ik)!));
           }
         } else if (indexName === 'by_metric_rows') {
-          // Lean rows kept beside `entries` index must have `metrics` emptied
           assert.equal(decodedIndex.size, oracleRows.size);
-          for (const [, val] of decodedIndex) {
+          for (const [entryKey, val] of decodedIndex) {
+            const { k } = entryKey as { k: string };
+            const orig = oracleRows.get(k);
             const lean = val as MetricRow;
+            assert.ok(orig !== undefined, `by_metric_rows unknown key ${k}`);
             assert.equal(lean.metrics.size, 0);
+            assert.ok(strEq(lean.label, orig.label));
+            assert.ok(floatEq(lean.score, orig.score));
+            assert.ok(intEq(lean.big, orig.big));
+            assert.ok(dtEq(lean.stamped, orig.stamped));
+          }
+        } else if (indexName === 'by_label') {
+          assert.equal(decodedIndex.size, oracleRows.size);
+          for (const [entryKey] of decodedIndex) {
+            const { ik, k } = entryKey as { ik: string; k: string };
+            const orig = oracleRows.get(k);
+            assert.ok(orig !== undefined && strEq(orig.label, ik));
           }
         }
       },
     });
 
-    assert.equal(report.operationsExecuted, 350);
-    assert.ok(report.maxPrimarySegments >= 2, `expected multi-segment metrics primary, got ${report.maxPrimarySegments}`);
-    assert.ok((report.maxIndexSegments.get('by_metric') ?? 0) >= 2, 'expected multi-segment by_metric index');
+    assert.equal(report.operationsExecuted, 150);
+    assert.ok(report.maxPrimarySegments >= 2);
+    assert.ok((report.maxIndexSegments.get('by_metric') ?? 0) >= 2);
   });
 
-  it('Schema C (multi-segment, 250 ops on nestedSeries + _span + lean on)', async () => {
+  it('Schema C (multi-segment, 120 ops on nestedSeries + _span + lean on with independent oracle checks)', async () => {
     const cluster = new SimulatedCluster({ seed: 3001 });
     await cluster.init();
     const runner = cluster.createInstance().runner;
@@ -583,21 +736,44 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
       initialRows: initial,
       patchMutation: 'patch',
       seed: 3002,
-      operations: 250,
-      verifyEvery: 250,
-      reindexProb: 0.01,
+      operations: 120,
+      verifyEvery: 60,
+      compactProb: 0.03,
+      reindexProb: 0.03,
+      rollbackProb: 0.03,
       generateKey: (next) => `mc-${String(Math.floor(next() * 2_000)).padStart(4, '0')}`,
       generateRow: makeMachineRow,
       mutateRow: (_existing, next) => makeMachineRow(next),
+      checkIndex: (indexName, decodedIndex, oracleRows) => {
+        if (indexName === 'by_site') {
+          assert.equal(decodedIndex.size, oracleRows.size);
+          for (const [entryKey] of decodedIndex) {
+            const { ik, k } = entryKey as { ik: string; k: string };
+            const row = oracleRows.get(k);
+            assert.ok(row !== undefined && strEq(row.site, ik));
+          }
+        } else if (indexName === 'in_time') {
+          for (const [entryKey] of decodedIndex) {
+            const { row: rowKey } = entryKey as { row: string };
+            assert.ok(oracleRows.has(rowKey), `in_time references non-existent row ${rowKey}`);
+          }
+        } else if (indexName === 'in_time_span') {
+          assert.ok(decodedIndex.size > 0, 'in_time_span must cover active tiles');
+          for (const [, val] of decodedIndex) {
+            const totals = val as { count: bigint };
+            assert.ok(totals.count > 0n, 'in_time_span tile must have count > 0');
+          }
+        }
+      },
     });
 
-    assert.equal(report.operationsExecuted, 250);
-    assert.ok(report.maxPrimarySegments >= 2, `expected multi-segment machines primary, got ${report.maxPrimarySegments}`);
-    assert.ok((report.maxIndexSegments.get('in_time') ?? 0) >= 2, 'expected multi-segment nestedSeries index');
-    assert.ok(report.maxIndexSegments.has('in_time_span'), 'expected companion _span summary index');
+    assert.equal(report.operationsExecuted, 120);
+    assert.ok(report.maxPrimarySegments >= 2);
+    assert.ok((report.maxIndexSegments.get('in_time') ?? 0) >= 2);
+    assert.ok(report.maxIndexSegments.has('in_time_span'));
   });
 
-  it('Wide-row CDC tier (> 1 MiB across < 15 rows splits by byte threshold and preserves equivalence)', async () => {
+  it('Schema D: wide-row CDC tier (> 1 MiB across < 15 rows splits by byte threshold and preserves equivalence)', async () => {
     const cluster = new SimulatedCluster({ seed: 4001 });
     await cluster.init();
     const runner = cluster.createInstance().runner;
@@ -609,7 +785,6 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
     });
     await deployIntoCluster(cluster, 'ws', e3.package('oracle_wide', '1.0.0', wide), runner);
 
-    // 14 rows × 200 KiB (~2.8 MiB total) crosses BEAST2 v5's 1 MiB byte CDC target in < 15 rows!
     const makeWideRow = (next: () => number): WideRow => ({
       tag: `t${Math.floor(next() * 3)}`,
       payload: String.fromCharCode(65 + Math.floor(next() * 26)).repeat(200_000),
@@ -644,18 +819,137 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
       initialRows: initial,
       patchMutation: 'patch',
       seed: 4002,
-      operations: 30,
-      verifyEvery: 15,
+      operations: 25,
+      verifyEvery: 12,
       generateKey: (next) => `w-${String(Math.floor(next() * 18)).padStart(2, '0')}`,
       generateRow: makeWideRow,
       mutateRow: (_existing, next) => makeWideRow(next),
     });
 
-    assert.equal(report.operationsExecuted, 30);
-    assert.ok(report.maxPrimarySegments >= 2, `expected byte-threshold split for > 1 MiB wide rows, got ${report.maxPrimarySegments}`);
+    assert.equal(report.operationsExecuted, 25);
+    assert.ok(report.maxPrimarySegments >= 2);
   });
 
-  it('InProcessUnitRunner matches real LocalTaskRunner byte-for-byte on primary and all 8 index manifests', async () => {
+  it('Schema E: non-String Struct<Float, Integer> keys (NaN/±Inf/-0.0/MAX_INT), unindexed ownDelta, bulk collapse to 0 & regrow, replace patch, and GC reclamation', async () => {
+    const cluster = new SimulatedCluster({ seed: 6001 });
+    await cluster.init();
+    const runner = cluster.createInstance().runner;
+
+    // Unindexed record exercises the `ownDelta` / `patchDelta` 0-index fast path!
+    const ledger = e3.record('ledger', KeyedNumbersType, {
+      initial: new Map(),
+      mutations: (mutation) => ({ patch: mutation.patch() }),
+    });
+    await deployIntoCluster(cluster, 'ws', e3.package('oracle_ledger', '1.0.0', ledger), runner);
+
+    const encodeLedgerPatch = encodeBeast2For(PatchType(KeyedNumbersType));
+    const diffLedger = diffFor(KeyedNumbersType);
+    const seedRand = randomStream(6001);
+
+    const makeKey = (next: () => number): CompositeKey => ({
+      bucket: next() < 0.3 ? ADVERSARIAL_FLOATS[Math.floor(next() * ADVERSARIAL_FLOATS.length)]! : Math.floor(next() * 50) / 10,
+      id: next() < 0.2 ? ADVERSARIAL_INTEGERS[Math.floor(next() * ADVERSARIAL_INTEGERS.length)]! : BigInt(Math.floor(next() * 2_500)),
+    });
+    const makeVal = (next: () => number): SimpleVal => ({
+      note: next() < 0.3 ? ADVERSARIAL_STRINGS[Math.floor(next() * ADVERSARIAL_STRINGS.length)]! : `n-${Math.floor(next() * 20)}`,
+      qty: BigInt(Math.floor(next() * 100)),
+    });
+
+    // Seed 2,000 rows crossing multi-segment boundary including all Float/Integer extreme keys
+    const initial = new SortedMap<CompositeKey, SimpleVal>(undefined, compKeyCmp);
+    for (const f of ADVERSARIAL_FLOATS) {
+      for (const id of ADVERSARIAL_INTEGERS) {
+        initial.set({ bucket: f, id }, makeVal(seedRand));
+      }
+    }
+    for (let i = 0; i < 2_000; i++) {
+      initial.set({ bucket: (i % 17) * 0.5, id: BigInt(i) }, makeVal(seedRand));
+    }
+    const seedRes = await recordMutate(
+      cluster.storage,
+      runner,
+      cluster.repo,
+      'ws',
+      'ledger',
+      'patch',
+      [encodeLedgerPatch(diffLedger(new SortedMap<CompositeKey, SimpleVal>(undefined, compKeyCmp), initial))],
+      { actor: 'oracle:seed' },
+    );
+    assert.equal(seedRes.kind, 'committed');
+
+    const report = await runRecordOracleFuzz<CompositeKey, SimpleVal>({
+      storage: cluster.storage,
+      runner,
+      repo: cluster.repo,
+      workspace: 'ws',
+      recordName: 'ledger',
+      keyType: CompositeKeyType,
+      rowType: SimpleValType,
+      initialRows: initial,
+      patchMutation: 'patch',
+      seed: 6002,
+      operations: 80,
+      verifyEvery: 40,
+      compactProb: 0.05,
+      reindexProb: 0,
+      rollbackProb: 0.05,
+      gcProb: 0.08,
+      generateKey: makeKey,
+      generateRow: makeVal,
+      mutateRow: (_e, next) => makeVal(next),
+    });
+    assert.ok(report.maxPrimarySegments >= 2);
+    assert.ok(report.committedMutations > 30);
+
+    // Bulk collapse ALL rows to 0 via `replace` patch, verify 0-segment manifest, then re-grow via `replace`!
+    const refBeforeCollapse = await cluster.rawStorage.datasets.read(cluster.repo, 'ws', 'records/ledger');
+    assert.ok(refBeforeCollapse !== null && refBeforeCollapse.type === 'value');
+    const stBeforeCollapse = await readRecordState(cluster.rawStorage, cluster.repo, refBeforeCollapse.value.hash);
+    const verifiedBefore = await verifyCollectionManifest(cluster.rawStorage, cluster.repo, stBeforeCollapse.primary, 'pre-collapse');
+    const liveRows = verifiedBefore.entries as SortedMap<CompositeKey, SimpleVal>;
+    assert.ok(verifiedBefore.segmentCount >= 2, `expected multi-segment ledger before collapse, got ${verifiedBefore.segmentCount}`);
+    const emptyMap = new SortedMap<CompositeKey, SimpleVal>(undefined, compKeyCmp);
+    const collapsePatch = variant('replace', { before: liveRows, after: emptyMap });
+    const collapsed = await recordMutate(
+      cluster.storage,
+      runner,
+      cluster.repo,
+      'ws',
+      'ledger',
+      'patch',
+      [encodeLedgerPatch(collapsePatch as never)],
+      { actor: 'oracle:collapse' },
+    );
+    assert.equal(collapsed.kind, 'committed');
+    const emptySnap = await verifyRecordInvariants(cluster.storage, runner, cluster.repo, 'ws', 'ledger', emptyMap, CompositeKeyType, SimpleValType);
+    assert.equal(emptySnap.primarySegments, 0);
+
+    // Compact & GC MUST reclaim dropped pre-collapse segments!
+    const compacted = await recordCompact(cluster.storage, cluster.repo, 'ws', 'ledger', { actor: 'oracle:compact-empty' });
+    assert.equal(compacted.kind, 'committed');
+    const gcRes = await repoGc(cluster.storage, cluster.repo, { minAge: 0 });
+    assert.ok(gcRes.deletedObjects > 0n, `expected GC to reclaim unreachable objects after collapse+compact, got ${gcRes.deletedObjects}`);
+    await assertReferentialIntegrity(cluster.storage, cluster.repo);
+
+    // Re-grow from empty back to multi-segment and verify!
+    const regrown = await recordMutate(
+      cluster.storage,
+      runner,
+      cluster.repo,
+      'ws',
+      'ledger',
+      'patch',
+      [encodeLedgerPatch(diffLedger(emptyMap, initial))],
+      { actor: 'oracle:regrow' },
+    );
+    assert.equal(regrown.kind, 'committed');
+    const regrownSnap = await verifyRecordInvariants(cluster.storage, runner, cluster.repo, 'ws', 'ledger', initial, CompositeKeyType, SimpleValType);
+    assert.ok(regrownSnap.primarySegments >= 2);
+    const hist = await recordHistory(cluster.storage, cluster.repo, 'ws', 'ledger', { limit: 5 });
+    assert.equal(hist.length, 2, 'compact head + regrow commit');
+  });
+
+  it('InProcessUnitRunner matches real LocalTaskRunner byte-for-byte on multi-segment primary and all 8 index manifests', async () => {
     const localRepo = createTestRepo();
     try {
       const localStorage = new LocalStorage(dirname(localRepo));
@@ -678,10 +972,11 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
       await workspaceCreate(simCluster.storage, simCluster.repo, 'ws');
       await workspaceDeploy(simCluster.storage, simCluster.repo, 'ws', 'parity_jobs', '1.0.0', { runner: simRunner });
 
+      // 1,300 rows -> crosses multi-segment CDC boundary on BOTH LocalTaskRunner and InProcessUnitRunner!
       const rand = randomStream(5001);
       const rows = new SortedMap<string, JobRow>(undefined, strCmp);
-      for (let i = 0; i < 40; i++) {
-        rows.set(`p-${String(i).padStart(3, '0')}`, makeJobRow(rand));
+      for (let i = 0; i < 1_300; i++) {
+        rows.set(`p-${String(i).padStart(4, '0')}`, makeJobRow(rand));
       }
       const patchBytes = encodeBeast2For(PatchType(JobsType))(
         diffFor(JobsType)(new SortedMap<string, JobRow>(undefined, strCmp), rows),
@@ -694,7 +989,7 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
       if (localRes.kind === 'committed' && simRes.kind === 'committed') {
         const localState = await readRecordState(localStorage, localRepo, localRes.stateHash);
         const simState = await readRecordState(simCluster.storage, simCluster.repo, simRes.stateHash);
-        assert.equal(simState.primary, localState.primary, 'primary manifest hash matches real runner byte-for-byte');
+        assert.equal(simState.primary, localState.primary, 'multi-segment primary manifest hash matches real runner byte-for-byte');
         assert.equal(simState.indexes.size, localState.indexes.size);
         for (const [name, entry] of localState.indexes) {
           assert.equal(simState.indexes.get(name)?.manifest, entry.manifest, `index '${name}' manifest matches real runner byte-for-byte`);

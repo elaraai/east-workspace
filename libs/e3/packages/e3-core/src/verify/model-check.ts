@@ -6,8 +6,9 @@
 /**
  * Layer 1 formal verification: exhaustive explicit-state BFS safety and
  * Tarjan SCC weak-fairness liveness model checker, plus reusable state-machine
- * models of e3's core concurrency protocols (record CAS + GC + idempotency,
- * global 4-level lock hierarchy, and forward-only reactive dataflow).
+ * models of e3's core concurrency protocols (global 4-level lock hierarchy,
+ * record CAS + `$compact` + `$restore` + two-sweep retention GC, and
+ * forward-only reactive diamond dataflow with durable `wake` & `alignBarrier`).
  *
  * @remarks
  * Every verification run explores the full reachable state graph up to
@@ -17,9 +18,10 @@
  * @packageDocumentation
  */
 
-import { compareFor, StringType } from '@elaraai/east';
+import { compareFor, SortedMap, SortedSet, StringType } from '@elaraai/east';
 
 const compareStrings = compareFor(StringType);
+const UTF8_ENCODER = new TextEncoder();
 
 /** One enabled state transition from a state. */
 export interface ModelStep<S, A> {
@@ -43,17 +45,25 @@ export interface ModelInvariant<S> {
 }
 
 /**
- * A temporal liveness property (`when ~> goal`) checked under weak fairness.
+ * A temporal liveness property checked under weak fairness.
  *
  * @remarks
- * Holds iff from every reachable state where `when(state)` holds (or from all
- * initial states when `when` is omitted), every weakly-fair maximal execution
- * eventually reaches a state where `goal(state)` holds.
+ * - When `scope` is `'all'` (default), checks `□(when => ◇goal)` (or `□◇goal`
+ *   when `when` is omitted): from every reachable state matching `when`, every
+ *   weakly-fair maximal execution eventually reaches a state where `goal` holds.
+ * - When `scope` is `'initial'`, checks `◇goal` (or `when => ◇goal` evaluated
+ *   only at initial states): useful for non-absorbing goals that need not hold
+ *   again after being reached once.
  */
 export interface ModelLiveness<S> {
   /** Short name shown in counterexample reports. */
   readonly name: string;
-  /** Trigger predicate; defaults to `() => true` (every reachable state). */
+  /**
+   * Trigger scope: `'all'` (default, `□(when => ◇goal)`) or `'initial'`
+   * (triggers evaluated on initial states only, `◇goal`).
+   */
+  readonly scope?: 'all' | 'initial';
+  /** Trigger predicate; defaults to `() => true` within `scope`. */
   when?(state: S): boolean;
   /** Goal predicate that must eventually become true. */
   goal(state: S): boolean;
@@ -81,7 +91,7 @@ export interface ModelLiveness<S> {
 export interface ModelSpec<S, A> {
   /** Model name for diagnostics. */
   readonly name: string;
-  /** Initial states to seed BFS exploration. */
+  /** Non-empty initial states to seed BFS exploration. */
   readonly initial: readonly S[];
   /** Fast canonical key uniquely identifying a state. */
   stateKey(state: S): string;
@@ -156,32 +166,67 @@ export interface ModelCheckResult<S, A> {
 
 const DEFAULT_MAX_STATES = 100_000;
 
+function bytesToHex(bytes: Uint8Array): string {
+  let out = '';
+  for (let i = 0; i < bytes.length; i++) {
+    out += bytes[i]!.toString(16).padStart(2, '0');
+  }
+  return out;
+}
+
 /**
- * Deterministic canonical string serialization for plain JSON-like state
- * tuples, maps, sets, bigints, and objects with sorted keys.
+ * Deterministic, collision-free canonical string serialization for state values
+ * including primitives (`-0`, `NaN`, `Infinity`, `bigint`), `Date`, binary
+ * buffers (`Uint8Array` / `ArrayBuffer`), `Array`, `Set` / `SortedSet`,
+ * `Map` / `SortedMap`, `RegExp`, and plain objects with sorted keys.
  *
  * @param value - Value to serialize canonically
  * @returns Deterministic canonical key string
+ * @throws {TypeError} On unsupported non-plain objects, functions, or symbols
  */
 export function canonicalStateKey(value: unknown): string {
   if (value === null) return 'null';
   if (value === undefined) return 'undefined';
   const t = typeof value;
-  if (t === 'boolean' || t === 'number') return String(value);
+  if (t === 'boolean') return String(value);
+  if (t === 'number') return Object.is(value, -0) ? '-0' : String(value);
   if (t === 'bigint') return `${value.toString()}n`;
   if (t === 'string') return JSON.stringify(value);
+  if (t === 'symbol' || t === 'function') {
+    throw new TypeError(`canonicalStateKey: unsupported primitive type '${t}'`);
+  }
+  if (value instanceof Date) {
+    const ms = value.getTime();
+    return `Date(${Number.isNaN(ms) ? 'NaN' : String(ms)})`;
+  }
+  if (value instanceof RegExp) {
+    return `RegExp(${JSON.stringify(value.source)},${JSON.stringify(value.flags)})`;
+  }
+  if (value instanceof ArrayBuffer) {
+    return `ArrayBuffer(${bytesToHex(new Uint8Array(value))})`;
+  }
+  if (ArrayBuffer.isView(value)) {
+    const view = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+    const ctor = value.constructor?.name ?? 'TypedArray';
+    return `${ctor}(${bytesToHex(view)})`;
+  }
   if (Array.isArray(value)) {
     return `[${value.map((item) => canonicalStateKey(item)).join(',')}]`;
   }
-  if (value instanceof Set) {
+  if (value instanceof SortedSet || value instanceof Set) {
     const items = [...value].map((item) => canonicalStateKey(item)).sort(compareStrings);
     return `Set{${items.join(',')}}`;
   }
-  if (value instanceof Map) {
+  if (value instanceof SortedMap || value instanceof Map) {
     const entries = [...value.entries()]
       .map(([k, v]) => [canonicalStateKey(k), canonicalStateKey(v)] as const)
       .sort(([a], [b]) => compareStrings(a, b));
     return `Map{${entries.map(([k, v]) => `${k}=>${v}`).join(',')}}`;
+  }
+  const proto = Object.getPrototypeOf(value) as unknown;
+  if (proto !== Object.prototype && proto !== null) {
+    const ctor = (value as { constructor?: { name?: string } }).constructor?.name ?? 'Object';
+    throw new TypeError(`canonicalStateKey: unsupported non-plain object instance '${ctor}'`);
   }
   const record = value as Record<string, unknown>;
   const keys = Object.keys(record).sort(compareStrings);
@@ -190,13 +235,18 @@ export function canonicalStateKey(value: unknown): string {
 
 /**
  * Fast 128-bit FNV-1a digest of a canonical UTF-8 string, formatted as 32
- * lowercase hex digits. Useful for compact state keys on large state models.
+ * lowercase hex digits.
+ *
+ * @remarks
+ * Useful for compact state keys on very large models where trading exact string
+ * identity for fixed 32-byte keys is acceptable; for small-to-medium models,
+ * prefer exact {@link canonicalStateKey} strings.
  *
  * @param text - Canonical string representation
  * @returns 32-character lowercase hex digest
  */
 export function fnv1a128Hex(text: string): string {
-  const bytes = new TextEncoder().encode(text);
+  const bytes = UTF8_ENCODER.encode(text);
   const MASK_128 = (1n << 128n) - 1n;
   const PRIME = 0x0000000001000000000000000000013bn;
   let hash = 0x6c62272e07bb014262b821756295c58dn;
@@ -213,23 +263,43 @@ interface InternalEdge<A> {
   readonly fairness: readonly string[];
 }
 
+interface PathSegment<S, A> {
+  readonly steps: readonly TraceStep<S, A>[];
+  readonly visitedNodes: readonly number[];
+  readonly traversedLabels: readonly string[];
+}
+
 /**
  * Exhaustively verifies safety invariants (via BFS) and optional weak-fairness
  * liveness properties (via iterative Tarjan SCC decomposition) over a model.
  *
+ * @remarks
+ * Safety violations always return a shortest BFS counterexample trace from an
+ * initial state. Liveness violations return an explicit finite deadlock trace
+ * or a provably weakly-fair counterexample lasso (`prefix` + `cycle`).
+ *
  * @param spec - Finite-state model specification
- * @returns Verification result including state/transition counts and any minimal counterexample
+ * @returns Verification result including state/transition counts and any counterexample
+ * @throws {RangeError} When `maxStates` is not a positive integer
+ * @throws {Error} When `spec.initial` is empty
  */
 export function modelCheck<S, A>(spec: ModelSpec<S, A>): ModelCheckResult<S, A> {
   const maxStates = spec.maxStates ?? DEFAULT_MAX_STATES;
+  if (!Number.isInteger(maxStates) || maxStates < 1) {
+    throw new RangeError(`modelCheck(${spec.name}): maxStates must be a positive integer, got ${String(maxStates)}`);
+  }
+  if (spec.initial.length === 0) {
+    throw new Error(`modelCheck(${spec.name}): initial state list must be non-empty`);
+  }
   const needGraph = (spec.liveness?.length ?? 0) > 0;
 
   const states: S[] = [];
   const stateIds = new Map<string, number>();
   const parentIndex: number[] = [];
   const parentAction: Array<A | undefined> = [];
-  const initialIndex: number[] = [];
+  const depthOf: number[] = [];
   const adjacency: Array<InternalEdge<A>[]> = [];
+  const initialIds: number[] = [];
 
   const traceTo = (idx: number): { initial: S; trace: TraceStep<S, A>[] } => {
     const steps: TraceStep<S, A>[] = [];
@@ -277,7 +347,8 @@ export function modelCheck<S, A>(spec: ModelSpec<S, A>): ModelCheckResult<S, A> 
     states.push(init);
     parentIndex.push(-1);
     parentAction.push(undefined);
-    initialIndex.push(id);
+    depthOf.push(0);
+    initialIds.push(id);
     if (needGraph) adjacency.push([]);
     const violation = checkInvariants(init, id);
     if (violation !== null) {
@@ -313,7 +384,7 @@ export function modelCheck<S, A>(spec: ModelSpec<S, A>): ModelCheckResult<S, A> 
         states.push(step.next);
         parentIndex.push(from);
         parentAction.push(step.action);
-        initialIndex.push(initialIndex[from]!);
+        depthOf.push(depthOf[from]! + 1);
         if (needGraph) adjacency.push([]);
 
         const violation = checkInvariants(step.next, to);
@@ -332,7 +403,7 @@ export function modelCheck<S, A>(spec: ModelSpec<S, A>): ModelCheckResult<S, A> 
 
   if (needGraph && spec.liveness !== undefined) {
     for (const prop of spec.liveness) {
-      const violation = checkLiveness(prop, states, adjacency, observedLabels, traceTo);
+      const violation = checkLiveness(prop, states, initialIds, depthOf, adjacency, observedLabels, traceTo);
       if (violation !== null) {
         return {
           ok: false,
@@ -352,31 +423,41 @@ export function modelCheck<S, A>(spec: ModelSpec<S, A>): ModelCheckResult<S, A> 
 }
 
 /**
- * Checks one weak-fairness liveness property `when ~> goal` using BFS
- * reachability in `!goal` followed by iterative Tarjan SCC decomposition.
+ * Checks one weak-fairness liveness property using BFS reachability in `!goal`
+ * followed by iterative Tarjan SCC decomposition.
  */
 function checkLiveness<S, A>(
   prop: ModelLiveness<S>,
   states: readonly S[],
+  initialIds: readonly number[],
+  depthOf: readonly number[],
   adjacency: readonly (readonly InternalEdge<A>[])[],
   observedLabels: ReadonlySet<string>,
   traceTo: (idx: number) => { initial: S; trace: TraceStep<S, A>[] },
 ): ModelViolation<S, A> | null {
   const n = states.length;
   const isGoal = new Uint8Array(n);
-  const triggerNodes: number[] = [];
   for (let i = 0; i < n; i++) {
-    const s = states[i]!;
-    if (prop.goal(s)) {
-      isGoal[i] = 1;
-    } else if (prop.when === undefined || prop.when(s)) {
-      triggerNodes.push(i);
+    if (prop.goal(states[i]!)) isGoal[i] = 1;
+  }
+
+  const triggerNodes: number[] = [];
+  if (prop.scope === 'initial') {
+    for (const id of initialIds) {
+      if (isGoal[id] === 0 && (prop.when === undefined || prop.when(states[id]!))) {
+        triggerNodes.push(id);
+      }
+    }
+  } else {
+    for (let i = 0; i < n; i++) {
+      if (isGoal[i] === 0 && (prop.when === undefined || prop.when(states[i]!))) {
+        triggerNodes.push(i);
+      }
     }
   }
   if (triggerNodes.length === 0) return null;
 
-  // BFS strictly inside `!goal` from every trigger node to build shortest
-  // trigger -> u paths while staying inside `!goal`.
+  // BFS strictly inside `!goal` from every trigger node to build trigger -> u paths.
   const inSubgraph = new Uint8Array(n);
   const subParent = new Int32Array(n).fill(-1);
   const subAction: Array<A | undefined> = new Array(n);
@@ -454,25 +535,35 @@ function checkLiveness<S, A>(
     }
 
     let isFair = true;
-    const mustTraverse: Array<{ from: number; edge: InternalEdge<A> }> = [];
+    const mustTraverse: Array<{ label: string; from: number; edge: InternalEdge<A> }> = [];
+    const mustVisitSet = new Set<number>();
     for (const label of fairLabels) {
-      const enabledEverywhere = scc.every((u) => isEnabled(u, label));
-      if (!enabledEverywhere) continue;
-      if (!internalLabels.has(label)) {
-        isFair = false;
-        break;
+      const disabledNode = scc.find((u) => !isEnabled(u, label));
+      if (disabledNode === undefined) {
+        // Enabled at every state of the SCC: must be taken on at least one internal edge.
+        if (!internalLabels.has(label)) {
+          isFair = false;
+          break;
+        }
+        const witness = witnessingEdges.get(label)!;
+        mustTraverse.push({ label, from: witness.from, edge: witness.edge });
+      } else {
+        // Disabled at `disabledNode`: visiting `disabledNode` infinitely often satisfies WF(label).
+        mustVisitSet.add(disabledNode);
       }
-      mustTraverse.push(witnessingEdges.get(label)!);
     }
 
     if (!isFair) continue;
 
-    // Construct an explicit weakly-fair lasso:
-    // prefix: initial -> ... -> trigger -> ... -> cycleStart
-    // cycle:  closed walk in `scc` traversing every required fair edge (and >= 1 edge).
-    const start = scc[0]!;
+    // Pick the shallowest node in the SCC as cycle entry to keep prefixes concise.
+    let start = scc[0]!;
+    for (let i = 1; i < scc.length; i++) {
+      const candidate = scc[i]!;
+      if (depthOf[candidate]! < depthOf[start]!) start = candidate;
+    }
+
     const { initial, trace: prefix, triggerIndex } = buildPrefixTo(start, states, subParent, subAction, subTriggerRoot, traceTo);
-    const cycle = buildWitnessCycle(start, members, mustTraverse, states, adjacency);
+    const cycle = buildWitnessCycle(start, members, mustTraverse, [...mustVisitSet], states, adjacency);
     return {
       kind: 'liveness_cycle',
       property: prop.name,
@@ -519,11 +610,12 @@ function tarjanSccs<A>(
       const u = frame.node;
       const out = adjacency[u]!;
 
-      let pushedChild = false;
-      while (frame.edgePos < out.length) {
-        const edge = out[frame.edgePos++]!;
+      if (frame.edgePos < out.length) {
+        const edge = out[frame.edgePos]!;
+        frame.edgePos++;
         const v = edge.to;
         if (inSubgraph[v] === 0) continue;
+
         if (index[v]! < 0) {
           index[v] = nextIndex;
           lowlink[v] = nextIndex;
@@ -531,30 +623,29 @@ function tarjanSccs<A>(
           tarjanStack.push(v);
           onStack[v] = 1;
           callStack.push({ node: v, edgePos: 0 });
-          pushedChild = true;
-          break;
+        } else if (onStack[v] === 1) {
+          if (index[v]! < lowlink[u]!) {
+            lowlink[u] = index[v]!;
+          }
         }
-        if (onStack[v] === 1 && index[v]! < lowlink[u]!) {
-          lowlink[u] = index[v]!;
+      } else {
+        callStack.pop();
+        if (callStack.length > 0) {
+          const parent = callStack[callStack.length - 1]!.node;
+          if (lowlink[u]! < lowlink[parent]!) {
+            lowlink[parent] = lowlink[u]!;
+          }
         }
-      }
-
-      if (pushedChild) continue;
-      callStack.pop();
-      if (callStack.length > 0) {
-        const parent = callStack[callStack.length - 1]!.node;
-        if (lowlink[u]! < lowlink[parent]!) lowlink[parent] = lowlink[u]!;
-      }
-
-      if (lowlink[u] === index[u]) {
-        const comp: number[] = [];
-        for (;;) {
-          const w = tarjanStack.pop()!;
-          onStack[w] = 0;
-          comp.push(w);
-          if (w === u) break;
+        if (lowlink[u] === index[u]) {
+          const comp: number[] = [];
+          for (;;) {
+            const w = tarjanStack.pop()!;
+            onStack[w] = 0;
+            comp.push(w);
+            if (w === u) break;
+          }
+          result.push(comp);
         }
-        result.push(comp);
       }
     }
   }
@@ -562,7 +653,7 @@ function tarjanSccs<A>(
   return result;
 }
 
-/** Builds a shortest prefix `initial -> ... -> trigger -> ... -> target` staying in `!goal` after `trigger`. */
+/** Builds a prefix `initial -> ... -> trigger -> ... -> target` staying inside `!goal` after `trigger`. */
 function buildPrefixTo<S, A>(
   target: number,
   states: readonly S[],
@@ -572,16 +663,20 @@ function buildPrefixTo<S, A>(
   traceTo: (idx: number) => { initial: S; trace: TraceStep<S, A>[] },
 ): { initial: S; trace: TraceStep<S, A>[]; triggerIndex: number } {
   const trigger = subTriggerRoot[target]!;
-  const { initial, trace: toTrigger } = traceTo(trigger);
-  const triggerIndex = toTrigger.length;
+  const head = traceTo(trigger);
+  const triggerIndex = head.trace.length;
   const suffix: TraceStep<S, A>[] = [];
   let cur = target;
-  while (cur !== trigger && subParent[cur]! >= 0) {
+  while (cur !== trigger) {
     suffix.push({ action: subAction[cur]!, state: states[cur]! });
     cur = subParent[cur]!;
   }
   suffix.reverse();
-  return { initial, trace: [...toTrigger, ...suffix], triggerIndex };
+  return {
+    initial: head.initial,
+    trace: [...head.trace, ...suffix],
+    triggerIndex,
+  };
 }
 
 function buildDeadlockViolation<S, A>(
@@ -604,7 +699,7 @@ function buildDeadlockViolation<S, A>(
   };
 }
 
-/** Shortest path inside `members` from `from` to `to` (allowing empty path when `from === to` and `nonEmpty === false`). */
+/** Shortest path inside `members` from `from` to `to`, returning visited nodes and traversed fairness labels. */
 function shortestPathIn<S, A>(
   from: number,
   to: number,
@@ -612,20 +707,27 @@ function shortestPathIn<S, A>(
   states: readonly S[],
   adjacency: readonly (readonly InternalEdge<A>[])[],
   nonEmpty: boolean,
-): TraceStep<S, A>[] {
-  if (!nonEmpty && from === to) return [];
+): PathSegment<S, A> {
+  if (!nonEmpty && from === to) {
+    return { steps: [], visitedNodes: [], traversedLabels: [] };
+  }
   const prevNode = new Map<number, number>();
-  const prevAction = new Map<number, A>();
+  const prevEdge = new Map<number, InternalEdge<A>>();
+  if (from !== to) prevNode.set(from, from);
   const queue: number[] = [];
 
   for (const edge of adjacency[from]!) {
     if (!members.has(edge.to)) continue;
     if (edge.to === to) {
-      return [{ action: edge.action, state: states[to]! }];
+      return {
+        steps: [{ action: edge.action, state: states[to]! }],
+        visitedNodes: [to],
+        traversedLabels: [...edge.fairness],
+      };
     }
     if (!prevNode.has(edge.to)) {
       prevNode.set(edge.to, from);
-      prevAction.set(edge.to, edge.action);
+      prevEdge.set(edge.to, edge);
       queue.push(edge.to);
     }
   }
@@ -636,17 +738,23 @@ function shortestPathIn<S, A>(
       if (!members.has(edge.to)) continue;
       if (edge.to === to) {
         const steps: TraceStep<S, A>[] = [{ action: edge.action, state: states[to]! }];
+        const visitedNodes: number[] = [to];
+        const traversedLabels: string[] = [...edge.fairness];
         let cur = u;
         while (cur !== from) {
-          steps.push({ action: prevAction.get(cur)!, state: states[cur]! });
+          const e = prevEdge.get(cur)!;
+          steps.push({ action: e.action, state: states[cur]! });
+          visitedNodes.push(cur);
+          for (const l of e.fairness) traversedLabels.push(l);
           cur = prevNode.get(cur)!;
         }
         steps.reverse();
-        return steps;
+        visitedNodes.reverse();
+        return { steps, visitedNodes, traversedLabels };
       }
       if (!prevNode.has(edge.to)) {
         prevNode.set(edge.to, u);
-        prevAction.set(edge.to, edge.action);
+        prevEdge.set(edge.to, edge);
         queue.push(edge.to);
       }
     }
@@ -654,27 +762,52 @@ function shortestPathIn<S, A>(
   throw new Error('SCC internal path unreachable');
 }
 
-/** Constructs a closed walk inside `members` starting and ending at `start` traversing all `mustTraverse` edges. */
+/**
+ * Constructs a non-empty closed walk inside `members` starting and ending at
+ * `start` that visits every required disabled node in `mustVisit` and traverses
+ * every required fair edge in `mustTraverse`, guaranteeing the emitted cycle
+ * satisfies weak fairness for every fair label.
+ */
 function buildWitnessCycle<S, A>(
   start: number,
   members: ReadonlySet<number>,
-  mustTraverse: readonly { readonly from: number; readonly edge: InternalEdge<A> }[],
+  mustTraverse: readonly { readonly label: string; readonly from: number; readonly edge: InternalEdge<A> }[],
+  mustVisit: readonly number[],
   states: readonly S[],
   adjacency: readonly (readonly InternalEdge<A>[])[],
 ): TraceStep<S, A>[] {
-  if (mustTraverse.length === 0) {
-    return shortestPathIn(start, start, members, states, adjacency, true);
-  }
   const cycle: TraceStep<S, A>[] = [];
+  const visitedNodes = new Set<number>([start]);
+  const traversedLabels = new Set<string>();
   let cur = start;
+
+  const appendSegment = (seg: PathSegment<S, A>): void => {
+    for (const s of seg.steps) cycle.push(s);
+    for (const u of seg.visitedNodes) visitedNodes.add(u);
+    for (const l of seg.traversedLabels) traversedLabels.add(l);
+  };
+
+  // First visit every node witnessing a partially-disabled fair label.
+  for (const node of mustVisit) {
+    if (visitedNodes.has(node)) continue;
+    appendSegment(shortestPathIn(cur, node, members, states, adjacency, false));
+    cur = node;
+  }
+
+  // Then traverse one witnessing internal edge for any globally-enabled fair label not yet taken.
   for (const req of mustTraverse) {
-    cycle.push(...shortestPathIn(cur, req.from, members, states, adjacency, false));
+    if (traversedLabels.has(req.label)) continue;
+    appendSegment(shortestPathIn(cur, req.from, members, states, adjacency, false));
     cycle.push({ action: req.edge.action, state: states[req.edge.to]! });
+    visitedNodes.add(req.edge.to);
+    for (const l of req.edge.fairness) traversedLabels.add(l);
     cur = req.edge.to;
   }
-  cycle.push(...shortestPathIn(cur, start, members, states, adjacency, false));
+
+  // Close the cycle back to `start`.
+  appendSegment(shortestPathIn(cur, start, members, states, adjacency, false));
   if (cycle.length === 0) {
-    return shortestPathIn(start, start, members, states, adjacency, true);
+    return [...shortestPathIn(start, start, members, states, adjacency, true).steps];
   }
   return cycle;
 }
@@ -731,12 +864,12 @@ export function formatModelViolation<S, A>(
 }
 
 /**
- * Runs {@link modelCheck} and throws an Error with the formatted minimal
+ * Runs {@link modelCheck} and throws an Error with the formatted
  * counterexample if any invariant, liveness property, or state cap fails.
  *
  * @param spec - Finite-state model specification
  * @returns Passing {@link ModelCheckResult}
- * @throws {Error} With formatted minimal counterexample on failure
+ * @throws {Error} With formatted counterexample on failure
  */
 export function assertModelHolds<S, A>(spec: ModelSpec<S, A>): ModelCheckResult<S, A> {
   const result = modelCheck(spec);
@@ -754,30 +887,29 @@ export function assertModelHolds<S, A>(spec: ModelSpec<S, A>): ModelCheckResult<
 export interface LockHierarchyModelOptions {
   /**
    * Lock acquisition discipline to verify:
-   * - `'strict-4-level'`: L1 (`TASKS_LOCK`) -> L2 (sorted workspace locks) -> L3 (`ws#dataflow`) -> L4 (`ws~state`)
-   * - `'legacy-l2-before-l1'`: reproduces the pre-fix L2->L1 inversion where an operation takes a workspace lock before `TASKS_LOCK`
-   * - `'legacy-unsorted-copy'`: reproduces unsorted two-workspace locking in `workspaceCopy(a, b)` vs `workspaceCopy(b, a)`
+   * - `'strict-4-level'`: L1 (`TASKS_LOCK`) -> L2 (`compareFor(StringType)`-sorted workspaces) -> L3 (`ws#dataflow`) -> L4 (`ws~state`), with non-atomic step-by-step releases, `endedRunHolds` release ordering, and `workspaceCopy` release-and-retry on contention
+   * - `'legacy-l2-before-l1'`: reproduces the real pre-fix deadlock between `gc` (`TASKS(excl) -> wsA#df(excl)`) and `dataflowA` (`wsA(shared) -> wsA#df(excl) -> TASKS(shared)` inside `withDatasetWriteLock`)
+   * - `'legacy-unsorted-copy'`: reproduces real pre-fix `workspaceCopy` taking `to(excl) -> from(shared) -> TASKS(shared)` across concurrent `copyAB` vs `copyBA`
    */
   readonly discipline: 'strict-4-level' | 'legacy-l2-before-l1' | 'legacy-unsorted-copy';
-  /** Maximum states allowed (default 50,000). */
+  /** Maximum states allowed (default 80,000). */
   readonly maxStates?: number;
 }
 
-type LockResource = 'TASKS' | 'wsA' | 'wsB' | 'wsA#df';
+type LockResource = 'TASKS' | 'wsA' | 'wsB' | 'wsA#df' | 'wsB#df' | 'wsA~state';
 type LockMode = 'shared' | 'exclusive';
 
-interface LockRequirement {
-  readonly resource: LockResource;
-  readonly mode: LockMode;
-}
+type LockStep =
+  | { readonly kind: 'acquire'; readonly resource: LockResource; readonly mode: LockMode; readonly retryOnContend?: boolean }
+  | { readonly kind: 'release'; readonly resource: LockResource };
 
 interface LockOpDef {
   readonly id: string;
-  readonly steps: readonly LockRequirement[];
+  readonly steps: readonly LockStep[];
 }
 
 interface LockModelState {
-  /** Program counter per operation: 0..steps.length = acquiring step `pc`, steps.length = running/releasing, steps.length + 1 = done. */
+  /** Program counter per operation: `0..steps.length - 1` = next step, `steps.length` = done. */
   readonly pc: readonly number[];
   /** Exclusive owner op index per resource, or -1 if none. */
   readonly exclusive: Readonly<Record<LockResource, number>>;
@@ -786,14 +918,9 @@ interface LockModelState {
 }
 
 /**
- * Exhaustive formal model of e3's multi-level lock acquisition protocol across
- * `gc`, `deploy`, `copy`, `dataflow`, and `mutate`.
- *
- * @remarks
- * Verifies mutual exclusion (safety), deadlock freedom, and weak-fairness
- * progress (every operation eventually completes) under `'strict-4-level'`,
- * and reproduces real pre-existing lock-inversion deadlocks under the legacy
- * modes.
+ * Exhaustive formal model of e3's global 4-level lock hierarchy across `gc`,
+ * `deploy`, `copy` (with contention release-and-retry cycles), and `dataflow`
+ * (including L4 `ws~state` and `endedRunHolds` non-atomic release ordering).
  *
  * @param options - Lock acquisition discipline to check
  * @returns Model specification ready for {@link modelCheck} / {@link assertModelHolds}
@@ -802,60 +929,152 @@ export function lockHierarchyModel(options: LockHierarchyModelOptions): ModelSpe
   const ops: readonly LockOpDef[] = (() => {
     if (options.discipline === 'legacy-l2-before-l1') {
       return [
-        // GC holds TASKS_LOCK (L1 exclusive), then touches workspace lock (L2 exclusive)
-        { id: 'gc', steps: [{ resource: 'TASKS', mode: 'exclusive' }, { resource: 'wsA', mode: 'exclusive' }] },
-        // Legacy deploy/dataflow taking wsA (L2) before TASKS (L1)
-        { id: 'deployA', steps: [{ resource: 'wsA', mode: 'exclusive' }, { resource: 'TASKS', mode: 'shared' }] },
+        // Real withRepositoryHeld: TASKS(excl) -> wsA#df(excl)
+        {
+          id: 'gc',
+          steps: [
+            { kind: 'acquire', resource: 'TASKS', mode: 'exclusive' },
+            { kind: 'acquire', resource: 'wsA#df', mode: 'exclusive' },
+            { kind: 'release', resource: 'wsA#df' },
+            { kind: 'release', resource: 'TASKS' },
+          ],
+        },
+        // Real pre-PR2 LocalOrchestrator: wsA(shared) -> wsA#df(excl) -> TASKS(shared) in stepApplyTreeUpdate
+        {
+          id: 'dataflowA',
+          steps: [
+            { kind: 'acquire', resource: 'wsA', mode: 'shared' },
+            { kind: 'acquire', resource: 'wsA#df', mode: 'exclusive' },
+            { kind: 'acquire', resource: 'TASKS', mode: 'shared' },
+            { kind: 'release', resource: 'TASKS' },
+            { kind: 'release', resource: 'wsA' },
+            { kind: 'release', resource: 'wsA#df' },
+          ],
+        },
       ];
     }
     if (options.discipline === 'legacy-unsorted-copy') {
       return [
-        // Copy A -> B takes wsA then wsB
-        { id: 'copyAB', steps: [{ resource: 'TASKS', mode: 'shared' }, { resource: 'wsA', mode: 'shared' }, { resource: 'wsB', mode: 'exclusive' }] },
-        // Copy B -> A takes wsB then wsA (unsorted!)
-        { id: 'copyBA', steps: [{ resource: 'TASKS', mode: 'shared' }, { resource: 'wsB', mode: 'shared' }, { resource: 'wsA', mode: 'exclusive' }] },
+        // Real pre-PR2 workspaceCopy(A, B): to=wsB(excl) -> from=wsA(shared) -> TASKS(shared)
+        {
+          id: 'copyAB',
+          steps: [
+            { kind: 'acquire', resource: 'wsB', mode: 'exclusive' },
+            { kind: 'acquire', resource: 'wsA', mode: 'shared' },
+            { kind: 'acquire', resource: 'TASKS', mode: 'shared' },
+            { kind: 'release', resource: 'TASKS' },
+            { kind: 'release', resource: 'wsA' },
+            { kind: 'release', resource: 'wsB' },
+          ],
+        },
+        // Concurrent workspaceCopy(B, A): to=wsA(excl) -> from=wsB(shared) -> TASKS(shared)
+        {
+          id: 'copyBA',
+          steps: [
+            { kind: 'acquire', resource: 'wsA', mode: 'exclusive' },
+            { kind: 'acquire', resource: 'wsB', mode: 'shared' },
+            { kind: 'acquire', resource: 'TASKS', mode: 'shared' },
+            { kind: 'release', resource: 'TASKS' },
+            { kind: 'release', resource: 'wsB' },
+            { kind: 'release', resource: 'wsA' },
+          ],
+        },
       ];
     }
     // Strict 4-level hierarchy:
-    // L1: TASKS -> L2: compareFor(StringType)-sorted workspaces (wsA before wsB) -> L3: ws#df
+    // L1: TASKS -> L2: sorted (wsA before wsB) -> L3: sorted (wsA#df before wsB#df) -> L4: wsA~state
     return [
-      { id: 'gc', steps: [{ resource: 'TASKS', mode: 'exclusive' }] },
-      { id: 'copyAB', steps: [{ resource: 'TASKS', mode: 'shared' }, { resource: 'wsA', mode: 'shared' }, { resource: 'wsB', mode: 'exclusive' }] },
-      { id: 'copyBA', steps: [{ resource: 'TASKS', mode: 'shared' }, { resource: 'wsA', mode: 'exclusive' }, { resource: 'wsB', mode: 'shared' }] },
-      { id: 'dataflowA', steps: [{ resource: 'TASKS', mode: 'shared' }, { resource: 'wsA', mode: 'shared' }, { resource: 'wsA#df', mode: 'exclusive' }] },
-      { id: 'mutateA', steps: [{ resource: 'TASKS', mode: 'shared' }, { resource: 'wsA', mode: 'shared' }] },
+      {
+        id: 'gc',
+        steps: [
+          { kind: 'acquire', resource: 'TASKS', mode: 'exclusive' },
+          { kind: 'acquire', resource: 'wsA#df', mode: 'exclusive' },
+          { kind: 'acquire', resource: 'wsB#df', mode: 'exclusive' },
+          { kind: 'release', resource: 'wsB#df' },
+          { kind: 'release', resource: 'wsA#df' },
+          { kind: 'release', resource: 'TASKS' },
+        ],
+      },
+      {
+        id: 'deployB',
+        steps: [
+          { kind: 'acquire', resource: 'TASKS', mode: 'shared' },
+          { kind: 'acquire', resource: 'wsB', mode: 'exclusive' },
+          { kind: 'release', resource: 'wsB' },
+          { kind: 'release', resource: 'TASKS' },
+        ],
+      },
+      {
+        id: 'copyAB',
+        steps: [
+          { kind: 'acquire', resource: 'TASKS', mode: 'shared' },
+          { kind: 'acquire', resource: 'wsA', mode: 'shared' },
+          // Release-and-retry on wsB contention avoids holding TASKS+wsA across a long wait
+          { kind: 'acquire', resource: 'wsB', mode: 'exclusive', retryOnContend: true },
+          { kind: 'acquire', resource: 'wsA#df', mode: 'exclusive' },
+          { kind: 'release', resource: 'wsA#df' },
+          { kind: 'release', resource: 'wsB' },
+          { kind: 'release', resource: 'wsA' },
+          { kind: 'release', resource: 'TASKS' },
+        ],
+      },
+      {
+        id: 'dataflowA',
+        steps: [
+          { kind: 'acquire', resource: 'TASKS', mode: 'shared' },
+          { kind: 'acquire', resource: 'wsA', mode: 'shared' },
+          { kind: 'acquire', resource: 'wsA#df', mode: 'exclusive' },
+          { kind: 'acquire', resource: 'wsA~state', mode: 'exclusive' },
+          { kind: 'release', resource: 'wsA~state' },
+          // Release shared wsA strictly BEFORE wsA#df (LocalOrchestrator endedRunHolds contract)
+          { kind: 'release', resource: 'wsA' },
+          { kind: 'release', resource: 'wsA#df' },
+          { kind: 'release', resource: 'TASKS' },
+        ],
+      },
     ];
   })();
 
-  const resources: readonly LockResource[] = ['TASKS', 'wsA', 'wsB', 'wsA#df'];
+  const resources: readonly LockResource[] = ['TASKS', 'wsA', 'wsB', 'wsA#df', 'wsB#df', 'wsA~state'];
+  const dfIdx = ops.findIndex((o) => o.id === 'dataflowA');
 
-  const canAcquire = (s: LockModelState, req: LockRequirement): boolean => {
-    if (s.exclusive[req.resource] !== -1) return false;
-    if (req.mode === 'exclusive' && s.shared[req.resource].length > 0) return false;
+  const canAcquire = (s: LockModelState, resource: LockResource, mode: LockMode): boolean => {
+    if (s.exclusive[resource] !== -1) return false;
+    if (mode === 'exclusive' && s.shared[resource].length > 0) return false;
     return true;
   };
 
-  const acquire = (s: LockModelState, opIdx: number, req: LockRequirement): LockModelState => {
+  const applyAcquire = (s: LockModelState, opIdx: number, resource: LockResource, mode: LockMode): LockModelState => {
     const nextPc = [...s.pc];
     nextPc[opIdx] = nextPc[opIdx]! + 1;
-    if (req.mode === 'exclusive') {
+    if (mode === 'exclusive') {
       return {
         pc: nextPc,
-        exclusive: { ...s.exclusive, [req.resource]: opIdx },
+        exclusive: { ...s.exclusive, [resource]: opIdx },
         shared: s.shared,
       };
     }
-    const nextShared = [...s.shared[req.resource], opIdx].sort((a, b) => a - b);
+    const nextShared = [...s.shared[resource], opIdx].sort((a, b) => a - b);
     return {
       pc: nextPc,
       exclusive: s.exclusive,
-      shared: { ...s.shared, [req.resource]: nextShared },
+      shared: { ...s.shared, [resource]: nextShared },
     };
   };
 
-  const releaseAll = (s: LockModelState, opIdx: number): LockModelState => {
+  const applyRelease = (s: LockModelState, opIdx: number, resource: LockResource): LockModelState => {
     const nextPc = [...s.pc];
-    nextPc[opIdx] = ops[opIdx]!.steps.length + 1;
+    nextPc[opIdx] = nextPc[opIdx]! + 1;
+    const nextExclusive = s.exclusive[resource] === opIdx ? { ...s.exclusive, [resource]: -1 } : s.exclusive;
+    const nextShared = s.shared[resource].includes(opIdx)
+      ? { ...s.shared, [resource]: s.shared[resource].filter((h) => h !== opIdx) }
+      : s.shared;
+    return { pc: nextPc, exclusive: nextExclusive, shared: nextShared };
+  };
+
+  const releaseAllAndRestart = (s: LockModelState, opIdx: number): LockModelState => {
+    const nextPc = [...s.pc];
+    nextPc[opIdx] = 0;
     const nextExclusive = { ...s.exclusive };
     const nextShared = { ...s.shared };
     for (const r of resources) {
@@ -867,35 +1086,42 @@ export function lockHierarchyModel(options: LockHierarchyModelOptions): ModelSpe
 
   const initial: LockModelState = {
     pc: ops.map(() => 0),
-    exclusive: { TASKS: -1, wsA: -1, wsB: -1, 'wsA#df': -1 },
-    shared: { TASKS: [], wsA: [], wsB: [], 'wsA#df': [] },
+    exclusive: { TASKS: -1, wsA: -1, wsB: -1, 'wsA#df': -1, 'wsB#df': -1, 'wsA~state': -1 },
+    shared: { TASKS: [], wsA: [], wsB: [], 'wsA#df': [], 'wsB#df': [], 'wsA~state': [] },
   };
 
-  const allDone = (s: LockModelState): boolean => s.pc.every((p, i) => p === ops[i]!.steps.length + 1);
+  const allDone = (s: LockModelState): boolean => s.pc.every((p, i) => p === ops[i]!.steps.length);
 
   return {
     name: `lock-hierarchy(${options.discipline})`,
     initial: [initial],
-    maxStates: options.maxStates ?? 50_000,
+    maxStates: options.maxStates ?? 80_000,
     stateKey: (s) => `${s.pc.join(',')}|${resources.map((r) => `${s.exclusive[r]}:${s.shared[r].join('.')}`).join(';')}`,
     actions: (s) => {
       const steps: ModelStep<LockModelState, string>[] = [];
       for (let i = 0; i < ops.length; i++) {
         const op = ops[i]!;
         const pc = s.pc[i]!;
-        if (pc < op.steps.length) {
-          const req = op.steps[pc]!;
-          if (canAcquire(s, req)) {
+        if (pc >= op.steps.length) continue;
+        const step = op.steps[pc]!;
+        if (step.kind === 'acquire') {
+          if (canAcquire(s, step.resource, step.mode)) {
             steps.push({
-              action: `${op.id}:acq(${req.resource},${req.mode})`,
-              next: acquire(s, i, req),
+              action: `${op.id}:acq(${step.resource},${step.mode})`,
+              next: applyAcquire(s, i, step.resource, step.mode),
+              fairness: [op.id],
+            });
+          } else if (step.retryOnContend === true) {
+            steps.push({
+              action: `${op.id}:yield-retry(${step.resource})`,
+              next: releaseAllAndRestart(s, i),
               fairness: [op.id],
             });
           }
-        } else if (pc === op.steps.length) {
+        } else {
           steps.push({
-            action: `${op.id}:release`,
-            next: releaseAll(s, i),
+            action: `${op.id}:rel(${step.resource})`,
+            next: applyRelease(s, i, step.resource),
             fairness: [op.id],
           });
         }
@@ -915,13 +1141,29 @@ export function lockHierarchyModel(options: LockHierarchyModelOptions): ModelSpe
         },
       },
       {
+        name: 'ended-run-holds-dataflow-after-shared',
+        check: (s) => {
+          if (dfIdx < 0 || options.discipline !== 'strict-4-level') return true;
+          // While dataflowA is releasing (pc > 4), it must never still hold wsA after releasing wsA#df.
+          const holdsWsA = s.shared.wsA.includes(dfIdx);
+          const holdsDf = s.exclusive['wsA#df'] === dfIdx;
+          if (s.pc[dfIdx]! >= 6 && holdsWsA && !holdsDf) {
+            return 'dataflowA released wsA#df before releasing shared wsA';
+          }
+          return true;
+        },
+      },
+      {
         name: 'no-deadlock',
         check: (s) => {
           if (allDone(s)) return true;
           for (let i = 0; i < ops.length; i++) {
             const pc = s.pc[i]!;
-            if (pc === ops[i]!.steps.length) return true;
-            if (pc < ops[i]!.steps.length && canAcquire(s, ops[i]!.steps[pc]!)) return true;
+            if (pc >= ops[i]!.steps.length) continue;
+            const step = ops[i]!.steps[pc]!;
+            if (step.kind === 'release' || canAcquire(s, step.resource, step.mode) || step.retryOnContend === true) {
+              return true;
+            }
           }
           return `deadlock at pc=[${s.pc.join(',')}]`;
         },
@@ -940,67 +1182,94 @@ export function lockHierarchyModel(options: LockHierarchyModelOptions): ModelSpe
 /** Options for {@link recordCommitGcModel}. */
 export interface RecordCommitGcModelOptions {
   /**
-   * When `true` (default), `$restore` runs `touchReachable` before swinging the
-   * ref (matching production `records.ts`). When `false`, simulates omitting
-   * `touchReachable` so the model checker proves concurrent retention-window GC
-   * can leave a dangling object reference.
+   * When `true` (default), `$restore` runs `touchReachable` across both the
+   * state manifest and its child segment before swinging the ref (matching
+   * production `records.ts` + `gc-graph.ts`). When `false`, simulates omitting
+   * `touchReachable` so concurrent two-sweep retention GC can leave a dangling ref.
    */
   readonly touchOnRestore?: boolean;
-  /** Maximum states allowed (default 60,000). */
+  /**
+   * When `false` (default), `$compact` carries forward `$idem` keys (matching
+   * production `records.ts`). When `true`, simulates dropping `$idem` during
+   * `$compact` so a concurrent duplicate-key client can double-apply `'K1'`.
+   */
+  readonly dropIdemOnCompact?: boolean;
+  /** Maximum states allowed (default 100,000). */
   readonly maxStates?: number;
 }
 
 type WriterPhase = 'idle' | 'read' | 'wrote_obj' | 'done';
 type RestorePhase = 'idle' | 'touched' | 'done';
+type CompactPhase = 'idle' | 'done';
 type GcPhase = 'idle' | 'marked' | 'noted';
-
 type UnreachableNote = 'fresh' | 'expired';
 
 interface RecordGcModelState {
-  /** Current ref state object id (0 = genesis, 1 = w1, 2 = w2). */
+  /** Current ref state manifest id (0 = genesis, 1 = w1/w1Dup, 2 = w2). Child segment is `id + 10`. */
   readonly refObj: number;
   /** Monotonic ref revision counter for CAS. */
   readonly rev: number;
-  /** Set of committed idempotency keys remembered on the ref. */
+  /** Committed idempotency keys remembered on the ref (`$idem`). */
   readonly idemKeys: readonly string[];
   /** Count of times key `'K1'` actually mutated the logical record value. */
   readonly k1AppliedCount: number;
-  /** Set of object ids currently alive in the object store. */
+  /** Live object ids in the object store (manifests 0..2 and segments 10..12). */
   readonly objects: readonly number[];
+  /**
+   * Objects written or touched after the current GC run began (`lastModified >= gc.after`,
+   * matching `gc.ts:857`). Cleared when a new GC run starts (`gc:mark`).
+   */
+  readonly freshInRun: readonly number[];
   /** Unreachable notes per object id (`'fresh'` inside retention window, `'expired'` eligible for conditional delete). */
   readonly notes: Readonly<Record<number, UnreachableNote>>;
-  /** Writer 1 (keyed `'K1'` — may retry after ambiguous timeout). */
+  /** Writer 1 (keyed `'K1'` — may hit ambiguous timeout and retry). */
   readonly w1Phase: WriterPhase;
   readonly w1BaseRev: number;
-  readonly w1Obj: number;
   readonly w1RetriesLeft: number;
-  /** Writer 2 (independent writer, unkeyed). */
+  /** Concurrent duplicate-key client submitting the exact same key `'K1'`. */
+  readonly w1DupPhase: WriterPhase;
+  readonly w1DupBaseRev: number;
+  /** Independent unkeyed writer 2. */
   readonly w2Phase: WriterPhase;
   readonly w2BaseRev: number;
-  readonly w2Obj: number;
-  /** Restore of archived backup object `0` (genesis) after it became unreachable via compaction. */
+  /** Compaction operation (`$compact`). */
+  readonly compactPhase: CompactPhase;
+  /** Restore of archived 2-level backup `(0, 10)` with CAS `restoreBaseRev`. */
   readonly restorePhase: RestorePhase;
-  /** Concurrent GC sweep phase + snapshot of marked reachable set. */
+  readonly restoreBaseRev: number;
+  /** Concurrent two-sweep retention GC (`gc.ts:849-880`, zero peeking at live `refObj` during sweep). */
   readonly gcPhase: GcPhase;
   readonly gcMarked: readonly number[];
+  /** Remaining post-completion idle sweeps (bounds state space while still testing quiescent sweeps). */
+  readonly postSweepsLeft: number;
 }
 
 /**
- * Exhaustive formal model of record CAS mutation, keyed idempotency under
- * ambiguous-write retries, `$compact`, `$restore`, and concurrent two-sweep
- * retention-window GC (`mark -> note -> retention window -> sweep`).
+ * Exhaustive formal model of record CAS mutation, concurrent duplicate-key
+ * idempotency under ambiguous retries, `$compact`, `$restore` over 2-level
+ * `(manifest -> segment)` graphs, and honest two-sweep retention-window GC
+ * (`gc.ts:849-880`).
  *
- * @param options - Toggle `touchOnRestore` to verify safety vs negative control
+ * @param options - Configure `touchOnRestore` and `dropIdemOnCompact` negative controls
  * @returns Model specification ready for {@link modelCheck} / {@link assertModelHolds}
  */
 export function recordCommitGcModel(options: RecordCommitGcModelOptions = {}): ModelSpec<RecordGcModelState, string> {
   const touchOnRestore = options.touchOnRestore ?? true;
+  const dropIdemOnCompact = options.dropIdemOnCompact ?? false;
 
+  const segOf = (manifestId: number): number => manifestId + 10;
   const sortedUnique = (arr: readonly number[]): readonly number[] => [...new Set(arr)].sort((a, b) => a - b);
-  const withoutNote = (notes: Readonly<Record<number, UnreachableNote>>, id: number): Readonly<Record<number, UnreachableNote>> => {
-    if (!(id in notes)) return notes;
+  const withoutNotes = (notes: Readonly<Record<number, UnreachableNote>>, ids: readonly number[]): Readonly<Record<number, UnreachableNote>> => {
+    let changed = false;
+    for (const id of ids) {
+      if (id in notes) {
+        changed = true;
+        break;
+      }
+    }
+    if (!changed) return notes;
     const next = { ...notes };
-    delete next[id];
+    for (const id of ids) delete next[id];
     return next;
   };
   const notesKey = (notes: Readonly<Record<number, UnreachableNote>>): string =>
@@ -1011,58 +1280,72 @@ export function recordCommitGcModel(options: RecordCommitGcModelOptions = {}): M
     rev: 0,
     idemKeys: [],
     k1AppliedCount: 0,
-    objects: [0],
+    objects: [0, 10],
+    freshInRun: [],
     notes: {},
     w1Phase: 'idle',
-    w1BaseRev: 0,
-    w1Obj: 1,
+    w1BaseRev: -1,
     w1RetriesLeft: 1,
+    w1DupPhase: 'idle',
+    w1DupBaseRev: -1,
     w2Phase: 'idle',
-    w2BaseRev: 0,
-    w2Obj: 2,
+    w2BaseRev: -1,
+    compactPhase: 'idle',
     restorePhase: 'idle',
+    restoreBaseRev: -1,
     gcPhase: 'idle',
     gcMarked: [],
+    postSweepsLeft: 1,
   };
 
+  const allOpsDone = (s: RecordGcModelState): boolean =>
+    s.w1Phase === 'done'
+    && s.w1DupPhase === 'done'
+    && s.w2Phase === 'done'
+    && s.compactPhase === 'done'
+    && s.restorePhase === 'done';
+
+  // Retention window (`windowMs`, e.g. 24h) can only elapse between sweeps when no
+  // single write/restore is mid-critical-section — never peeking at live `refObj`!
+  const anyWriteOrRestoreInWindow = (s: RecordGcModelState): boolean =>
+    s.w1Phase === 'wrote_obj'
+    || s.w1DupPhase === 'wrote_obj'
+    || s.w2Phase === 'wrote_obj'
+    || s.restorePhase === 'touched';
+
   return {
-    name: `record-commit-gc(touchOnRestore=${String(touchOnRestore)})`,
+    name: `record-commit-gc(touchOnRestore=${String(touchOnRestore)},dropIdemOnCompact=${String(dropIdemOnCompact)})`,
     initial: [initial],
-    maxStates: options.maxStates ?? 60_000,
+    maxStates: options.maxStates ?? 100_000,
     stateKey: (s) => [
       s.refObj, s.rev, s.idemKeys.join('.'), s.k1AppliedCount,
-      s.objects.join('.'), notesKey(s.notes),
+      s.objects.join('.'), s.freshInRun.join('.'), notesKey(s.notes),
       s.w1Phase, s.w1BaseRev, s.w1RetriesLeft,
+      s.w1DupPhase, s.w1DupBaseRev,
       s.w2Phase, s.w2BaseRev,
-      s.restorePhase, s.gcPhase, s.gcMarked.join('.'),
+      s.compactPhase, s.restorePhase, s.restoreBaseRev,
+      s.gcPhase, s.gcMarked.join('.'), s.postSweepsLeft,
     ].join('|'),
     actions: (s) => {
       const steps: ModelStep<RecordGcModelState, string>[] = [];
 
-      // Writer 1 (idempotency key 'K1'): read -> writeObj -> writeIf (or ambiguous timeout + retry)
+      // Writer 1 (keyed 'K1' with ambiguous-write retry)
       if (s.w1Phase === 'idle') {
         if (s.idemKeys.includes('K1')) {
-          steps.push({
-            action: 'w1:idem-hit',
-            next: { ...s, w1Phase: 'done' },
-            fairness: ['w1'],
-          });
+          steps.push({ action: 'w1:idem-hit', next: { ...s, w1Phase: 'done', w1BaseRev: -1, w1RetriesLeft: 0 }, fairness: ['w1'] });
         } else {
-          steps.push({
-            action: 'w1:read',
-            next: { ...s, w1Phase: 'read', w1BaseRev: s.rev },
-            fairness: ['w1'],
-          });
+          steps.push({ action: 'w1:read', next: { ...s, w1Phase: 'read', w1BaseRev: s.rev }, fairness: ['w1'] });
         }
       } else if (s.w1Phase === 'read') {
-        // Writing object 1 clears any unreachable note on 1
+        const pair = [1, segOf(1)];
         steps.push({
-          action: 'w1:write-obj',
+          action: 'w1:write-objs',
           next: {
             ...s,
             w1Phase: 'wrote_obj',
-            objects: sortedUnique([...s.objects, s.w1Obj]),
-            notes: withoutNote(s.notes, s.w1Obj),
+            objects: sortedUnique([...s.objects, ...pair]),
+            freshInRun: sortedUnique([...s.freshInRun, ...pair]),
+            notes: withoutNotes(s.notes, pair),
           },
           fairness: ['w1'],
         });
@@ -1070,11 +1353,13 @@ export function recordCommitGcModel(options: RecordCommitGcModelOptions = {}): M
         if (s.rev === s.w1BaseRev) {
           const committed: RecordGcModelState = {
             ...s,
-            refObj: s.w1Obj,
+            refObj: 1,
             rev: s.rev + 1,
             idemKeys: [...new Set([...s.idemKeys, 'K1'])].sort(compareStrings),
             k1AppliedCount: s.k1AppliedCount + 1,
             w1Phase: 'done',
+            w1BaseRev: -1,
+            w1RetriesLeft: 0,
           };
           steps.push({ action: 'w1:cas-commit', next: committed, fairness: ['w1'] });
           if (s.w1RetriesLeft > 0) {
@@ -1085,29 +1370,63 @@ export function recordCommitGcModel(options: RecordCommitGcModelOptions = {}): M
             });
           }
         } else {
-          steps.push({
-            action: 'w1:cas-conflict-retry',
-            next: { ...s, w1Phase: 'idle' },
-            fairness: ['w1'],
-          });
+          steps.push({ action: 'w1:cas-conflict-retry', next: { ...s, w1Phase: 'idle', w1BaseRev: -1 }, fairness: ['w1'] });
         }
       }
 
-      // Writer 2 (unkeyed): read -> writeObj -> writeIf
-      if (s.w2Phase === 'idle') {
+      // Concurrent duplicate-key client w1Dup submitting the exact same key 'K1'
+      if (s.w1DupPhase === 'idle') {
+        if (s.idemKeys.includes('K1')) {
+          steps.push({ action: 'w1Dup:idem-hit', next: { ...s, w1DupPhase: 'done', w1DupBaseRev: -1 }, fairness: ['w1Dup'] });
+        } else {
+          steps.push({ action: 'w1Dup:read', next: { ...s, w1DupPhase: 'read', w1DupBaseRev: s.rev }, fairness: ['w1Dup'] });
+        }
+      } else if (s.w1DupPhase === 'read') {
+        const pair = [1, segOf(1)];
         steps.push({
-          action: 'w2:read',
-          next: { ...s, w2Phase: 'read', w2BaseRev: s.rev },
-          fairness: ['w2'],
+          action: 'w1Dup:write-objs',
+          next: {
+            ...s,
+            w1DupPhase: 'wrote_obj',
+            objects: sortedUnique([...s.objects, ...pair]),
+            freshInRun: sortedUnique([...s.freshInRun, ...pair]),
+            notes: withoutNotes(s.notes, pair),
+          },
+          fairness: ['w1Dup'],
         });
+      } else if (s.w1DupPhase === 'wrote_obj') {
+        if (s.rev === s.w1DupBaseRev) {
+          steps.push({
+            action: 'w1Dup:cas-commit',
+            next: {
+              ...s,
+              refObj: 1,
+              rev: s.rev + 1,
+              idemKeys: [...new Set([...s.idemKeys, 'K1'])].sort(compareStrings),
+              k1AppliedCount: s.k1AppliedCount + 1,
+              w1DupPhase: 'done',
+              w1DupBaseRev: -1,
+            },
+            fairness: ['w1Dup'],
+          });
+        } else {
+          steps.push({ action: 'w1Dup:cas-conflict-retry', next: { ...s, w1DupPhase: 'idle', w1DupBaseRev: -1 }, fairness: ['w1Dup'] });
+        }
+      }
+
+      // Independent unkeyed writer 2 (carries forward $idem slots on ref)
+      if (s.w2Phase === 'idle') {
+        steps.push({ action: 'w2:read', next: { ...s, w2Phase: 'read', w2BaseRev: s.rev }, fairness: ['w2'] });
       } else if (s.w2Phase === 'read') {
+        const pair = [2, segOf(2)];
         steps.push({
-          action: 'w2:write-obj',
+          action: 'w2:write-objs',
           next: {
             ...s,
             w2Phase: 'wrote_obj',
-            objects: sortedUnique([...s.objects, s.w2Obj]),
-            notes: withoutNote(s.notes, s.w2Obj),
+            objects: sortedUnique([...s.objects, ...pair]),
+            freshInRun: sortedUnique([...s.freshInRun, ...pair]),
+            notes: withoutNotes(s.notes, pair),
           },
           fairness: ['w2'],
         });
@@ -1115,60 +1434,58 @@ export function recordCommitGcModel(options: RecordCommitGcModelOptions = {}): M
         if (s.rev === s.w2BaseRev) {
           steps.push({
             action: 'w2:cas-commit',
-            next: {
-              ...s,
-              refObj: s.w2Obj,
-              rev: s.rev + 1,
-              w2Phase: 'done',
-            },
+            next: { ...s, refObj: 2, rev: s.rev + 1, w2Phase: 'done', w2BaseRev: -1 },
             fairness: ['w2'],
           });
         } else {
-          steps.push({
-            action: 'w2:cas-conflict-retry',
-            next: { ...s, w2Phase: 'idle' },
-            fairness: ['w2'],
-          });
+          steps.push({ action: 'w2:cas-conflict-retry', next: { ...s, w2Phase: 'idle', w2BaseRev: -1 }, fairness: ['w2'] });
         }
       }
 
-      // $restore of archived object 0 (once object 0 is no longer the live ref)
-      if (s.restorePhase === 'idle' && s.refObj !== 0 && s.objects.includes(0)) {
+      // $compact once at least one non-genesis write has landed
+      if (s.compactPhase === 'idle' && s.rev > 0) {
+        steps.push({
+          action: dropIdemOnCompact ? 'compact:drop-idem' : 'compact:commit',
+          next: {
+            ...s,
+            rev: s.rev + 1,
+            idemKeys: dropIdemOnCompact ? [] : s.idemKeys,
+            compactPhase: 'done',
+          },
+          fairness: ['compact'],
+        });
+      }
+
+      // $restore of archived 2-level backup (0, 10) once genesis is no longer live
+      if (s.restorePhase === 'idle' && s.refObj !== 0) {
+        const pair = [0, segOf(0)];
+        const wholePresent = s.objects.includes(0) && s.objects.includes(segOf(0));
         if (touchOnRestore) {
-          // Production: touchReachable clears unreachable note before committing ref
-          steps.push({
-            action: 'restore:touch-reachable',
-            next: {
-              ...s,
-              restorePhase: 'touched',
-              notes: withoutNote(s.notes, 0),
-            },
-            fairness: ['restore'],
-          });
-        } else {
+          if (wholePresent) {
+            steps.push({
+              action: 'restore:touch-reachable',
+              next: {
+                ...s,
+                restorePhase: 'touched',
+                restoreBaseRev: s.rev,
+                freshInRun: sortedUnique([...s.freshInRun, ...pair]),
+                notes: withoutNotes(s.notes, pair),
+              },
+              fairness: ['restore'],
+            });
+          } else {
+            steps.push({
+              action: 'restore:refused-missing',
+              next: { ...s, restorePhase: 'done' },
+              fairness: ['restore'],
+            });
+          }
+        } else if (wholePresent) {
           // Negative control: swings ref directly without touchReachable, leaving any
-          // expired unreachable note intact for a racing conditional GC delete!
+          // unreachable notes intact for a racing conditional GC delete.
           steps.push({
             action: 'restore:commit-no-touch',
-            next: {
-              ...s,
-              refObj: 0,
-              rev: s.rev + 1,
-              restorePhase: 'done',
-            },
-            fairness: ['restore'],
-          });
-        }
-      } else if (s.restorePhase === 'touched') {
-        if (s.objects.includes(0)) {
-          steps.push({
-            action: 'restore:commit',
-            next: {
-              ...s,
-              refObj: 0,
-              rev: s.rev + 1,
-              restorePhase: 'done',
-            },
+            next: { ...s, refObj: 0, rev: s.rev + 1, restorePhase: 'done' },
             fairness: ['restore'],
           });
         } else {
@@ -1178,66 +1495,86 @@ export function recordCommitGcModel(options: RecordCommitGcModelOptions = {}): M
             fairness: ['restore'],
           });
         }
+      } else if (s.restorePhase === 'touched') {
+        if (s.rev === s.restoreBaseRev) {
+          // Real storage.datasets.writeIf checks CAS revision only (never object existence!)
+          steps.push({
+            action: 'restore:cas-commit',
+            next: { ...s, refObj: 0, rev: s.rev + 1, restorePhase: 'done', restoreBaseRev: -1 },
+            fairness: ['restore'],
+          });
+        } else {
+          steps.push({
+            action: 'restore:cas-conflict-retry',
+            next: { ...s, restorePhase: 'idle', restoreBaseRev: -1 },
+            fairness: ['restore'],
+          });
+        }
       }
 
-      // Concurrent two-sweep retention-window GC (models e3's repoGcStep):
-      // - gc:mark reads current roots and clears unreachable notes on marked objects
-      // - gc:note notes unreached objects as 'fresh' (existing 'fresh' notes from a
-      //   prior sweep whose retention window has elapsed mature to 'expired' if not
-      //   protected by an active in-flight write/restore within windowMs)
-      // - gc:sweep conditionally deletes ONLY objects whose note still stands as 'expired'
-      if (s.gcPhase === 'idle' && (s.w1Phase !== 'done' || s.w2Phase !== 'done' || s.restorePhase !== 'done')) {
+      // Explicit retention-window advancement (models `now - since >= windowMs` elapsing
+      // between sweeps while no in-window write/restore is mid-critical-section; never peeks at `refObj`!)
+      const hasFreshNotes = Object.values(s.notes).some((n) => n === 'fresh');
+      if (hasFreshNotes && s.gcPhase === 'idle' && !anyWriteOrRestoreInWindow(s)) {
+        const matured: Record<number, UnreachableNote> = {};
+        for (const [k, v] of Object.entries(s.notes)) {
+          matured[Number(k)] = v === 'fresh' ? 'expired' : v;
+        }
         steps.push({
-          action: 'gc:mark',
+          action: 'clock:retention-window-elapsed',
+          next: { ...s, notes: matured },
+        });
+      }
+
+      // Honest two-sweep GC matching gc.ts:849-880 (ZERO peeking at live `s.refObj` during sweep!)
+      if (s.gcPhase === 'idle' && (!allOpsDone(s) || s.postSweepsLeft > 0)) {
+        // gc:mark walks root manifest + its child segment and resets `freshInRun` (`gc.after = now`)
+        const marked: number[] = [];
+        if (s.objects.includes(s.refObj)) {
+          marked.push(s.refObj);
+          const seg = segOf(s.refObj);
+          if (s.objects.includes(seg)) marked.push(seg);
+        }
+        steps.push({
+          action: `gc:mark(${marked.join(',')})`,
           next: {
             ...s,
             gcPhase: 'marked',
-            gcMarked: [s.refObj],
-            notes: withoutNote(s.notes, s.refObj),
+            gcMarked: marked,
+            freshInRun: [],
           },
           fairness: ['gc'],
         });
       } else if (s.gcPhase === 'marked') {
-        // Retention window protects objects freshly written or touched by an in-flight
-        // operation (windowMs > max single write duration) as well as any live ref!
-        const protectedInWindow = new Set<number>([s.refObj]);
-        if (s.w1Phase === 'wrote_obj') protectedInWindow.add(s.w1Obj);
-        if (s.w2Phase === 'wrote_obj') protectedInWindow.add(s.w2Obj);
-        if (s.restorePhase === 'touched') protectedInWindow.add(0);
-
+        // gc:sweep-note (gc.ts:850-871): clear notes on marked objects; note unreached non-fresh objects as 'fresh'
         const nextNotes: Record<number, UnreachableNote> = { ...s.notes };
         for (const id of s.objects) {
-          if (s.gcMarked.includes(id)) continue;
-          const prev = nextNotes[id];
-          if (prev === undefined) {
-            // First sweep seeing it unreachable: mark 'fresh' (never deleted on same sweep!)
+          if (s.gcMarked.includes(id)) {
+            delete nextNotes[id];
+          } else if (nextNotes[id] === undefined && !s.freshInRun.includes(id)) {
             nextNotes[id] = 'fresh';
-          } else if (prev === 'fresh' && !protectedInWindow.has(id)) {
-            // Second sweep after retention window elapsed without write/touch/mark: eligible!
-            nextNotes[id] = 'expired';
           }
         }
         steps.push({
-          action: 'gc:note',
+          action: 'gc:sweep-note',
           next: { ...s, gcPhase: 'noted', notes: nextNotes },
           fairness: ['gc'],
         });
       } else if (s.gcPhase === 'noted') {
-        // Conditional delete (`gcDeleteUnreachable`): deletes ONLY objects whose
-        // unreachable note STILL stands as 'expired' (a racing write or touchReachable
-        // clears the note and makes conditional delete return false).
-        const toDelete = s.objects.filter((id) => s.notes[id] === 'expired');
+        // gc:sweep-delete (gc.ts:873-880): conditional delete ONLY when note STILL stands as 'expired'
+        const toDelete = s.objects.filter((id) => !s.gcMarked.includes(id) && s.notes[id] === 'expired');
         const remaining = s.objects.filter((id) => !toDelete.includes(id));
         const nextNotes: Record<number, UnreachableNote> = { ...s.notes };
         for (const id of toDelete) delete nextNotes[id];
         steps.push({
-          action: `gc:sweep(${toDelete.join(',')})`,
+          action: `gc:sweep-delete(${toDelete.join(',')})`,
           next: {
             ...s,
             gcPhase: 'idle',
             gcMarked: [],
             objects: remaining,
             notes: nextNotes,
+            postSweepsLeft: allOpsDone(s) ? Math.max(0, s.postSweepsLeft - 1) : s.postSweepsLeft,
           },
           fairness: ['gc'],
         });
@@ -1248,22 +1585,29 @@ export function recordCommitGcModel(options: RecordCommitGcModelOptions = {}): M
     invariants: [
       {
         name: 'no-dangling-ref',
-        check: (s) => s.objects.includes(s.refObj)
-          ? true
-          : `live ref points to deleted object ${s.refObj} (existing: [${s.objects.join(',')}])`,
+        check: (s) => {
+          const seg = segOf(s.refObj);
+          if (!s.objects.includes(s.refObj)) {
+            return `live ref manifest ${s.refObj} deleted (objects: [${s.objects.join(',')}])`;
+          }
+          if (!s.objects.includes(seg)) {
+            return `live ref segment ${seg} of manifest ${s.refObj} deleted (objects: [${s.objects.join(',')}])`;
+          }
+          return true;
+        },
       },
       {
         name: 'idempotency-at-most-once',
         check: (s) => s.k1AppliedCount <= 1
           ? true
-          : `keyed mutation 'K1' applied ${s.k1AppliedCount} times`,
+          : `keyed mutation 'K1' applied ${s.k1AppliedCount} times across concurrent clients/retries`,
       },
     ],
     liveness: [
       {
         name: 'writers-eventually-commit',
-        goal: (s) => s.w1Phase === 'done' && s.w2Phase === 'done',
-        fairLabels: ['w1', 'w2'],
+        goal: (s) => s.w1Phase === 'done' && s.w1DupPhase === 'done' && s.w2Phase === 'done',
+        fairLabels: ['w1', 'w1Dup', 'w2'],
       },
     ],
   };
@@ -1272,27 +1616,52 @@ export function recordCommitGcModel(options: RecordCommitGcModelOptions = {}): M
 /** Options for {@link reactiveDataflowModel}. */
 export interface ReactiveDataflowModelOptions {
   /**
-   * When `false` (default), models durable `wake` + `TransactWriteItems`
-   * finalize guard (`'wake_changed'` prevents silent dropped wakes).
-   * When `true`, omits the finalize wake check to prove the model checker
-   * catches the lost-wake bug!
+   * When `false` (default), finalize checks the durable WAKE token atomically
+   * (`'wake_changed'` aborts finalize without mutating `runStatus`) and scans
+   * live inputs once right before finalize (protecting against crash-before-wake).
+   * When `true`, omits the finalize wake check (negative control -> invariant violation).
    */
   readonly lostWakeBug?: boolean;
-  /** Maximum number of user edits injected during the run (default 2). */
+  /**
+   * When `false` (default), `orch:start-D` snapshots `(bOutVer, cOutVer)`
+   * atomically under mutex. When `true`, splits `check-vv` and `prepare-read`
+   * across an async gap (negative control -> `diamond-vv-consistency` violation).
+   */
+  readonly nonAtomicLaunchBug?: boolean;
+  /**
+   * When `true`, enables continuous cyclic user edits (`0 <-> 1`) to test
+   * coordinated monotonic `alignBarrier` liveness under non-stop edits via
+   * Tarjan SCC. Default `false` (bounded edits + clean convergence).
+   */
+  readonly continuousEdits?: boolean;
+  /**
+   * When `true` with `continuousEdits: true`, disables `alignBarrier` so
+   * Tarjan SCC catches the genuine weakly-fair livelock cycle (`liveness_cycle`)!
+   */
+  readonly disableAlignBarrier?: boolean;
+  /** Maximum number of user edits in bounded mode (default 2). */
   readonly maxUserEdits?: number;
-  /** Maximum states allowed (default 60,000). */
+  /** Maximum states allowed (default 100,000). */
   readonly maxStates?: number;
 }
 
-type TaskPhase = 'pending' | 'running' | 'completed';
+type TaskPhase = 'pending' | 'running' | 'completed' | 'deferred';
 
 interface DataflowModelState {
-  /** Current workspace input version of root input X (0..maxUserEdits). */
+  /** Current workspace root input version of X. */
   readonly inputVer: number;
-  /** Monotonic wake counter on the durable WAKE item. */
+  /** True when user wrote input X and has not yet bumped durable WAKE (models crash-before-wake). */
+  readonly pendingWake: boolean;
+  /** Monotonic wake counter on the durable WAKE item (modulo 2 in continuousEdits mode). */
   readonly wakeToken: number;
-  /** Wake token observed by the orchestrator when it last read inputs. */
+  /** Wake token observed by the orchestrator when it last scanned inputs. */
   readonly runWakeSeen: number;
+  /** Input version snapshotted inside run state (`state.inputSnapshot`). */
+  readonly inputSnapshot: number;
+  /** Active coordinated `alignBarrier` version (-1 when none active). */
+  readonly alignBarrier: number;
+  /** Consecutive VV deferrals observed on diamond join D. */
+  readonly deferCount: number;
   /** Whether the run is active or finalized. */
   readonly runStatus: 'running' | 'completed';
   /** Diamond DAG: X -> B, X -> C, (B, C) -> D. */
@@ -1302,30 +1671,44 @@ interface DataflowModelState {
   readonly cPhase: TaskPhase;
   readonly cLaunchedVer: number;
   readonly cOutVer: number;
-  readonly dPhase: TaskPhase;
+  readonly dPhase: TaskPhase | 'vv_checked';
   readonly dLaunchedB: number;
   readonly dLaunchedC: number;
   readonly dOutVer: number;
-  /** Remaining edits the user may still perform. */
+  /** Whether D has produced at least one aligned output (liveness target in continuousEdits mode). */
+  readonly everAligned: boolean;
+  /** Remaining edits in bounded mode (0 in continuousEdits mode). */
   readonly editsLeft: number;
 }
 
 /**
- * Exhaustive formal model of forward-only reactive diamond dataflow execution
- * (`X -> B`, `X -> C`, `(B, C) -> D`) with concurrent user input edits,
- * version-vector consistency checking, and durable `wake` + atomic finalize.
+ * Exhaustive formal model of §5.1–§5.2 forward-only reactive diamond dataflow
+ * (`X -> B`, `X -> C`, `(B, C) -> D`) with:
+ * - non-atomic `write-input` -> `wake` (crash-before-wake),
+ * - separate `inputSnapshot` vs live `inputVer`,
+ * - forward-only task completion + `deferred` + coordinated monotonic `alignBarrier`,
+ * - durable `wake` + `'wake_changed'` atomic finalize guard,
+ * - and optional continuous cyclic edits proving Tarjan SCC weak-fairness
+ *   liveness of `alignBarrier` (and catching real `liveness_cycle` when disabled).
  *
- * @param options - Configure edit budget and optional lost-wake negative control
+ * @param options - Configure bounded vs continuous edits and negative controls
  * @returns Model specification ready for {@link modelCheck} / {@link assertModelHolds}
  */
 export function reactiveDataflowModel(options: ReactiveDataflowModelOptions = {}): ModelSpec<DataflowModelState, string> {
   const lostWakeBug = options.lostWakeBug ?? false;
-  const maxUserEdits = options.maxUserEdits ?? 2;
+  const nonAtomicLaunchBug = options.nonAtomicLaunchBug ?? false;
+  const continuousEdits = options.continuousEdits ?? false;
+  const disableAlignBarrier = options.disableAlignBarrier ?? false;
+  const maxUserEdits = continuousEdits ? 0 : (options.maxUserEdits ?? 2);
 
   const initial: DataflowModelState = {
     inputVer: 0,
+    pendingWake: false,
     wakeToken: 0,
     runWakeSeen: 0,
+    inputSnapshot: 0,
+    alignBarrier: -1,
+    deferCount: 0,
     runStatus: 'running',
     bPhase: 'pending',
     bLaunchedVer: -1,
@@ -1337,6 +1720,7 @@ export function reactiveDataflowModel(options: ReactiveDataflowModelOptions = {}
     dLaunchedB: -1,
     dLaunchedC: -1,
     dOutVer: -1,
+    everAligned: false,
     editsLeft: maxUserEdits,
   };
 
@@ -1344,145 +1728,238 @@ export function reactiveDataflowModel(options: ReactiveDataflowModelOptions = {}
     s.bPhase === 'completed' && s.cPhase === 'completed' && s.dPhase === 'completed';
 
   return {
-    name: `reactive-dataflow(lostWakeBug=${String(lostWakeBug)},edits=${maxUserEdits})`,
+    name: `reactive-dataflow(lostWake=${String(lostWakeBug)},nonAtomic=${String(nonAtomicLaunchBug)},cont=${String(continuousEdits)},noBarrier=${String(disableAlignBarrier)})`,
     initial: [initial],
-    maxStates: options.maxStates ?? 60_000,
+    maxStates: options.maxStates ?? 100_000,
     stateKey: (s) => [
-      s.inputVer, s.wakeToken, s.runWakeSeen, s.runStatus,
+      s.inputVer, s.pendingWake ? 1 : 0, s.wakeToken, s.runWakeSeen, s.inputSnapshot,
+      s.alignBarrier, s.deferCount, s.runStatus,
       s.bPhase, s.bLaunchedVer, s.bOutVer,
       s.cPhase, s.cLaunchedVer, s.cOutVer,
       s.dPhase, s.dLaunchedB, s.dLaunchedC, s.dOutVer,
-      s.editsLeft,
+      s.everAligned ? 1 : 0, s.editsLeft,
     ].join('|'),
     actions: (s) => {
       const steps: ModelStep<DataflowModelState, string>[] = [];
 
-      // User mutates input X and bumps durable WAKE token (forward-only)
-      if (s.editsLeft > 0) {
+      // 1. User writes input X (non-atomic: wake happens in a separate step!)
+      if (continuousEdits) {
+        if (!s.everAligned) {
+          const nextVer = s.inputVer === 0 ? 1 : 0;
+          steps.push({
+            action: `user:toggle-input(v${nextVer})`,
+            next: { ...s, inputVer: nextVer, pendingWake: true },
+          });
+        }
+      } else if (s.editsLeft > 0) {
         steps.push({
-          action: `user:edit(v${s.inputVer + 1})`,
+          action: `user:write-input(v${s.inputVer + 1})`,
+          next: { ...s, inputVer: s.inputVer + 1, pendingWake: true, editsLeft: s.editsLeft - 1 },
+        });
+      }
+
+      // 2. Separate wake step (may be delayed or skipped on crash-before-wake!)
+      if (s.pendingWake) {
+        const nextWake = continuousEdits ? (s.wakeToken === 0 ? 1 : 0) : s.wakeToken + 1;
+        steps.push({
+          action: `user:wake(${nextWake})`,
           next: {
             ...s,
-            inputVer: s.inputVer + 1,
-            wakeToken: s.wakeToken + 1,
-            editsLeft: s.editsLeft - 1,
-            // If a prior run already completed, wake-then-inspect starts a fresh run for the new input
+            pendingWake: false,
+            wakeToken: nextWake,
+            // Wake-then-inspect starts a fresh run if the prior run already completed
             ...(s.runStatus === 'completed'
               ? {
                 runStatus: 'running' as const,
-                runWakeSeen: s.wakeToken + 1,
+                runWakeSeen: nextWake,
+                inputSnapshot: s.inputVer,
+                alignBarrier: -1,
+                deferCount: 0,
                 bPhase: 'pending' as const,
                 cPhase: 'pending' as const,
                 dPhase: 'pending' as const,
               }
               : {}),
           },
+          fairness: ['wake'],
         });
       }
 
       if (s.runStatus === 'completed') return steps;
 
-      // Orchestrator notices newer wake/input and invalidates downstream tasks forward-only
-      if (s.runWakeSeen < s.wakeToken) {
+      // Active target version for B & C: pinned barrier if active, otherwise latest inputSnapshot
+      const targetVer = s.alignBarrier >= 0 ? s.alignBarrier : s.inputSnapshot;
+
+      // 3. Orchestrator detects input changes (skipped while alignBarrier pins inputs)
+      // Notice: under continuous edits, invalidations can starve D before it gets a 2nd deferral,
+      // so `deferCount` tracks consecutive stalls (invalidations or VV deferrals) without D aligning!
+      if (s.alignBarrier < 0 && (s.runWakeSeen !== s.wakeToken || s.inputSnapshot !== s.inputVer)) {
+        const nextDefer = Math.min(2, s.deferCount + 1);
+        const shouldBarrier = !disableAlignBarrier && nextDefer >= 2;
         steps.push({
-          action: `orch:invalidate(v${s.inputVer})`,
+          action: shouldBarrier ? `orch:detect-inputs-engage-barrier(v${s.inputVer})` : `orch:detect-inputs(v${s.inputVer})`,
           next: {
             ...s,
             runWakeSeen: s.wakeToken,
+            inputSnapshot: s.inputVer,
+            deferCount: nextDefer,
+            alignBarrier: shouldBarrier ? s.inputVer : -1,
             bPhase: s.bPhase === 'running' ? 'running' : 'pending',
             cPhase: s.cPhase === 'running' ? 'running' : 'pending',
-            dPhase: s.dPhase === 'running' ? 'running' : 'pending',
+            dPhase: s.dPhase === 'running' || s.dPhase === 'vv_checked' ? s.dPhase : 'pending',
           },
           fairness: ['orch'],
         });
       }
 
-      // Launch B over current observed inputVer
-      if (s.bPhase === 'pending' && s.runWakeSeen === s.wakeToken) {
+      const inputsDrained = s.alignBarrier >= 0 || (s.runWakeSeen === s.wakeToken && s.inputSnapshot === s.inputVer);
+
+      // 4. Launch & complete B (forward-only: finished result lands without discarding!)
+      if (s.bPhase === 'pending' && inputsDrained) {
         steps.push({
-          action: `orch:start-B(v${s.inputVer})`,
-          next: { ...s, bPhase: 'running', bLaunchedVer: s.inputVer },
+          action: `orch:start-B(v${targetVer})`,
+          next: { ...s, bPhase: 'running', bLaunchedVer: targetVer },
           fairness: ['orch'],
         });
       }
       if (s.bPhase === 'running') {
-        // Stale completion discarded forward-only if input already advanced
-        const stale = s.bLaunchedVer < s.inputVer;
+        const currentTarget = s.alignBarrier >= 0 ? s.alignBarrier : s.inputSnapshot;
+        const stillCurrent = s.bLaunchedVer === currentTarget;
         steps.push({
-          action: stale ? `B:finish-stale(v${s.bLaunchedVer})` : `B:finish(v${s.bLaunchedVer})`,
-          next: stale
-            ? { ...s, bPhase: 'pending' }
-            : {
-              ...s,
-              bPhase: 'completed',
-              bOutVer: s.bLaunchedVer,
-              // Invalidate D if D completed against an older B output
-              dPhase: s.dPhase === 'completed' && s.dOutVer !== s.bLaunchedVer ? 'pending' : s.dPhase,
-            },
+          action: `B:finish(v${s.bLaunchedVer})`,
+          next: {
+            ...s,
+            bPhase: stillCurrent ? 'completed' : 'pending',
+            bOutVer: s.bLaunchedVer,
+            // Invalidate completed D if its recorded VV disagrees with newly landed B
+            dPhase: s.dPhase === 'completed' && s.dOutVer !== s.bLaunchedVer
+              ? 'pending'
+              : (s.dPhase === 'deferred' ? 'pending' : s.dPhase),
+          },
           fairness: ['B'],
         });
       }
 
-      // Launch C over current observed inputVer
-      if (s.cPhase === 'pending' && s.runWakeSeen === s.wakeToken) {
+      // 5. Launch & complete C (forward-only)
+      if (s.cPhase === 'pending' && inputsDrained) {
         steps.push({
-          action: `orch:start-C(v${s.inputVer})`,
-          next: { ...s, cPhase: 'running', cLaunchedVer: s.inputVer },
+          action: `orch:start-C(v${targetVer})`,
+          next: { ...s, cPhase: 'running', cLaunchedVer: targetVer },
           fairness: ['orch'],
         });
       }
       if (s.cPhase === 'running') {
-        const stale = s.cLaunchedVer < s.inputVer;
+        const currentTarget = s.alignBarrier >= 0 ? s.alignBarrier : s.inputSnapshot;
+        const stillCurrent = s.cLaunchedVer === currentTarget;
         steps.push({
-          action: stale ? `C:finish-stale(v${s.cLaunchedVer})` : `C:finish(v${s.cLaunchedVer})`,
-          next: stale
-            ? { ...s, cPhase: 'pending' }
-            : {
-              ...s,
-              cPhase: 'completed',
-              cOutVer: s.cLaunchedVer,
-              dPhase: s.dPhase === 'completed' && s.dOutVer !== s.cLaunchedVer ? 'pending' : s.dPhase,
-            },
+          action: `C:finish(v${s.cLaunchedVer})`,
+          next: {
+            ...s,
+            cPhase: stillCurrent ? 'completed' : 'pending',
+            cOutVer: s.cLaunchedVer,
+            dPhase: s.dPhase === 'completed' && s.dOutVer !== s.cLaunchedVer
+              ? 'pending'
+              : (s.dPhase === 'deferred' ? 'pending' : s.dPhase),
+          },
           fairness: ['C'],
         });
       }
 
-      // Launch D ONLY when wake is drained AND both B and C are completed AND VV-consistent
-      if (
-        s.dPhase === 'pending'
-        && s.runWakeSeen === s.wakeToken
-        && s.bPhase === 'completed'
-        && s.cPhase === 'completed'
-        && s.bOutVer === s.cOutVer
-        && s.bOutVer >= 0
-      ) {
+      // 6. Launch D (diamond join): check VV consistency, defer on mismatch, engage alignBarrier on 2nd deferral
+      if (s.dPhase === 'pending' && s.bOutVer >= 0 && s.cOutVer >= 0) {
+        if (s.bOutVer === s.cOutVer && s.bPhase === 'completed' && s.cPhase === 'completed' && inputsDrained) {
+          if (nonAtomicLaunchBug) {
+            // Buggy 2-step launch: checks VV consistency, then yields before reading B/C outputs!
+            steps.push({
+              action: `orch:check-D-vv(v${s.bOutVer})`,
+              next: { ...s, dPhase: 'vv_checked' },
+              fairness: ['orch'],
+            });
+          } else {
+            steps.push({
+              action: `orch:start-D(v${s.bOutVer})`,
+              next: { ...s, dPhase: 'running', dLaunchedB: s.bOutVer, dLaunchedC: s.cOutVer },
+              fairness: ['orch'],
+            });
+          }
+        } else if (s.bOutVer !== s.cOutVer && (s.bPhase === 'completed' || s.cPhase === 'completed')) {
+          const nextDefer = Math.min(2, s.deferCount + 1);
+          const shouldBarrier = !disableAlignBarrier && s.alignBarrier < 0 && nextDefer >= 2;
+          steps.push({
+            action: shouldBarrier ? `orch:defer-D-engage-barrier(v${s.inputSnapshot})` : `orch:defer-D(${nextDefer})`,
+            next: {
+              ...s,
+              dPhase: 'deferred',
+              deferCount: nextDefer,
+              alignBarrier: shouldBarrier ? s.inputSnapshot : s.alignBarrier,
+              // Ensure mismatched upstream re-runs toward the pinned barrier
+              ...(shouldBarrier
+                ? {
+                  bPhase: s.bOutVer === s.inputSnapshot && s.bPhase === 'completed' ? 'completed' : (s.bPhase === 'running' ? 'running' : 'pending'),
+                  cPhase: s.cOutVer === s.inputSnapshot && s.cPhase === 'completed' ? 'completed' : (s.cPhase === 'running' ? 'running' : 'pending'),
+                }
+                : {}),
+            },
+            fairness: ['orch'],
+          });
+        }
+      }
+
+      if (s.dPhase === 'vv_checked') {
+        // Buggy non-atomic prepare reads live bOutVer/cOutVer after an async gap!
         steps.push({
-          action: `orch:start-D(v${s.bOutVer})`,
+          action: `orch:prepare-start-D(B=v${s.bOutVer},C=v${s.cOutVer})`,
           next: { ...s, dPhase: 'running', dLaunchedB: s.bOutVer, dLaunchedC: s.cOutVer },
           fairness: ['orch'],
         });
       }
+
       if (s.dPhase === 'running') {
-        const stale = s.dLaunchedB < s.inputVer || s.bOutVer !== s.dLaunchedB || s.cOutVer !== s.dLaunchedC;
+        const aligned = s.dLaunchedB === s.dLaunchedC;
+        const currentTarget = s.alignBarrier >= 0 ? s.alignBarrier : s.inputSnapshot;
+        const stillCurrent = aligned
+          && s.dLaunchedB === currentTarget
+          && s.dLaunchedB === s.bOutVer
+          && s.dLaunchedC === s.cOutVer;
+        const clearingBarrier = s.alignBarrier >= 0 && aligned && s.dLaunchedB === s.alignBarrier;
         steps.push({
-          action: stale ? `D:finish-stale(v${s.dLaunchedB})` : `D:finish(v${s.dLaunchedB})`,
-          next: stale
-            ? { ...s, dPhase: 'pending' }
-            : { ...s, dPhase: 'completed', dOutVer: s.dLaunchedB },
+          action: `D:finish(v${s.dLaunchedB})`,
+          next: {
+            ...s,
+            dPhase: stillCurrent ? 'completed' : 'pending',
+            dOutVer: aligned ? s.dLaunchedB : s.dOutVer,
+            everAligned: s.everAligned || aligned,
+            deferCount: aligned ? 0 : s.deferCount,
+            alignBarrier: clearingBarrier ? -1 : s.alignBarrier,
+          },
           fairness: ['D'],
         });
       }
 
-      // Finalize: checks durable WAKE token atomically (unless lostWakeBug is enabled)
-      if (allCompleted(s)) {
+      // 7. Finalize (in bounded mode): final input scan + atomic expectedWake check
+      if (!continuousEdits && allCompleted(s) && s.alignBarrier < 0) {
         if (lostWakeBug) {
-          // Buggy finalize ignores unseen wakeToken!
+          // Buggy finalize skips durable WAKE check and final input scan!
           steps.push({
             action: 'orch:finalize-unchecked',
             next: { ...s, runStatus: 'completed' },
             fairness: ['orch'],
           });
-        } else if (s.runWakeSeen === s.wakeToken) {
+        } else if (s.runWakeSeen !== s.wakeToken || s.inputSnapshot !== s.inputVer) {
+          // Atomic finalize sees 'wake_changed' or crash-before-wake input drift: stays running!
+          steps.push({
+            action: 'orch:finalize-wake-changed',
+            next: {
+              ...s,
+              runWakeSeen: s.wakeToken,
+              inputSnapshot: s.inputVer,
+              bPhase: 'pending',
+              cPhase: 'pending',
+              dPhase: 'pending',
+            },
+            fairness: ['orch'],
+          });
+        } else {
           steps.push({
             action: 'orch:finalize-transact-ok',
             next: { ...s, runStatus: 'completed' },
@@ -1502,18 +1979,26 @@ export function reactiveDataflowModel(options: ReactiveDataflowModelOptions = {}
       },
       {
         name: 'completed-run-matches-latest-input',
-        check: (s) => (s.runStatus === 'completed' && (s.bOutVer !== s.inputVer || s.cOutVer !== s.inputVer || s.dOutVer !== s.inputVer))
-          ? `finalized run stale: input=${s.inputVer} but outputs B=${s.bOutVer}, C=${s.cOutVer}, D=${s.dOutVer}`
+        check: (s) => (s.runStatus === 'completed' && !s.pendingWake && (s.bOutVer !== s.inputVer || s.cOutVer !== s.inputVer || s.dOutVer !== s.inputVer))
+          ? `finalized run stale after wake: input=${s.inputVer} but outputs B=${s.bOutVer}, C=${s.cOutVer}, D=${s.dOutVer}`
           : true,
       },
     ],
-    liveness: [
-      {
-        name: 'converges-once-edits-cease',
-        when: (s) => s.editsLeft === 0,
-        goal: (s) => s.runStatus === 'completed' && s.dOutVer === s.inputVer,
-        fairLabels: ['orch', 'B', 'C', 'D'],
-      },
-    ],
+    liveness: continuousEdits
+      ? [
+        {
+          name: 'diamond-eventually-aligns-under-continuous-edits',
+          goal: (s) => s.everAligned,
+          fairLabels: ['orch', 'B', 'C', 'D', 'wake'],
+        },
+      ]
+      : [
+        {
+          name: 'converges-once-edits-cease',
+          when: (s) => s.editsLeft === 0,
+          goal: (s) => s.runStatus === 'completed' && s.dOutVer === s.inputVer,
+          fairLabels: ['orch', 'B', 'C', 'D', 'wake'],
+        },
+      ],
   };
 }

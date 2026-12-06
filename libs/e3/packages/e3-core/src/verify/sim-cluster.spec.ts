@@ -7,6 +7,7 @@ import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import {
+  ArrayType,
   DictType,
   East,
   IntegerType,
@@ -18,9 +19,12 @@ import {
   diffFor,
   encodeBeast2For,
   equalFor,
+  none,
+  some,
   variant,
   type ValueTypeOf,
 } from '@elaraai/east';
+import { decodePackageObject, decodeRecordCommit } from '@elaraai/e3-types';
 import e3 from '@elaraai/e3';
 import {
   AmbiguousWriteError,
@@ -28,10 +32,13 @@ import {
   ReferentialIntegrityError,
   SimulatedCluster,
   assertReferentialIntegrity,
+  sfnEnvelopeBytes,
 } from './sim-cluster.js';
+import { RepositoryBusyError } from '../errors.js';
+import { inputsHash } from '../executions.js';
 import { packageImport } from '../package-files.js';
-import { recordHistory, recordMutate } from '../records.js';
-import { workspaceCreate } from '../workspaces.js';
+import { readRecordState, recordHistory, recordMutate } from '../records.js';
+import { workspaceCreate, workspaceGetPackage } from '../workspaces.js';
 import { workspaceDeploy } from '../workspace-files.js';
 import { workspaceGetDataset, workspaceSetDataset } from '../trees.js';
 import { createTempDir, removeTempDir } from '../test-helpers.js';
@@ -71,7 +78,7 @@ describe('Layer 2: Deterministic Simulation Testing (SimulatedCluster)', () => {
     await workspaceDeploy(cluster.storage, cluster.repo, ws, pkg.name, pkg.version, { runner });
   }
 
-  it('Multi-Instance API Mode: concurrent mutations with CAS contention, ambiguous-write timeouts, idempotency, and GC sweeps preserve linearizability', async () => {
+  it('Multi-Instance API Mode: concurrent mutations across isolated instances with ambiguous writes, zero sibling owner_gone corruption, and clock-driven retention GC', async () => {
     for (const seed of [101, 202, 303]) {
       const cluster = new SimulatedCluster({ seed });
       await cluster.init();
@@ -89,7 +96,7 @@ describe('Layer 2: Deterministic Simulation Testing (SimulatedCluster)', () => {
       await deployPkg(cluster, 'prod', pkg, api1.runner);
 
       // Enable seeded ambiguous writes (commit lands durably on storage, then throws timeout!)
-      // and microtask interleaving so all 3 API instances race on CAS.
+      // and microtask interleaving across all 3 isolated API instances (each with its own hashMemo cache!).
       let yieldStep = 0;
       cluster.storage.setPolicy({
         seed,
@@ -103,15 +110,13 @@ describe('Layer 2: Deterministic Simulation Testing (SimulatedCluster)', () => {
       const instances = [api1, api2, api3] as const;
       const totalOps = 18;
 
-      // Each logical client submits one keyed +1 mutation; on AmbiguousWriteError it retries
-      // with the SAME idempotencyKey against a DIFFERENT API instance (just like behind an ALB).
       const submitWithRetry = async (opId: number): Promise<void> => {
         const idempotencyKey = `op-${seed}-${opId}`;
-        for (let attempt = 0; attempt < 10; attempt++) {
+        for (let attempt = 0; attempt < 12; attempt++) {
           const inst = instances[(opId + attempt) % instances.length]!;
           try {
             const outcome = await recordMutate(
-              cluster.storage,
+              inst.storage,
               inst.runner,
               cluster.repo,
               'prod',
@@ -130,21 +135,16 @@ describe('Layer 2: Deterministic Simulation Testing (SimulatedCluster)', () => {
         assert.fail(`op ${opId} exhausted retries after repeated ambiguous writes`);
       };
 
-      // Run in concurrent waves interleaved with GC sweeps
+      // Run in concurrent waves interleaved with SimulatedClock-driven retention-window GC!
       for (let wave = 0; wave < totalOps; wave += 6) {
-        await Promise.all(Array.from({ length: 6 }, (_, i) => submitWithRetry(wave + i)));
-        // Disable ambiguous write during GC sweep check and run GC
-        cluster.storage.setPolicy({ seed: seed + wave + 1, ambiguousDatasetWriteRate: 0, enforceDynamoDbLimit: true });
-        await cluster.runGc();
+        await Promise.all([
+          ...Array.from({ length: 6 }, (_, i) => submitWithRetry(wave + i)),
+          // Concurrent retention-window GC runs RIGHT ALONGSIDE active mutations!
+          cluster.runGc({ retention: { windowMs: 60_000 } }),
+        ]);
+        cluster.clock.advance(65_000);
+        await cluster.runGc({ retention: { windowMs: 60_000 } });
         await assertReferentialIntegrity(cluster.storage, cluster.repo);
-        cluster.storage.setPolicy({
-          seed: seed + wave + 17,
-          ambiguousDatasetWriteRate: 0.35,
-          enforceDynamoDbLimit: true,
-          beforeDatasetWriteIf: async () => {
-            if ((++yieldStep) % 2 === 0) await Promise.resolve();
-          },
-        });
       }
 
       cluster.storage.setPolicy({ seed, ambiguousDatasetWriteRate: 0, enforceDynamoDbLimit: true });
@@ -160,33 +160,55 @@ describe('Layer 2: Deterministic Simulation Testing (SimulatedCluster)', () => {
 
       const history = await recordHistory(cluster.storage, cluster.repo, 'prod', 'counter');
       assert.equal(history.length, totalOps + 1, `seed ${seed}: expected genesis + ${totalOps} distinct commits (zero double-applies)`);
+
+      // Verify zero sibling instances falsely marked live executions as interrupted (owner_gone)!
+      const execIdentities = await cluster.rawStorage.refs.executionList(cluster.repo);
+      for (const { taskHash, inputsHash: inHash } of execIdentities) {
+        const attempts = await cluster.rawStorage.refs.executionListAttempts(cluster.repo, taskHash, inHash);
+        for (const { executionId, status } of attempts) {
+          assert.notEqual(status?.type, 'interrupted', `spurious owner_gone interrupted execution ${executionId}`);
+        }
+      }
       await assertReferentialIntegrity(cluster.storage, cluster.repo);
     }
   });
 
-  it('Step Functions Amnesia Mode: diamond reactive dataflow reloads fresh state between every step, survives mid-run user edits and GC, and stays under 256 KiB', async () => {
+  it('Step Functions Amnesia Mode: real locks, BEAST2 state round-trip, crash recovery, waiting task non-livelock, mid-run edits, and clock-driven retention GC', async () => {
     for (const seed of [777, 888]) {
       const cluster = new SimulatedCluster({ seed });
       await cluster.init();
 
       const x = e3.input('x', IntegerType, variant('value', 10n));
+      const unassigned = e3.input('unassigned', IntegerType);
       const taskB = e3.task('b', [x], East.function([IntegerType], IntegerType, (_$, v) => v.multiply(2n)), { runner: { runtime: 'east-node', platforms: [] } });
       const taskC = e3.task('c', [x], East.function([IntegerType], IntegerType, (_$, v) => v.add(5n)), { runner: { runtime: 'east-node', platforms: [] } });
       const taskD = e3.task('d', [taskB.output, taskC.output], East.function([IntegerType, IntegerType], IntegerType, (_$, bVal, cVal) => bVal.add(cVal)), { runner: { runtime: 'east-node', platforms: [] } });
-      const pkg = e3.package(`diamond_sfn_${seed}`, '1.0.0', taskD);
+      // Task W waits on an unassigned input — verifies stepYield is NOT called unconditionally (zero waiting livelock!)
+      const taskW = e3.task('w', [unassigned], East.function([IntegerType], IntegerType, (_$, v) => v.add(1n)), { runner: { runtime: 'east-node', platforms: [] } });
+      const pkg = e3.package(`diamond_sfn_${seed}`, '1.0.0', taskD, taskW);
       await deployPkg(cluster, 'main', pkg);
 
-      // Inject a mid-run user edit to input `.inputs.x` (10 -> 25) AND a GC sweep
-      // right between stateless Step Functions transitions!
+      // Enable ambiguous state writes + transient state reads to verify stateless SFN step retries!
+      cluster.storage.setPolicy({
+        seed,
+        ambiguousStateWriteRate: 0.2,
+        enforceDynamoDbLimit: true,
+      });
+
       let injectedEdit = false;
-      let ranMidGc = false;
+      let checkedHeldGcBusy = false;
+      let ranMidRetentionGc = false;
+      const seenStepIndices: number[] = [];
+
       const res = await cluster.runStepFunctionDataflow({
         workspace: 'main',
+        simulateCrashAtStep: 1,
         betweenSteps: async (stepIndex) => {
+          seenStepIndices.push(stepIndex);
           if (!injectedEdit && stepIndex === 2) {
             injectedEdit = true;
             await workspaceSetDataset(
-              cluster.storage,
+              cluster.rawStorage,
               cluster.repo,
               'main',
               [variant('field', 'inputs'), variant('field', 'x')],
@@ -194,37 +216,120 @@ describe('Layer 2: Deterministic Simulation Testing (SimulatedCluster)', () => {
               IntegerType,
             );
           }
-          if (!ranMidGc && stepIndex === 4) {
-            ranMidGc = true;
-            await cluster.runGc();
+          if (!checkedHeldGcBusy && stepIndex === 3) {
+            checkedHeldGcBusy = true;
+            // Stop-the-world held GC MUST be refused because SFN run holds real `main#dataflow` lock!
+            await assert.rejects(
+              cluster.runGc(),
+              (err: unknown) => err instanceof RepositoryBusyError,
+            );
+          }
+          if (!ranMidRetentionGc && stepIndex === 4) {
+            ranMidRetentionGc = true;
+            // Concurrent retention-window GC runs cleanly beside the locked dataflow!
+            await cluster.runGc({ retention: { windowMs: 30_000 } });
+            cluster.clock.advance(35_000);
+            await cluster.runGc({ retention: { windowMs: 30_000 } });
           }
         },
       });
 
+      // Verify monotonic unique step indices (no duplicate invocations)
+      for (let i = 1; i < seenStepIndices.length; i++) {
+        assert.equal(seenStepIndices[i], seenStepIndices[i - 1]! + 1);
+      }
       assert.equal(injectedEdit, true);
-      assert.equal(ranMidGc, true);
+      assert.equal(checkedHeldGcBusy, true);
+      assert.equal(ranMidRetentionGc, true);
       assert.equal(res.finalized.success, true);
-      assert.ok(res.stepsExecuted >= 4);
+      assert.equal(res.finalized.waiting, 1, 'task w should remain cleanly waiting without livelock');
       assert.ok(res.maxSfnStateBytes > 0 && res.maxSfnStateBytes < 256 * 1024);
 
-      // Final outputs MUST reflect the post-edit input x = 25:
-      // b = 25 * 2 = 50, c = 25 + 5 = 30, d = 50 + 30 = 80
-      const outB = await workspaceGetDataset(cluster.storage, cluster.repo, 'main', taskB.output.path);
-      const outC = await workspaceGetDataset(cluster.storage, cluster.repo, 'main', taskC.output.path);
-      const outD = await workspaceGetDataset(cluster.storage, cluster.repo, 'main', taskD.output.path);
+      // Final outputs MUST reflect the post-edit input x = 25: b=50, c=30, d=80
+      const outB = await workspaceGetDataset(cluster.rawStorage, cluster.repo, 'main', taskB.output.path);
+      const outC = await workspaceGetDataset(cluster.rawStorage, cluster.repo, 'main', taskC.output.path);
+      const outD = await workspaceGetDataset(cluster.rawStorage, cluster.repo, 'main', taskD.output.path);
       assert.ok(intEq(outB as bigint, 50n), `expected b=50, got ${String(outB)}`);
       assert.ok(intEq(outC as bigint, 30n), `expected c=30, got ${String(outC)}`);
       assert.ok(intEq(outD as bigint, 80n), `expected d=80, got ${String(outD)}`);
+
+      // Verify DataflowRun was persisted
+      const runs = await cluster.rawStorage.refs.dataflowRunList(cluster.repo, 'main');
+      assert.ok(runs.includes(res.executionId), 'expected persisted DataflowRun for amnesia run');
       await assertReferentialIntegrity(cluster.storage, cluster.repo);
     }
   });
 
-  it('enforces hard DynamoDB 400 KiB and Step Functions 256 KiB payload limits (negative controls)', async () => {
-    // 1. DynamoDB limit negative control (tighten cap after workspaceCreate to test dataset-ref limit)
+  it('Step Functions Amnesia Mode steps split tasks (e3.forEach) across stateless reloads, plus SimulatedClock lock TTL expiry & runner.kill() takeover', async () => {
+    const cluster = new SimulatedCluster({ seed: 909, lockTtlMs: 5_000 });
+    await cluster.init();
+
+    // 1. Split task (e3.forEach) driven stage-by-stage & unit-by-unit across stateless reloads
+    const items = e3.input('nums', ArrayType(IntegerType), variant('value', [10n, 20n, 30n]));
+    const doubled = e3.streamTask(
+      'double_each',
+      {
+        inputs: [e3.forEach(items)],
+        output: e3.output.array(IntegerType),
+        runner: { runtime: 'east-node', platforms: [] },
+      },
+      ($, n, emit) => {
+        $(emit(n.multiply(2n)));
+      },
+    );
+    const pkg = e3.package('split_sfn_pkg', '1.0.0', doubled);
+    await deployPkg(cluster, 'ws', pkg);
+
+    const sfnRes = await cluster.runStepFunctionDataflow({ workspace: 'ws' });
+    assert.equal(sfnRes.finalized.success, true);
+    assert.ok(sfnRes.splitUnitsExecuted >= 3, `expected >= 3 split units across amnesia steps, got ${sfnRes.splitUnitsExecuted}`);
+    const out = await workspaceGetDataset(cluster.rawStorage, cluster.repo, 'ws', doubled.output.path) as bigint[];
+    assert.deepEqual(out, [20n, 40n, 60n]);
+
+    // 2. SimulatedClock-driven lock lease TTL expiry
+    const h1 = await cluster.storage.locks.acquire(cluster.repo, 'ws', variant('dataflow', null), { mode: 'exclusive' });
+    assert.ok(h1 !== null);
+    const blocked = await cluster.storage.locks.acquire(cluster.repo, 'ws', variant('dataflow', null), { mode: 'exclusive' });
+    assert.equal(blocked, null, 'lock must block before TTL expires');
+    cluster.clock.advance(4_999);
+    assert.equal(await cluster.storage.locks.acquire(cluster.repo, 'ws', variant('dataflow', null), { mode: 'exclusive' }), null);
+    cluster.clock.advance(1);
+    const h2 = await cluster.storage.locks.acquire(cluster.repo, 'ws', variant('dataflow', null), { mode: 'exclusive' });
+    assert.ok(h2 !== null, 'expired lock must allow takeover at exact TTL boundary');
+    // Stale holder h1 releasing MUST NOT release h2's lock!
+    await h1.release();
+    assert.notEqual(await cluster.storage.locks.getState(cluster.repo, 'ws'), null);
+    await h2.release();
+
+    // 3. runner.kill() crash liveness & takeover
+    const worker1 = cluster.createInstance();
+    const worker2 = cluster.createInstance();
+    const fakeTask = '1'.repeat(64);
+    const fakeIn = inputsHash([]);
+    const fakeExecId = cluster.nextId();
+    await cluster.rawStorage.refs.executionOwnerWrite(cluster.repo, fakeTask, fakeIn, fakeExecId, worker1.runner.getOwner());
+    const runningProbe = {
+      executionId: fakeExecId,
+      inputHashes: [],
+      startedAt: cluster.clock.date(),
+      pid: 0n,
+      pidStartTime: 0n,
+      bootId: worker1.runner.getOwner().bootId,
+      unit: false,
+    };
+    assert.equal(await worker2.runner.executionAlive(cluster.rawStorage, fakeTask, fakeIn, runningProbe), true);
+    worker1.runner.kill();
+    assert.equal(await worker2.runner.executionAlive(cluster.rawStorage, fakeTask, fakeIn, runningProbe), false);
+    await assertReferentialIntegrity(cluster.storage, cluster.repo);
+  });
+
+  it('enforces hard DynamoDB 400 KiB (datasets, calls.end, event segments) and Base64-JSON SFN 256 KiB payload limits (negative controls)', async () => {
     const cluster = new SimulatedCluster({ seed: 42 });
     await cluster.init();
     await workspaceCreate(cluster.storage, cluster.repo, 'ws');
-    cluster.storage.setPolicy({ seed: 42, enforceDynamoDbLimit: true, dynamoDbLimitBytes: 64 });
+
+    // 1. Dataset-ref DynamoDB cap (includes DYNAMODB_ITEM_OVERHEAD_BYTES)
+    cluster.storage.setPolicy({ seed: 42, enforceDynamoDbLimit: true, dynamoDbLimitBytes: 320 });
     await assert.rejects(
       cluster.storage.datasets.write(
         cluster.repo,
@@ -238,10 +343,59 @@ describe('Layer 2: Deterministic Simulation Testing (SimulatedCluster)', () => {
           ]),
         }),
       ),
-      (err: unknown) => err instanceof CloudPayloadLimitError && err.service === 'dynamodb' && err.limit === 64,
+      (err: unknown) => err instanceof CloudPayloadLimitError && err.service === 'dynamodb' && err.limit === 320,
     );
 
-    // 2. Step Functions state payload limit negative control
+    // 2. FunctionCallStore `calls.end` DynamoDB cap
+    cluster.storage.setPolicy({ seed: 42, enforceDynamoDbLimit: true, dynamoDbLimitBytes: 4096 });
+    const callId = cluster.nextId();
+    const expiry = new Date(cluster.clock.now() + 60_000);
+    await cluster.storage.calls.create(cluster.repo, {
+      workspace: 'ws',
+      functionObject: 'b'.repeat(64),
+      runner: variant('east_node', { platforms: [], decode: variant('lazy', null) }),
+      verbose: false,
+      deadline: expiry,
+      cancel: none,
+      keep: { succeeded: 60_000n, failed: 60_000n },
+      drafted: [],
+      call: {
+        id: callId,
+        function: some('f'),
+        caller: some('test'),
+        startedAt: cluster.clock.date(),
+        endedAt: none,
+        state: variant('running', null),
+        package: none,
+        args: [],
+        inputs: [],
+        drafts: [],
+        draftEnd: none,
+        limits: { timeoutMs: 30_000n, maxResultBytes: 1_048_576n, maxLogBytes: 65_536n },
+        expiresAt: expiry,
+        stdout: '',
+        stderr: '',
+        stdoutTruncated: false,
+        stderrTruncated: false,
+      },
+    });
+    cluster.storage.setPolicy({ seed: 42, enforceDynamoDbLimit: true, dynamoDbLimitBytes: 512 });
+    await assert.rejects(
+      cluster.storage.calls.end(cluster.repo, 'ws', callId, {
+        state: variant('failed', { exitCode: 1n }),
+        endedAt: cluster.clock.date(),
+        expiresAt: expiry,
+        stdout: '',
+        stderr: 'e'.repeat(1024),
+        stdoutTruncated: false,
+        stderrTruncated: false,
+        draftEnd: none,
+      }),
+      (err: unknown) => err instanceof CloudPayloadLimitError && err.service === 'dynamodb' && err.limit === 512,
+    );
+
+    // 3. Base64-JSON SFN state ceiling strictly exceeds raw binary size
+    assert.ok(sfnEnvelopeBytes(200 * 1024) > 256 * 1024, '200 KiB raw BEAST2 must exceed 256 KiB Base64-JSON SFN cap');
     const sfnCluster = new SimulatedCluster({ seed: 43 });
     await sfnCluster.init();
     const inp = e3.input('v', IntegerType, variant('value', 1n));
@@ -252,13 +406,67 @@ describe('Layer 2: Deterministic Simulation Testing (SimulatedCluster)', () => {
       sfnCluster.runStepFunctionDataflow({
         workspace: 'sfn_ws',
         enforceSfnLimit: true,
-        sfnLimitBytes: 32,
+        sfnLimitBytes: 128,
       }),
-      (err: unknown) => err instanceof CloudPayloadLimitError && err.service === 'sfn' && err.limit === 32,
+      (err: unknown) => err instanceof CloudPayloadLimitError && err.service === 'sfn' && err.limit === 128,
     );
   });
 
-  it('assertReferentialIntegrity detects a missing/dangling reachable object (negative control)', async () => {
+  it('InProcessUnitRunner settles execution as error on storage failure (zero zombie running records) and setPolicy reseeds deterministically', async () => {
+    const cluster = new SimulatedCluster({ seed: 61 });
+    await cluster.init();
+
+    const inp = e3.input('v', IntegerType, variant('value', 5n));
+    const t = e3.task('dbl', [inp], East.function([IntegerType], IntegerType, (_$, v) => v.multiply(2n)), { runner: { runtime: 'east-node', platforms: [] } });
+    const pkg = e3.package('cleanup_pkg', '1.0.0', t);
+    const inst = cluster.createInstance();
+    await deployPkg(cluster, 'ws', pkg, inst.runner);
+
+    const { hash: pkgHash } = await workspaceGetPackage(cluster.rawStorage, cluster.repo, 'ws');
+    const pkgObj = decodePackageObject(await cluster.rawStorage.objects.read(cluster.repo, pkgHash));
+    const taskHash = pkgObj.tasks.get('dbl')!;
+    const inpRef = await cluster.rawStorage.datasets.read(cluster.repo, 'ws', 'inputs/v');
+    assert.ok(inpRef !== null && inpRef.type === 'value');
+
+    // Inject deterministic objects.write failure right when storeUnitOutput writes the task output!
+    cluster.storage.setPolicy({
+      seed: 61,
+      beforeObjectWrite: () => {
+        throw new Error('simulated output write failure');
+      },
+    });
+    const res = await inst.runner.execute(inst.storage, taskHash, [inpRef.value.hash]);
+    assert.equal(res.state, 'error');
+
+    // Verify execution record was settled as 'error', NEVER left zombie 'running'!
+    const status = await cluster.rawStorage.refs.executionGet(cluster.repo, taskHash, inputsHash([inpRef.value.hash]), res.executionId);
+    assert.equal(status?.type, 'error', 'failed storeUnitOutput must settle execution as error, not leave zombie running');
+
+    // Verify setPolicy reseeds fault PRNG deterministically
+    cluster.storage.setPolicy({ seed: 1234, transientObjectErrorRate: 0.5 });
+    const trace1: boolean[] = [];
+    for (let i = 0; i < 20; i++) {
+      try {
+        await cluster.storage.objects.exists(cluster.repo, taskHash);
+        trace1.push(true);
+      } catch {
+        trace1.push(false);
+      }
+    }
+    cluster.storage.setPolicy({ seed: 1234, transientObjectErrorRate: 0.5 });
+    const trace2: boolean[] = [];
+    for (let i = 0; i < 20; i++) {
+      try {
+        await cluster.storage.objects.exists(cluster.repo, taskHash);
+        trace2.push(true);
+      } catch {
+        trace2.push(false);
+      }
+    }
+    assert.deepEqual(trace1, trace2, 'setPolicy(seed) must reproduce identical fault sequence');
+  });
+
+  it('assertReferentialIntegrity detects missing node edges (RecordCommit.parent, index def, task object) and ignores active fault injection', async () => {
     const cluster = new SimulatedCluster({ seed: 55 });
     await cluster.init();
 
@@ -267,13 +475,14 @@ describe('Layer 2: Deterministic Simulation Testing (SimulatedCluster)', () => {
       indexes: (index) => ({ by_tag: index.on(['tag']) }),
       mutations: (mutation) => ({ patch: mutation.patch() }),
     });
+    const dummy = e3.task('t1', [], East.function([], IntegerType, () => East.value(1n, IntegerType)), { runner: { runtime: 'east-node', platforms: [] } });
     const inst = cluster.createInstance();
-    await deployPkg(cluster, 'ws', e3.package('ref_check_pkg', '1.0.0', items), inst.runner);
+    await deployPkg(cluster, 'ws', e3.package('ref_check_pkg', '1.0.0', items, dummy), inst.runner);
 
     const before = new SortedMap<string, ItemRow>(undefined, strCmp);
     const after = new SortedMap<string, ItemRow>([['k1', { count: 1n, tag: 'a' }]], strCmp);
     const res = await recordMutate(
-      cluster.storage,
+      inst.storage,
       inst.runner,
       cluster.repo,
       'ws',
@@ -283,16 +492,49 @@ describe('Layer 2: Deterministic Simulation Testing (SimulatedCluster)', () => {
       { actor: 'test' },
     );
     assert.equal(res.kind, 'committed');
+
+    // Even with 100% transient object errors active on cluster.storage, assertReferentialIntegrity
+    // unwraps cleanly and passes with zero false positives!
+    cluster.storage.setPolicy({ seed: 55, transientObjectErrorRate: 1.0 });
     await assertReferentialIntegrity(cluster.storage, cluster.repo);
+    cluster.storage.setPolicy({ seed: 55, transientObjectErrorRate: 0 });
 
-    // Corrupt storage by deleting the live state object directly
-    const ref = await cluster.storage.datasets.read(cluster.repo, 'ws', 'records/items');
-    assert.ok(ref !== null && ref.type === 'value');
-    await cluster.storage.repos.gcDeleteObjects(cluster.repo, [ref.value.hash]);
-
+    // 1. Delete RecordCommit.parent (a 'node' edge in audit history) -> MUST be caught!
+    const headCommit = decodeRecordCommit(await cluster.rawStorage.objects.read(cluster.repo, res.commitHash));
+    assert.equal(headCommit.parent.type, 'some');
+    const parentHash = headCommit.parent.value;
+    const parentBytes = await cluster.rawStorage.objects.read(cluster.repo, parentHash);
+    await cluster.rawStorage.repos.gcDeleteObjects(cluster.repo, [parentHash]);
     await assert.rejects(
       assertReferentialIntegrity(cluster.storage, cluster.repo),
-      (err: unknown) => err instanceof ReferentialIntegrityError && err.findings.length > 0,
+      (err: unknown) => err instanceof ReferentialIntegrityError && err.findings.some((f) => f.includes(parentHash)),
+    );
+    // Restore parent commit
+    await cluster.rawStorage.objects.write(cluster.repo, parentBytes);
+    await assertReferentialIntegrity(cluster.storage, cluster.repo);
+
+    // 2. Delete RecordState.indexes['by_tag'].index (a 'node' edge!) -> MUST be caught!
+    const ref = await cluster.rawStorage.datasets.read(cluster.repo, 'ws', 'records/items');
+    assert.ok(ref !== null && ref.type === 'value');
+    const recState = await readRecordState(cluster.rawStorage, cluster.repo, ref.value.hash);
+    const idxDefHash = recState.indexes.get('by_tag')!.index;
+    const idxDefBytes = await cluster.rawStorage.objects.read(cluster.repo, idxDefHash);
+    await cluster.rawStorage.repos.gcDeleteObjects(cluster.repo, [idxDefHash]);
+    await assert.rejects(
+      assertReferentialIntegrity(cluster.storage, cluster.repo),
+      (err: unknown) => err instanceof ReferentialIntegrityError && err.findings.some((f) => f.includes(idxDefHash)),
+    );
+    await cluster.rawStorage.objects.write(cluster.repo, idxDefBytes);
+    await assertReferentialIntegrity(cluster.storage, cluster.repo);
+
+    // 3. Delete PackageObject.tasks['t1'] (a 'node' edge!) -> MUST be caught!
+    const { hash: pkgHash } = await workspaceGetPackage(cluster.rawStorage, cluster.repo, 'ws');
+    const pkgObj = decodePackageObject(await cluster.rawStorage.objects.read(cluster.repo, pkgHash));
+    const taskHash = pkgObj.tasks.get('t1')!;
+    await cluster.rawStorage.repos.gcDeleteObjects(cluster.repo, [taskHash]);
+    await assert.rejects(
+      assertReferentialIntegrity(cluster.storage, cluster.repo),
+      (err: unknown) => err instanceof ReferentialIntegrityError && err.findings.some((f) => f.includes(taskHash)),
     );
   });
 });
