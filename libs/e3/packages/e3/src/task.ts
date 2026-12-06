@@ -13,13 +13,13 @@
  * held in the data tree.
  */
 
-import type { AsyncFunctionExpr, AsyncFunctionType, BlockBuilder, CallableAsyncFunctionExpr, CallableFunctionExpr, DictType, EastType, ExprType, FunctionExpr, FunctionType, SetType, StructType } from '@elaraai/east';
+import type { AsyncFunctionExpr, AsyncFunctionType, BlockBuilder, CallableAsyncFunctionExpr, CallableFunctionExpr, DictType, EastType, ExprType, FunctionExpr, FunctionType, SetType, StructType, SubtypeExprOrValue } from '@elaraai/east';
 import { Expr, variant, ArrayType, StringType, NullType, East, EastIR, isTypeValueEqual, printType, toEastTypeValue } from '@elaraai/east';
 import type { TaskRole } from '@elaraai/e3-types';
 import type { DatasetDef, DataTreeDef, ForEachDef, IndexInputDef, InputDef, OutputDef, PartitionDef, StreamInputDef, TaskDef } from './types.js';
 import { DEFAULT_RUNNER, type Runner } from './runner.js';
 import { validateEnvironmentDecl, type EnvironmentDecl } from './environment.js';
-import { inputDataset, inputName, inputType, withIndexReaders } from './index-input.js';
+import { bindInputParams, expandedInputs, inputDataset, inputName, isCompositeEntryIndex } from './index-input.js';
 import type { IndexReadersOf } from './index-read.js';
 
 /**
@@ -170,6 +170,22 @@ function collectDeps(
  * );
  * ```
  */
+/**
+ * Specification form of {@link task} supporting callback authoring with
+ * automatic index readers (including composite record entry indexes).
+ */
+export interface TaskSpec<
+  Inputs extends readonly InputDef[],
+  Output extends EastType,
+> {
+  readonly inputs: [...Inputs];
+  readonly output: Output;
+  readonly runner?: Runner;
+  readonly environment?: EnvironmentDecl;
+  readonly role?: TaskRole;
+  readonly async?: boolean;
+}
+
 export function task<Name extends string, Inputs extends readonly InputDef[], Output extends EastType>(
   name: Name,
   inputs: [...Inputs],
@@ -179,14 +195,58 @@ export function task<Name extends string, Inputs extends readonly InputDef[], Ou
     | CallableAsyncFunctionExpr<ExtractDatasetTypes<Inputs>, Output>,
   config?: { runner?: Runner, environment?: EnvironmentDecl, role?: TaskRole },
 ): TaskDef<Output, TaskOutputPath<Name>>;
+export function task<Name extends string, const Inputs extends readonly InputDef[], Output extends EastType>(
+  name: Name,
+  spec: TaskSpec<Inputs, Output>,
+  fn: ($: BlockBuilder<Output>, ...args: InputExprs<Inputs>) => SubtypeExprOrValue<NoInfer<Output>> | void,
+): TaskDef<Output, TaskOutputPath<Name>>;
 export function task(
   name: string,
-  inputs: InputDef[],
-  fn: FunctionExpr<EastType[], EastType> | AsyncFunctionExpr<EastType[], EastType>,
+  second: readonly InputDef[] | TaskSpec<readonly InputDef[], EastType>,
+  third: FunctionExpr<EastType[], EastType> | AsyncFunctionExpr<EastType[], EastType> | (($: BlockBuilder<EastType>, ...args: never[]) => unknown),
   config?: { runner?: Runner, environment?: EnvironmentDecl, role?: TaskRole },
 ): TaskDef {
+  if (!Array.isArray(second)) {
+    const spec = second as TaskSpec<readonly InputDef[], EastType>;
+    if (spec.environment) validateEnvironmentDecl(spec.environment, name);
+    refusePartitioned(`task '${name}'`, spec.inputs as readonly StreamInputDef[], 'which only e3.streamTask takes');
+    const inputs: readonly InputDef[] = spec.inputs;
+    const expanded = expandedInputs(inputs);
+    const parameters = expanded.map((e) => e.type);
+    const body = third as ($: BlockBuilder<EastType>, ...args: unknown[]) => unknown;
+    const bodyFn = spec.async === true
+      ? East.asyncFunction(parameters, spec.output, ($, ...params) => body($, ...bindInputParams(inputs, params)) as never)
+      : East.function(parameters, spec.output, ($, ...params) => body($, ...bindInputParams(inputs, params)) as never);
+    const taskTree = createTaskTree(name);
+    const output = createOutputDataset(name, taskTree, spec.output);
+    const taskDef: TaskDef = {
+      kind: 'task',
+      name,
+      body: { kind: 'east', program: bodyFn.toIR() },
+      inputs,
+      output,
+      role: spec.role ?? variant('data', null),
+      deps: collectDeps(taskTree, output, inputs.map(inputDataset)),
+      runner: spec.runner ?? DEFAULT_RUNNER,
+      environment: spec.environment,
+    };
+    output.deps.add(taskDef);
+    return taskDef;
+  }
+
+  const inputs = second as readonly InputDef[];
+  const fn = third as FunctionExpr<EastType[], EastType> | AsyncFunctionExpr<EastType[], EastType>;
   if (config?.environment) validateEnvironmentDecl(config.environment, name);
   refusePartitioned(`task '${name}'`, inputs as readonly StreamInputDef[], 'which only e3.streamTask takes');
+  for (const input of inputs) {
+    if (input.kind === 'index' && isCompositeEntryIndex(input)) {
+      throw new Error(
+        `task '${name}': input '${inputName(input)}' is an entry index of composite record '${input.record.name}', ` +
+        `which expands per source rather than passing a single Dict — use e3.streamTask or the callback form ` +
+        `e3.task('${name}', { inputs: [...], output }, ($, ...) => ...)`,
+      );
+    }
+  }
   const fnType = Expr.type<FunctionType<EastType[], EastType> | AsyncFunctionType<EastType[], EastType>>(fn);
   // An index's entries are typed as its record's state holds them, which the
   // body's parameter must be: a runner decodes an input by it.
@@ -437,7 +497,8 @@ export type InputExprs<T extends readonly StreamInputDef[]> = {
   [K in keyof T]:
     T[K] extends PartitionDef<infer U> ? ExprType<U> :
     T[K] extends ForEachDef<infer U> ? ExprType<ForEachItemType<U>> :
-    T[K] extends IndexInputDef<infer U, infer D> ? ExprType<U> & IndexReadersOf<D> :
+    T[K] extends IndexInputDef<infer U, infer D>
+      ? (D extends { readonly compositeEntry: true } ? IndexReadersOf<D> : ExprType<U> & IndexReadersOf<D>) :
     T[K] extends DatasetDef<infer U> ? ExprType<U> :
     never;
 };
@@ -680,12 +741,12 @@ export function streamTask<
   checkForEach(name, eachInputs, partitions);
   checkPartitions(name, partitions);
   const datasets = inputs.map(inputDataset);
-  // The inputs' types and the emit's, in the body's order.
-  const parameters: EastType[] = [...inputs.map(inputType), outputKind.emit];
+  // Expanded inputs (composite entry indexes expand to S per-source Dicts) followed by emit.
+  const parameters: EastType[] = [...expandedInputs(inputs).map((e) => e.type), outputKind.emit];
 
-  // East gives the body an expression of each of those types: the inputs', in
-  // the spec's order, and the emit's, as the body's signature names them.
-  const bodyFn = East.function(parameters, NullType, ($, ...args) => fn($, ...(withIndexReaders(inputs, args) as [...InputExprs<Inputs>, ExprType<Output['emit']>])));
+  // East gives the body an expression of each of those types: the inputs'
+  // (regrouped with index readers), then emit.
+  const bodyFn = East.function(parameters, NullType, ($, ...args) => fn($, ...(bindInputParams(inputs, args) as [...InputExprs<Inputs>, ExprType<Output['emit']>])));
 
   const taskTree = createTaskTree(name);
   const output = createOutputDataset(name, taskTree, outputKind.type as EastType);

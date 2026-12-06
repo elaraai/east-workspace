@@ -62,8 +62,11 @@ import type { IndexInputDef, RecordIndexDef } from './types.js';
  */
 export interface IndexRead<P extends EastType = EastType, K extends EastType = EastType> {
   /**
-   * Runs a body once for each row the read holds, in the index's own order,
-   * a segment of the index in memory at a time.
+   * Runs a body once for each row the read holds, a segment of the index in
+   * memory at a time. On a plain record (or a summary index), rows arrive in
+   * the index's global `(ik, k)` order; on a composite record's entry index,
+   * each source's matching entries are visited in canonical source order
+   * (use {@link collect} for a merged key-sorted `Dict`).
    *
    * It takes no label and runs to its end: a body skips a row with `$.if`,
    * and leaves the function with `$.return`.
@@ -99,12 +102,16 @@ function readOf<P extends EastType, K extends EastType>(keyType: K, carriedType:
   };
 }
 
-/** An index's entries as its readers hold them: the Dict, and the types of an entry's parts. */
+/** An index's entries as its readers hold them: one Dict (plain/summary) or per-source Dicts (composite entry index), and the types of an entry's parts. */
 interface Entries {
   /** The index, as a refusal names it: `e3.index 'jobs.jobs_by_press'`. */
   readonly name: string;
   readonly def: RecordIndexDef;
   readonly dict: ExprType<DictType<StructType<{ ik: EastType; k: EastType }>, EastType>>;
+  /** Per-source entry Dicts (length 1 for plain records and summary indexes; length S for composite entry indexes). */
+  readonly dicts: readonly ExprType<DictType<StructType<{ ik: EastType; k: EastType }>, EastType>>[];
+  /** Canonical sorted source names corresponding to `dicts` when composite; undefined for plain/summary. */
+  readonly sourceNames?: readonly string[];
   /** The index's key type. */
   readonly ik: EastType;
   /** The row's key type; Null for an index whose entry stands for every row of its key. */
@@ -198,23 +205,28 @@ export interface PlainReaders<IK extends EastType = EastType, P extends EastType
  * keys, so a run of more than one key may hold it more than once: the keys of
  * the rows given are then kept, and a row is given the first time it is met.
  */
-function giveRun<Ret>(
-  $: BlockBuilder<Ret>, entries: Entries, run: Expr, once: boolean, give: ($: BlockBuilder<Ret>, carried: Expr, key: Expr) => void,
+function giveRuns<Ret>(
+  $: BlockBuilder<Ret>, entries: Entries, runs: readonly Expr[], once: boolean, give: ($: BlockBuilder<Ret>, carried: Expr, key: Expr) => void,
 ): void {
-  const dict = run as Entries['dict'];
   if (summedEntries(entries)) {
     // An entry that stands for every row of its key names none: the read gives its index key in a row's key's place.
-    $.for(dict, ($, carried, entry) => { give($, carried, East.field(entry, 'ik')); });
+    for (const run of runs) {
+      $.for(run as Entries['dict'], ($, carried, entry) => { give($, carried, East.field(entry, 'ik')); });
+    }
     return;
   }
   if (!once) {
-    $.for(dict, ($, carried, entry) => { give($, carried, rowKey(entry)); });
+    for (const run of runs) {
+      $.for(run as Entries['dict'], ($, carried, entry) => { give($, carried, rowKey(entry)); });
+    }
     return;
   }
   const given = $.let(new Set(), SetType(entries.k));
-  $.for(dict, ($, carried, entry) => {
-    $.if(given.tryInsert(rowKey(entry) as never), ($) => { give($, carried, rowKey(entry)); });
-  });
+  for (const run of runs) {
+    $.for(run as Entries['dict'], ($, carried, entry) => {
+      $.if(given.tryInsert(rowKey(entry) as never), ($) => { give($, carried, rowKey(entry)); });
+    });
+  }
 }
 
 /** Whether an index's entry stands for every row of its key, and names none: a summary's, a nested series index's span's. */
@@ -229,15 +241,16 @@ function plainReaders(entries: Entries): PlainReaders {
     of: (key) => {
       if (key === undefined) throw new Error(`${entries.name} of: the index key is left out — the key the rows are filed under, or its first fields`);
       // The run is made here, where a key that is no leading part of the index's is refused.
-      const run = entries.dict.prefix({ ik: key } as never);
-      return readOf(given, entries.carried, ($, give) => { giveRun($, entries, run, fanned && entries.ik.type === 'Struct', give); });
+      const runs = entries.dicts.map((dict) => dict.prefix({ ik: key } as never));
+      return readOf(given, entries.carried, ($, give) => { giveRuns($, entries, runs, fanned && entries.ik.type === 'Struct', give); });
     },
     between: (bounds) => {
-      const run = entries.dict.range({
+      const range = {
         ...(bounds.from !== undefined && { from: { ik: bounds.from } }),
         ...(bounds.to !== undefined && { to: { ik: bounds.to } }),
-      } as never);
-      return readOf(given, entries.carried, ($, give) => { giveRun($, entries, run, fanned, give); });
+      };
+      const runs = entries.dicts.map((dict) => dict.range(range as never));
+      return readOf(given, entries.carried, ($, give) => { giveRuns($, entries, runs, fanned, give); });
     },
   };
 }
@@ -331,14 +344,16 @@ function intervalReaders(entries: Entries): IntervalReaders {
           // Node 0's run is the starts inside the window. Any other node's events all cross its centre, so to the
           // left of it they overlap the window when they start before it, and to the right — an odd node — when they
           // end after its first instant.
-          const run = $.const(node.equal(0n).ifElse(
-            () => entries.dict.range({ from: { ik: { on, node, at: at(fromMs) } }, to: { ik: { on, node, at: at(to.toEpochMilliseconds()) } } } as never),
-            () => node.remainder(2n).equal(1n).ifElse(
-              () => entries.dict.range({ from: { ik: { on, node, at: at(fromMs.add(1n)) } }, to: { ik: { on, node: node.add(1n) } } } as never),
-              () => entries.dict.range({ from: { ik: { on, node } }, to: { ik: { on, node, at: at(fromMs) } } } as never),
-            ),
-          ));
-          $.for(run as Entries['dict'], ($, carried, entry) => { give($, carried, rowKey(entry)); });
+          for (const dict of entries.dicts) {
+            const run = $.const(node.equal(0n).ifElse(
+              () => dict.range({ from: { ik: { on, node, at: at(fromMs) } }, to: { ik: { on, node, at: at(to.toEpochMilliseconds()) } } } as never),
+              () => node.remainder(2n).equal(1n).ifElse(
+                () => dict.range({ from: { ik: { on, node, at: at(fromMs.add(1n)) } }, to: { ik: { on, node: node.add(1n) } } } as never),
+                () => dict.range({ from: { ik: { on, node } }, to: { ik: { on, node, at: at(fromMs) } } } as never),
+              ),
+            ));
+            $.for(run as Entries['dict'], ($, carried, entry) => { give($, carried, rowKey(entry)); });
+          }
         });
       });
       });
@@ -354,7 +369,9 @@ function intervalReaders(entries: Entries): IntervalReaders {
       return readOf(entries.k, entries.carried, ($, give) => {
         const on = $.const(written);
         const backlog = East.value(none, OptionType(DateTimeType));
-        $.for(entries.dict.prefix({ ik: { on, node: 0n, at: backlog } } as never), ($, carried, entry) => { give($, carried, rowKey(entry)); });
+        for (const dict of entries.dicts) {
+          $.for(dict.prefix({ ik: { on, node: 0n, at: backlog } } as never), ($, carried, entry) => { give($, carried, rowKey(entry)); });
+        }
       });
     },
   };
@@ -582,10 +599,12 @@ function seriesEvents(entries: Entries) {
         const toMs = $.const(to.toEpochMilliseconds());
         $.for($.const(levels, ArrayType(RecordLevelType)), ($, level) => {
           const { first, after } = tilesOver($, tiles, level, from, to, true);
-          const run = entries.dict.range({ from: { ik: { ...led, level, tile: first } }, to: { ik: { ...led, level, tile: after } } } as never);
-          $.for(run as Entries['dict'], ($, row, entry) => {
-            $.if(spanGiven($, row, start, end, entry, { from, fromMs, toMs, first }), ($) => { give($, row, rowKey(entry)); });
-          });
+          for (const dict of entries.dicts) {
+            const run = dict.range({ from: { ik: { ...led, level, tile: first } }, to: { ik: { ...led, level, tile: after } } } as never);
+            $.for(run as Entries['dict'], ($, row, entry) => {
+              $.if(spanGiven($, row, start, end, entry, { from, fromMs, toMs, first }), ($) => { give($, row, rowKey(entry)); });
+            });
+          }
         });
       });
     });
@@ -810,29 +829,31 @@ function areaReaders(entries: Entries): AreaReaders {
             $.assign(under, under.divide(4n));
           });
           $.for(runs, ($, end, start) => {
-            const run = entries.dict.range({ from: { ik: { on, area: start } }, to: { ik: { on, area: end } } } as never);
-            $.for(run as Entries['dict'], ($, row, entry) => {
-              // The row's box, by its corner or its centre, whichever way its sides run.
-              const x = $.const(unsigned(placeOf(row, xField)));
-              const y = $.const(unsigned(placeOf(row, yField)));
-              const w = $.const(unsigned(sizeOf(row, area.width)));
-              const h = $.const(unsigned(sizeOf(row, area.height)));
-              // Reject non-finite box coordinates/extents (NaN or ±Infinity): East Float uses
-              // total ordering (NaN > +Infinity), so raw bounds comparisons would otherwise
-              // match when e.g. x is finite and w is NaN.
-              const finiteBox = $.const(
-                x.subtract(x).equal(0.0)
-                  .and(() => y.subtract(y).equal(0.0))
-                  .and(() => w.subtract(w).equal(0.0))
-                  .and(() => h.subtract(h).equal(0.0)),
-              );
-              const [minX, maxX, minY, maxY] = area.at === 'centre'
-                ? [x.subtract(w.abs().divide(2.0)), x.add(w.abs().divide(2.0)), y.subtract(h.abs().divide(2.0)), y.add(h.abs().divide(2.0))]
-                : [smaller(x, x.add(w)), larger(x, x.add(w)), smaller(y, y.add(h)), larger(y, y.add(h))];
-              $.if(finiteBox.and(() => minX.lessEqual(toX)).and(() => maxX.greaterEqual(fromX)).and(() => minY.lessEqual(toY)).and(() => maxY.greaterEqual(fromY)), ($) => {
-                give($, row, rowKey(entry));
+            for (const dict of entries.dicts) {
+              const run = dict.range({ from: { ik: { on, area: start } }, to: { ik: { on, area: end } } } as never);
+              $.for(run as Entries['dict'], ($, row, entry) => {
+                // The row's box, by its corner or its centre, whichever way its sides run.
+                const x = $.const(unsigned(placeOf(row, xField)));
+                const y = $.const(unsigned(placeOf(row, yField)));
+                const w = $.const(unsigned(sizeOf(row, area.width)));
+                const h = $.const(unsigned(sizeOf(row, area.height)));
+                // Reject non-finite box coordinates/extents (NaN or ±Infinity): East Float uses
+                // total ordering (NaN > +Infinity), so raw bounds comparisons would otherwise
+                // match when e.g. x is finite and w is NaN.
+                const finiteBox = $.const(
+                  x.subtract(x).equal(0.0)
+                    .and(() => y.subtract(y).equal(0.0))
+                    .and(() => w.subtract(w).equal(0.0))
+                    .and(() => h.subtract(h).equal(0.0)),
+                );
+                const [minX, maxX, minY, maxY] = area.at === 'centre'
+                  ? [x.subtract(w.abs().divide(2.0)), x.add(w.abs().divide(2.0)), y.subtract(h.abs().divide(2.0)), y.add(h.abs().divide(2.0))]
+                  : [smaller(x, x.add(w)), larger(x, x.add(w)), smaller(y, y.add(h)), larger(y, y.add(h))];
+                $.if(finiteBox.and(() => minX.lessEqual(toX)).and(() => maxX.greaterEqual(fromX)).and(() => minY.lessEqual(toY)).and(() => maxY.greaterEqual(fromY)), ($) => {
+                  give($, row, rowKey(entry));
+                });
               });
-            });
+            }
           });
         });
       });
@@ -847,7 +868,9 @@ function areaReaders(entries: Entries): AreaReaders {
       const written = leadingOn(entries, 'unplaced', (where[0] as { on?: unknown } | undefined)?.on);
       return readOf(entries.k, entries.carried, ($, give) => {
         const on = $.const(written);
-        $.for(entries.dict.prefix({ ik: { on, area: AREA_UNPLACED } } as never), ($, row, entry) => { give($, row, rowKey(entry)); });
+        for (const dict of entries.dicts) {
+          $.for(dict.prefix({ ik: { on, area: AREA_UNPLACED } } as never), ($, row, entry) => { give($, row, rowKey(entry)); });
+        }
       });
     },
   };
@@ -881,7 +904,10 @@ function entriesReaders(entries: Entries): EntriesReaders {
       // The key whole: a row files an entry for each key its field holds, so a part of one would give a row several.
       const written = East.value(key as never, entries.ik);
       return readOf(entries.k, entries.carried, ($, give) => {
-        $.for(entries.dict.prefix({ ik: written } as never), ($, value, entry) => { give($, value, rowKey(entry)); });
+        const keyVal = $.const(written);
+        for (const dict of entries.dicts) {
+          $.for(dict.prefix({ ik: keyVal } as never), ($, value, entry) => { give($, value, rowKey(entry)); });
+        }
       });
     },
   };
@@ -1133,28 +1159,39 @@ function nestedReaders(entries: Entries): NestedReaders {
       const toMs = $.const(to.toEpochMilliseconds());
       // An item with a span is filed at the level its length fits; an instant, and a value, at the index's tile.
       const levels = spans ? levelsFrom(nested.tile) : [variant(nested.tile, null)];
-      $.for($.const(levels, ArrayType(RecordLevelType)), ($, level) => {
-        const { first, after } = tilesOver($, tiles, level, from, to, spans);
-        const range = entries.dict.range({
-          from: { ik: { collection: place, row, path: node, run: variant(run, null), level, tile: first } },
-          to: { ik: { collection: place, row, path: node, run: variant(run, null), level, tile: after } },
-        } as never);
-        $.for(range as Entries['dict'], ($, value, entry) => {
-          const item = $.const(unwrap(value));
-          const filed = indexKeyPart(entry, 'item') as ExprType<StructType<Record<string, never>>> & { unwrap(name: string): Expr };
-          // An item by its id, out of its collection's case of the index's ids; a subtree's as the key holds it.
-          const key = run === 'subtree' ? filed.unwrap('under')
-            : collection.kind === 'items' ? (filed.unwrap('id') as unknown as { unwrap(name: string): Expr }).unwrap(collection.idCase)
-              : filed.unwrap('at');
-          if (collection.kind === 'values') {
-            // A value is at its instant, which its entry's key holds.
-            const instantMs = $.const((filed.unwrap('at') as ExprType<DateTimeType>).toEpochMilliseconds());
-            $.if(instantMs.greaterEqual(fromMs).and(() => instantMs.less(toMs)), ($) => { give($, item, key); });
-            return;
-          }
-          $.if(spanGiven($, item, collection.start, collection.end, entry, { from, fromMs, toMs, first }), ($) => { give($, item, key); });
+      const scanDict = (b: BlockBuilder<Ret>, dict: Entries['dict']) => {
+        b.for(b.const(levels, ArrayType(RecordLevelType)), ($, level) => {
+          const { first, after } = tilesOver($, tiles, level, from, to, spans);
+          const range = dict.range({
+            from: { ik: { collection: place, row, path: node, run: variant(run, null), level, tile: first } },
+            to: { ik: { collection: place, row, path: node, run: variant(run, null), level, tile: after } },
+          } as never);
+          $.for(range as Entries['dict'], ($, value, entry) => {
+            const item = $.const(unwrap(value));
+            const filed = indexKeyPart(entry, 'item') as ExprType<StructType<Record<string, never>>> & { unwrap(name: string): Expr };
+            // An item by its id, out of its collection's case of the index's ids; a subtree's as the key holds it.
+            const key = run === 'subtree' ? filed.unwrap('under')
+              : collection.kind === 'items' ? (filed.unwrap('id') as unknown as { unwrap(name: string): Expr }).unwrap(collection.idCase)
+                : filed.unwrap('at');
+            if (collection.kind === 'values') {
+              // A value is at its instant, which its entry's key holds.
+              const instantMs = $.const((filed.unwrap('at') as ExprType<DateTimeType>).toEpochMilliseconds());
+              $.if(instantMs.greaterEqual(fromMs).and(() => instantMs.less(toMs)), ($) => { give($, item, key); });
+              return;
+            }
+            $.if(spanGiven($, item, collection.start, collection.end, entry, { from, fromMs, toMs, first }), ($) => { give($, item, key); });
+          });
         });
-      });
+      };
+      if (entries.sourceNames !== undefined) {
+        const branches: Record<string, ($: BlockBuilder<Ret>, _id: Expr) => void> = {};
+        entries.sourceNames.forEach((srcName, i) => {
+          branches[srcName] = (b) => { scanDict(b, entries.dicts[i]!); };
+        });
+        $.match(row as never, branches as never);
+      } else {
+        scanDict($, entries.dict);
+      }
     });
   };
 
@@ -1171,13 +1208,24 @@ function nestedReaders(entries: Entries): NestedReaders {
     $.if(East.less(from, to), ($) => {
       const level = $.const(variant(tile, null), RecordLevelType);
       const { first, after } = tilesOver($, tileFns($), level, from, to, false);
-      const range = entries.dict.range({
-        from: { ik: { collection: place, row, path: node, run, level, tile: first } },
-        to: { ik: { collection: place, row, path: node, run, level, tile: after } },
-      } as never);
-      $.for(range as Entries['dict'], ($, value, entry) => {
-        give($, (value as unknown as { unwrap(name: string): Expr }).unwrap(held), indexKeyPart(entry, 'tile'));
-      });
+      const scanDict = (b: BlockBuilder<Ret>, dict: Entries['dict']) => {
+        const range = dict.range({
+          from: { ik: { collection: place, row, path: node, run, level, tile: first } },
+          to: { ik: { collection: place, row, path: node, run, level, tile: after } },
+        } as never);
+        b.for(range as Entries['dict'], ($, value, entry) => {
+          give($, (value as unknown as { unwrap(name: string): Expr }).unwrap(held), indexKeyPart(entry, 'tile'));
+        });
+      };
+      if (entries.sourceNames !== undefined) {
+        const branches: Record<string, ($: BlockBuilder<Ret>, _id: Expr) => void> = {};
+        entries.sourceNames.forEach((srcName, i) => {
+          branches[srcName] = (b) => { scanDict(b, entries.dicts[i]!); };
+        });
+        $.match(row as never, branches as never);
+      } else {
+        scanDict($, entries.dict);
+      }
     });
   };
 
@@ -1321,14 +1369,41 @@ export function readersOn(input: IndexInputDef, entries: unknown): Expr {
     throw new Error(`${name} reads its own entries, and was given those of ${inputWords(read)}, which are of the same type — pass the body's parameter for this index`);
   }
   Object.defineProperty(entries, READS, { value: input });
-  return Object.assign(entries, readersOf(name, input, entries));
+  return Object.assign(entries, readersOf(name, input, [entries]));
 }
 
-/** The readers of an index's kind over an expression of its entries. */
-function readersOf(name: string, input: IndexInputDef, entries: Expr): object {
+/**
+ * Builds a composite entry index's readers over its per-source `Dict<{ ik, k }, P>`
+ * parameters (expanded at definition time in canonical sorted source order).
+ *
+ * @internal
+ */
+export function compositeReadersOn(input: IndexInputDef, sourceNames: readonly string[], dictExprs: readonly Expr[]): object {
+  const name = inputWords(input);
+  if (dictExprs.length !== sourceNames.length || dictExprs.length === 0) {
+    throw new Error(`${name}: expected ${sourceNames.length} per-source index parameters, got ${dictExprs.length}`);
+  }
+  for (const entries of dictExprs) {
+    if (!(entries instanceof Expr) || !isTypeEqual(Expr.type(entries), input.type)) {
+      throw new Error(`${name}: per-source parameter does not match ${printType(input.type)}`);
+    }
+  }
+  return readersOf(name, input, dictExprs, sourceNames);
+}
+
+/** The readers of an index's kind over one or more per-source entry Dict expressions. */
+function readersOf(name: string, input: IndexInputDef, dicts: readonly Expr[], sourceNames?: readonly string[]): object {
   const type = input.type as DictType<StructType<{ ik: EastType; k: EastType }>, EastType>;
+  const typedDicts = dicts as Entries['dicts'];
   const held: Entries = {
-    name, def: input.index, dict: entries as Entries['dict'], ik: type.key.fields.ik, k: type.key.fields.k, carried: type.value,
+    name,
+    def: input.index,
+    dict: typedDicts[0]!,
+    dicts: typedDicts,
+    ...(sourceNames !== undefined && { sourceNames }),
+    ik: type.key.fields.ik,
+    k: type.key.fields.k,
+    carried: type.value,
   };
   const def = input.index;
   if (def.series !== undefined) return def.series.order === 'time' ? seriesInTimeReaders(held) : seriesReaders(held);

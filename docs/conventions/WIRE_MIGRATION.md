@@ -2362,3 +2362,24 @@ Each wire changed under this rule, with the kind it is.
   type's form) appends `filter: Option<String>`. `POST /dataflow` now returns
   `DataflowStartResultType` (`started { runId }` | `handed { runId, since }`)
   instead of `NullType` (`ResponseType(NullType)`); servers and clients upgrade together.
+- **Composite records core: `$composite_record` state envelope, `RecordObjectType.sources`,
+  `TaskInputType.source`, `FunctionInputType.source`, `TaskSplitType.cut_case`,
+  and `RecordSignatureType.sources` (#1465)** — new stored kind (gated by
+  repository upgrade step `composite-records-gate`), package-borne, and API wire.
+  - **Stored state (new tagged kind):** Composite records always store a
+    `$composite_record` envelope (`CompositeRecordStateType`: `{ kind, primary,
+    sources, indexes }`, with `indexes` values `{ index, sources, merged }`) so
+    per-source primary and index manifests remain independent across commits.
+    Because `RecordObjectType` (untagged) also gains `sources: Dict<String,
+    RecordSourceObject>`, Upgrade #10 (`composite-records-gate`) is recorded in
+    the repository record so earlier e3 releases refuse to open or GC the
+    repository rather than sweeping `$composite_record` or widened record
+    objects. Deployments must drain older API/GC/worker instances before
+    applying `composite-records-gate`.
+  - **Package-borne:** `RecordObjectType` gains `sources`; `TaskInputType` and
+    `FunctionInputType` gain `source: Option<String>`; `TaskSplitType` gains
+    `cut_case: { by: Array<String>, case: String }` (while `TaskPartitionType`
+    and `InputReadType` remain wire-unchanged so no function-call upgrade step
+    is needed). Packages are re-exported with the current SDK.
+  - **API wire:** `RecordSignatureType` gains `sources: Array<RecordSourceSignature>`;
+    servers and clients upgrade together.

@@ -1375,7 +1375,13 @@ async function readPriorDeployment(
   for (const recObj of recordObjects) {
     const ref = await storage.datasets.read(repo, ws, recObj.path);
     const type = recordLeafType(priorPkg.data.structure, recObj.path);
-    if (ref && ref.type === 'value' && type) records.set(recObj.path, { ref: ref.value, type });
+    if (ref && ref.type === 'value' && type) {
+      records.set(recObj.path, {
+        ref: ref.value,
+        type,
+        ...(recObj.sources.size > 0 && { sources: new Set(recObj.sources.keys()) }),
+      });
+    }
   }
   return { packageHash: record.value.packageHash, package: priorPkg, records };
 }

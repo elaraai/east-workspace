@@ -22,7 +22,7 @@
  */
 
 import { variant, some, none, equalFor, StringType } from '@elaraai/east';
-import { E3_RELEASE, dataflowForce, type StageUnit, type VersionVector, type Structure } from '@elaraai/e3-types';
+import { E3_RELEASE, dataflowForce, pathToString, type StageUnit, type VersionVector, type Structure } from '@elaraai/e3-types';
 import type { StorageBackend } from '../storage/interfaces.js';
 import type { UnitRequeue } from '../execution/interfaces.js';
 import { DataflowError, TaskNotFoundError } from '../errors.js';
@@ -37,6 +37,7 @@ import {
   parsePathString,
 } from '../dataflow.js';
 import { inputsHash } from '../executions.js';
+import { taskObjectRead } from '../tasks.js';
 import {
   workspaceGetDatasetHash,
   workspaceSetDatasetByHash,
@@ -1252,14 +1253,29 @@ export async function stepPrepareTask(
     overlay,
   );
 
-  // An unassigned input: the task waits for it
+  // An unassigned input: the task waits for it. Resolve missing paths from
+  // `TaskObject.inputs[i]` (not deduplicated `task.inputs[i]`) because a
+  // composite entry index expands to S per-source runner parameters.
   const validInputHashes: string[] = [];
-  const unassigned: string[] = [];
+  const missingIndices: number[] = [];
   for (const [i, hash] of inputHashes.entries()) {
-    if (hash === null) unassigned.push(task.inputs[i]!);
+    if (hash === null) missingIndices.push(i);
     else validInputHashes.push(hash);
   }
-  if (unassigned.length > 0) return { kind: 'waiting', task: taskName, unassigned };
+  if (missingIndices.length > 0) {
+    const taskObj = await taskObjectRead(storage, state.repo, task.hash);
+    const seen = new Set<string>();
+    const unassigned: string[] = [];
+    for (const i of missingIndices) {
+      const declared = taskObj.inputs[i];
+      const pathStr = declared !== undefined ? pathToString(declared.path) : task.inputs[i];
+      if (pathStr !== undefined && !seen.has(pathStr)) {
+        seen.add(pathStr);
+        unassigned.push(pathStr);
+      }
+    }
+    return { kind: 'waiting', task: taskName, unassigned };
+  }
 
   // Check cache unless the run forces this task: every task, the filter's
   // target, or the ones it names (stepTaskForced).

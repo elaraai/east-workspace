@@ -49,6 +49,8 @@ export {
   type TaskBody,
   TaskPartitionType,
   type TaskPartition,
+  TaskSplitCaseType,
+  type TaskSplitCase,
   TaskSplitType,
   type TaskSplit,
   TaskInputType,
@@ -147,6 +149,14 @@ export {
 
 // Record objects
 export {
+  MAX_COMPOSITE_SOURCES,
+  COMPOSITE_SOURCE_NAME,
+  RecordSourceLoadType,
+  type RecordSourceLoad,
+  RecordSourceKindType,
+  type RecordSourceKind,
+  RecordSourceObjectType,
+  type RecordSourceObject,
   RecordCommitType,
   type RecordCommit,
   MutationObjectType,
@@ -190,6 +200,12 @@ export {
   RecordStateType,
   type RecordState,
   isRecordStateType,
+  COMPOSITE_RECORD_STATE_KIND,
+  CompositeRecordIndexStateType,
+  type CompositeRecordIndexState,
+  CompositeRecordStateType,
+  type CompositeRecordState,
+  isCompositeRecordStateType,
   indexCollectionType,
   indexWindowType,
   datasetRowsType,
@@ -203,11 +219,19 @@ export {
   MigrationFormType,
   type MigrationForm,
   DELTA_CONFLICT,
+  DELTA_EXTERNAL,
   patchOpsType,
   mutationDeltaType,
   editTypeOf,
   type DeltaTarget,
 } from './record.js';
+
+// Pure stored-data and collection-key type validators
+export {
+  checkPureDataType,
+  containsNever,
+  isValidCollectionKeyType,
+} from './pure-type.js';
 
 // Package objects
 export {
@@ -552,6 +576,7 @@ export {
   MutationCallRequestType,
   MutationResultType,
   RecordMigrationAppliedType,
+  RecordSourceSignatureType,
   RecordSignatureType,
   RecordCommitInfoType,
   RecordArgPreviewType,
@@ -644,6 +669,7 @@ export {
   type MutationCallRequest,
   type MutationResult,
   type RecordMigrationApplied,
+  type RecordSourceSignature,
   type RecordSignature,
   type RecordCommitInfo,
   type RecordArgPreview,

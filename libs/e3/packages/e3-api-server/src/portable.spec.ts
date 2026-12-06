@@ -187,7 +187,7 @@ describe('an app mounted from the portable entry alone', () => {
       kind: TASK_OBJECT_KIND,
       body: variant('east', { program }),
       runner: freeRunner,
-      inputs: [{ path: rowsPath, index: none, partition: none }],
+      inputs: [{ path: rowsPath, index: none, source: none, partition: none }],
       output: { path: countPath, kind: variant('value', null) },
       role: variant('data', null),
       environment: none,

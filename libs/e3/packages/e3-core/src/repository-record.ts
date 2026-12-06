@@ -19,6 +19,7 @@ import { RepoLayoutError, RepositoryBusyError, RepositoryUpgradePendingError } f
 import { withKeyedLock } from './keyed-mutex.js';
 import { withRepositoryHeld } from './running-work.js';
 import type { RepositoryUpgrade, StorageBackend } from './storage/interfaces.js';
+import { compositeRecordsGate } from './upgrades/composite-records-gate.js';
 import { dataflowAlignBarrier } from './upgrades/dataflow-align-barrier.js';
 import { dataflowEventsApart } from './upgrades/dataflow-events-apart.js';
 import { dataflowForceTasks } from './upgrades/dataflow-force-tasks.js';
@@ -53,6 +54,9 @@ import { taskRunsIndexed } from './upgrades/task-runs-indexed.js';
  * - `dataflow-align-barrier`: a stored dataflow run holds its coordinated
  *   alignment barrier, pinned task outputs, and stall counter
  *   ({@link dataflowAlignBarrier}).
+ * - `composite-records-gate`: gates older e3 releases from opening or running
+ *   GC over repositories that hold `$composite_record` envelopes or widened
+ *   `RecordObjectType` declarations ({@link compositeRecordsGate}).
  *
  * A release that changes a stored form appends its step, and never edits,
  * reorders or removes a step a release has shipped. A test registers a step of
@@ -62,7 +66,7 @@ import { taskRunsIndexed } from './upgrades/task-runs-indexed.js';
  */
 export const REPOSITORY_UPGRADES: RepositoryUpgrade[] = [
   executionStopReasons, dataflowForceTasks, dataflowEventsApart, runningExecutionsIndexed, taskRunsIndexed, statusRevisionTokens,
-  functionCallDrafts, functionCallIndexInputs, dataflowAlignBarrier,
+  functionCallDrafts, functionCallIndexInputs, dataflowAlignBarrier, compositeRecordsGate,
 ];
 
 /** How long an open that owes upgrades waits for work running in the

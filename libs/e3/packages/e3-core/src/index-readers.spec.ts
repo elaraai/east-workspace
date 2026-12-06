@@ -447,7 +447,9 @@ describe('a reader for each kind of index, on every runner', { timeout: 900_000,
   async function segmentsOf(record: string, index: string): Promise<number> {
     const ref = await storage.datasets.read(repo, WS, `records/${record}`);
     if (ref?.type !== 'value') assert.fail(`${record} holds a state`);
-    const held = (await readRecordState(storage, repo, ref.value.hash)).indexes.get(index);
+    const rec = await readRecordState(storage, repo, ref.value.hash);
+    if (rec.kind === 'composite') assert.fail(`${record} is unexpectedly composite`);
+    const held = rec.indexes.get(index);
     assert.ok(held !== undefined, `the state names ${index}`);
     return (await DatasetSegments.open(storage, repo, held.manifest)).segmentCount;
   }

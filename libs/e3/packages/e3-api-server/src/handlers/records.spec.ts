@@ -85,6 +85,7 @@ async function seedDeployedRecord(storage: InMemoryStorage): Promise<void> {
     mutations: new Map([['increment', mutHash]]),
     indexes: new Map(),
     migrations: [],
+    sources: new Map(),
   }));
 
   const structure = variant('struct', new Map([

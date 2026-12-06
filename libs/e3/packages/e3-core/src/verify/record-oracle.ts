@@ -32,8 +32,6 @@ import {
   encodeBeast2FenceFor,
   encodeBeast2For,
   equalFor,
-  fromEastTypeValue,
-  isImmutableType,
   isVariant,
   lessFor,
   none,
@@ -53,8 +51,10 @@ import { randomStream, randomValueFor, seedFuzz } from '@elaraai/east/internal';
 import {
   TASK_OBJECT_KIND,
   TaskObjectType,
+  checkPureDataType,
   decodeCollectionManifest,
   decodeRecordIndexObject,
+  isValidCollectionKeyType,
   type ExecutionOwner,
   type ExecutionStatus,
 } from '@elaraai/e3-types';
@@ -63,6 +63,7 @@ import { ObjectNotFoundError } from '../errors.js';
 import type { TaskRunner } from '../execution/interfaces.js';
 import { repoGc } from '../gc.js';
 import { computeHash } from '../objects.js';
+import { mergeSummaryManifests, splicePrimaryManifest } from '../record-composite.js';
 import {
   readRecordState,
   recordCompact,
@@ -161,117 +162,10 @@ export const ADVERSARIAL_FLOATS: readonly number[] = [
 ];
 
 // =============================================================================
-// Cycle-Safe Pure-Data & Key Type Validators
+// Cycle-Safe Pure-Data & Key Type Validators (Re-Exported from `@elaraai/e3-types`)
 // =============================================================================
 
-/**
- * Cycle-safe check that an East type contains only pure serializable, inhabited
- * stored data:
- * - rejects `Function`, `AsyncFunction`, `Ref`, `Never`, and uninhabited empty `VariantType({})`
- *   anywhere in the type graph (strictly stricter than `@elaraai/east`'s `isDataType`,
- *   which permits `Ref`),
- * - tracks active `Recursive` wrapper scopes accurately (preventing cross-sibling ID
- *   collisions and rejecting unresolved `Recursive` `ref` nodes),
- * - validates `Vector`/`Matrix` element kinds and `Dict`/`Set` key immutability.
- *
- * @param type - East type or EastTypeValue to validate
- * @returns `null` when pure data, or a descriptive refusal naming the offending path
- */
-export function checkPureDataType(type: EastType | EastTypeValue): string | null {
-  const root = isVariant(type) ? (type as EastTypeValue) : toEastTypeValue(type as EastType);
-  const activeScope = new Set<bigint>();
-  const validNumericElem = (el: EastTypeValue): boolean =>
-    el.type === 'Float' || el.type === 'Integer' || el.type === 'Boolean';
-
-  const walk = (node: EastTypeValue, path: string, requireImmutable: boolean): string | null => {
-    switch (node.type) {
-      case 'Function':
-      case 'AsyncFunction':
-      case 'Ref':
-      case 'Never':
-        return `${path}: '${node.type}' is not allowed in pure stored record/index data`;
-      case 'Null':
-      case 'Boolean':
-      case 'Integer':
-      case 'Float':
-      case 'String':
-      case 'DateTime':
-      case 'Blob':
-        return null;
-      case 'Vector':
-      case 'Matrix':
-        if (!validNumericElem(node.value)) {
-          return `${path}: '${node.type}' element type '${node.value.type}' must be Float, Integer, or Boolean`;
-        }
-        return null;
-      case 'Array':
-        if (requireImmutable) return `${path}: mutable 'Array' is not allowed in a collection key`;
-        return walk(node.value, `${path}[]`, false);
-      case 'Set': {
-        if (requireImmutable) return `${path}: mutable 'Set' is not allowed in a collection key`;
-        return walk(node.value, `${path}<set>`, true);
-      }
-      case 'Dict': {
-        if (requireImmutable) return `${path}: mutable 'Dict' is not allowed in a collection key`;
-        const keyErr = walk(node.value.key, `${path}<key>`, true);
-        if (keyErr !== null) return keyErr;
-        return walk(node.value.value, `${path}<val>`, false);
-      }
-      case 'Struct': {
-        for (const field of node.value) {
-          const err = walk(field.type, `${path}.${field.name}`, requireImmutable);
-          if (err !== null) return err;
-        }
-        return null;
-      }
-      case 'Variant': {
-        if (node.value.length === 0) {
-          return `${path}: empty VariantType({}) is uninhabited and not allowed in pure stored data`;
-        }
-        for (const c of node.value) {
-          const err = walk(c.type, `${path}|${c.name}`, requireImmutable);
-          if (err !== null) return err;
-        }
-        return null;
-      }
-      case 'Recursive': {
-        if (node.value.type === 'wrapper') {
-          const id = node.value.value.id;
-          if (activeScope.has(id)) return null;
-          activeScope.add(id);
-          try {
-            return walk(node.value.value.inner, `${path}(rec)`, requireImmutable);
-          } finally {
-            activeScope.delete(id);
-          }
-        }
-        if (!activeScope.has(node.value.value)) {
-          return `${path}: unresolved Recursive ref id=${node.value.value}`;
-        }
-        return null;
-      }
-      default:
-        return `${path}: unsupported type kind '${String((node as { type: unknown }).type)}'`;
-    }
-  };
-
-  return walk(root, 'root', false);
-}
-
-/**
- * Checks whether an East type is valid as a `Dict`/`Set` collection key:
- * satisfies {@link checkPureDataType} AND `@elaraai/east`'s `isImmutableType`
- * (rejecting mutable `Array`, `Set`, `Dict`, plus `Ref`, `Function`,
- * `AsyncFunction`, `Never`, and empty `Variant`).
- *
- * @param type - Candidate key type
- * @returns `true` iff valid as an East collection key
- */
-export function isValidCollectionKeyType(type: EastType | EastTypeValue): boolean {
-  if (checkPureDataType(type) !== null) return false;
-  const eastType = isVariant(type) ? fromEastTypeValue(type as EastTypeValue) : (type as EastType);
-  return isImmutableType(eastType);
-}
+export { checkPureDataType, isValidCollectionKeyType };
 
 // =============================================================================
 // Adversarial Value Mixer (Built Over `@elaraai/east/internal` `randomValueFor`)
@@ -899,19 +793,61 @@ export async function verifyRecordInvariants<K, V>(
     if (await scratch.objects.exists(repo, hash)) return;
     await scratch.objects.write(repo, await storage.objects.read(repo, hash));
   };
+  const copyManifestTree = async (manifestHash: string): Promise<void> => {
+    const bytes = await storage.objects.read(repo, manifestHash);
+    await scratch.objects.write(repo, bytes);
+    const decoded = decodeCollectionManifest(bytes);
+    await copyObj(decoded.header);
+    for (const entry of decoded.entries) await copyObj(entry.hash);
+  };
 
-  // 3. Byte-for-byte primary manifest equality against fresh encoder rebuild (in scratch!)
-  const rebuiltPrimaryHash = await datasetWrite(scratch, repo, oracleRows, DictType(keyType, rowType));
-  if (state.primary !== rebuiltPrimaryHash) {
-    throw new Error(`${recordName}.primary: maintained manifest ${state.primary} != fresh rebuild ${rebuiltPrimaryHash}`);
+  const dictType = DictType(keyType, rowType);
+  const dictTypeValue = toEastTypeValue(dictType);
+  const keyCmp = compareFor(toEastTypeValue(keyType)) as (a: K, b: K) => number;
+
+  // 3. Byte-for-byte primary manifest equality against fresh rebuild (in scratch!)
+  if (state.kind === 'composite') {
+    const oracleBySource = new Map<string, SortedMap<K, V>>();
+    for (const srcName of state.sources.keys()) {
+      oracleBySource.set(srcName, new SortedMap<K, V>(undefined, keyCmp));
+    }
+    for (const [k, v] of oracleRows) {
+      if (!isVariant(k)) {
+        throw new Error(`${recordName}.primary: composite oracle key is not a Variant`);
+      }
+      const bucket = oracleBySource.get(k.type);
+      if (bucket === undefined) {
+        throw new Error(`${recordName}.primary: composite oracle key source '${k.type}' is not in state.sources`);
+      }
+      bucket.set(k, v);
+    }
+
+    for (const [srcName, srcHash] of state.sources) {
+      const verifiedSrc = await verifyCollectionManifest(storage, repo, srcHash, `${recordName}.sources[${srcName}]`);
+      for (const k of (verifiedSrc.entries as SortedMap<K, V>).keys()) {
+        if (!isVariant(k) || k.type !== srcName) {
+          throw new Error(`${recordName}.sources[${srcName}]: contains foreign key tag '${isVariant(k) ? k.type : typeof k}'`);
+        }
+      }
+      const rebuiltSrcHash = await datasetWrite(scratch, repo, oracleBySource.get(srcName)!, dictType);
+      if (srcHash !== rebuiltSrcHash) {
+        throw new Error(`${recordName}.sources[${srcName}]: maintained manifest ${srcHash} != fresh rebuild ${rebuiltSrcHash}`);
+      }
+      await copyManifestTree(srcHash);
+    }
+
+    const splicedHash = await splicePrimaryManifest(scratch, repo, state.sources, dictTypeValue);
+    if (state.primary !== splicedHash) {
+      throw new Error(`${recordName}.primary: spliced primary ${state.primary} != fresh splice ${splicedHash}`);
+    }
+  } else {
+    const rebuiltPrimaryHash = await datasetWrite(scratch, repo, oracleRows, dictType);
+    if (state.primary !== rebuiltPrimaryHash) {
+      throw new Error(`${recordName}.primary: maintained manifest ${state.primary} != fresh rebuild ${rebuiltPrimaryHash}`);
+    }
   }
 
-  // Copy primary manifest + header + segments into scratch (in case primary was empty or needed by buildIr)
-  const primaryBytes = await storage.objects.read(repo, state.primary);
-  await scratch.objects.write(repo, primaryBytes);
-  const primaryManifest = decodeCollectionManifest(primaryBytes);
-  await copyObj(primaryManifest.header);
-  for (const entry of primaryManifest.entries) await copyObj(entry.hash);
+  await copyManifestTree(state.primary);
 
   // 4. Verify index table matches package declarations + structural & byte-for-byte rebuild equivalence
   if (state.indexes.size !== resolved.indexes.size) {
@@ -920,14 +856,6 @@ export async function verifyRecordInvariants<K, V>(
   const indexSegments = new Map<string, number>();
 
   for (const [idxName, idxHash] of resolved.indexes) {
-    const held = state.indexes.get(idxName);
-    if (held === undefined) throw new Error(`${recordName}: missing stored index '${idxName}'`);
-    if (held.index !== idxHash) throw new Error(`${recordName}: index '${idxName}' hash mismatch`);
-
-    const verifiedIdx = await verifyCollectionManifest(storage, repo, held.manifest, `${recordName}.${idxName}`);
-    indexSegments.set(idxName, verifiedIdx.segmentCount);
-
-    // Forced fresh index build over state.primary inside scratch (ZERO writes to live storage!)
     const idxObj = decodeRecordIndexObject(await storage.objects.read(repo, idxHash));
     await copyObj(idxObj.buildIr);
     if (idxObj.form.type === 'summary') await copyObj(idxObj.form.value.mergeIr);
@@ -935,7 +863,7 @@ export async function verifyRecordInvariants<K, V>(
       kind: TASK_OBJECT_KIND,
       body: variant('east', { program: idxObj.buildIr }),
       runner: idxObj.runner,
-      inputs: [{ path: [], index: none, partition: some(variant('cut', { by: [] })) }],
+      inputs: [{ path: [], index: none, source: none, partition: some(variant('cut', { by: [] })) }],
       output: {
         path: [],
         kind: variant('dict', { merge: idxObj.form.type === 'summary' ? some(idxObj.form.value.mergeIr) : none }),
@@ -943,19 +871,110 @@ export async function verifyRecordInvariants<K, V>(
       role: variant('data', null),
       environment: none,
     }));
-    const rebuilt = await scratchRunner.execute(scratch, buildTaskHash, [state.primary], { force: true, anyRuntime: true });
-    if (rebuilt.state !== 'success' || rebuilt.outputHash === undefined) {
-      throw new Error(`${recordName}.${idxName}: forced reference rebuild failed: ${rebuilt.error ?? rebuilt.state}`);
-    }
-    if (held.manifest !== rebuilt.outputHash) {
-      throw new Error(
-        `${recordName}.${idxName}: maintained index manifest ${held.manifest} != forced rebuild ${rebuilt.outputHash} ` +
-        `(primary segments=${verifiedPrimary.segmentCount}, index segments=${verifiedIdx.segmentCount})`,
-      );
-    }
 
-    if (checkIndex !== undefined) {
-      checkIndex(idxName, verifiedIdx.entries as SortedMap<unknown, unknown>, oracleRows);
+    if (state.kind === 'composite') {
+      const held = state.indexes.get(idxName);
+      if (held === undefined) throw new Error(`${recordName}: missing stored index '${idxName}'`);
+      if (held.index !== idxHash) throw new Error(`${recordName}: index '${idxName}' hash mismatch`);
+      if (held.sources.size !== state.sources.size) {
+        throw new Error(`${recordName}.${idxName}: source count ${held.sources.size} != record source count ${state.sources.size}`);
+      }
+
+      let totalSegs = 0;
+      let combinedEntries: SortedMap<unknown, unknown> | null = null;
+      for (const [srcName, srcPrimaryHash] of state.sources) {
+        const srcIdxHash = held.sources.get(srcName);
+        if (srcIdxHash === undefined) {
+          throw new Error(`${recordName}.${idxName}: missing source index manifest for '${srcName}'`);
+        }
+        const verifiedSrcIdx = await verifyCollectionManifest(storage, repo, srcIdxHash, `${recordName}.${idxName}[${srcName}]`);
+        totalSegs += verifiedSrcIdx.segmentCount;
+        await copyManifestTree(srcIdxHash);
+
+        const rebuilt = await scratchRunner.execute(scratch, buildTaskHash, [srcPrimaryHash], { force: true, anyRuntime: true });
+        if (rebuilt.state !== 'success' || rebuilt.outputHash === undefined) {
+          throw new Error(`${recordName}.${idxName}[${srcName}]: forced reference rebuild failed: ${rebuilt.error ?? rebuilt.state}`);
+        }
+        if (srcIdxHash !== rebuilt.outputHash) {
+          throw new Error(
+            `${recordName}.${idxName}[${srcName}]: maintained index manifest ${srcIdxHash} != forced rebuild ${rebuilt.outputHash}`,
+          );
+        }
+
+        if (idxObj.form.type === 'entries' && checkIndex !== undefined) {
+          const srcEntries = verifiedSrcIdx.entries as SortedMap<unknown, unknown>;
+          if (combinedEntries === null) {
+            const idxManifest = decodeCollectionManifest(await storage.objects.read(repo, srcIdxHash));
+            const idxKeyType = segmentKeyTypeOf(idxManifest.type as EastTypeValue);
+            combinedEntries = new SortedMap<unknown, unknown>(undefined, idxKeyType === null ? undefined : compareFor(idxKeyType));
+          }
+          for (const [ek, ev] of srcEntries) {
+            combinedEntries.set(ek, ev);
+          }
+        }
+      }
+
+      if (idxObj.form.type === 'summary') {
+        if (held.merged.type !== 'some') {
+          throw new Error(`${recordName}.${idxName}: summary index missing merged manifest`);
+        }
+        const verifiedMerged = await verifyCollectionManifest(storage, repo, held.merged.value, `${recordName}.${idxName}.merged`);
+        indexSegments.set(idxName, verifiedMerged.segmentCount);
+
+        const freshMerged = await mergeSummaryManifests(scratch, scratchRunner, repo, idxObj, held.sources);
+        if ('failure' in freshMerged) {
+          throw new Error(
+            `${recordName}.${idxName}: fresh mergeSummaryManifests failed: ${JSON.stringify(freshMerged.failure)}`,
+          );
+        }
+        if (held.merged.value !== freshMerged.merged) {
+          throw new Error(
+            `${recordName}.${idxName}: maintained merged manifest ${held.merged.value} != fresh mergeSummaryManifests ${freshMerged.merged}`,
+          );
+        }
+        const rebuiltWhole = await scratchRunner.execute(scratch, buildTaskHash, [state.primary], { force: true, anyRuntime: true });
+        if (rebuiltWhole.state !== 'success' || rebuiltWhole.outputHash === undefined) {
+          throw new Error(`${recordName}.${idxName}: forced whole-primary rebuild failed: ${rebuiltWhole.error ?? rebuiltWhole.state}`);
+        }
+        if (held.merged.value !== rebuiltWhole.outputHash) {
+          throw new Error(
+            `${recordName}.${idxName}: merged manifest ${held.merged.value} != whole-primary buildIr ${rebuiltWhole.outputHash}`,
+          );
+        }
+        if (checkIndex !== undefined) {
+          checkIndex(idxName, verifiedMerged.entries as SortedMap<unknown, unknown>, oracleRows);
+        }
+      } else {
+        if (held.merged.type !== 'none') {
+          throw new Error(`${recordName}.${idxName}: entry index unexpectedly holds a merged manifest`);
+        }
+        indexSegments.set(idxName, totalSegs);
+        if (checkIndex !== undefined && combinedEntries !== null) {
+          checkIndex(idxName, combinedEntries, oracleRows);
+        }
+      }
+    } else {
+      const held = state.indexes.get(idxName);
+      if (held === undefined) throw new Error(`${recordName}: missing stored index '${idxName}'`);
+      if (held.index !== idxHash) throw new Error(`${recordName}: index '${idxName}' hash mismatch`);
+
+      const verifiedIdx = await verifyCollectionManifest(storage, repo, held.manifest, `${recordName}.${idxName}`);
+      indexSegments.set(idxName, verifiedIdx.segmentCount);
+
+      const rebuilt = await scratchRunner.execute(scratch, buildTaskHash, [state.primary], { force: true, anyRuntime: true });
+      if (rebuilt.state !== 'success' || rebuilt.outputHash === undefined) {
+        throw new Error(`${recordName}.${idxName}: forced reference rebuild failed: ${rebuilt.error ?? rebuilt.state}`);
+      }
+      if (held.manifest !== rebuilt.outputHash) {
+        throw new Error(
+          `${recordName}.${idxName}: maintained index manifest ${held.manifest} != forced rebuild ${rebuilt.outputHash} ` +
+          `(primary segments=${verifiedPrimary.segmentCount}, index segments=${verifiedIdx.segmentCount})`,
+        );
+      }
+
+      if (checkIndex !== undefined) {
+        checkIndex(idxName, verifiedIdx.entries as SortedMap<unknown, unknown>, oracleRows);
+      }
     }
   }
 
@@ -1012,6 +1031,8 @@ export interface RecordOracleFuzzConfig<K, V> {
   readonly verifyEvery?: number;
   /** Optional independent mathematical oracle check for decoded indexes. */
   readonly checkIndex?: IndexOracleCheck<K, V>;
+  /** Optional predicate identifying keys that mutations may write (defaults to all keys; excludes external sources on composite records). */
+  readonly isWritableKey?: (key: K) => boolean;
   /** Probability of running `$compact` on a step (default `0.02`). */
   readonly compactProb?: number;
   /** Probability of running `recordReindex` on a step (default `0.03`). */
@@ -1090,6 +1111,8 @@ export async function runRecordOracleFuzz<K, V>(
   let recentKeyed: Array<{ idempotencyKey: string; patchBytes: Uint8Array; commitHash: string }> = [];
 
   const verifyEvery = config.verifyEvery ?? 50;
+  const isWritableKey = config.isWritableKey ?? (() => true);
+  const writableKeys = (): K[] => [...oracle.keys()].filter(isWritableKey);
   const compactProb = config.compactProb ?? 0.02;
   const reindexProb = config.reindexProb ?? 0.03;
   const rollbackProb = config.rollbackProb ?? 0.03;
@@ -1181,14 +1204,42 @@ export async function runRecordOracleFuzz<K, V>(
       if (postState.primary !== preState.primary) {
         throw new Error(`op ${op}: recordReindex unexpectedly changed primary ${preState.primary} -> ${postState.primary}`);
       }
-      for (const [idxName, preEntry] of preState.indexes) {
-        const postEntry = postState.indexes.get(idxName);
-        if (postEntry === undefined || postEntry.manifest !== preEntry.manifest) {
-          throw new Error(
-            `op ${op}: incremental index '${idxName}' diverged from fresh recordReindex! ` +
-            `pre=${preEntry.manifest}, post=${postEntry?.manifest ?? 'missing'}`,
-          );
+      if (preState.kind === 'composite' && postState.kind === 'composite') {
+        for (const [idxName, preEntry] of preState.indexes) {
+          const postEntry = postState.indexes.get(idxName);
+          if (postEntry === undefined) {
+            throw new Error(`op ${op}: incremental index '${idxName}' disappeared on recordReindex`);
+          }
+          for (const [srcName, preSrcHash] of preEntry.sources) {
+            const postSrcHash = postEntry.sources.get(srcName);
+            if (postSrcHash !== preSrcHash) {
+              throw new Error(
+                `op ${op}: incremental index '${idxName}'[${srcName}] diverged from fresh recordReindex! ` +
+                `pre=${preSrcHash}, post=${postSrcHash ?? 'missing'}`,
+              );
+            }
+          }
+          const preMerged = preEntry.merged.type === 'some' ? preEntry.merged.value : null;
+          const postMerged = postEntry.merged.type === 'some' ? postEntry.merged.value : null;
+          if (preMerged !== postMerged) {
+            throw new Error(
+              `op ${op}: incremental summary index '${idxName}' merged diverged from fresh recordReindex! ` +
+              `pre=${preMerged ?? 'none'}, post=${postMerged ?? 'none'}`,
+            );
+          }
         }
+      } else if (preState.kind !== 'composite' && postState.kind !== 'composite') {
+        for (const [idxName, preEntry] of preState.indexes) {
+          const postEntry = postState.indexes.get(idxName);
+          if (postEntry === undefined || postEntry.manifest !== preEntry.manifest) {
+            throw new Error(
+              `op ${op}: incremental index '${idxName}' diverged from fresh recordReindex! ` +
+              `pre=${preEntry.manifest}, post=${postEntry?.manifest ?? 'missing'}`,
+            );
+          }
+        }
+      } else {
+        throw new Error(`op ${op}: recordReindex unexpectedly changed state kind ${preState.kind ?? 'plain'} -> ${postState.kind ?? 'plain'}`);
       }
       rollbackChain.push({ commitHash: res.commitHash, snapshot: new SortedMap<K, V>([...oracle], keyCmp) });
     } else if (roll < compactProb + reindexProb + rollbackProb && rollbackChain.length >= 2) {
@@ -1206,9 +1257,9 @@ export async function runRecordOracleFuzz<K, V>(
       oracle.clear();
       for (const [k, v] of target.snapshot) oracle.set(k, v);
       rollbackChain.push({ commitHash: res.commitHash, snapshot: new SortedMap<K, V>([...oracle], keyCmp) });
-    } else if (roll < compactProb + reindexProb + rollbackProb + conflictProb && oracle.size > 0) {
+    } else if (roll < compactProb + reindexProb + rollbackProb + conflictProb && writableKeys().length > 0) {
       // O(1) stale patch expecting a bogus row value -> MUST return conflict with ZERO ref/revision change!
-      const keys = [...oracle.keys()];
+      const keys = writableKeys();
       const victimKey = keys[Math.floor(rand() * keys.length)]!;
       const actualVal = oracle.get(victimKey)!;
       let bogusVal = config.mutateRow(actualVal, rand);
@@ -1241,8 +1292,8 @@ export async function runRecordOracleFuzz<K, V>(
         }
         conflictsVerified++;
       }
-    } else if (config.editMutation !== undefined && oracle.size > 0 && rand() < 0.25) {
-      const keys = [...oracle.keys()];
+    } else if (config.editMutation !== undefined && writableKeys().length > 0 && rand() < 0.25) {
+      const keys = writableKeys();
       const key = keys[Math.floor(rand() * keys.length)]!;
       const { args, applyOracle } = config.editMutation.makeArgs(key, rand, oracle);
       const res = await recordMutate(
@@ -1261,7 +1312,7 @@ export async function runRecordOracleFuzz<K, V>(
       rollbackChain.push({ commitHash: res.commitHash, snapshot: new SortedMap<K, V>([...oracle], keyCmp) });
     } else {
       // O(delta) multi-op patch: tracks ONLY the 1..9 touched keys without cloning/diffing the full map!
-      const existingKeys = [...oracle.keys()];
+      const existingKeys = writableKeys();
       const batchSize = 1 + Math.floor(rand() * 8);
       // Maps each touched key to `{ kind: 'set', value: V } | { kind: 'delete' }`
       const changes = new SortedMap<K, { kind: 'set'; value: V } | { kind: 'delete' }>(undefined, keyCmp);
@@ -1273,7 +1324,7 @@ export async function runRecordOracleFuzz<K, V>(
       };
 
       // Occasionally target an actual segment fence key (including segment 0!) to stress CDC re-cutting
-      if (rand() < 0.2 && oracle.size > 10) {
+      if (rand() < 0.2 && existingKeys.length > 10) {
         const ref = await storage.datasets.read(repo, workspace, resolved.refPath);
         if (ref !== null && ref.type === 'value') {
           const st = await readRecordState(storage, repo, ref.value.hash);
@@ -1284,10 +1335,12 @@ export async function runRecordOracleFuzz<K, V>(
             if (!oracle.has(fenceKey)) {
               throw new Error(`op ${op}: manifest segment ${segIdx} fence key is missing from oracle!`);
             }
-            if (rand() < 0.6) {
-              changes.set(fenceKey, { kind: 'delete' });
-            } else {
-              changes.set(fenceKey, { kind: 'set', value: config.mutateRow(oracle.get(fenceKey)!, rand) });
+            if (isWritableKey(fenceKey)) {
+              if (rand() < 0.6) {
+                changes.set(fenceKey, { kind: 'delete' });
+              } else {
+                changes.set(fenceKey, { kind: 'set', value: config.mutateRow(oracle.get(fenceKey)!, rand) });
+              }
             }
           }
         }

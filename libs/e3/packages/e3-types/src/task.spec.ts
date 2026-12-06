@@ -33,7 +33,7 @@ describe('TaskObjectType', () => {
     kind: TASK_OBJECT_KIND,
     body: variant('east', { program: 'a'.repeat(64) }),
     runner: variant('east_node', { platforms: ['@elaraai/east-node-std'], decode: variant('lazy', null) }),
-    inputs: [{ path: sales, index: none, partition: none }],
+    inputs: [{ path: sales, index: none, source: none, partition: none }],
     output: { path: totals, kind: variant('value', null) },
     role: variant('data', null),
     environment: none,
@@ -50,20 +50,25 @@ describe('TaskObjectType', () => {
       },
       {
         ...base,
-        inputs: [{ path: sales, index: none, partition: some(variant('cut', { by: ['account', 'at.day'] })) }, { path: rates, index: none, partition: none }],
+        inputs: [{ path: sales, index: none, source: none, partition: some(variant('cut', { by: ['account', 'at.day'] })) }, { path: rates, index: none, source: none, partition: none }],
         output: { path: totals, kind: variant('dict', { merge: some('d'.repeat(64)) }) },
       },
       {
         ...base,
-        inputs: [{ path: sales, index: none, partition: some(variant('each', null)) }, { path: rates, index: none, partition: none }],
+        inputs: [{ path: jobs, index: none, source: some('erp'), partition: some(variant('cut_case', { by: ['account'], case: 'erp' })) }],
+        output: { path: totals, kind: variant('dict', { merge: none }) },
+      },
+      {
+        ...base,
+        inputs: [{ path: sales, index: none, source: none, partition: some(variant('each', null)) }, { path: rates, index: none, source: none, partition: none }],
         output: { path: totals, kind: variant('array', null) },
       },
       { ...base, output: { path: totals, kind: variant('fold', { zero: 'e'.repeat(64), combine: 'f'.repeat(64) }) } },
       { ...base, output: { path: totals, kind: variant('set', null) } },
       { ...base, runner: variant('east_py', { platforms: ['east-py-std'], decode: variant('whole', null) }) },
       { ...base, role: variant('ui', { paths: [sales], functions: ['forecast'], records: ['plans'], pages: [rates] }) },
-      // An index of a record, read beside the record itself
-      { ...base, inputs: [{ path: jobs, index: some('jobs_by_press'), partition: none }, { path: jobs, index: none, partition: none }] },
+      // An index of a record, read beside the record itself (and per-source composite index)
+      { ...base, inputs: [{ path: jobs, index: some('jobs_by_press'), source: some('own'), partition: none }, { path: jobs, index: none, source: none, partition: none }] },
     ];
     const encode = encodeBeast2For(TaskObjectType);
     for (const original of tasks) assert.deepEqual(decodeTaskObject(encode(original)), original);

@@ -361,6 +361,7 @@ export async function splitCallPrepare(
       inputs: request.args.map(({ partition }) => ({
         path: [],
         index: none,
+        source: none,
         partition: partition.type === 'some' ? some(variant('cut', partition.value)) : none,
       })),
       output: { path: [], kind },

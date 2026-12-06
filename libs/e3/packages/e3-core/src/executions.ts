@@ -206,18 +206,25 @@ export async function executionFindCurrent(
   // The current input hashes from the workspace: the inputs' refs, in one
   // read, as the store keys them (`inputs/sales` for `.inputs.sales`)
   const refPaths = task.inputs.map(({ path }) => treePathToRefPath(path));
-  const refs = await storage.datasets.readMany(repo, ws, refPaths);
+  const refs = await storage.datasets.readMany(repo, ws, [...new Set(refPaths)]);
   const currentInputHashes: string[] = [];
   let allInputsAssigned = true;
 
   for (const [at, refPath] of refPaths.entries()) {
     const ref = refs.get(refPath);
-    // The object the input reads: its dataset's, or, for an index of a
-    // record, the index's manifest at the record's state. A state that holds
-    // no such index has no execution over it.
+    // The object the input reads: its dataset's, or, for an index/source of a
+    // record, the manifest at the record's state. A state that holds no such
+    // index or source has no execution over it.
     const index = task.inputs[at]!.index;
+    const source = task.inputs[at]!.source;
     const object = ref === undefined || ref.type !== 'value' ? null
-      : await inputObject(storage, repo, ref.value.hash, index.type === 'some' ? index.value : null);
+      : await inputObject(
+        storage,
+        repo,
+        ref.value.hash,
+        index.type === 'some' ? index.value : null,
+        source.type === 'some' ? source.value : null,
+      );
     if (object === null) {
       allInputsAssigned = false;
       break;

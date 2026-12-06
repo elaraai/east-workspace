@@ -1873,6 +1873,21 @@ export const RecordMigrationAppliedType = StructType({
 });
 
 /**
+ * One source of a composite record, surfaced by `recordDescribe`.
+ *
+ * @property name - Source name (matching its case in the composite `Variant` key)
+ * @property keyType - The per-source key type `K_s`
+ * @property external - `true` for external load sources, `false` for solution mutation sources
+ * @property feed - Upstream dataflow dataset path for fed load sources; `none` for manual loads or solution sources
+ */
+export const RecordSourceSignatureType = StructType({
+  name:     StringType,
+  keyType:  EastTypeType,
+  external: BooleanType,
+  feed:     OptionType(TreePathType),
+});
+
+/**
  * A record's callable surface, returned by `describe` so dynamic callers can
  * encode mutation arguments and read through its indexes, and a console can
  * show the record whole without reading its history. The mutation `argTypes`
@@ -1928,6 +1943,9 @@ export const RecordSignatureType = StructType({
      *  when it has not applied it. */
     applied: OptionType(RecordMigrationAppliedType),
   })),
+  /** Declared sources for a composite record (canonical ascending order by
+   *  name); empty for a plain single-source record. */
+  sources: ArrayType(RecordSourceSignatureType),
 });
 
 /** One commit in a record's history (its hash plus the commit fields). */
@@ -2103,6 +2121,7 @@ export type SplitCallReport = ValueTypeOf<typeof SplitCallReportType>;
 export type MutationCallRequest = ValueTypeOf<typeof MutationCallRequestType>;
 export type MutationResult = ValueTypeOf<typeof MutationResultType>;
 export type RecordMigrationApplied = ValueTypeOf<typeof RecordMigrationAppliedType>;
+export type RecordSourceSignature = ValueTypeOf<typeof RecordSourceSignatureType>;
 export type RecordSignature = ValueTypeOf<typeof RecordSignatureType>;
 export type RecordCommitInfo = ValueTypeOf<typeof RecordCommitInfoType>;
 export type RecordArgPreview = ValueTypeOf<typeof RecordArgPreviewType>;

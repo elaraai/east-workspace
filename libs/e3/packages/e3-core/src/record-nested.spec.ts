@@ -447,6 +447,7 @@ describe('the nested series index on the real runners', () => {
       const ref = await storage.datasets.read(repo, ws, `records/${name}`);
       assert.ok(ref && ref.type === 'value', `${ws}: records/${name} holds a value`);
       const record = await readRecordState(storage, repo, ref.value.hash);
+      if (record.kind === 'composite') throw new Error(`${ws}: ${name} is unexpectedly composite`);
       held[`${name} primary`] = record.primary;
       for (const index of INDEXES.filter((i) => i.record === name)) held[index.name] = record.indexes.get(index.name)!.manifest;
     }
@@ -608,7 +609,7 @@ describe('a window of the rail\'s rows beside the nested series index', () => {
     let ownBytes = 0;
     for (const entry of primary.entries) ownBytes += (await storage.objects.stat(repo, entry.hash)).size;
     const index = await resolveRecordIndex(storage, repo, 'rail', 'records/machines', ref.value.hash, 'machines_by_site_status');
-    assert.ok(index !== null, 'the record names machines_by_site_status');
+    assert.ok(index !== null && index.kind === 'single', 'the record names machines_by_site_status');
 
     // A window of 200, read as a page reads one without a join: the index's segments holding its first 200 entries.
     const counted = readsKept(storage);
@@ -678,7 +679,7 @@ describe('the nested series index\'s span beside it (#1438)', () => {
     const ref = await storage.datasets.read(repo, 'span', 'records/machines');
     assert.ok(ref && ref.type === 'value', 'records/machines holds a value');
     const index = await resolveRecordIndex(storage, repo, 'span', 'records/machines', ref.value.hash, 'machines_in_time_span');
-    assert.ok(index !== null, 'the record names its nested series index\'s span');
+    assert.ok(index !== null && index.kind === 'single', 'the record names its nested series index\'s span');
     const segments = await DatasetSegments.open(storage, repo, index.manifest);
     const out: Record<string, Record<string, [string, string]>> = {};
     if (segments.elementCount === 0) return out;

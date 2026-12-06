@@ -80,6 +80,7 @@ async function seedWorkspace(storage: InMemoryStorage, ws = WS): Promise<{ state
     path: 'records/plans',
     mutations: new Map(),
     indexes: new Map([['by_due', decl], ['by_due_copy', decl]]),
+    sources: new Map(),
     migrations: [],
   }));
   const pkgHash = await storage.objects.write(REPO, encodeBeast2For(PackageObjectType)({
@@ -321,6 +322,7 @@ describe('recordHistory cursor ownership & validation', () => {
         path: `records/${name}`,
         mutations: new Map(),
         indexes: new Map(),
+        sources: new Map(),
         migrations: [],
       }));
       recordMap.set(name, recObjHash);
@@ -599,6 +601,7 @@ describe('PR 3.1 e3-core hardening: readHeadType, patchDelta, argPreview, actor 
       path: 'records/items',
       mutations: new Map([['patch', mutHash]]),
       indexes: new Map(),
+      sources: new Map(),
       migrations: [],
     }));
     const pkgHash = await storage.objects.write(REPO, encodeBeast2For(PackageObjectType)({
@@ -664,14 +667,14 @@ describe('PR 3.1 e3-core hardening: readHeadType, patchDelta, argPreview, actor 
     const draftBombRes = await recordDraftMutation(storage, REPO, resolved, 'items', 'patch', [bombArg]);
     assert.ok('invalid' in draftBombRes && /inflates to/.test(draftBombRes.invalid), 'recordDraftMutation rejects deflate bomb');
 
-    // 4. recordLayDraft handles patchDelta refusal cleanly (returns kind: 'failed' instead of throwing invariant Error)
+    // 4. recordLayDraft handles patchDelta refusal cleanly (returns kind: 'invalid' instead of throwing invariant Error)
     const laid = await recordLayDraft(
       storage, runner, REPO, { primary: primaryHash, indexes: new Map() },
       { mutation: mutHash, args: [ampPatch] },
       { timeoutMs: 5000, maxLogBytes: 1024 },
     );
-    assert.equal(laid.kind, 'failed', 'recordLayDraft converts patchDelta invalid refusal into clean failed draft');
-    assert.match(laid.stderr, /expands past/);
+    assert.equal(laid.kind, 'invalid', 'recordLayDraft converts patchDelta invalid refusal into clean invalid draft');
+    assert.match(laid.message, /expands past/);
     assert.equal(runnerCalls, 0);
 
     // 5. Oversized actor (> MAX_RECORD_ACTOR_BYTES) refused specifically with actor message across all commit doors

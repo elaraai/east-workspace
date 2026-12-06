@@ -28,26 +28,34 @@
  */
 
 import {
+  Beast2LimitError,
   decodeBeast2For,
   decodeBeast2ElementsFor,
   compareFor,
   decodeBeast2FenceFor,
+  none,
   readBeast2Extents,
+  readBeast2LogicalBytes,
   readBeast2Type,
   segmentKeyTypeOf,
+  some,
   spliceBeast2Segments,
   spliceBeast2Tail,
   type EastTypeValue,
 } from '@elaraai/east';
 import {
   COLLECTION_MANIFEST_KIND,
+  COMPOSITE_RECORD_STATE_KIND,
+  CompositeRecordStateType,
   RECORD_STATE_KIND,
   RecordStateType,
   decodeCollectionManifest,
   isCollectionManifestType,
+  isCompositeRecordStateType,
   isRecordStateType,
   manifestByteSize,
   type CollectionManifest,
+  type CompositeRecordState,
   type RecordState,
 } from '@elaraai/e3-types';
 import { readInOrder } from './concurrency.js';
@@ -406,13 +414,57 @@ export async function readManifest(
   return (await openDatasetObject(storage, repo, hash, size)).manifest;
 }
 
-const decodeRecordState = decodeBeast2For(RecordStateType);
+/** Either stored record state envelope: `$record` (plain indexed record) or
+ *  `$composite_record` (composite record, always stored even with 0 indexes). */
+export type AnyRecordState =
+  | (RecordState & { readonly kind: typeof RECORD_STATE_KIND })
+  | (CompositeRecordState & { readonly kind: typeof COMPOSITE_RECORD_STATE_KIND });
 
-/** Bounded LRU memo of decoded immutable RecordState objects (or `null` for
+/** Maximum wire & inflated logical byte size for a record state envelope (`$record` / `$composite_record`). */
+const MAX_RECORD_STATE_BYTES = 1_048_576;
+
+/** Strict BEAST2 decode limits for record state envelopes (matching
+ *  `decodeBoundedCommit`, with `maxTotalEntries` wide enough for up to
+ *  `MAX_COMPOSITE_SOURCES` sources across declared indexes). */
+const RECORD_STATE_DECODE_LIMITS = {
+  maxTypeSectionBytes: 4096,
+  maxEntries: 256,
+  maxTotalEntries: 4096,
+  backReferences: true,
+} as const;
+
+const decodeRecordState = decodeBeast2For(RecordStateType, { limits: RECORD_STATE_DECODE_LIMITS });
+const decodeCompositeRecordState = decodeBeast2For(CompositeRecordStateType, { limits: RECORD_STATE_DECODE_LIMITS });
+
+/** Bounded LRU memo of decoded immutable record state objects (or `null` for
  *  non-state hashes) keyed by `(backend, repo, hash)`, avoiding duplicate
  *  storage reads when resolving record indexes or listing available names. */
-const RECORD_STATES_KEPT = 256;
-const recordStateCache = hashMemo<RecordState | null>(RECORD_STATES_KEPT);
+const RECORD_STATES_KEPT = 1024;
+const recordStateCache = hashMemo<AnyRecordState | null>(RECORD_STATES_KEPT);
+
+/** Defensive deep clone of mutable fields on a cached record state. */
+function cloneRecordState(state: AnyRecordState): AnyRecordState {
+  if (state.kind === COMPOSITE_RECORD_STATE_KIND) {
+    return {
+      ...state,
+      sources: new Map(state.sources),
+      indexes: new Map(
+        [...state.indexes].map(([name, entry]) => [
+          name,
+          {
+            index: entry.index,
+            sources: new Map(entry.sources),
+            merged: entry.merged.type === 'some' ? some(entry.merged.value) : none,
+          },
+        ]),
+      ),
+    };
+  }
+  return {
+    ...state,
+    indexes: new Map([...state.indexes].map(([name, entry]) => [name, { ...entry }])),
+  };
+}
 
 /** What one head read of an object found. */
 interface ObjectHead {
@@ -445,25 +497,74 @@ async function readHead(storage: StorageBackend, repo: string, hash: string, siz
   return { head, whole, type, ...(known !== undefined && { size: known }) };
 }
 
-/** The record state an object is, from its head, or `null` when it is none. */
-async function stateOf(storage: StorageBackend, repo: string, hash: string, probed: ObjectHead): Promise<RecordState | null> {
-  if (probed.type === null || !isRecordStateType(probed.type)) return null;
-  const state = decodeRecordState(probed.whole ? probed.head : await storage.objects.read(repo, hash));
-  // A struct of this shape carrying another tag is a user value, not a state.
-  return state.kind === RECORD_STATE_KIND ? state : null;
+/** Reads a bounded state envelope object, returning `null` if it exceeds wire or logical byte caps. */
+async function readBoundedStateBytes(
+  storage: StorageBackend,
+  repo: string,
+  hash: string,
+  probed: ObjectHead,
+): Promise<Uint8Array | null> {
+  if (probed.size !== undefined && probed.size > MAX_RECORD_STATE_BYTES) return null;
+  const bytes = probed.whole
+    ? probed.head
+    : await storage.objects.readRange(repo, hash, 0, MAX_RECORD_STATE_BYTES + 1);
+  if (bytes.byteLength > MAX_RECORD_STATE_BYTES) return null;
+  try {
+    const logical = readBeast2LogicalBytes(bytes, { maxTypeSectionBytes: RECORD_STATE_DECODE_LIMITS.maxTypeSectionBytes });
+    if (logical > MAX_RECORD_STATE_BYTES) return null;
+  } catch {
+    return null;
+  }
+  return bytes;
+}
+
+/** The record state an object is (`$record` or `$composite_record`), from its
+ *  head, or `null` when it is none. */
+async function stateOf(storage: StorageBackend, repo: string, hash: string, probed: ObjectHead): Promise<AnyRecordState | null> {
+  if (probed.type === null) return null;
+  if (isRecordStateType(probed.type)) {
+    const bytes = await readBoundedStateBytes(storage, repo, hash, probed);
+    if (bytes === null) return null;
+    try {
+      const state = decodeRecordState(bytes);
+      // A struct of this shape carrying another tag is a user value, not a state.
+      return state.kind === RECORD_STATE_KIND
+        ? (state as RecordState & { readonly kind: typeof RECORD_STATE_KIND })
+        : null;
+    } catch (err) {
+      if (err instanceof Beast2LimitError) return null;
+      throw err;
+    }
+  }
+  if (isCompositeRecordStateType(probed.type)) {
+    const bytes = await readBoundedStateBytes(storage, repo, hash, probed);
+    if (bytes === null) return null;
+    try {
+      const state = decodeCompositeRecordState(bytes);
+      return state.kind === COMPOSITE_RECORD_STATE_KIND
+        ? (state as CompositeRecordState & { readonly kind: typeof COMPOSITE_RECORD_STATE_KIND })
+        : null;
+    } catch (err) {
+      if (err instanceof Beast2LimitError) return null;
+      throw err;
+    }
+  }
+  return null;
 }
 
 /**
- * The record state an object is, or `null` when it is none.
+ * The record state an object is (`$record` or `$composite_record`), or `null`
+ * when it is none.
  *
  * @remarks
- * A record that declares an index stores a `$record` state naming its rows'
- * manifest and each index's; one that declares none stores its rows' manifest
- * as its state, which is no record state here. One head read tells them
- * apart, and reads a state — a small object — whole. The one place a state is
- * recognised: the opener ({@link openDatasetObject}), the index tables
- * ({@link recordIndexManifests}) and a record's reader (`readRecordState`)
- * all ask it here.
+ * A plain record that declares an index stores a `$record` state naming its
+ * rows' manifest and each index's; one that declares none stores its rows'
+ * manifest as its state, which is no record state here. A composite record
+ * always stores a `$composite_record` state naming its spliced primary, each
+ * source's primary manifest, and each index's per-source manifests (plus
+ * `merged` for summary indexes). One head read tells them apart, and reads a
+ * state — a small object — whole. All mutable `Map` fields are defensively
+ * cloned before returning so callers cannot mutate cached entries.
  *
  * @param storage - Storage backend
  * @param repo - Repository identifier
@@ -476,15 +577,15 @@ async function stateOf(storage: StorageBackend, repo: string, hash: string, prob
  * const rows = state === null ? ref.value.hash : state.primary;
  * ```
  */
-export async function readRecordStateObject(storage: StorageBackend, repo: string, hash: string): Promise<RecordState | null> {
+export async function readRecordStateObject(storage: StorageBackend, repo: string, hash: string): Promise<AnyRecordState | null> {
   const key = storageMemoKey(storage, repo, hash);
   const cached = recordStateCache.get(key);
   if (cached !== undefined) {
-    return cached === null ? null : { ...cached, indexes: new Map(cached.indexes) };
+    return cached === null ? null : cloneRecordState(cached);
   }
   const state = await stateOf(storage, repo, hash, await readHead(storage, repo, hash));
   recordStateCache.set(key, state);
-  return state === null ? null : { ...state, indexes: new Map(state.indexes) };
+  return state === null ? null : cloneRecordState(state);
 }
 
 /**
@@ -493,11 +594,12 @@ export async function readRecordStateObject(storage: StorageBackend, repo: strin
  * @remarks
  * One head read answers both questions an opener has, and the second is the
  * one every reader would otherwise have to ask itself: a record that declares a
- * secondary index stores a `$record` state naming the primary's manifest and
- * each index's, and **reading the record means reading the primary**. Resolving
+ * secondary index stores a `$record` state (and a composite record always
+ * stores a `$composite_record` state) naming the primary's manifest and each
+ * index's, and **reading the record means reading the primary**. Resolving
  * that here is what keeps `e3 get`, a page, a key search, a task input and a
- * download on one path — an indexed record reads exactly like an unindexed one,
- * which is the whole claim indexes are additive on.
+ * download on one path — an indexed or composite record reads exactly like an
+ * unindexed one, which is the whole claim indexes and sources are additive on.
  *
  * @param storage - Storage backend
  * @param repo - Repository identifier
@@ -515,9 +617,9 @@ export async function openDatasetObject(
 ): Promise<{ hash: string; manifest: CollectionManifest | null; size?: number }> {
   const probed = await readHead(storage, repo, hash, size);
   const known = probed.size === undefined ? {} : { size: probed.size };
-  // A record that declares an index is read as its rows
+  // A record state (`$record` or `$composite_record`) is read as its primary rows.
   const state = await stateOf(storage, repo, hash, probed);
-  if (state !== null) return openDatasetObject(storage, repo, state.primary);
+  if (state !== null && state.primary !== hash) return openDatasetObject(storage, repo, state.primary);
   // Every object but a manifest is a leaf here
   if (probed.type === null || !isCollectionManifestType(probed.type)) return { hash, manifest: null, ...known };
   const manifest = decodeCollectionManifest(probed.whole ? probed.head : await storage.objects.read(repo, hash));
@@ -533,54 +635,86 @@ const INDEX_TABLES_KEPT = 1024;
 const indexTables = hashMemo<ReadonlyMap<string, string> | null>(INDEX_TABLES_KEPT);
 
 /**
- * The manifest of each index a record's state names, by the index's name.
+ * The manifest of each single-manifest index a record's state names, by the
+ * index's name.
  *
  * @remarks
- * A state is read once per repository and then from memory ({@link hashMemo}):
- * its hash fixes what it names. Costs one head read
- * ({@link readRecordStateObject}), as {@link openDatasetObject} does, and a
- * state is a small object that head holds whole.
+ * For a plain `$record` state, maps every declared index to its manifest hash.
+ * For a `$composite_record` state, maps every summary index (which stores a
+ * materialized `merged` manifest) to its `merged` hash; per-source entry
+ * indexes are resolved through {@link inputObject} with a `source` name.
  *
  * @param storage - Storage backend
  * @param repo - Repository identifier
  * @param hash - A dataset object's hash: a record ref's `value.hash`
- * @returns Each index's manifest hash by its name; `null` for an object that
- *   is no record state — a record that declares no index, whose state is its
- *   rows' manifest, or any other dataset
+ * @returns Each single-manifest index's manifest hash by its name; `null` for
+ *   an object that is no record state
  */
 export async function recordIndexManifests(storage: StorageBackend, repo: string, hash: string): Promise<ReadonlyMap<string, string> | null> {
   const key = storageMemoKey(storage, repo, hash);
   const known = indexTables.get(key);
   if (known !== undefined) return known;
   const state = await readRecordStateObject(storage, repo, hash);
-  const manifests = state === null ? null : new Map([...state.indexes].map(([name, { manifest }]) => [name, manifest]));
+  let manifests: Map<string, string> | null = null;
+  if (state !== null) {
+    manifests = new Map();
+    if (state.kind === COMPOSITE_RECORD_STATE_KIND) {
+      for (const [name, entry] of state.indexes) {
+        if (entry.merged.type === 'some') manifests.set(name, entry.merged.value);
+      }
+    } else {
+      for (const [name, { manifest }] of state.indexes) {
+        manifests.set(name, manifest);
+      }
+    }
+  }
   indexTables.set(key, manifests);
   return manifests;
 }
 
 /**
  * The object an input reads, given the hash its dataset holds: that hash, or,
- * for an index of a record, the manifest the record's state names for it.
+ * for an index and/or composite source of a record, the manifest the record's
+ * state names for it.
  *
  * @remarks
- * A runner is handed an index as it is handed a record's rows: a collection's
- * manifest. This is where the index's is found, behind the storage interface
- * every backend implements, so no runner tells an index from any other
- * collection: a task's execution is keyed by the objects it reads, an index's
- * manifest among them, and a call's inputs are staged by them.
+ * A runner is handed an index (or one source's slice of a composite record or
+ * composite entry index) as it is handed a record's rows: a collection's
+ * manifest. This is where the manifest is found, behind the storage interface
+ * every backend implements, so no runner tells an index or source slice from
+ * any other collection: a task's execution is keyed by the objects it reads,
+ * and a call's inputs are staged by them.
+ *
+ * - `(index: null, source: null)` -> `hash` (the dataset itself; `openDatasetObject` unwraps `$record` / `$composite_record` to `primary`)
+ * - `(index: null, source: s)` -> `composite.sources.get(s)`
+ * - `(index: idx, source: null)` -> `plain.indexes.get(idx).manifest` or `composite.indexes.get(idx).merged`
+ * - `(index: idx, source: s)` -> `composite.indexes.get(idx).sources.get(s)`
  *
  * @param storage - Storage backend
  * @param repo - Repository identifier
  * @param hash - The hash the input's dataset holds: for a record, its state's
  * @param index - The index of the record the input reads, by name; `null` for
  *   the dataset itself
+ * @param source - The composite source name the input reads; `null` for the
+ *   whole dataset or a single-manifest index
  * @returns The object's hash; `null` when the dataset's state names no such
- *   index — it is no record's state with indexes, or was written before the
- *   index was built
+ *   index or source
  */
-export async function inputObject(storage: StorageBackend, repo: string, hash: string, index: string | null): Promise<string | null> {
-  if (index === null) return hash;
-  return (await recordIndexManifests(storage, repo, hash))?.get(index) ?? null;
+export async function inputObject(
+  storage: StorageBackend,
+  repo: string,
+  hash: string,
+  index: string | null,
+  source: string | null = null,
+): Promise<string | null> {
+  if (index === null && source === null) return hash;
+  if (source === null) {
+    return (await recordIndexManifests(storage, repo, hash))?.get(index!) ?? null;
+  }
+  const state = await readRecordStateObject(storage, repo, hash);
+  if (state === null || state.kind !== COMPOSITE_RECORD_STATE_KIND) return null;
+  if (index === null) return state.sources.get(source) ?? null;
+  return state.indexes.get(index)?.sources.get(source) ?? null;
 }
 
 /**
@@ -596,18 +730,29 @@ export function indexNotHeld(path: string, index: string): string {
 }
 
 /**
+ * Why a record's state holds no index or composite source an input reads, as a
+ * refusal says it.
+ *
+ * @param path - The record's keypath, as a status names it: `.records.jobs`
+ * @param index - The index's name, or `null` for a source primary read
+ * @param source - The composite source name, or `null` for a whole-index read
+ * @returns The words
+ */
+export function sourceInputNotHeld(path: string, index: string | null, source: string | null): string {
+  if (index !== null && source === null) return indexNotHeld(path, index);
+  if (index !== null && source !== null) {
+    return `the record ${path} holds no index '${index}' for source '${source}' at the state it stands at: ` +
+      `deploy the package that declares the index again, which builds it`;
+  }
+  return `the record ${path} holds no source '${source}' at the state it stands at: ` +
+    `deploy the package that declares the source again`;
+}
+
+/**
  * What a task reads of one of its inputs, given the hash its dataset holds:
  * the object it is handed ({@link inputObject}), or why it waits — its
- * record's state holds no such index — in the words its status gives.
- *
- * @remarks
- * Each reader of a task's current inputs that names a waiting task decides
- * here, so the run leaves the task waiting where its status says it waits,
- * and the run goes on without it; the history and the bundle, which need no
- * reason, keep no execution over such inputs, and the current execution falls
- * back to the task's last run. Every door that writes a state — a deploy,
- * `$init`, a restore, a rollback — writes one holding every index its record
- * declares, so a state that holds none was written outside them.
+ * record's state holds no such index or composite source — in the words its
+ * status gives.
  *
  * @param storage - Storage backend
  * @param repo - Repository identifier
@@ -615,6 +760,7 @@ export function indexNotHeld(path: string, index: string): string {
  * @param hash - The hash the input's dataset holds: for a record, its state's
  * @param index - The index of the record the input reads, by name; `null` for
  *   the dataset itself
+ * @param source - The composite source name the input reads; `null` when none
  * @returns The object the task is handed, or why it waits for the input
  *
  * @example
@@ -629,9 +775,10 @@ export async function taskInputRead(
   path: string,
   hash: string,
   index: string | null,
+  source: string | null = null,
 ): Promise<{ readonly object: string } | { readonly waiting: string }> {
-  const object = await inputObject(storage, repo, hash, index);
-  return object === null ? { waiting: `Input '${path}': ${indexNotHeld(path, index!)}` } : { object };
+  const object = await inputObject(storage, repo, hash, index, source);
+  return object === null ? { waiting: `Input '${path}': ${sourceInputNotHeld(path, index, source)}` } : { object };
 }
 
 /** How much of an object that is the value itself is read at once. */

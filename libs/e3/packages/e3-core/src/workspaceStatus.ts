@@ -285,14 +285,16 @@ export async function workspaceStatus(
   const named = options.paths === undefined ? null : new Set(options.paths.map(pathToString));
   const datasetPaths = named === null ? structurePaths : structurePaths.filter((path) => named.has(pathToString(path)));
 
-  // Determine task dependencies
+  // Determine task dependencies (deduplicated when a composite entry index expands to S per-source params)
   const taskDependsOn = new Map<string, string[]>();
   for (const [taskName, node] of taskNodes) {
+    const seenDeps = new Set<string>();
     const deps: string[] = [];
     for (const inputPath of node.inputPaths) {
       const inputPathStr = pathToString(inputPath);
       const producerTask = outputToTask.get(inputPathStr);
-      if (producerTask) {
+      if (producerTask && !seenDeps.has(producerTask)) {
+        seenDeps.add(producerTask);
         deps.push(producerTask);
       }
     }
@@ -420,7 +422,7 @@ export async function workspaceStatus(
       name: taskName,
       hash: node.hash,
       status: taskStatus.get(taskName)!,
-      inputs: node.inputPaths.map(pathToString),
+      inputs: [...new Set(node.inputPaths.map(pathToString))],
       output: pathToString(node.outputPath),
       dependsOn: taskDependsOn.get(taskName) ?? [],
       peakBytes: taskPeak.get(taskName) ?? null,
@@ -539,8 +541,16 @@ async function inputsOf(
       }
     } else {
       const index = node.task.inputs[at]!.index;
-      // A state that holds no such index: the task waits until a deploy has built it
-      const read = await taskInputRead(storage, repo, inputPathStr, hash, index.type === 'some' ? index.value : null);
+      const source = node.task.inputs[at]!.source;
+      // A state that holds no such index or source: the task waits until a deploy has built it
+      const read = await taskInputRead(
+        storage,
+        repo,
+        inputPathStr,
+        hash,
+        index.type === 'some' ? index.value : null,
+        source.type === 'some' ? source.value : null,
+      );
       if ('waiting' in read) return { type: 'waiting', reason: read.waiting };
       currentInputHashes.push(read.object);
     }

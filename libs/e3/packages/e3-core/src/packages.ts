@@ -14,9 +14,12 @@
  * stream, is the root entry's (`package-files.ts`).
  */
 
-import { StringType, decodeBeast2For, encodeBeast2For } from '@elaraai/east';
+import { StringType, decodeBeast2For, encodeBeast2For, readBeast2Type } from '@elaraai/east';
 import {
+  COMPOSITE_RECORD_STATE_KIND,
+  COMPOSITE_SOURCE_NAME,
   E3_RELEASE,
+  MAX_COMPOSITE_SOURCES,
   compareReleases,
   decodeEnvironmentSpec,
   environmentSpecObjectHashes,
@@ -31,10 +34,9 @@ import {
 import type { PackageObject } from '@elaraai/e3-types';
 import { ExportStoppedError, PackageInvalidError, PackageNotFoundError } from './errors.js';
 import { OBJECT_CONCURRENCY, TOUCH_BATCH, eachAtMost } from './concurrency.js';
-import { readManifest } from './dataset-open.js';
+import { readManifest, readRecordStateObject } from './dataset-open.js';
 import { hashMemo, storageMemoKey } from './memo.js';
 import { computeHash } from './objects.js';
-import { readRecordState } from './records.js';
 import { withRunningWork } from './running-work.js';
 import type { StorageBackend } from './storage/interfaces.js';
 import type { PackageZipCheckpoint } from './transfer/types.js';
@@ -530,6 +532,7 @@ async function importZip(
   if (ref === undefined) {
     throw new PackageInvalidError('missing package ref');
   }
+  await validateImportedPackageCompositeRecords(storage, repo, ref.hash);
   await storage.refs.packageWrite(repo, ref.name, ref.version, ref.hash);
 
   return {
@@ -538,6 +541,70 @@ async function importZip(
     packageHash: ref.hash,
     objectCount,
   };
+}
+
+/**
+ * Enforces composite record structural limits (`MAX_COMPOSITE_SOURCES`,
+ * `COMPOSITE_SOURCE_NAME`, and `$composite_record` initial-state alignment)
+ * before registering an imported package ref.
+ */
+async function validateImportedPackageCompositeRecords(
+  storage: StorageBackend,
+  repo: string,
+  packageHash: string,
+): Promise<void> {
+  let pkg: PackageObject;
+  try {
+    pkg = decodePackageObject(await storage.objects.read(repo, packageHash));
+  } catch (err) {
+    throw new PackageInvalidError(`cannot decode imported package object ${packageHash}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  for (const [recName, recHash] of pkg.records) {
+    let recBytes: Uint8Array;
+    try {
+      recBytes = await storage.objects.read(repo, recHash);
+    } catch (err) {
+      throw new PackageInvalidError(`missing record '${recName}' (${recHash}): ${err instanceof Error ? err.message : String(err)}`);
+    }
+    // Older-SDK packages exported before composite records lack the `sources` field;
+    // leave them for deploy to refuse with its standard older-SDK diagnostic so
+    // legacy zip import tests remain compatible.
+    let recType;
+    try {
+      recType = readBeast2Type(recBytes);
+    } catch (err) {
+      throw new PackageInvalidError(`cannot decode record '${recName}' (${recHash}): ${err instanceof Error ? err.message : String(err)}`);
+    }
+    if (recType.type === 'Struct' && !recType.value.some((f) => f.name === 'sources')) continue;
+    let recObj;
+    try {
+      recObj = decodeRecordObject(recBytes);
+    } catch (err) {
+      throw new PackageInvalidError(`cannot decode record '${recName}' (${recHash}): ${err instanceof Error ? err.message : String(err)}`);
+    }
+    if (recObj.sources.size === 0) continue;
+    if (recObj.sources.size > MAX_COMPOSITE_SOURCES) {
+      throw new PackageInvalidError(
+        `composite record '${recName}' declares ${recObj.sources.size} sources (maximum ${MAX_COMPOSITE_SOURCES})`,
+      );
+    }
+    for (const srcName of recObj.sources.keys()) {
+      if (!COMPOSITE_SOURCE_NAME.test(srcName)) {
+        throw new PackageInvalidError(`composite record '${recName}' declares invalid source name '${srcName}'`);
+      }
+    }
+    const initRef = pkg.data.refs.get(recObj.path);
+    if (initRef?.type === 'value') {
+      const state = await readRecordStateObject(storage, repo, initRef.value.hash);
+      if (state !== null && state.kind === COMPOSITE_RECORD_STATE_KIND) {
+        if (state.sources.size !== recObj.sources.size || [...recObj.sources.keys()].some((s) => !state.sources.has(s))) {
+          throw new PackageInvalidError(
+            `composite record '${recName}' initial $composite_record sources do not match declared sources`,
+          );
+        }
+      }
+    }
+  }
 }
 
 /** The error an import stopped at its signal throws. */
@@ -951,6 +1018,7 @@ export async function walkPackageObjects(
     await add(index.keyIr);
     await add(index.buildIr);
     if (index.valueIr.type === 'some') await add(index.valueIr.value);
+    if (index.form.type === 'summary') await add(index.form.value.mergeIr);
   };
 
   await add(packageHash);
@@ -1001,23 +1069,45 @@ export async function walkPackageObjects(
       await add(migration.bodyIr);
       if (migration.programIr !== '') await add(migration.programIr);
     }
+    for (const source of record.sources.values()) {
+      if (source.kind.type === 'load') {
+        await add(source.kind.value.bodyIr);
+        await add(source.kind.value.primaryIr);
+        if (source.kind.value.deltaIr !== '') await add(source.kind.value.deltaIr);
+      }
+    }
   }
+
+  const addManifest = async (manifestHash: string): Promise<void> => {
+    await add(manifestHash);
+    const manifest = await readManifest(storage, repo, manifestHash);
+    if (manifest !== null) {
+      await add(manifest.header);
+      for (const entry of manifest.entries) await add(entry.hash, Number(entry.bytes));
+    }
+  };
 
   for (const [refPath, ref] of pkg.data.refs) {
     if (ref.type !== 'value') continue;
     await add(ref.value.hash);
-    const held = recordPaths.has(refPath)
-      ? await readRecordState(storage, repo, ref.value.hash)
-      : { primary: ref.value.hash, indexes: new Map<string, { manifest: string; index: string }>() };
-    for (const manifestHash of [held.primary, ...[...held.indexes.values()].map((index) => index.manifest)]) {
-      await add(manifestHash);
-      const manifest = await readManifest(storage, repo, manifestHash);
-      if (manifest !== null) {
-        await add(manifest.header);
-        for (const entry of manifest.entries) await add(entry.hash, Number(entry.bytes));
+    const state = recordPaths.has(refPath) ? await readRecordStateObject(storage, repo, ref.value.hash) : null;
+    if (state === null) {
+      await addManifest(ref.value.hash);
+    } else if (state.kind === COMPOSITE_RECORD_STATE_KIND) {
+      await addManifest(state.primary);
+      for (const sourceHash of state.sources.values()) await addManifest(sourceHash);
+      for (const index of state.indexes.values()) {
+        for (const sourceIndexHash of index.sources.values()) await addManifest(sourceIndexHash);
+        if (index.merged.type === 'some') await addManifest(index.merged.value);
+        await addRecordIndex(index.index);
+      }
+    } else {
+      await addManifest(state.primary);
+      for (const index of state.indexes.values()) {
+        await addManifest(index.manifest);
+        await addRecordIndex(index.index);
       }
     }
-    for (const index of held.indexes.values()) await addRecordIndex(index.index);
   }
 }
 

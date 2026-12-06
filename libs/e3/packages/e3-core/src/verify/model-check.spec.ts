@@ -9,6 +9,7 @@ import { compareFor, SortedMap, SortedSet, StringType } from '@elaraai/east';
 import {
   assertModelHolds,
   canonicalStateKey,
+  compositeRecordCommitGcModel,
   fnv1a128Hex,
   formatModelViolation,
   lockHierarchyModel,
@@ -355,6 +356,38 @@ describe('Layer 1: exhaustive BFS safety & Tarjan SCC weak-fairness model checke
       if (livelock.violation?.kind === 'liveness_cycle') {
         assert.equal(livelock.violation.property, 'diamond-eventually-aligns-under-continuous-edits');
         assert.ok(livelock.violation.cycle.length >= 2);
+      }
+    });
+
+    it('proves composite record concurrent own + external erp CAS, summary reconciliation, $restore touchReachable, and honest two-sweep GC', () => {
+      const res = assertModelHolds(compositeRecordCommitGcModel());
+      assert.ok(res.exploredStates > 500, `expected rich composite CAS+GC state space, got ${res.exploredStates}`);
+    });
+
+    it('catches composite dangling ref when $restore omits touchReachable (negative control)', () => {
+      const res = modelCheck(compositeRecordCommitGcModel({ touchOnRestore: false }));
+      assert.equal(res.ok, false);
+      assert.equal(res.violation?.kind, 'invariant');
+      if (res.violation?.kind === 'invariant') {
+        assert.equal(res.violation.property, 'no-dangling-ref');
+      }
+    });
+
+    it('catches external source overwrite under naive whole-state CAS (negative control)', () => {
+      const res = modelCheck(compositeRecordCommitGcModel({ naiveWholeStateCas: true }));
+      assert.equal(res.ok, false);
+      assert.equal(res.violation?.kind, 'invariant');
+      if (res.violation?.kind === 'invariant') {
+        assert.equal(res.violation.property, 'external-source-isolation');
+      }
+    });
+
+    it('catches stale merged summary when CAS retry skips reconcileSummaryMerged (negative control)', () => {
+      const res = modelCheck(compositeRecordCommitGcModel({ skipSummaryReconcileOnCas: true }));
+      assert.equal(res.ok, false);
+      assert.equal(res.violation?.kind, 'invariant');
+      if (res.violation?.kind === 'invariant') {
+        assert.equal(res.violation.property, 'summary-merged-consistency');
       }
     });
   });

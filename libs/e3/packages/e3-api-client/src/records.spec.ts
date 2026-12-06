@@ -49,6 +49,7 @@ describe('record responses', () => {
         { name: 'by_week_totals', keyType: toEastTypeValue(StringType), valueType: toEastTypeValue(RecordSummaryTotalsType), multi: true, summary: true, built: true },
       ],
       migrations: [{ name: 'add_owner', form: 'rows', from: toEastTypeValue(StringType), to: toEastTypeValue(IntegerType), applied }],
+      sources: [],
     })));
     const signature = await workspaceRecordDescribe(BASE, 'r', 'ws', 'plans', { token: null });
     assert.equal(signature.mutations[0]!.form, 'patch');

@@ -2002,3 +2002,537 @@ export function reactiveDataflowModel(options: ReactiveDataflowModelOptions = {}
       ],
   };
 }
+
+/** Options for {@link compositeRecordCommitGcModel}. */
+export interface CompositeRecordCommitGcModelOptions {
+  /**
+   * When `true` (default), `$restore` runs `touchReachable` across the
+   * composite state envelope, per-source primary/index manifests, spliced
+   * primary, and merged summary manifest before swinging the ref. When `false`,
+   * omits `touchReachable` (negative control -> `no-dangling-ref`).
+   */
+  readonly touchOnRestore?: boolean;
+  /**
+   * When `false` (default), `own` mutations CAS against the workspace ref and
+   * retry on conflict so concurrent external `erp` loads are never overwritten.
+   * When `true`, commits `own`'s stale snapshot blindly without CAS check
+   * (negative control -> `external-source-isolation`).
+   */
+  readonly naiveWholeStateCas?: boolean;
+  /**
+   * When `false` (default), a CAS retry re-reads live `erp` and runs
+   * `reconcileSummaryMerged` before committing. When `true`, re-splices primary
+   * on CAS conflict but commits the stale pre-conflict `merged` summary
+   * (negative control -> `summary-merged-consistency`).
+   */
+  readonly skipSummaryReconcileOnCas?: boolean;
+  /** Maximum states allowed (default 100,000). */
+  readonly maxStates?: number;
+}
+
+type CompositeWriterPhase = 'idle' | 'read' | 'prepared' | 'done';
+
+interface CompositeRecordGcModelState {
+  /** Current committed version of external source `erp` (`0 | 1`). Object id is `10 + refErp`. */
+  readonly refErp: number;
+  /** Current committed version of solution source `own` (`0 | 1`). Object id is `20 + refOwn`. */
+  readonly refOwn: number;
+  /** Version pair represented by the live summary `merged` manifest (`40 + erp*2 + own`). */
+  readonly refMergedErp: number;
+  readonly refMergedOwn: number;
+  /** Monotonic ref CAS revision counter. */
+  readonly rev: number;
+  /** True iff an `own` mutation ever overwrote `refErp`. */
+  readonly ownClobberedErp: boolean;
+  /** True iff an `erp` load ever overwrote `refOwn`. */
+  readonly erpClobberedOwn: boolean;
+  /** Live object ids in the object store. */
+  readonly objects: readonly number[];
+  /** Objects written or touched since the active GC run began (`lastModified >= gc.after`). */
+  readonly freshInRun: readonly number[];
+  /** Unreachable notes per object id (`'fresh'` or `'expired'`). */
+  readonly notes: Readonly<Record<number, UnreachableNote>>;
+  /** Solution `own` mutation advancing `own: 0 -> 1`. */
+  readonly ownPhase: CompositeWriterPhase;
+  readonly ownBaseRev: number;
+  readonly ownSnapErp: number;
+  readonly ownPreparedMergedErp: number;
+  /** External `erp` load advancing `erp: 0 -> 1`. */
+  readonly erpPhase: CompositeWriterPhase;
+  readonly erpBaseRev: number;
+  readonly erpSnapOwn: number;
+  readonly erpPreparedMergedOwn: number;
+  /** `$restore` of archived composite snapshot `(erp=0, own=0)`. */
+  readonly restorePhase: RestorePhase;
+  readonly restoreBaseRev: number;
+  /** Honest two-sweep retention GC (zero peeking at live ref during sweep). */
+  readonly gcPhase: GcPhase;
+  readonly gcMarked: readonly number[];
+  readonly postSweepsLeft: number;
+}
+
+/**
+ * Exhaustive formal model of composite record concurrency:
+ * - Independent per-source updates (`own` mutation vs external `erp` load),
+ * - Zero-copy spliced primary manifests + summary `merged` reconciliation on CAS,
+ * - Archived composite `$restore` with `touchReachable`, and
+ * - Honest two-sweep retention-window GC over shared per-source manifests.
+ *
+ * @param options - Configure negative controls for restore touch, CAS isolation, and summary reconciliation
+ * @returns Model specification ready for {@link modelCheck} / {@link assertModelHolds}
+ */
+export function compositeRecordCommitGcModel(
+  options: CompositeRecordCommitGcModelOptions = {},
+): ModelSpec<CompositeRecordGcModelState, string> {
+  const touchOnRestore = options.touchOnRestore ?? true;
+  const naiveWholeStateCas = options.naiveWholeStateCas ?? false;
+  const skipSummaryReconcileOnCas = options.skipSummaryReconcileOnCas ?? false;
+
+  const erpObj = (v: number): number => 10 + v;
+  const ownObj = (v: number): number => 20 + v;
+  const spliceObj = (e: number, o: number): number => 30 + e * 2 + o;
+  const mergedObj = (e: number, o: number): number => 40 + e * 2 + o;
+  const sortedUnique = (arr: readonly number[]): readonly number[] => [...new Set(arr)].sort((a, b) => a - b);
+  const withoutNotes = (notes: Readonly<Record<number, UnreachableNote>>, ids: readonly number[]): Readonly<Record<number, UnreachableNote>> => {
+    let changed = false;
+    for (const id of ids) {
+      if (id in notes) {
+        changed = true;
+        break;
+      }
+    }
+    if (!changed) return notes;
+    const next = { ...notes };
+    for (const id of ids) delete next[id];
+    return next;
+  };
+  const notesKey = (notes: Readonly<Record<number, UnreachableNote>>): string =>
+    Object.keys(notes).map(Number).sort((a, b) => a - b).map((id) => `${id}:${notes[id]}`).join('.');
+
+  const initial: CompositeRecordGcModelState = {
+    refErp: 0,
+    refOwn: 0,
+    refMergedErp: 0,
+    refMergedOwn: 0,
+    rev: 0,
+    ownClobberedErp: false,
+    erpClobberedOwn: false,
+    objects: [erpObj(0), ownObj(0), spliceObj(0, 0), mergedObj(0, 0)],
+    freshInRun: [],
+    notes: {},
+    ownPhase: 'idle',
+    ownBaseRev: -1,
+    ownSnapErp: -1,
+    ownPreparedMergedErp: -1,
+    erpPhase: 'idle',
+    erpBaseRev: -1,
+    erpSnapOwn: -1,
+    erpPreparedMergedOwn: -1,
+    restorePhase: 'idle',
+    restoreBaseRev: -1,
+    gcPhase: 'idle',
+    gcMarked: [],
+    postSweepsLeft: 1,
+  };
+
+  const allOpsDone = (s: CompositeRecordGcModelState): boolean =>
+    s.ownPhase === 'done' && s.erpPhase === 'done' && s.restorePhase === 'done';
+
+  const anyWriteOrRestoreInWindow = (s: CompositeRecordGcModelState): boolean =>
+    s.ownPhase === 'prepared' || s.erpPhase === 'prepared' || s.restorePhase === 'touched';
+
+  return {
+    name: `composite-record-commit-gc(touch=${String(touchOnRestore)},naiveCas=${String(naiveWholeStateCas)},skipMerge=${String(skipSummaryReconcileOnCas)})`,
+    initial: [initial],
+    maxStates: options.maxStates ?? 100_000,
+    stateKey: (s) => [
+      s.refErp, s.refOwn, s.refMergedErp, s.refMergedOwn, s.rev,
+      s.ownClobberedErp ? 1 : 0, s.erpClobberedOwn ? 1 : 0,
+      s.objects.join('.'), s.freshInRun.join('.'), notesKey(s.notes),
+      s.ownPhase, s.ownBaseRev, s.ownSnapErp, s.ownPreparedMergedErp,
+      s.erpPhase, s.erpBaseRev, s.erpSnapOwn, s.erpPreparedMergedOwn,
+      s.restorePhase, s.restoreBaseRev,
+      s.gcPhase, s.gcMarked.join('.'), s.postSweepsLeft,
+    ].join('|'),
+    actions: (s) => {
+      const steps: ModelStep<CompositeRecordGcModelState, string>[] = [];
+
+      // 1. Solution `own` mutation (advances own: 0 -> 1 without touching erp)
+      if (s.ownPhase === 'idle') {
+        steps.push({
+          action: 'own:read',
+          next: { ...s, ownPhase: 'read', ownBaseRev: s.rev, ownSnapErp: s.refErp },
+          fairness: ['own'],
+        });
+      } else if (s.ownPhase === 'read') {
+        const written = [ownObj(1), spliceObj(s.ownSnapErp, 1), mergedObj(s.ownSnapErp, 1)];
+        steps.push({
+          action: `own:prepare(erp=${s.ownSnapErp})`,
+          next: {
+            ...s,
+            ownPhase: 'prepared',
+            ownPreparedMergedErp: s.ownSnapErp,
+            objects: sortedUnique([...s.objects, ...written]),
+            freshInRun: sortedUnique([...s.freshInRun, ...written]),
+            notes: withoutNotes(s.notes, written),
+          },
+          fairness: ['own'],
+        });
+      } else if (s.ownPhase === 'prepared') {
+        if (naiveWholeStateCas) {
+          // Negative control: commits stale snapshot unconditionally without CAS check
+          steps.push({
+            action: 'own:naive-overwrite',
+            next: {
+              ...s,
+              refErp: s.ownSnapErp,
+              refOwn: 1,
+              refMergedErp: s.ownSnapErp,
+              refMergedOwn: 1,
+              rev: s.rev + 1,
+              ownClobberedErp: s.ownClobberedErp || s.ownSnapErp !== s.refErp,
+              ownPhase: 'done',
+              ownBaseRev: -1,
+              ownSnapErp: -1,
+              ownPreparedMergedErp: -1,
+            },
+            fairness: ['own'],
+          });
+        } else if (s.rev === s.ownBaseRev) {
+          steps.push({
+            action: 'own:cas-commit',
+            next: {
+              ...s,
+              refOwn: 1,
+              refMergedErp: s.ownPreparedMergedErp,
+              refMergedOwn: 1,
+              rev: s.rev + 1,
+              ownPhase: 'done',
+              ownBaseRev: -1,
+              ownSnapErp: -1,
+              ownPreparedMergedErp: -1,
+            },
+            fairness: ['own'],
+          });
+        } else if (skipSummaryReconcileOnCas) {
+          // Negative control: re-splices primary against live erp, but reuses stale merged summary!
+          const freshSplice = spliceObj(s.refErp, 1);
+          steps.push({
+            action: 'own:cas-splice-without-summary-reconcile',
+            next: {
+              ...s,
+              refOwn: 1,
+              refMergedErp: s.ownPreparedMergedErp,
+              refMergedOwn: 1,
+              rev: s.rev + 1,
+              objects: sortedUnique([...s.objects, freshSplice]),
+              freshInRun: sortedUnique([...s.freshInRun, freshSplice]),
+              notes: withoutNotes(s.notes, [freshSplice]),
+              ownPhase: 'done',
+              ownBaseRev: -1,
+              ownSnapErp: -1,
+              ownPreparedMergedErp: -1,
+            },
+            fairness: ['own'],
+          });
+        } else {
+          // Healthy source-isolated sparse rebase: if our own source did not move
+          // (only sibling `erp` moved), re-splice primary & reconcile merged summary in-place.
+          if (s.refOwn === 0) {
+            const rebasedWritten = [spliceObj(s.refErp, 1), mergedObj(s.refErp, 1)];
+            steps.push({
+              action: `own:cas-rebase-reconcile(erp=${s.refErp})`,
+              next: {
+                ...s,
+                refOwn: 1,
+                refMergedErp: s.refErp,
+                refMergedOwn: 1,
+                rev: s.rev + 1,
+                objects: sortedUnique([...s.objects, ...rebasedWritten]),
+                freshInRun: sortedUnique([...s.freshInRun, ...rebasedWritten]),
+                notes: withoutNotes(s.notes, rebasedWritten),
+                ownPhase: 'done',
+                ownBaseRev: -1,
+                ownSnapErp: -1,
+                ownPreparedMergedErp: -1,
+              },
+              fairness: ['own'],
+            });
+          }
+          steps.push({
+            action: 'own:cas-conflict-retry',
+            next: { ...s, ownPhase: 'idle', ownBaseRev: -1, ownSnapErp: -1, ownPreparedMergedErp: -1 },
+            fairness: ['own'],
+          });
+        }
+      }
+
+      // 2. External `erp` source load (advances erp: 0 -> 1 without touching own)
+      if (s.erpPhase === 'idle') {
+        steps.push({
+          action: 'erp:read',
+          next: { ...s, erpPhase: 'read', erpBaseRev: s.rev, erpSnapOwn: s.refOwn },
+          fairness: ['erp'],
+        });
+      } else if (s.erpPhase === 'read') {
+        const written = [erpObj(1), spliceObj(1, s.erpSnapOwn), mergedObj(1, s.erpSnapOwn)];
+        steps.push({
+          action: `erp:prepare(own=${s.erpSnapOwn})`,
+          next: {
+            ...s,
+            erpPhase: 'prepared',
+            erpPreparedMergedOwn: s.erpSnapOwn,
+            objects: sortedUnique([...s.objects, ...written]),
+            freshInRun: sortedUnique([...s.freshInRun, ...written]),
+            notes: withoutNotes(s.notes, written),
+          },
+          fairness: ['erp'],
+        });
+      } else if (s.erpPhase === 'prepared') {
+        if (naiveWholeStateCas) {
+          // Negative control: commits stale snapshot unconditionally without CAS check
+          steps.push({
+            action: 'erp:naive-overwrite',
+            next: {
+              ...s,
+              refErp: 1,
+              refOwn: s.erpSnapOwn,
+              refMergedErp: 1,
+              refMergedOwn: s.erpSnapOwn,
+              rev: s.rev + 1,
+              erpClobberedOwn: s.erpClobberedOwn || s.erpSnapOwn !== s.refOwn,
+              erpPhase: 'done',
+              erpBaseRev: -1,
+              erpSnapOwn: -1,
+              erpPreparedMergedOwn: -1,
+            },
+            fairness: ['erp'],
+          });
+        } else if (s.rev === s.erpBaseRev) {
+          steps.push({
+            action: 'erp:cas-commit',
+            next: {
+              ...s,
+              refErp: 1,
+              refMergedErp: 1,
+              refMergedOwn: s.erpPreparedMergedOwn,
+              rev: s.rev + 1,
+              erpPhase: 'done',
+              erpBaseRev: -1,
+              erpSnapOwn: -1,
+              erpPreparedMergedOwn: -1,
+            },
+            fairness: ['erp'],
+          });
+        } else {
+          // Healthy source-isolated external load reconciliation: if `erp` itself did
+          // not move (only `own` moved), re-splice primary & reconcile merged summary in-place.
+          if (s.refErp === 0) {
+            const rebasedWritten = [spliceObj(1, s.refOwn), mergedObj(1, s.refOwn)];
+            steps.push({
+              action: `erp:cas-rebase-reconcile(own=${s.refOwn})`,
+              next: {
+                ...s,
+                refErp: 1,
+                refMergedErp: 1,
+                refMergedOwn: s.refOwn,
+                rev: s.rev + 1,
+                objects: sortedUnique([...s.objects, ...rebasedWritten]),
+                freshInRun: sortedUnique([...s.freshInRun, ...rebasedWritten]),
+                notes: withoutNotes(s.notes, rebasedWritten),
+                erpPhase: 'done',
+                erpBaseRev: -1,
+                erpSnapOwn: -1,
+                erpPreparedMergedOwn: -1,
+              },
+              fairness: ['erp'],
+            });
+          }
+          steps.push({
+            action: 'erp:cas-conflict-retry',
+            next: { ...s, erpPhase: 'idle', erpBaseRev: -1, erpSnapOwn: -1, erpPreparedMergedOwn: -1 },
+            fairness: ['erp'],
+          });
+        }
+      }
+
+      // 3. `$restore` of archived composite snapshot (erp=0, own=0)
+      if (s.restorePhase === 'idle' && (s.refErp !== 0 || s.refOwn !== 0)) {
+        const targetObjs = [erpObj(0), ownObj(0), spliceObj(0, 0), mergedObj(0, 0)];
+        const wholePresent = targetObjs.every((id) => s.objects.includes(id));
+        if (touchOnRestore) {
+          if (wholePresent) {
+            steps.push({
+              action: 'restore:touch-reachable',
+              next: {
+                ...s,
+                restorePhase: 'touched',
+                restoreBaseRev: s.rev,
+                freshInRun: sortedUnique([...s.freshInRun, ...targetObjs]),
+                notes: withoutNotes(s.notes, targetObjs),
+              },
+              fairness: ['restore'],
+            });
+          } else {
+            steps.push({
+              action: 'restore:refused-missing',
+              next: { ...s, restorePhase: 'done' },
+              fairness: ['restore'],
+            });
+          }
+        } else if (wholePresent) {
+          // Negative control: swings ref without touchReachable
+          steps.push({
+            action: 'restore:commit-no-touch',
+            next: {
+              ...s,
+              refErp: 0,
+              refOwn: 0,
+              refMergedErp: 0,
+              refMergedOwn: 0,
+              rev: s.rev + 1,
+              restorePhase: 'done',
+            },
+            fairness: ['restore'],
+          });
+        } else {
+          steps.push({
+            action: 'restore:refused-missing',
+            next: { ...s, restorePhase: 'done' },
+            fairness: ['restore'],
+          });
+        }
+      } else if (s.restorePhase === 'touched') {
+        if (s.rev === s.restoreBaseRev) {
+          steps.push({
+            action: 'restore:cas-commit',
+            next: {
+              ...s,
+              refErp: 0,
+              refOwn: 0,
+              refMergedErp: 0,
+              refMergedOwn: 0,
+              rev: s.rev + 1,
+              restorePhase: 'done',
+              restoreBaseRev: -1,
+            },
+            fairness: ['restore'],
+          });
+        } else {
+          steps.push({
+            action: 'restore:cas-conflict-retry',
+            next: { ...s, restorePhase: 'idle', restoreBaseRev: -1 },
+            fairness: ['restore'],
+          });
+        }
+      }
+
+      // 4. Retention-window advancement (zero peeking at live ref!)
+      const hasFreshNotes = Object.values(s.notes).some((n) => n === 'fresh');
+      if (hasFreshNotes && s.gcPhase === 'idle' && !anyWriteOrRestoreInWindow(s)) {
+        const matured: Record<number, UnreachableNote> = {};
+        for (const [k, v] of Object.entries(s.notes)) {
+          matured[Number(k)] = v === 'fresh' ? 'expired' : v;
+        }
+        steps.push({
+          action: 'clock:retention-window-elapsed',
+          next: { ...s, notes: matured },
+        });
+      }
+
+      // 5. Honest two-sweep retention GC walking composite roots
+      if (s.gcPhase === 'idle' && (!allOpsDone(s) || s.postSweepsLeft > 0)) {
+        const liveRoots = [
+          erpObj(s.refErp),
+          ownObj(s.refOwn),
+          spliceObj(s.refErp, s.refOwn),
+          mergedObj(s.refMergedErp, s.refMergedOwn),
+        ];
+        const marked = liveRoots.filter((id) => s.objects.includes(id));
+        steps.push({
+          action: `gc:mark(${marked.join(',')})`,
+          next: {
+            ...s,
+            gcPhase: 'marked',
+            gcMarked: marked,
+            freshInRun: [],
+          },
+          fairness: ['gc'],
+        });
+      } else if (s.gcPhase === 'marked') {
+        const nextNotes: Record<number, UnreachableNote> = { ...s.notes };
+        for (const id of s.objects) {
+          if (s.gcMarked.includes(id)) {
+            delete nextNotes[id];
+          } else if (nextNotes[id] === undefined && !s.freshInRun.includes(id)) {
+            nextNotes[id] = 'fresh';
+          }
+        }
+        steps.push({
+          action: 'gc:sweep-note',
+          next: { ...s, gcPhase: 'noted', notes: nextNotes },
+          fairness: ['gc'],
+        });
+      } else if (s.gcPhase === 'noted') {
+        const toDelete = s.objects.filter((id) => !s.gcMarked.includes(id) && s.notes[id] === 'expired');
+        const remaining = s.objects.filter((id) => !toDelete.includes(id));
+        const nextNotes: Record<number, UnreachableNote> = { ...s.notes };
+        for (const id of toDelete) delete nextNotes[id];
+        steps.push({
+          action: `gc:sweep-delete(${toDelete.join(',')})`,
+          next: {
+            ...s,
+            gcPhase: 'idle',
+            gcMarked: [],
+            objects: remaining,
+            notes: nextNotes,
+            postSweepsLeft: allOpsDone(s) ? Math.max(0, s.postSweepsLeft - 1) : s.postSweepsLeft,
+          },
+          fairness: ['gc'],
+        });
+      }
+
+      return steps;
+    },
+    invariants: [
+      {
+        name: 'no-dangling-ref',
+        check: (s) => {
+          const needed = [
+            { label: 'erp source manifest', id: erpObj(s.refErp) },
+            { label: 'own source manifest', id: ownObj(s.refOwn) },
+            { label: 'spliced primary + envelope', id: spliceObj(s.refErp, s.refOwn) },
+            { label: 'merged summary manifest', id: mergedObj(s.refMergedErp, s.refMergedOwn) },
+          ];
+          for (const item of needed) {
+            if (!s.objects.includes(item.id)) {
+              return `live composite ${item.label} (${item.id}) deleted (objects: [${s.objects.join(',')}])`;
+            }
+          }
+          return true;
+        },
+      },
+      {
+        name: 'external-source-isolation',
+        check: (s) => {
+          if (s.ownClobberedErp) return 'own mutation overwrote external source erp';
+          if (s.erpClobberedOwn) return 'external erp load overwrote solution source own';
+          return true;
+        },
+      },
+      {
+        name: 'summary-merged-consistency',
+        check: (s) => (s.refMergedErp === s.refErp && s.refMergedOwn === s.refOwn)
+          ? true
+          : `merged summary (${s.refMergedErp},${s.refMergedOwn}) disagrees with live sources (${s.refErp},${s.refOwn})`,
+      },
+    ],
+    liveness: [
+      {
+        name: 'concurrent-own-and-erp-both-commit',
+        goal: (s) => s.ownPhase === 'done' && s.erpPhase === 'done',
+        fairLabels: ['own', 'erp'],
+      },
+    ],
+  };
+}

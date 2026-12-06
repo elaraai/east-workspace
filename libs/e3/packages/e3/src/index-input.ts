@@ -16,11 +16,12 @@
 
 import { NullType, StructType, type ArrayType, type DictType, type EastType, type Expr, type SetType } from '@elaraai/east';
 import { indexCollectionType } from '@elaraai/e3-types';
-import { readersOn } from './index-read.js';
+import { compositeReadersOn, readersOn } from './index-read.js';
 import { isRecord } from './record.js';
+import { compositeSourceNames, isCompositeRecord } from './record-composite.js';
 import { RECORD_PART } from './record-builders.js';
 import { builtIndex, summed } from './record-programs.js';
-import type { DatasetDef, IndexInputDef, RecordDef, RecordIndexDef, StreamInputDef } from './types.js';
+import type { DatasetDef, ForEachDef, IndexInputDef, PartitionDef, RecordDef, RecordIndexDef, StreamInputDef } from './types.js';
 
 /** A Dict record's key type. */
 type RecordKeyOf<T> = T extends DictType<infer K extends EastType, unknown> ? K : EastType;
@@ -166,9 +167,99 @@ export function index<const D extends RecordIndexDef>(def: D): IndexInputDef<Ind
   }
   const input: IndexInputDef = {
     kind: 'index', index: def, record, type: indexEntriesType(record, def),
-    read: (entries) => readersOn(input, entries) as never,
+    read: (entries) => {
+      if (isCompositeEntryIndex(input)) {
+        throw new Error(
+          `e3.index '${record.name}.${def.name}': entry indexes of composite records expand per source — ` +
+          `read through e3.streamTask, e3.function, or e3.task(name, { inputs, output }, fn) instead of .read(singleDict)`,
+        );
+      }
+      return readersOn(input, entries) as never;
+    },
   };
   return input as IndexInputDef<IndexEntriesOf<D>, D>;
+}
+
+/**
+ * Whether an input is a composite record's entry index (any of the 9 non-summary
+ * index kinds), which expands at SDK definition time into one per-source
+ * `Dict<{ ik, k }, P>` parameter per declared source.
+ *
+ * @internal
+ */
+export function isCompositeEntryIndex(input: StreamInputDef): boolean {
+  return input.kind === 'index' && isCompositeRecord(input.record) && !summed(input.index);
+}
+
+/** One expanded IR/wire input descriptor corresponding to a single East parameter. */
+export type ExpandedInput =
+  | { readonly kind: 'dataset'; readonly dataset: DatasetDef; readonly type: EastType }
+  | { readonly kind: 'partition'; readonly input: PartitionDef; readonly type: EastType }
+  | { readonly kind: 'forEach'; readonly input: ForEachDef; readonly type: EastType }
+  | { readonly kind: 'index'; readonly input: IndexInputDef; readonly source: string | null; readonly type: EastType };
+
+/**
+ * Expands SDK inputs into exact IR/wire parameters in canonical order:
+ * composite entry indexes expand into S per-source parameters (ordered by
+ * `compareFor(StringType)`), while all other inputs map 1-to-1.
+ *
+ * @internal
+ */
+export function expandedInputs(inputs: readonly StreamInputDef[]): ExpandedInput[] {
+  const out: ExpandedInput[] = [];
+  for (const input of inputs) {
+    if (input.kind === 'partition') {
+      out.push({ kind: 'partition', input, type: input.dataset.type });
+    } else if (input.kind === 'forEach') {
+      out.push({ kind: 'forEach', input, type: forEachItemType(input.dataset.type) });
+    } else if (input.kind === 'index') {
+      if (isCompositeEntryIndex(input)) {
+        for (const source of compositeSourceNames(input.record)) {
+          out.push({ kind: 'index', input, source, type: input.type });
+        }
+      } else {
+        out.push({ kind: 'index', input, source: null, type: input.type });
+      }
+    } else {
+      out.push({ kind: 'dataset', dataset: input, type: input.type });
+    }
+  }
+  return out;
+}
+
+/** Total number of expanded East parameters for `inputs`. @internal */
+export function expandedInputCount(inputs: readonly StreamInputDef[]): number {
+  let count = 0;
+  for (const input of inputs) {
+    count += input.kind === 'index' && isCompositeEntryIndex(input) ? compositeSourceNames(input.record).length : 1;
+  }
+  return count;
+}
+
+/**
+ * Groups expanded IR parameter expressions back into the user callback's
+ * parameters, attaching single-manifest or composite per-source index readers
+ * to every `e3.index(...)` input.
+ *
+ * @internal
+ */
+export function bindInputParams(inputs: readonly StreamInputDef[], params: readonly Expr[]): unknown[] {
+  const bound: unknown[] = [];
+  let cursor = 0;
+  for (const input of inputs) {
+    if (input.kind === 'index' && isCompositeEntryIndex(input)) {
+      const sourceNames = compositeSourceNames(input.record);
+      const slice = params.slice(cursor, cursor + sourceNames.length);
+      cursor += sourceNames.length;
+      bound.push(compositeReadersOn(input, sourceNames, slice));
+    } else if (input.kind === 'index') {
+      bound.push(readersOn(input, params[cursor++]));
+    } else {
+      bound.push(params[cursor++]);
+    }
+  }
+  while (cursor < params.length) bound.push(params[cursor++]);
+  return bound;
 }
 
 /**

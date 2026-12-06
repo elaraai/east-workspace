@@ -309,8 +309,11 @@ export {
   type RecordSystemCommitOptions,
   type RecordSystemCommitTarget,
   type RecordStateRefs,
+  type PlainRecordStateRefs,
+  type CompositeRecordStateRefs,
   type ResolvedRecord,
   type ResolvedRecordIndex,
+  type ResolvedRecordIndexBase,
   type MutationOutcome,
   type RecordMutateOptions,
   type RecordCompactOptions,
@@ -319,6 +322,16 @@ export {
   type RecordHistoryEntry,
   type RecordSignature,
 } from './records.js';
+
+// 3-tier streaming record integrity verification
+export {
+  verifyRecord,
+  DEFAULT_VERIFY_HISTORY_LIMIT,
+  type VerifyTier,
+  type VerifyRecordOptions,
+  type VerifyIssue,
+  type VerifyRecordReport,
+} from './record-verify.js';
 
 // Tree and dataset operations: low-level, by hash, and high-level, by path
 export {
@@ -357,8 +370,10 @@ export {
   readDatasetWhole,
   inputObject,
   taskInputRead,
+  sourceInputNotHeld,
   readRecordStateObject,
   recordIndexManifests,
+  type AnyRecordState,
 } from './dataset-open.js';
 
 // The store's door: the one way a collection reaches the object store, from a
@@ -372,10 +387,28 @@ export {
 // The write path a mutation delta takes: only the segments it touched
 export {
   applyDelta,
+  applyCompositeDelta,
+  applyCompositeDeltaEntries,
+  applyCompositeSummaryMergedDelta,
   summarizeDelta,
   DeltaConflictError,
+  ExternalSourceWriteError,
+  type CompositeDeltaState,
+  type CompositeDeltaResult,
   type DeltaArmSummary,
 } from './record-apply.js';
+
+// Composite record manifest operations (splicing, summary merge & reconciliation, flat splitting)
+export {
+  splicePrimaryManifest,
+  mergeSummaryManifests,
+  reconcileSummaryMerged,
+  splitFlatManifestBySource,
+  MAX_SUMMARY_DIFF_SEGMENTS,
+} from './record-composite.js';
+
+// Composite records repository upgrade gate
+export { COMPOSITE_RECORDS_GATE, compositeRecordsGate } from './upgrades/composite-records-gate.js';
 
 // A delivery the store holds, or a value it holds as it is, taken into a
 // workspace as a dataset value; and a delivery taken in as a stored value

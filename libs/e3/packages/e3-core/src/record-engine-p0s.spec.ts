@@ -69,6 +69,7 @@ describe('e3-core record engine P0s', () => {
         const ref = await storage.datasets.read(repo, WS, 'records/items');
         assert.ok(ref && ref.type === 'value');
         const state = await readRecordState(storage, repo, ref.value.hash);
+        if (state.kind === 'composite') assert.fail('expected plain record state');
         const unindexedStateHash = await writeRecordState(storage, repo, { primary: state.primary, indexes: new Map() });
         await storage.datasets.write(repo, WS, 'records/items', variant('value', {
           hash: unindexedStateHash,

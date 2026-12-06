@@ -42,7 +42,7 @@
  * @packageDocumentation
  */
 
-import { SortedMap, equalFor, variant, none, some } from '@elaraai/east';
+import { SortedMap, equalFor, variant, none, some, type EastTypeValue } from '@elaraai/east';
 import {
   TreePathType,
   functionDraftEndLine,
@@ -55,6 +55,7 @@ import {
   type FunctionCallDrafted,
   type FunctionDraft,
   type FunctionDraftFailure,
+  type FunctionInput,
   type FunctionObject,
   type PackageObject,
   type TreePath,
@@ -242,6 +243,57 @@ export async function keptCallDrafts(storage: StorageBackend, repo: string, draf
   })));
 }
 
+/** Declared package metadata for one drafted record, threaded to {@link recordLayDraft}
+ *  so composite records enforce solution-source isolation and declared index tables. */
+export interface DraftedRecordMeta {
+  /** Declared solution source names (`kind === 'mutations'`), for composite records. */
+  readonly solutionSources?: ReadonlySet<string>;
+  /** Declared index table (`name -> RecordIndexObject hash`), to verify `state.indexes`. */
+  readonly declaredIndexes?: ReadonlyMap<string, string>;
+  /** Declared primary type of the record. */
+  readonly declaredType?: EastTypeValue;
+}
+
+/**
+ * Resolves {@link DraftedRecordMeta} from a deployed package for each drafted record.
+ *
+ * When `verifyMutations` is true, only records whose declared mutation hashes match
+ * every mutation in `FunctionCallDrafted.mutations` are returned, guarding against a
+ * concurrent redeploy between call start and run.
+ */
+export async function draftedRecordMeta(
+  storage: StorageBackend,
+  repo: string,
+  pkg: PackageObject,
+  drafted: readonly FunctionCallDrafted[],
+  verifyMutations = false,
+): Promise<Map<string, DraftedRecordMeta>> {
+  const meta = new Map<string, DraftedRecordMeta>();
+  for (const item of drafted) {
+    const rec = await recordOfPackage(storage, repo, pkg, item.record);
+    if (rec === null) continue;
+    if (verifyMutations) {
+      let matches = true;
+      for (const [mutName, mutHash] of item.mutations) {
+        if (rec.mutations.get(mutName) !== mutHash) {
+          matches = false;
+          break;
+        }
+      }
+      if (!matches) continue;
+    }
+    const solutionSources = rec.sources.size > 0
+      ? new Set([...rec.sources].filter(([, src]) => src.kind.type === 'mutations').map(([name]) => name))
+      : undefined;
+    meta.set(item.record, {
+      ...(solutionSources !== undefined && { solutionSources }),
+      declaredIndexes: rec.indexes,
+      declaredType: rec.type,
+    });
+  }
+  return meta;
+}
+
 /** How {@link layCallDrafts} runs each draft's mutation. */
 export interface LayCallDraftsOptions {
   /** When the call's timeout ends, in epoch milliseconds: a draft's mutation
@@ -256,6 +308,9 @@ export interface LayCallDraftsOptions {
   readonly verbose?: boolean;
   /** The time, in epoch milliseconds (default `Date.now`). */
   readonly now?: () => number;
+  /** Per-record declared metadata (solution sources, indexes, primary type)
+   *  keyed by record name. */
+  readonly recordMeta?: ReadonlyMap<string, DraftedRecordMeta>;
 }
 
 /**
@@ -285,6 +340,12 @@ export type CallDraftsLaid =
     readonly kind: 'conflict'; readonly record: string; readonly mutation: string;
     readonly place: number; readonly of: number; readonly message: string;
   }
+  /** A draft is invalid against its record (for example, attempting to mutate
+   *  an external source of a composite record). */
+  | {
+    readonly kind: 'invalid'; readonly record: string; readonly mutation: string;
+    readonly place: number; readonly of: number; readonly message: string;
+  }
   /** The caller's signal stopped the laying. */
   | { readonly kind: 'aborted' };
 
@@ -294,10 +355,9 @@ export type CallDraftsLaid =
  * result both hold it, what ended it, and the stderr that says why.
  */
 export interface CallDraftsEnd {
-  /** `failed` or `timed_out`, as a Save of the draft would have ended, or
-   *  `conflict`, naming the record, the mutation, the draft's place among the
-   *  call's and the refusal's words. */
-  readonly outcome: Extract<ExecuteResult['outcome'], { type: 'failed' | 'timed_out' | 'conflict' }>;
+  /** `failed`, `timed_out`, `conflict`, or `invalid`, as a Save of the draft
+   *  would have ended. */
+  readonly outcome: Extract<ExecuteResult['outcome'], { type: 'failed' | 'timed_out' | 'conflict' | 'invalid' }>;
   /**
    * What ended the call, as its result and its kept form name it
    * (`FunctionDraftEndType`): the draft, for a `failed` or `timed_out` a
@@ -337,7 +397,7 @@ export interface CallDraftsEnd {
  * ```
  */
 export function callDraftsEnd(
-  ended: Extract<CallDraftsLaid, { kind: 'failed' | 'timed_out' | 'conflict' }>,
+  ended: Extract<CallDraftsLaid, { kind: 'failed' | 'timed_out' | 'conflict' | 'invalid' }>,
   timeoutMs: bigint,
 ): CallDraftsEnd {
   switch (ended.kind) {
@@ -355,6 +415,15 @@ export function callDraftsEnd(
       return {
         outcome: variant('conflict', {
           record: ended.record, mutation: ended.mutation, place: BigInt(ended.place), of: BigInt(ended.of), message: ended.message,
+        }),
+        draftEnd: none,
+        stderr: '',
+        stderrTruncated: false,
+      };
+    case 'invalid':
+      return {
+        outcome: variant('invalid', {
+          diagnostics: [{ message: `${functionDraftLabel(ended, ended.place, ended.of)}: ${ended.message}`, filename: none, line: none, column: none }],
         }),
         draftEnd: none,
         stderr: '',
@@ -451,11 +520,15 @@ export async function layCallDrafts(
     if (record === undefined || mutation === undefined) {
       throw new Error(`${functionDraftLabel(draft, named.place, named.of)} names a record or a mutation the call's start did not name`);
     }
+    const meta = options.recordMeta?.get(draft.record);
     const laid = await recordLayDraft(storage, runner, repo, record.state, { mutation, args: draft.args }, {
       timeoutMs: left,
       maxLogBytes: options.maxLogBytes,
       ...(options.signal !== undefined && { signal: options.signal }),
       ...(options.verbose !== undefined && { verbose: options.verbose }),
+      ...(meta?.declaredIndexes !== undefined && { declaredIndexes: meta.declaredIndexes }),
+      ...(meta?.solutionSources !== undefined && { solutionSources: meta.solutionSources }),
+      ...(meta?.declaredType !== undefined && { declaredType: meta.declaredType }),
     });
     switch (laid.kind) {
       case 'laid':
@@ -467,6 +540,8 @@ export async function layCallDrafts(
         return { kind: 'timed_out', draft: timedOut, stderr: `${ends(timedOut)}${laid.stderr}`, stderrTruncated: laid.stderrTruncated };
       case 'conflict':
         return { kind: 'conflict', ...named, message: laid.detail };
+      case 'invalid':
+        return { kind: 'invalid', ...named, message: laid.message };
       case 'aborted':
         return laid;
     }
@@ -624,12 +699,13 @@ export async function stageCall(
   inputs: ExecuteResult['inputs'],
   args: readonly StagedCallArg[],
   drafted: ReadonlyArray<{ readonly path: TreePath; readonly base: string }>,
+  declaredInputs?: readonly FunctionInput[],
 ): Promise<{ args: DetachedArg[]; read: ExecuteResult['inputs'] }> {
   const read = callRead(inputs, args, drafted);
   // Each dataset argument as it was read, after the inputs
   let at = inputs.length;
   const staged: DetachedArg[] = [
-    ...await stagedInputs(storage, repo, inputs),
+    ...await stagedInputs(storage, repo, inputs, declaredInputs),
     ...args.map((arg) => ('value' in arg ? arg.value : { dataset: read[at++]!.hash })),
   ];
   return { args: staged, read };
@@ -640,6 +716,10 @@ export interface DraftedCall {
   /** The function's inputs, each at the hash it was pinned at: an input of a
    *  drafted record at the state its drafts are laid over. */
   readonly inputs: ExecuteResult['inputs'];
+  /** The function's declared inputs (`FunctionObject.inputs`), carrying
+   *  optional `source` names for composite record/index inputs while keeping
+   *  `InputReadType` wire-unchanged. */
+  readonly declaredInputs?: readonly FunctionInput[];
   /** Its arguments, in order. */
   readonly args: readonly StagedCallArg[];
   /** Each record it drafts ({@link checkCallDrafts}); none for a call that
@@ -740,7 +820,7 @@ export async function layAndStage(
     inputs = draftedInputs(inputs, laid.states);
     if (options.pin !== undefined && !(await options.pin(inputs))) return { kind: 'unpinned' };
   }
-  const staged = await stageCall(storage, repo, inputs, call.args, call.drafted);
+  const staged = await stageCall(storage, repo, inputs, call.args, call.drafted, call.declaredInputs);
   const left = options.deadline - now();
   // Its timeout ended before its function ran: as its drafts were laid, or
   // before it was staged

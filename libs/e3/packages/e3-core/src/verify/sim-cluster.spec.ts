@@ -8,9 +8,11 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import {
   ArrayType,
+  DateTimeType,
   DictType,
   East,
   IntegerType,
+  OptionType,
   PatchType,
   SortedMap,
   StringType,
@@ -21,6 +23,7 @@ import {
   equalFor,
   none,
   some,
+  toEastTypeValue,
   variant,
   type ValueTypeOf,
 } from '@elaraai/east';
@@ -37,10 +40,12 @@ import {
 import { RepositoryBusyError } from '../errors.js';
 import { inputsHash } from '../executions.js';
 import { packageImport } from '../package-files.js';
-import { readRecordState, recordHistory, recordMutate } from '../records.js';
+import { splicePrimaryManifest } from '../record-composite.js';
+import { verifyRecord } from '../record-verify.js';
+import { readRecordState, recordCompact, recordHistory, recordMutate, recordReindex, recordSystemCommit } from '../records.js';
 import { workspaceCreate, workspaceGetPackage } from '../workspaces.js';
 import { workspaceDeploy } from '../workspace-files.js';
-import { workspaceGetDataset, workspaceSetDataset } from '../trees.js';
+import { datasetWrite, workspaceGetDataset, workspaceSetDataset } from '../trees.js';
 import { createTempDir, removeTempDir } from '../test-helpers.js';
 
 const ItemRowType = StructType({ count: IntegerType, tag: StringType });
@@ -619,5 +624,189 @@ describe('Layer 2: Deterministic Simulation Testing (SimulatedCluster)', () => {
       assertReferentialIntegrity(cluster.storage, cluster.repo),
       (err: unknown) => err instanceof ReferentialIntegrityError && err.findings.some((f) => f.includes(taskHash)),
     );
+  });
+
+  it('Composite Record Multi-Instance Mode: concurrent idempotent own mutations across 3 instances, ambiguous write retries, untouched external erp/wms invariance, retention GC, compact/reindex, and Tier 3 equivalence verification', async () => {
+    const OrderRowType = StructType({
+      status: StringType,
+      qty: IntegerType,
+      start: OptionType(DateTimeType),
+      end: OptionType(DateTimeType),
+    });
+    type OrderRow = ValueTypeOf<typeof OrderRowType>;
+    const DAY0 = new Date('2026-06-01T00:00:00.000Z');
+    const DAY0_END = new Date('2026-06-01T08:00:00.000Z');
+    const DAY1 = new Date('2026-06-02T00:00:00.000Z');
+    const DAY1_END = new Date('2026-06-02T06:00:00.000Z');
+    const makeOrder = (status: string, qty: bigint, d: 0 | 1): OrderRow => ({
+      status,
+      qty,
+      start: some(d === 0 ? DAY0 : DAY1),
+      end: some(d === 0 ? DAY0_END : DAY1_END),
+    });
+
+    for (const seed of [404, 505]) {
+      const cluster = new SimulatedCluster({ seed });
+      await cluster.init();
+
+      const orders = e3.recordComposite('orders', OrderRowType, {
+        sources: (source) => ({
+          erp: source.load(StringType, OrderRowType, () => {}),
+          wms: source.loadDiff(
+            StringType,
+            OrderRowType,
+            East.function([OrderRowType], DictType(StringType, OrderRowType), () => East.value(new Map(), DictType(StringType, OrderRowType))),
+          ),
+          own: source.mutations(StringType),
+        }),
+        indexes: (index) => ({
+          by_status: index.on(['status']),
+          by_totals: index.totals({ on: ['status'], from: 'start', to: 'end', tile: 'day' }),
+        }),
+        mutations: (mutation) => ({
+          patch: mutation.patch(),
+        }),
+      });
+      const KeyType = orders.type.key;
+      const TableType = orders.type;
+      const keyCmp = compareFor(KeyType);
+      const encodePatch = encodeBeast2For(PatchType(TableType));
+
+      const pkg = e3.package(`comp_dst_${seed}`, '1.0.0', orders);
+      const api1 = cluster.createInstance();
+      const api2 = cluster.createInstance();
+      const api3 = cluster.createInstance();
+      await deployPkg(cluster, 'prod', pkg, api1.runner);
+
+      // Seed external `erp` and `wms` sources via $restore with spliced primary
+      const ref0 = await cluster.rawStorage.datasets.read(cluster.repo, 'prod', 'records/orders');
+      assert.ok(ref0 !== null && ref0.type === 'value');
+      const state0 = await readRecordState(cluster.rawStorage, cluster.repo, ref0.value.hash);
+      assert.equal(state0.kind, 'composite');
+
+      const erpRows = new SortedMap(
+        Array.from({ length: 40 }, (_, i) => [variant('erp', `e-${i}`), makeOrder(i % 2 === 0 ? 'open' : 'held', BigInt(i + 1), 0)] as const),
+        keyCmp,
+      );
+      const wmsRows = new SortedMap(
+        Array.from({ length: 30 }, (_, i) => [variant('wms', `w-${i}`), makeOrder(i % 3 === 0 ? 'open' : 'ship', BigInt(i + 10), 1)] as const),
+        keyCmp,
+      );
+      const erpSeedHash = await datasetWrite(cluster.rawStorage, cluster.repo, erpRows, TableType);
+      const wmsSeedHash = await datasetWrite(cluster.rawStorage, cluster.repo, wmsRows, TableType);
+      const seededPrimary = await splicePrimaryManifest(
+        cluster.rawStorage,
+        cluster.repo,
+        new Map([...state0.sources, ['erp', erpSeedHash], ['wms', wmsSeedHash]]),
+        toEastTypeValue(TableType),
+      );
+      const seeded = await recordSystemCommit(cluster.rawStorage, api1.runner, cluster.repo, 'prod', 'orders', {
+        name: '$restore',
+        target: { state: seededPrimary, applied: [] },
+        actor: 'dst:seed',
+      });
+      assert.equal(seeded.kind, 'committed');
+      const seededState = await readRecordState(cluster.rawStorage, cluster.repo, seeded.stateHash);
+      assert.equal(seededState.kind, 'composite');
+
+      // Snapshot external source primary & index manifest hashes — MUST NEVER CHANGE across own mutations!
+      const erpPrimary0 = seededState.sources.get('erp')!;
+      const wmsPrimary0 = seededState.sources.get('wms')!;
+      const erpByStatus0 = seededState.indexes.get('by_status')!.sources.get('erp')!;
+      const wmsByStatus0 = seededState.indexes.get('by_status')!.sources.get('wms')!;
+      const erpTotals0 = seededState.indexes.get('by_totals')!.sources.get('erp')!;
+      const wmsTotals0 = seededState.indexes.get('by_totals')!.sources.get('wms')!;
+
+      let yieldStep = 0;
+      cluster.storage.setPolicy({
+        seed,
+        ambiguousDatasetWriteRate: 0.3,
+        enforceDynamoDbLimit: true,
+        beforeDatasetWriteIf: async () => {
+          if ((++yieldStep) % 2 === 0) await Promise.resolve();
+        },
+      });
+
+      const instances = [api1, api2, api3] as const;
+      const totalOps = 12;
+
+      const submitOwnInsert = async (opId: number): Promise<void> => {
+        const key = variant('own', `o-${opId}`);
+        const row = makeOrder(opId % 2 === 0 ? 'open' : 'draft', BigInt(opId + 1), (opId % 2) as 0 | 1);
+        const patch = variant('patch', new SortedMap([[key, variant('insert', row)]], keyCmp));
+        const patchBytes = encodePatch(patch as never);
+        const idempotencyKey = `comp-op-${seed}-${opId}`;
+        for (let attempt = 0; attempt < 15; attempt++) {
+          const inst = instances[(opId + attempt) % instances.length]!;
+          try {
+            const outcome = await recordMutate(
+              inst.storage,
+              inst.runner,
+              cluster.repo,
+              'prod',
+              'orders',
+              'patch',
+              [patchBytes],
+              { actor: `user:${opId}`, idempotencyKey },
+            );
+            assert.equal(outcome.kind, 'committed', `op ${opId} failed: ${JSON.stringify(outcome)}`);
+            return;
+          } catch (err) {
+            if (err instanceof AmbiguousWriteError) continue;
+            throw err;
+          }
+        }
+        assert.fail(`composite op ${opId} exhausted retries after ambiguous writes`);
+      };
+
+      for (let wave = 0; wave < totalOps; wave += 4) {
+        await Promise.all([
+          ...Array.from({ length: 4 }, (_, i) => submitOwnInsert(wave + i)),
+          cluster.runGc({ retention: { windowMs: 60_000 } }),
+        ]);
+        cluster.clock.advance(65_000);
+        await cluster.runGc({ retention: { windowMs: 60_000 } });
+        await assertReferentialIntegrity(cluster.storage, cluster.repo);
+      }
+
+      cluster.storage.setPolicy({ seed, ambiguousDatasetWriteRate: 0, enforceDynamoDbLimit: true });
+
+      // Exercise compact + reindex + GC after concurrent mutation waves
+      const preReindexRef = await cluster.rawStorage.datasets.read(cluster.repo, 'prod', 'records/orders');
+      assert.ok(preReindexRef !== null && preReindexRef.type === 'value');
+      const preReindexState = await readRecordState(cluster.rawStorage, cluster.repo, preReindexRef.value.hash);
+      assert.equal(preReindexState.kind, 'composite');
+
+      // External `erp` and `wms` primary + index manifests MUST be byte-for-byte untouched!
+      assert.equal(preReindexState.sources.get('erp'), erpPrimary0);
+      assert.equal(preReindexState.sources.get('wms'), wmsPrimary0);
+      assert.equal(preReindexState.indexes.get('by_status')!.sources.get('erp'), erpByStatus0);
+      assert.equal(preReindexState.indexes.get('by_status')!.sources.get('wms'), wmsByStatus0);
+      assert.equal(preReindexState.indexes.get('by_totals')!.sources.get('erp'), erpTotals0);
+      assert.equal(preReindexState.indexes.get('by_totals')!.sources.get('wms'), wmsTotals0);
+
+      const reindexed = await recordReindex(cluster.storage, api1.runner, cluster.repo, 'prod', 'orders', { actor: 'dst:reindex' });
+      assert.equal(reindexed.kind, 'committed');
+      const compacted = await recordCompact(cluster.storage, cluster.repo, 'prod', 'orders', { actor: 'dst:compact' });
+      assert.equal(compacted.kind, 'committed');
+
+      cluster.clock.advance(65_000);
+      await cluster.runGc({ retention: { windowMs: 60_000 } });
+      await assertReferentialIntegrity(cluster.storage, cluster.repo);
+
+      // Verify exact combined row count (40 erp + 30 wms + 12 own = 82)
+      const finalRows = await workspaceGetDataset(
+        cluster.rawStorage,
+        cluster.repo,
+        'prod',
+        [variant('field', 'records'), variant('field', 'orders')],
+      ) as SortedMap<unknown, OrderRow>;
+      assert.equal(finalRows.size, 40 + 30 + totalOps);
+
+      // Tier 3 streaming equivalence check MUST pass with 0 issues
+      const report = await verifyRecord(cluster.rawStorage, cluster.repo, 'prod', 'orders', { tier: 'equivalence' });
+      assert.equal(report.ok, true, `verifyRecord failed: ${JSON.stringify(report.issues)}`);
+      assert.equal(report.kind, 'composite');
+    }
   });
 });

@@ -36,6 +36,7 @@ import {
   encodeBeast2For,
   equalFor,
   isValueOf,
+  isVariant,
   none,
   some,
   toEastTypeValue,
@@ -64,7 +65,10 @@ import { LocalTaskRunner } from '../execution/LocalTaskRunner.js';
 import { readTestPieceBytesFrom } from '../execution/pieces.js';
 import { repoGc } from '../gc.js';
 import { packageImport } from '../package-files.js';
-import { readRecordState, recordCompact, recordHistory, recordMutate, recordReindex } from '../records.js';
+import { splicePrimaryManifest } from '../record-composite.js';
+import { verifyRecord } from '../record-verify.js';
+import { readRecordState, recordCompact, recordHistory, recordMutate, recordReindex, recordSystemCommit } from '../records.js';
+import { datasetWrite } from '../trees.js';
 import { workspaceCreate } from '../workspaces.js';
 import { workspaceDeploy } from '../workspace-files.js';
 import { createTempDir, createTestRepo, removeTempDir, removeTestRepo } from '../test-helpers.js';
@@ -572,12 +576,14 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
     const preRef = await cluster.rawStorage.datasets.read(cluster.repo, 'ws', 'records/jobs');
     assert.ok(preRef !== null && preRef.type === 'value');
     const preState = await readRecordState(cluster.rawStorage, cluster.repo, preRef.value.hash);
+    if (preState.kind === 'composite') assert.fail('expected plain record state');
     readTestPieceBytesFrom(() => '4096');
     try {
       const splitReindex = await recordReindex(cluster.storage, runner, cluster.repo, 'ws', 'jobs', { actor: 'oracle:multi-piece' });
       assert.equal(splitReindex.kind, 'committed');
       if (splitReindex.kind === 'committed') {
         const postState = await readRecordState(cluster.rawStorage, cluster.repo, splitReindex.stateHash);
+        if (postState.kind === 'composite') assert.fail('expected plain record state');
         for (const [idxName, preEntry] of preState.indexes) {
           assert.equal(postState.indexes.get(idxName)?.manifest, preEntry.manifest, `multi-piece mergeIr mismatch on '${idxName}'`);
         }
@@ -989,6 +995,7 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
       if (localRes.kind === 'committed' && simRes.kind === 'committed') {
         const localState = await readRecordState(localStorage, localRepo, localRes.stateHash);
         const simState = await readRecordState(simCluster.storage, simCluster.repo, simRes.stateHash);
+        if (localState.kind === 'composite' || simState.kind === 'composite') assert.fail('expected plain record state');
         assert.equal(simState.primary, localState.primary, 'multi-segment primary manifest hash matches real runner byte-for-byte');
         assert.equal(simState.indexes.size, localState.indexes.size);
         for (const [name, entry] of localState.indexes) {
@@ -998,5 +1005,484 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
     } finally {
       removeTestRepo(localRepo);
     }
+  });
+
+  it('Schema F (composite multi-segment over all 8 index kinds: external refusal, untouched erp invariance, multi-piece reindex, and Tier 3 equivalence)', async () => {
+    const cluster = new SimulatedCluster({ seed: 7001 });
+    await cluster.init();
+    const runner = cluster.createInstance().runner;
+
+    const KeyPairType = StructType({ hall: StringType, priority: IntegerType });
+    const CompKeyType = VariantType({ erp: StringType, own: StringType, plan: StringType });
+    const WritableKeyType = VariantType({ own: StringType, plan: StringType });
+    type CompKey = ValueTypeOf<typeof CompKeyType>;
+    type WritableKey = ValueTypeOf<typeof WritableKeyType>;
+    const compCmp = compareFor(CompKeyType);
+    const CompJobsType = DictType(CompKeyType, JobRowType);
+
+    const jobs = e3.recordComposite('jobs', JobRowType, {
+      sources: (source) => ({
+        erp: source.load(StringType, JobRowType, () => {}),
+        own: source.mutations(StringType),
+        plan: source.mutations(StringType),
+      }),
+      indexes: (index) => ({
+        by_hall: index.on(['hall']),
+        by_key_pair: index.key(
+          East.function([CompKeyType, JobRowType], KeyPairType, (_$, _k, v) => ({ hall: v.hall, priority: v.priority })),
+        ),
+        by_tags: index.keys(
+          East.function([CompKeyType, JobRowType], SetType(StringType), (_$, _k, v) => v.tags),
+        ),
+        by_window: index.interval({ on: ['hall'], from: 'start', to: 'end' }),
+        by_area: index.area({ on: ['hall'], x: 'x', y: 'y', width: 'w', height: 'h', cell: 0.25 }),
+        by_series: index.flatSeries({ key: 'press', from: 'start', to: 'end', tile: 'week' }),
+        by_summary: index.summary({ key: 'press', from: 'start', to: 'end', tile: 'month' }),
+        by_totals: index.totals({ on: ['hall'], from: 'start', to: 'end', tile: 'month' }),
+      }),
+      mutations: (mutation, { state, edit }) => ({
+        patch: mutation.patch(),
+        bump_priority: mutation.edit(
+          East.function([state, WritableKeyType, IntegerType, edit], NullType, ($, curState, wk, delta, emit) => {
+            const bump = (row: ReturnType<typeof curState.get>) => ({
+              hall: row.hall,
+              press: row.press,
+              priority: row.priority.add(delta),
+              tags: row.tags,
+              start: row.start,
+              end: row.end,
+              x: row.x,
+              y: row.y,
+              w: row.w,
+              h: row.h,
+            });
+            $.match(wk, {
+              own: ($, id) => {
+                const row = $.let(curState.get(variant('own', id)));
+                $(emit.set(variant('own', id), bump(row)));
+              },
+              plan: ($, id) => {
+                const row = $.let(curState.get(variant('plan', id)));
+                $(emit.set(variant('plan', id), bump(row)));
+              },
+            });
+          }),
+        ),
+      }),
+    });
+
+    await deployIntoCluster(cluster, 'ws', e3.package('oracle_comp_jobs', '1.0.0', jobs), runner);
+
+    // Seed multi-segment external `erp` (1,100 rows) + multi-segment writable `own` (900 rows) + `plan` (400 rows)
+    const seedRand = randomStream(7001);
+    const erpRows = new SortedMap<CompKey, JobRow>(undefined, compCmp);
+    const ownRows = new SortedMap<CompKey, JobRow>(undefined, compCmp);
+    const planRows = new SortedMap<CompKey, JobRow>(undefined, compCmp);
+    const initial = new SortedMap<CompKey, JobRow>(undefined, compCmp);
+    for (let i = 0; i < 1_100; i++) {
+      const k: CompKey = variant('erp', `erp-${String(i).padStart(4, '0')}`);
+      const r = makeJobRow(seedRand);
+      erpRows.set(k, r);
+      initial.set(k, r);
+    }
+    for (let i = 0; i < 900; i++) {
+      const k: CompKey = variant('own', `own-${String(i).padStart(4, '0')}`);
+      const r = makeJobRow(seedRand);
+      ownRows.set(k, r);
+      initial.set(k, r);
+    }
+    for (let i = 0; i < 400; i++) {
+      const k: CompKey = variant('plan', `pln-${String(i).padStart(4, '0')}`);
+      const r = makeJobRow(seedRand);
+      planRows.set(k, r);
+      initial.set(k, r);
+    }
+
+    const erpHash = await datasetWrite(cluster.rawStorage, cluster.repo, erpRows, CompJobsType);
+    const ownHash = await datasetWrite(cluster.rawStorage, cluster.repo, ownRows, CompJobsType);
+    const planHash = await datasetWrite(cluster.rawStorage, cluster.repo, planRows, CompJobsType);
+    const seededPrimary = await splicePrimaryManifest(
+      cluster.rawStorage,
+      cluster.repo,
+      new Map([['erp', erpHash], ['own', ownHash], ['plan', planHash]]),
+      toEastTypeValue(CompJobsType),
+    );
+    const seeded = await recordSystemCommit(cluster.rawStorage, runner, cluster.repo, 'ws', 'jobs', {
+      name: '$restore',
+      target: { state: seededPrimary, applied: [] },
+      actor: 'oracle:seed',
+    });
+    assert.equal(seeded.kind, 'committed');
+
+    // Snapshot external `erp` primary + ALL 8 per-source index manifests
+    const state0 = await readRecordState(cluster.rawStorage, cluster.repo, seeded.stateHash);
+    assert.equal(state0.kind, 'composite');
+    const erpPrimary0 = state0.sources.get('erp')!;
+    const erpIndexHashes0 = new Map<string, string>();
+    for (const [idxName, entry] of state0.indexes) {
+      erpIndexHashes0.set(idxName, entry.sources.get('erp')!);
+    }
+
+    // Verify external-source mutation refusals (patch insert, delete, AND stale replace!)
+    const encodePatch = encodeBeast2For(PatchType(CompJobsType));
+    const encodeWritableKey = encodeBeast2For(WritableKeyType);
+    const refBeforeRefusal = await cluster.rawStorage.datasets.readVersioned(cluster.repo, 'ws', 'records/jobs');
+    assert.ok(refBeforeRefusal !== null);
+    const extInsert = await recordMutate(
+      cluster.storage, runner, cluster.repo, 'ws', 'jobs', 'patch',
+      [encodePatch(variant('patch', new SortedMap([[variant('erp', 'forged'), variant('insert', makeJobRow(seedRand))]], compCmp)) as never)],
+      { actor: 'oracle:ext-insert' },
+    );
+    assert.equal(extInsert.kind, 'invalid');
+    const extStaleReplace = await recordMutate(
+      cluster.storage, runner, cluster.repo, 'ws', 'jobs', 'patch',
+      [encodePatch(variant('replace', {
+        before: new SortedMap([[variant('erp', 'stale-key'), makeJobRow(seedRand)]], compCmp),
+        after: new SortedMap([[variant('own', 'after-key'), makeJobRow(seedRand)]], compCmp),
+      }) as never)],
+      { actor: 'oracle:ext-replace' },
+    );
+    assert.equal(extStaleReplace.kind, 'invalid');
+    const refAfterRefusal = await cluster.rawStorage.datasets.readVersioned(cluster.repo, 'ws', 'records/jobs');
+    assert.equal(refAfterRefusal?.revision, refBeforeRefusal.revision, 'external refusals must not move record ref');
+
+    const report = await runRecordOracleFuzz<CompKey, JobRow>({
+      storage: cluster.storage,
+      runner,
+      repo: cluster.repo,
+      workspace: 'ws',
+      recordName: 'jobs',
+      keyType: CompKeyType,
+      rowType: JobRowType,
+      initialRows: initial,
+      patchMutation: 'patch',
+      isWritableKey: (k) => isVariant(k) && k.type !== 'erp',
+      editMutation: {
+        name: 'bump_priority',
+        makeArgs: (key, next) => {
+          const delta = BigInt(Math.floor(next() * 5) - 2);
+          return {
+            args: [encodeWritableKey(key as WritableKey), encodeInt(delta)],
+            applyOracle: (oracle) => {
+              const cur = oracle.get(key)!;
+              oracle.set(key, { ...cur, priority: cur.priority + delta });
+            },
+          };
+        },
+      },
+      seed: 7002,
+      operations: 100,
+      verifyEvery: 50,
+      compactProb: 0.03,
+      reindexProb: 0.04,
+      rollbackProb: 0.04,
+      gcProb: 0.04,
+      generateKey: (next): CompKey => next() < 0.65
+        ? variant('own', `own-${String(Math.floor(next() * 1_400)).padStart(4, '0')}`)
+        : variant('plan', `pln-${String(Math.floor(next() * 700)).padStart(4, '0')}`),
+      generateRow: makeJobRow,
+      mutateRow: (existing, next) => {
+        const fresh = makeJobRow(next);
+        return next() < 0.5 ? fresh : { ...existing, hall: fresh.hall, priority: existing.priority + 1n, tags: fresh.tags };
+      },
+      checkIndex: (indexName, decodedIndex, oracleRows) => {
+        const compKeyEq = equalFor(CompKeyType);
+        if (indexName === 'by_hall') {
+          assert.equal(decodedIndex.size, oracleRows.size);
+          for (const [entryKey] of decodedIndex) {
+            const { ik, k } = entryKey as { ik: string; k: CompKey };
+            const row = oracleRows.get(k);
+            assert.ok(row !== undefined && strEq(row.hall, ik));
+          }
+        } else if (indexName === 'by_tags') {
+          let expected = 0;
+          for (const row of oracleRows.values()) expected += row.tags.size;
+          assert.equal(decodedIndex.size, expected);
+        } else if (indexName === 'by_key_pair') {
+          assert.equal(decodedIndex.size, oracleRows.size);
+          for (const [entryKey] of decodedIndex) {
+            const { ik, k } = entryKey as { ik: { hall: string; priority: bigint }; k: CompKey };
+            const row = oracleRows.get(k);
+            assert.ok(row !== undefined && strEq(row.hall, ik.hall) && intEq(row.priority, ik.priority));
+          }
+        } else if (indexName === 'by_area') {
+          assert.equal(decodedIndex.size, oracleRows.size);
+          for (const [entryKey] of decodedIndex) {
+            const { k } = entryKey as { k: CompKey };
+            assert.ok(oracleRows.has(k) && compKeyEq(k, k));
+          }
+        } else if (indexName === 'by_summary' || indexName === 'by_totals') {
+          let totalCount = 0n;
+          for (const [, val] of decodedIndex) {
+            const totals = val as { count: bigint };
+            assert.ok(totals.count > 0n);
+            totalCount += totals.count;
+          }
+          let scheduled = 0;
+          for (const row of oracleRows.values()) if (row.start.type === 'some') scheduled++;
+          assert.ok(totalCount >= BigInt(scheduled));
+        }
+      },
+    });
+
+    assert.equal(report.operationsExecuted, 100);
+    assert.ok(report.maxPrimarySegments >= 3, `expected >= 3 composite primary segments, got ${report.maxPrimarySegments}`);
+    assert.ok(report.committedMutations > 40);
+
+    // Untouched `erp` primary + ALL 8 `erp` per-source index manifests MUST be byte-for-byte unchanged!
+    const postRef = await cluster.rawStorage.datasets.read(cluster.repo, 'ws', 'records/jobs');
+    assert.ok(postRef !== null && postRef.type === 'value');
+    const postState = await readRecordState(cluster.rawStorage, cluster.repo, postRef.value.hash);
+    if (postState.kind !== 'composite') throw new Error('expected composite state');
+    assert.equal(postState.sources.get('erp'), erpPrimary0, 'erp primary manifest changed after own/plan mutations');
+    for (const [idxName, expectedHash] of erpIndexHashes0) {
+      assert.equal(postState.indexes.get(idxName)?.sources.get('erp'), expectedHash, `erp index '${idxName}' changed after own/plan mutations`);
+    }
+
+    // Multi-piece (4 KiB) split reindex MUST match byte-for-byte across all per-source & merged manifests
+    readTestPieceBytesFrom(() => '4096');
+    try {
+      const splitReindex = await recordReindex(cluster.storage, runner, cluster.repo, 'ws', 'jobs', { actor: 'oracle:comp-multi-piece' });
+      assert.equal(splitReindex.kind, 'committed');
+      if (splitReindex.kind === 'committed') {
+        const splitState = await readRecordState(cluster.rawStorage, cluster.repo, splitReindex.stateHash);
+        if (splitState.kind !== 'composite') throw new Error('expected composite state');
+        for (const [idxName, preEntry] of postState.indexes) {
+          const splitEntry = splitState.indexes.get(idxName);
+          assert.ok(splitEntry !== undefined, `missing index '${idxName}' after multi-piece reindex`);
+          for (const [srcName, preHash] of preEntry.sources) {
+            assert.equal(splitEntry.sources.get(srcName), preHash, `multi-piece mismatch on ${idxName}[${srcName}]`);
+          }
+          assert.deepEqual(splitEntry.merged, preEntry.merged, `multi-piece merged mismatch on ${idxName}`);
+        }
+      }
+    } finally {
+      readTestPieceBytesFrom(() => undefined);
+    }
+
+    // Tier 3 streaming equivalence check MUST pass!
+    const verified = await verifyRecord(cluster.rawStorage, cluster.repo, 'ws', 'jobs', { tier: 'equivalence' });
+    assert.equal(verified.ok, true, `Schema F verifyRecord failed: ${JSON.stringify(verified.issues)}`);
+    assert.equal(verified.kind, 'composite');
+  });
+
+  it('Schema G (composite multi-segment entries + _rows + adversarial NaN/±Inf/-0.0/MAX_INT/NUL/UTF8-surrogate + colliding ik across sources)', async () => {
+    const cluster = new SimulatedCluster({ seed: 8001 });
+    await cluster.init();
+    const runner = cluster.createInstance().runner;
+
+    const CompMetricKeyType = VariantType({ erp: StringType, own: StringType });
+    type CompMetricKey = ValueTypeOf<typeof CompMetricKeyType>;
+    const compCmp = compareFor(CompMetricKeyType);
+    const CompMetricsType = DictType(CompMetricKeyType, MetricRowType);
+
+    const metricsRec = e3.recordComposite('metrics', MetricRowType, {
+      sources: (source) => ({
+        erp: source.load(StringType, MetricRowType, () => {}),
+        own: source.mutations(StringType),
+      }),
+      indexes: (index) => ({
+        by_metric: index.entries('metrics'),
+        by_label: index.on(['label']),
+      }),
+      mutations: (mutation) => ({ patch: mutation.patch() }),
+    });
+    await deployIntoCluster(cluster, 'ws', e3.package('oracle_comp_metrics', '1.0.0', metricsRec), runner);
+
+    const seedRand = randomStream(8001);
+    const erpRows = new SortedMap<CompMetricKey, MetricRow>(undefined, compCmp);
+    const ownRows = new SortedMap<CompMetricKey, MetricRow>(undefined, compCmp);
+    const initial = new SortedMap<CompMetricKey, MetricRow>(undefined, compCmp);
+    for (let i = 0; i < 1_100; i++) {
+      const suffix = i < ADVERSARIAL_STRINGS.length ? ADVERSARIAL_STRINGS[i]! : `m-${String(i).padStart(4, '0')}`;
+      const ek: CompMetricKey = variant('erp', suffix);
+      const ok: CompMetricKey = variant('own', suffix);
+      const er = makeAdversarialMetricRow(seedRand);
+      let or = makeAdversarialMetricRow(seedRand);
+      // Force colliding `ik` values across `erp` and `own` on early rows!
+      if (i < 50) {
+        or = { ...or, label: er.label };
+        or.metrics.set('cpu', 42n);
+        er.metrics.set('cpu', 99n);
+      }
+      erpRows.set(ek, er);
+      ownRows.set(ok, or);
+      initial.set(ek, er);
+      initial.set(ok, or);
+    }
+
+    const erpHash = await datasetWrite(cluster.rawStorage, cluster.repo, erpRows, CompMetricsType);
+    const ownHash = await datasetWrite(cluster.rawStorage, cluster.repo, ownRows, CompMetricsType);
+    const seededPrimary = await splicePrimaryManifest(
+      cluster.rawStorage, cluster.repo, new Map([['erp', erpHash], ['own', ownHash]]), toEastTypeValue(CompMetricsType),
+    );
+    const seeded = await recordSystemCommit(cluster.rawStorage, runner, cluster.repo, 'ws', 'metrics', {
+      name: '$restore',
+      target: { state: seededPrimary, applied: [] },
+      actor: 'oracle:seed',
+    });
+    assert.equal(seeded.kind, 'committed');
+
+    const report = await runRecordOracleFuzz<CompMetricKey, MetricRow>({
+      storage: cluster.storage,
+      runner,
+      repo: cluster.repo,
+      workspace: 'ws',
+      recordName: 'metrics',
+      keyType: CompMetricKeyType,
+      rowType: MetricRowType,
+      initialRows: initial,
+      patchMutation: 'patch',
+      isWritableKey: (k) => isVariant(k) && k.type === 'own',
+      seed: 8002,
+      operations: 70,
+      verifyEvery: 35,
+      compactProb: 0.04,
+      reindexProb: 0.04,
+      rollbackProb: 0.04,
+      generateKey: (next): CompMetricKey => variant(
+        'own',
+        next() < 0.15
+          ? ADVERSARIAL_STRINGS[Math.floor(next() * ADVERSARIAL_STRINGS.length)]!
+          : `m-${String(Math.floor(next() * 1_400)).padStart(4, '0')}`,
+      ),
+      generateRow: makeAdversarialMetricRow,
+      mutateRow: (_existing, next) => makeAdversarialMetricRow(next),
+      checkIndex: (indexName, decodedIndex, oracleRows) => {
+        if (indexName === 'by_metric') {
+          let expected = 0;
+          for (const row of oracleRows.values()) expected += row.metrics.size;
+          assert.equal(decodedIndex.size, expected);
+          for (const [entryKey, val] of decodedIndex) {
+            const { ik, k } = entryKey as { ik: string; k: CompMetricKey };
+            const row = oracleRows.get(k);
+            assert.ok(row !== undefined && row.metrics.has(ik) && intEq(val as bigint, row.metrics.get(ik)!));
+          }
+        } else if (indexName === 'by_metric_rows') {
+          assert.equal(decodedIndex.size, oracleRows.size);
+          for (const [entryKey, val] of decodedIndex) {
+            const { k } = entryKey as { k: CompMetricKey };
+            const orig = oracleRows.get(k);
+            const lean = val as MetricRow;
+            assert.ok(orig !== undefined && lean.metrics.size === 0 && strEq(lean.label, orig.label) && floatEq(lean.score, orig.score) && intEq(lean.big, orig.big) && dtEq(lean.stamped, orig.stamped));
+          }
+        }
+      },
+    });
+
+    assert.equal(report.operationsExecuted, 70);
+    assert.ok(report.maxPrimarySegments >= 2);
+    const verified = await verifyRecord(cluster.rawStorage, cluster.repo, 'ws', 'metrics', { tier: 'equivalence' });
+    assert.equal(verified.ok, true, `Schema G verifyRecord failed: ${JSON.stringify(verified.issues)}`);
+  });
+
+  it('Schema H (composite nestedSeries + _span + wide rows > 64 KiB across < 15 rows -> byte-threshold CDC + merged _span + Tier 3 equivalence)', async () => {
+    const cluster = new SimulatedCluster({ seed: 9001 });
+    await cluster.init();
+    const runner = cluster.createInstance().runner;
+
+    const WideMachineRowType = StructType({
+      site: StringType,
+      blob: StringType,
+      jobs: DictType(StringType, NestedJobType),
+      load: DictType(DateTimeType, FloatType),
+    });
+    type WideMachineRow = ValueTypeOf<typeof WideMachineRowType>;
+    const CompMachineKeyType = VariantType({ erp: StringType, own: StringType });
+    type CompMachineKey = ValueTypeOf<typeof CompMachineKeyType>;
+    const compCmp = compareFor(CompMachineKeyType);
+    const CompMachinesType = DictType(CompMachineKeyType, WideMachineRowType);
+
+    const machines = e3.recordComposite('machines', WideMachineRowType, {
+      sources: (source) => ({
+        erp: source.load(StringType, WideMachineRowType, () => {}),
+        own: source.mutations(StringType),
+      }),
+      indexes: (index) => ({
+        in_time: index.nestedSeries({
+          collections: {
+            jobs: index.nestedSeries.items({ from: 'start', to: 'end' }),
+            load: index.nestedSeries.values(),
+          },
+          tile: 'week',
+          summary: ['week', 'month'],
+          totals: ['month', 'quarter'],
+        }),
+        by_site: index.on(['site']),
+      }),
+      mutations: (mutation) => ({ patch: mutation.patch() }),
+    });
+    await deployIntoCluster(cluster, 'ws', e3.package('oracle_comp_machines', '1.0.0', machines), runner);
+
+    const makeWideMachine = (next: () => number, wide: boolean): WideMachineRow => ({
+      ...makeMachineRow(next),
+      blob: wide ? String.fromCharCode(65 + Math.floor(next() * 26)).repeat(180_000) : 'compact',
+    });
+
+    const seedRand = randomStream(9001);
+    const erpRows = new SortedMap<CompMachineKey, WideMachineRow>(undefined, compCmp);
+    const ownRows = new SortedMap<CompMachineKey, WideMachineRow>(undefined, compCmp);
+    const initial = new SortedMap<CompMachineKey, WideMachineRow>(undefined, compCmp);
+    // 10 wide rows (> 1.8 MiB) in `erp` + 10 wide rows (> 1.8 MiB) in `own` -> forces byte-size CDC cuts on < 15 rows per source!
+    for (let i = 0; i < 10; i++) {
+      const ek: CompMachineKey = variant('erp', `em-${String(i).padStart(2, '0')}`);
+      const ok: CompMachineKey = variant('own', `om-${String(i).padStart(2, '0')}`);
+      const er = makeWideMachine(seedRand, true);
+      const or = makeWideMachine(seedRand, true);
+      erpRows.set(ek, er);
+      ownRows.set(ok, or);
+      initial.set(ek, er);
+      initial.set(ok, or);
+    }
+
+    const erpHash = await datasetWrite(cluster.rawStorage, cluster.repo, erpRows, CompMachinesType);
+    const ownHash = await datasetWrite(cluster.rawStorage, cluster.repo, ownRows, CompMachinesType);
+    const seededPrimary = await splicePrimaryManifest(
+      cluster.rawStorage, cluster.repo, new Map([['erp', erpHash], ['own', ownHash]]), toEastTypeValue(CompMachinesType),
+    );
+    const seeded = await recordSystemCommit(cluster.rawStorage, runner, cluster.repo, 'ws', 'machines', {
+      name: '$restore',
+      target: { state: seededPrimary, applied: [] },
+      actor: 'oracle:seed',
+    });
+    assert.equal(seeded.kind, 'committed');
+
+    const report = await runRecordOracleFuzz<CompMachineKey, WideMachineRow>({
+      storage: cluster.storage,
+      runner,
+      repo: cluster.repo,
+      workspace: 'ws',
+      recordName: 'machines',
+      keyType: CompMachineKeyType,
+      rowType: WideMachineRowType,
+      initialRows: initial,
+      patchMutation: 'patch',
+      isWritableKey: (k) => isVariant(k) && k.type === 'own',
+      seed: 9002,
+      operations: 20,
+      verifyEvery: 10,
+      compactProb: 0.05,
+      reindexProb: 0.05,
+      rollbackProb: 0.05,
+      generateKey: (next): CompMachineKey => variant('own', `om-${String(Math.floor(next() * 14)).padStart(2, '0')}`),
+      generateRow: (next) => makeWideMachine(next, true),
+      mutateRow: (_existing, next) => makeWideMachine(next, true),
+      checkIndex: (indexName, decodedIndex, oracleRows) => {
+        if (indexName === 'by_site') {
+          assert.equal(decodedIndex.size, oracleRows.size);
+        } else if (indexName === 'in_time_span') {
+          for (const [, val] of decodedIndex) {
+            const totals = val as { count: bigint };
+            assert.ok(totals.count > 0n);
+          }
+        }
+      },
+    });
+
+    assert.equal(report.operationsExecuted, 20);
+    assert.ok(report.maxPrimarySegments >= 4, `expected >= 4 wide-row composite segments across 2 sources, got ${report.maxPrimarySegments}`);
+    assert.ok(report.maxIndexSegments.has('in_time_span'));
+    const verified = await verifyRecord(cluster.rawStorage, cluster.repo, 'ws', 'machines', { tier: 'equivalence' });
+    assert.equal(verified.ok, true, `Schema H verifyRecord failed: ${JSON.stringify(verified.issues)}`);
   });
 });

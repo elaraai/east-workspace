@@ -31,10 +31,14 @@ describe('FunctionObjectType', () => {
   it('round-trips a function that reads nothing, datasets, and an index of a record beside the record', () => {
     const functions: FunctionObject[] = [
       base,
-      { ...base, inputs: [{ path: presses, index: none }], environment: some('b'.repeat(64)) },
+      { ...base, inputs: [{ path: presses, index: none, source: none }], environment: some('b'.repeat(64)) },
       {
         ...base,
-        inputs: [{ path: jobs, index: some('jobs_by_press') }, { path: jobs, index: none }],
+        inputs: [
+          { path: jobs, index: some('jobs_by_press'), source: some('own') },
+          { path: jobs, index: some('jobs_by_press'), source: none },
+          { path: jobs, index: none, source: none },
+        ],
         drafts: ['jobs'],
       },
     ];

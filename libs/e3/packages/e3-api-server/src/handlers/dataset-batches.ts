@@ -31,10 +31,11 @@ import {
 import { workspaceGetDatasetStatus, type DatasetSegments, type StorageBackend } from '@elaraai/e3-core/portable';
 import { sendJsonError } from '../errors.js';
 import {
-  PAGE_BYTE_BUDGET_DEFAULT, PAGE_MAX_LIMIT, cachedSegments, collectionOf, corruptRefusal, elementsOf, indexOf, keysOf as readKeysOf, openForRead,
-  openTarget, pageError, readDataset, reached, rowsByKey, searchTarget, type RowSpan,
+  PAGE_BYTE_BUDGET_DEFAULT, PAGE_MAX_LIMIT, VirtualCompositeIndex, cachedSegments, collectionOf, corruptRefusal, elementsOf, indexOf,
+  keysOf as readKeysOf, locateAllIn, openForRead, openIndexReader, openTarget, pageError, readDataset, reached, rowsByKey, searchTarget,
+  type IndexReader, type RowSpan,
 } from './dataset-reads.js';
-import { compileKeySearch, keySearchMemo, locateAll, type KeySearch, type KeySearchQuery, type Located } from './key-search.js';
+import { compileKeySearch, keySearchMemo, type KeySearch, type KeySearchQuery, type Located } from './key-search.js';
 import { comparators, decodedSegments, encoders, firstPassDeadline, parsers, readFence, rowUnder, segmentForKey } from './segments.js';
 
 /** Cached BEAST2 encoder for `datasetRowsType(K, V)` keyed by the Dict's EastTypeValue object. */
@@ -143,7 +144,7 @@ export async function findDatasetKeys(
 
     let located: Located[];
     try {
-      located = await locateAll(storage, repoPath, segments, searches.flatMap((search) => search.bounds), limits.deadline);
+      located = await locateAllIn(storage, repoPath, segments, searches.flatMap((search) => search.bounds), limits.deadline);
     } catch (err) {
       return corruptRefusal(err, 'dataset_not_canonical');
     }
@@ -382,7 +383,12 @@ async function rowsOfRuns(
     return pageError('bad_request',
       `index '${keysOf.index}' of '${refPath}' names keys of ${printType(fromEastTypeValue(recordKeyType))}, and this Dict's keys are ${printType(fromEastTypeValue(keyType))}`);
   }
-  const index = await cachedSegments(storage, repoPath, resolved.manifest);
+  let index: IndexReader;
+  try {
+    index = await openIndexReader(storage, repoPath, resolved);
+  } catch (err) {
+    return corruptRefusal(err, 'dataset_not_canonical');
+  }
   const refused = runsRefusal(keysOf.runs, index.elementCount);
   if (refused !== undefined) return pageError('bad_request', refused);
   const entries = keysOf.runs.reduce((sum, [, count]) => sum + count, 0);
@@ -564,14 +570,20 @@ export async function getDatasetRuns(
     const resolved = request.index === undefined ? undefined
       : await indexOf(storage, repoPath, workspace, treePath, dataset.hash, request.index, request.join === true);
     if (resolved instanceof Response) return resolved;
-    const [collection, primary] = resolved === undefined
-      ? [await openForRead(storage, repoPath, dataset.hash, dataset.size), null]
-      : request.join === true
-        ? await Promise.all([
-          cachedSegments(storage, repoPath, resolved.manifest),
-          cachedSegments(storage, repoPath, resolved.primary),
-        ])
-        : [await cachedSegments(storage, repoPath, resolved.manifest), null];
+    let collection: IndexReader | Response;
+    let primary: DatasetSegments | null;
+    try {
+      [collection, primary] = resolved === undefined
+        ? [await openForRead(storage, repoPath, dataset.hash, dataset.size), null]
+        : request.join === true
+          ? await Promise.all([
+            openIndexReader(storage, repoPath, resolved),
+            cachedSegments(storage, repoPath, resolved.primary),
+          ])
+          : [await openIndexReader(storage, repoPath, resolved), null];
+    } catch (err) {
+      return corruptRefusal(err, 'dataset_not_canonical');
+    }
     if (collection instanceof Response) return collection;
 
     const total = collection.elementCount;
@@ -599,8 +611,11 @@ export async function getDatasetRuns(
     let windowType: EastTypeValue;
     try {
       // A joined read's entries take half the time left, so the rows they name have the rest.
+      const readDeadline = primary === null ? limits.deadline : firstPassDeadline(limits.deadline);
       const elements = await elementsOf(storage, repoPath, collection, spans,
-        primary === null ? limits.deadline : firstPassDeadline(limits.deadline));
+        collection instanceof VirtualCompositeIndex
+          ? { deadline: readDeadline, byteBudget, partialOnDeadline: true }
+          : readDeadline);
       answered = elements.length;
       if (resolved === undefined) {
         windowValue = collectionOf(dataset.typeValue, elements);

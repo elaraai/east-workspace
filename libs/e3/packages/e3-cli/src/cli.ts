@@ -49,6 +49,7 @@ import { seedCommand } from './commands/seed.js';
 import { historyCommand } from './commands/history.js';
 import { compactCommand } from './commands/compact.js';
 import { reindexCommand } from './commands/reindex.js';
+import { verifyCommand } from './commands/verify.js';
 import { logsCommand, DEFAULT_TAIL_LINES } from './commands/logs.js';
 import { datasetStatusCommand } from './commands/dataset-status.js';
 import { findCommand } from './commands/find.js';
@@ -458,6 +459,22 @@ program
   .option(...JOBS)
   .option(...MEMORY)
   .action(reindexCommand);
+
+// ---------------------------------------------------------------------------
+// verify — 3-tier streaming integrity verification of a record
+// ---------------------------------------------------------------------------
+program
+  .command('verify')
+  .description('Verify a record\'s structural, segment, and index equivalence integrity in bounded memory')
+  .argument('<repo>', 'Repository path')
+  .argument('<record>', 'Record name')
+  .option('-w, --workspace <ws>', 'Workspace holding the record (required)')
+  .option('--structural', 'Tier 1 (default): 0 segment downloads — verify state envelope, manifests, splice, fences, and bounded commit chain')
+  .option('--segments', 'Tier 2: stream 1 segment at a time — verify SHA-256, headers, counts, fences, key order, source tags, and summary bounds')
+  .option('--equivalence', 'Tier 3: bounded streaming — verify index entries and summary merges against compiled buildIr over primary')
+  .option('--history-limit <n>', 'Maximum commits to walk in the audit chain (default: 1000)')
+  .option('--json', 'Print the verification report as JSON')
+  .action(verifyCommand);
 
 // ---------------------------------------------------------------------------
 // watch — source first, workspace second

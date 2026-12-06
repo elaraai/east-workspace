@@ -37,6 +37,7 @@ import {
 } from '@elaraai/east';
 import { randomStream, type PlatformFunction } from '@elaraai/east/internal';
 import {
+  COMPOSITE_RECORD_STATE_KIND,
   DataflowExecutionStateType,
   DataflowRunType,
   DatasetRefType,
@@ -1546,6 +1547,13 @@ export async function assertReferentialIntegrity(storage: StorageBackend, repo: 
         for (const [mutName, mutHash] of recObj.mutations) {
           await checkHashExists(mutHash, `record '${recName}' mutation '${mutName}'`);
         }
+        for (const [srcName, srcSpec] of recObj.sources) {
+          if (srcSpec.kind.type === 'load') {
+            await checkHashExists(srcSpec.kind.value.bodyIr, `record '${recName}' source '${srcName}' bodyIr`);
+            await checkHashExists(srcSpec.kind.value.primaryIr, `record '${recName}' source '${srcName}' primaryIr`);
+            await checkHashExists(srcSpec.kind.value.deltaIr, `record '${recName}' source '${srcName}' deltaIr`);
+          }
+        }
         for (const mig of recObj.migrations) {
           await checkHashExists(mig.migration, `record '${recName}' migration '${mig.name}'`);
         }
@@ -1565,9 +1573,24 @@ export async function assertReferentialIntegrity(storage: StorageBackend, repo: 
       const recState = await readRecordStateObject(raw, repo, ref.value.hash);
       if (recState !== null) {
         await verifyManifestTree(recState.primary, `workspace '${ws}' record '${path}' primary`);
-        for (const [idxName, entry] of recState.indexes) {
-          await checkHashExists(entry.index, `workspace '${ws}' record '${path}' index def '${idxName}'`);
-          await verifyManifestTree(entry.manifest, `workspace '${ws}' record '${path}' index '${idxName}'`);
+        if (recState.kind === COMPOSITE_RECORD_STATE_KIND) {
+          for (const [srcName, srcHash] of recState.sources) {
+            await verifyManifestTree(srcHash, `workspace '${ws}' record '${path}' source '${srcName}'`);
+          }
+          for (const [idxName, entry] of recState.indexes) {
+            await checkHashExists(entry.index, `workspace '${ws}' record '${path}' index def '${idxName}'`);
+            for (const [srcName, srcIdxHash] of entry.sources) {
+              await verifyManifestTree(srcIdxHash, `workspace '${ws}' record '${path}' index '${idxName}' source '${srcName}'`);
+            }
+            if (entry.merged.type === 'some') {
+              await verifyManifestTree(entry.merged.value, `workspace '${ws}' record '${path}' index '${idxName}' merged`);
+            }
+          }
+        } else {
+          for (const [idxName, entry] of recState.indexes) {
+            await checkHashExists(entry.index, `workspace '${ws}' record '${path}' index def '${idxName}'`);
+            await verifyManifestTree(entry.manifest, `workspace '${ws}' record '${path}' index '${idxName}'`);
+          }
         }
       } else {
         await verifyManifestTree(ref.value.hash, `workspace '${ws}' dataset '${path}'`);
@@ -1600,6 +1623,13 @@ export async function assertReferentialIntegrity(storage: StorageBackend, repo: 
           const recObj = decodeRecordObject(await raw.objects.read(repo, recHash));
           for (const [idxName, idxHash] of recObj.indexes) {
             await checkHashExists(idxHash, `workspace '${ws}' record '${recName}' index '${idxName}'`);
+          }
+          for (const [srcName, srcSpec] of recObj.sources) {
+            if (srcSpec.kind.type === 'load') {
+              await checkHashExists(srcSpec.kind.value.bodyIr, `workspace '${ws}' record '${recName}' source '${srcName}' bodyIr`);
+              await checkHashExists(srcSpec.kind.value.primaryIr, `workspace '${ws}' record '${recName}' source '${srcName}' primaryIr`);
+              await checkHashExists(srcSpec.kind.value.deltaIr, `workspace '${ws}' record '${recName}' source '${srcName}' deltaIr`);
+            }
           }
         }
       }

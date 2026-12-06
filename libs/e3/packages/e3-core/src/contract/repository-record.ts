@@ -31,6 +31,7 @@ import { packageImport } from '../package-files.js';
 import { recordHistory, recordSystemCommit } from '../records.js';
 import { REPOSITORY_UPGRADES, repositoryOpen, repositoryUpgradeStep } from '../repository-record.js';
 import { withRunningWork } from '../running-work.js';
+import { COMPOSITE_RECORDS_GATE } from '../upgrades/composite-records-gate.js';
 import { DATAFLOW_ALIGN_BARRIER, dataflowAlignBarrier } from '../upgrades/dataflow-align-barrier.js';
 import { DATAFLOW_EVENTS_APART, dataflowEventsApart } from '../upgrades/dataflow-events-apart.js';
 import { DATAFLOW_FORCE_TASKS, DataflowStateBeforeForceTasksType, DataflowStateWithForceTasksType, dataflowForceTasks } from '../upgrades/dataflow-force-tasks.js';
@@ -1309,6 +1310,17 @@ export function repositoryRecordTests(setup: BackendSetup): void {
       } finally {
         stop();
       }
+    });
+
+    it('records the composite-records gate on an earlier repository without rewriting existing records', async (t) => {
+      const { storage, repo } = await setup(t);
+      const record = await repositoryOpen(storage, repo);
+      const before = { release: '1.0.122', upgrades: record.upgrades.filter(({ name }) => name !== COMPOSITE_RECORDS_GATE) };
+      await storage.refs.repositoryWrite(repo, before);
+
+      const opened = await repositoryOpen(storage, repo);
+      assert.deepEqual(opened.upgrades, [...before.upgrades, { name: COMPOSITE_RECORDS_GATE, release: E3_RELEASE }]);
+      assert.deepEqual(await repositoryOpen(storage, repo), opened, 'opening again is a no-op');
     });
   });
 }

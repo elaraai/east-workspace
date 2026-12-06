@@ -17,11 +17,15 @@
  */
 
 import {
-  Beast2LimitError, variant, some, none, isVariant, ArrayType, BlobType, DateTimeType, NullType, PatchType, SortedMap, SortedSet, compareFor,
+  Beast2LimitError, variant, some, none, isVariant, ArrayType, BlobType, DateTimeType, NullType, PatchType, SortedMap, SortedSet, StringType, compareFor,
   decodeBeast2, encodeBeast2For, decodeBeast2For, fromEastTypeValue, isTypeValueStructurallyEqual, parseFor, printFor,
   printTypeValueSummary, readBeast2LogicalBytes, readBeast2Type, toEastTypeValue, type EastType, type EastTypeValue,
 } from '@elaraai/east';
 import {
+  COMPOSITE_RECORD_STATE_KIND,
+  COMPOSITE_SOURCE_NAME,
+  CompositeRecordStateType,
+  MAX_COMPOSITE_SOURCES,
   RECORD_ARGS_READ_BYTES,
   RECORD_ARG_TEXT_BYTES,
   RECORD_ARG_TEXT_CHARS,
@@ -40,6 +44,7 @@ import {
   indexWindowType,
   isCollectionRoot,
   mutationDeltaType,
+  type CompositeRecordIndexState,
   type DeltaTarget,
   type MutationObject,
   type PackageObject,
@@ -49,9 +54,15 @@ import {
   type RecordIndexObject,
   type RecordIndexPlan,
   type RecordSignature,
+  type RecordSourceObject,
   type Structure,
 } from '@elaraai/e3-types';
-import { DeltaConflictError, SummaryIntegrityError, applyDelta, applyDeltaEntries, type DeltaEntry } from './record-apply.js';
+import {
+  DeltaConflictError, ExternalSourceWriteError, SummaryIntegrityError,
+  applyCompositeDelta, applyCompositeDeltaEntries, applyCompositeSummaryMergedDelta, applyDelta, applyDeltaEntries,
+  type CompositeDeltaResult, type DeltaEntry,
+} from './record-apply.js';
+import { mergeSummaryManifests, splicePrimaryManifest, splitFlatManifestBySource } from './record-composite.js';
 import { readManifest, readRecordStateObject } from './dataset-open.js';
 import { storedDatasetValue } from './dataset-adopt.js';
 import { manifestCutElsewhere } from './store-collection.js';
@@ -226,6 +237,9 @@ const decodeBoundedCommit = decodeBeast2For(RecordCommitType, {
   limits: { maxTypeSectionBytes: 4096, maxEntries: 256, maxTotalEntries: 256, backReferences: false },
 });
 const encodeRecordState = encodeBeast2For(RecordStateType);
+const encodeCompositeRecordState = encodeBeast2For(CompositeRecordStateType);
+const compareString = compareFor(StringType);
+const LOAD_COMMIT_SLOT_RE = /^\$load\.[A-Za-z_][A-Za-z0-9_]*\.commit$/;
 const encodeArgsTuple = encodeBeast2For(ArrayType(BlobType));
 const decodeBoundedArgsTuple = decodeBeast2For(ArrayType(BlobType), {
   limits: { maxTypeSectionBytes: 4096, maxEntries: 256, maxTotalEntries: 256, backReferences: false },
@@ -680,39 +694,67 @@ export interface ResolvedRecord {
   /** The migration chain the deployed package declares, in order: each
    *  step's name and MigrationObject hash. */
   migrations: ReadonlyArray<{ name: string; migration: string }>;
+  /** Declared sources for a composite record (`name -> RecordSourceObject`);
+   *  empty for a plain single-source record. */
+  sources: Map<string, RecordSourceObject>;
 }
 
-/**
- * What a record's state names: the primary's manifest, and each index's
- * manifest with the index object it was built under.
- */
-export interface RecordStateRefs {
+/** A plain (single-source) record's state refs: primary manifest and per-index manifests. */
+export interface PlainRecordStateRefs {
+  /** Discriminant (`'plain'`, optional when constructing plain states for `writeRecordState`). */
+  readonly kind?: 'plain';
   /** CollectionManifest hash of the primary. */
   primary: string;
   /** Index name -> `{ manifest, index }`. */
   indexes: Map<string, { manifest: string; index: string }>;
 }
 
+/** A composite record's state refs: spliced primary, per-source primaries, and per-source indexes. */
+export interface CompositeRecordStateRefs {
+  /** Always `'composite'`. */
+  readonly kind: 'composite';
+  /** CollectionManifest hash of the zero-copy spliced primary. */
+  primary: string;
+  /** Source name -> per-source primary CollectionManifest hash. */
+  sources: Map<string, string>;
+  /** Index name -> `{ index, sources, merged }`. */
+  indexes: Map<string, CompositeRecordIndexState>;
+}
+
+/**
+ * What a record's state names: either a plain record's primary + indexes, or a
+ * composite record's spliced primary + per-source primaries + composite indexes.
+ */
+export type RecordStateRefs = PlainRecordStateRefs | CompositeRecordStateRefs;
+
 /**
  * Resolve a record's state object.
  *
  * @remarks
- * The door every reader of a record's `value.hash` goes through. A record with
- * no index keeps the plain manifest as its state, so this accepts both shapes:
- * a `$record` table naming the primary and every index, or the primary itself.
- * That is what makes indexes additive — a record that never declares one is
- * stored exactly as it was.
+ * The door every reader of a record's `value.hash` goes through. Handles all
+ * three on-disk shapes: a plain manifest (plain record with 0 indexes), a
+ * `$record` state (plain indexed record), and a `$composite_record` envelope
+ * (composite record, always stored even with 0 indexes).
  *
  * @param storage - Storage backend
  * @param repo - Repository identifier
  * @param hash - the state object's hash (a record ref's `value.hash`)
- * @returns the primary and the indexes the state names
+ * @returns the resolved plain or composite state refs
  */
 export async function readRecordState(storage: StorageBackend, repo: string, hash: string): Promise<RecordStateRefs> {
-  // The one place a state is told from the plain manifest a record with no index keeps.
-  // Clone `indexes` so callers cannot mutate cached `RecordState` entries.
   const state = await readRecordStateObject(storage, repo, hash);
-  return state === null ? { primary: hash, indexes: new Map() } : { primary: state.primary, indexes: new Map(state.indexes) };
+  if (state === null) return { kind: 'plain', primary: hash, indexes: new Map() };
+  if (state.kind === COMPOSITE_RECORD_STATE_KIND) {
+    return {
+      kind: 'composite',
+      primary: state.primary,
+      sources: new Map(state.sources),
+      indexes: new Map(
+        [...state.indexes].map(([name, entry]) => [name, { ...entry, sources: new Map(entry.sources) }]),
+      ),
+    };
+  }
+  return { kind: 'plain', primary: state.primary, indexes: new Map(state.indexes) };
 }
 
 /**
@@ -752,9 +794,17 @@ export async function writeRecordState(storage: StorageBackend, repo: string, st
   return bytes === null ? state.primary : storage.objects.write(repo, bytes);
 }
 
-/** The `$record` object a state with indexes is, or `null` for one with
- *  none, which names its primary manifest directly. */
+/** The `$record` / `$composite_record` envelope bytes for `state`, or `null`
+ *  for a plain record with zero indexes (which names its primary manifest directly). */
 function recordStateObject(state: RecordStateRefs): Uint8Array | null {
+  if (state.kind === 'composite') {
+    return encodeCompositeRecordState({
+      kind: COMPOSITE_RECORD_STATE_KIND,
+      primary: state.primary,
+      sources: state.sources,
+      indexes: state.indexes,
+    });
+  }
   if (state.indexes.size === 0) return null;
   return encodeRecordState({
     kind: RECORD_STATE_KIND,
@@ -955,6 +1005,7 @@ export async function recordOfPackage(
     mutations: new Map(recObj.mutations),
     indexes: new Map(recObj.indexes),
     migrations: recObj.migrations.map((step) => ({ ...step })),
+    sources: new Map(recObj.sources),
   };
 }
 
@@ -1018,7 +1069,7 @@ function programTask(mutObj: MutationObject, argCount: number): Uint8Array {
     kind: TASK_OBJECT_KIND,
     body: variant('east', { program: whole ? mutObj.bodyIr : mutObj.programIr }),
     runner: mutObj.runner,
-    inputs: Array.from({ length: 1 + argCount }, () => ({ path: [], index: none, partition: none })),
+    inputs: Array.from({ length: 1 + argCount }, () => ({ path: [], index: none, source: none, partition: none })),
     output: { path: [], kind: whole ? variant('value', null) : variant('dict', { merge: none }) },
     role: variant('data', null),
     environment: none,
@@ -1131,6 +1182,14 @@ export async function recordMutate(
     const resolved = await resolveRecord(storage, repo, ws, recordName);
     if (!resolved) return { kind: 'invalid', message: `record '${recordName}' not found` };
 
+    const isComposite = resolved.sources.size > 0;
+    const solutionSources = isComposite
+      ? new Set([...resolved.sources].filter(([, src]) => src.kind.type === 'mutations').map(([name]) => name))
+      : undefined;
+    if (isComposite && solutionSources!.size === 0) {
+      return { kind: 'invalid', message: `record '${recordName}' declares no solution sources writable by mutations` };
+    }
+
     // The record's ref is read beside the mutation's object, which the first
     // attempt does not wait on to read it (#1573): only for a mutation the
     // record declares, as a write it refuses by name reads nothing
@@ -1183,6 +1242,9 @@ export async function recordMutate(
           program.catch(() => { /* raised when the run takes it */ });
         }
         const state = await readRecordState(storage, repo, existing.ref.value.hash);
+        if (isComposite && state.kind !== 'composite') {
+          throw new Error(`composite record '${recordName}' stored state is not a '$composite_record' envelope — redeploy`);
+        }
         assertRecordIndexesMatch(recordName, resolved.indexes, state.indexes);
 
         // Clamp the program's time budget to what remains of the hard deadline,
@@ -1199,47 +1261,106 @@ export async function recordMutate(
         };
         const write = mutObj.programIr === ''
           ? await writeWholeState(storage, runner, repo, mutObj, state, args, run, program)
-          : await writeDelta(storage, runner, repo, mutObj, state, args, run, program, ownDelta);
+          : await writeDelta(storage, runner, repo, mutObj, state, args, run, program, ownDelta, solutionSources, resolved.type);
         if ('failure' in write) return write.failure;
         if ('conflictDetail' in write) return { kind: 'conflict', attempts: attempt, detail: write.conflictDetail };
 
-        const prevCommit = existing.ref.value.versions.get(resolved.selfKeypath);
-        const { stateHash: newStateHash, commitHash } = await storeCommit(storage, repo,
-          { primary: write.primary, indexes: write.indexes },
-          {
-            parent: prevCommit !== undefined ? some(prevCommit) : none,
-            mutation: mutationName,
-            actor: opts.actor,
-            at: new Date(),
-            delta: write.delta !== undefined ? some(write.delta) : none,
-          },
-          argsTuple);
+        let commitRefValue = existing.ref.value;
+        let commitRevision = existing.revision;
+        let commitState = write.state;
+        // Sparse `mutation.patch()` on a composite record never reads external rows:
+        // if an external source load landed mid-save (moving `latest.primary` while
+        // leaving every touched solution source identical), rebase in < 2 ms without
+        // re-running the mutation program.
+        let sparsePatchChecked: boolean | undefined;
+        for (;;) {
+          const prevCommit = commitRefValue.versions.get(resolved.selfKeypath);
+          const { stateHash: newStateHash, commitHash } = await storeCommit(storage, repo,
+            commitState,
+            {
+              parent: prevCommit !== undefined ? some(prevCommit) : none,
+              mutation: mutationName,
+              actor: opts.actor,
+              at: new Date(),
+              delta: write.delta !== undefined ? some(write.delta) : none,
+            },
+            argsTuple);
 
-        // Self-vector carries the head commit; the idempotency slots (when keyed)
-        // let the next retry short-circuit. Every mutation rewrites them — one
-        // with no key drops them — and the request they named joins those the
-        // record remembers before its last, the oldest of which it forgets, so
-        // the map stays bounded; any other reserved slot rides along untouched.
-        const versions = nextVersions(existing.ref.value.versions, resolved.selfKeypath, commitHash, {
-          [IDEM_SLOT]: opts.idempotencyKey,
-          [IDEM_COMMIT_SLOT]: opts.idempotencyKey !== undefined ? commitHash : undefined,
-        }, rememberedAfter(existing.ref.value.versions, resolved.selfKeypath, opts.idempotencyKey !== undefined));
+          // Self-vector carries the head commit; the idempotency slots (when keyed)
+          // let the next retry short-circuit. Every mutation rewrites them — one
+          // with no key drops them — and the request they named joins those the
+          // record remembers before its last, the oldest of which it forgets, so
+          // the map stays bounded; any other reserved slot rides along untouched.
+          const versions = nextVersions(commitRefValue.versions, resolved.selfKeypath, commitHash, {
+            [IDEM_SLOT]: opts.idempotencyKey,
+            [IDEM_COMMIT_SLOT]: opts.idempotencyKey !== undefined ? commitHash : undefined,
+          }, rememberedAfter(commitRefValue.versions, resolved.selfKeypath, opts.idempotencyKey !== undefined));
 
-        try {
-          await storage.datasets.writeIf(
-            repo, ws, resolved.refPath,
-            variant('value', { hash: newStateHash, versions }),
-            existing.revision,
-          );
-          await wakeWorkspace(storage, repo, ws);
-          return { kind: 'committed', commitHash, stateHash: newStateHash };
-        } catch (err) {
-          if (!(err instanceof DatasetRefConflictError)) throw err;
-          const budgetSpent = hardDeadline !== undefined && Date.now() >= hardDeadline;
-          if ((opts.maxAttempts !== undefined && attempt >= opts.maxAttempts) || Date.now() >= deadline || budgetSpent) {
-            return { kind: 'conflict', attempts: attempt };
+          try {
+            await storage.datasets.writeIf(
+              repo, ws, resolved.refPath,
+              variant('value', { hash: newStateHash, versions }),
+              commitRevision,
+            );
+            await wakeWorkspace(storage, repo, ws);
+            return { kind: 'committed', commitHash, stateHash: newStateHash };
+          } catch (err) {
+            if (!(err instanceof DatasetRefConflictError)) throw err;
+            if (opts.signal?.aborted) return { kind: 'failed', exitCode: -1, stderr: 'aborted' };
+            const budgetSpent = hardDeadline !== undefined && Date.now() >= hardDeadline;
+            if ((opts.maxAttempts !== undefined && attempt >= opts.maxAttempts) || Date.now() >= deadline || budgetSpent) {
+              return { kind: 'conflict', attempts: attempt };
+            }
+            // Attempt zero-rerun rebase ONLY for sparse `mutation.patch()` on a composite record
+            // when all touched solution sources are unchanged under the new head.
+            if (
+              mutObj.form.type === 'patch'
+              && write.state.kind === 'composite'
+              && write.baseState !== undefined
+              && write.delta !== undefined
+              && write.deltaResult !== undefined
+            ) {
+              sparsePatchChecked ??= isSparsePatchArg(resolved.type, args[0]);
+              if (sparsePatchChecked) {
+                const latest = await storage.datasets.readVersioned(repo, ws, resolved.refPath);
+                if (latest && latest.ref.type === 'value') {
+                  const latestKeyed = keyedCommit(latest.ref.value.versions, resolved.selfKeypath, opts.idempotencyKey);
+                  if (latestKeyed !== undefined) {
+                    await wakeWorkspace(storage, repo, ws);
+                    return { kind: 'committed', commitHash: latestKeyed, stateHash: latest.ref.value.hash };
+                  }
+                  const latestState = await readRecordState(storage, repo, latest.ref.value.hash);
+                  const rebased = latestState.kind === 'composite'
+                    ? await tryRebaseCompositePatch(
+                      storage, runner, repo, resolved, write.baseState, write.state, write.delta, write.deltaResult, latestState, run, hardDeadline,
+                    )
+                    : null;
+                  if (rebased !== null) {
+                    if ('failure' in rebased) return rebased.failure;
+                    if (opts.signal?.aborted) return { kind: 'failed', exitCode: -1, stderr: 'aborted' };
+                    if (Date.now() >= deadline || (hardDeadline !== undefined && Date.now() >= hardDeadline)) {
+                      return { kind: 'conflict', attempts: attempt };
+                    }
+                    await new Promise((resolve) => setTimeout(resolve, casBackoffMs(attempt)));
+                    if (opts.signal?.aborted) return { kind: 'failed', exitCode: -1, stderr: 'aborted' };
+                    if (Date.now() >= deadline || (hardDeadline !== undefined && Date.now() >= hardDeadline)) {
+                      return { kind: 'conflict', attempts: attempt };
+                    }
+                    attempt++;
+                    commitRefValue = latest.ref.value;
+                    commitRevision = latest.revision;
+                    commitState = rebased.state;
+                    continue;
+                  }
+                  if (hardDeadline !== undefined && Date.now() >= hardDeadline) {
+                    return { kind: 'conflict', attempts: attempt };
+                  }
+                }
+              }
+            }
+            await new Promise((resolve) => setTimeout(resolve, casBackoffMs(attempt)));
+            break;
           }
-          await new Promise((resolve) => setTimeout(resolve, casBackoffMs(attempt)));
         }
       }
     } finally {
@@ -1310,9 +1431,160 @@ interface UnitFailure {
   stderrCut?: boolean;
 }
 
-/** What a write produced: the targets it moved, or why it did not. */
+/** Checks whether a `mutation.patch()` argument is a sparse `'patch'` variant
+ *  arm (which never inspects external rows) rather than `'replace'`. */
+function isSparsePatchArg(recordType: EastTypeValue, arg: Uint8Array | undefined): boolean {
+  if (arg === undefined || arg.byteLength > PATCH_DELTA_MAX_BYTES) return false;
+  try {
+    const logical = readBeast2LogicalBytes(arg, { maxTypeSectionBytes: PATCH_DELTA_MAX_TYPE_SECTION_BYTES });
+    if (logical > PATCH_DELTA_MAX_BYTES) return false;
+    const decoded = decodeBeast2For(PatchType(recordType), {
+      limits: {
+        maxTypeSectionBytes: PATCH_DELTA_MAX_TYPE_SECTION_BYTES,
+        maxEntries: PATCH_DELTA_MAX_ENTRIES,
+        maxTotalEntries: PATCH_DELTA_MAX_ENTRIES,
+        backReferences: true,
+      },
+    })(arg);
+    return isVariant(decoded) && decoded.type === 'patch';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Attempts a zero-rerun CAS rebase for a sparse composite `mutation.patch()`
+ * when a concurrent external load moved `latest.primary` without touching any
+ * solution source modified by this patch.
+ *
+ * Returns `null` when any touched solution source or index declaration moved
+ * (requiring a normal CAS retry).
+ */
+async function tryRebaseCompositePatch(
+  storage: StorageBackend,
+  runner: TaskRunner,
+  repo: string,
+  resolved: ResolvedRecord,
+  baseState: CompositeRecordStateRefs,
+  computedState: CompositeRecordStateRefs,
+  deltaHash: string,
+  deltaResult: CompositeDeltaResult,
+  latestState: CompositeRecordStateRefs,
+  run: RunContext,
+  hardDeadline?: number,
+): Promise<{ readonly state: CompositeRecordStateRefs } | UnitFailure | null> {
+  // Index schemas must still match declared package.
+  if (latestState.indexes.size !== resolved.indexes.size) return null;
+  for (const [name, hash] of resolved.indexes) {
+    if (latestState.indexes.get(name)?.index !== hash) return null;
+  }
+  // Every touched solution source must still be at `baseState`'s manifest.
+  for (const src of deltaResult.sources.keys()) {
+    if (latestState.sources.get(src) !== baseState.sources.get(src)) return null;
+  }
+  for (const [idxName, idxDelta] of deltaResult.indexes) {
+    const baseIdx = baseState.indexes.get(idxName);
+    const latestIdx = latestState.indexes.get(idxName);
+    if (baseIdx === undefined || latestIdx === undefined) return null;
+    for (const src of idxDelta.sources.keys()) {
+      if (latestIdx.sources.get(src) !== baseIdx.sources.get(src)) return null;
+    }
+  }
+
+  // Re-splice primary over `latestState.sources` with our touched solution sources overlaid.
+  const rebasedSources = new Map(latestState.sources);
+  for (const [src, hash] of deltaResult.sources) rebasedSources.set(src, hash);
+  const rebasedPrimary = deltaResult.sources.size === 0
+    ? latestState.primary
+    : await splicePrimaryManifest(storage, repo, rebasedSources, resolved.type);
+
+  // Overlay per-source index manifests; for summary indexes whose `merged` moved
+  // concurrently (e.g. external load landed), apply our small net summary delta
+  // onto `latestState`'s `merged` (falling back to Stage 3 merge on overflow/underflow).
+  const rebasedIndexes = new Map<string, CompositeRecordIndexState>(
+    [...latestState.indexes].map(([name, entry]) => [name, { ...entry, sources: new Map(entry.sources) }]),
+  );
+  const movedSummaries = new Map<string, string>();
+  for (const [idxName, idxDelta] of deltaResult.indexes) {
+    const target = rebasedIndexes.get(idxName)!;
+    for (const [src, hash] of idxDelta.sources) target.sources.set(src, hash);
+    if (target.merged.type === 'some') {
+      const baseMerged = baseState.indexes.get(idxName)!.merged;
+      if (baseMerged.type === 'some' && baseMerged.value === target.merged.value) {
+        // Sibling sources did not touch this summary's merged manifest: reuse directly.
+        rebasedIndexes.set(idxName, { ...target, merged: computedState.indexes.get(idxName)!.merged });
+      } else {
+        movedSummaries.set(idxName, target.merged.value);
+      }
+    }
+  }
+
+  if (movedSummaries.size > 0) {
+    let rebasedMerged: Map<string, string> | null = null;
+    try {
+      rebasedMerged = await applyCompositeSummaryMergedDelta(storage, repo, movedSummaries, deltaHash);
+    } catch (err) {
+      if (!(err instanceof SummaryIntegrityError)) throw err;
+    }
+    if (rebasedMerged !== null) {
+      for (const [idxName, hash] of rebasedMerged) {
+        const entry = rebasedIndexes.get(idxName)!;
+        rebasedIndexes.set(idxName, { ...entry, merged: some(hash) });
+      }
+    } else {
+      for (const idxName of movedSummaries.keys()) {
+        const entry = rebasedIndexes.get(idxName)!;
+        const indexObj = decodeRecordIndexObject(await storage.objects.read(repo, entry.index));
+        let mergeSignal = run.signal;
+        let deadlineCtrl: AbortController | undefined;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const onOuterAbort = (): void => { deadlineCtrl?.abort(); };
+        if (hardDeadline !== undefined) {
+          const remaining = hardDeadline - Date.now();
+          if (remaining <= 0) return null;
+          deadlineCtrl = new AbortController();
+          if (run.signal?.aborted) return { failure: { kind: 'failed', exitCode: -1, stderr: 'aborted' } };
+          run.signal?.addEventListener('abort', onOuterAbort, { once: true });
+          timer = setTimeout(() => deadlineCtrl!.abort(), remaining);
+          mergeSignal = deadlineCtrl.signal;
+        }
+        try {
+          const merged = await mergeSummaryManifests(storage, runner, repo, indexObj, entry.sources, {
+            ...(mergeSignal !== undefined && { signal: mergeSignal }),
+            ...(run.verbose !== undefined && { verbose: run.verbose }),
+          });
+          if ('failure' in merged) {
+            // If aborted solely because `hardDeadline` expired, let `recordMutate` return `conflict`.
+            if (deadlineCtrl?.signal.aborted && !run.signal?.aborted) return null;
+            return { failure: merged.failure };
+          }
+          rebasedIndexes.set(idxName, { ...entry, merged: some(merged.merged) });
+        } finally {
+          if (timer !== undefined) clearTimeout(timer);
+          run.signal?.removeEventListener('abort', onOuterAbort);
+        }
+      }
+    }
+  }
+
+  return {
+    state: {
+      kind: 'composite',
+      primary: rebasedPrimary,
+      sources: rebasedSources,
+      indexes: rebasedIndexes,
+    },
+  };
+}
+
+/** What a write produced: the next state refs, or why it did not. */
 type MutationWrite =
-  | { primary: string; indexes: Map<string, { manifest: string; index: string }>; delta?: string }
+  | {
+    state: RecordStateRefs;
+    delta?: string;
+    baseState?: CompositeRecordStateRefs;
+    deltaResult?: CompositeDeltaResult;
+  }
   | UnitFailure
   /** A delta op disagreed with the state it landed on — the key is in the text. */
   | { conflictDetail: string };
@@ -1351,10 +1623,13 @@ async function writeWholeState(
   run: RunContext,
   program: Promise<string[]> | undefined,
 ): Promise<MutationWrite> {
+  if (state.kind === 'composite') {
+    return { failure: { kind: 'invalid', message: 'composite records do not support whole-state mutations' } };
+  }
   const [taskHash, ...argHashes] = await (program ?? storeProgram(storage, repo, mutObj, args));
   const ran = await runUnit(storage, runner, repo, taskHash!, [state.primary, ...argHashes], run);
   if ('failure' in ran) return ran;
-  return { primary: ran.output, indexes: state.indexes };
+  return { state: { kind: 'plain', primary: ran.output, indexes: state.indexes } };
 }
 
 /**
@@ -1367,7 +1642,7 @@ async function writeWholeState(
 function assertRecordIndexesMatch(
   recordName: string,
   declared: ReadonlyMap<string, string>,
-  held: ReadonlyMap<string, { manifest: string; index: string }>,
+  held: ReadonlyMap<string, { readonly index: string }>,
 ): void {
   for (const [name, indexHash] of declared) {
     const entry = held.get(name);
@@ -1393,24 +1668,6 @@ function assertRecordIndexesMatch(
 
 /**
  * The delta protocol: run the mutation's program, apply what it emits.
- *
- * @remarks
- * One run, whatever the form, and one apply that rewrites the touched segments
- * of the primary and of every index: applying a one-row edit to a
- * two-million-row record reads and writes a segment per target rather than
- * the record. A target the delta does not name keeps the manifest it had, so
- * an index no write touched is never rewritten. The run reads what it touches
- * too: the state is staged as its manifest with the segments linked, which
- * the program opens lazily, so an edit decodes the segments its keys live in
- * and nothing is copied through this process.
- *
- * The `patch` form on a record with no index skips the run outright: the
- * client already computed the change, and with no index function to evaluate
- * there is no user East to run. That is the interactive door — its cost is the
- * rows the edit touched, with no process anywhere.
- *
- * `program` is the run's task object and arguments, stored, when the caller
- * stored them already ({@link storeProgram}).
  */
 async function writeDelta(
   storage: StorageBackend,
@@ -1422,7 +1679,62 @@ async function writeDelta(
   run: RunContext,
   program: Promise<string[]> | undefined,
   ownDelta: boolean,
+  solutionSources?: ReadonlySet<string>,
+  declaredType?: EastTypeValue,
 ): Promise<MutationWrite> {
+  if (state.kind === 'composite') {
+    const allowed = solutionSources ?? new Set(state.sources.keys());
+    const patch = ownDelta && state.indexes.size === 0 && args[0] !== undefined && solutionSources !== undefined
+      ? await patchDelta(storage, repo, state.primary, args[0], solutionSources)
+      : null;
+    if (patch !== null && 'refused' in patch) {
+      return { failure: { kind: 'invalid', message: patch.refused } };
+    }
+    let deltaHash: string;
+    let deltaResult: CompositeDeltaResult;
+    try {
+      if (patch !== null) {
+        [deltaResult, deltaHash] = await bothSettled(
+          applyCompositeDeltaEntries(storage, repo, state, heldEntries(patch), allowed),
+          storeDelta(storage, repo, patch),
+        );
+      } else {
+        const [taskHash, ...argHashes] = await (program ?? storeProgram(storage, repo, mutObj, args));
+        const ran = await runUnit(storage, runner, repo, taskHash!, [state.primary, ...argHashes], run);
+        if ('failure' in ran) return ran;
+        deltaHash = ran.output;
+        deltaResult = await applyCompositeDelta(storage, repo, state, deltaHash, allowed);
+      }
+    } catch (err) {
+      if (err instanceof ExternalSourceWriteError) return { failure: { kind: 'invalid', message: err.message } };
+      if (err instanceof DeltaConflictError) return { conflictDetail: err.message };
+      if (err instanceof SummaryIntegrityError) return { failure: { kind: 'failed', exitCode: -1, stderr: err.message } };
+      throw err;
+    }
+
+    const nextSources = new Map(state.sources);
+    for (const [src, hash] of deltaResult.sources) nextSources.set(src, hash);
+    const nextPrimary = deltaResult.sources.size === 0
+      ? state.primary
+      : await splicePrimaryManifest(storage, repo, nextSources, declaredType);
+    const nextIndexes = new Map<string, CompositeRecordIndexState>(
+      [...state.indexes].map(([name, entry]) => [name, { ...entry, sources: new Map(entry.sources) }]),
+    );
+    for (const [idxName, idxDelta] of deltaResult.indexes) {
+      const target = nextIndexes.get(idxName)!;
+      for (const [src, hash] of idxDelta.sources) target.sources.set(src, hash);
+      if (idxDelta.merged !== undefined) {
+        nextIndexes.set(idxName, { ...target, merged: some(idxDelta.merged) });
+      }
+    }
+    return {
+      state: { kind: 'composite', primary: nextPrimary, sources: nextSources, indexes: nextIndexes },
+      delta: deltaHash,
+      baseState: state,
+      deltaResult,
+    };
+  }
+
   const targets = new Map<string, string>([['primary', state.primary]]);
   for (const [name, entry] of state.indexes) targets.set(name, entry.manifest);
 
@@ -1459,6 +1771,7 @@ async function writeDelta(
       written = await applyDelta(storage, repo, targets, deltaHash);
     }
   } catch (err) {
+    if (err instanceof ExternalSourceWriteError) return { failure: { kind: 'invalid', message: err.message } };
     if (err instanceof DeltaConflictError) return { conflictDetail: err.message };
     // A summary that disagrees with its record (#1039) is no stale write, so no
     // retry answers it: the write fails, saying which total and how to rebuild it.
@@ -1471,7 +1784,10 @@ async function writeDelta(
     if (name === 'primary') continue;
     indexes.set(name, { manifest, index: state.indexes.get(name)!.index });
   }
-  return { primary: written.get('primary') ?? state.primary, indexes, delta: deltaHash };
+  return {
+    state: { kind: 'plain', primary: written.get('primary') ?? state.primary, indexes },
+    delta: deltaHash,
+  };
 }
 
 /** A delta held in memory: its type and its entries, keyed as the delta
@@ -1528,6 +1844,7 @@ async function patchDelta(
   repo: string,
   primary: string,
   patchBytes: Uint8Array,
+  solutionSources?: ReadonlySet<string>,
 ): Promise<HeldDelta | { refused: string } | null> {
   if (patchBytes.byteLength > PATCH_DELTA_MAX_BYTES) {
     return { refused: `patch argument is ${patchBytes.byteLength} bytes, exceeding the ${PATCH_DELTA_MAX_BYTES} byte limit` };
@@ -1571,8 +1888,17 @@ async function patchDelta(
   const expansionRefusal = checkExpandedPatchBudget(patched);
   if (expansionRefusal !== null) return { refused: expansionRefusal };
 
+  if (solutionSources !== undefined) {
+    for (const [key] of patched) {
+      if (!isVariant(key)) return { refused: 'composite record patch key is not a Variant' };
+      if (!solutionSources.has(key.type)) {
+        return { refused: `cannot mutate external source '${key.type}'` };
+      }
+    }
+  }
+
   const deltaTargets: DeltaTarget[] = [{ name: 'primary', keyType, collectionType: primaryType }];
-  const deltaType = mutationDeltaType(deltaTargets);
+  const deltaType = mutationDeltaType(deltaTargets, solutionSources !== undefined ? { externalRefusal: true } : undefined);
   const entries = new SortedMap<unknown, unknown>(undefined, compareFor(toEastTypeValue(deltaType.key)));
   // One target's ops, in the order its keys take in the delta
   const ops = new SortedMap<unknown, unknown>(undefined, compareFor(toEastTypeValue(keyType)));
@@ -1688,11 +2014,17 @@ export async function recordHead(
 export async function recordDraftMutation(
   storage: StorageBackend,
   repo: string,
-  record: Pick<ResolvedRecord, 'mutations' | 'indexes'>,
+  record: Pick<ResolvedRecord, 'mutations' | 'indexes'> & { readonly sources?: ResolvedRecord['sources'] },
   recordName: string,
   mutationName: string,
   args: readonly Uint8Array[],
 ): Promise<{ mutation: string } | { invalid: string }> {
+  if (record.sources !== undefined && record.sources.size > 0) {
+    const hasWritable = [...record.sources.values()].some((src) => src.kind.type === 'mutations');
+    if (!hasWritable) {
+      return { invalid: `record '${recordName}' declares no solution sources writable by mutations` };
+    }
+  }
   const checked = await resolveMutation(storage, repo, record, recordName, mutationName, args.length);
   if ('invalid' in checked) return checked;
   for (const [i, arg] of args.entries()) {
@@ -1726,6 +2058,9 @@ export async function recordDraftMutation(
 export type RecordDraftLaid =
   /** The state the draft leaves: the record's primary and every index. */
   | { kind: 'laid'; state: RecordStateRefs }
+  /** The draft is invalid against the record (for example, attempting to mutate
+   *  an external source of a composite record). */
+  | { kind: 'invalid'; message: string }
   /** The mutation's program failed. `stderrTruncated` says whether `stderr`
    *  is the tail of a longer log, cut at the run's log limit. */
   | { kind: 'failed'; exitCode: number; stderr: string; stderrTruncated: boolean }
@@ -1793,6 +2128,12 @@ export async function recordLayDraft(
     verbose?: boolean;
     /** Declared index table of the record, when known, to verify `state.indexes` matches before applying. */
     declaredIndexes?: ReadonlyMap<string, string>;
+    /** Declared solution source names for a composite record, when known. When
+     *  omitted on a composite record, the 0-index `ownDelta` shortcut is skipped
+     *  so the compiled mutation program always enforces external-source refusal. */
+    solutionSources?: ReadonlySet<string>;
+    /** Declared record type, when known, checked by composite primary splicing. */
+    declaredType?: EastTypeValue;
   },
 ): Promise<RecordDraftLaid> {
   if (run.signal?.aborted) return { kind: 'aborted' };
@@ -1806,10 +2147,12 @@ export async function recordLayDraft(
     ...(run.signal !== undefined && { signal: run.signal }),
     ...(run.verbose !== undefined && { verbose: run.verbose }),
   };
-  const ownDelta = mutObj.form.type === 'patch' && (run.declaredIndexes !== undefined ? run.declaredIndexes.size === 0 : state.indexes.size === 0);
+  const ownDelta = mutObj.form.type === 'patch'
+    && (run.declaredIndexes !== undefined ? run.declaredIndexes.size === 0 : state.indexes.size === 0)
+    && (state.kind !== 'composite' || run.solutionSources !== undefined);
   const write = mutObj.programIr === ''
     ? await writeWholeState(storage, runner, repo, mutObj, state, args, context, undefined)
-    : await writeDelta(storage, runner, repo, mutObj, state, args, context, undefined, ownDelta);
+    : await writeDelta(storage, runner, repo, mutObj, state, args, context, undefined, ownDelta, run.solutionSources, run.declaredType);
   if ('failure' in write) {
     // A run its caller stopped is no failure of the mutation's
     if (run.signal?.aborted) return { kind: 'aborted' };
@@ -1817,12 +2160,12 @@ export async function recordLayDraft(
     const stderrTruncated = write.stderrCut === true;
     if (failure.kind === 'timed_out') return { kind: 'timed_out', stderr: failure.stderr, stderrTruncated };
     if (failure.kind === 'failed') return { kind: 'failed', exitCode: failure.exitCode, stderr: failure.stderr, stderrTruncated };
-    if (failure.kind === 'invalid') return { kind: 'failed', exitCode: -1, stderr: failure.message, stderrTruncated: false };
+    if (failure.kind === 'invalid') return { kind: 'invalid', message: failure.message };
     // A write's run fails, is refused, or runs out of time, and ends no other way
     throw new Error(`a draft's write ended ${failure.kind}, which no write's run does`);
   }
   if ('conflictDetail' in write) return { kind: 'conflict', detail: write.conflictDetail };
-  return { kind: 'laid', state: { primary: write.primary, indexes: write.indexes } };
+  return { kind: 'laid', state: write.state };
 }
 
 /**
@@ -1866,7 +2209,7 @@ async function buildRecordIndexes(
       kind: TASK_OBJECT_KIND,
       body: variant('east', { program: indexObj.buildIr }),
       runner: indexObj.runner,
-      inputs: [{ path: [], index: none, partition: some(variant('cut', { by: [] })) }],
+      inputs: [{ path: [], index: none, source: none, partition: some(variant('cut', { by: [] })) }],
       // A summary's pieces hold the same keys, and its merge sums them (#1039).
       output: { path: [], kind: variant('dict', { merge: indexObj.form.type === 'summary' ? some(indexObj.form.value.mergeIr) : none }) },
       role: variant('data', null),
@@ -1888,6 +2231,90 @@ async function buildRecordIndexes(
     built.set(name, { manifest: result.outputHash, index: indexHash });
   }
   return { built };
+}
+
+/**
+ * Builds composite secondary indexes per source over `sources` in parallel,
+ * classifying each index strictly by `indexObj.form.type === 'summary'`:
+ * - Entry indexes (9 kinds): per-source `sources[s]` manifests, `merged: none`.
+ * - Summary indexes (3 kinds: `summary`, `totals`, `_span`): per-source
+ *   `sources[s]` manifests plus Stage 3 materialized `merged: some(hash)`.
+ */
+async function buildCompositeRecordIndexes(
+  storage: StorageBackend,
+  runner: TaskRunner,
+  repo: string,
+  indexes: ReadonlyMap<string, string>,
+  sources: ReadonlyMap<string, string>,
+  opts: { signal?: AbortSignal; verbose?: boolean; onBuild?: (index: string, build: number, builds: number) => void },
+): Promise<{ built: Map<string, CompositeRecordIndexState> } | { failure: MutationOutcome }> {
+  const built = new Map<string, CompositeRecordIndexState>();
+  const sourceNames = [...sources.keys()].sort(compareString);
+  for (const [name, indexHash] of indexes) {
+    opts.onBuild?.(name, built.size + 1, indexes.size);
+    const indexObj: RecordIndexObject = decodeRecordIndexObject(await storage.objects.read(repo, indexHash));
+    const summary = indexObj.form.type === 'summary';
+    const taskHash = await storage.objects.write(repo, encodeTaskObject({
+      kind: TASK_OBJECT_KIND,
+      body: variant('east', { program: indexObj.buildIr }),
+      runner: indexObj.runner,
+      inputs: [{ path: [], index: none, source: none, partition: some(variant('cut', { by: [] })) }],
+      output: { path: [], kind: variant('dict', { merge: summary ? some(indexObj.form.value.mergeIr) : none }) },
+      role: variant('data', null),
+      environment: none,
+    }));
+
+    const sourceManifests = new Map<string, string>();
+    let firstFailure: MutationOutcome | undefined;
+    await eachAtMost(sourceNames, OBJECT_CONCURRENCY, async (srcName) => {
+      if (firstFailure !== undefined) return;
+      const result = await runner.execute(storage, taskHash, [sources.get(srcName)!], {
+        ...(opts.signal !== undefined && { signal: opts.signal }),
+        ...(opts.verbose !== undefined && { verbose: opts.verbose }),
+        anyRuntime: true,
+      });
+      if (result.cancelled) {
+        firstFailure ??= { kind: 'failed', exitCode: -1, stderr: 'aborted' };
+        return;
+      }
+      if (result.state === 'failed') {
+        firstFailure ??= {
+          kind: 'failed',
+          exitCode: result.exitCode ?? -1,
+          stderr: `building index '${name}' for source '${srcName}': ${result.error ?? `exit code ${result.exitCode}`}`,
+        };
+        return;
+      }
+      if (result.state !== 'success' || result.outputHash === undefined) {
+        firstFailure ??= {
+          kind: 'invalid',
+          message: `building index '${name}' for source '${srcName}': ${result.error ?? 'the build wrote no output'}`,
+        };
+        return;
+      }
+      sourceManifests.set(srcName, result.outputHash);
+    });
+    if (firstFailure !== undefined) return { failure: firstFailure };
+
+    let merged: CompositeRecordIndexState['merged'] = none;
+    if (summary) {
+      const mergedOutcome = await mergeSummaryManifests(storage, runner, repo, indexObj, sourceManifests, {
+        ...(opts.signal !== undefined && { signal: opts.signal }),
+        ...(opts.verbose !== undefined && { verbose: opts.verbose }),
+      });
+      if ('failure' in mergedOutcome) return { failure: mergedOutcome.failure };
+      merged = some(mergedOutcome.merged);
+    }
+    built.set(name, { index: indexHash, sources: sourceManifests, merged });
+  }
+  return { built };
+}
+
+/** Whether two source name maps carry the exact same set of source keys. */
+function sameSourceKeys(a: ReadonlyMap<string, unknown>, b: ReadonlyMap<string, unknown>): boolean {
+  if (a.size !== b.size) return false;
+  for (const key of a.keys()) if (!b.has(key)) return false;
+  return true;
 }
 
 /**
@@ -1977,18 +2404,29 @@ export async function recordReindex(
       const existing = await storage.datasets.readVersioned(repo, ws, resolved.refPath);
       if (!existing || existing.ref.type !== 'value') return noStateYet(recordName);
       const state = await readRecordState(storage, repo, existing.ref.value.hash);
-      const outcome = await buildRecordIndexes(storage, runner, repo, wanted, state.primary, {
-        ...(opts.signal !== undefined && { signal: opts.signal }),
-        ...(opts.verbose !== undefined && { verbose: opts.verbose }),
-      });
-      if ('failure' in outcome) return outcome.failure;
-
-      // Rebuilding one index leaves the others where they are; rebuilding all
-      // of them replaces the table, so an index the package has dropped goes
-      // with it.
-      const indexes = opts.index === undefined ? outcome.built : new Map([...state.indexes, ...outcome.built]);
+      let nextState: RecordStateRefs;
+      if (state.kind === 'composite') {
+        const outcome = await buildCompositeRecordIndexes(storage, runner, repo, wanted, state.sources, {
+          ...(opts.signal !== undefined && { signal: opts.signal }),
+          ...(opts.verbose !== undefined && { verbose: opts.verbose }),
+        });
+        if ('failure' in outcome) return outcome.failure;
+        const indexes = opts.index === undefined ? outcome.built : new Map([...state.indexes, ...outcome.built]);
+        nextState = { kind: 'composite', primary: state.primary, sources: state.sources, indexes };
+      } else {
+        const outcome = await buildRecordIndexes(storage, runner, repo, wanted, state.primary, {
+          ...(opts.signal !== undefined && { signal: opts.signal }),
+          ...(opts.verbose !== undefined && { verbose: opts.verbose }),
+        });
+        if ('failure' in outcome) return outcome.failure;
+        // Rebuilding one index leaves the others where they are; rebuilding all
+        // of them replaces the table, so an index the package has dropped goes
+        // with it.
+        const indexes = opts.index === undefined ? outcome.built : new Map([...state.indexes, ...outcome.built]);
+        nextState = { kind: 'plain', primary: state.primary, indexes };
+      }
       const prevCommit = existing.ref.value.versions.get(resolved.selfKeypath);
-      const { stateHash, commitHash } = await storeCommit(storage, repo, { primary: state.primary, indexes }, {
+      const { stateHash, commitHash } = await storeCommit(storage, repo, nextState, {
         parent: prevCommit !== undefined ? some(prevCommit) : none,
         mutation: opts.index === undefined ? '$reindex' : `$reindex:${opts.index}`,
         actor: opts.actor,
@@ -2025,58 +2463,34 @@ export async function recordReindex(
  * What a deploy built for one record's indexes before it wrote anything, for
  * {@link commitDeployIndexes} to commit once the new refs are in place.
  */
-export interface DeployIndexBuild {
-  /** The record's dataset ref path. */
-  path: string;
-  /** The state the indexes were built over: the one the deploy writes. */
-  state: string;
-  /** CollectionManifest hash of the record's primary. */
-  primary: string;
-  /** Index name -> the manifest it is held in and the index object it was
-   *  built under: the table the record's new state names. */
-  indexes: Map<string, { manifest: string; index: string }>;
-}
+export type DeployIndexBuild =
+  | {
+    /** The record's dataset ref path. */
+    path: string;
+    /** The state the indexes were built over: the one the deploy writes. */
+    state: string;
+    /** CollectionManifest hash of the record's primary. */
+    primary: string;
+    /** Index name -> the manifest it is held in and the index object it was
+     *  built under: the table the record's new state names. */
+    indexes: Map<string, { manifest: string; index: string }>;
+  }
+  | {
+    /** The record's dataset ref path. */
+    path: string;
+    /** The state the indexes were built over: the one the deploy writes. */
+    state: string;
+    /** Composite record state refs to commit (`$composite_record`). */
+    composite: CompositeRecordStateRefs;
+  };
 
 /**
  * Build the indexes a deploy owes, before it writes anything.
- *
- * @remarks
- * For each record, an index the package declares whose object hash is not the
- * one the state names is BUILT (a freshly minted record names none, so all of
- * them are); one the state names and the package does not is DROPPED; one
- * that matches is KEPT and nothing runs. A record whose indexes all match is
- * left out, so a redeploy that changes no declaration costs nothing and
- * appends no commit.
- *
- * A build runs user East, which makes it the step of a deploy likeliest to
- * fail, so it runs before the deploy replaces a single ref: a deploy that
- * fails leaves the workspace as it found it. What a build writes is named by
- * nothing until {@link commitDeployIndexes} commits it, so the caller holds
- * the tasks lock ({@link withRunningWork}) across both.
- *
- * No `--schema`-style policy governs this: an index is derived, and building
- * one changes no state the audit chain protects.
- *
- * @param storage - Storage backend
- * @param repo - Repository identifier
- * @param pkg - the package being deployed
- * @param stateOf - the state hash a record will hold once the deploy has
- *   written its refs, by the record's ref path; `null` for a state the deploy
- *   has not stored yet — the one a plan's migrations would leave, which a plan
- *   does not run — which names no index; `undefined` when it holds none
- * @param runner - Task runner for the build programs
- * @param onPlan - told what the deploy decided for each index
- * @param planOnly - decide and tell, and build nothing: a deploy's `--plan`
- * @param onBuild - told of each build as it starts: the record's ref path, the
- *   index, and its place among the builds the record owes, from 1
- * @returns one build per record whose indexes change; none when `planOnly`
- * @throws {Error} When a build is owed and no runner was given, or a build
- *   program fails.
  */
 export async function buildDeployIndexes(
   storage: StorageBackend,
   repo: string,
-  pkg: { records: Map<string, string> },
+  pkg: { records: Map<string, string>; data?: { structure: Structure } },
   stateOf: (path: string) => string | null | undefined,
   runner?: TaskRunner,
   onPlan?: (plan: RecordIndexPlan) => void,
@@ -2086,17 +2500,34 @@ export async function buildDeployIndexes(
   const builds: DeployIndexBuild[] = [];
   for (const recHash of pkg.records.values()) {
     const recObj = decodeRecordObject(await storage.objects.read(repo, recHash));
+    if (recObj.sources.size > MAX_COMPOSITE_SOURCES) {
+      throw new Error(`record '${recObj.path}' declares ${recObj.sources.size} sources, exceeding the limit of ${MAX_COMPOSITE_SOURCES}`);
+    }
+    for (const srcName of recObj.sources.keys()) {
+      if (!COMPOSITE_SOURCE_NAME.test(srcName)) {
+        throw new Error(`record '${recObj.path}' declares invalid composite source name '${srcName}'`);
+      }
+    }
     const stateHash = stateOf(recObj.path);
     if (stateHash === undefined) continue;
+    const isComposite = recObj.sources.size > 0;
     // A state not stored yet — the one a plan's migrations would leave — names
     // no index: every index the package declares is built over it, as the
     // deploy will build them, and none is dropped
     const state = stateHash === null ? null : await readRecordState(storage, repo, stateHash);
-    const held = state?.indexes ?? new Map<string, { manifest: string; index: string }>();
+    const held: ReadonlyMap<string, { readonly index: string }> = state?.indexes ?? new Map();
+    const compositeSourcesAligned = !isComposite
+      || (state !== null && state.kind === 'composite' && sameSourceKeys(state.sources, recObj.sources));
+    const stateKindOk = state === null || (isComposite ? state.kind === 'composite' : state.kind === 'plain');
 
     const build = new Map<string, string>();
     for (const [name, indexHash] of recObj.indexes) {
-      if (held.get(name)?.index !== indexHash) build.set(name, indexHash);
+      const heldEntry = held.get(name);
+      const indexSourcesOk = !isComposite || state === null || state.kind !== 'composite'
+        || (state.indexes.get(name) !== undefined && sameSourceKeys(state.indexes.get(name)!.sources, recObj.sources));
+      if (heldEntry?.index !== indexHash || !stateKindOk || !compositeSourcesAligned || !indexSourcesOk) {
+        build.set(name, indexHash);
+      }
     }
     const dropped = [...held.keys()].filter((name) => !recObj.indexes.has(name));
     if (onPlan !== undefined) {
@@ -2105,7 +2536,9 @@ export async function buildDeployIndexes(
       }
       for (const name of dropped) onPlan({ record: recObj.path, index: name, action: variant('drop', null) });
     }
-    if (planOnly || (build.size === 0 && dropped.length === 0)) continue;
+    const needsCompositeRewrap = isComposite && state !== null && !compositeSourcesAligned;
+    const needsPlainUnwrap = !isComposite && state !== null && state.kind === 'composite';
+    if (planOnly || (build.size === 0 && dropped.length === 0 && !needsCompositeRewrap && !needsPlainUnwrap)) continue;
 
     if (stateHash === null || state === null) {
       throw new Error(`deploying record '${recObj.path}' must build ${[...build.keys()].join(', ')} over a state the deploy has not stored`);
@@ -2116,23 +2549,69 @@ export async function buildDeployIndexes(
         `but this deploy was given no task runner — an index read would answer from nothing.`,
       );
     }
-    const outcome = build.size === 0
-      ? { built: new Map<string, { manifest: string; index: string }>() }
-      : await buildRecordIndexes(storage, runner!, repo, build, state.primary, {
-        ...(onBuild !== undefined && { onBuild: (index: string, n: number, of: number) => onBuild(recObj.path, { index, build: n, builds: of }) }),
-      });
-    if ('failure' in outcome) {
-      const failure = outcome.failure;
-      const detail = failure.kind === 'failed' ? failure.stderr : failure.kind === 'invalid' ? failure.message : failure.kind;
-      throw new Error(`building the indexes of record '${recObj.path}' failed: ${detail}`);
-    }
 
-    // Kept indexes carry over; dropped ones simply are not in the package.
-    const indexes = new Map<string, { manifest: string; index: string }>();
-    for (const name of recObj.indexes.keys()) {
-      indexes.set(name, outcome.built.get(name) ?? state.indexes.get(name)!);
+    if (isComposite) {
+      let sources: Map<string, string>;
+      let primary: string;
+      if (state.kind === 'composite' && sameSourceKeys(state.sources, recObj.sources)) {
+        sources = new Map(state.sources);
+        primary = state.primary;
+      } else {
+        const primaryType = pkg.data !== undefined
+          ? recordLeafType(pkg.data.structure, recObj.path)
+          : (await readManifest(storage, repo, state.primary))?.type;
+        if (primaryType === undefined) {
+          throw new Error(`deploying composite record '${recObj.path}' could not determine its primary type`);
+        }
+        sources = await splitFlatManifestBySource(storage, repo, primaryType, state.primary, [...recObj.sources.keys()]);
+        primary = await splicePrimaryManifest(storage, repo, sources, primaryType);
+      }
+      const outcome = build.size === 0
+        ? { built: new Map<string, CompositeRecordIndexState>() }
+        : await buildCompositeRecordIndexes(storage, runner!, repo, build, sources, {
+          ...(onBuild !== undefined && { onBuild: (index: string, n: number, of: number) => onBuild(recObj.path, { index, build: n, builds: of }) }),
+        });
+      if ('failure' in outcome) {
+        const failure = outcome.failure;
+        const detail = failure.kind === 'failed' ? failure.stderr : failure.kind === 'invalid' ? failure.message : failure.kind;
+        throw new Error(`building the indexes of record '${recObj.path}' failed: ${detail}`);
+      }
+      const indexes = new Map<string, CompositeRecordIndexState>();
+      for (const name of recObj.indexes.keys()) {
+        const next = outcome.built.get(name) ?? (state.kind === 'composite' ? state.indexes.get(name)! : undefined);
+        if (next === undefined) {
+          throw new Error(`deploying composite record '${recObj.path}' is missing built index '${name}'`);
+        }
+        indexes.set(name, next);
+      }
+      builds.push({
+        path: recObj.path,
+        state: stateHash,
+        composite: { kind: 'composite', primary, sources, indexes },
+      });
+    } else {
+      const outcome = build.size === 0
+        ? { built: new Map<string, { manifest: string; index: string }>() }
+        : await buildRecordIndexes(storage, runner!, repo, build, state.primary, {
+          ...(onBuild !== undefined && { onBuild: (index: string, n: number, of: number) => onBuild(recObj.path, { index, build: n, builds: of }) }),
+        });
+      if ('failure' in outcome) {
+        const failure = outcome.failure;
+        const detail = failure.kind === 'failed' ? failure.stderr : failure.kind === 'invalid' ? failure.message : failure.kind;
+        throw new Error(`building the indexes of record '${recObj.path}' failed: ${detail}`);
+      }
+
+      // Kept indexes carry over; dropped ones simply are not in the package.
+      const indexes = new Map<string, { manifest: string; index: string }>();
+      for (const name of recObj.indexes.keys()) {
+        const next = outcome.built.get(name) ?? (state.kind === 'plain' ? state.indexes.get(name)! : undefined);
+        if (next === undefined) {
+          throw new Error(`deploying plain record '${recObj.path}' is missing built index '${name}'`);
+        }
+        indexes.set(name, next);
+      }
+      builds.push({ path: recObj.path, state: stateHash, primary: state.primary, indexes });
     }
-    builds.push({ path: recObj.path, state: stateHash, primary: state.primary, indexes });
   }
   return builds;
 }
@@ -2140,18 +2619,6 @@ export async function buildDeployIndexes(
 /**
  * Commit a deploy's index builds: one `$reindex` commit per record, on the ref
  * the deploy has just written.
- *
- * @remarks
- * The commit is what names the objects a build wrote, so the caller still
- * holds the tasks lock the builds ran under. Deploy holds the workspace lock
- * exclusively, so every ref write here is uncontended.
- *
- * @param storage - Storage backend
- * @param repo - Repository identifier
- * @param ws - Workspace name
- * @param builds - what {@link buildDeployIndexes} built
- * @throws {Error} When a record does not hold the state its indexes were
- *   built over — the deploy wrote a ref the builds did not expect.
  */
 export async function commitDeployIndexes(
   storage: StorageBackend,
@@ -2160,14 +2627,18 @@ export async function commitDeployIndexes(
   builds: readonly DeployIndexBuild[],
 ): Promise<void> {
   const at = new Date();
-  for (const { path, state, primary, indexes } of builds) {
+  for (const build of builds) {
+    const { path, state } = build;
     const existing = await storage.datasets.read(repo, ws, path);
     if (!existing || existing.type !== 'value' || existing.value.hash !== state) {
       throw new Error(`record '${path}' does not hold the state its indexes were built over (${state})`);
     }
     const selfKeypath = refPathToKeypath(path);
     const prevCommit = existing.value.versions.get(selfKeypath);
-    const { stateHash, commitHash } = await storeCommit(storage, repo, { primary, indexes }, {
+    const stateRefs: RecordStateRefs = 'composite' in build
+      ? build.composite
+      : { kind: 'plain', primary: build.primary, indexes: build.indexes };
+    const { stateHash, commitHash } = await storeCommit(storage, repo, stateRefs, {
       parent: prevCommit !== undefined ? some(prevCommit) : none,
       mutation: '$reindex',
       actor: 'system:deploy',
@@ -2302,9 +2773,7 @@ export async function commitDeployRecords(
         const head = await system(undefined, commit.state, '$reset');
         await storage.datasets.write(repo, ws, commit.path, variant('value', {
           hash: commit.state,
-          versions: nextVersions(commit.prior.versions, selfKeypath, head, {
-            [IDEM_SLOT]: undefined,
-            [IDEM_COMMIT_SLOT]: undefined,
+          versions: nextVersions(undefined, selfKeypath, head, {
             [SCHEMA_SLOT]: schema,
             [MIGRATIONS_SLOT]: migrationsSlot(commit.applied.map((name) => [name, { at, commit: head }] as const)),
           }, []),
@@ -2319,13 +2788,8 @@ export async function commitDeployRecords(
   }
 }
 
-/**
- * What a read through a record's index needs: the collection to page, and the
- * types to decode and answer in.
- */
-export interface ResolvedRecordIndex {
-  /** CollectionManifest hash of the index collection. */
-  manifest: string;
+/** Common type and primary metadata carried by every resolved record index. */
+export interface ResolvedRecordIndexBase {
   /** The index collection's type, `Dict<{ik, k}, P>` — what a page of it
    *  decodes as. */
   collectionType: EastTypeValue;
@@ -2339,6 +2803,25 @@ export interface ResolvedRecordIndex {
    *  no row to join — a joined read of it is refused. */
   summary: boolean;
 }
+
+/**
+ * What a read through a record's index needs: either a single manifest (plain
+ * record index or composite summary `merged`) or per-source manifests (composite
+ * entry index, virtually merged on read).
+ */
+export type ResolvedRecordIndex =
+  | (ResolvedRecordIndexBase & {
+    readonly kind: 'single';
+    /** CollectionManifest hash of the index collection. */
+    manifest: string;
+  })
+  | (ResolvedRecordIndexBase & {
+    readonly kind: 'composite';
+    /** Per-source `Dict<{ik, k}, P>` CollectionManifest hashes keyed by source name. */
+    sources: ReadonlyMap<string, string>;
+    /** Per-source primary `Dict<K, V>` CollectionManifest hashes keyed by source name. */
+    primarySources: ReadonlyMap<string, string>;
+  });
 
 /** Bounded LRU memo of resolved record indexes, keyed by backend, repo, state
  *  hash, and index name. Content-addressed states are immutable, so entries
@@ -2438,15 +2921,30 @@ export async function resolveRecordIndex(
     // (#1039): it names no row a read could join.
     const summary = indexObj.form.type === 'summary';
     const k = summary ? NullType : primaryType.key;
-
-    const resolved: ResolvedRecordIndex = {
-      manifest: entry.manifest,
+    const base: ResolvedRecordIndexBase = {
       collectionType: toEastTypeValue(indexCollectionType(k, indexKeyType, projectionType)),
       primary: state.primary,
       primaryType: primaryTypeValue,
       windowType: toEastTypeValue(indexWindowType(k, indexKeyType, projectionType, primaryType.value)),
       summary,
     };
+
+    let resolved: ResolvedRecordIndex;
+    if (state.kind === 'composite') {
+      const compEntry = entry as CompositeRecordIndexState;
+      if (compEntry.merged.type === 'some') {
+        resolved = { kind: 'single', manifest: compEntry.merged.value, ...base };
+      } else {
+        resolved = {
+          kind: 'composite',
+          sources: new Map(compEntry.sources),
+          primarySources: new Map(state.sources),
+          ...base,
+        };
+      }
+    } else {
+      resolved = { kind: 'single', manifest: (entry as { manifest: string; index: string }).manifest, ...base };
+    }
     resolvedIndexes.set(key, resolved);
     return resolved;
   })();
@@ -2547,7 +3045,15 @@ export async function recordDescribe(
         : none,
     });
   }
-  return { name: recordName, mutations, indexes, migrations };
+  const sources: RecordSignature['sources'] = [...resolved.sources.entries()]
+    .sort(([a], [b]) => compareString(a, b))
+    .map(([name, src]) => ({
+      name,
+      keyType: src.keyType,
+      external: src.kind.type === 'load',
+      feed: src.kind.type === 'load' ? src.kind.value.feed : none,
+    }));
+  return { name: recordName, mutations, indexes, migrations, sources };
 }
 
 /** What {@link recordCompact} commits as, and how it retries. */
@@ -2630,6 +3136,11 @@ export async function recordCompact(
         if (existing.ref.value.versions.has(MIGRATIONS_SLOT)) {
           owned[MIGRATIONS_SLOT] = migrationsSlot(
             [...migrationsApplied(existing.ref.value.versions)].map(([name, { at }]) => [name, { at }] as const));
+        }
+        // Clear any `$load.<source>.commit` slots so cutting the commit chain
+        // never leaves dangling commit hashes on the record ref.
+        for (const slot of existing.ref.value.versions.keys()) {
+          if (LOAD_COMMIT_SLOT_RE.test(slot)) owned[slot] = undefined;
         }
         await storage.datasets.writeIf(
           repo, ws, resolved.refPath,
@@ -2791,7 +3302,8 @@ export async function recordSystemCommit(
 
     // Cache reconciled indexes for a fixed target state across CAS retries so
     // contending commits never re-run expensive index builds for the same state.
-    let reconciled: { state: string; primary: string; indexes: Map<string, { manifest: string; index: string }> } | undefined;
+    let reconciled: { state: string; refs: RecordStateRefs } | undefined;
+    const isComposite = resolved.sources.size > 0;
 
     const deadline = Date.now() + (opts.maxRetryMs ?? DEFAULT_MAX_RETRY_MS);
     for (let attempt = 1; ; attempt++) {
@@ -2819,22 +3331,85 @@ export async function recordSystemCommit(
         const refusal = await stateRefusal(storage, repo, recordName, target.state, state.primary, resolved.type);
         if (refusal !== null) return { kind: 'invalid', message: refusal };
 
-        const build = new Map<string, string>();
-        for (const [name, indexHash] of resolved.indexes) {
-          if (state.indexes.get(name)?.index !== indexHash) build.set(name, indexHash);
+        if (isComposite) {
+          let sources: Map<string, string>;
+          let primary: string;
+          if (state.kind === 'composite') {
+            if (!sameSourceKeys(state.sources, resolved.sources)) {
+              const heldNames = [...state.sources.keys()].sort(compareString).join(', ');
+              const declaredNames = [...resolved.sources.keys()].sort(compareString).join(', ');
+              return {
+                kind: 'invalid',
+                message: `record '${recordName}' declares sources (${declaredNames}), and the target state holds (${heldNames})`,
+              };
+            }
+            let expectedPrimary: string;
+            try {
+              expectedPrimary = await splicePrimaryManifest(storage, repo, state.sources, resolved.type);
+            } catch (err) {
+              return {
+                kind: 'invalid',
+                message: `record '${recordName}' target composite state failed source validation: ${err instanceof Error ? err.message : String(err)}`,
+              };
+            }
+            if (expectedPrimary !== state.primary) {
+              return {
+                kind: 'invalid',
+                message: `record '${recordName}' target composite state primary ${state.primary} does not match spliced sources ${expectedPrimary}`,
+              };
+            }
+            sources = new Map(state.sources);
+            primary = state.primary;
+          } else {
+            // Plain flat Dict<Variant, Row> manifest restored or initialized into a composite record:
+            // split by variant source tag and splice into canonical `$composite_record`.
+            sources = await splitFlatManifestBySource(storage, repo, resolved.type, state.primary, [...resolved.sources.keys()]);
+            primary = await splicePrimaryManifest(storage, repo, sources, resolved.type);
+          }
+          const build = new Map<string, string>();
+          for (const [name, indexHash] of resolved.indexes) {
+            const heldIdx = state.kind === 'composite' ? state.indexes.get(name) : undefined;
+            let mergedShapeOk = false;
+            if (heldIdx !== undefined && heldIdx.index === indexHash && sameSourceKeys(heldIdx.sources, resolved.sources)) {
+              const indexObj = await keptObject(storage, repo, indexHash, decodeRecordIndexObject);
+              mergedShapeOk = heldIdx.merged.type === (indexObj.form.type === 'summary' ? 'some' : 'none');
+            }
+            if (!mergedShapeOk) {
+              build.set(name, indexHash);
+            }
+          }
+          const outcome = build.size === 0
+            ? { built: new Map<string, CompositeRecordIndexState>() }
+            : await buildCompositeRecordIndexes(storage, runner, repo, build, sources, {
+              ...(opts.signal !== undefined && { signal: opts.signal }),
+            });
+          if ('failure' in outcome) return outcome.failure;
+          const indexes = new Map<string, CompositeRecordIndexState>();
+          for (const name of resolved.indexes.keys()) {
+            indexes.set(name, outcome.built.get(name) ?? (state.kind === 'composite' ? state.indexes.get(name)! : undefined)!);
+          }
+          reconciled = { state: target.state, refs: { kind: 'composite', primary, sources, indexes } };
+        } else {
+          if (state.kind === 'composite') {
+            return { kind: 'invalid', message: `cannot commit a composite state to plain record '${recordName}'` };
+          }
+          const build = new Map<string, string>();
+          for (const [name, indexHash] of resolved.indexes) {
+            if (state.indexes.get(name)?.index !== indexHash) build.set(name, indexHash);
+          }
+          const outcome = build.size === 0
+            ? { built: new Map<string, { manifest: string; index: string }>() }
+            : await buildRecordIndexes(storage, runner, repo, build, state.primary, {
+              ...(opts.signal !== undefined && { signal: opts.signal }),
+            });
+          if ('failure' in outcome) return outcome.failure;
+          const indexes = new Map<string, { manifest: string; index: string }>();
+          for (const name of resolved.indexes.keys()) indexes.set(name, outcome.built.get(name) ?? state.indexes.get(name)!);
+          reconciled = { state: target.state, refs: { kind: 'plain', primary: state.primary, indexes } };
         }
-        const outcome = build.size === 0
-          ? { built: new Map<string, { manifest: string; index: string }>() }
-          : await buildRecordIndexes(storage, runner, repo, build, state.primary, {
-            ...(opts.signal !== undefined && { signal: opts.signal }),
-          });
-        if ('failure' in outcome) return outcome.failure;
-        const indexes = new Map<string, { manifest: string; index: string }>();
-        for (const name of resolved.indexes.keys()) indexes.set(name, outcome.built.get(name) ?? state.indexes.get(name)!);
-        reconciled = { state: target.state, primary: state.primary, indexes };
       }
       const at = new Date();
-      const { stateHash, commitHash } = await storeCommit(storage, repo, { primary: reconciled.primary, indexes: reconciled.indexes }, {
+      const { stateHash, commitHash } = await storeCommit(storage, repo, reconciled.refs, {
         parent: head !== undefined ? some(head) : none,
         mutation: opts.name,
         actor: opts.actor,

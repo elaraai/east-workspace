@@ -345,22 +345,28 @@ export async function dataflowGetGraph(
   }> = [];
 
   for (const [taskName, node] of taskNodes) {
-    const dependsOn: string[] = [];
+    const dependsOnSet = new Set<string>();
+    const uniqueInputs: string[] = [];
+    const seenInputs = new Set<string>();
 
     for (const inputPath of node.inputPaths) {
       const inputPathStr = pathToString(inputPath);
+      if (!seenInputs.has(inputPathStr)) {
+        seenInputs.add(inputPathStr);
+        uniqueInputs.push(inputPathStr);
+      }
       const producerTask = outputToTask.get(inputPathStr);
       if (producerTask) {
-        dependsOn.push(producerTask);
+        dependsOnSet.add(producerTask);
       }
     }
 
     tasks.push({
       name: taskName,
       hash: node.hash,
-      inputs: node.inputPaths.map(pathToString),
+      inputs: uniqueInputs,
       output: pathToString(node.outputPath),
-      dependsOn,
+      dependsOn: [...dependsOnSet],
     });
   }
 
@@ -625,12 +631,14 @@ async function resolveInputs(
   valueOf: (inputPathStr: string) => Promise<string | null>,
 ): Promise<Array<string | null>> {
   const hashes: Array<string | null> = [];
-  // Which index each input reads is the task object's, read once and then
-  // from memory; the graph names each input by its dataset's path alone.
+  // Iterate `TaskObject.inputs` directly (not `task.inputs`, which deduplicates
+  // dataset paths when a composite entry index expands into per-source params)
+  // so every runner parameter receives its exact source/index manifest hash.
   const { inputs } = await taskObjectRead(storage, repo, task.hash);
   const held = new Map<string, string | null>();
 
-  for (const [at, inputPathStr] of task.inputs.entries()) {
+  for (const declared of inputs) {
+    const inputPathStr = pathToString(declared.path);
     let hash = held.get(inputPathStr);
     if (hash === undefined) {
       hash = await valueOf(inputPathStr);
@@ -640,9 +648,10 @@ async function resolveInputs(
       hashes.push(null);
       continue;
     }
-    const index = inputs[at]?.index.type === 'some' ? inputs[at].index.value : null;
-    // An index its record's state does not hold: the task waits, as its status says
-    const read = await taskInputRead(storage, repo, inputPathStr, hash, index);
+    const index = declared.index.type === 'some' ? declared.index.value : null;
+    const source = declared.source.type === 'some' ? declared.source.value : null;
+    // An index or source its record's state does not hold: the task waits, as its status says
+    const read = await taskInputRead(storage, repo, inputPathStr, hash, index, source);
     hashes.push('object' in read ? read.object : null);
   }
 
