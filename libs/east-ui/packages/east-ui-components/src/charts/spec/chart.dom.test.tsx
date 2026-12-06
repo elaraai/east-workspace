@@ -968,3 +968,46 @@ describe("Chart renderer — a band reads against its own axis, and keeps out of
         expect(container.querySelectorAll("path.visx-area").length).toBe(2);
     });
 });
+
+describe("Chart renderer — explicit category domain on a band axis (#1925)", () => {
+    const bandAxis = (tag: "axisBottom" | "axisLeft", categories: readonly string[]) =>
+        variant(tag, {
+            label: none, numTicks: none, tickValues: none, hideTicks: none, hideLine: none,
+            domain: some(variant("category", [...categories])),
+            tickFormat: none, tickStyle: none, titleStyle: none, titleGap: none,
+        });
+
+    test("an explicit category domain on axisBottom fixes band order even when the first layer omits the first category", () => {
+        const node = frame([
+            lineNode([series("A", "series.1", [pt("2", 20), pt("3", 30)])]),
+            lineNode([series("B", "series.2", [pt("1", 10), pt("2", 25), pt("3", 35), pt("4", 40)])]),
+            bandAxis("axisBottom", ["1", "2", "3", "4"]),
+            axisNode("axisLeft"),
+        ]);
+        const { container } = ui(<EastVisxChart value={node as never} />);
+        const ticks = [...container.querySelectorAll(".visx-axis-bottom .visx-axis-tick text")].map((t) => t.textContent);
+        expect(ticks).toEqual(["1", "2", "3", "4"]);
+        // Both line paths move strictly left-to-right (no backward curve from "1" to "2").
+        const paths = [...container.querySelectorAll<SVGPathElement>("path.visx-linepath")];
+        expect(paths).toHaveLength(2);
+        for (const path of paths) {
+            const xs = [...(path.getAttribute("d") ?? "").matchAll(/[ML]?(-?[\d.]+),(-?[\d.]+)/g)].map((m) => Number(m[1]));
+            expect(xs.length).toBeGreaterThanOrEqual(2);
+            for (let i = 1; i < xs.length; i++) {
+                expect(xs[i]!).toBeGreaterThan(xs[i - 1]!);
+            }
+        }
+    });
+
+    test("an explicit category domain on axisLeft fixes horizontal band order, and unlisted drawn categories trail after it", () => {
+        const node = hframe([
+            barNode([series("A", "series.1", [pt("Beta", 20), pt("Delta", 40)])]),
+            barNode([series("B", "series.2", [pt("Alpha", 10), pt("Beta", 15)])]),
+            bandAxis("axisLeft", ["Alpha", "Beta"]),
+            axisNode("axisBottom"),
+        ]);
+        const { container } = ui(<EastVisxChart value={node as never} />);
+        const ticks = [...container.querySelectorAll(".visx-axis-left .visx-axis-tick text")].map((t) => t.textContent);
+        expect(ticks).toEqual(["Alpha", "Beta", "Delta"]);
+    });
+});

@@ -342,8 +342,9 @@ export const ChartSpec = {
          * @remarks
          * Mirror of {@link ChartDomainType}.
          *
-         * @property number - Numeric `{ min, max }` for a linear axis
-         * @property time   - Temporal `{ min, max }` for a time axis
+         * @property category - Ordered category labels for a band axis
+         * @property number   - Numeric `{ min, max }` for a linear axis
+         * @property time     - Temporal `{ min, max }` for a time axis
          */
         Domain: ChartDomainType,
         /**

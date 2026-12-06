@@ -178,11 +178,21 @@ export interface ChartStyle {
     titleColor: string;
 }
 
-/** A numeric `[min, max]` from a {@link Domain} (time arm via epoch ms). */
-export function domainBounds(d: Domain): [number, number] {
+/** A numeric `[min, max]` from a {@link Domain} (time arm via epoch ms), or `undefined` for a band's category list. */
+export function domainBounds(d: Domain): [number, number] | undefined {
     return match(d, {
+        category: () => undefined,
         number: ({ min, max }) => [min, max] as [number, number],
         time: ({ min, max }) => [min.getTime(), max.getTime()] as [number, number],
+    });
+}
+
+/** An ordered category list from a {@link Domain}, or `undefined` for a numeric or temporal extent. */
+export function categoryDomain(d: Domain): readonly string[] | undefined {
+    return match(d, {
+        category: (categories) => categories,
+        number: () => undefined,
+        time: () => undefined,
     });
 }
 

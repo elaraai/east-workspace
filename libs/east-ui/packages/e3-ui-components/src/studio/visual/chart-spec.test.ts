@@ -360,6 +360,81 @@ describe("chartModel", () => {
         expect([frameOf(allSplit.spec).xScale.type, layersOf(allSplit.spec).length]).toEqual(["time", 4]);
     });
 
+    it("orders a combo's category axis by x.sort (natural, label, high, low), folds split series values for high/low, keeps Other last and leaves time axes unaffected (#1925)", async () => {
+        const bottomCategories = (model: ChartModel) => {
+            const d = axisNode(model.spec, "axisBottom")?.domain;
+            return d?.type === "some" && d.value.type === "category" ? d.value.value : undefined;
+        };
+
+        // Date-bucketed combo WITH a column uses a band axis:
+        // natural = chronological (Jul, Aug, Sep); label = A to Z (Aug, Jul, Sep);
+        // high / low = by first series (sum revenue split by region, folded across regions per month: Jul 150, Aug 100, Sep 20).
+        const byMonth = (sort: "natural" | "label" | "high" | "low") => modelOf(v.of("orders", v.combo({
+            x: v.group("ordered_at", { bucket: "month", sort }),
+            series: [
+                v.series(v.sum("revenue"), { mark: "column", split: "region" }),
+                v.series(v.sum("units"), { mark: "line_points", right: true }),
+            ],
+        })));
+        const nat = await byMonth("natural");
+        const lab = await byMonth("label");
+        const hi = await byMonth("high");
+        const lo = await byMonth("low");
+        expect(bottomCategories(nat)).toEqual([month(6), month(7), month(8)]);
+        expect(bottomCategories(lab)).toEqual([month(7), month(6), month(8)]);
+        expect(bottomCategories(hi)).toEqual([month(6), month(7), month(8)]);
+        expect(bottomCategories(lo)).toEqual([month(8), month(7), month(6)]);
+        // Every series' points follow the axis order (the unsplit right-axis line matches low = Sep, Aug, Jul).
+        expect(layersOf(lo.spec)[1]!.data[0]!.points.map((p) => p.x.value)).toEqual([month(8), month(7), month(6)]);
+
+        // With top: 2n, the first 2 categories in the resolved order are kept and Other always lands last.
+        const topLow = await modelOf(v.of("orders", v.combo({
+            x: v.group("region", { sort: "low", top: 2n }),
+            series: [
+                v.series(v.sum("revenue"), { mark: "column" }),
+                v.series(v.sum("units"), { mark: "line_points", right: true }),
+            ],
+        })));
+        // Revenue by region: WA 20, VIC 30, NSW 50, SA 170 -> low top 2 keeps WA, VIC, then Other 2.
+        expect(bottomCategories(topLow)).toEqual(["WA", "VIC", "Other 2"]);
+        expect(layersOf(topLow.spec)[0]!.data[0]!.points.map((p) => p.x.value)).toEqual(["WA", "VIC", "Other 2"]);
+        expect(layersOf(topLow.spec)[1]!.data[0]!.points.map((p) => p.x.value)).toEqual(["WA", "VIC", "Other 2"]);
+
+        // An undrawable high-less band as series 0 is skipped when ranking high/low: the first drawable series ranks.
+        const skipUndrawable = await modelOf(v.of("orders", v.combo({
+            x: v.group("region", { sort: "low" }),
+            series: [
+                v.series(v.count(), { mark: "band" }),
+                v.series(v.sum("revenue"), { mark: "column" }),
+            ],
+        })));
+        expect(bottomCategories(skipUndrawable)).toEqual(["WA", "VIC", "NSW", "SA"]);
+
+        // Categories only a later series holds (e.g. QLD from year_ago) land after series 1's under high/low,
+        // and in East's key order under natural/label.
+        const withLaterOnly = (sort: "natural" | "label" | "high" | "low") => modelOf(v.of("orders", v.combo({
+            x: v.group("region", { sort }),
+            series: [
+                v.series(v.sum("revenue"), { mark: "column" }),
+                v.series(v.sum("revenue", { period: "year_ago", label: "Year ago" }), { mark: "line_points" }),
+            ],
+        })));
+        // Current quarter has NSW (50), SA (170), VIC (30), WA (20); year_ago has QLD (10) and VIC (40).
+        expect(bottomCategories(await withLaterOnly("natural"))).toEqual(["NSW", "QLD", "SA", "VIC", "WA"]);
+        expect(bottomCategories(await withLaterOnly("label"))).toEqual(["NSW", "QLD", "SA", "VIC", "WA"]);
+        expect(bottomCategories(await withLaterOnly("high"))).toEqual(["SA", "NSW", "VIC", "WA", "QLD"]);
+        expect(bottomCategories(await withLaterOnly("low"))).toEqual(["WA", "VIC", "NSW", "SA", "QLD"]);
+
+        // A date-bucketed combo WITHOUT columns stays a time axis (no category domain).
+        const timed = await modelOf(v.of("orders", v.combo({
+            x: v.group("ordered_at", { bucket: "month", sort: "label" }),
+            series: [v.series(v.sum("revenue"), { mark: "line" })],
+        })));
+        expect(frameOf(timed.spec).xScale.type).toBe("time");
+        const timedDomain = axisNode(timed.spec, "axisBottom")!.domain;
+        expect(timedDomain.type === "some" ? timedDomain.value.type : undefined).toBe("time");
+    });
+
     it("formats a percent-stacked combo column axis as shares and suppresses unscaled goals on that side", async () => {
         const model = await modelOf(v.of("orders", v.combo({
             x: v.group("region"),
