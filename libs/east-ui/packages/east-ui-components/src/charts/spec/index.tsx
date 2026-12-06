@@ -20,7 +20,7 @@ import { memo, useContext, useEffect, useId, useMemo, useCallback, useRef, type 
 import { createPortal } from "react-dom";
 import { Box, useChakraContext, useSlotRecipe } from "@chakra-ui/react";
 import { TooltipWithBounds, useTooltip, useTooltipInPortal } from "@visx/tooltip";
-import { match, equivalentFor, none, printFor, some, type ValueTypeOf } from "@elaraai/east";
+import { match, equivalentFor, none, printFor, some, variant, type ValueTypeOf } from "@elaraai/east";
 import { Slice as SliceInternal, SliceChromeType } from "@elaraai/east-ui/internal";
 import { useFormatters } from "../../format/index.js";
 import { SliceRailCluster, rangeOfWindow } from "../../slice/rail";
@@ -41,7 +41,7 @@ import { FrameMainLayer } from "../../layout/builder-frame/main-layer.js";
 import { AxisBMark, AxisLMark, AxisRMark, GridColsMark, GridRowsMark } from "./axes.js";
 import { collectLayers, collectLegend, collectScatterSizes, collectSeries, collectXKeys, walkY } from "./collect.js";
 import {
-    ScaleContext, T, domainBounds, instantOfKey, numberOfKey, sideOf, xKeyOf,
+    ScaleContext, T, categoryDomain, domainBounds, instantOfKey, numberOfKey, sideOf, xKeyOf,
     type Axis, type ChartMark, type ChartMarkHandler, type ChartMarkedTest, type ChartNumberText, type ChartStyle, type Margin, type Point, type ScaleKind, type Series, type SeriesMark, type Spec,
     type XCoord, type YScale,
 } from "./context.js";
@@ -225,7 +225,6 @@ function Plot({ node, style, brush, onBrushEnd, brushKey, onMark, numberText, ma
             for (const l of layers) for (const s of l.data) for (const p of s.points) coordOf.set(xKeyOf(p.x), p.x);
             const xKeysRaw: string[] = [];
             for (const c of f.children) collectXKeys(c, xKeysRaw);
-            const xDomain = [...new Set(xKeysRaw)];
 
             // Per-axis-side y extents (stack-aware, incl. bands + annotations).
             let yMin = 0, yMax = 0;
@@ -236,6 +235,7 @@ function Plot({ node, style, brush, onBrushEnd, brushKey, onMark, numberText, ma
 
             // Axis-node config: domain overrides + label/format presence (for margins).
             let leftDomain: [number, number] | undefined, rightDomain: [number, number] | undefined, bottomDomain: [number, number] | undefined;
+            let bandDomain: readonly string[] | undefined;
             let xLabel = false, yLabel = false, y2Label = false;
             // #327 — extra px between the tick labels and each axis caption. Added
             // to that axis's OWN margin band below (never the shared gutter), so a
@@ -243,10 +243,40 @@ function Plot({ node, style, brush, onBrushEnd, brushKey, onMark, numberText, ma
             let xTitleGap = 0, yTitleGap = 0, y2TitleGap = 0;
             const axes: { left?: Axis; right?: Axis; bottom?: Axis } = {};
             for (const c of f.children) match(c, {
-                axisLeft: (v: Axis) => { axes.left = v; const d = getSomeorUndefined(v.domain); if (d) leftDomain = domainBounds(d); if (getSomeorUndefined(v.label)) yLabel = true; yTitleGap = getSomeorUndefined(v.titleGap) ?? 0; },
-                axisRight: (v: Axis) => { axes.right = v; const d = getSomeorUndefined(v.domain); if (d) rightDomain = domainBounds(d); if (getSomeorUndefined(v.label)) y2Label = true; y2TitleGap = getSomeorUndefined(v.titleGap) ?? 0; },
-                axisBottom: (v: Axis) => { axes.bottom = v; const d = getSomeorUndefined(v.domain); if (d) bottomDomain = domainBounds(d); if (getSomeorUndefined(v.label)) xLabel = true; xTitleGap = getSomeorUndefined(v.titleGap) ?? 0; },
+                axisLeft: (v: Axis) => {
+                    axes.left = v;
+                    const d = getSomeorUndefined(v.domain);
+                    if (d) {
+                        leftDomain = domainBounds(d);
+                        if (horizontal) bandDomain = categoryDomain(d);
+                    }
+                    if (getSomeorUndefined(v.label)) yLabel = true;
+                    yTitleGap = getSomeorUndefined(v.titleGap) ?? 0;
+                },
+                axisRight: (v: Axis) => {
+                    axes.right = v;
+                    const d = getSomeorUndefined(v.domain);
+                    if (d) rightDomain = domainBounds(d);
+                    if (getSomeorUndefined(v.label)) y2Label = true;
+                    y2TitleGap = getSomeorUndefined(v.titleGap) ?? 0;
+                },
+                axisBottom: (v: Axis) => {
+                    axes.bottom = v;
+                    const d = getSomeorUndefined(v.domain);
+                    if (d) {
+                        bottomDomain = domainBounds(d);
+                        if (!horizontal) bandDomain = categoryDomain(d);
+                    }
+                    if (getSomeorUndefined(v.label)) xLabel = true;
+                    xTitleGap = getSomeorUndefined(v.titleGap) ?? 0;
+                },
             }, undefined);
+            // An explicit band domain fixes the category order (and includes categories
+            // only later layers draw); any drawn key not listed trails in data order so
+            // no mark falls off the band scale.
+            const xDomain = (horizontal || xKind === "band") && bandDomain !== undefined
+                ? [...new Set([...bandDomain, ...xKeysRaw])]
+                : [...new Set(xKeysRaw)];
 
             // A tooltip row's value, by the side its layer is read against: as that side's axis says what kind of number
             // it is (`tooltipFormatter`) — a share a percent. A horizontal frame's measure is its bottom axis's.
@@ -455,7 +485,7 @@ function Plot({ node, style, brush, onBrushEnd, brushKey, onMark, numberText, ma
                         const p = s.points.find(pt => xKeyOf(pt.x) === focus);
                         return p ? [{ key: s.key, color: style.color(s.color), text: rowText[sideOf(layer)](p.value) }] : [];
                     }));
-                    if (rows.length === 0) return;
+                    if (rows.length === 0) { hideTooltip(); return; }
                     const localLeft = margin.left + (horizontal ? px : cxKey(focus));
                     const localTop = legendAbove + margin.top + (horizontal ? cxKey(focus) : py);
                     let tipLeft = localLeft;
@@ -485,7 +515,10 @@ function Plot({ node, style, brush, onBrushEnd, brushKey, onMark, numberText, ma
                     if (onMark === undefined) return;
                     const r = e.currentTarget.getBoundingClientRect();
                     const hit = markAt(layers, geometry, e.clientX - r.left, e.clientY - r.top);
-                    if (hit !== undefined) onMark({ series: hit.series, x: coordOf.get(hit.key), other: false });
+                    if (hit !== undefined) {
+                        const x = coordOf.get(hit.key) ?? (horizontal || xKind === "band" ? variant("category", hit.key) : undefined);
+                        if (x !== undefined) onMark({ series: hit.series, x, other: false });
+                    }
                 };
                 const focusX = tooltipData?.x;
                 // The focused key as the tooltip's heading: a date or a number

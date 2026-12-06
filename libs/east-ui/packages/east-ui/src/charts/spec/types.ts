@@ -67,18 +67,21 @@ export const NumberDomainType = StructType({ min: FloatType, max: FloatType });
 export type NumberDomainType = typeof NumberDomainType;
 
 /**
- * An explicit axis domain `[min, max]`, typed to the axis's coordinate kind.
+ * An explicit axis domain, typed to the axis's coordinate kind.
  *
  * @remarks
- * Supplied on a `linear` or `time` axis to fix the extent instead of deriving it
- * from the data; not meaningful for a `band` (categorical) axis.
+ * Supplied on a `linear` or `time` axis to fix the `[min, max]` extent, or on
+ * a `band` axis to fix the ordered category labels, instead of deriving them
+ * from the data.
  *
- * @property number - Numeric bounds for a linear axis ({@link NumberDomainType})
- * @property time   - Temporal bounds for a time axis
+ * @property category - Ordered category labels for a band axis
+ * @property number   - Numeric bounds for a linear axis ({@link NumberDomainType})
+ * @property time     - Temporal bounds for a time axis
  */
 export const ChartDomainType = VariantType({
-    number: NumberDomainType,
-    time:   StructType({ min: DateTimeType, max: DateTimeType }),
+    category: ArrayType(StringType),
+    number:   NumberDomainType,
+    time:     StructType({ min: DateTimeType, max: DateTimeType }),
 });
 export type ChartDomainType = typeof ChartDomainType;
 
@@ -346,7 +349,7 @@ export type ChartAxisTextStyleType = typeof ChartAxisTextStyleType;
  * @property tickValues - Explicit tick positions overriding `numTicks`, switched on scale kind (#318) — float domain values on a linear axis, Date instants on a `time` axis
  * @property hideTicks - Hide the small tick marks (keep labels)
  * @property hideLine  - Hide the axis baseline rule
- * @property domain     - Explicit extent for a linear/time axis (see {@link ChartDomainType}); omit to derive from the data, and not meaningful for a `band` scale
+ * @property domain     - Explicit domain for a linear, time or band axis (see {@link ChartDomainType}); omit to derive from the data
  * @property tickFormat - How tick labels are formatted (see {@link ChartTickFormatType}); omit for the renderer default
  * @property tickStyle  - Typography override for the tick labels (see {@link ChartAxisTextStyleType}); omit for the spec default
  * @property titleStyle - Typography override for the axis caption (see {@link ChartAxisTextStyleType}); omit for the spec default
