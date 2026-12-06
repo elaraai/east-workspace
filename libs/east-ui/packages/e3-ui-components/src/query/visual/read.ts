@@ -310,9 +310,20 @@ export function foldRest(read: ReadGroups, dim: 0 | 1, keep: (key: unknown) => b
     const kept = read.groups.filter(group => keep(group.keys[dim]));
     const rest = read.groups.filter(group => !keep(group.keys[dim]));
     const type = read.keyTypes[dim];
-    const hidden = type === undefined ? 0 : new SortedSet(rest.map(group => group.keys[dim]), compareFor(type)).size;
+    const hidden = type === undefined
+        ? 0
+        : new SortedSet(rest.flatMap(group => (group.keys[dim] === undefined ? [] : [group.keys[dim]])), compareFor(type)).size;
     if (rest.length === 0) return { kept, other: [], hidden: 0, exact: true };
-    if (read.of > read.groups.length) return { kept, other: [], hidden, exact: false };
+    // `read.of` counts distinct `g0` keys before cutting (even for 2-key reads whose `groups`
+    // array holds `(g0, g1)` pairs). Only `dim === 0` can be truncated by `read.of`; for `dim === 1`,
+    // `limitedPairsProgram` and `pairsProgram` return every `g1` of every kept `g0`.
+    if (dim === 0) {
+        const dim0Type = read.keyTypes[0];
+        const dim0Count = dim0Type === undefined
+            ? read.groups.length
+            : new SortedSet(read.groups.flatMap(group => (group.keys[0] === undefined ? [] : [group.keys[0]])), compareFor(dim0Type)).size;
+        if (read.of > dim0Count) return { kept, other: [], hidden, exact: false };
+    }
     // One Other a key of the other dimension, in the order that key first appears.
     const across = read.keyTypes.length > 1 ? (1 - dim) as 0 | 1 : undefined;
     const acrossType = across === undefined ? undefined : read.keyTypes[across];

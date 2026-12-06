@@ -40,7 +40,7 @@ import type { StudioVisualType } from "@elaraai/e3-ui/internal";
 import { NOW_FIELD } from "../one-shot.js";
 import { readsVariable } from "../steps/jq.js";
 import {
-    fieldType, groupedProgram, limitEnding, pagedEnding, pairsProgram, periodsRows, recordsProgram, rowsOf, topOf, totalProgram,
+    fieldType, groupedProgram, limitEnding, limitedPairsProgram, pagedEnding, pairsProgram, periodsRows, recordsProgram, rowsOf, topOf, totalProgram,
     type PeriodRows, type PrintGroup, type ValueAsk,
 } from "./print-jq.js";
 
@@ -769,7 +769,10 @@ export function printVisual(visual: Visual, source: PrintSource, state: PrintSta
         const indexes = values.map((ask) => ask.index);
         if (shape.groups.length > 0) {
             if (shape.splits === undefined || shape.splits.length === 0) {
-                asks.push({ role: "groups", period, values: indexes, program: groupedProgram(rows, source, shape.groups, shape.extras, values, limitEnding(VISUAL_GROUP_LIMIT)), readsNow: held.now });
+                const program = shape.groups.length === 2 && shape.extras.length === 0
+                    ? limitedPairsProgram(rows, source, [shape.groups[0]!, shape.groups[1]!], values, VISUAL_GROUP_LIMIT)
+                    : groupedProgram(rows, source, shape.groups, shape.extras, values, limitEnding(VISUAL_GROUP_LIMIT));
+                asks.push({ role: "groups", period, values: indexes, program, readsNow: held.now });
             } else {
                 const unsplit = values.filter((ask) => !splitIndex.has(ask.index));
                 if (unsplit.length > 0) {
@@ -784,7 +787,10 @@ export function printVisual(visual: Visual, source: PrintSource, state: PrintSta
                     const splitGroup: Group = { field: split.field, bucket: none, sort: variant("natural", null), top: none };
                     asks.push({
                         role: "groups", period, values: ofSplit.map((ask) => ask.index), split: split.field,
-                        program: groupedProgram(rows, source, [...shape.groups, splitGroup], shape.extras, ofSplit, limitEnding(VISUAL_GROUP_LIMIT)), readsNow: held.now,
+                        program: shape.groups.length === 1 && shape.extras.length === 0
+                            ? limitedPairsProgram(rows, source, [shape.groups[0]!, splitGroup], ofSplit, VISUAL_GROUP_LIMIT)
+                            : groupedProgram(rows, source, [...shape.groups, splitGroup], shape.extras, ofSplit, limitEnding(VISUAL_GROUP_LIMIT)),
+                        readsNow: held.now,
                     });
                 }
             }

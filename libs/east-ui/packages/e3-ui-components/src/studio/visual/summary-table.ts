@@ -53,6 +53,7 @@ export function summaryValueKey(index: number): string {
 }
 
 const compareFloat = compareFor(FloatType);
+const compareString = compareFor(StringType);
 
 /**
  * A summary, read from its answers.
@@ -101,22 +102,38 @@ interface SummaryRow {
 const valueAt = partsAt;
 
 /**
- * Groups in their group's order: by key, as A to Z and as is natural; by the
- * first value, high or low, a group with none last.
+ * Groups in their group's order:
+ * - `natural`: East's order for `type` (`compareFor(type)`).
+ * - `label`: A to Z by formatted group label (`compareFor(StringType)`), ties
+ *   broken in East's key order.
+ * - `high` / `low`: by the first value descending / ascending (`compareFor(FloatType)`),
+ *   missing placed last, ties broken in East's key order.
  */
-function ordered(groups: readonly ReadGroup[], dim: 0 | 1, group: VisualGroup, type: EastType): ReadGroup[] {
+function ordered(groups: readonly ReadGroup[], dim: 0 | 1, group: VisualGroup, type: EastType, said: QueryWords, m: StudioMessages): ReadGroup[] {
+    const compareKey = compareFor(type);
     switch (group.sort.type) {
-        case "natural": case "label": {
-            const compare = compareFor(type);
-            return [...groups].sort((a, b) => compare(a.keys[dim], b.keys[dim]));
+        case "natural":
+            return [...groups].sort((a, b) => compareKey(a.keys[dim], b.keys[dim]));
+        case "label": {
+            const labels = new SortedMap<unknown, string>(
+                groups.map((item): [unknown, string] => [item.keys[dim], groupLabel(item.keys[dim], type, group, said, m)]),
+                compareKey,
+            );
+            return [...groups].sort((a, b) => {
+                const byLabel = compareString(labels.get(a.keys[dim]) ?? "", labels.get(b.keys[dim]) ?? "");
+                return byLabel !== 0 ? byLabel : compareKey(a.keys[dim], b.keys[dim]);
+            });
         }
         case "high": case "low": {
-            const sign = group.sort.type === "high" ? -1 : 1;
+            const high = group.sort.type === "high";
             return [...groups].sort((a, b) => {
                 const x = valueAt(a.parts, 0);
                 const y = valueAt(b.parts, 0);
-                if (x === undefined || y === undefined) return (x === undefined ? 1 : 0) - (y === undefined ? 1 : 0);
-                return sign * compareFloat(x, y);
+                if (x === undefined && y === undefined) return compareKey(a.keys[dim], b.keys[dim]);
+                if (x === undefined) return 1;
+                if (y === undefined) return -1;
+                const byValue = high ? compareFloat(y, x) : compareFloat(x, y);
+                return byValue !== 0 ? byValue : compareKey(a.keys[dim], b.keys[dim]);
             });
         }
     }
@@ -179,11 +196,15 @@ export function summaryModel(summary: SummaryView, asks: readonly VisualAsk[], a
     // A first N that no fold makes Other of says what it holds of how many.
     const shown = top !== undefined && top < paged.of && paged.other === undefined ? { shown: top, of: paged.of } : undefined;
     if (second === undefined || heads === undefined) {
-        // One group: a row a group.
-        for (const group of leaves.groups) {
+        // One group: a row a group; re-order by formatted label when A to Z is chosen.
+        const leafType = leaves.keyTypes[0];
+        const orderedLeaves = leafType !== undefined && (first.sort.type === "label" || first.sort.type === "natural")
+            ? ordered(leaves.groups, 0, first, leafType, said, m)
+            : leaves.groups;
+        for (const group of orderedLeaves) {
             rows.push({
-                label: label(group.keys[0], leaves.keyTypes[0], first), parts: group.parts, depth: 0, head: undefined,
-                clicked: [{ group: first, key: group.keys[0], type: leaves.keyTypes[0]! }],
+                label: label(group.keys[0], leafType, first), parts: group.parts, depth: 0, head: undefined,
+                clicked: [{ group: first, key: group.keys[0], type: leafType! }],
             });
         }
         if (other !== undefined) rows.push({ label: m.other(), parts: other.parts, depth: 0, head: undefined });
@@ -197,11 +218,14 @@ export function summaryModel(summary: SummaryView, asks: readonly VisualAsk[], a
             if (held === undefined) under.set(group.keys[0], [group]);
             else held.push(group);
         }
-        for (const head of heads.groups) {
+        const orderedHeads = first.sort.type === "label" || first.sort.type === "natural"
+            ? ordered(heads.groups, 0, first, headType, said, m)
+            : heads.groups;
+        for (const head of orderedHeads) {
             const groups = under.get(head.keys[0]) ?? [];
             const headed: ClickedGroup = { group: first, key: head.keys[0], type: headType };
             rows.push({ label: label(head.keys[0], headType, first), parts: head.parts, depth: 0, head: { count: groups.length }, clicked: [headed] });
-            const inner = cutAt(ordered(groups, 1, second, groupType), second);
+            const inner = cutAt(ordered(groups, 1, second, groupType, said, m), second);
             for (const group of inner.kept) {
                 rows.push({
                     label: label(group.keys[1], groupType, second), parts: group.parts, depth: 1, head: undefined,

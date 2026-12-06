@@ -34,7 +34,7 @@ import { optionPayload } from "../../query/steps/shape.js";
 import { foldParts, partsValue, type ValueParts, type VisualAnswer } from "../../query/visual/ask.js";
 import type { ClickedGroup } from "../../query/visual/clicks.js";
 import { seriesIndexes, visualValues, type VisualAsk, type VisualValue } from "../../query/visual/print.js";
-import { bucketStart, firstKeys, foldRest, partsAt, readGroups, readTotal, type ReadGroup, type ReadGroups } from "../../query/visual/read.js";
+import { bucketStart, foldRest, partsAt, readGroups, readTotal, type ReadGroup, type ReadGroups } from "../../query/visual/read.js";
 import type { StudioMessages } from "../messages.js";
 import { axisTicks, type AxisTicks } from "./chart-axis.js";
 import {
@@ -207,23 +207,6 @@ function firstKeyCount(groups: readonly ReadGroup[], type: EastType | undefined)
     return type === undefined ? groups.length : new SortedSet(groups.filter(group => group.keys[0] !== undefined).map(group => group.keys[0]), compareFor(type)).size;
 }
 
-/**
- * A chart's groups past its category's first N folded into Other (CHT-9), and
- * what it holds of how many: the kept groups with the rest folded, where the
- * fold is exact, and how many keys Other holds; else the kept groups alone,
- * which it says.
- */
-function categoryGroups(read: ReadGroups, x: VisualGroup): { readonly groups: readonly ReadGroup[]; readonly shown: ChartModel["shown"]; readonly read: ReadGroups; readonly folded: number } {
-    const cut = read.of > read.groups.length ? { shown: firstKeyCount(read.groups, read.keyTypes[0]), of: read.of } : undefined;
-    if (x.top.type === "none") return { groups: read.groups, shown: cut, read, folded: 0 };
-    const folded = foldRest(read, 0, firstKeys(read, 0, Number(x.top.value)));
-    const groups = folded.exact ? [...folded.kept, ...folded.other] : folded.kept;
-    const kept = firstKeyCount(folded.kept, read.keyTypes[0]);
-    const shown = folded.exact ? cut : { shown: kept, of: kept + folded.hidden };
-    // The groups as read: the answer's own cut kept, so a second fold knows it.
-    return { groups, shown, read: { ...read, groups, of: groups.length + Math.max(0, read.of - read.groups.length) }, folded: folded.exact ? folded.hidden : 0 };
-}
-
 /** Where a group stands along a chart's categories: its x, and whether it is Other. */
 interface Place {
     readonly x: ChartX;
@@ -382,12 +365,19 @@ function layerOf(data: ChartSeries[], mark: "line" | "bar" | "area" | "scatter",
     });
 }
 
-/** What some series draw along a measure: each point's value, or each place's sum where they stack. */
+/** What some series draw along a measure: each point's value, or each place's diverging positive and negative totals where they stack. */
 function drawn(data: readonly ChartSeries[], stacked: boolean): number[] {
     if (!stacked) return data.flatMap(series => series.points.map(point => point.value));
-    const totals = new Map<string, number>();
-    for (const series of data) for (const point of series.points) totals.set(xKey(point.x), (totals.get(xKey(point.x)) ?? 0) + point.value);
-    return [...totals.values()];
+    const posTotals = new Map<string, number>();
+    const negTotals = new Map<string, number>();
+    for (const series of data) {
+        for (const point of series.points) {
+            const k = xKey(point.x);
+            if (point.value < 0) negTotals.set(k, (negTotals.get(k) ?? 0) + point.value);
+            else posTotals.set(k, (posTotals.get(k) ?? 0) + point.value);
+        }
+    }
+    return [...posTotals.values(), ...negTotals.values()];
 }
 
 /** The least an axis's ticks say apart, by its format: a share's are whole percents; any other's, whatever its step is. */
@@ -419,15 +409,77 @@ function goalNodes(values: readonly VisualValue[], axis: AxisTicks | undefined, 
  * A chart of series along one axis — columns, bars, lines or areas (CHT-1 to
  * CHT-4): each value a series, or with a split one series a split value of
  * the first; stacked as the chart says, which a line ignores.
+ *
+ * On a category (band) axis, categories and every series' points follow
+ * `chart.x.sort` after joining every period and split: `natural` in East's
+ * order for the key type; `label` A to Z by displayed axis label; `high` /
+ * `low` by the first value (folded across splits when split), with categories
+ * absent from the first value placed after in East's key order; `Other` (from
+ * `top`) always last.
  */
 function seriesChart(kind: "column" | "bar" | "line" | "area", chart: SeriesChart, read: ReadGroups, made: Made): ChartModel {
     const values = chart.split.type === "some" ? chart.values.slice(0, 1) : chart.values;
-    const { groups, shown, read: folded, folded: hidden } = categoryGroups(read, chart.x);
+    const keyType = read.keyTypes[0];
+    // Only include keys where at least one drawn value exists so all-`none` rows
+    // never steal `x.top` slots or inflate `Other N`.
+    const drawsGroup = (group: ReadGroup) => values.some((_v, i) => valueAt(group, i) !== undefined);
+    const rawKeys = keyType === undefined
+        ? []
+        : [...new SortedSet<unknown>(
+            read.groups.flatMap((group) => (group.keys[0] === undefined || !drawsGroup(group) ? [] : [group.keys[0]])),
+            compareFor(keyType),
+        )];
+    const rankValues = keyType === undefined
+        ? undefined
+        : rankValuesOf(read, 0, chart.split.type !== "none", keyType);
+    const orderedKeys = keyType === undefined
+        ? []
+        : orderCategoryKeys(rawKeys, keyType, chart.x, rankValues!, made);
+
+    const topN = chart.x.top.type === "none" ? undefined : Math.max(0, Number(chart.x.top.value));
+    const keptKeySet = topN === undefined || keyType === undefined || topN >= orderedKeys.length
+        ? undefined
+        : new SortedSet<unknown>(orderedKeys.slice(0, topN), compareFor(keyType));
+    const dim0Count = firstKeyCount(read.groups, keyType);
+    const cut = read.of > dim0Count
+        ? { shown: dim0Count, of: read.of }
+        : undefined;
+    let rawGroups: readonly ReadGroup[];
+    let folded: ReadGroups;
+    let hidden: number;
+    let shown: ChartModel["shown"];
+    if (keptKeySet === undefined) {
+        rawGroups = read.groups;
+        folded = read;
+        hidden = 0;
+        shown = cut;
+    } else {
+        const res = foldRest(read, 0, (key) => keptKeySet.has(key));
+        rawGroups = res.exact ? [...res.kept, ...res.other] : res.kept;
+        hidden = res.exact ? res.hidden : 0;
+        shown = res.exact ? cut : { shown: keptKeySet.size, of: Math.max(orderedKeys.length, read.of) };
+        folded = { ...read, groups: rawGroups, of: read.of };
+    }
+
     const horizontal = kind === "bar";
     const mark = kind === "column" || kind === "bar" ? "bar" : kind;
     const stack = kind === "line" || chart.stack.type === "none" ? undefined : chart.stack.type;
     // A line or an area over dates runs edge to edge on a time axis; columns and bars stand in bands.
-    const { place, time } = placesOf(groups, folded, chart.x, hidden, kind === "line" || kind === "area", made);
+    const { place, time } = placesOf(rawGroups, folded, chart.x, hidden, kind === "line" || kind === "area", made);
+
+    // On a category (band) axis, fix both the band domain and every series'
+    // point order to `chart.x.sort` (Other always last); a time axis sorts
+    // chronologically so lines/areas never zig-zag backward across periods.
+    const band = time === undefined && keyType !== undefined
+        ? buildBandOrder(uniqueCategoryGroups([rawGroups], keyType), orderedKeys, keptKeySet, keyType, chart.x, place)
+        : undefined;
+    const compareTimeKey = time !== undefined && keyType !== undefined ? compareFor(keyType) : undefined;
+    const groups = band !== undefined
+        ? band.sortGroups(rawGroups)
+        : compareTimeKey !== undefined
+            ? [...rawGroups].sort((a, b) => compareTimeKey(a.keys[0], b.keys[0]))
+            : rawGroups;
+
     // One series alone owns its marks' colours: its Other bar is `--ink-5`.
     const alone = chart.split.type === "none" && values.length === 1;
     const seriesOf = (i: number, value: VisualValue, color: string): ChartSeries => ({
@@ -435,12 +487,14 @@ function seriesChart(kind: "column" | "bar" | "line" | "area", chart: SeriesChar
         color,
         points: groups.flatMap((group) => {
             const at = valueAt(group, i);
-            return at === undefined ? [] : [pointAt(place(group), at, value, alone)];
+            if (at === undefined) return [];
+            band?.markDrawn(group);
+            return [pointAt(place(group), at, value, alone)];
         }),
     });
     // Each value a series, or a split's; one over another period a reference series (TIL-4).
     const current = chart.split.type === "some"
-        ? splitSeries(folded, groups, values[0]!, stack !== undefined, place, made)
+        ? splitSeries(folded, groups, values[0]!, stack !== undefined, place, made, (group) => band?.markDrawn(group))
         : values.flatMap((value, i) => (value.period.type === "current" ? [seriesOf(i, value, SERIES_COLORS[i % SERIES_COLORS.length]!)] : []));
     const reference = chart.split.type === "some" ? [] : values.flatMap((value, i) => (value.period.type === "current" ? [] : [seriesOf(i, value, REFERENCE_COLOR)]));
     // Its legend names more than one series, unless the chart hides it.
@@ -449,6 +503,8 @@ function seriesChart(kind: "column" | "bar" | "line" | "area", chart: SeriesChar
         ...(current.length > 0 ? [layerOf(current, mark, stack === undefined ? {} : { stack })] : []),
         ...(reference.length > 0 ? [layerOf(reference, "line", { width: REFERENCE_WIDTH })] : []),
     ];
+    const categories = band?.drawnCategories();
+
     // A mark stands for its category, and for its split's value where the chart splits.
     const splitType = folded.keyTypes[1];
     const splitField = chart.split.type === "some" ? chart.split.value : undefined;
@@ -475,16 +531,16 @@ function seriesChart(kind: "column" | "bar" | "line" | "area", chart: SeriesChar
                 text: shortNumber(point.value, format, made.words.formatters, largest === 0 ? undefined : largest),
                 anchor: none, fill: none, fontSize: some(END_LABEL_SIZE), fontWeight: none,
             }));
-            return { spec: frameOf([...layers, ...goals, ...ends, axisOf("axisLeft", { style: CATEGORY_STYLE })], { x: "linear", y: "band" }, legend, false), shown, caption: undefined, numbers: "ticks", clicked };
+            return { spec: frameOf([...layers, ...goals, ...ends, axisOf("axisLeft", { style: CATEGORY_STYLE, categories })], { x: "linear", y: "band" }, legend, false), shown, caption: undefined, numbers: "ticks", clicked };
         }
-        const children = [gridOf("gridColumns"), ...layers, ...goals, axisOf("axisBottom", { format, ticks: axis }), axisOf("axisLeft", { style: CATEGORY_STYLE })];
+        const children = [gridOf("gridColumns"), ...layers, ...goals, axisOf("axisBottom", { format, ticks: axis }), axisOf("axisLeft", { style: CATEGORY_STYLE, categories })];
         return { spec: frameOf(children, { x: "linear", y: "band" }, legend, false), shown, caption: undefined, numbers: "ticks", clicked };
     }
     const children: ChartSpec[] = [
         gridOf("gridRows"),
         ...layers,
         ...goals,
-        axisOf("axisBottom", { time }),
+        axisOf("axisBottom", { time, categories }),
         axisOf("axisLeft", { format, ticks: axis }),
     ];
     return { spec: frameOf(children, { x: time === undefined ? "band" : "time", y: "linear" }, legend, false), shown, caption: undefined, numbers: "ticks", clicked };
@@ -495,7 +551,7 @@ function seriesChart(kind: "column" | "bar" | "line" | "area", chart: SeriesChar
  * two by their total, stacked, and the first five side by side — then the
  * rest folded into Other at each category where the fold is exact.
  */
-function splitSeries(read: ReadGroups, groups: readonly ReadGroup[], value: VisualValue, stacked: boolean, place: (group: ReadGroup) => Place, made: Made): ChartSeries[] {
+function splitSeries(read: ReadGroups, groups: readonly ReadGroup[], value: VisualValue, stacked: boolean, place: (group: ReadGroup) => Place, made: Made, onDraw?: (group: ReadGroup) => void): ChartSeries[] {
     const type = read.keyTypes[1];
     if (type === undefined) return [];
     const compare = compareFor(type);
@@ -512,7 +568,9 @@ function splitSeries(read: ReadGroups, groups: readonly ReadGroup[], value: Visu
     const folded = foldRest({ ...read, groups }, 1, key => kept.has(key));
     const pointsOf = (among: readonly ReadGroup[]) => among.flatMap((group) => {
         const at = valueAt(group, 0);
-        return at === undefined ? [] : [pointAt(place(group), at, value, false)];
+        if (at === undefined) return [];
+        onDraw?.(group);
+        return [pointAt(place(group), at, value, false)];
     });
     const series = ranked.filter(key => kept.has(key)).map((key, rank): ChartSeries => ({
         key: groupLabel(key, type, undefined, made.words, made.m),
@@ -553,7 +611,7 @@ function foldCategory(read: ReadGroups, keep: ((key: unknown) => boolean) | unde
     const groups = folded.exact ? [...folded.kept, ...folded.other] : folded.kept;
     return {
         groups,
-        read: { ...read, groups, of: groups.length + Math.max(0, read.of - read.groups.length) },
+        read: { ...read, groups, of: read.of },
         exact: folded.exact,
         hidden: folded.hidden,
     };
@@ -590,34 +648,27 @@ function comboDrawsGroup(series: ComboSeries, idx: { readonly value: number; rea
 }
 
 /**
- * Each x category's ranking value for a combo chart's `high` / `low` order
- * (#1925): the value of the first drawable series whose read answered at that
- * category (skipping any band without a `high`, which draws nothing, and band
- * groups missing `high`). When that series is split, its parts across splits
- * at each x are folded with {@link foldParts} (or summed for a split distinct
- * count, matching split-series totals). Categories where that series draws
- * nothing are absent, so they place after categories it holds.
+ * Each x category's ranking value for `high` / `low` ordering: reads
+ * `valueIndex` from `read` (optionally filtering groups with `accept`, e.g.
+ * skipping band groups missing `high`). When `split` is true, folds parts
+ * across splits at each x with {@link foldParts} (or sums a split distinct
+ * count, matching split-series totals). Categories with no qualifying value
+ * are absent so they place after categories with one.
  */
-function comboRankValues(
-    chart: ComboChart,
-    indexes: ReturnType<typeof seriesIndexes>,
-    unsplit: ReadGroups | undefined,
-    splitReads: ReadonlyMap<string, ReadGroups>,
+function rankValuesOf(
+    read: ReadGroups,
+    valueIndex: number,
+    split: boolean,
     keyType: EastType,
+    accept?: (group: ReadGroup) => boolean,
 ): SortedMap<unknown, number> {
     const compareKey = compareFor(keyType);
     const values = new SortedMap<unknown, number>([], compareKey);
-    const readFor = (s: ComboSeries) => (s.split.type === "none" ? unsplit : splitReads.get(s.split.value.field));
-    const firstIdx = chart.series.findIndex((s, i) => !(s.mark.type === "band" && indexes[i]!.high === undefined) && readFor(s) !== undefined);
-    if (firstIdx < 0) return values;
-    const series = chart.series[firstIdx]!;
-    const idx = indexes[firstIdx]!;
-    const read = readFor(series)!;
-    if (series.split.type === "none") {
+    if (!split) {
         for (const group of read.groups) {
             const key = group.keys[0];
-            if (key === undefined || !comboDrawsGroup(series, idx, group)) continue;
-            const at = valueAt(group, idx.value);
+            if (key === undefined || (accept !== undefined && !accept(group))) continue;
+            const at = valueAt(group, valueIndex);
             if (at !== undefined) values.set(key, at);
         }
         return values;
@@ -625,8 +676,8 @@ function comboRankValues(
     const folded = new SortedMap<unknown, ValueParts>([], compareKey);
     for (const group of read.groups) {
         const key = group.keys[0];
-        if (key === undefined || !comboDrawsGroup(series, idx, group)) continue;
-        const part = group.parts.get(idx.value);
+        if (key === undefined || (accept !== undefined && !accept(group))) continue;
+        const part = group.parts.get(valueIndex);
         if (part === undefined) continue;
         const prev = folded.get(key);
         if (prev === undefined) {
@@ -649,8 +700,29 @@ function comboRankValues(
 }
 
 /**
- * Orders distinct category keys of a combo chart by its x group's sort
- * (#1925):
+ * Each x category's ranking value for a combo chart's `high` / `low` order
+ * (#1925): the value of the first drawable series whose read answered at that
+ * category (skipping any band without a `high`, which draws nothing, and band
+ * groups missing `high`).
+ */
+function comboRankValues(
+    chart: ComboChart,
+    indexes: ReturnType<typeof seriesIndexes>,
+    unsplit: ReadGroups | undefined,
+    splitReads: ReadonlyMap<string, ReadGroups>,
+    keyType: EastType,
+): SortedMap<unknown, number> {
+    const readFor = (s: ComboSeries) => (s.split.type === "none" ? unsplit : splitReads.get(s.split.value.field));
+    const firstIdx = chart.series.findIndex((s, i) => !(s.mark.type === "band" && indexes[i]!.high === undefined) && readFor(s) !== undefined);
+    if (firstIdx < 0) return new SortedMap<unknown, number>([], compareFor(keyType));
+    const series = chart.series[firstIdx]!;
+    const idx = indexes[firstIdx]!;
+    const read = readFor(series)!;
+    return rankValuesOf(read, idx.value, series.split.type !== "none", keyType, (group) => comboDrawsGroup(series, idx, group));
+}
+
+/**
+ * Orders distinct category keys of a chart by its x group's sort (#1925):
  * - `natural`: keys in East's order for `keyType` (`compareFor(keyType)`).
  * - `label`: axis labels A to Z (`compareFor(StringType)`), ties broken in
  *   East's key order.
@@ -658,7 +730,7 @@ function comboRankValues(
  *   (`compareFor(FloatType)`), with keys absent from `rankValues` placed after
  *   and ties broken in East's key order.
  */
-function orderComboKeys(
+function orderCategoryKeys(
     keys: readonly unknown[],
     keyType: EastType,
     x: VisualGroup,
@@ -695,6 +767,76 @@ function orderComboKeys(
             });
         }
     }
+}
+
+/** Category-axis rank ordering shared by `seriesChart` and `comboChart`, tracking drawn categories by raw East key (not formatted label). */
+function buildBandOrder(
+    uniqueGroups: readonly ReadGroup[],
+    orderedKeys: readonly unknown[],
+    keptKeySet: SortedSet<unknown> | undefined,
+    keyType: EastType,
+    x: VisualGroup,
+    place: (group: ReadGroup) => Place,
+): {
+    readonly sortGroups: (groups: readonly ReadGroup[]) => readonly ReadGroup[];
+    readonly markDrawn: (group: ReadGroup) => void;
+    readonly drawnCategories: () => string[] | undefined;
+} {
+    const compareKey = compareFor(keyType);
+    const groupByKey = new SortedMap<unknown, ReadGroup>([], compareKey);
+    let otherGroup: ReadGroup | undefined;
+    for (const group of uniqueGroups) {
+        const key = group.keys[0];
+        if (key === undefined) otherGroup ??= group;
+        else if (!groupByKey.has(key)) groupByKey.set(key, group);
+    }
+    const keptOrdered = keptKeySet === undefined ? orderedKeys : orderedKeys.filter((key) => keptKeySet.has(key));
+    const presentKeys = keptOrdered.filter((key) => groupByKey.has(key));
+    // For `label`, re-order against the final displayed labels in case `top`
+    // narrowed a date span and shortened bucket labels.
+    const finalKeys = x.sort.type === "label"
+        ? [...presentKeys].sort((a, b) => {
+            const byLabel = compareString(xKey(place(groupByKey.get(a)!).x), xKey(place(groupByKey.get(b)!).x));
+            return byLabel !== 0 ? byLabel : compareKey(a, b);
+        })
+        : presentKeys;
+    const orderedXGroups: readonly ReadGroup[] = [
+        ...finalKeys.map((key) => groupByKey.get(key)!),
+        ...(otherGroup === undefined ? [] : [otherGroup]),
+    ];
+    const categoryRank = new SortedMap<unknown, bigint>(
+        finalKeys.map((key, idx): [unknown, bigint] => [key, BigInt(idx)]),
+        compareKey,
+    );
+    const otherRank = BigInt(categoryRank.size);
+    const rankOf = (group: ReadGroup): bigint => {
+        const key = group.keys[0];
+        return key === undefined ? otherRank : (categoryRank.get(key) ?? otherRank);
+    };
+    const drawnKeys = new SortedSet<unknown>([], compareKey);
+    let drawnOther = false;
+    return {
+        sortGroups: (groups) => [...groups].sort((a, b) => compareInt(rankOf(a), rankOf(b))),
+        markDrawn: (group) => {
+            const key = group.keys[0];
+            if (key === undefined) drawnOther = true;
+            else drawnKeys.add(key);
+        },
+        drawnCategories: () => {
+            const seen = new Set<string>();
+            const list: string[] = [];
+            for (const group of orderedXGroups) {
+                const key = group.keys[0];
+                const isDrawn = key === undefined ? drawnOther : drawnKeys.has(key);
+                if (!isDrawn) continue;
+                const placed = place(group).x;
+                if (placed.type !== "category" || seen.has(placed.value)) continue;
+                seen.add(placed.value);
+                list.push(placed.value);
+            }
+            return list.length > 0 ? list : undefined;
+        },
+    };
 }
 
 /**
@@ -751,7 +893,7 @@ function comboChart(chart: ComboChart, asks: readonly VisualAsk[], answers: read
     }
     const allRawKeys = drawableKeySet === undefined ? [] : [...drawableKeySet];
     const rankValues = keyType === undefined ? undefined : comboRankValues(chart, indexes, unsplit, splitReads, keyType);
-    const orderedKeys = keyType === undefined ? [] : orderComboKeys(allRawKeys, keyType, chart.x, rankValues!, made);
+    const orderedKeys = keyType === undefined ? [] : orderCategoryKeys(allRawKeys, keyType, chart.x, rankValues!, made);
 
     const topN = chart.x.top.type === "none" ? undefined : Math.max(0, Number(chart.x.top.value));
     const keptKeySet = topN === undefined || keyType === undefined || topN >= orderedKeys.length
@@ -774,15 +916,19 @@ function comboChart(chart: ComboChart, asks: readonly VisualAsk[], answers: read
     const hasOther = allGroups.some((groups) => groups.some((group) => group.keys[0] === undefined));
     const allFoldedExact = allCats.every((cat) => cat.hidden === 0 || cat.exact);
     const foldedCount = hasOther ? Math.min(hiddenCount, Math.max(0, ...allCats.map((cat) => (cat.exact ? cat.hidden : 0)))) : 0;
-    const cutRead = rawReads.find((read) => read.of > read.groups.length);
-    const cut = cutRead === undefined
-        ? undefined
-        : { shown: firstKeyCount(cutRead.groups, keyType), of: cutRead.of };
+    let cut: ChartModel["shown"];
+    for (const read of rawReads) {
+        const shownKeys = firstKeyCount(read.groups, keyType);
+        if (read.of > shownKeys) {
+            cut = { shown: shownKeys, of: read.of };
+            break;
+        }
+    }
     const shown: ChartModel["shown"] = keptKeySet === undefined || hiddenCount === 0
         ? cut
         : allFoldedExact
-            ? (cutRead === undefined ? undefined : { shown: keptKeySet.size, of: Math.max(orderedKeys.length, cutRead.of) })
-            : { shown: keptKeySet.size, of: Math.max(orderedKeys.length, cutRead?.of ?? 0) };
+            ? (cut === undefined ? undefined : { shown: keptKeySet.size, of: Math.max(orderedKeys.length, cut.of) })
+            : { shown: keptKeySet.size, of: Math.max(orderedKeys.length, cut?.of ?? 0) };
 
     const hasColumns = chart.series.some((series) => series.mark.type === "column");
     const uniqueGroups = uniqueCategoryGroups(allGroups, keyType);
@@ -790,56 +936,17 @@ function comboChart(chart: ComboChart, asks: readonly VisualAsk[], answers: read
 
     // On a category (band) axis, fix both the band domain and each series' point
     // order to `chart.x.sort` (Other always last); a time axis is unaffected.
-    let categoryRank: SortedMap<unknown, bigint> | undefined;
-    let orderedXGroups: readonly ReadGroup[] = uniqueGroups;
-    if (time === undefined && keyType !== undefined) {
-        const compareKey = compareFor(keyType);
-        const groupByKey = new SortedMap<unknown, ReadGroup>([], compareKey);
-        let otherGroup: ReadGroup | undefined;
-        for (const group of uniqueGroups) {
-            const key = group.keys[0];
-            if (key === undefined) otherGroup ??= group;
-            else if (!groupByKey.has(key)) groupByKey.set(key, group);
-        }
-        const keptOrdered = keptKeySet === undefined ? orderedKeys : orderedKeys.filter((key) => keptKeySet.has(key));
-        const presentKeys = keptOrdered.filter((key) => groupByKey.has(key));
-        // For `label`, re-order against the final displayed labels in case `top`
-        // narrowed a date span and shortened bucket labels.
-        const finalKeys = chart.x.sort.type === "label"
-            ? [...presentKeys].sort((a, b) => {
-                const byLabel = compareString(xKey(place(groupByKey.get(a)!).x), xKey(place(groupByKey.get(b)!).x));
-                return byLabel !== 0 ? byLabel : compareKey(a, b);
-            })
-            : presentKeys;
-        orderedXGroups = [
-            ...finalKeys.map((key) => groupByKey.get(key)!),
-            ...(otherGroup === undefined ? [] : [otherGroup]),
-        ];
-        categoryRank = new SortedMap<unknown, bigint>(
-            finalKeys.map((key, idx): [unknown, bigint] => [key, BigInt(idx)]),
-            compareKey,
-        );
-    }
-    const otherRank = BigInt(categoryRank?.size ?? 0);
-    const rankOf = (group: ReadGroup): bigint => {
-        if (categoryRank === undefined) return 0n;
-        const key = group.keys[0];
-        return key === undefined ? otherRank : (categoryRank.get(key) ?? otherRank);
-    };
+    const band = time === undefined && keyType !== undefined
+        ? buildBandOrder(uniqueGroups, orderedKeys, keptKeySet, keyType, chart.x, place)
+        : undefined;
     const compareTimeKey = time !== undefined && keyType !== undefined ? compareFor(keyType) : undefined;
     const sortDrawn = (groups: readonly ReadGroup[]): readonly ReadGroup[] =>
-        categoryRank !== undefined
-            ? [...groups].sort((a, b) => compareInt(rankOf(a), rankOf(b)))
+        band !== undefined
+            ? band.sortGroups(groups)
             : compareTimeKey !== undefined
                 ? [...groups].sort((a, b) => compareTimeKey(a.keys[0], b.keys[0]))
                 : groups;
-    const drawnKeys = keyType === undefined ? undefined : new SortedSet<unknown>([], compareFor(keyType));
-    let drawnOther = false;
-    const markDrawn = (group: ReadGroup) => {
-        const key = group.keys[0];
-        if (key === undefined) drawnOther = true;
-        else drawnKeys?.add(key);
-    };
+    const markDrawn = (group: ReadGroup) => { band?.markDrawn(group); };
 
     // Clicks: x category from every read, split value by drawn series key (Other series are non-clickable).
     const xs = new Map<string, ClickedGroup>();
@@ -1024,21 +1131,7 @@ function comboChart(chart: ComboChart, asks: readonly VisualAsk[], answers: read
     const rightFormat: ValueFormat | undefined = rightPercent ? variant("percent", null) : formatOf(right[0], made);
     const leftTicks = leftPercent ? SHARES : ticksOver([...sides.left.values, ...goalsOf(left)], sides.left.zero, leftFormat);
     const rightTicks = rightPercent ? SHARES : ticksOver(sides.right.values, sides.right.zero, rightFormat);
-    let categories: string[] | undefined;
-    if (time === undefined && categoryRank !== undefined) {
-        const seen = new Set<string>();
-        const list: string[] = [];
-        for (const group of orderedXGroups) {
-            const key = group.keys[0];
-            const isDrawn = key === undefined ? drawnOther : (drawnKeys?.has(key) ?? false);
-            if (!isDrawn) continue;
-            const placed = place(group).x;
-            if (placed.type !== "category" || seen.has(placed.value)) continue;
-            seen.add(placed.value);
-            list.push(placed.value);
-        }
-        if (list.length > 0) categories = list;
-    }
+    const categories = band?.drawnCategories();
     const children: ChartSpec[] = [
         gridOf("gridRows"),
         ...layers,

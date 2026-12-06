@@ -23,6 +23,7 @@ import { queryRoot } from "../one-shot.js";
 import { visualAnswerType } from "./ask.js";
 import { printStateOf } from "./filters.js";
 import { periodWindow, printVisual, seriesIndexes, type PrintState, type PrintedVisual, type VisualAsk } from "./print.js";
+import { limitedPairsProgram } from "./print-jq.js";
 import { printSourceOf } from "./source.js";
 import { condition } from "./visual.test-utils.js";
 
@@ -432,6 +433,168 @@ describe("printVisual's pages (#1667)", () => {
         const topped = visualOf(v.of("orders", v.pivot({ rows: v.group("region", { top: 1n }), columns: v.group("ordered_at", { bucket: "year" }), value: v.count() })));
         const first = answerOf(asksOf(printVisual(topped, SOURCE, { filters: [] }))[0]!.program);
         expect([first.rows.map(r => r["g0"]), first["other"]]).toEqual([["NSW"], [{ g1: 2025n, v0: 1n, n: 1n }, { g1: 2026n, v0: 2n, n: 2n }]]);
+    });
+
+    it("limits and orders split charts by distinct x categories rather than (x, split) pairs, and still splits across dataset pieces", () => {
+        // Split column chart ordered high first: x = ordered_at (month), split = region.
+        // July 2026 has SA (100.5) + NSW (50) = 150.5; Aug 2026 has SA (70); July 2025 has VIC (40).
+        const splitCol = visualOf(v.of("orders", v.column({
+            x: v.group("ordered_at", { bucket: "month", sort: "high" }),
+            values: [v.sum("revenue")],
+            split: "region",
+        })));
+        const asks = asksOf(printVisual(splitCol, SOURCE, { filters: [] }));
+        expect(asks).toHaveLength(1);
+        expect(splits(asks[0]!.program)).toBe(true);
+        const ans = answerOf(asks[0]!.program);
+        // 3 distinct months (not 4 (month, region) pairs), with July 2026's two region rows first.
+        expect(ans.groups).toBe(3n);
+        expect(ans.rows).toHaveLength(4);
+        expect(ans.rows.slice(0, 2).map((r) => r["g1"])).toEqual(["NSW", "SA"]);
+
+        // Cutting at limit=2 distinct x categories keeps ALL split rows of those 2 categories (3 rows, not 2 pairs).
+        const program = limitedPairsProgram(
+            [".orders"],
+            SOURCE,
+            [
+                { field: "ordered_at", bucket: some(variant("month", null)), sort: variant("high", null), top: none },
+                { field: "region", bucket: none, sort: variant("natural", null), top: none },
+            ],
+            [{ index: 0, value: v.sum("revenue") }],
+            2,
+        );
+        expect(splits(program)).toBe(true);
+        const limited = answerOf(program);
+        expect(limited.groups).toBe(3n);
+        expect(limited.rows).toHaveLength(3);
+        expect(limited.rows.map((r) => r["g1"])).toEqual(["NSW", "SA", "SA"]);
+
+        // Empty source: limitedPairsProgram returns 0 rows and groups: 0n.
+        const empty = answerOf(program, []);
+        expect([empty.rows, empty.groups]).toEqual([[], 0n]);
+
+        // pairLimit caps heads as a strict prefix (at least 1 head) so every kept head keeps all of its split rows intact.
+        // July 2026 has 2 rows (NSW, SA), Aug 2026 has 1 row (SA), July 2025 has 1 row (VIC).
+        // With pairLimit = 2, only July 2026 (2 rows) fits; Aug 2026 would push total to 3 > 2.
+        const pairCapped = limitedPairsProgram(
+            [".orders"],
+            SOURCE,
+            [
+                { field: "ordered_at", bucket: some(variant("month", null)), sort: variant("high", null), top: none },
+                { field: "region", bucket: none, sort: variant("natural", null), top: none },
+            ],
+            [{ index: 0, value: v.sum("revenue") }],
+            500,
+            2,
+        );
+        expect(splits(pairCapped)).toBe(true);
+        const cappedAns = answerOf(pairCapped);
+        expect(cappedAns.groups).toBe(3n);
+        expect(cappedAns.rows).toHaveLength(2);
+        expect(cappedAns.rows.map((r) => [r["g0"], r["g1"]])).toEqual([[2026n * 12n + 6n, "NSW"], [2026n * 12n + 6n, "SA"]]);
+
+        // Split distinct head ranking sums per-split distinct counts (matching client rankValuesOf).
+        // Give region A one shared customer across 2 splits (sum = 2, union = 1) vs region B two customers in 1 split?
+        // Better: Jul 2026 has Northwind (SA) + Harbour (NSW) = 2; Aug 2026 has Summit (SA) = 1.
+        // Add a second split row with the same customer so sum-of-splits exceeds union distinct.
+        const overlapOrders: RowValue[] = [
+            { ordered_at: at("2026-07-05T00:00:00"), region: "SA", customer: "Shared", revenue: 10, units: 1n, export: true, margin: none, shipped_at: none },
+            { ordered_at: at("2026-07-06T00:00:00"), region: "NSW", customer: "Shared", revenue: 10, units: 1n, export: true, margin: none, shipped_at: none },
+            { ordered_at: at("2026-07-07T00:00:00"), region: "VIC", customer: "Shared", revenue: 10, units: 1n, export: true, margin: none, shipped_at: none },
+            { ordered_at: at("2026-08-05T00:00:00"), region: "SA", customer: "C1", revenue: 10, units: 1n, export: true, margin: none, shipped_at: none },
+            { ordered_at: at("2026-08-06T00:00:00"), region: "SA", customer: "C2", revenue: 10, units: 1n, export: true, margin: none, shipped_at: none },
+        ];
+        // July has union distinct = 1 ("Shared") but sum-of-split distinct = 3 (1+1+1); August has 2 in SA.
+        // With sum-of-split alignment and limit = 1, July wins over August (3 > 2).
+        const distinctProgram = limitedPairsProgram(
+            [".orders"],
+            SOURCE,
+            [
+                { field: "ordered_at", bucket: some(variant("month", null)), sort: variant("high", null), top: none },
+                { field: "region", bucket: none, sort: variant("natural", null), top: none },
+            ],
+            [{ index: 0, value: v.distinct("customer") }],
+            1,
+        );
+        expect(splits(distinctProgram)).toBe(true);
+        const distinctAns = answerOf(distinctProgram, overlapOrders);
+        expect(distinctAns.rows.map((r) => r["g0"])).toEqual([2026n * 12n + 6n, 2026n * 12n + 6n, 2026n * 12n + 6n]);
+
+        // All-none optional values[0] (mean("margin") when every row in a group has margin: none) places last cleanly.
+        const nullMeanProgram = limitedPairsProgram(
+            [".orders"],
+            SOURCE,
+            [
+                { field: "ordered_at", bucket: some(variant("month", null)), sort: variant("high", null), top: none },
+                { field: "region", bucket: none, sort: variant("natural", null), top: none },
+            ],
+            [{ index: 0, value: v.mean("margin") }],
+            500,
+        );
+        expect(splits(nullMeanProgram)).toBe(true);
+        const nullMeanAns = answerOf(nullMeanProgram, overlapOrders);
+        expect(nullMeanAns.groups).toBe(2n);
+        expect(nullMeanAns.rows).toHaveLength(4);
+    });
+
+    it("sorts by display label in jq before top/Other/paging across date buckets, numbers, and optional fields, and still splits", () => {
+        // Months: Jul 2025, Jul 2026, Aug 2026 -> A-to-Z is "August 2026", "July 2025", "July 2026".
+        // With top = 2 on a summary, August 2026 and July 2025 are kept and July 2026 (150.5) folds into Other!
+        const summaryMonth = visualOf(v.of("orders", v.summary({
+            rows: [v.group("ordered_at", { bucket: "month", sort: "label", top: 2n })],
+            values: [v.sum("revenue")],
+            total: false,
+        })));
+        const monthAsks = asksOf(printVisual(summaryMonth, SOURCE, { filters: [] }));
+        expect(monthAsks.every((a) => splits(a.program))).toBe(true);
+        const monthAns = answerOf(monthAsks[0]!.program);
+        expect(monthAns.rows.map((r) => r["g0"])).toEqual([2026n * 12n + 7n, 2025n * 12n + 6n]);
+        expect(monthAns["other"]).toEqual([{ v0: 150.5, n: 2n }]);
+
+        // Check every bucket unit + Integer + Option<DateTime> compiles, splits, and evaluates cleanly.
+        for (const bucket of ["year", "quarter", "month", "day", "week", "hour"] as const) {
+            const vis = visualOf(v.of("orders", v.list({
+                item: v.group("ordered_at", { bucket, sort: "label", top: 2n }),
+                values: [v.sum("revenue")],
+            })));
+            const asks = asksOf(printVisual(vis, SOURCE, { filters: [] }));
+            expect(splits(asks[0]!.program), bucket).toBe(true);
+            expect(answerOf(asks[0]!.program).rows.length, bucket).toBeGreaterThan(0);
+        }
+
+        // Integer field (units: 1, 2, 3 -> add 10 so label sort gives "1", "10", "2", "3", keeping "1" and "10" for top = 2).
+        const intOrders: RowValue[] = [
+            ...ORDERS,
+            { ordered_at: at("2026-08-12T00:00:00"), region: "QLD", customer: "Ten", revenue: 10, units: 10n, export: false, margin: none, shipped_at: none },
+        ];
+        const intList = visualOf(v.of("orders", v.list({
+            item: v.group("units", { sort: "label", top: 2n }),
+            values: [],
+        })));
+        const intAsks = asksOf(printVisual(intList, SOURCE, { filters: [] }));
+        expect(splits(intAsks[0]!.program)).toBe(true);
+        expect(answerOf(intAsks[0]!.program, intOrders).rows.map((r) => r["g0"])).toEqual([1n, 10n]);
+
+        // Option<String> field (note: some("Alpha"), some("Zebra"), none -> "Alpha" < "Zebra" < "no data", so top = 2 keeps Alpha & Zebra).
+        const OptRow = StructType({ note: OptionType(StringType), revenue: FloatType });
+        const optSource = printSourceOf(sourceOver(ArrayType(OptRow), none))!;
+        const optRoot = StructType({ orders: ArrayType(OptRow) });
+        const optOrders = [
+            { note: none, revenue: 10 },
+            { note: some("Zebra"), revenue: 20 },
+            { note: some("Alpha"), revenue: 30 },
+        ];
+        const optSummary = visualOf(v.of("orders", v.summary({
+            rows: [v.group("note", { sort: "label", top: 2n })],
+            values: [v.sum("revenue")],
+            total: false,
+        })));
+        const optAsks = asksOf(printVisual(optSummary, optSource, { filters: [] }));
+        const optPlan = draftPlan(optAsks[0]!.program, queryRoot([{ name: "orders", path: [variant("field", "orders")], type: toEastTypeValue(ArrayType(OptRow)) }]));
+        expect("result" in optPlan ? false : optPlan.draft.split.kind === "split").toBe(true);
+        const optAns = answerOf(optAsks[0]!.program, optOrders, optRoot);
+        expect(optAns.rows.map((r) => r["g0"])).toEqual([some("Alpha"), some("Zebra")]);
+        expect(optAns["other"]).toEqual([{ v0: 10, n: 1n }]);
     });
 });
 

@@ -226,4 +226,23 @@ describe("foldRest", () => {
             [[undefined, undefined], 120],
         ]);
     });
+
+    it("detects dim=0 truncation on 2-key split reads by distinct g0 count (not row count) without falsely blocking dim=1 split folding", async () => {
+        const { asks, answers, values } = await answered(v.of("orders", v.column({
+            x: v.group("ordered_at", { bucket: "month" }), values: [v.sum("revenue")], split: "region", stack: "stacked",
+        })));
+        const read = readGroups(asks, answers, values, "groups")!;
+        // 3 distinct months across 5 (month, region) rows. Simulate server truncation to 3 of 4 months:
+        // read.of (4) <= read.groups.length (5), yet dim=0 IS truncated (4 > 3 distinct months)!
+        const cutRead = { ...read, of: 4 };
+        const byX = foldRest(cutRead, 0, firstKeys(cutRead, 0, 2));
+        expect([byX.other, byX.hidden, byX.exact]).toEqual([[], 1, false]);
+
+        // On dim=1 (folding split series), every split of every kept month is present even when dim=0 was cut
+        // (e.g. read.of = 600 > kept.length = 4), so dim=1 folding stays exact!
+        const heavilyCut = { ...read, groups: byX.kept, of: 600 };
+        const bySplit = foldRest(heavilyCut, 1, (key) => key === "NSW");
+        expect(bySplit.exact).toBe(true);
+        expect(bySplit.other.length).toBeGreaterThan(0);
+    });
 });

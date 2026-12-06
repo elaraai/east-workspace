@@ -97,11 +97,27 @@ function cellOf(text: string, fill: "neutral" | "brand" | "free", color: string)
     };
 }
 
-/** A level's keys in its group's order: by key, as A to Z and as is natural; as its program answered them, high or low. */
-function orderedKeys(first: readonly unknown[], group: VisualGroup, type: EastType): unknown[] {
+/**
+ * A level's keys in its group's order:
+ * - `natural`: East's order for `type` (`compareFor(type)`).
+ * - `label`: A to Z by formatted axis label (`compareFor(StringType)`), ties
+ *   broken in East's key order.
+ * - `high` / `low`: as its program answered them.
+ */
+function orderedKeys(first: readonly unknown[], group: VisualGroup, type: EastType, said: QueryWords, m: StudioMessages): unknown[] {
     if (group.sort.type === "high" || group.sort.type === "low") return [...first];
     const compare = compareFor(type);
-    return [...first].sort(compare);
+    if (group.sort.type === "natural") return [...first].sort(compare);
+    const unit = group.bucket.type === "some" ? group.bucket.value.type : undefined;
+    const span = bucketSpan(unit === undefined ? [] : first.map((key) => bucketStart(key as bigint, unit)), said.formatters);
+    const labels = new SortedMap<unknown, string>(
+        first.map((key): [unknown, string] => [key, axisLabel(key, type, group, span, said, m)]),
+        compare,
+    );
+    return [...first].sort((a, b) => {
+        const byLabel = compareKeys(labels.get(a) ?? "", labels.get(b) ?? "");
+        return byLabel !== 0 ? byLabel : compare(a, b);
+    });
 }
 
 /** One row or column of a pivot drawn: its label and the keys it holds — Other's the rest, which it says it is. */
@@ -185,18 +201,26 @@ export function pivotModel(pivot: PivotView, asks: readonly VisualAsk[], answers
     const exact = pivot.value.measure.type !== "distinct";
     // The rows: the page's, then Other on the last page.
     const top = topOf(pivot.rows);
-    const place = placeOf(offset, rows.length, read.of, top);
+    const orderedRows = pivot.rows.sort.type === "label" || pivot.rows.sort.type === "natural"
+        ? orderedKeys(rows, pivot.rows, rowType, said, m)
+        : rows;
+    const place = placeOf(offset, orderedRows.length, read.of, top);
     const rowSide: Drawn[] = [
-        ...labelled(rows, pivot.rows, rowType, said, m),
+        ...labelled(orderedRows, pivot.rows, rowType, said, m),
         ...(read.other !== undefined && read.other.length > 0 && place.last >= place.total ? [{ label: m.other(), keys: [], other: true }] : []),
     ];
     const rowsHidden = top !== undefined && top < read.of && read.other === undefined ? read.of - top : 0;
     // The columns: the columns program's, in its order, the same on every page; its first N, then Other.
     const columns = readGroups(asks, answers, [pivot.value], "columns");
-    const columnKeys = columns?.groups.map((group) => group.keys[0]) ?? orderedKeys(columnsFirst, pivot.columns, columnType);
+    const rawColumnKeys = columns?.groups.map((group) => group.keys[0]) ?? columnsFirst;
+    const columnKeys = orderedKeys(rawColumnKeys, pivot.columns, columnType, said, m);
     const columnsOf = columns?.of ?? columnKeys.length;
     const n = pivot.columns.top.type === "none" ? columnKeys.length : Math.min(columnKeys.length, Number(pivot.columns.top.value));
-    const kept = columnKeys.slice(0, n);
+    const keptRaw = columnKeys.slice(0, n);
+    // Re-order against the final displayed labels in case `top` narrowed a date span and shortened bucket headers.
+    const kept = pivot.columns.sort.type === "label" && pivot.columns.top.type === "some"
+        ? orderedKeys(keptRaw, pivot.columns, columnType, said, m)
+        : keptRaw;
     const keptSet = new SortedSet<unknown>(kept, compareFor(columnType));
     // Other's column folds the page's pairs of every column not kept.
     const rest = [...seen].filter((column) => !keptSet.has(column));

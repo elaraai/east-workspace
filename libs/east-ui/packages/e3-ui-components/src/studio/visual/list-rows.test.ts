@@ -13,7 +13,7 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { printJq } from "@elaraai/east";
+import { StringType, compareFor, printJq } from "@elaraai/east";
 import { Studio } from "@elaraai/e3-ui";
 import { formatters } from "@elaraai/east-ui-components";
 import { queryWords } from "../../query/model/words.js";
@@ -70,5 +70,12 @@ describe("listModel", () => {
         const model = await modelOf(list, { offset: 1, size: 1 });
         expect(model.rows.map((row) => [row.name, row.share])).toEqual([["Summit", 90 / 130]]);
         expect([model.place, model.shown]).toEqual([{ first: 2, last: 2, total: 3 }, undefined]);
+    });
+
+    it("orders list items A to Z by formatted label when sort is label", async () => {
+        const natural = await modelOf(v.of("orders", v.list({ item: v.group("ordered_at", { bucket: "month", sort: "natural" }), values: [v.sum("revenue")] })));
+        const byLabel = await modelOf(v.of("orders", v.list({ item: v.group("ordered_at", { bucket: "month", sort: "label" }), values: [v.sum("revenue")] })));
+        expect(byLabel.rows.map((row) => row.name)).toEqual([...natural.rows.map((row) => row.name)].sort(compareFor(StringType)));
+        expect(byLabel.rows.map((row) => row.name)).not.toEqual(natural.rows.map((row) => row.name));
     });
 });
