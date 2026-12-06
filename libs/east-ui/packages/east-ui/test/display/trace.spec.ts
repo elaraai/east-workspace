@@ -11,6 +11,7 @@ describeEast("Trace", (test) => {
     Assert.examples(test, {
         traceBasic: ex.traceBasic,
         traceDomain: ex.traceDomain,
+        traceNoValue: ex.traceNoValue,
         traceWithChipRail: ex.traceWithChipRail,
         traceVariants: ex.traceVariants,
     });

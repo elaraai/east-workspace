@@ -18,6 +18,7 @@ import { variant, some, none } from "@elaraai/east";
 import { system } from "../../theme/index.js";
 import { declaredStyle } from "../../testing/styles.js";
 import { traceSlotRecipe } from "../../theme/slot-recipes/trace.js";
+import { NO_DATA_HATCH } from "../../theme/slot-recipes/plan/cells.js";
 import { EastChakraTrace, type TraceValue } from "./index.js";
 
 afterEach(cleanup);
@@ -373,5 +374,71 @@ describe("Trace's values, where a step has no room for them (east-workspace#1728
         expect(stepsOf(container).map((s) => s.title)).toEqual(["W41 · 32 · measured", "W42 · 30 · measured", "W43 · 28 · predicted"]);
         // Its stub, the track's place for a name, holds none.
         expect(gridOf(container).children[0]!.textContent).toBe("");
+    });
+});
+
+describe("Trace's steps with no value: a value that is no finite number", () => {
+    const stepsOf = (container: HTMLElement) => [...gridOf(container).querySelectorAll<HTMLElement>("[title$='measured'], [title$='predicted']")];
+    /** Each step's value, its level, whether it is drawn as no data, and whether it is marked predicted. */
+    const looksOf = (container: HTMLElement) => stepsOf(container).map((s) => [s.textContent, s.getAttribute("data-level"), s.hasAttribute("data-nodata"), s.hasAttribute("data-predicted")]);
+    const drawn = (tracks: { name: string; values: number[] }[], options: Partial<TraceValue> = {}) => render(
+        <ChakraProvider value={system}>
+            <EastChakraTrace value={traceValue(tracks, options)} storageKey="no-value" />
+        </ChakraProvider>,
+    ).container;
+
+    test("a NaN or an infinity draws no data: no value on its step, no level and no mark of measured or predicted for the recipe, and its hover says so; the steps beside it as without it", () => {
+        const container = drawn([{ name: "", values: [12, NaN, 10, Infinity, 8, -Infinity] }], {
+            now: some(4n), axis: some(["D1", "D2", "D3", "D4", "D5", "D6"]), domain: some({ min: 0, max: 20 }),
+        });
+        // [0, 20]: a measured 12 in the fourth of five steps of 4, a 10 in the third; a predicted 8 in the second of three.
+        expect(looksOf(container)).toEqual([
+            ["12", "3", false, false], ["", null, true, false], ["10", "2", false, false],
+            ["", null, true, false], ["8", "1", false, true], ["", null, true, false],
+        ]);
+        expect(stepsOf(container).map((s) => s.title)).toEqual([
+            "D1 · 12 · measured", "D2 · no data · measured", "D3 · 10 · measured",
+            "D4 · no data · measured", "D5 · 8 · predicted", "D6 · no data · predicted",
+        ]);
+        // Nothing on its step to draw: no value, and no fill of its own.
+        expect(stepsOf(container).filter((s) => s.hasAttribute("data-nodata")).map((s) => [s.children.length, declaredStyle(s, "background")]))
+            .toEqual([[0, undefined], [0, undefined], [0, undefined]]);
+    });
+
+    test("a named track's step with no value says its name and no data on hover", () => {
+        const container = drawn([{ name: "A", values: [3, NaN] }], { axis: some(["W1", "W2"]) });
+        expect(stepsOf(container).map((s) => s.title)).toEqual(["W1 · A 3 · measured", "W2 · A no data · measured"]);
+    });
+
+    test("the values stand as wide as the longest of them drawn: a step with no value takes no room, so a value beside it still fits where it did", () => {
+        // "12" and "9": two. A "NaN" would have made it three, and in a step two wide no value would have shown.
+        const both = drawn([{ name: "A", values: [12, NaN, 9] }, { name: "B", values: [NaN, NaN, NaN] }]);
+        expect(gridOf(both).parentElement!.style.getPropertyValue("--t-value-ch")).toBe("2");
+        cleanup();
+        // A Trace of no value at all: nothing stands any width.
+        expect(gridOf(drawn([{ name: "A", values: [NaN, Infinity] }])).parentElement!.style.getPropertyValue("--t-value-ch")).toBe("0");
+    });
+
+    test("with no domain, a track runs over its own range of the values it has: each step levelled as without the steps with none", () => {
+        // 10–30: its lowest 0, its middle 2, its highest 4 — as [10, 20, 30] alone.
+        expect(looksOf(drawn([{ name: "A", values: [10, NaN, 20, 30, -Infinity] }]))).toEqual([
+            ["10", "0", false, false], ["", null, true, false], ["20", "2", false, false], ["30", "4", false, false], ["", null, true, false],
+        ]);
+        cleanup();
+        // Diverging, its midpoint the middle of its own range, 20: 10 at the far end below, 30 above.
+        expect(stepsOf(drawn([{ name: "A", values: [10, NaN, 30] }], { scale: some(variant("diverge", null)) }))
+            .map((s) => [s.textContent, s.getAttribute("data-side"), s.getAttribute("data-level")]))
+            .toEqual([["10", "below", "3"], ["", null, null], ["30", "above", "3"]]);
+    });
+
+    test("a track with no value at all draws every step as no data", () => {
+        expect(looksOf(drawn([{ name: "A", values: [NaN, NaN, NaN] }], { now: some(2n) }))).toEqual([
+            ["", null, true, false], ["", null, true, false], ["", null, true, false],
+        ]);
+    });
+
+    test("the recipe draws a step with no value as the Plan's heat cells draw no data: the no-data hatch over no fill, with no edge of its own", () => {
+        const step = (traceSlotRecipe.base as Readonly<Record<string, Readonly<Record<string, unknown>>>>).step!;
+        expect(step["&[data-nodata]"]).toEqual({ backgroundImage: NO_DATA_HATCH });
     });
 });

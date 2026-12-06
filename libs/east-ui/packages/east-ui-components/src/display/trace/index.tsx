@@ -13,7 +13,11 @@
  * (east-workspace#1728). A step's value is drawn on it where every step has
  * room for the longest of them; where one has not — many steps in a narrow
  * plot gutter — none is, and the steps read as a heat strip, each still saying
- * its value on hover.
+ * its value on hover. A step whose value is no finite number — NaN, an
+ * infinity — has no value: it draws the design system's no data, the no-data
+ * hatch with no value on it, says so on hover, and takes no part in its
+ * track's own range or in how wide the values stand, so the values beside it
+ * still show.
  */
 
 import { memo, Fragment, useEffect, useMemo } from "react";
@@ -33,6 +37,18 @@ export type TraceValue = ValueTypeOf<typeof Trace.Types.Trace>;
 
 /** The design system's series order a categorical scale's tracks take, in turn: the brand, then teal, purple, blue and orange. */
 const SERIES = 5;
+
+/** What a step with no value says on hover where its value would be: the design system's words for no data. */
+const NO_DATA = "no data";
+
+/**
+ * Whether a step has a value to draw: a finite number. A NaN or an infinity is a step with no value — the design
+ * system's no data — placed nowhere on its track's scale.
+ *
+ * @param v - The step's value
+ * @returns Whether it is a finite number
+ */
+const hasValue = (v: number): boolean => Number.isFinite(v);
 
 export interface EastChakraTraceProps {
     value: TraceValue;
@@ -91,8 +107,8 @@ export const EastChakraTrace = memo(function EastChakraTrace({ value, storageKey
 
     const tracks = value.tracks;
     // The longest value's figures, in characters (east-workspace#1728): each step's value stands that wide, so where one
-    // has no room on its step none has, and none is drawn (the recipe).
-    const valueCh = useMemo(() => tracks.reduce((n, t) => t.values.reduce((m, v) => Math.max(m, words.tick(v).length), n), 0), [tracks, words]);
+    // has no room on its step none has, and none is drawn (the recipe). A step with no value draws none, and takes no room.
+    const valueCh = useMemo(() => tracks.reduce((n, t) => t.values.reduce((m, v) => (hasValue(v) ? Math.max(m, words.tick(v).length) : m), n), 0), [tracks, words]);
     // Tracks share one step grid; size it to the LONGEST track so a longer
     // track can't auto-flow its surplus cells onto a new, stub-less row (#126).
     // Shorter tracks are padded with empty trailing cells (below) so each track
@@ -151,9 +167,10 @@ export const EastChakraTrace = memo(function EastChakraTrace({ value, storageKey
             <ChakraBox css={styles.grid} style={{ gridTemplateColumns: columns, ...gutterGap }} position="relative">
                 {tracks.map((track, ti) => {
                     const values = track.values as unknown as number[];
-                    // The track's own range, or the domain every track shares.
-                    const min = domain?.min ?? Math.min(...values);
-                    const max = domain?.max ?? Math.max(...values);
+                    // The track's own range, over its steps with a value, or the domain every track shares.
+                    const drawn = values.filter(hasValue);
+                    const min = domain?.min ?? (drawn.length > 0 ? Math.min(...drawn) : 0);
+                    const max = domain?.max ?? (drawn.length > 0 ? Math.max(...drawn) : 0);
                     const mid = (min + max) / 2;
                     // A categorical track's place in the series order; the first is the brand's own ramp, as the brand scale's.
                     const series = scale === "categorical" ? ti % SERIES : 0;
@@ -162,8 +179,10 @@ export const EastChakraTrace = memo(function EastChakraTrace({ value, storageKey
                             <ChakraBox css={styles.stub} title={track.name}>{track.name}</ChakraBox>
                             {values.map((v, i) => {
                                 const isFuture = now !== undefined && i >= now;
-                                // Its label, its track's name and its value — an unnamed track's value alone — and whether it is measured.
-                                const named = track.name.length === 0 ? words.tick(v) : `${track.name} ${words.tick(v)}`;
+                                // Its label, its track's name and its value — an unnamed track's value alone, a step with no
+                                // value's words for none — and whether it is measured.
+                                const said = hasValue(v) ? words.tick(v) : NO_DATA;
+                                const named = track.name.length === 0 ? said : `${track.name} ${said}`;
                                 const title = `${axis?.[i] ? `${axis[i]} · ` : ""}${named} · ${isFuture ? "predicted" : "measured"}`;
                                 // Gutter mode drops the grid column gap for exact
                                 // axis alignment; put the inter-cell space back as a
@@ -171,6 +190,11 @@ export const EastChakraTrace = memo(function EastChakraTrace({ value, storageKey
                                 // never past an eighth of the track, so a step stands
                                 // inside it however many share the lane (east-workspace#1728).
                                 const gap = gutterActive ? { marginInline: "min(calc(var(--t-gap) / 2), 12.5%)" } : undefined;
+                                // A step with no value: the no-data hatch the recipe draws, no value on it and no edge, measured
+                                // or predicted alike.
+                                if (!hasValue(v)) {
+                                    return <ChakraBox key={`step.${ti}.${i}`} css={styles.step} style={gap} title={title} data-nodata="" />;
+                                }
                                 // Diverging, a step's side of the track's midpoint and its distance from it in three
                                 // equal steps, its ramp's first, second or fourth; else five equal-width steps of the
                                 // track's range, the top one closed. A predicted step takes its ramp's lighter steps —

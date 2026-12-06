@@ -5,7 +5,7 @@
 /** @jsxImportSource @elaraai/east-ui */
 import { East, ArrayType, FloatType, IntegerType, NullType, StringType, StructType, example, variant } from "@elaraai/east";
 import { State, UIComponentType } from "@elaraai/east-ui";
-import { ChipRail, Configurator, HStack, SegmentGroup, Select, Stack, Style, Tag, Text, Trace, Reactive } from "@elaraai/east-ui";
+import { Box, ChipRail, Configurator, HStack, SegmentGroup, Select, Separator, Stack, Style, Tag, Text, Trace, Reactive, VStack } from "@elaraai/east-ui";
 
 // ============================================================================
 // Basic — the search-index front door
@@ -50,6 +50,43 @@ export const traceDomain = example({
                 domain={[0, 40]}
                 axis={["W40", "W41", "W42", "W43"]}
             />
+        );
+    }),
+    inputs: [],
+});
+
+// ============================================================================
+// No value — a step with no reading
+// ============================================================================
+
+export const traceNoValue = example({
+    keywords: ["Trace", "NaN", "no data", "no value", "missing", "gap", "absent", "not a number", "infinity", "hatch", "zero", "narrow", "cell", "plotGutter", "heatmap"],
+    description: "Two doors' daily visitors, in hundreds, from counters that missed some days: a step whose value is NaN — a counter offline, a forecast not made — draws the no-data hatch with no value on it, says \"no data\" on hover and takes no part in the scale, where a day the doors were shut is a 0; the values beside it still show, at the Trace's own steps and across a narrow cell",
+    fn: East.function([], UIComponentType, (_$) => {
+        return (
+            <VStack gap="4" align="stretch">
+                <Separator label="AT ITS OWN STEPS" align="start" />
+                <Trace
+                    tracks={[
+                        { name: "North", values: [12, NaN, 9, 11, 14, 8, 0, 10] },
+                        { name: "South", values: [NaN, NaN, 4, 6, 7, 5, 0, NaN] },
+                    ]}
+                    now={5n}
+                    density="comfortable"
+                    domain={[0, 15]}
+                    axis={["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun", "Mon"]}
+                />
+                <Separator label="ACROSS A NARROW CELL" align="start" />
+                <Box width="136px">
+                    <Trace
+                        tracks={[{ name: "", values: [12, NaN, 9, 11, 14, 8, 0, 10] }]}
+                        now={5n}
+                        density="compact"
+                        domain={[0, 15]}
+                        plotGutter={{ left: "0px", right: "0px" }}
+                    />
+                </Box>
+            </VStack>
         );
     }),
     inputs: [],

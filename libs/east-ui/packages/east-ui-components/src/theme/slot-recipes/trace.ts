@@ -26,11 +26,17 @@
  * none spills over its neighbours. A step's edge is drawn over it, never in its
  * layout, so a step stands as narrow as its track however many share the lane.
  *
+ * A step with no value (`data-nodata`, its value no finite number) is the
+ * design system's no data: the no-data hatch the Plan's heat cells draw, over
+ * no fill, with no value on it and no edge. It holds no value, so it takes no
+ * part in how wide the values stand.
+ *
  * @packageDocumentation
  */
 
 import { defineSlotRecipe } from "@chakra-ui/react";
 import { centredLine } from "../one-line-box.js";
+import { NO_DATA_HATCH } from "./plan/cells.js";
 
 export const traceSlotRecipe = defineSlotRecipe({
     className: "elara-trace",
@@ -132,6 +138,9 @@ export const traceSlotRecipe = defineSlotRecipe({
                 "&[data-level='1']": { "--t-fill": "color-mix(in oklab, var(--t-warm) 32%, {colors.bg.surface})" },
                 "&[data-level='3']": { "--t-fill": "var(--t-warm-deep)" },
             },
+            // A step with no value (`data-nodata`): the no-data hatch over no fill — the Plan's heat cells' — measured or
+            // predicted alike; the renderer draws no value on it and marks it neither, so it takes no edge.
+            "&[data-nodata]": { backgroundImage: NO_DATA_HATCH },
             "&[data-series='1']": { "--t-hue": "{colors.accent.teal}" },
             "&[data-series='2']": { "--t-hue": "{colors.accent.purple}" },
             "&[data-series='3']": { "--t-hue": "{colors.accent.blue}" },

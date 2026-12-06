@@ -57,7 +57,7 @@ export type TraceFutureLiteral = "ghost" | "hatch" | "fade";
  * value-encoded steps.
  *
  * @property name - Short stub label shown to the left of the row
- * @property values - One scalar per step; the heat fill normalises across this track's own min/max, or across the Trace's `domain` where it has one
+ * @property values - One scalar per step; the heat fill normalises across this track's own min/max, or across the Trace's `domain` where it has one. A value that is no finite number — NaN, an infinity — is a step with no value: it draws the no-data hatch with no value on it, says "no data" on hover, and takes no part in the track's own min/max or in how wide the values stand
  */
 export const TraceTrackType = StructType({
     name: StringType,
@@ -111,12 +111,12 @@ export type TraceType = typeof TraceType;
  * TypeScript shape for one track at the factory boundary.
  *
  * @property name - Short stub label shown to the left of the row
- * @property values - One scalar per step; the heat fill normalises across this track's own min/max
+ * @property values - One scalar per step; the heat fill normalises across this track's own min/max. A value that is no finite number (NaN, an infinity) is a step with no value, drawn as no data
  */
 export interface TraceTrack {
     /** Short stub label shown to the left of the row. */
     name: SubtypeExprOrValue<StringType>;
-    /** One scalar per step; the heat fill normalises across this track's own min/max. */
+    /** One scalar per step; the heat fill normalises across this track's own min/max. A value that is no finite number (NaN, an infinity) is a step with no value: the no-data hatch, no value on it, "no data" on hover, out of the track's own min/max. */
     values: SubtypeExprOrValue<ArrayType<FloatType>>;
 }
 

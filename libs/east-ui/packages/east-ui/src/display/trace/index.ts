@@ -80,7 +80,11 @@ function buildStyle(options: TraceOptions | undefined): ExprType<TraceStyleType>
  * each (east-workspace#1728); tracks share one step grid, so `now`
  * (a single index) draws one line spanning every row. `density` shares the
  * cascade with `ChipRail`, so a Trace cell and a ChipRail cell line up in
- * adjacent table columns.
+ * adjacent table columns. A value that is no finite number — NaN, an
+ * infinity — is a step with no value: it draws the no-data hatch with no
+ * value on it, says "no data" on hover, and takes no part in its track's own
+ * min/max or in how wide the values stand, so the values beside it still
+ * show.
  *
  * @example
  * ```ts

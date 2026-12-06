@@ -1,14 +1,14 @@
 {
   "version": 2,
   "stats": {
-    "totalEntries": 1470,
+    "totalEntries": 1471,
     "totalFiles": 243,
     "packages": {
       "east": 595,
       "east-node-std": 55,
       "east-node-io": 63,
       "east-py-datascience": 94,
-      "east-ui": 328,
+      "east-ui": 329,
       "e3-ui": 282,
       "e3": 39,
       "e3-ui-cli": 8,
@@ -35602,7 +35602,7 @@
       "imports": [
         "import { East, ArrayType, FloatType, IntegerType, NullType, StringType, StructType, example, variant } from \"@elaraai/east\";",
         "import { State, UIComponentType } from \"@elaraai/east-ui\";",
-        "import { ChipRail, Configurator, HStack, SegmentGroup, Select, Stack, Style, Tag, Text, Trace, Reactive } from \"@elaraai/east-ui\";"
+        "import { Box, ChipRail, Configurator, HStack, SegmentGroup, Select, Separator, Stack, Style, Tag, Text, Trace, Reactive, VStack } from \"@elaraai/east-ui\";"
       ],
       "languages": [
         "tsx"
@@ -35630,12 +35630,46 @@
       "imports": [
         "import { East, ArrayType, FloatType, IntegerType, NullType, StringType, StructType, example, variant } from \"@elaraai/east\";",
         "import { State, UIComponentType } from \"@elaraai/east-ui\";",
-        "import { ChipRail, Configurator, HStack, SegmentGroup, Select, Stack, Style, Tag, Text, Trace, Reactive } from \"@elaraai/east-ui\";"
+        "import { Box, ChipRail, Configurator, HStack, SegmentGroup, Select, Separator, Stack, Style, Tag, Text, Trace, Reactive, VStack } from \"@elaraai/east-ui\";"
       ],
       "languages": [
         "tsx"
       ],
       "source": "// Two presses' weekly hours on one scale, 0 to 40: the same hours take the same fill on both rows, so the busier press reads darker, and a week past 40 takes the scale's top\n// inputs: []\nEast.function([], UIComponentType, (_$) => {\n        return (\n            <Trace\n                tracks={[\n                    { name: \"Press 1\", values: [12, 18, 22, 26] },\n                    { name: \"Press 2\", values: [28, 34, 38, 44] },\n                ]}\n                now={3n}\n                density=\"comfortable\"\n                domain={[0, 40]}\n                axis={[\"W40\", \"W41\", \"W42\", \"W43\"]}\n            />\n        );\n    })"
+    },
+    {
+      "id": "east-ui:trace.examples.tsx:traceNoValue",
+      "skill": "east-ui",
+      "package": "east-ui",
+      "file": "east-ui/packages/east-ui/test/display/trace.examples.tsx",
+      "suite": "",
+      "test": "Two doors' daily visitors, in hundreds, from counters that missed some days: a step whose value is NaN — a counter offline, a forecast not made — draws the no-data hatch with no value on it, says \"no data\" on hover and takes no part in the scale, where a day the doors were shut is a 0; the values beside it still show, at the Trace's own steps and across a narrow cell",
+      "keywords": [
+        "Trace",
+        "NaN",
+        "no data",
+        "no value",
+        "missing",
+        "gap",
+        "absent",
+        "not a number",
+        "infinity",
+        "hatch",
+        "zero",
+        "narrow",
+        "cell",
+        "plotGutter",
+        "heatmap"
+      ],
+      "imports": [
+        "import { East, ArrayType, FloatType, IntegerType, NullType, StringType, StructType, example, variant } from \"@elaraai/east\";",
+        "import { State, UIComponentType } from \"@elaraai/east-ui\";",
+        "import { Box, ChipRail, Configurator, HStack, SegmentGroup, Select, Separator, Stack, Style, Tag, Text, Trace, Reactive, VStack } from \"@elaraai/east-ui\";"
+      ],
+      "languages": [
+        "tsx"
+      ],
+      "source": "// Two doors' daily visitors, in hundreds, from counters that missed some days: a step whose value is NaN — a counter offline, a forecast not made — draws the no-data hatch with no value on it, says \"no data\" on hover and takes no part in the scale, where a day the doors were shut is a 0; the values beside it still show, at the Trace's own steps and across a narrow cell\n// inputs: []\nEast.function([], UIComponentType, (_$) => {\n        return (\n            <VStack gap=\"4\" align=\"stretch\">\n                <Separator label=\"AT ITS OWN STEPS\" align=\"start\" />\n                <Trace\n                    tracks={[\n                        { name: \"North\", values: [12, NaN, 9, 11, 14, 8, 0, 10] },\n                        { name: \"South\", values: [NaN, NaN, 4, 6, 7, 5, 0, NaN] },\n                    ]}\n                    now={5n}\n                    density=\"comfortable\"\n                    domain={[0, 15]}\n                    axis={[\"Mon\", \"Tue\", \"Wed\", \"Thu\", \"Fri\", \"Sat\", \"Sun\", \"Mon\"]}\n                />\n                <Separator label=\"ACROSS A NARROW CELL\" align=\"start\" />\n                <Box width=\"136px\">\n                    <Trace\n                        tracks={[{ name: \"\", values: [12, NaN, 9, 11, 14, 8, 0, 10] }]}\n                        now={5n}\n                        density=\"compact\"\n                        domain={[0, 15]}\n                        plotGutter={{ left: \"0px\", right: \"0px\" }}\n                    />\n                </Box>\n            </VStack>\n        );\n    })"
     },
     {
       "id": "east-ui:trace.examples.tsx:traceWithChipRail",
@@ -35655,7 +35689,7 @@
       "imports": [
         "import { East, ArrayType, FloatType, IntegerType, NullType, StringType, StructType, example, variant } from \"@elaraai/east\";",
         "import { State, UIComponentType } from \"@elaraai/east-ui\";",
-        "import { ChipRail, Configurator, HStack, SegmentGroup, Select, Stack, Style, Tag, Text, Trace, Reactive } from \"@elaraai/east-ui\";"
+        "import { Box, ChipRail, Configurator, HStack, SegmentGroup, Select, Separator, Stack, Style, Tag, Text, Trace, Reactive, VStack } from \"@elaraai/east-ui\";"
       ],
       "languages": [
         "tsx"
@@ -35710,7 +35744,7 @@
       "imports": [
         "import { East, ArrayType, FloatType, IntegerType, NullType, StringType, StructType, example, variant } from \"@elaraai/east\";",
         "import { State, UIComponentType } from \"@elaraai/east-ui\";",
-        "import { ChipRail, Configurator, HStack, SegmentGroup, Select, Stack, Style, Tag, Text, Trace, Reactive } from \"@elaraai/east-ui\";"
+        "import { Box, ChipRail, Configurator, HStack, SegmentGroup, Select, Separator, Stack, Style, Tag, Text, Trace, Reactive, VStack } from \"@elaraai/east-ui\";"
       ],
       "languages": [
         "tsx"
