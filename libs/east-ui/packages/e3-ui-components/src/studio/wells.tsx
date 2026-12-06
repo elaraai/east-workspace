@@ -331,9 +331,14 @@ function WellPill({ held, pill, at, count, view, fields, source, dnd, onView, re
     const note = pillNote(pill, source, words, m);
     const chip = pillChip(pill, listed, source, m);
     const stacked = note !== undefined;
-    const chipEl = chip !== undefined && <Box as="span" css={styles.pillAgg} data-pill-chip="">{chip}<FontAwesomeIcon icon={faChevronDown} /></Box>;
+    const chipEl = chip !== undefined && (
+        <Box as="span" css={styles.pillAgg} data-pill-chip="" title={chip}>
+            <Box as="span" css={styles.pillAggText}>{chip}</Box>
+            <FontAwesomeIcon icon={faChevronDown} />
+        </Box>
+    );
     // What the button holds: one line when there is no note (name + chip), or
-    // two rows when a note is present (full name across the top, then chip +
+    // multi-row when a note is present (full name across the top, then chip +
     // wrapping note below) so neither the name nor the chip overflows the pill.
     const face = stacked ? (
         <>

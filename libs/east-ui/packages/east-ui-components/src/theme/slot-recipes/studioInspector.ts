@@ -24,11 +24,12 @@
  *   — stacks them, one 28px row each, so no name is ever cut.
  * - **pill** — what a well holds: 32px, its field's kind, its name, its
  *   aggregate on `--paper-3` and its remove; when the pill carries a note
- *   (`right · split by Type`, `goal 450k`, `top 2 + Other`), it opens to two
- *   rows — its full name across the top beside its kind and remove, then its
- *   chip and wrapping mono 10 note below — so neither the name nor the chip
- *   ever overflows the pane; a field its source lacks dashed in `--neg`. An
- *   empty place is the dashed **wellSlot**, which a field dragged over it tints.
+ *   (`right · split by Type`, `goal 450k`, `top 2 + Other`), it opens to
+ *   multiple rows — its full name across the top beside its kind and remove,
+ *   then its chip and wrapping mono 10 note below — so neither the name nor
+ *   the chip ever overflows the pane; a field its source lacks dashed in
+ *   `--neg`. An empty place is the dashed **wellSlot**, which a field dragged
+ *   over it tints.
  * - **menu** — a pill's menu: a head, 32px items with their icons, a rule and
  *   its form.
  * - the source's fields, last: a search box and 32px rows — a grip, the kind,
@@ -132,7 +133,7 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
         "box", "boxIcon", "boxName", "boxCaret", "match", "matchEquals", "stop",
         "seg", "segItem",
         "wells", "well", "wellSlots", "wellSlot", "wellHelp", "wellError",
-        "pill", "pillKind", "pillOpen", "pillHead", "pillFoot", "pillName", "pillNote", "pillAgg", "pillRemove",
+        "pill", "pillKind", "pillOpen", "pillHead", "pillFoot", "pillName", "pillNote", "pillAgg", "pillAggText", "pillRemove",
         "menu", "menuHead", "menuItem", "menuItemIcon", "menuRule", "menuForm", "swatches", "swatch", "swatchDot",
         "fields", "fieldsHead", "count", "fieldSearch", "fieldSearchIcon", "fieldSearchInput", "fieldRows", "fieldRow", "fieldGrip", "fieldKind", "fieldName",
         "fieldUnit", "fieldCheck", "fieldNone",
@@ -393,8 +394,8 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
             borderRadius: "{radii.md}",
             background: "bg.surface",
             /* A pill carrying a note (e.g. `right · split by Type`): full-width
-             * two-row card so the series name stays readable and the chip + note
-             * wrap cleanly inside the pill edge instead of overflowing `×`. */
+             * multi-row card so the series name stays readable and the chip +
+             * note wrap cleanly inside the pill edge instead of overflowing `×`. */
             "&[data-pill-stacked]": {
                 position: "relative",
                 display: "block",
@@ -413,8 +414,9 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
             width: "14px",
             height: "{spacing.6}",
             color: "fg.subtle",
-            "[data-missing] > &": { color: "status.neg" },
-            "[data-pill-stacked] > &": { position: "absolute", insetInlineStart: "10px", top: "3px", zIndex: 1 },
+            /* Descendant selectors (`&`) rather than `> &` because phone viewports wrap triggers in a `display: contents` span. */
+            "[data-missing] &": { color: "status.neg" },
+            "[data-pill-stacked] &": { position: "absolute", insetInlineStart: "6px", top: "0", width: "22px", height: "30px", zIndex: 1 },
             borderRadius: "{radii.xs}",
             _focusVisible: { outline: "none", boxShadow: "focus" },
             "&[data-pill-grip]": { cursor: "grab" },
@@ -433,14 +435,17 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
             textAlign: "start",
             cursor: "pointer",
             borderRadius: "{radii.sm}",
+            "&[data-pill-face]": { cursor: "default" },
             _focusVisible: { outline: "none", boxShadow: "focus" },
-            "[data-pill-stacked] > &": {
+            "[data-pill-stacked] &": {
                 width: "100%",
                 flexDirection: "column",
                 alignItems: "stretch",
                 gap: "{spacing.1}",
-                padding: "3px {spacing.2} 7px 10px",
-                borderRadius: "{radii.md}",
+                paddingBlock: "3px 7px",
+                paddingInline: "10px {spacing.2}",
+                borderRadius: "5px",
+                _focusVisible: { outline: "none", boxShadow: "focusInset" },
             },
         },
         /* A stacked pill's top row: its full name, clearing the kind icon and remove button. */
@@ -466,20 +471,23 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
             fontFamily: "body", fontSize: "{fontSizes.body}", lineHeight: centredLine([30, 24], 16), color: "fg",
             "[data-missing] &": { color: "fg.danger" },
         },
-        /* What it is set to beyond its chip — `right · split by Type`, `goal 450k`, `top 2 + Other` — mono 10 on a 14px line (centred beside the 22px chip). */
+        /* What it is set to beyond its chip — `right · split by Type`, `goal 450k`, `top 2 + Other` — mono 10 on a 14px line (centred beside the 22px chip or standing alone). */
         pillNote: {
             minWidth: 0,
             fontFamily: "mono",
             fontSize: "{fontSizes.label.sm}",
-            lineHeight: centredLine(22, 14),
+            lineHeight: centredLine([22, 14], 14),
             color: "fg.subtle",
             whiteSpace: "normal",
             overflowWrap: "anywhere",
         },
         /* Its aggregate, or a date's bucket: 22px on `--paper-3`, mono 10 / 600 capitals and a chevron. */
         pillAgg: {
-            flex: "none",
-            maxWidth: "100%",
+            flex: "0 1 auto",
+            minWidth: 0,
+            /* On a single-line pill, reserve room for the field name + gap so a wide ratio chip (`Per …`) ellipsizes its label instead of crushing the name or colliding with `×`. */
+            maxWidth: "calc(100% - 72px)",
+            "[data-pill-stacked] &": { flex: "none", maxWidth: "100%" },
             overflow: "hidden",
             display: "inline-flex",
             alignItems: "center",
@@ -497,6 +505,13 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
             whiteSpace: "nowrap",
             "& svg": { flex: "none", fontSize: "8px", "--fa-width": "1em" },
         },
+        /* The chip's words inside `pillAgg`: clips with an ellipsis while keeping the trailing chevron visible. */
+        pillAggText: {
+            minWidth: 0,
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            whiteSpace: "nowrap",
+        },
         pillRemove: {
             ...icon("14px"),
             width: "{spacing.6}",
@@ -504,7 +519,7 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
             color: "fg.muted",
             borderRadius: "{radii.md}",
             cursor: "pointer",
-            "[data-pill-stacked] > &": { position: "absolute", insetInlineEnd: "{spacing.1}", top: "3px", zIndex: 1 },
+            "[data-pill-stacked] &": { position: "absolute", insetInlineEnd: "{spacing.1}", top: "3px", zIndex: 1 },
             _hover: { background: "bg.subtle", color: "fg" },
             _focusVisible: { outline: "none", boxShadow: "focus" },
         },
