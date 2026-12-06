@@ -22,10 +22,14 @@
  *   10.5 / 600 capitals; the chosen segment on `--brand-tint` in `--brand-dd`.
  *   A group whose names do not fit its row — a pane narrowed by its scroll bar
  *   — stacks them, one 28px row each, so no name is ever cut.
- * - **pill** — what a well holds: 32px, its field's kind, its name, a note in
- *   mono 10, its aggregate on `--paper-3` and its remove; a field its source
- *   lacks dashed in `--neg`. An empty place is the dashed **wellSlot**, which
- *   a field dragged over it tints.
+ * - **pill** — what a well holds: 32px, its field's kind, its name, its
+ *   aggregate on `--paper-3` and its remove; when the pill carries a note
+ *   (`right · split by Type`, `goal 450k`, `top 2 + Other`), it opens to
+ *   multiple rows — its full name across the top beside its kind and remove,
+ *   then its chip and wrapping mono 10 note below — so neither the name nor
+ *   the chip ever overflows the pane; a field its source lacks dashed in
+ *   `--neg`. An empty place is the dashed **wellSlot**, which a field dragged
+ *   over it tints.
  * - **menu** — a pill's menu: a head, 32px items with their icons, a rule and
  *   its form.
  * - the source's fields, last: a search box and 32px rows — a grip, the kind,
@@ -129,7 +133,7 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
         "box", "boxIcon", "boxName", "boxCaret", "match", "matchEquals", "stop",
         "seg", "segItem",
         "wells", "well", "wellSlots", "wellSlot", "wellHelp", "wellError",
-        "pill", "pillKind", "pillOpen", "pillName", "pillNote", "pillAgg", "pillRemove",
+        "pill", "pillKind", "pillOpen", "pillHead", "pillFoot", "pillName", "pillNote", "pillAgg", "pillAggText", "pillRemove",
         "menu", "menuHead", "menuItem", "menuItemIcon", "menuRule", "menuForm", "swatches", "swatch", "swatchDot",
         "fields", "fieldsHead", "count", "fieldSearch", "fieldSearchIcon", "fieldSearchInput", "fieldRows", "fieldRow", "fieldGrip", "fieldKind", "fieldName",
         "fieldUnit", "fieldCheck", "fieldNone",
@@ -389,6 +393,16 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
             borderColor: "border.strong",
             borderRadius: "{radii.md}",
             background: "bg.surface",
+            /* A pill carrying a note (e.g. `right · split by Type`): full-width
+             * multi-row card so the series name stays readable and the chip +
+             * note wrap cleanly inside the pill edge instead of overflowing `×`. */
+            "&[data-pill-stacked]": {
+                position: "relative",
+                display: "block",
+                height: "auto",
+                minHeight: "{spacing.8}",
+                padding: "0",
+            },
             /* A field its source does not have: dashed in the danger's edge, its name in the danger's ink. */
             "&[data-missing]": { borderStyle: "dashed", borderColor: "status.neg" },
             /* A field dragged over it, which a drop would put in its place. */
@@ -400,7 +414,9 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
             width: "14px",
             height: "{spacing.6}",
             color: "fg.subtle",
-            "[data-missing] > &": { color: "status.neg" },
+            /* Descendant selectors (`&`) rather than `> &` because phone viewports wrap triggers in a `display: contents` span. */
+            "[data-missing] &": { color: "status.neg" },
+            "[data-pill-stacked] &": { position: "absolute", insetInlineStart: "6px", top: "0", width: "22px", height: "30px", zIndex: 1 },
             borderRadius: "{radii.xs}",
             _focusVisible: { outline: "none", boxShadow: "focus" },
             "&[data-pill-grip]": { cursor: "grab" },
@@ -411,6 +427,7 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
         pillOpen: {
             flex: 1,
             minWidth: 0,
+            maxWidth: "100%",
             alignSelf: "stretch",
             display: "flex",
             alignItems: "center",
@@ -418,18 +435,60 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
             textAlign: "start",
             cursor: "pointer",
             borderRadius: "{radii.sm}",
+            "&[data-pill-face]": { cursor: "default" },
             _focusVisible: { outline: "none", boxShadow: "focus" },
+            "[data-pill-stacked] &": {
+                width: "100%",
+                flexDirection: "column",
+                alignItems: "stretch",
+                gap: "{spacing.1}",
+                paddingBlock: "3px 7px",
+                paddingInline: "10px {spacing.2}",
+                borderRadius: "5px",
+                _focusVisible: { outline: "none", boxShadow: "focusInset" },
+            },
+        },
+        /* A stacked pill's top row: its full name, clearing the kind icon and remove button. */
+        pillHead: {
+            display: "flex",
+            alignItems: "center",
+            minHeight: "{spacing.6}",
+            minWidth: 0,
+            paddingInlineStart: "22px",
+            paddingInlineEnd: "28px",
+        },
+        /* A stacked pill's second row: its chip and wrapping mono note across the full pill width. */
+        pillFoot: {
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            gap: "{spacing.1} {spacing.2}",
+            minWidth: 0,
+            maxWidth: "100%",
         },
         pillName: {
             flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
-            fontFamily: "body", fontSize: "{fontSizes.body}", lineHeight: centredLine(30, 16), color: "fg",
+            fontFamily: "body", fontSize: "{fontSizes.body}", lineHeight: centredLine([30, 24], 16), color: "fg",
             "[data-missing] &": { color: "fg.danger" },
         },
-        /* What it is set to beyond its aggregate — `goal 450k`, `top 2 + Other` — mono 10 on a 12px line. */
-        pillNote: { flex: "none", fontFamily: "mono", fontSize: "{fontSizes.label.sm}", lineHeight: centredLine(30, 12), color: "fg.subtle", whiteSpace: "nowrap" },
+        /* What it is set to beyond its chip — `right · split by Type`, `goal 450k`, `top 2 + Other` — mono 10 on a 14px line (centred beside the 22px chip or standing alone). */
+        pillNote: {
+            minWidth: 0,
+            fontFamily: "mono",
+            fontSize: "{fontSizes.label.sm}",
+            lineHeight: centredLine([22, 14], 14),
+            color: "fg.subtle",
+            whiteSpace: "normal",
+            overflowWrap: "anywhere",
+        },
         /* Its aggregate, or a date's bucket: 22px on `--paper-3`, mono 10 / 600 capitals and a chevron. */
         pillAgg: {
-            flex: "none",
+            flex: "0 1 auto",
+            minWidth: 0,
+            /* On a single-line pill, reserve room for the field name + gap so a wide ratio chip (`Per …`) ellipsizes its label instead of crushing the name or colliding with `×`. */
+            maxWidth: "calc(100% - 72px)",
+            "[data-pill-stacked] &": { flex: "none", maxWidth: "100%" },
+            overflow: "hidden",
             display: "inline-flex",
             alignItems: "center",
             gap: "{spacing.1}",
@@ -446,6 +505,13 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
             whiteSpace: "nowrap",
             "& svg": { flex: "none", fontSize: "8px", "--fa-width": "1em" },
         },
+        /* The chip's words inside `pillAgg`: clips with an ellipsis while keeping the trailing chevron visible. */
+        pillAggText: {
+            minWidth: 0,
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            whiteSpace: "nowrap",
+        },
         pillRemove: {
             ...icon("14px"),
             width: "{spacing.6}",
@@ -453,6 +519,7 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
             color: "fg.muted",
             borderRadius: "{radii.md}",
             cursor: "pointer",
+            "[data-pill-stacked] &": { position: "absolute", insetInlineEnd: "{spacing.1}", top: "3px", zIndex: 1 },
             _hover: { background: "bg.subtle", color: "fg" },
             _focusVisible: { outline: "none", boxShadow: "focus" },
         },

@@ -379,10 +379,22 @@ export interface StudioSeriesType extends StudioSeriesTypeImpl {}
 export const StudioSeriesType: StudioSeriesType = StudioSeriesTypeImpl;
 
 /**
- * A combo chart (#1873): series along one axis, each drawn as its own — a
- * line, points, a line and its points, an area, columns or a band — each
+ * A combo chart (#1873, #1925): series along one axis, each drawn as its own —
+ * a line, points, a line and its points, an area, columns or a band — each
  * against the left axis or the right, in its own look, and split by a field
  * of its own where it is.
+ *
+ * @remarks
+ * A date-bucketed x axis with no column series renders as a continuous time
+ * axis. Otherwise the x axis is categorical and ordered by `x.sort` after all
+ * series reads are joined:
+ * - `natural` — keys in East's order for the key type;
+ * - `label` — displayed axis labels A to Z (ties broken in East's key order);
+ * - `high` / `low` — by the first drawable series' value descending / ascending
+ *   (folding its parts across splits at each category when that series is
+ *   split), with categories that only later series hold placed after in East's
+ *   key order;
+ * - `Other` (from `x.top`) always last.
  *
  * @property x - What the axis groups by
  * @property series - Its series, in the order they are drawn
@@ -1097,9 +1109,16 @@ function visualOf(source: string, view: StudioView, options: StudioVisualOptions
 }
 
 /**
- * What a combo chart is made from (#1873): its axis, and either its series —
- * each made with `series` — or, as a combo was first written, its columns and
- * its lines, each made with `left` or `right`; its stack and its legend.
+ * What a combo chart is made from (#1873, #1925): its axis, and either its
+ * series — each made with `series` — or, as a combo was first written, its
+ * columns and its lines, each made with `left` or `right`; its stack and its
+ * legend.
+ *
+ * On a category x axis, categories follow `x.sort` after joining every series'
+ * read: `natural` in East's key order, `label` A to Z by displayed axis label,
+ * and `high` / `low` by the first drawable series' value (folded across splits
+ * when split), with categories only later series hold placed after in East's
+ * key order and `Other` always last.
  */
 export type StudioComboOptions = {
     /** What the axis groups by. */

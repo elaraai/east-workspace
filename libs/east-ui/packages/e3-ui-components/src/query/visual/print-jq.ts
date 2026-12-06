@@ -31,6 +31,17 @@ export type PrintGroup = Extract<ValueTypeOf<typeof StudioVisualType>["view"], {
 /** The share of a heat map's values its ramp's top step closes at (TBL-4): a few outliers never wash the rest out. */
 export const HEAT_PERCENTILE = 0.95;
 
+/**
+ * Maximum `(x, split)` rows returned by {@link limitedPairsProgram} so a
+ * high-cardinality split cannot blow up response size; heads are taken as a
+ * strict prefix (always at least one) so every returned `x` keeps all of its
+ * split rows intact.
+ */
+export const VISUAL_PAIR_LIMIT = 10_000;
+
+/** Full English month names indexed 0–11, matching `groupLabel`'s month labels for `sort: "label"` in jq. */
+const MONTH_NAMES = `["January","February","March","April","May","June","July","August","September","October","November","December"]`;
+
 // ─── A source's fields, as jq ────────────────────────────────────────────────
 
 /**
@@ -328,18 +339,70 @@ function sortKeyOf(ask: ValueAsk, highFirst: boolean): string {
 }
 
 /**
- * The stage that orders a program's groups by the first group's sort: by its
- * key, as `group_by` leaves them; or by the first of the visual's values the
- * program holds, high or low — a value over another period is another
- * program's, so each orders by its own. A program with no value keeps the
- * key's order.
+ * Sort key for `sort: "label"` ("A to Z") on `.g0` in jq, matching `groupLabel`
+ * so `top`, `Other`, `largest`, and pagination operate on alphabetical label
+ * order rather than raw East key order. Returns `undefined` when `group_by`'s
+ * natural key order is already A to Z (non-optional strings, closed-set case
+ * names, and non-optional booleans).
  */
-function sortOf(group: PrintGroup, first: ValueAsk | undefined): string | undefined {
-    if (first === undefined) return undefined;
+function labelSortKey(source: PrintSource, group: PrintGroup): string | undefined {
+    if (group.bucket.type === "some") {
+        switch (group.bucket.value.type) {
+            case "year":
+                return `{label: (.g0 | tostring), tie: .g0}`;
+            case "quarter":
+                return `{label: (((.g0 % 4 + 4) % 4) as $q | "Q" + (($q + 1) | tostring) + " " + (((.g0 - $q) / 4 | floor) | tostring)), tie: .g0}`;
+            case "month": case "auto":
+                return `{label: (((.g0 % 12 + 12) % 12) as $m | (${MONTH_NAMES}[$m] // "") + " " + (((.g0 - $m) / 12 | floor) | tostring)), tie: .g0}`;
+            case "day":
+                return `{label: (.g0 as $k | ${EPOCH} | datetime_add($k; "day") | strftime("%b ") + (day | tostring)), tie: .g0}`;
+            case "week":
+                return `{label: (.g0 as $k | ${EPOCH} | datetime_add($k * 7 - 3; "day") | strftime("%b ") + (day | tostring)), tie: .g0}`;
+            case "hour":
+                return `{label: (.g0 as $k | ${EPOCH} | datetime_add($k; "hour") | strftime("%b ") + (day | tostring) + ", " + strftime("%Y, %H:%M")), tie: .g0}`;
+        }
+    }
+    const raw = fieldType(source.row, group.field);
+    if (raw === undefined) return undefined;
+    const payload = optionPayload(raw);
+    const optional = payload !== undefined;
+    const inner = payload ?? raw;
+    if (inner.type === "String" || isCaseNames(inner)) {
+        return optional ? `{label: (.g0 // "no data"), tie: .g0}` : undefined;
+    }
+    if (inner.type === "Boolean") {
+        return optional ? `{label: (if .g0 == null then "no data" else (.g0 | tostring) end), tie: .g0}` : undefined;
+    }
+    if (inner.type === "Integer" || inner.type === "Float") {
+        return optional
+            ? `{label: (if .g0 == null then "no data" else (.g0 | tostring) end), tie: .g0}`
+            : `{label: (.g0 | tostring), tie: .g0}`;
+    }
+    if (inner.type === "DateTime") {
+        const fmt = `strftime("%b ") + (day | tostring) + ", " + strftime("%Y, %H:%M")`;
+        return optional
+            ? `{label: (if .g0 == null then "no data" else (.g0 | ${fmt}) end), tie: .g0}`
+            : `{label: (.g0 | ${fmt}), tie: .g0}`;
+    }
+    return undefined;
+}
+
+/**
+ * The stage that orders a program's groups by the first group's sort: by its
+ * key, as `group_by` leaves them (`natural`); by formatted display label A to Z
+ * (`label`); or by the first of the visual's values the program holds, high or
+ * low — a value over another period is another program's, so each orders by its
+ * own. A program with no value keeps key/label order.
+ */
+function sortOf(source: PrintSource, group: PrintGroup, first: ValueAsk | undefined): string | undefined {
     switch (group.sort.type) {
-        case "natural": case "label": return undefined;
-        case "high": return `sort_by(${sortKeyOf(first, true)})`;
-        case "low": return `sort_by(${sortKeyOf(first, false)})`;
+        case "natural": return undefined;
+        case "label": {
+            const key = labelSortKey(source, group);
+            return key === undefined ? undefined : `sort_by(${key})`;
+        }
+        case "high": return first === undefined ? undefined : `sort_by(${sortKeyOf(first, true)})`;
+        case "low": return first === undefined ? undefined : `sort_by(${sortKeyOf(first, false)})`;
     }
 }
 
@@ -523,7 +586,7 @@ export function groupedProgram(
     rows: string[], source: PrintSource, groups: readonly PrintGroup[], extras: readonly ViewExtra[], values: readonly ValueAsk[], ending: string, extraPeriod?: string,
 ): string {
     const stages = [...rows, ...groupStages(source, groups, extras, values, "keys", extraPeriod)];
-    const sort = groups[0] === undefined ? undefined : sortOf(groups[0], values[0]);
+    const sort = groups[0] === undefined ? undefined : sortOf(source, groups[0], values[0]);
     if (sort !== undefined) stages.push(sort);
     stages.push(ending);
     return stages.join(SEP);
@@ -611,7 +674,7 @@ export function pairsProgram(
     const pairs = `group_by({g1: ${k1}}) | map((.[0] // error("empty")) as $c | {${pair.join(", ")}})`;
     stages.push(`group_by({g0: ${k0}})`);
     stages.push(`map((.[0] // error("empty")) as $f | {${[`g0: ($f | ${k0})`, ...head, "n: length", `children: (${pairs})`].join(", ")}})`);
-    const sort = sortOf(first, values[0]);
+    const sort = sortOf(source, first, values[0]);
     if (sort !== undefined) stages.push(sort);
     const top = topOf(first);
     const fields = [`rows: (${pageCut(page, top)} | map(.children[]))`, "groups: length", "n: (map(.n) | add)"];
@@ -624,6 +687,50 @@ export function pairsProgram(
         fields.push(`heat: (map(.children[] | ${valueOfParts(values[0])}) | sort | if length == 0 then null else .[((length * ${HEAT_PERCENTILE}) | ceil) - 1] end)`);
     }
     stages.push(`{${fields.join(", ")}}`);
+    return stages.join(SEP);
+}
+
+/**
+ * A split chart's pairs under its first `limit` heads: the rows grouped by the
+ * first group (`x`), each head ordered by its combined first value across all
+ * splits when `high` or `low`, cut at `limit` distinct `x` categories (never at
+ * `limit` `(x, split)` pairs), returning all split rows of the kept `x`
+ * categories and `groups` as the count of distinct `x` categories.
+ *
+ * @param rows - The stages that read its rows
+ * @param source - The source
+ * @param groups - The `[x, split]` groups
+ * @param values - The values
+ * @param limit - The most distinct `x` categories to keep
+ * @returns The program
+ */
+export function limitedPairsProgram(
+    rows: string[], source: PrintSource, groups: readonly [PrintGroup, PrintGroup], values: readonly ValueAsk[], limit: number, pairLimit: number = VISUAL_PAIR_LIMIT,
+): string {
+    const [first, second] = groups;
+    const stages = [...rows, ...unbucketed(source, groups)];
+    const k0 = keyOf(source, first);
+    const k1 = keyOf(source, second);
+    const firstVal = values[0];
+    const sumSplitDistinct = firstVal !== undefined && firstVal.value.measure.type === "distinct";
+    const pair = [`g0: ($f | ${k0})`, `g1: ($c | ${k1})`, ...values.flatMap((ask) => valueParts(source, ask)), "n: length"];
+    const pairs = `group_by({g1: ${k1}}) | map((.[0] // error("empty")) as $c | {${pair.join(", ")}})`;
+    stages.push(`group_by({g0: ${k0}})`);
+    if (sumSplitDistinct) {
+        // Align split distinct head ranking with client-side `rankValuesOf` (sum of per-split distinct counts).
+        const v = `v${firstVal.index}`;
+        const sumDistinct = firstVal.period === undefined
+            ? `($ch | map(.${v}) | add)`
+            : `($ch | map(.${v} | values) | if length == 0 then null else add end)`;
+        stages.push(`map((.[0] // error("empty")) as $f | (${pairs}) as $ch | {g0: ($f | ${k0}), ${v}: ${sumDistinct}, n: length, children: $ch})`);
+    } else {
+        const head = firstVal === undefined ? [] : valueParts(source, firstVal);
+        stages.push(`map((.[0] // error("empty")) as $f | {${[`g0: ($f | ${k0})`, ...head, "n: length", `children: (${pairs})`].join(", ")}})`);
+    }
+    const sort = sortOf(source, first, firstVal);
+    if (sort !== undefined) stages.push(sort);
+    const takeHeads = `reduce (.[:${limit}])[] as $h ({take: 0, total: 0, stop: false}; if .stop then . elif (.total > 0 and (.total + ($h.children | length)) > ${pairLimit}) then {take: .take, total: .total, stop: true} else {take: (.take + 1), total: (.total + ($h.children | length)), stop: false} end) | .take`;
+    stages.push(`(${takeHeads}) as $take | {rows: (.[:$take] | map(.children[])), groups: length, n: (map(.n) | add)}`);
     return stages.join(SEP);
 }
 
