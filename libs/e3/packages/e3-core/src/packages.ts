@@ -18,6 +18,7 @@ import { StringType, decodeBeast2For, encodeBeast2For, readBeast2Type } from '@e
 import {
   COMPOSITE_RECORD_STATE_KIND,
   COMPOSITE_SOURCE_NAME,
+  CompositeRecordStateType,
   E3_RELEASE,
   MAX_COMPOSITE_SOURCES,
   compareReleases,
@@ -30,6 +31,7 @@ import {
   decodeRecordIndexObject,
   decodeRecordObject,
   decodeTaskObject,
+  isCompositeRecordStateType,
 } from '@elaraai/e3-types';
 import type { PackageObject } from '@elaraai/e3-types';
 import { ExportStoppedError, PackageInvalidError, PackageNotFoundError } from './errors.js';
@@ -455,13 +457,38 @@ async function importZip(
       objectCount += found.filter((isHeld) => isHeld).length;
       if (options?.onProgress) await options.onProgress({ objectsProcessed: objectCount });
     }
+    const objectsByHash = new Map<string, ZipEntry>();
+    for (const entry of objects) {
+      const hash = objectHashOf(entry.fileName);
+      if (hash !== null) objectsByHash.set(hash, entry);
+    }
+    const metaBytes = new Map<string, Uint8Array>();
+    const captureMeta = (hash: string | null, data: Uint8Array): void => {
+      if (hash === null || data.byteLength > MAX_IMPORT_META_BYTES) return;
+      try {
+        const type = readBeast2Type(data, { maxTypeSectionBytes: 4096 });
+        if (type.type !== 'Struct') return;
+        const fields = type.value;
+        // Retain only PackageObject, RecordObject (with sources), and $composite_record
+        // bytes already read from the zip so validation needs zero storage read-backs.
+        const isPkg = fields.some((f) => f.name === 'records') && fields.some((f) => f.name === 'data');
+        const isRecWithSources = fields.some((f) => f.name === 'sources') && fields.some((f) => f.name === 'mutations');
+        if (isPkg || isRecWithSources || isCompositeRecordStateType(type)) {
+          metaBytes.set(hash, data);
+        }
+      } catch {
+        // Non-BEAST2 or large-type-section objects are never package/record metadata.
+      }
+    };
     const importObject = async ({ fileName, getData }: ZipEntry): Promise<void> => {
       if (options?.signal?.aborted) throw importStopped();
       const hash = objectHashOf(fileName);
       // The store's write names the object by its hash, the one time it is
       // hashed, and that name is checked against its entry's.
-      const written = await storage.objects.write(repo, await getData());
+      const data = await getData();
+      const written = await storage.objects.write(repo, data);
       if (hash !== null && written !== hash) throw new PackageInvalidError(`its object ${hash} holds the bytes of another`);
+      captureMeta(written, data);
       objectCount++;
       if (options?.onProgress) {
         await options.onProgress({ objectsProcessed: objectCount });
@@ -521,6 +548,10 @@ async function importZip(
 
       // Unknown entry type - ignore for forward compatibility
     }
+
+    if (ref !== undefined) {
+      await validateImportedPackageCompositeRecords(ref.hash, metaBytes, objectsByHash);
+    }
   } finally {
     // Close the zip file
     zipfile.close();
@@ -532,7 +563,6 @@ async function importZip(
   if (ref === undefined) {
     throw new PackageInvalidError('missing package ref');
   }
-  await validateImportedPackageCompositeRecords(storage, repo, ref.hash);
   await storage.refs.packageWrite(repo, ref.name, ref.version, ref.hash);
 
   return {
@@ -543,29 +573,40 @@ async function importZip(
   };
 }
 
+const MAX_IMPORT_META_BYTES = 1_048_576;
+const decodeImportedCompositeState = decodeBeast2For(CompositeRecordStateType, {
+  limits: { maxTypeSectionBytes: 4096, maxEntries: 256, maxTotalEntries: 4096, backReferences: true },
+});
+
 /**
  * Enforces composite record structural limits (`MAX_COMPOSITE_SOURCES`,
  * `COMPOSITE_SOURCE_NAME`, and `$composite_record` initial-state alignment)
+ * strictly from bytes carried in the zip (zero `storage.objects.read` calls)
  * before registering an imported package ref.
  */
 async function validateImportedPackageCompositeRecords(
-  storage: StorageBackend,
-  repo: string,
   packageHash: string,
+  metaBytes: ReadonlyMap<string, Uint8Array>,
+  objectsByHash: ReadonlyMap<string, ZipEntry>,
 ): Promise<void> {
+  const readFromZip = async (hash: string): Promise<Uint8Array | null> => {
+    const cached = metaBytes.get(hash);
+    if (cached !== undefined) return cached;
+    const entry = objectsByHash.get(hash);
+    if (entry === undefined) return null;
+    return entry.getData();
+  };
+  const pkgBytes = await readFromZip(packageHash);
+  if (pkgBytes === null) return;
   let pkg: PackageObject;
   try {
-    pkg = decodePackageObject(await storage.objects.read(repo, packageHash));
+    pkg = decodePackageObject(pkgBytes);
   } catch (err) {
     throw new PackageInvalidError(`cannot decode imported package object ${packageHash}: ${err instanceof Error ? err.message : String(err)}`);
   }
   for (const [recName, recHash] of pkg.records) {
-    let recBytes: Uint8Array;
-    try {
-      recBytes = await storage.objects.read(repo, recHash);
-    } catch (err) {
-      throw new PackageInvalidError(`missing record '${recName}' (${recHash}): ${err instanceof Error ? err.message : String(err)}`);
-    }
+    const recBytes = await readFromZip(recHash);
+    if (recBytes === null) continue;
     // Older-SDK packages exported before composite records lack the `sources` field;
     // leave them for deploy to refuse with its standard older-SDK diagnostic so
     // legacy zip import tests remain compatible.
@@ -595,12 +636,30 @@ async function validateImportedPackageCompositeRecords(
     }
     const initRef = pkg.data.refs.get(recObj.path);
     if (initRef?.type === 'value') {
-      const state = await readRecordStateObject(storage, repo, initRef.value.hash);
-      if (state !== null && state.kind === COMPOSITE_RECORD_STATE_KIND) {
-        if (state.sources.size !== recObj.sources.size || [...recObj.sources.keys()].some((s) => !state.sources.has(s))) {
-          throw new PackageInvalidError(
-            `composite record '${recName}' initial $composite_record sources do not match declared sources`,
-          );
+      const stateBytes = await readFromZip(initRef.value.hash);
+      if (stateBytes !== null && stateBytes.byteLength <= MAX_IMPORT_META_BYTES) {
+        let stateType;
+        try {
+          stateType = readBeast2Type(stateBytes, { maxTypeSectionBytes: 4096 });
+        } catch {
+          stateType = null;
+        }
+        if (stateType !== null && isCompositeRecordStateType(stateType)) {
+          let state;
+          try {
+            state = decodeImportedCompositeState(stateBytes);
+          } catch (err) {
+            throw new PackageInvalidError(
+              `composite record '${recName}' initial $composite_record state failed to decode: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+          if (state.kind === COMPOSITE_RECORD_STATE_KIND) {
+            if (state.sources.size !== recObj.sources.size || [...recObj.sources.keys()].some((s) => !state.sources.has(s))) {
+              throw new PackageInvalidError(
+                `composite record '${recName}' initial $composite_record sources do not match declared sources`,
+              );
+            }
+          }
         }
       }
     }

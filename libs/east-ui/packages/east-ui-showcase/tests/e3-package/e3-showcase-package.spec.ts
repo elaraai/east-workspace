@@ -225,8 +225,8 @@ describe("the showcase's e3 packages, one an area", () => {
                         && fn.argTypes.every((type, i) => sameType(type, definition.argTypes[i]!))
                         && sameType(fn.outputType, definition.outputType)
                         && equalFor(InputsType)(fn.inputs, definition.inputs.map((input) => (input.kind === "index"
-                            ? { path: input.record.path, index: some(input.index.name) }
-                            : { path: input.path, index: none }))),
+                            ? { path: input.record.path, index: some(input.index.name), source: none }
+                            : { path: input.path, index: none, source: none }))),
                     `${where}: its area's package's function '${definition.name}' has another signature`,
                 );
                 // What it reads from the workspace is in the package beside it
