@@ -590,4 +590,95 @@ describe("chartModel", () => {
         const sameX = equalFor(Chart.Spec.Types.XCoord);
         points.forEach((point, k) => expect(groups[k] === undefined).toBe(points.filter((other) => sameX(other.x, point.x)).length > 1));
     });
+
+    it("orders seriesChart categories (natural, label, high, low) and emits an explicit category domain for split and multi-period charts", async () => {
+        const categoriesOf = (model: ChartModel, side: "axisBottom" | "axisLeft" = "axisBottom") => {
+            const d = axisNode(model.spec, side)!.domain;
+            return d.type === "some" && d.value.type === "category" ? d.value.value : undefined;
+        };
+
+        // Split column chart by month, split by region:
+        // Largest split is SA (Jul 100, Aug 70 — misses Sep), while WA has Sep (20).
+        // Under natural order: Jul, Aug, Sep; under label ("A to Z"): Aug, Jul, Sep!
+        const naturalSplit = await modelOf(v.of("orders", v.column({
+            x: v.group("ordered_at", { bucket: "month", sort: "natural" }),
+            values: [v.sum("revenue")],
+            split: "region",
+        })));
+        expect(categoriesOf(naturalSplit)).toEqual([month(6), month(7), month(8)]);
+
+        const labelSplit = await modelOf(v.of("orders", v.column({
+            x: v.group("ordered_at", { bucket: "month", sort: "label" }),
+            values: [v.sum("revenue")],
+            split: "region",
+        })));
+        expect(categoriesOf(labelSplit)).toEqual([month(7), month(6), month(8)]);
+        // Every split series' points follow label order monotonically too.
+        const saSeries = layersOf(labelSplit.spec)[0]!.data.find((s) => s.key === "SA")!;
+        expect(saSeries.points.map((p) => (p.x.type === "category" ? p.x.value : ""))).toEqual([month(7), month(6)]);
+
+        // Horizontal bar chart with label order puts explicit category domain on axisLeft.
+        const labelBar = await modelOf(v.of("orders", v.bar({
+            x: v.group("ordered_at", { bucket: "month", sort: "label" }),
+            values: [v.sum("revenue")],
+        })));
+        expect(categoriesOf(labelBar, "axisLeft")).toEqual([month(7), month(6), month(8)]);
+
+        // Split column chart ordered high first ranks by combined month total (Jul 150, Aug 100, Sep 20),
+        // even when a single split in one month is larger or smaller.
+        const highSplit = await modelOf(v.of("orders", v.column({
+            x: v.group("ordered_at", { bucket: "month", sort: "high" }),
+            values: [v.sum("revenue")],
+            split: "region",
+        })));
+        expect(categoriesOf(highSplit)).toEqual([month(6), month(7), month(8)]);
+
+        const lowSplit = await modelOf(v.of("orders", v.column({
+            x: v.group("ordered_at", { bucket: "month", sort: "low" }),
+            values: [v.sum("revenue")],
+            split: "region",
+        })));
+        expect(categoriesOf(lowSplit)).toEqual([month(8), month(7), month(6)]);
+
+        // Multi-period column chart: year_ago holds QLD (which current lacks), while current holds NSW, SA, VIC, WA.
+        // Under natural order, QLD lands between NSW and SA instead of being appended at the tail by period arrival order.
+        const multiPeriod = await modelOf(v.of("orders", v.column({
+            x: v.group("region", { sort: "natural" }),
+            values: [v.sum("revenue", { period: "year_ago" }), v.sum("revenue")],
+        })));
+        expect(categoriesOf(multiPeriod)).toEqual(["NSW", "QLD", "SA", "VIC", "WA"]);
+
+        // Time-axis line chart over date buckets remains a time axis (not category) and keeps points in chronological order
+        // under label, high, and low sort so lines never zig-zag backward across time.
+        for (const sort of ["label", "high", "low"] as const) {
+            const timedLine = await modelOf(v.of("orders", v.line({
+                x: v.group("ordered_at", { bucket: "month", sort }),
+                values: [v.sum("revenue")],
+            })));
+            const d = axisNode(timedLine.spec, "axisBottom")!.domain;
+            expect(d.type === "some" ? d.value.type : "none", sort).toBe("time");
+            const times = layersOf(timedLine.spec)[0]!.data[0]!.points.map((p) => (p.x.type === "time" ? p.x.value.getTime() : -1));
+            expect(times, sort).toEqual([...times].sort((a, b) => a - b));
+        }
+
+        // Truncated split column chart with x.top: refuses bogus Other bar, reports shown.of = 600 (not 3),
+        // and still folds excess split series into an Other split series on the kept x categories.
+        const splitTopVisual = v.of("orders", v.column({
+            x: v.group("ordered_at", { bucket: "month", top: 2n }),
+            values: [v.sum("revenue")],
+            split: "region",
+            stack: "stacked",
+        }));
+        const { asks, answers: rawAnswers } = await answered(splitTopVisual);
+        // Simulate server cutting 600 months down to the 3 returned months (5 pair rows).
+        const cutAnswers = rawAnswers.map((ans) => (ans.kind === "answered" ? { ...ans, groups: 600 } : ans));
+        if (splitTopVisual.type !== "visual" || splitTopVisual.value.view.type !== "chart") throw new Error("not a chart");
+        const cutModel = chartModel(splitTopVisual.value.view.value, asks, cutAnswers, LISTED_ORDERS, words, m);
+        expect(cutModel?.shown).toEqual({ shown: 2, of: 600 });
+        const cutSeries = layersOf(cutModel!.spec)[0]!.data;
+        // 2 kept stacked splits + Other split series (proving dim=1 fold still worked despite dim=0 cut).
+        expect(cutSeries.map((s) => s.key)).toContain("Other");
+        // No bogus Other category on the x axis.
+        expect(categoriesOf(cutModel!)).toHaveLength(2);
+    });
 });

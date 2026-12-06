@@ -17,7 +17,7 @@
  * @packageDocumentation
  */
 
-import { variant } from "@elaraai/east";
+import { SortedMap, StringType, compareFor, variant } from "@elaraai/east";
 import type { QueryWords } from "../../query/model/words.js";
 import { valueText } from "../../query/results-table.js";
 import type { VisualAnswer } from "../../query/visual/ask.js";
@@ -26,6 +26,8 @@ import { topOf, visualValues, type VisualAsk } from "../../query/visual/print.js
 import { partsAt, readGroups } from "../../query/visual/read.js";
 import type { StudioMessages } from "../messages.js";
 import { groupLabel, placeOf, shortValue, unitLabel, visualWords, type VisualPlace, type VisualShown, type VisualSource, type VisualView } from "./values.js";
+
+const compareString = compareFor(StringType);
 
 /** A list's view: its item, its caption, its values, and whether it ranks them with a bar. */
 export type ListView = Extract<VisualView, { type: "list" }>["value"];
@@ -113,11 +115,26 @@ export function listModel(list: ListView, asks: readonly VisualAsk[], answers: r
     const f = said.formatters;
     const top = topOf(list.item);
     const captionType = read.extraTypes.get("c");
-    const firsts = read.groups.map((group) => partsAt(group.parts, 0));
+    const compareKey = compareFor(keyType);
+    const orderedGroups = list.item.sort.type === "natural"
+        ? [...read.groups].sort((a, b) => compareKey(a.keys[0], b.keys[0]))
+        : list.item.sort.type === "label"
+            ? (() => {
+                const labels = new SortedMap<unknown, string>(
+                    read.groups.map((group): [unknown, string] => [group.keys[0], groupLabel(group.keys[0], keyType, list.item, said, m)]),
+                    compareKey,
+                );
+                return [...read.groups].sort((a, b) => {
+                    const byLabel = compareString(labels.get(a.keys[0]) ?? "", labels.get(b.keys[0]) ?? "");
+                    return byLabel !== 0 ? byLabel : compareKey(a.keys[0], b.keys[0]);
+                });
+            })()
+            : read.groups;
+    const firsts = orderedGroups.map((group) => partsAt(group.parts, 0));
     // The largest among every item, as the program answered it: a bar means the same on every page.
     const largest = read.largest ?? Math.max(0, ...firsts.filter((first): first is number => first !== undefined));
     const units = values.map((value) => unitLabel(value, source, m));
-    const rows = read.groups.map((group, i): ListRow => ({
+    const rows = orderedGroups.map((group, i): ListRow => ({
         name: groupLabel(group.keys[0], keyType, list.item, said, m),
         caption: captionType === undefined || list.caption.type === "none" ? undefined : valueText(captionType, group.extras.get("c"), said, list.caption.value),
         values: values.map((_value, v): ListValue => {
