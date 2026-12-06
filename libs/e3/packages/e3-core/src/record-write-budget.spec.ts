@@ -55,11 +55,11 @@ const HOUR = 3_600_000;
  *  varied with how fast the machine ran. */
 const ROUND_TRIP_MS = 100;
 
-/** The most calls the write may make: 94 before #1573, and 61 since. */
+/** The most calls the write may make: 94 before #1573, 61 since, +1 for post-commit durable wake. */
 const CALL_BUDGET = 64;
 
-/** The most rounds the write may take: 56 before #1573, and 23 since. */
-const ROUND_BUDGET = 26;
+/** The most rounds the write may take: 56 before #1573, 23 since, +1 for post-commit durable wake. */
+const ROUND_BUDGET = 27;
 
 /** An entry, its key's `i`th in its group: eight hours long, an hour after the one before. */
 function entry(i: number, group: string): [string, EntryRow] {

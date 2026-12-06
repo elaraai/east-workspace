@@ -609,29 +609,34 @@ export async function withSharedWorkspaceLock<T>(
   // refuse a malformed one, if at all, as a lock's, and `main#dataflow` would
   // read as locked while main's dataflow runs.
   checkName('workspace', ws);
-  // Strict global lock hierarchy: acquire L1 (TASKS_LOCK shared) strictly before
-  // L2 (workspace shared), and release L2 strictly before L1.
-  const ownTasks = externalTasksLock === undefined ? await acquireRunningWork(storage, repo) : null;
-  let ownWorkspace: LockHandle | null = null;
-  try {
-    if (externalLock === undefined) {
-      ownWorkspace = await storage.locks.acquire(repo, ws, variant('dataset_write', null), { mode: 'shared' });
-      if (ownWorkspace === null) {
-        const state = await storage.locks.getState(repo, ws);
-        throw new WorkspaceLockError(ws, state ? lockStateToHolderInfo(state) : undefined);
-      }
+  // Both locks are non-blocking shared try-locks (zero hold-and-wait, so no
+  // deadlock cycle is possible): acquire both in one round trip (#1573), and
+  // release whichever succeeded if the other is refused. Callers already
+  // holding the workspace lock pass both `lock` and `tasksLock` (acquired L1
+  // before L2).
+  const [workspace, tasks] = await Promise.allSettled([
+    externalLock !== undefined
+      ? Promise.resolve(externalLock)
+      : storage.locks.acquire(repo, ws, variant('dataset_write', null), { mode: 'shared' }),
+    externalTasksLock !== undefined
+      ? Promise.resolve(externalTasksLock)
+      : acquireRunningWork(storage, repo),
+  ]);
+  const ownWorkspace = externalLock === undefined && workspace.status === 'fulfilled' ? workspace.value : null;
+  const ownTasks = externalTasksLock === undefined && tasks.status === 'fulfilled' ? tasks.value : null;
+  if (workspace.status === 'rejected' || workspace.value === null || tasks.status === 'rejected') {
+    await Promise.all([ownWorkspace?.release(), ownTasks?.release()]);
+    if (workspace.status === 'rejected') throw workspace.reason;
+    if (workspace.value === null) {
+      const state = await storage.locks.getState(repo, ws);
+      throw new WorkspaceLockError(ws, state ? lockStateToHolderInfo(state) : undefined);
     }
+    throw (tasks as PromiseRejectedResult).reason;
+  }
+  try {
     return await fn();
   } finally {
-    if (ownWorkspace !== null) {
-      try {
-        await ownWorkspace.release();
-      } finally {
-        await ownTasks?.release();
-      }
-    } else {
-      await ownTasks?.release();
-    }
+    await Promise.all([ownWorkspace?.release(), ownTasks?.release()]);
   }
 }
 
