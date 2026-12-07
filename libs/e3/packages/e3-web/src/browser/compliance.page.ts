@@ -45,7 +45,7 @@ import { servePage } from './page.js';
 const PROVIDED = ['Console', 'Crypto', 'Fetch', 'Path', 'Random', 'Time'];
 
 /** The modules a browser has no meaning for, which east-web-std leaves out. */
-const NOT_PROVIDED = ['Env', 'FileSystem', 'Json'];
+const NOT_PROVIDED = ['Csv', 'Env', 'FileSystem', 'Json'];
 
 // The canary is built in this bundle, where East's frames and the page's share
 // a file and a captured location would name nothing: its nodes carry none, so

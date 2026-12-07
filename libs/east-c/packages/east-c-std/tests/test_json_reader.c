@@ -272,8 +272,10 @@ int main(void)
             "{\"v\":\"a\xF4\x90\x80\x80"
             "b\"}",                  /* past U+10FFFF */
             "{\"v\":\"a\xE2\x98\"}", /* a sequence cut off by the quote */
+            "{\"v\":\"\xC2"
+            "a\x80\"}", /* an open sequence interrupted by ASCII */
         };
-        const size_t bad_len[] = {13, 14, 15, 16, 12};
+        const size_t bad_len[] = {13, 14, 15, 16, 12, 12};
         for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) {
             err = NULL;
             v = read_doc(bad[i], bad_len[i], string_struct, &err);

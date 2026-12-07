@@ -76,7 +76,7 @@ Ask only what you can't already infer from the developer's description. Group qu
 
 | Answer | Implication |
 |---|---|
-| Local files — CSV / JSON / text | **east-node-std** `FileSystem` (`readFile`, `readFileBytes`, `readDirectory`), parsed with **east**'s `blob.decodeCsv` / `parseJson`; a JSON too large to decode whole → `Json.open` |
+| Local files — CSV / JSON / text | **east-node-std** `FileSystem` (`readFile`, `readFileBytes`, `readDirectory`), parsed with **east**'s `blob.decodeCsv` / `parseJson`; a JSON too large to decode whole → `Json.open`; a CSV too large to decode whole → `Csv.open` |
 | Spreadsheets / XML | **east-node-io** `Format.XLSX`, `Format.XML` |
 | SQL database (SQLite / Postgres / MySQL) | **east-node-io** `SQL.*` |
 | NoSQL (Redis / MongoDB) | **east-node-io** `NoSQL.*` |

@@ -225,11 +225,12 @@ static int64_t json_days_from_civil(int64_t year, int64_t month, int64_t day)
  * only at 23:59 UTC) reads as the Unix time its fields add up to: 23:59:60.500Z
  * is 00:00:00.500Z of the next day. Whether the written day exists is judged
  * on the written date; an offset cannot make 30 February real. */
-static int json_parse_datetime(const char *s, size_t len, int64_t *epoch_ms_out)
+int east_json_parse_datetime_ex(const char *s, size_t len, bool allow_missing_offset,
+                                int64_t *epoch_ms_out)
 {
     /* YYYY-MM-DD, then T or t, then HH:MM:SS. */
     int year, month, day, hour, minute, second;
-    if (len < 20) return JSON_DATETIME_SHAPE;
+    if (len < (allow_missing_offset ? 19u : 20u)) return JSON_DATETIME_SHAPE;
     if (!json_ascii_digits(s, 0, 4, &year) || s[4] != '-' || !json_ascii_digits(s, 5, 2, &month) ||
         s[7] != '-' || !json_ascii_digits(s, 8, 2, &day) || (s[10] != 'T' && s[10] != 't') ||
         !json_ascii_digits(s, 11, 2, &hour) || s[13] != ':' ||
@@ -240,7 +241,7 @@ static int json_parse_datetime(const char *s, size_t len, int64_t *epoch_ms_out)
     /* An optional fraction of at least one digit, of which three are kept. */
     size_t at = 19;
     int millis = 0;
-    if (s[at] == '.') {
+    if (at < len && s[at] == '.') {
         size_t first = ++at;
         while (at < len && s[at] >= '0' && s[at] <= '9') {
             if (at - first < 3) millis = millis * 10 + (s[at] - '0');
@@ -252,10 +253,12 @@ static int json_parse_datetime(const char *s, size_t len, int64_t *epoch_ms_out)
             millis *= 10;
     }
 
-    /* Z, z, or +HH:MM / -HH:MM — and nothing after it. */
+    /* Z, z, or +HH:MM / -HH:MM — and nothing after it (or end of string when
+     * allow_missing_offset is true for CSV, defaulting to UTC +00:00). */
     int sign = 0, offset_hours = 0, offset_minutes = 0;
-    if (at >= len) return JSON_DATETIME_SHAPE;
-    if (s[at] == 'Z' || s[at] == 'z') {
+    if (at >= len) {
+        if (!allow_missing_offset) return JSON_DATETIME_SHAPE;
+    } else if (s[at] == 'Z' || s[at] == 'z') {
         at += 1;
     } else if (s[at] == '+' || s[at] == '-') {
         sign = s[at] == '-' ? -1 : 1;
@@ -286,6 +289,11 @@ static int json_parse_datetime(const char *s, size_t len, int64_t *epoch_ms_out)
     if (ms < JSON_DATETIME_MIN_MS || ms > JSON_DATETIME_MAX_MS) return JSON_DATETIME_RANGE;
     *epoch_ms_out = ms;
     return JSON_DATETIME_OK;
+}
+
+static int json_parse_datetime(const char *s, size_t len, int64_t *epoch_ms_out)
+{
+    return east_json_parse_datetime_ex(s, len, false, epoch_ms_out);
 }
 
 /* ================================================================== */
@@ -3403,7 +3411,7 @@ static bool jr_scan_string(EastJsonReader *r, StrBuf *sb, char **error_out)
         while (p->pos < p->len) {
             unsigned char b = (unsigned char)p->input[p->pos];
             if (b == '"' || b == '\\' || b < 0x20) break;
-            if (b >= 0x80 && !jr_utf8_feed(&u, b)) {
+            if ((b >= 0x80 || u.need > 0) && !jr_utf8_feed(&u, b)) {
                 jr_fail(r, error_out, "invalid UTF-8 in string");
                 return false;
             }

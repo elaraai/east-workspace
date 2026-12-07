@@ -7,15 +7,15 @@
  * The browser platform is east-node-std's, less what a browser has no meaning
  * for: every function it gives has east-node-std's name, input and output
  * types and kind, so an East program written for Node compiles against it
- * unchanged; FileSystem, Env and the JSON reader are all that is missing, and
- * a program that calls one of them fails naming it.
+ * unchanged; FileSystem, Env, the JSON reader and the CSV reader are all that
+ * is missing, and a program that calls one of them fails naming it.
  */
 
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { East, NullType, OptionType, StringType, isTypeValueEqual } from "@elaraai/east";
+import { CsvParseConfigType, East, NullType, OptionType, StringType, StructType, csvParseOptionsToValue, isTypeValueEqual } from "@elaraai/east";
 import type { PlatformFunction } from "@elaraai/east/internal";
-import { EnvImpl, FileSystemImpl, JsonImpl, NodePlatform, env_get, fs_read_file, json_open } from "@elaraai/east-node-std";
+import { CsvImpl, EnvImpl, FileSystemImpl, JsonImpl, NodePlatform, csv_open, env_get, fs_read_file, json_open } from "@elaraai/east-node-std";
 import {
     Console, ConsoleImpl, Crypto, CryptoImpl, FetchImpl, Path, PathImpl, RandomImpl, TestImpl, Time, TimeImpl,
     WebPlatform, createWebPlatform,
@@ -49,11 +49,11 @@ function differences(web: PlatformFunction, node: PlatformFunction): string[] {
 }
 
 describe("the browser platform", () => {
-    it("gives every function east-node-std gives but FileSystem's, Env's and Json's", () => {
+    it("gives every function east-node-std gives but FileSystem's, Env's, Json's and Csv's", () => {
         const web = byName(WebPlatform);
         const node = byName(NodePlatform);
         const missing = [...node.keys()].filter(name => !web.has(name)).sort();
-        const leftOut = names([...FileSystemImpl, ...EnvImpl, ...JsonImpl]).sort();
+        const leftOut = names([...FileSystemImpl, ...EnvImpl, ...JsonImpl, ...CsvImpl]).sort();
         assert.deepEqual(missing, leftOut);
         assert.deepEqual([...web.keys()].filter(name => !node.has(name)), [], "a function east-node-std does not give is not portable");
     });
@@ -98,6 +98,13 @@ describe("the browser platform", () => {
     it("fails to compile a program that calls the JSON reader, naming the function", () => {
         const open = East.function([StringType], StringType, ($, path) => json_open(path, ""));
         assert.throws(() => open.toIR().compile(WebPlatform), /Platform function 'json_open' not found/);
+    });
+
+    it("fails to compile a program that calls the CSV reader, naming the function", () => {
+        const RowType = StructType({ v: StringType });
+        const open = East.function([StringType], StringType, ($, path) =>
+            csv_open([RowType], path, East.value(csvParseOptionsToValue(), CsvParseConfigType)));
+        assert.throws(() => open.toIR().compile(WebPlatform), /Platform function 'csv_open' not found/);
     });
 
     it("runs a program written for Node, writing to the host's console", async () => {

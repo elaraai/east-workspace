@@ -1,13 +1,13 @@
 ---
 name: east-py-std
-description: "Standard platform functions for the East language on the Python runtime: console, environment variables, filesystem, HTTP fetch, crypto, time, path, random, large-JSON reading and testing. Use when writing Python (not the TypeScript DSL) that (1) calls east_py_std functions (env_get, fs_read_file, fetch_request, crypto_uuid, random_normal, …) from python or inside an East.function body — the same object does both; (2) registers the east_py_std platform list with compile(); (3) builds FetchRequestConfigType requests; (4) draws deterministic random streams with random_seed; (5) reads a JSON document too large to decode whole with json_open / json_more / json_next, against a published contract. For East programs in TypeScript against these functions, use east-node-std."
+description: "Standard platform functions for the East language on the Python runtime: console, environment variables, filesystem, HTTP fetch, crypto, time, path, random, large-JSON and large-CSV reading and testing. Use when writing Python (not the TypeScript DSL) that (1) calls east_py_std functions (env_get, fs_read_file, fetch_request, crypto_uuid, random_normal, …) from python or inside an East.function body — the same object does both; (2) registers the east_py_std platform list with compile(); (3) builds FetchRequestConfigType requests; (4) draws deterministic random streams with random_seed; (5) reads a JSON document too large to decode whole with json_open / json_more / json_next, against a published contract; (6) reads a CSV file too large to decode whole with csv_open / csv_more / csv_next, one typed struct row at a time. For East programs in TypeScript against these functions, use east-node-std."
 ---
 
 # East.py Standard Platform Functions
 
 `east_py_std` is the Python implementation of the East standard platform:
 console, environment variables, filesystem, HTTP fetch, crypto, time, path,
-random, large-JSON reading and testing. Every function is exported under its
+random, large-JSON and large-CSV reading, and testing. Every function is exported under its
 platform name (`fs_read_file`, `fetch_get`, …) and is **dual-mode**: a plain
 python callable over East values — call it from your own
 `@East.platform_function` — and, the same object, callable inside an
@@ -91,6 +91,11 @@ Task → What do you need?
     │   ├─ One subtree → json_value(T, path, pointer) — the small members beside a huge array
     │   └─ Release → json_close(handle)
     │
+    ├─ CSV too large to decode whole
+    │   ├─ Open → csv_open(RowType, path, config) · csv_open_text(RowType, text, config) -> a handle (a String)
+    │   ├─ Iterate → csv_more(handle) then csv_next(RowType, handle) — one typed struct row in flight
+    │   └─ Release → csv_close(handle)
+    │
     ├─ HTTP (ASYNC: await a direct call; in a body, East.asyncFunction + East.compileAsync)
     │   ├─ Convenience → fetch_get(url) -> String · fetch_get_bytes(url) -> Blob · fetch_post(url, body) -> String
     │   └─ Full control → fetch_request(FetchRequestConfigType) -> FetchResponseType
@@ -118,7 +123,7 @@ Task → What do you need?
 
 `platform` is every function; each family's list is exported too
 (`console_impl`, `env_impl`, `fs_impl`, `fetch_impl`, `crypto_impl`,
-`time_impl`, `path_impl`, `random_impl`, `json_impl`, `test_impl`) when a
+`time_impl`, `path_impl`, `random_impl`, `json_impl`, `csv_impl`, `test_impl`) when a
 program should get only some of them.
 
 ## East Type Definitions
@@ -171,7 +176,7 @@ die = random_range(1, 6)
 
 ### Open a huge beast2 collection file lazily
 
-`fs_open_beast` is the std family's one generic platform function — the
+`fs_open_beast` is a generic platform function — the
 implementation behind `FileSystem.openBeast(T, path)` on every runtime. In a
 body it reads as TypeScript does, the type argument first. The value is a
 frozen paged proxy (the value a large task input opens as): size, keyed reads
@@ -278,6 +283,41 @@ East.compile(summed, platform=platform)('[{"id":"10"},{"id":"20"}]')   # 30
   `{"$ref": ...}` for a repeated target is not readable; a `Dict` whose entries
   repeat a key satisfies `uniqueItems` and is still refused; a `Variant` must
   carry `"type"` before `"value"` (struct fields may come in any order).
+
+### Read a CSV file too large to decode whole
+
+`csv_open` / `csv_open_text` open a CSV file or string against a row `StructType`
+and a `CsvParseConfigType` (from `east.serialization.csv`), validating
+schema, options, defaults, and header up front; `csv_more` and `csv_next` read
+one typed struct row at a time via east-c's `EastCsvReader` over an `mmap` of
+the file. Inside an `East.function` body, `config` is required (pass
+`b.const(csv_parse_config(), CsvParseConfigType)` for defaults); in direct
+Python factory calls (`csv_open(None, Row)(path)`), `config` is optional.
+
+```python
+from east import East, IntegerType, StringType, StructType
+from east.serialization.csv import CsvParseConfigType, csv_parse_config
+from east_py_std import csv_close, csv_more, csv_next, csv_open_text, platform
+
+Row = StructType([("id", IntegerType), ("name", StringType)])
+
+# From python — generic factories take (platform_list, RowType)
+h = csv_open_text(None, Row)("id,name\n1,Alice\n2,Bob\n")
+read = csv_next(None, Row)
+rows = []
+while csv_more(h):
+    rows.append(read(h))
+csv_close(h)
+
+# In an East body — type argument first
+def body(b, text):
+    cfg = b.const(csv_parse_config(), CsvParseConfigType)
+    h = b.let(csv_open_text(Row, text, cfg))
+    acc = b.let(0)
+    b.while_(csv_more(h), lambda b: b.assign(acc, acc + csv_next(Row, h)["id"]))
+    b.do(csv_close(h))
+    return acc
+```
 
 Scalars cross as plain python (`str`/`int`/`float`/`bool`/`datetime`); a
 `Blob` is an `EastBlob`, an `Array<String>` an `EastArray` with eager methods —

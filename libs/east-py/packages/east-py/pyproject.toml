@@ -122,7 +122,9 @@ module = [
     "east.runtime._compiler_eastc",
     "east.serialization._beast2_eastc",
     "east.serialization._json_eastc",
+    "east.serialization._json_reader_eastc",
     "east.serialization._csv_eastc",
+    "east.serialization._csv_reader_eastc",
     "east.serialization._east_text_eastc",
 ]
 ignore_missing_imports = true

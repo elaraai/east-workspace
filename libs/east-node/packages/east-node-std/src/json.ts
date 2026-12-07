@@ -6,11 +6,68 @@ import {
     East, StringType, NullType, BooleanType,
     type EastType, type SubtypeExprOrValue, type ExprType,
     printType,
+    JsonReader, JsonReadError,
 } from "@elaraai/east";
 import type { PlatformFunction } from "@elaraai/east/internal";
 import { EastError } from "@elaraai/east/internal";
 import { randomUUID } from "node:crypto";
-import { JsonReader } from "./json_reader.js";
+import { closeSync, fstatSync, openSync, readSync } from "node:fs";
+
+const CHUNK_BYTES = 256 * 1024;
+
+/**
+ * Opens a file as a synchronous chunk iterable for {@link JsonReader}, ensuring
+ * the descriptor is closed on error, early return, or exhaustion — even if
+ * `open()` throws before pulling the first chunk.
+ */
+function openJsonFile(path: string, openFn: (chunks: Iterable<Uint8Array>) => JsonReader): JsonReader {
+    const fd = openSync(path, "r");
+    let closed = false;
+    const closeFd = (): void => {
+        if (!closed) {
+            closed = true;
+            closeSync(fd);
+        }
+    };
+    try {
+        const st = fstatSync(fd);
+        if (st.isDirectory()) {
+            throw new Error(`EISDIR: illegal operation on a directory, read '${path}'`);
+        }
+        if (st.isFile() && st.size === 0) {
+            throw new JsonReadError("the document is empty", "");
+        }
+        const chunks: Iterable<Uint8Array> = {
+            [Symbol.iterator]() {
+                return {
+                    next(): IteratorResult<Uint8Array> {
+                        if (closed) return { value: undefined, done: true };
+                        // Fresh buffer per chunk: the reader may retain the tail across pulls.
+                        const buffer = Buffer.allocUnsafe(CHUNK_BYTES);
+                        const n = readSync(fd, buffer, 0, CHUNK_BYTES, null);
+                        if (n === 0) {
+                            closeFd();
+                            return { value: undefined, done: true };
+                        }
+                        return { value: buffer.subarray(0, n), done: false };
+                    },
+                    return(): IteratorResult<Uint8Array> {
+                        closeFd();
+                        return { value: undefined, done: true };
+                    },
+                };
+            },
+        };
+        return openFn(chunks);
+    } catch (err) {
+        try {
+            closeFd();
+        } catch {
+            // Preserve the primary error already being unwound.
+        }
+        throw err;
+    }
+}
 
 /** Open readers, keyed by the opaque handle an East program carries. */
 const readers = new Map<string, JsonReader>();
@@ -148,7 +205,7 @@ export const json_close = East.platform("json_close", [StringType], NullType);
 /** Node.js implementation of the JSON reader platform functions. */
 const JsonImpl: PlatformFunction[] = [
     json_open.implement((path: string, pointer: string) =>
-        wrap("json_open", () => hold(JsonReader.openFile(path, pointer)))),
+        wrap("json_open", () => hold(openJsonFile(path, (chunks) => JsonReader.open(chunks, pointer))))),
 
     json_open_text.implement((text: string, pointer: string) =>
         wrap("json_open_text", () => hold(JsonReader.openText(text, pointer)))),
@@ -164,11 +221,23 @@ const JsonImpl: PlatformFunction[] = [
             // A pointer to a scalar cannot be "entered", so the value is read
             // from a reader opened on the parent and positioned by the last
             // segment — openValue does that in one step.
-            const reader = JsonReader.openValueFile(path as string, pointer as string);
+            const reader = openJsonFile(path as string, (chunks) => JsonReader.openValue(chunks, pointer as string));
+            let unwinding = false;
             try {
                 return reader.readValue(T);
+            } catch (err) {
+                unwinding = true;
+                throw err;
             } finally {
-                reader.close();
+                if (unwinding) {
+                    try {
+                        reader.close();
+                    } catch {
+                        // Preserve the primary error already being unwound.
+                    }
+                } else {
+                    reader.close();
+                }
             }
         })),
 
@@ -297,4 +366,4 @@ export const Json = {
 } as const;
 
 export { JsonImpl };
-export { JsonReadError } from "./json_reader.js";
+export { JsonReadError } from "@elaraai/east";

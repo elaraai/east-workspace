@@ -425,24 +425,14 @@ static EastValue *blob_decode_csv(EastValue **args, size_t n)
     /* Build the array type from the struct type */
     EastType *arr_type = east_array_type(struct_type);
 
-    /* Convert blob to string */
     const char *csv_str = (const char *)args[0]->data.blob.data;
     size_t csv_len = args[0]->data.blob.len;
-
-    /* Need null-terminated string */
-    char *csv_copy = malloc(csv_len + 1);
-    if (!csv_copy) {
-        east_type_release(arr_type);
-        return east_array_new(struct_type);
-    }
-    memcpy(csv_copy, csv_str, csv_len);
-    csv_copy[csv_len] = '\0';
 
     /* args[0] = blob, args[1] = config (optional) */
     EastValue *config = (n > 1) ? args[1] : NULL;
     char *error_msg = NULL;
-    EastValue *result = east_csv_decode_with_error(csv_copy, arr_type, config, &error_msg);
-    free(csv_copy);
+    EastValue *result =
+        east_csv_decode_len_with_error(csv_str, csv_len, arr_type, config, &error_msg);
     east_type_release(arr_type);
 
     if (!result) {

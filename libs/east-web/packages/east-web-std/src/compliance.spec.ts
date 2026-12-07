@@ -30,7 +30,7 @@ const IR_DIR = process.env.EAST_NODE_STD_IR;
 const PROVIDED = ["Console", "Crypto", "Fetch", "Path", "Random", "Time"];
 
 /** The modules a browser has no meaning for, which east-web-std leaves out. */
-const NOT_PROVIDED = ["Env", "FileSystem", "Json"];
+const NOT_PROVIDED = ["Csv", "Env", "FileSystem", "Json"];
 
 /** The file east-node-std's `describeEast` writes a module's suite to. */
 const suiteFile = (module: string): string => `${module}_platform_functions.json`;

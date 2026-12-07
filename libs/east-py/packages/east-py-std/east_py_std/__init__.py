@@ -30,6 +30,14 @@ from east_py_std.crypto import (
     crypto_random_bytes,
     crypto_uuid,
 )
+from east_py_std.csv import (
+    csv_close,
+    csv_impl,
+    csv_more,
+    csv_next,
+    csv_open,
+    csv_open_text,
+)
 from east_py_std.env import (
     env_get,
     env_impl,
@@ -117,6 +125,7 @@ __version__ = "0.1.0"
 platform = [
     *console_impl,
     *crypto_impl,
+    *csv_impl,
     *env_impl,
     *fetch_impl,
     *fs_impl,
@@ -133,6 +142,7 @@ __all__ = [
     # ---------- registration lists ----------
     "console_impl",
     "crypto_impl",
+    "csv_impl",
     "env_impl",
     "fetch_impl",
     "fs_impl",
@@ -150,6 +160,12 @@ __all__ = [
     "crypto_hash_sha256",
     "crypto_hash_sha256_bytes",
     "crypto_uuid",
+    # ---------- csv ----------
+    "csv_open",
+    "csv_open_text",
+    "csv_more",
+    "csv_next",
+    "csv_close",
     # ---------- env ----------
     "env_get",
     # ---------- fetch ----------
