@@ -443,19 +443,31 @@ describe("JsonReader / AsyncJsonReader / decodeJsonElementsFor / decodeJsonValue
   });
 
   test("Dict and Matrix MAX_DEPTH matches east-c without counting DictEntry/MatrixRow wrappers", async () => {
-    // 2046 nested Arrays wrapping a Matrix<Float> (depth: 2046 Arrays + 1 Matrix + 1 Float = 2048).
-    // If MatrixRow wrongly incremented depth, this would reach 2049 and fail.
-    let matType: any = MatrixType(FloatType);
-    let matJson = "[[1.5]]";
-    for (let i = 0; i < 2046; i++) {
-      matType = ArrayType(matType);
-      matJson = `[${matJson}]`;
+    // Use a small RecursiveType so toEastTypeValue stays O(1) stack depth on every OS
+    // (macOS arm64 has a smaller V8 call stack than Linux), while the JSON document hits
+    // exact MAX_DEPTH (2048): 2046 Structs + 1 Matrix + 0 MatrixRow + 1 Float = 2048.
+    const MatTree = RecursiveType((self) =>
+      StructType({
+        mat: OptionType(MatrixType(FloatType)),
+        next: OptionType(self),
+      }),
+    );
+    let matJson = '{"mat":[[1.5]],"next":null}';
+    for (let i = 1; i < 2046; i++) {
+      matJson = `{"mat":null,"next":${matJson}}`;
     }
-    const matVal = await decodeJsonValueFor(matType)([enc.encode(matJson)]);
-    assert.ok(Array.isArray(matVal));
+    const matVal = await decodeJsonValueFor(MatTree)([enc.encode(matJson)]);
+    assert.ok(typeof matVal === "object" && matVal !== null);
+
+    // One more level (2047 Structs + 1 Matrix + 1 Float = 2049) must exceed MAX_DEPTH.
+    const tooDeepMat = `{"mat":null,"next":${matJson}}`;
+    await assert.rejects(
+      async () => decodeJsonValueFor(MatTree)([enc.encode(tooDeepMat)]),
+      (err: unknown) => err instanceof JsonReadError && /document nests deeper than 2048/.test(err.message),
+    );
 
     // Recursive Dict: each Dict level adds 1 depth (DictEntry does not add an extra level).
-    // 1024 nested Dicts => 1024 Dicts + 1024 leaf strings <= 2048; would fail at ~1024 if DictEntry counted.
+    // 1500 nested Dicts => 1501 Dicts + leaf null <= 2048; would fail at ~1024 if DictEntry counted.
     const RecDict = RecursiveType((self) => DictType(StringType, OptionType(self)));
     let dictJson = '[{"key":"k","value":null}]';
     for (let i = 0; i < 1500; i++) {
