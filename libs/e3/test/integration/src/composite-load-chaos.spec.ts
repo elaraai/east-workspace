@@ -185,16 +185,24 @@ describe('composite manual load kill-9 crash recovery & concurrency chaos', { co
         // Launch CLI `e3 load` running j1 in a separate OS process.
         const proc = spawnE3Command(['load', repo, 'orders.erp', '-w', 'ws', '--from-file', heldFile], dir);
         let tailJob: Awaited<ReturnType<typeof recordLoadSubmit>>;
-        let pidsBefore: number[];
+        let pidsBefore: number[] = [];
         try {
-          // Wait until the load job is in `running` state AND the child runner subprocess has spawned!
+          // Wait until the load job is in `running` state AND a long-lived child
+          // runner subprocess is stably present across two samples (filtering out
+          // short-lived `ps`/`sysctl` lock-check children on macOS).
           await waitFor(async () => {
             const page = await storage.loads.list(repo, 'ws', { record: 'orders', source: 'erp', limit: 5 });
-            return page.loads.some((j) => j.state.type === 'running') && processTree(proc.pid).length > 1;
+            if (!page.loads.some((j) => j.state.type === 'running')) return false;
+            const first = processTree(proc.pid);
+            if (first.length <= 1) return false;
+            await new Promise((resolve) => setTimeout(resolve, 150));
+            const second = processTree(proc.pid);
+            const firstChildren = new Set(first.slice(1));
+            if (!second.slice(1).some((pid) => firstChildren.has(pid))) return false;
+            pidsBefore = second;
+            return true;
           }, 30_000);
 
-          // Capture full process tree before SIGKILL to verify stdin lifeline cleans up child runner.
-          pidsBefore = processTree(proc.pid);
           assert.ok(pidsBefore.length > 1, `expected runner child in process tree, got [${pidsBefore.join(', ')}]`);
 
           // Enqueue tail load j2 AND commit a concurrent `own` mutation while j1 is mid-flight!
