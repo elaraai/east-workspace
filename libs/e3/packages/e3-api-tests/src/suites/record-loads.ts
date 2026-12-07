@@ -449,7 +449,7 @@ export function recordLoadTests(setup: TestSetup<TestContext>): void {
       const opts = await ctx.opts();
 
       const slowBytes = encodeBeast2PagedFor(CompositeDeliveryArrayType)([
-        { id: 'slow-1', qty: 120_000_000n, group: 'slow' },
+        { id: 'slow-1', qty: 15_000_000n, group: 'slow' },
       ]);
       const fastBytes = encodeBeast2PagedFor(CompositeDeliveryArrayType)([
         { id: 'fast-1', qty: 1n, group: 'fast' },

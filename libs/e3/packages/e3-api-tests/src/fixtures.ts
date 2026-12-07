@@ -508,7 +508,7 @@ export async function createCompositeLoadPackageZip(
           });
           $(emit(row.id, { qty: row.qty.add(acc.mod(2n)), group: row.group, start: some(COMPOSITE_DAY_START), end: some(COMPOSITE_DAY_END) }));
         });
-      }, { runner: { runtime: 'east-node', platforms: [] } }),
+      }, { runner: { runtime: 'east-node', platforms: [] }, partition: { by: [] } }),
       fed_src: source.loadDiff(StringType, erpFeed, ($, rows, emit) => {
         $.for(rows, ($, row) => {
           $(emit(row.id, { qty: row.qty, group: row.group, start: some(COMPOSITE_DAY_START), end: some(COMPOSITE_DAY_END) }));

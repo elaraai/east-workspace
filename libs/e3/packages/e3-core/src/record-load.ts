@@ -661,15 +661,24 @@ async function commitNoopSlots(
       || (opts.loadId !== undefined && curVersions.get(loadIdSlot(sourceName)) !== opts.loadId);
 
     if (!needsWrite) {
+      if (opts.signal?.aborted) return { outcome: { kind: 'failed', exitCode: -1, stderr: 'aborted' } };
       if (opts.beforeCommit !== undefined && !(await opts.beforeCommit())) {
-        return { outcome: { kind: 'fenced' } };
+        return {
+          outcome: opts.signal?.aborted
+            ? { kind: 'failed', exitCode: -1, stderr: 'aborted' }
+            : { kind: 'fenced' },
+        };
       }
       return { ok: true, commitHash: headCommit, stateHash: latest.ref.value.hash };
     }
 
     if (opts.signal?.aborted) return { outcome: { kind: 'failed', exitCode: -1, stderr: 'aborted' } };
     if (opts.beforeCommit !== undefined && !(await opts.beforeCommit())) {
-      return { outcome: { kind: 'fenced' } };
+      return {
+        outcome: opts.signal?.aborted
+          ? { kind: 'failed', exitCode: -1, stderr: 'aborted' }
+          : { kind: 'fenced' },
+      };
     }
 
     const updated = new Map(curVersions);
@@ -1312,7 +1321,9 @@ export async function recordLoad(
         // Final lease & abort fence immediately before swinging the live ref.
         if (opts.signal?.aborted) return { kind: 'failed', exitCode: -1, stderr: 'aborted' };
         if (opts.beforeCommit !== undefined && !(await opts.beforeCommit())) {
-          return { kind: 'fenced' };
+          return opts.signal?.aborted
+            ? { kind: 'failed', exitCode: -1, stderr: 'aborted' }
+            : { kind: 'fenced' };
         }
 
         try {

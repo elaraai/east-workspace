@@ -356,7 +356,7 @@ export class InProcessRecordLoadDispatch implements RecordLoadDispatch {
 
     let outcome: RecordLoadOutcome;
     try {
-      outcome = await this.executeWithLockRetry(repoPath, job, runner, ctrl.signal);
+      outcome = await this.executeWithLockRetry(repo, repoPath, job, runner, ctrl);
     } catch (err) {
       clearInterval(heartbeatTimer);
       clearInterval(cancelTimer);
@@ -423,12 +423,15 @@ export class InProcessRecordLoadDispatch implements RecordLoadDispatch {
    * moment it was claimed.
    */
   private async executeWithLockRetry(
+    repo: string,
     repoPath: string,
     job: RecordLoadJob,
     runner: TaskRunner,
-    signal: AbortSignal,
+    ctrl: AbortController,
   ): Promise<RecordLoadOutcome> {
     const { storage, onStderr } = this.options;
+    const { signal } = ctrl;
+    const jKey = jobKey(repo, job.workspace, job.id);
     const lockDeadline = this.now() + MAX_LOCK_RETRY_MS;
     for (;;) {
       try {
@@ -452,7 +455,13 @@ export class InProcessRecordLoadDispatch implements RecordLoadDispatch {
             beforeCommit: async () => {
               const leaseUntil = new Date(this.now() + this.leaseMs);
               const renewed = await storage.loads.heartbeat(repoPath, job.workspace, job.id, this.owner, leaseUntil);
-              return renewed !== null;
+              if (renewed === null) return false;
+              if (renewed.cancel.type === 'some') {
+                this.localCancelled.add(jKey);
+                ctrl.abort();
+                return false;
+              }
+              return true;
             },
             onExecution: async (ref) => {
               await storage.loads.recordExecution(repoPath, job.workspace, job.id, this.owner, ref).catch(() => null);
