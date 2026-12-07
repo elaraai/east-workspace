@@ -36,6 +36,7 @@ import {
 } from '@elaraai/east';
 
 import { StructureType, TreePathType } from './structure.js';
+import { RecordLoadStateType } from './record-load.js';
 import { StopReasonType } from './execution.js';
 import { IntakeFileType } from './intake.js';
 import { RunnerType } from './runner.js';
@@ -1881,10 +1882,11 @@ export const RecordMigrationAppliedType = StructType({
  * @property feed - Upstream dataflow dataset path for fed load sources; `none` for manual loads or solution sources
  */
 export const RecordSourceSignatureType = StructType({
-  name:     StringType,
-  keyType:  EastTypeType,
-  external: BooleanType,
-  feed:     OptionType(TreePathType),
+  name:         StringType,
+  keyType:      EastTypeType,
+  external:     BooleanType,
+  feed:         OptionType(TreePathType),
+  deliveryType: OptionType(EastTypeType),
 });
 
 /**
@@ -2127,4 +2129,42 @@ export type RecordCommitInfo = ValueTypeOf<typeof RecordCommitInfoType>;
 export type RecordArgPreview = ValueTypeOf<typeof RecordArgPreviewType>;
 export type RecordCommitArgs = ValueTypeOf<typeof RecordCommitArgsType>;
 export type RecordHistoryCommit = ValueTypeOf<typeof RecordHistoryCommitType>;
+/** Request body for enqueueing a manual composite-record load. */
+export const RecordLoadRequestType = StructType({
+  deliveryHash: StringType,
+  actor:        OptionType(StringType),
+  force:        BooleanType,
+  verbose:      BooleanType,
+});
+
+/** Summary of a manual composite-record load job for listing/polling. */
+export const RecordLoadSummaryType = StructType({
+  id:           StringType,
+  workspace:    StringType,
+  record:       StringType,
+  source:       StringType,
+  deliveryHash: StringType,
+  actor:        StringType,
+  state:        RecordLoadStateType,
+  queuedAt:     DateTimeType,
+  startedAt:    OptionType(DateTimeType),
+  endedAt:      OptionType(DateTimeType),
+});
+
+/** Answer returned when submitting, polling, or cancelling a manual load. */
+export const RecordLoadAnswerType = StructType({
+  id:    StringType,
+  state: RecordLoadStateType,
+});
+
+/** A page of a workspace's manual record load jobs, newest first. */
+export const RecordLoadPageType = StructType({
+  loads: ArrayType(RecordLoadSummaryType),
+  next:  OptionType(StringType),
+});
+
 export type RecordHistoryResult = ValueTypeOf<typeof RecordHistoryResultType>;
+export type RecordLoadRequest = ValueTypeOf<typeof RecordLoadRequestType>;
+export type RecordLoadSummary = ValueTypeOf<typeof RecordLoadSummaryType>;
+export type RecordLoadAnswer = ValueTypeOf<typeof RecordLoadAnswerType>;
+export type RecordLoadPage = ValueTypeOf<typeof RecordLoadPageType>;

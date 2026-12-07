@@ -426,6 +426,124 @@ export async function createRecordPackageZip(
   return zipPath;
 }
 
+/** Delivery row type for {@link createCompositeLoadPackageZip}. */
+export const CompositeDeliveryRowType = StructType({
+  id: StringType,
+  qty: IntegerType,
+  group: StringType,
+});
+
+/** Delivery collection type for {@link createCompositeLoadPackageZip}. */
+export const CompositeDeliveryArrayType = ArrayType(CompositeDeliveryRowType);
+
+/** Scalar delivery type for {@link createCompositeLoadPackageZip}. */
+export const CompositeMetaDeliveryType = StructType({
+  note: StringType,
+  qty: IntegerType,
+});
+
+/** Order row type for {@link createCompositeLoadPackageZip}. */
+export const CompositeOrderRowType = StructType({
+  qty: IntegerType,
+  group: StringType,
+  start: OptionType(DateTimeType),
+  end: OptionType(DateTimeType),
+});
+
+const COMPOSITE_DAY_START = new Date('2026-06-01T00:00:00.000Z');
+const COMPOSITE_DAY_END = new Date('2026-06-01T08:00:00.000Z');
+
+/**
+ * Create a composite-record package exercising manual collection/scalar/patch
+ * loads, failing transforms (for log serving), fed sources, solution mutations,
+ * entry indexes, and summary indexes (pure East: runs on Node and e3-web).
+ */
+export async function createCompositeLoadPackageZip(
+  tempDir: string,
+  name: string,
+  version: string,
+): Promise<string> {
+  mkdirSync(tempDir, { recursive: true });
+
+  const erpFeed = e3.input('erp_feed', CompositeDeliveryArrayType, variant('value', []));
+  const orders = e3.recordComposite('orders', CompositeOrderRowType, {
+    sources: (source) => ({
+      erp: source.loadDiff(StringType, CompositeDeliveryArrayType, ($, rows, emit) => {
+        $.for(rows, ($, row) => {
+          $(emit(row.id, { qty: row.qty, group: row.group, start: some(COMPOSITE_DAY_START), end: some(COMPOSITE_DAY_END) }));
+        });
+      }),
+      wms: source.load(StringType, CompositeDeliveryArrayType, ($, rows, current, emit) => {
+        $.for(rows, ($, row) => {
+          $.if(row.qty.less(0n), ($) => {
+            $(emit.delete(row.id));
+          }).else(($) => {
+            const baseQty = $.let(0n);
+            $.match(current.get(row.id), {
+              some: ($, existing) => { $.assign(baseQty, existing.qty); },
+              none: () => {},
+            });
+            $(emit.set(row.id, { qty: baseQty.add(row.qty), group: row.group, start: some(COMPOSITE_DAY_START), end: some(COMPOSITE_DAY_END) }));
+          });
+        });
+      }),
+      meta: source.loadDiff(StringType, CompositeMetaDeliveryType, ($, doc, emit) => {
+        $(emit('meta', { qty: doc.qty, group: doc.note, start: some(COMPOSITE_DAY_START), end: some(COMPOSITE_DAY_END) }));
+      }),
+      fail_src: source.loadDiff(StringType, CompositeDeliveryArrayType, ($, rows, emit) => {
+        $.for(rows, ($, row) => {
+          $.if(row.qty.less(0n), ($) => {
+            $($.error('simulated load transform failure'));
+          });
+          $(emit(row.id, { qty: row.qty, group: row.group, start: some(COMPOSITE_DAY_START), end: some(COMPOSITE_DAY_END) }));
+        });
+      }),
+      slow_src: source.loadDiff(StringType, CompositeDeliveryArrayType, ($, rows, emit) => {
+        $.for(rows, ($, row) => {
+          const i = $.let(0n);
+          const acc = $.let(0n);
+          $.while(i.less(row.qty), ($) => {
+            $.assign(acc, acc.add(i).mod(1_000_003n));
+            $.assign(i, i.add(1n));
+          });
+          $(emit(row.id, { qty: row.qty.add(acc.mod(2n)), group: row.group, start: some(COMPOSITE_DAY_START), end: some(COMPOSITE_DAY_END) }));
+        });
+      }, { runner: { runtime: 'east-node', platforms: [] } }),
+      fed_src: source.loadDiff(StringType, erpFeed, ($, rows, emit) => {
+        $.for(rows, ($, row) => {
+          $(emit(row.id, { qty: row.qty, group: row.group, start: some(COMPOSITE_DAY_START), end: some(COMPOSITE_DAY_END) }));
+        });
+      }),
+      own: source.mutations(StringType),
+    }),
+    initial: {
+      own: new Map([['init-1', { qty: 1n, group: 'init', start: some(COMPOSITE_DAY_START), end: some(COMPOSITE_DAY_END) }]]),
+    },
+    indexes: (index) => ({
+      by_group: index.on(['group']),
+      totals_by_group: index.totals({ on: ['group'], from: 'start', to: 'end', tile: 'week' }),
+    }),
+    mutations: (m) => ({
+      patch: m.patch(),
+    }),
+  });
+
+  const otherOrders = e3.recordComposite('other_orders', CompositeOrderRowType, {
+    sources: (source) => ({
+      erp: source.loadDiff(StringType, CompositeDeliveryArrayType, ($, rows, emit) => {
+        $.for(rows, ($, row) => {
+          $(emit(row.id, { qty: row.qty, group: row.group, start: some(COMPOSITE_DAY_START), end: some(COMPOSITE_DAY_END) }));
+        });
+      }),
+    }),
+  });
+
+  const pkg = e3.package(name, version, erpFeed, orders, otherOrders);
+  const zipPath = join(tempDir, `${name}-${version}.zip`);
+  await e3.export(pkg, zipPath);
+  return zipPath;
+}
+
 /** The row of the keyed record fixture. */
 export const PlanRowType = StructType({ status: StringType, due: IntegerType, title: StringType });
 /** The keyed record fixture's state: a Dict big enough to span segments. */

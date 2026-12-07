@@ -51,12 +51,14 @@ import {
   decodePackageObject,
   decodeRecordObject,
   encodeFunctionCallJob,
+  encodeRecordLoadJob,
   manifestByteSize,
   type DataflowRun,
   type DatasetRef,
   type ExecutionOwner,
   type ExecutionStatus,
   type FunctionCallJob,
+  type RecordLoadJob,
   type RepositoryRecord,
   type TaskObject,
 } from '@elaraai/e3-types';
@@ -533,6 +535,7 @@ export class FaultInjectingStorage implements StorageBackend {
   readonly repos: RepoStore;
   readonly datasets: DatasetRefStore;
   readonly calls: FunctionCallStore;
+  readonly loads: StorageBackend['loads'];
   readonly metrics: StorageFaultMetrics;
 
   private readonly inner: StorageBackend;
@@ -852,6 +855,29 @@ export class FaultInjectingStorage implements StorageBackend {
       },
     });
 
+    this.loads = new Proxy(inner.loads, {
+      get: (target, prop, receiver) => {
+        if (prop === 'enqueue') {
+          return async (repo: string, job: RecordLoadJob) => {
+            checkDynamoBytes(`record-load:${job.id}`, encodeRecordLoadJob(job).byteLength);
+            return target.enqueue(repo, job);
+          };
+        }
+        if (prop === 'claimNext' || prop === 'heartbeat' || prop === 'recordExecution' || prop === 'finish' || prop === 'requestCancel') {
+          const fn = Reflect.get(target, prop, receiver) as (...args: unknown[]) => Promise<RecordLoadJob | null>;
+          return async (...args: unknown[]) => {
+            const updated = await fn.apply(target, args);
+            if (updated !== null) {
+              checkDynamoBytes(`record-load:${updated.id}`, encodeRecordLoadJob(updated).byteLength);
+            }
+            return updated;
+          };
+        }
+        const value = Reflect.get(target, prop, receiver) as unknown;
+        return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+      },
+    });
+
     this.locks = new Proxy(inner.locks, {
       get: (target, prop, receiver) => {
         if (prop === 'acquire') {
@@ -939,6 +965,7 @@ export class FaultInjectingStorage implements StorageBackend {
       repos: freshRepos,
       datasets: this.datasets,
       calls: this.calls,
+      loads: this.loads,
       runStates: (repo: string) => this.runStates(repo),
       validateRepository: (repo: string) => this.validateRepository(repo),
     };

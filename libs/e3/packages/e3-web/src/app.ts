@@ -16,6 +16,7 @@ import { Hono } from 'hono';
 import { checkName, type DataflowOrchestrator, type ExecutionStateStore, type TaskRunner } from '@elaraai/e3-core/portable';
 import {
   allowEveryDraft,
+  allowEveryLoad,
   createDatasetRoutes,
   createExecutionRoutes,
   createObjectRoutes,
@@ -31,9 +32,13 @@ import {
   createWorkspaceCallRoutes,
   createWorkspaceFunctionRoutes,
   createWorkspaceBundleRoutes,
+  createWorkspaceRecordLoadRoutes,
   createWorkspaceRecordRoutes,
   createWorkspaceRoutes,
+  e3ErrorHandler,
+  loadAccessByRoles,
   type Identity,
+  type LoadAccess,
   type OneShotAccess,
 } from '@elaraai/e3-api-server/portable';
 import type { WebStorage } from './storage/WebStorage.js';
@@ -77,6 +82,10 @@ export interface WebAppSeams {
   readonly width: number;
   /** The grant each request's caller holds for what it supplies to run */
   readonly access: OneShotAccess;
+  /** The authorization policy for manual composite-record delivery uploads and
+   *  loads: defaults to {@link loadAccessByRoles} when {@link identify} is set,
+   *  and {@link allowEveryLoad} otherwise */
+  readonly loadAccess?: LoadAccess;
   /** Who calls, when the host says: a request to a repository whose caller
    *  it does not identify is answered 401. Unset, no request has an
    *  identity, and every request is answered */
@@ -125,8 +134,9 @@ function repositoryOf(repo: string): string {
  * @returns The app, whose `fetch` answers each request
  */
 export function createWebApp(seams: WebAppSeams): WebApp {
-  const { storage, transfer, getRunner, orchestrator, stateStore, width, access, identify, commitWaitMs } = seams;
+  const { storage, transfer, getRunner, orchestrator, stateStore, width, access, loadAccess, identify, commitWaitMs } = seams;
   const app: WebApp = new Hono();
+  app.onError(e3ErrorHandler);
 
   // The byte endpoints: the transfer's id in their URL is their capability,
   // so they are answered ahead of who calls, as the local server's are.
@@ -189,6 +199,10 @@ export function createWebApp(seams: WebAppSeams): WebApp {
   app.route('/api/repos/:repo/workspaces/:ws/calls', createWorkspaceCallRoutes(storage, repositoryOf, transfer));
   app.route('/api/repos/:repo/workspaces/:ws/one-shot', createOneShotRoutes(storage, repositoryOf, transfer, getRunner, { access }));
   app.route('/api/repos/:repo/workspaces/:ws/records', createWorkspaceRecordRoutes(storage, repositoryOf, getRunner));
+  app.route('/api/repos/:repo/workspaces/:ws/records', createWorkspaceRecordLoadRoutes(storage, repositoryOf, transfer, {
+    access: loadAccess ?? (identify !== undefined ? loadAccessByRoles() : allowEveryLoad),
+    ...(commitWaitMs !== undefined && { commitWaitMs }),
+  }));
 
   // The dataflow: run, polled and cancelled through the orchestrator, whose
   // runs keep their state in the store.

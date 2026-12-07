@@ -169,6 +169,8 @@ export async function collectAllRoots(store: RepoStore, repo: string, executionR
   await scanAll(store.gcScanCallRoots.bind(store));
   // What active running dataflow execution states pin (alignBarrier, pinnedOutputs, plans, graphHash)
   await scanAll(store.gcScanRunStateRoots.bind(store));
+  // What unexpired manual composite-record loads pin (deliveryHash + committed state/commit hashes)
+  await scanAll(store.gcScanLoadRoots.bind(store));
 
   return roots;
 }

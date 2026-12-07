@@ -111,6 +111,7 @@ function counted(inner: StorageBackend, calls: Call[], delayMs: () => number, re
     repos: wrap(inner.repos, 'repos'),
     datasets: wrap(inner.datasets, 'datasets'),
     calls: wrap(inner.calls, 'calls'),
+    loads: wrap(inner.loads, 'loads'),
     runStates: (repo) => wrap(inner.runStates(repo), 'runStates'),
     validateRepository: (repo) => inner.validateRepository(repo),
   };

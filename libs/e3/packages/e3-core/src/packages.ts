@@ -898,6 +898,7 @@ export async function packageZipOpenFrom(
         gcScanExecutionRoots: refuse('collect garbage'),
         gcScanCallRoots: refuse('collect garbage'),
         gcScanRunStateRoots: refuse('collect garbage'),
+        gcScanLoadRoots: refuse('collect garbage'),
         gcScanObjects: refuse('collect garbage'),
         gcDeleteObjects: refuse('collect garbage'),
         gcNoteUnreachable: refuse('collect garbage'),
@@ -928,6 +929,18 @@ export async function packageZipOpenFrom(
         list: calls.list.bind(calls),
         readStored: async (of) => (await calls.readStored(of))
           .map(({ workspace, id, read }) => ({ workspace, id, read, replace: refuse('replace a call') })),
+      },
+      loads: {
+        enqueue: refuse('enqueue a record load'),
+        get: storage.loads.get.bind(storage.loads),
+        claimNext: refuse('claim a record load'),
+        heartbeat: refuse('heartbeat a record load'),
+        recordExecution: refuse('record a load execution'),
+        finish: refuse('finish a record load'),
+        requestCancel: refuse('cancel a record load'),
+        list: storage.loads.list.bind(storage.loads),
+        readStored: async (of) => (await storage.loads.readStored(of))
+          .map(({ workspace, id, read }) => ({ workspace, id, read, replace: refuse('replace a record load') })),
       },
       runStates: (repo) => {
         const states = storage.runStates(repo);

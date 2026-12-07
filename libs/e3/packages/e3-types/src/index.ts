@@ -361,6 +361,10 @@ export {
   type TransferPartResponse,
   TransferDoneResponseType,
   type TransferDoneResponse,
+  ObjectUploadInitResponseType,
+  type ObjectUploadInitResponse,
+  ObjectUploadDoneResponseType,
+  type ObjectUploadDoneResponse,
 } from './transfer.js';
 
 // Dataset blob encoding — the ONE branch deciding segmentation, shared by the
@@ -583,6 +587,10 @@ export {
   RecordCommitArgsType,
   RecordHistoryCommitType,
   RecordHistoryResultType,
+  RecordLoadRequestType,
+  RecordLoadSummaryType,
+  RecordLoadAnswerType,
+  RecordLoadPageType,
   RECORD_ARG_TEXT_CHARS,
   RECORD_ARG_TEXT_BYTES,
   RECORD_ARGS_READ_BYTES,
@@ -676,7 +684,32 @@ export {
   type RecordCommitArgs,
   type RecordHistoryCommit,
   type RecordHistoryResult,
+  type RecordLoadRequest,
+  type RecordLoadSummary,
+  type RecordLoadAnswer,
+  type RecordLoadPage,
 } from './api.js';
+
+// Manual composite-record load jobs (RecordLoadStore)
+export {
+  MAX_LOAD_BYTES,
+  RECORD_LOADS_PAGE_DEFAULT,
+  RECORD_LOADS_PAGE_MAX,
+  RECORD_LOAD_STDERR_MAX_BYTES,
+  RecordLoadCancelType,
+  type RecordLoadCancel,
+  RecordLoadKeepType,
+  type RecordLoadKeep,
+  RecordLoadExecutionRefType,
+  type RecordLoadExecutionRef,
+  RecordLoadStateType,
+  type RecordLoadState,
+  RecordLoadJobType,
+  type RecordLoadJob,
+  encodeRecordLoadJob,
+  decodeRecordLoadJob,
+  recordLoadRoots,
+} from './record-load.js';
 
 // Dataflow execution state
 export {

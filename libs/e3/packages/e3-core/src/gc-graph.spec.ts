@@ -63,6 +63,7 @@ describe('touchReachable', () => {
         repos: inner.repos,
         datasets: inner.datasets,
         calls: inner.calls,
+        loads: inner.loads,
         runStates: (repo) => inner.runStates(repo),
         validateRepository: (repo) => inner.validateRepository(repo),
       },

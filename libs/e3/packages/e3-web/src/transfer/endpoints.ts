@@ -48,6 +48,48 @@ function notFound(): Response {
   return new Response('Not found', { status: 404 });
 }
 
+const PART_PARAM = /^[1-9]\d*$/;
+
+/**
+ * Reads a request body up to `maxBytes` without buffering an unbounded payload
+ * into memory. Returns `{ overflow: true }` immediately once more than
+ * `maxBytes` bytes arrive.
+ */
+async function readBoundedBody(
+  request: Request,
+  maxBytes: number,
+): Promise<{ bytes: Uint8Array; overflow: boolean }> {
+  const body = request.body;
+  if (body === null) return { bytes: new Uint8Array(0), overflow: false };
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value === undefined || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return { bytes: new Uint8Array(0), overflow: true };
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  if (chunks.length === 0) return { bytes: new Uint8Array(0), overflow: false };
+  if (chunks.length === 1) return { bytes: chunks[0]!, overflow: false };
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return { bytes: out, overflow: false };
+}
+
 /**
  * The byte endpoints, mounted at `/api/uploads` and `/api/downloads`.
  */
@@ -106,28 +148,54 @@ export function createWebDataEndpoints(transfer: WebTransferBackend, storage: We
     if (rejected !== null) return rejected;
 
     const id = c.req.param('id');
-    const record = await transfer.datasetUpload.get(id);
-    const partBytes = record === null ? null : await transfer.datasetUpload.getPartBytes(id);
+    const dsRecord = await transfer.datasetUpload.get(id);
+    const objRecord = dsRecord !== null ? null : await transfer.objectUpload.get(id);
+    const record = dsRecord ?? objRecord;
+    const partBytes = dsRecord !== null
+      ? await transfer.datasetUpload.getPartBytes(id)
+      : objRecord !== null
+        ? await transfer.objectUpload.getPartBytes(id)
+        : null;
     if (record === null || partBytes === null) return notFound();
     // A part sent once the commit is under way could change the bytes it
     // verifies.
-    if ((await transfer.datasetUpload.getCommitStatus(id)) !== null) {
+    const commitStatus = dsRecord !== null
+      ? await transfer.datasetUpload.getCommitStatus(id)
+      : await transfer.objectUpload.getCommitStatus(id);
+    if (commitStatus !== null) {
       return new Response('the upload is committed: it takes no more parts', { status: 409 });
     }
-    const part = Number(c.req.param('part'));
-    const range = transferPartRange(record.size, partBytes, part);
+    const partParam = c.req.param('part');
+    const part = PART_PARAM.test(partParam) ? Number(partParam) : NaN;
+    const range = Number.isSafeInteger(part) ? transferPartRange(record.size, partBytes, part) : null;
     if (range === null) {
-      return new Response(`No part ${c.req.param('part')}: the upload has ${transferPartCount(record.size, partBytes)} parts`, { status: 404 });
+      return new Response(`No part ${partParam}: the upload has ${transferPartCount(record.size, partBytes)} parts`, { status: 404 });
     }
     const expected = range.end - range.start;
-    const body = new Uint8Array(await c.req.arrayBuffer());
-    if (body.byteLength > expected) {
+    const contentLengthHeader = c.req.header('content-length');
+    if (contentLengthHeader !== undefined && /^\d+$/.test(contentLengthHeader.trim())) {
+      if (BigInt(contentLengthHeader.trim()) > BigInt(expected)) {
+        return new Response(`part ${part} is ${expected} bytes, and more were sent`, { status: 400 });
+      }
+    }
+    const { bytes: body, overflow } = await readBoundedBody(c.req.raw, expected);
+    if (overflow) {
       return new Response(`part ${part} is ${expected} bytes, and more were sent`, { status: 400 });
     }
     if (body.byteLength < expected) {
       return new Response(`part ${part} is ${expected} bytes, got ${body.byteLength}`, { status: 400 });
     }
-    await transfer.datasetUpload.stagePart(id, record.repo, part, body);
+    const commitAfter = dsRecord !== null
+      ? await transfer.datasetUpload.getCommitStatus(id)
+      : await transfer.objectUpload.getCommitStatus(id);
+    if (commitAfter !== null) {
+      return new Response('the upload is committed: it takes no more parts', { status: 409 });
+    }
+    if (dsRecord !== null) {
+      await transfer.datasetUpload.stagePart(id, dsRecord.repo, part, body);
+    } else {
+      await transfer.objectUpload.stagePart(id, objRecord!.repo, part, body);
+    }
     return new Response(null, { status: 200 });
   });
 

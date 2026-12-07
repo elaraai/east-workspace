@@ -28,7 +28,7 @@ import { buildWorkspaceIndex } from '../path-resolver.js';
 /** Top-level subcommand names. */
 const TOP_LEVEL = [
   'repo', 'package', 'workspace', 'dataset', 'task', 'dataflow', 'auth',
-  'run', 'call', 'mutate', 'seed', 'history', 'compact', 'reindex', 'verify',
+  'run', 'call', 'mutate', 'load', 'seed', 'history', 'compact', 'reindex', 'verify',
   'watch', 'convert', 'completion',
 ];
 

@@ -66,6 +66,8 @@ export const recordKeys = {
    *  under its workspace by its id, a UUIDv7, so the keys scan in the order
    *  the calls started */
   call: (repo: string, workspace: string, id: string): RecordKey => ['repo', repo, 'call', workspace, id],
+  /** A manual composite-record load queued or kept for its lifetime */
+  load: (repo: string, workspace: string, id: string): RecordKey => ['repo', repo, 'load', workspace, id],
   /** A dataset's ref, and the revision its write minted */
   dataset: (repo: string, workspace: string, path: string): RecordKey => ['repo', repo, 'dataset', workspace, path],
   /** A chunk of an execution attempt's log, by the byte of the log it starts

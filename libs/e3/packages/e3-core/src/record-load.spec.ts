@@ -52,10 +52,16 @@ import {
   loadCommitSlot,
   loadExecutionSlot,
   loadFeedSlot,
+  loadIdSlot,
   loadSourceSlot,
   recordAdvanceLoadFeed,
   recordLoad,
+  recordLoadSubmit,
 } from './record-load.js';
+import { executionFindCurrent } from './executions.js';
+import { repoGc } from './gc.js';
+import { InProcessRecordLoadDispatch } from './transfer/in-process-loads.js';
+import { nextUuidv7, uuidv7 } from './uuid.js';
 import { verifyRecord } from './record-verify.js';
 import { datasetWrite, workspaceGetDataset } from './trees.js';
 import { createTempDir, createTestRepo, removeTempDir, removeTestRepo } from './test-helpers.js';
@@ -492,5 +498,166 @@ describe('recordLoad 3-stage composite load engine', () => {
     assert.equal(rep.ok, true, `Tier 3 verifyRecord failed after delta->3-stage fallback: ${JSON.stringify(rep.issues)}`);
     const finalVal = await workspaceGetDataset(storage, repo, 'ws-fallback', [variant('field', 'records'), variant('field', 'jobs_fallback')]) as SortedMap<unknown, JobRowVal>;
     assert.equal(finalVal.size, 4201);
+  });
+
+  it('fences stale-owner commits via record-level loadIdSlot and beforeCommit', async () => {
+    const DeliveryArray = ArrayType(ErpRow);
+    const jobs = e3.recordComposite('jobs_fence', JobRow, {
+      sources: (source) => ({
+        erp: source.loadDiff(StringType, DeliveryArray, ($, rows, emit) => {
+          $.for(rows, ($, row) => {
+            $(emit(row.id, {
+              status: row.status,
+              hours: row.hours,
+              start: some(DAY_0),
+              end: some(DAY_0_END),
+            }));
+          });
+        }),
+        own: source.mutations(StringType),
+      }),
+      initial: { own: new Map() },
+      mutations: (m) => ({ patch: m.patch() }),
+    });
+
+    const pkgZip = join(tempDir, 'load-fence.zip');
+    await e3.export(e3.package('load_fence', '1.0.0', jobs), pkgZip);
+    await packageImport(storage, repo, pkgZip);
+    await workspaceCreate(storage, repo, 'ws-fence');
+    await workspaceDeploy(storage, repo, 'ws-fence', 'load_fence', '1.0.0', { runner });
+
+    const d1 = await datasetWrite(storage, repo, [{ id: 'e1', status: 'first', hours: 1n, remove: 0n }], DeliveryArray);
+    const d2 = await datasetWrite(storage, repo, [{ id: 'e1', status: 'second', hours: 2n, remove: 0n }], DeliveryArray);
+
+    const olderId = uuidv7();
+    const newerId = nextUuidv7(olderId)!;
+
+    // Newer load commits first, stamping `$load.erp.loadId = newerId`.
+    const newerOut = await recordLoad(storage, runner, repo, 'ws-fence', 'jobs_fence', 'erp', d2, {
+      actor: 'test:fence',
+      loadId: newerId,
+      manual: true,
+    });
+    assert.equal(newerOut.kind, 'committed');
+    const refAfterNewer = await storage.datasets.read(repo, 'ws-fence', 'records/jobs_fence');
+    assert.ok(refAfterNewer?.type === 'value');
+    assert.equal(refAfterNewer.value.versions.get(loadIdSlot('erp')), newerId);
+
+    // Older load arriving late is fenced out before mutating the live record.
+    const staleById = await recordLoad(storage, runner, repo, 'ws-fence', 'jobs_fence', 'erp', d1, {
+      actor: 'test:fence',
+      loadId: olderId,
+      manual: true,
+    });
+    assert.equal(staleById.kind, 'fenced');
+
+    // A load whose `beforeCommit` lease-fence returns false is also fenced out.
+    const fencedByHook = await recordLoad(storage, runner, repo, 'ws-fence', 'jobs_fence', 'erp', d1, {
+      actor: 'test:fence',
+      loadId: nextUuidv7(newerId)!,
+      manual: true,
+      beforeCommit: () => Promise.resolve(false),
+    });
+    assert.equal(fencedByHook.kind, 'fenced');
+
+    const finalVal = await workspaceGetDataset(storage, repo, 'ws-fence', [variant('field', 'records'), variant('field', 'jobs_fence')]) as SortedMap<unknown, JobRowVal>;
+    assert.equal(finalVal.get(variant('erp', 'e1'))?.status, 'second', 'fenced loads must not overwrite newer committed state');
+  });
+
+  it('backs off without busy-spinning when another worker holds an active lease', async () => {
+    const DeliveryArray = ArrayType(ErpRow);
+    const jobs = e3.recordComposite('jobs_spin', JobRow, {
+      sources: (source) => ({
+        erp: source.loadDiff(StringType, DeliveryArray, ($, rows, emit) => {
+          $.for(rows, ($, row) => {
+            $(emit(row.id, { status: row.status, hours: row.hours, start: some(DAY_0), end: some(DAY_0_END) }));
+          });
+        }),
+        own: source.mutations(StringType),
+      }),
+      initial: { own: new Map() },
+      mutations: (m) => ({ patch: m.patch() }),
+    });
+
+    const pkgZip = join(tempDir, 'load-spin.zip');
+    await e3.export(e3.package('load_spin', '1.0.0', jobs), pkgZip);
+    await packageImport(storage, repo, pkgZip);
+    await workspaceCreate(storage, repo, 'ws-spin');
+    await workspaceDeploy(storage, repo, 'ws-spin', 'load_spin', '1.0.0', { runner });
+
+    const d1 = await datasetWrite(storage, repo, [{ id: 'e1', status: 'ok', hours: 1n, remove: 0n }], DeliveryArray);
+    const job1 = await recordLoadSubmit(storage, repo, 'ws-spin', 'jobs_spin', 'erp', d1, { actor: 'test:spin' });
+    const job2 = await recordLoadSubmit(storage, repo, 'ws-spin', 'jobs_spin', 'erp', d1, { actor: 'test:spin' });
+
+    // Claim job1 as a foreign worker with an active 60s lease.
+    const claimed = await storage.loads.claimNext(repo, 'ws-spin', 'jobs_spin', 'erp', {
+      owner: 'foreign-worker',
+      leaseMs: 60_000,
+      now: new Date(),
+    });
+    assert.equal(claimed?.id, job1.id);
+
+    let claimCalls = 0;
+    const origClaim = storage.loads.claimNext.bind(storage.loads);
+    storage.loads.claimNext = async (...args) => {
+      claimCalls++;
+      return origClaim(...args);
+    };
+    const dispatch = new InProcessRecordLoadDispatch({ storage, getRunner: () => runner });
+    try {
+      await dispatch.execute(repo, 'ws-spin', 'jobs_spin', 'erp', job2.id, { waitMs: 300 });
+      assert.ok(claimCalls <= 5, `expected bounded backoff without busy-spin, got ${claimCalls} claimNext calls in 300ms`);
+    } finally {
+      dispatch.close();
+      storage.loads.claimNext = origClaim;
+    }
+  });
+
+  it('retains unexpired manual load logs during repoGc and resolves previous load logs even with newer queued loads', async () => {
+    const DeliveryArray = ArrayType(ErpRow);
+    const jobs = e3.recordComposite('jobs_logs', JobRow, {
+      sources: (source) => ({
+        erp: source.loadDiff(StringType, DeliveryArray, ($, rows, emit) => {
+          $.for(rows, ($, row) => {
+            $(emit(row.id, { status: row.status, hours: row.hours, start: some(DAY_0), end: some(DAY_0_END) }));
+          });
+        }),
+        own: source.mutations(StringType),
+      }),
+      initial: { own: new Map() },
+      mutations: (m) => ({ patch: m.patch() }),
+    });
+
+    const pkgZip = join(tempDir, 'load-logs.zip');
+    await e3.export(e3.package('load_logs', '1.0.0', jobs), pkgZip);
+    await packageImport(storage, repo, pkgZip);
+    await workspaceCreate(storage, repo, 'ws-logs');
+    await workspaceDeploy(storage, repo, 'ws-logs', 'load_logs', '1.0.0', { runner });
+
+    const d1 = await datasetWrite(storage, repo, [{ id: 'e1', status: 'ok', hours: 1n, remove: 0n }], DeliveryArray);
+    const job1 = await recordLoadSubmit(storage, repo, 'ws-logs', 'jobs_logs', 'erp', d1, { actor: 'test:logs' });
+    const dispatch = new InProcessRecordLoadDispatch({ storage, getRunner: () => runner, stopAfterJobId: job1.id });
+    try {
+      const done = await dispatch.execute(repo, 'ws-logs', 'jobs_logs', 'erp', job1.id, { waitMs: 30_000 });
+      assert.equal(done?.state.type, 'committed');
+      assert.equal(done?.execution.type, 'some', 'committed load should record execution ref');
+      const execRef = done!.execution.value;
+
+      // Queue a brand-new load without running it — `executionFindCurrent` must
+      // still find job1's execution ref instead of hiding it behind a queued job.
+      const job2 = await recordLoadSubmit(storage, repo, 'ws-logs', 'jobs_logs', 'erp', d1, { actor: 'test:logs' });
+      assert.equal(job2.state.type, 'queued');
+
+      const current = await executionFindCurrent(storage, repo, 'ws-logs', 'jobs_logs.erp');
+      assert.equal(current?.executionId, execRef.executionId, 'queued newer load must not hide previous load execution logs');
+
+      // Aggressive GC + history prune (`keepDays: 0, keepRuns: 0, minAge: 0`)
+      // must retain job1's execution attempt while job1 is unexpired in `storage.loads`.
+      await repoGc(storage, repo, { keepDays: 0, keepRuns: 0, minAge: 0 });
+      const stillThere = await storage.refs.executionGet(repo, execRef.taskHash, execRef.inputsHash, execRef.executionId);
+      assert.notEqual(stillThere, null, 'repoGc/pruneHistory must keep unexpired manual load execution metadata');
+    } finally {
+      dispatch.close();
+    }
   });
 });

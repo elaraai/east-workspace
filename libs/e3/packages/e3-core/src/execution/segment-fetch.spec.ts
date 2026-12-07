@@ -83,6 +83,7 @@ describe('a unit whose collections are placed as its runner reads them', () => {
       repos: storage.repos,
       datasets: storage.datasets,
       calls: storage.calls,
+      loads: storage.loads,
       runStates: (at) => storage.runStates(at),
       validateRepository: (at) => storage.validateRepository(at),
     };

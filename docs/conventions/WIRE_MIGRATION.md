@@ -2398,3 +2398,40 @@ Each wire changed under this rule, with the kind it is.
   `graphHash` objects (writing each upgraded graph object before replacing the
   run state, and clearing swept `graphHash` references on non-running historical
   runs).
+- **e3-ui composite record bindings, builder row locks, and source metadata
+  (#1465)** — package-borne. `RecordBindingType` gains `sources:
+  Array<RecordBindingSourceType>` (`{ name, external }`), and
+  `RecordBindHandleType` carries a `sources` type marker when bound to a
+  composite record. Across the planning builders (`Plan`, `Calendar`, `Roster`,
+  `Allocation`, `Sheet`, `Record`, `Flowchart`, `Schematic`), `locked` widens
+  from `Boolean` (or absent) to `Option<String>` (carrying the lock reason, such
+  as an external composite source name, and failing closed when the author's
+  `locked` predicate throws), and editing descriptors (`ScheduleKindType`,
+  `PlanEventKindType`, `PlanLinkKindType`, `SheetEditingType`,
+  `FlowchartKindType`, `SchematicKindType`, `RosterTargetsKindType`) gain
+  `externalSources: Array<String>` and `solutionSource: Option<String>` so the
+  browser runtime enforces external-source read-only boundaries and auto-wraps
+  newly inserted keys under the solution source. A UI value encoded under either
+  type does not decode under the other: packages are re-exported, and the
+  dataflow computes each UI task's output again under the new type. A UI task's
+  output is not stored state, so no repository upgrade step ships with it.
+- **Composite record manual loads: `RecordSourceSignatureType.deliveryType`,
+  `RecordLoadJobType`, and HTTP load queue routes (#1465)** — API wire and new
+  stored record kind (protected by `composite-records-gate`).
+  `RecordSourceSignatureType` appends `deliveryType: Option<EastType>` after
+  `feed` so clients (`e3 load`, `e3-ui`, `@elaraai/e3-api-client`) discover each
+  external source's delivery schema from `GET /records/:record` without
+  inspecting package IR; servers and clients upgrade together. Manual load jobs
+  are stored as `RecordLoadJobType` (`e3-types/src/record-load.ts`, state
+  `RecordLoadStateType`: `queued`, `running`, `committed`, `noop`, `failed`,
+  `invalid`, `conflict`, `cancelled`, `lost`) in `StorageBackend.loads`
+  (`workspaces/<ws>/loads/<id>.beast2` locally; IndexedDB `load` records in
+  `e3-web`), pinned from GC by `RepoStore.gcScanLoadRoots`. Manual upload and
+  queue HTTP endpoints under
+  `/api/repos/:repo/workspaces/:ws/records/:rec/...` speak BEAST2
+  (`BEAST2_CONTENT_TYPE`) over `TransferUploadRequestType`,
+  `ObjectUploadInitResponseType`, `TransferPartResponseType`,
+  `ObjectUploadDoneResponseType`, `RecordLoadRequestType`,
+  `RecordLoadAnswerType`, `RecordLoadJobType`, and `RecordLoadPageType`. No
+  earlier release wrote `RecordLoadJobType`, so no repository upgrade step ships
+  with it.

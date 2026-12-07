@@ -3,7 +3,7 @@
  * Licensed under BSL 1.1. See LICENSE for details.
  */
 
-import { East, DateTimeType, DictType, FloatType, IntegerType, NullType, OptionType, StringType, StructType, none, some, variant } from '@elaraai/east';
+import { ArrayType, East, DateTimeType, DictType, FloatType, IntegerType, NullType, OptionType, StringType, StructType, none, some, variant } from '@elaraai/east';
 import e3 from '@elaraai/e3';
 import { example } from './example.js';
 
@@ -420,5 +420,101 @@ export const recordReadIndexInTask = example({
         return count;
       }));
     return e3.package('pressroom_watch', '1.0.0', jobsInWindow);
+  },
+});
+
+// ---
+// e3.recordComposite — multi-source audited records
+// ---
+
+export const recordCompositeFedAndManual = example({
+  keywords: ['e3', 'recordComposite', 'composite', 'record', 'source', 'loadDiff', 'load', 'mutations', 'fed', 'manual', 'e3 load', 'multi-source'],
+  description: 'Declare a composite record combining a fed replace source (`source.loadDiff`), a manual incremental patch source (`source.load`), and a user-editable solution source (`source.mutations`), plus a task reading the record and a function querying its index (`e3.index`)',
+  fn: () => {
+    const DeliveryRow = StructType({ id: StringType, qty: IntegerType, site: StringType });
+    const DeliveryArray = ArrayType(DeliveryRow);
+    const OrderRow = StructType({ qty: IntegerType, site: StringType });
+
+    // A fed input: updating it and running `e3 dataflow run` refreshes `orders.erp` automatically.
+    const erpFeed = e3.input('erp_feed', DeliveryArray, variant('value', []));
+
+    const orders = e3.recordComposite('orders', OrderRow, {
+      sources: (source) => ({
+        // Fed replace source: diffed against its prior rows on each dataflow run.
+        erp: source.loadDiff(StringType, erpFeed, ($, rows, emit) => {
+          $.for(rows, ($, row) => { $(emit(row.id, { qty: row.qty, site: row.site })); });
+        }),
+        // Manual patch source: delivered out-of-band via `e3 load` or the HTTP load queue API.
+        wms: source.load(StringType, DeliveryArray, ($, rows, current, emit) => {
+          $.for(rows, ($, row) => {
+            const prev = $.let(0n);
+            $.match(current.get(row.id), {
+              some: ($, existing) => { $.assign(prev, existing.qty); },
+              none: () => {},
+            });
+            $(emit.set(row.id, { qty: prev.add(row.qty), site: row.site }));
+          });
+        }),
+        // Solution source: editable via mutations and UI Saves; external sources stay read-only.
+        own: source.mutations(StringType),
+      }),
+      initial: { own: new Map([['draft-1', { qty: 10n, site: 'melbourne' }]]) },
+      indexes: (index) => ({ by_site: index.on(['site']) }),
+      mutations: (m) => ({ patch: m.patch() }),
+    });
+
+    // Reading the whole composite record reacts to any source changing.
+    const erpQty = e3.task('erp_qty', [orders],
+      East.function([orders.type], IntegerType, ($, all) => {
+        const sum = $.let(0n);
+        $.for(all, ($, row, key) => {
+          $.match(key, {
+            erp: () => { $.assign(sum, sum.add(row.qty)); },
+            wms: () => {},
+            own: () => {},
+          });
+        });
+        return sum;
+      }));
+
+    // Indexes merge seamlessly across every source via `e3.index(...)`.
+    const countAtSite = e3.function('count_at_site', {
+      inputs: [e3.index(orders.indexes.by_site)],
+      args: [StringType],
+      output: IntegerType,
+    }, ($, bySite, site) => bySite.of(site).collect($).size());
+
+    return e3.package('composite_orders', '1.0.0', erpQty, countAtSite);
+  },
+});
+
+export const recordCompositePartitionedLoad = example({
+  keywords: ['e3', 'recordComposite', 'composite', 'partition', 'streamTask', 'loadDiff', 'bounded memory', 'large'],
+  description: 'Partition a large composite source load (`partition: {}`) and stream-process the composite record with `e3.partition(record)` in bounded memory',
+  fn: () => {
+    const DeliveryRow = StructType({ id: StringType, amount: FloatType, region: StringType });
+    const DeliveryArray = ArrayType(DeliveryRow);
+    const LedgerRow = StructType({ amount: FloatType, region: StringType });
+
+    const ledger = e3.recordComposite('ledger', LedgerRow, {
+      sources: (source) => ({
+        // Partitioned manual load: splits a large collection delivery across byte-range pieces.
+        erp: source.loadDiff(StringType, DeliveryArray, ($, rows, emit) => {
+          $.for(rows, ($, row) => { $(emit(row.id, { amount: row.amount, region: row.region })); });
+        }, { partition: {} }),
+        adjustments: source.mutations(StringType),
+      }),
+      initial: { adjustments: new Map() },
+      mutations: (m) => ({ patch: m.patch() }),
+    });
+
+    const ledgerTotal = e3.streamTask('ledger_total', {
+      inputs: [e3.partition(ledger)],
+      output: e3.output.fold(FloatType, { zero: 0.0, combine: ($, a, b) => a.add(b) }),
+    }, ($, rows, emit) => {
+      $.for(rows, ($, row) => { $(emit(row.amount)); });
+    });
+
+    return e3.package('composite_ledger', '1.0.0', ledgerTotal);
   },
 });

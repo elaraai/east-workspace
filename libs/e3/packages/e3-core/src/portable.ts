@@ -70,6 +70,12 @@ export type {
   FunctionCallListOptions,
   FunctionCallListPage,
   StoredFunctionCall,
+  RecordLoadStore,
+  RecordLoadEnd,
+  RecordLoadClaimOptions,
+  RecordLoadListOptions,
+  RecordLoadListPage,
+  StoredRecordLoad,
   RepositoryUpgrade,
   StorageBackend,
 } from './storage/interfaces.js';
@@ -85,6 +91,24 @@ export {
   callExpired,
   callListed,
 } from './storage/function-call-transitions.js';
+
+// Pure FIFO queue & state transitions shared by every RecordLoadStore backend
+export {
+  compareLoadIds,
+  loadIsTerminal,
+  loadMatchesSource,
+  loadExpired,
+  loadLeaseExpired,
+  loadOwnedBy,
+  loadMarkedLost,
+  loadClaimed,
+  loadHeartbeated,
+  loadExecutionRecorded,
+  loadFinished,
+  loadCancelRequested,
+  loadListed,
+  planFifoClaim,
+} from './storage/record-load-transitions.js';
 
 // How a log store cuts a window of a log, as every one does: at the longest
 // prefix of its bytes that holds whole characters
@@ -164,7 +188,7 @@ export {
 
 // The roots gc marks from, read through a backend's ref stores: what a
 // `RepoStore` serves its gc root scans from
-export { packageRoots, workspaceRoots, executionRoots, callRoots, runStateRoots } from './gc-roots.js';
+export { packageRoots, workspaceRoots, executionRoots, callRoots, loadRoots, runStateRoots } from './gc-roots.js';
 
 // The history gc keeps: which runs and executions, and the deletion of the rest
 export {
@@ -424,14 +448,22 @@ export {
   loadFeedSlot,
   loadAsOfSlot,
   loadExecutionSlot,
+  loadIdSlot,
+  LOAD_ID_CLOCK_SKEW_MS,
   encodeFeedSlot,
   decodeFeedSlot,
   pendingSourcesOf,
   pendingWithout,
   SMALL_DELIVERY_MAX_ROWS,
   SMALL_DELIVERY_MAX_BYTES,
+  DEFAULT_RECORD_LOAD_KEEP,
+  resolveManualSourceDeliveryType,
+  recordLoadSubmit,
+  recordLoadToSummary,
+  recordLoadOutcomeToState,
   type RecordLoadOptions,
   type RecordLoadOutcome,
+  type RecordLoadSubmitOptions,
 } from './record-load.js';
 
 // Composite records repository upgrade gate
@@ -446,6 +478,7 @@ export {
   datasetAdoptKnown,
   datasetSetStored,
   deliveryAdoptStored,
+  deliveryAdoptKnown,
   adoptProgressToIntakeFile,
   type DatasetAdoptObjectOptions,
   type DatasetAdoptProgress,
@@ -891,6 +924,7 @@ export {
   DataflowSupersededError,
   // Generic
   PermissionDeniedError,
+  RecordLoadExistsError,
   // Helpers
   isNotFoundError,
   isPermissionError,
@@ -908,6 +942,10 @@ export {
   type DatasetUpload,
   DatasetCommitStatusType,
   type DatasetCommitStatus,
+  ObjectUploadType,
+  type ObjectUpload,
+  ObjectUploadCommitStatusType,
+  type ObjectUploadCommitStatus,
   PackageImportType,
   PackageImportProgressType,
   PackageImportStatusType,
@@ -930,6 +968,7 @@ export {
 export type {
   DatasetPartUpload,
   DatasetUploadStore,
+  ObjectUploadStore,
   DatasetDownloadStore,
   PackageImportStore,
   PackageExportStore,
@@ -937,6 +976,7 @@ export type {
   RepoGcStore,
   SplitCallStore,
   FunctionCallDispatch,
+  RecordLoadDispatch,
   TransferBackend,
 } from './transfer/interfaces.js';
 
@@ -946,6 +986,14 @@ export {
   InProcessFunctionCallDispatch,
   type InProcessFunctionCallDispatchOptions,
 } from './transfer/in-process-calls.js';
+
+export {
+  DEFAULT_LOAD_LEASE_MS,
+  DEFAULT_LOAD_HEARTBEAT_MS,
+  DEFAULT_LOAD_CANCEL_POLL_MS,
+  InProcessRecordLoadDispatch,
+  type InProcessRecordLoadDispatchOptions,
+} from './transfer/in-process-loads.js';
 
 // The jobs: an import, whose zip is read by ranges where it lies, an export,
 // written to a stream, a deploy, gc, and a split call

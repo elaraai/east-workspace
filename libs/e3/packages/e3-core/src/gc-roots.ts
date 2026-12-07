@@ -18,11 +18,12 @@ import {
   decodeDataflowExecutionState,
   executionStatusRoots,
   functionCallRoots,
+  recordLoadRoots,
   type DataflowExecutionState,
 } from '@elaraai/e3-types';
 import { refPathToKeypath } from './dataset-refs.js';
 import type { ExecutionStateStore } from './dataflow/state-store/interfaces.js';
-import type { DatasetRefStore, FunctionCallStore, RefStore } from './storage/interfaces.js';
+import type { DatasetRefStore, FunctionCallStore, RecordLoadStore, RefStore } from './storage/interfaces.js';
 
 const compareRunId = compareFor(StringType);
 
@@ -136,6 +137,28 @@ export async function callRoots(refs: RefStore, calls: FunctionCallStore, repo: 
     do {
       const page = await calls.list(repo, workspace, { limit: CALL_ROOTS_PAGE, ...(before !== undefined && { before }) });
       for (const job of page.calls) roots.push(...functionCallRoots(job));
+      before = page.next;
+    } while (before !== undefined);
+  }
+  return roots;
+}
+
+/**
+ * Object hashes rooted by unexpired manual composite-record load jobs across
+ * every workspace (`deliveryHash`, plus committed state/commit hashes).
+ *
+ * @param refs - Ref store listing the repository's workspaces
+ * @param loads - The repository's manual load store
+ * @param repo - Repository identifier
+ * @returns Root hashes
+ */
+export async function loadRoots(refs: RefStore, loads: RecordLoadStore, repo: string): Promise<string[]> {
+  const roots: string[] = [];
+  for (const workspace of await refs.workspaceList(repo)) {
+    let before: string | undefined;
+    do {
+      const page = await loads.list(repo, workspace, { limit: CALL_ROOTS_PAGE, ...(before !== undefined && { before }) });
+      for (const job of page.loads) roots.push(...recordLoadRoots(job));
       before = page.next;
     } while (before !== undefined);
   }

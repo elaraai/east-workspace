@@ -36,18 +36,24 @@ import {
   encodeBeast2For,
   equalFor,
   none,
+  readBeast2Type,
   some,
   variant,
   type option,
   type ValueTypeOf,
 } from '@elaraai/east';
-import { transferPartCount, transferPartRange, urlPathToTreePath } from '@elaraai/e3-types';
+import { COMPOSITE_SOURCE_NAME, MAX_LOAD_BYTES, checkDatasetType, transferPartCount, transferPartRange, urlPathToTreePath } from '@elaraai/e3-types';
 import {
   DatasetCommitStatusType,
   DatasetTypeMismatchError,
   DatasetUploadType,
   ExportStoppedError,
   InProcessFunctionCallDispatch,
+  InProcessRecordLoadDispatch,
+  InvalidNameError,
+  ObjectNotFoundError,
+  ObjectUploadCommitStatusType,
+  ObjectUploadType,
   PackageExportType,
   PackageImportType,
   RepoGcJobType,
@@ -55,14 +61,19 @@ import {
   WorkspaceDeployJobType,
   WorkspaceLockError,
   adoptProgressToIntakeFile,
+  checkHash,
+  checkName,
   computeHash,
   datasetAdoptObject,
+  deliveryAdoptStored,
   handleProcessDeploy,
   handleProcessExport,
   handleProcessGc,
   handleProcessImport,
   handleProcessSplitCall,
   lockStateToHolderInfo,
+  resolveManualSourceDeliveryType,
+  touchReachable,
   withRunningWork,
   type DatasetAdoptProgress,
   type DatasetCommitStatus,
@@ -72,11 +83,15 @@ import {
   type DatasetUploadStore,
   type FunctionCallDispatch,
   type LockHandle,
+  type ObjectUpload,
+  type ObjectUploadCommitStatus,
+  type ObjectUploadStore,
   type PackageExport,
   type PackageExportStore,
   type PackageImport,
   type PackageImportStore,
   type PackageZipCheckpoint,
+  type RecordLoadDispatch,
   type RepoGcJob,
   type RepoGcStore,
   type SplitCallJob,
@@ -110,6 +125,17 @@ const UploadRecordType = StructType({
   finishedAt: OptionType(DateTimeType),
 });
 type UploadRecord = ValueTypeOf<typeof UploadRecordType>;
+
+/** A manual composite-record delivery upload: the upload, its plan as parts, and its commit. */
+const ObjectUploadRecordType = StructType({
+  upload: ObjectUploadType,
+  partBytes: OptionType(IntegerType),
+  commit: OptionType(ObjectUploadCommitStatusType),
+  owner: OptionType(StringType),
+  createdAt: DateTimeType,
+  finishedAt: OptionType(DateTimeType),
+});
+type ObjectUploadRecord = ValueTypeOf<typeof ObjectUploadRecordType>;
 
 /** A download URL's object. */
 const DownloadRecordType = StructType({ repo: StringType, hash: StringType, createdAt: DateTimeType });
@@ -145,6 +171,7 @@ interface RecordForm<T> {
 }
 
 const uploadForm: RecordForm<UploadRecord> = { encode: encodeBeast2For(UploadRecordType), decode: decodeBeast2For(UploadRecordType) };
+const objectUploadForm: RecordForm<ObjectUploadRecord> = { encode: encodeBeast2For(ObjectUploadRecordType), decode: decodeBeast2For(ObjectUploadRecordType) };
 const downloadForm: RecordForm<DownloadRecord> = { encode: encodeBeast2For(DownloadRecordType), decode: decodeBeast2For(DownloadRecordType) };
 const importForm: RecordForm<ImportRecord> = { encode: encodeBeast2For(ImportRecordType), decode: decodeBeast2For(ImportRecordType) };
 const exportForm: RecordForm<ExportRecord> = { encode: encodeBeast2For(ExportRecordType), decode: decodeBeast2For(ExportRecordType) };
@@ -567,6 +594,244 @@ class WebDatasetUploadStore implements DatasetUploadStore {
     for (const key of await this.host.records.keys(transferKeys.kind('upload'))) {
       const id = key[2]!;
       const found = await readAs(this.host.records, key, uploadForm);
+      if (found.kind === 'none') continue;
+      if (found.kind === 'undecodable') {
+        await deleteRecord(this.host.records, key);
+        await forgetStaged(this.host, id);
+        continue;
+      }
+      const record = found.value;
+      if (record.finishedAt.type === 'some') {
+        if (now - record.finishedAt.value.getTime() > resultTtlMs) await this.delete(id);
+        continue;
+      }
+      if (record.commit.type === 'none') {
+        if (now - record.createdAt.getTime() > recordMs) await this.delete(id);
+        continue;
+      }
+      if (this.commits.has(id)) continue;
+      const owner = await ownerOf(this.host.locks, record.owner);
+      if (owner === 'dead') await this.abandon(id, CLOSED_TAB);
+      else if (owner !== 'alive') await this.abandon(id, STOPPED);
+    }
+  }
+}
+
+// =============================================================================
+// Object Uploads (Manual Composite-Record Deliveries)
+// =============================================================================
+
+/**
+ * Staged delivery uploads for manual composite-record loads over `WebStorage`'s
+ * records and blobs adapters. Mirrors {@link WebDatasetUploadStore} without
+ * writing any workspace dataset ref, returning the stored object/manifest hash.
+ */
+class WebObjectUploadStore implements ObjectUploadStore {
+  private readonly commits = new Map<string, Promise<ObjectUploadCommitStatus>>();
+
+  constructor(private readonly host: TransferHost, private readonly partBytes: bigint) {}
+
+  private key(id: string): RecordKey {
+    checkName('upload id', id);
+    return transferKeys.of('object-upload', id);
+  }
+
+  private checkObjectUpload(record: ObjectUpload): void {
+    checkName('repository', record.repo);
+    checkName('workspace', record.workspace);
+    checkName('record', record.record);
+    if (!COMPOSITE_SOURCE_NAME.test(record.source)) {
+      throw new InvalidNameError('source', record.source, 'is not a valid composite source identifier');
+    }
+    checkHash('object hash', record.hash);
+    if (record.size < 0n || record.size > MAX_LOAD_BYTES) {
+      throw new RangeError(`upload size ${record.size} is outside [0, ${MAX_LOAD_BYTES}]`);
+    }
+  }
+
+  async create(id: string, record: ObjectUpload): Promise<void> {
+    this.checkObjectUpload(record);
+    await putRecord(this.host.records, this.key(id), objectUploadForm, {
+      upload: record,
+      partBytes: none,
+      commit: none,
+      owner: none,
+      createdAt: new Date(),
+      finishedAt: none,
+    });
+  }
+
+  async get(id: string): Promise<ObjectUpload | null> {
+    return (await readRecord(this.host.records, this.key(id), objectUploadForm))?.upload ?? null;
+  }
+
+  async delete(id: string): Promise<void> {
+    const key = this.key(id);
+    const record = await readRecord(this.host.records, key, objectUploadForm);
+    await deleteRecord(this.host.records, key);
+    if (record !== null) await this.host.blobs.deletePrefix(stagedKeys.of(record.upload.repo, id));
+  }
+
+  async createParts(id: string, record: ObjectUpload): Promise<bigint> {
+    this.checkObjectUpload(record);
+    await changeRecord(this.host.records, this.key(id), objectUploadForm, (current) => ({ ...current, partBytes: some(this.partBytes) }));
+    return this.partBytes;
+  }
+
+  async getPartBytes(id: string): Promise<bigint | null> {
+    const record = await readRecord(this.host.records, this.key(id), objectUploadForm);
+    return record?.partBytes.type === 'some' ? record.partBytes.value : null;
+  }
+
+  async getPartUpload(id: string, record: ObjectUpload, part: number): Promise<DatasetPartUpload> {
+    const current = await readRecord(this.host.records, this.key(id), objectUploadForm);
+    if (current === null) throw new Error(`upload '${id}' not found`);
+    if (current.commit.type === 'some') throw new Error('the upload is committed: it takes no more parts');
+    if (current.partBytes.type === 'none') throw new Error(`upload '${id}' was not planned as parts`);
+    const count = transferPartCount(record.size, current.partBytes.value);
+    if (!Number.isSafeInteger(part) || part < 1 || part > count) {
+      throw new RangeError(`no part ${part}: the upload has ${count} part${count === 1 ? '' : 's'}`);
+    }
+    return { url: `/api/uploads/${id}/parts/${part}`, headers: {} };
+  }
+
+  stagePart(id: string, repo: string, part: number, bytes: ByteSource): Promise<number> {
+    checkName('upload id', id);
+    return this.host.blobs.write(stagedKeys.part(repo, id, part), bytes);
+  }
+
+  commit(id: string, record: ObjectUpload): Promise<ObjectUploadCommitStatus> {
+    const running = this.commits.get(id);
+    if (running !== undefined) return running;
+    const committing = this.commitOnce(id, record);
+    this.commits.set(id, committing);
+    void committing.finally(() => {
+      if (this.commits.get(id) === committing) this.commits.delete(id);
+    });
+    return committing;
+  }
+
+  private async commitOnce(id: string, record: ObjectUpload): Promise<ObjectUploadCommitStatus> {
+    try {
+      const current = await readRecord(this.host.records, this.key(id), objectUploadForm);
+      if (current === null) return variant('failed', { message: `the upload '${id}' is not known` });
+      if (current.commit.type === 'some') {
+        if (current.commit.value.type !== 'processing') return current.commit.value;
+        const owner = await ownerOf(this.host.locks, current.owner);
+        if (owner === 'alive') return current.commit.value;
+        return await this.abandon(id, owner === 'dead' ? CLOSED_TAB : STOPPED);
+      }
+      const session = this.host.locks.session;
+      const claim = await this.host.records.transact(async (tx): Promise<{ taken: true } | { taken: false; status: ObjectUploadCommitStatus }> => {
+        const now = await readRecord(tx, this.key(id), objectUploadForm);
+        if (now === null) return { taken: false, status: variant('failed', { message: `the upload '${id}' is not known` }) };
+        if (now.commit.type === 'some') return { taken: false, status: now.commit.value };
+        tx.put(this.key(id), objectUploadForm.encode({ ...now, commit: some(variant('processing', none)), owner: some(session) }));
+        return { taken: true };
+      });
+      if (!claim.taken) return claim.status;
+      const status = await this.verifyAndAdopt(id, record);
+      await changeRecord(this.host.records, this.key(id), objectUploadForm, (now) => ({
+        ...now, commit: some(status), owner: none, finishedAt: some(new Date()),
+      }));
+      await this.host.blobs.deletePrefix(stagedKeys.of(record.repo, id));
+      return status;
+    } catch (err) {
+      return variant('failed', { message: messageOf(err) });
+    }
+  }
+
+  private async abandon(id: string, why: string): Promise<ObjectUploadCommitStatus> {
+    const failed: ObjectUploadCommitStatus = variant('failed', { message: why });
+    const record = await changeRecord(this.host.records, this.key(id), objectUploadForm, (current) =>
+      (current.commit.type === 'some' && current.commit.value.type === 'processing'
+        ? { ...current, commit: some(failed), owner: none, finishedAt: some(new Date()) }
+        : null));
+    if (record === null) return failed;
+    await this.host.blobs.deletePrefix(stagedKeys.of(record.upload.repo, id));
+    return record.commit.type === 'some' ? record.commit.value : failed;
+  }
+
+  async getCommitStatus(id: string): Promise<ObjectUploadCommitStatus | null> {
+    const record = await readRecord(this.host.records, this.key(id), objectUploadForm);
+    if (record?.commit.type === 'some') return record.commit.value;
+    return this.commits.has(id) ? variant('processing', none) : null;
+  }
+
+  private async verifyAndAdopt(id: string, record: ObjectUpload): Promise<ObjectUploadCommitStatus> {
+    const { repo, workspace, record: recName, source, hash, size } = record;
+    if (size < 0n || size > MAX_LOAD_BYTES) {
+      return variant('failed', { message: `upload size ${size} exceeds limit ${MAX_LOAD_BYTES}` });
+    }
+    try {
+      const partBytes = await this.getPartBytes(id);
+      if (partBytes === null) return variant('failed', { message: 'the upload was not planned as parts' });
+      const count = transferPartCount(size, partBytes);
+      // Verify every staged part exists and matches its planned byte length
+      // before allocating the combined buffer (prevents OOM on bogus size claims).
+      const parts: Uint8Array[] = [];
+      for (let part = 1; part <= count; part++) {
+        const range = transferPartRange(size, partBytes, part)!;
+        const bytes = await this.host.blobs.read(stagedKeys.part(repo, id, part));
+        if (bytes === null) return variant('failed', { message: `part ${part} of ${count} was not sent` });
+        if (bytes.length !== range.end - range.start) {
+          return variant('failed', { message: `part ${part} of ${count} is ${range.end - range.start} bytes, and ${bytes.length} were staged` });
+        }
+        parts.push(bytes);
+      }
+      const staged = parts.length === 0 ? new Uint8Array(0) : joined(parts);
+      const digest = computeHash(staged);
+      if (!sameString(digest, hash)) {
+        return variant('failed', { message: `the staged bytes hash to ${digest}, not the upload's ${hash}` });
+      }
+      const subjectPath = `.records.${recName}.${source}`;
+      let reported = 0;
+      const report = (progress: DatasetAdoptProgress): void => {
+        const now = Date.now();
+        if (now - reported < PROGRESS_INTERVAL_MS) return;
+        reported = now;
+        const intake = adoptProgressToIntakeFile(subjectPath, progress);
+        void changeRecord(this.host.records, this.key(id), objectUploadForm, (current) =>
+          (current.commit.type === 'some' && current.commit.value.type === 'processing' ? { ...current, commit: some(variant('processing', some(intake))) } : null),
+        ).catch(() => undefined);
+      };
+      const adopted = await withRunningWork(this.host.storage, repo, async () => {
+        const { deliveryType, address } = await resolveManualSourceDeliveryType(
+          this.host.storage, repo, workspace, recName, source,
+        );
+        // Validate BEAST2 framing and declared delivery type BEFORE storing
+        // any object in `storage.objects` so invalid payloads never pollute it.
+        const stagedType = readBeast2Type(staged);
+        const mismatch = checkDatasetType(`dataset '${address}'`, `upload ${id}`, deliveryType, stagedType);
+        if (mismatch !== null) {
+          throw new DatasetTypeMismatchError(workspace, address, mismatch);
+        }
+        await this.host.storage.objects.writeHashed(repo, digest, staged);
+        const result = await deliveryAdoptStored(
+          this.host.storage,
+          repo,
+          workspace,
+          { address, type: deliveryType },
+          hash,
+          { runner: this.host.getRunner(repo), onProgress: report },
+        );
+        if (!(await touchReachable(this.host.storage, repo, [result.hash]))) {
+          throw new ObjectNotFoundError(result.hash);
+        }
+        return result;
+      });
+      return variant('completed', { hash: adopted.hash, size: BigInt(adopted.size) });
+    } catch (err) {
+      if (err instanceof DatasetTypeMismatchError) return variant('type_mismatch', { path: err.path, message: err.message });
+      return variant('failed', { message: messageOf(err) });
+    }
+  }
+
+  async sweep(now: number): Promise<void> {
+    const { resultTtlMs, recordMs } = this.host.retention;
+    for (const key of await this.host.records.keys(transferKeys.kind('object-upload'))) {
+      const id = key[2]!;
+      const found = await readAs(this.host.records, key, objectUploadForm);
       if (found.kind === 'none') continue;
       if (found.kind === 'undecodable') {
         await deleteRecord(this.host.records, key);
@@ -1308,6 +1573,7 @@ export interface WebTransferBackendOptions {
  */
 export class WebTransferBackend implements TransferBackend {
   readonly datasetUpload: WebDatasetUploadStore;
+  readonly objectUpload: WebObjectUploadStore;
   readonly datasetDownload: WebDatasetDownloadStore;
   readonly packageImport: WebPackageImportStore;
   readonly packageExport: WebPackageExportStore;
@@ -1315,6 +1581,7 @@ export class WebTransferBackend implements TransferBackend {
   readonly repoGc: WebRepoGcStore;
   readonly splitCall: WebSplitCallStore;
   readonly functionCalls: FunctionCallDispatch;
+  readonly recordLoads: RecordLoadDispatch;
   private readonly retention: Retention;
   private timer: ReturnType<typeof setInterval> | null = null;
   private sweeping: Promise<void> | null = null;
@@ -1357,6 +1624,7 @@ export class WebTransferBackend implements TransferBackend {
     };
     const running = new Running();
     this.datasetUpload = new WebDatasetUploadStore(host, BigInt(partBytes));
+    this.objectUpload = new WebObjectUploadStore(host, BigInt(partBytes));
     this.datasetDownload = new WebDatasetDownloadStore(host);
     this.packageImport = new WebPackageImportStore(host, running);
     this.packageExport = new WebPackageExportStore(host, running, roundBytes);
@@ -1366,6 +1634,7 @@ export class WebTransferBackend implements TransferBackend {
     // A repository's name is its identifier in the storage, as every route
     // here takes it
     this.functionCalls = new InProcessFunctionCallDispatch({ storage, getRunner });
+    this.recordLoads = new InProcessRecordLoadDispatch({ storage, getRunner });
   }
 
   /**
@@ -1396,6 +1665,7 @@ export class WebTransferBackend implements TransferBackend {
       try {
         const now = Date.now();
         await this.datasetUpload.sweep(now);
+        await this.objectUpload.sweep(now);
         await this.datasetDownload.sweep(now);
         await this.packageImport.sweep(now);
         await this.packageExport.sweep(now);
@@ -1413,6 +1683,7 @@ export class WebTransferBackend implements TransferBackend {
    *  tab lives. What its jobs do stops with the tab. */
   async close(): Promise<void> {
     this.closed = true;
+    this.recordLoads.close?.();
     if (this.timer !== null) clearInterval(this.timer);
     this.timer = null;
     await this.sweeping?.catch(() => undefined);

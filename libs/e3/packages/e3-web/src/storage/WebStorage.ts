@@ -73,6 +73,7 @@ import {
   executionRoots,
   isObjectHash,
   isUuidv7,
+  loadRoots,
   newRepositoryRecord,
   packageRoots,
   runStateRoots,
@@ -106,6 +107,7 @@ import { MemoryBlobs, MemoryFiles, MemoryLockSpace, openMemoryRecords } from './
 import { OpfsBlobs, OpfsFiles, opfsDirectory } from './opfs.js';
 import { recordKeys } from './record-keys.js';
 import { WebFunctionCallStore } from './WebFunctionCallStore.js';
+import { WebRecordLoadStore } from './WebRecordLoadStore.js';
 import { WebStateStore } from './WebStateStore.js';
 import { openWebLocks } from './web-locks.js';
 
@@ -127,7 +129,7 @@ function blobKey(repo: string, blob: string): BlobKey {
 // =============================================================================
 
 /** The kinds of record a transfer backend over a `WebStorage` keeps. */
-export type TransferKind = 'upload' | 'download' | 'import' | 'export' | 'deploy' | 'gc' | 'split';
+export type TransferKind = 'upload' | 'object-upload' | 'download' | 'import' | 'export' | 'deploy' | 'gc' | 'split';
 
 /**
  * The key of each record a transfer backend over a `WebStorage` keeps, in its
@@ -680,6 +682,7 @@ class WebRefStore implements RefStore {
       tx.deletePrefix([...recordKeys.kind(repo, 'state'), name]);
       tx.deletePrefix([...recordKeys.kind(repo, 'event'), name]);
       tx.deletePrefix([...recordKeys.kind(repo, 'call'), name]);
+      tx.deletePrefix([...recordKeys.kind(repo, 'load'), name]);
       tx.delete(recordKeys.wake(repo, name));
     });
   }
@@ -1305,6 +1308,7 @@ class WebRepoStore implements RepoStore {
     private readonly refs: RefStore,
     private readonly datasets: DatasetRefStore,
     private readonly calls: WebFunctionCallStore,
+    private readonly loads: WebRecordLoadStore,
     private readonly states: ExecutionStateStore,
     private readonly upgrades: readonly RepositoryUpgrade[],
   ) {}
@@ -1390,6 +1394,10 @@ class WebRepoStore implements RepoStore {
 
   async gcScanCallRoots(repo: string, _cursor?: unknown): Promise<GcRootScanResult> {
     return { roots: await callRoots(this.refs, this.calls, repo) };
+  }
+
+  async gcScanLoadRoots(repo: string, _cursor?: unknown): Promise<GcRootScanResult> {
+    return { roots: await loadRoots(this.refs, this.loads, repo) };
   }
 
   async gcScanRunStateRoots(repo: string, _cursor?: unknown): Promise<GcRootScanResult> {
@@ -1592,6 +1600,7 @@ class WebRepoStore implements RepoStore {
     // The calls whose lifetimes have ended, which every read already leaves
     // out: no objects, so they count as nothing gc frees
     await this.calls.sweepExpired(repo, dryRun);
+    await this.loads.sweepExpired(repo, dryRun);
     return { deletedPartials, skippedYoung };
   }
 }
@@ -1648,6 +1657,8 @@ export class WebStorage implements StorageBackend {
   readonly datasets: DatasetRefStore;
   /** The calls of named functions each repository keeps, in the same records */
   readonly calls: WebFunctionCallStore;
+  /** Manual composite-record load queues each repository keeps, in the same records */
+  readonly loads: WebRecordLoadStore;
   /** Every repository's runs' states, in the same records */
   private readonly states: WebStateStore;
 
@@ -1662,8 +1673,9 @@ export class WebStorage implements StorageBackend {
     this.logs = new WebLogStore(records);
     this.datasets = new WebDatasetRefStore(records);
     this.calls = new WebFunctionCallStore(records);
+    this.loads = new WebRecordLoadStore(records);
     this.states = new WebStateStore(records);
-    this.repos = new WebRepoStore(records, blobs, this.refs, this.datasets, this.calls, this.states, this.upgrades);
+    this.repos = new WebRepoStore(records, blobs, this.refs, this.datasets, this.calls, this.loads, this.states, this.upgrades);
   }
 
   /**

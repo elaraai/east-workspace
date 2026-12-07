@@ -25,7 +25,7 @@
  */
 
 import { LocalOrchestrator, readTestPieceBytesFrom, type TaskRunner } from '@elaraai/e3-core/portable';
-import { oneShotAccessByRoles, type OneShotAccess } from '@elaraai/e3-api-server/portable';
+import { allowEveryLoad, loadAccessByRoles, oneShotAccessByRoles, type LoadAccess, type OneShotAccess } from '@elaraai/e3-api-server/portable';
 import { createWebApp, type Identify } from './app.js';
 import { serveBridge, type BridgeBoot, type BridgeEndpoint } from './bridge/worker.js';
 import { UnitPool, type UnitConnection } from './execution/pool.js';
@@ -38,7 +38,16 @@ import { WebTransferBackend } from './transfer/WebTransferBackend.js';
 export type { Identify } from './app.js';
 export type { BridgeEndpoint } from './bridge/worker.js';
 export type { UnitWorker } from './execution/protocol.js';
-export { oneShotAccessByRoles, type Identity, type OneShotAccess } from '@elaraai/e3-api-server/portable';
+export {
+  allowEveryLoad,
+  loadAccessByRoles,
+  oneShotAccessByRoles,
+  type Identity,
+  type LoadAccess,
+  type LoadAction,
+  type LoadTarget,
+  type OneShotAccess,
+} from '@elaraai/e3-api-server/portable';
 
 /**
  * How {@link serveE3} runs e3.
@@ -67,6 +76,12 @@ export interface ServeE3Options {
    * then single-tenant, as a server without auth is.
    */
   readonly access?: OneShotAccess;
+  /**
+   * Who may upload deliveries and submit, read, or cancel manual composite-record
+   * loads. Defaults to {@link loadAccessByRoles} when {@link identify} is set,
+   * and {@link allowEveryLoad} otherwise.
+   */
+  readonly loadAccess?: LoadAccess;
   /**
    * Who calls: the identity of each request's caller, from the request, which
    * {@link access} and the record routes read — a mutation commits as it, and
@@ -284,6 +299,7 @@ async function start(options: ServeE3Options): Promise<Running> {
       // Who may run what a caller supplies, as the local server grants it:
       // by roles where callers are known, and to the one caller otherwise.
       access: options.access ?? (options.identify !== undefined ? oneShotAccessByRoles() : () => 'any'),
+      loadAccess: options.loadAccess ?? (options.identify !== undefined ? loadAccessByRoles() : allowEveryLoad),
       ...(options.identify !== undefined && { identify: options.identify }),
       ...(options.transferCommitWaitMs !== undefined && { commitWaitMs: options.transferCommitWaitMs }),
     });

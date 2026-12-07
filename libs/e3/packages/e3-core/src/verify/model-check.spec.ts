@@ -17,6 +17,7 @@ import {
   modelCheck,
   reactiveDataflowModel,
   recordCommitGcModel,
+  recordLoadQueueModel,
   type ModelSpec,
 } from './model-check.js';
 
@@ -415,6 +416,59 @@ describe('Layer 1: exhaustive BFS safety & Tarjan SCC weak-fairness model checke
       assert.equal(res.violation?.kind, 'invariant');
       if (res.violation?.kind === 'invariant') {
         assert.equal(res.violation.property, 'never-load-backwards');
+      }
+    });
+
+    it('proves manual FIFO record load queue safety (single holder, FIFO order, stale fencing, GC roots) and liveness under worker crashes', () => {
+      const res = assertModelHolds(recordLoadQueueModel({ maxCrashes: 1 }));
+      assert.ok(res.exploredStates > 100, `expected rich FIFO queue state space, got ${res.exploredStates}`);
+    });
+
+    it('catches out-of-order FIFO commits when head check is skipped (negative control)', () => {
+      const res = modelCheck(recordLoadQueueModel({ skipFifoHeadCheckBug: true }));
+      assert.equal(res.ok, false);
+      assert.equal(res.violation?.kind, 'invariant');
+      if (res.violation?.kind === 'invariant') {
+        assert.equal(res.violation.property, 'strict-fifo-commit-order');
+      }
+    });
+
+    it('catches queue stall when lease expiry is skipped (negative control)', () => {
+      const res = modelCheck(recordLoadQueueModel({ skipLeaseExpiryBug: true }));
+      assert.equal(res.ok, false);
+      assert.equal(res.violation?.kind, 'liveness_deadlock');
+      if (res.violation?.kind === 'liveness_deadlock') {
+        assert.equal(res.violation.property, 'queue-drains-under-crashes');
+      }
+    });
+
+    it('catches GC collecting queued delivery when load roots are omitted (negative control)', () => {
+      const res = modelCheck(recordLoadQueueModel({ skipGcLoadRootsBug: true }));
+      assert.equal(res.ok, false);
+      assert.equal(res.violation?.kind, 'invariant');
+      if (res.violation?.kind === 'invariant') {
+        assert.equal(res.violation.property, 'gc-preserves-queued-deliveries');
+      }
+    });
+
+    it('catches stale worker commit when owner fencing is omitted (negative control)', () => {
+      const res = modelCheck(recordLoadQueueModel({ skipOwnerFencingBug: true }));
+      assert.equal(res.ok, false);
+      assert.equal(res.violation?.kind, 'invariant');
+      if (res.violation?.kind === 'invariant') {
+        assert.equal(res.violation.property, 'stale-owner-fenced');
+      }
+    });
+
+    it('catches stale worker overwriting live record when record-level loadId/beforeCommit fence is omitted (negative control)', () => {
+      const res = modelCheck(recordLoadQueueModel({ skipRecordFenceBug: true }));
+      assert.equal(res.ok, false);
+      assert.equal(res.violation?.kind, 'invariant');
+      if (res.violation?.kind === 'invariant') {
+        assert.ok(
+          res.violation.property === 'stale-owner-fenced' || res.violation.property === 'strict-fifo-commit-order',
+          `expected fencing/order violation, got ${res.violation.property}`,
+        );
       }
     });
   });

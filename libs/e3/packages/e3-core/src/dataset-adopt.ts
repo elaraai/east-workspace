@@ -477,8 +477,32 @@ export async function deliveryAdoptStored(
       runner: options.runner, onProgress: options.onProgress, signal: options.signal,
     });
     if (adopted === null) throw new ObjectNotFoundError(sourceHash);
+    if (!(await touchReachable(storage, repo, [adopted.hash]))) throw new ObjectNotFoundError(adopted.hash);
     return { ...adopted, ...await geometry(storage, repo, adopted.hash, declared.type) };
   }, options.tasksLock);
+}
+
+/**
+ * Dedup-only check for a staged object upload: if the store already holds
+ * `sourceHash` (either as a remembered collection manifest or a non-collection
+ * object of `declared.type`), touches all reachable segments under
+ * {@link withRunningWork} and returns its stored hash and size. Returns `null`
+ * if the bytes must be uploaded or taken in.
+ */
+export async function deliveryAdoptKnown(
+  storage: StorageBackend,
+  repo: string,
+  ws: string,
+  declared: { address: string; type: EastTypeValue },
+  sourceHash: string,
+  tasksLock?: LockHandle,
+): Promise<DatasetAdoptResult | null> {
+  return withRunningWork(storage, repo, async () => {
+    const adopted = await adoptStored(storage, repo, ws, declared, sourceHash, null);
+    if (adopted === null) return null;
+    if (!(await touchReachable(storage, repo, [adopted.hash]))) return null;
+    return { ...adopted, ...await geometry(storage, repo, adopted.hash, declared.type) };
+  }, tasksLock);
 }
 
 /**

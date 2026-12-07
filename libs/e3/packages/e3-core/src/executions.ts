@@ -289,20 +289,43 @@ export async function executionFindCurrent(
     };
 
     const latestState = await storage.runStates(repo).readLatest(repo, ws);
+    // Query running manual load separately so queueing newer loads behind it
+    // never hides the active runner's live logs; scan recent loads for the
+    // latest recorded execution ref so queued/cancelled newer loads never hide
+    // a prior failure's logs either.
+    const [runningManualPage, recentManualPage] = await Promise.all([
+      storage.loads.list(repo, ws, {
+        record: loadTask.recordName,
+        source: loadTask.sourceName,
+        state: 'running',
+        limit: 1,
+      }),
+      storage.loads.list(repo, ws, {
+        record: loadTask.recordName,
+        source: loadTask.sourceName,
+        limit: 20,
+      }),
+    ]);
+    const runningManual = runningManualPage.loads[0];
+    const latestManualWithExec = recentManualPage.loads.find(
+      (j) => j.execution.type === 'some' && j.execution.value.executionId !== '',
+    );
 
     // 1. Live running attempt — strictly gated on THIS workspace having an
-    //    active `in_progress` load for `taskName` (zero cross-workspace leakage
-    //    of live or crashed runs from sibling workspaces sharing the same package).
+    //    active `in_progress` fed load OR a `running` manual load for `taskName`
+    //    (zero cross-workspace leakage of live or crashed runs from sibling workspaces).
     const wsLoadRunning = latestState?.status === 'running'
       && latestState.tasks.get(taskName)?.status === 'in_progress';
-    if (wsLoadRunning) {
+    const manualRunning = runningManual !== undefined;
+    if (wsLoadRunning || manualRunning) {
+      const expectedDeliveryHash = manualRunning ? runningManual.deliveryHash : feedHash;
       const runningLists = await storage.refs.executionListRunningMany(repo, candidateHashes);
       for (const [idx, list] of runningLists.entries()) {
         const th = candidateHashes[idx]!;
         const isPrimaryOrDelta = th === loadTask.stage1.taskHash || th === loadTask.delta?.taskHash;
         for (const item of list) {
           if (item.status.type !== 'running' || item.status.value.unit) continue;
-          if (isPrimaryOrDelta && feedHash !== null && item.status.value.inputHashes[0] !== feedHash) continue;
+          if (isPrimaryOrDelta && expectedDeliveryHash !== null && item.status.value.inputHashes[0] !== expectedDeliveryHash) continue;
           consider({
             taskHash: th,
             inputsHash: item.inputsHash,
@@ -330,6 +353,22 @@ export async function executionFindCurrent(
           });
           break;
         }
+      }
+    }
+
+    // 2b. Latest manual RecordLoadStore job with an execution ref for this workspace & source
+    //     (captures running, completed, and failed manual loads without mutating the record ref).
+    if (latestManualWithExec?.execution.type === 'some') {
+      const execRef = latestManualWithExec.execution.value;
+      const status = await storage.refs.executionGet(repo, execRef.taskHash, execRef.inputsHash, execRef.executionId);
+      if (status !== null) {
+        consider({
+          taskHash: execRef.taskHash,
+          inputsHash: execRef.inputsHash,
+          executionId: execRef.executionId,
+          isCurrent: isCurrentExec(execRef.executionId, status),
+          status,
+        });
       }
     }
 

@@ -752,7 +752,9 @@ export class SimulatedCluster {
               ? loadOutcome.stderr
               : loadOutcome.kind === 'invalid'
                 ? loadOutcome.message
-                : `CAS conflict after ${loadOutcome.attempts} attempts`;
+                : loadOutcome.kind === 'fenced'
+                  ? 'load fenced out by newer owner'
+                  : `CAS conflict after ${loadOutcome.attempts} attempts`;
             const failedExec = (loadOutcome.kind === 'failed' || loadOutcome.kind === 'invalid')
               && loadOutcome.inputsHash !== undefined
               && loadOutcome.executionId !== undefined

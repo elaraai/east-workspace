@@ -32,6 +32,7 @@ import { InMemoryStateStore } from '../../dataflow/state-store/InMemoryStateStor
 import type { ExecutionStateStore } from '../../dataflow/state-store/interfaces.js';
 import { InMemoryRepoStore, type InMemoryRepositoryRecords } from './InMemoryRepoStore.js';
 import { InMemoryFunctionCallStore } from './InMemoryFunctionCallStore.js';
+import { InMemoryRecordLoadStore } from './InMemoryRecordLoadStore.js';
 
 /** An object as the in-memory store holds it: its bytes, when it was last
  *  written or re-referenced, and gc's unreachable note, when one stands. */
@@ -316,6 +317,7 @@ class InMemoryRefStore implements RefStore, InMemoryRepositoryRecords {
     private readonly datasets: InMemoryDatasetRefStore,
     private readonly revisions: InMemoryRevisions,
     private readonly calls: InMemoryFunctionCallStore,
+    private readonly loads: InMemoryRecordLoadStore,
   ) {}
 
   private getPackages(repo: string): Map<string, string> {
@@ -488,6 +490,7 @@ class InMemoryRefStore implements RefStore, InMemoryRepositoryRecords {
     }
     this.runStates.removeWorkspace(repo, name);
     this.calls.removeWorkspace(repo, name);
+    this.loads.removeWorkspace(repo, name);
     this.revisions.dropWorkspace(repo, name);
   }
 
@@ -1246,6 +1249,7 @@ export class InMemoryStorage implements StorageBackend {
   public readonly repos: InMemoryRepoStore;
   public readonly datasets: InMemoryDatasetRefStore;
   public readonly calls: InMemoryFunctionCallStore;
+  public readonly loads: InMemoryRecordLoadStore;
   /** Every repository's runs' states, in one store */
   private readonly states: InMemoryStateStore;
   /** The revision tokens the writes of records move */
@@ -1264,11 +1268,12 @@ export class InMemoryStorage implements StorageBackend {
     this.revisions = new InMemoryRevisions();
     this.datasets = new InMemoryDatasetRefStore(this.revisions);
     this.calls = new InMemoryFunctionCallStore(now);
-    this.refs = new InMemoryRefStore(this.states, this.datasets, this.revisions, this.calls);
+    this.loads = new InMemoryRecordLoadStore(now);
+    this.refs = new InMemoryRefStore(this.states, this.datasets, this.revisions, this.calls, this.loads);
     this.locks = new InMemoryLockService(now, options.lockTtlMs);
     this.logs = new InMemoryLogStore();
-    this.repos = new InMemoryRepoStore(this.refs, this.datasets, this.calls, this.states, this.objects, this.upgrades,
-      [this.refs, this.datasets, this.logs, this.locks, this.states, this.calls]);
+    this.repos = new InMemoryRepoStore(this.refs, this.datasets, this.calls, this.loads, this.states, this.objects, this.upgrades,
+      [this.refs, this.datasets, this.logs, this.locks, this.states, this.calls, this.loads]);
   }
 
   /**
@@ -1301,5 +1306,6 @@ export class InMemoryStorage implements StorageBackend {
     this.datasets.clear();
     this.states.clear();
     this.calls.clear();
+    this.loads.clear();
   }
 }

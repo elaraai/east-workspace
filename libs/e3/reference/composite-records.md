@@ -1,0 +1,144 @@
+# Composite records — `e3.recordComposite`
+
+Multi-source audited state where external systems and solution mutations share one
+record without overwriting each other. Part of the `e3` skill.
+
+## Contents
+
+- Sources — `source.loadDiff`, `source.load`, `source.mutations`
+- Reading a composite record (full record, indexes, UI)
+- Fed sources (dataflow) vs manual sources (`e3 load` and HTTP FIFO queue)
+- Integrity verification — `e3 verify`
+- Migrations and schema evolution
+
+## Sources — `source.loadDiff`, `source.load`, `source.mutations`
+
+`e3.recordComposite(name, rowType, spec)` declares a record whose state is
+`Dict<Variant<{ [sourceName]: KeyType }>, RowType>`: every row's key carries the
+source tag that owns it. Each source's primary segments and secondary index
+segments are stored independently in a `$composite_record` envelope, so loading
+an external source touches only that source's segments and leaves every other
+source — and every user mutation — untouched.
+
+| Builder | Owner | Delivery / writes | Use it when |
+|---|---|---|---|
+| `source.loadDiff(keyType, delivery, fn, options?)` | External (replace) | `delivery` is an `EastType` (manual) or a `DatasetDef` / `TaskDef` (fed). Body `($, delivery, emit)` calls `emit(k, row)`. | A system of record delivers snapshots; rows omitted from the next delivery are removed automatically by diffing against the source's prior state. |
+| `source.load(keyType, delivery, fn, options?)` | External (patch) | Same `delivery`. Body `($, delivery, current, emit)` reads existing source rows lazily via `current` and calls `emit.set(k, row)` / `emit.delete(k)`. | Incremental or delta feeds where omitted keys stay as they were. |
+| `source.mutations(keyType)` | Solution | Written only by the record's `mutations` (`reduce`, `edit`, `patch`). | User edits, manual overrides, or application-owned records coexisting beside external feeds. |
+
+`options` on `source.loadDiff` and `source.load` takes `{ runner?, partition? }`:
+- `runner`: defaults to `east-c` with no platforms (falling back to `east-node` where `east-c` is unavailable), matching ordinary record indexes and mutations. Load bodies are **pure, synchronous East** — no async bodies and no platform calls — because loads are content-cached and may re-run on compare-and-swap retries.
+- `partition: { by?: string[] }`: splits a large collection delivery into bounded-memory byte-range pieces (for `source.load`, requires a keyed `Set` or `Dict` delivery co-partitioned with the source's existing rows).
+
+```typescript
+import { ArrayType, DateTimeType, IntegerType, OptionType, StringType, StructType, some, variant } from '@elaraai/east';
+import e3 from '@elaraai/e3';
+
+const DeliveryRow = StructType({ id: StringType, qty: IntegerType, group: StringType });
+const DeliveryArray = ArrayType(DeliveryRow);
+const OrderRow = StructType({
+  qty: IntegerType,
+  group: StringType,
+  start: OptionType(DateTimeType),
+  end: OptionType(DateTimeType),
+});
+
+const erpFeed = e3.input('erp_feed', DeliveryArray, variant('value', []));
+
+const orders = e3.recordComposite('orders', OrderRow, {
+  sources: (source) => ({
+    // Fed source: refreshed automatically when `erp_feed` changes during `e3 dataflow run`
+    erp: source.loadDiff(StringType, erpFeed, ($, rows, emit) => {
+      $.for(rows, ($, row) => {
+        $(emit(row.id, { qty: row.qty, group: row.group, start: some(new Date('2026-06-01T00:00:00Z')), end: some(new Date('2026-06-01T08:00:00Z')) }));
+      });
+    }),
+    // Manual source: delivered via `e3 load` or the HTTP load queue API
+    wms: source.load(StringType, DeliveryArray, ($, rows, current, emit) => {
+      $.for(rows, ($, row) => {
+        const prev = $.let(0n);
+        $.match(current.get(row.id), {
+          some: ($, existing) => { $.assign(prev, existing.qty); },
+          none: () => {},
+        });
+        $(emit.set(row.id, { qty: prev.add(row.qty), group: row.group, start: some(new Date('2026-06-01T00:00:00Z')), end: some(new Date('2026-06-01T08:00:00Z')) }));
+      });
+    }),
+    // Solution source: editable via mutations and UI Saves
+    own: source.mutations(StringType),
+  }),
+  initial: {
+    own: new Map([['init-1', { qty: 1n, group: 'base', start: some(new Date('2026-06-01T00:00:00Z')), end: some(new Date('2026-06-01T08:00:00Z')) }]]),
+  },
+  indexes: (index) => ({
+    by_group: index.on(['group']),
+    totals_by_group: index.totals({ on: ['group'], from: 'start', to: 'end', tile: 'week' }),
+  }),
+  mutations: (m) => ({ patch: m.patch() }),
+});
+```
+
+### Rules enforced at build and commit time
+
+- Every external source key is **read-only to mutations**: a `patch`, `edit`, or `reduce` mutation that attempts to insert, update, or delete an external source key is refused as `invalid` (and fails closed in `recordLayDraft` as well).
+- `m.edit(...)` requires at least one `source.mutations(...)` source (refused at definition time otherwise); `m.patch()` and `m.reduce(...)` targeting an external source key are refused at commit time.
+- Source names must match `^[A-Za-z_][A-Za-z0-9_]*$` (at most 16 sources per composite record).
+- `initial` maps each `source.mutations` name to its initial rows (a `Map`, `SortedMap`, or zero-argument thunk `() => ...`); external sources start empty and are populated by their first load.
+
+## Reading a composite record
+
+A composite record reads like any `Dict<Variant<...>, Row>` record:
+
+- **Whole record:** pass `orders` to `e3.task`, `e3.streamTask`, `e3.partition(orders)`, or `e3.function` — its type is `Dict<Variant<...>, OrderRow>`, where each key's tag identifies its owning source (`$.match(key, { erp: ..., wms: ..., own: ... })`).
+- **Indexes:** every index builder (`index.on`, `key`, `keys`, `interval`, `area`, `flatSeries`, `summary`, `totals`, `nestedSeries`, `entries`) works on composite records, and `e3.index(orders.indexes.<name>)` reads across all sources transparently (in `e3.task`, pass it via the `{ inputs: [...] }` spec overload). Entry indexes maintain one manifest per source and merge lazily on read (`VirtualIndex`); summary and totals indexes maintain per-source summaries and a merged summary updated incrementally on commit.
+- **UI:** `Record.bind(orders)` automatically locks external-source rows in planning builders (`Plan`, `Sheet`, `Record`, `Calendar`, `Roster`, `Allocation`, `Flowchart`, `Schematic`) rendered under `<E3Provider>` while keeping solution-source rows editable, and the `e3-ui` TUI (`3 Sources` tab) displays per-source status, feeds, and manual loads.
+
+## Fed sources vs manual sources
+
+### Fed sources (dataflow)
+
+When `delivery` is an `e3.input(...)` or a `task.output`, the source is a **fed source**:
+- `e3 dataflow run` schedules a synthetic load node `<record>.<source>` automatically whenever its feed changes.
+- Downstream tasks reading the record (or that source) wait until the load node settles through the dataflow alignment barrier.
+- A delivery that produces an empty diff commits no new record version (`noop`) while recording the feed version vector so subsequent runs do not re-run.
+- Manual `e3 load` / HTTP loads against a fed source are refused — update its feed input and run the dataflow instead.
+
+### Manual sources (`e3 load` and FIFO queue)
+
+When `delivery` is an `EastType`, the source is a **manual source** loaded on demand without a dataflow run:
+- Each manual source has a durable, per-source **strict FIFO queue** (`RecordLoadStore`). Loads for the same `<record>.<source>` execute strictly in submission order (`queued → running → committed | noop | invalid | failed | conflict | cancelled | lost`), while sibling sources and solution mutations run concurrently.
+- Each delivery is validated against `deliveryType`, capped at `MAX_LOAD_BYTES` (10 GiB), content-addressed by SHA-256 (deduplicating identical deliveries before upload), and pinned from GC while queued or kept.
+- `e3 load` streams `.beast2` deliveries with `--from-file` (O(1) RAM), parses `.east` / `.json` / `.csv` or `-` (stdin) using the source's `deliveryType`, or references an existing workspace dataset (`@<dataset>`) or stored hash (`--hash <sha256>`).
+- Pass `--no-wait` (remote repositories) to enqueue and return the load job ID immediately; `--force` bypasses the transform execution cache; `-j` / `--memory` tune local load runners; `-v` emits runner profiling to the workspace-scoped load log readable via `e3 task logs <repo> <ws>.<record>.<source>`.
+
+```bash
+# Stream a large .beast2 delivery (O(1) RAM) into a manual source
+e3 load ./repo orders.wms -w main --from-file ./wms-delta.beast2
+
+# Parse JSON/CSV/East directly against the source's declared deliveryType
+e3 load ./repo orders.wms -w main ./wms-delta.json
+
+# Load from an existing workspace dataset or stored object hash
+e3 load ./repo orders.wms -w main @.inputs.staging_wms
+e3 load ./repo orders.wms -w main --hash <sha256> --no-wait
+
+# Inspect load logs and download the composite record in O(1) RAM
+e3 task logs ./repo main.orders.wms
+e3 dataset get ./repo main.orders -o ./orders.beast2
+```
+
+## Integrity verification — `e3 verify`
+
+`e3 verify <repo> <record> -w <ws>` verifies any record (plain or composite) in bounded streaming memory across three tiers:
+
+| Tier flag | Cost | Checks |
+|---|---|---|
+| `--structural` (default) | 0 segment downloads | State envelope (`$composite_record`), manifests, primary splice equality across sources, fence bounds, declared index parity, bounded commit chain (`--history-limit`). |
+| `--segments` | 1 segment in RAM | Byte lengths, SHA-256 digests, headers, element counts, fence bounds, strict ascending East key order, composite source-tag purity, and summary bounds. |
+| `--equivalence` | Bounded streaming RAM | Re-runs each index's compiled `buildIr` one primary segment at a time and verifies 256-bit multiset equivalence (entry indexes) or streaming S-way merge equivalence (summary indexes). |
+
+## Migrations and schema evolution
+
+Composite records support the same `migrations` chain (`migration.rows`, `migration.rekey`, `migration.value`) as ordinary records:
+- Adding or removing an external source changes the composite key `VariantType` and requires a migration step or `--schema reset` on deploy.
+- Changing a record between plain `e3.record` and `e3.recordComposite` is treated as a schema transition gated by `--schema` policy (`migrate` / `fail` / `reset`).

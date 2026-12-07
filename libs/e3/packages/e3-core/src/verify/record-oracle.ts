@@ -520,6 +520,7 @@ function createPortableScratchStorage(repo: string): StorageBackend {
     repos: repoStore as unknown as StorageBackend['repos'],
     datasets: {} as StorageBackend['datasets'],
     calls: {} as StorageBackend['calls'],
+    loads: {} as StorageBackend['loads'],
     runStates: () => {
       throw new Error('ScratchStorage: runStates unsupported');
     },

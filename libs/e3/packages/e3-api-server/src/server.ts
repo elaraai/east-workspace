@@ -33,6 +33,7 @@ import { createDataEndpoints } from './routes/data.js';
 import { allowEveryDraft, createPackageFunctionRoutes, createWorkspaceFunctionRoutes, createOneShotRoutes, oneShotAccessByRoles } from './routes/functions.js';
 import { createWorkspaceCallRoutes } from './routes/calls.js';
 import { createWorkspaceRecordRoutes } from './routes/records.js';
+import { allowEveryLoad, createWorkspaceRecordLoadRoutes, loadAccessByRoles } from './routes/record-loads.js';
 import { localDataflow } from './local-dataflow.js';
 import { checkCallLimits, type CallLimits } from './call-limits.js';
 import type { DataflowRunnerLease } from './dataflow-runner.js';
@@ -374,6 +375,12 @@ export async function createServer(config: ServerConfig): Promise<Server> {
 
   // Workspace-scoped record routes: /api/repos/:repo/workspaces/:ws/records/*
   app.route('/api/repos/:repo/workspaces/:ws/records', createWorkspaceRecordRoutes(storage, getRepoPath, getRunner));
+  app.route('/api/repos/:repo/workspaces/:ws/records', createWorkspaceRecordLoadRoutes(storage, getRepoPath, transferBackend, {
+    access: auth || oidcProvider ? loadAccessByRoles() : allowEveryLoad,
+    ...(transferCommitWaitMs !== undefined && { commitWaitMs: transferCommitWaitMs }),
+    ...(calls.windowMs !== undefined && { windowMs: calls.windowMs }),
+    ...(calls.pollWaitMs !== undefined && { pollWaitMs: calls.pollWaitMs }),
+  }));
 
   // Execution/Dataflow routes: /api/repos/:repo/workspaces/:ws/dataflow/*,
   // run, polled and cancelled through each repository's local orchestrator

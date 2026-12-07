@@ -53,9 +53,13 @@ import {
 } from '@elaraai/east';
 import {
   COMPOSITE_SOURCE_NAME,
+  MAX_LOAD_BYTES,
+  RECORD_LOAD_STDERR_MAX_BYTES,
   TASK_OBJECT_KIND,
   TaskObjectType,
+  checkDatasetType,
   decodeRecordIndexObject,
+  isCollectionRoot,
   manifestByteSize,
   manifestElementCount,
   nameProblem,
@@ -63,12 +67,28 @@ import {
   type CompositeRecordIndexState,
   type PartitionProgress,
   type RecordIndexObject,
+  type RecordLoadExecutionRef,
+  type RecordLoadJob,
+  type RecordLoadKeep,
+  type RecordLoadState,
+  type RecordLoadSummary,
   type RecordSourceLoad,
   type TaskObject,
 } from '@elaraai/e3-types';
 import { OBJECT_CONCURRENCY, eachAtMost } from './concurrency.js';
 import { readManifest } from './dataset-open.js';
-import { DatasetRefConflictError, ObjectNotFoundError, checkName } from './errors.js';
+import {
+  DatasetNotFoundError,
+  DatasetRefConflictError,
+  DatasetTypeMismatchError,
+  InvalidNameError,
+  ObjectCorruptError,
+  ObjectNotFoundError,
+  RecordLoadExistsError,
+  checkHash,
+  checkId,
+  checkName,
+} from './errors.js';
 import type { SplitScope, TaskResult, TaskRunner, UnitRequeue } from './execution/interfaces.js';
 import { inputsHash } from './executions.js';
 import { touchReachable } from './gc-graph.js';
@@ -94,9 +114,10 @@ import {
   type CompositeRecordStateRefs,
   type ResolvedRecord,
 } from './records.js';
-import { wakeWorkspace } from './running-work.js';
-import { storeCollection } from './store-collection.js';
+import { wakeWorkspace, withRunningWork } from './running-work.js';
+import { manifestCutElsewhere, storeCollection } from './store-collection.js';
 import type { LockHandle, StorageBackend } from './storage/interfaces.js';
+import { uuidv7, uuidv7Timestamp } from './uuid.js';
 
 const compareString = compareFor(StringType);
 const encodeTaskObject = encodeBeast2For(TaskObjectType);
@@ -141,6 +162,11 @@ export function loadAsOfSlot(source: string): string {
 /** Reserved ref slot holding the execution ID of the last successful load for `source`. */
 export function loadExecutionSlot(source: string): string {
   return `$load.${source}.execution`;
+}
+
+/** Reserved ref slot holding the monotonic UUIDv7 load ID of the last manual load commit for `source` (stale-owner fence). */
+export function loadIdSlot(source: string): string {
+  return `$load.${source}.loadId`;
 }
 
 /**
@@ -362,6 +388,14 @@ export interface RecordLoadOptions {
   readonly onRequeued?: (requeue: UnitRequeue) => void;
   readonly splitScope?: SplitScope;
   readonly whole?: boolean;
+  /** Called whenever a stage yields a `(taskHash, inputsHash, executionId)` tuple so manual load workers record live/failure logs. */
+  readonly onExecution?: (ref: RecordLoadExecutionRef) => void | Promise<void>;
+  /** Monotonic UUIDv7 load id when executing a queued manual load (enforces record-level stale-owner fencing). */
+  readonly loadId?: string;
+  /** When `true`, refuse fed sources (guards queued manual loads against a redeploy turning a manual source into a fed source). */
+  readonly manual?: boolean;
+  /** Optional lease-validity fence invoked right before swinging the live dataset ref; returning `false` aborts commit with `{ kind: 'fenced' }`. */
+  readonly beforeCommit?: () => Promise<boolean>;
 }
 
 /** Outcome of {@link recordLoad}. */
@@ -388,6 +422,9 @@ export type RecordLoadOutcome =
     readonly executionId: string;
     readonly cached: boolean;
     readonly peakBytes?: number;
+  }
+  | {
+    readonly kind: 'fenced';
   }
   | {
     readonly kind: 'handed_back';
@@ -418,7 +455,7 @@ export type RecordLoadOutcome =
 // Helpers
 // =============================================================================
 
-const NON_MANIFEST_HEADER_PROBE_BYTES = 256 * 1024;
+const DELIVERY_HEADER_PROBES = [64 * 1024, 1024 * 1024, 16 * 1024 * 1024];
 
 async function readDeliveryMeta(
   storage: StorageBackend,
@@ -445,19 +482,27 @@ async function readDeliveryMeta(
     throw err;
   }
   const small = size <= SMALL_DELIVERY_MAX_BYTES;
-  let sample: Uint8Array;
-  try {
-    sample = await storage.objects.readRange(repo, hash, 0, Math.min(size, NON_MANIFEST_HEADER_PROBE_BYTES));
-  } catch (err) {
-    if (err instanceof ObjectNotFoundError) return null;
-    throw err;
+  let lastErr: unknown;
+  for (const probe of DELIVERY_HEADER_PROBES) {
+    const length = Math.min(size, probe);
+    let sample: Uint8Array;
+    try {
+      sample = await storage.objects.readRange(repo, hash, 0, length);
+    } catch (err) {
+      if (err instanceof ObjectNotFoundError) return null;
+      throw err;
+    }
+    try {
+      const type = readBeast2Type(sample, { maxTypeSectionBytes: probe });
+      return { type, manifest: null, small };
+    } catch (err) {
+      if (length >= size) {
+        throw new ObjectCorruptError(hash, err instanceof Error ? err.message : String(err));
+      }
+      lastErr = err;
+    }
   }
-  try {
-    const type = readBeast2Type(sample, { maxTypeSectionBytes: NON_MANIFEST_HEADER_PROBE_BYTES });
-    return { type, manifest: null, small };
-  } catch {
-    return null;
-  }
+  throw new ObjectCorruptError(hash, lastErr instanceof Error ? lastErr.message : String(lastErr));
 }
 
 async function isSmallManifest(storage: StorageBackend, repo: string, hash: string): Promise<boolean> {
@@ -592,6 +637,12 @@ async function commitNoopSlots(
       return { outcome: { kind: 'invalid', message: `record '${recordName}' is not a composite record` } };
     }
     const curVersions = latest.ref.value.versions;
+    if (opts.loadId !== undefined) {
+      const existingLoadId = curVersions.get(loadIdSlot(sourceName));
+      if (existingLoadId !== undefined && compareString(existingLoadId, opts.loadId) >= 0) {
+        return { outcome: { kind: 'fenced' } };
+      }
+    }
     if (
       latestState.sources.get(sourceName) !== baseSourcePrimary
       || curVersions.get(loadSourceSlot(sourceName)) !== baseLoadDelivery
@@ -606,16 +657,26 @@ async function commitNoopSlots(
     const needsWrite = curVersions.get(loadSourceSlot(sourceName)) !== deliveryHash
       || curVersions.get(feedSlot) !== desiredFeed
       || curVersions.get(LOAD_PENDING_SLOT) !== nextPending
-      || curVersions.get(loadExecutionSlot(sourceName)) !== executionId;
+      || curVersions.get(loadExecutionSlot(sourceName)) !== executionId
+      || (opts.loadId !== undefined && curVersions.get(loadIdSlot(sourceName)) !== opts.loadId);
 
     if (!needsWrite) {
+      if (opts.beforeCommit !== undefined && !(await opts.beforeCommit())) {
+        return { outcome: { kind: 'fenced' } };
+      }
       return { ok: true, commitHash: headCommit, stateHash: latest.ref.value.hash };
+    }
+
+    if (opts.signal?.aborted) return { outcome: { kind: 'failed', exitCode: -1, stderr: 'aborted' } };
+    if (opts.beforeCommit !== undefined && !(await opts.beforeCommit())) {
+      return { outcome: { kind: 'fenced' } };
     }
 
     const updated = new Map(curVersions);
     updated.set(loadSourceSlot(sourceName), deliveryHash);
     updated.set(loadAsOfSlot(sourceName), printTime(new Date()));
     updated.set(loadExecutionSlot(sourceName), executionId);
+    if (opts.loadId !== undefined) updated.set(loadIdSlot(sourceName), opts.loadId);
     if (desiredFeed === undefined) updated.delete(feedSlot);
     else updated.set(feedSlot, desiredFeed);
     if (nextPending === undefined) updated.delete(LOAD_PENDING_SLOT);
@@ -695,9 +756,23 @@ export async function recordLoad(
       return { kind: 'invalid', message: `source '${sourceName}' on record '${recordName}' is a mutations source, not an external load source` };
     }
     const loadSpec = sourceObj.kind.value;
+    if (opts.manual === true && loadSpec.feed.type === 'some') {
+      return {
+        kind: 'invalid',
+        message: `source '${sourceName}' on record '${recordName}' is fed by the dataflow, not a manual load source`,
+      };
+    }
 
     // Validate delivery object exists and matches declared deliveryType before running any unit.
-    const deliveryMeta = await readDeliveryMeta(storage, repo, deliveryHash);
+    let deliveryMeta: { readonly type: EastTypeValue; readonly manifest: CollectionManifest | null; readonly small: boolean } | null;
+    try {
+      deliveryMeta = await readDeliveryMeta(storage, repo, deliveryHash);
+    } catch (err) {
+      if (err instanceof ObjectCorruptError) {
+        return { kind: 'invalid', message: `delivery object '${deliveryHash}' for '${recordName}.${sourceName}' is not a valid beast2 value: ${err.reason}` };
+      }
+      throw err;
+    }
     if (deliveryMeta === null) {
       return { kind: 'invalid', message: `delivery object '${deliveryHash}' for '${recordName}.${sourceName}' is missing or not a valid beast2 value` };
     }
@@ -744,6 +819,13 @@ export async function recordLoad(
 
       const existing = await storage.datasets.readVersioned(repo, ws, resolved.refPath);
       if (!existing || existing.ref.type !== 'value') return noStateYet(recordName);
+
+      if (opts.loadId !== undefined) {
+        const existingLoadId = existing.ref.value.versions.get(loadIdSlot(sourceName));
+        if (existingLoadId !== undefined && compareString(existingLoadId, opts.loadId) >= 0) {
+          return { kind: 'fenced' };
+        }
+      }
 
       const baseState = await readRecordState(storage, repo, existing.ref.value.hash);
       if (baseState.kind !== 'composite') {
@@ -802,6 +884,9 @@ export async function recordLoad(
           bounded.dispose();
         }
         if (deltaRes.handedBack !== undefined) return { kind: 'handed_back', reason: deltaRes.handedBack };
+        if (deltaRes.executionId !== '' && opts.onExecution !== undefined) {
+          await opts.onExecution({ taskHash: deltaTaskHash, inputsHash: deltaInHash, executionId: deltaRes.executionId });
+        }
         if (deltaRes.cancelled) {
           if (bounded.timedOut()) return { kind: 'conflict', attempts: attempts.count };
           return { kind: 'failed', exitCode: -1, stderr: 'aborted', taskHash: deltaTaskHash, inputsHash: deltaInHash, executionId: deltaRes.executionId };
@@ -899,6 +984,9 @@ export async function recordLoad(
           bounded1.dispose();
         }
         if (stage1Res.handedBack !== undefined) return { kind: 'handed_back', reason: stage1Res.handedBack };
+        if (stage1Res.executionId !== '' && opts.onExecution !== undefined) {
+          await opts.onExecution({ taskHash: stage1TaskHash, inputsHash: stage1InHash, executionId: stage1Res.executionId });
+        }
         if (stage1Res.cancelled) {
           if (bounded1.timedOut()) return { kind: 'conflict', attempts: attempts.count };
           return { kind: 'failed', exitCode: -1, stderr: 'aborted', taskHash: stage1TaskHash, inputsHash: stage1InHash, executionId: stage1Res.executionId };
@@ -1098,6 +1186,15 @@ export async function recordLoad(
         }
         assertRecordIndexesMatch(recordName, resolved.indexes, latestState.indexes);
 
+        // Record-level stale-owner fence: if a newer manual load already committed
+        // for this source, refuse to retry or overwrite its state.
+        if (opts.loadId !== undefined) {
+          const existingLoadId = latest.ref.value.versions.get(loadIdSlot(sourceName));
+          if (existingLoadId !== undefined && compareString(existingLoadId, opts.loadId) >= 0) {
+            return { kind: 'fenced' };
+          }
+        }
+
         // If the SAME source moved concurrently (including ABA delivery/exec changes),
         // re-run from the outer loop so we never overwrite a newer load out of order.
         if (
@@ -1206,10 +1303,17 @@ export async function recordLoad(
           [loadCommitSlot(sourceName)]: commitHash,
           [loadAsOfSlot(sourceName)]: printTime(now),
           [loadExecutionSlot(sourceName)]: primaryExecutionId!,
+          ...(opts.loadId !== undefined ? { [loadIdSlot(sourceName)]: opts.loadId } : {}),
           [loadFeedSlot(sourceName)]: encodedFeed !== '' ? encodedFeed : undefined,
           [LOAD_PENDING_SLOT]: pendingWithout(latest.ref.value.versions, sourceName),
         };
         const versions = nextVersions(latest.ref.value.versions, resolved.selfKeypath, commitHash, owned);
+
+        // Final lease & abort fence immediately before swinging the live ref.
+        if (opts.signal?.aborted) return { kind: 'failed', exitCode: -1, stderr: 'aborted' };
+        if (opts.beforeCommit !== undefined && !(await opts.beforeCommit())) {
+          return { kind: 'fenced' };
+        }
 
         try {
           await storage.datasets.writeIf(
@@ -1331,4 +1435,320 @@ export async function recordAdvanceLoadFeed(
   };
 
   return withSharedWorkspaceLock(storage, repo, ws, options?.lock, run, options?.tasksLock);
+}
+
+// =============================================================================
+// Manual Composite-Record Load Queue Helpers (Portable)
+// =============================================================================
+
+/** Default retention windows for manual composite-record load jobs (24h succeeded, 7d failed). */
+export const DEFAULT_RECORD_LOAD_KEEP: RecordLoadKeep = {
+  succeeded: BigInt(24 * 60 * 60 * 1000),
+  failed:    BigInt(7 * 24 * 60 * 60 * 1000),
+};
+
+/** Default active queue window while a load is `queued` / `running` (7 days + keep.failed). */
+const QUEUED_LOAD_TTL_PADDING_MS = 7 * 24 * 60 * 60 * 1000;
+/** Max allowed retention window on a load job (10 years) so `Date` arithmetic cannot overflow. */
+const MAX_RECORD_LOAD_KEEP_MS = BigInt(10 * 365 * 24 * 60 * 60 * 1000);
+/** Maximum allowed clock skew for caller-supplied UUIDv7 load IDs (60s) to prevent FIFO jumping or list pinning. */
+export const LOAD_ID_CLOCK_SKEW_MS = 60_000;
+
+/** Truncates UTF-8 text to at most `maxBytes` bytes without splitting a multi-byte code point. */
+function truncateUtf8(text: string, maxBytes: number): string {
+  const bytes = new TextEncoder().encode(text);
+  if (bytes.byteLength <= maxBytes) return text;
+  let end = maxBytes;
+  while (end > 0 && (bytes[end]! & 0xc0) === 0x80) end--;
+  return new TextDecoder().decode(bytes.subarray(0, end));
+}
+
+function sameSubmitParams(
+  existing: RecordLoadJob,
+  recordName: string,
+  sourceName: string,
+  deliveryHash: string,
+  actor: string,
+  force: boolean,
+  verbose: boolean,
+): boolean {
+  return existing.record === recordName
+    && existing.source === sourceName
+    && existing.deliveryHash === deliveryHash
+    && existing.actor === actor
+    && existing.force === force
+    && existing.verbose === verbose;
+}
+
+/**
+ * Resolves a manual external source on a deployed composite record and returns
+ * its declared delivery type, refusing solution sources and fed sources.
+ */
+export async function resolveManualSourceDeliveryType(
+  storage: StorageBackend,
+  repo: string,
+  ws: string,
+  recordName: string,
+  sourceName: string,
+): Promise<{ readonly deliveryType: EastTypeValue; readonly address: string }> {
+  checkName('workspace', ws);
+  checkName('record', recordName);
+  if (!COMPOSITE_SOURCE_NAME.test(sourceName)) {
+    throw new InvalidNameError('source', sourceName, 'is not a valid composite source identifier');
+  }
+  const resolved = await resolveRecord(storage, repo, ws, recordName);
+  if (resolved === null) {
+    throw new DatasetNotFoundError(ws, `records.${recordName}`);
+  }
+  const src = resolved.sources.get(sourceName);
+  if (src === undefined) {
+    throw new Error(`record '${recordName}' does not declare source '${sourceName}'`);
+  }
+  if (src.kind.type !== 'load') {
+    throw new Error(`source '${sourceName}' of record '${recordName}' is a solution mutation source, not an external load source`);
+  }
+  if (src.kind.value.feed.type === 'some') {
+    throw new Error(`source '${sourceName}' of record '${recordName}' is fed by the dataflow — run 'e3 dataflow run' instead of manual 'e3 load'`);
+  }
+  return {
+    deliveryType: src.kind.value.deliveryType,
+    address: `.records.${recordName}.${sourceName}`,
+  };
+}
+
+/** Options for {@link recordLoadSubmit}. */
+export interface RecordLoadSubmitOptions {
+  /** Caller identity recorded on the `$load:<source>` commit (subject to `actorRefusal`). */
+  readonly actor: string;
+  /** Optional caller-supplied UUIDv7 load id (minted when omitted). */
+  readonly id?: string;
+  /** Optional delivery size in bytes (informational). */
+  readonly deliveryBytes?: bigint;
+  /** Bypass Stage 1 execution cache. */
+  readonly force?: boolean;
+  /** Verbose runner output. */
+  readonly verbose?: boolean;
+  /** Retention window applied when the load finishes (default {@link DEFAULT_RECORD_LOAD_KEEP}). */
+  readonly keep?: RecordLoadKeep;
+  /** Clock override (default `Date.now`). */
+  readonly now?: () => number;
+}
+
+/**
+ * Validates, pins reachability (`touchReachable` under `withRunningWork`), and
+ * enqueues a manual composite-record load into `storage.loads` in strict
+ * per-`(workspace, record, source)` FIFO order.
+ *
+ * Idempotent on duplicate `options.id`: if the same `id` already exists in
+ * `(ws, record, source)` with identical target and options, returns the existing job.
+ */
+export async function recordLoadSubmit(
+  storage: StorageBackend,
+  repo: string,
+  ws: string,
+  recordName: string,
+  sourceName: string,
+  deliveryHash: string,
+  options: RecordLoadSubmitOptions,
+): Promise<RecordLoadJob> {
+  checkName('workspace', ws);
+  checkName('record', recordName);
+  if (!COMPOSITE_SOURCE_NAME.test(sourceName)) {
+    throw new InvalidNameError('source', sourceName, 'is not a valid composite source identifier');
+  }
+  checkHash('object hash', deliveryHash);
+  const nowMs = (options.now ?? Date.now)();
+  const id = options.id ?? uuidv7();
+  checkId('load id', id);
+  const badActor = actorRefusal(options.actor);
+  if (badActor !== null) {
+    throw new Error(badActor);
+  }
+  if (options.deliveryBytes !== undefined && (options.deliveryBytes < 0n || options.deliveryBytes > MAX_LOAD_BYTES)) {
+    throw new RangeError(`deliveryBytes ${options.deliveryBytes} is outside [0, ${MAX_LOAD_BYTES}]`);
+  }
+  const keep = options.keep ?? DEFAULT_RECORD_LOAD_KEEP;
+  if (
+    keep.succeeded < 0n || keep.succeeded > MAX_RECORD_LOAD_KEEP_MS
+    || keep.failed < 0n || keep.failed > MAX_RECORD_LOAD_KEEP_MS
+  ) {
+    throw new RangeError(`record load keep window must be within [0, ${MAX_RECORD_LOAD_KEEP_MS}] ms`);
+  }
+  const force = options.force === true;
+  const verbose = options.verbose === true;
+
+  return withRunningWork(storage, repo, async () => {
+    const existing = await storage.loads.get(repo, ws, id);
+    if (existing !== null) {
+      if (sameSubmitParams(existing, recordName, sourceName, deliveryHash, options.actor, force, verbose)) {
+        return existing;
+      }
+      throw new Error(`workspace '${ws}' keeps a load ${id} for a different target already`);
+    }
+
+    // Guard caller-supplied UUIDv7 ids against clock-skew attacks (FIFO queue-jumping / list-pinning).
+    if (options.id !== undefined) {
+      const idMs = uuidv7Timestamp(id).getTime();
+      if (Math.abs(idMs - nowMs) > LOAD_ID_CLOCK_SKEW_MS) {
+        throw new InvalidNameError('load id', id, `timestamp deviates from server clock by more than ${LOAD_ID_CLOCK_SKEW_MS} ms`);
+      }
+    }
+
+    const { deliveryType, address } = await resolveManualSourceDeliveryType(storage, repo, ws, recordName, sourceName);
+    const meta = await readDeliveryMeta(storage, repo, deliveryHash);
+    if (meta === null) {
+      throw new ObjectNotFoundError(deliveryHash);
+    }
+    const mismatch = checkDatasetType(address, `object ${deliveryHash.slice(0, 8)}…`, deliveryType, meta.type);
+    if (mismatch !== null) {
+      throw new DatasetTypeMismatchError(ws, address, mismatch);
+    }
+    if (meta.manifest !== null) {
+      const cutErr = manifestCutElsewhere(meta.manifest);
+      if (cutErr !== null) {
+        throw new Error(`delivery object '${deliveryHash}' for '${address}': ${cutErr}`);
+      }
+    } else if (isCollectionRoot(deliveryType)) {
+      throw new Error(`delivery object '${deliveryHash}' for '${address}' holds a collection whole rather than as a segmented manifest — upload through the transfer route or objectAdoptFile`);
+    }
+
+    // Clear any GC unreachable notes on the delivery and all of its segments
+    // BEFORE enqueueing, while holding `withRunningWork` so GC cannot sweep
+    // them before `gcScanLoadRoots` observes the enqueued record.
+    const intact = await touchReachable(storage, repo, [deliveryHash]);
+    if (!intact) {
+      throw new ObjectNotFoundError(deliveryHash);
+    }
+
+    const queuedAt = new Date(nowMs);
+    const expiresAt = new Date(nowMs + Number(keep.failed) + QUEUED_LOAD_TTL_PADDING_MS);
+
+    const job: RecordLoadJob = {
+      id,
+      workspace: ws,
+      record: recordName,
+      source: sourceName,
+      deliveryHash,
+      deliveryBytes: options.deliveryBytes !== undefined ? some(options.deliveryBytes) : none,
+      actor: options.actor,
+      force,
+      verbose,
+      state: variant('queued', null),
+      execution: none,
+      queuedAt,
+      startedAt: none,
+      endedAt: none,
+      expiresAt,
+      leaseOwner: none,
+      leaseUntil: none,
+      cancel: none,
+      keep,
+    };
+    try {
+      await storage.loads.enqueue(repo, job);
+      return job;
+    } catch (err) {
+      if (err instanceof RecordLoadExistsError) {
+        const raced = await storage.loads.get(repo, ws, id);
+        if (raced !== null && sameSubmitParams(raced, recordName, sourceName, deliveryHash, options.actor, force, verbose)) {
+          return raced;
+        }
+        throw new Error(`workspace '${ws}' keeps a load ${id} for a different target already`);
+      }
+      throw err;
+    }
+  });
+}
+
+/** Projects a stored {@link RecordLoadJob} to its API {@link RecordLoadSummary}. */
+export function recordLoadToSummary(job: RecordLoadJob): RecordLoadSummary {
+  return {
+    id: job.id,
+    workspace: job.workspace,
+    record: job.record,
+    source: job.source,
+    deliveryHash: job.deliveryHash,
+    actor: job.actor,
+    state: job.state,
+    queuedAt: job.queuedAt,
+    startedAt: job.startedAt,
+    endedAt: job.endedAt,
+  };
+}
+
+/** Converts a {@link RecordLoadOutcome} into a terminal {@link RecordLoadState}
+ *  with bounded inline stderr so persisted load jobs stay well below DynamoDB's 400 KiB limit. */
+export function recordLoadOutcomeToState(
+  outcome: RecordLoadOutcome,
+  cancelledBy?: RecordLoadJob['cancel'],
+): { readonly state: RecordLoadState; readonly succeeded: boolean; readonly execution?: RecordLoadExecutionRef } {
+  switch (outcome.kind) {
+    case 'committed':
+      return {
+        state: variant('committed', {
+          commitHash: outcome.commitHash,
+          stateHash: outcome.stateHash,
+          cached: outcome.cached,
+        }),
+        succeeded: true,
+        execution: { taskHash: outcome.taskHash, inputsHash: outcome.inputsHash, executionId: outcome.executionId },
+      };
+    case 'noop':
+      return {
+        state: variant('noop', {
+          commitHash: outcome.commitHash !== undefined ? some(outcome.commitHash) : none,
+          stateHash: outcome.stateHash,
+          cached: outcome.cached,
+        }),
+        succeeded: true,
+        execution: { taskHash: outcome.taskHash, inputsHash: outcome.inputsHash, executionId: outcome.executionId },
+      };
+    case 'invalid':
+      return {
+        state: variant('invalid', { message: truncateUtf8(outcome.message, RECORD_LOAD_STDERR_MAX_BYTES) }),
+        succeeded: false,
+        ...(outcome.taskHash !== undefined && outcome.inputsHash !== undefined && outcome.executionId !== undefined
+          ? { execution: { taskHash: outcome.taskHash, inputsHash: outcome.inputsHash, executionId: outcome.executionId } }
+          : {}),
+      };
+    case 'conflict':
+      return {
+        state: variant('conflict', {
+          attempts: BigInt(outcome.attempts),
+          detail: outcome.detail !== undefined ? some(truncateUtf8(outcome.detail, RECORD_LOAD_STDERR_MAX_BYTES)) : none,
+        }),
+        succeeded: false,
+      };
+    case 'handed_back':
+      return {
+        state: variant('lost', { message: truncateUtf8(`handed back: ${outcome.reason}`, RECORD_LOAD_STDERR_MAX_BYTES) }),
+        succeeded: false,
+      };
+    case 'fenced':
+      return {
+        state: variant('lost', { message: 'worker lease expired or superseded before commit' }),
+        succeeded: false,
+      };
+    case 'failed': {
+      if (cancelledBy !== undefined && cancelledBy.type === 'some' && outcome.exitCode === -1 && outcome.stderr === 'aborted') {
+        return {
+          state: variant('cancelled', { by: cancelledBy.value.by }),
+          succeeded: true,
+          ...(outcome.taskHash !== undefined && outcome.inputsHash !== undefined && outcome.executionId !== undefined
+            ? { execution: { taskHash: outcome.taskHash, inputsHash: outcome.inputsHash, executionId: outcome.executionId } }
+            : {}),
+        };
+      }
+      return {
+        state: variant('failed', {
+          exitCode: BigInt(outcome.exitCode),
+          stderr: truncateUtf8(outcome.stderr, RECORD_LOAD_STDERR_MAX_BYTES),
+        }),
+        succeeded: false,
+        ...(outcome.taskHash !== undefined && outcome.inputsHash !== undefined && outcome.executionId !== undefined
+          ? { execution: { taskHash: outcome.taskHash, inputsHash: outcome.inputsHash, executionId: outcome.executionId } }
+          : {}),
+      };
+    }
+  }
 }

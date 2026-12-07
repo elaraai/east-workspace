@@ -2596,7 +2596,9 @@ export class LocalOrchestrator implements DataflowOrchestrator {
           ? (outcome.stderr || `load failed (exit ${outcome.exitCode})`)
           : outcome.kind === 'invalid'
             ? outcome.message
-            : `load CAS conflict after ${outcome.attempts} attempts`;
+            : outcome.kind === 'fenced'
+              ? 'load fenced out by newer owner'
+              : `load CAS conflict after ${outcome.attempts} attempts`;
         const exitCode = outcome.kind === 'failed' ? outcome.exitCode : undefined;
         const hasExecIdentity = (outcome.kind === 'failed' || outcome.kind === 'invalid')
           && outcome.inputsHash !== undefined

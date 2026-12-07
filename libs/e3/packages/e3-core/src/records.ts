@@ -3114,6 +3114,7 @@ export async function recordDescribe(
       keyType: src.keyType,
       external: src.kind.type === 'load',
       feed: src.kind.type === 'load' ? src.kind.value.feed : none,
+      deliveryType: src.kind.type === 'load' ? some(src.kind.value.deliveryType) : none,
     }));
   return { name: recordName, mutations, indexes, migrations, sources };
 }

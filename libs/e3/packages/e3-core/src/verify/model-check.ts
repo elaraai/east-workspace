@@ -896,7 +896,7 @@ export interface LockHierarchyModelOptions {
   readonly maxStates?: number;
 }
 
-type LockResource = 'TASKS' | 'wsA' | 'wsB' | 'wsA#df' | 'wsB#df' | 'wsA~state';
+type LockResource = 'TASKS' | 'wsA' | 'wsB' | 'wsA#df' | 'wsB#df' | 'wsA~state' | 'wsA~load';
 type LockMode = 'shared' | 'exclusive';
 
 type LockStep =
@@ -1032,10 +1032,21 @@ export function lockHierarchyModel(options: LockHierarchyModelOptions): ModelSpe
           { kind: 'release', resource: 'TASKS' },
         ],
       },
+      {
+        id: 'manualLoadA',
+        steps: [
+          { kind: 'acquire', resource: 'TASKS', mode: 'shared' },
+          { kind: 'acquire', resource: 'wsA', mode: 'shared' },
+          { kind: 'acquire', resource: 'wsA~load', mode: 'exclusive' },
+          { kind: 'release', resource: 'wsA~load' },
+          { kind: 'release', resource: 'wsA' },
+          { kind: 'release', resource: 'TASKS' },
+        ],
+      },
     ];
   })();
 
-  const resources: readonly LockResource[] = ['TASKS', 'wsA', 'wsB', 'wsA#df', 'wsB#df', 'wsA~state'];
+  const resources: readonly LockResource[] = ['TASKS', 'wsA', 'wsB', 'wsA#df', 'wsB#df', 'wsA~state', 'wsA~load'];
   const dfIdx = ops.findIndex((o) => o.id === 'dataflowA');
 
   const canAcquire = (s: LockModelState, resource: LockResource, mode: LockMode): boolean => {
@@ -1086,8 +1097,8 @@ export function lockHierarchyModel(options: LockHierarchyModelOptions): ModelSpe
 
   const initial: LockModelState = {
     pc: ops.map(() => 0),
-    exclusive: { TASKS: -1, wsA: -1, wsB: -1, 'wsA#df': -1, 'wsB#df': -1, 'wsA~state': -1 },
-    shared: { TASKS: [], wsA: [], wsB: [], 'wsA#df': [], 'wsB#df': [], 'wsA~state': [] },
+    exclusive: { TASKS: -1, wsA: -1, wsB: -1, 'wsA#df': -1, 'wsB#df': -1, 'wsA~state': -1, 'wsA~load': -1 },
+    shared: { TASKS: [], wsA: [], wsB: [], 'wsA#df': [], 'wsB#df': [], 'wsA~state': [], 'wsA~load': [] },
   };
 
   const allDone = (s: LockModelState): boolean => s.pc.every((p, i) => p === ops[i]!.steps.length);
@@ -2941,5 +2952,440 @@ export function fedLoadDataflowModel(
           fairLabels: ['orch', 'load', 'reconcile'],
         },
       ],
+  };
+}
+
+// =============================================================================
+// Model 6: Manual Composite-Record FIFO Load Queue, Lease Fencing & GC Rooting
+// =============================================================================
+
+/** Configuration for {@link recordLoadQueueModel}. */
+export interface RecordLoadQueueModelOptions {
+  /** Negative control: allow claiming any queued load instead of oldest FIFO head. */
+  readonly skipFifoHeadCheckBug?: boolean;
+  /** Negative control: never mark an expired running lease `lost` during claimNext. */
+  readonly skipLeaseExpiryBug?: boolean;
+  /** Negative control: omit `gcScanLoadRoots` during honest two-sweep GC. */
+  readonly skipGcLoadRootsBug?: boolean;
+  /** Negative control: omit `loadOwnedBy` fencing when a paused worker finishes late. */
+  readonly skipOwnerFencingBug?: boolean;
+  /** Inject bug: omit record-level `$load.<src>.loadId` + `beforeCommit` fence (splits record commit from job finish). */
+  readonly skipRecordFenceBug?: boolean;
+  /** Maximum crashes/pauses across the trace (default `1`). */
+  readonly maxCrashes?: number;
+  /** Hard state cap (default `100_000`). */
+  readonly maxStates?: number;
+}
+
+type QueueJobStatus = 'not_enqueued' | 'queued' | 'running' | 'committed' | 'cancelled' | 'lost';
+
+interface QueueJobState {
+  readonly status: QueueJobStatus;
+  readonly owner: 0 | 1 | 2;
+  readonly leaseExpired: boolean;
+  readonly cancelRequested: boolean;
+  readonly deliveryAlive: boolean;
+  readonly deliveryMarked: boolean;
+}
+
+interface RecordLoadQueueState {
+  readonly jobs: readonly [QueueJobState, QueueJobState];
+  /** Local view of which job worker 1 / worker 2 believes it owns (-1 if idle). */
+  readonly workers: readonly [-1 | 0 | 1, -1 | 0 | 1];
+  /** Whether worker 1 / worker 2 has already committed its job to the live record (non-atomic with `loads.finish`). */
+  readonly workerCommitted: readonly [boolean, boolean];
+  /** Monotonic per-source `$load.<src>.loadId` slot on the live record (-1 if none committed yet). */
+  readonly lastCommittedLoadId: number;
+  /** Committed job IDs in the order they committed to the live record (must be strictly ascending). */
+  readonly committedOrder: readonly number[];
+  readonly crashesLeft: number;
+  readonly cancelsLeft: number;
+  readonly staleWriteSucceeded: boolean;
+}
+
+/**
+ * Exhaustive safety & weak-fairness liveness model of the durable per-source
+ * FIFO manual load queue (`RecordLoadStore` + `planFifoClaim` + record-level
+ * `$load.<src>.loadId` + `beforeCommit` fencing + `gcScanLoadRoots`):
+ *
+ * - **Safety**:
+ *   1. `single-active-holder`: at most one load is `running` per `(record, source)`.
+ *   2. `strict-fifo-commit-order`: live record commits are strictly ascending in FIFO order (even with non-atomic commit + finish!).
+ *   3. `stale-owner-fenced`: a crashed/paused worker whose lease expired cannot commit to the record or overwrite job state.
+ *   4. `gc-preserves-queued-deliveries`: every `queued` or `running` load's delivery stays alive under honest two-sweep GC.
+ * - **Liveness (Tarjan SCC under weak fairness)**:
+ *   - `queue-drains-under-crashes`: every enqueued load eventually reaches a terminal state (`committed | cancelled | lost`), never deadlocking on a crashed head.
+ */
+export function recordLoadQueueModel(options: RecordLoadQueueModelOptions = {}): ModelSpec<RecordLoadQueueState, string> {
+  const skipFifoHeadCheckBug = options.skipFifoHeadCheckBug === true;
+  const skipLeaseExpiryBug = options.skipLeaseExpiryBug === true;
+  const skipGcLoadRootsBug = options.skipGcLoadRootsBug === true;
+  const skipOwnerFencingBug = options.skipOwnerFencingBug === true;
+  const skipRecordFenceBug = options.skipRecordFenceBug === true;
+  const maxCrashes = options.maxCrashes ?? 1;
+
+  const emptyJob: QueueJobState = {
+    status: 'not_enqueued',
+    owner: 0,
+    leaseExpired: false,
+    cancelRequested: false,
+    deliveryAlive: false,
+    deliveryMarked: false,
+  };
+
+  const initial: RecordLoadQueueState = {
+    jobs: [emptyJob, emptyJob],
+    workers: [-1, -1],
+    workerCommitted: [false, false],
+    lastCommittedLoadId: -1,
+    committedOrder: [],
+    crashesLeft: maxCrashes,
+    cancelsLeft: 1,
+    staleWriteSucceeded: false,
+  };
+
+  const setJob = (jobs: readonly [QueueJobState, QueueJobState], idx: 0 | 1, next: QueueJobState): readonly [QueueJobState, QueueJobState] =>
+    idx === 0 ? [next, jobs[1]] : [jobs[0], next];
+
+  const setWorker = (workers: readonly [-1 | 0 | 1, -1 | 0 | 1], wIdx: 0 | 1, val: -1 | 0 | 1): readonly [-1 | 0 | 1, -1 | 0 | 1] =>
+    wIdx === 0 ? [val, workers[1]] : [workers[0], val];
+
+  const setCommitted = (arr: readonly [boolean, boolean], wIdx: 0 | 1, val: boolean): readonly [boolean, boolean] =>
+    wIdx === 0 ? [val, arr[1]] : [arr[0], val];
+
+  const isTerminal = (st: QueueJobStatus): boolean =>
+    st === 'committed' || st === 'cancelled' || st === 'lost';
+
+  const isRooted = (job: QueueJobState): boolean => {
+    if (job.status === 'committed') return true;
+    if (!skipGcLoadRootsBug && (job.status === 'queued' || job.status === 'running')) return true;
+    return false;
+  };
+
+  return {
+    name: 'record-load-fifo-queue',
+    maxStates: options.maxStates ?? 100_000,
+    initial: [initial],
+    stateKey: (s) =>
+      `${s.jobs.map((j) => `${j.status}/${j.owner}/${j.leaseExpired ? 1 : 0}${j.cancelRequested ? 1 : 0}${j.deliveryAlive ? 1 : 0}${j.deliveryMarked ? 1 : 0}`).join('|')}` +
+      `:w${s.workers[0]}${s.workerCommitted[0] ? 'C' : ''},${s.workers[1]}${s.workerCommitted[1] ? 'C' : ''}:l${s.lastCommittedLoadId}:c${s.committedOrder.join(',')}:r${s.crashesLeft}:x${s.cancelsLeft}:s${s.staleWriteSucceeded ? 1 : 0}`,
+    actions(s) {
+      const steps: ModelStep<RecordLoadQueueState, string>[] = [];
+
+      // 1. Enqueue jobs in ascending UUIDv7 order (0 then 1), touching delivery reachability.
+      if (s.jobs[0].status === 'not_enqueued') {
+        steps.push({
+          action: 'enqueue(0)',
+          next: {
+            ...s,
+            jobs: setJob(s.jobs, 0, {
+              status: 'queued',
+              owner: 0,
+              leaseExpired: false,
+              cancelRequested: false,
+              deliveryAlive: true,
+              deliveryMarked: false,
+            }),
+          },
+          fairness: ['enqueue'],
+        });
+      } else if (s.jobs[1].status === 'not_enqueued') {
+        steps.push({
+          action: 'enqueue(1)',
+          next: {
+            ...s,
+            jobs: setJob(s.jobs, 1, {
+              status: 'queued',
+              owner: 0,
+              leaseExpired: false,
+              cancelRequested: false,
+              deliveryAlive: true,
+              deliveryMarked: false,
+            }),
+          },
+          fairness: ['enqueue'],
+        });
+      }
+
+      // 2. Cancel a queued job immediately (unblocking FIFO) OR request cancel on a running job.
+      if (s.cancelsLeft > 0) {
+        for (const jIdx of [0, 1] as const) {
+          if (s.jobs[jIdx].status === 'queued') {
+            steps.push({
+              action: `cancel-queued(${jIdx})`,
+              next: {
+                ...s,
+                jobs: setJob(s.jobs, jIdx, { ...s.jobs[jIdx], status: 'cancelled' }),
+                cancelsLeft: s.cancelsLeft - 1,
+              },
+            });
+          } else if (s.jobs[jIdx].status === 'running' && !s.jobs[jIdx].cancelRequested) {
+            steps.push({
+              action: `request-cancel-running(${jIdx})`,
+              next: {
+                ...s,
+                jobs: setJob(s.jobs, jIdx, { ...s.jobs[jIdx], cancelRequested: true }),
+                cancelsLeft: s.cancelsLeft - 1,
+              },
+            });
+          }
+        }
+      }
+
+      // 3. Idle worker claims next queued job via `planFifoClaim` (expiring stale lease if allowed).
+      for (const wIdx of [0, 1] as const) {
+        const ownerId = (wIdx + 1) as 1 | 2;
+        if (s.workers[wIdx] !== -1) continue;
+
+        let jobsAfterExpiry = s.jobs;
+        let blocked = false;
+        for (const jIdx of [0, 1] as const) {
+          const j = jobsAfterExpiry[jIdx];
+          if (j.status === 'running') {
+            if (j.leaseExpired && !skipLeaseExpiryBug) {
+              jobsAfterExpiry = setJob(jobsAfterExpiry, jIdx, {
+                ...j,
+                status: 'lost',
+                owner: 0,
+                leaseExpired: false,
+              });
+            } else {
+              blocked = true;
+            }
+          }
+        }
+        if (blocked) continue;
+
+        const candidates: Array<0 | 1> = [];
+        for (const jIdx of [0, 1] as const) {
+          if (jobsAfterExpiry[jIdx].status === 'queued') {
+            candidates.push(jIdx);
+            if (!skipFifoHeadCheckBug) break;
+          }
+        }
+        for (const target of candidates) {
+          const claimed = setJob(jobsAfterExpiry, target, {
+            ...jobsAfterExpiry[target],
+            status: 'running',
+            owner: ownerId,
+            leaseExpired: false,
+            cancelRequested: false,
+          });
+          steps.push({
+            action: `w${ownerId}:claim(${target})`,
+            next: {
+              ...s,
+              jobs: claimed,
+              workers: setWorker(s.workers, wIdx, target),
+              workerCommitted: setCommitted(s.workerCommitted, wIdx, false),
+            },
+            fairness: [`worker${ownerId}`, 'worker'],
+          });
+        }
+        // Even if no queued job exists, reaping an expired lease clears the running state.
+        if (candidates.length === 0 && jobsAfterExpiry !== s.jobs) {
+          steps.push({
+            action: `w${ownerId}:reap-expired`,
+            next: { ...s, jobs: jobsAfterExpiry },
+            fairness: [`worker${ownerId}`, 'worker'],
+          });
+        }
+      }
+
+      // 4. Running worker: non-atomic (a) crash/pause, (b) record commit (guarded by `$load.<src>.loadId` + `beforeCommit`), (c) `loads.finish` (guarded by `loadOwnedBy`).
+      for (const wIdx of [0, 1] as const) {
+        const ownerId = (wIdx + 1) as 1 | 2;
+        const held = s.workers[wIdx];
+        if (held === -1) continue;
+        const job = s.jobs[held];
+        const stillOwned = job.status === 'running' && job.owner === ownerId;
+
+        if (!s.workerCommitted[wIdx]) {
+          // 4a. Crash (kill-9) or pause (lease expires while worker still holds local ref).
+          if (s.crashesLeft > 0 && stillOwned && !job.leaseExpired) {
+            steps.push({
+              action: `w${ownerId}:crash-kill9(${held})`,
+              next: {
+                ...s,
+                jobs: setJob(s.jobs, held, { ...job, leaseExpired: true }),
+                workers: setWorker(s.workers, wIdx, -1),
+                workerCommitted: setCommitted(s.workerCommitted, wIdx, false),
+                crashesLeft: s.crashesLeft - 1,
+              },
+            });
+            steps.push({
+              action: `w${ownerId}:pause-lease-expire(${held})`,
+              next: {
+                ...s,
+                jobs: setJob(s.jobs, held, { ...job, leaseExpired: true }),
+                crashesLeft: s.crashesLeft - 1,
+              },
+            });
+          }
+
+          // 4b. Honor cancel request before committing to the record.
+          if (stillOwned && job.cancelRequested) {
+            steps.push({
+              action: `w${ownerId}:finish-cancelled(${held})`,
+              next: {
+                ...s,
+                jobs: setJob(s.jobs, held, { ...job, status: 'cancelled', owner: 0, leaseExpired: false }),
+                workers: setWorker(s.workers, wIdx, -1),
+                workerCommitted: setCommitted(s.workerCommitted, wIdx, false),
+              },
+              fairness: [`worker${ownerId}`, 'worker'],
+            });
+          }
+
+          // 4c. Record commit step (separate from `loads.finish`!): guarded by
+          //     `$load.<src>.loadId` (`held > s.lastCommittedLoadId`) + `beforeCommit` (`stillOwned`).
+          const recordFenceAllows = skipRecordFenceBug
+            ? true
+            : stillOwned && held > s.lastCommittedLoadId;
+          if (recordFenceAllows) {
+            steps.push({
+              action: stillOwned ? `w${ownerId}:commit-record(${held})` : `w${ownerId}:stale-record-commit-bug(${held})`,
+              next: {
+                ...s,
+                workerCommitted: setCommitted(s.workerCommitted, wIdx, true),
+                lastCommittedLoadId: held,
+                committedOrder: [...s.committedOrder, held],
+                staleWriteSucceeded: s.staleWriteSucceeded || !stillOwned,
+              },
+              fairness: [`worker${ownerId}`, 'worker'],
+            });
+          } else {
+            // Fenced out before mutating the live record! If we still hold the
+            // lease (e.g. out-of-order loadId), settle the job cleanly so the
+            // queue never stalls; if another owner superseded us, leave job untouched.
+            steps.push({
+              action: `w${ownerId}:fenced-before-commit(${held})`,
+              next: {
+                ...s,
+                jobs: stillOwned
+                  ? setJob(s.jobs, held, { ...job, status: 'lost', owner: 0, leaseExpired: false })
+                  : s.jobs,
+                workers: setWorker(s.workers, wIdx, -1),
+                workerCommitted: setCommitted(s.workerCommitted, wIdx, false),
+              },
+              fairness: [`worker${ownerId}`, 'worker'],
+            });
+          }
+        } else {
+          // 4d. Worker already committed to the live record; now calls `loads.finish` (owner-fenced).
+          if (stillOwned) {
+            steps.push({
+              action: `w${ownerId}:finish-committed(${held})`,
+              next: {
+                ...s,
+                jobs: setJob(s.jobs, held, { ...job, status: 'committed', owner: 0, leaseExpired: false }),
+                workers: setWorker(s.workers, wIdx, -1),
+                workerCommitted: setCommitted(s.workerCommitted, wIdx, false),
+              },
+              fairness: [`worker${ownerId}`, 'worker'],
+            });
+          } else if (skipOwnerFencingBug) {
+            steps.push({
+              action: `w${ownerId}:stale-finish-bug(${held})`,
+              next: {
+                ...s,
+                jobs: setJob(s.jobs, held, { ...job, status: 'committed', owner: 0, leaseExpired: false }),
+                workers: setWorker(s.workers, wIdx, -1),
+                workerCommitted: setCommitted(s.workerCommitted, wIdx, false),
+                staleWriteSucceeded: true,
+              },
+              fairness: [`worker${ownerId}`, 'worker'],
+            });
+          } else {
+            steps.push({
+              action: `w${ownerId}:fenced-finish(${held})`,
+              next: {
+                ...s,
+                workers: setWorker(s.workers, wIdx, -1),
+                workerCommitted: setCommitted(s.workerCommitted, wIdx, false),
+              },
+              fairness: [`worker${ownerId}`, 'worker'],
+            });
+          }
+        }
+      }
+
+      // 5. Honest two-sweep GC: sweep 1 marks unrooted deliveries; sweep 2 deletes
+      //    any marked delivery unconditionally (re-rooting clears `deliveryMarked`).
+      const anyUnmarkedUnrooted = s.jobs.some((j) => j.deliveryAlive && !j.deliveryMarked && !isRooted(j));
+      if (anyUnmarkedUnrooted) {
+        const marked: readonly [QueueJobState, QueueJobState] = [
+          s.jobs[0].deliveryAlive && !isRooted(s.jobs[0]) ? { ...s.jobs[0], deliveryMarked: true } : s.jobs[0],
+          s.jobs[1].deliveryAlive && !isRooted(s.jobs[1]) ? { ...s.jobs[1], deliveryMarked: true } : s.jobs[1],
+        ];
+        steps.push({
+          action: 'gc:mark-unreachable',
+          next: { ...s, jobs: marked },
+        });
+      }
+      const anyMarked = s.jobs.some((j) => j.deliveryAlive && j.deliveryMarked);
+      if (anyMarked) {
+        const swept: readonly [QueueJobState, QueueJobState] = [
+          s.jobs[0].deliveryAlive && s.jobs[0].deliveryMarked
+            ? { ...s.jobs[0], deliveryAlive: false, deliveryMarked: false }
+            : s.jobs[0],
+          s.jobs[1].deliveryAlive && s.jobs[1].deliveryMarked
+            ? { ...s.jobs[1], deliveryAlive: false, deliveryMarked: false }
+            : s.jobs[1],
+        ];
+        steps.push({
+          action: 'gc:sweep-marked',
+          next: { ...s, jobs: swept },
+        });
+      }
+
+      return steps;
+    },
+    invariants: [
+      {
+        name: 'single-active-holder',
+        check: (s) => {
+          const running = s.jobs.filter((j) => j.status === 'running').length;
+          return running <= 1 ? true : `expected at most 1 running load, found ${running}`;
+        },
+      },
+      {
+        name: 'strict-fifo-commit-order',
+        check: (s) => {
+          for (let i = 1; i < s.committedOrder.length; i++) {
+            if (s.committedOrder[i]! <= s.committedOrder[i - 1]!) {
+              return `out-of-order FIFO commits: [${s.committedOrder.join(', ')}]`;
+            }
+          }
+          if (s.committedOrder.includes(1) && s.jobs[0].status === 'queued') {
+            return 'job 1 committed while older FIFO head job 0 was still queued';
+          }
+          return true;
+        },
+      },
+      {
+        name: 'stale-owner-fenced',
+        check: (s) => !s.staleWriteSucceeded || 'stale worker whose lease expired committed a load',
+      },
+      {
+        name: 'gc-preserves-queued-deliveries',
+        check: (s) => {
+          for (let i = 0; i < s.jobs.length; i++) {
+            const j = s.jobs[i]!;
+            if ((j.status === 'queued' || j.status === 'running') && !j.deliveryAlive) {
+              return `GC collected live delivery of ${j.status} job ${i}`;
+            }
+          }
+          return true;
+        },
+      },
+    ],
+    liveness: [
+      {
+        name: 'queue-drains-under-crashes',
+        goal: (s) => isTerminal(s.jobs[0].status) && isTerminal(s.jobs[1].status),
+        fairLabels: ['enqueue', 'worker'],
+      },
+    ],
   };
 }

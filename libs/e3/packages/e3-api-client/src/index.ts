@@ -14,6 +14,7 @@
 export {
   ApiTypes, TASK_EXECUTIONS_PAGE_DEFAULT, TASK_EXECUTIONS_PAGE_MAX, RECORD_ARG_TEXT_CHARS, RECORD_ARG_TEXT_BYTES, RECORD_ARGS_READ_BYTES,
   FUNCTION_CALLS_PAGE_DEFAULT, FUNCTION_CALLS_PAGE_MAX,
+  RECORD_LOADS_PAGE_DEFAULT, RECORD_LOADS_PAGE_MAX, MAX_LOAD_BYTES,
 } from './types.js';
 export type {
   RepositoryStatus,
@@ -104,6 +105,14 @@ export type {
   RecordCommitArgs,
   RecordHistoryCommit,
   RecordHistoryResult,
+  RecordLoadState,
+  RecordLoadJob,
+  RecordLoadRequest,
+  RecordLoadSummary,
+  RecordLoadAnswer,
+  RecordLoadPage,
+  ObjectUploadInitResponse,
+  ObjectUploadDoneResponse,
 } from './types.js';
 
 // HTTP utilities and auth
@@ -245,8 +254,28 @@ export {
 // timeout, read from its result's `draftEnd`, never its stderr
 export { functionDraftEnded, functionDraftsOutlasted, type FunctionDraftEnd, type FunctionDraftFailure } from '@elaraai/e3-types';
 
-// Records (describe + mutations + history + compaction)
-export { workspaceRecordDescribe, workspaceRecordMutate, workspaceRecordCompact, workspaceRecordHistory } from './records.js';
+// Records (describe + mutations + history + compaction + manual composite loads)
+export {
+  workspaceRecordDescribe,
+  workspaceRecordMutate,
+  workspaceRecordCompact,
+  workspaceRecordHistory,
+  LOAD_POLL_WAIT_MS,
+  recordLoadUploadStream,
+  recordLoadUpload,
+  workspaceRecordLoadStart,
+  workspaceRecordLoadStatus,
+  workspaceRecordLoadCancel,
+  workspaceRecordLoadGet,
+  workspaceRecordLoadList,
+  workspaceRecordLoad,
+  type RecordLoadUploadOptions,
+  type RecordLoadUploadResult,
+  type RecordLoadStartOptions,
+  type RecordLoadPollOptions,
+  type RecordLoadListQuery,
+  type WorkspaceRecordLoadOptions,
+} from './records.js';
 
 // Executions
 export {

@@ -16,6 +16,14 @@ export { datasetRefStoreTests } from './dataset-ref-store.js';
 export { lockServiceTests } from './lock-service.js';
 export { logStoreTests } from './log-store.js';
 export { functionCallStoreTests } from './function-call-store.js';
+export { recordLoadStoreTests } from './record-load-store.js';
+export {
+  objectUploadStoreTests,
+  OBJECT_UPLOAD_ROWS_TYPE,
+  OBJECT_UPLOAD_META_TYPE,
+  type ObjectUploadStoreContext,
+  type ObjectUploadStoreSetup,
+} from './object-upload-store.js';
 export { repoStoreTests, type RepositoriesContext, type RepositoriesSetup } from './repo-store.js';
 export {
   executionStateStoreTests, type ExecutionStateStoreContext, type ExecutionStateStoreSetup,

@@ -29,9 +29,10 @@ import {
 import { decodeBeast2For, encodeBeast2For, variant } from '@elaraai/east';
 import { RepoMetadataType } from '@elaraai/e3-types';
 import { OBJECT_CONCURRENCY, eachAtMost } from '../../concurrency.js';
-import { callRoots, executionRoots, packageRoots, runStateRoots, workspaceRoots } from '../../gc-roots.js';
+import { callRoots, executionRoots, loadRoots, packageRoots, runStateRoots, workspaceRoots } from '../../gc-roots.js';
 import type { ExecutionStateStore } from '../../dataflow/state-store/interfaces.js';
 import type { LocalFunctionCallStore } from './LocalFunctionCallStore.js';
+import type { LocalRecordLoadStore } from './LocalRecordLoadStore.js';
 import { newRepositoryRecord } from '../../repository-record.js';
 import {
   GC_ASIDE_SUFFIX,
@@ -97,6 +98,7 @@ export class LocalRepoStore implements RepoStore {
     private readonly refs: RefStore,
     private readonly datasets: DatasetRefStore,
     private readonly calls: LocalFunctionCallStore,
+    private readonly loads: LocalRecordLoadStore,
     private readonly runStates: (repo: string) => ExecutionStateStore,
   ) {}
 
@@ -363,6 +365,10 @@ export class LocalRepoStore implements RepoStore {
     return { roots: await runStateRoots(this.runStates(repo), repo) };
   }
 
+  async gcScanLoadRoots(repo: string, _cursor?: unknown): Promise<GcRootScanResult> {
+    return { roots: await loadRoots(this.refs, this.loads, repo) };
+  }
+
   /**
    * A page of the object scan: one prefix directory, `objects/<xx>`, with the
    * unreachable notes of `gc/unreachable/<xx>`. The cursor is the prefix last
@@ -516,6 +522,7 @@ export class LocalRepoStore implements RepoStore {
   async gcSweepBackend(repo: string, reachable: ReadonlySet<string>, options: GcBackendSweepOptions): Promise<GcBackendSweepResult> {
     const swept = await sweepLocalRepository(repo, reachable, options);
     await this.calls.sweepExpired(repo, options.dryRun);
+    await this.loads.sweepExpired(repo, options.dryRun);
     return swept;
   }
 }

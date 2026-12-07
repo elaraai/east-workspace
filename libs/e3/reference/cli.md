@@ -25,7 +25,7 @@ a task is `<ws>.<task>` and a mutation `<record>.<mutation>`.
 | `… [--schema <policy>] [--inputs <policy>] [--allow-drop-records] [--plan] [--skip-file-sources] [-j <n>] [--memory <size>] [--quiet]` | A record's policy, an input's — `keep-edited`, the default, keeps an input someone set while its type is the package's, and `reset` gives it the package's value; an input nobody set, or whose type changed, takes the package's value under either — and `file` sources; says how far it has got (below), `--quiet` aside. `-j`: the `file` sources taken in at once, and the runner processes their intake units, the migrations and the index builds run on, and with `--from-source` the workspace packages exporting their functions at once; `--memory`: what those may reserve (local). |
 | `e3 workspace export [repo] <ws> <zip> [--name <n>] [--version <v>]` | The workspace's state as a package. |
 | **Datasets** | |
-| `e3 dataset get [repo] <ws.name> [-f east\|json\|beast2]` | Print a value. |
+| `e3 dataset get [repo] <ws.name> [-f east\|json\|beast2] [-o <path>]` | Print a value, or stream it to `<path>` with `-o` in O(1) memory (`-f` defaults to `beast2` when `<path>` ends in `.beast2`). |
 | `e3 dataset set [repo] <ws.name> <file> [--type <spec> \| --type-file <path>]` | Write from `.east`, `.beast2`, `.json` or `.csv` (JSON and CSV need the type). |
 | `e3 dataset set [repo] <ws.name> --from-file <path.beast2> [-j <n>] [--memory <size>]` | Take a beast2 file in as the value, as a deploy takes a `file` source in, saying how far it has got; `-j`, `--memory`: the budget its intake units run under (local). |
 | `e3 dataset list [repo] <ws> [-l]` · `status [repo] <ws.name>` · `find [repo] <ws> <pattern>` | Paths (`-l`: kind, type, status, size) · one dataset · by substring or glob. |
@@ -39,8 +39,10 @@ a task is `<ws>.<task>` and a mutation `<record>.<mutation>`.
 | `e3 call <repo> [-w <ws>] --ir <fn.beast2> [args…] [--runner east-node\|east-c\|east-py] [--platform <pkg>…\|none]` | Call the function an IR file holds (`.beast2`, `.json` or `.east`), its signature read from the IR, named by the file's name. It runs on `--runner`'s runtime (east-node by default) with that runtime's standard package, or the packages `--platform` names (`none`: none, a platform-free call). Through a server it needs `-w` and is one of the workspace's one-shot calls, under the caller's grant: a reader runs a platform-free one alone. It reads no record, so it takes no `--draft`. |
 | **Records** (`-w <ws>` required) | |
 | `e3 mutate <repo> <record.mutation> [args…] -w <ws> [-j <n>] [--memory <size>] [-v]` | Apply a mutation. |
+| `e3 load <repo> <record.source> [file\|-\|@<dataset>] -w <ws> [--from-file <path.beast2>] [--hash <sha256>] [--no-wait] [--force] [-j <n>] [--memory <size>] [-v] [--json]` | Load a manual delivery into an external source of a composite record through its durable per-source FIFO queue: streams `.beast2` with `--from-file` in O(1) memory, parses `.east`/`.json`/`.csv` or `-` (stdin) against the source's `deliveryType`, or references a workspace dataset (`@<dataset>`) or stored object (`--hash`). `--no-wait` enqueues and prints the job ID immediately; `--force` bypasses the transform cache. Refuses fed sources (update the feed and run `dataflow run`) and solution sources (use `e3 mutate`). |
 | `e3 seed <repo> <record> <file.beast2> -w <ws> [-j <n>] [--memory <size>]` | Commit a record's first state from a beast2 file, as its `$init`: for a record declared with no initial value, unassigned until then (local). The file is taken in as a `file` source is, never read whole; a record that holds a state is refused. |
 | `e3 history <repo> <record> -w <ws> [--limit <n>] [--from <hash>] [--delta]` | Commits, newest first (`--delta`: what each changed, per target — a summary's totals added to as `±n`; local). |
+| `e3 verify <repo> <record> -w <ws> [--structural\|--segments\|--equivalence] [--history-limit <n>] [--json]` | Verify a plain or composite record in bounded streaming memory: `--structural` (default, 0 segment reads), `--segments` (1 segment in RAM: hashes, order, source-tag purity), or `--equivalence` (re-runs index `buildIr` per segment and checks multiset/summary equivalence; local). |
 | `e3 reindex <repo> <record> -w <ws> [--index <name>] [-j <n>] [--memory <size>]` · `e3 compact <repo> <record> -w <ws>` | Rebuild indexes (local) · collapse the history to a `$compact` root, the state kept. |
 | **Development** | |
 | `e3 watch <src.ts> <repo> <ws> [--start] [--schema <p>] [--inputs <p>] [--abort-on-change] [--functions <manifest…>] [-j <n>] [--memory <size>]` | Redeploy on each change (and run, with `--start`). |
@@ -65,7 +67,7 @@ under the same budget. A source deploy, or a `watch`, exports the workspace
 packages its imported functions come from `-j` at a time, a process each, on
 this machine; against a server, as many at once as this machine has CPUs. The
 commands that run East — `workspace deploy`,
-`dataset set --from-file`, `dataflow run`, `run`, `call`, `mutate`, `seed`,
+`dataset set --from-file`, `dataflow run`, `run`, `call`, `mutate`, `load`, `seed`,
 `reindex` and `watch` — take the flags for a local repository; against a server the CLI
 refuses them, since the server runs the work under its own budget
 (`e3-api-server -j`, `--memory`).

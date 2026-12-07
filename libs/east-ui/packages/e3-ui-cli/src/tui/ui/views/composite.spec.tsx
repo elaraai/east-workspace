@@ -100,9 +100,9 @@ function compositeRepo(): FakeApi {
             entries: (_key, row) => [{ ik: (row as { qty: bigint }).qty, value: null }],
         }],
         sources: [
-            { name: 'erp', keyType: toEastTypeValue(StringType), external: true, feed: some(treePathOf('.inputs.erp_raw')) },
-            { name: 'manual_erp', keyType: toEastTypeValue(StringType), external: true, feed: none },
-            { name: 'own', keyType: toEastTypeValue(StringType), external: false, feed: none },
+            { name: 'erp', keyType: toEastTypeValue(StringType), external: true, feed: some(treePathOf('.inputs.erp_raw')), deliveryType: some(toEastTypeValue(StringType)) },
+            { name: 'manual_erp', keyType: toEastTypeValue(StringType), external: true, feed: none, deliveryType: some(toEastTypeValue(StringType)) },
+            { name: 'own', keyType: toEastTypeValue(StringType), external: false, feed: none, deliveryType: none },
         ],
         commits: [
             {

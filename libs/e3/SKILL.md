@@ -1,6 +1,6 @@
 ---
 name: e3
-description: "East Execution Engine (e3): durable, content-addressed dataflow for East programs. Use when (1) authoring a package with @elaraai/e3 — e3.input, e3.task, e3.streamTask with e3.output, e3.partition (bounded memory, byte-range pieces) and e3.forEach (one parallel unit per collection item), e3.customTask, e3.function, e3.package, e3.export, East.importFunction; (2) records — audited state written only through mutations (e3.record with mutation.reduce/edit/patch), their indexes (index.on/key/keys, interval, area, flatSeries, summary, totals, nestedSeries, entries; e3.index reads one in a task or function) and migrations (migration.value/rows/rekey); (3) the e3 CLI — repo, package, workspace, dataset, task, dataflow run, run, call, mutate, seed, history, watch, convert, auth, and the cores and memory a run may use; (4) driving e3 from code (@elaraai/e3-api-client, @elaraai/e3-core, e3-api-server); (5) caching, reactive re-runs and garbage collection; (6) delegating task bodies, ad-hoc runs and function calls to a rack (e3 rack); (7) e3 in a browser with @elaraai/e3-web. UI tasks are e3-ui's ui()."
+description: "East Execution Engine (e3): durable, content-addressed dataflow for East programs. Use when (1) authoring packages with @elaraai/e3 — e3.input, e3.task, e3.streamTask with e3.output, e3.partition, e3.forEach, e3.customTask, e3.function, e3.package, e3.export, East.importFunction; (2) records — audited state (e3.record with mutation.reduce/edit/patch), composite records (e3.recordComposite with source.loadDiff/load/mutations, fed and manual loads), indexes (index.on/key/keys, interval, area, flatSeries, summary, totals, nestedSeries, entries; e3.index), migrations (migration.value/rows/rekey), and e3 verify; (3) the e3 CLI — repo, package, workspace, dataset (get -o), task, dataflow run, run, call, mutate, load, seed, history, verify, watch, convert, auth, cores/memory; (4) driving e3 from code (@elaraai/e3-api-client, @elaraai/e3-core, e3-api-server); (5) caching, reactive re-runs and gc; (6) rack delegation (e3 rack); (7) e3 in a browser (@elaraai/e3-web). UI tasks are e3-ui's ui()."
 ---
 
 # East Execution Engine (e3)
@@ -74,6 +74,7 @@ What do you need?
 │   │   ├─ It reads workspace data too → e3.function(name, { inputs, args, output, runner? }, fn) — inputs read at each call
 │   │   └─ Over a page's unsaved edits → add drafts: [record, …] — a call lays mutation calls over those records, and saves nothing
 │   ├─ Audited state             → e3.record(name, type, { initial?, indexes?, mutations?, migrations? }), declared whole
+│   │   ├─ Multi-source record (external feeds + user edits in one record) → e3.recordComposite(name, rowType, { sources: (s) => ({ ext: s.loadDiff | s.load, own: s.mutations }), initial?, indexes?, mutations?, migrations? }) (reference/composite-records.md)
 │   │   ├─ Its writes            → mutations: (mutation) => ({ name: mutation.reduce | edit | patch })
 │   │   ├─ An order to page in   → indexes: (index) => ({ name: index.on([...fields]) | index.key(fn) | index.keys(fn) }) (reference/record-indexes.md)
 │   │   ├─ Read by a time window or a 2D window → index.interval | index.area
@@ -87,7 +88,7 @@ What do you need?
 │   ├─ A UI task                 → ui(name, [inputs], fn) from @elaraai/e3-ui (the e3-ui skill)
 │   ├─ A function written in python or another node package → East.importFunction(pkg, name, FunctionType) in the body
 │   └─ Bundle and export         → e3.package(name, version, ...items); e3.export(pkg, zipPath)
-├─ Operate it from the shell     → the e3 CLI (reference/cli.md): deploy, run, read and write datasets, call functions (named, or `call --ir` a function's IR file), mutate records, gc
+├─ Operate it from the shell     → the e3 CLI (reference/cli.md): deploy, run, read and write datasets (`dataset get -o`), call functions (named, or `call --ir` a function's IR file), mutate/load/verify records, gc
 ├─ Delegate local task bodies to a rack → e3 rack enroll + policy; dataflow run --rack, watch --start --rack; one task or one call: run --rack, call --rack (reference/rack.md)
 │   ├─ A split task's pieces fill the rack → booked by what each reserves, capped half as much again; --memory-limit bounds the cap, --gpu asks for the GPU
 │   ├─ Its merges fetch every piece back up a slow link → policy set <glob> rack --merges local (or defaults --merges local): merges run here, no transfer
@@ -544,8 +545,11 @@ does not display in a second record keyed the same way.
 
 A record's indexes (`index.on` / `key` / `keys`, `interval`, `area`, `flatSeries`,
 `summary`, `totals`, `nestedSeries`, `entries`, and `e3.index` to read one) are in
-[reference/record-indexes.md](reference/record-indexes.md), and its migrations
-in [reference/record-migrations.md](reference/record-migrations.md).
+[reference/record-indexes.md](reference/record-indexes.md), its migrations
+in [reference/record-migrations.md](reference/record-migrations.md), and
+multi-source composite records (`e3.recordComposite`, `source.loadDiff` / `load` /
+`mutations`, fed vs manual FIFO loads, `e3 load`, and `e3 verify`) in
+[reference/composite-records.md](reference/composite-records.md).
 
 ## Caching
 
@@ -574,6 +578,7 @@ Read the one a task needs; each holds its subject whole.
 
 | File | Holds |
 |---|---|
+| [reference/composite-records.md](reference/composite-records.md) | `e3.recordComposite`, `source.loadDiff` / `load` / `mutations`, fed vs manual FIFO loads (`e3 load`), and 3-tier streaming `e3 verify` |
 | [reference/record-indexes.md](reference/record-indexes.md) | Secondary indexes, interval and area indexes, series, summary and totals indexes, nested series indexes, entries indexes, and reading an index inside a task or a function (`e3.index`) |
 | [reference/record-migrations.md](reference/record-migrations.md) | `migration.value` / `rows` / `rekey`, and how a record's type changes |
 | [reference/cli.md](reference/cli.md) | Every `e3` command: repositories, packages, workspaces, datasets, tasks, runs, calls (named, or from an IR file), records, watch, convert, auth, gc |

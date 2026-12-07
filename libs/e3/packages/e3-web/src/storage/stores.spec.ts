@@ -38,6 +38,7 @@ import {
   lockServiceTests,
   logStoreTests,
   objectStoreTests,
+  recordLoadStoreTests,
   refStoreTests,
   repoStoreTests,
   repositoryRecordTests,
@@ -116,6 +117,7 @@ describe('WebStorage over the adapters in memory', () => {
   lockServiceTests(backend);
   logStoreTests(backend);
   functionCallStoreTests(backend);
+  recordLoadStoreTests(backend);
   repoStoreTests(repositories);
   repositoryRecordTests(backend);
   gcTests(backend);

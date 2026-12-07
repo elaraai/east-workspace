@@ -36,6 +36,7 @@
 import type {
   ExecutionOwner, ExecutionStatus, LockState, LockOperation, LockHolderVariant, LockProgress, DataflowRun, DatasetRef, RepoMetadata, RepoStatus,
   RepositoryRecord, RepositoryUpgradeProgress, FunctionCallCancel, FunctionCallJob, FunctionCallState,
+  RecordLoadCancel, RecordLoadExecutionRef, RecordLoadJob, RecordLoadState,
 } from '@elaraai/e3-types';
 import type { ExecutionStateStore } from '../dataflow/state-store/interfaces.js';
 import type { LockHolderInfo } from '../errors.js';
@@ -1419,6 +1420,108 @@ export interface FunctionCallStore {
 }
 
 // =============================================================================
+// Record Load Store (Manual Composite Loads — Durable Per-Source FIFO Queue)
+// =============================================================================
+
+/** Terminal transition recorded when a running manual load finishes. */
+export interface RecordLoadEnd {
+  readonly state: RecordLoadState;
+  readonly endedAt: Date;
+  readonly expiresAt: Date;
+  readonly execution?: RecordLoadExecutionRef;
+}
+
+/** Worker identity and lease window for claiming the next FIFO load head. */
+export interface RecordLoadClaimOptions {
+  readonly owner: string;
+  readonly now: Date;
+  readonly leaseMs: number;
+}
+
+/** Filter and pagination options for {@link RecordLoadStore.list}. */
+export interface RecordLoadListOptions {
+  readonly before?: string;
+  readonly limit: number;
+  readonly record?: string;
+  readonly source?: string;
+  readonly state?: RecordLoadState['type'];
+}
+
+/** A page of a workspace's manual record loads, newest first. */
+export interface RecordLoadListPage {
+  readonly loads: RecordLoadJob[];
+  readonly next?: string;
+}
+
+/** One raw stored manual load record for future repository upgrades. */
+export interface StoredRecordLoad {
+  readonly workspace: string;
+  readonly id: string;
+  read(): Promise<Uint8Array | null>;
+  replace(bytes: Uint8Array): Promise<void>;
+}
+
+/**
+ * Durable per-`(workspace, record, source)` FIFO queue and retention store for
+ * manual composite-record loads (`e3 load`, east-workspace#1465).
+ *
+ * Every backend implementation is pinned by `recordLoadStoreTests`.
+ */
+export interface RecordLoadStore {
+  /** Enqueue a new `queued` load job; refuses duplicate ids and malformed identifiers. */
+  enqueue(repo: string, job: RecordLoadJob): Promise<void>;
+
+  /** Read a live (unexpired) load job, or `null`. */
+  get(repo: string, workspace: string, id: string): Promise<RecordLoadJob | null>;
+
+  /**
+   * Atomically claim the oldest `queued` load for `(workspace, record, source)`
+   * in strict FIFO order. Marks any expired `running` head `lost` before
+   * claiming; returns `null` if an unexpired `running` load holds the source or
+   * the queue is empty.
+   */
+  claimNext(
+    repo: string,
+    workspace: string,
+    record: string,
+    source: string,
+    options: RecordLoadClaimOptions,
+  ): Promise<RecordLoadJob | null>;
+
+  /** Extend the active lease while `running` and owned by `owner`; returns `null` if fenced/ended/absent. */
+  heartbeat(repo: string, workspace: string, id: string, owner: string, leaseUntil: Date): Promise<RecordLoadJob | null>;
+
+  /** Record the latest stage execution ref while `running` and owned by `owner`. */
+  recordExecution(
+    repo: string,
+    workspace: string,
+    id: string,
+    owner: string,
+    execution: RecordLoadExecutionRef,
+  ): Promise<RecordLoadJob | null>;
+
+  /**
+   * Atomically end a `running` load owned by `owner` (first terminal state
+   * stands; stale owners are fenced out). Returns the updated terminal job, or
+   * `null` if absent, expired, already terminal, or owned by another worker.
+   */
+  finish(repo: string, workspace: string, id: string, owner: string, end: RecordLoadEnd): Promise<RecordLoadJob | null>;
+
+  /**
+   * Request cancellation: transitions `queued` loads immediately to `cancelled`
+   * (unblocking FIFO), records `cancel` on `running` loads once, no-op on
+   * terminal loads.
+   */
+  requestCancel(repo: string, workspace: string, id: string, cancel: RecordLoadCancel): Promise<RecordLoadJob | null>;
+
+  /** List a workspace's manual loads, newest first, with optional filters and pagination. */
+  list(repo: string, workspace: string, options: RecordLoadListOptions): Promise<RecordLoadListPage>;
+
+  /** Raw stored records for repository upgrades (mirrors {@link FunctionCallStore.readStored}). */
+  readStored(repo: string): Promise<StoredRecordLoad[]>;
+}
+
+// =============================================================================
 // Repository Store
 // =============================================================================
 
@@ -1559,6 +1662,16 @@ export interface RepoStore {
    * @returns Root hashes and optional cursor for next batch
    */
   gcScanRunStateRoots(repo: string, cursor?: unknown): Promise<GcRootScanResult>;
+
+  /**
+   * Scan unexpired manual composite-record load jobs for root hashes
+   * (`deliveryHash` and any committed state/commit hashes) so GC never sweeps
+   * queued, running, or recently finished manual deliveries.
+   * @param repo - Repository name
+   * @param cursor - Opaque cursor from previous call (undefined for first call)
+   * @returns Root hashes and optional cursor for next batch
+   */
+  gcScanLoadRoots(repo: string, cursor?: unknown): Promise<GcRootScanResult>;
 
   /**
    * Scan object catalogue entries for GC, a page at a time, each with the
@@ -1908,6 +2021,9 @@ export interface StorageBackend {
 
   /** The calls of named functions the repository keeps, each for its lifetime */
   readonly calls: FunctionCallStore;
+
+  /** Durable per-source FIFO queue and history for manual composite-record loads */
+  readonly loads: RecordLoadStore;
 
   /**
    * The store of a repository's dataflow runs' states: where an orchestrator

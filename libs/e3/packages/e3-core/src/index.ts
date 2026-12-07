@@ -101,7 +101,7 @@ export {
 
 // The roots gc marks from, read through a backend's ref stores: what a
 // `RepoStore` serves its gc root scans from
-export { packageRoots, workspaceRoots, executionRoots, callRoots, runStateRoots } from './gc-roots.js';
+export { packageRoots, workspaceRoots, executionRoots, callRoots, loadRoots, runStateRoots } from './gc-roots.js';
 
 // The history gc keeps: which runs and executions, and the deletion of the rest
 export {
@@ -383,14 +383,22 @@ export {
   loadFeedSlot,
   loadAsOfSlot,
   loadExecutionSlot,
+  loadIdSlot,
+  LOAD_ID_CLOCK_SKEW_MS,
   encodeFeedSlot,
   decodeFeedSlot,
   pendingSourcesOf,
   pendingWithout,
   SMALL_DELIVERY_MAX_ROWS,
   SMALL_DELIVERY_MAX_BYTES,
+  DEFAULT_RECORD_LOAD_KEEP,
+  resolveManualSourceDeliveryType,
+  recordLoadSubmit,
+  recordLoadToSummary,
+  recordLoadOutcomeToState,
   type RecordLoadOptions,
   type RecordLoadOutcome,
+  type RecordLoadSubmitOptions,
 } from './record-load.js';
 
 // Composite records repository upgrade gate
@@ -416,6 +424,7 @@ export {
   datasetAdoptKnown,
   datasetSetStored,
   deliveryAdoptStored,
+  deliveryAdoptKnown,
   adoptProgressToIntakeFile,
   type DatasetAdoptObjectOptions,
   type DatasetAdoptProgress,
@@ -743,6 +752,7 @@ export {
   DataflowSupersededError,
   // Generic
   PermissionDeniedError,
+  RecordLoadExistsError,
   // Helpers
   isNotFoundError,
   isPermissionError,

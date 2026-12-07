@@ -164,6 +164,7 @@ describe('path-initialised inputs', () => {
       repos: storage.repos,
       datasets: storage.datasets,
       calls: storage.calls,
+      loads: storage.loads,
       runStates: (repo) => storage.runStates(repo),
       validateRepository: (repo) => storage.validateRepository(repo),
     };
@@ -1206,6 +1207,7 @@ describe('path-initialised inputs', () => {
         repos: storage.repos,
         datasets: storage.datasets,
         calls: storage.calls,
+      loads: storage.loads,
         runStates: (repo) => storage.runStates(repo),
         validateRepository: (repo) => storage.validateRepository(repo),
       };
@@ -1438,6 +1440,7 @@ describe('path-initialised inputs', () => {
           repos: inner.repos,
           datasets: inner.datasets,
           calls: inner.calls,
+          loads: inner.loads,
           runStates: (repo) => inner.runStates(repo),
           validateRepository: (repo) => inner.validateRepository(repo),
         },

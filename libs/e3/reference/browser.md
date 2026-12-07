@@ -60,12 +60,13 @@ package is served beside the standard ones:
 | `name` | `'e3'` | the storage's name: e3 workers of one name share their repositories, in one tab or several |
 | `identify` | none | each request's caller, `{ sub, email?, roles }`, from the request; a request to a repository whose caller it does not identify is answered 401. None: the page's one caller may do everything |
 | `access` | `oneShotAccessByRoles()` with `identify`, else `any` | the grant a caller holds for a one-shot, a split call, or a function call naming its own runner |
+| `loadAccess` | `loadAccessByRoles()` with `identify`, else `allowEveryLoad` | who may read, submit, or cancel manual composite-record loads |
 | `wholeIntakeLimit` | 256 MiB | the largest delivery one intake unit takes in whole |
 
 What works is the API, as the local server answers it: every API suite of
 e3-api-tests passes against it in Chromium, as an admin and, in its reader
 cases, as a reader. Paged reads and key search, function calls, one-shot and
-split calls, record mutations, deploys that migrate records or build indexes,
+split calls, record mutations, composite record fed and manual FIFO loads, deploys that migrate records or build indexes,
 uploads, package import and export, gc, and dataflow runs — tasks in parallel
 up to the pool's width (the cores), split tasks in pieces, re-run reactively.
 A repository outlives a reload, and two tabs share an origin's repositories as

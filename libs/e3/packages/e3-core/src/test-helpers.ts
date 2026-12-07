@@ -226,6 +226,7 @@ export function withLogStore(storage: StorageBackend, logs: LogStore): StorageBa
     repos: storage.repos,
     datasets: storage.datasets,
     calls: storage.calls,
+    loads: storage.loads,
     runStates: (repo) => storage.runStates(repo),
     validateRepository: (repo) => storage.validateRepository(repo),
   };

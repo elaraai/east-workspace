@@ -111,6 +111,7 @@ Task → What do you need?
     │   ├─ A mutation as a draft, not committed → .draft.<name>(args…) · a pending Save's: Record.toDraft(record, { keyed? })
     │   ├─ Recompute what reads it  → .start()  (a mutation commits but does not run the dataflow)
     │   ├─ Its commit history       → .history()
+    │   ├─ Composite records        → Record.bind(composite) carries .binding.sources (`{ name, external }`); builders lock external-source rows automatically (fail-closed if `locked` throws) and wrap newly inserted keys under the solution source; Search Records filters Variant keys by case tag or inner key
     │   └─ A builder's Save door    → Record.bind(record) on a record declaring mutation.patch()
     │
     ├─ Call a named package function (e3.function) from the UI — Func.bind(fn)
@@ -644,6 +645,11 @@ in; dates print in UTC.
 - **A record's mutation from a button**: `Record.bind(r, ["increment"])`, the
   button applying `r.mutate.increment(1n)` with `loading={r.mutate.pending()}`:
   `e3-ui:record.examples.tsx:recordBindMutate`.
+- **Composite records in builders**: bind `e3.recordComposite` with
+  `Record.bind(r)` just like a plain record — external sources (`source.load` /
+  `source.loadDiff`) render read-only with a lock reason, solution sources
+  (`source.mutations`) remain editable and receive new rows, and staged drafts
+  / optimisers refuse any patch targeting an external source key.
 - **Disable controls on stale data**: `disabled={t.status().hasTag('stale')}`.
 - **A threshold on a Record's meter** is its tone over the row — warning at or
   past 90, danger past 100: `tone: (m) => m.used.greater(100.0).ifElse((_$) =>

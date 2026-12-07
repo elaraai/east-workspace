@@ -16,6 +16,7 @@ import { writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { ArrayType, IntegerType, StringType, StructType, encodeBeast2PagedFor, some, variant } from '@elaraai/east';
 import e3 from '@elaraai/e3';
+import { OBJECT_UPLOAD_META_TYPE, OBJECT_UPLOAD_ROWS_TYPE, objectUploadStoreTests } from '../contract/object-upload-store.js';
 import { computeHash } from '../objects.js';
 import { packageImport } from '../package-files.js';
 import { workspaceCreate } from '../workspaces.js';
@@ -93,3 +94,58 @@ describe('an upload commit', () => {
     });
   }
 });
+
+for (const commitAs of ['file', 'object'] as const) {
+  describe(`InMemoryObjectUploadStore (commitAs=${commitAs})`, () => {
+    objectUploadStoreTests(async (t) => {
+      const repo = createTestRepo();
+      const tempDir = createTempDir();
+      t.after(() => {
+        removeTestRepo(repo);
+        removeTempDir(tempDir);
+      });
+      const storage = new LocalStorage(dirname(repo));
+      const RowType = StructType({ name: StringType });
+      const orders = e3.recordComposite('orders', RowType, {
+        sources: (source) => ({
+          erp: source.loadDiff(IntegerType, OBJECT_UPLOAD_ROWS_TYPE, ($, rows, emit) => {
+            $.for(rows, ($, row) => {
+              $(emit(row.id, { name: row.name }));
+            });
+          }),
+          meta: source.loadDiff(StringType, OBJECT_UPLOAD_META_TYPE, ($, doc, emit) => {
+            $(emit('meta', { name: doc.note }));
+          }),
+        }),
+      });
+      const zip = join(tempDir, 'orders-1.0.0.zip');
+      await e3.export(e3.package('orders-pkg', '1.0.0', orders), zip);
+      await packageImport(storage, repo, zip);
+      await workspaceCreate(storage, repo, 'main');
+      await workspaceDeploy(storage, repo, 'main', 'orders-pkg', '1.0.0');
+      const transfer = new InMemoryTransferBackend({
+        storage,
+        getRepoPath: () => repo,
+        getRunner: (repoPath) => new LocalTaskRunner(repoPath),
+        commitAs,
+      });
+      return {
+        storage,
+        repo,
+        repoName: 'r',
+        workspace: 'main',
+        store: transfer.objectUpload,
+        async writeParts(id, _record, parts) {
+          const total = parts.reduce((acc, p) => acc + p.byteLength, 0);
+          const merged = new Uint8Array(total);
+          let off = 0;
+          for (const part of parts) {
+            merged.set(part, off);
+            off += part.byteLength;
+          }
+          writeFileSync(transferStagingPath(repo, id), merged);
+        },
+      };
+    });
+  });
+}

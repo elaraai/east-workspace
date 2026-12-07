@@ -18,3 +18,4 @@ export { LocalLogStore } from './LocalLogStore.js';
 export { LocalRepoStore } from './LocalRepoStore.js';
 export { LocalDatasetRefStore } from './LocalDatasetRefStore.js';
 export { LocalFunctionCallStore } from './LocalFunctionCallStore.js';
+export { LocalRecordLoadStore } from './LocalRecordLoadStore.js';
