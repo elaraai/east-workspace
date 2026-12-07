@@ -681,9 +681,23 @@ cdef extern from "east/serialization.h":
 
     # CSV serialization
     char *east_csv_encode(EastValue *array, EastType *type, EastValue *config)
+    char *east_csv_encode_len_with_error(EastValue *array, EastType *type, EastValue *config,
+                                         size_t *len_out, char **error_out)
     EastValue *east_csv_decode(const char *csv, EastType *type, EastValue *config)
     EastValue *east_csv_decode_with_error(const char *csv, EastType *type,
                                            EastValue *config, char **error_out)
+    EastValue *east_csv_decode_len_with_error(const char *csv, size_t len, EastType *type,
+                                               EastValue *config, char **error_out)
+
+    # Streaming CSV reader. Borrows `data` until east_csv_reader_free.
+    ctypedef struct EastCsvReader:
+        pass
+    EastCsvReader *east_csv_reader_open(const char *data, size_t len, EastType *row_type,
+                                        EastValue *config, char **error_out)
+    cbool east_csv_reader_more(EastCsvReader *r)
+    EastValue *east_csv_reader_next(EastCsvReader *r, char **error_out)
+    EastType *east_csv_reader_row_type(const EastCsvReader *r)
+    void east_csv_reader_free(EastCsvReader *r)
 
     # East text format. A string's NUL is written as itself, so text that may
     # hold one is read and written at its length, through the _len forms.

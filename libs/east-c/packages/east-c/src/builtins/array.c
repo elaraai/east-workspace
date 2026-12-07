@@ -1500,12 +1500,31 @@ static EastValue *array_encode_csv_impl2(EastValue **args, size_t n)
 
     /* args[0] = array, args[1] = config (optional) */
     EastValue *config = (n > 1) ? args[1] : NULL;
-    char *csv_str = east_csv_encode(args[0], arr_type, config);
+    size_t csv_len = 0;
+    char *error_msg = NULL;
+    char *csv_str = east_csv_encode_len_with_error(args[0], arr_type, config, &csv_len, &error_msg);
     east_type_release(arr_type);
 
-    if (!csv_str) return east_blob(NULL, 0);
+    if (!csv_str) {
+        if (error_msg) {
+            size_t cap = strlen("Failed to encode CSV data: ") + strlen(error_msg) + 1;
+            char *msg = malloc(cap);
+            if (msg) {
+                snprintf(msg, cap, "Failed to encode CSV data: %s", error_msg);
+                east_builtin_error(msg);
+                free(msg);
+            } else {
+                east_builtin_error(error_msg);
+            }
+            free(error_msg);
+        } else {
+            east_builtin_error("Failed to encode CSV data");
+        }
+        return NULL;
+    }
+    free(error_msg);
 
-    EastValue *result = east_blob((const uint8_t *)csv_str, strlen(csv_str));
+    EastValue *result = east_blob((const uint8_t *)csv_str, csv_len);
     free(csv_str);
     return result;
 }

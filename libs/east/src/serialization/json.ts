@@ -282,7 +282,10 @@ function daysFromCivil(year: number, month: number, day: number): number {
  * next day. Whether the written day exists is judged on the written date: an
  * offset cannot make 30 February real.
  */
-export function jsonParseDateTime(text: string): number | "shape" | "field" | "calendar" | "range" {
+export function jsonParseDateTime(
+  text: string,
+  allowMissingOffset: boolean = false,
+): number | "shape" | "field" | "calendar" | "range" {
   // YYYY-MM-DD, then T or t, then HH:MM:SS.
   const year = asciiDigits(text, 0, 4);
   const month = asciiDigits(text, 5, 2);
@@ -311,7 +314,8 @@ export function jsonParseDateTime(text: string): number | "shape" | "field" | "c
     for (let i = digits; i < 3; i++) millis *= 10;
   }
 
-  // Z, z, or ±HH:MM — and nothing after it.
+  // Z, z, or ±HH:MM — and nothing after it (or end of string when
+  // allowMissingOffset is set for CSV, which encodes UTC without a suffix).
   let sign = 0;
   let offsetHours = 0;
   let offsetMinutes = 0;
@@ -324,6 +328,8 @@ export function jsonParseDateTime(text: string): number | "shape" | "field" | "c
     offsetMinutes = asciiDigits(text, at + 4, 2);
     if (offsetHours < 0 || text[at + 3] !== ":" || offsetMinutes < 0) return "shape";
     at += 6;
+  } else if (allowMissingOffset && at === text.length) {
+    // Timezone-less ISO 8601 defaults to UTC (+00:00).
   } else {
     return "shape";
   }

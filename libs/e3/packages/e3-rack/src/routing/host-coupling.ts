@@ -15,8 +15,8 @@ export const HOST_COUPLED_PREFIXES = [
   'ftp_', 'sftp_', // Remote files.
 ] as const;
 
-// These are exact names: json_open_text reads an argument, not a host file.
-const HOST_COUPLED_NAMES = new Set(['json_open', 'json_value', 'path_resolve']);
+// These are exact names: json_open_text and csv_open_text read an argument, not a host file.
+const HOST_COUPLED_NAMES = new Set(['json_open', 'json_value', 'csv_open', 'path_resolve']);
 
 /**
  * Collects every called platform name, including nested functions/dead branches.
