@@ -618,12 +618,16 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
                     // As a height drag: a least height floors it, else its content's
                     // height, where it returns to auto; never past the most.
                     const asked = change.value.type === "some" ? Number(change.value.value) : null;
-                    const frame = tileEls.current.get(tile.key)?.firstElementChild;
-                    const natural = frame instanceof HTMLElement && frame.offsetHeight > 0 ? contentHeight(frame) : undefined;
-                    const kept = asked === null ? null
-                        : tile.minHeight !== undefined ? Math.max(tile.minHeight, Math.min(MAX_HEIGHT, asked))
-                            : natural !== undefined && asked <= natural ? null
-                                : Math.min(MAX_HEIGHT, asked);
+                    let kept: number | null;
+                    if (asked === null) {
+                        kept = null;
+                    } else if (tile.minHeight !== undefined) {
+                        kept = Math.max(tile.minHeight, Math.min(MAX_HEIGHT, asked));
+                    } else {
+                        const frame = tileEls.current.get(tile.key)?.firstElementChild;
+                        const natural = frame instanceof HTMLElement && frame.offsetHeight > 0 ? contentHeight(frame) : undefined;
+                        kept = natural !== undefined && asked <= natural ? null : Math.min(MAX_HEIGHT, asked);
+                    }
                     height(tile.key, kept);
                     break;
                 }

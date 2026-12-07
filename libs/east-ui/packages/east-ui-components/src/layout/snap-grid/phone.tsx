@@ -36,7 +36,7 @@ import { useSlotStyles } from "../../theme/slot-styles.js";
 import { FrameBottomPanel } from "../builder-frame/bottom-panel.js";
 import { useTopViewEscape } from "../builder-frame/view-escape.js";
 import type { SnapGridWords } from "./messages.js";
-import { LEAST_HEIGHT, frameHeight } from "./natural.js";
+import { AUTO_HEIGHT, LEAST_HEIGHT, frameHeight } from "./natural.js";
 import { ALWAYS_STACKED, useTileGrows } from "./tile-grows.js";
 import {
     SNAP_GRID_COLUMNS, MIN_SPAN, heldSpan, layoutRows, placeSlots, roomsOf, startColumn,
@@ -110,7 +110,9 @@ function PhoneFrame({ styles, fixed, stretched, children }: { styles: ReturnType
     const { ref, height } = useTileGrows<HTMLDivElement>(fixed, ALWAYS_STACKED);
     const held = frameHeight(height, stretched);
     return (
-        <Box ref={ref} css={styles.frame} data-snap-grid-phone-frame="" data-frame="" style={held.style} {...(held.least ? { [LEAST_HEIGHT]: "" } : {})}>
+        <Box ref={ref} css={styles.frame} data-snap-grid-phone-frame="" data-frame="" style={held.style}
+            {...(height === undefined ? { [AUTO_HEIGHT]: "" } : {})}
+            {...(held.least ? { [LEAST_HEIGHT]: "" } : {})}>
             {children}
         </Box>
     );
