@@ -4899,7 +4899,7 @@ function sectionSpec(cfg: PlanSectionSeriesConfig<PlanAxisKindLiteral>, members:
         collapsed: cfg.collapsed ?? false,
         ...(cfg.status !== undefined ? { status: some(resolveTag(cfg.status, StatusValueType)) } : {}),
     });
-    const derives = cfg.summaryAggregate !== undefined;
+    const derives = cfg.summaryAggregate !== undefined && childDerives(memberSpecs);
     const memberGroups = memberSpecs.map((m) => walkGroup([m]));
     const foldDefault = East.value(cfg.collapsed ?? false, BooleanType);
     const emitters = new ByType<EmitFn>();

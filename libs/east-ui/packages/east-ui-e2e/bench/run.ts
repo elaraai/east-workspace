@@ -8,10 +8,10 @@
  * over `e3-api-server` + `bench/gateway.ts`.
  *
  * Measures user-perceived loading UX (time to first row, strips settled, blank
- * flashes, scroll-anchor drift, stuck loading indicators), main-thread health
- * (long tasks, TBT, p95 scroll frame time, CDP GC heap delta), and network
- * efficiency (total requests, bytes down, waterfall waves, duplicates, bursts,
- * post-settle quiet-window chatter).
+ * flashes, stuck loading indicators), main-thread health (long tasks, TBT, p95
+ * scroll frame time, CDP GC heap delta), and network efficiency (total
+ * requests, bytes down, waterfall waves, duplicates, bursts, post-settle
+ * quiet-window chatter).
  *
  * Usage:
  *   tsx bench/run.ts --page=http://127.0.0.1:4300/#nested-600000 --gateway=http://127.0.0.1:3301 --trials=3 --out=scorecard.json [--shotsDir=shots]
@@ -34,7 +34,6 @@ export interface JourneyMetrics {
     readonly tStripsMsMedian: number;
     readonly blankFlashesMax: number;
     readonly stuckLoadingMax: number;
-    readonly scrollDriftPxMax: number;
     readonly longTaskCountMedian: number;
     readonly totalBlockingTimeMsMedian: number;
     readonly p95FrameMsMedian: number;
@@ -64,13 +63,51 @@ interface TrialSample {
     tStripsMs: number;
     blankFlashes: number;
     stuckLoading: number;
-    scrollDriftPx: number;
     longTaskCount: number;
     totalBlockingTimeMs: number;
     p95FrameMs: number;
     heapDeltaMB: number;
     net: GatewaySnapshot;
     quietReqs: number;
+}
+
+interface BenchCdpSession {
+    send(method: string): Promise<{ usedSize?: number }>;
+}
+
+interface BenchPage {
+    addInitScript(script: string): Promise<void>;
+    goto(url: string, opts: { waitUntil: "domcontentloaded" }): Promise<void>;
+    waitForSelector(selector: string, opts: { timeout: number }): Promise<void>;
+    waitForTimeout(ms: number): Promise<void>;
+    evaluate<T>(fn: () => T): Promise<T>;
+    evaluate<T, A>(fn: (arg: A) => T, arg: A): Promise<T>;
+    screenshot(opts: { path: string }): Promise<void>;
+    readonly mouse: {
+        move(x: number, y: number): Promise<void>;
+        wheel(dx: number, dy: number): Promise<void>;
+    };
+}
+
+interface BenchContext {
+    newPage(): Promise<BenchPage>;
+    newCDPSession(page: BenchPage): Promise<BenchCdpSession>;
+    close(): Promise<void>;
+}
+
+interface BenchBrowser {
+    newContext(opts: { viewport: { width: number; height: number } }): Promise<BenchContext>;
+    close(): Promise<void>;
+}
+
+interface BenchWindowTelemetry {
+    longTasks: { start: number; duration: number }[];
+    frames: number[];
+    blankFlashes: number;
+    everHadRows: boolean;
+    lastRowCount: number;
+    lastFrameAt: number;
+    reset(): void;
 }
 
 function argOf(name: string, fallback: string): string {
@@ -92,13 +129,16 @@ async function gwPost<T>(gatewayUrl: string, path: string, body?: unknown): Prom
         headers: { "content-type": "application/json" },
         body: body === undefined ? undefined : JSON.stringify(body),
     });
+    if (!res.ok) {
+        throw new Error(`Gateway POST ${path} failed with HTTP ${res.status}: ${await res.text()}`);
+    }
     return res.json() as Promise<T>;
 }
 
 /** Resolve Playwright from the workspace (`e3-ui-components` owns the devDependency). */
-async function loadPlaywright(): Promise<{ chromium: { launch: (opts: { headless: boolean }) => Promise<unknown> } }> {
+async function loadPlaywright(): Promise<{ chromium: { launch: (opts: { headless: boolean }) => Promise<BenchBrowser> } }> {
     const req = createRequire(new URL("../../e3-ui-components/package.json", import.meta.url));
-    return req("playwright") as { chromium: { launch: (opts: { headless: boolean }) => Promise<unknown> } };
+    return req("playwright") as { chromium: { launch: (opts: { headless: boolean }) => Promise<BenchBrowser> } };
 }
 
 /** Browser-side telemetry injected before page scripts run. */
@@ -111,14 +151,10 @@ const TELEMETRY_INIT = `
         everHadRows: false,
         lastRowCount: 0,
         lastFrameAt: 0,
-        scrollDriftPx: 0,
-        expectedScrollY: null,
         reset() {
             this.longTasks = [];
             this.frames = [];
             this.blankFlashes = 0;
-            this.scrollDriftPx = 0;
-            this.expectedScrollY = null;
         }
     };
     try {
@@ -137,23 +173,42 @@ const TELEMETRY_INIT = `
         if (rows > 0) b.everHadRows = true;
         if (b.everHadRows && b.lastRowCount >= 4 && rows === 0) b.blankFlashes += 1;
         b.lastRowCount = rows;
-        if (b.expectedScrollY !== null) {
-            const drift = Math.abs(window.scrollY - b.expectedScrollY);
-            if (drift > b.scrollDriftPx) b.scrollDriftPx = drift;
-        }
         requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
 })();
 `;
 
-async function waitIdle(page: { evaluate: <T>(fn: () => T) => Promise<T>; waitForTimeout: (ms: number) => Promise<void> }, timeoutMs = 30_000): Promise<void> {
+/** Wait for at least one frame and two consecutive idle polls with zero `[aria-busy="true"]` / `[data-plan-unread]` nodes. */
+async function waitIdle(page: BenchPage, timeoutMs = 30_000): Promise<void> {
+    await page.waitForTimeout(40);
     const deadline = Date.now() + timeoutMs;
+    let cleanStreak = 0;
     while (Date.now() < deadline) {
         const busy = await page.evaluate(() => document.querySelectorAll('[aria-busy="true"], [data-plan-unread]').length);
-        if (busy === 0) return;
+        if (busy === 0) {
+            cleanStreak += 1;
+            if (cleanStreak >= 2) return;
+        } else {
+            cleanStreak = 0;
+        }
         await page.waitForTimeout(50);
     }
+    throw new Error(`waitIdle timed out after ${timeoutMs}ms with loading indicators still active`);
+}
+
+/** Scroll the Plan's actual overflow-y ancestor container (falling back to document.scrollingElement) to fraction `frac`. */
+async function scrollPlanToFraction(page: BenchPage, frac: number): Promise<void> {
+    await page.evaluate((f: number) => {
+        let p: HTMLElement | null = document.querySelector<HTMLElement>("[data-plan-group]");
+        while (p !== null && p !== document.body) {
+            const oy = getComputedStyle(p).overflowY;
+            if ((oy === "auto" || oy === "scroll" || oy === "overlay") && p.scrollHeight > p.clientHeight) break;
+            p = p.parentElement;
+        }
+        const scroller = p !== null && p.scrollHeight > p.clientHeight ? p : document.scrollingElement as HTMLElement;
+        scroller.scrollTop = Math.round((scroller.scrollHeight - scroller.clientHeight) * f);
+    }, frac);
 }
 
 async function run(): Promise<void> {
@@ -169,8 +224,7 @@ async function run(): Promise<void> {
     if (shotsDir.length > 0) mkdirSync(shotsDir, { recursive: true });
 
     const { chromium } = await loadPlaywright();
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const browser = await chromium.launch({ headless: true }) as any;
+    const browser = await chromium.launch({ headless: true });
 
     const aggregate = (journey: string, samples: readonly TrialSample[]): JourneyMetrics => ({
         journey,
@@ -181,7 +235,6 @@ async function run(): Promise<void> {
         tStripsMsMedian: percentile(samples.map((s) => s.tStripsMs), 0.5),
         blankFlashesMax: Math.max(0, ...samples.map((s) => s.blankFlashes)),
         stuckLoadingMax: Math.max(0, ...samples.map((s) => s.stuckLoading)),
-        scrollDriftPxMax: Math.max(0, ...samples.map((s) => s.scrollDriftPx)),
         longTaskCountMedian: percentile(samples.map((s) => s.longTaskCount), 0.5),
         totalBlockingTimeMsMedian: percentile(samples.map((s) => s.totalBlockingTimeMs), 0.5),
         p95FrameMsMedian: percentile(samples.map((s) => s.p95FrameMs), 0.5),
@@ -195,65 +248,81 @@ async function run(): Promise<void> {
         quietWindowRequestsMax: Math.max(0, ...samples.map((s) => s.quietReqs)),
     });
 
+    interface TrialHelpers {
+        /** Reset timing, heap baseline, gateway counters, and browser telemetry after initial page warm-up. */
+        readonly startMeasure: () => Promise<void>;
+    }
+
     const runTrial = async (
         journey: string,
         trialIdx: number,
-        fn: (page: unknown, cdp: unknown) => Promise<{ tFirstRowMs: number; tStripsMs: number }>,
+        fn: (page: BenchPage, helpers: TrialHelpers) => Promise<{ tFirstRowMs: number; tStripsMs: number }>,
         gwCfg: { latencyMs: number; jitterMs: number; outOfOrderMs: number },
     ): Promise<TrialSample> => {
         await gwPost(gatewayUrl, "/__bench/config", { ...gwCfg, seed: 42 + trialIdx });
         await gwPost(gatewayUrl, "/__bench/reset");
         const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-        const page = await context.newPage();
-        const cdp = await context.newCDPSession(page);
-        await page.addInitScript(TELEMETRY_INIT);
+        try {
+            const page = await context.newPage();
+            const cdp = await context.newCDPSession(page);
+            await page.addInitScript(TELEMETRY_INIT);
 
-        await cdp.send("HeapProfiler.collectGarbage");
-        const heapBefore = (await cdp.send("Runtime.getHeapUsage")).usedSize as number;
-        const t0 = performance.now();
-        const marks = await fn(page, cdp);
-        const durationMs = performance.now() - t0;
+            await cdp.send("HeapProfiler.collectGarbage");
+            let heapBefore = (await cdp.send("Runtime.getHeapUsage")).usedSize ?? 0;
+            let t0 = performance.now();
 
-        const net = await gwPost<GatewaySnapshot>(gatewayUrl, "/__bench/snapshot");
-        // Quiet-window check (1,500 ms after settle: zero background refetch chatter)
-        await gwPost(gatewayUrl, "/__bench/reset");
-        await page.waitForTimeout(1_500);
-        const quiet = await gwPost<GatewaySnapshot>(gatewayUrl, "/__bench/snapshot");
-
-        const stuckLoading = await page.evaluate(() => document.querySelectorAll('[aria-busy="true"]').length) as number;
-        const stats = await page.evaluate(() => {
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            const b = (window as any).__planBench;
-            const tbt = b.longTasks.reduce((s: number, e: { duration: number }) => s + Math.max(0, e.duration - 50), 0);
-            return {
-                longTaskCount: b.longTasks.length as number,
-                totalBlockingTimeMs: tbt as number,
-                frames: b.frames as number[],
-                blankFlashes: b.blankFlashes as number,
-                scrollDriftPx: b.scrollDriftPx as number,
+            const helpers: TrialHelpers = {
+                async startMeasure() {
+                    await gwPost(gatewayUrl, "/__bench/reset");
+                    await page.evaluate(() => { (window as unknown as { __planBench: BenchWindowTelemetry }).__planBench.reset(); });
+                    await cdp.send("HeapProfiler.collectGarbage");
+                    heapBefore = (await cdp.send("Runtime.getHeapUsage")).usedSize ?? 0;
+                    t0 = performance.now();
+                },
             };
-        });
-        await cdp.send("HeapProfiler.collectGarbage");
-        const heapAfter = (await cdp.send("Runtime.getHeapUsage")).usedSize as number;
 
-        if (shotsDir.length > 0 && trialIdx === 0) {
-            await page.screenshot({ path: join(shotsDir, `${journey}.png`) });
+            const marks = await fn(page, helpers);
+            const durationMs = performance.now() - t0;
+
+            const net = await gwPost<GatewaySnapshot>(gatewayUrl, "/__bench/snapshot");
+            // Quiet-window check (1,500 ms after settle: zero background refetch chatter)
+            await gwPost(gatewayUrl, "/__bench/reset");
+            await page.waitForTimeout(1_500);
+            const quiet = await gwPost<GatewaySnapshot>(gatewayUrl, "/__bench/snapshot");
+
+            const stuckLoading = await page.evaluate(() => document.querySelectorAll('[aria-busy="true"]').length);
+            const stats = await page.evaluate(() => {
+                const b = (window as unknown as { __planBench: BenchWindowTelemetry }).__planBench;
+                const tbt = b.longTasks.reduce((s, e) => s + Math.max(0, e.duration - 50), 0);
+                return {
+                    longTaskCount: b.longTasks.length,
+                    totalBlockingTimeMs: tbt,
+                    frames: b.frames,
+                    blankFlashes: b.blankFlashes,
+                };
+            });
+            await cdp.send("HeapProfiler.collectGarbage");
+            const heapAfter = (await cdp.send("Runtime.getHeapUsage")).usedSize ?? 0;
+
+            if (shotsDir.length > 0 && trialIdx === 0) {
+                await page.screenshot({ path: join(shotsDir, `${journey}.png`) });
+            }
+            return {
+                durationMs,
+                tFirstRowMs: marks.tFirstRowMs,
+                tStripsMs: marks.tStripsMs,
+                blankFlashes: stats.blankFlashes,
+                stuckLoading,
+                longTaskCount: stats.longTaskCount,
+                totalBlockingTimeMs: stats.totalBlockingTimeMs,
+                p95FrameMs: percentile(stats.frames, 0.95),
+                heapDeltaMB: Number(((heapAfter - heapBefore) / (1024 * 1024)).toFixed(2)),
+                net,
+                quietReqs: quiet.totalRequests,
+            };
+        } finally {
+            await context.close();
         }
-        await context.close();
-        return {
-            durationMs,
-            tFirstRowMs: marks.tFirstRowMs,
-            tStripsMs: marks.tStripsMs,
-            blankFlashes: stats.blankFlashes,
-            stuckLoading,
-            scrollDriftPx: stats.scrollDriftPx,
-            longTaskCount: stats.longTaskCount,
-            totalBlockingTimeMs: stats.totalBlockingTimeMs,
-            p95FrameMs: percentile(stats.frames, 0.95),
-            heapDeltaMB: Number(((heapAfter - heapBefore) / (1024 * 1024)).toFixed(2)),
-            net,
-            quietReqs: quiet.totalRequests,
-        };
     };
 
     const journeys: JourneyMetrics[] = [];
@@ -263,8 +332,7 @@ async function run(): Promise<void> {
         name: string,
         count: number,
         gwCfg: { latencyMs: number; jitterMs: number; outOfOrderMs: number },
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        fn: (page: any) => Promise<{ tFirstRowMs: number; tStripsMs: number }>,
+        fn: (page: BenchPage, helpers: TrialHelpers) => Promise<{ tFirstRowMs: number; tStripsMs: number }>,
     ): Promise<void> => {
         if (!enabledJourneys.has(name)) return;
         const samples: TrialSample[] = [];
@@ -274,156 +342,135 @@ async function run(): Promise<void> {
         journeys.push(aggregate(name, samples));
     };
 
-    // 1. Cold load
-    await runJourney("cold_load", trials, standardGw, async (page) => {
-        const t0 = performance.now();
-        await page.goto(pageUrl, { waitUntil: "domcontentloaded" });
-        await page.waitForSelector("[data-plan-group]", { timeout: 30_000 });
-        const tFirstRowMs = performance.now() - t0;
-        await page.waitForSelector("[data-plan-bucket]", { timeout: 30_000 });
-        const tStripsMs = performance.now() - t0;
-        await waitIdle(page);
-        return { tFirstRowMs, tStripsMs };
-    });
-
-    // 2. Wheel scroll (incremental wheel ticks down & up over the Plan scroll container)
-    await runJourney("wheel_scroll", trials, standardGw, async (page) => {
-        await page.goto(pageUrl, { waitUntil: "domcontentloaded" });
-        await page.waitForSelector("[data-plan-bucket]", { timeout: 30_000 });
-        await waitIdle(page);
-        await gwPost(gatewayUrl, "/__bench/reset");
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        await page.evaluate(() => { (window as any).__planBench.reset(); });
-        await page.mouse.move(720, 450);
-        for (let i = 0; i < 15; i++) { await page.mouse.wheel(0, 180); await page.waitForTimeout(50); }
-        await waitIdle(page);
-        for (let i = 0; i < 15; i++) { await page.mouse.wheel(0, -180); await page.waitForTimeout(50); }
-        await waitIdle(page);
-        return { tFirstRowMs: 0, tStripsMs: 0 };
-    });
-
-    // 3. Fast thumb drag (jump 0% -> 40% -> 85% -> 0% on the actual scroll container)
-    await runJourney("fast_thumb_drag", trials, standardGw, async (page) => {
-        await page.goto(pageUrl, { waitUntil: "domcontentloaded" });
-        await page.waitForSelector("[data-plan-bucket]", { timeout: 30_000 });
-        await waitIdle(page);
-        await gwPost(gatewayUrl, "/__bench/reset");
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        await page.evaluate(() => { (window as any).__planBench.reset(); });
-        for (const frac of [0.4, 0.85, 0.0]) {
-            await page.evaluate((f: number) => {
-                let p: HTMLElement | null = document.querySelector<HTMLElement>("[data-plan-group]");
-                while (p !== null && p !== document.body) {
-                    const oy = getComputedStyle(p).overflowY;
-                    if ((oy === "auto" || oy === "scroll" || oy === "overlay") && p.scrollHeight > p.clientHeight) break;
-                    p = p.parentElement;
-                }
-                const scroller = p !== null && p.scrollHeight > p.clientHeight ? p : document.scrollingElement as HTMLElement;
-                scroller.scrollTop = Math.round((scroller.scrollHeight - scroller.clientHeight) * f);
-            }, frac);
-            await page.waitForTimeout(60);
-        }
-        await waitIdle(page);
-        return { tFirstRowMs: 0, tStripsMs: 0 };
-    });
-
-    // 4. Drill-down open (click the first collapsed group at each of 3 levels, skipping open section headers)
-    await runJourney("drill_down", trials, standardGw, async (page) => {
-        await page.goto(pageUrl, { waitUntil: "domcontentloaded" });
-        await page.waitForSelector("[data-plan-bucket]", { timeout: 30_000 });
-        await waitIdle(page);
-        await gwPost(gatewayUrl, "/__bench/reset");
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        await page.evaluate(() => { (window as any).__planBench.reset(); });
-        for (let depth = 0; depth < 3; depth++) {
-            const clicked = await page.evaluate(() => {
-                const el = document.querySelector<HTMLElement>('[data-plan-group][aria-expanded="false"]');
-                if (el === null) return false;
-                el.click();
-                return true;
-            });
-            if (!clicked) break;
+    try {
+        // 1. Cold load
+        await runJourney("cold_load", trials, standardGw, async (page) => {
+            const t0 = performance.now();
+            await page.goto(pageUrl, { waitUntil: "domcontentloaded" });
+            await page.waitForSelector("[data-plan-group]", { timeout: 30_000 });
+            const tFirstRowMs = performance.now() - t0;
+            await page.waitForSelector("[data-plan-bucket]", { timeout: 30_000 });
+            const tStripsMs = performance.now() - t0;
             await waitIdle(page);
-        }
-        return { tFirstRowMs: 0, tStripsMs: 0 };
-    });
-
-    // 5. Zoom sweep (day -> week -> month -> day)
-    await runJourney("zoom_sweep", trials, standardGw, async (page) => {
-        await page.goto(pageUrl, { waitUntil: "domcontentloaded" });
-        await page.waitForSelector("[data-plan-bucket]", { timeout: 30_000 });
-        await waitIdle(page);
-        await gwPost(gatewayUrl, "/__bench/reset");
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        await page.evaluate(() => { (window as any).__planBench.reset(); });
-        for (const label of ["week", "month", "day"]) {
-            const ok = await page.evaluate((res: string) => {
-                const seg = document.querySelector<HTMLElement>("[data-plan-seg='resolution']");
-                const opt = [...(seg?.querySelectorAll<HTMLElement>("[role='radio']") ?? [])]
-                    .find((el) => (el.textContent ?? "").trim().toLowerCase() === res);
-                if (opt === undefined) return false;
-                opt.click();
-                return true;
-            }, label);
-            if (ok) await waitIdle(page);
-        }
-        return { tFirstRowMs: 0, tStripsMs: 0 };
-    });
-
-    // 6. Expand all (opt-in when toolbar exposes expand-all control)
-    await runJourney("expand_all", Math.min(2, trials), standardGw, async (page) => {
-        await page.goto(pageUrl, { waitUntil: "domcontentloaded" });
-        await page.waitForSelector("[data-plan-bucket]", { timeout: 30_000 });
-        await waitIdle(page);
-        await gwPost(gatewayUrl, "/__bench/reset");
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        await page.evaluate(() => { (window as any).__planBench.reset(); });
-        await page.evaluate(() => {
-            const btn = [...document.querySelectorAll<HTMLElement>("button")]
-                .find((b) => /expand all/i.test(b.getAttribute("aria-label") ?? b.textContent ?? ""));
-            btn?.click();
+            return { tFirstRowMs, tStripsMs };
         });
-        await waitIdle(page);
-        return { tFirstRowMs: 0, tStripsMs: 0 };
-    });
 
-    // 7. Scroll memory soak (3 full scroll sweeps)
-    await runJourney("scroll_memory_soak", 1, standardGw, async (page) => {
-        await page.goto(pageUrl, { waitUntil: "domcontentloaded" });
-        await page.waitForSelector("[data-plan-bucket]", { timeout: 30_000 });
-        await waitIdle(page);
-        await gwPost(gatewayUrl, "/__bench/reset");
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        await page.evaluate(() => { (window as any).__planBench.reset(); });
-        for (let pass = 0; pass < 3; pass++) {
-            for (const frac of [0.25, 0.5, 0.75, 1.0, 0.5, 0.0]) {
-                await page.evaluate((f: number) => {
-                    const scroller = document.querySelector<HTMLElement>("[data-plan-scroll]") ?? document.scrollingElement as HTMLElement;
-                    scroller.scrollTop = Math.round((scroller.scrollHeight - scroller.clientHeight) * f);
-                }, frac);
+        // 2. Wheel scroll (incremental wheel ticks down & up over the Plan scroll container)
+        await runJourney("wheel_scroll", trials, standardGw, async (page, helpers) => {
+            await page.goto(pageUrl, { waitUntil: "domcontentloaded" });
+            await page.waitForSelector("[data-plan-bucket]", { timeout: 30_000 });
+            await waitIdle(page);
+            await helpers.startMeasure();
+            await page.mouse.move(720, 450);
+            for (let i = 0; i < 15; i++) { await page.mouse.wheel(0, 180); await page.waitForTimeout(50); }
+            await waitIdle(page);
+            for (let i = 0; i < 15; i++) { await page.mouse.wheel(0, -180); await page.waitForTimeout(50); }
+            await waitIdle(page);
+            return { tFirstRowMs: 0, tStripsMs: 0 };
+        });
+
+        // 3. Fast thumb drag (jump 0% -> 40% -> 85% -> 0% on the actual scroll container)
+        await runJourney("fast_thumb_drag", trials, standardGw, async (page, helpers) => {
+            await page.goto(pageUrl, { waitUntil: "domcontentloaded" });
+            await page.waitForSelector("[data-plan-bucket]", { timeout: 30_000 });
+            await waitIdle(page);
+            await helpers.startMeasure();
+            for (const frac of [0.4, 0.85, 0.0]) {
+                await scrollPlanToFraction(page, frac);
+                await page.waitForTimeout(60);
+            }
+            await waitIdle(page);
+            return { tFirstRowMs: 0, tStripsMs: 0 };
+        });
+
+        // 4. Drill-down open (click the first collapsed group at each of 3 levels, skipping open section headers)
+        await runJourney("drill_down", trials, standardGw, async (page, helpers) => {
+            await page.goto(pageUrl, { waitUntil: "domcontentloaded" });
+            await page.waitForSelector("[data-plan-bucket]", { timeout: 30_000 });
+            await waitIdle(page);
+            await helpers.startMeasure();
+            for (let depth = 0; depth < 3; depth++) {
+                const clicked = await page.evaluate(() => {
+                    const el = document.querySelector<HTMLElement>('[data-plan-group][aria-expanded="false"]');
+                    if (el === null) return false;
+                    el.click();
+                    return true;
+                });
+                if (!clicked) break;
                 await waitIdle(page);
             }
-        }
-        return { tFirstRowMs: 0, tStripsMs: 0 };
-    });
+            return { tFirstRowMs: 0, tStripsMs: 0 };
+        });
 
-    // 8. Out-of-order chaos (180ms RTT + reverse burst delay)
-    await runJourney("out_of_order_chaos", Math.min(2, trials), { latencyMs: 180, jitterMs: 40, outOfOrderMs: 250 }, async (page) => {
-        const t0 = performance.now();
-        await page.goto(pageUrl, { waitUntil: "domcontentloaded" });
-        await page.waitForSelector("[data-plan-group]", { timeout: 30_000 });
-        const tFirstRowMs = performance.now() - t0;
-        await page.waitForSelector("[data-plan-bucket]", { timeout: 30_000 });
-        const tStripsMs = performance.now() - t0;
-        await waitIdle(page);
-        await page.mouse.wheel(0, 800);
-        await page.waitForTimeout(100);
-        await page.mouse.wheel(0, -800);
-        await waitIdle(page);
-        return { tFirstRowMs, tStripsMs };
-    });
+        // 5. Zoom sweep (day -> week -> month -> day)
+        await runJourney("zoom_sweep", trials, standardGw, async (page, helpers) => {
+            await page.goto(pageUrl, { waitUntil: "domcontentloaded" });
+            await page.waitForSelector("[data-plan-bucket]", { timeout: 30_000 });
+            await waitIdle(page);
+            await helpers.startMeasure();
+            for (const label of ["week", "month", "day"]) {
+                const ok = await page.evaluate((res: string) => {
+                    const seg = document.querySelector<HTMLElement>("[data-plan-seg='resolution']");
+                    const opt = [...(seg?.querySelectorAll<HTMLElement>("[role='radio']") ?? [])]
+                        .find((el) => (el.textContent ?? "").trim().toLowerCase() === res);
+                    if (opt === undefined) return false;
+                    opt.click();
+                    return true;
+                }, label);
+                if (ok) await waitIdle(page);
+            }
+            return { tFirstRowMs: 0, tStripsMs: 0 };
+        });
 
-    await browser.close();
+        // 6. Expand all (opt-in when toolbar exposes expand-all control)
+        await runJourney("expand_all", Math.min(2, trials), standardGw, async (page, helpers) => {
+            await page.goto(pageUrl, { waitUntil: "domcontentloaded" });
+            await page.waitForSelector("[data-plan-bucket]", { timeout: 30_000 });
+            await waitIdle(page);
+            await helpers.startMeasure();
+            await page.evaluate(() => {
+                const btn = [...document.querySelectorAll<HTMLElement>("button")]
+                    .find((b) => /expand all/i.test(b.getAttribute("aria-label") ?? b.textContent ?? ""));
+                btn?.click();
+            });
+            await waitIdle(page);
+            return { tFirstRowMs: 0, tStripsMs: 0 };
+        });
+
+        // 7. Scroll memory soak (3 full scroll sweeps on the actual overflow container)
+        await runJourney("scroll_memory_soak", 1, standardGw, async (page, helpers) => {
+            await page.goto(pageUrl, { waitUntil: "domcontentloaded" });
+            await page.waitForSelector("[data-plan-bucket]", { timeout: 30_000 });
+            await waitIdle(page);
+            await helpers.startMeasure();
+            for (let pass = 0; pass < 3; pass++) {
+                for (const frac of [0.25, 0.5, 0.75, 1.0, 0.5, 0.0]) {
+                    await scrollPlanToFraction(page, frac);
+                    await waitIdle(page);
+                }
+            }
+            return { tFirstRowMs: 0, tStripsMs: 0 };
+        });
+
+        // 8. Out-of-order chaos (180ms RTT + reverse burst delay)
+        await runJourney("out_of_order_chaos", Math.min(2, trials), { latencyMs: 180, jitterMs: 40, outOfOrderMs: 250 }, async (page) => {
+            const t0 = performance.now();
+            await page.goto(pageUrl, { waitUntil: "domcontentloaded" });
+            await page.waitForSelector("[data-plan-group]", { timeout: 30_000 });
+            const tFirstRowMs = performance.now() - t0;
+            await page.waitForSelector("[data-plan-bucket]", { timeout: 30_000 });
+            const tStripsMs = performance.now() - t0;
+            await waitIdle(page);
+            await page.mouse.move(720, 450);
+            await page.mouse.wheel(0, 800);
+            await page.waitForTimeout(100);
+            await page.mouse.wheel(0, -800);
+            await waitIdle(page);
+            return { tFirstRowMs, tStripsMs };
+        });
+    } finally {
+        await browser.close();
+    }
 
     const scorecard: BenchScorecard = {
         timestamp: new Date().toISOString(),

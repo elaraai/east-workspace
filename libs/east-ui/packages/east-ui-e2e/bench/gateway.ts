@@ -119,9 +119,13 @@ export function countUnbatchedBursts(records: readonly GatewayRecord[]): number 
     return bursts;
 }
 
-/** Count pairs of requests to the same route whose numeric `[from, to]` or `[offset, limit]` windows strictly overlap. */
+/**
+ * Count pairs of concurrent (in-flight overlapping) paginated requests to the same route/index/filter whose
+ * `[offset, offset + limit)` windows strictly overlap (catching off-by-one window thrashing without flagging
+ * legitimate later revisits on repeated scroll passes).
+ */
 export function countOverlappingRangeRequests(records: readonly GatewayRecord[]): number {
-    const byRoute = new Map<string, Array<{ a: number; b: number }>>();
+    const byRoute = new Map<string, Array<{ a: number; b: number; startMs: number; endMs: number }>>();
     for (const r of records) {
         const qIdx = r.route.indexOf("?");
         if (qIdx === -1) continue;
@@ -133,10 +137,14 @@ export function countOverlappingRangeRequests(records: readonly GatewayRecord[])
             const a = Number(offset);
             const len = Number(limit);
             if (Number.isFinite(a) && Number.isFinite(len) && len > 0) {
-                const idx = params.get("index") ?? "";
-                const key = `${base}|${idx}|page`;
+                // Keep all non-pagination query params (index, filter/where, etc.) + bodyHash in the scope key.
+                const scopeParams = new URLSearchParams(params);
+                scopeParams.delete("offset");
+                scopeParams.delete("limit");
+                scopeParams.sort();
+                const key = `${base}|${scopeParams.toString()}|${r.bodyHash}`;
                 const list = byRoute.get(key) ?? [];
-                list.push({ a, b: a + len });
+                list.push({ a, b: a + len, startMs: r.startMs, endMs: r.endMs });
                 byRoute.set(key, list);
             }
         }
@@ -147,7 +155,8 @@ export function countOverlappingRangeRequests(records: readonly GatewayRecord[])
             for (let j = i + 1; j < ranges.length; j++) {
                 const x = ranges[i]!;
                 const y = ranges[j]!;
-                if (x.a < y.b && y.a < x.b) overlaps += 1;
+                const inFlightOverlap = x.startMs <= y.endMs && y.startMs <= x.endMs;
+                if (inFlightOverlap && x.a < y.b && y.a < x.b) overlaps += 1;
             }
         }
     }
@@ -161,6 +170,7 @@ function isWorkspacePoll(r: GatewayRecord): boolean {
     return base === "datasets" || base.endsWith("/datasets");
 }
 
+/** Aggregate raw captured gateway records into a {@link GatewaySnapshot} scorecard (excluding CORS preflights and workspace polls). */
 export function summarizeRecords(records: readonly GatewayRecord[]): GatewaySnapshot {
     const byRoute: Record<string, number> = {};
     const seen = new Set<string>();
@@ -237,6 +247,11 @@ if (isMain) {
             "access-control-allow-methods": "GET,POST,PUT,DELETE,OPTIONS",
             "access-control-allow-headers": "*",
         };
+        if (req.url?.startsWith("/__bench/") && req.method === "OPTIONS") {
+            res.writeHead(204, corsHeaders);
+            res.end();
+            return;
+        }
         if (req.url === "/__bench/health") {
             res.writeHead(200, corsHeaders);
             res.end(JSON.stringify({ ok: true }));
@@ -255,14 +270,21 @@ if (isMain) {
             return;
         }
         if (req.url === "/__bench/config" && req.method === "POST") {
-            const body = await readBody(req);
-            const cfg = JSON.parse(body.toString("utf8") || "{}") as Partial<{ latencyMs: number; jitterMs: number; outOfOrderMs: number; seed: number }>;
-            if (cfg.latencyMs !== undefined) latencyMs = cfg.latencyMs;
-            if (cfg.jitterMs !== undefined) jitterMs = cfg.jitterMs;
-            if (cfg.outOfOrderMs !== undefined) outOfOrderMs = cfg.outOfOrderMs;
-            if (cfg.seed !== undefined) rng = mulberry32(cfg.seed);
-            res.writeHead(200, corsHeaders);
-            res.end(JSON.stringify({ latencyMs, jitterMs, outOfOrderMs }));
+            try {
+                const body = await readBody(req);
+                const cfg = JSON.parse(body.toString("utf8") || "{}") as Partial<{ latencyMs: number; jitterMs: number; outOfOrderMs: number; seed: number }>;
+                if (cfg.latencyMs !== undefined) latencyMs = cfg.latencyMs;
+                if (cfg.jitterMs !== undefined) jitterMs = cfg.jitterMs;
+                if (cfg.outOfOrderMs !== undefined) outOfOrderMs = cfg.outOfOrderMs;
+                if (cfg.seed !== undefined) rng = mulberry32(cfg.seed);
+                res.writeHead(200, corsHeaders);
+                res.end(JSON.stringify({ latencyMs, jitterMs, outOfOrderMs }));
+            } catch {
+                if (!res.headersSent) {
+                    res.writeHead(400, corsHeaders);
+                    res.end(JSON.stringify({ message: "Invalid JSON body" }));
+                }
+            }
             return;
         }
 
@@ -277,13 +299,16 @@ if (isMain) {
         }
         const bodyHash = createHash("sha256").update(body).digest("hex").slice(0, 16);
 
-        // Compute deterministic artificial RTT + optional out-of-order delay (earlier burst items delayed more)
-        if (startMs - lastBurstMs > 80) burstSeq = 0;
-        lastBurstMs = startMs;
-        const seqInBurst = burstSeq++;
-        const jitter = jitterMs > 0 ? Math.round((rng() * 2 - 1) * jitterMs) : 0;
-        const reversePenalty = outOfOrderMs > 0 ? Math.max(0, outOfOrderMs - seqInBurst * Math.round(outOfOrderMs / 4)) : 0;
-        const delayMs = Math.max(0, latencyMs + jitter + reversePenalty);
+        // Compute deterministic artificial RTT + optional out-of-order delay (skipping CORS OPTIONS preflights)
+        let delayMs = 0;
+        if (req.method !== "OPTIONS") {
+            if (startMs - lastBurstMs > 80) burstSeq = 0;
+            lastBurstMs = startMs;
+            const seqInBurst = burstSeq++;
+            const jitter = jitterMs > 0 ? Math.round((rng() * 2 - 1) * jitterMs) : 0;
+            const reversePenalty = outOfOrderMs > 0 ? Math.max(0, outOfOrderMs - seqInBurst * Math.round(outOfOrderMs / 4)) : 0;
+            delayMs = Math.max(0, latencyMs + jitter + reversePenalty);
+        }
 
         let done = false;
         let up: http.ClientRequest | undefined;
@@ -304,8 +329,12 @@ if (isMain) {
         const timeoutTimer = setTimeout(() => {
             if (done) return;
             up?.destroy();
-            res.writeHead(504, corsHeaders);
-            res.end(JSON.stringify({ message: "Gateway timeout" }));
+            if (!res.headersSent) {
+                res.writeHead(504, corsHeaders);
+                res.end(JSON.stringify({ message: "Gateway timeout" }));
+            } else {
+                res.destroy();
+            }
             finish("504", 0, false);
         }, limitMs);
 
@@ -334,8 +363,12 @@ if (isMain) {
             );
             up.on("error", () => {
                 if (done) return;
-                res.writeHead(502, corsHeaders);
-                res.end(JSON.stringify({ message: "Upstream unreachable" }));
+                if (!res.headersSent) {
+                    res.writeHead(502, corsHeaders);
+                    res.end(JSON.stringify({ message: "Upstream unreachable" }));
+                } else {
+                    res.destroy();
+                }
                 finish("502", 0, false);
             });
             up.end(body);

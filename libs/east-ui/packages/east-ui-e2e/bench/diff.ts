@@ -46,6 +46,15 @@ const checkRatio = (journey: string, label: string, b: number, c: number, maxRat
     }
 };
 
+const candByName = new Map<string, JourneyMetrics>(cand.journeys.map((j) => [j.journey, j]));
+for (const b of base.journeys) {
+    if (!candByName.has(b.journey)) {
+        failures.push(`${b.journey}: missing from candidate scorecard`);
+    }
+}
+
+const LOAD_JOURNEYS = new Set(["cold_load", "out_of_order_chaos"]);
+
 for (const c of cand.journeys) {
     const b = baseByName.get(c.journey);
     // Hard zero-tolerance UX invariants on candidate
@@ -62,8 +71,10 @@ for (const c of cand.journeys) {
         failures.push(`${c.journey}: overlappingRangeRequestsMax regressed ${b.overlappingRangeRequestsMax} -> ${c.overlappingRangeRequestsMax}`);
     }
 
-    checkRatio(c.journey, "tFirstRowMs (med)", b.tFirstRowMsMedian, c.tFirstRowMsMedian, 1.25, 40);
-    checkRatio(c.journey, "tStripsMs (med)", b.tStripsMsMedian, c.tStripsMsMedian, 1.25, 60);
+    if (LOAD_JOURNEYS.has(c.journey)) {
+        checkRatio(c.journey, "tFirstRowMs (med)", b.tFirstRowMsMedian, c.tFirstRowMsMedian, 1.25, 40);
+        checkRatio(c.journey, "tStripsMs (med)", b.tStripsMsMedian, c.tStripsMsMedian, 1.25, 60);
+    }
     checkRatio(c.journey, "httpRequests (med)", b.httpRequestsMedian, c.httpRequestsMedian, 1.10, 1);
     checkRatio(c.journey, "httpBytesDown (med)", b.httpBytesDownMedian, c.httpBytesDownMedian, 1.15, 2048);
     if (c.journey !== "out_of_order_chaos") {

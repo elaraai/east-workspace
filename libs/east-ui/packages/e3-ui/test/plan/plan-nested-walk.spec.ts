@@ -906,6 +906,9 @@ describe("Plan.series.section: top-level, nested top-level, inner sibling sectio
     const DERIVING_TOP_SECTION = [Plan.series.section(Hall, { key: "outer", title: "Portfolio" }, [
         Plan.series.section(Hall, { key: "assets", title: "Assets", summaryAggregate: "mean" }, LAB as never),
     ])] as unknown as PlanSeriesInput;
+    const DERIVING_TOP_OVER_DERIVED = [Plan.series.section(Hall, { key: "outer", title: "Portfolio" }, [
+        Plan.series.section(Hall, { key: "assets", title: "Assets", summaryAggregate: "mean" }, DERIVED as never),
+    ])] as unknown as PlanSeriesInput;
     const INNER_SIBLING_SECTIONS = [Plan.series.group(Hall, {
         key: "sec_halls", title: "Halls", label: (h) => h.name, collapsed: true,
         children: Plan.children("lines", [Plan.series.group(Line, {
@@ -952,7 +955,11 @@ describe("Plan.series.section: top-level, nested top-level, inner sibling sectio
     });
 
     test("nested top-level sections (Outer > Assets > Hall) and deriving nested section (summaryAggregate): exhaustive fold-state cut matrix", () => {
-        for (const [label, list] of [["nested top sections", NESTED_TOP_SECTION], ["nested deriving top section", DERIVING_TOP_SECTION]] as const) {
+        for (const [label, list] of [
+            ["nested top sections", NESTED_TOP_SECTION],
+            ["nested summaryAggregate section over non-deriving member", DERIVING_TOP_SECTION],
+            ["nested summaryAggregate section over deriving member", DERIVING_TOP_OVER_DERIVED],
+        ] as const) {
             const series = built(list);
             const levels = levelsOf(seamOf(list));
             const states: readonly (readonly [string, Folds])[] = [
@@ -971,6 +978,11 @@ describe("Plan.series.section: top-level, nested top-level, inner sibling sectio
                 }
             }
         }
+        // `summaryAggregate` section over non-deriving members stays lean (does not walk folded children whole)
+        const leanLevels = levelsOf(seamOf(DERIVING_TOP_SECTION));
+        assert.equal(leanLevels[1]?.get("halls")?.whole, false, "summaryAggregate over non-deriving LAB stays lean");
+        const wholeLevels = levelsOf(seamOf(DERIVING_TOP_OVER_DERIVED));
+        assert.equal(wholeLevels[1]?.get("d_halls")?.whole, true, "summaryAggregate over deriving DERIVED walks whole");
     });
 
     test("inner sibling sections beneath a group: exhaustive fold-state cut matrix & folded parent builds zero grandchildren", () => {

@@ -848,6 +848,13 @@ describe("a lean Plan's windows hold the rows that show (#1847)", () => {
         expect(handed.length).toBeGreaterThan(0);
         expect(handed[0]!.seam.lazy.type).toBe("none");
         expect(handed.every((paged) => paged.folds === undefined && paged.how !== "grafted")).toBe(true);
+        const before = handed.length;
+        const parentRow = c.querySelector<HTMLElement>("[data-plan-row][aria-expanded]");
+        if (parentRow !== null) {
+            act(() => { fireEvent.click(parentRow); });
+            await settle();
+            expect(handed.length).toBe(before);
+        }
     }, 900_000);
 
     test("a links focus gathers its far end beneath a folded hall, its ribbon drawn toward it, as the twin does", async () => {

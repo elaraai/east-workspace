@@ -773,13 +773,13 @@ export function nestedShadesOf(tiles: ReadonlyMap<number, Totals>, buckets: read
         let max = -Infinity;
         let last: number | undefined;
         let lastAt = -Infinity;
-        let hasValues = false;
+        let valueCount = 0;
         for (const [at, t] of tiles) {
             if (at < start || at >= end) continue;
             count += t.count;
             ms += t.ms;
             if (t.values !== undefined) {
-                hasValues = true;
+                valueCount += t.count;
                 sum += t.values.sum;
                 min = Math.min(min, t.values.min);
                 max = Math.max(max, t.values.max);
@@ -799,11 +799,11 @@ export function nestedShadesOf(tiles: ReadonlyMap<number, Totals>, buckets: read
             continue;
         }
         const fold = shade.value.type;
-        if (fold !== "count" && !hasValues) {
+        if (fold !== "count" && valueCount === 0) {
             out.push({ at: new Date(start), value: none });
             continue;
         }
-        const value = fold === "count" ? count : fold === "sum" ? sum : fold === "mean" ? sum / count : fold === "min" ? min : fold === "max" ? max : last;
+        const value = fold === "count" ? count : fold === "sum" ? sum : fold === "mean" ? sum / valueCount : fold === "min" ? min : fold === "max" ? max : last;
         out.push({ at: new Date(start), value: value === undefined || !Number.isFinite(value) ? none : some(value) });
     }
     return out;

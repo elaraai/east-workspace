@@ -184,7 +184,7 @@ export interface PlanNestedWindowIndex {
     readonly parents: ReadonlySet<string>;
     /** The texts of the one-key paths the window's rows start with: the entries of the rows' source it holds. */
     readonly tops: ReadonlySet<string>;
-    /** Whether every row is an entry's, and no two share an id: what a refill names its rows by. */
+    /** Whether no two entry rows share an id (section headers are skipped by refills): what a refill names its rows by. */
     readonly named: boolean;
 }
 
@@ -404,10 +404,11 @@ export function nestedPatched(blocks: readonly PlanWireBlock[], index: PlanNeste
     return { blocks: out, replaced };
 }
 
+const printRowId = printFor(Plan.Types.RowId);
 /** The entry a row stands in: the first key of its path; `undefined` for a top-level section or row that is no entry's. */
 export const entryOfRow = (row: PlanWireRow): string | undefined => (row.id.value.path.length > 0 ? row.id.value.path[0] : undefined);
-/** A row's identity key within an entry's graft: kind, series key and printed path (distinguishing sibling inner sections at one path). */
-const nameOfRow = (row: PlanWireRow): string => `${row.id.type}\u0000${row.id.value.series}\u0000${printPath(row.id.value.path)}`;
+/** A row's identity key within an entry's graft (distinguishing sibling inner sections at one path). */
+const nameOfRow = (row: PlanWireRow): string => printRowId(row.id);
 
 /**
  * A window's blocks with some of its entries' rows made again (#1847, see the module docs): a fold opened or closed, or

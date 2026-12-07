@@ -62,5 +62,7 @@ describe("the row an event stands on, as a candidate names it (#1541, U7)", () =
             slot: "presses",
             path: ["g0", "s0", "r0"],
         });
+        // Calling readLandingOf directly on a non-entry section row returns undefined (no path of its own).
+        expect(readLandingOf({ id: workSecId, parent: some(resKey) }, LANDINGS, (k) => rowsByKey.get(k))).toBeUndefined();
     });
 });

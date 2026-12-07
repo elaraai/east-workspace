@@ -6,9 +6,9 @@
  *
  * Tier 1 deterministic work-budget gate for `<Plan>` over paged nested rows:
  * asserts hardware-independent structural counters (rows built, whole vs refill
- * builds, event joins, resident row counts, e3 requests, React commits, and
- * scale invariance) so performance and loading regressions fail CI immediately
- * rather than slipping past final-DOM correctness tests.
+ * builds, event joins, resident row counts, e3 requests, quiet-window chatter,
+ * and scale invariance) so performance and loading regressions fail CI
+ * immediately rather than slipping past final-DOM correctness tests.
  */
 
 import { describe, test, expect, vi, onTestFinished } from "vitest";
@@ -335,8 +335,16 @@ function makeBudgetPage(opts: {
     };
 }
 
-function findGroup(c: HTMLElement, id: ReturnType<typeof entry>): HTMLElement | undefined {
-    const key = rowKeyOf(id);
+/** Assert zero unexpected console.error calls (filtering Chakra/Emotion's known jsdom SSR pseudo-class warning). */
+function expectNoPlanErrors(errSpy: ReturnType<typeof vi.spyOn>): void {
+    const real = errSpy.mock.calls.filter(
+        (args: readonly unknown[]) => !String(args[0] ?? "").includes("potentially unsafe when doing server-side rendering"),
+    );
+    expect(real).toEqual([]);
+}
+
+function findGroup(c: HTMLElement, id: ReturnType<typeof entry> | ReturnType<typeof variant>): HTMLElement | undefined {
+    const key = rowKeyOf(id as ReturnType<typeof entry>);
     return [...(slot(c, "main")?.querySelectorAll<HTMLElement>("[data-plan-group]") ?? [])]
         .find((el) => el.getAttribute("data-plan-group") === key);
 }
@@ -349,10 +357,14 @@ interface BudgetMetrics {
     readonly loadRefillBuilds: number;
     readonly loadResidentRows: number;
     readonly loadEventReqs: number;
+    readonly joinCount: number;
     readonly drawnGroups: number;
     readonly drawnStrips: number;
     readonly openBuiltRows: number;
     readonly eventsDrawn: number;
+    readonly telemetrySectionDrawn: boolean;
+    readonly workSectionDrawn: boolean;
+    readonly chartRowsDrawn: number;
     readonly scrollBuiltRows: number;
     readonly minScrollResidentWindows: number;
     readonly quietBuilds: number;
@@ -367,84 +379,99 @@ async function runBudgetScript(opts: Parameters<typeof makeBudgetPage>[0], withS
     setJoinedProbe((_b, _j, how) => joins.push(how));
     setPlanControllerProbe((c) => controllers.push(c));
 
-    const reqStart = h.requests().length;
-    const view = await h.mount(makeBudgetPage(opts), { storageKey: opts.sliceId });
-    const c = view.container;
-    await waitFor(() => expect(c.querySelectorAll("[data-plan-group]").length).toBeGreaterThan(0), { timeout: 60_000 });
-    for (let i = 0; i < 6; i++) await settle();
+    let view: Awaited<ReturnType<typeof h.mount>> | undefined;
+    try {
+        const reqStart = h.requests().length;
+        view = await h.mount(makeBudgetPage(opts), { storageKey: opts.sliceId });
+        const c = view.container;
+        await waitFor(() => expect(c.querySelectorAll("[data-plan-group]").length).toBeGreaterThan(0), { timeout: 60_000 });
+        for (let i = 0; i < 6; i++) await settle();
 
-    const ctrl = controllers.at(-1)!;
-    const snap = ctrl.getSnapshot();
-    const loadBuiltRows = handed.reduce((sum, p) => sum + p.built, 0);
-    const loadWholeBuilds = handed.filter((p) => p.how === "whole").length;
-    const loadRefillBuilds = handed.filter((p) => p.how === "refilled").length;
-    const loadResidentRows = snap.paging.rows.length;
-    const loadEventReqs = h.requests().slice(reqStart).filter((r) => (r.dataset ?? "").includes("budget_events") && r.kind === "runs").length;
-    const drawnGroups = c.querySelectorAll("[data-plan-group]").length;
-    const drawnStrips = [...c.querySelectorAll("[data-plan-group]")].filter((el) => el.querySelectorAll("[data-plan-bucket]").length > 0).length;
-    const seamLazy = handed[0]?.seam.lazy.type ?? "n/a";
-    const seamRefill = handed[0]?.seam.refill.type ?? "n/a";
+        const ctrl = controllers.at(-1)!;
+        const snap = ctrl.getSnapshot();
+        const loadBuiltRows = handed.reduce((sum, p) => sum + p.built, 0);
+        const loadWholeBuilds = handed.filter((p) => p.how === "whole").length;
+        const loadRefillBuilds = handed.filter((p) => p.how === "refilled").length;
+        const loadResidentRows = snap.paging.rows.length;
+        const loadEventReqs = h.requests().slice(reqStart).filter((r) => (r.dataset ?? "").includes("budget_events") && r.kind === "runs").length;
+        const joinCount = joins.length;
+        const drawnGroups = c.querySelectorAll("[data-plan-group]").length;
+        const drawnStrips = [...c.querySelectorAll("[data-plan-group]")].filter((el) => el.querySelectorAll("[data-plan-bucket]").length > 0).length;
+        const seamLazy = handed[0]?.seam.lazy.type ?? "n/a";
+        const seamRefill = handed[0]?.seam.refill.type ?? "n/a";
 
-    // Quiet-window check: zero background refetch chatter once settled
-    const quietHandedStart = handed.length;
-    const quietReqsStart = h.requests().length;
-    await act(async () => { await new Promise<void>((r) => { setTimeout(r, 150); }); });
-    await settle();
-    const quietBuilds = handed.length - quietHandedStart;
-    const quietReqs = h.requests().length - quietReqsStart;
+        // Quiet-window check: zero background refetch chatter once settled
+        const quietHandedStart = handed.length;
+        const quietReqsStart = h.requests().length;
+        await act(async () => { await new Promise<void>((r) => { setTimeout(r, 150); }); });
+        await settle();
+        const quietBuilds = handed.length - quietHandedStart;
+        const quietReqs = h.requests().length - quietReqsStart;
 
-    let openBuiltRows = 0;
-    let eventsDrawn = 0;
-    let scrollBuiltRows = 0;
-    let minScrollResidentWindows = Infinity;
+        let openBuiltRows = 0;
+        let eventsDrawn = 0;
+        let telemetrySectionDrawn = false;
+        let workSectionDrawn = false;
+        let chartRowsDrawn = 0;
+        let scrollBuiltRows = 0;
+        let minScrollResidentWindows = Infinity;
 
-    if (withScrollAndOpen) {
-        const beforeOpen = handed.length;
-        const g0 = findGroup(c, entry("groups", groupKey(0)));
-        if (g0) {
-            act(() => { fireEvent.click(g0); });
-            for (let i = 0; i < 5; i++) await settle();
-            const s0 = findGroup(c, entry("sets", groupKey(0), setKey(0, 0)));
-            if (s0) {
-                act(() => { fireEvent.click(s0); });
+        if (withScrollAndOpen) {
+            const beforeOpen = handed.length;
+            const g0 = findGroup(c, entry("groups", groupKey(0)));
+            if (g0) {
+                act(() => { fireEvent.click(g0); });
                 for (let i = 0; i < 5; i++) await settle();
-                const r0 = findGroup(c, entry("resources", groupKey(0), setKey(0, 0), resKey(0, 0, 0)));
-                if (r0) {
-                    act(() => { fireEvent.click(r0); });
-                    for (let i = 0; i < 8; i++) await settle();
-                    eventsDrawn = c.querySelectorAll("[data-mark]").length;
+                const s0 = findGroup(c, entry("sets", groupKey(0), setKey(0, 0)));
+                if (s0) {
+                    act(() => { fireEvent.click(s0); });
+                    for (let i = 0; i < 5; i++) await settle();
+                    const r0 = findGroup(c, entry("resources", groupKey(0), setKey(0, 0), resKey(0, 0, 0)));
+                    if (r0) {
+                        act(() => { fireEvent.click(r0); });
+                        for (let i = 0; i < 8; i++) await settle();
+                        eventsDrawn = c.querySelectorAll("[data-mark]").length;
+                        const resPath = [groupKey(0), setKey(0, 0), resKey(0, 0, 0)];
+                        telemetrySectionDrawn = findGroup(c, variant("section", { series: "telemetry_sec", path: resPath })) !== undefined;
+                        workSectionDrawn = findGroup(c, variant("section", { series: "work_sec", path: resPath })) !== undefined;
+                        chartRowsDrawn = [...c.querySelectorAll<HTMLElement>("[data-plan-row]")].filter(
+                            (el) => (el.getAttribute("data-plan-row") ?? "").includes('"channels"'),
+                        ).length;
+                    }
+                }
+                openBuiltRows = handed.slice(beforeOpen).reduce((sum, p) => sum + p.built, 0);
+                const g0Close = findGroup(c, entry("groups", groupKey(0)));
+                if (g0Close) {
+                    act(() => { fireEvent.click(g0Close); });
+                    for (let i = 0; i < 4; i++) await settle();
                 }
             }
-            openBuiltRows = handed.slice(beforeOpen).reduce((sum, p) => sum + p.built, 0);
-            const g0Close = findGroup(c, entry("groups", groupKey(0)));
-            if (g0Close) {
-                act(() => { fireEvent.click(g0Close); });
-                for (let i = 0; i < 4; i++) await settle();
+
+            const beforeScroll = handed.length;
+            for (const y of [600, 1200, 1700, 0]) {
+                act(() => { window.scrollTo({ top: y }); });
+                await scrollStopped();
+                for (let i = 0; i < 5; i++) await settle();
+                const rw = new Set([...ctrl.getSnapshot().paging.origin.values()].map((o) => o.w)).size;
+                if (rw < minScrollResidentWindows) minScrollResidentWindows = rw;
             }
+            scrollBuiltRows = handed.slice(beforeScroll).reduce((sum, p) => sum + p.built, 0);
         }
 
-        const beforeScroll = handed.length;
-        for (const y of [600, 1200, 1700, 0]) {
-            act(() => { window.scrollTo({ top: y }); });
-            await scrollStopped();
-            for (let i = 0; i < 5; i++) await settle();
-            const rw = new Set([...ctrl.getSnapshot().paging.origin.values()].map((o) => o.w)).size;
-            if (rw < minScrollResidentWindows) minScrollResidentWindows = rw;
-        }
-        scrollBuiltRows = handed.slice(beforeScroll).reduce((sum, p) => sum + p.built, 0);
+        return {
+            seamLazy, seamRefill, loadBuiltRows, loadWholeBuilds, loadRefillBuilds, loadResidentRows, loadEventReqs,
+            joinCount, drawnGroups, drawnStrips, openBuiltRows, eventsDrawn,
+            telemetrySectionDrawn, workSectionDrawn, chartRowsDrawn,
+            scrollBuiltRows,
+            minScrollResidentWindows: Number.isFinite(minScrollResidentWindows) ? minScrollResidentWindows : 0,
+            quietBuilds, quietReqs,
+        };
+    } finally {
+        view?.unmount();
+        setNestedPagedProbe(undefined);
+        setJoinedProbe(undefined);
+        setPlanControllerProbe(undefined);
     }
-
-    view.unmount();
-    setNestedPagedProbe(undefined);
-    setJoinedProbe(undefined);
-    setPlanControllerProbe(undefined);
-
-    return {
-        seamLazy, seamRefill, loadBuiltRows, loadWholeBuilds, loadRefillBuilds, loadResidentRows, loadEventReqs,
-        drawnGroups, drawnStrips, openBuiltRows, eventsDrawn, scrollBuiltRows,
-        minScrollResidentWindows: Number.isFinite(minScrollResidentWindows) ? minScrollResidentWindows : 0,
-        quietBuilds, quietReqs,
-    };
 }
 
 describe("Plan Tier 1 deterministic performance & loading budgets", () => {
@@ -471,9 +498,13 @@ describe("Plan Tier 1 deterministic performance & loading budgets", () => {
         expect(sec.loadEventReqs).toBe(0);
         expect(base.quietBuilds).toBe(0);
         expect(sec.quietBuilds).toBe(0);
+        expect(base.quietReqs).toBe(0);
+        expect(sec.quietReqs).toBe(0);
+        expect(sec.joinCount).toBeLessThanOrEqual(base.joinCount + 2);
 
-        // Summaries & events parity
+        // Summaries, drill-down & events parity
         expect(sec.drawnStrips).toBeGreaterThanOrEqual(20);
+        expect(sec.openBuiltRows).toBeLessThanOrEqual(base.openBuiltRows + 100);
         expect(sec.eventsDrawn).toBe(base.eventsDrawn);
         expect(sec.eventsDrawn).toBeGreaterThan(0);
 
@@ -481,6 +512,7 @@ describe("Plan Tier 1 deterministic performance & loading budgets", () => {
         expect(base.scrollBuiltRows).toBeLessThanOrEqual(500);
         expect(sec.scrollBuiltRows).toBeLessThanOrEqual(500);
         expect(sec.minScrollResidentWindows).toBeGreaterThanOrEqual(10);
+        expectNoPlanErrors(errSpy);
     }, 180_000);
 
     test("nested Plan.series.section (Telemetry + Work under Resource) preserves lazy & refill and draws both", async () => {
@@ -493,7 +525,13 @@ describe("Plan Tier 1 deterministic performance & loading budgets", () => {
         expect(m.seamLazy).toBe("some");
         expect(m.seamRefill).toBe("some");
         expect(m.loadBuiltRows).toBeLessThanOrEqual(100);
+        expect(m.quietBuilds).toBe(0);
+        expect(m.quietReqs).toBe(0);
+        expect(m.telemetrySectionDrawn).toBe(true);
+        expect(m.workSectionDrawn).toBe(true);
+        expect(m.chartRowsDrawn).toBeGreaterThan(0);
         expect(m.eventsDrawn).toBeGreaterThan(0);
+        expectNoPlanErrors(errSpy);
     }, 120_000);
 
     test("grain: 'group' under top-level Plan.series.section keeps member groups visible (does not collapse the section)", async () => {
@@ -506,6 +544,8 @@ describe("Plan Tier 1 deterministic performance & loading budgets", () => {
         expect(m.seamLazy).toBe("some");
         expect(m.drawnGroups).toBeGreaterThan(10);
         expect(m.drawnStrips).toBeGreaterThan(10);
+        expect(m.quietReqs).toBe(0);
+        expectNoPlanErrors(errSpy);
     }, 120_000);
 
     test("scale invariance: 1x (20 groups) vs 4x (80 groups) cold load under top-level section builds O(in-view) rows", async () => {
@@ -520,6 +560,7 @@ describe("Plan Tier 1 deterministic performance & loading budgets", () => {
         expect(large.seamLazy).toBe("some");
         expect(large.loadBuiltRows).toBeLessThanOrEqual(Math.ceil(small.loadBuiltRows * 1.15) + 10);
         expect(large.loadResidentRows).toBeLessThanOrEqual(Math.ceil(small.loadResidentRows * 1.15) + 5);
+        expectNoPlanErrors(errSpy);
     }, 120_000);
 
     test("nested top-level Plan.series.section (Portfolio > Assets > Groups) preserves lazy/refill and grain: 'group'", async () => {
@@ -534,5 +575,7 @@ describe("Plan Tier 1 deterministic performance & loading budgets", () => {
         expect(m.loadBuiltRows).toBeLessThanOrEqual(260);
         expect(m.drawnGroups).toBeGreaterThan(10);
         expect(m.drawnStrips).toBeGreaterThan(10);
+        expect(m.quietReqs).toBe(0);
+        expectNoPlanErrors(errSpy);
     }, 120_000);
 });

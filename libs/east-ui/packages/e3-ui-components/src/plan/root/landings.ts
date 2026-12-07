@@ -236,6 +236,7 @@ const NO_PATH: readonly string[] = [];
 export function readLandingOf(
     row: PathRow, landings: readonly PlanLandingValue[], rowOf: (key: string) => PathRow | undefined,
 ): { readonly slot: string; readonly path: readonly string[] } | undefined {
+    if (row.id.type !== "entry") return undefined;
     for (let at: PathRow | undefined = row; at !== undefined;) {
         if (at.id.type === "entry") {
             const { series, path } = at.id.value;

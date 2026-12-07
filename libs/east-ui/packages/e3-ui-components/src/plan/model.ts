@@ -37,7 +37,7 @@ import { none, some, type OptionType, type StringType, type ValueTypeOf } from "
 import { Plan } from "@elaraai/e3-ui/internal";
 import { standingFolds, type PlanGrain, type PlanStanding, type PlanUiState, type RowKey } from "./plan-state.js";
 import type { PlanAxisKind } from "./instant.js";
-import { rowKeyOf } from "./row-key.js";
+import { rowIdOfKey, rowKeyOf } from "./row-key.js";
 import { derivePlan, type PlanDerived } from "./derive.js";
 import { PLAN_GEOMETRY, planGeometry } from "./geometry.js";
 import { appendAll } from "./reductions.js";
@@ -64,13 +64,24 @@ export type PlanWireRow = ValueTypeOf<typeof Plan.Types.Row>;
  *  series' rows, which a paged canvas pages on its own, or fixed rows no entry
  *  produces (a section's header, hand-built rows). */
 export type PlanWireBlock = ValueTypeOf<typeof Plan.Types.Block>;
-import { rowIdOfKey } from "./row-key.js";
 export { rowKeyOf, rowIdOfKey, rowKeyWords, type PlanRowId } from "./row-key.js";
 
 /** Whether a row key names a top-level (pathless) `Plan.series.section` header rather than an entry or inner section. */
 function isTopLevelSectionKey(key: RowKey): boolean {
     const id = rowIdOfKey(key);
     return id?.type === "section" && id.value.path.length === 0;
+}
+
+/**
+ * Whether `row` is a top-level entry group collapsed to its summary strip under `grain: "group"` — either a root
+ * entry group or a direct entry group child of a top-level `Plan.series.section` header (which itself stays open).
+ *
+ * @param row - The canvas row
+ * @returns `true` when `grain: "group"` collapses this row
+ */
+export function isGroupGrainTop(row: PlanRowValue): boolean {
+    return row.kind.type === "group" && row.id.type === "entry"
+        && (row.parent.type === "none" || isTopLevelSectionKey(row.parent.value));
 }
 /** One decoded link edge (the R1 graph / K8 ribbon shape). */
 export type PlanLinkValue = ValueTypeOf<typeof Plan.Types.Link>;
@@ -351,9 +362,7 @@ export function visibleRows(
         }
         const depth = index.depth.get(row.key);
         if (depth === undefined) continue;
-        const isGroup = row.kind.type === "group";
-        const isGroupTop = isGroup && row.id.type === "entry" && (depth === 0 || (row.parent.type === "some" && isTopLevelSectionKey(row.parent.value)));
-        const collapsed = ui.collapsed.has(row.key) || (grain === "group" && isGroupTop);
+        const collapsed = ui.collapsed.has(row.key) || (grain === "group" && isGroupGrainTop(row));
         out.push({ row, depth, collapsed });
         if (collapsed) closed.add(row.key);
     }
