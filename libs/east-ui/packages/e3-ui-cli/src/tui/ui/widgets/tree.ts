@@ -22,13 +22,14 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import type { EastTypeValue } from '@elaraai/east';
+import { StringType, equalFor, type EastTypeValue } from '@elaraai/east';
 import {
     fmtLeaf,
     humanize,
     keySignature,
     pageOfFlat,
     parseKeyInput,
+    variantKeyCases,
     type DatasetKeyQuery,
     type ParsedKeyInput,
     type RowModel,
@@ -78,11 +79,25 @@ export function valueText(row: RowModel): string {
 /** A row's decoration: a replacement value (the editor) and / or a hint flush right in the value column. */
 export type RowDecor = { value?: string | undefined; hint?: string | undefined; tone?: 'brand' | 'warn' | 'neg' | 'muted' | undefined } | null;
 
-/** Whether a root row is inside the held match. */
+const sameString = equalFor(StringType);
+
+/** Whether a root row is inside the held match (across all disjoint runs for a Variant bare-text search). */
 function inMatch(row: RowModel, match: MatchUi | null): boolean {
     if (match === null || row.depth !== 0) return false;
     const root = row.posinset - 1;
+    if (match.runs !== undefined) return match.runs.some(run => root >= run.row && root < run.row + run.count);
     return root >= match.row && root < match.row + match.count;
+}
+
+/** Resolves the 0-based match index to its global root row, stepping across disjoint Variant runs. */
+function matchRootAt(match: MatchUi, index: number): number {
+    if (match.runs === undefined) return match.row + index;
+    let rem = index;
+    for (const run of match.runs) {
+        if (rem < run.count) return run.row + rem;
+        rem -= run.count;
+    }
+    return match.row;
 }
 
 /**
@@ -456,7 +471,7 @@ export function treeKey(action: KeyAction, state: TuiState, controller: Controll
             const index = ((match.index + (action.kind === 'next' ? 1 : -1)) % match.count + match.count) % match.count;
             controller.dispatch({ type: 'tree/match', match: { ...match, index } });
             const after = treeContext(controller.state());
-            if (after !== null) jumpToRoot(controller, after, treeModel(after.data, after.tree, after.editable) ?? model, match.row + index);
+            if (after !== null) jumpToRoot(controller, after, treeModel(after.data, after.tree, after.editable) ?? model, matchRootAt(match, index));
             return true;
         }
         default:
@@ -482,9 +497,72 @@ function afterToggle(controller: Controller, before: TreeContext): void {
  * @param text - The typed text
  * @returns The wire query, or the hint to show
  */
+/** Replaces `|` field separators with `,` outside double-quoted string literals. */
+function replacePipes(s: string): string {
+    let out = '';
+    let inQuotes = false;
+    let escaped = false;
+    for (let i = 0; i < s.length; i++) {
+        const ch = s[i]!;
+        if (escaped) {
+            out += ch;
+            escaped = false;
+            continue;
+        }
+        if (inQuotes) {
+            if (ch === '\\') escaped = true;
+            else if (ch === '"') inQuotes = false;
+            out += ch;
+            continue;
+        }
+        if (ch === '"') {
+            inQuotes = true;
+            out += ch;
+        } else if (ch === '|') {
+            out += ',';
+        } else {
+            out += ch;
+        }
+    }
+    return out;
+}
+
+/** Whether `s` contains an unquoted `..` range operator outside double-quoted string literals. */
+function hasUnquotedRange(s: string): boolean {
+    let inQuotes = false;
+    let escaped = false;
+    for (let i = 0; i < s.length; i++) {
+        const ch = s[i]!;
+        if (escaped) { escaped = false; continue; }
+        if (inQuotes) {
+            if (ch === '\\') escaped = true;
+            else if (ch === '"') inQuotes = false;
+            continue;
+        }
+        if (ch === '"') inQuotes = true;
+        else if (ch === '.' && s[i + 1] === '.') return true;
+    }
+    return false;
+}
+
 export function parseFindText(keyType: EastTypeValue, text: string): ParsedKeyInput {
     const trimmed = text.trim();
-    if (keyType.type === 'Struct') return parseKeyInput(keyType, trimmed.replace(/\|/g, ','));
+    if (keyType.type === 'Struct') return parseKeyInput(keyType, replacePipes(trimmed));
+    if (keyType.type === 'Variant' && !hasUnquotedRange(trimmed)) {
+        const cases = variantKeyCases(keyType);
+        if (cases !== null) {
+            const colon = /^([A-Za-z_][A-Za-z0-9_]*):(.*)$/s.exec(trimmed);
+            if (colon !== null) {
+                const entry = cases.find(c => sameString(c.name, colon[1]!));
+                if (entry?.type.type === 'Struct') return parseKeyInput(keyType, `${colon[1]!}:${replacePipes(colon[2]!)}`);
+            }
+            const dot = /^\.([A-Za-z_][A-Za-z0-9_]*)(.*)$/s.exec(trimmed);
+            if (dot !== null) {
+                const entry = cases.find(c => sameString(c.name, dot[1]!));
+                if (entry?.type.type === 'Struct') return parseKeyInput(keyType, `.${dot[1]!}${replacePipes(dot[2]!)}`);
+            }
+        }
+    }
     return parseKeyInput(keyType, trimmed);
 }
 
@@ -531,17 +609,21 @@ export async function treeCommand(command: ParsedCommand, state: TuiState, contr
             const form = formOf(parsed.query);
             const after = treeContext(controller.state());
             const afterModel = after === null ? null : treeModel(after.data, after.tree, after.editable);
-            if (after === null || afterModel === null) return true;
+            if (after === null || afterModel === null || !sameString(after.ws, ctx.ws) || !sameString(after.path, ctx.path)) return true;
             if (!result.found) {
                 controller.toast(`no ${form} match for ${command.query} — nearest row ${formatInt(Math.min(result.row, Math.max(0, afterModel.rootCount - 1)) + 1)}`, 'warn');
                 controller.dispatch({ type: 'tree/match', match: null });
                 jumpToRoot(controller, after, afterModel, Math.min(result.row, Math.max(0, afterModel.rootCount - 1)));
                 return true;
             }
-            controller.dispatch({ type: 'tree/match', match: { row: result.row, count: result.count, index: 0, text: command.query, form } });
+            controller.dispatch({
+                type: 'tree/match',
+                match: { row: result.row, count: result.count, index: 0, text: command.query, form, ...(result.runs !== undefined ? { runs: result.runs } : {}) },
+            });
             const held = treeContext(controller.state());
             if (held !== null) jumpToRoot(controller, held, afterModel, result.row);
-            controller.toast(`${form} ${g(controller).sep} ${formatInt(result.count)} match${result.count === 1 ? '' : 'es'} from row ${formatInt(result.row + 1)} ${g(controller).sep} n N next/prev ${g(controller).sep} esc`, 'info');
+            const runNote = result.runs !== undefined ? ` in ${formatInt(result.runs.length)} runs` : '';
+            controller.toast(`${form} ${g(controller).sep} ${formatInt(result.count)} match${result.count === 1 ? '' : 'es'}${runNote} from row ${formatInt(result.row + 1)} ${g(controller).sep} n N next/prev ${g(controller).sep} esc`, 'info');
             return true;
         }
         case 'goto': {

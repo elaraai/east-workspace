@@ -19,6 +19,7 @@ import { useEffect, useMemo, useState, type ReactElement } from 'react';
 import { Box, Text, useApp, useInput, useStdout, useWindowSize } from 'ink';
 import { registerSuspend } from '../suspend.js';
 import type { Controller } from '../controller.js';
+import { isExecutionLive } from '../model/execution.js';
 import { breakpoint, shellLayout, type Size } from '../render/layout.js';
 import type { Glyphs } from '../render/glyphs.js';
 import { toneColor, type Theme } from '../render/theme.js';
@@ -73,8 +74,7 @@ function animating(state: TuiState): boolean {
     if (state.view.kind === 'launch') return true;
     const ws = state.view.kind === 'dashboard' || state.view.kind === 'task' || state.view.kind === 'input' || state.view.kind === 'record' ? state.view.ws : null;
     if (ws === null) return false;
-    const execution = state.data.execution[ws];
-    return execution?.state?.status.type === 'running' || execution?.settling === true;
+    return isExecutionLive(state.data.execution[ws]);
 }
 
 /**

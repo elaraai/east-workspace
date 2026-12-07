@@ -12,6 +12,8 @@
  * @packageDocumentation
  */
 
+import { StringType, equalFor } from '@elaraai/east';
+import { sameRunId } from '../model/execution.js';
 import { scrollIntoView } from '../render/layout.js';
 import { sameInstant } from '../render/text.js';
 import {
@@ -24,7 +26,10 @@ import {
     emptyCommand,
     emptyTree,
     isLogTab,
+    loadOfTask,
 } from './actions.js';
+
+const sameString = equalFor(StringType);
 
 /** Whether two runs started at the same instant, or neither has started. */
 function sameStart(a: Date | null, b: Date | null): boolean {
@@ -53,6 +58,29 @@ function moveList(list: ListUi, op: Action & { type: 'list/move' }): ListUi {
     return { sel, top: scrollIntoView(list.top, sel, visible, count) };
 }
 
+/** Keeps active task / record tabs valid once metadata arrives (loads have no Output tab; non-UI tasks have no Reads tab; non-composite records have no Sources tab). */
+function normalizeView(state: TuiState): TuiState {
+    const v = state.view;
+    if (v.kind === 'task') {
+        if ((v.tab === 'output' || v.tab === 'reads') && loadOfTask(state, v.ws, v.task) !== null) {
+            return { ...state, view: { ...v, tab: 'stdout' } };
+        }
+        if (v.tab === 'reads') {
+            const list = state.data.taskList[v.ws];
+            if (list !== undefined && !list.some(x => sameString(x.name, v.task) && x.role.type === 'ui')) {
+                return { ...state, view: { ...v, tab: 'output' } };
+            }
+        }
+    }
+    if (v.kind === 'record' && v.tab === 'sources') {
+        const sig = state.data.records[v.ws]?.[v.name]?.signature;
+        if (sig !== undefined && sig !== null && sig.sources.length === 0) {
+            return { ...state, view: { ...v, tab: 'state' } };
+        }
+    }
+    return state;
+}
+
 /** The current view's primary list, and a setter that writes it back. */
 function primaryList(view: View): { list: ListUi; set: (list: ListUi) => View } | null {
     switch (view.kind) {
@@ -69,6 +97,7 @@ function primaryList(view: View): { list: ListUi; set: (list: ListUi) => View } 
             return { list: view.tree, set: (list) => ({ ...view, tree: { ...view.tree, ...list } }) };
         case 'record':
             if (view.tab === 'history') return { list: view.history, set: (list) => ({ ...view, history: list }) };
+            if (view.tab === 'sources') return { list: view.sources, set: (list) => ({ ...view, sources: list }) };
             return { list: view.tree, set: (list) => ({ ...view, tree: { ...view.tree, ...list } }) };
         default:
             return null;
@@ -157,15 +186,15 @@ export function reduce(state: TuiState, action: Action): TuiState {
 
         // -- views ---------------------------------------------------------
         case 'view/set':
-            return { ...state, view: action.view, pendingKey: null };
+            return normalizeView({ ...state, view: action.view, pendingKey: null });
         case 'view/root':
-            return { ...state, view: action.view, history: [], pendingKey: null, command: state.command.mode === 'confirm' ? emptyCommand() : state.command };
+            return normalizeView({ ...state, view: action.view, history: [], pendingKey: null, command: state.command.mode === 'confirm' ? emptyCommand() : state.command });
         case 'view/push':
-            return { ...state, view: action.view, history: [...state.history, state.view], pendingKey: null };
+            return normalizeView({ ...state, view: action.view, history: [...state.history, state.view], pendingKey: null });
         case 'view/pop': {
             const previous = state.history[state.history.length - 1];
             if (previous === undefined) return state;
-            return { ...state, view: previous, history: state.history.slice(0, -1), pendingKey: null };
+            return normalizeView({ ...state, view: previous, history: state.history.slice(0, -1), pendingKey: null });
         }
         case 'view/launchStep':
             return state.view.kind === 'launch' ? { ...state, view: { ...state.view, step: action.step } } : state;
@@ -219,9 +248,9 @@ export function reduce(state: TuiState, action: Action): TuiState {
             return { ...state, view: primary.set({ ...primary.tree, match: action.match }) };
         }
         case 'task/tab':
-            return state.view.kind === 'task' ? { ...state, view: { ...state.view, tab: action.tab } } : state;
+            return state.view.kind === 'task' ? normalizeView({ ...state, view: { ...state.view, tab: action.tab } }) : state;
         case 'record/tab':
-            return state.view.kind === 'record' ? { ...state, view: { ...state.view, tab: action.tab } } : state;
+            return state.view.kind === 'record' ? normalizeView({ ...state, view: { ...state.view, tab: action.tab } }) : state;
         case 'record/index':
             return state.view.kind === 'record' ? { ...state, view: { ...state.view, index: action.index, tree: emptyTree() } } : state;
         case 'runs/expand':
@@ -281,7 +310,7 @@ export function reduce(state: TuiState, action: Action): TuiState {
         case 'data/status': {
             const statusError = { ...state.data.statusError };
             delete statusError[action.ws];
-            return {
+            return normalizeView({
                 ...state,
                 data: {
                     ...state.data,
@@ -289,7 +318,7 @@ export function reduce(state: TuiState, action: Action): TuiState {
                     statusError,
                     polledAt: action.at,
                 },
-            };
+            });
         }
         case 'data/statusError':
             return { ...state, data: { ...state.data, statusError: { ...state.data.statusError, [action.ws]: action.error } } };
@@ -301,6 +330,11 @@ export function reduce(state: TuiState, action: Action): TuiState {
             const previous = state.data.execution[action.ws];
             const status = action.state?.status.type;
             const running = status === 'running';
+            const sameRun = previous?.state != null && action.state !== null
+                ? (previous.state.runId !== undefined && action.state.runId !== undefined
+                    ? sameRunId(previous.state.runId, action.state.runId)
+                    : sameStart(previous.startedAt, action.startedAt))
+                : previous?.state === null && action.state === null;
             return {
                 ...state,
                 data: {
@@ -311,7 +345,7 @@ export function reduce(state: TuiState, action: Action): TuiState {
                             state: action.state,
                             events: action.events,
                             startedAt: action.startedAt,
-                            settling: previous?.settling === true && !running && status !== 'stopping' && sameStart(previous.startedAt, action.startedAt),
+                            settling: previous?.settling === true && !running && status !== 'stopping' && sameRun,
                             // Stopping while this client's cancel waits for the run, or while
                             // the server says a run asked to stop has not yet stopped.
                             stopping: status === 'stopping' || (previous?.stopping === true && running),
@@ -344,7 +378,22 @@ export function reduce(state: TuiState, action: Action): TuiState {
         case 'data/datasets':
             return { ...state, data: { ...state.data, datasets: { ...state.data.datasets, [action.ws]: action.entries } } };
         case 'data/taskList':
-            return { ...state, data: { ...state.data, taskList: { ...state.data.taskList, [action.ws]: action.tasks } } };
+            return normalizeView({
+                ...state,
+                data: {
+                    ...state.data,
+                    taskList: { ...state.data.taskList, [action.ws]: action.tasks },
+                    ...(action.graph !== undefined ? { graph: { ...state.data.graph, [action.ws]: action.graph } } : {}),
+                },
+            });
+        case 'data/graph':
+            return normalizeView({
+                ...state,
+                data: {
+                    ...state.data,
+                    graph: { ...state.data.graph, [action.ws]: action.graph },
+                },
+            });
         case 'data/taskDetails':
             return { ...state, data: { ...state.data, taskDetails: nested(state.data.taskDetails, action.ws, action.task, action.details) } };
         case 'data/executions':
@@ -357,13 +406,13 @@ export function reduce(state: TuiState, action: Action): TuiState {
             return { ...state, data: { ...state.data, dataset: nested(state.data.dataset, action.ws, action.path, { ...current, mode: action.mode }) } };
         }
         case 'data/record':
-            return { ...state, data: { ...state.data, records: nested(state.data.records, action.ws, action.name, action.data) } };
+            return normalizeView({ ...state, data: { ...state.data, records: nested(state.data.records, action.ws, action.name, action.data) } });
         case 'data/logs': {
             const forTask = { ...(state.data.logs[action.ws]?.[action.task] ?? {}), [action.stream]: action.logs };
             return { ...state, data: { ...state.data, logs: nested(state.data.logs, action.ws, action.task, forTask) } };
         }
         case 'data/reset':
-            return { ...state, data: { ...state.data, status: {}, statusError: {}, lock: {}, execution: {}, budget: {}, placement: {}, datasets: {}, taskList: {}, taskDetails: {}, executions: {}, dataset: {}, records: {}, logs: {} } };
+            return { ...state, data: { ...state.data, status: {}, statusError: {}, lock: {}, execution: {}, budget: {}, placement: {}, datasets: {}, taskList: {}, graph: {}, taskDetails: {}, executions: {}, dataset: {}, records: {}, logs: {} } };
 
         // -- editing -------------------------------------------------------
         case 'edit/set':

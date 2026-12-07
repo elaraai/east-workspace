@@ -14,6 +14,7 @@
  * @packageDocumentation
  */
 
+import { StringType, equalFor } from '@elaraai/east';
 import * as os from 'node:os';
 import { createRequire } from 'node:module';
 import { render, type Instance } from 'ink';
@@ -192,7 +193,44 @@ export async function runTui(options: TuiOptions): Promise<number> {
             if (options.workspace !== undefined) controller.toast(`no workspace ${options.workspace}`, 'warn');
             return { kind: 'workspaces', list: { sel: 0, top: 0 } };
         }
-        if (options.task !== undefined) return taskView(ws, options.task);
+        if (options.task !== undefined) {
+            const sameString = equalFor(StringType);
+            let isLoad = false;
+            let matchedInGraph = false;
+            try {
+                const graph = await opened.api.dataflowGraph(ws);
+                store.dispatch({ type: 'data/graph', ws, graph });
+                const node = graph.tasks.find(t => sameString(t.name, options.task!));
+                if (node !== undefined) {
+                    matchedInGraph = true;
+                    isLoad = node.load.type === 'some';
+                }
+            } catch {
+                // dataflowGraph unavailable; fall back to composite external-source check below.
+            }
+            if (!matchedInGraph && options.task.includes('.')) {
+                const dot = options.task.lastIndexOf('.');
+                if (dot > 0 && dot < options.task.length - 1) {
+                    const recName = options.task.slice(0, dot);
+                    const srcName = options.task.slice(dot + 1);
+                    try {
+                        const sig = await opened.api.recordDescribe(ws, recName);
+                        if (sig.sources.some(s => s.external && sameString(s.name, srcName))) {
+                            isLoad = true;
+                            store.dispatch({
+                                type: 'data/record',
+                                ws,
+                                name: recName,
+                                data: { hash: null, signature: sig, rows: null, head: null, history: null, complete: false },
+                            });
+                        }
+                    } catch {
+                        // Not a composite external source — treat as regular task ('output').
+                    }
+                }
+            }
+            return taskView(ws, options.task, isLoad ? 'stdout' : 'output');
+        }
         if (options.input !== undefined) return { kind: 'input', ws, name: options.input, tree: { sel: 0, top: 0, open: {}, baseDepth: undefined, match: null }, editing: null };
         return { kind: 'dashboard', ws, list: { sel: 0, top: 0 } };
     };

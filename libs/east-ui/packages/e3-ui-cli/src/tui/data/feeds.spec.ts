@@ -324,7 +324,7 @@ describe('feeds', () => {
         feeds.fire('status:scratch');
         await settle();
         assert.equal(store.getState().data.lock['scratch'], null);
-        assert.deepEqual(api.calls.slice(before).sort(), ['datasetList scratch', 'taskList scratch', 'workspaceGet scratch', 'workspaceList', 'workspaceStatus scratch']);
+        assert.deepEqual(api.calls.slice(before).sort(), ['dataflowGraph scratch', 'datasetList scratch', 'taskList scratch', 'workspaceGet scratch', 'workspaceList', 'workspaceStatus scratch']);
         feeds.stop();
     });
 
@@ -439,7 +439,7 @@ describe('feeds', () => {
         const before = api.calls.length;
         feeds.fire('status:scratch');
         await settle();
-        assert.deepEqual(api.calls.slice(before).sort(), ['datasetList scratch', 'taskList scratch', 'workspaceGet scratch', 'workspaceList', 'workspaceStatus scratch']);
+        assert.deepEqual(api.calls.slice(before).sort(), ['dataflowGraph scratch', 'datasetList scratch', 'taskList scratch', 'workspaceGet scratch', 'workspaceList', 'workspaceStatus scratch']);
         assert.equal(store.getState().data.workspaceState['scratch']?.packageVersion, '1.5.0');
         // Once seen deployed, a status reads nothing more.
         const after = api.calls.length;

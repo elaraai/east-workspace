@@ -14,13 +14,14 @@
  * @packageDocumentation
  */
 
+import { StringType, equalFor } from '@elaraai/east';
 import type { ExecutionListItem, TaskDetails } from '@elaraai/e3-api-client';
 import { dottedPath } from '../../api.js';
 import { breakpoint, columnPlan } from '../../render/layout.js';
 import { compareInstants, formatDuration, formatSize, formatStamp, hashMid, hashTiny } from '../../render/text.js';
 import type { Glyphs } from '../../render/glyphs.js';
 import { historyStatusCell } from '../../model/status.js';
-import type { TuiState } from '../../state/actions.js';
+import { loadOfTask, type TuiState } from '../../state/actions.js';
 import { b, d, t, type Line } from '../lines.js';
 import { renderTable, withScrollbar, type TableRow } from '../shell/widgets.js';
 
@@ -64,16 +65,21 @@ export function runRows(runs: readonly ExecutionListItem[], current: boolean, g:
     });
 }
 
+const sameString = equalFor(StringType);
+
 /**
  * The name the expanded run gives one of the task's inputs: its dataset's path,
- * an input's by its bare name, and for an index of a record the index before
- * it, so a task that reads a record and an index of it names the two apart.
+ * an input's by its bare name, and for an index or composite source of a record
+ * the index/source before it.
  *
  * @param input - One of the task's inputs
- * @returns `params`, `.tasks.features.output`, or `jobs_by_press of .records.jobs`
+ * @returns `params`, `.tasks.features.output`, `erp of .records.orders`, or `jobs_by_press of .records.jobs`
  */
-export function runInputName(input: Pick<TaskDetails['inputs'][number], 'path' | 'index'>): string {
+export function runInputName(input: Pick<TaskDetails['inputs'][number], 'path' | 'index'> & { source?: TaskDetails['inputs'][number]['source'] }): string {
     const name = dottedPath(input.path).replace(/^\.inputs\./, '');
+    if (name === '') return '';
+    if (input.index.type === 'some' && input.source?.type === 'some') return `${input.index.value}[${input.source.value}] of ${name}`;
+    if (input.source?.type === 'some') return `${input.source.value} of ${name}`;
     return input.index.type === 'some' ? `${input.index.value} of ${name}` : name;
 }
 
@@ -92,19 +98,26 @@ export function renderRuns(state: TuiState, ws: string, task: string, visible: n
     const v = state.view;
     const ui = v.kind === 'task' ? v.runs : { sel: 0, top: 0, expanded: false };
     const runs = runsOf(state, ws, task);
-    const status = state.data.status[ws]?.result.tasks.find(x => x.name === task)?.status.type;
+    const status = state.data.status[ws]?.result.tasks.find(x => sameString(x.name, task))?.status.type;
     const rows = runRows(runs, status === 'up-to-date', g);
     const table = renderTable(columnPlan('runs', breakpoint(state.size)), rows, ui.sel, ui.top, visible, width - 1, g);
     const header = table[0]!;
     const body = table.slice(1);
-    if (runs.length === 0) body.push([t('  '), d(state.data.executions[ws]?.[task] === undefined ? 'loading…' : 'no runs yet — r runs the dataflow')]);
+    if (runs.length === 0) {
+        const load = loadOfTask(state, ws, task);
+        const declared = load === null ? undefined : state.data.records[ws]?.[load.record]?.signature?.sources.find(s => sameString(s.name, load.source));
+        const isManual = load !== null && declared !== undefined && declared.feed.type === 'none'
+            && !(state.data.graph[ws]?.tasks.some(t => sameString(t.name, task)) ?? false);
+        body.push([t('  '), d(state.data.executions[ws]?.[task] === undefined ? 'loading…' : isManual ? 'no runs yet' : 'no runs yet — r runs the dataflow')]);
+    }
     if (ui.expanded) {
         const run = runs[ui.sel];
         if (run !== undefined) {
             const inputs = state.data.taskDetails[ws]?.[task]?.inputs ?? [];
             const pairs = run.inputHashes.map((h, i) => {
                 const input = inputs[i];
-                return `${input === undefined ? `#${i + 1}` : runInputName(input)} ${hashTiny(h)}`;
+                const label = input === undefined ? '' : runInputName(input);
+                return `${label === '' ? `#${i + 1}` : label} ${hashTiny(h)}`;
             });
             body.push([t(' ')]);
             body.push([t(' '), b(g.bullet, 'brand'), t(` ${hashMid(run.inputsHash)} = sha256 of the inputs (${pairs.join(', ')}) `), d(`${g.sep} ${g.enter} collapses`)]);

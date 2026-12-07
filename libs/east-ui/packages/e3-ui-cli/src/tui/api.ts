@@ -31,6 +31,7 @@ import {
     dataflowCancel,
     dataflowExecuteLaunch,
     dataflowExecutePoll,
+    dataflowGraph,
     repoList,
     repoStatus,
     taskExecutionList,
@@ -45,6 +46,7 @@ import {
     workspaceStatus,
     type DataflowBudget,
     type DataflowExecutionState,
+    type DataflowGraph,
     type DataflowOptions,
     type DatasetFindQuery,
     type DatasetFindResult,
@@ -55,7 +57,6 @@ import {
     type ExecutionStateOptions,
     type ListEntry,
     type LockStatus,
-    type LogChunk,
     type LogOptions,
     type RecordHistoryResult,
     type RecordSignature,
@@ -63,6 +64,7 @@ import {
     type RequestOptions,
     type TaskDetails,
     type TaskListItem,
+    type TaskLogChunk,
     type WorkspaceInfo,
     type WorkspaceStatusResult,
 } from '@elaraai/e3-api-client';
@@ -121,7 +123,9 @@ export interface Api {
     /** The budget a run of the workspace gets (the server's), or null for a server whose runners hold none. */
     dataflowBudget(ws: string): Promise<DataflowBudget | null>;
     dataflowCancel(ws: string): Promise<void>;
-    taskLogs(ws: string, task: string, options: LogOptions): Promise<LogChunk>;
+    /** The workspace's dataflow dependency graph (regular tasks and fed composite loads). */
+    dataflowGraph(ws: string): Promise<DataflowGraph>;
+    taskLogs(ws: string, task: string, options: LogOptions): Promise<TaskLogChunk>;
     /** A record's mutations and indexes. */
     recordDescribe(ws: string, record: string): Promise<RecordSignature>;
     /** A page of a record's commits, newest first: from its newest, or from the commit `from`. */
@@ -189,6 +193,7 @@ export function createHttpApi(config: HttpApiConfig): Api {
         dataflowExecutePoll: async (ws, window) => dataflowExecutePoll(apiUrl, repo(), ws, window, await options()),
         dataflowBudget: async (ws) => dataflowBudget(apiUrl, repo(), ws, await options()),
         dataflowCancel: async (ws) => dataflowCancel(apiUrl, repo(), ws, await options()),
+        dataflowGraph: async (ws) => dataflowGraph(apiUrl, repo(), ws, await options()),
         taskLogs: async (ws, task, logOptions) => taskLogs(apiUrl, repo(), ws, task, logOptions, await options()),
         recordDescribe: async (ws, record) => workspaceRecordDescribe(apiUrl, repo(), ws, record, await options()),
         recordHistory: async (ws, record, page) => workspaceRecordHistory(apiUrl, repo(), ws, record, page.limit, await options(), page.from),
@@ -196,16 +201,18 @@ export function createHttpApi(config: HttpApiConfig): Api {
     };
 }
 
+const API_ERROR_NAMES = new Set(['ApiError', 'DatasetHashMismatchError', 'RunsHashMismatchError']);
+
 /**
- * Whether an error is an `ApiError` (duck-typed: the client's class may be
- * a different copy in a linked workspace) carrying `code`.
+ * Whether an error is an `ApiError` (or subclass such as `DatasetHashMismatchError`
+ * or `RunsHashMismatchError`, duck-typed across linked copies) carrying `code`.
  *
  * @param err - The error
  * @param code - The code to match
  * @returns `true` on a match
  */
 export function isApiCode(err: unknown, code: string): boolean {
-    return typeof err === 'object' && err !== null && (err as { name?: unknown }).name === 'ApiError' && (err as { code?: unknown }).code === code;
+    return apiCode(err) === code;
 }
 
 /**
@@ -228,15 +235,20 @@ export function describeError(err: unknown): string {
 }
 
 /**
- * The `code` of an `ApiError`, or undefined for any other error.
+ * The `code` of an `ApiError` (including subclasses such as
+ * `DatasetHashMismatchError` and `RunsHashMismatchError`), or undefined for any
+ * other error.
  *
  * @param err - The error
  * @returns The code
  */
 export function apiCode(err: unknown): string | undefined {
-    if (typeof err === 'object' && err !== null && (err as { name?: unknown }).name === 'ApiError') {
-        const code = (err as { code?: unknown }).code;
-        return typeof code === 'string' ? code : undefined;
+    if (typeof err === 'object' && err !== null) {
+        const name = (err as { name?: unknown }).name;
+        if (typeof name === 'string' && API_ERROR_NAMES.has(name)) {
+            const code = (err as { code?: unknown }).code;
+            return typeof code === 'string' ? code : undefined;
+        }
     }
     return undefined;
 }

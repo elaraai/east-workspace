@@ -13,13 +13,16 @@
  * @packageDocumentation
  */
 
+import { StringType, equalFor } from '@elaraai/east';
+import type { DataflowLoad } from '@elaraai/e3-types';
+import { dottedPath } from '../../api.js';
 import { compactType } from '../../model/types.js';
-import { eventCell, taskStatusCell } from '../../model/status.js';
+import { eventCell, historyStatusCell, taskStatusCell } from '../../model/status.js';
 import { registerListModel } from '../../model/index.js';
 import { registerViewHooks } from '../../controller.js';
-import { latestPerTask } from './dashboard.js';
+import { isSettling, latestPerTask } from '../../model/execution.js';
 import { agoShort, displayWidth, formatDuration, formatInt, formatSize, hashMid, hashShort, hashTiny } from '../../render/text.js';
-import { isLogTab, taskTabsOf, type DatasetData, type TaskTab, type TuiState } from '../../state/actions.js';
+import { isLogTab, loadOfTask, taskTabsOf, type DatasetData, type TaskTab, type TuiState } from '../../state/actions.js';
 import { countLines } from '../../data/logs.js';
 import { blank, d, b, lrLine, rule, t, type Line, type RenderCtx } from '../lines.js';
 import { centredBlock, tabStrip, tabStripHits } from '../shell/widgets.js';
@@ -30,7 +33,9 @@ import { RUNS_CHROME_ROWS, renderRuns, runsOf } from '../widgets/runs.js';
 import { manifestOf, manifestSummary, openRead, readRows, renderReads } from '../widgets/reads.js';
 import { registerView } from './index.js';
 
-/** The tabs of a task (`reads` only for a `ui` task). */
+const sameString = equalFor(StringType);
+
+/** The tabs of a task (`reads` only for a `ui` task; no `output` for a composite load). */
 export function taskTabs(state: TuiState, ws: string, task: string): TaskTab[] {
     return taskTabsOf(state, ws, task);
 }
@@ -46,13 +51,31 @@ export function taskTabLabels(state: TuiState, ws: string, task: string, tabs: T
     });
 }
 
-/** The title line's right side: `DATA TASK · ● UP-TO-DATE · cached · 38.4s · inputs 4be1…a9`. */
+/** The title line's right side: `DATA TASK · ● UP-TO-DATE · cached · 38.4s · inputs 4be1…a9`, or `LOAD · …` for a composite load. */
 export function taskTitle(state: TuiState, ws: string, task: string, ctx: RenderCtx): Line {
     const g = ctx.g;
-    const ui = taskTabs(state, ws, task).includes('reads');
-    const info = state.data.status[ws]?.result.tasks.find(x => x.name === task);
-    const out: Line = [d(`${ui ? 'UI' : 'DATA'} TASK`)];
+    const load = loadOfTask(state, ws, task);
+    const ui = load === null && taskTabs(state, ws, task).includes('reads');
+    const info = state.data.status[ws]?.result.tasks.find(x => sameString(x.name, task));
+    const out: Line = [d(load !== null ? 'LOAD' : `${ui ? 'UI' : 'DATA'} TASK`)];
+    const newest = runsOf(state, ws, task)[0];
     if (info === undefined) {
+        if (load !== null) {
+            if (newest !== undefined) {
+                const cell = historyStatusCell(newest.status.type, g);
+                out.push(d(` ${g.sep} `), b(`${cell.glyph} ${cell.word.toUpperCase()}`, cell.tone));
+                if (newest.duration.type === 'some') out.push(d(` ${g.sep} ${formatDuration(Number(newest.duration.value))}`));
+                out.push(d(` ${g.sep} inputs ${hashMid(newest.inputsHash)}`));
+                return out;
+            }
+            if (state.data.executions[ws]?.[task] !== undefined) {
+                const declared = state.data.records[ws]?.[load.record]?.signature?.sources.find(s => sameString(s.name, load.source));
+                const inGraph = state.data.graph[ws]?.tasks.some(t => sameString(t.name, task)) === true;
+                const isManual = declared !== undefined && declared.feed.type === 'none' && !inGraph;
+                out.push(d(isManual ? ` ${g.sep} manual load ${g.sep} no runs yet` : ` ${g.sep} no runs yet`));
+                return out;
+            }
+        }
         out.push(d(` ${g.sep} `), t('…'));
         return out;
     }
@@ -64,12 +87,28 @@ export function taskTitle(state: TuiState, ws: string, task: string, ctx: Render
         if (manifest !== null) out.push(d(` ${g.sep} ${manifestSummary(manifest, g)}`));
         return out;
     }
-    const event = latestPerTask(state.data.execution[ws]?.events ?? []).find(e => e.value.task === task);
+    const execution = state.data.execution[ws];
+    const event = info.status.type === 'in-progress' || isSettling(execution)
+        ? undefined
+        : latestPerTask(execution?.events ?? []).find(e => sameString(e.value.task, task));
     if (event !== undefined && (event.type === 'complete' || event.type === 'failed')) out.push(d(` ${g.sep} ${formatDuration(event.value.duration)}`));
     else if (event !== undefined && event.type === 'cached' && cell.detail !== 'cached') out.push(d(` ${g.sep} ${eventCell(event, g).word}`));
-    const newest = runsOf(state, ws, task)[0];
     if (newest !== undefined) out.push(d(` ${g.sep} inputs ${hashMid(newest.inputsHash)}`));
     return out;
+}
+
+/** The second line for a composite load step: `.records.orders · source erp · String key · feed .inputs.erp_raw` (or `manual load`). */
+export function loadLine(state: TuiState, ws: string, task: string, load: DataflowLoad, ctx: RenderCtx): Line {
+    const g = ctx.g;
+    const declared = state.data.records[ws]?.[load.record]?.signature?.sources.find(s => sameString(s.name, load.source));
+    const graphNode = state.data.graph[ws]?.tasks.find(t => sameString(t.name, task));
+    const statusTask = state.data.status[ws]?.result.tasks.find(t => sameString(t.name, task));
+    const feed = declared?.feed.type === 'some' ? dottedPath(declared.feed.value)
+        : graphNode?.inputs[0] ?? statusTask?.inputs[0] ?? null;
+    const parts: string[] = [`.records.${load.record}`, `source ${load.source}`];
+    if (declared !== undefined) parts.push(`${compactType(declared.keyType)} key`);
+    parts.push(feed !== null ? `feed ${feed}` : 'manual load');
+    return [t(' '), d(parts.join(` ${g.sep} `))];
 }
 
 /** The second line: `.tasks.forecast.output · Dict<String, Struct> · 1,240,000 entries · 84.2 MB · c71e0d92aa10`. */
@@ -153,16 +192,18 @@ registerListModel('task', (state, layout) => {
 
 registerView('task', (state, ctx) => {
     if (state.view.kind !== 'task') return { body: [], hints: { left: '', right: '' } };
-    const { ws, task, tab } = state.view;
+    const { ws, task } = state.view;
+    const load = loadOfTask(state, ws, task);
+    const tab: TaskTab = load !== null && (state.view.tab === 'output' || state.view.tab === 'reads') ? 'stdout' : state.view.tab;
     const g = ctx.g;
     const width = ctx.layout.columns;
     const tabs = taskTabs(state, ws, task);
     const labels = taskTabLabels(state, ws, task, tabs);
-    const ui = tabs.includes('reads');
+    const ui = load === null && tabs.includes('reads');
     const active = tabs.indexOf(tab);
     const body: Line[] = [
         lrLine(tabStrip(task, labels, active, g), [...taskTitle(state, ws, task, ctx), t(' ')], width),
-        datasetLine(state.data.dataset[ws]?.[`.tasks.${task}.output`], `.tasks.${task}.output`, ui, ctx),
+        load !== null ? loadLine(state, ws, task, load, ctx) : datasetLine(state.data.dataset[ws]?.[`.tasks.${task}.output`], `.tasks.${task}.output`, ui, ctx),
         rule(width, g.dashed),
     ];
     const hits: Hit[] = tabStripHits(task, labels, g).map(h => ({ row: 0, x0: h.x0, x1: h.x1, target: { kind: 'tab', index: h.index } }));
@@ -200,7 +241,7 @@ registerView('task', (state, ctx) => {
         return { body, hits, pane, hints: { left, right: mouseHint(left) } };
     }
     if (isLogTab(tab)) {
-        const lctx = logsContext(state);
+        const lctx = logsContext(state, tab);
         if (lctx !== null) {
             body.push(streamLine(lctx, state, width, g));
             body.push(...renderLogLines(lctx, width, g));

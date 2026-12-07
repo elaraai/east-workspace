@@ -16,6 +16,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { StringType, equalFor } from '@elaraai/east';
 import type { Controller } from '../../controller.js';
 import { emptyLogs, findInLines, logLines, type LogStream } from '../../data/logs.js';
 import { isRunLive } from '../../data/dataflow.js';
@@ -45,16 +46,19 @@ export interface LogsContext {
     visible: number;
 }
 
-/**
- * The logs context of the current view (a task view on its Stdout or Stderr tab).
+const sameString = equalFor(StringType);
+
+/** The logs context of the current view (a task view on its Stdout or Stderr tab).
  *
  * @param state - The store state
+ * @param streamOverride - Effective stream tab when normalized from a stale view tab
  * @returns The context, or null
  */
-export function logsContext(state: TuiState): LogsContext | null {
+export function logsContext(state: TuiState, streamOverride?: 'stdout' | 'stderr'): LogsContext | null {
     const v = state.view;
-    if (v.kind !== 'task' || !isLogTab(v.tab)) return null;
-    const stream = v.tab;
+    if (v.kind !== 'task') return null;
+    const stream = streamOverride ?? (isLogTab(v.tab) ? v.tab : null);
+    if (stream === null) return null;
     const data = state.data.logs[v.ws]?.[v.task]?.[stream] ?? emptyLogs();
     return { ws: v.ws, task: v.task, stream, ui: v.logs[stream], data, lines: logLines(data.text), visible: Math.max(1, layoutOf(state).bodyRows - LOGS_CHROME_ROWS) };
 }
@@ -81,7 +85,7 @@ export function logsMatches(ctx: LogsContext): number[] {
  * @returns The line
  */
 export function streamLine(ctx: LogsContext, state: TuiState, width: number, g: Glyphs): Line {
-    const live = isRunLive(state, ctx.ws) || state.data.status[ctx.ws]?.result.tasks.find(x => x.name === ctx.task)?.status.type === 'in-progress';
+    const live = isRunLive(state, ctx.ws) || state.data.status[ctx.ws]?.result.tasks.find(x => sameString(x.name, ctx.task))?.status.type === 'in-progress';
     const parts: string[] = [`${formatInt(ctx.lines.length)} line${ctx.lines.length === 1 ? '' : 's'}`, formatSize(ctx.data.totalSize)];
     const line: Line = [t(' '), d(parts.join(` ${g.sep} `))];
     if (live) line.push(d(` ${g.sep} `), b(`${g.dot} live`, 'pos'));
@@ -101,8 +105,10 @@ export function streamLine(ctx: LogsContext, state: TuiState, width: number, g: 
  */
 export function renderLogLines(ctx: LogsContext, width: number, g: Glyphs): Line[] {
     const top = logsTop(ctx);
-    const matches = new Set(logsMatches(ctx));
-    const active = ctx.ui.match === null ? -1 : (logsMatches(ctx)[ctx.ui.match.index] ?? -1);
+    const found = logsMatches(ctx);
+    const matches = new Set(found);
+    const activeIndex = ctx.ui.match === null || found.length === 0 ? -1 : Math.max(0, Math.min(ctx.ui.match.index, found.length - 1));
+    const active = activeIndex === -1 ? -1 : (found[activeIndex] ?? -1);
     const out: Line[] = [];
     const digits = Math.max(4, String(ctx.lines.length).length);
     for (let i = top; i < top + ctx.visible; i++) {
@@ -140,7 +146,8 @@ export function logsFooter(ctx: LogsContext, width: number, g: Glyphs): Line {
     if (last >= total) parts.push('at end');
     if (ctx.ui.match !== null) {
         const n = logsMatches(ctx).length;
-        parts.push(n === 0 ? `no match for ${ctx.ui.match.text}` : `match ${ctx.ui.match.index + 1} of ${n} ${g.sep} held until esc`);
+        const clamped = n === 0 ? 0 : Math.max(0, Math.min(ctx.ui.match.index, n - 1));
+        parts.push(n === 0 ? `no match for ${ctx.ui.match.text}` : `match ${clamped + 1} of ${n} ${g.sep} held until esc`);
     }
     const right = ctx.ui.follow ? `${g.up} scroll up pauses follow ${g.sep} F resumes` : 'F follow';
     return lrLine([d(` ${parts.join(` ${g.sep} `)}`)], [d(right), t(' ')], width);

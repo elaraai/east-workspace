@@ -130,7 +130,7 @@ export interface ColumnSpec {
 
 /** The tables with a per-breakpoint column plan. */
 export type TableKind =
-    | 'tasks' | 'inputs' | 'records' | 'deployInputs' | 'deployRecords' | 'workspaces' | 'repos' | 'runs' | 'history' | 'completion' | 'jump';
+    | 'tasks' | 'inputs' | 'records' | 'recordSources' | 'deployInputs' | 'deployRecords' | 'workspaces' | 'repos' | 'runs' | 'history' | 'completion' | 'jump';
 
 /**
  * The column plan of a table at a width class. Widths are the design's
@@ -183,6 +183,13 @@ export function columnPlan(table: TableKind, bp: Breakpoint): ColumnSpec[] {
                 { key: 'size', title: 'SIZE', width: 10 },
                 ...(narrow ? [] : [{ key: 'indexes', title: 'INDEXES', width: medium ? 20 : 26 }]),
                 { key: 'lastCommit', title: 'LAST COMMIT', width: 0 },
+            ];
+        case 'recordSources':
+            return [
+                { key: 'name', title: 'SOURCE', width: 12, grow: 24 },
+                ...(narrow ? [] : [{ key: 'keyType', title: 'KEY', width: medium ? 16 : 20 }]),
+                { key: 'mode', title: 'MODE', width: 13 },
+                { key: 'feed', title: 'FEED / LOAD', width: 0 },
             ];
         case 'deployInputs':
             // While a deploy takes its file sources in: each one's step, with a bar while it moves.
