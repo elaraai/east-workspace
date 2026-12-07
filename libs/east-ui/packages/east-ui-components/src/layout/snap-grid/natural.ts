@@ -33,6 +33,13 @@ import type { CSSProperties } from "react";
  */
 export const LEAST_HEIGHT = "data-least-height";
 
+/**
+ * Marks a cell or frame with no explicit height of its own (`Auto`), so host
+ * recipes can bound scrollable content (decks, tables, lists) when unpinned
+ * while releasing the bound as soon as a height is pinned or dragged.
+ */
+export const AUTO_HEIGHT = "data-auto-height";
+
 /** How a tile's frame takes its height: the inline style, and whether it is a least height. */
 export interface FrameHeight {
     /** The frame's inline style; `undefined` for a tile with no height of its own. */
@@ -80,18 +87,23 @@ export function reachHeight(height: number | null | undefined, stretched: boolea
  *
  * @remarks
  * The frame's height, its least height and its {@link LEAST_HEIGHT} mark are
- * let go for one read and put back before the page paints: nothing is drawn
- * at the height read.
+ * let go — and {@link AUTO_HEIGHT} is temporarily applied so bounded
+ * auto-height content measures at its true `Auto` height — for one read, then
+ * every style and attribute is restored before the page paints: nothing is
+ * drawn at the height read.
  */
 export function contentHeight(frame: HTMLElement): number {
     const { height, minHeight } = frame.style;
     const least = frame.hasAttribute(LEAST_HEIGHT);
+    const auto = frame.hasAttribute(AUTO_HEIGHT);
     frame.style.height = "auto";
     frame.style.minHeight = "0";
     frame.removeAttribute(LEAST_HEIGHT);
+    frame.setAttribute(AUTO_HEIGHT, "");
     const own = frame.offsetHeight;
     frame.style.height = height;
     frame.style.minHeight = minHeight;
     if (least) frame.setAttribute(LEAST_HEIGHT, "");
+    if (!auto) frame.removeAttribute(AUTO_HEIGHT);
     return own;
 }

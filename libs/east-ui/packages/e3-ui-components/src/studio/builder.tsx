@@ -138,7 +138,7 @@ import { PageClicksProvider } from "./page-clicks.js";
 import { PageFiltersProvider, forgetPageFilters } from "./page-filters.js";
 import { pageStanding, pageStatusItem } from "./page-status.js";
 import { useStartingFilters, type StartingFilterLabels, type StartingFiltersBatch } from "./starting-filters.js";
-import { visualName } from "./visual/values.js";
+import { isScrollableVisual, visualName } from "./visual/values.js";
 import { useStudioPalette, visualCards, type PlacedCard } from "./palette.js";
 import { StudioPhoneBar } from "./phone.js";
 import { StudioPreview, StudioPublishPopover } from "./publish.js";
@@ -531,13 +531,16 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
     const cellView = useCallback((cell: Cell): SnapGridEditorCell => {
         placedOf.current.set(cell.key, cell);
         const tile = tileOf(cell.content);
+        const scrollable = cell.content.type === "visual" && isScrollableVisual(cell.content.value);
         return {
             key: cell.key,
             row: cell.row,
             through: cell.through,
             span: cell.span,
             height: cell.height,
-            minHeight: none,
+            // Scrollable visuals (decks, tables, lists) can always shrink below their full content height down to the
+            // smallest Layout height preset (160 px) so the user can drag or pick a shorter scrollable frame.
+            minHeight: scrollable ? some(160n) : none,
             align: cell.align,
             // A frameless component and a text block render bare; a component
             // the surface does not list is its placeholder, in a tile.

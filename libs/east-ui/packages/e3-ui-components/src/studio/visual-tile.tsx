@@ -66,7 +66,7 @@ import { PivotVisual } from "./visual/pivot.js";
 import { RowsTree } from "./visual/rows.js";
 import { FieldMissing, NoRows, TileMessage, VisualLoading, WellsEmpty } from "./visual/states.js";
 import { SummaryVisual } from "./visual/summary.js";
-import { fieldLabel, midSentence, pickLabel, visualName, type VisualSource } from "./visual/values.js";
+import { fieldLabel, isScrollableVisual, midSentence, pickLabel, visualName, type VisualSource } from "./visual/values.js";
 
 /** A placement's content that is a visual. */
 type VisualContent = Extract<ValueTypeOf<typeof StudioContentType>, { type: "visual" }>;
@@ -202,7 +202,7 @@ export function StudioVisualTile({ content, names, storageKey, title, onEdit, pl
     // The eyebrow's meta slot, which the body's part draws its meta in.
     const [metaSlot, setMetaSlot] = useState<HTMLElement | null>(null);
     return (
-        <Box css={styles.tile} data-studio-visual-tile="" data-studio-placement={placement} data-pick={pick}>
+        <Box css={styles.tile} data-studio-visual-tile="" data-studio-placement={placement} data-pick={pick} data-scrollable={isScrollableVisual(visual) ? "" : undefined}>
             <Box css={styles.head} data-studio-visual-head="">
                 {/* Its name, cut with an ellipsis in a narrow tile: whole on hover (#1692). */}
                 <Box as="span" css={styles.name} data-studio-visual-name="" title={name}>{name}</Box>
