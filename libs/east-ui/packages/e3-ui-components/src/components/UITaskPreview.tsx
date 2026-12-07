@@ -57,7 +57,7 @@ import { useQueryRecovery } from '../platform/recovery.js';
 import { createScopedBindPlatform } from '../platform/bind-runtime.js';
 import { createScopedPagedPlatform } from '../platform/paged-runtime.js';
 import { createScopedFuncPlatform } from '../platform/func-runtime.js';
-import { createScopedRecordPlatform, defaultRecordRuntime, recordChannelKey, type RecordSourceDrift } from '../platform/record-runtime.js';
+import { createScopedRecordPlatform, defaultRecordRuntime, recordDriftChannelKey, type RecordSourceDrift } from '../platform/record-runtime.js';
 import { DecisionBindPlatform } from '../decision/handle-runtime.js';
 import { ScheduleCellRowsImpl } from '../shared/schedule/cell-rows.js';
 import { useTaskDetails } from '../hooks/useTaskDetails.js';
@@ -225,13 +225,13 @@ export const UITaskPreview = memo(function UITaskPreview({
     // Observe composite record source drift on redeploy so a reload banner surfaces before users draft edits.
     const subscribeRecordDrift = useCallback((onStoreChange: () => void) => {
         if (!manifest || !workspace || foreign || manifest.records.length === 0) return () => {};
-        const unsubs = manifest.records.map((name) => defaultRecordRuntime.subscribe(recordChannelKey(workspace, name), onStoreChange));
+        const unsubs = manifest.records.map((name) => defaultRecordRuntime.subscribe(recordDriftChannelKey(workspace, name), onStoreChange));
         return () => { for (const unsub of unsubs) unsub(); };
     }, [manifest, workspace, foreign]);
     const getRecordDriftVersion = useCallback(() => {
         if (!manifest || !workspace || foreign || manifest.records.length === 0) return 0;
         let sum = 0;
-        for (const name of manifest.records) sum += defaultRecordRuntime.getKeyVersion(recordChannelKey(workspace, name));
+        for (const name of manifest.records) sum += defaultRecordRuntime.getKeyVersion(recordDriftChannelKey(workspace, name));
         return sum;
     }, [manifest, workspace, foreign]);
     const recordDriftVersion = useSyncExternalStore(subscribeRecordDrift, getRecordDriftVersion, () => 0);

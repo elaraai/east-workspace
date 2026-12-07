@@ -390,6 +390,11 @@ export function recordChannelKey(workspace: string, name: string): string {
     return `record:${workspace}:${name}`;
 }
 
+/** Dedicated tracked channel key for deployed source-drift / external-source changes (never notified on history/read polls). */
+export function recordDriftChannelKey(workspace: string, name: string): string {
+    return `record-drift:${workspace}:${name}`;
+}
+
 // =============================================================================
 // Runtime
 // =============================================================================
@@ -475,10 +480,18 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
             this.deploymentCheckPending = false;
             this.signatureCache.clear();
             if (prevWorkspace !== null) {
-                for (const name of this.boundSources.keys()) affectedChannels.push(recordChannelKey(prevWorkspace, name));
+                for (const name of this.boundSources.keys()) {
+                    affectedChannels.push(recordChannelKey(prevWorkspace, name));
+                    affectedChannels.push(recordDriftChannelKey(prevWorkspace, name));
+                }
                 for (const sigKey of this.sourceDrift.keys()) {
                     const idx = sigKey.indexOf(":");
-                    if (idx >= 0) affectedChannels.push(recordChannelKey(sigKey.slice(0, idx), sigKey.slice(idx + 1)));
+                    if (idx >= 0) {
+                        const ws = sigKey.slice(0, idx);
+                        const rec = sigKey.slice(idx + 1);
+                        affectedChannels.push(recordChannelKey(ws, rec));
+                        affectedChannels.push(recordDriftChannelKey(ws, rec));
+                    }
                 }
             }
             this.deployedSignatures.clear();
@@ -595,18 +608,18 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
         await Promise.allSettled(records.map((record) => this.signature(workspace, record)));
     }
 
-    /** Subscribes to channel updates (including redeploy source drift) for `record` in the active workspace. */
+    /** Subscribes to redeploy source-drift / external-source updates for `record` in the active workspace. */
     subscribeRecord(record: string, cb: () => void): () => void {
         const workspace = this.workspace;
         if (workspace === null) return () => {};
-        return this.subscribe(recordChannelKey(workspace, normalizeRecordName(record)), cb);
+        return this.subscribe(recordDriftChannelKey(workspace, normalizeRecordName(record)), cb);
     }
 
-    /** Monotonic version counter for `record`'s channel in the active workspace (for `useSyncExternalStore`). */
+    /** Monotonic version counter for `record`'s drift channel in the active workspace (for `useSyncExternalStore`). */
     getRecordVersion(record: string): number {
         const workspace = this.workspace;
         if (workspace === null) return 0;
-        return this.getKeyVersion(recordChannelKey(workspace, normalizeRecordName(record)));
+        return this.getKeyVersion(recordDriftChannelKey(workspace, normalizeRecordName(record)));
     }
 
     /** External source names known from the latest deployed signature for `record` (reactive). */
@@ -614,8 +627,7 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
         const workspace = this.workspace;
         if (workspace === null) return [];
         const bare = normalizeRecordName(record);
-        const key = recordChannelKey(workspace, bare);
-        this.track(key);
+        this.track(recordDriftChannelKey(workspace, bare));
         const sig = this.deployedSignatures.get(`${workspace}:${bare}`);
         if (sig === undefined || !Array.isArray(sig.sources)) return [];
         return sig.sources.filter((s) => s.external).map((s) => s.name);
@@ -626,8 +638,7 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
         const workspace = this.workspace;
         if (workspace === null) return null;
         const bare = normalizeRecordName(record);
-        const key = recordChannelKey(workspace, bare);
-        this.track(key);
+        this.track(recordDriftChannelKey(workspace, bare));
         return this.sourceDrift.get(`${workspace}:${bare}`) ?? null;
     }
 
@@ -677,7 +688,10 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
                     else this.sourceDrift.delete(sigKey);
                     const driftChanged = (prev === null) !== (next === null)
                         || (prev !== null && next !== null && !stringEqual(prev.message, next.message));
-                    if (driftChanged || extChanged) this.notify(recordChannelKey(workspace, record));
+                    if (driftChanged || extChanged) {
+                        this.notify(recordChannelKey(workspace, record));
+                        this.notify(recordDriftChannelKey(workspace, record));
+                    }
                 }
                 return sig;
             }).catch((err) => {

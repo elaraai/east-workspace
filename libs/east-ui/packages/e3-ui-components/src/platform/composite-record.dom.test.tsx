@@ -333,6 +333,19 @@ describe("Composite records end-to-end on e3-web", () => {
         expect(defaultRecordRuntime.externalSourceForId("comp_orders", orders.type.key, '.erp "ERP-1"', ["erp"])).toBe("erp");
         expect(defaultRecordRuntime.externalSourceForId("comp_orders", orders.type.key, '.own "PLAN-1"', ["erp"])).toBeUndefined();
         expect(defaultRecordRuntime.sourceDriftOf("comp_orders")).toBeNull();
+
+        // Drift subscription is isolated from general record channel traffic (history/read polls must not trigger extra builder renders).
+        let driftNotifications = 0;
+        const unsubDrift = defaultRecordRuntime.subscribeRecord("comp_orders", () => { driftNotifications += 1; });
+        const versionBefore = defaultRecordRuntime.getRecordVersion("comp_orders");
+        try {
+            (h1 as unknown as { history: () => unknown }).history();
+            await settle();
+            expect(driftNotifications).toBe(0);
+            expect(defaultRecordRuntime.getRecordVersion("comp_orders")).toBe(versionBefore);
+        } finally {
+            unsubDrift();
+        }
     });
 
     test("RecordDrafts reconciles silently when a background ERP fed load commits while an own draft is pending", async () => {
