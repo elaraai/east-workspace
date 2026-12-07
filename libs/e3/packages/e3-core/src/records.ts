@@ -1553,6 +1553,19 @@ async function tryRebaseCompositePatch(
           if ('handedBack' in merged) {
             return { failure: { kind: 'failed', exitCode: -1, stderr: `summary merge handed back: ${merged.handedBack}` } };
           }
+          if ('cancelled' in merged) {
+            if (deadlineCtrl?.signal.aborted && !run.signal?.aborted) return null;
+            return {
+              failure: {
+                kind: 'failed',
+                exitCode: -1,
+                stderr: 'aborted',
+                ...(merged.taskHash !== undefined && { taskHash: merged.taskHash }),
+                ...(merged.inputsHash !== undefined && { inputsHash: merged.inputsHash }),
+                ...(merged.executionId !== undefined && { executionId: merged.executionId }),
+              },
+            };
+          }
           if ('failure' in merged) {
             // If aborted solely because `hardDeadline` expired, let `recordMutate` return `conflict`.
             if (deadlineCtrl?.signal.aborted && !run.signal?.aborted) return null;
@@ -2305,6 +2318,18 @@ async function buildCompositeRecordIndexes(
       });
       if ('handedBack' in mergedOutcome) {
         return { failure: { kind: 'failed', exitCode: -1, stderr: `summary merge handed back: ${mergedOutcome.handedBack}` } };
+      }
+      if ('cancelled' in mergedOutcome) {
+        return {
+          failure: {
+            kind: 'failed',
+            exitCode: -1,
+            stderr: 'aborted',
+            ...(mergedOutcome.taskHash !== undefined && { taskHash: mergedOutcome.taskHash }),
+            ...(mergedOutcome.inputsHash !== undefined && { inputsHash: mergedOutcome.inputsHash }),
+            ...(mergedOutcome.executionId !== undefined && { executionId: mergedOutcome.executionId }),
+          },
+        };
       }
       if ('failure' in mergedOutcome) return { failure: mergedOutcome.failure };
       merged = some(mergedOutcome.merged);

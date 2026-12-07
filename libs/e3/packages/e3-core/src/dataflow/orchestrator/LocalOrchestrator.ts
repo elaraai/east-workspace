@@ -2467,7 +2467,7 @@ export class LocalOrchestrator implements DataflowOrchestrator {
     await execution.mutex.runExclusive(async () => {
       if (execution.stoppedBy === 'refused' || execution.yielded) return;
 
-      if (execution.abortController.signal.aborted && outcome.kind === 'failed') {
+      if (outcome.kind === 'cancelled') {
         if (!execution.ended) {
           const ts = state.tasks.get(taskName) as Mutable<TaskState> | undefined;
           if (ts) {

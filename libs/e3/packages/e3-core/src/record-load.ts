@@ -424,6 +424,12 @@ export type RecordLoadOutcome =
     readonly peakBytes?: number;
   }
   | {
+    readonly kind: 'cancelled';
+    readonly taskHash?: string;
+    readonly inputsHash?: string;
+    readonly executionId?: string;
+  }
+  | {
     readonly kind: 'fenced';
   }
   | {
@@ -625,7 +631,7 @@ async function commitNoopSlots(
   const encodedFeed = opts.feedVV !== undefined ? encodeFeedSlot(opts.feedVV) : undefined;
   const feedSlot = loadFeedSlot(sourceName);
   for (let cas = 0; ; cas++) {
-    if (opts.signal?.aborted) return { outcome: { kind: 'failed', exitCode: -1, stderr: 'aborted' } };
+    if (opts.signal?.aborted) return { outcome: { kind: 'cancelled' } };
     if (hardDeadline !== undefined && Date.now() >= hardDeadline) {
       return { outcome: { kind: 'conflict', attempts: attempts.count } };
     }
@@ -661,22 +667,22 @@ async function commitNoopSlots(
       || (opts.loadId !== undefined && curVersions.get(loadIdSlot(sourceName)) !== opts.loadId);
 
     if (!needsWrite) {
-      if (opts.signal?.aborted) return { outcome: { kind: 'failed', exitCode: -1, stderr: 'aborted' } };
+      if (opts.signal?.aborted) return { outcome: { kind: 'cancelled' } };
       if (opts.beforeCommit !== undefined && !(await opts.beforeCommit())) {
         return {
           outcome: opts.signal?.aborted
-            ? { kind: 'failed', exitCode: -1, stderr: 'aborted' }
+            ? { kind: 'cancelled' }
             : { kind: 'fenced' },
         };
       }
       return { ok: true, commitHash: headCommit, stateHash: latest.ref.value.hash };
     }
 
-    if (opts.signal?.aborted) return { outcome: { kind: 'failed', exitCode: -1, stderr: 'aborted' } };
+    if (opts.signal?.aborted) return { outcome: { kind: 'cancelled' } };
     if (opts.beforeCommit !== undefined && !(await opts.beforeCommit())) {
       return {
         outcome: opts.signal?.aborted
-          ? { kind: 'failed', exitCode: -1, stderr: 'aborted' }
+          ? { kind: 'cancelled' }
           : { kind: 'fenced' },
       };
     }
@@ -706,7 +712,7 @@ async function commitNoopSlots(
     } catch (err) {
       if (!(err instanceof DatasetRefConflictError)) throw err;
       attempts.count++;
-      if (opts.signal?.aborted) return { outcome: { kind: 'failed', exitCode: -1, stderr: 'aborted' } };
+      if (opts.signal?.aborted) return { outcome: { kind: 'cancelled' } };
       const budgetSpent = hardDeadline !== undefined && Date.now() >= hardDeadline;
       if ((opts.maxAttempts !== undefined && attempts.count >= opts.maxAttempts) || Date.now() >= deadline || budgetSpent) {
         return { outcome: { kind: 'conflict', attempts: attempts.count } };
@@ -821,7 +827,7 @@ export async function recordLoad(
     let forceRetry = false;
 
     for (let outerAttempt = 1; ; outerAttempt++) {
-      if (opts.signal?.aborted) return { kind: 'failed', exitCode: -1, stderr: 'aborted' };
+      if (opts.signal?.aborted) return { kind: 'cancelled' };
       if (hardDeadline !== undefined && Date.now() >= hardDeadline) {
         return { kind: 'conflict', attempts: attempts.count };
       }
@@ -898,7 +904,7 @@ export async function recordLoad(
         }
         if (deltaRes.cancelled) {
           if (bounded.timedOut()) return { kind: 'conflict', attempts: attempts.count };
-          return { kind: 'failed', exitCode: -1, stderr: 'aborted', taskHash: deltaTaskHash, inputsHash: deltaInHash, executionId: deltaRes.executionId };
+          return { kind: 'cancelled', taskHash: deltaTaskHash, inputsHash: deltaInHash, executionId: deltaRes.executionId };
         }
         if (deltaRes.state !== 'success' || deltaRes.outputHash === undefined) {
           const stderr = await readFailureStderr(storage, repo, deltaTaskHash, deltaInHash, deltaRes.executionId, deltaRes.error, maxLogBytes);
@@ -963,7 +969,7 @@ export async function recordLoad(
       }
 
       if (ranThreeStage) {
-        if (opts.signal?.aborted) return { kind: 'failed', exitCode: -1, stderr: 'aborted' };
+        if (opts.signal?.aborted) return { kind: 'cancelled' };
         if (hardDeadline !== undefined && Date.now() >= hardDeadline) {
           return { kind: 'conflict', attempts: attempts.count };
         }
@@ -998,7 +1004,7 @@ export async function recordLoad(
         }
         if (stage1Res.cancelled) {
           if (bounded1.timedOut()) return { kind: 'conflict', attempts: attempts.count };
-          return { kind: 'failed', exitCode: -1, stderr: 'aborted', taskHash: stage1TaskHash, inputsHash: stage1InHash, executionId: stage1Res.executionId };
+          return { kind: 'cancelled', taskHash: stage1TaskHash, inputsHash: stage1InHash, executionId: stage1Res.executionId };
         }
         if (stage1Res.state !== 'success' || stage1Res.outputHash === undefined) {
           const stderr = await readFailureStderr(storage, repo, stage1TaskHash, stage1InHash, stage1Res.executionId, stage1Res.error, maxLogBytes);
@@ -1030,7 +1036,7 @@ export async function recordLoad(
         );
         if ('retryOuter' in noop) {
           attempts.count++;
-          if (opts.signal?.aborted) return { kind: 'failed', exitCode: -1, stderr: 'aborted' };
+          if (opts.signal?.aborted) return { kind: 'cancelled' };
           const budgetSpent = hardDeadline !== undefined && Date.now() >= hardDeadline;
           if ((opts.maxAttempts !== undefined && attempts.count >= opts.maxAttempts) || Date.now() >= deadline || budgetSpent) {
             return { kind: 'conflict', attempts: attempts.count };
@@ -1054,7 +1060,7 @@ export async function recordLoad(
 
       // ── Stage 2 (per-source secondary indexes) & Stage 3 (summary merge) ──
       if (ranThreeStage && indexNames.length > 0) {
-        if (opts.signal?.aborted) return { kind: 'failed', exitCode: -1, stderr: 'aborted' };
+        if (opts.signal?.aborted) return { kind: 'cancelled' };
         if (hardDeadline !== undefined && Date.now() >= hardDeadline) {
           return { kind: 'conflict', attempts: attempts.count };
         }
@@ -1103,7 +1109,7 @@ export async function recordLoad(
               if (stage2Failure === undefined) {
                 stage2Failure = bounded2.timedOut()
                   ? { kind: 'conflict', attempts: attempts.count }
-                  : { kind: 'failed', exitCode: -1, stderr: 'aborted', taskHash: indexTaskHash, inputsHash: inputsHash([newSourcePrimary!]), executionId: res.executionId };
+                  : { kind: 'cancelled', taskHash: indexTaskHash, inputsHash: inputsHash([newSourcePrimary!]), executionId: res.executionId };
                 stage2Abort.abort();
               }
               return;
@@ -1132,10 +1138,11 @@ export async function recordLoad(
           opts.signal?.removeEventListener('abort', onOuterStage2);
         }
         if (stage2Failure !== undefined) return stage2Failure;
+        if (opts.signal?.aborted) return { kind: 'cancelled' };
 
         // Stage 3: materialize candidate summary `merged` over `baseState` + `newSourceIndexes`
         for (const idxName of indexNames) {
-          if (opts.signal?.aborted) return { kind: 'failed', exitCode: -1, stderr: 'aborted' };
+          if (opts.signal?.aborted) return { kind: 'cancelled' };
           if (hardDeadline !== undefined && Date.now() >= hardDeadline) {
             return { kind: 'conflict', attempts: attempts.count };
           }
@@ -1158,6 +1165,15 @@ export async function recordLoad(
             };
             const merged = await mergeSummaryManifests(storage, runner, repo, indexObj, candSources, mergeOpts);
             if ('handedBack' in merged) return { kind: 'handed_back', reason: merged.handedBack };
+            if ('cancelled' in merged) {
+              if (bounded3.timedOut()) return { kind: 'conflict', attempts: attempts.count };
+              return {
+                kind: 'cancelled',
+                ...(merged.taskHash !== undefined && { taskHash: merged.taskHash }),
+                ...(merged.inputsHash !== undefined && { inputsHash: merged.inputsHash }),
+                ...(merged.executionId !== undefined && { executionId: merged.executionId }),
+              };
+            }
             if ('failure' in merged) {
               if (bounded3.timedOut()) return { kind: 'conflict', attempts: attempts.count };
               return merged.failure;
@@ -1175,7 +1191,7 @@ export async function recordLoad(
       // ── Stage 4: Stateless Commit CAS with Sibling Reconciliation ─────────
       let retryOuter = false;
       for (let casAttempt = 0; ; casAttempt++) {
-        if (opts.signal?.aborted) return { kind: 'failed', exitCode: -1, stderr: 'aborted' };
+        if (opts.signal?.aborted) return { kind: 'cancelled' };
         if (hardDeadline !== undefined && Date.now() >= hardDeadline) {
           return { kind: 'conflict', attempts: attempts.count };
         }
@@ -1254,6 +1270,15 @@ export async function recordLoad(
                 mergeOpts,
               );
               if ('handedBack' in reconciled) return { kind: 'handed_back', reason: reconciled.handedBack };
+              if ('cancelled' in reconciled) {
+                if (boundedRec.timedOut()) return { kind: 'conflict', attempts: attempts.count };
+                return {
+                  kind: 'cancelled',
+                  ...(reconciled.taskHash !== undefined && { taskHash: reconciled.taskHash }),
+                  ...(reconciled.inputsHash !== undefined && { inputsHash: reconciled.inputsHash }),
+                  ...(reconciled.executionId !== undefined && { executionId: reconciled.executionId }),
+                };
+              }
               if ('failure' in reconciled) {
                 if (boundedRec.timedOut()) return { kind: 'conflict', attempts: attempts.count };
                 return reconciled.failure;
@@ -1319,10 +1344,10 @@ export async function recordLoad(
         const versions = nextVersions(latest.ref.value.versions, resolved.selfKeypath, commitHash, owned);
 
         // Final lease & abort fence immediately before swinging the live ref.
-        if (opts.signal?.aborted) return { kind: 'failed', exitCode: -1, stderr: 'aborted' };
+        if (opts.signal?.aborted) return { kind: 'cancelled' };
         if (opts.beforeCommit !== undefined && !(await opts.beforeCommit())) {
           return opts.signal?.aborted
-            ? { kind: 'failed', exitCode: -1, stderr: 'aborted' }
+            ? { kind: 'cancelled' }
             : { kind: 'fenced' };
         }
 
@@ -1352,7 +1377,7 @@ export async function recordLoad(
         } catch (err) {
           if (!(err instanceof DatasetRefConflictError)) throw err;
           attempts.count++;
-          if (opts.signal?.aborted) return { kind: 'failed', exitCode: -1, stderr: 'aborted' };
+          if (opts.signal?.aborted) return { kind: 'cancelled' };
           const budgetSpent = hardDeadline !== undefined && Date.now() >= hardDeadline;
           if ((opts.maxAttempts !== undefined && attempts.count >= opts.maxAttempts) || Date.now() >= deadline || budgetSpent) {
             return { kind: 'conflict', attempts: attempts.count };
@@ -1363,7 +1388,7 @@ export async function recordLoad(
 
       if (retryOuter) {
         attempts.count++;
-        if (opts.signal?.aborted) return { kind: 'failed', exitCode: -1, stderr: 'aborted' };
+        if (opts.signal?.aborted) return { kind: 'cancelled' };
         const budgetSpent = hardDeadline !== undefined && Date.now() >= hardDeadline;
         if ((opts.maxAttempts !== undefined && attempts.count >= opts.maxAttempts) || Date.now() >= deadline || budgetSpent) {
           return { kind: 'conflict', attempts: attempts.count };
@@ -1740,16 +1765,24 @@ export function recordLoadOutcomeToState(
         state: variant('lost', { message: 'worker lease expired or superseded before commit' }),
         succeeded: false,
       };
-    case 'failed': {
-      if (cancelledBy !== undefined && cancelledBy.type === 'some' && outcome.exitCode === -1 && outcome.stderr === 'aborted') {
+    case 'cancelled': {
+      const execution = outcome.taskHash !== undefined && outcome.inputsHash !== undefined && outcome.executionId !== undefined
+        ? { taskHash: outcome.taskHash, inputsHash: outcome.inputsHash, executionId: outcome.executionId }
+        : undefined;
+      if (cancelledBy !== undefined && cancelledBy.type === 'some') {
         return {
           state: variant('cancelled', { by: cancelledBy.value.by }),
           succeeded: true,
-          ...(outcome.taskHash !== undefined && outcome.inputsHash !== undefined && outcome.executionId !== undefined
-            ? { execution: { taskHash: outcome.taskHash, inputsHash: outcome.inputsHash, executionId: outcome.executionId } }
-            : {}),
+          ...(execution !== undefined ? { execution } : {}),
         };
       }
+      return {
+        state: variant('lost', { message: 'worker stopped before load completed' }),
+        succeeded: false,
+        ...(execution !== undefined ? { execution } : {}),
+      };
+    }
+    case 'failed': {
       return {
         state: variant('failed', {
           exitCode: BigInt(outcome.exitCode),

@@ -838,4 +838,84 @@ describe('fed composite record sources in dataflow', () => {
     assert.ok(!kept.tasks.includes('reconcile_rc'), 'restoreCachedOutputs must reject reconcile_rc when $load.erp.feed conflicts with scale');
     assert.ok(kept.left >= 1, 'skipped task must be counted in OutputsKept.left');
   });
+
+  it('yields and resumes a fed load cleanly on runner-initiated round handover (cancelled without run abort)', async () => {
+    const feedInput = e3.input('feed_yield', FeedArray, variant('value', [{ id: 'y1', amount: 12n, tag: 'a' }]));
+    const items = e3.recordComposite('items_yield', OrderRow, {
+      sources: (source) => ({
+        erp: source.loadDiff(StringType, feedInput, ($, rows, emit) => {
+          $.for(rows, ($, row) => {
+            $(emit(row.id, { amount: row.amount, tag: row.tag }));
+          });
+        }),
+        own: source.mutations(StringType),
+      }),
+      initial: { own: new Map([['o1', { amount: 3n, tag: 'own' }]]) },
+      mutations: (m) => ({ patch: m.patch() }),
+    });
+    const total = e3.task(
+      'total_yield',
+      [items],
+      East.function([items.type], IntegerType, ($, rows) => {
+        const sum = $.let(0n);
+        $.for(rows, ($, row) => {
+          $.assign(sum, sum.add(row.amount));
+        });
+        return sum;
+      }),
+    );
+
+    const zipPath = join(tempDir, 'fed-yield.zip');
+    await e3.export(e3.package('fed_yield_pkg', '1.0.0', feedInput, items, total), zipPath);
+    await packageImport(storage, repo, zipPath);
+    await workspaceCreate(storage, repo, 'ws-fed-yield');
+    await workspaceDeploy(storage, repo, 'ws-fed-yield', 'fed_yield_pkg', '1.0.0', { runner });
+
+    // Round 1: simulate a cloud round handover where the runner stops waiting
+    // and returns `{ state: 'error', cancelled: true }` while the run itself is
+    // NOT aborted (`shouldYield()` flips true right before completion).
+    let wantYield = false;
+    let loadCalls = 0;
+    const handoverRunner = Object.assign(Object.create(Object.getPrototypeOf(runner)), runner, {
+      execute: async (...args: Parameters<LocalTaskRunner['execute']>) => {
+        loadCalls++;
+        if (loadCalls === 1) {
+          wantYield = true;
+          return {
+            state: 'error' as const,
+            cancelled: true,
+            cached: false,
+            executionId: uuidv7(),
+            duration: 1,
+          };
+        }
+        return runner.execute(...args);
+      },
+    }) as LocalTaskRunner;
+
+    const handle1 = await orchestrator.start(storage, repo, 'ws-fed-yield', {
+      runner: handoverRunner,
+      shouldYield: () => wantYield,
+    });
+    const round1 = await orchestrator.wait(handle1);
+    assert.equal(round1.yielded, true, 'fed load runner handover must yield instead of failing the run');
+    assert.equal(round1.success, false);
+    assert.equal(round1.failed, 0);
+
+    const midState = await stateStore.readLatest(repo, 'ws-fed-yield');
+    assert.ok(midState !== null);
+    assert.equal(midState.status, 'running');
+    assert.equal(midState.failed, 0n);
+    assert.equal(midState.tasks.get('items_yield.erp')?.status, 'pending');
+
+    // Round 2: resume with the normal runner -> fed load commits and downstream completes.
+    const handle2 = await orchestrator.resume(storage, repo, 'ws-fed-yield', midState.id, { runner });
+    const round2 = await orchestrator.wait(handle2);
+    assert.equal(round2.yielded, undefined);
+    assert.equal(round2.success, true);
+    assert.equal(
+      await workspaceGetDataset(storage, repo, 'ws-fed-yield', [variant('field', 'tasks'), variant('field', 'total_yield'), variant('field', 'output')]),
+      15n,
+    );
+  });
 });

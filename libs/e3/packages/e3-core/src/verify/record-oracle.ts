@@ -926,6 +926,9 @@ export async function verifyRecordInvariants<K, V>(
         if ('handedBack' in freshMerged) {
           throw new Error(`${recordName}.${idxName}: fresh mergeSummaryManifests handed back: ${freshMerged.handedBack}`);
         }
+        if ('cancelled' in freshMerged) {
+          throw new Error(`${recordName}.${idxName}: fresh mergeSummaryManifests cancelled`);
+        }
         if ('failure' in freshMerged) {
           throw new Error(
             `${recordName}.${idxName}: fresh mergeSummaryManifests failed: ${JSON.stringify(freshMerged.failure)}`,

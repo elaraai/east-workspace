@@ -233,6 +233,12 @@ export type SummaryMergeOutcome =
   | { readonly merged: string; readonly cached?: boolean; readonly peakBytes?: number }
   | { readonly handedBack: string }
   | {
+    readonly cancelled: true;
+    readonly taskHash?: string;
+    readonly inputsHash?: string;
+    readonly executionId?: string;
+  }
+  | {
     readonly failure:
       | {
         readonly kind: 'failed';
@@ -360,14 +366,10 @@ export async function mergeSummaryManifests(
   if (result.handedBack !== undefined) return { handedBack: result.handedBack };
   if (result.cancelled) {
     return {
-      failure: {
-        kind: 'failed',
-        exitCode: -1,
-        stderr: 'aborted',
-        taskHash,
-        inputsHash: mergeInHash,
-        executionId: result.executionId,
-      },
+      cancelled: true,
+      taskHash,
+      inputsHash: mergeInHash,
+      executionId: result.executionId,
     };
   }
   if (result.state === 'failed') {

@@ -56,6 +56,7 @@ import {
   loadSourceSlot,
   recordAdvanceLoadFeed,
   recordLoad,
+  recordLoadOutcomeToState,
   recordLoadSubmit,
 } from './record-load.js';
 import { executionFindCurrent } from './executions.js';
@@ -659,5 +660,89 @@ describe('recordLoad 3-stage composite load engine', () => {
     } finally {
       dispatch.close();
     }
+  });
+
+  it('returns cancelled (not failed) on runner handover across Delta, Stage 1, Stage 2, and Stage 3', async () => {
+    const DeliveryArray = ArrayType(ErpRow);
+    const jobs = e3.recordComposite('jobs_cancel_stages', JobRow, {
+      sources: (source) => ({
+        erp_delta: source.loadDiff(StringType, DeliveryArray, ($, rows, emit) => {
+          $.for(rows, ($, row) => {
+            $(emit(row.id, { status: row.status, hours: row.hours, start: some(DAY_0), end: some(DAY_0_END) }));
+          });
+        }),
+        erp_part: source.loadDiff(StringType, DeliveryArray, ($, rows, emit) => {
+          $.for(rows, ($, row) => {
+            $(emit(row.id, { status: row.status, hours: row.hours, start: some(DAY_0), end: some(DAY_0_END) }));
+          });
+        }, { partition: { by: [] } }),
+        own: source.mutations(StringType),
+      }),
+      initial: { own: new Map([['o1', job('open', 4n)]]) },
+      indexes: (index) => ({
+        by_status: index.on(['status']),
+        totals: index.totals({ on: ['status'], from: 'start', to: 'end', tile: 'week' }),
+      }),
+      mutations: (m) => ({ patch: m.patch() }),
+    });
+
+    const pkgZip = join(tempDir, 'load-cancel-stages.zip');
+    await e3.export(e3.package('load_cancel_stages', '1.0.0', jobs), pkgZip);
+    await packageImport(storage, repo, pkgZip);
+    await workspaceCreate(storage, repo, 'ws-cancel-stages');
+    await workspaceDeploy(storage, repo, 'ws-cancel-stages', 'load_cancel_stages', '1.0.0', { runner });
+
+    const d1 = await datasetWrite(storage, repo, [{ id: 'e1', status: 'open', hours: 2n, remove: 0n }], DeliveryArray);
+
+    const cancelOnCall = (cancelAt: number) => {
+      let calls = 0;
+      return {
+        execute: async (...args: Parameters<LocalTaskRunner['execute']>) => {
+          calls++;
+          if (calls === cancelAt) {
+            return {
+              state: 'error' as const,
+              cancelled: true,
+              cached: false,
+              executionId: uuidv7(),
+              duration: 1,
+            };
+          }
+          return runner.execute(...args);
+        },
+      };
+    };
+
+    // Delta fast path cancelled by runner handover (without opts.signal aborted)
+    const deltaOut = await recordLoad(storage, cancelOnCall(1), repo, 'ws-cancel-stages', 'jobs_cancel_stages', 'erp_delta', d1, {
+      actor: 'test:cancel-delta',
+    });
+    assert.equal(deltaOut.kind, 'cancelled');
+
+    // Stage 1 (partitioned primary) cancelled by runner handover
+    const stage1Out = await recordLoad(storage, cancelOnCall(1), repo, 'ws-cancel-stages', 'jobs_cancel_stages', 'erp_part', d1, {
+      actor: 'test:cancel-stage1',
+    });
+    assert.equal(stage1Out.kind, 'cancelled');
+
+    // Stage 2 (index build, call #2 after Stage 1 succeeds) cancelled by runner handover
+    const stage2Out = await recordLoad(storage, cancelOnCall(2), repo, 'ws-cancel-stages', 'jobs_cancel_stages', 'erp_part', d1, {
+      actor: 'test:cancel-stage2',
+    });
+    assert.equal(stage2Out.kind, 'cancelled');
+
+    // Stage 3 (summary merge, call #4 after Stage 1 + 2 index builds succeed) cancelled by runner handover
+    const stage3Out = await recordLoad(storage, cancelOnCall(4), repo, 'ws-cancel-stages', 'jobs_cancel_stages', 'erp_part', d1, {
+      actor: 'test:cancel-stage3',
+    });
+    assert.equal(stage3Out.kind, 'cancelled');
+
+    // recordLoadOutcomeToState maps `cancelled` to `cancelled` when user-cancelled, and `lost` otherwise.
+    const userCancelled = recordLoadOutcomeToState(stage1Out, some({ by: some('alice'), at: new Date() }));
+    assert.equal(userCancelled.state.type, 'cancelled');
+    assert.equal(userCancelled.succeeded, true);
+    const workerStopped = recordLoadOutcomeToState(stage1Out, none);
+    assert.equal(workerStopped.state.type, 'lost');
+    assert.equal(workerStopped.succeeded, false);
   });
 });

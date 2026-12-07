@@ -691,9 +691,9 @@ export class SimulatedCluster {
           state = await reload(commitStorage);
           const sameHash = equalFor(StringType);
 
-          if (loadOutcome.kind === 'handed_back') {
+          if (loadOutcome.kind === 'handed_back' || loadOutcome.kind === 'cancelled') {
             stepYield(state);
-            await persistState(commitStorage, 'load-handed-back', state);
+            await persistState(commitStorage, loadOutcome.kind === 'cancelled' ? 'load-cancelled' : 'load-handed-back', state);
             continue;
           }
           if (loadOutcome.kind === 'committed' || loadOutcome.kind === 'noop') {
