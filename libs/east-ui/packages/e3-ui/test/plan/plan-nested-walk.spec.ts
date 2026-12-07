@@ -871,3 +871,130 @@ describe("An entry's held rows cut to new folds, by the walk's rule and what the
         }
     });
 });
+
+describe("Plan.series.section: top-level, nested top-level, inner sibling sections, and summaryAggregate", () => {
+    const secId = (series: string, ...path: string[]): RowId => variant("section", { series, path });
+
+    /** Cut every non-fixed entry block with fixed header blocks supplied to `planNestedCut`. */
+    function cutSectionAll(what: string, series: { walked: Walked }, levels: Levels, was: Folds, now: Folds, hidden: Hidden = hiding()): string[] {
+        const heldBlocks = series.walked(HALLS, hidden, under(was));
+        const walkedBlocks = series.walked(HALLS, hidden, under(now));
+        const fixedHeaders = heldBlocks.filter((b) => b.fixed).flatMap((b) => b.rows);
+        const held = byEntry(heldBlocks.filter((b) => !b.fixed).flatMap((b) => b.rows));
+        const walked = byEntry(walkedBlocks.filter((b) => !b.fixed).flatMap((b) => b.rows));
+        const out: string[] = [];
+        for (const [id, rows] of held) {
+            const cut = planNestedCut(rows, levels, was, now, fixedHeaders);
+            const outcome: Outcome = cut.type === "cut" ? "cut" : cut.why;
+            out.push(`${id} ${outcome}`);
+            if (cut.type === "make") continue;
+            const expected = walked.get(id) ?? [];
+            assert.deepEqual(cut.rows.map((row) => printId(row.id)), expected.map((row) => printId(row.id)),
+                `${what}: ${id}'s rows cut match walk under new folds`);
+            cut.rows.forEach((row, i) => {
+                assert.ok(rows.includes(row), `${what}: ${printId(row.id)} is the held object`);
+                assert.ok(sameRow(row, expected[i]!), `${what}: ${printId(row.id)} equals walked row`);
+            });
+        }
+        return out;
+    }
+
+    const TOP_SECTION = [Plan.series.section(Hall, { key: "assets", title: "Assets" }, LAB as never)] as unknown as PlanSeriesInput;
+    const NESTED_TOP_SECTION = [Plan.series.section(Hall, { key: "outer", title: "Portfolio" }, [
+        Plan.series.section(Hall, { key: "assets", title: "Assets" }, LAB as never),
+    ])] as unknown as PlanSeriesInput;
+    const DERIVING_TOP_SECTION = [Plan.series.section(Hall, { key: "outer", title: "Portfolio" }, [
+        Plan.series.section(Hall, { key: "assets", title: "Assets", summaryAggregate: "mean" }, LAB as never),
+    ])] as unknown as PlanSeriesInput;
+    const INNER_SIBLING_SECTIONS = [Plan.series.group(Hall, {
+        key: "sec_halls", title: "Halls", label: (h) => h.name, collapsed: true,
+        children: Plan.children("lines", [Plan.series.group(Line, {
+            key: "sec_lines", title: "Lines", label: (l) => l.name, collapsed: true,
+            children: [
+                Plan.children("rows", [Plan.series.section(Press, { key: "sec_press_grp", title: "Presses", collapsed: false }, [
+                    Plan.series.resources(Press, { key: "sec_presses", title: "Press", label: (_p, k) => k }),
+                ])]),
+                Plan.children("bays", [Plan.series.section(Bay, { key: "sec_bay_grp", title: "Bays", collapsed: true }, [
+                    Plan.series.resources(Bay, { key: "sec_bays", title: "Bay", label: (b) => b.name }),
+                ])]),
+            ],
+        })]),
+    })] as unknown as PlanSeriesInput;
+
+    test("top-level section: exhaustive fold-state cut matrix (including collapsing & reopening the section header itself)", () => {
+        const series = built(TOP_SECTION);
+        const levels = levelsOf(seamOf(TOP_SECTION));
+        const states: readonly (readonly [string, Folds])[] = [
+            ["as declared", foldsOf()],
+            ["none open", foldsOf({ standing: 0 })],
+            ["one open", foldsOf({ standing: 1 })],
+            ["two open", foldsOf({ standing: 2 })],
+            ["every level open", foldsOf({ standing: 99 })],
+            ["section closed", foldsOf({ toggled: [[secId("assets"), true]] })],
+            ["section open, h1 closed", foldsOf({ standing: 99, toggled: [[entry("halls", "h1"), true]] })],
+            ["section closed, stepping through h1/l1", foldsOf({ toggled: [[secId("assets"), true]], through: [["h1"], ["h1", "l1"]] })],
+        ];
+        for (const [wName, was] of states) {
+            for (const [nName, now] of states) {
+                cutSectionAll(`top-section ${wName} → ${nName}`, series, levels, was, now);
+            }
+        }
+        // Collapsing top-level section cuts every entry to just its own header row (does NOT drop entries or rebuild)
+        assert.deepEqual(
+            cutSectionAll("collapse top section", series, levels, foldsOf(), foldsOf({ toggled: [[secId("assets"), true]] })),
+            ["h1 cut", "h2 cut", "h3 cut"],
+        );
+        // Reopening top-level section triggers "beneath" on entries with children beneath them
+        assert.deepEqual(
+            cutSectionAll("reopen top section", series, levels, foldsOf({ toggled: [[secId("assets"), true]] }), foldsOf()),
+            ["h1 beneath", "h2 beneath", "h3 beneath"],
+        );
+    });
+
+    test("nested top-level sections (Outer > Assets > Hall) and deriving nested section (summaryAggregate): exhaustive fold-state cut matrix", () => {
+        for (const [label, list] of [["nested top sections", NESTED_TOP_SECTION], ["nested deriving top section", DERIVING_TOP_SECTION]] as const) {
+            const series = built(list);
+            const levels = levelsOf(seamOf(list));
+            const states: readonly (readonly [string, Folds])[] = [
+                ["as declared", foldsOf()],
+                ["none open", foldsOf({ standing: 0 })],
+                ["one open", foldsOf({ standing: 1 })],
+                ["two open", foldsOf({ standing: 2 })],
+                ["every level open", foldsOf({ standing: 99 })],
+                ["outer closed", foldsOf({ toggled: [[secId("outer"), true]] })],
+                ["outer open, assets closed", foldsOf({ toggled: [[secId("assets"), true]] })],
+                ["outer closed, assets closed", foldsOf({ toggled: [[secId("outer"), true], [secId("assets"), true]] })],
+            ];
+            for (const [wName, was] of states) {
+                for (const [nName, now] of states) {
+                    cutSectionAll(`${label}: ${wName} → ${nName}`, series, levels, was, now);
+                }
+            }
+        }
+    });
+
+    test("inner sibling sections beneath a group: exhaustive fold-state cut matrix & folded parent builds zero grandchildren", () => {
+        const series = built(INNER_SIBLING_SECTIONS);
+        const levels = levelsOf(seamOf(INNER_SIBLING_SECTIONS));
+        const states: readonly (readonly [string, Folds])[] = [
+            ["as declared", foldsOf()],
+            ["none open", foldsOf({ standing: 0 })],
+            ["one open", foldsOf({ standing: 1 })],
+            ["two open", foldsOf({ standing: 2 })],
+            ["every level open", foldsOf({ standing: 99 })],
+            ["h1 & l1 open", foldsOf({ toggled: [[entry("sec_halls", "h1"), false], [entry("sec_lines", "h1", "l1"), false]] })],
+            ["h1 & l1 open, bays section open", foldsOf({ toggled: [[entry("sec_halls", "h1"), false], [entry("sec_lines", "h1", "l1"), false], [secId("sec_bay_grp", "h1", "l1"), false]] })],
+            ["h1 & l1 open, presses section closed", foldsOf({ toggled: [[entry("sec_halls", "h1"), false], [entry("sec_lines", "h1", "l1"), false], [secId("sec_press_grp", "h1", "l1"), true]] })],
+            ["none open, through h1/l1", foldsOf({ standing: 0, through: [["h1"], ["h1", "l1"]] })],
+        ];
+        for (const [wName, was] of states) {
+            for (const [nName, now] of states) {
+                cutSectionAll(`inner-sections: ${wName} → ${nName}`, series, levels, was, now);
+            }
+        }
+        // When h1 is folded (as declared), inner section grandchildren (sec_presses, sec_bays) are NOT built
+        const coldRows = rowsIn(series.walked(HALLS, hiding(), under(foldsOf())));
+        assert.deepEqual(idsOf(coldRows, "sec_presses"), [], "no presses built while lines are folded");
+        assert.deepEqual(idsOf(coldRows, "sec_bays"), [], "no bays built while lines are folded");
+    });
+});

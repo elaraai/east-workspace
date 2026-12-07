@@ -700,7 +700,7 @@ function entriesOf(rows: readonly PlanRowValue[]): ReadonlySet<string> {
     let entries = entriesCache.get(rows);
     if (entries === undefined) {
         const built = new Set<string>();
-        for (const row of rows) if (row.id.type === "entry" && row.id.value.path.length > 0) built.add(row.id.value.path[0]!);
+        for (const row of rows) if (row.id.value.path.length > 0) built.add(row.id.value.path[0]!);
         entriesCache.set(rows, built);
         entries = built;
     }
@@ -749,8 +749,8 @@ interface EntryPlaces {
     readonly windowOf: ReadonlyMap<string, number>;
     readonly entriesIn: ReadonlyMap<number, readonly string[]>;
 }
-/** The entry a row stands in: the first key of its path; `undefined` for a row that is no entry's. */
-const entryOfRow = (row: PlanRowValue): string | undefined => (row.id.type === "entry" && row.id.value.path.length > 0 ? row.id.value.path[0] : undefined);
+/** The entry a row stands in: the first key of its path; `undefined` for a top-level section or row that is no entry's. */
+const entryOfRow = (row: PlanRowValue): string | undefined => (row.id.value.path.length > 0 ? row.id.value.path[0] : undefined);
 const entryPlacesCache = new WeakMap<readonly PlanRowValue[], EntryPlaces>();
 /** Where each entry a paged snapshot holds stands, worked out once its rows (#1847). */
 function entryPlacesOf(p: PlanPagingSnapshot): EntryPlaces {
@@ -804,7 +804,7 @@ export function setThroughWalkProbe(fn: (() => void) | undefined): void {
  */
 function entryPathOf(key: RowKey): readonly string[] | undefined {
     const id = rowIdOfKey(key);
-    return id === undefined || id.type !== "entry" || id.value.path.length === 0 ? undefined : id.value.path;
+    return id === undefined || id.value.path.length === 0 ? undefined : id.value.path;
 }
 /** Whether two sets of paths stepped through hold the same paths. */
 function sameThrough(a: ReadonlyMap<string, readonly string[]>, b: ReadonlyMap<string, readonly string[]>): boolean {
@@ -1749,9 +1749,15 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
             if (some === undefined) want.set(w, [entry]);
             else some.push(entry);
         };
+        let touchedTopSection = false;
         if (held.overrides !== store.overrides) {
             for (const key of new Set([...held.overrides.keys(), ...store.overrides.keys()])) {
                 if (held.overrides.get(key) === store.overrides.get(key)) continue;
+                const id = rowIdOfKey(key);
+                if (id?.type === "section" && id.value.path.length === 0) {
+                    touchedTopSection = true;
+                    continue;
+                }
                 add(p.origin.get(key)?.w, entryPathOf(key)?.[0]);
             }
         }
@@ -1765,6 +1771,9 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
             }
         }
         if (want.size > 0) openEntries(want);
+        if (touchedTopSection && opening !== undefined) {
+            openWhole([...opening.waiting.keys()].map((at) => Math.floor(at / p.windowEntries)));
+        }
     }
 
     /**
@@ -1874,6 +1883,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
             const p = paging.getSnapshot();
             const waiting = opening.waiting;
             const unopened = (row: PlanRowValue) => {
+                if (row.id.type === "section" && row.id.value.path.length === 0) return false;
                 const o = p.origin.get(row.key);
                 const opened = o === undefined ? undefined : waiting.get(o.w * p.windowEntries);
                 if (opened === undefined) return false;
@@ -3070,9 +3080,11 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
                 }
                 for (const [key, isCollapsed] of store.overrides) {
                     if (isCollapsed || resident.has(key)) continue;
+                    const id = rowIdOfKey(key);
                     const path = entryPathOf(key);
                     const entry = path?.[0];
-                    if (!lazy || path === undefined || path.length < 2 || entry === undefined) return false;
+                    const nested = id !== undefined && path !== undefined && (id.type === "section" ? path.length >= 1 : path.length >= 2);
+                    if (!lazy || !nested || entry === undefined) return false;
                     const seen = paging.seenAt(key);
                     const held = seen !== undefined
                         ? entriesByBlock!.get(seen.block)?.has(entry) === true

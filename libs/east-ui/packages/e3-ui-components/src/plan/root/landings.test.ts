@@ -15,7 +15,7 @@ import { describe, test, expect } from "vitest";
 import { none, some, variant } from "@elaraai/east";
 import { rowKeyOf } from "../model.js";
 import { entry } from "../row-id.test-utils.js";
-import { eventRowId, type PlanLandingValue } from "./landings.js";
+import { eventRowId, readLandingOf, type PlanLandingValue } from "./landings.js";
 
 /** A landing series its kinds draw bars and marks on: the canvas's own entries, or rows beneath a group's. */
 const landing = (key: string, top: boolean): PlanLandingValue => ({
@@ -45,5 +45,22 @@ describe("the row an event stands on, as a candidate names it (#1541, U7)", () =
 
     test("an event on no resource stands on its kind's Unassigned row", () => {
         expect(key(eventRowId(STOPS, none, undefined, LANDINGS))).toBe(rowKeyOf(entry("stop.unassigned", "marks")));
+    });
+
+    test("readLandingOf walks across an intermediate inner section row to reach the enclosing landing entry", () => {
+        const resId = entry("presses", "g0", "s0", "r0");
+        const workSecId = variant("section", { series: "work_sec", path: ["g0", "s0", "r0"] }) as ReturnType<typeof entry>;
+        const wtId = entry("work_types", "g0", "s0", "r0", "wt0");
+        const resKey = rowKeyOf(resId);
+        const secKey = rowKeyOf(workSecId);
+        const rowsByKey = new Map([
+            [resKey, { id: resId, parent: none }],
+            [secKey, { id: workSecId, parent: some(resKey) }],
+        ]);
+        const wtRow = { id: wtId, parent: some(secKey) };
+        expect(readLandingOf(wtRow, LANDINGS, (k) => rowsByKey.get(k))).toEqual({
+            slot: "presses",
+            path: ["g0", "s0", "r0"],
+        });
     });
 });

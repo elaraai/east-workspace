@@ -236,13 +236,15 @@ const NO_PATH: readonly string[] = [];
 export function readLandingOf(
     row: PathRow, landings: readonly PlanLandingValue[], rowOf: (key: string) => PathRow | undefined,
 ): { readonly slot: string; readonly path: readonly string[] } | undefined {
-    for (let at: PathRow | undefined = row; at !== undefined && at.id.type === "entry";) {
-        const { series, path } = at.id.value;
-        // A landing's own series is its rows', whether or not a kind draws on them: every kind may land a step beneath.
-        const landing = landings.find((l) => stringEqual(l.key, series) || l.draws.some((d) => stringEqual(series, drawSeries(l, d.type)!)));
-        if (landing !== undefined) {
-            const beneath = landing.under.type === "some";
-            return { slot: beneath ? landing.under.value : landing.key, path: beneath ? path.slice(0, -1) : path };
+    for (let at: PathRow | undefined = row; at !== undefined;) {
+        if (at.id.type === "entry") {
+            const { series, path } = at.id.value;
+            // A landing's own series is its rows', whether or not a kind draws on them: every kind may land a step beneath.
+            const landing = landings.find((l) => stringEqual(l.key, series) || l.draws.some((d) => stringEqual(series, drawSeries(l, d.type)!)));
+            if (landing !== undefined) {
+                const beneath = landing.under.type === "some";
+                return { slot: beneath ? landing.under.value : landing.key, path: beneath ? path.slice(0, -1) : path };
+            }
         }
         at = at.parent.type === "some" ? rowOf(at.parent.value) : undefined;
     }
