@@ -141,6 +141,7 @@ export const FlowchartStateRolesType = StructType({
     lane: OptionType(StringType),
     order: OptionType(FloatType),
     members: OptionType(IntegerType),
+    locked: OptionType(StringType),
 });
 
 /** Type representing a state's roles. */
@@ -180,6 +181,7 @@ export const FlowchartTransitionRolesType = StructType({
     decision: OptionType(StringType),
     kind: FlowchartLinkKindType,
     evidence: OptionType(FlowchartEvidenceType),
+    locked: OptionType(StringType),
 });
 
 /** Type representing a transition's roles. */
@@ -213,6 +215,7 @@ export type FlowchartTransitionWriteType = typeof FlowchartTransitionWriteType;
 export const FlowchartLaneRolesType = StructType({
     label: StringType,
     order: OptionType(FloatType),
+    locked: OptionType(StringType),
 });
 
 /** Type representing a lane's roles. */
@@ -252,6 +255,7 @@ export const FlowchartDecisionRolesType = StructType({
     owner: OptionType(StringType),
     outcomes: OptionType(StringType),
     queue: ArrayType(StringType),
+    locked: OptionType(StringType),
 });
 
 /** Type representing a decision's roles. */

@@ -138,7 +138,7 @@ test("half-open Calendar windows preserve spans and instants at the lower bounda
     const decode = decodeBeast2For(ScheduleItemType);
     const item = (start: Date, end: Date) => decode(encode({
         kind: "job", key: "original", title: "Event", start: some(asTimeInstant(start)), end: some(asTimeInstant(end)),
-        resource: none, status: none, minutes: 0n, length: 0, due: none,
+        resource: none, status: none, minutes: 0n, length: 0, due: none, locked: none,
     }));
     expect(inWindow(item(before, after), from, to)).toBe(true);
     expect(inWindow(item(before, from), from, to)).toBe(false);

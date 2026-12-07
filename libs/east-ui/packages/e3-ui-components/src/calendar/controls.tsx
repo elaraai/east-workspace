@@ -79,10 +79,12 @@ export function PlacementFields({ source, value, shown, placement, onChange, rea
     }} />;
 }
 /** An anchored action uses the same Schedule command as a desktop drop. */
-export function PlacementAction({ label, source, value, shown, day, commands, styles, held = false }: {
+export function PlacementAction({ label, source, value, shown, day, commands, styles, held = false, title }: {
     label: string; source: CalendarSource; value: CalendarValue; shown: CalendarShownResources; day: Date; commands: CalendarCommands; styles: CalendarStyles;
     /** Its card is retained — its tab's source read again (#1398, CL8): off until it lands. */
     held?: boolean;
+    /** Optional disabled reason tooltip (e.g. lock reason). */
+    title?: string | undefined;
 }) {
     const [open, setOpen] = useState(false);
     const [placement, setPlacement] = useState(() => initialPlacement(source, day));
@@ -92,7 +94,7 @@ export function PlacementAction({ label, source, value, shown, day, commands, st
         setOpen(next);
     };
     return <SliceEditPopover open={open} onOpenChange={changeOpen} label={`${label} · ${"template" in source ? source.template.name : source.item.title}`}
-        trigger={<Button size="xs" variant="outline" data-calendar-action={label.toLowerCase()} disabled={held || !commands.editing.available(source.kind.key)}>{label}</Button>}
+        trigger={<Button size="xs" variant="outline" data-calendar-action={label.toLowerCase()} disabled={held || !commands.editing.available(source.kind.key)} title={title}>{label}</Button>}
         footActions={<><Button size="xs" variant="outline" onClick={() => changeOpen(false)}>Cancel</Button><Button size="xs" variant="outline" onClick={() => {
             const refused = commands.place(source, placement, label === "Resize" ? "resize" : "typed");
             setError(refused); if (refused === undefined) setOpen(false);
@@ -107,13 +109,15 @@ export function EventActions({ item, value, shown, commands, day, styles }: {
 }) {
     const kind = value.events.find(kind => kind.key === item.kind)!;
     const [error, setError] = useState<string>();
+    const lockedReason = item.locked.type === "some" ? item.locked.value : commands.editing.externalLock(kind.key, item.key);
+    const disabled = !commands.editing.available(kind.key) || lockedReason !== undefined;
     return <>
         <Box css={styles.actions} data-calendar-event-actions="">
-            <PlacementAction label={item.start.type === "none" ? "Schedule" : "Move"} source={{ kind, item }} value={value} shown={shown} day={day} commands={commands} styles={styles} />
-            {item.start.type === "some" && <PlacementAction label="Resize" source={{ kind, item }} value={value} shown={shown} day={day} commands={commands} styles={styles} />}
-            <Button size="xs" variant="outline" data-calendar-action="duplicate" disabled={!commands.editing.available(kind.key)} onClick={() => setError(commands.duplicate([item]))}>Duplicate</Button>
-            <Button size="xs" variant="outline" data-calendar-action="delete" disabled={!commands.editing.available(kind.key)} onClick={() => commands.remove([item])}>Delete</Button>
-            {kind.backlog && item.start.type === "some" && <Button size="xs" variant="outline" data-calendar-action="unschedule" disabled={!commands.editing.available(kind.key)} onClick={() => setError(commands.unschedule([item]))}>Return to {lowerWord(value.vocabulary.backlog)}</Button>}
+            <PlacementAction label={item.start.type === "none" ? "Schedule" : "Move"} source={{ kind, item }} value={value} shown={shown} day={day} commands={commands} styles={styles} held={lockedReason !== undefined} title={lockedReason} />
+            {item.start.type === "some" && <PlacementAction label="Resize" source={{ kind, item }} value={value} shown={shown} day={day} commands={commands} styles={styles} held={lockedReason !== undefined} title={lockedReason} />}
+            <Button size="xs" variant="outline" data-calendar-action="duplicate" disabled={disabled} title={lockedReason} onClick={() => setError(commands.duplicate([item]))}>Duplicate</Button>
+            <Button size="xs" variant="outline" data-calendar-action="delete" disabled={disabled} title={lockedReason} onClick={() => commands.remove([item])}>Delete</Button>
+            {kind.backlog && item.start.type === "some" && <Button size="xs" variant="outline" data-calendar-action="unschedule" disabled={disabled} title={lockedReason} onClick={() => setError(commands.unschedule([item]))}>Return to {lowerWord(value.vocabulary.backlog)}</Button>}
         </Box>
         {error !== undefined && <Box role="alert" css={styles.error}>{error}</Box>}
     </>;

@@ -570,8 +570,15 @@ export function usePlanEventDrag(args: PlanEventDragArgs): PlanEventDrop | undef
          *
          * @returns Its refusal's words; `undefined` for an event that is not locked
          */
-        const lockOf = (read: PlanEventReadValue): string | undefined =>
-            (read.item.locked ? latest.current.words.m.dropLocked({ event: read.item.title }) : undefined);
+        const lockOf = (read: PlanEventReadValue): string | undefined => {
+            if (read.item.locked.type === "some") {
+                const reason = read.item.locked.value;
+                return stringEqual(reason, "") || stringEqual(reason, "Locked")
+                    ? latest.current.words.m.dropLocked({ event: read.item.title })
+                    : reason;
+            }
+            return latest.current.editing.externalLock(read.item.kind, read.item.key);
+        };
 
         /**
          * Whether one event of a kind lands as a gesture writes it: the kind

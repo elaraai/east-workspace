@@ -115,7 +115,7 @@ describeEast("Record — registers keyed by number", test => {
         const cells = $.const((new Map<string, unknown>([["line", variant("String", "1")]]) as never), DictType(StringType, Sheet.Types.Cell));
         const ctx = $.const({
             drafts: new Map(), rowIndex: 0n, rowId: "a", offset: 0n, line: none, row: cells,
-            rows: [{ id: "a", owned: false, cells, lines: [], band: none, subRows: [] }], rowsOffset: 0n, partial: false, driver: none, today: new Date("2026-01-05T00:00:00Z"),
+            rows: [{ id: "a", owned: false, locked: none, cells, lines: [], band: none, subRows: [] }], rowsOffset: 0n, partial: false, driver: none, today: new Date("2026-01-05T00:00:00Z"),
         }, Sheet.Types.WireContext);
         const fill = $.let(root.columns.get(0n).fill.get(0n).unwrap("sync"));
         $(Assert.equal(fill(ctx).unwrap("some").value.unwrap("String"), "3"));
@@ -299,7 +299,7 @@ describe("a column from data over a register keyed by number", () => {
     test("an edit of a member's cell writes its entry by the member's key at its type, and a clear removes it", () => {
         const base: ValueTypeOf<typeof BookedDraft> = { id: variant("value", "D-1"), hours: variant("value", new Map([[1n, 6.0], [3n, 2.0]])) };
         const cells = new Map<string, CellValue>([["hours:1", variant("Float", 6.0)], ["hours:2", variant("Float", 4.0)], ["hours:3", variant("Null", null)]]);
-        const row = encodeBeast2For(Sheet.Types.Row)({ id: "D-1", owned: false, cells, lines: [], band: none, subRows: [] });
+        const row = encodeBeast2For(Sheet.Types.Row)({ id: "D-1", owned: false, locked: none, cells, lines: [], band: none, subRows: [] });
         const written = decodeBeast2For(BookedDraft)(hoursRoot.editing.decode(row, some(encodeBeast2For(BookedDraft)(base)), none, MONDAY));
         assert.ok(equalFor(BookedDraft)(written, { id: variant("value", "D-1"), hours: variant("value", new Map([[1n, 6.0], [2n, 4.0]])) }), printFor(BookedDraft)(written));
     });

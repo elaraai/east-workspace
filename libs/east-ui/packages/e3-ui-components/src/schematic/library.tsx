@@ -201,6 +201,8 @@ export interface SchematicLibraryProps {
      * line, which neither drag nor drop.
      */
     readonly off?: ReadonlyMap<string, string> | undefined;
+    /** Whether a backlog entity row is locked against writes, returning its lock reason when locked. */
+    readonly locked?: ((ref: { readonly kind: string; readonly key: string }) => string | undefined) | undefined;
 }
 
 /** No kind off. */
@@ -246,7 +248,7 @@ function templatesTab(value: SchematicValue, followed: FollowedSources, words: S
 export function useSchematicLibrary(props: SchematicLibraryProps): BuilderFrameDock | undefined {
     const {
         value, zones, items, backlog, backlogNarrowing, backlogPages, indexArea, layers, layerCounts, layerView, onLayerView, inView, selected, onReveal, keys,
-        words, followed, picked, onPick, enter, narrow = false, off = NO_OFF,
+        words, followed, picked, onPick, enter, narrow = false, off = NO_OFF, locked,
     } = props;
     const m = words.m;
     // The recipe's styles, resolved once a recipe: the frame renders it again as each window lands.
@@ -326,14 +328,15 @@ export function useSchematicLibrary(props: SchematicLibraryProps): BuilderFrameD
         const name = kind?.name ?? ref.kind;
         const icon = getSomeorUndefined(roles.icon) ?? (kind === undefined || kind.icon === "" ? undefined : kind.icon);
         const line = m.backlogLine({ kind: name, sublabel: getSomeorUndefined(roles.sublabel) });
+        const rowLocked = locked?.(ref) !== undefined;
         return scheduleLibraryCard({
             key: id, label: roles.label, sublabel: some(line), icon: icon === undefined ? none : some(icon), status: roles.status, trailing: none,
-            // A drop places it where it lands (#1390, SC4): dragged there wherever main is wide enough (#1394).
-            draggable: !context && !narrow, filtered: context, placed: isPicked("backlog", id),
+            // A drop places it where it lands (#1390, SC4): dragged there wherever main is wide enough (#1394) and unlocked.
+            draggable: !context && !narrow && !rowLocked, filtered: context, placed: isPicked("backlog", id),
             search: some([roles.label, ref.key, line].join(" · ")),
             groups: new Map([["group", name]]),
         });
-    }, [kindOf, narrow, isPicked, m]);
+    }, [kindOf, narrow, isPicked, m, locked]);
     const backlogLibrary = useMemo((): LibraryValue => scheduleLibrary({
         id: schematicLibraryId(keys, "backlog"),
         items: backlog.map((entry) => backlogCard(entry, false)),

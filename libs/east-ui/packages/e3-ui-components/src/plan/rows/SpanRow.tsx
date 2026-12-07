@@ -38,7 +38,7 @@ import { getSomeorUndefined } from "@elaraai/east-ui-components";
 import { useSlotClass } from "@elaraai/east-ui-components/internal";
 import { usePlanDispatch, usePlanGeometry, usePlanResolvers, usePlanScale, type PlanElementRefValue } from "../context.js";
 import { usePlanPlotWidth } from "../root/plot-width.js";
-import { decisionName, runName } from "../a11y.js";
+import { decisionName, lockedTipFor, runName } from "../a11y.js";
 import { statusAttributes } from "../../shared/status.js";
 import { quantityText } from "../quantity.js";
 import { usePlanWords } from "../words.js";
@@ -159,10 +159,11 @@ function RunBar({ run, left, width, runoff, hit, rowKey, rowId, styles, ctx, mov
     const scale = usePlanScale();
     const words = usePlanWords();
     const slot = useSlotClass();
+    const isLocked = run.locked?.type === "some";
     // A locked run takes no move (#1541, U9).
-    const movable = useMemo<PlanMovable | undefined>(() => (move !== undefined && !run.locked
+    const movable = useMemo<PlanMovable | undefined>(() => (move !== undefined && !isLocked
         ? { rowKey, key: run.key, label: run.label, kind: "run", span: { start: run.start, end: run.end }, items: move.items, resize: move.resize }
-        : undefined), [move, rowKey, run]);
+        : undefined), [move, rowKey, run, isLocked]);
     const ref = variant("run", { row: rowId, run: run.key }) as PlanElementRefValue;
     // An event's bar selects its event (#1197); any other bar, its row.
     const select = usePlanElementSelect(rowKey, run.key, ref);
@@ -201,9 +202,9 @@ function RunBar({ run, left, width, runoff, hit, rowKey, rowId, styles, ctx, mov
             data-fill={optimised !== undefined ? "own" : undefined}
             title={optimised?.provenance}
             data-runoff={runoff ? "" : undefined}
-            data-locked={run.locked ? "" : undefined}
+            data-locked={isLocked ? "" : undefined}
             data-narrow={hit.narrow ? "" : undefined}
-            data-plan-note={run.locked ? words.m.lockedTip() : undefined}
+            data-plan-note={lockedTipFor(run.locked, words)}
             data-run={run.key}
             data-plan-frac={left.toFixed(4)}
             // Focusable: Enter opens its popover (#816), and the

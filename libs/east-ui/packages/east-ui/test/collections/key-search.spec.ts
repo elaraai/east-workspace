@@ -24,7 +24,7 @@ import {
 } from "@elaraai/east";
 import { SeekQueryType } from "@elaraai/east-ui";
 import {
-    findKeyInline, keyQueryRange, parseKeyInput, toSeekQuery,
+    expandKeyQueries, findKeyInline, findKeysInline, keyQueryRange, parseKeyInput, toSeekQuery, variantStringCases,
     type DatasetKeyMatchRange, type DatasetKeyQuery, type KeyQueryRange,
 } from "@elaraai/east-ui/internal";
 import { queriesOf } from "./key-queries.js";
@@ -253,5 +253,134 @@ describe("toSeekQuery", () => {
         // Never a bare prefix, which would drop the leading field.
         assert.equal(askedFor(Spot, "1, M"), printSeek(variant("fields", { values: ["1"], prefix: some("M") })));
         assert.equal(askedFor(Spot, "1,"), printSeek(variant("fields", { values: ["1"], prefix: none })));
+    });
+});
+
+describe("Variant keys (composite records): parseKeyInput, expandKeyQueries, findKeysInline, keyQueryRange", () => {
+    const CompositeKey = VariantType({
+        erp: StringType,
+        flag: NullType,
+        own: StringType,
+        pos: StructType({ bay: IntegerType, slot: StringType }),
+        seq: IntegerType,
+    });
+    const compositeType = toEastTypeValue(CompositeKey);
+    const sortedKeys = [
+        variant("erp", "ORD-001"),
+        variant("erp", "ORD-002"),
+        variant("erp", "PO-010"),
+        variant("flag", null),
+        variant("own", "ORD-100"),
+        variant("own", "TASK-1"),
+        variant("pos", { bay: 1n, slot: "A1" }),
+        variant("pos", { bay: 1n, slot: "B1" }),
+        variant("seq", 10n),
+        variant("seq", 20n),
+    ].sort(compareFor(CompositeKey));
+
+    test("variantStringCases returns String-payload cases in canonical East order", () => {
+        assert.deepEqual(variantStringCases(compositeType).map((c) => c.name), ["erp", "own"]);
+        assert.deepEqual(variantStringCases(toEastTypeValue(StringType)), []);
+    });
+
+    test("bare text fans out across every String-keyed Variant case and matches all of them", () => {
+        const parsed = parseKeyInput(compositeType, "ORD-");
+        assert.equal(parsed.kind, "query");
+        const expanded = expandKeyQueries(compositeType, parsed.query);
+        assert.deepEqual(expanded, [
+            { fields: [printString("erp")], prefix: "ORD-" },
+            { fields: [printString("own")], prefix: "ORD-" },
+        ]);
+        const runs = findKeysInline(compositeType, sortedKeys, parsed.query);
+        assert.deepEqual(runs, [
+            { found: true, row: 0, count: 2 },
+            { found: true, row: 4, count: 1 },
+        ]);
+        for (const q of expanded) holds(CompositeKey, sortedKeys, q);
+    });
+
+    test("supports explicit case:prefix, .case prefix, exact .case literal, Null case, Struct case, and Integer case", () => {
+        const erpPrefix = parseKeyInput(compositeType, "erp:ORD-");
+        assert.equal(erpPrefix.kind, "query");
+        assert.deepEqual(erpPrefix.query, { fields: [printString("erp")], prefix: "ORD-" });
+        assert.deepEqual(findKeyInline(compositeType, sortedKeys, erpPrefix.query), { found: true, row: 0, count: 2 });
+        holds(CompositeKey, sortedKeys, erpPrefix.query);
+
+        const dotExact = parseKeyInput(compositeType, '.own "ORD-100"');
+        assert.equal(dotExact.kind, "query");
+        assert.deepEqual(findKeyInline(compositeType, sortedKeys, dotExact.query), { found: true, row: 4, count: 1 });
+        holds(CompositeKey, sortedKeys, dotExact.query);
+
+        const unclosedPrefix = parseKeyInput(compositeType, '.erp("ORD-');
+        assert.equal(unclosedPrefix.kind, "query");
+        assert.deepEqual(unclosedPrefix.query, { fields: [printString("erp")], prefix: "ORD-" });
+
+        const wholeCase = parseKeyInput(compositeType, "erp:");
+        assert.equal(wholeCase.kind, "query");
+        assert.deepEqual(findKeyInline(compositeType, sortedKeys, wholeCase.query), { found: true, row: 0, count: 3 });
+        holds(CompositeKey, sortedKeys, wholeCase.query);
+
+        const nullCase = parseKeyInput(compositeType, ".flag");
+        assert.equal(nullCase.kind, "query");
+        assert.deepEqual(findKeyInline(compositeType, sortedKeys, nullCase.query), { found: true, row: 3, count: 1 });
+
+        const structCase = parseKeyInput(compositeType, "pos:1, A");
+        assert.equal(structCase.kind, "query");
+        assert.deepEqual(findKeyInline(compositeType, sortedKeys, structCase.query), { found: true, row: 6, count: 1 });
+        holds(CompositeKey, sortedKeys, structCase.query);
+
+        const intCase = parseKeyInput(compositeType, "seq:20");
+        assert.equal(intCase.kind, "query");
+        assert.deepEqual(findKeyInline(compositeType, sortedKeys, intCase.query), { found: true, row: 9, count: 1 });
+        holds(CompositeKey, sortedKeys, intCase.query);
+    });
+
+    test("returns helpful hints on unknown Variant cases or malformed non-String payloads", () => {
+        const onlyInt = toEastTypeValue(VariantType({ a: IntegerType, b: IntegerType }));
+        const bareInt = parseKeyInput(onlyInt, "abc");
+        assert.equal(bareInt.kind, "hint");
+        const badCase = parseKeyInput(compositeType, ".ghost");
+        assert.equal(badCase.kind, "hint");
+
+        // Quoted trailing junk inside a Variant String case returns a hint rather than treating it as a prefix.
+        const trailingJunk = parseKeyInput(compositeType, '.erp "ORD" extra');
+        assert.equal(trailingJunk.kind, "hint");
+
+        // Invalid Option tag inside a Variant Option<String> case returns a hint.
+        const OptVariant = toEastTypeValue(VariantType({ opt: OptionType(StringType), own: StringType }));
+        const badOpt = parseKeyInput(OptVariant, ".opt .bad");
+        assert.equal(badOpt.kind, "hint");
+    });
+
+    test("supports bare quoted strings, single-String-case Variant fields+prefix, Struct Option<String> inline, and guidance on unbounded trailing DateTime", () => {
+        // Bare quoted string unquotes and fans out across String cases.
+        const quotedBare = parseKeyInput(compositeType, '"ORD-001"');
+        assert.equal(quotedBare.kind, "query");
+        const quotedRuns = findKeysInline(compositeType, sortedKeys, quotedBare.query);
+        assert.deepEqual(quotedRuns, [{ found: true, row: 0, count: 1 }]);
+
+        // Single-String-case Variant parses bare text into { fields: [caseName], prefix }.
+        const SingleVariant = VariantType({ own: StringType });
+        const singleType = toEastTypeValue(SingleVariant);
+        const singleParsed = parseKeyInput(singleType, "ORD-");
+        assert.equal(singleParsed.kind, "query");
+        assert.deepEqual(singleParsed.query, { fields: [printString("own")], prefix: "ORD-" });
+
+        // Option<String> inside a Struct payload works in both findKeyInline and keyQueryRange.
+        const OptStruct = StructType({ bay: IntegerType, slot: OptionType(StringType) });
+        const optStructKeys = [
+            { bay: 1n, slot: none },
+            { bay: 1n, slot: some("A1") },
+            { bay: 1n, slot: some("A2") },
+            { bay: 1n, slot: some("B1") },
+        ].sort(compareFor(OptStruct));
+        holds(OptStruct, optStructKeys, { fields: ["1"], prefix: "A" });
+        assert.deepEqual(findKeyInline(toEastTypeValue(OptStruct), optStructKeys, { fields: ["1"], prefix: "A" }), { found: true, row: 1, count: 2 });
+
+        // Variant Struct case whose leading field ends at the last East DateTime throws guidance rather than returning null.
+        const TimedVariant = toEastTypeValue(VariantType({
+            a: StructType({ when: DateTimeType, id: StringType }),
+        }));
+        assert.throws(() => keyQueryRange(TimedVariant, { fields: [printString("a"), "9999-12-31T23:59:59.999"] }), /from\.\.to/);
     });
 });

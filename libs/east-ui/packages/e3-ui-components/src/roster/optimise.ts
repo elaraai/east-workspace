@@ -179,19 +179,21 @@ export function rosterOptimiseTypes(keyType: EastType, rowType: EastType, edges:
 export function rosterFixed(args: {
     stored: ReadonlyMap<string, StoredDuty>; drafts: ReadonlyMap<string, DraftedDuty | undefined>; period: Pick<RosterOptimisePeriod, "from" | "to">; reach: RosterReach;
     types: Pick<RosterOptimiseTypes, "keyOf" | "order">;
+    /** Optional per-duty lock check (composite external source or user `locked` predicate). */
+    locked?: ((id: string, bytes: Uint8Array) => string | undefined) | undefined;
 }): SortedSet<unknown> {
-    const { stored, drafts, period, reach, types } = args;
+    const { stored, drafts, period, reach, types, locked } = args;
     const window = { from: new Date(period.from.getTime() - DAY / 2), to: new Date(period.to.getTime() + DAY / 2) };
     const fixed = new SortedSet<unknown>([], types.order);
-    const consider = (id: string, roles: Roles, row: unknown) => {
+    const consider = (id: string, roles: Roles, row: unknown, bytes: Uint8Array) => {
         // As a window's read takes a duty (`meetsWindow`).
         if (!meetsWindow(roles.start, roles.end, window.from, window.to)) return;
         const reached = reach(row, id);
         const key = types.keyOf(id);
-        if (key !== undefined && (reached.type === "beyond" || !reached.open)) fixed.add(key);
+        if (key !== undefined && (reached.type === "beyond" || !reached.open || locked?.(id, bytes) !== undefined)) fixed.add(key);
     };
-    for (const [id, duty] of stored) if (!drafts.has(id)) consider(id, duty.roles, duty.row);
-    for (const [id, draft] of drafts) if (draft !== undefined) consider(id, draft.roles, draft.row);
+    for (const [id, duty] of stored) if (!drafts.has(id)) consider(id, duty.roles, duty.row, duty.bytes);
+    for (const [id, draft] of drafts) if (draft !== undefined) consider(id, draft.roles, draft.row, draft.bytes);
     return fixed;
 }
 
@@ -290,7 +292,8 @@ export interface RosterLanding {
  * @returns The refusal's words; `undefined` for an answer the Roster takes
  */
 function refusal(args: RosterLanding, diff: OptimiseDiff): string | undefined {
-    const { value, domain, format, request, reach, edges, days, m, period, types } = args;
+    const { value, domain, editing, format, request, reach, edges, days, m, period, types } = args;
+    const dutySlot = value.duty.kind.key;
     const unit = days ? "day" : "week";
     // A duty's times outside the period: it meets no part of it, as a window's read takes one.
     const outside = (row: unknown, id: string): boolean => {
@@ -307,6 +310,15 @@ function refusal(args: RosterLanding, diff: OptimiseDiff): string | undefined {
         const { id } = op;
         const was = "previous" in op ? reach(op.previous, id) : undefined;
         const now = "row" in op ? reach(op.row, id) : undefined;
+        // External composite source key: refuse any add, change, or remove unconditionally.
+        if (editing.schedule.externalLock(dutySlot, id) !== undefined) {
+            const named = was ?? now;
+            return optimiseMessages.refusedLocked({ row: named !== undefined ? rosterDutyName(value, format, named) : id });
+        }
+        // Locked existing duty (user `locked` rule or external source): refuse change or removal fail-closed.
+        if ("previous" in op && editing.schedule.locked(dutySlot, id, domain.encodeRow(op.previous)) !== undefined) {
+            return optimiseMessages.refusedLocked({ row: was !== undefined ? rosterDutyName(value, format, was) : id });
+        }
         // Outside the period it was asked of: where the duty stood, or where the answer puts it — by its times, or by
         // the week the Roster places it in, beyond the period's, which are all a run that does not take the edges holds:
         // a night shift that starts before the period and ends in it stands in the week before. It is named as it stands

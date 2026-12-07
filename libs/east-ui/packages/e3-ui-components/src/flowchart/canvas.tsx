@@ -189,8 +189,8 @@ export interface FlowchartCanvasEdit {
     readonly addLane?: (() => void) | undefined;
     /** A lane's header renamed. */
     readonly renameLane?: ((key: string, label: string) => void) | undefined;
-    /** A lane's ×: deleted, while it holds no state. */
-    readonly deleteLane?: ((key: string) => void) | undefined;
+    /** A lane's ×: deleted, while it holds no state. Returns `false` when refused. */
+    readonly deleteLane?: ((key: string) => boolean | void) | undefined;
     /**
      * The "+ STATE" ghost's editor committed: a state at the end of its band, its key and its label as typed — its key
      * `undefined` where the editor types none, the kind making it (#1549); whether it was recorded.
@@ -210,8 +210,8 @@ export interface FlowchartCanvasEdit {
     readonly renameState?: ((key: string, label: string) => void) | undefined;
     /** States dragged to a band — and, where the states carry an `order`, to a place among its other states. */
     readonly moveStates?: ((keys: readonly string[], band: string, at?: number) => void) | undefined;
-    /** Del on the selected state or states: each deleted with its transitions. */
-    readonly deleteStates?: ((keys: readonly string[]) => void) | undefined;
+    /** Del on the selected state or states: each deleted with its transitions. Returns `false` when refused. */
+    readonly deleteStates?: ((keys: readonly string[]) => boolean | void) | undefined;
     /** A handle dragged to a state; the state itself for an in-place transition. */
     readonly connect?: ((from: string, to: string) => void) | undefined;
     /**
@@ -220,10 +220,10 @@ export interface FlowchartCanvasEdit {
      * done nothing.
      */
     readonly repeated?: ((key: string) => void) | undefined;
-    /** Del on a selected transition. */
-    readonly deleteLink?: ((key: string) => void) | undefined;
-    /** Del on a selected decision: cleared from the transitions it governs. */
-    readonly deleteDecision?: ((key: string) => void) | undefined;
+    /** Del on a selected transition. Returns `false` when refused. */
+    readonly deleteLink?: ((key: string) => boolean | void) | undefined;
+    /** Del on a selected decision: cleared from the transitions it governs. Returns `false` when refused. */
+    readonly deleteDecision?: ((key: string) => boolean | void) | undefined;
 }
 
 /** What the frame hears the canvas's keys through (#1398), and zooms it through (R42). */
@@ -253,6 +253,13 @@ export interface FlowchartCanvasViewProps {
      * wear the warn ring too. None by default.
      */
     readonly bounded?: ReadonlySet<string> | undefined;
+    /** Locked rows (composite external sources or `locked` rule): non-draggable, non-deletable, marked `data-locked`. */
+    readonly locked?: {
+        readonly states?: ReadonlySet<string>;
+        readonly lanes?: ReadonlySet<string>;
+        readonly transitions?: ReadonlySet<string>;
+        readonly decisions?: ReadonlySet<string>;
+    } | undefined;
     /** The view model: the records, the drafts in place. */
     readonly model: FlowchartModel;
     /** The details model: each card's size where the details draw on the cards, and each label's lines (R22, R32). */
@@ -527,7 +534,7 @@ interface MoveDrag {
  * @returns The canvas's box, which scrolls the records inside it
  */
 export function FlowchartCanvasView({
-    canvas, model, details, orientation, reveal, edit, drop, selection, onSelect, words, storageKey, onElement, failure, ref, conflicted, bounded, onZoomRange,
+    canvas, model, details, orientation, reveal, edit, drop, selection, onSelect, words, storageKey, onElement, failure, ref, conflicted, bounded, locked, onZoomRange,
 }: FlowchartCanvasViewProps) {
     const styles = useSlotRecipe({ key: "flowchart" })();
 
@@ -916,26 +923,37 @@ export function FlowchartCanvasView({
     // transitions, a transition, a decision cleared from the transitions it
     // governs, a lane holding no state — each while its kind edits, the key
     // going no further than the Flowchart (#1398).
+    const lockedRef = useRef(locked);
+    lockedRef.current = locked;
     const onCanvasKey = useCallback((e: React.KeyboardEvent<HTMLDivElement>): void => {
         if ((e.key !== "Delete" && e.key !== "Backspace") || edit === undefined || typedInto(e.target)) return;
         const sel = selectionRef.current;
         if (sel === null) return;
-        const run = ((): (() => void) | undefined => {
+        const lockedNow = lockedRef.current;
+        const run = ((): (() => boolean | void) | undefined => {
             switch (sel.kind) {
-                case "state": return edit.deleteStates === undefined ? undefined : () => edit.deleteStates!([sel.key]);
-                case "states": return edit.deleteStates === undefined ? undefined : () => edit.deleteStates!(sel.keys);
-                case "link": return edit.deleteLink === undefined ? undefined : () => edit.deleteLink!(sel.key);
-                case "trigger": return edit.deleteDecision === undefined ? undefined : () => edit.deleteDecision!(sel.key);
+                case "state": return edit.deleteStates === undefined || lockedNow?.states?.has(sel.key)
+                    ? undefined : () => edit.deleteStates!([sel.key]);
+                case "states": {
+                    if (edit.deleteStates === undefined) return undefined;
+                    const deletable = lockedNow?.states === undefined ? sel.keys : sel.keys.filter((k) => !lockedNow.states!.has(k));
+                    return deletable.length === 0 ? undefined : () => edit.deleteStates!(deletable);
+                }
+                case "link": return edit.deleteLink === undefined || lockedNow?.transitions?.has(sel.key)
+                    ? undefined : () => edit.deleteLink!(sel.key);
+                case "trigger": return edit.deleteDecision === undefined || lockedNow?.decisions?.has(sel.key)
+                    ? undefined : () => edit.deleteDecision!(sel.key);
                 // A lane holding states is never deleted: Del leaves it, selected.
-                case "lane": return edit.deleteLane === undefined || (modelRef.current.laneStates.get(sel.key) ?? 0) > 0
+                case "lane": return edit.deleteLane === undefined || lockedNow?.lanes?.has(sel.key) || (modelRef.current.laneStates.get(sel.key) ?? 0) > 0
                     ? undefined : () => edit.deleteLane!(sel.key);
             }
         })();
         if (run === undefined) return;
         takeKey(e);
-        onSelectRef.current(null);
-        setHover(null);
-        run();
+        if (run() !== false) {
+            onSelectRef.current(null);
+            setHover(null);
+        }
     }, [edit]);
 
     const canConnect = useCallback((from: string, to: string): boolean => {
@@ -1203,10 +1221,11 @@ export function FlowchartCanvasView({
                                     );
                                     if (!isLane(lane.key)) return <g key={lane.key} data-flowchart-band-kind={bands.get(lane.key)}>{text}</g>;
                                     const box = laneHeadBox(layout, lane);
+                                    const laneLocked = locked?.lanes?.has(lane.key) === true;
                                     return (
-                                        <g key={lane.key} data-flowchart-lane-head={lane.key} style={{ cursor: "pointer" }}
+                                        <g key={lane.key} data-flowchart-lane-head={lane.key} data-locked={laneLocked ? "" : undefined} style={{ cursor: "pointer" }}
                                             onClick={() => select({ kind: "lane", key: lane.key })}
-                                            onDoubleClick={renameLaneEdit !== undefined ? () => setLaneEdit({ key: lane.key, label: lane.label }) : undefined}>
+                                            onDoubleClick={!laneLocked && renameLaneEdit !== undefined ? () => setLaneEdit({ key: lane.key, label: lane.label }) : undefined}>
                                             <rect x={box.x} y={box.y} width={box.w} height={box.h} fill="transparent" />
                                             {text}
                                         </g>
@@ -1357,7 +1376,8 @@ export function FlowchartCanvasView({
                                 const isSel = pickedStates.some((key) => keyEqual(key, rect.key));
                                 const live = !nm.dimmed;
                                 // A ghost is an end no state is keyed by: selected, never moved or renamed.
-                                const movable = live && !nm.ghost && moveEdit !== undefined;
+                                const stateLocked = locked?.states?.has(rect.key) === true;
+                                const movable = live && !nm.ghost && !stateLocked && moveEdit !== undefined;
                                 // Where the details draw on the cards: its head over its reads (R22).
                                 const card = cardsByKey?.get(rect.key);
                                 const members = nm.members === undefined ? null : (
@@ -1392,6 +1412,7 @@ export function FlowchartCanvasView({
                                         css={nm.ghost ? styles.ghostNode : styles.node}
                                         data-details={card === undefined ? undefined : ""}
                                         data-selected={isSel || undefined}
+                                        data-locked={stateLocked ? "" : undefined}
                                         data-context={live ? undefined : ""}
                                         data-conflict={conflicted?.has(rect.key) === true ? "" : undefined}
                                         data-bounds={bounded?.has(rect.key) === true ? "" : undefined}
@@ -1410,7 +1431,7 @@ export function FlowchartCanvasView({
                                             if (e.shiftKey || e.metaKey || e.ctrlKey) select(toggleState(selectionRef.current, rect.key));
                                             else select({ kind: "state", key: rect.key });
                                         } : undefined}
-                                        onDoubleClick={live && !nm.ghost && edit?.renameState !== undefined ? () => {
+                                        onDoubleClick={live && !nm.ghost && !stateLocked && edit?.renameState !== undefined ? () => {
                                             setStateEditor({ mode: "edit", key: rect.key, label: nm.label ?? "", was: nm.label ?? "" });
                                         } : undefined}
                                     >
@@ -1594,7 +1615,7 @@ export function FlowchartCanvasView({
                             {/* each lane's × — Font Awesome's xmark beside its header; off
                                 while the lane holds states, its tooltip saying why */}
                             {deleteLaneEdit !== undefined && layout.lanes.map(lane => {
-                                if (!isLane(lane.key)) return null;
+                                if (!isLane(lane.key) || locked?.lanes?.has(lane.key) === true) return null;
                                 const head = laneHead(layout, lane);
                                 const holds = model.laneStates.get(lane.key) ?? 0;
                                 const name = words.m.deleteLane({ label: lane.label });

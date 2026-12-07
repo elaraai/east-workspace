@@ -78,7 +78,13 @@ const recordOf = (plan: Day) => rows([...plan.bins].map(([id, bin]) => [id, bin.
  */
 function editing(takes = true, moves: Readonly<Record<string, string>> = {}) {
     const record = vi.fn((_changes: readonly ScheduleChange[], _origin: Origin, _label: string) => takes);
-    const schedule = { record, keyRefusal: () => undefined, under: (_kind: string, id: string) => moves[id] ?? id };
+    const schedule = {
+        record,
+        keyRefusal: () => undefined,
+        under: (_kind: string, id: string) => moves[id] ?? id,
+        locked: () => undefined,
+        externalLock: () => undefined,
+    };
     return { editing: { schedule } as unknown as AllocationEditing, record };
 }
 /** The bins the page holds, as a landing asks them: the day's, and any read by its key beside them. */

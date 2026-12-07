@@ -152,8 +152,8 @@ function DutyForm({ props, assignment, id, refused, breaches }: {
     const field = useCallback((path: readonly string[], next: unknown) => { const why = commands.field(id, path, next); onError(why); return why; }, [commands, id, onError]);
     const form: DutyFormValue = dutyForm(assignment);
     const baseline = heldAssignment === undefined ? undefined : dutyForm(heldAssignment);
-    // A duty of a day that takes no edits — a published one (#1550) — reads only.
-    const readOnly = !commands.availableOn(assignment.place.day);
+    // A duty of a day that takes no edits — a published one (#1550) — or a locked duty reads only.
+    const readOnly = !commands.availableOn(assignment.place.day) || commands.dutyLocked(id) !== undefined;
     // The app's own form for the duty: over its row, its writes guarded as every gesture is.
     const update = useCallback((bytes: Uint8Array): null => { onError(commands.row(id, bytes)); return null; }, [commands, onError, id]);
     const read = useCallback(() => kind.inspector.type === "some" && row !== undefined ? kind.inspector.value(row.bytes, update) : undefined, [kind.inspector, row, update]);
@@ -184,17 +184,20 @@ function OneAssignment({ props, id, assignment: a }: { props: Args; id: string; 
     // A bound its row breaks (#1585), said in the tone its Save stands in: as stored it warns; its change refused, holding
     // Save, it is an error.
     const breaches = breachTone(refusals);
+    const dutyLock = props.commands.dutyLocked(id);
+    const dutyReadOnly = !props.commands.availableOn(a.place.day) || dutyLock !== undefined;
     return <><ScheduleInspectorHead styles={props.styles} kind={{ name: `Duty · ${groupName(props.value, a.place.group)} · ${props.value.shifts.find(s => s.key === a.place.shift)?.label}`, icon: a.who.type === "request" ? "building" : "user" }} title={assignmentName(props.value, a)}
         when={`${position === undefined ? "" : `${position.label} · `}${props.format.weekdayDate(dayOfSlot(props.start, a.place))}${person?.trainer ? " · trainer" : person?.trainee ? " · trainee" : ""}`} status={drawnStatus(state, removed ? "warning" : "neutral", changed)} pending={changed ? baseline === undefined ? "new" : "pending" : undefined} home />
+        {!removed && dutyLock !== undefined && <Box css={props.styles.section} data-roster-locked=""><BannerView status="neutral" title={dutyLock} description="It can't be moved, changed or deleted." /></Box>}
         {!removed && refusals.length > 0 && <Box css={props.styles.section} data-roster-refusals=""><BannerView status="warning" title="Not saved yet" description={refusalsText(refusals.map(r => r.issue), props.value.duty.kind.fields)} /></Box>}
         {!removed && <RosterIssues props={props} issues={props.issues.filter(issue => issue.assignment.type === "some" && issue.assignment.value === id)} />}
         {!removed && <Box css={props.styles.fields}>
             {/* Where the duty kind's group takes none (#1548): the groups and No group, a choice moving the duty there —
                 under the field's own label, no heading over it saying Group a second time. */}
             {props.value.duty.roles.noGroup
-                && <GroupField value={props.value} group={a.place.group} baseline={baseline?.place.group} readOnly={!props.commands.availableOn(a.place.day)} onChange={toGroup} />}
+                && <GroupField value={props.value} group={a.place.group} baseline={baseline?.place.group} readOnly={dutyReadOnly} onChange={toGroup} />}
             <Box css={props.styles.sectionHead}>Shift</Box>
-            <Seg fullWidth label="Duty shift" scope="roster" name="assignment-shift" active={a.place.shift} items={props.value.shifts.map(s => ({ key: s.key, label: s.label, disabled: !props.commands.availableOn(a.place.day) }))} onPick={shift => props.onError(props.commands.place({ type: "assignment", key: id }, { day: a.place.day, group: a.place.group, shift }))} />
+            <Seg fullWidth label="Duty shift" scope="roster" name="assignment-shift" active={a.place.shift} items={props.value.shifts.map(s => ({ key: s.key, label: s.label, disabled: dutyReadOnly }))} onPick={shift => props.onError(props.commands.place({ type: "assignment", key: id }, { day: a.place.day, group: a.place.group, shift }))} />
             <Box css={props.styles.detail}>{props.format.time(a.start)}–{props.format.time(a.end)} · {props.format.number(a.hours)} h{props.format.weekday(a.end) !== props.format.weekday(a.start) && " · ends next day"}</Box>
             <DutyForm props={props} assignment={a} id={id} refused={refused} breaches={breaches} />
         </Box>}
@@ -220,9 +223,11 @@ function Targets({ props, slot, coverage }: { props: Args; slot: Slot; coverage:
     const update = useCallback((next: Uint8Array): null => { props.onError(props.commands.targetRow(slot, next)); return null; }, [props, slot]);
     const read = useCallback(() => form !== undefined && bytes !== undefined ? form(bytes, update) : undefined, [form, bytes, update]);
     const { result } = useTrackedEvaluation(read);
+    const targetLock = props.commands.targetLocked(slot);
     if (kind === undefined) return <Box css={props.styles.detail}>This roster has no targets.</Box>;
-    return <>{result.ok && result.value !== undefined ? <chakra.fieldset disabled={!props.commands.availableOn(slot.day)}><EastChakraComponent value={result.value} storageKey={`${props.storageKey}.requirement`} /></chakra.fieldset>
-        : <RequirementFields value={props.value} week={props.week} held={props.held} slot={slot} coverage={coverage} commands={props.commands} styles={props.styles} />}
+    return <>{targetLock !== undefined && <Box css={props.styles.section} data-roster-locked=""><BannerView status="neutral" title={targetLock} description="It can't be changed." /></Box>}
+        {result.ok && result.value !== undefined ? <chakra.fieldset disabled={!props.commands.availableOn(slot.day) || targetLock !== undefined}><EastChakraComponent value={result.value} storageKey={`${props.storageKey}.requirement`} /></chakra.fieldset>
+            : <RequirementFields value={props.value} week={props.week} held={props.held} slot={slot} coverage={coverage} commands={props.commands} styles={props.styles} />}
         {!result.ok && <Box role="alert" css={props.styles.error}>The targets form could not be rendered.</Box>}</>;
 }
 function OneSlot({ props, slot }: { props: Args; slot: Slot }) {

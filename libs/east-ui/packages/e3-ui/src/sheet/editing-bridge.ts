@@ -5,9 +5,9 @@
 
 /** Typed author callbacks behind a closed renderer transport. @packageDocumentation */
 import {
-    ArrayType, BlobType, DateTimeType, East, Expr, FunctionType, IntegerType,
-    NullType, OptionType, StringType, StructType, isTypeEqual, none, some, toEastTypeValue, variant,
-    type DictType, type EastType, type ExprType, type SubtypeExprOrValue, type VariantType,
+    ArrayType, BlobType, DateTimeType, DictType, East, Expr, FunctionType, IntegerType,
+    NullType, OptionType, StringType, StructType, equalFor, isTypeEqual, none, some, toEastTypeValue, variant,
+    type BlockBuilder, type EastType, type ExprType, type SubtypeExprOrValue, type VariantType,
 } from "@elaraai/east";
 import {
     buildInlineApply, buildWireApply, buildWireObserver, buildWireToDraft, checkedEditingCallback, withEditingSave, type ResolvedRowSource,
@@ -20,6 +20,7 @@ import { SheetEditingType, SheetSeedType, SheetWireApplyType } from "./editing-t
 import { buildSheetSeed } from "./seed-bridge.js";
 import { resolveSheetEdits, type SheetEditsInput } from "./edits.js";
 import { keyBuilderOf } from "../utils/record-kind.js";
+import { checkRecordKeyField, resolvedSolutionSource, type RecordBindingSource } from "../bind/record.js";
 
 /** Author editing behavior, erased only at the factory boundary. @internal */
 export interface SheetEditingInput {
@@ -40,6 +41,8 @@ export interface SheetEditingInput {
     keyField?: string | undefined;
     /** An entry's key, built from the entry by the app (`rowKey`) — e3-ui's record forms only. */
     rowKey?: unknown;
+    /** Composite sources declared on the bound record (`[]` for plain records). */
+    recordSources?: readonly RecordBindingSource[] | undefined;
 }
 
 /**
@@ -199,12 +202,16 @@ function sheetEditing(source: ResolvedRowSource, bridge: SheetBridge, idField: s
         { field: bridge.group.linesField, project: bridge.projectRow });
     // An entry's draft and its row as they stand under a key, where the entries hold their key in a field: the field
     // holding it, and the cell of any column over the field showing it. The cells come from the code a constructor's do.
+    const recordSources = input.recordSources ?? [];
+    const externalSources = recordSources.filter((s) => s.external).map((s) => s.name);
+    const solutionSource = keyType !== undefined ? resolvedSolutionSource(DictType(keyType, groupType), recordSources) : undefined;
     const keyField = input.keyField;
     let underKey: ExprType<FunctionType<[BlobType, BlobType, StringType], typeof SheetSeedType>> | undefined;
     if (keyField !== undefined) {
         if (keyType === undefined || draftType.type !== "Struct") {
             throw new Error("Sheet: `keyField` names a field of a record's own entries — its rows, or its groups — which a sheet over them reads by key");
         }
+        const keyFieldMode = checkRecordKeyField("Sheet", DictType(keyType, groupType), keyField, recordSources);
         const entryPatchType = SheetPatchTypeFor(groupType) as unknown as StructType;
         const entryCells = bridge.group === undefined ? bridge.seedCells : buildPatchCells(groupType, bridge.group.cellMetas, {}, false);
         underKey = East.function([BlobType, BlobType, StringType], SheetSeedType, ($, draftBlob, rowBlob, id) => {
@@ -212,13 +219,33 @@ function sheetEditing(source: ResolvedRowSource, bridge: SheetBridge, idField: s
             const draft = $.const(draftBlob.decodeBeast(draftType, "v2")) as unknown as Record<string, ExprType<EastType>>;
             const row = $.const(rowBlob.decodeBeast(SheetRowType, "v2"));
             const key = $.const((keyType.type === "String" ? id : id.parse(keyType)) as ExprType<EastType>, keyType);
-            const patch = $.const(Object.fromEntries(Object.keys(groupType.fields).map((name) => [name, name === keyField ? some(key) : none])) as never, entryPatchType);
+            if (keyFieldMode.kind === "whole") {
+                const patch = $.const(Object.fromEntries(Object.keys(groupType.fields).map((name) => [name, name === keyField ? some(key) : none])) as never, entryPatchType);
+                const cells = $.let(row.cells);
+                $.for(cellsOf(patch), ($, cell, column) => { $(cells.insertOrUpdate(column, cell)); });
+                const keyed = $.const(Object.fromEntries(Object.keys(draftType.fields).map((name) => [name, name === keyField ? variant("value", key) : draft[name]!])) as never, draftType);
+                return {
+                    draft: East.Blob.encodeBeast(keyed, "v2"),
+                    row: East.Blob.encodeBeast($.const({ id: row.id, owned: row.owned, locked: row.locked, cells, lines: row.lines, band: row.band, subRows: row.subRows }, SheetRowType), "v2"),
+                };
+            }
             const cells = $.let(row.cells);
-            $.for(cellsOf(patch), ($, cell, column) => { $(cells.insertOrUpdate(column, cell)); });
-            const keyed = $.const(Object.fromEntries(Object.keys(draftType.fields).map((name) => [name, name === keyField ? variant("value", key) : draft[name]!])) as never, draftType);
+            const keyed = $.let(draft as unknown as ExprType<StructType>, draftType);
+            $.match(key as never, Object.fromEntries(
+                Object.keys((keyType as VariantType).cases as Record<string, EastType>).map((name) => [
+                    name,
+                    equalFor(StringType)(name, keyFieldMode.source)
+                        ? ($2: BlockBuilder<EastType>, inner: ExprType<EastType>) => {
+                            const patch = $2.const(Object.fromEntries(Object.keys(groupType.fields).map((f) => [f, f === keyField ? some(inner) : none])) as never, entryPatchType);
+                            $2.for(cellsOf(patch), ($3, cell, column) => { $3(cells.insertOrUpdate(column, cell)); });
+                            $2.assign(keyed, Object.fromEntries(Object.keys(draftType.fields).map((f) => [f, f === keyField ? variant("value", inner) : draft[f]!])) as never);
+                        }
+                        : () => {},
+                ]),
+            ) as never);
             return {
                 draft: East.Blob.encodeBeast(keyed, "v2"),
-                row: East.Blob.encodeBeast($.const({ id: row.id, owned: row.owned, cells, lines: row.lines, band: row.band, subRows: row.subRows }, SheetRowType), "v2"),
+                row: East.Blob.encodeBeast($.const({ id: row.id, owned: row.owned, locked: row.locked, cells, lines: row.lines, band: row.band, subRows: row.subRows }, SheetRowType), "v2"),
             };
         });
     }
@@ -284,5 +311,7 @@ function sheetEditing(source: ResolvedRowSource, bridge: SheetBridge, idField: s
         onApply: onApply !== undefined ? some(onApply) : none,
         toDraft: toDraft !== undefined ? some(toDraft) : none,
         onPatch: onPatch !== undefined ? some(onPatch) : none,
+        externalSources,
+        solutionSource: solutionSource !== undefined ? some(solutionSource.name) : none,
     }, SheetEditingType);
 }

@@ -147,6 +147,8 @@ export interface SheetOptions<R extends StructType, K extends EastType = StringT
     id?: SheetStringField<R>;
     /** Rows the upstream system owns — an accessor. */
     owned?: (row: ExprType<R>) => SubtypeExprOrValue<BooleanType>;
+    /** Per-row lock — `some(reason)` or `true` locks the row against all edits and deletes. */
+    locked?: (row: ExprType<R>) => SubtypeExprOrValue<OptionType<StringType>> | SubtypeExprOrValue<BooleanType>;
     /** The driver declaration. */
     driver?: SheetDriverValue;
     /** Register name → members. */
@@ -284,11 +286,13 @@ export interface SheetGroupedOptions<P extends StructType, F extends SheetLinesF
  * @property onPatch - Observe one gesture's draft and domain patches over the entries
  * @property onApply - Submit one checked, idempotent batch of entries
  */
-export interface SheetEntriesOptions<P extends StructType, F extends SheetLinesField<P>> extends Omit<SheetGroupedOptions<P, F>, "id" | "owned" | "onUpdate" | "onPatch" | "onApply"> {
+export interface SheetEntriesOptions<P extends StructType, F extends SheetLinesField<P>> extends Omit<SheetGroupedOptions<P, F>, "id" | "owned" | "locked" | "onUpdate" | "onPatch" | "onApply"> {
     /** The `String` field that identifies an entry — a field of both the group type and the line type. */
     id?: SheetStringField<P> & SheetStringField<SheetLineOf<P, F>>;
     /** Entries the upstream system owns — an accessor over the entry. */
     owned?: (entry: ExprType<SheetEntryOf<P, F>>) => SubtypeExprOrValue<BooleanType>;
+    /** Per-entry lock — `some(reason)` or `true` locks the entry against all edits and deletes. */
+    locked?: (entry: ExprType<SheetEntryOf<P, F>>) => SubtypeExprOrValue<OptionType<StringType>> | SubtypeExprOrValue<BooleanType>;
     /** The whole collection of entries with the batch applied (inline arm only). */
     onUpdate?: SubtypeExprOrValue<FunctionType<[ArrayType<SheetEntryOf<P, F>>], NullType>>;
     /** Observe one gesture's draft and domain patches over the entries; this does not authorize writes. */

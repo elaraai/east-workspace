@@ -58,10 +58,12 @@ export interface SchematicSelectedRows {
     readonly items: ReadonlyMap<string, DrawnItem | null>;
     /** Each selected zone of a kind read by area, by its id, as {@link SchematicSelectedRows.items}. */
     readonly zones: ReadonlyMap<string, DrawnZone | null>;
+    /** Each selected entity's encoded stored row bytes, by its id, for synchronous lock evaluation off-window. */
+    readonly bytes: ReadonlyMap<string, Uint8Array>;
 }
 
 /** No selected row read. */
-export const NO_SELECTED_ROWS: SchematicSelectedRows = { items: new Map(), zones: new Map() };
+export const NO_SELECTED_ROWS: SchematicSelectedRows = { items: new Map(), zones: new Map(), bytes: new Map() };
 
 /** A row as the reader keeps it: its bytes at the revision they were read at, and the row decoded, once asked of a narrowing. */
 interface Kept {
@@ -105,7 +107,7 @@ function answersOf(kept: Map<string, Answered>, slot: string, part: Part, revisi
 /** Whether two reads say the same: each id the same entity, or the same `null`. */
 function sameRows(a: SchematicSelectedRows, b: SchematicSelectedRows): boolean {
     const same = <E,>(x: ReadonlyMap<string, E | null>, y: ReadonlyMap<string, E | null>) => x.size === y.size && [...x].every(([id, e]) => y.has(id) && Object.is(y.get(id), e));
-    return same(a.items, b.items) && same(a.zones, b.zones);
+    return same(a.items, b.items) && same(a.zones, b.zones) && same(a.bytes, b.bytes);
 }
 
 /** No kind read by area. */
@@ -135,6 +137,7 @@ export function SchematicSelectedReader({ value, areas = NO_AREAS, selected = NO
         const chrome = getSomeorUndefined(value.slice);
         const items = new Map<string, DrawnItem | null>();
         const zones = new Map<string, DrawnZone | null>();
+        const bytes = new Map<string, Uint8Array>();
         // A row no longer selected is let go of.
         const wanted = new Set(selected);
         for (const id of [...kept.current.keys()]) if (!wanted.has(id)) kept.current.delete(id);
@@ -166,6 +169,7 @@ export function SchematicSelectedReader({ value, areas = NO_AREAS, selected = NO
                 }
                 if (item !== undefined) items.set(idOf(key), entity as DrawnItem | null);
                 else zones.set(idOf(key), entity as DrawnZone | null);
+                bytes.set(idOf(key), row);
             };
             // Gone: let go of.
             const gone = (key: string) => {
@@ -223,7 +227,7 @@ export function SchematicSelectedReader({ value, areas = NO_AREAS, selected = NO
                 else put(key, kept.current.get(idOf(key))!.row);
             }
         }
-        return items.size === 0 && zones.size === 0 ? NO_SELECTED_ROWS : { items, zones };
+        return items.size === 0 && zones.size === 0 ? NO_SELECTED_ROWS : { items, zones, bytes };
     }, [value, areas, selected, windows]);
     const { result } = useTrackedEvaluation(read);
     const reported = useRef<SchematicSelectedRows>(NO_SELECTED_ROWS);

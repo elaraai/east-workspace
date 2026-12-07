@@ -48,7 +48,7 @@ const racksByNumber = recordHandle(DictType(IntegerType, Rack), new SortedMap<bi
 /** The racks' kind, built as a builder builds one over a record keyed by `keyType`. */
 const racksKind = (handleOf: typeof racksByCode | typeof racksByNumber, keyType: EastType, config: object) => East.compile(East.function([], RackKind, ($) => {
     const handle = $.let(handleOf());
-    const bound: KindBinding = { form: "record", handle: handle as unknown as ExprType<EastType>, keyType, rowType: Rack };
+    const bound: KindBinding = { form: "record", handle: handle as unknown as ExprType<EastType>, keyType, rowType: Rack, sources: [] };
     return recordSide(bound, undefined, undefined, config as never, [], "Spec.racks") as never;
 }), []);
 

@@ -25,23 +25,29 @@ export interface PlanEventEditingArgs extends Omit<ScheduleEditingArgs<Item>, "k
 }
 
 /**
- * Whether an event is locked now (#1541, U9): its kind's `locked`, over the
- * event as its kind reads it with its drafts in place. A locked event is not
- * moved, resized, changed or removed.
+ * Whether an event or link is locked now (#1541, U9): fail-closed over composite
+ * external source membership, the kind's/record's `locked` rule, and any read
+ * failure. Returns the lock reason string, or `undefined` if writable.
  *
  * @param editing - The event kinds' editing
- * @param kind - The kind's slot
- * @param id - The event's key's text
- * @returns Whether its kind's rule holds it where it is; never for an event the page does not hold, or one whose read fails
+ * @param kind - The kind's slot or link record's key
+ * @param id - The entry's key's text
+ * @returns The lock reason string when locked or on check failure; `undefined` when writable
  */
-export function planEventLocked(editing: PlanEventEditing | undefined, kind: string, id: string): boolean {
-    if (editing === undefined) return false;
+export function planEventLocked(editing: PlanEventEditing | undefined, kind: string, id: string): string | undefined {
+    if (editing === undefined) return undefined;
+    const ext = editing.externalLock(kind, id);
+    if (ext !== undefined) return ext;
     try {
-        return editing.read(kind, id)?.item.locked === true;
+        const read = editing.read(kind, id);
+        if (read !== undefined) {
+            return read.item.locked.type === "some" ? read.item.locked.value : undefined;
+        }
     } catch (err) {
-        console.error(`[Plan] ${kind}'s read of ${id} failed; it is taken as not locked:`, err);
-        return false;
+        console.error(`[Plan] ${kind}'s read of ${id} failed; failing closed:`, err);
+        return "Locked: lock check failed";
     }
+    return editing.locked(kind, id);
 }
 
 /**
@@ -75,7 +81,7 @@ export function removePlanEvents(keys: readonly string[], editing: PlanEventEdit
     for (const key of keys) {
         const ref = parseEventRef(key);
         if (!ref.success) return undefined;
-        if (planEventLocked(editing, ref.value.kind, ref.value.key)) { stayed.push(key); continue; }
+        if (planEventLocked(editing, ref.value.kind, ref.value.key) !== undefined) { stayed.push(key); continue; }
         changes.push({ kind: ref.value.kind, id: ref.value.key, remove: true });
     }
     if (changes.length === 0) return undefined;

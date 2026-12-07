@@ -534,6 +534,8 @@ interface EventFacts {
     /** The drag's surface — where its handle's coordinate is — and whether it takes a drag: its handle, and its edges where it shows them. */
     readonly surface: string;
     readonly draggable: boolean;
+    /** Why this event is locked (`some(reason)` or external composite source); `undefined` when writable. */
+    readonly locked: string | undefined;
     /** Its selection ring, its overlap mark and its draft. */
     readonly selected: boolean;
     readonly overlap: boolean;
@@ -580,10 +582,11 @@ function eventFacts(view: EventView, item: CalendarItem, window: { readonly from
     const marked = op?.op === "add" || op?.op === "chg" ? op.op : undefined;
     const was = marked === "chg" ? view.optimised?.previous.get(opKey(item.kind, item.key)) : undefined;
     const run = op?.run ?? "";
+    const locked = item.locked.type === "some" ? item.locked.value : view.editing?.externalLock(item.kind, item.key);
     return {
         id, styles: view.styles, format: view.format, kind: view.value.events.find(kind => kind.key === item.kind),
         layout: view.view.layout, period: view.view.period, resource: resourceLabel(item, view.rows),
-        surface: view.drag.surface, draggable: view.grips === true && view.editing?.available(item.kind) === true,
+        surface: view.drag.surface, draggable: view.grips === true && view.editing?.available(item.kind) === true && locked === undefined, locked,
         selected: view.selected.has(id), overlap: view.overlaps.peers.has(id), drafted, op: marked,
         conflict: view.editing?.conflicted(item.kind, item.key) === true, bounds: view.bounded?.has(id) === true,
         provenance: marked === "add" ? optimiseMessages.entryAdded({ run })
@@ -824,15 +827,17 @@ const EventBlock = memo(function EventBlock({ item, facts, geometry, size, along
     // The event a pick asks to be shown (#1398): drawn — as a timeline brings it into its view — it tells the frame.
     const { revealing, onRevealed } = facts;
     useLayoutEffect(() => { if (revealing && block.current !== null) onRevealed?.(block.current); }, [revealing, onRevealed]);
-    const label = `${item.title}, ${format.weekdayDate(start)} ${timeText}, ${facts.resource}${item.status.type === "some" ? `, ${item.status.value.label}` : ""}`;
+    const label = `${item.title}, ${format.weekdayDate(start)} ${timeText}, ${facts.resource}${item.status.type === "some" ? `, ${item.status.value.label}` : ""}${facts.locked !== undefined ? `, ${facts.locked}` : ""}`;
     const { selected, drafted, provenance, select, grab, open } = facts;
     const choose = (event: MouseEvent) => { event.stopPropagation(); select(item, event.shiftKey || event.metaKey || event.ctrlKey); };
     // Plain elements of its slots' classes, each made once a theme (#1398, CL9): a month of a busy timeline mounts a
     // thousand blocks, and Chakra's styled element works its styles out again at each element it draws.
     const slot = useSlotClass();
+    const tip = provenance === undefined ? (facts.locked === undefined ? label : `${facts.locked} · ${label}`) : `${provenance} · ${label}`;
     return <div {...handle} ref={attachEvent} className={slot(styles.event)} style={geometry} data-along={along} data-chip={chip ? "" : undefined} data-compact={fits.compact ? "" : undefined}
-        tabIndex={0} role="button" aria-label={provenance === undefined ? label : `${label}. ${provenance}`} title={provenance === undefined ? label : `${provenance} · ${label}`} aria-pressed={selected}
+        tabIndex={0} role="button" aria-label={provenance === undefined ? label : `${label}. ${provenance}`} title={tip} aria-pressed={selected}
         data-calendar-event={id} data-selected={selected ? "" : undefined} data-overlap={facts.overlap ? "" : undefined} data-op={facts.op}
+        data-locked={facts.locked !== undefined ? "" : undefined}
         data-draft={drafted ? "" : undefined} data-drafted={drafted ? "" : undefined} data-conflict={facts.conflict ? "" : undefined} data-bounds={facts.bounds ? "" : undefined} data-draggable={enabled ? "" : undefined}
         onPointerDown={event => {
             const cell = event.currentTarget.closest<HTMLElement>("[data-calendar-cell]");

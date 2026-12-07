@@ -54,6 +54,7 @@ export function stateRow(key: string, label: string, options: StateOptions = {})
             lane: options.lane === undefined ? none : some(options.lane),
             order: options.order === undefined ? none : some(options.order),
             members: none,
+            locked: none,
         },
     };
 }
@@ -88,6 +89,7 @@ export function transitionRow(key: string, from: string, to: string, options: Tr
             decision: options.decision === undefined ? none : some(options.decision),
             kind: options.kind === "observed" ? variant("observed", null) : variant("planned", null),
             evidence: evidence === undefined ? none : some({ volume: some(evidence.volume), count: some(evidence.count), measuredAt: none, unit: some(evidence.unit) }),
+            locked: none,
         },
     };
 }
@@ -101,7 +103,7 @@ export function transitionRow(key: string, from: string, to: string, options: Tr
  * @returns The row
  */
 export function laneRow(key: string, label: string, order?: number): FlowchartRow<FlowchartLaneRoles> {
-    return { key, dimmed: false, roles: { label, order: order === undefined ? none : some(order) } };
+    return { key, dimmed: false, roles: { label, order: order === undefined ? none : some(order), locked: none } };
 }
 
 /**
@@ -113,7 +115,7 @@ export function laneRow(key: string, label: string, order?: number): FlowchartRo
  * @returns The row
  */
 export function decisionRow(key: string, label: string, queue: readonly string[] = []): FlowchartRow<FlowchartDecisionRoles> {
-    return { key, dimmed: false, roles: { label, letter: none, owner: none, outcomes: none, queue: [...queue] } };
+    return { key, dimmed: false, roles: { label, letter: none, owner: none, outcomes: none, queue: [...queue], locked: none } };
 }
 
 /**

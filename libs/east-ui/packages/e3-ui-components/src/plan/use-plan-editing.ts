@@ -56,6 +56,7 @@ import { planPart, planSlices, ROWS_SOURCE } from "./root/sources.js";
 import { ownRefresh, usePagedWrapper, wrappedRows } from "./root/wrapped-source.js";
 import { mintKey } from "../shared/schedule/records.js";
 import { entriesByKeyOf, readSinceAnswerOf } from "../platform/paged-runtime.js";
+import { defaultRecordRuntime } from "../platform/record-runtime.js";
 import type { PlanWholeRows } from "./root/nested.js";
 import type { PlanTypedValue } from "./edit/typing.js";
 
@@ -609,6 +610,16 @@ export function usePlanEditing(args: PlanEditingArgs): PlanEditing {
     /** Write one gesture into the entries it touches, and record it as one transaction. */
     const record = (requests: readonly { id: string; rows: PlanRowId[] }[], gesture: PlanGesture, origin: Origin, label: string): boolean => {
         if (editing === undefined || codec === undefined || observed === undefined || !session.writable) return false;
+        // Composite record external sources are unconditionally read-only (both compiled and post-redeploy).
+        if (editing.keyType.type === "some") {
+            const keyType = editing.keyType.value;
+            const extSources = editing.externalSources ?? [];
+            for (const request of requests) {
+                if (defaultRecordRuntime.externalSourceForId(editing.sourceId, keyType, request.id, extSources) !== undefined) {
+                    return false;
+                }
+            }
+        }
         // Every row it touches not drafted yet is read whole, all of them in one request.
         const unheld = requests.filter((r) => !session.entries.has(r.id)).map((r) => r.id);
         if (whole !== undefined && unheld.length > 0 && whole.readAll(unheld).type !== "some") {

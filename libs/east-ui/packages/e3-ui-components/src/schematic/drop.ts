@@ -286,13 +286,15 @@ export interface SchematicDropContext {
     readonly nameOf: (ref: SchematicRef) => string | undefined;
     /** The label of the innermost zone holding a point; `undefined` for none. */
     readonly zoneAt: (point: Point) => string | undefined;
+    /** Whether an entity row is locked against writes, returning its lock reason when locked. */
+    readonly locked?: ((ref: SchematicRef) => string | undefined) | undefined;
 }
 
 /**
  * Why a drop is refused where it rests: in its words — the kind named as the
- * kind gives its name — or, what it lands on having left the drawing, in none.
+ * kind gives its name — a locked row's reason, or, what it lands on having left the drawing, in none.
  */
-export type SchematicDropRefusal = { readonly why: "gone" } | SchematicDropRefusalWord;
+export type SchematicDropRefusal = { readonly why: "gone" } | { readonly why: "locked"; readonly reason: string } | SchematicDropRefusalWord;
 
 /** What a drop does where it rests. */
 export type SchematicDropPlan =
@@ -342,6 +344,10 @@ export function planDrop(card: SchematicDropCard, at: SchematicDropAt, ctx: Sche
     const untyped = card.does === "add" ? ctx.untyped(slot) : undefined;
     if (untyped !== undefined) return refused({ why: "untyped", kind: kind.name, type: untyped });
     if (landsAtPoint(card)) {
+        if (card.does === "place") {
+            const lockedReason = ctx.locked?.(card.ref);
+            if (lockedReason !== undefined) return refused({ why: "locked", reason: lockedReason });
+        }
         if (at.type !== "point") return refused({ why: "outside" });
         const point = at.value;
         const { width, height } = ctx.extent;
@@ -354,6 +360,8 @@ export function planDrop(card: SchematicDropCard, at: SchematicDropAt, ctx: Sche
     if (at.type !== "entity" || !stringEqual(at.value.kind, slot)) return refused({ why: "onto", kind: kind.name });
     const name = ctx.nameOf(at.value);
     if (name === undefined) return GONE;
+    const lockedReason = ctx.locked?.(at.value);
+    if (lockedReason !== undefined) return refused({ why: "locked", reason: lockedReason });
     switch (card.does) {
         case "retype": return { kind: "retype", ref: at.value, name, values: card.values };
         case "set": return { kind: "set", refs: [at.value], name, kindName: kind.name, sets: card.sets };
@@ -386,11 +394,16 @@ export function planEnter(card: SchematicDropCard, selection: readonly Schematic
     const slot = cardKind(card);
     const picked = selection.filter((ref) => stringEqual(ref.kind, slot));
     if (card.does !== "set" || picked.length <= 1) return planDrop(card, picked.length === 0 ? NOWHERE : variant("entity", picked[0]!), ctx);
-    // An author's card on several: every one the drawing still draws, as one step.
+    // An author's card on several: every unlocked one the drawing still draws, as one step.
     const gate = writable(card, ctx);
     if (!gate.writes) return gate.plan;
-    const refs = picked.filter((ref) => ctx.nameOf(ref) !== undefined);
-    if (refs.length === 0) return GONE;
+    const drawnRefs = picked.filter((ref) => ctx.nameOf(ref) !== undefined);
+    if (drawnRefs.length === 0) return GONE;
+    const refs = drawnRefs.filter((ref) => ctx.locked?.(ref) === undefined);
+    if (refs.length === 0) {
+        const reason = ctx.locked?.(drawnRefs[0]!) ?? "Locked";
+        return refused({ why: "locked", reason });
+    }
     return { kind: "set", refs, name: refs.length === 1 ? ctx.nameOf(refs[0]!) : undefined, kindName: gate.kind.name, sets: card.sets };
 }
 
@@ -501,6 +514,7 @@ function whereWords(plan: Exclude<SchematicDropPlan, { kind: "refused" }>, words
  */
 function refusalWords(why: SchematicDropRefusal, words: SchematicWords): string | undefined {
     if (why.why === "gone") return undefined;
+    if (why.why === "locked") return why.reason;
     return words.m.dropRefused(why.why === "outside" || why.why === "offView" ? why : { ...why, kind: why.kind.toLocaleLowerCase(words.locale) });
 }
 

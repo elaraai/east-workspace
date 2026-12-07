@@ -85,7 +85,7 @@ export function insertionGesture(request: InsertRequest, rows: readonly SheetRow
     if (anchor.entry !== undefined && at < 0) return undefined;
     const parent = rows[at];
     if (kind === "row" && grouped && !(loose && insertsLoose(anchor, rows))) {
-        if (parent === undefined) return undefined;
+        if (parent === undefined || parent.locked.type === "some") return undefined;
         const childAt = anchor.child === undefined ? -1 : parent.lines.findIndex(line => line.key === anchor.child);
         if (anchor.child !== undefined && childAt < 0) return undefined;
         const index = anchor.tail ? parent.lines.length : childAt < 0 ? 0 : childAt + (anchor.side === "after" ? 1 : 0);
@@ -101,6 +101,6 @@ export function insertionGesture(request: InsertRequest, rows: readonly SheetRow
     if (rows.some(row => row.id === id)) throw new Error("The new row id already exists in this sheet");
     const side = kind === "group" && parent !== undefined ? groupInsertionSide(parent, anchor) : anchor.side;
     const placement: Placement = some(keyed ? variant("keyOrder", null) : variant("ordered", parent === undefined ? variant("end", null) : variant(side, parent.id)));
-    const row: SheetRowValue = { id, owned: false, cells: new Map(), lines: [], band: kind === "group" ? some({ sub: "", folded: false }) : none, subRows: [] };
+    const row: SheetRowValue = { id, owned: false, locked: none, cells: new Map(), lines: [], band: kind === "group" ? some({ sub: "", folded: false }) : none, subRows: [] };
     return { id, placement, event: variant("insert", { afterRowId: none, row, source: variant("typed", null) }) };
 }

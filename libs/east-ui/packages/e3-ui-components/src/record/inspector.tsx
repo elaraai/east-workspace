@@ -348,6 +348,8 @@ function RecordTarget({ value, pane, keys, words, hidden, noun, styles, inspect,
     const gesture = phone ? [button({ variant: "outline", size: "md" }), styles.phoneButton] : [button({ variant: "outline", size: "xs" })];
     // A Record that takes edits keeps its chip's row while there is none (#1584): the first edit's chip moves nothing.
     const writes = readOnly ? undefined : "";
+    const isLocked = target.locked !== undefined;
+    const lockLabel = target.locked ?? m.inspectorOwned();
     return (
         <Box css={styles.root} data-sheet-inspector={target.kind} data-record-details="row" data-record-entry={target.entry} data-phone={phone ? "" : undefined}>
             {phone ? (
@@ -355,7 +357,7 @@ function RecordTarget({ value, pane, keys, words, hidden, noun, styles, inspect,
                     <Box as="span" css={styles.phoneEyebrow} data-inspector-what="">{whatOf(target, words, noun)}</Box>
                     <Box as="span" css={styles.phoneName} data-inspector-id="">{heading}</Box>
                     {chip}
-                    {target.owned && <Box as="span" css={styles.lock} data-inspector-lock=""><FontAwesomeIcon icon={faLock} aria-hidden />{m.inspectorOwned()}</Box>}
+                    {(target.owned || isLocked) && <Box as="span" css={styles.lock} data-inspector-lock=""><FontAwesomeIcon icon={faLock} aria-hidden />{lockLabel}</Box>}
                 </Box>
             ) : (
                 <Box css={styles.head}>
@@ -363,8 +365,8 @@ function RecordTarget({ value, pane, keys, words, hidden, noun, styles, inspect,
                     <Box css={styles.name} data-inspector-id="">{heading}</Box>
                     <Box css={styles.marks} data-writes={writes}>
                         {chip}
-                        {target.owned && (
-                            <Box as="span" css={styles.lock} role="img" aria-label={m.inspectorOwned()} title={m.inspectorOwned()} data-inspector-lock="">
+                        {(target.owned || isLocked) && (
+                            <Box as="span" css={styles.lock} role="img" aria-label={lockLabel} title={lockLabel} data-inspector-lock="">
                                 <FontAwesomeIcon icon={faLock} />
                             </Box>
                         )}
@@ -388,7 +390,7 @@ function RecordTarget({ value, pane, keys, words, hidden, noun, styles, inspect,
                     : own !== undefined
                         ? <EastChakraComponent value={own} storageKey={`${keys.frame}.inspector`} />
                         : <FieldForm specs={specs} value={edit.formValue} baseline={edit.baseline} options={edit.options} onChange={edit.onChange}
-                            takesUnset readOnly={!inspect.writable} renderControl={renderControl} lines={lines} issues={named} focus={focusKey} breaches={breaches} />}
+                            takesUnset readOnly={!inspect.writable || isLocked} renderControl={renderControl} lines={lines} issues={named} focus={focusKey} breaches={breaches} />}
             </Box>
             {facts.length > 0 && (
                 <Box css={record.facts} data-record-facts="">
@@ -411,7 +413,7 @@ function RecordTarget({ value, pane, keys, words, hidden, noun, styles, inspect,
                         </chakra.button>
                     )}
                     {capabilities.removeRows && (
-                        <chakra.button type="button" css={gesture} disabled={!inspect.can.removeRows}
+                        <chakra.button type="button" css={gesture} disabled={!inspect.can.removeRows || isLocked}
                             data-inspector-action="delete" onClick={onDelete}>
                             {m.inspectorAction({ action: "delete", header: undefined, withLines: false })}
                         </chakra.button>

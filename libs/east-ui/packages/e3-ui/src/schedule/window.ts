@@ -51,7 +51,7 @@
  */
 
 import {
-    DateTimeType, DictType, East, Expr, IntegerType, NullType, OptionType, StringType, VariantType, isTypeEqual, none, printType, some, variant,
+    DateTimeType, DictType, East, Expr, IntegerType, NullType, OptionType, StringType, VariantType, isTypeEqual, none, printFor, printType, some, variant,
     type ArrayType, type BlockBuilder, type EastType, type ExprType, type FunctionType, type StructType, type SubtypeExprOrValue,
 } from "@elaraai/east";
 import { SeekQueryType, SeekRangeType } from "@elaraai/east-ui";
@@ -513,6 +513,48 @@ export function scheduleLastKey(
                             $4.for(page, ($5, _row, key) => { $5.assign(result, some(some(text(key)))); });
                         },
                     });
+                });
+            },
+        });
+        return result;
+    }) as unknown as ExprType<FunctionType<[], OptionType<OptionType<StringType>>>>;
+}
+
+/**
+ * Reads the largest key inside one case `caseName` of a Variant-keyed composite
+ * record through a paged read of its own entries: seeks the case range via
+ * `fields: [printFor(StringType)(caseName)]` in O(log S) and reads the final
+ * entry of that case, regardless of the case's alphabetical position.
+ *
+ * @param entries - The read, checked ({@link checkEntries})
+ * @param keyType - The composite record's `Variant` key type
+ * @param caseName - The solution source's Variant case name
+ * @returns `()` → `some(some(text))`, the case's largest key's text; `some(none)` when the case holds no rows; `none` while a read is in flight
+ */
+export function scheduleLastKeyInCase(
+    entries: ExprType<EastType>, keyType: EastType, caseName: string,
+): ExprType<FunctionType<[], OptionType<OptionType<StringType>>>> {
+    const Found = OptionType(OptionType(StringType));
+    const textOf = keyTextOf(keyType);
+    const caseLit = printFor(StringType)(caseName);
+    return East.function([], Found, ($) => {
+        const handle = entries as unknown as EntriesHandle;
+        const src = $.const(handle);
+        const text = $.const(textOf);
+        const result = $.let(none, Found);
+        $.match(src.seek, {
+            some: ($2, seek) => {
+                const query = $2.let(variant("fields", { values: [caseLit], prefix: none }), SeekQueryType);
+                $2.match(seek(query), {
+                    some: ($3, found) => {
+                        $3.if(found.found.and(() => found.count.greater(0n)), ($4) => {
+                            $4.match(src.page(found.row.add(found.count).subtract(1n), 1n), {
+                                some: ($5, page) => {
+                                    $5.for(page, ($6, _row, key) => { $6.assign(result, some(some(text(key)))); });
+                                },
+                            });
+                        }).else(($4) => { $4.assign(result, some(none)); });
+                    },
                 });
             },
         });

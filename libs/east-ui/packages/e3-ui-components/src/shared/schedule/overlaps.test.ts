@@ -28,7 +28,7 @@ function event(kind: string, key: string, from: number | undefined, to: number |
         start: from === undefined ? none : some(hour(from)),
         end: to === undefined ? none : some(hour(to)),
         resource: on === undefined ? none : some({ kind: of, key: on }),
-        status: none, minutes: 0n, length: 0, due: none,
+        status: none, minutes: 0n, length: 0, due: none, locked: none,
     };
 }
 

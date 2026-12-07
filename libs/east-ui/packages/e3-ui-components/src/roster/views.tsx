@@ -418,7 +418,8 @@ function AssignmentChip(args: AssignmentChipProps) {
     const name = assignmentName(value, a);
     const coord = useMemo(() => ({ ...rosterCoord(drag.surface, a.place, id), event: id }), [drag.surface, a.place, id]);
     const ghost = useMemo(() => <MoveGhost styles={styles} label={name} />, [styles, name]);
-    const enabled = drag.enabled && !removed && ctx.commands.availableOn(a.place.day);
+    const dutyLock = ctx.commands.dutyLocked(id);
+    const enabled = drag.enabled && !removed && ctx.commands.availableOn(a.place.day) && dutyLock === undefined;
     const handle = useDragEventChip(enabled ? coord : null, ghost, !enabled, name);
     const canDrop = useCallback((event: DragEventValue) => drag.run(event, true) === undefined, [drag]);
     const drop = useDropCell(enabled ? coord : null, !enabled, canDrop, undefined, { caption: drag.caption, name: drag.name });
@@ -432,7 +433,8 @@ const AssignmentChipBody = memo(function AssignmentChipBody({ ctx, id, assignmen
 }) {
     const { styles, value, commands, drag } = ctx;
     const name = assignmentName(value, a);
-    const enabled = drag.enabled && !removed && ctx.commands.availableOn(a.place.day);
+    const dutyLock = commands.dutyLocked(id);
+    const enabled = drag.enabled && !removed && ctx.commands.availableOn(a.place.day) && dutyLock === undefined;
     const person = a.who.type === "person" ? personOf(value, a.who.value) : undefined;
     // An agency person's duty, or a request: its badge the app's short word for agency staff (#1566).
     const agency = a.who.type === "request" || person?.agency === true;
@@ -445,11 +447,14 @@ const AssignmentChipBody = memo(function AssignmentChipBody({ ctx, id, assignmen
     // A duty in no group yet is held to its person's home group's skills (#1548): where the shift's day takes them.
     const group = groupOf(a);
     const skills = groupSkills(value, group ?? person?.group ?? NO_GROUP);
-    const label = `${name} · ${times}${removed ? " · removed" : ""}`;
+    const label = `${name} · ${times}${removed ? " · removed" : ""}${dutyLock !== undefined ? ` · ${dutyLock}` : ""}`;
     // What a run of the optimiser did to the duty (#1409): its mark, and its provenance on hover.
     const mark = dutyMark(ctx, id, removed, drafted);
+    const actionLocked = commands.locked !== undefined || dutyLock !== undefined;
+    const actionLockTitle = commands.locked ?? dutyLock;
     return <Box {...handle} ref={attach} css={styles.assignment} tabIndex={0} role="button" aria-label={label} title={mark === undefined ? label : `${mark.provenance} · ${label}`} aria-pressed={selected}
         data-roster-assignment={id} data-layout={short ? "people" : "shifts"} data-added={baseline === undefined ? "" : undefined} data-moved={baseline !== undefined && !samePlace(baseline.place, a.place) ? "" : undefined} data-density={value.settings.density.type} data-selected={selected ? "" : undefined}
+        data-locked={dutyLock !== undefined ? "" : undefined}
         data-drafted={drafted ? "" : undefined} data-conflict={ctx.conflicted(id) ? "" : undefined} data-bounds={ctx.bounded(id) ? "" : undefined} data-removed={removed ? "" : undefined} data-request={a.who.type === "request" ? "" : undefined} data-agency={person?.agency ? "" : undefined}
         data-op={mark?.op} data-fill={mark === undefined ? undefined : "own"}
         data-tone={issues.some(i => i.tone.type === "danger") ? "danger" : issues.some(i => i.kind.type === "breach") ? "warning" : undefined} data-draggable={enabled ? "" : undefined}
@@ -460,10 +465,10 @@ const AssignmentChipBody = memo(function AssignmentChipBody({ ctx, id, assignmen
         {issues.filter(i => i.flag.type === "some").map((i, n) => <Box as="span" key={n} css={styles.flag} data-tone={i.tone.type}>{i.flag.type === "some" && i.flag.value}</Box>)}
         {/* A duty's own times, where they differ from its shift's (§5.5, rule 2): just times, no name and no worth. */}
         {ownTimes(value, a, ctx.start) && <Box as="span" css={styles.flag} data-roster-times="">{times}</Box>}
-        {person !== undefined && !short && <><Box as="span" css={styles.activity} data-empty={activity === undefined ? "" : undefined} title={activity?.label ?? "No activity"}>{activity?.code ?? "·"}</Box>{activity !== undefined && commands.availableOn(a.place.day) && !removed && <chakra.button type="button" css={styles.chipAction} data-roster-chip-action="" aria-label={`Clear activity for ${name}`} onPointerDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); ctx.onError(commands.activity(id, none)); }}><FontAwesomeIcon icon={faXmark} /></chakra.button>}
+        {person !== undefined && !short && <><Box as="span" css={styles.activity} data-empty={activity === undefined ? "" : undefined} title={activity?.label ?? "No activity"}>{activity?.code ?? "·"}</Box>{activity !== undefined && commands.availableOn(a.place.day) && !removed && dutyLock === undefined && <chakra.button type="button" css={styles.chipAction} data-roster-chip-action="" aria-label={`Clear activity for ${name}`} onPointerDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); ctx.onError(commands.activity(id, none)); }}><FontAwesomeIcon icon={faXmark} /></chakra.button>}
             <Box as="span" css={styles.fit}>{value.settings.chipSkills ? `${skills.filter(s => person.skills.has(s.key)).length}/${skills.length}` : `${ctx.format.number(ctx.hours.get(person.key) ?? 0)}h`}</Box></>}
-        {(commands.availableOn(a.place.day) || commands.locked !== undefined) && <chakra.button type="button" css={styles.chipAction} data-roster-chip-action="" aria-label={removed ? `Restore ${name}` : `Remove ${name}`}
-            disabled={commands.locked !== undefined} title={commands.locked}
+        {(commands.availableOn(a.place.day) || actionLocked) && <chakra.button type="button" css={styles.chipAction} data-roster-chip-action="" aria-label={removed ? `Restore ${name}` : `Remove ${name}`}
+            disabled={actionLocked} title={actionLockTitle}
             onPointerDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); if (removed) commands.restore(id); else commands.remove(id); }}><FontAwesomeIcon icon={removed ? faRotateLeft : faXmark} /></chakra.button>}
     </Box>;
 });
@@ -837,7 +842,8 @@ function Tile(args: TileProps) {
     const name = assignmentName(value, a);
     const coord = useMemo(() => ({ ...rosterCoord(drag.surface, a.place, id), event: id }), [drag.surface, a.place, id]);
     const ghost = useMemo(() => <MoveGhost styles={styles} label={name} />, [styles, name]);
-    const enabled = drag.enabled && !removed && ctx.commands.availableOn(a.place.day);
+    const dutyLock = ctx.commands.dutyLocked(id);
+    const enabled = drag.enabled && !removed && ctx.commands.availableOn(a.place.day) && dutyLock === undefined;
     const handle = useDragEventChip(enabled ? coord : null, ghost, !enabled, name);
     const canDrop = useCallback((event: DragEventValue) => drag.run(event, true) === undefined, [drag]);
     const drop = useDropCell(enabled ? coord : null, !enabled, canDrop, undefined, { caption: drag.caption, name: drag.name });
@@ -891,7 +897,8 @@ const TileBody = memo(function TileBody({ ctx, id, assignment: a, removed, perso
 }) {
     const { styles, value, commands, drag, format } = ctx;
     const name = assignmentName(value, a);
-    const enabled = drag.enabled && !removed && ctx.commands.availableOn(a.place.day);
+    const dutyLock = commands.dutyLocked(id);
+    const enabled = drag.enabled && !removed && ctx.commands.availableOn(a.place.day) && dutyLock === undefined;
     const shift = shiftOf(value, a.place.shift);
     const issues = removed ? NO_ISSUES : dutyIssues(ctx.issues, id);
     const baseline = ctx.held.assignments.get(id);
@@ -902,13 +909,16 @@ const TileBody = memo(function TileBody({ ctx, id, assignment: a, removed, perso
         : group !== undefined ? { kind: "group" as const, text: group.toLocaleUpperCase(format.locale) }
             : ctx.tileTimes === "always" && shift !== undefined ? { kind: "hours" as const, text: shiftHoursText(shift) } : undefined;
     const danger = issues.some(i => i.tone.type === "danger");
-    const label = `${name} · ${shift?.label ?? a.place.shift}${meta === undefined ? "" : ` · ${meta.text}`}${removed ? " · removed" : ""}`;
+    const label = `${name} · ${shift?.label ?? a.place.shift}${meta === undefined ? "" : ` · ${meta.text}`}${removed ? " · removed" : ""}${dutyLock !== undefined ? ` · ${dutyLock}` : ""}`;
     // What a run of the optimiser did to the duty (#1409, R23): its mark — the tile keeps its own fill, the ring and the glow alone — and its provenance on hover.
     const mark = dutyMark(ctx, id, removed, drafted);
     const words = issues.length > 0 ? `${label} · ${issues.map(i => i.title).join(" · ")}` : label;
+    const actionLocked = commands.locked !== undefined || dutyLock !== undefined;
+    const actionLockTitle = commands.locked ?? dutyLock;
     return <Box {...handle} ref={attach} css={styles.tile} style={removed ? undefined : fillOf(shift)} tabIndex={0} role="button" aria-label={label} aria-pressed={selected}
         title={mark === undefined ? words : `${mark.provenance} · ${words}`} data-op={mark?.op} data-fill={mark === undefined ? undefined : "own"}
         data-roster-assignment={id} data-roster-tile="" data-layout="people" data-added={baseline === undefined ? "" : undefined} data-moved={baseline !== undefined && !samePlace(baseline.place, a.place) ? "" : undefined}
+        data-locked={dutyLock !== undefined ? "" : undefined}
         data-density={value.settings.density.type} data-selected={selected ? "" : undefined} data-drafted={drafted ? "" : undefined} data-removed={removed ? "" : undefined}
         data-conflict={ctx.conflicted(id) ? "" : undefined} data-bounds={ctx.bounded(id) ? "" : undefined} data-request={a.who.type === "request" ? "" : undefined} data-agency={person?.agency ? "" : undefined}
         data-tone={danger ? "danger" : issues.some(i => i.kind.type === "breach") ? "warning" : undefined} data-draggable={enabled ? "" : undefined}
@@ -919,8 +929,8 @@ const TileBody = memo(function TileBody({ ctx, id, assignment: a, removed, perso
             ? <NoGroupBadge styles={styles} text={meta.text} />
             : <Box as="span" css={styles.tileMeta} data-own={meta.kind === "own" ? "" : undefined} data-group={meta.kind === "group" ? "" : undefined} data-roster-times={meta.kind === "own" ? "" : undefined}>{meta.text}</Box>)}
         {issues.length > 0 && <Box as="span" css={styles.tileWarn} data-tone={danger ? "danger" : undefined} data-roster-tile-warn="" role="img" aria-label={issues[0]!.title}><FontAwesomeIcon icon={faTriangleExclamation} /></Box>}
-        {(commands.availableOn(a.place.day) || commands.locked !== undefined) && <chakra.button type="button" css={styles.chipAction} data-roster-chip-action="" aria-label={removed ? `Restore ${name}` : `Remove ${name}`}
-            disabled={commands.locked !== undefined} title={commands.locked}
+        {(commands.availableOn(a.place.day) || actionLocked) && <chakra.button type="button" css={styles.chipAction} data-roster-chip-action="" aria-label={removed ? `Restore ${name}` : `Remove ${name}`}
+            disabled={actionLocked} title={actionLockTitle}
             onPointerDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); if (removed) commands.restore(id); else commands.remove(id); }}><FontAwesomeIcon icon={removed ? faRotateLeft : faXmark} /></chakra.button>}
     </Box>;
 });

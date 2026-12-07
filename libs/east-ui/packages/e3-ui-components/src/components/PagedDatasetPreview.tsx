@@ -26,7 +26,7 @@ import { ApiError, DatasetHashMismatchError, datasetFindKey, datasetGetPage } fr
 import type { DatasetPage, RequestOptions } from '@elaraai/e3-api-client';
 import { none, some, variant, decodeBeast2For, printFor, type EastTypeValue } from '@elaraai/east';
 import { ValueTree } from '@elaraai/east-ui';
-import { formatKeyLabel, pruneRetainedPages } from '@elaraai/east-ui/internal';
+import { expandKeyQueries, formatKeyLabel, pruneRetainedPages } from '@elaraai/east-ui/internal';
 import {
     EastChakraValueTree,
     useFormatters,
@@ -294,36 +294,101 @@ export const PagedDatasetPreview = memo(function PagedDatasetPreview({
         : null
     ), [type]);
     const pathParts = useMemo(() => path.split('.').filter(Boolean).map((v) => variant('field', v)), [path]);
+    const matchedRunsRef = useRef<readonly { row: number; count: number }[] | null>(null);
+    useEffect(() => { matchedRunsRef.current = null; }, [hash]);
+    const resolveMatchedRow = useCallback((virtualRow: number | undefined): number | undefined => {
+        if (virtualRow === undefined) return undefined;
+        const runs = matchedRunsRef.current;
+        if (runs === null) return virtualRow;
+        let offset = virtualRow;
+        for (const run of runs) {
+            if (offset < run.count) return run.row + offset;
+            offset -= run.count;
+        }
+        return runs[0]?.row;
+    }, []);
+    const handleJump = useCallback((row: number | undefined) => {
+        setJumpRow(resolveMatchedRow(row));
+    }, [resolveMatchedRow]);
     const onFindKey = useCallback(async (query: DatasetKeyQuery): Promise<DatasetKeyMatchRange> => {
         const reqOpts = requestOptions ?? { token: null };
-        const queryTag = JSON.stringify(query);
-        const result = await queryClient.fetchQuery({
-            queryKey: ['datasetFind', apiUrl, repo, workspace, path, hash, queryTag],
-            queryFn: () => datasetFindKey(apiUrl, repo, workspace, pathParts, { ...query, hash }, reqOpts),
-            staleTime: Infinity, // hash-pinned: one content hash, one answer
-        });
-        pagingDebug(`find ${queryTag}: found=${result.found} row=${result.row} count=${result.count}`);
-        return result;
-    }, [queryClient, apiUrl, repo, workspace, path, hash, pathParts, requestOptions]);
+        const parts = keyType !== null ? expandKeyQueries(keyType, query) : [query];
+        if (parts.length === 0) {
+            matchedRunsRef.current = null;
+            return { found: false, row: 0, count: 0 };
+        }
+        const fetchPart = async (part: DatasetKeyQuery): Promise<DatasetKeyMatchRange> => {
+            const queryTag = JSON.stringify(part);
+            const result = await queryClient.fetchQuery({
+                queryKey: ['datasetFind', apiUrl, repo, workspace, path, hash, queryTag],
+                queryFn: () => datasetFindKey(apiUrl, repo, workspace, pathParts, { ...part, hash }, reqOpts),
+                staleTime: Infinity, // hash-pinned: one content hash, one answer
+            });
+            pagingDebug(`find ${queryTag}: found=${result.found} row=${result.row} count=${result.count}`);
+            return result;
+        };
+        if (parts.length === 1) {
+            matchedRunsRef.current = null;
+            return fetchPart(parts[0]!);
+        }
+        const results = await Promise.all(parts.map(fetchPart));
+        const runs = results.filter((r) => r.found && r.count > 0).sort((a, b) => a.row - b.row);
+        if (runs.length === 0) {
+            matchedRunsRef.current = null;
+            return { found: false, row: 0, count: 0 };
+        }
+        matchedRunsRef.current = runs;
+        const total = runs.reduce((acc, r) => acc + r.count, 0);
+        return { found: true, row: 0, count: total };
+    }, [queryClient, apiUrl, repo, workspace, path, hash, pathParts, requestOptions, keyType]);
     const onListRange = useCallback(async (row: number, limit: number): Promise<Array<string | { row: number; label: string; text?: string }>> => {
         if (keyType === null) return [];
         const reqOpts = requestOptions ?? { token: null };
-        const page = await queryClient.fetchQuery({
-            queryKey: ['datasetPage', apiUrl, repo, workspace, path, hash, `w${row}:${limit}`],
-            queryFn: () => datasetGetPage(apiUrl, repo, workspace, pathParts, { offset: row, limit, hash }, reqOpts),
-            staleTime: Infinity,
-        });
-        const decoded = decodeBeast2For(type)(page.data);
-        const keys = type.type === 'Dict'
-            ? [...(decoded as Map<unknown, unknown>).keys()]
-            : [...(decoded as Set<unknown>).values()];
+        const fetchSlice = async (start: number, count: number): Promise<unknown[]> => {
+            const page = await queryClient.fetchQuery({
+                queryKey: ['datasetPage', apiUrl, repo, workspace, path, hash, `w${start}:${count}`],
+                queryFn: () => datasetGetPage(apiUrl, repo, workspace, pathParts, { offset: start, limit: count, hash }, reqOpts),
+                staleTime: Infinity,
+            });
+            const decoded = decodeBeast2For(type)(page.data);
+            return type.type === 'Dict'
+                ? [...(decoded as Map<unknown, unknown>).keys()]
+                : [...(decoded as Set<unknown>).values()];
+        };
+        const runs = matchedRunsRef.current;
+        if (runs !== null) {
+            const slices: { virtualStart: number; realStart: number; count: number }[] = [];
+            let cursor = 0;
+            let remaining = limit;
+            for (const run of runs) {
+                if (remaining <= 0) break;
+                const runEnd = cursor + run.count;
+                if (runEnd > row) {
+                    const takeFrom = Math.max(0, row - cursor);
+                    const takeCount = Math.min(remaining, run.count - takeFrom);
+                    slices.push({ virtualStart: cursor + takeFrom, realStart: run.row + takeFrom, count: takeCount });
+                    remaining -= takeCount;
+                }
+                cursor = runEnd;
+            }
+            const fetched = await Promise.all(slices.map((s) => fetchSlice(s.realStart, s.count)));
+            const print = printFor(keyType);
+            const items: { row: number; label: string; text?: string }[] = [];
+            slices.forEach((s, idx) => {
+                fetched[idx]!.forEach((k, i) => {
+                    items.push({ row: s.virtualStart + i, label: formatKeyLabel(keyType, k), text: print(k) });
+                });
+            });
+            return items;
+        }
+        const keys = await fetchSlice(row, limit);
         if (keyType.type === 'String') return keys as string[];
         const print = printFor(keyType);
         return keys.map((k, i) => ({ row: row + i, label: formatKeyLabel(keyType, k), text: print(k) }));
     }, [queryClient, apiUrl, repo, workspace, path, hash, pathParts, requestOptions, type, keyType]);
     // A search the host controls: each find a request, so the text must hold
     // a moment first, as in the search box (#1120).
-    useControlledKeySearch(search, keyType, onFindKey, setJumpRow, SEARCH_DEBOUNCE_MS);
+    useControlledKeySearch(search, keyType, onFindKey, handleJump, SEARCH_DEBOUNCE_MS);
 
     const treeValue = useMemo<ValueTreeValue>(() => ({
         root: ValueTree.materialize(type, emptyOf(type)),
@@ -376,7 +441,7 @@ export const PagedDatasetPreview = memo(function PagedDatasetPreview({
                     {reads.loading > 0 && <Text fontSize="body.sm" color="fg.muted">Loading…</Text>}
                     {search === undefined && keyType !== null && (
                         <DatasetKeySearch keyType={keyType} onFind={onFindKey} onListRange={onListRange}
-                            onJump={setJumpRow} onClear={() => setJumpRow(undefined)} onInputChange={onSearchChange} />
+                            onJump={handleJump} onClear={() => { matchedRunsRef.current = null; setJumpRow(undefined); }} onInputChange={onSearchChange} />
                     )}
                     <Flex flex={1} justify="flex-end">
                         <DownloadButton onClick={onDownload} />

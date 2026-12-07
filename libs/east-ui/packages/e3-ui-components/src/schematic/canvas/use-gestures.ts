@@ -136,6 +136,8 @@ export interface GestureStateProps {
     readonly selectedLink: CanvasSelection["selectedLink"];
     /** The items selected (`use-canvas-selection.ts`): what a Shift marquee unions into. */
     readonly selected: ReadonlySet<string>;
+    /** Entities whose underlying rows are locked against writes (remain selectable & inspectable, unlike layer-locked inertKeys). */
+    readonly lockedRows?: ReadonlySet<string> | undefined;
 }
 
 /**
@@ -147,7 +149,7 @@ export interface GestureStateProps {
  *   item its drag moves, where it has it — the tool in force, Connect's draft and its flash, and the box in flight and
  *   its preview
  */
-export function useGestureState({ value, tool, narrow, retained, refById, selectedLink, selected }: GestureStateProps) {
+export function useGestureState({ value, tool, narrow, retained, refById, selectedLink, selected, lockedRows = EMPTY_STRING_SET }: GestureStateProps) {
     // Editing (#1388) follows the kinds' bindings (§1, rule 4): a kind bound with
     // its patch door writes, and none does while the Schematic is read only
     // (`edits.ts`' `editKinds`, SC14). The Connect tool draws the link kind the
@@ -162,8 +164,9 @@ export function useGestureState({ value, tool, narrow, retained, refById, select
     // `data-lit-link`. It lights while no gesture is under way, and nothing opens on it (invariant 12).
     const [lit, setLit] = useState<string | undefined>(undefined);
     // Whether the selected link writes: its connector handles show, and a re-target writes it — never below 480px of main,
-    // where the inspector's ends re-target it (#1394, D15), nor while what the canvas draws is retained (#1398, CL8).
-    const selectedLinkEditable = !narrow && !retained && selectedLink !== null && kinds.links.get(refById.get(selectedLink.key)?.kind ?? "")?.editable === true;
+    // where the inspector's ends re-target it (#1394, D15), nor while what the canvas draws is retained (#1398, CL8), nor when row-locked.
+    const selectedLinkEditable = !narrow && !retained && selectedLink !== null && !lockedRows.has(selectedLink.key)
+        && kinds.links.get(refById.get(selectedLink.key)?.kind ?? "")?.editable === true;
     // --- A Move's preview (#179, #1388) — while its drag is under way. ----------
     // Each item the drag moves, where it has it: applied UPSTREAM of the working set
     // so centers / rbush / LOD / nav / link endpoints all follow it. The release
@@ -251,6 +254,8 @@ export interface GesturesProps {
     readonly labelById: ReadonlyMap<string, string>;
     /** What never selects, by any path: a locked layer's entities, and what the narrowing takes out (SC27, #1392). */
     readonly inertKeys: ReadonlySet<string>;
+    /** Entities whose underlying rows are locked against writes (remain selectable & inspectable, unlike layer-locked inertKeys). */
+    readonly lockedRows?: ReadonlySet<string> | undefined;
     /** What the narrowing takes out of every list and of the selection, its context among it (#1392). */
     readonly narrowedOut: ReadonlySet<string>;
     /** The zones drawn, a hidden layer's left out: what a tap selects a zone among. */
@@ -301,7 +306,7 @@ export interface GesturesProps {
  *   net under a point, the pointer handlers the canvas's element carries (`surface`), and the double-click's
  */
 export function useGestures({
-    value, data, layers, tool, linkKind, words, editing, onRefused, onOpen, connectValues, W, H, canvasRef, refById, labelById, inertKeys, narrowedOut,
+    value, data, layers, tool, linkKind, words, editing, onRefused, onOpen, connectValues, W, H, canvasRef, refById, labelById, inertKeys, lockedRows = EMPTY_STRING_SET, narrowedOut,
     shownZones, standing, visibleItems, tiers, lod, index, itemById, lanes, linkTree, linkById, netById, dragging, canvasSelection, selectionSteps, camera,
     cameraMoves, paint, gestureState,
 }: GesturesProps) {
@@ -640,7 +645,7 @@ export function useGestures({
         if (selection.items.size === 0 && selection.link === null) return false;
         // The items standing off the drawing go with the rest: rows of kinds read by area off their windows (#1393).
         const off = [...standing.items.values()].flatMap((item) => (item === undefined ? [] : [item]));
-        const result = deleteEdits(kinds, off.length === 0 ? data : { ...data, items: [...data.items, ...off] }, selection);
+        const result = deleteEdits(kinds, off.length === 0 ? data : { ...data, items: [...data.items, ...off] }, selection, (ref) => lockedRows.has(entityId(ref)));
         if ("refusal" in result) {
             onRefused(refusalWords(result.refusal));
             return true;
@@ -648,7 +653,7 @@ export function useGestures({
         if (recordStep(result.edits, "remove", "delete", "", result.edits.length) === undefined) return false;
         endLinkSession();
         return true;
-    }, [editing, kinds, data, standing, onRefused, refusalWords, recordStep, endLinkSession, renderSnapRef]);
+    }, [editing, kinds, data, standing, lockedRows, onRefused, refusalWords, recordStep, endLinkSession, renderSnapRef]);
 
     // Keyboard traversal (#183 WS7): with the canvas focused, arrows step the
     // selection through the deterministic item order (the toolbar's steps'
@@ -881,7 +886,7 @@ export function useGestures({
         // (#1398, CL8): no gesture edits it.
         if (renderSnapRef.current.effectiveTool === "move" && !renderSnapRef.current.retained) {
             const k = itemKeyAt(e.currentTarget as HTMLElement, e.clientX, e.clientY);
-            const movable = (key: string) => { const ref = refById.get(key); return ref !== undefined && movableKinds.has(ref.kind); };
+            const movable = (key: string) => { const ref = refById.get(key); return ref !== undefined && movableKinds.has(ref.kind) && !lockedRows.has(key); };
             if (k !== undefined && movable(k)) {
                 transition("cancel");
                 const snap = renderSnapRef.current;
@@ -952,11 +957,11 @@ export function useGestures({
                     if (selL !== null && selL.leg === null) {
                         const selNet = data.nets.find(n => stringEqual(n.key, selL.key));
                         const member = selNet !== undefined && (selNet.sources.some((id) => stringEqual(id, from)) || selNet.destinations.some((id) => stringEqual(id, from)));
-                        if (selNet !== undefined && member && kinds.nets.get(selNet.ref.kind)?.editable === true) {
+                        if (selNet !== undefined && member && !lockedRows.has(selNet.key) && kinds.nets.get(selNet.ref.kind)?.editable === true) {
                             connectDragRef.current = { from, additive: true, netExtend: selNet.key };
                         } else {
                             const selLink = data.links.find(l => stringEqual(l.key, selL.key));
-                            if (selLink !== undefined && (stringEqual(selLink.from, from) || stringEqual(selLink.to, from)) && kinds.links.get(selLink.ref.kind)?.editable === true) {
+                            if (selLink !== undefined && !lockedRows.has(selLink.key) && (stringEqual(selLink.from, from) || stringEqual(selLink.to, from)) && kinds.links.get(selLink.ref.kind)?.editable === true) {
                                 linkSessionRef.current = { links: [selLink.ref], net: undefined };
                             }
                         }

@@ -174,6 +174,14 @@ export interface FlowchartHolding {
      * @param key - Its key
      */
     readonly created: (sort: FlowchartSort, key: string) => boolean;
+    /**
+     * Whether a row is locked against writes (composite external source or author `locked` predicate).
+     *
+     * @param sort - The row's kind
+     * @param key - Its key
+     * @returns Lock reason, or `undefined` when writable
+     */
+    readonly isLocked?: ((sort: FlowchartSort, key: string) => string | undefined) | undefined;
 }
 
 /**
@@ -199,7 +207,9 @@ export type FlowchartRefusal =
      * A row whose key the gesture moves, which rows of another kind name — by that kind (`by`) — that the flowchart doesn't
      * all hold, and why (#1580): what it leaves out would keep naming the old key.
      */
-    | { readonly refusal: "unheld"; readonly sort: FlowchartSort; readonly key: string; readonly by: FlowchartSort; readonly why: FlowchartUnheld };
+    | { readonly refusal: "unheld"; readonly sort: FlowchartSort; readonly key: string; readonly by: FlowchartSort; readonly why: FlowchartUnheld }
+    /** A row the gesture writes or cascades to is locked against writes. */
+    | { readonly refusal: "locked"; readonly sort: FlowchartSort; readonly key: string; readonly reason: string };
 
 /** One gesture's edits, and the key of the row it adds, if it adds one. */
 export interface GestureEdits {
@@ -424,6 +434,10 @@ export function dropLane(holding: FlowchartHolding, at: number, values: Uint8Arr
     if (!holding.can("lanes")) return undefined;
     const lanes = appLanes(holding.model);
     const { order, shifts } = between(lanes, Math.max(0, Math.min(at, lanes.length)), holding.wholeLaneOrders);
+    for (const shift of shifts) {
+        const reason = holding.isLocked?.("lanes", shift.key);
+        if (reason !== undefined) return refusedFor({ refusal: "locked", sort: "lanes", key: shift.key, reason });
+    }
     const write = { label: none, order: some(order) };
     const made = newRowKey(holding, "lanes", { op: "createLane", key: "", write, values: some(values) },
         (taken) => numberedKey("lane", lanes.length + 1, taken).key);
@@ -460,6 +474,8 @@ export function renameLane(holding: FlowchartHolding, key: string, label: string
  */
 export function deleteLane(holding: FlowchartHolding, key: string): GestureEdits | undefined {
     if (!holding.can("lanes") || (holding.model.laneStates.get(key) ?? 0) > 0) return undefined;
+    const reason = holding.isLocked?.("lanes", key);
+    if (reason !== undefined) return refusedFor({ refusal: "locked", sort: "lanes", key, reason });
     return { edits: [{ op: "remove", sort: "lanes", key }] };
 }
 
@@ -592,17 +608,29 @@ export function duplicateState(holding: FlowchartHolding, key: string): GestureE
 export function deleteStates(holding: FlowchartHolding, keys: readonly string[]): GestureEdits | undefined {
     const gone = new Set<string>();
     const edits: FlowchartEdit[] = [];
+    let firstLocked: { readonly key: string; readonly reason: string } | undefined;
     for (const key of keys) {
         const node = holding.model.nodesByKey.get(key);
         if (node === undefined || gone.has(key)) continue;
+        if (!node.ghost) {
+            if (!holding.can("states")) return undefined;
+            const reason = holding.isLocked?.("states", key);
+            if (reason !== undefined) {
+                if (firstLocked === undefined) firstLocked = { key, reason };
+                continue;
+            }
+            edits.push({ op: "remove", sort: "states", key });
+        }
         gone.add(key);
-        if (node.ghost) continue;
-        if (!holding.can("states")) return undefined;
-        edits.push({ op: "remove", sort: "states", key });
     }
+    if (gone.size === 0) return firstLocked === undefined ? undefined : refusedFor({ refusal: "locked", sort: "states", key: firstLocked.key, reason: firstLocked.reason });
     if (holding.can("transitions")) {
         for (const transition of heldTransitions(holding)) {
-            if (gone.has(transition.roles.from) || gone.has(transition.roles.to)) edits.push({ op: "remove", sort: "transitions", key: transition.key });
+            if (gone.has(transition.roles.from) || gone.has(transition.roles.to)) {
+                const reason = holding.isLocked?.("transitions", transition.key);
+                if (reason !== undefined) return refusedFor({ refusal: "locked", sort: "transitions", key: transition.key, reason });
+                edits.push({ op: "remove", sort: "transitions", key: transition.key });
+            }
         }
     }
     if (holding.unqueues && holding.can("decisions")) {
@@ -610,6 +638,8 @@ export function deleteStates(holding: FlowchartHolding, keys: readonly string[])
             const queued = new Set<string>();
             for (const state of decision.roles.queue) {
                 if (!gone.has(state) || queued.has(state)) continue;
+                const reason = holding.isLocked?.("decisions", decision.key);
+                if (reason !== undefined) return refusedFor({ refusal: "locked", sort: "decisions", key: decision.key, reason });
                 queued.add(state);
                 edits.push({ op: "unqueue", key: decision.key, state });
             }
@@ -667,6 +697,8 @@ export function editLink(holding: FlowchartHolding, key: string, write: Flowchar
  */
 export function deleteLink(holding: FlowchartHolding, key: string): GestureEdits | undefined {
     if (!holding.can("transitions")) return undefined;
+    const reason = holding.isLocked?.("transitions", key);
+    if (reason !== undefined) return refusedFor({ refusal: "locked", sort: "transitions", key, reason });
     return { edits: [{ op: "remove", sort: "transitions", key }] };
 }
 
@@ -694,11 +726,15 @@ export function dropTransition(holding: FlowchartHolding, key: string, values: U
  */
 export function deleteDecision(holding: FlowchartHolding, key: string): GestureEdits | undefined {
     if (!holding.can("decisions")) return undefined;
+    const selfLocked = holding.isLocked?.("decisions", key);
+    if (selfLocked !== undefined) return refusedFor({ refusal: "locked", sort: "decisions", key, reason: selfLocked });
     const edits: FlowchartEdit[] = [{ op: "remove", sort: "decisions", key }];
     if (holding.can("transitions")) {
         for (const transition of heldTransitions(holding)) {
             const decision = transition.roles.decision;
             if (decision.type === "some" && keyEqual(decision.value, key)) {
+                const reason = holding.isLocked?.("transitions", transition.key);
+                if (reason !== undefined) return refusedFor({ refusal: "locked", sort: "transitions", key: transition.key, reason });
                 edits.push({ op: "writeTransition", key: transition.key, write: { from: none, to: none, decision: some(none) } });
             }
         }

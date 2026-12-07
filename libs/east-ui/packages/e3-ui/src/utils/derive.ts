@@ -37,10 +37,11 @@
 
 import type { EastTypeValue, IR, NullType as NullTypeOf, OptionType, PlatformIR, StringType as StringTypeOf, StructType as StructTypeOf, ValueTypeOf, VariableIR } from '@elaraai/east';
 import {
-    ArrayType, EastTypeType, StringType, StructType, constValueOf, equalFor, none, variant, walkIR,
+    ArrayType, EastTypeType, StringType, StructType, compareFor, constValueOf, equalFor, isTypeValueStructurallyEqual, isValueOf, none, variant, walkIR,
 } from '@elaraai/east';
 import { TreePathType, type TreePath } from '@elaraai/e3-types';
 import type { DataBindModeType } from '../bind/data.js';
+import { RecordBindingSourceType, type RecordBindingSource } from '../bind/record.js';
 import type { DataManifest } from './manifest.js';
 
 /** Platform-fn name we extract paths from. */
@@ -153,6 +154,7 @@ export const UiAccessType = StructType({
         name: StringType,
         mutations: ArrayType(StructType({ name: StringType, argTypes: ArrayType(EastTypeType) })),
         indexes: ArrayType(StringType),
+        sources: ArrayType(RecordBindingSourceType),
     })),
 });
 /** Type alias for {@link UiAccessType}. */
@@ -161,6 +163,9 @@ export type UiAccessType = typeof UiAccessType;
 export type UiAccess = ValueTypeOf<typeof UiAccessType>;
 
 const pathEqual = equalFor(TreePathType);
+const sourcesArrayType = ArrayType(RecordBindingSourceType);
+const sourcesEqual = equalFor(sourcesArrayType);
+const compareString = compareFor(StringType);
 
 /** The path every record's dataset lies under. */
 const RECORDS: TreePath = [variant('field', 'records')];
@@ -248,15 +253,45 @@ interface Scope {
 export function deriveUiAccess(ir: IR): UiAccess {
     const bindings: Binding[] = [];
     const made = new Map<IR, Binding>();
-    const records: { name: string; mutations: Map<string, EastTypeValue[]>; indexes: string[] }[] = [];
+    const records: {
+        name: string;
+        mutations: Map<string, EastTypeValue[]>;
+        indexes: string[];
+        sources: RecordBindingSource[];
+        sourcesSet: boolean;
+        keyType?: EastTypeValue;
+    }[] = [];
 
     const recordNamed = (name: string) => {
-        let record = records.find((r) => r.name === name);
+        let record = records.find((r) => equalFor(StringType)(r.name, name));
         if (record === undefined) {
-            record = { name, mutations: new Map(), indexes: [] };
+            record = { name, mutations: new Map(), indexes: [], sources: [], sourcesSet: false };
             records.push(record);
         }
         return record;
+    };
+
+    const noteKeyType = (record: (typeof records)[number], keyType: EastTypeValue | undefined): void => {
+        if (keyType === undefined) return;
+        if (record.keyType === undefined) {
+            record.keyType = keyType;
+            return;
+        }
+        if (!isTypeValueStructurallyEqual(record.keyType, keyType)) {
+            throw new Error(`deriveUiAccess: conflicting key types bound for record '${record.name}' across Record.bind and Data.bindPaged`);
+        }
+    };
+
+    const verifySourcesMatchKey = (record: (typeof records)[number]): void => {
+        if (!record.sourcesSet || record.sources.length === 0 || record.keyType === undefined) return;
+        if (record.keyType.type !== "Variant") {
+            throw new Error(`deriveUiAccess: record '${record.name}' declares composite sources, but a binding reads it with non-Variant key ${record.keyType.type}`);
+        }
+        const cases = (record.keyType.value as { name: string }[]).map((c) => c.name).sort(compareString);
+        const names = record.sources.map((s) => s.name);
+        if (cases.length !== names.length || !cases.every((c, i) => equalFor(StringType)(c, names[i]!))) {
+            throw new Error(`deriveUiAccess: record '${record.name}' composite sources (${names.join(", ")}) disagree with its bound Variant key cases (${cases.join(", ")})`);
+        }
     };
 
     /** The binding a `data_bind` call makes, made once per call. */
@@ -309,10 +344,58 @@ export function deriveUiAccess(ir: IR): UiAccess {
                 return;
             case RECORD_BIND: {
                 const record = recordNamed(constValueOf(args[0]!) as string);
+                if (args.length < 2) {
+                    throw new Error(`deriveUiAccess: record_bind for '${record.name}' is missing its sources argument`);
+                }
+                const rawSources = constValueOf(args[1]!);
+                if (!isValueOf(rawSources, sourcesArrayType)) {
+                    throw new Error(`deriveUiAccess: record_bind for '${record.name}' has invalid sources descriptor`);
+                }
+                const validatedSources = rawSources as ValueTypeOf<typeof sourcesArrayType>;
+                const seen = new Set<string>();
+                for (const src of validatedSources) {
+                    if (seen.has(src.name)) {
+                        throw new Error(`deriveUiAccess: record_bind for '${record.name}' declares duplicate source '${src.name}'`);
+                    }
+                    seen.add(src.name);
+                }
+                const normalized: RecordBindingSource[] = [...validatedSources]
+                    .map((s) => ({ name: s.name, external: s.external }))
+                    .sort((a, b) => compareString(a.name, b.name));
+                if (!record.sourcesSet) {
+                    record.sources = normalized;
+                    record.sourcesSet = true;
+                } else if (!sourcesEqual(record.sources, normalized)) {
+                    throw new Error(`deriveUiAccess: conflicting source declarations for record '${record.name}'`);
+                }
                 const handle = call.value.type_parameters[0];
-                const mutate = handle?.type === "Struct"
-                    ? (handle.value as { name: string; type: EastTypeValue }[]).find((field) => field.name === "mutate")?.type
+                const handleFields = handle?.type === "Struct"
+                    ? handle.value as { name: string; type: EastTypeValue }[]
                     : undefined;
+                const readField = handleFields?.find((field) => field.name === "read")?.type;
+                if (readField?.type === "Function") {
+                    if (readField.value.output.type === "Dict") {
+                        noteKeyType(record, readField.value.output.value.key as EastTypeValue);
+                    } else if (normalized.length > 0) {
+                        throw new Error(`deriveUiAccess: record '${record.name}' declares composite sources, but its state type is ${readField.value.output.type} (expected Dict)`);
+                    }
+                }
+                // If the handle type carries a `sources` type marker, verify it agrees with the runtime sources descriptor.
+                const sourcesMarkerField = handleFields?.find((field) => field.name === "sources")?.type;
+                if (sourcesMarkerField?.type === "Struct") {
+                    const markerFields = sourcesMarkerField.value as { name: string; type: EastTypeValue }[];
+                    const extStruct = markerFields.find((f) => f.name === "external")?.type;
+                    const solStruct = markerFields.find((f) => f.name === "solution")?.type;
+                    const markerSources: RecordBindingSource[] = [
+                        ...(extStruct?.type === "Struct" ? (extStruct.value as { name: string }[]).map((f) => ({ name: f.name, external: true })) : []),
+                        ...(solStruct?.type === "Struct" ? (solStruct.value as { name: string }[]).map((f) => ({ name: f.name, external: false })) : []),
+                    ].sort((a, b) => compareString(a.name, b.name));
+                    if (!sourcesEqual(normalized, markerSources)) {
+                        throw new Error(`deriveUiAccess: record '${record.name}' handle sources type marker disagrees with its record_bind sources argument`);
+                    }
+                }
+                verifySourcesMatchKey(record);
+                const mutate = handleFields?.find((field) => field.name === "mutate")?.type;
                 if (mutate?.type === "Struct") {
                     for (const { name, type } of mutate.value as { name: string; type: EastTypeValue }[]) {
                         if (!MUTATE_CONTROLS.has(name) && type.type === "Function" && !record.mutations.has(name)) {
@@ -332,6 +415,8 @@ export function deriveUiAccess(ir: IR): UiAccess {
                         // Each field of the binding's Indexes type names a
                         // declared index, including computed and interval keys;
                         // its nested part, a nested series index it lists (#1435).
+                        noteKeyType(record, call.value.type_parameters[0]);
+                        verifySourcesMatchKey(record);
                         const indexes = call.value.type_parameters[3];
                         if (indexes?.type !== "Struct") throw new Error("data_bind_indexed requires a Struct of declared indexes");
                         const nested = constValueOf(args[2]!) as ValueTypeOf<OptionType<StructTypeOf<{ index: StructTypeOf<Record<string, NullTypeOf>> }>>>;
@@ -343,6 +428,11 @@ export function deriveUiAccess(ir: IR): UiAccess {
                         const index = call.value.name === DATA_BIND_PAGED_PINNED
                             ? constValueOf(args[1]!) as ValueTypeOf<OptionType<StringTypeOf>>
                             : none;
+                        const served = call.value.type_parameters[0];
+                        if (index.type === "none" && served?.type === "Dict") {
+                            noteKeyType(record, served.value.key as EastTypeValue);
+                            verifySourcesMatchKey(record);
+                        }
                         if (index.type === "some" && !record.indexes.includes(index.value)) record.indexes.push(index.value);
                     }
                 }
@@ -526,10 +616,11 @@ export function deriveUiAccess(ir: IR): UiAccess {
     }
     return {
         writes,
-        records: records.map(({ name, mutations, indexes }) => ({
+        records: records.map(({ name, mutations, indexes, sources }) => ({
             name,
             mutations: [...mutations].map(([mutation, argTypes]) => ({ name: mutation, argTypes })),
             indexes,
+            sources,
         })),
     };
 }

@@ -117,7 +117,7 @@ export function resourceStatus(load: Load, line: ResourceLine): InspectorStatus 
 }
 
 /** One issue's banner (A56, A62): the shared banner's status, its word and its sentence. */
-export interface InspectorBanner { status: "warning" | "error"; title: string; text: string }
+export interface InspectorBanner { status: "neutral" | "warning" | "error"; title: string; text: string }
 
 /** A resource as a bin's or its own inspector reads it: its row, its load and its line. */
 export interface ResourceAt { row: ResourceRow; load: Load; line: ResourceLine }

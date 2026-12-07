@@ -1811,7 +1811,9 @@ export function usePlanCanvas({
     const unlink = useMemo((): PlanLinkUnlink | undefined => (linkKinds.length === 0 ? undefined : {
         can: (key) => {
             const named = kindLinkOf(linkKinds, key);
-            return takesWrites && named !== undefined && linkKindEdits(named.kind) && eventEditing.available(named.kind.key);
+            return takesWrites && named !== undefined && linkKindEdits(named.kind)
+                && eventEditing.available(named.kind.key)
+                && eventEditing.locked(named.kind.key, named.id) === undefined;
         },
         run: (key) => {
             const named = kindLinkOf(linkKinds, key);

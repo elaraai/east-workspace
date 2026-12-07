@@ -125,7 +125,7 @@ function eventAt(kind: string, key: string, start: Date, end: Date, press?: stri
     return {
         kind, key, title: `${key} title`, start: some(asTimeInstant(start)), end: some(asTimeInstant(end)),
         resource: press === undefined ? none : some({ kind: "presses", key: press }), status: none, minutes: 60n, length: 0, due: none,
-        state: variant("confirmed", null), quantity: none, lane: none, locked: false, child: none,
+        state: variant("confirmed", null), quantity: none, lane: none, locked: none, child: none,
     };
 }
 

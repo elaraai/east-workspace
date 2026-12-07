@@ -58,6 +58,8 @@ export {
 export {
     RecordMutateStatusType,
     RecordErrorType,
+    RecordBindingSourceType,
+    type RecordBindingSource,
     RecordBindingType,
     RecordBindHandleType,
     RecordOutcomeType,
@@ -67,8 +69,16 @@ export {
     type RecordApplyOptions,
     type RecordApplyInsideOptions,
     type RecordKeyField,
+    type RecordKeyFieldMode,
+    type ResolvedSolutionSource,
     recordBindPlatformFn,
     RecordBindPrimitives,
+    recordSourcesOf,
+    recordExternalSourcesOf,
+    resolvedSolutionSource,
+    externalLockMessage,
+    externalSourceOf,
+    externalLockReasonOf,
 } from './bind/record.js';
 // The Record: `<Record>` with its namespace, the payload the renderer takes
 // through the `Record` carrier, and the types a Record is written with.
@@ -908,7 +918,7 @@ export { scheduleNumberText } from './schedule/words.js';
 // and one entry of a record read by its key, through its own entries.
 export {
     SCHEDULE_INDEX_PAGE, ScheduleKeyReadType, checkEntries, checkIndexWindow, joinRefusal, optionOf, scheduleBacklogWindow, scheduleDayWindow,
-    scheduleEntryByKey, scheduleLastKey, type ScheduleWindowProp,
+    scheduleEntryByKey, scheduleLastKey, scheduleLastKeyInCase, type ScheduleWindowProp,
 } from './schedule/window.js';
 export { SchedulePatchTypeFor, schedulePatch, type SchedulePatchInput, type SchedulePatchOf } from './schedule/patch.js';
 // A row's fields written by their paths (#1390), through a variant's case too (#1549): the setters an inspector's edit

@@ -45,7 +45,7 @@
  */
 
 import {
-    BlobType, DateTimeType, DictType, East, Expr, FloatType, IntegerType, NullType, OptionType, StringType, StructType, defaultValue, isTypeEqual, none,
+    ArrayType, BlobType, DateTimeType, DictType, East, Expr, FloatType, IntegerType, NullType, OptionType, StringType, StructType, defaultValue, isTypeEqual, none,
     some, toEastTypeValue, type EastType, type ExprType, type FunctionType, type SetType, type SubtypeExprOrValue,
 } from "@elaraai/east";
 import type { UIComponentType } from "@elaraai/east-ui";
@@ -56,7 +56,11 @@ import { scheduleRecordWindow, type ScheduleKindPart } from "../schedule/record-
 import { scheduleRecordSession } from "../schedule/session.js";
 import { scheduleNewValues, type ScheduleNewValues } from "../schedule/values.js";
 import { checkEntries, typeText } from "../schedule/window.js";
-import { checkMadeKeys, checkOneKeyRule, keyBuilderOf, newKeyOf, type KindKeyBuilder, type KindRowKeys } from "../utils/record-kind.js";
+import { recordExternalSourcesOf, recordSourcesOf, resolvedSolutionSource } from "../bind/record.js";
+import {
+    checkMadeKeys, checkOneKeyRule, keyBuilderOf, lockedBatchOf, lockedEvalOf, newKeyOf, normalizeLockedAccessor,
+    type KindKeyBuilder, type KindLockedAccessor, type KindRowKeys,
+} from "../utils/record-kind.js";
 import { RowInspectorType, rowInspector } from "../utils/row-inspector.js";
 import { RosterTargetEntryType, RosterTargetRolesType, RosterTargetsKindType } from "./types.js";
 
@@ -111,6 +115,8 @@ export interface RosterTargetsConfig<R extends StructType, K extends EastType = 
      * The app's own form for one target, in place of the Roster's — an East function over the row and a writer of the
      * edited row, `(row, update) => UIComponentType`, passed through untouched (never called at build).
      */
+    /** Hints for the inspector's form, or the app's own form for one target. */
+    locked?: KindLockedAccessor<R, K>;
     inspector?: SubtypeExprOrValue<FunctionType<[R, FunctionType<[R], NullType>], UIComponentType>>;
     /**
      * A paged read of the record's own entries (`Data.bindPaged(record)`): one target read by its key, beside the
@@ -219,7 +225,7 @@ export function rosterTargets<R extends StructType, K extends EastType = StringT
     const where = "Roster.targets";
     const c = config as unknown as {
         day: string; group: string; shift: string; positions: string; hours: string; needed?: unknown; values?: unknown; keyField?: string;
-        newKey?: unknown; rowKey?: unknown; inspector?: unknown; entries?: unknown;
+        newKey?: unknown; rowKey?: unknown; locked?: unknown; inspector?: unknown; entries?: unknown;
     };
     const handleType = Expr.type(record as unknown as Expr) as EastType;
     const read = handleType.type === "Struct" ? (handleType.fields as Record<string, EastType>)["read"] : undefined;
@@ -273,13 +279,19 @@ export function rosterTargets<R extends StructType, K extends EastType = StringT
     if (writes !== undefined) {
         throw new Error(`${where}: \`keyField\` names "${keyField}", which \`${writes}\` writes — a target's key is kept in its key field by the Roster, and nothing else writes it`);
     }
+    const sources = recordSourcesOf(record);
+    const externalSources = recordExternalSourcesOf(record);
+    const solutionSource = resolvedSolutionSource(DictType(keyType, rowType), sources)?.name;
+    const userLocked = c.locked === undefined ? undefined : normalizeLockedAccessor(rowType, keyType, where, c.locked);
+    const lockedEval = lockedEvalOf(keyType, rowType, externalSources, userLocked);
+    const lockedBatch = lockedBatchOf(keyType, rowType, externalSources, userLocked);
     const session = scheduleRecordSession(record, keyType, rowType, entries, keyField === undefined ? undefined : { field: keyField, where });
     // A new target's key by the app's own rule, where it gives one — or built from its row: one of the two, or neither —
     // and else the Roster's, which makes a String key up and counts an Integer one on, and makes no key of another type.
     checkOneKeyRule(where, c);
     const newKey = c.newKey === undefined ? undefined : newKeyOf(keyType, where, c.newKey);
     const keyBuilt = keyBuilderOf(keyType, rowType, where, "a target", c.rowKey, keyField);
-    checkMadeKeys({ form: "record", keyType }, keyBuilt !== undefined || newKey !== undefined, where, "targets", "the Roster makes one");
+    checkMadeKeys({ form: "record", keyType, sources }, keyBuilt !== undefined || newKey !== undefined, where, "targets", "the Roster makes one");
 
     return {
         [ROSTER_TARGETS]: true,
@@ -334,8 +346,10 @@ export function rosterTargets<R extends StructType, K extends EastType = StringT
                         const out = $2.let(new Map(), DictType(StringType, RosterTargetEntryType));
                         $2.for(all, ($3, row, key) => {
                             const at = $3.const(fieldOf(row, day) as unknown as ExprType<DateTimeType>);
+                            const lockFn = lockedEval === undefined ? undefined : $3.const(lockedEval);
                             $3.if(East.greaterEqual(at, from).and(() => East.less(at, to)), ($4) => {
-                                $4(out.insert(text(key as never), { roles: roles(row as never), row: East.Blob.encodeBeast(row, "v2") }));
+                                const entryLocked = lockFn === undefined ? East.value(none, OptionType(StringType)) : lockFn(row as never, key as never);
+                                $4(out.insert(text(key as never), { roles: roles(row as never), row: East.Blob.encodeBeast(row, "v2"), locked: entryLocked }));
                             });
                         });
                         $2.assign(result, East.value(some(out), RowsType));
@@ -374,6 +388,9 @@ export function rosterTargets<R extends StructType, K extends EastType = StringT
                 entries: seam,
                 newKey: newKey === undefined ? none : some(newKey),
                 rowKey: keyBuilt === undefined ? none : some(keyBuilt),
+                locked: lockedBatch === undefined ? none : some(lockedBatch),
+                externalSources: East.value([...externalSources], ArrayType(StringType)),
+                solutionSource: solutionSource === undefined ? none : some(solutionSource),
                 rows,
                 read: readRoles,
                 needed: readNeeded,

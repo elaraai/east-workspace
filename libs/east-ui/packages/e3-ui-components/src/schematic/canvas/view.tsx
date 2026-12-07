@@ -231,6 +231,8 @@ export interface SchematicCanvasProps {
     readonly conflicted?: ReadonlySet<string> | undefined;
     /** The items whose rows break their fields' bounds (#1585), stored or changed, by key: each wears the same warn ring. None by default. */
     readonly bounded?: ReadonlySet<string> | undefined;
+    /** Entities whose underlying rows are locked against writes (remain selectable & inspectable, unlike layer-locked entities). */
+    readonly lockedRows?: ReadonlySet<string> | undefined;
     /** The tool held. */
     readonly tool: SchematicTool;
     /** The link kind Connect draws; `undefined` where no link kind is editable. */
@@ -349,7 +351,7 @@ const NO_FIT: SchematicCanvasFit = { key: undefined, reading: false, box: undefi
  * the editing's history.
  */
 export const SchematicCanvas = memo(function SchematicCanvas({
-    value, data, layers, narrowing, conflicted = EMPTY_STRING_SET, bounded = EMPTY_STRING_SET, tool, linkKind, words, editing, onRefused, onAction, onSelection, onOpen,
+    value, data, layers, narrowing, conflicted = EMPTY_STRING_SET, bounded = EMPTY_STRING_SET, lockedRows = EMPTY_STRING_SET, tool, linkKind, words, editing, onRefused, onAction, onSelection, onOpen,
     onZoneInView, drop, connectValues,
     viewport, density = NO_DENSITY, overview = NO_DENSITY, reading = false, standing = NO_STANDING, fit = NO_FIT, unread = NO_UNREAD, failure, stale = false,
     retained = false, onZoomRange, narrow = false, onElement, ref,
@@ -386,7 +388,7 @@ export const SchematicCanvas = memo(function SchematicCanvas({
     const { selectedLink, selected, commitSelection, commitLinkSelection, commitZoneSelection } = canvasSelection;
     // The gestures' state (`use-gestures.ts`): the tool in force, a Move's preview, Connect's draft and its flash, the box
     // in flight and the link lit.
-    const gestureState = useGestureState({ value, tool, narrow, retained, refById, selectedLink, selected });
+    const gestureState = useGestureState({ value, tool, narrow, retained, refById, selectedLink, selected, lockedRows });
     const { lit, setLit, selectedLinkEditable, dragMoves, setTempTool, effectiveTool, connectDraft, selRect, marqueeCount } = gestureState;
     // Where a library card's drag rests over the canvas, marked (`use-canvas-drop.ts`).
     const { dragging, dropMark, setDropMark } = useCanvasDropMark();
@@ -615,7 +617,7 @@ export const SchematicCanvas = memo(function SchematicCanvas({
     const {
         hoveredRef, onCanvasKeyDown, onFrameKeyDown, itemKeyAt, zoneKeyAt, linkKeyAt, surface, onCanvasDoubleClick,
     } = useGestures({
-        value, data, layers, tool, linkKind, words, editing, onRefused, onOpen, connectValues, W, H, canvasRef, refById, labelById, inertKeys, narrowedOut,
+        value, data, layers, tool, linkKind, words, editing, onRefused, onOpen, connectValues, W, H, canvasRef, refById, labelById, inertKeys, lockedRows, narrowedOut,
         shownZones, standing, visibleItems, tiers, lod, index, itemById, lanes, linkTree, linkById, netById, dragging, canvasSelection, selectionSteps, camera,
         cameraMoves, paint, gestureState,
     });
